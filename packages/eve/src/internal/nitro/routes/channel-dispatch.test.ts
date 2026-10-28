@@ -710,6 +710,35 @@ describe("dispatchChannelRequest", () => {
     expect((thrown as Response).status).toBe(404);
   });
 
+  it("answers 400 without calling the handler when a route param is malformed", async () => {
+    const fetch = vi.fn(async () => new Response("ok"));
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      channels: [
+        {
+          fetch,
+          logicalPath: "agent/channels/callback.ts",
+          method: "GET",
+          name: "callback",
+          sourceId: "channel-callback",
+          sourceKind: "module",
+          urlPath: "/callback/:token",
+        } satisfies ResolvedChannelDefinition,
+      ],
+      runtime,
+    });
+
+    const response = await dispatchChannelRequest(
+      createEvent({ params: { token: "%ZZ" }, url: "https://eve.test/callback/%ZZ" }),
+      "GET /callback/:token",
+      {} as never,
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: "Malformed request path.", ok: false });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("logs and returns a 500 with an errorId when a handler throws", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
