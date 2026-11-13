@@ -55,15 +55,16 @@ interface CreateExecutionNodeStepInput {
   readonly typedAnswers?: KernelConfig["typedAnswers"];
   readonly instrumentation: ExecutionInstrumentation | undefined;
   readonly setAttributes?: KernelConfig["setAttributes"];
-  readonly modelResolutionScope: RuntimeModelResolutionScope;
+  readonly modelResolutionScope?: RuntimeModelResolutionScope;
   readonly agent: RuntimeAgentIdentity;
-  readonly node: ResolvedRuntimeAgentNode;
+  readonly node?: ResolvedRuntimeAgentNode;
   readonly sessionUsageLimit?: KernelConfig["sessionUsageLimit"];
 }
 
 export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): StepFn {
   const resolveModel = createRuntimeModelResolver(input.modelResolutionScope);
-  const tools = createNodeHarnessTools({ node: input.node });
+  const tools: HarnessToolMap =
+    input.node === undefined ? new Map() : createNodeHarnessTools({ node: input.node });
   const instrumentation = input.instrumentation;
   const sessionInstrumentation = instrumentation?.prepareExecution();
   const step = createKernel({
@@ -126,7 +127,7 @@ export function buildRuntimeIdentity(agent: RuntimeAgentIdentity): RuntimeIdenti
 }
 
 function createRuntimeModelResolver(
-  scope: RuntimeModelResolutionScope,
+  scope: RuntimeModelResolutionScope | undefined,
 ): (modelReference: Parameters<typeof resolveRuntimeModelReference>[0]) => Promise<RuntimeModel> {
   return (modelReference) => resolveRuntimeModelReference(modelReference, scope);
 }
