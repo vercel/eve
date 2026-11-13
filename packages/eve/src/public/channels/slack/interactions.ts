@@ -56,8 +56,8 @@ import {
   bindSlackSessionOperations,
   withSlackResponder,
 } from "#public/channels/slack/session-operations.js";
-import { handleModalClose, handleModalSubmit } from "#public/channels/slack/modals.js";
 import { dispatchSlashCommand } from "#public/channels/slack/slash-command.js";
+import { dispatchViewClose, dispatchViewSubmit } from "#public/channels/slack/views.js";
 import { parseAnswer } from "#shared/input.js";
 
 const log = createLogger("slack.interactions");
@@ -255,7 +255,7 @@ export async function handleInteractionPost(
   if (payload.kind === "view_submission") {
     return payload.callbackId === HITL_FREEFORM_MODAL_CALLBACK_ID
       ? handleViewSubmission(payload, ctx, deps)
-      : handleModalSubmit(payload, {
+      : dispatchViewSubmit(payload, {
           deps,
           installationTeamId: readInstallationTeamId(payload.raw),
           waitUntil: ctx.waitUntil,
@@ -264,7 +264,7 @@ export async function handleInteractionPost(
 
   if (payload.kind === "view_closed") {
     if (payload.view.callback_id !== HITL_FREEFORM_MODAL_CALLBACK_ID) {
-      handleModalClose(payload, {
+      dispatchViewClose(payload, {
         deps,
         installationTeamId: readInstallationTeamId(payload.raw),
         waitUntil: ctx.waitUntil,
