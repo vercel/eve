@@ -42,6 +42,7 @@ import {
   type StartWorkflowTaskInput,
 } from "#execution/tools/workflow/start.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
+import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
 import { createLogger, logError } from "#internal/logging.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import type {
@@ -54,6 +55,7 @@ import { createEveSessionStreamRoutePath } from "#protocol/routes.js";
 import { isWorking, tasks } from "#protocol/session-projection/selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { TOO_MANY_TASKS_CODE, UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
+import { agentModelsServeWorkflow } from "#runtime/subagents/workflow.js";
 import { agentToolServeWorkflowReference } from "#runtime/subagents/workflow-reference.js";
 import type {
   RuntimeToolResultActionResult,
@@ -61,6 +63,7 @@ import type {
   WorkflowToolRunEntry,
 } from "#shared/action-types.js";
 import type { MessageContent } from "#shared/message-content.js";
+import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import { findStubTarget } from "#tool-stubs/target.js";
 import { agentDelegation } from "#tracing/eve/delegation.js";
 
@@ -79,10 +82,22 @@ interface TaskDispatchResult {
 
 type TaskRunEntry = Extract<WorkflowToolRunEntry, { readonly taskId: string }>;
 
+const FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID = `workflow//${EVE_PACKAGE_NAME}//agentModelsServeWorkflow`;
+
+const AGENT_MODEL_CHANGE_ERROR =
+  "An agent task keeps the model it started with. This task has ended; start a new task to use another model.";
+
+function isAgentModelsWorkflowId(workflowId: string): boolean {
+  const modelsId =
+    readWorkflowFunctionId(agentModelsServeWorkflow) ?? FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID;
+  return workflowId === modelsId;
+}
+
 export function isDirectLocalAgentCandidate(input: StartWorkflowTaskInput): boolean {
   return (
     input.directAgents !== undefined &&
-    input.task.workflowId === agentToolServeWorkflowReference.workflowId &&
+    (input.task.workflowId === agentToolServeWorkflowReference.workflowId ||
+      isAgentModelsWorkflowId(input.task.workflowId)) &&
     findStubTarget(input.agentContext.toolStubs, input.task.toolName) === undefined
   );
 }
@@ -90,6 +105,11 @@ export function isDirectLocalAgentCandidate(input: StartWorkflowTaskInput): bool
 function readAgentMessageInput(input: StartWorkflowTaskInput): MessageContent<string | URL> {
   const payload = (input.task.executeInput ?? input.task.input) as { readonly message?: unknown };
   return normalizeAgentMessage(payload.message as MessageContent<string | URL>);
+}
+
+function readAgentModelInput(input: StartWorkflowTaskInput): string | undefined {
+  const payload = (input.task.executeInput ?? input.task.input) as { readonly model?: unknown };
+  return typeof payload.model === "string" ? payload.model : undefined;
 }
 
 function directAgentKey(input: TaskDispatchInput): string {
@@ -117,13 +137,16 @@ export async function tryStartDirectLocalAgent(
 > {
   const local = input.directAgents;
   if (local === undefined || !isDirectLocalAgentCandidate(input)) return undefined;
+  const isModelsTool = isAgentModelsWorkflowId(input.task.workflowId);
+  const model = isModelsTool ? readAgentModelInput(input) : undefined;
   const message = readAgentMessageInput(input);
   const start = await resolveAgentSessionStart({
     auth: input.auth,
     context: input.agentContext,
     key: directAgentKey(input),
     message,
-    name: input.task.toolName,
+    ...(model !== undefined && { model }),
+    name: isModelsTool ? "agent" : input.task.toolName,
     replyTo: input.owner.inbox,
     toolName: input.task.toolName,
   });
@@ -142,6 +165,10 @@ export async function tryStartDirectLocalAgent(
     address: {
       directAgent: {
         continuationToken: prepared.childContinuationToken,
+        ...(isModelsTool && {
+          isModelsTool: true,
+          ...(model !== undefined && { model }),
+        }),
         name: start.target.action.name,
         nodeId: start.target.action.nodeId,
       },
@@ -301,18 +328,22 @@ async function sendToDirectLocalAgent(
   const directAgent = record.run.directAgent!;
   const directAgents = input.directAgents!;
   const deliveryId = directDeliveryId(input, "send");
-  const delivery = await deliverDirectMessage(
-    input,
-    directAgents,
-    {
-      continuationToken: directAgent.continuationToken,
-      kind: "local",
-      name: directAgent.name,
-      nodeId: directAgent.nodeId,
-      sessionId: record.run.runId,
-    },
-    deliveryId,
-  );
+  const requestedModel = directAgent.isModelsTool ? readAgentModelInput(input) : undefined;
+  const delivery =
+    requestedModel !== undefined && requestedModel !== directAgent.model
+      ? { error: AGENT_MODEL_CHANGE_ERROR, ok: false as const }
+      : await deliverDirectMessage(
+          input,
+          directAgents,
+          {
+            continuationToken: directAgent.continuationToken,
+            kind: "local",
+            name: directAgent.name,
+            nodeId: directAgent.nodeId,
+            sessionId: record.run.runId,
+          },
+          deliveryId,
+        );
   if (!delivery.ok) {
     await directAgents
       .commandLate(record.run.runId, agentSessionResetCommand(directDeliveryId(input, "reset")))
