@@ -11,6 +11,7 @@ import { cancelUndispatchedBashTasks } from "#execution/sandbox/bash-job-steps.j
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import {
   cancelTask,
+  directSettledCallIds,
   findTask,
   finishTaskRun,
   isActiveTaskRun,
@@ -116,7 +117,11 @@ export async function applyTaskRunMessage(
       ({ table, spend } = countTaskRunUsage(table, taskId, message));
       const outcome: TaskOutcome = { output: message.output, status: "completed" };
       const record = findTask(table, taskId);
-      const settled = settleTaskCalls(table, { callIds: message.callIds, outcome, taskId });
+      const callIds =
+        record?.run?.directAgent !== undefined
+          ? directSettledCallIds(record, message.callIds)
+          : message.callIds;
+      const settled = settleTaskCalls(table, { callIds, outcome, taskId });
       table = settled.table;
       settles.push(...taskSettled(record, settled.settled, outcome));
       break;

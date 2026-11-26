@@ -179,7 +179,7 @@ export function createInProcessHost(
           },
     stopLate,
   });
-  const dispatchRuns = dispatchCoordinationOn(runs.startRun);
+  const dispatchRuns = dispatchCoordinationOn(runs.startRun, runs.localSessions);
   const sessionHost: SessionHost = {
     toolStubs,
     applyRunMessages: (input) => work.count(() => applyRunMessages(input)),
