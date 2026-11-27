@@ -106,6 +106,7 @@ import {
   NO_INLINE_CALLS,
 } from "#execution/tool-port/call-executor.js";
 import { extractGatewayCostUsd } from "./usage.js";
+import { RunBoundaryError } from "./run.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 
@@ -138,15 +139,16 @@ export interface ModelCallOptions {
 
 interface ModelCallerInput {
   readonly catalog: StepCatalog;
+  readonly ensureRunRequested: () => Promise<void>;
   readonly model: LanguageModel;
   readonly reference: RuntimeModelReference;
   readonly generation: GenerationSteering;
   readonly turnMessages: readonly HarnessModelMessage[];
   readonly approvalMemory: ApprovalMemory;
   readonly projectedMessages: HarnessModelMessage[];
-  readonly newRun: () => Promise<void>;
   readonly onBeforeInlineCalls?: (usage: Usage | undefined) => void;
   readonly renewCredential?: (rejection: unknown) => Promise<void>;
+  readonly separateModelRequested?: boolean;
   readonly startRun: (attempt: number) => Promise<void>;
 }
 
@@ -211,7 +213,11 @@ export class ModelCaller {
       ...(cachedMaxOutput !== undefined && { maxOutputTokensOverride: cachedMaxOutput }),
     };
     const diagnostics = {
-      policies: [() => (this.compactionFailure === undefined ? ALLOW_RETRY : STOP_RETRY)],
+      policies: [
+        ({ error }: { readonly error: unknown }) =>
+          error instanceof RunBoundaryError ? STOP_RETRY : ALLOW_RETRY,
+        () => (this.compactionFailure === undefined ? ALLOW_RETRY : STOP_RETRY),
+      ],
       onRetry: (error: unknown) => this.prepareRetry(error),
       sessionId: this.store.session().sessionId,
       turnId: this.store.position().turnId,
@@ -225,6 +231,7 @@ export class ModelCaller {
         );
       } catch (error) {
         throwIfSessionStreamDead(error);
+        if (error instanceof RunBoundaryError) throw error;
         if (this.compactionFailure !== undefined) throw this.compactionFailure.error;
         throwIfTurnAborted(this.runtime.config.abortSignal);
         this.input.generation.check();
@@ -309,7 +316,7 @@ export class ModelCaller {
       await store.apply(discardAttempt(store.view(), { ending: "retried", runId, usage }));
       this.acceptedOutput = false;
       this.input.generation.discardAttempt();
-      await this.input.newRun();
+      if (this.input.separateModelRequested) await this.input.ensureRunRequested();
       return;
     }
     if (attempt === undefined) return;
@@ -430,6 +437,7 @@ export class ModelCaller {
     let compacted: HarnessModelMessage[] | undefined;
     try {
       compacted = await historyBeforeCall(runtime, store, {
+        beforeCompact: this.input.ensureRunRequested,
         messages: prompt.messages,
         model: this.input.model,
         reference: this.input.reference,
@@ -443,6 +451,7 @@ export class ModelCaller {
         ...(this.overflowPending && { overflow: true as const }),
       });
     } catch (error) {
+      if (error instanceof RunBoundaryError) throw error;
       this.compactionFailure = { error };
       throw error;
     }
