@@ -7,6 +7,7 @@ import {
   type TypedToolCall,
 } from "ai";
 
+import type { ContextReader } from "#context/key.js";
 import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
 import { harnessContext, partsOf, sectionsOf } from "#definitions/harness/context.js";
 import {
@@ -73,6 +74,7 @@ import {
 } from "#harness/messages.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
+  requestAndStartRun as requestAndStartRunFact,
   requestRun as requestRunFact,
   retryRun,
   startRun as startRunFact,
@@ -89,6 +91,8 @@ import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import { ChannelKey, compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import { declared } from "#runtime/types.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import type { ScopedAuthorizationRequiredError } from "#shared/authorization-errors.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
@@ -183,6 +187,7 @@ function modelAttempts<TResult>(
         return await execute(override);
       } catch (error) {
         throwIfSessionStreamDead(error);
+        if (error instanceof RunBoundaryError) throw error;
         options.checkFailure?.();
         if (options.renew === undefined || !rejectsCredential(error)) {
           failure = { error };
@@ -241,6 +246,25 @@ class CompactionStageError {
   }
 }
 
+export class RunBoundaryError extends Error {
+  constructor(cause: unknown) {
+    super("Failed to commit model run boundary event.", { cause });
+    this.name = "RunBoundaryError";
+  }
+}
+
+function observesModelRequested(ctx: ContextReader): boolean {
+  const bundle = compiledBundleOf(ctx);
+  if (bundle !== undefined) {
+    for (const hook of declared(bundle.resolvedAgent, "hook")) {
+      if (hook.events["model.requested"] !== undefined || hook.events["*"] !== undefined) {
+        return true;
+      }
+    }
+  }
+  const adapter = ctx.get(ChannelKey);
+  return adapter?.["model.requested"] !== undefined;
+}
 export async function runModelStep(
   runtime: StepRuntime,
   store: SessionStore,
@@ -263,8 +287,11 @@ export async function runModelStep(
   const resolved = await resolveModel(runtime, store);
   if ("failed" in resolved) return resolved.failed;
   const { model, reference, renew: renewCredential } = resolved;
-  const requested = await requestRun(runtime, store, prompt);
-  if (requested !== undefined) return requested;
+  const separateModelRequested = observesModelRequested(runtime.ctx);
+  if (separateModelRequested) {
+    const requested = await requestRun(runtime, store, prompt);
+    if (requested !== undefined) return requested;
+  }
 
   const profile = resolveModelProfile(model, reference.promptCache);
   const unreadable = unreadableCompactionWarning(profile, prompt.messages, modelIdentity(model));
@@ -304,7 +331,6 @@ export async function runModelStep(
   let acceptedOutput = false;
   let lastMaxOutputTokens: number | undefined;
   let earlyUsageRecord: Promise<boolean> | undefined;
-
   const takeUnkeptUsage = () => {
     const usage = unkeptUsage;
     unkeptUsage = undefined;
@@ -336,9 +362,7 @@ export async function runModelStep(
       await store.apply(discardAttempt(store.view(), { ending: "retried", runId, usage }));
       acceptedOutput = false;
       generation.discardAttempt();
-      if ((await requestRun(runtime, store, prompt)) !== undefined) {
-        throw new Error("eve couldn't request the replacement model run.");
-      }
+      if (separateModelRequested) await ensureRunRequested(store, prompt);
       return;
     }
     if (attempt !== undefined) {
@@ -409,6 +433,7 @@ export async function runModelStep(
     let compacted: HarnessModelMessage[] | undefined;
     try {
       compacted = await historyBeforeCall(runtime, store, {
+        beforeCompact: () => ensureRunRequested(store, prompt),
         messages: prompt.messages,
         model,
         promptMessages: withClientContext(prompt),
@@ -419,6 +444,7 @@ export async function runModelStep(
         ...(overflow === "requested" && { overflow: true as const }),
       });
     } catch (error) {
+      if (error instanceof RunBoundaryError) throw error;
       compactionFailure = { error };
       throw error;
     }
@@ -460,7 +486,11 @@ export async function runModelStep(
         purpose: "turn" as const,
         request: { messages: initialMessages },
         requestOverflowCompaction: () => void (overflow = "requested"),
-        retryPolicies: [() => (compactionFailure === undefined ? ALLOW_RETRY : STOP_RETRY)],
+        retryPolicies: [
+          ({ error }: { readonly error: unknown }) =>
+            error instanceof RunBoundaryError ? STOP_RETRY : ALLOW_RETRY,
+          () => (compactionFailure === undefined ? ALLOW_RETRY : STOP_RETRY),
+        ],
         rewriteHistory: (transform) => {
           const previous = prompt.messages;
           const rewritten = validateHarnessModelMessages(transform([...previous]));
@@ -516,6 +546,8 @@ export async function runModelStep(
     const error = rawError instanceof CompactionStageError ? rawError.error : rawError;
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(runtime.config.abortSignal);
+    if (error instanceof RunBoundaryError)
+      return await failBoundaryEvent(runtime, store, error.cause);
     if (error instanceof DefinitionFailedError) {
       return await failTurn(runtime, store, error, "REACTION_FAILED");
     }
@@ -600,9 +632,7 @@ export async function runModelStep(
     } = await compact(override, await prepare(override));
     const requestReference = { ...reference, providerOptions };
     const attempt = attemptIndex++;
-    const runId = store.position().runId;
-    if (runId !== undefined)
-      await store.apply(startRunFact({ attempt, modelId: reference.id, runId }));
+    await startRun(store, prompt, attempt, reference.id);
     started = attempt;
     requestEnvelopeTokens = Math.max(
       0,
@@ -1121,4 +1151,45 @@ async function requestRun(
     return await failBoundaryEvent(runtime, store, error);
   }
   return undefined;
+}
+async function ensureRunRequested(store: SessionStore, prompt: Prompt): Promise<void> {
+  if (store.position().runId !== undefined) return;
+  try {
+    await store.apply(
+      requestRunFact(
+        { turnId: activeTurnId(store.position()) },
+        nextRunId(store.view().projection),
+      ),
+      validateHarnessModelMessages(withClientContext(prompt)),
+    );
+  } catch (error) {
+    throwIfSessionStreamDead(error);
+    throw new RunBoundaryError(error);
+  }
+}
+
+async function startRun(
+  store: SessionStore,
+  prompt: Prompt,
+  attempt: number,
+  modelId: string,
+): Promise<void> {
+  const existingRunId = store.position().runId;
+  try {
+    if (existingRunId === undefined) {
+      const runId = nextRunId(store.view().projection);
+      await store.apply(
+        requestAndStartRunFact(
+          { turnId: activeTurnId(store.position()) },
+          { attempt, modelId, runId },
+        ),
+        validateHarnessModelMessages(withClientContext(prompt)),
+      );
+      return;
+    }
+    await store.apply(startRunFact({ attempt, modelId, runId: existingRunId }));
+  } catch (error) {
+    throwIfSessionStreamDead(error);
+    throw new RunBoundaryError(error);
+  }
 }
