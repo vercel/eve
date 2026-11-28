@@ -43,11 +43,13 @@ jobs:
     needs: plan
     if: needs.plan.outputs.trials != '[]'
     name: ${{ matrix.dataset }} / ${{ matrix.task }}
-    runs-on: vercel-sandbox-ubuntu-24.04-x64-8cpu-16gb
+    runs-on:
+      group: vercel-sandbox-public
+      labels: vercel-sandbox-ubuntu-24.04-x64-4cpu-8gb
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 4
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.trials) }}
     steps:

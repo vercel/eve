@@ -18,7 +18,9 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: vercel-sandbox-ubuntu-24.04-x64-8cpu-16gb
+    runs-on:
+      group: vercel-sandbox-public
+      labels: vercel-sandbox-ubuntu-24.04-x64-16cpu-32gb
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
