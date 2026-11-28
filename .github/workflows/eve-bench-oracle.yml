@@ -1,0 +1,75 @@
+name: eve-bench Dataset Oracle
+# Before any paid run of a new or changed dataset, every task's reference solution must resolve
+# under the unchanged grader. One job per task keeps each task image on its own runner and disk.
+on:
+  pull_request:
+    paths:
+      - "apps/eve-bench/datasets/**"
+      - "apps/eve-bench/release/verifiers/**"
+      - "apps/eve-bench/release/dataset-oracle.mjs"
+      - ".github/workflows/eve-bench-oracle.yml"
+  workflow_dispatch:
+    inputs:
+      dataset:
+        description: Dataset whose reference solutions to run
+        required: true
+permissions:
+  contents: read
+jobs:
+  plan:
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      trials: ${{ steps.plan.outputs.trials }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+      - id: plan
+        name: Plan the affected tasks
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          DATASET: ${{ inputs.dataset }}
+        run: node apps/eve-bench/release/dataset-oracle.mjs >> "$GITHUB_OUTPUT"
+
+  oracle:
+    needs: plan
+    if: needs.plan.outputs.trials != '[]'
+    name: ${{ matrix.dataset }} / ${{ matrix.task }}
+    runs-on: vercel-sandbox-ubuntu-24.04-x64-8cpu-16gb
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.trials) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+      - name: Install eve-bench dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @eve-internal/eve-bench...
+      - name: Run the reference solution
+        env:
+          DATASET: ${{ matrix.dataset }}
+          TASK: ${{ matrix.task }}
+        run: node apps/eve-bench/src/surfaces/cli.ts jobs start --harness oracle --dataset "$DATASET" --task "$TASK" --wait --job oracle
+      - name: Require the reference solution to resolve
+        run: node --input-type=module -e 'const { summary } = JSON.parse(await (await import("node:fs/promises")).readFile("apps/eve-bench/.generated/jobs/oracle/result.json", "utf8")); if (summary.resolved !== summary.attempts) { console.error(`Oracle resolved ${summary.resolved}/${summary.attempts} attempts`); process.exit(1); }'
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: oracle-${{ matrix.dataset }}-${{ matrix.task }}
+          path: apps/eve-bench/.generated/jobs/oracle/
+          if-no-files-found: warn

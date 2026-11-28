@@ -1,0 +1,49 @@
+# eve-bench supplies the main service image, command, volumes, and resource limits.
+services:
+  main:
+    depends_on:
+      gateway:
+        condition: service_healthy
+      probe-mcp:
+        condition: service_healthy
+
+  # Every harness reaches it under AI Gateway's real host name.
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    networks:
+      default:
+        aliases:
+          - ai-gateway.vercel.sh
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const s=require('node:net').connect(443,'127.0.0.1',()=>s.end());s.on('error',()=>process.exit(1))",
+        ]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+
+  # The MCP probe's task server (gateway/mcp.mjs); the plain probe declares no MCP servers.
+  probe-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    command: ["node", "/gateway/mcp.mjs"]
+    environment:
+      CALL_LOG: /logs/calls.jsonl
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const s=require('node:net').connect(8000,'127.0.0.1',()=>s.end());s.on('error',()=>process.exit(1))",
+        ]
+      interval: 1s
+      timeout: 5s
+      retries: 30

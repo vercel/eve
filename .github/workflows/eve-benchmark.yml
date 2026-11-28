@@ -111,24 +111,20 @@ jobs:
       contents: read
       actions: read
       pull-requests: write
-    # Trials run in waves of up to 16 sandboxes; each trial can take up to its
-    # dataset's agent timeout (20 minutes on deepswe-lean) plus preparation and
-    # verification.
-    timeout-minutes: 120
+    # Trials run in interleaved waves behind a shared sandbox pool; each trial can take up to
+    # its dataset's agent timeout (20 minutes on deepswe-lean@v2, 35 x 3 = 105 trials/harness)
+    # plus preparation and verification.
+    timeout-minutes: 180
     steps:
-      # vercel/eve is public and eve-bench is private; GitHub never lets a public
-      # repository `uses:` a private action, so fetch main with a read-only deploy
-      # key and run it locally. The action records the resolved runner SHA.
-      - name: Checkout eve-bench main
+      # Same-repo PRs test the branch's apps/eve-bench; issue_comment/main runs execute the
+      # trusted base commit's runner.
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: vercel-labs/eve-bench
-          ref: main
-          ssh-key: ${{ secrets.EVE_BENCH_SSH_KEY }}
-          path: .eve-bench-action
+          ref: ${{ github.event_name == 'pull_request' && needs.request.outputs.sha || github.sha }}
           persist-credentials: false
       - name: Run selected harnesses
-        uses: ./.eve-bench-action
+        uses: ./apps/eve-bench
         with:
           harness: ${{ needs.request.outputs.harness }}
           # Only eve reads the agent source; eve-bench rejects these inputs

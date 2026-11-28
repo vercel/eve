@@ -1,0 +1,35 @@
+{
+  "name": "@eve-internal/eve-bench",
+  "version": "0.0.0",
+  "private": true,
+  "bin": {
+    "eve-bench": "bin/eve-bench.mjs"
+  },
+  "type": "module",
+  "scripts": {
+    "bench": "node src/surfaces/cli.ts",
+    "test": "node --test src/core/*.test.ts src/harnesses/*.test.ts src/harnesses/eve/*.test.ts src/harnesses/opencode/*.test.ts src/harnesses/pi/*.test.ts src/execution/*.test.ts src/surfaces/*.test.ts src/app.test.ts src/options.test.ts src/harness-comparison.integration.test.ts",
+    "test:release": "node --test release/*.test.mjs",
+    "test:unit": "pnpm run test && pnpm run test:release",
+    "test:stress": "node --test test/stress/*.test.ts",
+    "test:harnesses": "node --test test/harnesses/*.test.ts",
+    "test:d0-contracts": "node --test test/datasets/d0-http-contracts.test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@vercel/blob": "2.9.0",
+    "@vercel/sandbox": "catalog:",
+    "capable-kit": "0.0.1-alpha.8",
+    "log-update": "6.1.0",
+    "smol-toml": "1.9.1",
+    "tar": "7.5.23",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

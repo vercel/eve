@@ -1,0 +1,93 @@
+name: eve-bench Runner Checks
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/eve-bench/**"
+      - ".github/workflows/eve-bench-check.yml"
+  pull_request:
+    paths:
+      - "apps/eve-bench/**"
+      - ".github/workflows/eve-bench-check.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  runner:
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: vercel-sandbox-ubuntu-24.04-x64-8cpu-16gb
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+      - name: Install eve-bench dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @eve-internal/eve-bench...
+      - name: Install latest eve (main) for compatibility checks
+        run: |
+          npm install --prefix "$RUNNER_TEMP/eve-release" --no-save --ignore-scripts --no-audit --no-fund https://pkg.eve.dev/main/eve.tgz zod@4.6.7
+          node -p "require(process.env.RUNNER_TEMP + '/eve-release/node_modules/eve/package.json').version"
+      - name: Test runner core
+        env:
+          EVE_TEST_EVE_DIR: ${{ runner.temp }}/eve-release/node_modules/eve
+        run: pnpm --filter @eve-internal/eve-bench run typecheck && pnpm --filter @eve-internal/eve-bench run test
+      - name: Test Docker-backed runner scenarios
+        run: pnpm --filter @eve-internal/eve-bench run test:stress
+      - name: Run every CLI harness against a scripted gateway
+        run: pnpm --filter @eve-internal/eve-bench run test:harnesses
+      - name: Run oracle smoke cohort
+        run: node apps/eve-bench/src/surfaces/cli.ts jobs start --harness oracle --cohort smoke --concurrency 5 --wait --job ci-oracle-smoke
+      - name: Require every oracle attempt to resolve
+        run: node --input-type=module -e 'const { summary } = JSON.parse(await (await import("node:fs/promises")).readFile("apps/eve-bench/.generated/jobs/ci-oracle-smoke/result.json", "utf8")); if (summary.resolved !== summary.attempts) { console.error(`Oracle smoke resolved ${summary.resolved}/${summary.attempts} attempts`); process.exit(1); }'
+      # The smoke cohort grades in the agent's container; this task exercises a separate
+      # verifier, a collect hook, artifacts, and reward.json.
+      - name: Run a separate-verifier oracle task
+        run: node apps/eve-bench/src/surfaces/cli.ts jobs start --harness oracle --dataset deepswe-lean --task cliffy-config-file-parsing --wait --job ci-oracle-separate
+      - name: Require the separate-verifier oracle task to resolve
+        run: node --input-type=module -e 'const { summary } = JSON.parse(await (await import("node:fs/promises")).readFile("apps/eve-bench/.generated/jobs/ci-oracle-separate/result.json", "utf8")); if (summary.resolved !== summary.attempts) { console.error(`Separate-verifier oracle resolved ${summary.resolved}/${summary.attempts} attempts`); process.exit(1); }'
+      - name: Generate JUnit report
+        if: always()
+        run: node apps/eve-bench/src/surfaces/cli.ts jobs report ci-oracle-smoke --format junit > apps/eve-bench/junit.xml
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: runner-oracle-smoke
+          path: |
+            apps/eve-bench/.generated/jobs/ci-oracle-smoke/
+            apps/eve-bench/.generated/jobs/ci-oracle-separate/
+            apps/eve-bench/junit.xml
+          if-no-files-found: warn
+
+  dataset-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          version: "0.11.18"
+          python-version: "3.13"
+      - name: Install eve-bench dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @eve-internal/eve-bench...
+      - name: Test runner datasets and release report format
+        run: pnpm --filter @eve-internal/eve-bench run test:release
+      - name: Install pinned fixture server dependencies
+        run: npm ci --prefix apps/eve-bench/datasets/data-o11n/customer-health-dossier/environment/mcp-server --ignore-scripts --no-audit --no-fund
+      - name: Exercise reference solutions and query contracts through HTTP
+        run: pnpm --filter @eve-internal/eve-bench run test:d0-contracts
+      - name: Test cancellation verifier readiness and rejection of broken implementations
+        working-directory: apps/eve-bench
+        run: uv run --no-project --python 3.13 python -m unittest release/verifier_test.py -v

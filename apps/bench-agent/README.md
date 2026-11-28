@@ -1,6 +1,6 @@
 # eve benchmark app
 
-Stock `eve` application benchmarked by [eve-bench](https://github.com/vercel-labs/eve-bench#readme) on the SWE-lean and DeepSWE-lean datasets. It uses stock `HostSandbox` (`eve/sandbox/host`), production HTTP Basic authentication (`verifyHttpBasic`), dynamic task MCP connections (`EVE_BENCH_MCP_SERVERS`), lifecycle observability capture (`EVE_BENCH_O11Y_PATH`), and disabled web tools without additional extensions.
+Stock `eve` application benchmarked by [eve-bench](../eve-bench/README.md) on the SWE-lean and DeepSWE-lean datasets. It uses stock `HostSandbox` (`eve/sandbox/host`), production HTTP Basic authentication (`verifyHttpBasic`), dynamic task MCP connections (`EVE_BENCH_MCP_SERVERS`), lifecycle observability capture (`EVE_BENCH_O11Y_PATH`), and disabled web tools without additional extensions.
 
 ## In CI
 
@@ -31,10 +31,10 @@ Comment `/benchmark [<dataset>] [model=<family>] [<harness>[,<harness>...]]` to 
 
 ## Locally
 
-With [eve-bench](https://github.com/vercel-labs/eve-bench#readme) linked (`npm link` in its checkout), commit and push this checkout, then run:
+Commit and push this checkout, then run from the repository root:
 
 ```sh
-eve-bench -a eve --agent-dir apps/bench-agent --model openai/gpt-6.2-sol --reasoning low \
+pnpm --filter @eve-internal/eve-bench bench -a eve --agent-dir apps/bench-agent --model openai/gpt-6.2-sol --reasoning low \
   --scope <vercel-team> --execution vercel-sandbox
 ```
 
