@@ -112,7 +112,7 @@ jobs:
       actions: read
       pull-requests: write
     # Trials run in interleaved waves behind a shared sandbox pool; each trial can take up to
-    # its dataset's agent timeout (20 minutes on deepswe-lean@v2, 36 x 3 = 108 trials/harness)
+    # its dataset's agent timeout (20 minutes on deepswe-lean@v2, 35 x 3 = 105 trials/harness)
     # plus preparation and verification.
     timeout-minutes: 180
     steps:
