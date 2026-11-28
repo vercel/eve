@@ -1486,6 +1486,8 @@ function resolveCatalogManifest(rawManifest: string, workspaceYaml: string): str
   return `${JSON.stringify(standalone, null, 2)}\n`;
 }
 
+const deployOverlayInFlight = new Map<string, Promise<Record<string, string> | undefined>>();
+
 /**
  * Generates pruned, lockfile-pinned production manifests (`package.json`, `pnpm-lock.yaml`,
  * `pnpm-workspace.yaml`) via `pnpm deploy --prod --ignore-scripts` so the Sandbox installs the
@@ -1495,27 +1497,45 @@ async function deployWorkspaceOverlay(
   workspaceRoot: string,
   packageName: string,
 ): Promise<Record<string, string> | undefined> {
-  const hasLockfile = await stat(join(workspaceRoot, "pnpm-lock.yaml")).then(
-    () => true,
-    () => false,
-  );
-  if (!hasLockfile) return undefined;
-  const stage = await mkdtemp(join(tmpdir(), "eve-bench-deploy-"));
-  try {
-    const outDir = join(stage, "out");
-    await commandCapture(
-      "pnpm",
-      ["deploy", "--filter", packageName, "--prod", "--ignore-scripts", outDir],
-      workspaceRoot,
+  const key = `${resolve(workspaceRoot)}\0${packageName}`;
+  const pending = deployOverlayInFlight.get(key);
+  if (pending) return pending;
+  const run = (async () => {
+    const hasLockfile = await stat(join(workspaceRoot, "pnpm-lock.yaml")).then(
+      () => true,
+      () => false,
     );
-    const files: Record<string, string> = {};
-    for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]) {
-      const content = await readFile(join(outDir, name), "utf8").catch(() => undefined);
-      if (content !== undefined) files[name] = content;
+    if (!hasLockfile) return undefined;
+    const stage = await mkdtemp(join(tmpdir(), "eve-bench-deploy-"));
+    try {
+      const outDir = join(stage, "out");
+      const deployArgs = ["deploy", "--filter", packageName, "--prod", "--ignore-scripts", outDir];
+      try {
+        await commandCapture("pnpm", deployArgs, workspaceRoot);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
+        const pnpmSpec = await readPnpmSpec(workspaceRoot);
+        await commandCapture(
+          "npm",
+          ["exec", "--yes", "--", pnpmSpec, ...deployArgs],
+          workspaceRoot,
+        );
+      }
+      const files: Record<string, string> = {};
+      for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]) {
+        const content = await readFile(join(outDir, name), "utf8").catch(() => undefined);
+        if (content !== undefined) files[name] = content;
+      }
+      return files["package.json"] && files["pnpm-lock.yaml"] ? files : undefined;
+    } finally {
+      await rm(stage, { recursive: true, force: true });
     }
-    return files["package.json"] && files["pnpm-lock.yaml"] ? files : undefined;
+  })();
+  deployOverlayInFlight.set(key, run);
+  try {
+    return await run;
   } finally {
-    await rm(stage, { recursive: true, force: true });
+    deployOverlayInFlight.delete(key);
   }
 }
 
