@@ -1486,6 +1486,24 @@ function resolveCatalogManifest(rawManifest: string, workspaceYaml: string): str
   return `${JSON.stringify(standalone, null, 2)}\n`;
 }
 
+function extractWorkspacePolicyBlocks(workspaceYaml: string): string {
+  const blocks: string[] = [];
+  const lines = workspaceYaml.split(/\r?\n/u);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/^minimumReleaseAge:\s/u.test(line)) {
+      blocks.push(line);
+    } else if (/^minimumReleaseAgeExclude:\s*(?:#.*)?$/u.test(line)) {
+      blocks.push(line);
+      while (i + 1 < lines.length && (/^\s/u.test(lines[i + 1]!) || lines[i + 1]!.trim() === "")) {
+        i++;
+        if (lines[i]!.trim() !== "") blocks.push(lines[i]!);
+      }
+    }
+  }
+  return blocks.length > 0 ? `${blocks.join("\n")}\n` : "";
+}
+
 const deployOverlayInFlight = new Map<string, Promise<Record<string, string> | undefined>>();
 
 /**
@@ -1506,6 +1524,11 @@ async function deployWorkspaceOverlay(
       () => false,
     );
     if (!hasLockfile) return undefined;
+    const rootWorkspaceYaml = await readFile(
+      join(workspaceRoot, "pnpm-workspace.yaml"),
+      "utf8",
+    ).catch(() => "");
+    const policyBlocks = extractWorkspacePolicyBlocks(rootWorkspaceYaml);
     const stage = await mkdtemp(join(tmpdir(), "eve-bench-deploy-"));
     try {
       const outDir = join(stage, "out");
@@ -1525,6 +1548,12 @@ async function deployWorkspaceOverlay(
       for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]) {
         const content = await readFile(join(outDir, name), "utf8").catch(() => undefined);
         if (content !== undefined) files[name] = content;
+      }
+      if (files["pnpm-workspace.yaml"] && policyBlocks) {
+        const base = files["pnpm-workspace.yaml"].endsWith("\n")
+          ? files["pnpm-workspace.yaml"]
+          : `${files["pnpm-workspace.yaml"]}\n`;
+        files["pnpm-workspace.yaml"] = `${base}${policyBlocks}`;
       }
       return files["package.json"] && files["pnpm-lock.yaml"] ? files : undefined;
     } finally {
