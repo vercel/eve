@@ -111,10 +111,10 @@ jobs:
       contents: read
       actions: read
       pull-requests: write
-    # Trials run in waves of up to 16 sandboxes; each trial can take up to its
-    # dataset's agent timeout (20 minutes on deepswe-lean) plus preparation and
-    # verification.
-    timeout-minutes: 120
+    # Trials run in interleaved waves behind a shared sandbox pool; each trial can take up to
+    # its dataset's agent timeout (20 minutes on deepswe-lean@v2, 36 x 3 = 108 trials/harness)
+    # plus preparation and verification.
+    timeout-minutes: 180
     steps:
       # vercel/eve is public and eve-bench is private; GitHub never lets a public
       # repository `uses:` a private action, so fetch main with a read-only deploy

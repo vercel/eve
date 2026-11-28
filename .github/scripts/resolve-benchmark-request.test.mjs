@@ -15,7 +15,7 @@ import {
 const models = { anthropic: "anthropic/claude-sonnet-5.5", openai: "openai/gpt-6.2-sol" };
 const anthropic = { family: "anthropic", model: models.anthropic };
 const openai = { family: "openai", model: models.openai };
-const sweLean = { dataset: "swe-lean", reasoning: "low", attempts: "5" };
+const sweLean = { dataset: "swe-lean", reasoning: "low", attempts: "3" };
 const deepsweLean = { dataset: "deepswe-lean", reasoning: "high", attempts: "3" };
 const defaults = {
   harness: "eve,opencode,pi,fx",
