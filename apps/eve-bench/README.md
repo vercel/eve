@@ -54,8 +54,8 @@ After the turn settles, `runner.mjs` calls `POST /eve/v1/session/:id/end` before
 Each job writes `result.json` and per-trial logs (`agent.log`, `verifier.log`, and `agent/{events.ndjson,observability.ndjson,result.json,server.log}`) under `.generated/jobs/<job>/` (or `trials/` in CI artifacts).
 
 ```sh
-eve-bench trials logs https://github.com/vercel/eve/actions/runs/<id>
-eve-bench trials logs https://github.com/vercel/eve/actions/runs/<id> --harness eve --task <task>
+pnpm --filter @eve-internal/eve-bench bench trials logs https://github.com/vercel/eve/actions/runs/<id>
+pnpm --filter @eve-internal/eve-bench bench trials logs https://github.com/vercel/eve/actions/runs/<id> --harness eve --task <task>
 ```
 
 ## GitHub Action (`action.yml`)

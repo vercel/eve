@@ -40,6 +40,8 @@ interface SandboxHandle {
     /** With "utf8" the SDK returns text; without an encoding it returns the raw bytes. */
     readFile(path: string, encoding?: "utf8"): Promise<string | Uint8Array>;
   };
+  /** Optional streaming reader that lets callers enforce a byte cap before buffering the full file. */
+  readFileStream?(path: string): Promise<AsyncIterable<Uint8Array | string> | null>;
   snapshot(options?: { readonly expiration?: number }): Promise<SnapshotHandle>;
   runCommand(params: {
     readonly cmd: string;
@@ -49,7 +51,10 @@ interface SandboxHandle {
     readonly sudo?: boolean;
     readonly detached?: boolean;
     readonly timeoutMs?: number;
-  }): Promise<SandboxCommand | { readonly exitCode: number; stderr(): Promise<string> }>;
+  }): Promise<
+    | SandboxCommand
+    | { readonly exitCode: number; stderr(): Promise<string>; stdout?(): Promise<string> }
+  >;
   delete(options?: { readonly deleteOrphanSnapshots?: boolean }): Promise<void>;
   /** Replaces the sandbox tags (SDK `Sandbox.update({ tags })`); needed only to keep a template. */
   update?(params: { readonly tags: Record<string, string> }): Promise<void>;
@@ -171,6 +176,8 @@ interface SandboxJob {
 
 type TrialDiagnostics = NonNullable<JobResult["trials"][number]["diagnostics"]>;
 const MAX_TRIAL_ARCHIVE_BYTES = 64 * 1024 * 1024;
+const MAX_CONCURRENT_ARCHIVE_DOWNLOADS = 2;
+const DEFAULT_PNPM_SPEC = "pnpm@12.21.0";
 const TRIAL_ARCHIVE_PATH = "/tmp/eve-bench-trial.tgz";
 /** Verbatim stderr of a crashed worker, written next to agent.log inside the trial directory. */
 export const WORKER_STDERR_FILE = "worker-stderr.log";
@@ -307,6 +314,8 @@ export class VercelSandboxJobBackend implements JobBackend {
   readonly #slotLimit?: number;
   #activeSlots = 0;
   readonly #slotWaiters: (() => void)[] = [];
+  #activeArchiveDownloads = 0;
+  readonly #archiveDownloadWaiters: (() => void)[] = [];
   readonly #reattachDelayMs: number;
   readonly #rateLimitRetryDelayMs: number;
   readonly #env: Record<string, string | undefined>;
@@ -889,14 +898,12 @@ export class VercelSandboxJobBackend implements JobBackend {
       phase = "install runner dependencies";
       entry.phase = phase;
       entry.phaseStartedAt = new Date().toISOString();
-      const useNpmCi = this.#runnerArchive
-        ? await hasRunnerLockfile(this.#runnerArchive.checkout)
-        : true;
+      const installArgs = this.#runnerArchive
+        ? await runnerDependencyInstallArgs(this.#runnerArchive.checkout)
+        : ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
       await runChecked(sandbox, {
         cmd: "npm",
-        args: useNpmCi
-          ? ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
-          : ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+        args: installArgs,
         cwd,
         timeoutMs: Math.min(this.#timeoutMs, 10 * 60 * 1000),
       });
@@ -1206,6 +1213,23 @@ export class VercelSandboxJobBackend implements JobBackend {
     }
   }
 
+  async #withArchiveDownloadSlot<T>(run: () => Promise<T>): Promise<T> {
+    if (this.#activeArchiveDownloads >= MAX_CONCURRENT_ARCHIVE_DOWNLOADS) {
+      await new Promise<void>((resolveWait) => {
+        this.#archiveDownloadWaiters.push(resolveWait);
+      });
+    } else {
+      this.#activeArchiveDownloads++;
+    }
+    try {
+      return await run();
+    } finally {
+      const next = this.#archiveDownloadWaiters.shift();
+      if (next) next();
+      else this.#activeArchiveDownloads = Math.max(0, this.#activeArchiveDownloads - 1);
+    }
+  }
+
   async #archiveTrial(
     sandbox: SandboxHandle,
     entry: SandboxJob,
@@ -1220,19 +1244,46 @@ export class VercelSandboxJobBackend implements JobBackend {
         args: ["-czf", TRIAL_ARCHIVE_PATH, "-C", jobDir, trial.task],
         timeoutMs: 120_000,
       });
-      const read = await sandbox.fs.readFile(TRIAL_ARCHIVE_PATH);
-      const archive = typeof read === "string" ? Buffer.from(read, "binary") : read;
-      if (archive.byteLength > MAX_TRIAL_ARCHIVE_BYTES) {
-        return {
-          archived: false,
-          note: `trial archive skipped: ${archive.byteLength} bytes exceeds the ${MAX_TRIAL_ARCHIVE_BYTES}-byte limit`,
-        };
+      // Check compressed archive size inside the sandbox before transferring bytes to the controller.
+      const sizeCheck = await sandbox.runCommand({
+        cmd: "wc",
+        args: ["-c", TRIAL_ARCHIVE_PATH],
+        timeoutMs: 10_000,
+      });
+      if (
+        sizeCheck.exitCode === 0 &&
+        "stdout" in sizeCheck &&
+        typeof sizeCheck.stdout === "function"
+      ) {
+        const remoteSize = Number.parseInt(
+          (await sizeCheck.stdout()).trim().split(/\s+/u)[0] ?? "",
+          10,
+        );
+        if (Number.isSafeInteger(remoteSize) && remoteSize > MAX_TRIAL_ARCHIVE_BYTES) {
+          return {
+            archived: false,
+            note: `trial archive skipped: ${remoteSize} bytes exceeds the ${MAX_TRIAL_ARCHIVE_BYTES}-byte limit`,
+          };
+        }
       }
-      const outcome = await sink(
-        { harness: entry.harness, task: trial.task, attempt: trial.attempt },
-        archive,
-      );
-      return outcome ?? { archived: true };
+      return await this.#withArchiveDownloadSlot(async () => {
+        const archive = await readSandboxArchiveBounded(
+          sandbox,
+          TRIAL_ARCHIVE_PATH,
+          MAX_TRIAL_ARCHIVE_BYTES,
+        );
+        if (archive.oversized !== undefined) {
+          return {
+            archived: false,
+            note: `trial archive skipped: ${archive.oversized} bytes exceeds the ${MAX_TRIAL_ARCHIVE_BYTES}-byte limit`,
+          };
+        }
+        const outcome = await sink(
+          { harness: entry.harness, task: trial.task, attempt: trial.attempt },
+          archive.bytes,
+        );
+        return outcome ?? { archived: true };
+      });
     } catch (error) {
       return {
         archived: false,
@@ -1298,11 +1349,97 @@ function datasetIdentity(request: StartJobRequest): JobResult["dataset"] {
   };
 }
 
-async function hasRunnerLockfile(checkout: string): Promise<boolean> {
-  return stat(join(resolve(checkout), "package-lock.json")).then(
+async function readSandboxArchiveBounded(
+  sandbox: SandboxHandle,
+  path: string,
+  maxBytes: number,
+): Promise<
+  { readonly bytes: Uint8Array; readonly oversized?: undefined } | { readonly oversized: number }
+> {
+  if (sandbox.readFileStream) {
+    const stream = await sandbox.readFileStream(path);
+    if (!stream) throw new Error(`sandbox archive ${path} is missing`);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const raw of stream) {
+      const chunk = Buffer.isBuffer(raw)
+        ? raw
+        : typeof raw === "string"
+          ? Buffer.from(raw, "binary")
+          : Buffer.from(raw);
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        return { oversized: total };
+      }
+      chunks.push(chunk);
+    }
+    return { bytes: Buffer.concat(chunks) };
+  }
+  const read = await sandbox.fs.readFile(path);
+  const archive = typeof read === "string" ? Buffer.from(read, "binary") : read;
+  if (archive.byteLength > maxBytes) return { oversized: archive.byteLength };
+  return { bytes: archive };
+}
+
+async function findWorkspaceRoot(startDir: string): Promise<string | undefined> {
+  let current = resolve(startDir);
+  for (;;) {
+    const hasWorkspace = await stat(join(current, "pnpm-workspace.yaml")).then(
+      () => true,
+      () => false,
+    );
+    if (hasWorkspace) return current;
+    const parent = dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
+async function readPnpmSpec(workspaceRoot: string): Promise<string> {
+  const raw = await readFile(join(workspaceRoot, "package.json"), "utf8").catch(() => undefined);
+  if (!raw) return DEFAULT_PNPM_SPEC;
+  try {
+    const parsed = JSON.parse(raw) as { packageManager?: unknown };
+    if (
+      typeof parsed.packageManager === "string" &&
+      /^pnpm@\d+\.\d+\.\d+/u.test(parsed.packageManager)
+    ) {
+      return parsed.packageManager.split("+")[0]!;
+    }
+  } catch {
+    // Fall back to default pnpm version.
+  }
+  return DEFAULT_PNPM_SPEC;
+}
+
+async function runnerDependencyInstallArgs(checkout: string): Promise<string[]> {
+  const cwd = resolve(checkout);
+  const hasNpmLock = await stat(join(cwd, "package-lock.json")).then(
     () => true,
     () => false,
   );
+  if (hasNpmLock) return ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
+  const workspaceRoot = await findWorkspaceRoot(cwd);
+  if (workspaceRoot) {
+    const hasPnpmLock = await stat(join(workspaceRoot, "pnpm-lock.yaml")).then(
+      () => true,
+      () => false,
+    );
+    if (hasPnpmLock) {
+      const pnpmSpec = await readPnpmSpec(workspaceRoot);
+      return [
+        "exec",
+        "--yes",
+        "--",
+        pnpmSpec,
+        "install",
+        "--frozen-lockfile",
+        "--prod",
+        "--ignore-scripts",
+      ];
+    }
+  }
+  return ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"];
 }
 
 function parseWorkspaceCatalog(yaml: string): Record<string, string> {
@@ -1349,19 +1486,43 @@ function resolveCatalogManifest(rawManifest: string, workspaceYaml: string): str
   return `${JSON.stringify(standalone, null, 2)}\n`;
 }
 
-async function findWorkspaceYaml(startDir: string): Promise<string | undefined> {
-  let current = resolve(startDir);
-  for (;;) {
-    const candidate = join(current, "pnpm-workspace.yaml");
-    const content = await readFile(candidate, "utf8").catch(() => undefined);
-    if (content !== undefined) return content;
-    const parent = dirname(current);
-    if (parent === current) return undefined;
-    current = parent;
+/**
+ * Generates pruned, lockfile-pinned production manifests (`package.json`, `pnpm-lock.yaml`,
+ * `pnpm-workspace.yaml`) via `pnpm deploy --prod --ignore-scripts` so the Sandbox installs the
+ * exact transitive dependency graph and workspace security policies (`overrides`, `minimumReleaseAge`).
+ */
+async function deployWorkspaceOverlay(
+  workspaceRoot: string,
+  packageName: string,
+): Promise<Record<string, string> | undefined> {
+  const hasLockfile = await stat(join(workspaceRoot, "pnpm-lock.yaml")).then(
+    () => true,
+    () => false,
+  );
+  if (!hasLockfile) return undefined;
+  const stage = await mkdtemp(join(tmpdir(), "eve-bench-deploy-"));
+  try {
+    const outDir = join(stage, "out");
+    await commandCapture(
+      "pnpm",
+      ["deploy", "--filter", packageName, "--prod", "--ignore-scripts", outDir],
+      workspaceRoot,
+    );
+    const files: Record<string, string> = {};
+    for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]) {
+      const content = await readFile(join(outDir, name), "utf8").catch(() => undefined);
+      if (content !== undefined) files[name] = content;
+    }
+    return files["package.json"] && files["pnpm-lock.yaml"] ? files : undefined;
+  } finally {
+    await rm(stage, { recursive: true, force: true });
   }
 }
 
-async function archiveWithManifestOverlay(archive: Buffer, manifest: string): Promise<Buffer> {
+async function archiveWithFilesOverlay(
+  archive: Buffer,
+  overlay: Readonly<Record<string, string>>,
+): Promise<Buffer> {
   const stage = await mkdtemp(join(tmpdir(), "eve-bench-archive-"));
   try {
     const archiveFile = join(stage, "source.tar.gz");
@@ -1369,7 +1530,9 @@ async function archiveWithManifestOverlay(archive: Buffer, manifest: string): Pr
     await writeFile(archiveFile, archive);
     await commandCapture("mkdir", ["-p", extractDir], stage);
     await tar.extract({ file: archiveFile, cwd: extractDir });
-    await writeFile(join(extractDir, "package.json"), manifest, "utf8");
+    for (const [name, content] of Object.entries(overlay)) {
+      await writeFile(join(extractDir, name), content, "utf8");
+    }
     const entries = (await readdir(extractDir)).sort();
     const chunks: Buffer[] = [];
     const stream = tar.create(
@@ -1382,6 +1545,15 @@ async function archiveWithManifestOverlay(archive: Buffer, manifest: string): Pr
     return gzipSync(Buffer.concat(chunks));
   } finally {
     await rm(stage, { recursive: true, force: true });
+  }
+}
+
+function packageNameFromManifest(rawManifest: string): string | undefined {
+  try {
+    const parsed = JSON.parse(rawManifest) as { name?: unknown };
+    return typeof parsed.name === "string" && parsed.name.length > 0 ? parsed.name : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -1425,9 +1597,16 @@ export async function createRunnerArchive(
       );
     }
     const rawManifest = await readFile(join(cwd, "package.json"), "utf8");
-    const workspaceYaml = await findWorkspaceYaml(cwd);
+    const workspaceRoot = await findWorkspaceRoot(cwd);
+    if (!workspaceRoot) return archive;
+    const pkgName = packageNameFromManifest(rawManifest);
+    const deployed = pkgName ? await deployWorkspaceOverlay(workspaceRoot, pkgName) : undefined;
+    if (deployed) return archiveWithFilesOverlay(archive, deployed);
+    const workspaceYaml = await readFile(join(workspaceRoot, "pnpm-workspace.yaml"), "utf8").catch(
+      () => undefined,
+    );
     const resolved = workspaceYaml ? resolveCatalogManifest(rawManifest, workspaceYaml) : undefined;
-    return resolved ? archiveWithManifestOverlay(archive, resolved) : archive;
+    return resolved ? archiveWithFilesOverlay(archive, { "package.json": resolved }) : archive;
   }
   const subpath = (await gitCapture(["rev-parse", "--show-prefix"], cwd))
     .toString("utf8")
@@ -1448,13 +1627,11 @@ export async function createRunnerArchive(
   if (resolvedRevision !== revision) {
     throw new Error(`runner revision resolved to ${resolvedRevision}, expected ${revision}`);
   }
-  if (requireHead) {
-    const head = (await gitCapture(["rev-parse", "HEAD"], gitRoot)).toString("utf8").trim();
-    if (head !== revision) {
-      throw new Error(
-        `action checkout HEAD ${head} differs from requested runner revision ${revision}`,
-      );
-    }
+  const head = (await gitCapture(["rev-parse", "HEAD"], gitRoot)).toString("utf8").trim();
+  if (requireHead && head !== revision) {
+    throw new Error(
+      `action checkout HEAD ${head} differs from requested runner revision ${revision}`,
+    );
   }
   let archive: Buffer;
   try {
@@ -1468,11 +1645,16 @@ export async function createRunnerArchive(
     .then((buf) => buf.toString("utf8"))
     .catch(() => undefined);
   if (!rawManifest) return archive;
+  if (head === revision) {
+    const pkgName = packageNameFromManifest(rawManifest);
+    const deployed = pkgName ? await deployWorkspaceOverlay(gitRoot, pkgName) : undefined;
+    if (deployed) return archiveWithFilesOverlay(archive, deployed);
+  }
   const workspaceYaml = await gitCapture(["show", `${revision}:pnpm-workspace.yaml`], gitRoot)
     .then((buf) => buf.toString("utf8"))
     .catch(() => undefined);
   const resolved = workspaceYaml ? resolveCatalogManifest(rawManifest, workspaceYaml) : undefined;
-  return resolved ? archiveWithManifestOverlay(archive, resolved) : archive;
+  return resolved ? archiveWithFilesOverlay(archive, { "package.json": resolved }) : archive;
 }
 
 async function gitCapture(args: readonly string[], cwd: string): Promise<Buffer> {
@@ -1512,6 +1694,7 @@ async function createVercelSandbox(input: CreateSandboxInput): Promise<SandboxHa
       readFile: (path, encoding) =>
         encoding ? created.fs.readFile(path, encoding) : created.fs.readFile(path),
     },
+    readFileStream: (path) => created.readFile({ path }),
     snapshot: (options) => created.snapshot(options),
     runCommand: (params) => created.runCommand(params),
     delete: (options) => created.delete(options),

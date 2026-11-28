@@ -137,3 +137,9 @@ test("poolJobResults combines trials with sequential attempt indices, deduplicat
     ],
   );
 });
+
+test("canPoolResults rejects runs with different execution attempt counts", () => {
+  const threeAttempts = makeResult("opencode", { job: "run-3", rewards: [1, 0, 1] });
+  const fiveAttempts = makeResult("opencode", { job: "run-5", rewards: [1, 0, 1, 0, 1] });
+  assert.equal(canPoolResults(threeAttempts, fiveAttempts), false);
+});

@@ -140,7 +140,7 @@ runs:
         INPUT_PUBLISH: ${{ inputs.publish }}
       run: |
         # Harness, agent source, and input combinations are validated by release/action-runner.mjs validateConfig.
-        [[ -n "$OUTPUT_DIR" && "$OUTPUT_DIR" != /* && ! "$OUTPUT_DIR" =~ (^|/)\.\.(/|$) ]] || { echo 'output must stay within the caller workspace'; exit 1; }
+        [[ -n "$OUTPUT_DIR" && "$OUTPUT_DIR" != /* && ! "$OUTPUT_DIR" =~ ^(\./)*\.?$ && ! "$OUTPUT_DIR" =~ (^|/)\.\.(/|$) ]] || { echo 'output must be a subdirectory within the caller workspace'; exit 1; }
         [[ "$INPUT_PUBLISH" == auto || "$INPUT_PUBLISH" == true || "$INPUT_PUBLISH" == false ]] || { echo 'publish must be auto, true, or false'; exit 1; }
     - name: Set up Node
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -158,8 +158,11 @@ runs:
           else
             npx --yes pnpm@12.21.0 --dir "$repo_root" install --frozen-lockfile --ignore-scripts --filter @eve-internal/eve-bench...
           fi
-        else
+        elif [ -f "$BENCHMARK_ACTION/package-lock.json" ]; then
           cd "$BENCHMARK_ACTION" && npm ci --ignore-scripts --no-audit --no-fund
+        else
+          echo "cannot install eve-bench: missing pnpm-workspace.yaml and package-lock.json" >&2
+          exit 1
         fi
     - name: Configure explicit Vercel token
       if: inputs.execution == 'vercel-sandbox' && inputs.vercel-token != ''

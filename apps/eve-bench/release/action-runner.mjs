@@ -1432,8 +1432,9 @@ export async function run(config, options = {}) {
   const actionRoot = resolve(options.actionRoot ?? moduleRoot);
   const workspace = resolve(options.workspace ?? env.GITHUB_WORKSPACE ?? process.cwd());
   const output = resolve(workspace, config.output);
-  if (relative(workspace, output).startsWith(".."))
-    throw new Error("output must stay within the caller workspace");
+  const outputRel = relative(workspace, output);
+  if (!outputRel || outputRel.startsWith("..") || isAbsolute(outputRel))
+    throw new Error("output must be a subdirectory within the caller workspace");
   const capabilities = options.store
     ? createApp(createDefinition(new LocalJobBackend(), options.store))
     : defaultApp;

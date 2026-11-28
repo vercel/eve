@@ -216,7 +216,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } = options;
   let { gatewayKey, vercelTeam, vercelProject, vercelToken, sourceToken } = options;
   const benchRoot = fileURLToPath(new URL("..", import.meta.url));
-  const agent = usesAgent && options.agentDir ? resolve(options.agentDir) : undefined;
+  const callerCwd = process.env.INIT_CWD ?? process.cwd();
+  const agent = usesAgent && options.agentDir ? resolve(callerCwd, options.agentDir) : undefined;
 
   if (usesAgent && !agent) problems.push("--agent-dir is required when running -a eve.");
   else if (agent && !existsSync(agent)) problems.push(`--agent-dir ${agent} does not exist.`);

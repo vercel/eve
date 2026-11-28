@@ -16,8 +16,8 @@ artifacts = []
 name = "terminal-bench/adaptive-rejection-sampler"
 keywords = ["applied-statistics", "simulation"]
 [[task.authors]]
-name = "jvpoulos"
-email = "poulos@berkeley.edu"
+name = "Fixture Author"
+email = "author@example.invalid"
 
 [agent]
 timeout_sec = 1.234

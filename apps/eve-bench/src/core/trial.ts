@@ -1,5 +1,16 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
@@ -47,6 +58,9 @@ const INSTALL_DIR = "/installed-agent";
 const LOGS_DIR = "/logs";
 const TESTS_DIR = "/tests";
 const DEFAULT_PULL_TIMEOUT_MS = 30 * 60 * 1000;
+const MAX_REWARD_BYTES = 64 * 1024;
+const MAX_FEEDBACK_BYTES = 256 * 1024;
+const MAX_DOWNLOADED_LOG_BYTES = 32 * 1024 * 1024;
 
 /** Trial phase names shown by live progress UIs; written to <dir>/phase for tailing. */
 export const TRIAL_PHASES = [
@@ -174,18 +188,25 @@ export async function runTrial(input: TrialInput): Promise<TrialResult> {
       verifier = await runVerifier(environment, input, workdir);
       if (!(await environment.download(`${LOGS_DIR}/verifier`, input.dir))) {
         containerLog.write(`[eve-bench] could not download ${LOGS_DIR}/verifier\n`);
+      } else {
+        await sanitizeDownloadedDir(
+          join(input.dir, "verifier"),
+          MAX_DOWNLOADED_LOG_BYTES,
+          containerLog,
+        );
       }
     }
     if (!(await environment.download(`${LOGS_DIR}/agent`, input.dir))) {
       containerLog.write(`[eve-bench] could not download ${LOGS_DIR}/agent\n`);
+    } else {
+      await sanitizeDownloadedDir(join(input.dir, "agent"), MAX_DOWNLOADED_LOG_BYTES, containerLog);
     }
     await phase("collecting results");
     reward = await readReward(join(input.dir, "verifier"));
-    feedback = await readFile(join(input.dir, "verifier", "feedback.txt"), "utf8").catch(
-      (error) => {
-        if (error.code === "ENOENT") return undefined;
-        throw error;
-      },
+    feedback = await readSafeRegularText(
+      join(input.dir, "verifier"),
+      "feedback.txt",
+      MAX_FEEDBACK_BYTES,
     );
     telemetry = await readAgentTelemetry(join(input.dir, "agent", "result.json"));
     // Each harness spells task MCP tools its own way; the task's server names map them to one name.
@@ -568,11 +589,94 @@ function skipped(): StepResult {
 }
 
 /**
+ * Strips symbolic links and special files from a container-downloaded directory and caps aggregate
+ * regular-file bytes so untrusted container output cannot escape onto the host or exhaust disk/memory.
+ */
+async function sanitizeDownloadedDir(
+  dir: string,
+  maxTotalBytes: number,
+  log: Writable,
+): Promise<void> {
+  const rootStat = await lstat(dir).catch(() => undefined);
+  if (!rootStat) return;
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    log.write(`[eve-bench] rejected non-directory downloaded output at ${dir}\n`);
+    return;
+  }
+  let totalBytes = 0;
+  const walk = async (current: string): Promise<void> => {
+    const entries = await readdir(current, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const target = join(current, entry.name);
+      const entryStat = await lstat(target).catch(() => undefined);
+      if (!entryStat) continue;
+      if (entryStat.isSymbolicLink() || (!entryStat.isFile() && !entryStat.isDirectory())) {
+        await unlink(target).catch(() =>
+          rm(target, { recursive: true, force: true }).catch(() => undefined),
+        );
+        log.write(`[eve-bench] stripped unsafe downloaded entry ${entry.name}\n`);
+        continue;
+      }
+      if (entryStat.isDirectory()) {
+        await walk(target);
+        continue;
+      }
+      if (totalBytes + entryStat.size > maxTotalBytes) {
+        await unlink(target).catch(() => undefined);
+        log.write(
+          `[eve-bench] stripped oversized downloaded file ${entry.name} (${entryStat.size} bytes)\n`,
+        );
+        continue;
+      }
+      totalBytes += entryStat.size;
+    }
+  };
+  await walk(dir);
+}
+
+/**
+ * Reads a regular file inside `dir` without following symlinks on either `dir` or `filename`,
+ * bounded to `maxBytes`. Returns `undefined` when missing, symlinked, special, or oversized.
+ */
+async function readSafeRegularText(
+  dir: string,
+  filename: string,
+  maxBytes: number,
+): Promise<string | undefined> {
+  const dirStat = await lstat(dir).catch(() => undefined);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined;
+  let file;
+  try {
+    file = await open(
+      join(dir, filename),
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+    const fileStat = await file.stat();
+    if (!fileStat.isFile() || fileStat.size > maxBytes) return undefined;
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const { bytesRead } = await file.read(buffer, size, buffer.length - size, null);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size > maxBytes) return undefined;
+    return buffer.subarray(0, size).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    await file?.close();
+  }
+}
+
+/**
  * The verifier's reward, as Harbor reads it: `reward.json` when present, else `reward.txt`.
  * A JSON object scores its `reward` key, or its only key; anything else records no reward.
  */
 export async function readReward(verifierDir: string): Promise<number | null> {
-  const json = await readFile(join(verifierDir, "reward.json"), "utf8").catch(() => undefined);
+  const json = await readSafeRegularText(verifierDir, "reward.json", MAX_REWARD_BYTES);
   if (json !== undefined) {
     let parsed: unknown;
     try {
@@ -590,10 +694,8 @@ export async function readReward(verifierDir: string): Promise<number | null> {
           : undefined;
     return typeof value === "number" && Number.isFinite(value) ? value : null;
   }
-  try {
-    const value = Number((await readFile(join(verifierDir, "reward.txt"), "utf8")).trim());
-    return Number.isFinite(value) ? value : null;
-  } catch {
-    return null;
-  }
+  const text = await readSafeRegularText(verifierDir, "reward.txt", MAX_REWARD_BYTES);
+  if (text === undefined) return null;
+  const value = Number(text.trim());
+  return Number.isFinite(value) ? value : null;
 }

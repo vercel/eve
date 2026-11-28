@@ -43,8 +43,8 @@ Pass several harnesses to compare them in one run, for example `-a eve,opencode,
 ## Investigating a failed trial
 
 ```sh
-eve-bench trials logs https://github.com/vercel/eve/actions/runs/<id>
-eve-bench trials logs https://github.com/vercel/eve/actions/runs/<id> --harness eve --task <task>
+pnpm --filter @eve-internal/eve-bench bench trials logs https://github.com/vercel/eve/actions/runs/<id>
+pnpm --filter @eve-internal/eve-bench bench trials logs https://github.com/vercel/eve/actions/runs/<id> --harness eve --task <task>
 ```
 
 Each model family uploads its own artifact named `<dataset>-<harnesses>-<family>` (for example `deepswe-lean-eve+opencode+pi-openai`). On runs covering both families, pass `--artifact <name>` so `eve-bench trials logs` reads only that family's trials.

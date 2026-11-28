@@ -113,6 +113,14 @@ test("the action validation script accepts only auto, true, or false for publish
       /publish must be auto, true, or false/u,
     );
   }
+  for (const badOutput of ["", ".", "./", "./.", "..", "../outside", "/tmp/outside"]) {
+    await assert.rejects(
+      promisify(execFile)("bash", ["-e", "-c", validation], {
+        env: { ...env, INPUT_PUBLISH: "auto", OUTPUT_DIR: badOutput },
+      }),
+      /output must be a subdirectory within the caller workspace/u,
+    );
+  }
 });
 
 test("the action generates and forwards an invocation execution ID", async () => {

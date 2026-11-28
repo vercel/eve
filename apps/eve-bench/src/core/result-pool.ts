@@ -44,7 +44,7 @@ export function canPoolResults(anchor: JobResult, candidate: JobResult): boolean
     if (!ap.modelVersion || !cp.modelVersion) return false;
     if (modelVersionKey(ap.modelVersion) !== modelVersionKey(cp.modelVersion)) return false;
   }
-  for (const key of ["nativeBuild", "topology", "snapshot", "vcpus"] as const) {
+  for (const key of ["attempts", "nativeBuild", "topology", "snapshot", "vcpus"] as const) {
     if (ap.execution[key] !== cp.execution[key]) return false;
   }
   if (!ap.harnessSettings || !cp.harnessSettings) return false;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,7 +12,7 @@ import { compareHarnesses, renderHarnessComparison } from "./harness-comparison.
 import { isEfficiencySample, isMeasured } from "./measurement.ts";
 import { summarize, type JobResult, type StepResult, type TrialResult } from "./result.ts";
 import { collectTrialMeasurement } from "./measurement.ts";
-import { runHarnessSetup } from "./trial.ts";
+import { readReward, runHarnessSetup } from "./trial.ts";
 
 const failed: StepResult = { status: "failed", exitCode: 1, durationMs: 100 };
 const failure = { type: "runner.error", message: "Provider rejected the model" };
@@ -473,4 +473,22 @@ test("existing collector errors are also redacted and bounded without changing t
   assert.ok(result.error!.startsWith("[REDACTED] "));
   assert.ok(!result.error!.includes("collector-secret"));
   assert.equal(Buffer.byteLength(result.error!), 2048);
+});
+
+test("readReward refuses symlinked files and symlinked verifier directories", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "eve-bench-reward-symlink-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hostFile = join(dir, "host-secret.txt");
+  await writeFile(hostFile, "1\n");
+  const verifierDir = join(dir, "verifier");
+  await mkdir(verifierDir);
+  await symlink(hostFile, join(verifierDir, "reward.txt"));
+  assert.equal(await readReward(verifierDir), null);
+
+  const realDir = join(dir, "real-verifier");
+  await mkdir(realDir);
+  await writeFile(join(realDir, "reward.txt"), "1\n");
+  const linkedDir = join(dir, "linked-verifier");
+  await symlink(realDir, linkedDir);
+  assert.equal(await readReward(linkedDir), null);
 });
