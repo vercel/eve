@@ -233,6 +233,82 @@ describe("compaction summary call", () => {
     ]);
   });
 
+  it("disables prompt caching and cache routing on standalone compaction calls", async () => {
+    const gatewayCalls: Array<Record<string, unknown> | undefined> = [];
+    const gatewayModel = new MockLanguageModelV3({
+      doStream: async ({ providerOptions }) => {
+        gatewayCalls.push(providerOptions as Record<string, unknown> | undefined);
+        return summaryStream();
+      },
+      modelId: "anthropic/claude-sonnet-5",
+      provider: "gateway",
+    });
+    const gatewayOptions = {
+      anthropic: { cacheControl: { type: "ephemeral", ttl: "1h" }, thinking: { type: "adaptive" } },
+      gateway: { cacheAnchorMessageIndex: 0, caching: "auto", order: ["anthropic"] },
+    };
+    const session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:compaction-cache-hygiene",
+      history: [
+        { content: "Please prepare the quarterly report.", kind: "user", role: "user" },
+        { content: "I started the report.", role: "assistant" },
+      ],
+      rootSessionId: "conv-compaction-hygiene",
+      sessionId: "compaction-cache-hygiene",
+    };
+
+    await createTestKernel({
+      agent: { model: { id: "anthropic/claude-sonnet-5", providerOptions: gatewayOptions } },
+      compactOnly: true,
+      resolveModel: async () => gatewayModel,
+      tools: new Map(),
+    })(session, {});
+
+    expect(gatewayCalls).toEqual([
+      {
+        anthropic: { thinking: { type: "adaptive" } },
+        gateway: {
+          order: ["anthropic"],
+          sessionAffinity: false,
+          sessionId: "conv-compaction-hygiene",
+        },
+      },
+    ]);
+    expect(gatewayOptions.gateway.caching).toBe("auto");
+
+    const openaiCalls: Array<Record<string, unknown> | undefined> = [];
+    const openaiModel = new MockLanguageModelV3({
+      doStream: async ({ providerOptions }) => {
+        openaiCalls.push(providerOptions as Record<string, unknown> | undefined);
+        return summaryStream();
+      },
+      modelId: "gpt-5.6",
+      provider: "openai.responses",
+    });
+
+    await createTestKernel({
+      agent: {
+        model: {
+          id: "gpt-5.6",
+          providerOptions: {
+            openai: {
+              promptCacheKey: "authored",
+              promptCacheOptions: { mode: "explicit", ttl: "30m" },
+              promptCacheRetention: "24h",
+              store: false,
+            },
+          },
+        },
+      },
+      compactOnly: true,
+      resolveModel: async () => openaiModel,
+      tools: new Map(),
+    })(session, {});
+
+    expect(openaiCalls).toEqual([{ openai: { store: false } }]);
+  });
+
   it("compacts against the model's window when the agent alone is over the threshold", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const summaries = vi.fn(async () => summaryStream());
