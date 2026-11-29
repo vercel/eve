@@ -23,9 +23,17 @@ export async function resolveNitroChannelRuntimeBundle(
   config: NitroArtifactsConfig,
   request?: Request,
 ): Promise<NitroChannelRuntimeBundle> {
+  const overrideSource =
+    request === undefined ? undefined : await readCompiledArtifactsOverride()?.resolve(request);
   const compiledArtifactsSource =
-    (request === undefined ? undefined : await readCompiledArtifactsOverride()?.resolve(request)) ??
-    resolveNitroCompiledArtifactsSource(config);
+    overrideSource === undefined
+      ? resolveNitroCompiledArtifactsSource(config)
+      : overrideSource.kind === "disk" && overrideSource.scheduleCollectionsSource === undefined
+        ? {
+            ...overrideSource,
+            scheduleCollectionsSource: resolveNitroCompiledArtifactsSource(config),
+          }
+        : overrideSource;
   const bundle = await getCompiledRuntimeAgentBundle({
     compiledArtifactsSource,
   });

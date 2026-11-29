@@ -16,6 +16,12 @@ export interface RuntimeDiskCompiledArtifactsSource {
   readonly durableReference?: "development-generation";
   /** Opaque, JSON-safe reference a materializer turns back into the files under `appRoot`. */
   readonly materializationRef?: string;
+  /**
+   * The deployment's own artifacts, whose schedule collections replace the same-named ones in this
+   * bundle. A schedule's deliveries reach only the deployment that compiled it, so a bundle that
+   * the deployment serves for another agent must arm its schedules under the deployment's own.
+   */
+  readonly scheduleCollectionsSource?: RuntimeCompiledArtifactsSource;
 }
 
 export function createBundledRuntimeCompiledArtifactsSource(
@@ -68,9 +74,12 @@ export function getRuntimeCompiledArtifactsCacheKey(
     return "bundled";
   }
 
-  if (source.moduleMapLoaderPath !== undefined) {
-    return `disk:${source.appRoot}:authored-source:${source.moduleMapLoaderPath}`;
-  }
+  const base =
+    source.moduleMapLoaderPath !== undefined
+      ? `disk:${source.appRoot}:authored-source:${source.moduleMapLoaderPath}`
+      : `disk:${source.appRoot}`;
 
-  return `disk:${source.appRoot}`;
+  return source.scheduleCollectionsSource === undefined
+    ? base
+    : `${base}:schedules=${getRuntimeCompiledArtifactsCacheKey(source.scheduleCollectionsSource)}`;
 }
