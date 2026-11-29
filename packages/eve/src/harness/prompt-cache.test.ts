@@ -131,6 +131,12 @@ describe("omitPromptCaching", () => {
         cache_control: { type: "ephemeral" },
         thinking: { type: "adaptive" },
       },
+      azure: {
+        promptCacheKey: "azure-key",
+        promptCacheOptions: { mode: "explicit", ttl: "30m" },
+        promptCacheRetention: "24h",
+        store: false,
+      },
       bedrock: {
         cachePoint: { type: "default" },
         reasoningConfig: { type: "enabled" },
@@ -147,22 +153,35 @@ describe("omitPromptCaching", () => {
         cachedContent: "cachedContents/session",
         structuredOutputs: true,
       },
+      googleVertex: {
+        cacheControl: { type: "ephemeral" },
+        cachedContent: "cachedContents/vertex",
+        labels: { env: "prod" },
+      },
       openai: {
         promptCacheKey: "authored",
         promptCacheOptions: { mode: "explicit", ttl: "30m" },
         promptCacheRetention: "24h",
         store: false,
       },
+      vertex: {
+        cache_control: { type: "ephemeral" },
+        cachedContent: "cachedContents/vertex-legacy",
+        structuredOutputs: true,
+      },
     };
     const snapshot = JSON.parse(JSON.stringify(input));
 
     expect(omitPromptCaching(input)).toEqual({
       anthropic: { thinking: { type: "adaptive" } },
+      azure: { store: false },
       bedrock: { reasoningConfig: { type: "enabled" } },
       custom: { foo: "bar" },
       gateway: { order: ["anthropic"] },
       google: { structuredOutputs: true },
+      googleVertex: { labels: { env: "prod" } },
       openai: { store: false },
+      vertex: { structuredOutputs: true },
     });
     expect(input).toEqual(snapshot);
   });

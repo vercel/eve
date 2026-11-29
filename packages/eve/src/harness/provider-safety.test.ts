@@ -211,5 +211,14 @@ describe("resolveCallProviderOptions", () => {
         sessionId: "authored-session",
       },
     });
+
+    const alreadyDisabled = {
+      gateway: { caching: false, sessionAffinity: false, sessionId: "authored-session" },
+    };
+    expect(
+      resolve({ ...openai, gateway: true, provider: "anthropic" }, alreadyDisabled, "session-1", {
+        promptCache: "none",
+      }),
+    ).toBe(alreadyDisabled);
   });
 });

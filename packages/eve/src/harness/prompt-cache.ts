@@ -48,17 +48,25 @@ export function omitGatewayAutoCaching(
   return { ...providerOptions, gateway: caching === "auto" ? rest : gateway };
 }
 
+const OPENAI_CACHE_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "promptCacheKey",
+  "promptCacheOptions",
+  "promptCacheRetention",
+]);
+const VERTEX_CACHE_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "cacheControl",
+  "cache_control",
+  "cachedContent",
+]);
 const PROMPT_CACHE_OPTION_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["anthropic", new Set(["cacheControl", "cache_control"])],
+  ["azure", OPENAI_CACHE_OPTION_KEYS],
   ["bedrock", new Set(["cachePoint"])],
+  ["gateway", new Set(["cacheAnchorMessageIndex", "cacheTtl", "cache_ttl"])],
   ["google", new Set(["cachedContent"])],
-  ["openai", new Set(["promptCacheKey", "promptCacheOptions", "promptCacheRetention"])],
-]);
-
-const GATEWAY_CACHE_OPTION_KEYS: ReadonlySet<string> = new Set([
-  "cacheAnchorMessageIndex",
-  "cacheTtl",
-  "cache_ttl",
+  ["googleVertex", VERTEX_CACHE_OPTION_KEYS],
+  ["openai", OPENAI_CACHE_OPTION_KEYS],
+  ["vertex", VERTEX_CACHE_OPTION_KEYS],
 ]);
 
 export function omitPromptCaching(
@@ -68,50 +76,26 @@ export function omitPromptCaching(
 
   let changed = false;
   const result: Record<string, unknown> = {};
-
   for (const [namespace, value] of Object.entries(providerOptions)) {
-    if (!isObject(value)) {
+    const keys = PROMPT_CACHE_OPTION_KEYS.get(namespace);
+    if (keys === undefined || !isObject(value)) {
       result[namespace] = value;
       continue;
     }
-
-    const stripped = omitNamespaceCaching(namespace, value);
-    if (stripped === value) {
+    const entries = Object.entries(value);
+    const kept = entries.filter(
+      ([key, entry]) =>
+        !keys.has(key) && !(namespace === "gateway" && key === "caching" && entry === "auto"),
+    );
+    if (kept.length === entries.length) {
       result[namespace] = value;
       continue;
     }
-
     changed = true;
-    if (Object.keys(stripped).length > 0) {
-      result[namespace] = stripped;
-    }
+    if (kept.length > 0) result[namespace] = Object.fromEntries(kept);
   }
-
   if (!changed) return providerOptions;
   return Object.keys(result).length === 0 ? undefined : result;
-}
-
-function omitNamespaceCaching(
-  namespace: string,
-  options: Readonly<Record<string, unknown>>,
-): Record<string, unknown> {
-  const keys = PROMPT_CACHE_OPTION_KEYS.get(namespace);
-  if (namespace !== "gateway" && keys === undefined) return options;
-
-  let changed = false;
-  const next: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(options)) {
-    const drop =
-      namespace === "gateway"
-        ? (key === "caching" && value === "auto") || GATEWAY_CACHE_OPTION_KEYS.has(key)
-        : keys!.has(key);
-    if (drop) {
-      changed = true;
-      continue;
-    }
-    next[key] = value;
-  }
-  return changed ? next : options;
 }
 
 export function applyLastToolCacheBreakpoint(tools: ToolSet, cache: AnthropicCache): ToolSet {

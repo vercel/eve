@@ -276,37 +276,6 @@ describe("compaction summary call", () => {
       },
     ]);
     expect(gatewayOptions.gateway.caching).toBe("auto");
-
-    const openaiCalls: Array<Record<string, unknown> | undefined> = [];
-    const openaiModel = new MockLanguageModelV3({
-      doStream: async ({ providerOptions }) => {
-        openaiCalls.push(providerOptions as Record<string, unknown> | undefined);
-        return summaryStream();
-      },
-      modelId: "gpt-5.6",
-      provider: "openai.responses",
-    });
-
-    await createTestKernel({
-      agent: {
-        model: {
-          id: "gpt-5.6",
-          providerOptions: {
-            openai: {
-              promptCacheKey: "authored",
-              promptCacheOptions: { mode: "explicit", ttl: "30m" },
-              promptCacheRetention: "24h",
-              store: false,
-            },
-          },
-        },
-      },
-      compactOnly: true,
-      resolveModel: async () => openaiModel,
-      tools: new Map(),
-    })(session, {});
-
-    expect(openaiCalls).toEqual([{ openai: { store: false } }]);
   });
 
   it("compacts against the model's window when the agent alone is over the threshold", async () => {
