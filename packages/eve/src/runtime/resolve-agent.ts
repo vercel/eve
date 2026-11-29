@@ -134,21 +134,17 @@ function hostScheduleCollection(
   scope: { readonly toolFiles: ReadonlySet<string> },
 ): ResolvedDefinition & { readonly kind: "schedules" } {
   const offersTools =
-    host.definition.tool !== false && !scope.toolFiles.has(scheduleCollectionToolSlot(collection));
+    host.definition.tool !== false &&
+    !scope.toolFiles.has(
+      scheduleCollectionToolSlot({ name: collection.name, namedScope: host.namedScope }),
+    );
 
   return {
     definition: host.definition,
     kind: "schedules",
     logicalPath: collection.logicalPath,
     name: collection.name,
-    ...(collection.namedScope !== undefined && {
-      namedScope: {
-        ...collection.namedScope,
-        ...(host.namedScope?.description !== undefined && {
-          description: host.namedScope.description,
-        }),
-      },
-    }),
+    ...(host.namedScope !== undefined && { namedScope: host.namedScope }),
     ...(offersTools && { offersTools: true as const }),
     sourceId: collection.sourceId,
     sourceKind: "module",
