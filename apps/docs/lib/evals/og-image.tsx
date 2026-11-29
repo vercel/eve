@@ -319,7 +319,7 @@ export const createBenchmarksOgImage = async (
                         color: isEve ? "#4ade80" : "#d4d4d4",
                         display: "flex",
                         justifyContent: "flex-end",
-                        width: 130,
+                        width: 160,
                       }}
                     >
                       {formatPercent(row.resolveRate.estimate)} ({row.resolved}/{row.attempts})

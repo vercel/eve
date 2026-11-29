@@ -72,8 +72,10 @@ export function snapshotFromReport(report) {
 
   const summaryTasks = Array.isArray(comparison.summary.tasks) ? comparison.summary.tasks : [];
   const passAllCounts = new Map();
+  const passAnyCounts = new Map();
   for (const contender of contenders) {
     passAllCounts.set(contender, { passed: 0, total: 0 });
+    passAnyCounts.set(contender, { passed: 0, total: 0 });
   }
 
   const taskMatrix = summaryTasks.map((taskRow) => {
@@ -82,10 +84,13 @@ export function snapshotFromReport(report) {
       const cell = taskRow.cells?.[index];
       if (!cell) return;
       const harnessName = contenderToHarness.get(contender) ?? contender;
-      const tracker = passAllCounts.get(contender);
-      if (tracker && cell.attempts > 0) {
-        tracker.total += 1;
-        if (cell.resolved === cell.attempts) tracker.passed += 1;
+      const allTracker = passAllCounts.get(contender);
+      const anyTracker = passAnyCounts.get(contender);
+      if (allTracker && anyTracker && cell.attempts > 0) {
+        allTracker.total += 1;
+        anyTracker.total += 1;
+        if (cell.resolved === cell.attempts) allTracker.passed += 1;
+        if (cell.resolved > 0) anyTracker.passed += 1;
       }
       cells[harnessName] = {
         resolved: cell.resolved,
@@ -139,6 +144,13 @@ export function snapshotFromReport(report) {
         const passAll = passAllCounts.get(score.contender);
         const passAllTasks = passAll && passAll.total > 0 ? passAll.passed : null;
         const passAllRate = passAll && passAll.total > 0 ? passAll.passed / passAll.total : null;
+        const passAny = passAnyCounts.get(score.contender);
+        const passAnyTasks = passAny && passAny.total > 0 ? passAny.passed : null;
+        const passAnyRate = passAny && passAny.total > 0 ? passAny.passed / passAny.total : null;
+        const pooledRuns =
+          Array.isArray(result.provenance?.pooledRuns) && result.provenance.pooledRuns.length > 0
+            ? result.provenance.pooledRuns.length
+            : 1;
         const rawOverhead = report.overhead?.[result.harness] ?? report.overhead?.[score.contender];
 
         return {
@@ -147,8 +159,11 @@ export function snapshotFromReport(report) {
           resolved: score.resolved,
           attempts: score.attempts,
           resolveRate: score.resolveRate,
+          passAnyTasks,
+          passAnyRate,
           passAllTasks,
           passAllRate,
+          pooledRuns,
           costUsd: score.costUsd ?? null,
           costPerResolvedUsd: score.costPerResolvedUsd ?? null,
           inputTokens: score.inputTokens,
@@ -238,11 +253,31 @@ export function mergeSnapshot(existing, section, generatedAt) {
   };
 }
 
-function normalizeV1Harness(harness) {
+function normalizeV1Harness(harness, taskMatrix = []) {
+  let passAnyTasks = harness.passAnyTasks ?? null;
+  let passAnyRate = harness.passAnyRate ?? null;
+  if (passAnyTasks === null && Array.isArray(taskMatrix) && taskMatrix.length > 0) {
+    let passed = 0;
+    let total = 0;
+    for (const row of taskMatrix) {
+      const cell = row?.cells?.[harness.harness];
+      if (!cell || !(cell.attempts > 0)) continue;
+      total += 1;
+      if (cell.resolved > 0) passed += 1;
+    }
+    if (total > 0) {
+      passAnyTasks = passed;
+      passAnyRate = passed / total;
+    }
+  }
   return {
     ...harness,
+    passAnyTasks,
+    passAnyRate,
     passAllTasks: harness.passAllTasks ?? null,
     passAllRate: harness.passAllRate ?? null,
+    pooledRuns:
+      typeof harness.pooledRuns === "number" && harness.pooledRuns > 0 ? harness.pooledRuns : 1,
     costUsd: harness.costUsd ?? null,
     costPerResolvedUsd: harness.costPerResolvedUsd ?? null,
     cachedShare: harness.cachedShare ?? null,
@@ -270,7 +305,7 @@ function normalizeExistingDatasets(existing) {
           reasoning: modelEntry.reasoning ?? entry.reasoning ?? null,
           runUrl: modelEntry.runUrl ?? null,
           harnesses: Array.isArray(modelEntry.harnesses)
-            ? modelEntry.harnesses.map(normalizeV1Harness)
+            ? modelEntry.harnesses.map((h) => normalizeV1Harness(h, modelEntry.taskMatrix))
             : [],
           taskMatrix: Array.isArray(modelEntry.taskMatrix) ? modelEntry.taskMatrix : [],
           generatedAt: modelEntry.generatedAt,

@@ -11,6 +11,7 @@ import {
   formatUsd,
   renderBenchmarkMarkdown,
   renderBenchmarksPageMarkdown,
+  tieredHarnesses,
 } from "./eve-format";
 import type { EveDatasetResults, EveHarnessScore } from "./eve-results";
 
@@ -144,25 +145,88 @@ describe("benchmark formatting and Markdown export", () => {
     expect(formatSignedDelta(-11.4, " pp")).toBe("−11 pp");
   });
 
-  it("renders models in family order, derives pass^k from attempts, and handles null costPerResolvedUsd", () => {
+  it("renders models in family order, derives pass@k/pass^k and tiers, and handles null costPerResolvedUsd", () => {
     const md = renderBenchmarkMarkdown(results, "example");
     const openaiIdx = md.indexOf("### OpenAI (`openai/example-gpt`)");
     const anthropicIdx = md.indexOf("### Anthropic (`anthropic/example-sonnet`)");
     expect(openaiIdx).toBeGreaterThanOrEqual(0);
     expect(anthropicIdx).toBeGreaterThan(openaiIdx);
-    expect(md).toContain("| pass^5 |");
-    expect(md).toContain("| pass^3 |");
+    expect(md).toContain("| pass@5 / pass^5 |");
+    expect(md).toContain("| pass@3 / pass^3 |");
     expect(md).toContain(
-      "| `alice@1.0.0` | 67% (2/3) | 50%–80% | 100% | 2m 05s / 4m 00s | 1.5M / 25K | 94.2% | 2.1K | 18 / 24 | $1.25 ($0.63/res) |",
+      "| `alice@1.0.0` | 1st (tie) | 67% (2/3) | 50%–80% | 100% / 100% | 2m 05s / 4m 00s | 1.5M / 25K | 94.2% | 2.1K | 18 / 24 | $1.25 ($0.63/res) |",
     );
     expect(md).toContain(
-      "| `bob` | 67% (2/3) | 50%–80% | 100% | 3m 20s / 4m 00s | 1.5M / 25K | 94.2% | — | — | — |",
+      "| `bob` | 1st (tie) | 67% (2/3) | 50%–80% | 100% / 100% | 3m 20s / 4m 00s | 1.5M / 25K | 94.2% | — | — | — |",
     );
     expect(md).toContain(
-      "| `charlie@1.0.0` | 0% (0/3) | 0%–20% | 0% | 50s / 4m 00s | 1.5M / 25K | 94.2% | 2.1K | 18 / 24 | $0.90 |",
+      "| `charlie@1.0.0` | 2nd | 0% (0/3) | 0%–20% | — / 0% | 50s / 4m 00s | 1.5M / 25K | 94.2% | 2.1K | 18 / 24 | $0.90 |",
     );
     expect(md).not.toContain("—/res");
     expect(renderBenchmarkMarkdown(undefined, "missing")).toBe("No published missing results yet.");
+  });
+
+  it("groups statistically indistinguishable harnesses into shared tiers via paired Student-t", () => {
+    const tasks = Array.from({ length: 12 }, (_, index) => ({
+      task: `t-${index}`,
+      cells: {
+        a: {
+          resolved: index < 9 ? 3 : 1,
+          attempts: 3,
+          latencyMs: 1000,
+          inputTokens: 100,
+          outputTokens: 10,
+        },
+        b: {
+          resolved: index < 8 ? 3 : 1,
+          attempts: 3,
+          latencyMs: 1000,
+          inputTokens: 100,
+          outputTokens: 10,
+        },
+        c: {
+          resolved: index < 2 ? 3 : 0,
+          attempts: 3,
+          latencyMs: 1000,
+          inputTokens: 100,
+          outputTokens: 10,
+        },
+      },
+    }));
+    const model = {
+      ...results.models.anthropic!,
+      tasks: 12,
+      harnesses: [
+        {
+          ...score,
+          harness: "a",
+          resolved: 30,
+          attempts: 36,
+          resolveRate: { estimate: 30 / 36, low: 0.7, high: 0.95 },
+        },
+        {
+          ...score,
+          harness: "b",
+          resolved: 28,
+          attempts: 36,
+          resolveRate: { estimate: 28 / 36, low: 0.65, high: 0.9 },
+        },
+        {
+          ...score,
+          harness: "c",
+          resolved: 6,
+          attempts: 36,
+          resolveRate: { estimate: 6 / 36, low: 0.05, high: 0.3 },
+        },
+      ],
+      taskMatrix: tasks,
+    };
+    const tiered = tieredHarnesses(model);
+    expect(tiered.map((t) => [t.score.harness, t.tier, t.tied])).toEqual([
+      ["a", 1, true],
+      ["b", 1, true],
+      ["c", 2, false],
+    ]);
   });
 
   it("nests each model's per-task matrix under its own heading in the full page Markdown", () => {

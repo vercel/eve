@@ -14,9 +14,9 @@ These results show baseline performance of stock `eve` (without `eve/extensions/
 <details>
 <summary>How the benchmark works</summary>
 
-The benchmark uses eve-bench and the DeepSWE-lean dataset. DeepSWE-lean has 12 feature and bug-fix tasks from DeepSWE v1.1.
+The benchmark uses eve-bench (`apps/eve-bench`) and the DeepSWE-lean dataset. DeepSWE-lean has 35 non-saturated feature and bug-fix tasks from DeepSWE v1.1 across unique repositories.
 
-- All harnesses use the same model and the same tasks.
+- All harnesses use the same model and the same tasks, dispatched in interleaved waves.
 - Each harness does each task 3 times.
 - Each attempt runs in a new Vercel Sandbox.
 - Each attempt has a limit of 20 minutes.
@@ -24,7 +24,7 @@ The benchmark uses eve-bench and the DeepSWE-lean dataset. DeepSWE-lean has 12 f
 - An attempt passes only when the verifier passes.
 - A crash or a timeout is a failure.
 
-The line on each correctness row shows the 95% interval. When the lines of two harnesses overlap, the benchmark does not show a difference between them.
+The line on each correctness row shows the 95% interval. On the [Benchmarks](/benchmarks) scorecard, harnesses whose paired 95% interval includes zero share a statistical tier rather than splitting into noisy ordinal ranks.
 
 </details>
 

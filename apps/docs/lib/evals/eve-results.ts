@@ -26,8 +26,11 @@ export interface EveHarnessScore {
   resolved: number;
   attempts: number;
   resolveRate: { estimate: number; low: number; high: number };
+  passAnyTasks?: number | null;
+  passAnyRate?: number | null;
   passAllTasks: number | null;
   passAllRate: number | null;
+  pooledRuns?: number;
   costUsd: number | null;
   costPerResolvedUsd: number | null;
   inputTokens: number;
@@ -79,4 +82,10 @@ export interface EveBenchmarkSnapshot {
 
 export const eveBenchmark = rawSnapshot as EveBenchmarkSnapshot;
 
-export { isReferenceHarness, orderedModels, rankedHarnesses } from "./eve-format";
+export {
+  isReferenceHarness,
+  orderedModels,
+  rankedHarnesses,
+  tieredHarnesses,
+  type TieredHarness,
+} from "./eve-format";

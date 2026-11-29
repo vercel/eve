@@ -131,18 +131,31 @@ test("extracts per-harness metrics, pass^k, overhead, effects, task matrix, and 
   assert.deepEqual(section.model, { id: "anthropic/claude-sonnet-5.5", released: "2026-09-28" });
   assert.deepEqual(
     section.harnesses.map(
-      ({ harness, version, resolved, passAllTasks, passAllRate, measuredAt }) => [
+      ({
         harness,
         version,
         resolved,
+        passAnyTasks,
+        passAnyRate,
         passAllTasks,
         passAllRate,
+        pooledRuns,
+        measuredAt,
+      }) => [
+        harness,
+        version,
+        resolved,
+        passAnyTasks,
+        passAnyRate,
+        passAllTasks,
+        passAllRate,
+        pooledRuns,
         measuredAt,
       ],
     ),
     [
-      ["eve", "a7b0fb2", 5, 1, 0.5, "2026-09-29T00:00:00.000Z"],
-      ["opencode", "1.18.30", 4, 0, 0, "2026-09-30T00:00:00.000Z"],
+      ["eve", "a7b0fb2", 5, 2, 1, 1, 0.5, 1, "2026-09-29T00:00:00.000Z"],
+      ["opencode", "1.18.30", 4, 2, 1, 0, 0, 1, "2026-09-30T00:00:00.000Z"],
     ],
   );
   assert.deepEqual(section.harnesses[0].overhead.topTools, [
@@ -240,8 +253,11 @@ test("upgrades v1 snapshots in place and backfills v2 nullable fields", () => {
   const migratedAnthropic = upgraded.datasets["deepswe-lean"].models.anthropic;
   assert.equal(migratedAnthropic.dataset.version, "v1");
   assert.equal(migratedAnthropic.attempts, 3);
+  assert.equal(migratedAnthropic.harnesses[0].passAnyTasks, null);
+  assert.equal(migratedAnthropic.harnesses[0].passAnyRate, null);
   assert.equal(migratedAnthropic.harnesses[0].passAllTasks, null);
   assert.equal(migratedAnthropic.harnesses[0].passAllRate, null);
+  assert.equal(migratedAnthropic.harnesses[0].pooledRuns, 1);
   assert.equal(migratedAnthropic.harnesses[0].overhead, null);
   assert.equal(migratedAnthropic.harnesses[0].effectsVsEve, null);
 });
