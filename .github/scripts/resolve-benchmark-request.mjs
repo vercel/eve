@@ -14,13 +14,14 @@ export const DEFAULT_HARNESSES = ["eve", "opencode", "pi", "fx"];
 
 /**
  * eve-bench datasets a benchmark can run, with the settings each was calibrated for.
- * swe-lean needs five attempts to separate a 10-15% token change from trial noise.
- * deepswe-lean resolves almost nothing at low reasoning; its stored baselines use
- * three attempts. eve-bench compares only whole-dataset results with matching
- * attempts, so changing either count needs fresh baselines for every harness.
+ * Both swe-lean@v4 (26 non-saturated tasks, 78 trials/harness) and deepswe-lean@v2
+ * (35 non-saturated tasks, 105 trials/harness) use three attempts per task.
+ * deepswe-lean resolves almost nothing at low reasoning. eve-bench compares only
+ * whole-dataset results with matching attempts, so changing either count needs fresh
+ * baselines for every harness.
  */
 export const BENCHMARK_DATASETS = {
-  "swe-lean": { reasoning: "low", attempts: "5" },
+  "swe-lean": { reasoning: "low", attempts: "3" },
   "deepswe-lean": { reasoning: "high", attempts: "3" },
 };
 

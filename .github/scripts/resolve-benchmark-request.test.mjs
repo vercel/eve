@@ -15,7 +15,7 @@ import {
 const models = { anthropic: "anthropic/claude-sonnet-5.5", openai: "openai/gpt-6.2-sol" };
 const anthropic = { family: "anthropic", model: models.anthropic };
 const openai = { family: "openai", model: models.openai };
-const sweLean = { dataset: "swe-lean", reasoning: "low", attempts: "5" };
+const sweLean = { dataset: "swe-lean", reasoning: "low", attempts: "3" };
 const deepsweLean = { dataset: "deepswe-lean", reasoning: "high", attempts: "3" };
 const defaults = {
   harness: "eve,opencode,pi,fx",
@@ -391,13 +391,14 @@ test("workflow names and concurrency preserve independent authorized harness run
   );
 });
 
-test("the consumer tracks eve-bench main and owns its model selection", async () => {
+test("the consumer runs the in-repo eve-bench action and owns its model selection", async () => {
   const workflow = await readFile(
     new URL("../workflows/eve-benchmark.yml", import.meta.url),
     "utf8",
   );
-  assert.match(workflow, /repository: vercel-labs\/eve-bench\n\s+ref: main\n/u);
-  assert.match(workflow, /uses: \.\/\.eve-bench-action/u);
+  assert.doesNotMatch(workflow, /vercel-labs\/eve-bench/u);
+  assert.doesNotMatch(workflow, /EVE_BENCH_SSH_KEY/u);
+  assert.match(workflow, /uses: \.\/apps\/eve-bench/u);
   assert.match(workflow, /reasoning: \$\{\{ needs\.request\.outputs\.reasoning \}\}\n/u);
   assert.doesNotMatch(workflow, /runner-revision:/u);
   assert.match(workflow, /blob-token: \$\{\{ secrets\.EVE_BENCH_BLOB_READ_WRITE_TOKEN \}\}/u);
@@ -412,5 +413,5 @@ test("the consumer tracks eve-bench main and owns its model selection", async ()
     /agent-paths: \$\{\{ needs\.request\.outputs\.agent-source == 'true' && '\["apps\/bench-agent"\]' \|\| '' \}\}\n/u,
   );
   assert.doesNotMatch(workflow, /^\s+task:/mu);
-  assert.equal((workflow.match(/uses: \.\/\.eve-bench-action/gu) ?? []).length, 1);
+  assert.equal((workflow.match(/uses: \.\/apps\/eve-bench/gu) ?? []).length, 1);
 });
