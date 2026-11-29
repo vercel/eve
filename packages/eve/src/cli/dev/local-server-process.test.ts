@@ -191,4 +191,46 @@ describe("createDevelopmentServer", () => {
       vi.useRealTimers();
     }
   });
+
+  it("rejects duplicate start calls even while environment loading is still pending", async () => {
+    const envLoading = Promise.withResolvers<void>();
+    mocks.loadEnv.mockReturnValueOnce(envLoading.promise);
+    const server = createDevelopmentServer("/tmp/app");
+
+    const first = server.start();
+    await expect(server.start()).rejects.toThrow("DevelopmentServer.start() was already called.");
+
+    const closing = server.close();
+    envLoading.resolve();
+    await expect(first).rejects.toThrow("Development server closed before startup completed.");
+    await closing;
+    expect(mocks.fork).not.toHaveBeenCalled();
+  });
+
+  it("hands off existing server handles and rejects wait on unexpected running exit", async () => {
+    const handedOff = createDevelopmentServer("/tmp/app");
+    const startedExisting = handedOff.start();
+    await vi.waitFor(() => expect(mocks.fork).toHaveBeenCalledOnce());
+    child.emit("message", {
+      type: "started",
+      handle: { kind: "existing", appRoot: "/tmp/app", url: "http://127.0.0.1:2000" },
+    });
+    await expect(startedExisting).resolves.toMatchObject({ kind: "existing" });
+    expect(child.unref).toHaveBeenCalledOnce();
+    child.emit("exit", 0, null);
+    await expect(handedOff.wait()).resolves.toBeUndefined();
+
+    const crashedChild = new FakeChild();
+    mocks.fork.mockReturnValueOnce(crashedChild);
+    const running = createDevelopmentServer("/tmp/app");
+    const started = running.start();
+    await vi.waitFor(() => expect(mocks.fork).toHaveBeenCalledTimes(2));
+    crashedChild.emit("message", {
+      type: "started",
+      handle: { kind: "started", appRoot: "/tmp/app", url: "http://127.0.0.1:2001" },
+    });
+    await started;
+    crashedChild.emit("exit", 1, null);
+    await expect(running.wait()).rejects.toThrow("Development server exited unexpectedly");
+  });
 });
