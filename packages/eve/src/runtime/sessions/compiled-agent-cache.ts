@@ -20,7 +20,7 @@ import { loadCompiledModuleMap } from "#runtime/loaders/module-map.js";
 import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
 import type { RuntimeSubagentRegistry } from "#runtime/subagents/registry.js";
 import type { RuntimeToolRegistry } from "#runtime/tools/registry.js";
-import type { ResolvedAgent } from "#runtime/types.js";
+import { declared, type ResolvedAgent, type ResolvedScheduleCollection } from "#runtime/types.js";
 import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
 
 export interface CompiledRuntimeAgentBundle {
@@ -71,7 +71,11 @@ async function loadFullBundle(
     loadCompiledManifest({ compiledArtifactsSource: normalizedCompiledArtifactsSource }),
     loadRuntimeCompiledModuleMap(normalizedCompiledArtifactsSource),
   ]);
-  const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
+  const graph = await resolveRuntimeAgentGraph({
+    hostScheduleCollections: await loadHostScheduleCollections(normalizedCompiledArtifactsSource),
+    manifest,
+    moduleMap,
+  });
   const rootNode = graph.root;
   let modelMetadata: Promise<ModelMetadata> | undefined;
 
@@ -96,6 +100,20 @@ async function loadFullBundle(
     toolRegistry: rootNode.toolRegistry,
     turnAgent: rootNode.turnAgent,
   };
+}
+
+async function loadHostScheduleCollections(
+  compiledArtifactsSource: RuntimeCompiledArtifactsSource,
+): Promise<ReadonlyMap<string, ResolvedScheduleCollection> | undefined> {
+  if (compiledArtifactsSource.kind !== "disk") return undefined;
+  const hostSource = compiledArtifactsSource.scheduleCollectionsSource;
+  if (hostSource === undefined) return undefined;
+  if (hostSource.kind === "disk" && hostSource.scheduleCollectionsSource !== undefined) {
+    throw new Error("A scheduleCollectionsSource cannot itself name a scheduleCollectionsSource.");
+  }
+
+  const host = await getOrLoadFullBundle(hostSource);
+  return new Map(declared(host.resolvedAgent, "schedules").map((entry) => [entry.name, entry]));
 }
 
 async function loadRuntimeCompiledModuleMap(

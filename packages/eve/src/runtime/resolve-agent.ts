@@ -1,5 +1,6 @@
 import type {
   CompiledAgentNodeManifest,
+  CompiledScheduleCollectionDefinition,
   CompiledAgentResources,
   CompiledInstructionsDefinition,
 } from "#compiler/manifest.js";
@@ -15,9 +16,12 @@ import { resolveSandboxDefinition } from "#runtime/resolve-sandbox.js";
 import { resolveToolDefinition } from "#runtime/resolve-tool.js";
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
 import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
+import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
 import type {
   ResolvedAgent,
   ResolvedChannelDefinition,
+  ResolvedDefinition,
+  ResolvedScheduleCollection,
   ResolvedSkillDefinition,
   ResolvedInstructionsDefinition,
 } from "#runtime/types.js";
@@ -25,6 +29,8 @@ import type { AgentToolExposure, SessionUsageLimit } from "#shared/agent-definit
 import type { ApprovalPolicy } from "#approval/definition.js";
 
 interface ResolveAgentInput {
+  /** The serving deployment's schedule collections by name: when given, they stand in for this manifest's. */
+  hostScheduleCollections?: ReadonlyMap<string, ResolvedScheduleCollection>;
   manifest: CompiledAgentNodeManifest | CompiledAgentResources;
   moduleMap: CompiledModuleMap;
   nodeId?: string;
@@ -61,11 +67,19 @@ export async function resolveAgent(input: ResolveAgentInput): Promise<ResolvedAg
     nodeId: input.nodeId,
     toolFiles: toolFileNames(input.manifest),
   };
+  const hostCollections = input.hostScheduleCollections;
+  const scheduleCollections =
+    hostCollections === undefined
+      ? input.manifest.scheduleCollections.map((collection) =>
+          resolveScheduleCollection(collection, scope),
+        )
+      : input.manifest.scheduleCollections.flatMap((collection) => {
+          const host = hostCollections.get(collection.name);
+          return host === undefined ? [] : [hostScheduleCollection(host, collection, scope)];
+        });
   const definitions = await Promise.all([
     ...input.manifest.definitions.map((definition) => resolveDefinition(definition, scope)),
-    ...input.manifest.scheduleCollections.map((collection) =>
-      resolveScheduleCollection(collection, scope),
-    ),
+    ...scheduleCollections,
   ]);
   const resolvedConnections = await Promise.all(
     input.manifest.connections.map((connectionDefinition) =>
@@ -107,6 +121,38 @@ export async function resolveAgent(input: ResolveAgentInput): Promise<ResolvedAg
         ),
       }
     : resolvedAgent;
+}
+
+/**
+ * A collection this manifest declares, run by the host's definition. The definition names the host
+ * as its application, so what it arms is delivered to the host. A collection the host does not
+ * mount is dropped by the caller: nothing could deliver what it armed.
+ */
+function hostScheduleCollection(
+  host: ResolvedScheduleCollection,
+  collection: CompiledScheduleCollectionDefinition,
+  scope: { readonly toolFiles: ReadonlySet<string> },
+): ResolvedDefinition & { readonly kind: "schedules" } {
+  const offersTools =
+    host.definition.tool !== false && !scope.toolFiles.has(scheduleCollectionToolSlot(collection));
+
+  return {
+    definition: host.definition,
+    kind: "schedules",
+    logicalPath: collection.logicalPath,
+    name: collection.name,
+    ...(collection.namedScope !== undefined && {
+      namedScope: {
+        ...collection.namedScope,
+        ...(host.namedScope?.description !== undefined && {
+          description: host.namedScope.description,
+        }),
+      },
+    }),
+    ...(offersTools && { offersTools: true as const }),
+    sourceId: collection.sourceId,
+    sourceKind: "module",
+  };
 }
 
 interface AgentConfigFunctions {

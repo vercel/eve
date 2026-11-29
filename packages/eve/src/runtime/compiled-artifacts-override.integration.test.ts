@@ -14,9 +14,14 @@ import {
 import type { RuntimeDiskCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { createRuntimeSession, withRuntimeSession } from "#runtime/sessions/runtime-session.js";
+import { resolvePackageSourceFilePath } from "#internal/application/package.js";
+import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 
 const createScratchDirectory = useTemporaryDirectories();
+const moduleMapLoaderPath = resolvePackageSourceFilePath(
+  "src/internal/authored-module-map-loader.ts",
+);
 const OVERRIDE_KEY = Symbol.for("eve.compiledArtifactsOverride");
 
 afterEach(() => {
@@ -111,7 +116,13 @@ describe("compiled artifacts override", () => {
         return request.headers.get("x-workspace") === "custom" ? source : undefined;
       },
     });
-    const config = { kind: "production", sandboxScope: "test" } as const;
+    const config = {
+      appRoot,
+      devRuntimeArtifactsPointerPath: join(appRoot, "no-pointer.json"),
+      kind: "development",
+      moduleMapLoaderPath,
+    } as const;
+    const host = resolveNitroCompiledArtifactsSource(config);
 
     const custom = await withRuntimeSession(createRuntimeSession("route"), () =>
       resolveNitroChannelRuntimeBundle(
@@ -120,7 +131,7 @@ describe("compiled artifacts override", () => {
       ),
     );
 
-    expect(custom.compiledArtifactsSource).toEqual(source);
+    expect(custom.compiledArtifactsSource).toEqual({ ...source, scheduleCollectionsSource: host });
     expect(seen).toEqual(["custom"]);
   });
 });
