@@ -41,12 +41,14 @@ type LocalServerState =
       readonly rejectStart: (error: Error) => void;
     }
   | { readonly status: "running"; readonly child: ChildProcess }
+  | { readonly status: "failed"; readonly child: ChildProcess }
   | { readonly status: "handed-off" }
   | {
       readonly status: "closing";
       readonly child: ChildProcess;
       readonly handoff: Promise<void>;
       readonly childExited: boolean;
+      readonly closeCompleted: boolean;
       readonly startupReject?: (error: Error) => void;
     }
   | { readonly status: "stopped" };
@@ -90,10 +92,14 @@ function transitionLocalServer(state: LocalServerState, event: LocalServerEvent)
         ? { status: "handed-off" }
         : { status: "running", child: state.child };
     case "startup-failed":
-      if (state.status !== "preparing" && state.status !== "starting") {
-        throw new Error(`Cannot fail development server startup in "${state.status}" state.`);
+      switch (state.status) {
+        case "preparing":
+          return { status: "stopped" };
+        case "starting":
+          return { status: "failed", child: state.child };
+        default:
+          throw new Error(`Cannot fail development server startup in "${state.status}" state.`);
       }
-      return { status: "stopped" };
     case "begin-close":
       switch (state.status) {
         case "starting":
@@ -102,6 +108,7 @@ function transitionLocalServer(state: LocalServerState, event: LocalServerEvent)
             child: state.child,
             handoff: event.handoff,
             childExited: false,
+            closeCompleted: false,
             startupReject: state.rejectStart,
           };
         case "running":
@@ -110,6 +117,15 @@ function transitionLocalServer(state: LocalServerState, event: LocalServerEvent)
             child: state.child,
             handoff: event.handoff,
             childExited: false,
+            closeCompleted: false,
+          };
+        case "failed":
+          return {
+            status: "closing",
+            child: state.child,
+            handoff: event.handoff,
+            childExited: false,
+            closeCompleted: false,
           };
         case "idle":
         case "preparing":
@@ -123,11 +139,14 @@ function transitionLocalServer(state: LocalServerState, event: LocalServerEvent)
       switch (state.status) {
         case "starting":
         case "running":
+        case "failed":
         case "handed-off":
         case "stopped":
           return { status: "stopped" };
         case "closing":
-          return { ...state, childExited: true, startupReject: undefined };
+          return state.closeCompleted
+            ? { status: "stopped" }
+            : { ...state, childExited: true, startupReject: undefined };
         case "idle":
         case "preparing":
           throw new Error(`Unexpected child exit in "${state.status}" state.`);
@@ -136,7 +155,7 @@ function transitionLocalServer(state: LocalServerState, event: LocalServerEvent)
       if (state.status !== "closing") {
         throw new Error(`Cannot complete close in "${state.status}" state.`);
       }
-      return { status: "stopped" };
+      return state.childExited ? { status: "stopped" } : { ...state, closeCompleted: true };
   }
 }
 
@@ -244,7 +263,7 @@ export function createDevelopmentServer(
           } else {
             exited.resolve();
           }
-        } else if (previous.status === "handed-off") {
+        } else if (previous.status === "handed-off" || previous.status === "failed") {
           exited.resolve();
         } else if (previous.status === "running") {
           exited.reject(
@@ -279,7 +298,7 @@ export function createDevelopmentServer(
     start,
     close() {
       if (state.status === "closing") return state.handoff;
-      if (state.status !== "starting" && state.status !== "running") {
+      if (state.status !== "starting" && state.status !== "running" && state.status !== "failed") {
         state = transitionLocalServer(state, { type: "begin-close", handoff: Promise.resolve() });
         return Promise.resolve();
       }
