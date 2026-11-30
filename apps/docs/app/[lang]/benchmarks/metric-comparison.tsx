@@ -121,11 +121,6 @@ export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelR
                 >
                   <span className="flex min-w-0 items-center gap-2 font-mono text-xs sm:text-sm">
                     <span
-                      className={`size-2 shrink-0 rounded-full ${
-                        isReference ? "bg-gray-1000" : "bg-gray-500"
-                      }`}
-                    />
-                    <span
                       className={`truncate ${
                         isReference ? "font-semibold text-gray-1000" : "text-gray-900"
                       }`}

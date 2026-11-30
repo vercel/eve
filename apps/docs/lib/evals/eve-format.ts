@@ -16,6 +16,24 @@ const FAMILY_LABELS: Record<string, string> = {
 
 const REFERENCE_HARNESSES = new Set(["eve", "eve-code"]);
 
+/** Upstream repositories for datasets whose tasks each live in their own directory. */
+const DATASET_TASK_SOURCES: Record<string, { repo: string; dir: string }> = {
+  "deepswe-lean": { repo: "https://github.com/datacurve-ai/deep-swe", dir: "tasks" },
+};
+
+/**
+ * Returns a function that links a task to its upstream source at the pinned
+ * dataset commit, or null when the dataset has no known upstream.
+ */
+export const taskUrlBuilder = (
+  dataset: EveModelResults["dataset"],
+): ((task: string) => string) | null => {
+  const source = DATASET_TASK_SOURCES[dataset.name];
+  if (!source || !dataset.commit) return null;
+  const base = `${source.repo}/tree/${dataset.commit}/${source.dir}`;
+  return (task) => `${base}/${encodeURIComponent(task)}`;
+};
+
 const MIN_PAIRED_TASKS = 5;
 
 const T_CRIT_95: readonly number[] = [

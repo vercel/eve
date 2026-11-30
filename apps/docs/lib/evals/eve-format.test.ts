@@ -11,6 +11,7 @@ import {
   formatUsd,
   renderBenchmarkMarkdown,
   renderBenchmarksPageMarkdown,
+  taskUrlBuilder,
   tieredHarnesses,
 } from "./eve-format";
 import type { EveDatasetResults, EveHarnessScore } from "./eve-results";
@@ -127,6 +128,20 @@ const results: EveDatasetResults = {
     },
   },
 };
+
+describe("taskUrlBuilder", () => {
+  it("links DeepSWE tasks to the pinned upstream commit", () => {
+    const href = taskUrlBuilder({ name: "deepswe-lean", version: "v2", commit: "abc123" });
+    expect(href?.("helm-array-merge-strategies")).toBe(
+      "https://github.com/datacurve-ai/deep-swe/tree/abc123/tasks/helm-array-merge-strategies",
+    );
+  });
+
+  it("returns null without a known upstream or commit", () => {
+    expect(taskUrlBuilder({ name: "deepswe-lean", version: "v2" })).toBeNull();
+    expect(taskUrlBuilder({ name: "swe-lean", version: "v1", commit: "abc123" })).toBeNull();
+  });
+});
 
 describe("benchmark formatting and Markdown export", () => {
   it("formats durations, tokens, currency, percentages, counts, and signed deltas", () => {
