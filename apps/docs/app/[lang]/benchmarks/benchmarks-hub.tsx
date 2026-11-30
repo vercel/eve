@@ -3,11 +3,10 @@
 import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, ExternalLinkIcon } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
-import { EveBenchmark, harnessColor } from "@/components/geistdocs/eve-benchmark";
+import { MetricComparisonPlot } from "./metric-comparison";
 import {
   formatDurationMs,
   formatMedianCount,
-  formatOrdinal,
   formatPercent,
   formatTierPosition,
   formatTokens,
@@ -152,67 +151,80 @@ export const BenchmarksHub = ({
 
   return (
     <main className="mx-auto w-full min-w-0 max-w-[1080px] px-4 pb-32 sm:px-6">
-      <section className="flex min-w-0 flex-col items-center px-0 pt-14 pb-8 text-center sm:px-4 sm:pt-16">
-        <h1 className="text-gray-1000 text-heading-48 sm:text-heading-64">Benchmarks</h1>
-        <p className="mt-4 max-w-3xl text-base text-gray-900 sm:text-lg">
-          {view === "harness"
-            ? "Stock eve benchmarked against peer coding agent harnesses on identical DeepSWE-lean tasks, models, and isolated Vercel Sandboxes."
-            : "Performance of coding agents creating and changing eve projects with and without generated AGENTS.md guidance."}
-        </p>
+      <header className="pt-10 pb-8">
+        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4 border-gray-300 border-b pb-4">
+          <div className="min-w-0">
+            <h1 className="font-semibold text-gray-1000 text-heading-32 tracking-tight sm:text-heading-40">
+              Benchmarks
+            </h1>
+            <p className="mt-1.5 max-w-2xl text-gray-900 text-sm leading-6">
+              {view === "harness"
+                ? "Stock eve vs peer coding harnesses on identical tasks, models, and sandboxes."
+                : "Coding agents creating and editing eve projects with and without generated AGENTS.md guidance."}
+            </p>
+          </div>
 
-        <div
-          aria-label="Benchmark suite"
-          className="mt-6 inline-flex rounded-xl border border-gray-400 bg-background-100 p-1 text-xs sm:text-sm"
-          role="tablist"
-        >
-          <button
-            aria-controls="panel-harness"
-            aria-selected={view === "harness"}
-            className={`whitespace-nowrap rounded-lg px-3 py-1.5 transition-colors sm:px-4 ${FOCUS_RING} ${
-              view === "harness"
-                ? "bg-gray-200 font-medium text-gray-1000"
-                : "text-gray-900 hover:text-gray-1000"
-            }`}
-            id="tab-harness"
-            onClick={() => handleViewChange("harness")}
-            onKeyDown={handleSuiteTabKeyDown}
-            ref={harnessTabRef}
-            role="tab"
-            tabIndex={view === "harness" ? 0 : -1}
-            type="button"
+          <div
+            aria-label="Benchmark suite"
+            className="inline-flex shrink-0 items-center gap-5 text-sm"
+            role="tablist"
           >
-            Harness Benchmarks
-          </button>
-          <button
-            aria-controls="panel-authoring"
-            aria-selected={view === "authoring"}
-            className={`whitespace-nowrap rounded-lg px-3 py-1.5 transition-colors sm:px-4 ${FOCUS_RING} ${
-              view === "authoring"
-                ? "bg-gray-200 font-medium text-gray-1000"
-                : "text-gray-900 hover:text-gray-1000"
-            }`}
-            id="tab-authoring"
-            onClick={() => handleViewChange("authoring")}
-            onKeyDown={handleSuiteTabKeyDown}
-            ref={authoringTabRef}
-            role="tab"
-            tabIndex={view === "authoring" ? 0 : -1}
-            type="button"
-          >
-            Authoring Benchmarks
-          </button>
+            <button
+              aria-controls="panel-harness"
+              aria-selected={view === "harness"}
+              className={`-mb-[17px] whitespace-nowrap border-b-2 pb-4 transition-colors ${FOCUS_RING} ${
+                view === "harness"
+                  ? "border-gray-1000 font-medium text-gray-1000"
+                  : "border-transparent text-gray-900 hover:text-gray-1000"
+              }`}
+              id="tab-harness"
+              onClick={() => handleViewChange("harness")}
+              onKeyDown={handleSuiteTabKeyDown}
+              ref={harnessTabRef}
+              role="tab"
+              tabIndex={view === "harness" ? 0 : -1}
+              type="button"
+            >
+              Harness
+            </button>
+            <button
+              aria-controls="panel-authoring"
+              aria-selected={view === "authoring"}
+              className={`-mb-[17px] whitespace-nowrap border-b-2 pb-4 transition-colors ${FOCUS_RING} ${
+                view === "authoring"
+                  ? "border-gray-1000 font-medium text-gray-1000"
+                  : "border-transparent text-gray-900 hover:text-gray-1000"
+              }`}
+              id="tab-authoring"
+              onClick={() => handleViewChange("authoring")}
+              onKeyDown={handleSuiteTabKeyDown}
+              ref={authoringTabRef}
+              role="tab"
+              tabIndex={view === "authoring" ? 0 : -1}
+              type="button"
+            >
+              Authoring
+            </button>
+          </div>
         </div>
-      </section>
+      </header>
 
       {view === "harness" ? (
         <div aria-labelledby="tab-harness" id="panel-harness" role="tabpanel">
           {harnessDataset && activeModel ? (
-            <div className="space-y-10">
+            <div className="space-y-12">
               <section aria-labelledby="model-overview">
-                <h2 className="sr-only" id="model-overview">
-                  Model summary
+                <h2
+                  className="mb-2 font-medium text-gray-900 text-xs uppercase tracking-wider"
+                  id="model-overview"
+                >
+                  Model
                 </h2>
-                <div className="grid grid-cols-1 gap-4 min-[768px]:grid-cols-2">
+                <div
+                  className={`grid grid-cols-1 divide-y divide-gray-300 border-gray-300 border-y md:divide-x md:divide-y-0 ${
+                    models.length >= 3 ? "md:grid-cols-3" : "md:grid-cols-2"
+                  }`}
+                >
                   {models.map((entry) => (
                     <ModelOverviewCard
                       isSelected={entry.family === activeModel.family}
@@ -222,44 +234,32 @@ export const BenchmarksHub = ({
                     />
                   ))}
                 </div>
+                <SelectedModelMetaBar modelResults={activeModel} />
               </section>
 
-              <SelectedModelMetaBar modelResults={activeModel} />
-
               <section aria-labelledby="metric-comparison">
-                <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="font-semibold text-gray-1000 text-xl" id="metric-comparison">
-                    Metric Comparison
-                  </h2>
-                  <span className="font-mono text-gray-900 text-xs">
-                    {modelFamilyLabel(activeModel.family)} · {activeModel.model.id}
-                  </span>
-                </div>
-                <EveBenchmark
-                  dataset={activeModel.dataset.name}
-                  family={activeModel.family}
-                  hideModelSwitcher
-                  showHubLink={false}
-                />
+                <MetricComparisonPlot modelResults={activeModel} />
               </section>
 
               <section aria-labelledby="full-scorecard">
-                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="font-semibold text-gray-1000 text-xl" id="full-scorecard">
+                <div className="mb-4">
+                  <h2
+                    className="font-semibold text-gray-1000 text-lg tracking-tight"
+                    id="full-scorecard"
+                  >
                     Full Scorecard
                   </h2>
-                  <span className="text-gray-900 text-xs">
-                    Totals across {activeModel.tasks * activeModel.attempts} attempts; latency, Step
-                    1, and steps/tools are per-attempt medians
-                  </span>
+                  <p className="mt-0.5 text-gray-900 text-xs">
+                    Totals across {activeModel.tasks * activeModel.attempts} attempts · medians per
+                    attempt for latency and steps
+                  </p>
                 </div>
                 <HarnessScorecardTable modelResults={activeModel} />
                 <p className="mt-2.5 text-gray-900 text-xs leading-5">
-                  Billed cost is reported directly by harnesses that surface AI Gateway billing (
-                  <code>eve</code> and <code>opencode</code>); <code>pi</code> and <code>fx</code>{" "}
-                  omit cost, so compare input/output tokens and cache hit rate across all harnesses.{" "}
-                  <code>fx</code> reports tool calls without model step counts or first-step prompt
-                  size.
+                  <code className="font-mono text-[11px]">pi</code> and{" "}
+                  <code className="font-mono text-[11px]">fx</code> don&apos;t report billed cost;{" "}
+                  <code className="font-mono text-[11px]">fx</code> reports tool calls without step
+                  counts or Step 1 tokens.
                 </p>
               </section>
 
@@ -270,91 +270,67 @@ export const BenchmarksHub = ({
               ) : null}
 
               <section aria-labelledby="overhead-profile">
-                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="font-semibold text-gray-1000 text-xl" id="overhead-profile">
-                    Overhead & Tool Profile
+                <div className="mb-4">
+                  <h2
+                    className="font-semibold text-gray-1000 text-lg tracking-tight"
+                    id="overhead-profile"
+                  >
+                    Tool Profiling
                   </h2>
-                  <span className="text-gray-900 text-xs">
-                    System prompt footprint, root-session steps, and top tools called across{" "}
+                  <p className="mt-0.5 text-gray-900 text-xs">
+                    First-step prompt, median steps, and top tools across{" "}
                     {activeModel.tasks * activeModel.attempts} attempts
-                  </span>
+                  </p>
                 </div>
                 <OverheadProfileGrid modelResults={activeModel} />
               </section>
 
-              <section aria-labelledby="methodology">
-                <h2 className="mb-3 font-semibold text-gray-1000 text-xl" id="methodology">
-                  Methodology & Updates
+              <footer
+                aria-labelledby="methodology"
+                className="border-t border-gray-300 pt-6 text-gray-900 text-xs leading-5"
+              >
+                <h2 className="font-medium text-gray-1000 text-xs" id="methodology">
+                  Methodology
                 </h2>
-                <div className="grid grid-cols-1 gap-4 min-[768px]:grid-cols-2">
-                  <div className="rounded-xl border border-gray-400 bg-background-100 p-4 text-gray-900 text-sm leading-6">
-                    <h3 className="font-medium text-gray-1000">How the benchmark runs</h3>
-                    <ul className="mt-2 list-disc space-y-1 pl-5 text-gray-900 text-xs leading-5 sm:text-sm">
-                      <li>
-                        Dataset:{" "}
-                        <code>
-                          {activeModel.dataset.name}@{activeModel.dataset.version}
-                        </code>{" "}
-                        ({activeModel.tasks} feature and bug-fix tasks × {activeModel.attempts}{" "}
-                        attempts each).
-                      </li>
-                      <li>
-                        Stock <code>eve</code> (<code>apps/bench-agent</code> on{" "}
-                        <code>HostSandbox</code>) runs against <code>opencode</code>,{" "}
-                        <code>pi</code>, and{" "}
-                        <a
-                          className={`rounded-xs text-gray-1000 underline underline-offset-4 ${FOCUS_RING}`}
-                          href="https://fx.sh"
-                          rel="noreferrer"
-                          target="_blank"
-                        >
-                          fx
-                        </a>{" "}
-                        with identical models and{" "}
-                        <code>reasoning: {activeModel.reasoning ?? "high"}</code>.
-                      </li>
-                      <li>
-                        Every attempt runs in a fresh Vercel Sandbox with a 20-minute limit,
-                        dispatched in interleaved task waves across harnesses. Only passes verified
-                        by the DeepSWE test harness count; crashes and timeouts score 0.
-                      </li>
-                      <li>
-                        Single-harness 95% intervals use 10,000 task-level bootstrap resamples;
-                        leaderboard tiers use paired Student-t 95% intervals across shared tasks so
-                        harnesses within statistical noise share a tier.
-                      </li>
-                    </ul>
-                  </div>
-                  <div className="rounded-xl border border-gray-400 bg-background-100 p-4 text-gray-900 text-sm leading-6">
-                    <h3 className="font-medium text-gray-1000">How results refresh</h3>
-                    <ul className="mt-2 list-disc space-y-1 pl-5 text-gray-900 text-xs leading-5 sm:text-sm">
-                      <li>
-                        The <code>eve</code> benchmark workflow runs weekly on Mondays at 06:00 UTC
-                        and on manual dispatch from <code>main</code> across both OpenAI and
-                        Anthropic.
-                      </li>
-                      <li>
-                        Complete full-dataset runs automatically refresh{" "}
-                        <code>apps/docs/lib/evals/eve-benchmark.json</code> via a signed bot PR.
-                      </li>
-                      <li>
-                        Every harness entry links directly to the public GitHub Actions run that
-                        produced it.
-                      </li>
-                      <li>
-                        Agents can read all tables directly in Markdown at{" "}
-                        <a
-                          className={`rounded-xs font-mono text-gray-1000 underline underline-offset-4 ${FOCUS_RING}`}
-                          href="/benchmarks.md"
-                        >
-                          /benchmarks.md
-                        </a>
-                        .
-                      </li>
-                    </ul>
-                  </div>
+                <div className="mt-3 grid grid-cols-1 gap-x-8 gap-y-4 min-[768px]:grid-cols-2">
+                  <p>
+                    Stock <code className="font-mono text-[11px]">eve</code> runs against{" "}
+                    <code className="font-mono text-[11px]">opencode</code>,{" "}
+                    <code className="font-mono text-[11px]">pi</code>, and{" "}
+                    <a
+                      className={`rounded-xs text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
+                      href="https://fx.sh"
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      fx
+                    </a>{" "}
+                    on{" "}
+                    <code className="font-mono text-[11px]">
+                      {activeModel.dataset.name}@{activeModel.dataset.version}
+                    </code>{" "}
+                    ({activeModel.tasks} tasks × {activeModel.attempts} attempts,{" "}
+                    <code className="font-mono text-[11px]">
+                      reasoning: {activeModel.reasoning ?? "high"}
+                    </code>
+                    ). Each attempt gets a fresh Vercel Sandbox with a 20-minute limit; only
+                    verified passes count, and crashes or timeouts score 0.
+                  </p>
+                  <p>
+                    Runs refresh weekly on Mondays at 06:00 UTC from{" "}
+                    <code className="font-mono text-[11px]">main</code> across OpenAI and Anthropic.
+                    Harnesses within a 95% paired confidence interval share a rank tier. Full tables
+                    are also published in Markdown at{" "}
+                    <a
+                      className={`rounded-xs font-mono text-[11px] text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
+                      href="/benchmarks.md"
+                    >
+                      /benchmarks.md
+                    </a>
+                    .
+                  </p>
                 </div>
-              </section>
+              </footer>
             </div>
           ) : (
             <div className="rounded-xl border border-gray-400 bg-background-100 p-8 text-center text-gray-900 text-sm">
@@ -364,7 +340,7 @@ export const BenchmarksHub = ({
         </div>
       ) : (
         <div aria-labelledby="tab-authoring" id="panel-authoring" role="tabpanel">
-          <div className="mb-6 flex flex-wrap items-center justify-center gap-x-3 gap-y-2 text-gray-900 text-sm">
+          <div className="mb-6 flex flex-wrap items-center gap-x-3 gap-y-2 text-gray-900 text-xs tabular-nums">
             <span>
               Last published:{" "}
               <span className="font-medium text-gray-1000">
@@ -430,121 +406,50 @@ const ModelOverviewCard = ({
   isSelected: boolean;
   onSelect: () => void;
 }) => {
-  const tiered = tieredHarnesses(modelResults);
-  const ranked = tiered.map((entry) => entry.score);
-  const eveEntry = tiered.find((entry) => isReferenceHarness(entry.score.harness)) ?? tiered[0];
-  if (!eveEntry) return null;
-  const eve = eveEntry.score;
-
-  const evePassAny = passAnyStats(eve, modelResults.taskMatrix);
-  const fastestLatency = bestOf(
-    ranked.map((h) => h.latencyP50Ms),
-    "min",
-  );
-  const lowestInput = bestOf(
-    ranked.map((h) => h.inputTokens),
-    "min",
-  );
-  const tierBadge = eveEntry.tied
-    ? `Tied ${formatOrdinal(eveEntry.tier)}`
-    : `#${eveEntry.tier} of ${ranked.length}`;
+  const ranked = rankedHarnesses(modelResults);
+  const eve = ranked.find((entry) => isReferenceHarness(entry.harness)) ?? ranked[0];
+  if (!eve) return null;
 
   return (
     <button
       aria-pressed={isSelected}
-      className={`group flex w-full flex-col rounded-xl border p-5 text-left transition-all ${FOCUS_RING} ${
-        isSelected
-          ? "border-gray-1000 bg-background-100 shadow-xs ring-1 ring-gray-1000/20"
-          : "border-gray-400 bg-background-100 hover:border-gray-700"
+      className={`group relative flex w-full flex-col py-4 text-left transition-opacity md:px-6 md:first:pl-0 md:last:pr-0 ${FOCUS_RING} ${
+        isSelected ? "opacity-100" : "opacity-60 hover:opacity-100"
       }`}
       onClick={onSelect}
       type="button"
     >
-      <div className="flex w-full items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-gray-900 text-xs uppercase tracking-wider">
-              {modelFamilyLabel(modelResults.family)}
-            </span>
-            {modelResults.model.released ? (
-              <span className="font-mono text-gray-900 text-xs">{modelResults.model.released}</span>
-            ) : null}
-          </div>
-          <div className="mt-0.5 truncate font-mono font-semibold text-base text-gray-1000 sm:text-lg">
+      <span
+        aria-hidden="true"
+        className={`absolute inset-x-0 top-0 h-0.5 transition-opacity ${
+          isSelected ? "bg-gray-1000 opacity-100" : "bg-transparent opacity-0"
+        }`}
+      />
+      <div className="flex w-full items-baseline justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <span className="font-medium text-gray-900 text-xs uppercase tracking-wider">
+            {modelFamilyLabel(modelResults.family)}
+          </span>
+          <span className="truncate font-mono font-semibold text-base text-gray-1000">
             {modelShortName(modelResults.model.id)}
-          </div>
+          </span>
         </div>
-        <span
-          className={`shrink-0 rounded-full border px-2.5 py-0.5 font-mono text-xs ${
-            eveEntry.tier === 1 && !eveEntry.tied
-              ? "border-green-400 bg-green-100 font-medium text-green-900"
-              : eveEntry.tier === 1
-                ? "border-gray-400 bg-gray-100 font-medium text-gray-1000"
-                : "border-gray-400 bg-gray-100 text-gray-900"
-          }`}
-        >
-          {tierBadge}
-        </span>
-      </div>
-
-      <div className="mt-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2 border-gray-300 border-b pb-4">
-        <div>
-          <span className="font-mono font-semibold text-3xl text-gray-1000">
+        <span className="shrink-0 font-mono text-xs tabular-nums">
+          <span className="font-semibold text-gray-1000">
             {formatPercent(eve.resolveRate.estimate)}
           </span>
-          <span className="ml-2 font-mono text-gray-900 text-sm">
-            {eve.resolved}/{eve.attempts} resolved
+          <span className="ml-1.5 text-gray-900">
+            {eve.resolved}/{eve.attempts}
           </span>
-        </div>
-        <span className="font-mono text-gray-900 text-xs">
-          {eve.harness}
-          {eve.version ? `@${eve.version}` : ""}
         </span>
       </div>
 
-      <div className="mt-3 grid w-full grid-cols-3 gap-2 text-xs">
-        <div>
-          <div className="text-gray-900">Latency p50</div>
-          <div
-            className={`mt-0.5 font-mono font-medium ${
-              fastestLatency != null && eve.latencyP50Ms === fastestLatency
-                ? "text-green-900"
-                : "text-gray-1000"
-            }`}
-          >
-            {formatDurationMs(eve.latencyP50Ms)}
-            {fastestLatency != null && eve.latencyP50Ms === fastestLatency ? " (#1)" : ""}
-          </div>
-        </div>
-        <div>
-          <div className="text-gray-900">Input tokens</div>
-          <div
-            className={`mt-0.5 font-mono font-medium ${
-              lowestInput != null && eve.inputTokens === lowestInput
-                ? "text-green-900"
-                : "text-gray-1000"
-            }`}
-          >
-            {formatTokens(eve.inputTokens)}
-            {lowestInput != null && eve.inputTokens === lowestInput ? " (#1)" : ""}
-          </div>
-        </div>
-        <div>
-          <div className="text-gray-900">
-            pass@{modelResults.attempts} / ^{modelResults.attempts}
-          </div>
-          <div className="mt-0.5 font-mono font-medium text-gray-1000">
-            {formatPercent(evePassAny.rate)} / {formatPercent(eve.passAllRate)}
-          </div>
-        </div>
-      </div>
-
-      <div className="mt-4 w-full space-y-1.5">
-        {ranked.map((entry, index) => {
+      <div className="mt-3 w-full space-y-1.5">
+        {ranked.map((entry) => {
           const isEve = isReferenceHarness(entry.harness);
           return (
             <div
-              className="grid grid-cols-[5.5rem_1fr_3rem] items-center gap-2 text-xs"
+              className="grid grid-cols-[5.5rem_1fr_2.75rem] items-center gap-2.5 text-xs"
               key={entry.harness}
             >
               <span
@@ -554,17 +459,19 @@ const ModelOverviewCard = ({
               >
                 {entry.harness}
               </span>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-200">
+              <div className="flex h-2 items-center">
                 <div
-                  className="h-full rounded-full"
+                  className={`h-1 ${isEve ? "bg-gray-1000" : "bg-gray-500"}`}
                   style={{
-                    width: `${Math.round(entry.resolveRate.estimate * 100)}%`,
-                    background: harnessColor(entry.harness, index),
-                    opacity: isEve ? 1 : 0.65,
+                    width: `${Math.max(2, Math.round(entry.resolveRate.estimate * 100))}%`,
                   }}
                 />
               </div>
-              <span className="text-right font-mono text-gray-1000">
+              <span
+                className={`text-right font-mono tabular-nums ${
+                  isEve ? "font-semibold text-gray-1000" : "text-gray-900"
+                }`}
+              >
                 {formatPercent(entry.resolveRate.estimate)}
               </span>
             </div>
@@ -581,9 +488,9 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
   const runUrl = modelResults.runUrl ?? eve?.runUrl ?? null;
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-gray-300 bg-gray-100/70 px-4 py-2.5 text-gray-900 text-xs sm:text-sm">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="font-mono font-medium text-gray-1000">
+    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-gray-900 text-xs tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        <span className="font-mono text-gray-1000">
           {modelResults.dataset.name}@{modelResults.dataset.version}
         </span>
         <span aria-hidden="true" className="text-gray-500">
@@ -598,7 +505,7 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
               ·
             </span>
             <span>
-              reasoning: <code className="text-gray-1000">{modelResults.reasoning}</code>
+              reasoning <code className="font-mono text-gray-1000">{modelResults.reasoning}</code>
             </span>
           </>
         ) : null}
@@ -608,9 +515,9 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
               ·
             </span>
             <span>
-              eve:{" "}
+              eve{" "}
               <a
-                className={`rounded-xs font-mono font-medium text-gray-1000 underline underline-offset-4 ${FOCUS_RING}`}
+                className={`rounded-xs font-mono text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
                 href={`https://github.com/vercel/eve/commit/${revision}`}
                 rel="noreferrer"
                 target="_blank"
@@ -626,7 +533,7 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
         <span>Updated {formatLongDate(modelResults.generatedAt)}</span>
         {runUrl ? (
           <a
-            className={`inline-flex items-center gap-1 rounded-xs font-medium text-gray-1000 underline underline-offset-4 ${FOCUS_RING}`}
+            className={`inline-flex items-center gap-1 rounded-xs text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
             href={runUrl}
             rel="noreferrer"
             target="_blank"
@@ -761,9 +668,9 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
   const taskDenominator = modelResults.taskMatrix.length || modelResults.tasks;
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-gray-400 bg-background-100">
-      <table className="w-full min-w-[780px] border-collapse text-left text-xs sm:text-sm">
-        <thead className="bg-gray-100 text-gray-900 text-xs">
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[780px] border-collapse border-gray-400 border-b text-left text-xs tabular-nums sm:text-sm">
+        <thead className="border-gray-1000/30 border-t border-b border-b-gray-400 text-gray-900 text-xs">
           <tr>
             <SortableTh
               label="Harness"
@@ -829,25 +736,27 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
             />
           </tr>
         </thead>
-        <tbody>
-          {rows.map((row, index) => {
+        <tbody className="divide-y divide-gray-200">
+          {rows.map((row) => {
             const isEve = isReferenceHarness(row.harness);
             const tierInfo = tierByHarness.get(row.harness);
             const passAny = passAnyStats(row, modelResults.taskMatrix);
             return (
-              <tr
-                className={`border-gray-300 border-t ${isEve ? "bg-gray-100/70" : "hover:bg-gray-100/40"}`}
-                key={row.harness}
-              >
-                <td className="whitespace-nowrap px-3 py-3 font-mono text-gray-1000">
+              <tr className="transition-colors hover:bg-gray-100/50" key={row.harness}>
+                <td className="whitespace-nowrap py-3 pr-3 pl-0 font-mono text-gray-1000">
                   <div className="flex items-center gap-2">
                     <span
-                      className="size-2.5 shrink-0 rounded-full"
-                      style={{ background: harnessColor(row.harness, index) }}
+                      className={`size-2 shrink-0 rounded-full ${
+                        isEve ? "bg-gray-1000" : "bg-gray-500"
+                      }`}
                     />
                     {row.runUrl ? (
                       <a
-                        className={`rounded-xs font-medium hover:underline ${FOCUS_RING}`}
+                        className={`rounded-xs hover:underline ${
+                          isEve
+                            ? "font-semibold text-gray-1000"
+                            : "font-normal text-gray-900 hover:text-gray-1000"
+                        } ${FOCUS_RING}`}
                         href={row.runUrl}
                         rel="noreferrer"
                         target="_blank"
@@ -856,19 +765,13 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                         {row.version ? `@${row.version}` : ""}
                       </a>
                     ) : (
-                      <span className="font-medium">
+                      <span className={isEve ? "font-semibold text-gray-1000" : "text-gray-900"}>
                         {row.harness}
                         {row.version ? `@${row.version}` : ""}
                       </span>
                     )}
                     {tierInfo ? (
-                      <span
-                        className={`rounded border px-1.5 py-0.5 text-[10px] leading-none ${
-                          tierInfo.tier === 1 && !tierInfo.tied
-                            ? "border-green-400 bg-green-100 font-medium text-green-900"
-                            : "border-gray-300 bg-gray-100 text-gray-900"
-                        }`}
-                      >
+                      <span className="text-[11px] text-gray-900">
                         {formatTierPosition(tierInfo.tier, tierInfo.tied)}
                       </span>
                     ) : null}
@@ -878,11 +781,14 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                   <div
                     className={
                       bestResolve != null && row.resolveRate.estimate === bestResolve
-                        ? "font-semibold text-green-900"
-                        : "text-gray-1000"
+                        ? "font-semibold text-gray-1000"
+                        : "text-gray-900"
                     }
                   >
-                    {formatPercent(row.resolveRate.estimate)} ({row.resolved}/{row.attempts})
+                    {formatPercent(row.resolveRate.estimate)}{" "}
+                    <span className="font-normal text-gray-900 text-xs">
+                      ({row.resolved}/{row.attempts})
+                    </span>
                   </div>
                   <div className="text-gray-900 text-xs">
                     {formatPercent(row.resolveRate.low)}–{formatPercent(row.resolveRate.high)}
@@ -892,17 +798,19 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                   <div
                     className={
                       bestPassAny != null && passAny.rate === bestPassAny
-                        ? "font-semibold text-green-900"
-                        : "text-gray-1000"
+                        ? "font-semibold text-gray-1000"
+                        : "text-gray-900"
                     }
                   >
                     {formatPercent(passAny.rate)}
-                    <span className="ml-1 text-gray-900 text-xs">@{modelResults.attempts}</span>
+                    <span className="ml-1 font-normal text-gray-900 text-xs">
+                      @{modelResults.attempts}
+                    </span>
                   </div>
                   <div
                     className={
                       bestPassAll != null && row.passAllRate === bestPassAll
-                        ? "font-medium text-green-900 text-xs"
+                        ? "font-medium text-gray-1000 text-xs"
                         : "text-gray-900 text-xs"
                     }
                   >
@@ -914,8 +822,8 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                   <div
                     className={
                       bestLatency != null && row.latencyP50Ms === bestLatency
-                        ? "font-semibold text-green-900"
-                        : "text-gray-1000"
+                        ? "font-semibold text-gray-1000"
+                        : "text-gray-900"
                     }
                   >
                     {formatDurationMs(row.latencyP50Ms)}
@@ -928,8 +836,8 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                   <div
                     className={
                       bestInput != null && row.inputTokens === bestInput
-                        ? "font-semibold text-green-900"
-                        : "text-gray-1000"
+                        ? "font-semibold text-gray-1000"
+                        : "text-gray-900"
                     }
                   >
                     {formatTokens(row.inputTokens)} in
@@ -937,7 +845,7 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                   <div
                     className={
                       bestOutput != null && row.outputTokens === bestOutput
-                        ? "font-medium text-green-900 text-xs"
+                        ? "font-medium text-gray-1000 text-xs"
                         : "text-gray-900 text-xs"
                     }
                   >
@@ -947,8 +855,8 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                 <td
                   className={`whitespace-nowrap px-3 py-3 text-right font-mono ${
                     bestCache != null && row.cachedShare === bestCache
-                      ? "font-semibold text-green-900"
-                      : "text-gray-1000"
+                      ? "font-semibold text-gray-1000"
+                      : "text-gray-900"
                   }`}
                 >
                   {formatPercent(row.cachedShare, 1)}
@@ -956,8 +864,8 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                 <td
                   className={`whitespace-nowrap px-3 py-3 text-right font-mono ${
                     bestStepOne != null && row.overhead?.firstStepInputTokens === bestStepOne
-                      ? "font-semibold text-green-900"
-                      : "text-gray-1000"
+                      ? "font-semibold text-gray-1000"
+                      : "text-gray-900"
                   }`}
                 >
                   {formatTokens(row.overhead?.firstStepInputTokens ?? null)}
@@ -966,22 +874,22 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                   <div
                     className={
                       bestTools != null && row.overhead?.toolCallsMedian === bestTools
-                        ? "font-semibold text-green-900"
-                        : "text-gray-1000"
+                        ? "font-semibold text-gray-1000"
+                        : "text-gray-900"
                     }
                   >
                     {formatMedianCount(row.overhead?.modelStepsMedian ?? null)} /{" "}
                     {formatMedianCount(row.overhead?.toolCallsMedian ?? null)}
                   </div>
                 </td>
-                <td className="whitespace-nowrap px-3 py-3 text-right font-mono">
+                <td className="whitespace-nowrap py-3 pr-0 pl-3 text-right font-mono">
                   {row.costUsd != null ? (
                     <>
                       <div
                         className={
                           bestCostUsd != null && row.costUsd === bestCostUsd
-                            ? "font-semibold text-green-900"
-                            : "text-gray-1000"
+                            ? "font-semibold text-gray-1000"
+                            : "text-gray-900"
                         }
                       >
                         {formatUsd(row.costUsd)}
@@ -991,7 +899,7 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                           className={
                             bestCostPerResolved != null &&
                             row.costPerResolvedUsd === bestCostPerResolved
-                              ? "font-medium text-green-900 text-xs"
+                              ? "font-medium text-gray-1000 text-xs"
                               : "text-gray-900 text-xs"
                           }
                         >
@@ -1035,7 +943,7 @@ const SortableTh = ({
   return (
     <th
       aria-sort={active ? sort.direction : "none"}
-      className={`whitespace-nowrap px-3 py-3 font-medium ${align === "right" ? "text-right" : "text-left"}`}
+      className={`whitespace-nowrap px-3 py-2.5 font-medium first:pl-0 last:pr-0 ${align === "right" ? "text-right" : "text-left"}`}
       scope="col"
     >
       <button
@@ -1074,36 +982,32 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
 
   return (
     <div>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
         <div>
-          <h2 className="font-semibold text-gray-1000 text-xl" id="task-breakdown">
-            Per-Task Breakdown
+          <h2 className="font-semibold text-gray-1000 text-lg tracking-tight" id="task-breakdown">
+            Task Breakdown
           </h2>
           <p className="mt-0.5 text-gray-900 text-xs">
             {showSplitOnly && splitRows.length > 0
-              ? `${splitRows.length} of ${modelResults.taskMatrix.length} ${modelResults.dataset.name} tasks where harnesses differ`
-              : `All ${modelResults.taskMatrix.length} ${modelResults.dataset.name} tasks`}{" "}
+              ? `${splitRows.length} split tasks`
+              : `${modelResults.taskMatrix.length} tasks`}{" "}
             ·{" "}
             {taskMetric === "resolved"
-              ? `resolved out of ${modelResults.attempts} attempts`
+              ? `${modelResults.attempts} attempts each`
               : taskMetric === "latency"
-                ? "median duration per attempt"
-                : "mean input / output tokens per attempt"}
+                ? "median per attempt"
+                : "average per attempt"}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
           {splitRows.length > 0 && splitRows.length < modelResults.taskMatrix.length ? (
-            <div
-              aria-label="Task filter"
-              className="inline-flex rounded-lg border border-gray-400 p-0.5 text-xs"
-              role="group"
-            >
+            <div aria-label="Task filter" className="inline-flex items-center gap-3" role="group">
               <button
                 aria-pressed={!showSplitOnly}
-                className={`rounded-md px-2.5 py-1 ${FOCUS_RING} ${
+                className={`border-b pb-1 transition-colors ${FOCUS_RING} ${
                   !showSplitOnly
-                    ? "bg-gray-200 font-medium text-gray-1000"
-                    : "text-gray-900 hover:text-gray-1000"
+                    ? "border-gray-1000 font-medium text-gray-1000"
+                    : "border-transparent text-gray-900 hover:text-gray-1000"
                 }`}
                 onClick={() => setShowSplitOnly(false)}
                 type="button"
@@ -1112,10 +1016,10 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
               </button>
               <button
                 aria-pressed={showSplitOnly}
-                className={`rounded-md px-2.5 py-1 ${FOCUS_RING} ${
+                className={`border-b pb-1 transition-colors ${FOCUS_RING} ${
                   showSplitOnly
-                    ? "bg-gray-200 font-medium text-gray-1000"
-                    : "text-gray-900 hover:text-gray-1000"
+                    ? "border-gray-1000 font-medium text-gray-1000"
+                    : "border-transparent text-gray-900 hover:text-gray-1000"
                 }`}
                 onClick={() => setShowSplitOnly(true)}
                 type="button"
@@ -1124,11 +1028,7 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
               </button>
             </div>
           ) : null}
-          <div
-            aria-label="Task metric"
-            className="inline-flex rounded-lg border border-gray-400 p-0.5 text-xs"
-            role="group"
-          >
+          <div aria-label="Task metric" className="inline-flex items-center gap-3" role="group">
             {(
               [
                 ["resolved", "Resolved"],
@@ -1138,10 +1038,10 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
             ).map(([key, label]) => (
               <button
                 aria-pressed={taskMetric === key}
-                className={`rounded-md px-2.5 py-1 ${FOCUS_RING} ${
+                className={`border-b pb-1 transition-colors ${FOCUS_RING} ${
                   taskMetric === key
-                    ? "bg-gray-200 font-medium text-gray-1000"
-                    : "text-gray-900 hover:text-gray-1000"
+                    ? "border-gray-1000 font-medium text-gray-1000"
+                    : "border-transparent text-gray-900 hover:text-gray-1000"
                 }`}
                 key={key}
                 onClick={() => setTaskMetric(key)}
@@ -1154,31 +1054,37 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-gray-400 bg-background-100">
-        <table className="w-full min-w-[640px] border-collapse text-left text-sm">
-          <thead className="bg-gray-100 text-gray-900 text-xs">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[640px] border-collapse border-gray-400 border-b text-left text-sm tabular-nums">
+          <thead className="border-gray-1000/30 border-t border-b border-b-gray-400 text-gray-900 text-xs">
             <tr>
-              <th className="px-3.5 py-3 font-medium" scope="col">
+              <th className="py-2.5 pr-3 pl-0 font-medium" scope="col">
                 Task
               </th>
-              {harnesses.map((h, index) => (
-                <th
-                  className="whitespace-nowrap px-3.5 py-3 text-right font-mono font-medium"
-                  key={h.harness}
-                  scope="col"
-                >
-                  <span className="inline-flex items-center justify-end gap-1.5">
-                    <span
-                      className="size-2 rounded-full"
-                      style={{ background: harnessColor(h.harness, index) }}
-                    />
-                    {h.harness}
-                  </span>
-                </th>
-              ))}
+              {harnesses.map((h) => {
+                const isEve = isReferenceHarness(h.harness);
+                return (
+                  <th
+                    className={`whitespace-nowrap px-3 py-2.5 text-right font-mono last:pr-0 ${
+                      isEve ? "font-semibold text-gray-1000" : "font-medium"
+                    }`}
+                    key={h.harness}
+                    scope="col"
+                  >
+                    <span className="inline-flex items-center justify-end gap-1.5">
+                      <span
+                        className={`size-1.5 rounded-full ${
+                          isEve ? "bg-gray-1000" : "bg-gray-500"
+                        }`}
+                      />
+                      {h.harness}
+                    </span>
+                  </th>
+                );
+              })}
             </tr>
           </thead>
-          <tbody>
+          <tbody className="divide-y divide-gray-200">
             {visibleRows.map((row) => {
               const bestLatency = bestOf(
                 harnesses.map((h) => row.cells[h.harness]?.latencyMs),
@@ -1190,16 +1096,15 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
               );
 
               return (
-                <tr className="border-gray-300 border-t hover:bg-gray-100/40" key={row.task}>
-                  <td className="px-3.5 py-2.5 font-mono text-gray-1000 text-xs sm:text-sm">
-                    {row.task}
-                  </td>
+                <tr className="transition-colors hover:bg-gray-100/50" key={row.task}>
+                  <td className="py-2 pr-3 pl-0 font-mono text-gray-1000 text-xs">{row.task}</td>
                   {harnesses.map((h) => {
+                    const isEve = isReferenceHarness(h.harness);
                     const cell = row.cells[h.harness];
                     if (!cell) {
                       return (
                         <td
-                          className="px-3.5 py-2.5 text-right font-mono text-gray-900 text-xs"
+                          className="px-3 py-2 text-right font-mono text-gray-900 text-xs last:pr-0"
                           key={h.harness}
                         >
                           —
@@ -1207,17 +1112,43 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
                       );
                     }
                     if (taskMetric === "resolved") {
-                      const ratio = cell.attempts > 0 ? cell.resolved / cell.attempts : 0;
-                      const pillClass =
-                        ratio === 1
-                          ? "bg-green-200 text-green-900 font-semibold"
-                          : ratio > 0
-                            ? "bg-amber-200 text-amber-900 font-medium"
-                            : "bg-gray-200 text-gray-900";
+                      const dotCount = Math.min(cell.attempts, 5);
+                      const filledDots =
+                        cell.attempts > 0
+                          ? Math.round((cell.resolved / cell.attempts) * dotCount)
+                          : 0;
                       return (
-                        <td className="px-3.5 py-2.5 text-right font-mono text-xs" key={h.harness}>
-                          <span className={`inline-block rounded-md px-2 py-0.5 ${pillClass}`}>
-                            {cell.resolved}/{cell.attempts}
+                        <td
+                          className="whitespace-nowrap px-3 py-2 text-right font-mono text-xs last:pr-0"
+                          key={h.harness}
+                        >
+                          <span className="inline-flex items-center justify-end gap-2">
+                            <span aria-hidden="true" className="inline-flex items-center gap-0.5">
+                              {Array.from({ length: dotCount }, (_, dotIndex) => {
+                                const filled = dotIndex < filledDots;
+                                return (
+                                  <span
+                                    className={`size-1.5 rounded-full ${
+                                      filled
+                                        ? isEve
+                                          ? "bg-gray-1000"
+                                          : "bg-gray-600"
+                                        : "border border-gray-400 bg-transparent"
+                                    }`}
+                                    key={dotIndex}
+                                  />
+                                );
+                              })}
+                            </span>
+                            <span
+                              className={
+                                cell.resolved === cell.attempts && cell.attempts > 0
+                                  ? "font-medium text-gray-1000"
+                                  : "text-gray-900"
+                              }
+                            >
+                              {cell.resolved}/{cell.attempts}
+                            </span>
                           </span>
                         </td>
                       );
@@ -1226,8 +1157,8 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
                       const isBest = bestLatency != null && cell.latencyMs === bestLatency;
                       return (
                         <td
-                          className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs ${
-                            isBest ? "font-semibold text-green-900" : "text-gray-1000"
+                          className={`whitespace-nowrap px-3 py-2 text-right font-mono text-xs last:pr-0 ${
+                            isBest ? "font-semibold text-gray-1000" : "text-gray-900"
                           }`}
                           key={h.harness}
                         >
@@ -1238,13 +1169,13 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
                     const isBest = bestInput != null && cell.inputTokens === bestInput;
                     return (
                       <td
-                        className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs ${
-                          isBest ? "font-semibold text-green-900" : "text-gray-1000"
+                        className={`whitespace-nowrap px-3 py-2 text-right font-mono text-xs last:pr-0 ${
+                          isBest ? "font-semibold text-gray-1000" : "text-gray-900"
                         }`}
                         key={h.harness}
                       >
                         {formatTokens(cell.inputTokens)} in{" "}
-                        <span className="text-gray-900">
+                        <span className="font-normal text-gray-900">
                           / {formatTokens(cell.outputTokens)} out
                         </span>
                       </td>
@@ -1262,67 +1193,76 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
 
 const OverheadProfileGrid = ({ modelResults }: { modelResults: EveModelResults }) => {
   const harnesses = rankedHarnesses(modelResults);
+  const globalMaxToolCount = Math.max(
+    1,
+    ...harnesses.flatMap((entry) =>
+      (entry.overhead?.topTools ?? []).slice(0, 5).map((tool) => tool.count),
+    ),
+  );
 
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-      {harnesses.map((entry, index) => {
+    <div className="grid grid-cols-1 gap-x-8 gap-y-8 border-gray-300 border-t pt-5 md:grid-cols-2 lg:grid-cols-4">
+      {harnesses.map((entry) => {
+        const isEve = isReferenceHarness(entry.harness);
         const overhead = entry.overhead;
-        const color = harnessColor(entry.harness, index);
         const topTools = (overhead?.topTools ?? []).slice(0, 5);
-        const maxToolCount = topTools[0]?.count ?? 1;
 
         return (
-          <div
-            className="flex flex-col rounded-xl border border-gray-400 bg-background-100 p-4"
-            key={entry.harness}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex min-w-0 items-center gap-2 font-mono font-semibold text-gray-1000 text-sm">
-                <span className="size-2.5 shrink-0 rounded-full" style={{ background: color }} />
-                <span className="truncate">{entry.harness}</span>
+          <div className="flex flex-col" key={entry.harness}>
+            <div className="flex items-baseline justify-between gap-2 border-gray-300 border-b pb-2">
+              <span className="flex min-w-0 items-center gap-2 font-mono text-sm">
+                <span
+                  className={`size-2 shrink-0 rounded-full ${
+                    isEve ? "bg-gray-1000" : "bg-gray-500"
+                  }`}
+                />
+                <span
+                  className={`truncate ${
+                    isEve ? "font-semibold text-gray-1000" : "font-medium text-gray-900"
+                  }`}
+                >
+                  {entry.harness}
+                </span>
               </span>
               {entry.version ? (
                 <span className="shrink-0 font-mono text-gray-900 text-xs">{entry.version}</span>
               ) : null}
             </div>
 
-            <div className="mt-3 grid grid-cols-3 gap-2 border-gray-300 border-b pb-3 text-xs">
+            <dl className="mt-3 grid grid-cols-3 gap-2 text-xs tabular-nums">
               <div>
-                <div className="text-gray-900">Step 1</div>
-                <div className="mt-0.5 font-mono font-medium text-gray-1000">
+                <dt className="text-gray-900">Step 1</dt>
+                <dd className="mt-0.5 font-mono font-medium text-gray-1000">
                   {formatTokens(overhead?.firstStepInputTokens ?? null)}
-                </div>
+                </dd>
               </div>
               <div>
-                <div className="text-gray-900">Steps</div>
-                <div className="mt-0.5 font-mono font-medium text-gray-1000">
+                <dt className="text-gray-900">Steps</dt>
+                <dd className="mt-0.5 font-mono font-medium text-gray-1000">
                   {formatMedianCount(overhead?.modelStepsMedian ?? null)}
-                </div>
+                </dd>
               </div>
               <div>
-                <div className="text-gray-900">Tools</div>
-                <div className="mt-0.5 font-mono font-medium text-gray-1000">
+                <dt className="text-gray-900">Tools</dt>
+                <dd className="mt-0.5 font-mono font-medium text-gray-1000">
                   {formatMedianCount(overhead?.toolCallsMedian ?? null)}
-                </div>
+                </dd>
               </div>
-            </div>
+            </dl>
 
-            <div className="mt-3 space-y-2">
-              <div className="text-gray-900 text-xs">Top tools ({entry.attempts} attempts)</div>
+            <div className="mt-4 space-y-2">
               {topTools.length > 0 ? (
                 topTools.map((tool) => (
-                  <div className="space-y-0.5" key={tool.name}>
-                    <div className="flex items-center justify-between gap-2 font-mono text-xs">
+                  <div className="space-y-1" key={tool.name}>
+                    <div className="flex items-baseline justify-between gap-2 font-mono text-xs tabular-nums">
                       <span className="truncate text-gray-1000">{tool.name}</span>
                       <span className="shrink-0 text-gray-900">{tool.count}</span>
                     </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-200">
+                    <div className="flex h-1 items-center">
                       <div
-                        className="h-full rounded-full"
+                        className={`h-1 ${isEve ? "bg-gray-1000" : "bg-gray-500"}`}
                         style={{
-                          width: `${Math.max(4, Math.round((tool.count / maxToolCount) * 100))}%`,
-                          background: color,
-                          opacity: 0.75,
+                          width: `${Math.max(3, Math.round((tool.count / globalMaxToolCount) * 100))}%`,
                         }}
                       />
                     </div>
