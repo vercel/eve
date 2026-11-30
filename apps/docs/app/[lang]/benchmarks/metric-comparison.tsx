@@ -3,110 +3,16 @@
 import { useState } from "react";
 
 import { isReferenceHarness, rankedHarnesses } from "@/lib/evals/eve-format";
-import type { EveHarnessScore, EveModelResults } from "@/lib/evals/eve-results";
+import type { EveModelResults } from "@/lib/evals/eve-results";
 import {
   HARNESS_METRIC_KEYS,
   HARNESS_METRICS,
-  type HarnessMetric,
   type HarnessMetricKey,
   niceCeiling,
 } from "@/lib/evals/harness-metrics";
 
 const FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-2";
-
-const HarnessLabel = ({
-  score,
-  isReference,
-  className,
-}: {
-  score: EveHarnessScore;
-  isReference: boolean;
-  className?: string;
-}) => (
-  <span className={`flex min-w-0 items-center gap-2 font-mono ${className ?? "text-xs"}`}>
-    <span
-      className={`size-2 shrink-0 rounded-full ${isReference ? "bg-gray-1000" : "bg-gray-500"}`}
-    />
-    <span className={`truncate ${isReference ? "font-semibold text-gray-1000" : "text-gray-900"}`}>
-      {score.runUrl ? (
-        <a
-          className={`rounded-xs hover:text-gray-1000 hover:underline ${FOCUS_RING}`}
-          href={score.runUrl}
-          rel="noreferrer"
-          target="_blank"
-          title="Open the GitHub Actions run"
-        >
-          {score.harness}
-          {score.version ? `@${score.version}` : ""}
-        </a>
-      ) : (
-        `${score.harness}${score.version ? `@${score.version}` : ""}`
-      )}
-    </span>
-  </span>
-);
-
-const MetricTrack = ({
-  score,
-  metric,
-  value,
-  range,
-  isReference,
-  ticks,
-  position,
-  className,
-}: {
-  score: EveHarnessScore;
-  metric: HarnessMetric;
-  value: number | null;
-  range: [number, number] | null | undefined;
-  isReference: boolean;
-  ticks: number[];
-  position: (value: number) => string;
-  className?: string;
-}) => (
-  <div className={`relative h-5 ${className ?? ""}`}>
-    {ticks.map((tick) => (
-      <span
-        className="absolute inset-y-0.5 w-px bg-gray-200/70"
-        key={tick}
-        style={{ left: position(tick) }}
-      />
-    ))}
-    {range ? (
-      <span
-        className={`absolute top-1/2 h-[1.5px] -translate-y-1/2 ${
-          isReference ? "bg-gray-1000" : "bg-gray-500"
-        }`}
-        style={{
-          left: position(range[0]),
-          width: `calc(${position(range[1])} - ${position(range[0])})`,
-        }}
-      />
-    ) : value != null ? (
-      <span
-        className={`absolute top-1/2 h-[1.5px] -translate-y-1/2 ${
-          isReference ? "bg-gray-1000/60" : "bg-gray-400"
-        }`}
-        style={{
-          left: "0%",
-          width: position(value),
-        }}
-      />
-    ) : null}
-    {value != null ? (
-      <span
-        aria-label={`${score.harness}: ${metric.format(value)}${range ? `, interval ${metric.format(range[0])} to ${metric.format(range[1])}` : ""}`}
-        className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-background-100 transition-[left] duration-300 ${
-          isReference ? "size-3 bg-gray-1000" : "size-2.5 bg-gray-600"
-        }`}
-        role="img"
-        style={{ left: position(value) }}
-      />
-    ) : null}
-  </div>
-);
 
 export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelResults }) => {
   const [metricKey, setMetricKey] = useState<HarnessMetricKey>("correctness");
@@ -122,7 +28,6 @@ export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelR
     .filter((value): value is number => value != null);
   const max = metric.max ?? (rangePeaks.length > 0 ? niceCeiling(Math.max(...rangePeaks)) : 1);
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((fraction) => fraction * max);
-  const mobileTicks = [0, 0.5, 1].map((fraction) => fraction * max);
   const best =
     numericValues.length > 0
       ? (metric.higherIsBetter ? Math.max : Math.min)(...numericValues)
@@ -142,27 +47,6 @@ export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelR
     const effect = metric.effectKey ? score.effectsVsEve?.[metric.effectKey] : undefined;
     return effect != null && effect.verdict !== "inconclusive";
   });
-
-  const renderValue = (score: EveHarnessScore, value: number | null) =>
-    value == null ? (
-      "—"
-    ) : metricKey === "correctness" ? (
-      <>
-        {metric.format(value)}{" "}
-        <span className="font-normal text-gray-900 text-xs">
-          ({score.resolved}/{score.attempts})
-        </span>
-      </>
-    ) : (
-      metric.format(value)
-    );
-
-  const renderDelta = (isReference: boolean, value: number | null) =>
-    isReference || referenceValue == null || value == null
-      ? isReference
-        ? "ref"
-        : "—"
-      : metric.delta(value, referenceValue);
 
   return (
     <div>
@@ -198,87 +82,15 @@ export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelR
       </div>
 
       <figure className="m-0">
-        <div className="md:hidden">
-          <div className="flex items-baseline justify-between gap-2 border-gray-400 border-b pb-2 text-gray-900 text-xs">
-            <span className="font-medium">Harness</span>
-            <span className="font-medium">{metric.label} · vs eve</span>
-          </div>
-          <div className="relative mt-2 h-4 font-mono text-[11px] text-gray-900 tabular-nums">
-            {mobileTicks.map((tick, index) => {
-              const alignClass =
-                index === 0
-                  ? "translate-x-0"
-                  : index === mobileTicks.length - 1
-                    ? "-translate-x-full"
-                    : "-translate-x-1/2";
-              return (
-                <span
-                  className={`absolute whitespace-nowrap ${alignClass}`}
-                  key={tick}
-                  style={{ left: position(tick) }}
-                >
-                  {metric.format(tick)}
-                </span>
-              );
-            })}
-          </div>
-          <div className="mt-1 divide-y divide-gray-200 border-gray-300 border-y">
-            {sorted.map((score) => {
-              const value = metric.value(score);
-              const isReference = isReferenceHarness(score.harness);
-              const range = metric.range?.(score);
-              const effect = metric.effectKey ? score.effectsVsEve?.[metric.effectKey] : undefined;
-              const isSignificant = effect != null && effect.verdict !== "inconclusive";
-              const isBest = value != null && best != null && value === best;
-
-              return (
-                <div className="py-3" key={score.harness}>
-                  <div className="flex items-baseline justify-between gap-2">
-                    <HarnessLabel isReference={isReference} score={score} />
-
-                    <div className="flex shrink-0 items-baseline gap-2.5 font-mono text-xs tabular-nums">
-                      <span
-                        className={
-                          isBest || isReference ? "font-semibold text-gray-1000" : "text-gray-900"
-                        }
-                      >
-                        {renderValue(score, value)}
-                      </span>
-                      <span
-                        className={`min-w-[3rem] text-right ${
-                          isReference
-                            ? "text-gray-900"
-                            : isSignificant
-                              ? "font-semibold text-gray-1000"
-                              : "text-gray-900"
-                        }`}
-                      >
-                        {renderDelta(isReference, value)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <MetricTrack
-                    className="mt-2"
-                    isReference={isReference}
-                    metric={metric}
-                    position={position}
-                    range={range}
-                    score={score}
-                    ticks={ticks}
-                    value={value}
-                  />
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="hidden overflow-x-auto md:block">
-          <div className="min-w-[680px]">
-            <div className="grid grid-cols-[9.5rem_1fr_7rem_4.25rem] items-end gap-x-3 border-gray-400 border-b pb-2 text-gray-900 text-xs lg:grid-cols-[10.5rem_1fr_7.5rem_4.75rem] lg:gap-x-4">
-              <span className="font-medium">Harness</span>
-              <div className="relative h-4 font-mono text-[11px] tabular-nums">
+        <div className="md:overflow-x-auto">
+          <div className="md:min-w-[680px]">
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_3rem] items-end gap-x-2.5 gap-y-2 border-gray-400 border-b pb-2 text-gray-900 text-xs md:grid-cols-[9.5rem_1fr_7rem_4.25rem] md:gap-x-3 md:gap-y-0 lg:grid-cols-[10.5rem_1fr_7.5rem_4.75rem] lg:gap-x-4">
+              <span className="font-medium md:col-start-1 md:row-start-1">Harness</span>
+              <span className="text-right font-medium md:col-start-3 md:row-start-1">
+                {metric.label}
+              </span>
+              <span className="text-right font-medium md:col-start-4 md:row-start-1">vs eve</span>
+              <div className="relative col-span-3 row-start-2 h-5 border-gray-300 border-t pt-1 font-mono text-[11px] tabular-nums md:col-span-1 md:col-start-2 md:row-start-1 md:h-4 md:border-t-0 md:pt-0">
                 {ticks.map((tick, index) => {
                   const alignClass =
                     index === 0
@@ -286,10 +98,10 @@ export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelR
                       : index === ticks.length - 1
                         ? "-translate-x-full"
                         : "-translate-x-1/2";
-                  const hideIntermediateAtMd = index === 1 || index === 3 ? "hidden lg:inline" : "";
+                  const hideIntermediate = index === 1 || index === 3 ? "hidden lg:inline" : "";
                   return (
                     <span
-                      className={`absolute whitespace-nowrap ${alignClass} ${hideIntermediateAtMd}`}
+                      className={`absolute whitespace-nowrap ${alignClass} ${hideIntermediate}`}
                       key={tick}
                       style={{ left: position(tick) }}
                     >
@@ -298,8 +110,6 @@ export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelR
                   );
                 })}
               </div>
-              <span className="text-right font-medium">{metric.label}</span>
-              <span className="text-right font-medium">vs eve</span>
             </div>
 
             <div className="divide-y divide-gray-200 border-gray-300 border-b">
@@ -315,35 +125,58 @@ export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelR
 
                 return (
                   <div
-                    className="grid grid-cols-[9.5rem_1fr_7rem_4.25rem] items-center gap-x-3 py-2.5 text-sm transition-colors hover:bg-gray-100/50 lg:grid-cols-[10.5rem_1fr_7.5rem_4.75rem] lg:gap-x-4"
+                    className="grid grid-cols-[minmax(0,1fr)_auto_3rem] items-baseline gap-x-2.5 gap-y-2 py-3 text-xs transition-colors hover:bg-gray-100/50 md:grid-cols-[9.5rem_1fr_7rem_4.25rem] md:items-center md:gap-x-3 md:gap-y-0 md:py-2.5 md:text-sm lg:grid-cols-[10.5rem_1fr_7.5rem_4.75rem] lg:gap-x-4"
                     key={score.harness}
                   >
-                    <HarnessLabel
-                      className="text-xs sm:text-sm"
-                      isReference={isReference}
-                      score={score}
-                    />
-
-                    <MetricTrack
-                      isReference={isReference}
-                      metric={metric}
-                      position={position}
-                      range={range}
-                      score={score}
-                      ticks={ticks}
-                      value={value}
-                    />
-
-                    <span
-                      className={`text-right font-mono text-xs tabular-nums sm:text-sm ${
-                        isBest || isReference ? "font-semibold text-gray-1000" : "text-gray-900"
-                      }`}
-                    >
-                      {renderValue(score, value)}
+                    <span className="flex min-w-0 items-center gap-2 font-mono md:col-start-1 md:row-start-1">
+                      <span
+                        className={`size-2 shrink-0 rounded-full ${
+                          isReference ? "bg-gray-1000" : "bg-gray-500"
+                        }`}
+                      />
+                      <span
+                        className={`truncate ${
+                          isReference ? "font-semibold text-gray-1000" : "text-gray-900"
+                        }`}
+                      >
+                        {score.runUrl ? (
+                          <a
+                            className={`rounded-xs hover:text-gray-1000 hover:underline ${FOCUS_RING}`}
+                            href={score.runUrl}
+                            rel="noreferrer"
+                            target="_blank"
+                            title="Open the GitHub Actions run"
+                          >
+                            {score.harness}
+                            {score.version ? `@${score.version}` : ""}
+                          </a>
+                        ) : (
+                          `${score.harness}${score.version ? `@${score.version}` : ""}`
+                        )}
+                      </span>
                     </span>
 
                     <span
-                      className={`text-right font-mono text-xs tabular-nums ${
+                      className={`text-right font-mono tabular-nums md:col-start-3 md:row-start-1 ${
+                        isBest || isReference ? "font-semibold text-gray-1000" : "text-gray-900"
+                      }`}
+                    >
+                      {value == null ? (
+                        "—"
+                      ) : metricKey === "correctness" ? (
+                        <>
+                          {metric.format(value)}{" "}
+                          <span className="font-normal text-gray-900 text-xs">
+                            ({score.resolved}/{score.attempts})
+                          </span>
+                        </>
+                      ) : (
+                        metric.format(value)
+                      )}
+                    </span>
+
+                    <span
+                      className={`text-right font-mono text-xs tabular-nums md:col-start-4 md:row-start-1 ${
                         isReference
                           ? "text-gray-900"
                           : isSignificant
@@ -356,8 +189,53 @@ export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelR
                           : undefined
                       }
                     >
-                      {renderDelta(isReference, value)}
+                      {isReference || referenceValue == null || value == null
+                        ? isReference
+                          ? "ref"
+                          : "—"
+                        : metric.delta(value, referenceValue)}
                     </span>
+
+                    <div className="relative col-span-3 row-start-2 h-5 md:col-span-1 md:col-start-2 md:row-start-1">
+                      {ticks.map((tick) => (
+                        <span
+                          className="absolute inset-y-0.5 w-px bg-gray-200/70"
+                          key={tick}
+                          style={{ left: position(tick) }}
+                        />
+                      ))}
+                      {range ? (
+                        <span
+                          className={`absolute top-1/2 h-[1.5px] -translate-y-1/2 ${
+                            isReference ? "bg-gray-1000" : "bg-gray-500"
+                          }`}
+                          style={{
+                            left: position(range[0]),
+                            width: `calc(${position(range[1])} - ${position(range[0])})`,
+                          }}
+                        />
+                      ) : value != null ? (
+                        <span
+                          className={`absolute top-1/2 h-[1.5px] -translate-y-1/2 ${
+                            isReference ? "bg-gray-1000/60" : "bg-gray-400"
+                          }`}
+                          style={{
+                            left: "0%",
+                            width: position(value),
+                          }}
+                        />
+                      ) : null}
+                      {value != null ? (
+                        <span
+                          aria-label={`${score.harness}: ${metric.format(value)}${range ? `, interval ${metric.format(range[0])} to ${metric.format(range[1])}` : ""}`}
+                          className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-background-100 transition-[left] duration-300 ${
+                            isReference ? "size-3 bg-gray-1000" : "size-2.5 bg-gray-600"
+                          }`}
+                          role="img"
+                          style={{ left: position(value) }}
+                        />
+                      ) : null}
+                    </div>
                   </div>
                 );
               })}
