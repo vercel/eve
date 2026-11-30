@@ -11,9 +11,10 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
 
 import {
   buildImage,
@@ -31,6 +32,7 @@ import type { StepResult, TrialResult } from "./result.ts";
 import { readAgentTelemetry } from "./agent-result.ts";
 import { collectTrialMeasurement } from "./measurement.ts";
 import { canonicalToolCalls } from "./overhead.ts";
+import type { ResolvedSubjectEve } from "./subject-eve.ts";
 import { ARTIFACTS_DIR, type Task, type VerifierEnvironment } from "./task.ts";
 
 export interface TrialInput {
@@ -39,6 +41,7 @@ export interface TrialInput {
   readonly harness: Harness;
   readonly bundle: HarnessBundle;
   readonly model: string;
+  readonly subjectEve?: ResolvedSubjectEve;
   /** Host env forwarded to the harness exec only (provider credentials). */
   readonly forwardEnv: Readonly<Record<string, string>>;
   readonly job: string;
@@ -57,6 +60,11 @@ export interface TrialInput {
 const INSTALL_DIR = "/installed-agent";
 const LOGS_DIR = "/logs";
 const TESTS_DIR = "/tests";
+const GRADERS_DIR = "/graders";
+const TASK_SETUP_DIR = "/tmp/eve-task-setup";
+const SUBJECT_EVE_DIR = "/tmp/eve-subject";
+const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const SHARED_GRADERS_DIR = join(PACKAGE_ROOT, "graders");
 const DEFAULT_PULL_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_REWARD_BYTES = 64 * 1024;
 const MAX_FEEDBACK_BYTES = 256 * 1024;
@@ -130,6 +138,12 @@ export async function runTrial(input: TrialInput): Promise<TrialResult> {
     await writeFile(instructionPath, task.instruction);
     await environment.upload(instructionPath, `${INSTALL_DIR}/instruction.md`, signal);
 
+    await runTaskSetup(environment, task, input.subjectEve, {
+      cwd: workdir,
+      signal,
+      logPath: join(input.dir, "task-setup.log"),
+    });
+
     const runContext = {
       model: input.model,
       installDir: INSTALL_DIR,
@@ -183,6 +197,10 @@ export async function runTrial(input: TrialInput): Promise<TrialResult> {
           await environment.exec(`mkdir -p ${ARTIFACTS_DIR}`, { timeoutMs: 30_000, signal });
           await environment.upload(`${join(input.dir, "artifacts")}/.`, ARTIFACTS_DIR, signal);
         }
+      }
+      if (await directoryExists(SHARED_GRADERS_DIR)) {
+        await environment.exec(`mkdir -p ${GRADERS_DIR}`, { timeoutMs: 30_000, signal });
+        await environment.upload(`${SHARED_GRADERS_DIR}/.`, GRADERS_DIR, signal);
       }
       await environment.upload(`${join(task.dir, "tests")}/.`, TESTS_DIR, signal);
       verifier = await runVerifier(environment, input, workdir);
@@ -264,6 +282,70 @@ export function unsupportedMcpServers(
   return (
     `Harness ${harness.name} does not configure task MCP servers, so task ${task.name} ` +
     `(mcp_servers: ${servers}) was not run and is not a measurement. Use a harness that configures them.`
+  );
+}
+
+/**
+ * Runs the task's optional `environment/setup.sh` inside the container before the harness starts,
+ * staging `environment/`, an optional sibling `_shared/` directory, and the resolved subject `eve`
+ * tarball without provider credentials. Any failure aborts the trial as an unmeasured gap.
+ */
+async function runTaskSetup(
+  environment: Environment,
+  task: Task,
+  subjectEve: ResolvedSubjectEve | undefined,
+  options: { readonly cwd: string; readonly signal: AbortSignal; readonly logPath: string },
+): Promise<void> {
+  if (!task.environment.setupScript) return;
+  const setupPrep = [
+    `rm -rf ${TASK_SETUP_DIR}`,
+    `mkdir -p ${TASK_SETUP_DIR}`,
+    ...(subjectEve?.tarballPath ? [`mkdir -p ${SUBJECT_EVE_DIR}`] : []),
+  ].join(" && ");
+  await environment.exec(setupPrep, { timeoutMs: 30_000, signal: options.signal });
+  await environment.upload(`${task.environment.dockerfileDir}/.`, TASK_SETUP_DIR, options.signal);
+  const sharedDir = join(dirname(task.dir), "_shared");
+  if (await directoryExists(sharedDir)) {
+    await environment.exec(`mkdir -p ${TASK_SETUP_DIR}/_shared`, {
+      timeoutMs: 30_000,
+      signal: options.signal,
+    });
+    await environment.upload(`${sharedDir}/.`, `${TASK_SETUP_DIR}/_shared`, options.signal);
+  }
+  if (subjectEve?.tarballPath) {
+    await environment.upload(subjectEve.tarballPath, `${SUBJECT_EVE_DIR}/eve.tgz`, options.signal);
+  }
+  const env: Record<string, string> = { ...task.environment.env };
+  if (subjectEve) env.EVE_PACKAGE_SPEC = subjectEve.spec;
+  const result = await withBoundedLog(options.logPath, (log) =>
+    environment.exec(`bash ${TASK_SETUP_DIR}/setup.sh`, {
+      cwd: options.cwd,
+      env,
+      timeoutMs: task.buildTimeoutMs,
+      signal: options.signal,
+      log,
+    }),
+  );
+  await environment
+    .exec(`rm -rf ${TASK_SETUP_DIR}`, { timeoutMs: 30_000, signal: options.signal })
+    .catch(() => undefined);
+  if (result.timedOut) {
+    throw new Error(`Task setup timed out after ${task.buildTimeoutMs} ms (see task-setup.log)`);
+  }
+  if (result.aborted) {
+    throw new Error("Task setup was cancelled");
+  }
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `Task setup failed (exit code ${result.exitCode ?? "unknown"}; see task-setup.log)`,
+    );
+  }
+}
+
+async function directoryExists(path: string): Promise<boolean> {
+  return stat(path).then(
+    (entry) => entry.isDirectory(),
+    () => false,
   );
 }
 

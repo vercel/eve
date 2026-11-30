@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { syncDataset, taskDirs } from "../core/dataset.ts";
 import type { HarnessBundle } from "../core/harness.ts";
 import { readJobResult, runJob, runPreparedJob } from "../core/job.ts";
+import { resolveSubjectEve } from "../core/subject-eve.ts";
 import { loadTask } from "../core/task.ts";
 import { JobsRegistry } from "../jobs-registry.ts";
 import { forwardedEnv, jobDir, paths, selectHarness, selectNativeBuild } from "../options.ts";
@@ -38,16 +39,22 @@ export class LocalJobBackend implements JobBackend {
       ),
       request.nativeBuild,
     );
+    const cacheDir = join(paths.generatedRoot, "cache");
+    const subjectEve = loaded.some((task) => task.environment.setupScript !== undefined)
+      ? await resolveSubjectEve(request.eve, cacheDir)
+      : undefined;
     this.#registry.start({
       job: request.job,
       tasks: loaded.map((task) => task.name),
       attempts: request.attempts,
       concurrency: request.concurrency,
       run: ({ signal, onLog, onTrial }) => {
-        const input = {
+        const input: {
+          -readonly [K in keyof Parameters<typeof runJob>[0]]: Parameters<typeof runJob>[0][K];
+        } = {
           name: request.job,
           dir: jobDir(request.job),
-          cacheDir: join(paths.generatedRoot, "cache"),
+          cacheDir,
           dataset: request.selection.lock,
           tasks: loaded,
           harness,
@@ -60,6 +67,7 @@ export class LocalJobBackend implements JobBackend {
           onLog,
           onTrial,
         };
+        if (subjectEve) input.subjectEve = subjectEve;
         return this.#preparedBundle ? runPreparedJob(input, this.#preparedBundle) : runJob(input);
       },
     });

@@ -46,6 +46,7 @@ export interface Task {
     readonly dockerImage?: string;
     readonly dockerfileDir: string;
     readonly composeFile?: string;
+    readonly setupScript?: string;
     readonly cpus?: number;
     readonly memoryMb?: number;
     readonly allowInternet: boolean;
@@ -85,6 +86,8 @@ export async function loadTask(dir: string): Promise<Task> {
   const dockerfileDir = join(dir, "environment");
   const composeCandidate = join(dockerfileDir, "docker-compose.yaml");
   const composeFile = (await exists(composeCandidate)) ? composeCandidate : undefined;
+  const setupCandidate = join(dockerfileDir, "setup.sh");
+  const setupScript = (await exists(setupCandidate)) ? setupCandidate : undefined;
   if (dockerImage === undefined) await access(join(dockerfileDir, "Dockerfile"));
   const taskEnvironment: { -readonly [K in keyof Task["environment"]]: Task["environment"][K] } = {
     dockerImage,
@@ -102,6 +105,7 @@ export async function loadTask(dir: string): Promise<Task> {
     ),
   };
   if (composeFile) taskEnvironment.composeFile = composeFile;
+  if (setupScript) taskEnvironment.setupScript = setupScript;
   return {
     name: shortName(str(task, "name") ?? basename(dir)),
     dir,

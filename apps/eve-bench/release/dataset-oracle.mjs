@@ -7,7 +7,7 @@
 //
 // Prints `trials=<json>` for $GITHUB_OUTPUT.
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,21 +24,36 @@ const UPSTREAM_CATALOG_LOCKS = new Set(["terminal-bench"]);
  * path source, or a correction's replacement file. Agent-owned datasets need the caller's
  * checkout, so they are not planned here.
  */
-export function planOracleTrials(locks, changed) {
+export function planOracleTrials(locks, changed, options = {}) {
+  const { root } = options;
   const affects = (lock, path) =>
     lock.file === path ||
     lock.sources.some(
       (source) =>
         (source.kind === "path" &&
-          source.tasks.some((task) => path.startsWith(`${source.dir}/${task}/`))) ||
+          (path.startsWith(`${source.dir}/_shared/`) ||
+            source.tasks.some((task) => path.startsWith(`${source.dir}/${task}/`)))) ||
         (source.corrections ?? []).some((correction) =>
           Object.values(correction.files).some((file) => file.replacement === path),
         ),
     );
+  const hasOracleSolution = (lock, task) => {
+    if (!root) return true;
+    for (const source of lock.sources) {
+      if (source.kind === "path" && source.tasks.includes(task)) {
+        return existsSync(join(root, source.dir, task, "solution", "solve.sh"));
+      }
+    }
+    return true;
+  };
   return locks
     .filter((lock) => !lock.sources.some((source) => source.kind === "agent"))
     .filter((lock) => changed.some((path) => affects(lock, path)))
-    .flatMap((lock) => datasetTaskNames(lock).map((task) => ({ dataset: lock.name, task })));
+    .flatMap((lock) =>
+      datasetTaskNames(lock)
+        .filter((task) => hasOracleSolution(lock, task))
+        .map((task) => ({ dataset: lock.name, task })),
+    );
 }
 
 function readLocks(root) {
@@ -59,7 +74,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const lock = locks.find((candidate) => candidate.name === dataset);
     if (!lock)
       throw new Error(`unknown dataset ${dataset}; known: ${locks.map((l) => l.name).join(", ")}`);
-    trials = planOracleTrials([lock], [lock.file]);
+    trials = planOracleTrials([lock], [lock.file], { root });
   } else {
     if (!base)
       throw new Error("set BASE to the commit to diff against, or DATASET to one dataset name");
@@ -71,7 +86,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       .split("\n")
       .filter(Boolean);
     const prLocks = locks.filter((lock) => !UPSTREAM_CATALOG_LOCKS.has(lock.name));
-    trials = planOracleTrials(prLocks, changed);
+    trials = planOracleTrials(prLocks, changed, { root });
   }
   if (trials.length > MAX_TRIALS) {
     throw new Error(

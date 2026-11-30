@@ -8,6 +8,7 @@ import { assertDockerAvailable, listRunnerContainers, removeRunnerContainers } f
 import type { Harness, HarnessBundle } from "./harness.ts";
 import { summarize, type JobResult, type TrialResult } from "./result.ts";
 import { scheduleTrials } from "./schedule.ts";
+import type { ResolvedSubjectEve } from "./subject-eve.ts";
 import type { Task } from "./task.ts";
 import { runTrial } from "./trial.ts";
 
@@ -19,6 +20,7 @@ export interface JobInput {
   readonly tasks: readonly Task[];
   readonly harness: Harness;
   readonly model: string;
+  readonly subjectEve?: ResolvedSubjectEve;
   readonly attempts: number;
   readonly concurrency: number;
   readonly nativeBuild: boolean;
@@ -99,7 +101,9 @@ async function executeJob(
         input.onTrial?.(existing, true);
         continue;
       }
-      const trial = await runTrial({
+      const trialInput: {
+        -readonly [K in keyof Parameters<typeof runTrial>[0]]: Parameters<typeof runTrial>[0][K];
+      } = {
         task: next.task,
         attempt: next.attempt,
         harness: input.harness,
@@ -109,7 +113,9 @@ async function executeJob(
         job: input.name,
         dir,
         signal: input.signal,
-      });
+      };
+      if (input.subjectEve) trialInput.subjectEve = input.subjectEve;
+      const trial = await runTrial(trialInput);
       trials.push(trial);
       input.onTrial?.(trial, false);
     }

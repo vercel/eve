@@ -12,6 +12,7 @@ import type { HarnessSettings } from "../core/harness.ts";
 import { isEveFamily } from "../core/harness-names.ts";
 import { summarize, type JobResult } from "../core/result.ts";
 import { scheduleTrials } from "../core/schedule.ts";
+import { isRemoteEveSpec } from "../core/subject-eve.ts";
 import { summarizeWorkerFailure } from "../core/worker-failure.ts";
 import type { FinishedTrialStatus, JobStatus } from "../jobs-registry.ts";
 import { paths } from "../options.ts";
@@ -1794,13 +1795,9 @@ export function remoteWorkerRequest(
       "Hosted jobs do not accept taskDir or taskDirs; use a checked-in dataset task",
     );
   }
-  if (
-    request.eve !== "installed" &&
-    request.eve !== "latest" &&
-    !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(request.eve)
-  ) {
+  if (!isRemoteEveSpec(request.eve)) {
     throw new UnsupportedRemoteInputError(
-      "Hosted eve jobs require installed, latest, or an exact published version",
+      "Hosted eve jobs require installed, latest, an exact published version, or a https://pkg.eve.dev/.../eve.tgz URL",
     );
   }
   let agent: string | undefined;

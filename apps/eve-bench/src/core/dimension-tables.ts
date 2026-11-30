@@ -115,6 +115,12 @@ function trialsOf(column: ComparisonColumn, task: string) {
 }
 
 const measured = isMeasured;
+const clampReward = (value: number | null) =>
+  typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+const hasPartialCredit = (columns: readonly ComparisonColumn[]) =>
+  columns.some((column) =>
+    column.result.trials.some((trial) => measured(trial) && trial.reward! > 0 && trial.reward! < 1),
+  );
 
 /**
  * Median agent duration for one task, or null unless every attempt completed or timed out: a
@@ -185,13 +191,17 @@ function comparedTrials(
   return trials.filter((trial) => measured(trial) && common.has(attemptKey(trial)));
 }
 
-/** Resolved over the measured attempts in `common` only. */
+/** Resolved and clamped reward sum over the measured attempts in `common` only. */
 function resolvedCount(
   column: ComparisonColumn,
   common: ReadonlySet<string>,
-): { resolved: number; attempts: number } {
+): { resolved: number; rewardSum: number; attempts: number } {
   const trials = comparedTrials(column.result.trials, common);
-  return { resolved: trials.filter((trial) => trial.reward === 1).length, attempts: trials.length };
+  return {
+    resolved: trials.filter((trial) => trial.reward! >= 1).length,
+    rewardSum: sum(trials.map((trial) => clampReward(trial.reward))),
+    attempts: trials.length,
+  };
 }
 
 /**
@@ -355,8 +365,14 @@ export function pairedTInterval(
  * identical task diffs never claim zero uncertainty.
  */
 export function pairedResolveInterval(
-  row: ReadonlyMap<string, { readonly resolved: number; readonly attempts: number }>,
-  winner: ReadonlyMap<string, { readonly resolved: number; readonly attempts: number }>,
+  row: ReadonlyMap<
+    string,
+    { readonly resolved: number; readonly attempts: number; readonly rewardSum?: number }
+  >,
+  winner: ReadonlyMap<
+    string,
+    { readonly resolved: number; readonly attempts: number; readonly rewardSum?: number }
+  >,
 ): readonly [number, number] | null {
   const tasks = [...row.keys()].filter((task) => winner.has(task)).sort();
   const m = tasks.length;
@@ -367,10 +383,12 @@ export function pairedResolveInterval(
   for (const task of tasks) {
     const a = row.get(task)!;
     const b = winner.get(task)!;
-    rowRates.set(task, a.resolved / a.attempts);
-    winnerRates.set(task, b.resolved / b.attempts);
-    const pa = (a.resolved + 0.5) / (a.attempts + 1);
-    const pb = (b.resolved + 0.5) / (b.attempts + 1);
+    const aScore = a.rewardSum ?? a.resolved;
+    const bScore = b.rewardSum ?? b.resolved;
+    rowRates.set(task, aScore / a.attempts);
+    winnerRates.set(task, bScore / b.attempts);
+    const pa = (aScore + 0.5) / (a.attempts + 1);
+    const pb = (bScore + 0.5) / (b.attempts + 1);
     withinVar += (pa * (1 - pa)) / a.attempts + (pb * (1 - pb)) / b.attempts;
   }
   return pairedTInterval(rowRates, winnerRates, {
@@ -568,17 +586,21 @@ const taskMap = <T>(tasks: readonly string[], value: (task: string) => T | null)
     }),
   );
 
-/** Measured resolved/attempt counts for one task over `common` (or all measured trials when omitted). */
+/** Measured resolved/reward/attempt counts for one task over `common` (or all measured trials when omitted). */
 function taskResolveCount(
   column: ComparisonColumn,
   task: string,
   common?: ReadonlySet<string>,
-): { resolved: number; attempts: number } | null {
+): { resolved: number; rewardSum: number; attempts: number } | null {
   const trials = common
     ? comparedTrials(trialsOf(column, task), common)
     : trialsOf(column, task).filter(measured);
   return trials.length
-    ? { resolved: trials.filter((trial) => trial.reward === 1).length, attempts: trials.length }
+    ? {
+        resolved: trials.filter((trial) => trial.reward! >= 1).length,
+        rewardSum: sum(trials.map((trial) => clampReward(trial.reward))),
+        attempts: trials.length,
+      }
     : null;
 }
 
@@ -660,6 +682,7 @@ function measureDimensions(
       : []),
     ...extraNotes,
   ];
+  const partial = hasPartialCredit(columns);
   const resolved = columns
     .map((column) => {
       if (!pairByTask) return { column, value: resolvedCount(column, commonAttempts) };
@@ -671,6 +694,7 @@ function measureDimensions(
         column,
         value: {
           resolved: sum(counts.map((c) => c.resolved)),
+          rewardSum: sum(counts.map((c) => c.rewardSum)),
           attempts: sum(counts.map((c) => c.attempts)),
         },
       };
@@ -702,6 +726,8 @@ function measureDimensions(
       taskResolveCount(column, task, pairByTask ? undefined : commonAttempts),
     );
 
+  const scoreNumerator = (value: { resolved: number; rewardSum: number }) =>
+    partial ? value.rewardSum : value.resolved;
   const measures: DimensionMeasure[] = [
     dimensionMeasure(
       "resolved",
@@ -710,13 +736,16 @@ function measureDimensions(
       correctnessNotes,
       pairByTask ? sharedResolvedTasks.length : new Set([...commonAttempts].map(taskOfKey)).size,
       tasks.length,
-      (value) => percent(value.resolved, value.attempts),
+      (value) => percent(scoreNumerator(value), value.attempts),
       true,
       (value) =>
-        `${value.resolved}/${value.attempts} (${percent(value.resolved, value.attempts)}%)`,
+        partial
+          ? `${percent(value.rewardSum, value.attempts)}% (${value.resolved}/${value.attempts} full)`
+          : `${value.resolved}/${value.attempts} (${percent(value.resolved, value.attempts)}%)`,
       (value, reference) =>
         formatPercentDelta(
-          percent(value.resolved, value.attempts) - percent(reference.resolved, reference.attempts),
+          percent(scoreNumerator(value), value.attempts) -
+            percent(scoreNumerator(reference), reference.attempts),
         ),
       {
         bounds: (column, reference) =>
@@ -968,17 +997,30 @@ export function renderDimensionTables(
     lowerIsBetter: boolean,
   ) => [label, ...bold(cells, values, lowerIsBetter)];
 
+  const partial = hasPartialCredit(columns);
   const resolvedRows = tasks.map((task) => {
     const counts = columns.map((column) => {
       const trials = trialsOf(column, task).filter(measured);
       return trials.length
-        ? { resolved: trials.filter((trial) => trial.reward === 1).length, attempts: trials.length }
+        ? {
+            resolved: trials.filter((trial) => trial.reward! >= 1).length,
+            rewardSum: sum(trials.map((trial) => clampReward(trial.reward))),
+            attempts: trials.length,
+          }
         : null;
     });
     return row(
       escape(task),
-      counts.map((count) => (count ? `${count.resolved}/${count.attempts}` : MISSING)),
-      counts.map((count) => (count ? count.resolved / count.attempts : null)),
+      counts.map((count) =>
+        count
+          ? partial
+            ? `${percent(count.rewardSum, count.attempts)}% (${count.resolved}/${count.attempts})`
+            : `${count.resolved}/${count.attempts}`
+          : MISSING,
+      ),
+      counts.map((count) =>
+        count ? (partial ? count.rewardSum : count.resolved) / count.attempts : null,
+      ),
       false,
     );
   });
@@ -994,7 +1036,8 @@ export function renderDimensionTables(
         (trial) => measured(trial) && commonTasksSet.has(trial.task),
       );
       return {
-        resolved: trials.filter((trial) => trial.reward === 1).length,
+        resolved: trials.filter((trial) => trial.reward! >= 1).length,
+        rewardSum: sum(trials.map((trial) => clampReward(trial.reward))),
         attempts: trials.length,
       };
     }
@@ -1007,8 +1050,16 @@ export function renderDimensionTables(
   resolvedRows.push(
     row(
       totalLabel,
-      totals.map((count) => (count.attempts ? `${count.resolved}/${count.attempts}` : MISSING)),
-      totals.map((count) => (count.attempts ? count.resolved / count.attempts : null)),
+      totals.map((count) =>
+        count.attempts
+          ? partial
+            ? `${percent(count.rewardSum, count.attempts)}% (${count.resolved}/${count.attempts})`
+            : `${count.resolved}/${count.attempts}`
+          : MISSING,
+      ),
+      totals.map((count) =>
+        count.attempts ? (partial ? count.rewardSum : count.resolved) / count.attempts : null,
+      ),
       false,
     ),
   );
@@ -1157,12 +1208,12 @@ export function taskLosses(
     if (other.role === "baseline") {
       const a = taskResolveCount(column, task);
       const b = taskResolveCount(other, task);
-      return a && b ? [a.resolved / a.attempts, b.resolved / b.attempts] : null;
+      return a && b ? [a.rewardSum / a.attempts, b.rewardSum / b.attempts] : null;
     }
     const common = shared.get(other)!;
     const a = taskResolveCount(column, task, common);
     const b = taskResolveCount(other, task, common);
-    return a && b ? [a.resolved / a.attempts, b.resolved / b.attempts] : null;
+    return a && b ? [a.rewardSum / a.attempts, b.rewardSum / b.attempts] : null;
   };
   const losses: TaskLoss[] = [];
   for (const task of allTasks([subject])) {

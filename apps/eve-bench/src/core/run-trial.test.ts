@@ -420,3 +420,61 @@ test("runTrial names task MCP tools in overhead by the task's servers, whatever 
     toolCalls: { bash: 1, "d0-fixture.fixture_execute_sql": 2 },
   });
 });
+
+test("runTrial executes task environment/setup.sh with EVE_PACKAGE_SPEC before harness without provider credentials", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "eve-bench-task-setup-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const taskDir = join(dir, "task");
+  await mkdir(join(taskDir, "environment"), { recursive: true });
+  await mkdir(join(taskDir, "tests"), { recursive: true });
+  await writeFile(join(taskDir, "environment", "setup.sh"), "#!/bin/bash\nexit 0\n");
+  await writeFile(join(taskDir, "tests", "test.sh"), "#!/bin/bash\nexit 0\n");
+  const tarball = join(dir, "eve.tgz");
+  await writeFile(tarball, "stub-tarball");
+
+  const uploads: { hostPath: string; containerPath: string }[] = [];
+  const fake = fakeEnvironment();
+  const wrappedEnv: Environment = {
+    ...fake.environment,
+    async upload(hostPath, containerPath) {
+      uploads.push({ hostPath, containerPath });
+    },
+  };
+  const task: Task = {
+    ...fakeTask(taskDir),
+    environment: {
+      dockerfileDir: join(taskDir, "environment"),
+      setupScript: join(taskDir, "environment", "setup.sh"),
+      allowInternet: true,
+      env: { TASK_FLAG: "1" },
+    },
+  };
+  const result = await runTrial({
+    task,
+    attempt: 1,
+    harness: fakeHarness(),
+    bundle: { dir: "/bundle" },
+    model: "m",
+    subjectEve: { spec: "file:/tmp/eve-subject/eve.tgz", tarballPath: tarball },
+    forwardEnv: { AI_GATEWAY_API_KEY: "secret-key" },
+    job: "job",
+    dir: join(dir, "trial"),
+    signal: new AbortController().signal,
+    startEnvironment: async () => wrappedEnv,
+  });
+
+  assert.equal(result.reward, 1);
+  const setupCallIndex = fake.execs.findIndex(
+    (entry) => entry.command === "bash /tmp/eve-task-setup/setup.sh",
+  );
+  const harnessSetupIndex = fake.execs.findIndex((entry) => entry.command.startsWith("setup "));
+  assert.ok(setupCallIndex >= 0 && setupCallIndex < harnessSetupIndex);
+  assert.deepEqual(fake.execs[setupCallIndex]!.options?.env, {
+    TASK_FLAG: "1",
+    EVE_PACKAGE_SPEC: "file:/tmp/eve-subject/eve.tgz",
+  });
+  assert.ok(
+    uploads.some((u) => u.hostPath === tarball && u.containerPath === "/tmp/eve-subject/eve.tgz"),
+  );
+  assert.ok(uploads.some((u) => u.containerPath === "/graders"));
+});
