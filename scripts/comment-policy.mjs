@@ -27,7 +27,6 @@ const DIRECTIVE_RES = [
   /^[@#]__(?:PURE|NO_SIDE_EFFECTS)__$/,
   /^(?:webpackIgnore|webpackChunkName|@vite-ignore)\b/,
   /^@(?:vitest-environment|jsxImportSource|jsx)\b/,
-  /^@linux-only:/,
   /^(?:v8|c8|istanbul) ignore\b/,
   /^@internal$/,
   /^@(?:license|preserve)\b/,
@@ -380,6 +379,12 @@ export async function collectCommentState() {
     const positions = allowed.get(path);
     const found = [];
     for (const comment of collectComments(file)) {
+      if (
+        comment.pos === 0 &&
+        path.endsWith(".integration.test.ts") &&
+        /^\/\/ @linux-only:/.test(comment.text)
+      )
+        continue;
       if (isDirective(comment.text)) continue;
       if (isJsDoc(comment.text) && positions?.has(comment.pos)) continue;
       found.push({
