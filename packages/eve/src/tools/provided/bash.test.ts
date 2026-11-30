@@ -7,7 +7,7 @@ import {
   readTaskPromotionCancel,
   withTaskPromotionAllowed,
 } from "#tools/task-handoff.js";
-import { bash, type BashToolOutput } from "./bash.js";
+import { bash, createBashTool, type BashToolOutput } from "./bash.js";
 
 const finished: BashToolOutput = {
   exitCode: 1,
@@ -157,4 +157,31 @@ describe("bash timeout mode", () => {
       expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
     },
   );
+
+  it("lets createBashTool configure a shorter background yield without altering explicit kill timeouts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { runCommands, sandbox } = createSlowFakeSandbox();
+    const ctx = { abortSignal: new AbortController().signal, getSandbox: async () => sandbox };
+    const fastBash = createBashTool({ yieldSeconds: 10 });
+
+    expect(fastBash.description).toContain("wait up to 10s");
+
+    const promotedPending = withTaskPromotionAllowed(true, () =>
+      fastBash.execute!({ command: "sleep 300" }, ctx as never),
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    const promoted = await promotedPending;
+    expect(isTaskPromotion(promoted)).toBe(true);
+    if (isTaskPromotion(promoted)) {
+      await readTaskPromotionCancel(promoted)?.();
+    }
+
+    const killedPending = withTaskPromotionAllowed(true, () =>
+      fastBash.execute!({ command: "sleep 300", timeout: 30 }, ctx as never),
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    const killed = await killedPending;
+    expect(killed).toMatchObject({ exitCode: 124, status: "completed", stdout: "working\n" });
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
+  });
 });

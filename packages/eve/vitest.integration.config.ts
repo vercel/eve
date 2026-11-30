@@ -32,6 +32,11 @@ function linuxOnlyIntegrationTests(): string[] {
 }
 
 const linuxOnlyTests = linuxOnlyIntegrationTests();
+if (linuxOnlyTests.length === 0) {
+  throw new Error(
+    `No integration test file starts with "${LINUX_ONLY_MARKER} <reason>", so Windows CI would run every file. Restore the markers or remove the Windows exclusion.`,
+  );
+}
 
 function isolatedIntegrationTests(): string[] {
   return integrationTestFiles()
