@@ -14,6 +14,7 @@ import { createDevelopmentCredentialGate } from "#services/dev-client/credential
 import {
   resolveDevelopmentOidcToken,
   resolveLinkedDevelopmentOidcToken,
+  VERCEL_PROTECTION_BYPASS_HEADER,
 } from "#services/dev-client/request-headers.js";
 import { isVercelAuthChallenge } from "#services/dev-client/vercel-auth-error.js";
 import { resolveVercelDeployment } from "#setup/vercel-deployment.js";
@@ -78,6 +79,23 @@ function prepareDevelopmentTarget(target: DevelopmentTuiTarget): PreparedDevelop
     : { kind: "remote", target, remote: prepareRemoteTarget(target) };
 }
 
+async function withVercelProtectionBypass(
+  target: RemoteDevelopmentTarget,
+  headers: Readonly<Record<string, string>> | undefined,
+  signal: AbortSignal | undefined,
+): Promise<Readonly<Record<string, string>> | undefined> {
+  const secret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET?.trim();
+  if (!secret) return headers;
+  const deployment = await resolveVercelDeployment({
+    host: remoteHost(target),
+    ...(signal !== undefined && { signal }),
+    workspaceRoot: target.workspaceRoot,
+  }).catch(() => undefined);
+  return deployment?.kind === "resolved"
+    ? { [VERCEL_PROTECTION_BYPASS_HEADER]: secret, ...headers }
+    : headers;
+}
+
 function withTuiUserAgent(
   headers: Readonly<Record<string, string>> | undefined,
 ): Readonly<Record<string, string>> {
@@ -104,10 +122,14 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   const prepared = prepareDevelopmentTarget(target);
   const { serverUrl } = target;
   const headerOptions = { headers: withTuiUserAgent(headers) };
+  const agentHeaders =
+    prepared.kind === "remote" && !hasDevelopmentAuthorizationHeader(headers)
+      ? await withVercelProtectionBypass(prepared.target, headers, lifecycle?.signal)
+      : headers;
   const agentOAuth =
     prepared.kind === "remote" && !hasDevelopmentAuthorizationHeader(headers)
       ? await signInToAgent({
-          ...(headers !== undefined && { headers }),
+          ...(agentHeaders !== undefined && { headers: agentHeaders }),
           notice: (message) => process.stdout.write(`${message}\n`),
           serverUrl,
           ...(lifecycle !== undefined && { signal: lifecycle.signal }),
@@ -118,7 +140,7 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
     agentOAuth !== undefined
       ? {
           auth: { bearer: () => agentOAuth.token() },
-          headers: withTuiUserAgent(headers),
+          headers: withTuiUserAgent(agentHeaders),
           baseUrl: serverUrl,
           redirect: "manual",
         }
