@@ -264,6 +264,13 @@ async function snapshotStartupEnv(
     entries.sort(([left], [right]) => left.localeCompare(right));
   }
 
+  if (env.EVE_DEV_STATE_DIR === undefined) {
+    const stateDir = join(env.WORKFLOW_LOCAL_DATA_DIR, "eve-state");
+    env.EVE_DEV_STATE_DIR = stateDir;
+    entries.push(["EVE_DEV_STATE_DIR", stateDir]);
+    entries.sort(([left], [right]) => left.localeCompare(right));
+  }
+
   return {
     env,
     key: JSON.stringify(entries),
