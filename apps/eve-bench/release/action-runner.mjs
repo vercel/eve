@@ -477,6 +477,11 @@ export function checkCompatibility(baseline, candidate) {
         `harness settings differ (${settingsDifference(bp.harnessSettings, cp.harnessSettings)})`,
       );
     if (stable(bp.verifiers) !== stable(cp.verifiers)) issues.push("verifier identity differs");
+    if (Boolean(bp.subjectEve) !== Boolean(cp.subjectEve)) {
+      issues.push("subject eve provenance mismatch");
+    } else if ((bp.subjectEve && !bp.subjectEve.spec) || (cp.subjectEve && !cp.subjectEve.spec)) {
+      issues.push("subject eve spec is missing");
+    }
     // A baseline is "the same harness at another agent revision"; run references are recorded, not gated.
     if (!bp.source?.revision) issues.push("baseline source revision is missing");
     if (bp.source?.path !== cp.source?.path) issues.push("agent source path differs");

@@ -42,6 +42,7 @@ function runBootstrap({ startingPoint, projectDir, skipSandboxPrewarm }) {
   }).trim();
   if (!userAgent) throw new Error("Could not capture npm_config_user_agent");
   writeFileSync(join(EVE_CANARY_PREFIX, "user-agent"), `${userAgent}\n`);
+  writeFileSync(join(EVE_CANARY_PREFIX, "package-spec"), `${packageSpec}\n`);
 
   const eveBinSource = join(dirname(fileURLToPath(import.meta.url)), "eve-bin.mjs");
   copyFileSync(eveBinSource, "/usr/local/bin/eve");

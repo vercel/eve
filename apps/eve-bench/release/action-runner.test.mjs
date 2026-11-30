@@ -464,6 +464,15 @@ test("compatibility checks provenance, coverage, settings, attempts, and preserv
   const verifier = structuredClone(baseline);
   verifier.provenance.verifiers["fix-git"] = "sha256:other";
   assert.match(checkCompatibility(verifier, candidate).issues.join(" "), /verifier identity/u);
+  const subjectBase = structuredClone(baseline);
+  subjectBase.provenance.subjectEve = { spec: "https://pkg.eve.dev/base/eve.tgz" };
+  const subjectHead = structuredClone(candidate);
+  subjectHead.provenance.subjectEve = { spec: "https://pkg.eve.dev/head/eve.tgz" };
+  assert.deepEqual(checkCompatibility(subjectBase, subjectHead), { compatible: true, issues: [] });
+  assert.match(
+    checkCompatibility(subjectBase, candidate).issues.join(" "),
+    /subject eve provenance mismatch/u,
+  );
 });
 
 test("baselines compare declared harness settings only: build keys, source hashes, runner revision, and timings may differ", () => {

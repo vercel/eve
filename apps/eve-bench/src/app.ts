@@ -160,6 +160,7 @@ export const jobResultSchema: z.ZodType<JobResult> = z.object({
         .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
         .readonly()
         .optional(),
+      subjectEve: z.object({ spec: z.string(), sha256: z.string().optional() }).optional(),
       verifiers: z.record(z.string(), z.string()).readonly(),
     })
     .optional(),

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -51,6 +52,7 @@ test("resolveSubjectEve handles releases, canary URLs, and local tarballs", asyn
   assert.deepEqual(await resolveSubjectEve(tarball, dir), {
     spec: "file:/tmp/eve-subject/eve.tgz",
     tarballPath: tarball,
+    sha256: createHash("sha256").update("stub").digest("hex"),
   });
   await assert.rejects(resolveSubjectEve("https://evil.example/eve.tgz", dir), /Unsupported --eve/);
 });
@@ -76,6 +78,11 @@ test("authoring dataset lock syncs and loads all 14 tasks with setup scripts and
       true,
       `${task.name} declares environment.subject_eve`,
     );
+    assert.equal(
+      task.verifier.sharedGraders,
+      true,
+      `${task.name} declares verifier.shared_graders`,
+    );
   }
 });
 
@@ -93,4 +100,5 @@ test("undeclared environment/setup.sh files in upstream tasks are ignored by loa
   const task = await loadTask(dir);
   assert.equal(task.environment.setupScript, undefined);
   assert.equal(task.environment.subjectEve, undefined);
+  assert.equal(task.verifier.sharedGraders, undefined);
 });

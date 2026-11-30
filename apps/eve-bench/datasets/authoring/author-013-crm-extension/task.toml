@@ -8,6 +8,7 @@ timeout_sec = 900
 
 [verifier]
 timeout_sec = 1200
+shared_graders = true
 
 [environment]
 build_timeout_sec = 600

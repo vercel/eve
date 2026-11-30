@@ -449,6 +449,7 @@ test("runTrial executes task environment/setup.sh with EVE_PACKAGE_SPEC before h
       allowInternet: true,
       env: { TASK_FLAG: "1" },
     },
+    verifier: { mode: "shared", collect: [], sharedGraders: true },
   };
   const result = await runTrial({
     task,
@@ -478,4 +479,38 @@ test("runTrial executes task environment/setup.sh with EVE_PACKAGE_SPEC before h
     uploads.some((u) => u.hostPath === tarball && u.containerPath === "/tmp/eve-subject/eve.tgz"),
   );
   assert.ok(uploads.some((u) => u.containerPath === "/graders"));
+});
+
+test("runTrial skips uploading shared /graders when verifier.sharedGraders is not set", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "eve-bench-no-graders-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const taskDir = join(dir, "task");
+  await mkdir(join(taskDir, "environment"), { recursive: true });
+  await mkdir(join(taskDir, "tests"), { recursive: true });
+  await writeFile(join(taskDir, "tests", "test.sh"), "#!/bin/bash\nexit 0\n");
+
+  const uploads: { hostPath: string; containerPath: string }[] = [];
+  const fake = fakeEnvironment();
+  const wrappedEnv: Environment = {
+    ...fake.environment,
+    async upload(hostPath, containerPath) {
+      uploads.push({ hostPath, containerPath });
+    },
+  };
+  const result = await runTrial({
+    task: fakeTask(taskDir),
+    attempt: 1,
+    harness: fakeHarness(),
+    bundle: { dir: "/bundle" },
+    model: "m",
+    forwardEnv: {},
+    job: "job",
+    dir: join(dir, "trial"),
+    signal: new AbortController().signal,
+    startEnvironment: async () => wrappedEnv,
+  });
+
+  assert.equal(result.reward, 1);
+  assert.ok(!uploads.some((u) => u.containerPath === "/graders"));
+  assert.ok(!fake.execs.some((entry) => entry.command.includes("/graders")));
 });

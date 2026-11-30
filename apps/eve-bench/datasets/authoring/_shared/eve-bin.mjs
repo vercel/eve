@@ -20,6 +20,12 @@ const env = { ...process.env };
 if (!env.npm_config_user_agent) {
   env.npm_config_user_agent = readFileSync(join(CANARY_PREFIX, "user-agent"), "utf8").trim();
 }
+if (!env.EVE_INIT_PACKAGE_SPEC) {
+  const packageSpecPath = join(CANARY_PREFIX, "package-spec");
+  if (existsSync(packageSpecPath)) {
+    env.EVE_INIT_PACKAGE_SPEC = readFileSync(packageSpecPath, "utf8").trim();
+  }
+}
 if (env.EVE_AUTHORING_EVAL_DIRECTORY) {
   env.EVE_DEPLOY_CALLER = "eve";
   mkdirSync(env.EVE_AUTHORING_EVAL_DIRECTORY, { recursive: true });

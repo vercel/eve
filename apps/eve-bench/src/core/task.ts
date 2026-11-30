@@ -66,6 +66,7 @@ export interface Task {
     /** Set in separate mode: `[verifier.environment]`, else a fresh copy of `[environment]`. */
     readonly environment?: VerifierEnvironment;
     readonly collect: readonly CollectHook[];
+    readonly sharedGraders?: boolean;
   };
   readonly artifacts: readonly TaskArtifact[];
 }
@@ -178,7 +179,15 @@ async function loadVerifier(
       timeoutMs: seconds(hook, "timeout_sec", 60_000),
     };
   });
-  if ((declared ?? (own ? "separate" : "shared")) === "shared") return { mode: "shared", collect };
+  const sharedGraders = verifier.shared_graders === true;
+  if (verifier.shared_graders !== undefined && typeof verifier.shared_graders !== "boolean") {
+    throw new Error("task.toml: verifier.shared_graders must be a boolean");
+  }
+  if ((declared ?? (own ? "separate" : "shared")) === "shared") {
+    return sharedGraders
+      ? { mode: "shared", collect, sharedGraders: true }
+      : { mode: "shared", collect };
+  }
 
   const base = own ?? environment;
   const dockerImage = str(base, "docker_image");
@@ -197,11 +206,15 @@ async function loadVerifier(
     ),
   };
   if (dockerImage) verifierEnvironment.dockerImage = dockerImage;
-  return {
+  const separateVerifier: {
+    -readonly [K in keyof Task["verifier"]]: Task["verifier"][K];
+  } = {
     mode: "separate",
     environment: verifierEnvironment,
     collect,
   };
+  if (sharedGraders) separateVerifier.sharedGraders = true;
+  return separateVerifier;
 }
 
 function networkAllowed(mode: string | undefined, allowInternet: boolean): boolean {

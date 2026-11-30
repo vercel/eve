@@ -64,7 +64,7 @@ const GRADERS_DIR = "/graders";
 const TASK_SETUP_DIR = "/tmp/eve-task-setup";
 const SUBJECT_EVE_DIR = "/tmp/eve-subject";
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const SHARED_GRADERS_DIR = join(PACKAGE_ROOT, "graders");
+export const SHARED_GRADERS_DIR = join(PACKAGE_ROOT, "graders");
 const DEFAULT_PULL_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_REWARD_BYTES = 64 * 1024;
 const MAX_FEEDBACK_BYTES = 256 * 1024;
@@ -198,7 +198,10 @@ export async function runTrial(input: TrialInput): Promise<TrialResult> {
           await environment.upload(`${join(input.dir, "artifacts")}/.`, ARTIFACTS_DIR, signal);
         }
       }
-      if (await directoryExists(SHARED_GRADERS_DIR)) {
+      if (task.verifier.sharedGraders) {
+        if (!(await directoryExists(SHARED_GRADERS_DIR))) {
+          throw new Error(`Shared graders directory is missing: ${SHARED_GRADERS_DIR}`);
+        }
         await environment.exec(`mkdir -p ${GRADERS_DIR}`, { timeoutMs: 30_000, signal });
         await environment.upload(`${SHARED_GRADERS_DIR}/.`, GRADERS_DIR, signal);
       }

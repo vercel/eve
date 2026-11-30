@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { hashFile, listFiles } from "../harnesses/bundle.ts";
+import type { SubjectEveProvenance } from "./result.ts";
 
 const execFileAsync = promisify(execFile);
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -16,6 +17,16 @@ const CANARY_TARBALL_URL_RE = /^https:\/\/pkg\.eve\.dev\/[A-Za-z0-9._/-]+\/eve\.
 export interface ResolvedSubjectEve {
   readonly spec: string;
   readonly tarballPath?: string;
+  readonly sha256?: string;
+}
+
+export function subjectEveProvenance(
+  subjectEve: ResolvedSubjectEve | undefined,
+): SubjectEveProvenance | undefined {
+  if (!subjectEve) return undefined;
+  return subjectEve.sha256
+    ? { spec: subjectEve.spec, sha256: subjectEve.sha256 }
+    : { spec: subjectEve.spec };
 }
 
 export function isAllowedEveCanaryUrl(value: string): boolean {
@@ -56,13 +67,21 @@ export async function resolveSubjectEve(
   if (eve.endsWith(".tgz")) {
     const tarballPath = resolve(eve);
     await stat(tarballPath);
-    return { spec: "file:/tmp/eve-subject/eve.tgz", tarballPath };
+    return {
+      spec: "file:/tmp/eve-subject/eve.tgz",
+      tarballPath,
+      sha256: await sha256File(tarballPath),
+    };
   }
   if (eve !== "installed" && eve !== "prebuilt") {
     const candidate = resolve(eve);
     if (await isDirectory(join(candidate, "packages", "eve", "dist"))) {
       const tarballPath = await packEveCheckout(candidate, cacheDir);
-      return { spec: "file:/tmp/eve-subject/eve.tgz", tarballPath };
+      return {
+        spec: "file:/tmp/eve-subject/eve.tgz",
+        tarballPath,
+        sha256: await sha256File(tarballPath),
+      };
     }
     throw new Error(
       `Unsupported --eve subject ${JSON.stringify(eve)}; pass installed, latest, a semver release, a https://pkg.eve.dev/.../eve.tgz URL, a local .tgz path, or a built eve checkout directory.`,
@@ -72,7 +91,11 @@ export async function resolveSubjectEve(
   for (const root of candidateCheckoutRoots()) {
     if (await isDirectory(join(root, "packages", "eve", "dist"))) {
       const tarballPath = await packEveCheckout(root, cacheDir);
-      return { spec: "file:/tmp/eve-subject/eve.tgz", tarballPath };
+      return {
+        spec: "file:/tmp/eve-subject/eve.tgz",
+        tarballPath,
+        sha256: await sha256File(tarballPath),
+      };
     }
   }
 
@@ -118,6 +141,12 @@ async function packEveCheckout(repoRoot: string, cacheDir: string): Promise<stri
     await rename(packedPath, cachedTarball);
   }
   return cachedTarball;
+}
+
+async function sha256File(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  await hashFile(hash, path);
+  return hash.digest("hex");
 }
 
 async function isDirectory(path: string): Promise<boolean> {

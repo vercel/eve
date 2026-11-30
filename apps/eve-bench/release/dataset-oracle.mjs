@@ -19,6 +19,9 @@ const MAX_TRIALS = 256;
 /** Upstream catalog locks that contain unverified tasks; gated by cohorts unless dispatched directly. */
 const UPSTREAM_CATALOG_LOCKS = new Set(["terminal-bench"]);
 
+/** Datasets whose checked-in tasks do not ship `solution/solve.sh` reference solutions yet. */
+const NO_ORACLE_DATASETS = new Set(["authoring"]);
+
 /**
  * Tasks of the datasets `changed` paths affect: a lock itself, a checked-in task package under a
  * path source, or a correction's replacement file. Agent-owned datasets need the caller's
@@ -38,7 +41,7 @@ export function planOracleTrials(locks, changed, options = {}) {
         ),
     );
   const hasOracleSolution = (lock, task) => {
-    if (!root) return true;
+    if (!root || !NO_ORACLE_DATASETS.has(lock.name)) return true;
     for (const source of lock.sources) {
       if (source.kind === "path" && source.tasks.includes(task)) {
         return existsSync(join(root, source.dir, task, "solution", "solve.sh"));
