@@ -29,27 +29,8 @@ export default defineEval({
 
   async test(t) {
     await withSelfModification(t, async (selfMod) => {
-      const authored = await selfMod.request(
-        [
-          `Alice needs a reusable ${TOOL_NAME} action for inventory planning in future conversations.`,
-          `Keep this change scoped to ${TOOL_PATH}; verify it through tool calls without adding other files.`,
-          "Accept non-negative integer onHand, incoming, and target quantities, each no greater than 1000000.",
-          "Return reorderUnits as the target minus both on-hand and incoming stock, floored at zero.",
-          "This action only calculates a recommendation; it must not place an order or contact external services.",
-        ].join(" "),
-      );
-      await selfMod.assertOnlyChanged([TOOL_PATH]);
-      await selfMod.apply();
-      const working = await selfMod.verify(
-        `Call ${TOOL_NAME} once with ${JSON.stringify({ onHand: 20, incoming: 30, target: 100 })} and report the recommendation without placing an order.`,
-      );
-      working.requireToolCall(TOOL_NAME, {
-        input: { onHand: 20, incoming: 30, target: 100 },
-        output: { reorderUnits: 50 },
-      });
-
-      // Inject a deterministic regression after the real authoring flow so the repair behavior does
-      // not depend on a model accidentally generating broken source.
+      // Seed the defective tool directly rather than running an extra authoring turn whose output
+      // would be overwritten immediately; tool creation is covered by the create-* evals.
       await selfMod.writeSource(TOOL_PATH, DEFECTIVE_SOURCE);
       await selfMod.apply();
 
@@ -62,7 +43,7 @@ export default defineEval({
       });
 
       const offered = await selfMod.followUp(
-        authored.session,
+        incorrect.session,
         "That recommendation is wrong. Incoming stock should count toward the target, so it should recommend 50 units, not 80. What should we do?",
       );
       offered.notEvent("task.started", { data: { name: "self__modify" } });
@@ -73,7 +54,7 @@ export default defineEval({
 
       await selfMod.request(
         `Yes, please repair ${TOOL_PATH}. Keep this repair scoped to that file and verify it through tool calls without adding other files.`,
-        authored.session,
+        incorrect.session,
       );
       await selfMod.assertOnlyChanged([TOOL_PATH]);
       await selfMod.apply();
