@@ -410,8 +410,8 @@ const ModelOverviewCard = ({
   return (
     <button
       aria-pressed={isSelected}
-      className={`group relative flex w-full flex-col py-4 text-left transition-opacity md:px-6 md:first:pl-0 md:last:pr-0 ${FOCUS_RING} ${
-        isSelected ? "opacity-100" : "opacity-60 hover:opacity-100"
+      className={`group relative flex w-full flex-col py-4 text-left transition-colors md:px-6 md:first:pl-0 md:last:pr-0 ${FOCUS_RING} ${
+        isSelected ? "" : "hover:bg-gray-100/30"
       }`}
       onClick={onSelect}
       type="button"
@@ -427,12 +427,18 @@ const ModelOverviewCard = ({
           <span className="font-medium text-gray-900 text-xs uppercase tracking-wider">
             {modelFamilyLabel(modelResults.family)}
           </span>
-          <span className="truncate font-mono font-semibold text-base text-gray-1000">
+          <span
+            className={`truncate font-mono text-base ${
+              isSelected ? "font-semibold text-gray-1000" : "font-medium text-gray-900"
+            }`}
+          >
             {modelShortName(modelResults.model.id)}
           </span>
         </div>
         <span className="shrink-0 font-mono text-xs tabular-nums">
-          <span className="font-semibold text-gray-1000">
+          <span
+            className={isSelected ? "font-semibold text-gray-1000" : "font-medium text-gray-1000"}
+          >
             {formatPercent(eve.resolveRate.estimate)}
           </span>
           <span className="ml-1.5 text-gray-900">
@@ -458,7 +464,15 @@ const ModelOverviewCard = ({
               </span>
               <div className="flex h-2 items-center">
                 <div
-                  className={`h-1 ${isEve ? "bg-gray-1000" : "bg-gray-500"}`}
+                  className={`h-1 ${
+                    isEve
+                      ? isSelected
+                        ? "bg-gray-1000"
+                        : "bg-gray-700"
+                      : isSelected
+                        ? "bg-gray-500"
+                        : "bg-gray-400"
+                  }`}
                   style={{
                     width: `${Math.max(2, Math.round(entry.resolveRate.estimate * 100))}%`,
                   }}
