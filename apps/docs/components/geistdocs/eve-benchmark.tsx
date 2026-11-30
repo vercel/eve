@@ -4,18 +4,19 @@ import Link from "next/link";
 import { useState } from "react";
 
 import {
-  formatDurationMs,
-  formatMedianCount,
-  formatPercent,
-  formatSignedDelta,
-  formatTokens,
   isReferenceHarness,
   modelFamilyLabel,
   modelShortName,
   orderedModels,
   rankedHarnesses,
 } from "@/lib/evals/eve-format";
-import { eveBenchmark, type EveHarnessScore, type EveModelResults } from "@/lib/evals/eve-results";
+import { eveBenchmark, type EveModelResults } from "@/lib/evals/eve-results";
+import {
+  HARNESS_METRIC_KEYS,
+  HARNESS_METRICS,
+  type HarnessMetricKey,
+  niceCeiling,
+} from "@/lib/evals/harness-metrics";
 
 export const HARNESS_COLORS: Record<string, string> = {
   eve: "#4f6bed",
@@ -30,77 +31,6 @@ const FALLBACK_COLORS = ["#4f6bed", "#2ea043", "#e0803f", "#a855f7", "#d9c24f"];
 export function harnessColor(harness: string, index = 0): string {
   return HARNESS_COLORS[harness] ?? FALLBACK_COLORS[index % FALLBACK_COLORS.length]!;
 }
-
-type MetricKey = "correctness" | "latency" | "input tokens" | "output tokens" | "tool calls";
-
-interface Metric {
-  label: string;
-  effectKey?: string;
-  higherIsBetter: boolean;
-  value: (score: EveHarnessScore) => number | null;
-  /** Interval drawn around the dot, when the metric has one. */
-  range?: (score: EveHarnessScore) => [number, number] | null;
-  format: (value: number) => string;
-  /** Difference from the reference contender. */
-  delta: (value: number, reference: number) => string;
-  /** Fixed axis maximum; otherwise fit to the data. */
-  max?: number;
-  footnote: string;
-}
-
-const relative = (value: number, reference: number) =>
-  reference === 0 ? "—" : formatSignedDelta((value / reference - 1) * 100, "%");
-
-const METRICS: Record<MetricKey, Metric> = {
-  correctness: {
-    label: "correctness",
-    effectKey: "resolveRate",
-    higherIsBetter: true,
-    value: (score) => score.resolveRate.estimate,
-    range: (score) => [score.resolveRate.low, score.resolveRate.high],
-    format: (value) => formatPercent(value),
-    delta: (value, reference) => formatSignedDelta((value - reference) * 100, " pp"),
-    max: 1,
-    footnote: "Lines are 95% intervals; overlapping lines are not a measured difference.",
-  },
-  latency: {
-    label: "latency",
-    effectKey: "latencyMs",
-    higherIsBetter: false,
-    value: (score) => score.latencyP50Ms,
-    range: (score) => [score.latencyP50Ms, score.latencyP90Ms],
-    format: (value) => formatDurationMs(value),
-    delta: relative,
-    footnote: "Dots are median latency; lines extend to p90.",
-  },
-  "input tokens": {
-    label: "input / attempt",
-    effectKey: "inputTokens",
-    higherIsBetter: false,
-    value: (score) => (score.attempts > 0 ? score.inputTokens / score.attempts : null),
-    format: (value) => formatTokens(value),
-    delta: relative,
-    footnote: "Mean input tokens per attempt (including cached tokens).",
-  },
-  "output tokens": {
-    label: "output / attempt",
-    higherIsBetter: false,
-    value: (score) => (score.attempts > 0 ? score.outputTokens / score.attempts : null),
-    format: (value) => formatTokens(value),
-    delta: relative,
-    footnote: "Mean output tokens per attempt (including reasoning tokens).",
-  },
-  "tool calls": {
-    label: "tools / attempt",
-    higherIsBetter: false,
-    value: (score) => score.overhead?.toolCallsMedian ?? null,
-    format: (value) => formatMedianCount(value),
-    delta: relative,
-    footnote: "Median tool calls per attempt.",
-  },
-};
-
-const METRIC_KEYS = Object.keys(METRICS) as MetricKey[];
 
 interface EveBenchmarkProps {
   dataset: string;
@@ -122,7 +52,7 @@ export const EveBenchmark = ({
   const datasetResults = eveBenchmark.datasets[dataset];
   const models = datasetResults ? orderedModels(datasetResults) : [];
   const [selectedFamily, setSelectedFamily] = useState<string>(models[0]?.family ?? "openai");
-  const [metricKey, setMetricKey] = useState<MetricKey>("correctness");
+  const [metricKey, setMetricKey] = useState<HarnessMetricKey>("correctness");
 
   if (!datasetResults || models.length === 0) {
     return <p>No published {dataset} results yet.</p>;
@@ -131,7 +61,7 @@ export const EveBenchmark = ({
   const activeFamily = family ?? selectedFamily;
   const activeModel: EveModelResults = datasetResults.models[activeFamily] ?? models[0]!;
 
-  const metric = METRICS[metricKey];
+  const metric = HARNESS_METRICS[metricKey];
   const rows = rankedHarnesses(activeModel);
   const reference = rows.find((score) => isReferenceHarness(score.harness));
   const numericValues = rows
@@ -210,7 +140,7 @@ export const EveBenchmark = ({
         className="mt-3 inline-flex flex-wrap rounded-lg border border-gray-400 p-0.5"
         role="group"
       >
-        {METRIC_KEYS.map((key) => {
+        {HARNESS_METRIC_KEYS.map((key) => {
           const selected = key === metricKey;
           return (
             <button
@@ -379,14 +309,3 @@ export const EveBenchmark = ({
     </figure>
   );
 };
-
-/** Smallest 1/2/5 × 10ⁿ ceiling above `value`, so axis ticks stay readable. */
-function niceCeiling(value: number): number {
-  if (value <= 0) return 1;
-  const magnitude = 10 ** Math.floor(Math.log10(value));
-  const scaled = value / magnitude;
-  for (const step of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
-    if (scaled <= step) return step * magnitude;
-  }
-  return 10 * magnitude;
-}
