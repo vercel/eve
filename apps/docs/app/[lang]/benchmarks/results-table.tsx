@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronRightIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, ChevronRightIcon } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
 
 import type { BenchmarkRow } from "@/lib/evals/results";
@@ -20,6 +20,18 @@ interface SortState {
   direction: SortDirection;
 }
 
+const FOCUS_RING =
+  "focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-2";
+
+function bestOf(
+  values: ReadonlyArray<number | null | undefined>,
+  mode: "min" | "max",
+): number | null {
+  const valid = values.filter((v): v is number => v != null && Number.isFinite(v));
+  if (valid.length === 0) return null;
+  return mode === "min" ? Math.min(...valid) : Math.max(...valid);
+}
+
 export const ResultsTable = ({
   rows,
   showMeasurementDate = false,
@@ -35,6 +47,23 @@ export const ResultsTable = ({
   const sortedRows = useMemo(
     () => [...rows].sort((left, right) => compareRows(left, right, sort)),
     [rows, sort],
+  );
+
+  const bestDuration = bestOf(
+    sortedRows.map((row) => row.averageDurationMs),
+    "min",
+  );
+  const bestCost = bestOf(
+    sortedRows.map((row) => row.averageEstimatedListCostUsd),
+    "min",
+  );
+  const bestBaseline = bestOf(
+    sortedRows.map((row) => row.baselineSuccessRate),
+    "max",
+  );
+  const bestGuided = bestOf(
+    sortedRows.map((row) => row.guidedSuccessRate),
+    "max",
   );
 
   const toggleExpanded = (groupId: string) => {
@@ -55,15 +84,18 @@ export const ResultsTable = ({
           }
         : {
             key,
-            direction: key === "modelDisplayName" || key === "harness" ? "ascending" : "descending",
+            direction:
+              key === "baselineSuccessRate" || key === "guidedSuccessRate"
+                ? "descending"
+                : "ascending",
           },
     );
   };
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-gray-400">
-      <table className="w-full min-w-[760px] border-collapse text-left text-sm">
-        <thead className="bg-gray-100 text-gray-900">
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[720px] border-collapse border-gray-400 border-b text-left text-xs tabular-nums sm:text-sm">
+        <thead className="border-gray-1000/30 border-t border-b border-b-gray-400 text-gray-900 text-xs">
           <tr>
             <HeaderCell
               onSort={() => toggleSort("modelDisplayName")}
@@ -98,89 +130,136 @@ export const ResultsTable = ({
               onSort={() => toggleSort("baselineSuccessRate")}
               sortDirection={sort.key === "baselineSuccessRate" ? sort.direction : undefined}
             >
-              Success Rate
+              Baseline
             </HeaderCell>
             <HeaderCell
               align="right"
               onSort={() => toggleSort("guidedSuccessRate")}
               sortDirection={sort.key === "guidedSuccessRate" ? sort.direction : undefined}
             >
-              Success Rate with AGENTS.md
+              With AGENTS.md
             </HeaderCell>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="divide-y divide-gray-200">
           {sortedRows.map((row) => {
             const isExpanded = expanded.has(row.groupId);
             return (
               <Fragment key={row.groupId}>
-                <tr className="border-t border-gray-400">
-                  <Cell>
+                <tr className="transition-colors hover:bg-gray-100/50">
+                  <td className="whitespace-nowrap py-2.5 pr-3 pl-0">
                     <button
                       aria-expanded={isExpanded}
-                      className="flex items-center gap-2 font-medium text-gray-1000"
+                      className={`inline-flex items-center gap-2 rounded-xs font-medium text-gray-1000 ${FOCUS_RING}`}
                       onClick={() => toggleExpanded(row.groupId)}
                       type="button"
                     >
-                      <span className="flex size-6 items-center justify-center rounded-md border border-gray-500">
-                        <ChevronRightIcon
-                          aria-hidden="true"
-                          className={`size-3.5 transition-transform ${isExpanded ? "rotate-90" : ""}`}
-                        />
-                      </span>
-                      {row.modelDisplayName}
+                      <ChevronRightIcon
+                        aria-hidden="true"
+                        className={`size-3.5 text-gray-900 transition-transform ${
+                          isExpanded ? "rotate-90" : ""
+                        }`}
+                      />
+                      <span>{row.modelDisplayName}</span>
                       {showMeasurementDate && row.latestMeasuredAt !== null ? (
-                        <span className="font-normal text-gray-700 text-sm">
+                        <span className="font-mono font-normal text-gray-900 text-xs">
                           {formatDate(row.latestMeasuredAt)}
                         </span>
                       ) : null}
                     </button>
-                  </Cell>
-                  <Cell>{row.harness}</Cell>
-                  <Cell align="right">{formatDuration(row.averageDurationMs)}</Cell>
-                  <Cell align="right">{formatCost(row.averageEstimatedListCostUsd)}</Cell>
-                  <Cell align="right">{formatRate(row.baselineSuccessRate)}</Cell>
-                  <Cell align="right">{formatRate(row.guidedSuccessRate)}</Cell>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 font-mono text-gray-900">
+                    {row.harness}
+                  </td>
+                  <td
+                    className={`whitespace-nowrap px-3 py-2.5 text-right font-mono ${
+                      row.averageDurationMs != null && row.averageDurationMs === bestDuration
+                        ? "font-semibold text-gray-1000"
+                        : "text-gray-900"
+                    }`}
+                  >
+                    {formatDuration(row.averageDurationMs)}
+                  </td>
+                  <td
+                    className={`whitespace-nowrap px-3 py-2.5 text-right font-mono ${
+                      row.averageEstimatedListCostUsd != null &&
+                      row.averageEstimatedListCostUsd === bestCost
+                        ? "font-semibold text-gray-1000"
+                        : "text-gray-900"
+                    }`}
+                  >
+                    {formatCost(row.averageEstimatedListCostUsd)}
+                  </td>
+                  <td
+                    className={`whitespace-nowrap px-3 py-2.5 text-right font-mono ${
+                      row.baselineSuccessRate != null && row.baselineSuccessRate === bestBaseline
+                        ? "font-semibold text-gray-1000"
+                        : "text-gray-900"
+                    }`}
+                  >
+                    {formatRate(row.baselineSuccessRate)}
+                  </td>
+                  <td
+                    className={`whitespace-nowrap py-2.5 pr-0 pl-3 text-right font-mono ${
+                      row.guidedSuccessRate != null && row.guidedSuccessRate === bestGuided
+                        ? "font-semibold text-gray-1000"
+                        : "text-gray-900"
+                    }`}
+                  >
+                    {formatRate(row.guidedSuccessRate)}
+                  </td>
                 </tr>
                 {isExpanded ? (
-                  <tr className="border-t border-gray-400">
-                    <td className="px-4 pb-4" colSpan={6}>
-                      <div>
-                        <table className="w-full border-collapse text-left text-sm">
-                          <thead className="text-gray-800">
-                            <tr>
-                              <HeaderCell>Evaluation</HeaderCell>
-                              <HeaderCell align="right">Duration</HeaderCell>
-                              <HeaderCell align="right">Tokens</HeaderCell>
-                              <HeaderCell align="right">Tool Calls</HeaderCell>
-                              <HeaderCell align="right">Success Rate</HeaderCell>
-                              <HeaderCell align="right">Success Rate with AGENTS.md</HeaderCell>
+                  <tr className="bg-gray-100/30">
+                    <td className="py-3 pr-0 pl-6" colSpan={6}>
+                      <table className="w-full border-collapse text-left text-xs tabular-nums">
+                        <thead className="border-gray-300 border-b text-gray-900">
+                          <tr>
+                            <th className="py-2 pr-3 pl-0 font-medium" scope="col">
+                              Evaluation
+                            </th>
+                            <th className="px-3 py-2 text-right font-medium" scope="col">
+                              Duration
+                            </th>
+                            <th className="px-3 py-2 text-right font-medium" scope="col">
+                              Tokens
+                            </th>
+                            <th className="px-3 py-2 text-right font-medium" scope="col">
+                              Tool Calls
+                            </th>
+                            <th className="px-3 py-2 text-right font-medium" scope="col">
+                              Baseline
+                            </th>
+                            <th className="py-2 pr-0 pl-3 text-right font-medium" scope="col">
+                              With AGENTS.md
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-200">
+                          {row.cases.map((benchmarkCase) => (
+                            <tr key={benchmarkCase.caseId}>
+                              <td className="py-2 pr-3 pl-0 font-mono text-gray-1000">
+                                {benchmarkCase.caseId}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-gray-900">
+                                {formatDuration(benchmarkCase.averageDurationMs)}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-gray-900">
+                                {formatWholeNumber(benchmarkCase.averageTokenConsumption)}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-gray-900">
+                                {formatWholeNumber(benchmarkCase.averageToolInvocationCount)}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-gray-900">
+                                {formatRate(benchmarkCase.baselineSuccessRate)}
+                              </td>
+                              <td className="whitespace-nowrap py-2 pr-0 pl-3 text-right font-mono text-gray-1000">
+                                {formatRate(benchmarkCase.guidedSuccessRate)}
+                              </td>
                             </tr>
-                          </thead>
-                          <tbody>
-                            {row.cases.map((benchmarkCase) => (
-                              <tr className="border-t border-gray-400" key={benchmarkCase.caseId}>
-                                <Cell>{benchmarkCase.caseId}</Cell>
-                                <Cell align="right">
-                                  {formatDuration(benchmarkCase.averageDurationMs)}
-                                </Cell>
-                                <Cell align="right">
-                                  {formatWholeNumber(benchmarkCase.averageTokenConsumption)}
-                                </Cell>
-                                <Cell align="right">
-                                  {formatWholeNumber(benchmarkCase.averageToolInvocationCount)}
-                                </Cell>
-                                <Cell align="right">
-                                  {formatRate(benchmarkCase.baselineSuccessRate)}
-                                </Cell>
-                                <Cell align="right">
-                                  {formatRate(benchmarkCase.guidedSuccessRate)}
-                                </Cell>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                          ))}
+                        </tbody>
+                      </table>
                     </td>
                   </tr>
                 ) : null}
@@ -203,39 +282,44 @@ const HeaderCell = ({
   children: React.ReactNode;
   onSort?: () => void;
   sortDirection?: SortDirection;
-}) => (
-  <th
-    aria-sort={onSort ? (sortDirection ?? "none") : undefined}
-    className={`whitespace-nowrap px-4 py-3 font-medium ${align === "right" ? "text-right" : "text-left"}`}
-    scope="col"
-  >
-    {onSort ? (
-      <button
-        className={`flex w-full items-center gap-1.5 hover:text-gray-1000 ${align === "right" ? "justify-end" : "justify-start"}`}
-        onClick={onSort}
-        type="button"
-      >
-        {children}
-      </button>
-    ) : (
-      children
-    )}
-  </th>
-);
+}) => {
+  const active = sortDirection !== undefined;
+  const SortIcon = !active
+    ? ArrowUpDownIcon
+    : sortDirection === "ascending"
+      ? ArrowUpIcon
+      : ArrowDownIcon;
 
-const Cell = ({
-  align = "left",
-  children,
-}: {
-  align?: "left" | "right";
-  children: React.ReactNode;
-}) => (
-  <td className={`whitespace-nowrap px-4 py-4 ${align === "right" ? "text-right" : "text-left"}`}>
-    {children}
-  </td>
-);
+  return (
+    <th
+      aria-sort={onSort ? (sortDirection ?? "none") : undefined}
+      className={`whitespace-nowrap px-3 py-2.5 font-medium first:pl-0 last:pr-0 ${
+        align === "right" ? "text-right" : "text-left"
+      }`}
+      scope="col"
+    >
+      {onSort ? (
+        <button
+          className={`inline-flex items-center gap-1 rounded-xs hover:text-gray-1000 ${FOCUS_RING} ${
+            active ? "font-semibold text-gray-1000" : "text-gray-900"
+          }`}
+          onClick={onSort}
+          type="button"
+        >
+          <span>{children}</span>
+          <SortIcon
+            aria-hidden="true"
+            className={`size-3 ${active ? "opacity-100" : "opacity-60"}`}
+          />
+        </button>
+      ) : (
+        children
+      )}
+    </th>
+  );
+};
 
-const NotAvailable = () => <span className="text-gray-700">N/A</span>;
+const NotAvailable = () => <span className="text-gray-900">—</span>;
 
 function compareRows(left: BenchmarkRow, right: BenchmarkRow, sort: SortState): number {
   const comparison =
