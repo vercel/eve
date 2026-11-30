@@ -29,7 +29,7 @@ on:
       dataset:
         description: eve-bench dataset to run
         type: choice
-        options: [swe-lean, deepswe-lean]
+        options: [swe-lean, deepswe-lean, authoring]
         default: swe-lean
       model:
         description: Model family to benchmark
@@ -59,6 +59,7 @@ jobs:
       attempts: ${{ steps.request.outputs.attempts }}
       models: ${{ steps.request.outputs.models }}
       agent-source: ${{ steps.request.outputs.agentSource }}
+      eve: ${{ steps.request.outputs.eve }}
       sha: ${{ steps.request.outputs.sha }}
       pr: ${{ steps.request.outputs.pr }}
     steps:
@@ -133,6 +134,7 @@ jobs:
           agent-paths: ${{ needs.request.outputs.agent-source == 'true' && '["apps/bench-agent"]' || '' }}
           agent-ref: ${{ needs.request.outputs.agent-source == 'true' && needs.request.outputs.sha || '' }}
           dataset: ${{ needs.request.outputs.dataset }}
+          eve: ${{ needs.request.outputs.eve }}
           # The PR comment's ranking tables show these plus each dimension's winner.
           contenders: ${{ needs.request.outputs.agent-source == 'true' && 'eve@baseline,eve@head' || '' }}
           model: ${{ matrix.model }}

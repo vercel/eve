@@ -6,8 +6,7 @@
   "homepage": "https://eve.dev/",
   "type": "module",
   "scripts": {
-    "benchmark": "pnpm --filter @eve-internal/benchmarks benchmark",
-    "benchmark:publish": "node apps/benchmarks/publish.mjs",
+    "benchmark": "pnpm --filter @eve-internal/eve-bench bench",
     "build": "turbo run build --filter='./packages/*'",
     "build:compiled": "turbo run build:compiled --filter=eve",
     "build:eve": "turbo run build --filter=eve",
