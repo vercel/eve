@@ -1393,6 +1393,45 @@ describe("createWorkflowRuntime#getLineStream", () => {
     expect(await reader.read()).toEqual({ done: true, value: undefined });
     expect(cancel).toHaveBeenCalled();
   });
+
+  it("awaits the underlying stream cancel handler when canceled before tail lookup finishes", async () => {
+    let releaseCancel: () => void = () => {};
+    let cancelFinished = false;
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        new ReadableStream<Uint8Array>({
+          pull: () => new Promise(() => {}),
+          cancel: () =>
+            new Promise<void>((resolve) => {
+              releaseCancel = () => {
+                cancelFinished = true;
+                resolve();
+              };
+            }),
+        }),
+    });
+
+    const lines = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getLineStream("session-1", {
+      follow: false,
+      startIndex: 0,
+      tailIndex: new Promise<number>(() => {}),
+    });
+
+    let outerCancelFinished = false;
+    const cancelPromise = lines.cancel().then(() => {
+      outerCancelFinished = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(cancelFinished).toBe(false);
+    expect(outerCancelFinished).toBe(false);
+
+    releaseCancel();
+    await cancelPromise;
+    expect(cancelFinished).toBe(true);
+    expect(outerCancelFinished).toBe(true);
+  });
 });
 
 describe("createWorkflowRuntime#getStreamTailInfo", () => {

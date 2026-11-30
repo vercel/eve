@@ -131,7 +131,7 @@ export function readSessionRecordHistory(
       if (reader !== undefined) {
         await reader.cancel().catch(() => {});
       } else if (!started) {
-        void eager?.cancel().catch(() => {});
+        await eager?.cancel().catch(() => {});
       }
     },
   });

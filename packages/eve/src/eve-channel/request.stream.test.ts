@@ -693,4 +693,32 @@ describe("createSessionStreamResponse", () => {
     expect((await response).status).toBe(503);
     expect(canceled).toBe(true);
   });
+
+  it("does not open a background line-0 version check when getStreamTailInfo fails transiently", async () => {
+    const { session, starts } = sessionOf([line("a"), line("b")]);
+    const response = await createSessionStreamResponse(
+      new Request(`https://eve.test/eve/v1/session/${session.id}/stream?follow=false&startIndex=1`),
+      {
+        ...session,
+        getStreamTailInfo: () => Promise.reject(new Error("Transient tail lookup failure.")),
+      } as Session,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(response.status).toBe(503);
+    expect(starts).toEqual([1]);
+  });
+
+  it("aborts an inline peek immediately when request.signal is already aborted", async () => {
+    const { cancels, session } = sessionOf([line("a")]);
+    const controller = new AbortController();
+    controller.abort();
+    const response = await createSessionStreamResponse(
+      new Request(`https://eve.test/eve/v1/session/${session.id}/stream?follow=false`, {
+        signal: controller.signal,
+      }),
+      session,
+    );
+    expect(response.status).toBe(503);
+    expect(cancels).toEqual([0]);
+  });
 });

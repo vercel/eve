@@ -512,16 +512,16 @@ async function peekFirstLine(
   readonly value?: unknown;
   readonly reader: ReadableStreamDefaultReader<unknown>;
 }> {
+  if (signal?.aborted) {
+    void stream.cancel().catch(() => {});
+    throw new Error("Session stream read was aborted.");
+  }
   const reader = stream.getReader();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const read = reader.read();
   read.catch(() => {});
   let onAbort: (() => void) | undefined;
   const guard = new Promise<never>((_, reject) => {
-    if (signal?.aborted) {
-      reject(new Error("Session stream read was aborted."));
-      return;
-    }
     onAbort = () => reject(new Error("Session stream read was aborted."));
     signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(
@@ -530,7 +530,7 @@ async function peekFirstLine(
     );
   });
   try {
-    const result = await Promise.race([read, guard]);
+    const result = await Promise.race([guard, read]);
     return { done: result.done, reader, value: result.value };
   } catch (error) {
     void reader.cancel().catch(() => {});
@@ -587,17 +587,10 @@ async function startedOnEarlierEve(
   knownStreamVersion?: Promise<string | undefined>,
 ): Promise<boolean> {
   if (currentSessions.has(session.id)) return false;
-  let version: string | undefined;
-  if (knownStreamVersion !== undefined) {
-    try {
-      version = await knownStreamVersion;
-    } catch (error) {
-      if (isRunMissing(error) || isRunExpired(error)) throw error;
-      version = undefined;
-    }
-  } else {
-    version = await readStoredStreamVersion(session);
-  }
+  const version =
+    knownStreamVersion !== undefined
+      ? await knownStreamVersion
+      : await readStoredStreamVersion(session);
   if (version === EVE_MESSAGE_STREAM_VERSION) {
     rememberCurrentSession(session.id);
     return false;
