@@ -350,6 +350,11 @@ export class EvalSessionDriver implements EveEvalSession {
     );
   }
 
+  /** @internal */
+  followDelivery(deliveryId: string): EveEvalLiveTurn {
+    return this.consume(this.#session.stream({ signal: this.#signal }), undefined, { deliveryId });
+  }
+
   snapshot(): EveEvalSessionResult {
     const sessionId = this.id;
     return {

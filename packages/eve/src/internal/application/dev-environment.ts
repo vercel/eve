@@ -34,7 +34,11 @@ export const EVE_EVALUATION_ENV_FLAG = "EVE_EVALUATION";
 
 export const EVE_EVALUATION_RUN_ID_ENV = "EVE_EVALUATION_RUN_ID";
 
-function isEveEvaluationEnvironment(): boolean {
+export const EVE_EVAL_SLACK_API_URL_ENV = "EVE_EVAL_SLACK_API_URL";
+
+export const EVE_EVAL_SLACK_SIGNING_SECRET_ENV = "EVE_EVAL_SLACK_SIGNING_SECRET";
+
+export function isEveEvaluationEnvironment(): boolean {
   return process.env[EVE_EVALUATION_ENV_FLAG] === "1";
 }
 

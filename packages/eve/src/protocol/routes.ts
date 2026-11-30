@@ -39,6 +39,10 @@ export const EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN = `${EVE_ROUTE_PREFIX}/dev/
 
 export const EVE_DEV_SESSION_ROUTE_PATH = `${EVE_ROUTE_PREFIX}/dev/session`;
 
+export const EVE_DEV_AWAIT_DELIVERIES_HEADER = "x-eve-dev-await-deliveries";
+
+export const EVE_DEV_DELIVERIES_HEADER = "x-eve-dev-deliveries";
+
 export const EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH = `${EVE_ROUTE_PREFIX}/dev/runtime-artifacts`;
 
 export const EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH = `${EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH}/rebuild`;

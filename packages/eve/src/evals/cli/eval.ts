@@ -6,6 +6,8 @@ import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
 import {
   EVE_DEV_STATE_DIR_ENV,
+  EVE_EVAL_SLACK_API_URL_ENV,
+  EVE_EVAL_SLACK_SIGNING_SECRET_ENV,
   EVE_EVALUATION_ENV_FLAG,
   EVE_EVALUATION_RUN_ID_ENV,
 } from "#internal/application/dev-environment.js";
@@ -27,6 +29,7 @@ import { consoleReporter } from "#evals/runner/reporters/console.js";
 import { junitReporter } from "#evals/runner/reporters/junit.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 import { resolveEvalTargetHandle } from "#evals/target.js";
+import { startEvalSlackServer, type EvalSlackServer } from "#evals/slack/server.js";
 import type { EveEval, EveEvalTargetHandle } from "#evals/types.js";
 
 export interface EvalCliOptions {
@@ -122,6 +125,7 @@ export async function runEvalCommand(
   }
 
   let devServer: DevelopmentServer | undefined;
+  let slackServer: EvalSlackServer | undefined;
   let devStateDirectory: string | undefined;
   let target: EveEvalTargetHandle;
   let client: Awaited<ReturnType<typeof createEvalClient>>;
@@ -156,6 +160,9 @@ export async function runEvalCommand(
       process.env[EVE_EVALUATION_RUN_ID_ENV] = evaluationRunId;
       devStateDirectory = await createEvalStateDirectory(appRoot, evaluationRunId);
       process.env[EVE_DEV_STATE_DIR_ENV] = devStateDirectory;
+      slackServer = await startEvalSlackServer();
+      process.env[EVE_EVAL_SLACK_API_URL_ENV] = slackServer.apiBaseUrl;
+      process.env[EVE_EVAL_SLACK_SIGNING_SECRET_ENV] = slackServer.signingSecret;
       devServer = createDevelopmentServer(appRoot, {
         developmentExtensions: noDevelopmentExtensions(),
         host: "127.0.0.1",
@@ -209,6 +216,7 @@ export async function runEvalCommand(
   } finally {
     for (const cleanup of [
       () => devServer?.close(),
+      () => slackServer?.close(),
       () =>
         devServer && shutdownActiveSandboxConnections({ log: (message) => logger.error(message) }),
       async () => {

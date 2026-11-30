@@ -22,6 +22,7 @@ import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import { setChannelBuildMetadata } from "#channel/compiled-channel.js";
+import { withEvalSlackTarget } from "#public/channels/slack/eval-target.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import type { BlockKitBlock } from "#public/channels/slack/blocks.js";
@@ -1127,7 +1128,8 @@ export interface SlackChannel extends Channel<
  * and how to dispatch; `renderers` wrap the default rendering without
  * replacing it.
  */
-export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
+export function slackChannel(authored: SlackChannelConfig = {}): SlackChannel {
+  const config = withEvalSlackTarget(authored);
   const api = resolveSlackTransportOptions(config.api);
   const uploadPolicy = mergeUploadPolicy(config.uploadPolicy);
   const usersOption = config.messageContext?.users;
@@ -1288,7 +1290,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
 
     events,
   });
-  const credentials = config.credentials as { readonly vercelConnect?: unknown } | undefined;
+  const credentials = authored.credentials as { readonly vercelConnect?: unknown } | undefined;
   const manifest = defineSlackAppManifest({
     botName: config.botName,
     codeChannels: config.codeChannels === true,
