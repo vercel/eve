@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { DEV_SERVER_CLOSE_BUDGET_MS } from "#cli/dev/local-server-process.js";
+const DEV_SERVER_CLOSE_BUDGET_MS = 1_250;
 import {
   DEVELOPMENT_CLIENT_ADDRESS_HEADER,
   DEVELOPMENT_CLIENT_ADDRESS_SIGNATURE_HEADER,

@@ -123,7 +123,6 @@ export async function startInProcessHttpServer(
                   channelKind: adapter.kind,
                   channelName,
                   deliveryId,
-                  receivedAt: new Date().toISOString(),
                   requestId: deliveryId,
                 }
               : undefined),

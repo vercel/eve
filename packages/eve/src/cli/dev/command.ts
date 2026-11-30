@@ -56,7 +56,7 @@ async function loadDevelopmentTuiStartupModule() {
 }
 
 async function loadStartHost(): Promise<NonNullable<DevelopmentCommandRuntime["startHost"]>> {
-  return (await import("#cli/dev/local-server-process.js")).createDevelopmentServer;
+  return (await import("#cli/dev/in-process-dev.js")).createInProcessDevelopmentServer;
 }
 
 async function runOnboardingWhileServerStarts(input: {
