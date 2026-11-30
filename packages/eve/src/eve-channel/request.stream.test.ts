@@ -623,4 +623,52 @@ describe("createSessionStreamResponse", () => {
       },
     ]);
   });
+
+  it("serves translated history for a stranded v26 session followed with includeTailIndex=1 from line 0", async () => {
+    const v26 = { data: {}, meta: { at }, type: "session.started" };
+    const { session } = sessionOf([v26]);
+    const stranded = {
+      ...session,
+      getLineStream: (options: { readonly follow?: boolean; readonly startIndex: number }) =>
+        options.follow === false
+          ? session.getLineStream(options)
+          : Promise.reject(new SessionStrandedError({ eveVersion: "0.0.1" }, "Reset it.")),
+      hasRunnableOwner: async () => false,
+    } as Session;
+    const response = await createSessionStreamResponse(
+      new Request(`https://eve.test/eve/v1/session/${stranded.id}/stream?includeTailIndex=1`),
+      stranded,
+    );
+    expect(response.status).toBe(200);
+    expect((await records(response)).at(-1)).toEqual({ $eve: "stream.ended" });
+  });
+
+  it("returns 410 without unhandled rejections when getStreamTailInfo rejects with RunExpiredError for a remembered session", async () => {
+    const { session } = sessionOf([]);
+    rememberCurrentSession(session.id);
+    const expired = Object.assign(new Error("Session history is no longer available."), {
+      code: "run-expired",
+      name: "RunExpiredError",
+      status: 410,
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const response = await createSessionStreamResponse(
+        new Request(
+          `https://eve.test/eve/v1/session/${session.id}/stream?includeTailIndex=1&startIndex=1`,
+        ),
+        {
+          ...session,
+          getStreamTailInfo: () => Promise.reject(expired),
+        } as Session,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(response.status).toBe(410);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });

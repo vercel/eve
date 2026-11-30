@@ -352,13 +352,15 @@ export async function createSessionStreamResponse(
   const needsTail = includeTailIndex || (startIndex !== undefined && startIndex < 0);
   const canOpenEarly = startIndex === undefined || startIndex >= 0;
   const requestedStart = canOpenEarly ? (startIndex ?? 0) : undefined;
-  const canPeekEarly = canOpenEarly && requestedStart === 0 && needsTail;
+  const canPeekEarly = !follow && canOpenEarly && requestedStart === 0 && needsTail;
 
   try {
     const tailInfoPromise = needsTail ? readStreamTailInfo(session) : undefined;
     const tailIndexPromise = tailInfoPromise?.then((info) => info.tailIndex);
+    const streamVersionPromise = tailInfoPromise?.then((info) => info.streamVersion);
     tailInfoPromise?.catch(() => {});
     tailIndexPromise?.catch(() => {});
+    streamVersionPromise?.catch(() => {});
 
     const early = canOpenEarly
       ? internalSession(session).getLineStream({
@@ -371,11 +373,7 @@ export async function createSessionStreamResponse(
 
     const earlierEve = canPeekEarly
       ? undefined
-      : startedOnEarlierEve(
-          session,
-          follow && (startIndex ?? 0) > 0,
-          tailInfoPromise?.then((info) => info.streamVersion),
-        );
+      : startedOnEarlierEve(session, follow && (startIndex ?? 0) > 0, streamVersionPromise);
     earlierEve?.catch(() => {});
 
     let tailIndex: number | undefined;
@@ -398,7 +396,7 @@ export async function createSessionStreamResponse(
           v26 = false;
         } else {
           const opened = await early!;
-          const peeked = await peekFirstLine(opened);
+          const peeked = await peekFirstLine(opened, request.signal);
           lines = prependLine(peeked, peeked.reader);
           if (peeked.done) {
             v26 = false;
@@ -425,13 +423,12 @@ export async function createSessionStreamResponse(
     let lineLimit =
       includeTailIndex && tailIndex !== undefined ? Math.max(0, tailIndex - from + 1) : undefined;
     if (v26) {
-      const live = follow && (await internalSession(session).hasRunnableOwner());
-      if (follow && !live) lineLimit = undefined;
-      if (lines !== undefined && (!follow || live)) {
+      if (lines !== undefined) {
         lines = v26LineStream(lines, from);
       } else {
-        if (lines !== undefined) void lines.cancel().catch(() => {});
-        else void early?.then((opened) => opened.cancel()).catch(() => {});
+        void early?.then((opened) => opened.cancel()).catch(() => {});
+        const live = follow && (await internalSession(session).hasRunnableOwner());
+        if (follow && !live) lineLimit = undefined;
         lines = v26LineStream(
           await internalSession(session).getLineStream({
             follow: live,
@@ -507,31 +504,46 @@ async function readStreamTailInfo(
   return { streamVersion, tailIndex };
 }
 
-async function peekFirstLine(stream: ReadableStream<unknown>): Promise<{
+async function peekFirstLine(
+  stream: ReadableStream<unknown>,
+  signal?: AbortSignal,
+): Promise<{
   readonly done: boolean;
   readonly value?: unknown;
   readonly reader: ReadableStreamDefaultReader<unknown>;
 }> {
   const reader = stream.getReader();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
+  let canceled = false;
   const read = reader.read();
   read.catch(() => {});
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      timedOut = true;
+  let onAbort: (() => void) | undefined;
+  const guard = new Promise<never>((_, reject) => {
+    const abortWith = (error: Error) => {
+      canceled = true;
       void reader.cancel().catch(() => {});
-      reject(new Error("Timed out reading the session's first line."));
-    }, SESSION_VERSION_CHECK_TIMEOUT_MS);
+      reject(error);
+    };
+    if (signal?.aborted) {
+      abortWith(new Error("Session stream read was aborted."));
+      return;
+    }
+    onAbort = () => abortWith(new Error("Session stream read was aborted."));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(
+      () => abortWith(new Error("Timed out reading the session's first line.")),
+      SESSION_VERSION_CHECK_TIMEOUT_MS,
+    );
   });
   try {
-    const result = await Promise.race([read, timeout]);
+    const result = await Promise.race([read, guard]);
     return { done: result.done, reader, value: result.value };
   } catch (error) {
-    if (!timedOut) void reader.cancel().catch(() => {});
+    if (!canceled) void reader.cancel().catch(() => {});
     throw error;
   } finally {
     clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -581,10 +593,17 @@ async function startedOnEarlierEve(
   knownStreamVersion?: Promise<string | undefined>,
 ): Promise<boolean> {
   if (currentSessions.has(session.id)) return false;
-  const version =
-    knownStreamVersion !== undefined
-      ? await knownStreamVersion
-      : await readStoredStreamVersion(session);
+  let version: string | undefined;
+  if (knownStreamVersion !== undefined) {
+    try {
+      version = await knownStreamVersion;
+    } catch (error) {
+      if (isRunMissing(error) || isRunExpired(error)) throw error;
+      version = undefined;
+    }
+  } else {
+    version = await readStoredStreamVersion(session);
+  }
   if (version === EVE_MESSAGE_STREAM_VERSION) {
     rememberCurrentSession(session.id);
     return false;
