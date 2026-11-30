@@ -2,8 +2,8 @@ import { eveBenchmark, orderedModels } from "@/lib/evals/eve-results";
 import { createBenchmarksOgImage } from "@/lib/evals/og-image";
 
 export const size = {
-  width: 1200,
-  height: 628,
+  width: 2400,
+  height: 1260,
 };
 export const contentType = "image/png";
 
