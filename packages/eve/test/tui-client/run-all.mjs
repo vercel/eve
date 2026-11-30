@@ -29,7 +29,7 @@ const PORTS_PER_SLOT = 20;
 const SCRIPT_TIMEOUT_MS = Number(process.env.EVE_TUI_SCRIPT_TIMEOUT_MS ?? 180_000);
 const KILL_GRACE_MS = 10_000;
 
-const PREBUILT_APPS = ["agent-tui-client", "agent-subagents-hitl"];
+const PREBUILT_APPS = ["agent-tui-client"];
 
 const startedAt = Date.now();
 const buildArgs = [...PREBUILT_APPS.flatMap((app) => ["--filter", app]), "run", "build"];
