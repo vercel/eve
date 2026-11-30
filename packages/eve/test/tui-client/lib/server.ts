@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { access, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -11,12 +10,14 @@ const HEALTH_POLL_INTERVAL_MS = 250;
 const HEALTH_TIMEOUT_MS = 60_000;
 const FORCE_KILL_GRACE_MS = 2_000;
 const TERMINATE_GRACE_MS = 5_000;
-const BUILD_LOCK_POLL_MS = 250;
-const BUILD_LOCK_TIMEOUT_MS = 120_000;
-const BUILD_LOCK_EMPTY_GRACE_MS = 5_000;
 const PROC_ROOT = "/proc";
 
-const BUILD_STATE_DIR = process.env.EVE_TUI_BUILD_STATE_DIR;
+const PREBUILT_APPS = new Set(
+  (process.env.EVE_TUI_PREBUILT_APPS ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0),
+);
 
 export type AgentServerMode = "built" | "dev";
 
@@ -47,16 +48,11 @@ export async function startAgentServer(input: {
   const baseUrl = `http://localhost:${port}`;
 
   if (plan.build !== undefined) {
-    if (await claimBuild(input.appName)) {
-      console.log(theme.muted(`[tui] building "${input.appName}" before smoke run ...`));
-      try {
-        await runPnpmCommand({ ...plan.build, env: process.env });
-        await recordBuild(input.appName);
-      } finally {
-        await releaseBuild(input.appName);
-      }
-    } else {
+    if (PREBUILT_APPS.has(input.appName)) {
       console.log(theme.muted(`[tui] reusing the "${input.appName}" build from this run ...`));
+    } else {
+      console.log(theme.muted(`[tui] building "${input.appName}" before smoke run ...`));
+      await runPnpmCommand({ ...plan.build, env: process.env });
     }
   }
 
@@ -156,104 +152,6 @@ function spawnServerProcess(input: {
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });
-}
-
-async function claimBuild(appName: string): Promise<boolean> {
-  if (BUILD_STATE_DIR === undefined) return true;
-
-  await mkdir(BUILD_STATE_DIR, { recursive: true });
-  const lockPath = buildLockPath(appName);
-  const deadline = Date.now() + BUILD_LOCK_TIMEOUT_MS;
-
-  while (Date.now() < deadline) {
-    if (await exists(join(BUILD_STATE_DIR, appName))) return false;
-    try {
-      await writeFile(lockPath, String(process.pid), { flag: "wx" });
-      if (await exists(join(BUILD_STATE_DIR, appName))) {
-        await releaseBuild(appName);
-        return false;
-      }
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-
-    if (await reclaimStaleBuildLock(lockPath)) continue;
-    await sleep(BUILD_LOCK_POLL_MS);
-  }
-
-  const ownerPid = await readBuildLockPid(lockPath);
-  const owner = ownerPid === undefined ? "an unknown process" : `pid ${ownerPid}`;
-  throw new Error(
-    `Timed out after ${BUILD_LOCK_TIMEOUT_MS / 1000}s waiting for "${appName}" build lock held by ${owner}.`,
-  );
-}
-
-async function reclaimStaleBuildLock(lockPath: string): Promise<boolean> {
-  const ownerPid = await readBuildLockPid(lockPath);
-  if (ownerPid !== undefined) {
-    if (isPidAlive(ownerPid)) return false;
-    await rm(lockPath, { force: true, recursive: true });
-    return true;
-  }
-
-  try {
-    const info = await stat(lockPath);
-    if (Date.now() - info.mtimeMs >= BUILD_LOCK_EMPTY_GRACE_MS) {
-      await rm(lockPath, { force: true, recursive: true });
-      return true;
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
-  }
-
-  return false;
-}
-
-async function readBuildLockPid(lockPath: string): Promise<number | undefined> {
-  try {
-    const content = (await readFile(lockPath, "utf8")).trim();
-    if (!/^\d+$/u.test(content)) return undefined;
-    const pid = Number(content);
-    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-async function releaseBuild(appName: string): Promise<void> {
-  if (BUILD_STATE_DIR === undefined) return;
-
-  await rm(buildLockPath(appName), { force: true, recursive: true });
-}
-
-function buildLockPath(appName: string): string {
-  return join(BUILD_STATE_DIR!, `${appName}.lock`);
-}
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function recordBuild(appName: string): Promise<void> {
-  if (BUILD_STATE_DIR === undefined) return;
-
-  await mkdir(BUILD_STATE_DIR, { recursive: true });
-  await writeFile(join(BUILD_STATE_DIR, appName), "");
 }
 
 async function runPnpmCommand(input: {

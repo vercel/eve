@@ -1,5 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
@@ -30,17 +29,22 @@ const PORTS_PER_SLOT = 20;
 const SCRIPT_TIMEOUT_MS = Number(process.env.EVE_TUI_SCRIPT_TIMEOUT_MS ?? 180_000);
 const KILL_GRACE_MS = 10_000;
 
-const buildStateDir = await mkdtemp(join(tmpdir(), "eve-tui-builds-"));
+const PREBUILT_APPS = ["agent-tui-client", "agent-subagents-hitl"];
 
 const startedAt = Date.now();
+const buildArgs = [...PREBUILT_APPS.flatMap((app) => ["--filter", app]), "run", "build"];
+console.log(`[tui] prebuilding ${PREBUILT_APPS.join(", ")} ...`);
+const prebuild = spawnSync("pnpm", buildArgs, { stdio: "inherit" });
+if (prebuild.status !== 0) {
+  process.exit(prebuild.status ?? 1);
+}
+
 const results = [];
 const queue = [...tests];
 
 await Promise.all(
   Array.from({ length: Math.min(concurrency, queue.length) }, (_, slot) => worker(slot)),
 );
-
-await rm(buildStateDir, { force: true, recursive: true });
 
 console.log(`\n[tui] ${results.length} smoke tests in ${seconds(Date.now() - startedAt)}:`);
 for (const result of results.toSorted((a, b) => b.durationMs - a.durationMs)) {
@@ -59,7 +63,7 @@ async function worker(slot) {
     const file = join(root, test);
     const env = {
       ...process.env,
-      EVE_TUI_BUILD_STATE_DIR: buildStateDir,
+      EVE_TUI_PREBUILT_APPS: PREBUILT_APPS.join(","),
       PORT: String(PORT_BASE + slot * PORTS_PER_SLOT),
     };
     const buffered = concurrency > 1;
