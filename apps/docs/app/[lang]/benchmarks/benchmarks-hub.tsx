@@ -1059,7 +1059,6 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
                 <tr className="transition-colors hover:bg-gray-100/50" key={row.task}>
                   <td className="py-2 pr-3 pl-0 font-mono text-gray-1000 text-xs">{row.task}</td>
                   {harnesses.map((h) => {
-                    const isEve = isReferenceHarness(h.harness);
                     const cell = row.cells[h.harness];
                     if (!cell) {
                       return (
@@ -1072,44 +1071,15 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
                       );
                     }
                     if (taskMetric === "resolved") {
-                      const dotCount = Math.min(cell.attempts, 5);
-                      const filledDots =
-                        cell.attempts > 0
-                          ? Math.round((cell.resolved / cell.attempts) * dotCount)
-                          : 0;
+                      const isFull = cell.resolved === cell.attempts && cell.attempts > 0;
                       return (
                         <td
-                          className="whitespace-nowrap px-3 py-2 text-right font-mono text-xs last:pr-0"
+                          className={`whitespace-nowrap px-3 py-2 text-right font-mono text-xs last:pr-0 ${
+                            isFull ? "font-semibold text-gray-1000" : "text-gray-900"
+                          }`}
                           key={h.harness}
                         >
-                          <span className="inline-flex items-center justify-end gap-2">
-                            <span aria-hidden="true" className="inline-flex items-center gap-0.5">
-                              {Array.from({ length: dotCount }, (_, dotIndex) => {
-                                const filled = dotIndex < filledDots;
-                                return (
-                                  <span
-                                    className={`size-1.5 rounded-full ${
-                                      filled
-                                        ? isEve
-                                          ? "bg-gray-1000"
-                                          : "bg-gray-600"
-                                        : "border border-gray-400 bg-transparent"
-                                    }`}
-                                    key={dotIndex}
-                                  />
-                                );
-                              })}
-                            </span>
-                            <span
-                              className={
-                                cell.resolved === cell.attempts && cell.attempts > 0
-                                  ? "font-medium text-gray-1000"
-                                  : "text-gray-900"
-                              }
-                            >
-                              {cell.resolved}/{cell.attempts}
-                            </span>
-                          </span>
+                          {cell.resolved}/{cell.attempts}
                         </td>
                       );
                     }
