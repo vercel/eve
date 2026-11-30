@@ -175,13 +175,27 @@ const run = (template, command, args, options = {}) =>
     });
   });
 
+const runPnpmInstall = async (template, args, options) => {
+  try {
+    await run(template, "pnpm", args, options);
+  } catch (error) {
+    process.stdout.write(`[${template}] pnpm ${args.join(" ")} failed; retrying once in 2s...\n`);
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_000));
+    try {
+      await run(template, "pnpm", args, options);
+    } catch {
+      throw error;
+    }
+  }
+};
+
 /**
  * Deploy with Vercel clones a template from main and installs its committed lockfile, so the
  * template must typecheck with the published eve release that lockfile pins, not only with the
  * packed eve checked afterwards.
  */
 const checkCommittedLockfile = async (template, destination) => {
-  await run(template, "pnpm", ["install", "--frozen-lockfile"], { cwd: destination });
+  await runPnpmInstall(template, ["install", "--frozen-lockfile"], { cwd: destination });
   await run(template, "pnpm", ["typecheck"], { cwd: destination });
 };
 
@@ -302,7 +316,7 @@ const checkTemplate = async (template, tarball, tarballName) => {
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
   process.stdout.write(`\n[${template}] Checking ${template} against ${tarballName}\n`);
-  await run(template, "pnpm", ["install", "--no-frozen-lockfile"], { cwd: destination });
+  await runPnpmInstall(template, ["install", "--no-frozen-lockfile"], { cwd: destination });
   await run(template, "pnpm", ["typecheck"], { cwd: destination });
   // Preparing a Vercel Sandbox snapshot needs Vercel credentials, which this
   // check does not have. Such templates skip the prewarm.
