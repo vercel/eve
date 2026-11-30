@@ -46,6 +46,7 @@ export interface HookRoutes {
 
 export interface SessionStreams {
   readonly bySession: Map<string, SessionEventStore>;
+  app?: SessionEventStore;
   engine?: SessionEventStore;
 }
 
@@ -260,7 +261,7 @@ export function registerSessionEventStore(
 }
 
 export function sessionEventStore({ streams }: StreamHosts, sessionId: string): SessionEventStore {
-  const registered = streams.bySession.get(sessionId);
+  const registered = streams.bySession.get(sessionId) ?? streams.app;
   if (registered !== undefined) return registered;
   if (streams.engine === undefined)
     throw new Error(`No host in this realm holds session "${sessionId}".`);

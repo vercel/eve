@@ -8,6 +8,8 @@ import {
 import type { SessionStartBody } from "#execution/session-runtime.js";
 import { createSessionInbox, type SessionInboxTransport } from "#execution/session-inbox/inbox.js";
 import { bootFromCheckpoint } from "#execution/session/checkpoint-boot.js";
+import { clockSessionTimeoutControl } from "#execution/session/clock-timeout.js";
+import { assertRecordSessionCode } from "#execution/session/session-code.js";
 import { SESSION_CHECKPOINT_VERSION } from "#execution/session/checkpoint.js";
 import { sessionHookTokens } from "#execution/session/hook-tokens.js";
 import { bootInitialOwner, type BootOutcome } from "#execution/session/owner-boot.js";
@@ -47,6 +49,7 @@ function sessionWritable(sink: SessionStreamSink, sessionId: string): WritableSt
 }
 
 export async function runSession(run: SessionRun, host: RunSessionHost): Promise<SessionRunResult> {
+  if (run.record !== undefined) assertRecordSessionCode(run.sessionId, run.record);
   const { entry } = reveal<SessionStartBody>(run.start.body);
   const stream = sessionWritable(host.stream, run.sessionId);
   const booted =
@@ -57,7 +60,7 @@ export async function runSession(run: SessionRun, host: RunSessionHost): Promise
           sessionWritable: stream,
           settleContinuationConflict: async () => {},
           step: host.step,
-          timeouts: () => undefined,
+          timeouts: (input) => clockSessionTimeoutControl(host.now, input),
         })
       : await bootFromRecord(
           run.sessionId,
@@ -88,7 +91,13 @@ async function bootFromRecord(
   host: RunSessionHost,
   stream: WritableStream<Uint8Array>,
 ): Promise<BootOutcome> {
-  const { open, transfer } = record;
+  const { open, transfer, timeoutDeadline } = record;
+  const sessionTimeoutMs = entry.sessionTimeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS;
+  const sessionTimeoutControl = clockSessionTimeoutControl(host.now, {
+    sessionId,
+    timeoutMs: sessionTimeoutMs,
+    ...(timeoutDeadline !== undefined && { deadline: new Date(timeoutDeadline) }),
+  });
   const inbox = createSessionInbox(host.inbox);
   await inbox.claimSessionHooks(sessionHookTokens(transfer));
   const session = bootFromCheckpoint(
@@ -98,7 +107,7 @@ async function bootFromRecord(
         | SessionCapabilities
         | undefined,
       retention: entry.retention,
-      sessionTimeoutMs: entry.sessionTimeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS,
+      sessionTimeoutMs,
       version: SESSION_CHECKPOINT_VERSION,
     },
     {
@@ -107,6 +116,7 @@ async function bootFromRecord(
       serializedContext: transfer.serializedContext,
       sessionId,
       sessionWritable: stream,
+      ...(sessionTimeoutControl !== undefined && { sessionTimeoutControl }),
       ...(open !== undefined && { rerunFirst: true, start: { kind: "resume", from: open } }),
     },
   );

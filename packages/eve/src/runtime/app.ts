@@ -1,4 +1,5 @@
 import type { Durable } from "#execution/durable.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { InstrumentationProvider } from "#instrumentation/provider.js";
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
 import type { PlatformDeclaration } from "#platform/declaration.js";
@@ -39,6 +40,7 @@ export interface ProcessApp {
   platform: Entities | undefined;
   durable: Durable | undefined;
   defaultSession: RuntimeSession | undefined;
+  artifacts: (() => RuntimeCompiledArtifactsSource) | undefined;
   readonly hosts: ProcessHosts;
   readonly instrumentation: AppInstrumentation;
   readonly lifetime: Lifetime;
@@ -54,10 +56,15 @@ export function createProcessApp(): ProcessApp {
     platform: undefined,
     durable: undefined,
     defaultSession: undefined,
+    artifacts: undefined,
     hosts: createProcessHosts(),
     instrumentation: { providers: new Map(), runtime: undefined, setup: undefined },
     lifetime: createLifetime(),
   };
+}
+
+export function processArtifacts(): (() => RuntimeCompiledArtifactsSource) | undefined {
+  return processApp().artifacts;
 }
 
 export function openSession(app: App, id: string): Session {

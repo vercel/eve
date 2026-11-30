@@ -26,6 +26,7 @@ import { createRouteInvokeTool } from "#internal/nitro/routes/route-invoke-tool.
 import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
 import { workflowDeploymentId } from "#execution/workflow-host/host.js";
 import { runInApp } from "#context/app.js";
+import { hasSessionWaker } from "#runtime/start.js";
 import type { App } from "#runtime/app.js";
 import { developmentIdentity } from "#platform/entities.js";
 
@@ -261,6 +262,7 @@ async function resolveAcceptedDeploymentId(
   if (config.kind === "development" && process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] === undefined) {
     return undefined;
   }
+  if (hasSessionWaker(app.lifetime)) return undefined;
   return validateDeploymentId(await workflowDeploymentId(platform));
 }
 

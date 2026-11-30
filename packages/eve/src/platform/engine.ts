@@ -1,23 +1,18 @@
-import type {
-  InboxHook,
-  SessionInboxPayload,
-  SessionInboxTransport,
-} from "#execution/session-inbox/inbox.js";
-import { createHookConflictError } from "#execution/hook-ownership.js";
+import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
+import { assertRecordSessionCode } from "#execution/session/session-code.js";
 import {
-  logicalSessionInboxToken,
-  logicalSessionToken,
-  sessionCommandHookToken,
-} from "#execution/session-inbox/address.js";
+  canonicalAddress,
+  inboxPayloadOf,
+  sessionInbox,
+  type ClaimResult,
+} from "#execution/session-inbox/source.js";
 import { runSession, type RunSessionHost } from "#execution/session/run-session.js";
 import type { SessionRecord } from "#execution/session/record.js";
 import type { SessionRunResult } from "#execution/session/program.js";
 import { HookNotFoundError } from "#shared/run-errors.js";
 import { createUlid } from "#shared/ulid.js";
 import {
-  decodeDeliveryAddress,
   delivered,
-  hookAddress,
   lineWritable,
   type DeliveryAddress,
   type Durable,
@@ -70,6 +65,19 @@ export {
   type RunSessionHost,
   type SessionRun,
 } from "#execution/session/run-session.js";
+export {
+  durable,
+  memory,
+  type SessionStorage,
+  type SessionStorageOptions,
+} from "#platform/storage-engine.js";
+export {
+  createCustomEngine,
+  runCustomEngineSession,
+  type DurableSessionEngine,
+  type EngineSessionHost,
+} from "#platform/custom-engine.js";
+export { default as vercelDeclaration } from "#platform/vercel/runtime-declaration.js";
 
 export interface SessionSteps {
   run<N extends SessionStepName>(
@@ -285,7 +293,7 @@ export function pollSignals(
       else
         for (const item of await poll(sessionId, afterSeq).catch(() => [])) {
           afterSeq = item.seq;
-          apply(payloadOf(item));
+          apply(inboxPayloadOf(item));
         }
       await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
     }
@@ -296,12 +304,6 @@ export function pollSignals(
       stopped = true;
     },
   };
-}
-
-function payloadOf(item: InboxItem): SessionInboxPayload {
-  return item.body.kind === "deliver"
-    ? (item.body.payload as SessionInboxPayload)
-    : ({ kind: "cancel", deliveryId: item.id } as SessionInboxPayload);
 }
 
 async function inboxTail(
@@ -317,9 +319,7 @@ async function inboxTail(
   }
 }
 
-export type ClaimResult =
-  | { readonly claimed: true }
-  | { readonly claimed: false; readonly heldBy: string };
+export type { ClaimResult } from "#execution/session-inbox/source.js";
 
 export interface SessionStore {
   begin(start: SessionStartInput & { readonly sessionId: string }): Promise<boolean>;
@@ -361,11 +361,17 @@ export interface StoreDurable {
 const ITEMS_PAGE = 100;
 const STORE_POLL_MS = 1_000;
 
+export interface StoreWakeOptions {
+  readonly at?: number;
+}
+
 export function storeDurable(options: {
   readonly store: SessionStore;
-  wake(sessionId: string): Promise<void>;
+  wake(sessionId: string, options?: StoreWakeOptions): Promise<void>;
+  now?(): number;
 }): StoreDurable {
   const { store, wake } = options;
+  const now = options.now ?? (() => Date.now());
   const arrivals = new Map<string, Set<() => void>>();
   const arrived = (sessionId: string): void => {
     for (const resolve of arrivals.get(sessionId) ?? []) resolve();
@@ -416,65 +422,6 @@ export function storeDurable(options: {
     status: (sessionId) => store.status(sessionId),
   };
 
-  const inboxOf = (
-    sessionId: string,
-    from: number,
-  ): SessionInboxTransport<InboxHook & { stop(): void }> & { yielded(): number } => {
-    const command = sessionCommandHookToken(sessionId);
-    const seqs = new WeakMap<object, number>();
-    let next = from;
-    return {
-      yielded: () => next,
-      open(token) {
-        let stopped = false;
-        let wakeHook: (() => void) | undefined;
-        return {
-          token,
-          stop() {
-            stopped = true;
-            wakeHook?.();
-          },
-          async *[Symbol.asyncIterator](): AsyncGenerator<SessionInboxPayload> {
-            while (!stopped) {
-              const items =
-                token === command ? await store.itemsAfter(sessionId, next, ITEMS_PAGE) : [];
-              for (const item of items) {
-                if (stopped) return;
-                next = item.seq;
-                const payload = structuredClone(payloadOf(item));
-                seqs.set(payload, item.seq);
-                for (const message of (payload as { messages?: object[] }).messages ?? [])
-                  seqs.set(message, item.seq);
-                yield payload;
-              }
-              if (items.length > 0) continue;
-              await new Promise<void>((resolve) => {
-                wakeHook = resolve;
-                void nextArrival(sessionId).then(resolve);
-              });
-            }
-          },
-        };
-      },
-      async confirm(hook) {
-        const claimed = await store.claim(
-          sessionId,
-          [canonicalAddress(hookAddress(hook.token))],
-          false,
-        );
-        if (!claimed.claimed) throw createHookConflictError(hook.token, claimed.heldBy);
-      },
-      async dispose(hook) {
-        hook.stop();
-      },
-      consumedThrough: from,
-      isTakenOver: () => false,
-      ownerRunId: () => sessionId,
-      now: () => Date.now(),
-      seqOf: (payload) => seqs.get(payload),
-    };
-  };
-
   return {
     durable,
     interrupts: {
@@ -483,44 +430,69 @@ export function storeDurable(options: {
     streams: store.streams,
     content: store.content,
     async run(sessionId, host) {
-      const loaded = await store.loadRun(sessionId);
-      if (loaded === undefined) throw new Error(`Session "${sessionId}" isn't in the store.`);
-      if ((await live(sessionId)) === undefined) return { kind: "ended", outcome: "completed" };
-      await store.setStatus(sessionId, "running");
-      const inbox = inboxOf(sessionId, loaded.throughSeq);
-      const result = await runSession(
-        {
-          sessionId,
-          start: loaded.start,
-          ...(loaded.record !== undefined && { record: loaded.record }),
-        },
-        {
-          all: (work) => Promise.allSettled(work) as never,
-          now: () => Date.now(),
-          next: (wakeOptions = {}) => nextOf(sessionId, inbox.yielded, wakeOptions),
-          step: host.step,
-          ...(host.toolStubs !== undefined && { toolStubs: host.toolStubs }),
-          deploymentId: host.deploymentId,
-          inbox,
-          stream: store.streams,
-          content: store.content,
-          async adopted(record, consumed) {
-            await store.saveRecord(sessionId, record, consumed.throughSeq);
-          },
-        },
-      );
-      await store.setStatus(
-        sessionId,
-        result.kind === "parked"
-          ? "parked"
-          : result.kind === "ended" && result.outcome === "failed"
-            ? "failed"
-            : "ended",
-      );
-      if (result.kind === "ended") await store.content.delete(sessionId);
-      return result;
+      while (true) {
+        const { result, read } = await runOnce(sessionId, host);
+        if (result.kind !== "parked") return result;
+        const due = result.wakeAt !== undefined && result.wakeAt <= now();
+        if (due || (await store.itemsAfter(sessionId, read, 1)).length > 0) continue;
+        if (result.wakeAt === undefined) return result;
+        await wake(sessionId, { at: result.wakeAt });
+        if ((await store.itemsAfter(sessionId, read, 1)).length === 0) return result;
+      }
     },
   };
+
+  async function runOnce(
+    sessionId: string,
+    host: StoreRunHost,
+  ): Promise<{ readonly result: SessionRunResult; readonly read: number }> {
+    const loaded = await store.loadRun(sessionId);
+    if (loaded === undefined) throw new Error(`Session "${sessionId}" isn't in the store.`);
+    if ((await live(sessionId)) === undefined)
+      return { read: loaded.throughSeq, result: { kind: "ended", outcome: "completed" } };
+    if (loaded.record !== undefined) assertRecordSessionCode(sessionId, loaded.record);
+    await store.setStatus(sessionId, "running");
+    const inbox = sessionInbox(
+      sessionId,
+      {
+        itemsAfter: (seq, limit) => store.itemsAfter(sessionId, seq, limit),
+        arrival: () => nextArrival(sessionId),
+        claim: (address) => store.claim(sessionId, [address], false),
+      },
+      { throughSeq: loaded.throughSeq },
+    );
+    const result = await runSession(
+      {
+        sessionId,
+        start: loaded.start,
+        ...(loaded.record !== undefined && { record: loaded.record }),
+      },
+      {
+        all: (work) => Promise.allSettled(work) as never,
+        now,
+        next: (wakeOptions = {}) => nextOf(sessionId, inbox.yielded, wakeOptions),
+        step: host.step,
+        ...(host.toolStubs !== undefined && { toolStubs: host.toolStubs }),
+        deploymentId: host.deploymentId,
+        inbox,
+        stream: store.streams,
+        content: store.content,
+        async adopted(record, consumed) {
+          await store.saveRecord(sessionId, record, consumed.throughSeq);
+        },
+      },
+    );
+    await store.setStatus(
+      sessionId,
+      result.kind === "parked"
+        ? "parked"
+        : result.kind === "ended" && result.outcome === "failed"
+          ? "failed"
+          : "ended",
+    );
+    if (result.kind === "ended") await store.content.delete(sessionId);
+    return { read: inbox.yielded(), result };
+  }
 
   async function unreadArrived(sessionId: string, read: number): Promise<boolean> {
     if ((await store.itemsAfter(sessionId, read, 1)).length === 0) return false;
@@ -541,7 +513,7 @@ export function storeDurable(options: {
       const until = wakeOptions.until;
       waits.push(
         new Promise((resolve) => {
-          timer = setTimeout(() => resolve("due"), Math.max(0, until - Date.now()));
+          timer = setTimeout(() => resolve("due"), Math.max(0, until - now()));
         }),
       );
     }
@@ -577,10 +549,4 @@ export function storeDurable(options: {
       clearTimeout(pollTimer);
     }
   }
-}
-
-function canonicalAddress(to: DeliveryAddress): DeliveryAddress {
-  const address = decodeDeliveryAddress(to);
-  if (address.kind === "session") return hookAddress(logicalSessionToken(address.address));
-  return hookAddress(logicalSessionInboxToken(address.token) ?? address.token);
 }

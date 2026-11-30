@@ -1,4 +1,5 @@
 import type { DurableEngine } from "#execution/durable.js";
+import type { Lifetime } from "#runtime/lifetime.js";
 import type {
   Build,
   Compute,
@@ -13,10 +14,10 @@ import type {
 } from "#platform/entities.js";
 
 export interface PlatformFields<Context> {
-  context?(): Context | Promise<Context>;
+  context?(lifetime?: Lifetime): Context | Promise<Context>;
   deployment(app: PlatformApp, context: Context): Deployment;
-  durable?(): DurableEngine<Context>;
-  triggers?(app: PlatformApp, context: Context): Triggers;
+  durable?(context?: Context): DurableEngine<Context> | undefined;
+  triggers?(app: PlatformApp, context: Context): Triggers | undefined;
   compute?(app: PlatformApp, context: Context): Compute;
   storage?(app: PlatformApp, context: Context): Storage;
   identity?(app: PlatformApp, context: Context): Identity;
@@ -27,15 +28,32 @@ export interface PlatformFields<Context> {
 }
 
 const DECLARATION: unique symbol = Symbol.for("eve.platform-declaration");
+const vercelBuildDeclarations = new WeakSet<object>();
 
-export type PlatformDeclaration<Context = undefined> = Readonly<PlatformFields<Context>> & {
+/**
+ * A platform declaration from {@link definePlatform}, exported as the default export of
+ * `agent/platform.ts` (or `platform.ts` in flat projects).
+ */
+export interface PlatformDeclarationHandle {
   readonly [DECLARATION]: true;
-};
+}
+
+export type PlatformDeclaration<Context = undefined> = Readonly<PlatformFields<Context>> &
+  PlatformDeclarationHandle;
 
 export function definePlatform<Context = undefined>(
   fields: PlatformFields<Context>,
+  options?: { readonly inheritsVercelBuild?: boolean },
 ): PlatformDeclaration<Context> {
-  return Object.freeze({ ...fields, [DECLARATION]: true as const });
+  const declaration = Object.freeze({ ...fields, [DECLARATION]: true as const });
+  if (options?.inheritsVercelBuild === true) {
+    vercelBuildDeclarations.add(declaration);
+  }
+  return declaration;
+}
+
+export function inheritsVercelBuild(value: unknown): boolean {
+  return typeof value === "object" && value !== null && vercelBuildDeclarations.has(value);
 }
 
 export function isPlatformDeclaration(value: unknown): value is PlatformDeclaration<unknown> {

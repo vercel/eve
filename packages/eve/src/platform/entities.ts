@@ -1,4 +1,3 @@
-import type { JWTPayload } from "#compiled/jose/index.js";
 import type {
   ResolvedOidcAuthStrategy,
   RouteStrategyAuthenticationResult,
@@ -6,6 +5,7 @@ import type {
 import type { SessionAuthContext } from "#channel/types.js";
 import type { DevelopmentModelCredential } from "#internal/model-auth/development-broker-protocol.js";
 import { isPlatformDeclaration, type PlatformDeclaration } from "#platform/declaration.js";
+import { createLifetime, type Lifetime } from "#runtime/lifetime.js";
 import type { VercelSandbox } from "#platform/vercel/sandbox/provider.js";
 import type { WorkspaceAgentTransport } from "#public/definitions/workspace-agent.js";
 import type { MemoryDocumentBackend } from "#public/memory/file/backend.js";
@@ -14,18 +14,28 @@ import type { SandboxEnvironment } from "#shared/sandbox-environment.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import type { SpanProcessor } from "#tracing/eve/otel-configuration.js";
 
+/** The kind of a deployment, as eve uses it to choose defaults. */
 export type DeploymentEnvironment = "development" | "preview" | "production";
 
+/** The source facts of a deployment that eve reports in its info route. */
 export interface DeploymentRevision {
+  /** The time of the deployment, as an ISO 8601 string. */
   readonly deployedAt: string | undefined;
+  /** The Git branch that the deployment builds. */
   readonly gitBranch: string | undefined;
+  /** The Git commit SHA that the deployment builds. */
   readonly gitSha: string | undefined;
 }
 
+/** The place of a deployment, which keys state that its deployments share, such as memory. */
 export interface DeploymentScope {
+  /** The name of the platform, for example `"cloudflare"`. */
   readonly platform: string;
+  /** The ID of the project or the application on the platform. */
   readonly id: string;
+  /** The environment of the deployment, for example `"production"`. */
   readonly environment: string;
+  /** A finer part of the environment, such as a branch, or `null` when there is none. */
   readonly variant: string | null;
 }
 
@@ -38,16 +48,37 @@ export interface Deployment {
   revision?(): DeploymentRevision | undefined;
 }
 
+export interface AuthoredSchedule {
+  readonly name: string;
+  readonly cron: string;
+  readonly timezone?: string;
+}
+
 export interface Triggers {
   readonly schedules: ScheduleProvider;
+  register?(schedules: readonly AuthoredSchedule[]): void | Promise<void>;
 }
 
 type HostedSandboxEnvironment = (typeof VercelSandbox)["environment"];
 
+/** Tells eve where untrusted code runs: the hosted sandbox of the platform. */
 export interface Compute {
+  /** The name of the sandbox provider. It cannot be a name of a built-in provider. */
   readonly name: string;
+  /**
+   * Whether `DefaultSandbox` selects this sandbox when the agent selects none. The default is
+   * `true`.
+   */
   readonly selectByDefault?: boolean;
+  /**
+   * Whether the sandbox can change the credentials of its outbound requests. The default is
+   * `false`.
+   */
   readonly credentialTransforms?: boolean;
+  /**
+   * Whether the platform stops idle sandboxes itself, so eve does not stop them. The default is
+   * `false`.
+   */
   readonly platformStopsSandboxes?: boolean;
   readonly defaultEnvironment?: SandboxEnvironment<never, SandboxSession>;
   environment(
@@ -59,12 +90,40 @@ export interface Storage {
   readonly documents?: MemoryDocumentBackend;
 }
 
+/** The claims of a verified OIDC token. */
+export interface OidcClaims {
+  /** The issuer of the token. */
+  readonly iss?: string | undefined;
+  /** The subject of the token. */
+  readonly sub?: string | undefined;
+  /** The audience of the token. */
+  readonly aud?: string | readonly string[] | undefined;
+  /** The ID of the token. */
+  readonly jti?: string | undefined;
+  /** The time, in seconds, before which the token is not valid. */
+  readonly nbf?: number | undefined;
+  /** The time, in seconds, when the token expires. */
+  readonly exp?: number | undefined;
+  /** The time, in seconds, when the issuer made the token. */
+  readonly iat?: number | undefined;
+  /** The other claims of the token. */
+  readonly [claim: string]: unknown;
+}
+
+/** The OIDC caller that route auth gives to {@link Identity.verifyOidcCaller}. */
 export interface OidcCallerInput {
+  /** The issuer that verified the token. */
   readonly issuer: string;
-  readonly payload: JWTPayload;
+  /** The claims of the verified token. */
+  readonly payload: OidcClaims;
+  /** The OIDC strategy of the route. */
   readonly strategy: ResolvedOidcAuthStrategy;
 }
 
+/**
+ * The verdict of {@link Identity.verifyOidcCaller}: accept the caller, refuse it, or let route
+ * auth continue with its claim matchers.
+ */
 export type OidcCallerVerdict =
   | Extract<RouteStrategyAuthenticationResult, { kind: "authenticated" | "caller-not-allowed" }>
   | { readonly kind: "continue"; readonly currentProject: boolean; readonly runtime: boolean };
@@ -100,6 +159,7 @@ export interface Network {
   self?(url: string, isTrustedOrigin: (url: URL) => boolean): Readonly<Record<string, string>>;
   peer?(routePath: string): WorkspaceAgentTransport | undefined;
   token?(): Promise<string>;
+  fetchUntrusted?(request: Request): Promise<Response>;
 }
 
 export interface Telemetry {
@@ -114,7 +174,10 @@ export interface BuildPrewarm {
 
 export interface Build {
   readonly prewarm?: BuildPrewarm;
-  readonly schedules?: { readonly kind: string };
+  readonly schedules?: {
+    readonly kind?: string;
+    readonly authored?: boolean;
+  };
   readonly entry?: string;
   readonly conditions?: readonly string[];
   readonly outputDirectory?: string;
@@ -151,6 +214,7 @@ export interface Entities extends MadeEntities {
 
 export interface PlatformApp {
   readonly platform: Entities;
+  readonly lifetime: Lifetime;
 }
 
 type EntityName = keyof MadeEntities;
@@ -184,6 +248,7 @@ const DEFAULT_SANDBOX_PROVIDER_NAMES = new Set(["default", "docker", "just-bash"
 export function createEntities<Context>(
   declaration: PlatformDeclaration<Context>,
   context: Context,
+  lifetime: Lifetime = createLifetime(),
 ): Entities {
   if (!isPlatformDeclaration(declaration)) {
     throw new Error(
@@ -226,7 +291,7 @@ export function createEntities<Context>(
   const entities = Object.freeze(
     Object.defineProperties({ build: declaration.build ?? {} }, getters),
   ) as Entities;
-  const app: PlatformApp = { platform: entities };
+  const app: PlatformApp = { platform: entities, lifetime };
   return entities;
 }
 

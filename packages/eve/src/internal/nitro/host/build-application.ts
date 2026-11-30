@@ -242,13 +242,14 @@ export async function buildApplication(
     resolve(rootDir),
     options.platformModule,
   );
-  const declaration = await loadPlatformDeclaration(platformModule);
+  const declaration = await loadPlatformDeclaration(platformModule, resolve(rootDir));
   const build = declaration.build ?? {};
+  const durableEngine = declaration.durable?.();
   const platform: ApplicationBuildPlatform = {
     module: runtimePlatformModule,
     build,
     conditions: build.conditions,
-    durable: declaration.durable === undefined ? undefined : (declaration.durable().build ?? {}),
+    durable: durableEngine === undefined ? undefined : (durableEngine.build ?? {}),
     entry: build.entry,
     output: platformBuildOutput(),
     target: usesPlatformOutput(build) ? "vercel" : "node",
@@ -352,6 +353,9 @@ async function buildApplicationInWorkspace(
         platform.entry === undefined ? undefined : resolve(preparedHost.appRoot, platform.entry),
       conditions: platform.conditions,
       durable: platform.durable,
+      ...(platform.build.schedules?.authored === true && {
+        authoredSchedules: "triggers" as const,
+      }),
       publicRoutePrefix,
       vercelService: servicePrefix !== undefined || options.vercelServiceOutput !== undefined,
       workspaceMember: options.workspaceMember,

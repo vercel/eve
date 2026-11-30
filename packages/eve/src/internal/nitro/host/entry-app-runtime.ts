@@ -1,5 +1,6 @@
 import { contextStorage } from "#context/container.js";
 import { instrumentationLoaded } from "#instrumentation/providers.js";
+import { wakeStartedSession } from "#runtime/start.js";
 
 interface BuiltServer {
   fetch(request: Request): Response | Promise<Response>;
@@ -11,6 +12,36 @@ export interface EntryFetchOptions {
 
 export interface EntryApp {
   fetch(request: Request, options?: EntryFetchOptions): Promise<Response>;
+}
+
+export interface EntryHandlerContext {
+  waitUntil?(work: Promise<unknown>): void;
+}
+
+export interface EntryHandler {
+  fetch(request: Request, env?: unknown, ctx?: EntryHandlerContext): Promise<Response>;
+}
+
+export interface EntryAppExports {
+  readonly start: () => Promise<EntryApp>;
+  createHandler(): EntryHandler;
+  wakeSession(sessionId: string): Promise<void>;
+}
+
+const ASYNC_HOOKS_SPECIFIER = ["node", "async_hooks"].join(":");
+
+async function ensureAsyncLocalStorage(): Promise<void> {
+  if (contextStorage.kind === "async-local-storage") return;
+  const globalRecord = globalThis as Record<string, unknown>;
+  if (typeof globalRecord.AsyncLocalStorage === "function") return;
+  try {
+    const mod = (await import(ASYNC_HOOKS_SPECIFIER)) as { AsyncLocalStorage?: unknown };
+    if (typeof mod.AsyncLocalStorage === "function") {
+      globalRecord.AsyncLocalStorage = mod.AsyncLocalStorage;
+    }
+  } catch {
+    return;
+  }
 }
 
 export function createEntryAppStart(
@@ -43,5 +74,44 @@ export function createEntryAppStart(
         return await server.fetch(request);
       },
     };
+  };
+}
+
+export function createEntryApp(
+  loadServer: () => Promise<BuiltServer>,
+  loadInstrumentation: () => Promise<unknown>,
+): EntryAppExports {
+  const start = createEntryAppStart(loadServer);
+  let booted: Promise<EntryApp> | undefined;
+
+  const ensureBooted = (): Promise<EntryApp> => {
+    if (booted !== undefined) return booted;
+    booted = (async () => {
+      await ensureAsyncLocalStorage();
+      await loadInstrumentation();
+      return await start();
+    })();
+    booted.catch(() => {
+      booted = undefined;
+    });
+    return booted;
+  };
+
+  return {
+    start,
+    createHandler() {
+      return {
+        async fetch(request, _env, ctx) {
+          const app = await ensureBooted();
+          const waitUntil =
+            typeof ctx?.waitUntil === "function" ? ctx.waitUntil.bind(ctx) : undefined;
+          return await app.fetch(request, waitUntil === undefined ? undefined : { waitUntil });
+        },
+      };
+    },
+    async wakeSession(sessionId) {
+      await ensureBooted();
+      await wakeStartedSession(sessionId);
+    },
   };
 }

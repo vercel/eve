@@ -467,6 +467,12 @@
       "import": "./dist/src/public/experimental/schedules/vercel.js",
       "default": "./dist/src/public/experimental/schedules/vercel.js"
     },
+    "./platform": {
+      "eve-source": "./src/public/platform/index.ts",
+      "types": "./dist/src/public/platform/index.d.ts",
+      "import": "./dist/src/public/platform/index.js",
+      "default": "./dist/src/public/platform/index.js"
+    },
     "./channels": {
       "types": "./dist/src/public/channels/index.d.ts",
       "import": "./dist/src/public/channels/index.js",

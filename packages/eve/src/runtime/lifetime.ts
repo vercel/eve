@@ -1,5 +1,6 @@
 declare const lifetimeBrand: unique symbol;
 
+/** The lifetime of an app. The resources that the app opens close when it ends. */
 export interface Lifetime {
   readonly [lifetimeBrand]: true;
 }

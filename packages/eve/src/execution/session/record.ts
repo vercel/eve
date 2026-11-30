@@ -13,6 +13,8 @@ export interface SessionRecordContents {
   readonly generation: number;
   readonly transfer: SessionTransferState;
   readonly open: OpenTurn | undefined;
+  readonly timeoutDeadline?: number;
+  readonly sessionCode?: string;
 }
 
 export class SessionRecordTooNew extends Error {

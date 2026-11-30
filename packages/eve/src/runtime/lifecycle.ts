@@ -34,8 +34,8 @@ export const PROCESS_PHASES = [
           "eve reached the platform phase without a platform declaration. The generated process module must pass the declaration it imports from the platform module to bootProcess().",
         );
       }
-      const context = await declaration.context?.();
-      app.platform = createEntities(declaration, context);
+      const context = await declaration.context?.(app.lifetime);
+      app.platform = createEntities(declaration, context, app.lifetime);
       app.declaration = declaration;
       app.context = context;
     },

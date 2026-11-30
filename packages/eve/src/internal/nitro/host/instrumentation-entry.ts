@@ -51,7 +51,7 @@ export function createInstrumentationEntry(
     load: {
       filter: { id: builtIds.map((id) => exactRegex(id)) },
       async handler(this: EntryPluginContext, id: string) {
-        if (id === APP_MODULE) return createAppModuleSource();
+        if (id === APP_MODULE) return createAppModuleSource(instrumentationPath);
         const entry = await this.resolve(serverEntry());
         if (entry === null) throw new Error(`Cannot resolve Nitro entry ${serverEntry()}`);
         const { exports } = await this.load(entry);
@@ -70,10 +70,13 @@ export function createInstrumentationEntry(
   return { hostEntry, inlineDynamicImports: false, module, plugin } as const;
 }
 
-function createAppModuleSource(): string {
+function createAppModuleSource(instrumentationPath: string): string {
   const runtimePath = resolvePackageSourceFilePath("src/internal/nitro/host/entry-app-runtime.ts");
   return [
-    `import { createEntryAppStart } from ${stringifyEsmImportSpecifier(runtimePath)};`,
-    'export const start = createEntryAppStart(async () => (await import("nitro/app")).useNitroApp());',
+    `import { createEntryApp } from ${stringifyEsmImportSpecifier(runtimePath)};`,
+    `const entry = createEntryApp(async () => (await import("nitro/app")).useNitroApp(), () => import(${stringifyEsmImportSpecifier(instrumentationPath)}));`,
+    "export const start = entry.start;",
+    "export const experimental_createHandler = entry.createHandler;",
+    "export const experimental_wakeSession = entry.wakeSession;",
   ].join("\n");
 }

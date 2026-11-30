@@ -1,4 +1,5 @@
 import type { ControlSettlement } from "#harness/facts.js";
+import { sessionCodeHash } from "#execution/session/session-code.js";
 import type { SessionContentStore } from "#execution/durable.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 import type { ControlDelivery } from "#harness/types.js";
@@ -209,15 +210,20 @@ function recordsOf(
 ): SessionRecords {
   let generation = boot.generation ?? 0;
   let execution: SessionExecution | undefined;
-  const seal = (cursor: SessionStateCursor): Promise<SessionRecord> =>
-    keepSessionRecord(
+  const seal = (cursor: SessionStateCursor): Promise<SessionRecord> => {
+    const timeoutDeadline = boot.sessionTimeoutControl?.getDeadline().getTime();
+    const sessionCode = sessionCodeHash();
+    return keepSessionRecord(
       {
         generation: ++generation,
         open: cursor.open,
         transfer: transferStateOf(cursor, queue),
+        ...(timeoutDeadline !== undefined && { timeoutDeadline }),
+        ...(sessionCode !== undefined && { sessionCode }),
       },
       content === undefined ? undefined : { content, sessionId: boot.sessionId },
     );
+  };
   const records: SessionRecords = {
     quiet: () => queue.pendingCount === 0 && execution?.holdsInput() !== true,
     write(cursor) {
@@ -426,13 +432,18 @@ async function runSessionLoop(
   const idle =
     records === undefined
       ? undefined
-      : async (): Promise<void> => {
+      : async (options: { readonly expires?: boolean } = {}): Promise<void> => {
           if (inbox.hasPending() || !records.quiet()) return;
           if ((await host.next()) !== "park" || inbox.hasPending() || !records.quiet()) return;
-          const wakes = [
-            sessionTimeout?.getDeadline().getTime(),
-            typeof idleWindow === "number" ? idleWindow : undefined,
-          ].filter((at): at is number => at !== undefined);
+          const now = host.now();
+          const deadline = sessionTimeout?.getDeadline().getTime();
+          if (options.expires === true && deadline !== undefined && deadline <= now) {
+            queue.enqueueControl("expired");
+            return;
+          }
+          const wakes = [deadline, typeof idleWindow === "number" ? idleWindow : undefined].filter(
+            (at): at is number => at !== undefined && at > now,
+          );
           const wakeAt = wakes.length === 0 ? undefined : Math.min(...wakes);
           throw new SessionParked({
             kind: "parked",
@@ -540,7 +551,7 @@ async function runSessionLoop(
             ? stopSandboxOnceIdle
             : async () => {
                 await stopSandboxOnceIdle();
-                await idle();
+                await idle({ expires: true });
               },
       });
       if (next.kind === "prewarm") {
