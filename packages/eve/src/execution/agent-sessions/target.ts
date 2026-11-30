@@ -77,7 +77,7 @@ export function remoteAgentNames(
   );
 }
 
-function agentActionInput(input: AgentActionInput): JsonObject {
+export function agentActionInput(input: AgentActionInput): JsonObject {
   return {
     message: normalizeAgentMessage(input.message),
     ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),

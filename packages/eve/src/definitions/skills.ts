@@ -36,7 +36,7 @@ import {
 
 export function owningSandboxProviderOf(container: Pick<ContextReader, "get">): string | undefined {
   const bundle = compiledBundleOf(container);
-  if (bundle === undefined) return undefined;
+  if (bundle === undefined) return container.get(SandboxKey)?.environment?.provider;
   const registered = bundle.graph?.root?.sandboxRegistry?.sandbox;
   const sandbox =
     registered != null ? owningSandboxDefinition(registered) : bundle.resolvedAgent?.sandbox;

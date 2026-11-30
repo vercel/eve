@@ -1,12 +1,19 @@
+import { ParentSessionKey } from "#context/keys.js";
 import { type DynamicContext } from "#dynamic/definition.js";
-import type { AgentRoster } from "#execution/agent-sessions/roster.js";
+import {
+  codeAgentDelegates,
+  codeAgentRoster,
+  type CodeRosterOwner,
+  type DeclaredCodeSubagent,
+} from "#execution/agent-sessions/code-roster.js";
 import {
   defineInstructions as brandInstructions,
   type InstructionsDefinition,
 } from "#public/definitions/instructions.js";
 import { defineSkill as brandSkill, type SkillDefinition } from "#public/definitions/skill.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { CodeSandbox } from "#runtime/sandbox/code-sandbox.js";
+import type { AgentSandbox, SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import type {
   PublicAgentDynamicModelResult,
@@ -14,11 +21,11 @@ import type {
   SessionUsageLimit,
 } from "#shared/agent-definition.js";
 import { sha256Base64Url } from "#shared/digest.js";
-import { NonRetryableError } from "#shared/run-errors.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import { type AgentContents, settingsOf } from "./agent-definitions.js";
 import { connectionDefinition } from "./connections.js";
 import type { Definition } from "./definition.js";
+import { subagentDefinitionOf, subagentNodeId } from "./delegation.js";
 import { instructionsDefinition, type StaticInstruction } from "./instructions.js";
 import { codeModelDefinition } from "./model.js";
 import { createSessionAgent } from "./session-agent.js";
@@ -32,6 +39,8 @@ type Dynamic<T> = T | ((ctx: DynamicContext) => T | Promise<T>);
 
 export interface CodeAgentDefinition {
   readonly name: string;
+  readonly description?: string;
+  readonly nodeId?: string;
   readonly model: Dynamic<PublicAgentDynamicModelResult>;
   readonly instructions?:
     | string
@@ -39,6 +48,8 @@ export interface CodeAgentDefinition {
   readonly tools?: Readonly<Record<string, Dynamic<AnyTool | null>>>;
   readonly skills?: Readonly<Record<string, Dynamic<SkillDefinition | null>>>;
   readonly connections?: Readonly<Record<string, Dynamic<unknown>>>;
+  readonly subagents?: Readonly<Record<string, SessionAgent>>;
+  readonly sandbox?: CodeSandbox;
   readonly definitions?: readonly Definition[];
   readonly bare?: boolean;
   readonly limits?: {
@@ -53,17 +64,34 @@ const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
 
 export function defineAgent(definition: CodeAgentDefinition): SessionAgent {
   const { name } = definition;
-  return createSessionAgent({
+  const contents = contentsOf(definition);
+  const declaredSubagents = collectSubagents(contents);
+  const resolvedSandbox = resolveSandbox(definition.sandbox, contents);
+  let agent!: SessionAgent;
+  const owner: CodeRosterOwner = {
+    get agent() {
+      return agent;
+    },
+    subagents: declaredSubagents,
+  };
+  const roster = codeAgentRoster(owner);
+  agent = createSessionAgent({
     adapters: createRuntimeAdapterRegistry({ channels: [] }),
     connections: () => (definition.connections === undefined ? undefined : []),
-    contents: async () => contentsOf(definition),
-    delegates: () => ({}),
+    contents: async () => contents,
+    delegates: (ctx) =>
+      codeAgentDelegates(
+        owner,
+        definition.nodeId === undefined && ctx.get(ParentSessionKey) === undefined,
+      ),
+    description: () => definition.description,
     id: () => name,
     name: () => name,
+    nodeId: () => definition.nodeId,
     reference: () => ({ id: name, kind: "runtime" }),
     revision: async () => codeAgentRevision(definition),
-    roster: () => noSubagents,
-    sandbox: async () => undefined,
+    roster: () => roster,
+    sandbox: async () => resolvedSandbox,
     settings: () =>
       settingsOf({
         modelCallsPerStep: definition.modelCallsPerStep,
@@ -71,6 +99,7 @@ export function defineAgent(definition: CodeAgentDefinition): SessionAgent {
         sessionUsage: () => definition.limits?.sessionUsage,
       }),
   });
+  return agent;
 }
 
 function contentsOf(definition: CodeAgentDefinition): AgentContents {
@@ -101,10 +130,49 @@ function contentsOf(definition: CodeAgentDefinition): AgentContents {
     }),
     staticInstructions:
       typeof instructions === "string" ? [staticInstructionOf(instructions)] : undefined,
-    subagents: [],
+    subagents: named(definition.subagents).map(([subName, subagent]) =>
+      subagentDefinitionOf(subName, withSubagentNodeId(subName, subagent)),
+    ),
     tools: named(definition.tools).map(([name, tool]) =>
       toolsDefinition({ logicalPath: `tools/${name}.ts`, slug: name }, evaluateOf(tool)),
     ),
+  };
+}
+
+function withSubagentNodeId(name: string, subagent: SessionAgent): SessionAgent {
+  if (subagent.nodeId !== undefined) return subagent;
+  return {
+    ...subagent,
+    nodeId: subagentNodeId(name),
+  };
+}
+
+function collectSubagents(contents: AgentContents): ReadonlyMap<string, DeclaredCodeSubagent> {
+  const map = new Map<string, DeclaredCodeSubagent>();
+  for (const def of [...contents.definitions, ...contents.subagents]) {
+    const subagent = def.resources?.subagent;
+    if (subagent !== undefined) map.set(subagent.name, subagent);
+  }
+  return map;
+}
+
+function resolveSandbox(
+  explicit: CodeSandbox | undefined,
+  contents: AgentContents,
+): AgentSandbox | undefined {
+  let box = explicit;
+  if (box === undefined) {
+    for (const def of contents.definitions) {
+      if (def.resources?.sandbox !== undefined) box = def.resources.sandbox;
+    }
+  }
+  if (box === undefined) return undefined;
+  return {
+    registry: box.registry,
+    template: {
+      appRoot: box.appRoot,
+      preparedArtifact: box.preparedArtifact,
+    },
   };
 }
 
@@ -117,6 +185,7 @@ export function codeAgentRevision(definition: CodeAgentDefinition): string {
       definitions: (definition.definitions ?? []).map(({ id }) => id).sort(),
       name: definition.name,
       skills: names(definition.skills),
+      subagents: names(definition.subagents),
       tools: names(definition.tools),
       version: definition.version ?? null,
     }),
@@ -173,16 +242,4 @@ function withContextWindow(
     ...selection,
     modelContextWindowTokens: selection.modelContextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS,
   };
-}
-
-const noSubagents: AgentRoster = {
-  childRuntime: (target) => unavailable(target.action.name),
-  remoteAgentNames: () => [],
-  resolveAction: (_callId, input) => unavailable(input.target),
-  runtimeOverrides: async (name) => unavailable(name),
-  startTarget: (action) => unavailable(action.name),
-};
-
-function unavailable(name: string): never {
-  throw new NonRetryableError(`Agent target "${name}" is not available to this agent.`);
 }

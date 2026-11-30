@@ -3,6 +3,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { defineAgent } from "#definitions/code-agent.js";
+import { eve } from "#definitions/defaults.js";
 import { createSession } from "#embed/session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
@@ -71,6 +72,61 @@ describe("in-process SessionHandle", () => {
       expect(events).toContain("turn.settled");
     } finally {
       await embedded.close();
+    }
+  });
+
+  it("runs default sandbox tools and subagent delegation on a code-defined agent", async () => {
+    let rootCalls = 0;
+    const rootModel = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt }) => {
+          rootCalls += 1;
+          if (rootCalls === 1) {
+            return toolCallStreamResult({
+              input: JSON.stringify({ prompt: "Check the release." }),
+              toolCallId: "call-reviewer",
+              toolName: "reviewer",
+            });
+          }
+          const sawToolResult = prompt.some(
+            (message) =>
+              message.role === "tool" &&
+              message.content.some((part) => part.type === "tool-result"),
+          );
+          return textStreamResult(sawToolResult ? "Reviewer signed off." : "Missing result.");
+        },
+        modelId: "root-scripted",
+        provider: "eve-test",
+      }),
+    );
+    const reviewerModel = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => textStreamResult("Looks good."),
+        modelId: "reviewer-scripted",
+        provider: "eve-test",
+      }),
+    );
+
+    const reviewer = defineAgent({
+      description: "Reviews a release.",
+      instructions: "Review the release.",
+      model: { model: reviewerModel, modelContextWindowTokens: 200_000 },
+      name: "reviewer",
+    });
+    const root = defineAgent({
+      definitions: eve.defaults(),
+      instructions: "Delegate release checks to reviewer.",
+      model: { model: rootModel, modelContextWindowTokens: 200_000 },
+      name: "release-lead",
+      subagents: { reviewer },
+    });
+
+    const session = await createSession(root);
+    try {
+      const result = await (await session.send("Review v1.")).result();
+      expect(result.reply).toBe("Reviewer signed off.");
+    } finally {
+      await session.close();
     }
   });
 });

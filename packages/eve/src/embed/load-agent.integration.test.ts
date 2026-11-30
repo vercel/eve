@@ -3,9 +3,10 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
-import type { Runtime } from "#channel/types.js";
 import { compileAgent } from "#compiler/compile-agent.js";
 import { loadAgent } from "#embed/load-agent.js";
+import { NeedsBuildError } from "#embed/needs-build-error.js";
+import { createSession } from "#embed/session.js";
 import { createInProcessRuntime } from "#execution/in-process/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
@@ -17,8 +18,7 @@ const MODEL_GLOBAL = "__eveLoadAgentModel";
 const dynamicModelSource = (extra = "") => `import { defineAgent, defineDynamic } from "eve";
 
 export default defineAgent({
-  ${extra}defaultTools: false,
-  model: defineDynamic(() => ({
+  ${extra}model: defineDynamic(() => ({
     model: (globalThis as Record<string, unknown>).${MODEL_GLOBAL},
     modelContextWindowTokens: 200_000,
   })),
@@ -45,6 +45,8 @@ export default defineDynamic(() =>
   }),
 );
 `,
+  "agent/subagents/reviewer/agent.ts": dynamicModelSource('description: "Reviews a release.",\n  '),
+  "agent/subagents/reviewer/instructions.md": "You review releases.\n",
 };
 
 type Call = { readonly prompt: unknown; readonly tools: readonly string[] };
@@ -81,16 +83,6 @@ function normalize(calls: readonly Call[]): unknown {
   );
 }
 
-async function askOnce(runtime: Runtime, message: string): Promise<void> {
-  const alice = createChannelAddress({
-    adapter: { kind: "http" },
-    channelName: "http",
-    continuationToken: "alice",
-    runtime,
-  });
-  await (await alice.send(message, { auth: null })).result();
-}
-
 async function requestsOf(run: () => Promise<void>): Promise<readonly Call[]> {
   const recorded = recordingModel();
   (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = recorded.model;
@@ -101,7 +93,7 @@ async function requestsOf(run: () => Promise<void>): Promise<readonly Call[]> {
 describe("loadAgent", () => {
   const createAppRoot = useTemporaryAppRoots();
 
-  it("sends the model what the same directory sends compiled", async () => {
+  it("sends the model what the same directory sends compiled, with default tools and subagents", async () => {
     const app = await createAppRoot("eve-load-agent-", { files: FIXTURE });
 
     const compiled = await requestsOf(async () => {
@@ -110,23 +102,62 @@ describe("loadAgent", () => {
         compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
       });
       try {
-        await askOnce(runtime, "What's in the release?");
+        const alice = createChannelAddress({
+          adapter: { kind: "http" },
+          channelName: "http",
+          continuationToken: "alice",
+          runtime,
+        });
+        await (await alice.send("What's in the release?", { auth: null })).result();
       } finally {
         await runtime.dispose();
       }
     });
     const loaded = await requestsOf(async () => {
-      const runtime = createInProcessRuntime({ agent: await loadAgent(app.agentRoot) });
+      const session = await createSession(await loadAgent(app.agentRoot));
       try {
-        await askOnce(runtime, "What's in the release?");
+        await (await session.send("What's in the release?")).result();
       } finally {
-        await runtime.dispose();
+        await session.close();
       }
     });
 
     expect(compiled).toHaveLength(2);
-    expect(compiled[0]!.tools).toEqual(["lookup", "eve__skill"]);
+    expect(compiled[0]!.tools).toEqual([
+      "bash",
+      "read_file",
+      "write_file",
+      "edit_file",
+      "web_fetch",
+      "agent",
+      "lookup",
+      "reviewer",
+      "eve__task_wait",
+      "eve__task_cancel",
+      "eve__skill",
+    ]);
     expect(normalize(loaded)).toEqual(normalize(compiled));
+  });
+
+  it("ignores channel files so agents with HTTP channels still load for TUI dev", async () => {
+    const app = await createAppRoot("eve-load-agent-channel-", {
+      files: {
+        "agent/agent.ts": dynamicModelSource(),
+        "agent/instructions.md": "You are Ada.\n",
+        "agent/channels/webhook.ts": "export default {};\n",
+      },
+    });
+    const session = await createSession(await loadAgent(app.agentRoot));
+    try {
+      const recorded = recordingModel();
+      (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = recorded.model;
+      const loaded = await requestsOf(async () => {
+        await (await session.send("Hello.")).result();
+      });
+      expect(loaded.length).toBeGreaterThan(0);
+    } finally {
+      await session.close();
+    }
   });
 
   it("gives a static skill file to the agent as its skill, announced without a sandbox path", async () => {
@@ -139,18 +170,18 @@ describe("loadAgent", () => {
       },
     });
     const loaded = await requestsOf(async () => {
-      const runtime = createInProcessRuntime({ agent: await loadAgent(app.agentRoot) });
+      const session = await createSession(await loadAgent(app.agentRoot));
       try {
-        await askOnce(runtime, "Roll it back.");
+        await (await session.send("Roll it back.")).result();
       } finally {
-        await runtime.dispose();
+        await session.close();
       }
     });
     expect(JSON.stringify(loaded[0]!.prompt)).toContain("- rollback: Roll a release back.");
     expect(JSON.stringify(loaded[0]!.prompt)).not.toContain("rollback/SKILL.md");
   });
 
-  it("refuses what needs the agent's build, naming the file", async () => {
+  it("throws NeedsBuildError for features that require eve build", async () => {
     const app = await createAppRoot("eve-load-agent-hooks-", {
       files: {
         "agent/agent.ts": dynamicModelSource(),
@@ -158,6 +189,7 @@ describe("loadAgent", () => {
         "agent/hooks/audit.ts": "export default {};\n",
       },
     });
+    await expect(loadAgent(app.agentRoot)).rejects.toBeInstanceOf(NeedsBuildError);
     await expect(loadAgent(app.agentRoot)).rejects.toThrow(
       "hooks/audit.ts needs the agent's build (eve build): hooks have no defineAgent field yet.",
     );
@@ -180,23 +212,17 @@ export default defineWorkflowTool({
 `,
       },
     });
-    const runtime = createInProcessRuntime({ agent: await loadAgent(app.agentRoot) });
+    const session = await createSession(await loadAgent(app.agentRoot));
     try {
       const recorded = recordingModel();
       (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = recorded.model;
-      const alice = createChannelAddress({
-        adapter: { kind: "http" },
-        channelName: "http",
-        continuationToken: "alice",
-        runtime,
-      });
-      const result = await (await alice.send("Ship it.", { auth: null })).result();
+      const result = await (await session.send("Ship it.")).result();
       expect(result.status).toBe("failed");
       expect(result.error?.message).toContain(
         "tools/ship.ts is a workflow tool, which needs the agent's build (eve build)",
       );
     } finally {
-      await runtime.dispose();
+      await session.close();
     }
   });
 });

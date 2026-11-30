@@ -10,6 +10,7 @@ import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { SandboxPreparedArtifact } from "#shared/sandbox-provider.js";
 import type {
   AgentReasoningDefinition,
   AgentWorkflowRetentionDefinition,
@@ -46,12 +47,18 @@ export type SessionAgentReference = BundleReference | HeldReference;
 
 export interface AgentSandbox {
   readonly registry: RuntimeSandboxRegistry;
-  readonly template: { readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource };
+  readonly template:
+    | { readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource }
+    | {
+        readonly appRoot: string;
+        readonly preparedArtifact: () => Promise<SandboxPreparedArtifact>;
+      };
 }
 
 export interface SessionAgent {
   readonly id: string;
   readonly name?: string;
+  readonly description?: string;
   readonly reference: SessionAgentReference;
   readonly nodeId?: string;
   readonly revision: () => Promise<string>;

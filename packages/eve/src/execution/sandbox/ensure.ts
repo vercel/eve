@@ -17,10 +17,7 @@ import { sandboxConnectionDisposal } from "#execution/sandbox/connection-disposa
 import { createConnectionSession } from "#execution/sandbox/session.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
-import {
-  getRuntimeCompiledArtifactsSandboxAppRoot,
-  type RuntimeCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
+import { getRuntimeCompiledArtifactsSandboxAppRoot } from "#runtime/compiled-artifacts-source.js";
 import { loadSandboxPreparedArtifact } from "#runtime/sandbox/prepared-artifacts.js";
 import { owningSandboxDefinition, type RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import type {
@@ -45,18 +42,18 @@ import {
 import { isSandboxPreparedArtifact, type SandboxDeleteOptions } from "#shared/sandbox-provider.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
+import type { AgentSandbox } from "#runtime/sessions/session-agent.js";
 import { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-error.js";
 import { ToolSessionSandboxUnsupportedError } from "#shared/sandbox-tool-session-error.js";
 
-interface EnsureSandboxAccessInput {
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+type EnsureSandboxAccessInput = AgentSandbox["template"] & {
   readonly nodeId: string;
   readonly ownsSandbox?: boolean;
   readonly registry: RuntimeSandboxRegistry;
   readonly sessionId: string;
   readonly state: SandboxState | null;
   readonly shutdownTracking?: "call" | "none" | "session";
-}
+};
 
 export interface EnsuredSandboxAccess extends SandboxAccess {
   readonly idleTimeoutMs: number | undefined;
@@ -122,7 +119,9 @@ export async function ensureSandboxAccess(
   let requiring: Promise<OpenedSandbox> | undefined;
   const tracking = input.shutdownTracking ?? "session";
   const appRoot =
-    getRuntimeCompiledArtifactsSandboxAppRoot(input.compiledArtifactsSource) ?? process.cwd();
+    "preparedArtifact" in input
+      ? input.appRoot
+      : (getRuntimeCompiledArtifactsSandboxAppRoot(input.compiledArtifactsSource) ?? process.cwd());
   const idle = input.ownsSandbox === false ? undefined : idleStop(input.registry, input.sessionId);
   const idleTimeoutMs = idle?.idleTimeoutMs;
   let running = input.state?.running !== undefined;
@@ -186,6 +185,7 @@ export async function ensureSandboxAccess(
   }
 
   async function loadArtifact(provider: SandboxProviderRuntime) {
+    if ("preparedArtifact" in input) return await input.preparedArtifact();
     const artifact = await loadSandboxPreparedArtifact({
       compiledArtifactsSource: input.compiledArtifactsSource,
       nodeId: ownerNodeId,
@@ -285,7 +285,11 @@ export async function ensureSandboxAccess(
     if (context.kind === "tool-session" && provider.implementation.toolSessions !== true) {
       throw new ToolSessionSandboxUnsupportedError(provider.providerName);
     }
-    if (isEveDevEnvironment() && input.compiledArtifactsSource.kind === "disk") {
+    if (
+      !("preparedArtifact" in input) &&
+      isEveDevEnvironment() &&
+      input.compiledArtifactsSource.kind === "disk"
+    ) {
       await ensureDevelopmentSandboxesPrepared({
         compiledArtifactsSource: input.compiledArtifactsSource,
         nodeId: ownerNodeId,
@@ -419,11 +423,13 @@ export async function ensureSandboxAccess(
         ? persisted.state
         : null;
     return await resolveRecordedSandboxProvider(provider, state, () =>
-      loadSandboxPreparedArtifact({
-        compiledArtifactsSource: input.compiledArtifactsSource,
-        nodeId: ownerNodeId,
-        providerName: provider.providerName,
-      }),
+      "preparedArtifact" in input
+        ? input.preparedArtifact()
+        : loadSandboxPreparedArtifact({
+            compiledArtifactsSource: input.compiledArtifactsSource,
+            nodeId: ownerNodeId,
+            providerName: provider.providerName,
+          }),
     );
   }
 
