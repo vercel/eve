@@ -445,6 +445,7 @@ test("runTrial executes task environment/setup.sh with EVE_PACKAGE_SPEC before h
     environment: {
       dockerfileDir: join(taskDir, "environment"),
       setupScript: join(taskDir, "environment", "setup.sh"),
+      subjectEve: true,
       allowInternet: true,
       env: { TASK_FLAG: "1" },
     },

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -70,6 +70,27 @@ test("authoring dataset lock syncs and loads all 14 tasks with setup scripts and
     const task = await loadTask(entry.dir);
     assert.equal(task.name, entry.name);
     assert.ok(task.instruction.trim().length > 20, `${task.name} has instruction`);
-    assert.ok(task.environment.setupScript, `${task.name} detects environment/setup.sh`);
+    assert.ok(task.environment.setupScript, `${task.name} declares environment.setup_script`);
+    assert.equal(
+      task.environment.subjectEve,
+      true,
+      `${task.name} declares environment.subject_eve`,
+    );
   }
+});
+
+test("undeclared environment/setup.sh files in upstream tasks are ignored by loadTask", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "eve-upstream-task-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "environment"), { recursive: true });
+  await mkdir(join(dir, "tests"), { recursive: true });
+  await writeFile(join(dir, "task.toml"), '[task]\nname = "fix-git"\n');
+  await writeFile(join(dir, "instruction.md"), "Fix git.\n");
+  await writeFile(join(dir, "environment", "Dockerfile"), "FROM node:24-bookworm-slim\n");
+  await writeFile(join(dir, "environment", "setup.sh"), "#!/bin/bash\nexit 0\n");
+  await writeFile(join(dir, "tests", "test.sh"), "#!/bin/bash\nexit 0\n");
+
+  const task = await loadTask(dir);
+  assert.equal(task.environment.setupScript, undefined);
+  assert.equal(task.environment.subjectEve, undefined);
 });

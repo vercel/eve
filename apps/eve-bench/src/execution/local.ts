@@ -40,7 +40,7 @@ export class LocalJobBackend implements JobBackend {
       request.nativeBuild,
     );
     const cacheDir = join(paths.generatedRoot, "cache");
-    const subjectEve = loaded.some((task) => task.environment.setupScript !== undefined)
+    const subjectEve = loaded.some((task) => task.environment.subjectEve === true)
       ? await resolveSubjectEve(request.eve, cacheDir)
       : undefined;
     this.#registry.start({

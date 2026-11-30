@@ -11,7 +11,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
@@ -297,10 +297,14 @@ async function runTaskSetup(
   options: { readonly cwd: string; readonly signal: AbortSignal; readonly logPath: string },
 ): Promise<void> {
   if (!task.environment.setupScript) return;
+  const stageSubject = task.environment.subjectEve === true ? subjectEve : undefined;
+  const scriptRel = relative(task.environment.dockerfileDir, task.environment.setupScript)
+    .split("\\")
+    .join("/");
   const setupPrep = [
     `rm -rf ${TASK_SETUP_DIR}`,
     `mkdir -p ${TASK_SETUP_DIR}`,
-    ...(subjectEve?.tarballPath ? [`mkdir -p ${SUBJECT_EVE_DIR}`] : []),
+    ...(stageSubject?.tarballPath ? [`mkdir -p ${SUBJECT_EVE_DIR}`] : []),
   ].join(" && ");
   await environment.exec(setupPrep, { timeoutMs: 30_000, signal: options.signal });
   await environment.upload(`${task.environment.dockerfileDir}/.`, TASK_SETUP_DIR, options.signal);
@@ -312,13 +316,17 @@ async function runTaskSetup(
     });
     await environment.upload(`${sharedDir}/.`, `${TASK_SETUP_DIR}/_shared`, options.signal);
   }
-  if (subjectEve?.tarballPath) {
-    await environment.upload(subjectEve.tarballPath, `${SUBJECT_EVE_DIR}/eve.tgz`, options.signal);
+  if (stageSubject?.tarballPath) {
+    await environment.upload(
+      stageSubject.tarballPath,
+      `${SUBJECT_EVE_DIR}/eve.tgz`,
+      options.signal,
+    );
   }
   const env: Record<string, string> = { ...task.environment.env };
-  if (subjectEve) env.EVE_PACKAGE_SPEC = subjectEve.spec;
+  if (stageSubject) env.EVE_PACKAGE_SPEC = stageSubject.spec;
   const result = await withBoundedLog(options.logPath, (log) =>
-    environment.exec(`bash ${TASK_SETUP_DIR}/setup.sh`, {
+    environment.exec(`bash ${TASK_SETUP_DIR}/${scriptRel}`, {
       cwd: options.cwd,
       env,
       timeoutMs: task.buildTimeoutMs,

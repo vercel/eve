@@ -8,8 +8,14 @@ EVE_CANARY_PREFIX="/usr/local/lib/eve-benchmark"
 JUST_BASH_VERSION="3.6.0"
 VITEST_VERSION="5.0.2"
 
+EVE_INSTALL_SPEC="$EVE_PACKAGE_SPEC"
+case "$EVE_PACKAGE_SPEC" in
+  http://*|https://*|file:*|eve@*) ;;
+  *) EVE_INSTALL_SPEC="eve@${EVE_PACKAGE_SPEC}" ;;
+esac
+
 mkdir -p "$EVE_CANARY_PREFIX"
-npm install --prefix "$EVE_CANARY_PREFIX" --no-save --no-package-lock --no-audit --no-fund --allow-remote=all "$EVE_PACKAGE_SPEC"
+npm install --prefix "$EVE_CANARY_PREFIX" --no-save --no-package-lock --no-audit --no-fund --allow-remote=all "$EVE_INSTALL_SPEC"
 (cd "$EVE_CANARY_PREFIX" && npm exec -c 'printf %s "$npm_config_user_agent"' > user-agent && test -s user-agent)
 
 cat > /usr/local/bin/eve <<'EOF'

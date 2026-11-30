@@ -5,8 +5,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-const SCRIPT_TIMEOUT_MS = 280_000;
-const VITEST_TIMEOUT_MS = 420_000;
+const DEFAULT_SCRIPT_TIMEOUT_SEC = 180;
+const DEFAULT_VITEST_TIMEOUT_SEC = 300;
+const STAGED_EVAL_REL = ".eve-bench-eval/eval.test.ts";
 
 export function scoreGraderResults({ vitestPassed, vitestTotal, scripts }) {
   const scriptTotal = scripts.length;
@@ -56,13 +57,15 @@ export function runAuthoringGrader({
   verifierDir = "/logs/verifier",
   workdir = process.cwd(),
   requireScripts = [],
+  vitestTimeoutMs = DEFAULT_VITEST_TIMEOUT_SEC * 1000,
+  scriptTimeoutMs = DEFAULT_SCRIPT_TIMEOUT_SEC * 1000,
 }) {
   const absWorkdir = resolve(workdir);
   const absVerifierDir = resolve(verifierDir);
   mkdirSync(absVerifierDir, { recursive: true });
 
   const stageDir = join(absWorkdir, ".eve-bench-eval");
-  const stagedEval = join(stageDir, "EVAL.ts");
+  const stagedEval = join(absWorkdir, STAGED_EVAL_REL);
   const vitestJsonPath = join(absVerifierDir, "vitest.json");
   const vitestLogPath = join(absVerifierDir, "vitest.log");
   rmSync(stageDir, { recursive: true, force: true });
@@ -79,7 +82,7 @@ export function runAuthoringGrader({
           "--reporter=verbose",
           "--reporter=json",
           `--outputFile=${vitestJsonPath}`,
-          ".eve-bench-eval/EVAL.ts",
+          STAGED_EVAL_REL,
         ]
       : [
           "--no-install",
@@ -88,12 +91,12 @@ export function runAuthoringGrader({
           "--reporter=verbose",
           "--reporter=json",
           `--outputFile=${vitestJsonPath}`,
-          ".eve-bench-eval/EVAL.ts",
+          STAGED_EVAL_REL,
         ];
     const run = spawnSync(cmd, args, {
       cwd: absWorkdir,
       encoding: "utf8",
-      timeout: VITEST_TIMEOUT_MS,
+      timeout: vitestTimeoutMs,
       maxBuffer: 16 * 1024 * 1024,
     });
     const combined = `${run.stdout ?? ""}\n${run.stderr ?? ""}`.trim();
@@ -112,7 +115,7 @@ export function runAuthoringGrader({
     const run = spawnSync("npm", ["run", script], {
       cwd: absWorkdir,
       encoding: "utf8",
-      timeout: SCRIPT_TIMEOUT_MS,
+      timeout: scriptTimeoutMs,
       maxBuffer: 16 * 1024 * 1024,
     });
     const passed = run.status === 0;
@@ -150,6 +153,14 @@ export function runAuthoringGrader({
   return { reward, passed, total, failures };
 }
 
+function parsePositiveSeconds(raw, flag) {
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    throw new Error(`${flag} must be a positive number of seconds; got ${JSON.stringify(raw)}.`);
+  }
+  return Math.round(seconds * 1000);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({
     args: process.argv.slice(2),
@@ -158,6 +169,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       "verifier-dir": { type: "string", default: "/logs/verifier" },
       workdir: { type: "string", default: process.cwd() },
       "require-scripts": { type: "string", default: "" },
+      "vitest-timeout": { type: "string", default: String(DEFAULT_VITEST_TIMEOUT_SEC) },
+      "script-timeout": { type: "string", default: String(DEFAULT_SCRIPT_TIMEOUT_SEC) },
     },
     strict: true,
   });
@@ -170,5 +183,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     verifierDir: values["verifier-dir"],
     workdir: values.workdir,
     requireScripts,
+    vitestTimeoutMs: parsePositiveSeconds(values["vitest-timeout"], "--vitest-timeout"),
+    scriptTimeoutMs: parsePositiveSeconds(values["script-timeout"], "--script-timeout"),
   });
 }

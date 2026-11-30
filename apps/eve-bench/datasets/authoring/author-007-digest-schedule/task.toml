@@ -7,10 +7,12 @@ name = "author-007-digest-schedule"
 timeout_sec = 900
 
 [verifier]
-timeout_sec = 300
+timeout_sec = 600
 
 [environment]
 build_timeout_sec = 600
 cpus = 2
 memory_mb = 4096
 allow_internet = true
+setup_script = "setup.sh"
+subject_eve = true

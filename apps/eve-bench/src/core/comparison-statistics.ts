@@ -192,13 +192,12 @@ function clampReward(value: unknown): number {
 function taskCell(result: JobResult, task: string): TaskCell {
   const trials = result.trials.filter((trial) => trial.task === task);
   const samples = trials.filter(isEfficiencySample);
-  const finiteRewards = trials.filter((trial) => finite(trial.reward));
   return {
     attempts: trials.length,
     resolved: trials.filter((trial) => finite(trial.reward) && trial.reward >= 1).length,
     meanReward:
-      finiteRewards.length > 0
-        ? sum(finiteRewards.map((trial) => clampReward(trial.reward))) / finiteRewards.length
+      trials.length > 0
+        ? sum(trials.map((trial) => clampReward(trial.reward))) / trials.length
         : null,
     costUsd: meanOf(trials, (trial) => trial.usage?.costUsd),
     medianCostUsd: medianCost(samples),

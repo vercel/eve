@@ -1,10 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { parseVitestReport, scoreGraderResults } from "../graders/authoring-vitest.mjs";
+import {
+  parseVitestReport,
+  runAuthoringGrader,
+  scoreGraderResults,
+} from "../graders/authoring-vitest.mjs";
 
 test("authoring Vitest grader computes exact full-pass and partial-credit rewards", () => {
   assert.deepEqual(
@@ -67,4 +80,39 @@ test("parseVitestReport extracts counts and failure feedback from Vitest JSON", 
   assert.equal(parsed.total, 3);
   assert.equal(parsed.failures.length, 1);
   assert.match(parsed.failures[0], /FAIL requires approval: expected false to be true/u);
+});
+
+test("runAuthoringGrader stages EVAL.ts with a Vitest-discoverable test filename and scores partial credit", (t) => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  const workspaceVitest = join(repoRoot, "packages", "eve", "node_modules", ".bin", "vitest");
+  if (!existsSync(workspaceVitest)) return;
+
+  const dir = mkdtempSync(join(tmpdir(), "eve-vitest-run-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workdir = join(dir, "work");
+  const verifierDir = join(dir, "verifier");
+  mkdirSync(join(workdir, "node_modules", ".bin"), { recursive: true });
+  symlinkSync(workspaceVitest, join(workdir, "node_modules", ".bin", "vitest"));
+  const evalFile = join(dir, "EVAL.ts");
+  writeFileSync(
+    evalFile,
+    [
+      'import { expect, test } from "vitest";',
+      'test("passes", () => { expect(1 + 1).toBe(2); });',
+      'test("fails", () => { expect(1 + 1).toBe(3); });',
+      "",
+    ].join("\n"),
+  );
+
+  const result = runAuthoringGrader({
+    evalPath: evalFile,
+    verifierDir,
+    workdir,
+    requireScripts: [],
+  });
+  assert.equal(result.passed, 1);
+  assert.equal(result.total, 2);
+  assert.equal(result.reward, 0.5);
+  assert.equal(readFileSync(join(verifierDir, "reward.txt"), "utf8").trim(), "0.5");
+  assert.equal(existsSync(join(workdir, ".eve-bench-eval")), false);
 });

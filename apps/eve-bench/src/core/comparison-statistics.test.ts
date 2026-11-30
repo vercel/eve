@@ -223,3 +223,32 @@ test("fractional rewards populate meanReward while preserving exact full-pass re
   assert.ok(Math.abs(summary.scores[1]!.meanReward.estimate - 2 / 3) < 1e-12);
   assert.equal(summary.tasks[0]!.cells[0]!.meanReward, 0.5);
 });
+
+test("meanReward cell and bootstrap interval treat null rewards consistently with resolveRate", () => {
+  const trials: TrialResult[] = ["task-00", "task-01"].flatMap((task) =>
+    [1, null].map((reward, index) => ({
+      task,
+      attempt: index + 1,
+      harness: "eve",
+      model: "none",
+      reward,
+      agent: { status: "completed" as const, exitCode: 0, durationMs: 1_000 },
+      verifier: { status: "completed" as const, exitCode: 0, durationMs: 1 },
+      startedAt: "2026-09-25T00:00:00.000Z",
+      finishedAt: "2026-09-25T00:00:01.000Z",
+    })),
+  );
+  const partialJob: JobResult = {
+    job: "a",
+    harness: "eve",
+    contender: "a",
+    model: "none",
+    dataset: { name: "d", version: "1", commit: "c" },
+    trials,
+    summary: summarize(trials),
+  };
+  const summary = summarizeComparison([partialJob], ["a"]);
+  assert.deepEqual(summary.scores[0]!.resolveRate, { estimate: 0.5, low: 0.5, high: 0.5 });
+  assert.deepEqual(summary.scores[0]!.meanReward, { estimate: 0.5, low: 0.5, high: 0.5 });
+  assert.equal(summary.tasks[0]!.cells[0]!.meanReward, 0.5);
+});

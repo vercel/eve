@@ -7,10 +7,12 @@ name = "author-011-ci-triage"
 timeout_sec = 1800
 
 [verifier]
-timeout_sec = 600
+timeout_sec = 1200
 
 [environment]
 build_timeout_sec = 600
 cpus = 2
 memory_mb = 4096
 allow_internet = true
+setup_script = "setup.sh"
+subject_eve = true
