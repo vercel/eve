@@ -104,7 +104,6 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .nvmrc
-          cache: "pnpm"
 
       - name: Install Vercel CLI
         if: needs.changes.outputs.relevant == 'true'
@@ -114,18 +113,20 @@ jobs:
         if: needs.changes.outputs.relevant == 'true'
         uses: ./.github/actions/sandbox-image
 
-      # Reuse the verdict ci.yml saves from main so pnpm skips its supply-chain
-      # check of the lockfile. This workflow only restores it.
-      - name: Restore the lockfile verification verdict
-        if: needs.changes.outputs.relevant == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-lock-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
-
+      # The workspace packages a fixture's build and evals read: eve, the
+      # shared fixtures, and the workspace packages they depend on (the e2e
+      # config, extensions such as @eve/agent-browser). This workflow never
+      # runs on main, so it restores the store and lockfile verdict that
+      # ci.yml's e2e-store job saves from main for the same package set.
       - name: Install dependencies
         if: needs.changes.outputs.relevant == 'true'
-        run: pnpm install --frozen-lockfile --config.cache-dir="${{ runner.temp }}/pnpm-cache"
+        uses: ./.github/actions/pnpm-install
+        with:
+          cache-key: e2e
+          filters: |
+            eve...
+            {./apps/fixtures/*}...
+            {./e2e/fixtures/*}...
 
       - name: Build fixture dependencies
         if: needs.changes.outputs.relevant == 'true'
