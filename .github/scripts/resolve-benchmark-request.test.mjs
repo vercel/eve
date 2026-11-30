@@ -15,8 +15,9 @@ import {
 const models = { anthropic: "anthropic/claude-sonnet-5.5", openai: "openai/gpt-6.2-sol" };
 const anthropic = { family: "anthropic", model: models.anthropic };
 const openai = { family: "openai", model: models.openai };
-const sweLean = { dataset: "swe-lean", reasoning: "low", attempts: "3" };
-const deepsweLean = { dataset: "deepswe-lean", reasoning: "high", attempts: "3" };
+const sweLean = { dataset: "swe-lean", reasoning: "low", attempts: "3", eve: "" };
+const deepsweLean = { dataset: "deepswe-lean", reasoning: "high", attempts: "3", eve: "" };
+const authoring = { dataset: "authoring", reasoning: "high", attempts: "3" };
 const defaults = {
   harness: "eve,opencode,pi,fx",
   slug: "eve+opencode+pi+fx",
@@ -318,7 +319,32 @@ test("manual dispatch can publish a deepswe-lean result and rejects unknown data
     pr: "",
   });
   input.context.payload.inputs.dataset = "terminal-bench";
-  await assert.rejects(resolve(input), /Supported benchmark datasets: swe-lean, deepswe-lean/u);
+  await assert.rejects(
+    resolve(input),
+    /Supported benchmark datasets: swe-lean, deepswe-lean, authoring/u,
+  );
+});
+
+test("authoring runs use installed eve with agentSource and pin the commit tarball for peer-only runs", async () => {
+  const withEve = fixture({ body: "/benchmark authoring" });
+  assert.deepEqual(await resolve(withEve), {
+    ...defaults,
+    ...authoring,
+    eve: "",
+    sha,
+    pr: "42",
+  });
+  const peerOnly = fixture({ body: "/benchmark authoring claude-code" });
+  assert.deepEqual(await resolve(peerOnly), {
+    harness: "claude-code",
+    slug: "claude-code",
+    agentSource: false,
+    ...authoring,
+    eve: `https://pkg.eve.dev/${sha}/eve.tgz`,
+    models: [anthropic],
+    sha,
+    pr: "42",
+  });
 });
 
 test("only a run with eve passes the agent source, which eve-bench rejects otherwise", async () => {
