@@ -51,6 +51,7 @@ export interface CodeAgentDefinition {
   readonly subagents?: Readonly<Record<string, SessionAgent>>;
   readonly sandbox?: CodeSandbox;
   readonly definitions?: readonly Definition[];
+  readonly files?: AgentContents["files"];
   readonly bare?: boolean;
   readonly limits?: {
     readonly sessionTimeoutMs?: number | false;
@@ -112,6 +113,7 @@ function contentsOf(definition: CodeAgentDefinition): AgentContents {
       connectionDefinition(source("connection", "connections", name, evaluateOf(connection))),
     ),
     definitions: definition.definitions ?? [],
+    files: definition.files,
     instructions: typeof instructions === "function" ? [dynamicInstructions(instructions)] : [],
     model: [
       codeModelDefinition({

@@ -7,20 +7,29 @@ import {
 } from "#definitions/code-agent.js";
 import { eve } from "#definitions/defaults.js";
 import { subagentNodeId } from "#definitions/delegation.js";
+import { hookDefinition } from "#definitions/hooks.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import {
-  type AgentSourceKind,
   type AgentSourceManifest,
   type InstructionsSourceRef,
+  type MemorySourceRef,
   sourcesOf,
 } from "#discover/manifest.js";
 import { type DynamicContext, dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
 import { importReloadableModule } from "#embed/import-ts-module.js";
 import { NeedsBuildError } from "#embed/needs-build-error.js";
+import { memoryDefinition, memoryToolsDefinition } from "#memory/definition.js";
 import { type AgentDefinition, isDefinedAgent } from "#public/definitions/agent.js";
+import type { SandboxSelector } from "#public/definitions/sandbox.js";
 import type { SkillDefinition } from "#public/definitions/skill.js";
-import type { CodeSandbox } from "#runtime/sandbox/code-sandbox.js";
+import type { MemoryDefinition } from "#public/memory/index.js";
+import {
+  codeSandbox,
+  type CodeSandbox,
+  type CodeSandboxEnvironment,
+} from "#runtime/sandbox/code-sandbox.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { ResolvedHookDefinition, ResolvedMemoryDefinition } from "#runtime/types.js";
 import type { PublicAgentDynamicModelResult } from "#shared/agent-definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { ToolDefinition } from "#tools/definition.js";
@@ -29,16 +38,10 @@ import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 // oxlint-disable-next-line typescript/no-explicit-any -- any tool, whatever its input and output.
 type AnyTool = ToolDefinition<any, any>;
 
-const NEEDS_A_BUILD: Partial<Record<AgentSourceKind, string>> = {
-  hook: "hooks have no defineAgent field yet",
-  memory: "memory has no defineAgent field yet",
-  sandbox: "its sandbox template is prepared at build time",
-  schedule: "schedules are crons a deployment registers",
-};
-
 export interface LoadAgentOptions {
   readonly appRoot?: string;
   readonly sandbox?: CodeSandbox;
+  readonly extraSubagents?: Readonly<Record<string, SessionAgent>>;
   readonly cacheBust?: string;
   readonly version?: string;
 }
@@ -55,13 +58,13 @@ export async function loadAgent(
       `The agent at ${agentRoot} has errors: ${errors.map((error) => error.message).join("; ")}`,
     );
   }
-  return await agentOf(manifest, { isRoot: true, name: manifest.agentId }, options);
+  return await agentOf(manifest, { isRoot: true, name: manifest.agentId }, { ...options, appRoot });
 }
 
 async function agentOf(
   manifest: AgentSourceManifest,
   identity: { readonly isRoot: boolean; readonly name: string; readonly nodeId?: string },
-  options: LoadAgentOptions,
+  options: LoadAgentOptions & { readonly appRoot: string },
 ): Promise<SessionAgent> {
   refuseWhatNeedsABuild(manifest);
   const config = await configOf(manifest, options.cacheBust);
@@ -83,7 +86,9 @@ async function agentOf(
     instruction === undefined
       ? undefined
       : await instructionsOf(manifest, instruction, options.cacheBust);
-  const subagents: Record<string, SessionAgent> = {};
+  const subagents: Record<string, SessionAgent> = {
+    ...(identity.isRoot ? options.extraSubagents : undefined),
+  };
   for (const subagent of manifest.subagents) {
     subagents[subagent.subagentId] = await agentOf(
       subagent.manifest,
@@ -95,6 +100,10 @@ async function agentOf(
       options,
     );
   }
+  const hooks = await loadHooks(manifest, options.cacheBust);
+  const memory = await loadMemory(manifest, options.cacheBust);
+  const resolvedSandbox =
+    options.sandbox ?? (await loadCustomSandbox(manifest, options.appRoot, options.cacheBust));
   const configModel = config.model;
   const model: CodeAgentDefinition["model"] = isDynamicSentinel(configModel)
     ? (ctx) => dynamicEvaluate(configModel)(ctx) as Promise<PublicAgentDynamicModelResult>
@@ -103,7 +112,7 @@ async function agentOf(
     config.defaultTools === false
       ? []
       : eve.defaults({
-          sandbox: options.sandbox,
+          sandbox: resolvedSandbox,
           without: identity.isRoot ? [] : ["agent"],
         });
   const definition: CodeAgentDefinition = {
@@ -115,6 +124,15 @@ async function agentOf(
     ),
     definitions: defaultDefinitions,
     description: config.description,
+    files:
+      hooks.length === 0 && memory.length === 0
+        ? undefined
+        : {
+            dynamicSubagents: [],
+            hooks,
+            memory,
+            scheduleTools: [],
+          },
     instructions: loadedInstructions === null ? undefined : loadedInstructions,
     limits:
       config.limits === undefined
@@ -127,6 +145,7 @@ async function agentOf(
     modelCallsPerStep: config.experimental?.workflow?.modelCallsPerStep,
     name: identity.name,
     nodeId: identity.nodeId,
+    sandbox: resolvedSandbox,
     skills: Object.fromEntries(
       sourcesOf(manifest, "skill").map((source) => {
         switch (source.sourceKind) {
@@ -158,29 +177,81 @@ async function agentOf(
 }
 
 function refuseWhatNeedsABuild(manifest: AgentSourceManifest): void {
-  for (const source of manifest.sources) {
-    const kind = Object.keys(NEEDS_A_BUILD).find(
-      (candidate) => sourcesOf({ sources: [source] }, candidate as AgentSourceKind).length > 0,
-    ) as AgentSourceKind | undefined;
-    if (kind !== undefined) {
-      throw new NeedsBuildError(
-        `${where(manifest)}: ${source.logicalPath} needs the agent's build (eve build): ${NEEDS_A_BUILD[kind]}.`,
-        { logicalPath: source.logicalPath, reason: kind },
-      );
-    }
-  }
   if (manifest.extensions.length > 0) {
     throw new NeedsBuildError(
       `${where(manifest)}: extensions need the agent's build (eve build): they mount compiled packages.`,
       { reason: "extension" },
     );
   }
-  if (manifest.sandboxWorkspaces.length > 0) {
-    throw new NeedsBuildError(
-      `${where(manifest)}: sandbox/workspace/ needs the agent's build (eve build): it's copied into the template.`,
-      { reason: "sandbox-workspace" },
+}
+
+async function loadHooks(manifest: AgentSourceManifest, cacheBust: string | undefined) {
+  const definitions = [];
+  for (const source of sourcesOf(manifest, "hook")) {
+    const value = await importExport(manifest, source, cacheBust);
+    if (value === null || value === undefined || typeof value !== "object") continue;
+    const events =
+      "events" in value && typeof value.events === "object" && value.events !== null
+        ? (value.events as ResolvedHookDefinition["events"])
+        : (value as ResolvedHookDefinition["events"]);
+    definitions.push(
+      hookDefinition({
+        events,
+        logicalPath: source.logicalPath,
+        slug: slugOf(source),
+        sourceId: source.sourceId,
+        sourceKind: "module",
+      }),
     );
   }
+  return definitions;
+}
+
+async function loadMemory(manifest: AgentSourceManifest, cacheBust: string | undefined) {
+  const definitions = [];
+  for (const source of sourcesOf(manifest, "memory") as readonly MemorySourceRef[]) {
+    const value = (await importExport(manifest, source, cacheBust)) as MemoryDefinition | undefined;
+    if (value === null || value === undefined || typeof value !== "object") continue;
+    const resolved: ResolvedMemoryDefinition = {
+      ...source,
+      ...value,
+      offersTools: true,
+      slot: source.slot,
+    };
+    definitions.push(memoryDefinition(resolved));
+    definitions.push(memoryToolsDefinition(resolved));
+  }
+  return definitions;
+}
+
+async function loadCustomSandbox(
+  manifest: AgentSourceManifest,
+  appRoot: string,
+  cacheBust: string | undefined,
+): Promise<CodeSandbox | undefined> {
+  const sandboxes = sourcesOf(manifest, "sandbox");
+  if (sandboxes.length === 0) return undefined;
+  const source = sandboxes[0]!;
+  const entryPath = join(manifest.agentRoot, source.logicalPath);
+  const namespace =
+    cacheBust === undefined
+      ? ((await import(pathToFileURL(entryPath).href)) as Record<string, unknown>)
+      : await importReloadableModule({ appRoot, cacheBust, entryPath });
+  const selector = namespace.default as SandboxSelector | undefined;
+  const environment = namespace.environment as CodeSandboxEnvironment | undefined;
+  if (selector === undefined || environment === undefined) {
+    throw new NeedsBuildError(
+      `${where(manifest)}: ${source.logicalPath} needs the agent's build (eve build): only independent sandboxes with an exported environment can load without a build.`,
+      { logicalPath: source.logicalPath, reason: "sandbox" },
+    );
+  }
+  const workspaceEntries = manifest.sandboxWorkspaces.map((entry) => entry.logicalPath);
+  return codeSandbox(environment, {
+    appRoot,
+    revision: cacheBust === undefined ? "code:sandbox" : `code:sandbox:${cacheBust}`,
+    selector,
+    workspaceEntries,
+  });
 }
 
 async function configOf(

@@ -112,8 +112,8 @@ describe("in-process eve dev + SessionHandle TUI", () => {
         "agent/instructions.md": "You are Ada.\n",
       },
     });
-    await mkdir(join(app.agentRoot, "hooks"), { recursive: true });
-    await writeFile(join(app.agentRoot, "hooks/audit.ts"), "export default {};\n");
+    await mkdir(join(app.agentRoot, "instructions"), { recursive: true });
+    await writeFile(join(app.agentRoot, "instructions/extra.md"), "Extra instructions.\n");
 
     await expect(startInProcessDev({ appRoot: app.appRoot })).rejects.toBeInstanceOf(
       NeedsBuildError,

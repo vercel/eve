@@ -181,17 +181,47 @@ describe("loadAgent", () => {
     expect(JSON.stringify(loaded[0]!.prompt)).not.toContain("rollback/SKILL.md");
   });
 
-  it("throws NeedsBuildError for features that require eve build", async () => {
+  it("runs authored hooks from agent/hooks/", async () => {
+    const seenEvents: string[] = [];
+    (globalThis as Record<string, unknown>).__eveLoadAgentHookEvents = seenEvents;
     const app = await createAppRoot("eve-load-agent-hooks-", {
       files: {
         "agent/agent.ts": dynamicModelSource(),
         "agent/instructions.md": "You are Ada.\n",
-        "agent/hooks/audit.ts": "export default {};\n",
+        "agent/hooks/audit.ts": `import { defineHook } from "eve/hooks";
+
+export default defineHook({
+  events: {
+    "turn.started": async () => {
+      ((globalThis as Record<string, unknown>).__eveLoadAgentHookEvents as string[]).push("turn.started");
+    },
+  },
+});
+`,
+      },
+    });
+    const session = await createSession(await loadAgent(app.agentRoot));
+    try {
+      await requestsOf(async () => {
+        await (await session.send("Hello.")).result();
+      });
+      expect(seenEvents).toContain("turn.started");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("throws NeedsBuildError for features that require eve build", async () => {
+    const app = await createAppRoot("eve-load-agent-needs-build-", {
+      files: {
+        "agent/agent.ts": dynamicModelSource(),
+        "agent/instructions.md": "You are Ada.\n",
+        "agent/instructions/extra.md": "Extra instructions.\n",
       },
     });
     await expect(loadAgent(app.agentRoot)).rejects.toBeInstanceOf(NeedsBuildError);
     await expect(loadAgent(app.agentRoot)).rejects.toThrow(
-      "hooks/audit.ts needs the agent's build (eve build): hooks have no defineAgent field yet.",
+      "more than one instructions file needs the agent's build",
     );
   });
 

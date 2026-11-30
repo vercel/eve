@@ -33,6 +33,7 @@ export async function watchAgent(
   let generation = 0;
   let current = await loadAgent(agentRoot, {
     appRoot: options.appRoot,
+    extraSubagents: options.extraSubagents,
     sandbox: options.sandbox,
     version: "0",
   });
@@ -50,6 +51,7 @@ export async function watchAgent(
         const next = await loadAgent(agentRoot, {
           appRoot: options.appRoot,
           cacheBust: token,
+          extraSubagents: options.extraSubagents,
           sandbox: options.sandbox,
           version: String(nextGeneration),
         });

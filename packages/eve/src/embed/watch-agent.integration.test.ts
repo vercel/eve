@@ -125,12 +125,12 @@ export default defineTool({
       onNeedsBuild: (error) => needsBuild.push(error),
     });
     try {
-      await mkdir(join(app.agentRoot, "hooks"), { recursive: true });
-      await writeFile(join(app.agentRoot, "hooks/audit.ts"), "export default {};\n");
-      await watched.reload("hooks/audit.ts");
+      await mkdir(join(app.agentRoot, "instructions"), { recursive: true });
+      await writeFile(join(app.agentRoot, "instructions/extra.md"), "Extra instructions.\n");
+      await watched.reload("instructions/extra.md");
       expect(needsBuild).toHaveLength(1);
       expect(needsBuild[0]).toBeInstanceOf(NeedsBuildError);
-      expect(needsBuild[0]!.reason).toBe("hook");
+      expect(needsBuild[0]!.reason).toBe("multiple-instructions");
     } finally {
       await watched.close();
     }

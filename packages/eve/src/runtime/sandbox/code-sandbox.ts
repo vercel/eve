@@ -1,6 +1,6 @@
 import { createSandboxProviderFiles } from "#execution/sandbox/provider-files.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox, type SandboxSelector } from "#public/definitions/sandbox.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import {
   getSandboxEnvironmentRuntime,
@@ -18,6 +18,8 @@ export interface CodeSandbox {
 export interface CodeSandboxOptions {
   readonly revision?: string;
   readonly appRoot?: string;
+  readonly selector?: SandboxSelector;
+  readonly workspaceEntries?: readonly string[];
 }
 
 export type CodeSandboxEnvironment = SandboxEnvironmentIdentity & {
@@ -52,7 +54,13 @@ export function codeSandbox(
     });
     return prepared;
   };
-  return codeSandboxWith(environment, { appRoot, preparedArtifact, revision });
+  return codeSandboxWith(environment, {
+    appRoot,
+    preparedArtifact,
+    revision,
+    selector: options.selector,
+    workspaceEntries: options.workspaceEntries,
+  });
 }
 
 export function codeSandboxWith(
@@ -61,6 +69,8 @@ export function codeSandboxWith(
     readonly appRoot: string;
     readonly revision: string;
     readonly preparedArtifact: () => Promise<SandboxPreparedArtifact>;
+    readonly selector?: SandboxSelector;
+    readonly workspaceEntries?: readonly string[];
   },
 ): CodeSandbox {
   return {
@@ -73,11 +83,14 @@ export function codeSandboxWith(
           kind: "independent",
           logicalPath: "sandbox.ts",
           revisionHash: options.revision,
-          selector: defineSandbox(() => environment.open()),
+          selector: options.selector ?? defineSandbox(() => environment.open()),
           sourceId: "code:sandbox",
           sourceKind: "module",
         },
-        workspaceResourceRoot: { logicalPath: "workspace", rootEntries: [] },
+        workspaceResourceRoot: {
+          logicalPath: "workspace",
+          rootEntries: options.workspaceEntries ?? [],
+        },
       },
     },
   };
