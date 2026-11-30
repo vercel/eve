@@ -8,7 +8,6 @@ import {
   formatDurationMs,
   formatMedianCount,
   formatPercent,
-  formatTierPosition,
   formatTokens,
   formatUsd,
   isReferenceHarness,
@@ -18,7 +17,6 @@ import {
   passAnyStats,
   rankedHarnesses,
   taskUrlBuilder,
-  tieredHarnesses,
 } from "@/lib/evals/eve-format";
 import type { EveDatasetResults, EveHarnessScore, EveModelResults } from "@/lib/evals/eve-results";
 import type { BenchmarkRow } from "@/lib/evals/results";
@@ -625,17 +623,6 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
     });
   }, [modelResults.harnesses, modelResults.taskMatrix, sort]);
 
-  const tierByHarness = useMemo(
-    () =>
-      new Map(
-        tieredHarnesses(modelResults).map((entry) => [
-          entry.score.harness,
-          { tier: entry.tier, tied: entry.tied },
-        ]),
-      ),
-    [modelResults],
-  );
-
   const bestResolve = bestOf(
     rows.map((r) => r.resolveRate.estimate),
     "max",
@@ -743,7 +730,6 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
         <tbody className="divide-y divide-gray-200">
           {rows.map((row) => {
             const isEve = isReferenceHarness(row.harness);
-            const tierInfo = tierByHarness.get(row.harness);
             const passAny = passAnyStats(row, modelResults.taskMatrix);
             return (
               <tr className="transition-colors hover:bg-gray-100/50" key={row.harness}>
@@ -769,11 +755,6 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
                         {row.version ? `@${row.version}` : ""}
                       </span>
                     )}
-                    {tierInfo ? (
-                      <span className="text-[11px] text-gray-900">
-                        {formatTierPosition(tierInfo.tier, tierInfo.tied)}
-                      </span>
-                    ) : null}
                   </div>
                 </td>
                 <td
