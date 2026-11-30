@@ -58,7 +58,7 @@ const moved = [];
 const cleanUp = () => {
   if (server?.pid !== undefined && server.exitCode === null) {
     try {
-      process.kill(-server.pid, "SIGKILL");
+      process.kill(-server.pid, "SIGTERM");
     } catch {}
   }
   for (const source of moved.splice(0)) renameSync(`${source}.e2e-staged`, source);
