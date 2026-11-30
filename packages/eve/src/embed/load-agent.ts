@@ -38,6 +38,8 @@ const NEEDS_A_BUILD: Partial<Record<AgentSourceKind, string>> = {
 export interface LoadAgentOptions {
   readonly appRoot?: string;
   readonly sandbox?: CodeSandbox;
+  readonly cacheBust?: string;
+  readonly version?: string;
 }
 
 export async function loadAgent(
@@ -52,16 +54,16 @@ export async function loadAgent(
       `The agent at ${agentRoot} has errors: ${errors.map((error) => error.message).join("; ")}`,
     );
   }
-  return await agentOf(manifest, { isRoot: true, name: manifest.agentId }, options.sandbox);
+  return await agentOf(manifest, { isRoot: true, name: manifest.agentId }, options);
 }
 
 async function agentOf(
   manifest: AgentSourceManifest,
   identity: { readonly isRoot: boolean; readonly name: string; readonly nodeId?: string },
-  sandbox: CodeSandbox | undefined,
+  options: LoadAgentOptions,
 ): Promise<SessionAgent> {
   refuseWhatNeedsABuild(manifest);
-  const config = await configOf(manifest);
+  const config = await configOf(manifest, options.cacheBust);
   if (config.tool !== undefined && config.tool !== true) {
     throw new NeedsBuildError(
       `${where(manifest)}: "tool: ${JSON.stringify(config.tool)}" needs the agent's build: an agent defined in code exposes each subagent as a tool.`,
@@ -77,7 +79,9 @@ async function agentOf(
   }
   const [instruction] = instructions;
   const loadedInstructions =
-    instruction === undefined ? undefined : await instructionsOf(manifest, instruction);
+    instruction === undefined
+      ? undefined
+      : await instructionsOf(manifest, instruction, options.cacheBust);
   const subagents: Record<string, SessionAgent> = {};
   for (const subagent of manifest.subagents) {
     subagents[subagent.subagentId] = await agentOf(
@@ -87,7 +91,7 @@ async function agentOf(
         name: subagent.subagentId,
         nodeId: subagentNodeId(subagent.subagentId),
       },
-      sandbox,
+      options,
     );
   }
   const configModel = config.model;
@@ -98,14 +102,14 @@ async function agentOf(
     config.defaultTools === false
       ? []
       : eve.defaults({
-          sandbox,
+          sandbox: options.sandbox,
           without: identity.isRoot ? [] : ["agent"],
         });
   const definition: CodeAgentDefinition = {
     connections: Object.fromEntries(
       sourcesOf(manifest, "connection").map((source) => [
         slugOf(source),
-        lazy<unknown>(manifest, source),
+        lazy<unknown>(manifest, source, options.cacheBust),
       ]),
     ),
     definitions: defaultDefinitions,
@@ -128,7 +132,10 @@ async function agentOf(
           case "markdown":
             return [slugOf(source), source.definition];
           case "module":
-            return [slugOf(source), lazy<SkillDefinition | null>(manifest, source)];
+            return [
+              slugOf(source),
+              lazy<SkillDefinition | null>(manifest, source, options.cacheBust),
+            ];
           default:
             throw new NeedsBuildError(
               `${where(manifest)}: a skill package (${source.logicalPath}) needs the agent's build.`,
@@ -139,8 +146,12 @@ async function agentOf(
     ),
     subagents,
     tools: Object.fromEntries(
-      sourcesOf(manifest, "tool").map((source) => [slugOf(source), lazyTool(manifest, source)]),
+      sourcesOf(manifest, "tool").map((source) => [
+        slugOf(source),
+        lazyTool(manifest, source, options.cacheBust),
+      ]),
     ),
+    version: options.version,
   };
   return defineCodeAgent(definition);
 }
@@ -171,11 +182,14 @@ function refuseWhatNeedsABuild(manifest: AgentSourceManifest): void {
   }
 }
 
-async function configOf(manifest: AgentSourceManifest): Promise<AgentDefinition> {
+async function configOf(
+  manifest: AgentSourceManifest,
+  cacheBust: string | undefined,
+): Promise<AgentDefinition> {
   if (manifest.configModule === undefined) {
     throw new Error(`${where(manifest)}: an agent loaded from a directory needs its agent.ts.`);
   }
-  const value = await importExport(manifest, manifest.configModule);
+  const value = await importExport(manifest, manifest.configModule, cacheBust);
   if (isDynamicSentinel(value) || !isDefinedAgent(value)) {
     throw new NeedsBuildError(
       `${where(manifest)}: ${manifest.configModule.logicalPath} must export defineAgent({ ... }); a dynamic subagent needs the agent's build.`,
@@ -185,10 +199,14 @@ async function configOf(manifest: AgentSourceManifest): Promise<AgentDefinition>
   return value;
 }
 
-function lazy<T>(manifest: AgentSourceManifest, source: ModuleSourceRef) {
+function lazy<T>(
+  manifest: AgentSourceManifest,
+  source: ModuleSourceRef,
+  cacheBust: string | undefined,
+) {
   let loaded: Promise<unknown> | undefined;
   return async (ctx: DynamicContext): Promise<T> => {
-    const value = await (loaded ??= importExport(manifest, source));
+    const value = await (loaded ??= importExport(manifest, source, cacheBust));
     return (isDynamicSentinel(value) ? await dynamicEvaluate(value)(ctx) : value) as T;
   };
 }
@@ -196,9 +214,12 @@ function lazy<T>(manifest: AgentSourceManifest, source: ModuleSourceRef) {
 async function instructionsOf(
   manifest: AgentSourceManifest,
   source: InstructionsSourceRef,
+  cacheBust: string | undefined,
 ): Promise<CodeAgentDefinition["instructions"] | null> {
   const value =
-    source.sourceKind === "markdown" ? source.definition : await importExport(manifest, source);
+    source.sourceKind === "markdown"
+      ? source.definition
+      : await importExport(manifest, source, cacheBust);
   if (isDynamicSentinel(value)) {
     const evaluate = dynamicEvaluate(value);
     return async (ctx) => systemContentOf(manifest, source, await evaluate(ctx));
@@ -222,8 +243,12 @@ function systemContentOf(
   return content;
 }
 
-function lazyTool(manifest: AgentSourceManifest, source: ModuleSourceRef) {
-  const load = lazy<AnyTool | null>(manifest, source);
+function lazyTool(
+  manifest: AgentSourceManifest,
+  source: ModuleSourceRef,
+  cacheBust: string | undefined,
+) {
+  const load = lazy<AnyTool | null>(manifest, source, cacheBust);
   return async (ctx: DynamicContext) => {
     const tool = await load(ctx);
     if (isWorkflowToolDefinition(tool)) {
@@ -236,10 +261,14 @@ function lazyTool(manifest: AgentSourceManifest, source: ModuleSourceRef) {
   };
 }
 
-async function importExport(manifest: AgentSourceManifest, source: ModuleSourceRef) {
-  const namespace = (await import(
-    pathToFileURL(join(manifest.agentRoot, source.logicalPath)).href
-  )) as Record<string, unknown>;
+async function importExport(
+  manifest: AgentSourceManifest,
+  source: ModuleSourceRef,
+  cacheBust: string | undefined,
+) {
+  const url = pathToFileURL(join(manifest.agentRoot, source.logicalPath)).href;
+  const specifier = cacheBust === undefined ? url : `${url}?eve_reload=${cacheBust}`;
+  const namespace = (await import(specifier)) as Record<string, unknown>;
   return namespace[source.exportName ?? "default"];
 }
 
