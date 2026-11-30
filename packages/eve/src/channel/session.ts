@@ -1,4 +1,5 @@
 import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
 import type { SessionReader } from "#shared/session.js";
 import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
@@ -12,6 +13,7 @@ import {
 } from "#channel/delivery-metadata.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type {
+  LineStreamOptions,
   SessionStreamOptions,
   SessionControlOptions,
   Runtime,
@@ -62,8 +64,9 @@ export interface Session extends SessionReader {
 
 export interface InternalSession extends Session {
   getChildBinding?(childSessionId: string): Promise<RemoteChildBinding | undefined>;
-  getLineStream(options?: SessionStreamOptions): Promise<ReadableStream<unknown>>;
+  getLineStream(options?: LineStreamOptions): Promise<ReadableStream<unknown>>;
   getStreamTailIndex(): Promise<number>;
+  getStreamTailInfo?(): Promise<SessionStreamTailInfo>;
   getStreamVersion?(): Promise<string | undefined>;
   hasRunnableOwner(): Promise<boolean>;
 }
@@ -265,12 +268,15 @@ export function createSession(
         },
       };
     },
-    async getLineStream(options?: SessionStreamOptions) {
+    async getLineStream(options?: LineStreamOptions) {
       return runtime.getLineStream(id, options);
     },
     async getStreamTailIndex() {
       return runtime.getStreamTailIndex(id);
     },
+    ...(runtime.getStreamTailInfo !== undefined && {
+      getStreamTailInfo: () => runtime.getStreamTailInfo!(id),
+    }),
     async getStreamVersion() {
       return await runtime.getStreamVersion?.(id);
     },
