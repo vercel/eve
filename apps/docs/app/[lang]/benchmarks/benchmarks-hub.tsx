@@ -20,6 +20,7 @@ import {
 } from "@/lib/evals/eve-format";
 import type { EveDatasetResults, EveHarnessScore, EveModelResults } from "@/lib/evals/eve-results";
 import type { BenchmarkRow } from "@/lib/evals/results";
+import { MobileSortControl, type SortDirection } from "./mobile-sort-control";
 import { ResultsTable } from "./results-table";
 
 export type HubView = "harness" | "authoring";
@@ -34,7 +35,6 @@ type ScorecardSortKey =
   | "outputTokens"
   | "cachedShare"
   | "costUsd";
-type SortDirection = "ascending" | "descending";
 
 interface BenchmarksHubProps {
   harnessDataset: EveDatasetResults | undefined;
@@ -149,8 +149,8 @@ export const BenchmarksHub = ({
     (harnessDataset ? harnessDataset.models[selectedFamily] : undefined) ?? models[0];
 
   return (
-    <main className="mx-auto w-full min-w-0 max-w-[1080px] px-4 pb-32 sm:px-6">
-      <header className="pt-10 pb-8">
+    <main className="mx-auto w-full min-w-0 max-w-[1080px] px-4 pb-20 sm:px-6 sm:pb-32">
+      <header className="pt-6 pb-6 sm:pt-10 sm:pb-8">
         <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4 border-gray-300 border-b pb-4">
           <div className="min-w-0">
             <h1 className="font-semibold text-gray-1000 text-heading-32 tracking-tight sm:text-heading-40">
@@ -171,7 +171,7 @@ export const BenchmarksHub = ({
             <button
               aria-controls="panel-harness"
               aria-selected={view === "harness"}
-              className={`-mb-[17px] whitespace-nowrap border-b-2 pb-4 transition-colors ${FOCUS_RING} ${
+              className={`-mb-[17px] whitespace-nowrap border-b-2 pt-2 pb-4 transition-colors ${FOCUS_RING} ${
                 view === "harness"
                   ? "border-gray-1000 font-medium text-gray-1000"
                   : "border-transparent text-gray-900 hover:text-gray-1000"
@@ -189,7 +189,7 @@ export const BenchmarksHub = ({
             <button
               aria-controls="panel-authoring"
               aria-selected={view === "authoring"}
-              className={`-mb-[17px] whitespace-nowrap border-b-2 pb-4 transition-colors ${FOCUS_RING} ${
+              className={`-mb-[17px] whitespace-nowrap border-b-2 pt-2 pb-4 transition-colors ${FOCUS_RING} ${
                 view === "authoring"
                   ? "border-gray-1000 font-medium text-gray-1000"
                   : "border-transparent text-gray-900 hover:text-gray-1000"
@@ -211,7 +211,7 @@ export const BenchmarksHub = ({
       {view === "harness" ? (
         <div aria-labelledby="tab-harness" id="panel-harness" role="tabpanel">
           {harnessDataset && activeModel ? (
-            <div className="space-y-12">
+            <div className="space-y-10 sm:space-y-12">
               <section aria-labelledby="model-overview">
                 <h2
                   className="mb-2 font-medium text-gray-900 text-xs uppercase tracking-wider"
@@ -299,11 +299,11 @@ export const BenchmarksHub = ({
                       fx
                     </a>{" "}
                     on{" "}
-                    <code className="font-mono text-[11px]">
+                    <code className="whitespace-nowrap font-mono text-[11px]">
                       {activeModel.dataset.name}@{activeModel.dataset.version}
                     </code>{" "}
                     ({activeModel.tasks} tasks × {activeModel.attempts} attempts,{" "}
-                    <code className="font-mono text-[11px]">
+                    <code className="whitespace-nowrap font-mono text-[11px]">
                       reasoning: {activeModel.reasoning ?? "high"}
                     </code>
                     ). Each attempt runs in a Vercel Sandbox with a 20-minute time limit.
@@ -312,7 +312,7 @@ export const BenchmarksHub = ({
                     Runs refresh weekly on Mondays at 06:00 UTC. Full results are published in
                     Markdown at{" "}
                     <a
-                      className={`rounded-xs font-mono text-[11px] text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
+                      className={`whitespace-nowrap rounded-xs font-mono text-[11px] text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
                       href="/benchmarks.md"
                     >
                       /benchmarks.md
@@ -418,13 +418,13 @@ const ModelOverviewCard = ({
           isSelected ? "bg-gray-1000 opacity-100" : "bg-transparent opacity-0"
         }`}
       />
-      <div className="flex w-full items-baseline justify-between gap-3">
+      <div className="flex w-full items-baseline justify-between gap-2.5 sm:gap-3">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <span className="font-medium text-gray-900 text-xs uppercase tracking-wider">
             {modelFamilyLabel(modelResults.family)}
           </span>
           <span
-            className={`truncate font-mono text-base ${
+            className={`truncate font-mono text-sm sm:text-base ${
               isSelected ? "font-semibold text-gray-1000" : "font-medium text-gray-900"
             }`}
           >
@@ -448,7 +448,7 @@ const ModelOverviewCard = ({
           const isEve = isReferenceHarness(entry.harness);
           return (
             <div
-              className="grid grid-cols-[5.5rem_1fr_2.75rem] items-center gap-2.5 text-xs"
+              className="grid grid-cols-[4.75rem_1fr_2.5rem] items-center gap-2 text-xs sm:grid-cols-[5.5rem_1fr_2.75rem] sm:gap-2.5"
               key={entry.harness}
             >
               <span
@@ -495,12 +495,12 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
   const runUrl = modelResults.runUrl ?? eve?.runUrl ?? null;
 
   return (
-    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-gray-900 text-xs tabular-nums">
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-gray-900 text-xs tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-2.5">
         <span className="font-mono text-gray-1000">
           {modelResults.dataset.name}@{modelResults.dataset.version}
         </span>
-        <span aria-hidden="true" className="text-gray-500">
+        <span aria-hidden="true" className="hidden text-gray-500 sm:inline">
           ·
         </span>
         <span>
@@ -508,7 +508,7 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
         </span>
         {modelResults.reasoning ? (
           <>
-            <span aria-hidden="true" className="text-gray-500">
+            <span aria-hidden="true" className="hidden text-gray-500 sm:inline">
               ·
             </span>
             <span>
@@ -518,13 +518,13 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
         ) : null}
         {revision ? (
           <>
-            <span aria-hidden="true" className="text-gray-500">
+            <span aria-hidden="true" className="hidden text-gray-500 sm:inline">
               ·
             </span>
             <span>
               eve{" "}
               <a
-                className={`rounded-xs font-mono text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
+                className={`inline-block rounded-xs py-0.5 font-mono text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
                 href={`https://github.com/vercel/eve/commit/${revision}`}
                 rel="noreferrer"
                 target="_blank"
@@ -541,7 +541,7 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
           Updated{" "}
           {runUrl ? (
             <a
-              className={`rounded-xs text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
+              className={`inline-block rounded-xs py-0.5 text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
               href={runUrl}
               rel="noreferrer"
               target="_blank"
@@ -554,6 +554,43 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
           )}
         </span>
       </div>
+    </div>
+  );
+};
+
+function defaultScorecardDirection(key: ScorecardSortKey): SortDirection {
+  return key === "resolveRate" ||
+    key === "passAnyRate" ||
+    key === "passAllRate" ||
+    key === "cachedShare"
+    ? "descending"
+    : "ascending";
+}
+
+const ScorecardHarnessLabel = ({ row }: { row: EveHarnessScore }) => {
+  const isEve = isReferenceHarness(row.harness);
+  const label = `${row.harness}${row.version ? `@${row.version}` : ""}`;
+
+  return (
+    <div className="flex min-w-0 items-center gap-2 font-mono">
+      {row.runUrl ? (
+        <a
+          className={`truncate rounded-xs hover:underline ${
+            isEve
+              ? "font-semibold text-gray-1000"
+              : "font-normal text-gray-900 hover:text-gray-1000"
+          } ${FOCUS_RING}`}
+          href={row.runUrl}
+          rel="noreferrer"
+          target="_blank"
+        >
+          {label}
+        </a>
+      ) : (
+        <span className={`truncate ${isEve ? "font-semibold text-gray-1000" : "text-gray-900"}`}>
+          {label}
+        </span>
+      )}
     </div>
   );
 };
@@ -571,17 +608,12 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
             key,
             direction: current.direction === "ascending" ? "descending" : "ascending",
           }
-        : {
-            key,
-            direction:
-              key === "resolveRate" ||
-              key === "passAnyRate" ||
-              key === "passAllRate" ||
-              key === "cachedShare"
-                ? "descending"
-                : "ascending",
-          },
+        : { key, direction: defaultScorecardDirection(key) },
     );
+  };
+
+  const selectSortKey = (key: ScorecardSortKey) => {
+    setSort({ key, direction: defaultScorecardDirection(key) });
   };
 
   const rows = useMemo(() => {
@@ -623,238 +655,298 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
     });
   }, [modelResults.harnesses, modelResults.taskMatrix, sort]);
 
-  const bestResolve = bestOf(
-    rows.map((r) => r.resolveRate.estimate),
-    "max",
-  );
-  const bestPassAny = bestOf(
-    rows.map((r) => passAnyStats(r, modelResults.taskMatrix).rate),
-    "max",
-  );
-  const bestPassAll = bestOf(
-    rows.map((r) => r.passAllRate),
-    "max",
-  );
-  const bestLatency = bestOf(
-    rows.map((r) => r.latencyP50Ms),
-    "min",
-  );
-  const bestInput = bestOf(
-    rows.map((r) => r.inputTokens),
-    "min",
-  );
-  const bestOutput = bestOf(
-    rows.map((r) => r.outputTokens),
-    "min",
-  );
-  const bestCache = bestOf(
-    rows.map((r) => r.cachedShare),
-    "max",
-  );
-  const bestCostUsd = bestOf(
-    rows.map((r) => r.costUsd),
-    "min",
-  );
-
   const taskDenominator = modelResults.taskMatrix.length || modelResults.tasks;
+  const passAnyLabel = `pass@${modelResults.attempts}`;
+  const passAllLabel = `pass^${modelResults.attempts}`;
+
+  const rowSummaries = useMemo(() => {
+    const bestResolve = bestOf(
+      rows.map((r) => r.resolveRate.estimate),
+      "max",
+    );
+    const bestPassAny = bestOf(
+      rows.map((r) => passAnyStats(r, modelResults.taskMatrix).rate),
+      "max",
+    );
+    const bestPassAll = bestOf(
+      rows.map((r) => r.passAllRate),
+      "max",
+    );
+    const bestLatency = bestOf(
+      rows.map((r) => r.latencyP50Ms),
+      "min",
+    );
+    const bestInput = bestOf(
+      rows.map((r) => r.inputTokens),
+      "min",
+    );
+    const bestOutput = bestOf(
+      rows.map((r) => r.outputTokens),
+      "min",
+    );
+    const bestCache = bestOf(
+      rows.map((r) => r.cachedShare),
+      "max",
+    );
+    const bestCostUsd = bestOf(
+      rows.map((r) => r.costUsd),
+      "min",
+    );
+
+    return rows.map((row) => {
+      const passAny = passAnyStats(row, modelResults.taskMatrix);
+      type MetricCell = { label: string; value: string; isBest: boolean; title?: string };
+      const passAnyCell: MetricCell = {
+        label: passAnyLabel,
+        value: formatPercent(passAny.rate),
+        isBest: bestPassAny != null && passAny.rate === bestPassAny,
+        title:
+          passAny.tasks != null
+            ? `${passAny.tasks}/${taskDenominator} tasks passed at least once`
+            : undefined,
+      };
+      const passAllCell = {
+        label: passAllLabel,
+        value: formatPercent(row.passAllRate),
+        isBest: bestPassAll != null && row.passAllRate === bestPassAll,
+        title:
+          row.passAllTasks != null
+            ? `${row.passAllTasks}/${taskDenominator} tasks passed all ${modelResults.attempts} attempts`
+            : undefined,
+      };
+      const latencyCell = {
+        label: "Latency",
+        value: formatDurationMs(row.latencyP50Ms),
+        isBest: bestLatency != null && row.latencyP50Ms === bestLatency,
+        title: `p90: ${formatDurationMs(row.latencyP90Ms)}`,
+      };
+      const inputCell = {
+        label: "Input",
+        value: formatTokens(row.inputTokens),
+        isBest: bestInput != null && row.inputTokens === bestInput,
+      };
+      const outputCell = {
+        label: "Output",
+        value: formatTokens(row.outputTokens),
+        isBest: bestOutput != null && row.outputTokens === bestOutput,
+      };
+      const cacheCell = {
+        label: "Cache",
+        value: formatPercent(row.cachedShare, 1),
+        isBest: bestCache != null && row.cachedShare === bestCache,
+      };
+      const costCell = {
+        label: "Cost",
+        value: row.costUsd != null ? formatUsd(row.costUsd) : "—",
+        isBest: row.costUsd != null && bestCostUsd != null && row.costUsd === bestCostUsd,
+        title:
+          row.costPerResolvedUsd != null
+            ? `${formatUsd(row.costPerResolvedUsd)} per resolved attempt`
+            : undefined,
+      };
+      const p90Cell = {
+        label: "p90",
+        value: formatDurationMs(row.latencyP90Ms),
+        isBest: false,
+      };
+
+      const desktopMetrics: MetricCell[] = [
+        passAnyCell,
+        passAllCell,
+        latencyCell,
+        inputCell,
+        outputCell,
+        cacheCell,
+        costCell,
+      ];
+
+      return {
+        row,
+        bestResolve: bestResolve != null && row.resolveRate.estimate === bestResolve,
+        resolveTitle: `95% interval: ${formatPercent(row.resolveRate.low)}–${formatPercent(row.resolveRate.high)}`,
+        mobileMetrics: [
+          passAnyCell,
+          passAllCell,
+          latencyCell,
+          costCell,
+          inputCell,
+          outputCell,
+          cacheCell,
+          p90Cell,
+        ],
+        desktopMetrics,
+      };
+    });
+  }, [
+    modelResults.attempts,
+    modelResults.taskMatrix,
+    passAllLabel,
+    passAnyLabel,
+    rows,
+    taskDenominator,
+  ]);
+
+  const sortOptions: ReadonlyArray<{ key: ScorecardSortKey; label: string }> = [
+    { key: "resolveRate", label: "Resolved" },
+    { key: "passAnyRate", label: passAnyLabel },
+    { key: "passAllRate", label: passAllLabel },
+    { key: "latencyP50Ms", label: "Latency" },
+    { key: "inputTokens", label: "Input" },
+    { key: "outputTokens", label: "Output" },
+    { key: "cachedShare", label: "Cache" },
+    { key: "costUsd", label: "Cost" },
+    { key: "harness", label: "Harness" },
+  ];
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[740px] border-collapse border-gray-400 border-b text-left text-xs tabular-nums sm:text-sm">
-        <thead className="border-gray-1000/30 border-t border-b border-b-gray-400 text-gray-900 text-xs">
-          <tr>
-            <SortableTh
-              label="Harness"
-              onClick={() => toggleSort("harness")}
-              sort={sort}
-              sortKey="harness"
-            />
-            <SortableTh
-              align="right"
-              label="Resolved"
-              onClick={() => toggleSort("resolveRate")}
-              sort={sort}
-              sortKey="resolveRate"
-            />
-            <SortableTh
-              align="right"
-              label={`pass@${modelResults.attempts}`}
-              onClick={() => toggleSort("passAnyRate")}
-              sort={sort}
-              sortKey="passAnyRate"
-            />
-            <SortableTh
-              align="right"
-              label={`pass^${modelResults.attempts}`}
-              onClick={() => toggleSort("passAllRate")}
-              sort={sort}
-              sortKey="passAllRate"
-            />
-            <SortableTh
-              align="right"
-              label="Latency"
-              onClick={() => toggleSort("latencyP50Ms")}
-              sort={sort}
-              sortKey="latencyP50Ms"
-            />
-            <SortableTh
-              align="right"
-              label="Input"
-              onClick={() => toggleSort("inputTokens")}
-              sort={sort}
-              sortKey="inputTokens"
-            />
-            <SortableTh
-              align="right"
-              label="Output"
-              onClick={() => toggleSort("outputTokens")}
-              sort={sort}
-              sortKey="outputTokens"
-            />
-            <SortableTh
-              align="right"
-              label="Cache"
-              onClick={() => toggleSort("cachedShare")}
-              sort={sort}
-              sortKey="cachedShare"
-            />
-            <SortableTh
-              align="right"
-              label="Cost"
-              onClick={() => toggleSort("costUsd")}
-              sort={sort}
-              sortKey="costUsd"
-            />
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-gray-200">
-          {rows.map((row) => {
-            const isEve = isReferenceHarness(row.harness);
-            const passAny = passAnyStats(row, modelResults.taskMatrix);
-            return (
-              <tr className="transition-colors hover:bg-gray-100/50" key={row.harness}>
-                <td className="whitespace-nowrap py-2.5 pr-3 pl-0 font-mono text-gray-1000">
-                  <div className="flex items-center gap-2">
-                    {row.runUrl ? (
-                      <a
-                        className={`rounded-xs hover:underline ${
-                          isEve
-                            ? "font-semibold text-gray-1000"
-                            : "font-normal text-gray-900 hover:text-gray-1000"
-                        } ${FOCUS_RING}`}
-                        href={row.runUrl}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        {row.harness}
-                        {row.version ? `@${row.version}` : ""}
-                      </a>
-                    ) : (
-                      <span className={isEve ? "font-semibold text-gray-1000" : "text-gray-900"}>
-                        {row.harness}
-                        {row.version ? `@${row.version}` : ""}
-                      </span>
-                    )}
+    <>
+      <div className="md:hidden">
+        <MobileSortControl
+          direction={sort.direction}
+          onSelectKey={selectSortKey}
+          onToggleDirection={() => toggleSort(sort.key)}
+          options={sortOptions}
+          sortKey={sort.key}
+        />
+
+        <div className="divide-y divide-gray-200 border-gray-300 border-y">
+          {rowSummaries.map(({ row, bestResolve, mobileMetrics }) => (
+            <div className="py-3.5" key={row.harness}>
+              <div className="flex items-baseline justify-between gap-2 text-xs">
+                <ScorecardHarnessLabel row={row} />
+                <span
+                  className={`shrink-0 font-mono tabular-nums ${
+                    bestResolve ? "font-semibold text-gray-1000" : "text-gray-900"
+                  }`}
+                >
+                  {formatPercent(row.resolveRate.estimate)}{" "}
+                  <span className="font-normal text-gray-900">
+                    {row.resolved}/{row.attempts}
+                  </span>
+                </span>
+              </div>
+
+              <dl className="mt-2.5 grid grid-cols-4 gap-x-2 gap-y-2.5 text-xs tabular-nums">
+                {mobileMetrics.map((cell) => (
+                  <div key={cell.label}>
+                    <dt className="text-[11px] text-gray-900">{cell.label}</dt>
+                    <dd
+                      className={`mt-0.5 font-mono ${
+                        cell.isBest ? "font-semibold text-gray-1000" : "text-gray-900"
+                      }`}
+                    >
+                      {cell.value}
+                    </dd>
                   </div>
+                ))}
+              </dl>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="hidden overflow-x-auto md:block">
+        <table className="w-full min-w-[660px] border-collapse border-gray-400 border-b text-left text-xs tabular-nums lg:text-sm">
+          <thead className="border-gray-1000/30 border-t border-b border-b-gray-400 text-gray-900 text-xs">
+            <tr>
+              <SortableTh
+                label="Harness"
+                onClick={() => toggleSort("harness")}
+                sort={sort}
+                sortKey="harness"
+              />
+              <SortableTh
+                align="right"
+                label="Resolved"
+                onClick={() => toggleSort("resolveRate")}
+                sort={sort}
+                sortKey="resolveRate"
+              />
+              <SortableTh
+                align="right"
+                label={passAnyLabel}
+                onClick={() => toggleSort("passAnyRate")}
+                sort={sort}
+                sortKey="passAnyRate"
+              />
+              <SortableTh
+                align="right"
+                label={passAllLabel}
+                onClick={() => toggleSort("passAllRate")}
+                sort={sort}
+                sortKey="passAllRate"
+              />
+              <SortableTh
+                align="right"
+                label="Latency"
+                onClick={() => toggleSort("latencyP50Ms")}
+                sort={sort}
+                sortKey="latencyP50Ms"
+              />
+              <SortableTh
+                align="right"
+                label="Input"
+                onClick={() => toggleSort("inputTokens")}
+                sort={sort}
+                sortKey="inputTokens"
+              />
+              <SortableTh
+                align="right"
+                label="Output"
+                onClick={() => toggleSort("outputTokens")}
+                sort={sort}
+                sortKey="outputTokens"
+              />
+              <SortableTh
+                align="right"
+                label="Cache"
+                onClick={() => toggleSort("cachedShare")}
+                sort={sort}
+                sortKey="cachedShare"
+              />
+              <SortableTh
+                align="right"
+                label="Cost"
+                onClick={() => toggleSort("costUsd")}
+                sort={sort}
+                sortKey="costUsd"
+              />
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-200">
+            {rowSummaries.map(({ row, bestResolve, resolveTitle, desktopMetrics }) => (
+              <tr className="transition-colors hover:bg-gray-100/50" key={row.harness}>
+                <td className="whitespace-nowrap py-2.5 pr-1.5 pl-0 text-gray-1000 lg:pr-3">
+                  <ScorecardHarnessLabel row={row} />
                 </td>
                 <td
-                  className={`whitespace-nowrap px-3 py-2.5 text-right font-mono ${
-                    bestResolve != null && row.resolveRate.estimate === bestResolve
-                      ? "font-semibold text-gray-1000"
-                      : "text-gray-900"
+                  className={`whitespace-nowrap px-1.5 py-2.5 text-right font-mono lg:px-3 ${
+                    bestResolve ? "font-semibold text-gray-1000" : "text-gray-900"
                   }`}
-                  title={`95% interval: ${formatPercent(row.resolveRate.low)}–${formatPercent(row.resolveRate.high)}`}
+                  title={resolveTitle}
                 >
                   {formatPercent(row.resolveRate.estimate)}{" "}
                   <span className="font-normal text-gray-900 text-xs">
                     {row.resolved}/{row.attempts}
                   </span>
                 </td>
-                <td
-                  className={`whitespace-nowrap px-3 py-2.5 text-right font-mono ${
-                    bestPassAny != null && passAny.rate === bestPassAny
-                      ? "font-semibold text-gray-1000"
-                      : "text-gray-900"
-                  }`}
-                  title={
-                    passAny.tasks != null
-                      ? `${passAny.tasks}/${taskDenominator} tasks passed at least once`
-                      : undefined
-                  }
-                >
-                  {formatPercent(passAny.rate)}
-                </td>
-                <td
-                  className={`whitespace-nowrap px-3 py-2.5 text-right font-mono ${
-                    bestPassAll != null && row.passAllRate === bestPassAll
-                      ? "font-semibold text-gray-1000"
-                      : "text-gray-900"
-                  }`}
-                  title={
-                    row.passAllTasks != null
-                      ? `${row.passAllTasks}/${taskDenominator} tasks passed all ${modelResults.attempts} attempts`
-                      : undefined
-                  }
-                >
-                  {formatPercent(row.passAllRate)}
-                </td>
-                <td
-                  className={`whitespace-nowrap px-3 py-2.5 text-right font-mono ${
-                    bestLatency != null && row.latencyP50Ms === bestLatency
-                      ? "font-semibold text-gray-1000"
-                      : "text-gray-900"
-                  }`}
-                  title={`p90: ${formatDurationMs(row.latencyP90Ms)}`}
-                >
-                  {formatDurationMs(row.latencyP50Ms)}
-                </td>
-                <td
-                  className={`whitespace-nowrap px-3 py-2.5 text-right font-mono ${
-                    bestInput != null && row.inputTokens === bestInput
-                      ? "font-semibold text-gray-1000"
-                      : "text-gray-900"
-                  }`}
-                >
-                  {formatTokens(row.inputTokens)}
-                </td>
-                <td
-                  className={`whitespace-nowrap px-3 py-2.5 text-right font-mono ${
-                    bestOutput != null && row.outputTokens === bestOutput
-                      ? "font-semibold text-gray-1000"
-                      : "text-gray-900"
-                  }`}
-                >
-                  {formatTokens(row.outputTokens)}
-                </td>
-                <td
-                  className={`whitespace-nowrap px-3 py-2.5 text-right font-mono ${
-                    bestCache != null && row.cachedShare === bestCache
-                      ? "font-semibold text-gray-1000"
-                      : "text-gray-900"
-                  }`}
-                >
-                  {formatPercent(row.cachedShare, 1)}
-                </td>
-                <td
-                  className={`whitespace-nowrap py-2.5 pr-0 pl-3 text-right font-mono ${
-                    row.costUsd != null && bestCostUsd != null && row.costUsd === bestCostUsd
-                      ? "font-semibold text-gray-1000"
-                      : "text-gray-900"
-                  }`}
-                  title={
-                    row.costPerResolvedUsd != null
-                      ? `${formatUsd(row.costPerResolvedUsd)} per resolved attempt`
-                      : undefined
-                  }
-                >
-                  {row.costUsd != null ? formatUsd(row.costUsd) : "—"}
-                </td>
+                {desktopMetrics.map((cell, index) => (
+                  <td
+                    className={`whitespace-nowrap py-2.5 text-right font-mono ${
+                      index === desktopMetrics.length - 1 ? "pr-0 pl-1.5 lg:pl-3" : "px-1.5 lg:px-3"
+                    } ${cell.isBest ? "font-semibold text-gray-1000" : "text-gray-900"}`}
+                    key={cell.label}
+                    title={cell.title}
+                  >
+                    {cell.value}
+                  </td>
+                ))}
               </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 };
 
@@ -881,7 +973,7 @@ const SortableTh = ({
   return (
     <th
       aria-sort={active ? sort.direction : "none"}
-      className={`whitespace-nowrap px-3 py-2.5 font-medium first:pl-0 last:pr-0 ${align === "right" ? "text-right" : "text-left"}`}
+      className={`whitespace-nowrap px-1.5 py-2.5 font-medium first:pl-0 last:pr-0 lg:px-3 ${align === "right" ? "text-right" : "text-left"}`}
       scope="col"
     >
       <button
@@ -905,6 +997,68 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
   const [taskMetric, setTaskMetric] = useState<TaskMetric>("resolved");
   const harnesses = rankedHarnesses(modelResults);
   const taskHref = taskUrlBuilder(modelResults.dataset);
+
+  const formattedRows = useMemo(
+    () =>
+      modelResults.taskMatrix.map((row) => {
+        const bestLatency = bestOf(
+          harnesses.map((h) => row.cells[h.harness]?.latencyMs),
+          "min",
+        );
+        const bestInput = bestOf(
+          harnesses.map((h) => row.cells[h.harness]?.inputTokens),
+          "min",
+        );
+
+        return {
+          task: row.task,
+          cells: harnesses.map((h) => {
+            const cell = row.cells[h.harness];
+            if (!cell) {
+              return { harness: h.harness, primary: "—", secondary: null, highlight: false };
+            }
+            if (taskMetric === "resolved") {
+              return {
+                harness: h.harness,
+                primary: `${cell.resolved}/${cell.attempts}`,
+                secondary: null,
+                highlight: cell.resolved === cell.attempts && cell.attempts > 0,
+              };
+            }
+            if (taskMetric === "latency") {
+              return {
+                harness: h.harness,
+                primary: formatDurationMs(cell.latencyMs),
+                secondary: null,
+                highlight: bestLatency != null && cell.latencyMs === bestLatency,
+              };
+            }
+            return {
+              harness: h.harness,
+              primary: `${formatTokens(cell.inputTokens)} in`,
+              secondary: `${formatTokens(cell.outputTokens)} out`,
+              highlight: bestInput != null && cell.inputTokens === bestInput,
+            };
+          }),
+        };
+      }),
+    [harnesses, modelResults.taskMatrix, taskMetric],
+  );
+
+  const renderTaskName = (task: string) =>
+    taskHref ? (
+      <a
+        className={`rounded-xs hover:underline ${FOCUS_RING}`}
+        href={taskHref(task)}
+        rel="noreferrer"
+        target="_blank"
+        title={task}
+      >
+        {task}
+      </a>
+    ) : (
+      task
+    );
 
   return (
     <div>
@@ -933,7 +1087,7 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
             ).map(([key, label]) => (
               <button
                 aria-pressed={taskMetric === key}
-                className={`border-b pb-1 transition-colors ${FOCUS_RING} ${
+                className={`border-b py-1.5 transition-colors ${FOCUS_RING} ${
                   taskMetric === key
                     ? "border-gray-1000 font-medium text-gray-1000"
                     : "border-transparent text-gray-900 hover:text-gray-1000"
@@ -949,7 +1103,65 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
         </div>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto md:hidden">
+        <div
+          aria-hidden="true"
+          className="grid gap-2 border-gray-1000/30 border-t border-b border-b-gray-400 py-2 font-mono text-gray-900 text-xs"
+          style={{
+            gridTemplateColumns: `repeat(${harnesses.length}, minmax(4rem, 1fr))`,
+          }}
+        >
+          {harnesses.map((h) => (
+            <span
+              className={`truncate ${
+                isReferenceHarness(h.harness) ? "font-semibold text-gray-1000" : "font-medium"
+              }`}
+              key={h.harness}
+            >
+              {h.harness}
+            </span>
+          ))}
+        </div>
+
+        <div className="divide-y divide-gray-200 border-gray-400 border-b">
+          {formattedRows.map((row) => (
+            <div className="py-2.5" key={row.task}>
+              <div className="break-words font-mono text-gray-1000 text-xs">
+                {renderTaskName(row.task)}
+              </div>
+              <div
+                className="mt-1.5 grid gap-2 font-mono text-xs tabular-nums"
+                style={{
+                  gridTemplateColumns: `repeat(${harnesses.length}, minmax(4rem, 1fr))`,
+                }}
+              >
+                {row.cells.map((cell) => (
+                  <span
+                    className={`${cell.secondary ? "flex flex-col leading-4 " : ""}${
+                      cell.highlight ? "font-semibold text-gray-1000" : "text-gray-900"
+                    }`}
+                    key={cell.harness}
+                  >
+                    <span className="sr-only">{cell.harness}: </span>
+                    {cell.secondary ? (
+                      <>
+                        <span>{cell.primary}</span>
+                        <span className="font-normal text-[11px] text-gray-900">
+                          {cell.secondary}
+                        </span>
+                      </>
+                    ) : (
+                      cell.primary
+                    )}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="hidden overflow-x-auto md:block">
         <table
           className={`w-full table-fixed border-collapse border-gray-400 border-b text-left text-sm tabular-nums ${
             taskMetric === "tokens" ? "min-w-[820px]" : "min-w-[640px]"
@@ -983,89 +1195,29 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-200">
-            {modelResults.taskMatrix.map((row) => {
-              const bestLatency = bestOf(
-                harnesses.map((h) => row.cells[h.harness]?.latencyMs),
-                "min",
-              );
-              const bestInput = bestOf(
-                harnesses.map((h) => row.cells[h.harness]?.inputTokens),
-                "min",
-              );
-
-              return (
-                <tr className="transition-colors hover:bg-gray-100/50" key={row.task}>
-                  <td className="truncate py-2 pr-3 pl-0 font-mono text-gray-1000 text-xs">
-                    {taskHref ? (
-                      <a
-                        className={`rounded-xs hover:underline ${FOCUS_RING}`}
-                        href={taskHref(row.task)}
-                        rel="noreferrer"
-                        target="_blank"
-                        title={row.task}
-                      >
-                        {row.task}
-                      </a>
-                    ) : (
-                      row.task
-                    )}
+            {formattedRows.map((row) => (
+              <tr className="transition-colors hover:bg-gray-100/50" key={row.task}>
+                <td className="truncate py-2 pr-3 pl-0 font-mono text-gray-1000 text-xs">
+                  {renderTaskName(row.task)}
+                </td>
+                {row.cells.map((cell) => (
+                  <td
+                    className={`whitespace-nowrap px-3 py-2 text-right font-mono text-xs last:pr-0 ${
+                      cell.highlight ? "font-semibold text-gray-1000" : "text-gray-900"
+                    }`}
+                    key={cell.harness}
+                  >
+                    {cell.primary}
+                    {cell.secondary ? (
+                      <>
+                        {" "}
+                        <span className="font-normal text-gray-900">/ {cell.secondary}</span>
+                      </>
+                    ) : null}
                   </td>
-                  {harnesses.map((h) => {
-                    const cell = row.cells[h.harness];
-                    if (!cell) {
-                      return (
-                        <td
-                          className="px-3 py-2 text-right font-mono text-gray-900 text-xs last:pr-0"
-                          key={h.harness}
-                        >
-                          —
-                        </td>
-                      );
-                    }
-                    if (taskMetric === "resolved") {
-                      const isFull = cell.resolved === cell.attempts && cell.attempts > 0;
-                      return (
-                        <td
-                          className={`whitespace-nowrap px-3 py-2 text-right font-mono text-xs last:pr-0 ${
-                            isFull ? "font-semibold text-gray-1000" : "text-gray-900"
-                          }`}
-                          key={h.harness}
-                        >
-                          {cell.resolved}/{cell.attempts}
-                        </td>
-                      );
-                    }
-                    if (taskMetric === "latency") {
-                      const isBest = bestLatency != null && cell.latencyMs === bestLatency;
-                      return (
-                        <td
-                          className={`whitespace-nowrap px-3 py-2 text-right font-mono text-xs last:pr-0 ${
-                            isBest ? "font-semibold text-gray-1000" : "text-gray-900"
-                          }`}
-                          key={h.harness}
-                        >
-                          {formatDurationMs(cell.latencyMs)}
-                        </td>
-                      );
-                    }
-                    const isBest = bestInput != null && cell.inputTokens === bestInput;
-                    return (
-                      <td
-                        className={`whitespace-nowrap px-3 py-2 text-right font-mono text-xs last:pr-0 ${
-                          isBest ? "font-semibold text-gray-1000" : "text-gray-900"
-                        }`}
-                        key={h.harness}
-                      >
-                        {formatTokens(cell.inputTokens)} in{" "}
-                        <span className="font-normal text-gray-900">
-                          / {formatTokens(cell.outputTokens)} out
-                        </span>
-                      </td>
-                    );
-                  })}
-                </tr>
-              );
-            })}
+                ))}
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
@@ -1083,7 +1235,7 @@ const OverheadProfileGrid = ({ modelResults }: { modelResults: EveModelResults }
   );
 
   return (
-    <div className="grid grid-cols-1 gap-x-8 gap-y-8 border-gray-300 border-t pt-5 md:grid-cols-2 lg:grid-cols-4">
+    <div className="grid grid-cols-1 gap-x-8 gap-y-6 border-gray-300 border-t pt-5 sm:gap-y-8 md:grid-cols-2 lg:grid-cols-4">
       {harnesses.map((entry) => {
         const isEve = isReferenceHarness(entry.harness);
         const overhead = entry.overhead;
