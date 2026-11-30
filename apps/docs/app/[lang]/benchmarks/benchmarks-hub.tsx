@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, ExternalLinkIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { MetricComparisonPlot } from "./metric-comparison";
@@ -8,7 +8,6 @@ import {
   formatDurationMs,
   formatMedianCount,
   formatPercent,
-  formatTierPosition,
   formatTokens,
   formatUsd,
   isReferenceHarness,
@@ -17,7 +16,7 @@ import {
   orderedModels,
   passAnyStats,
   rankedHarnesses,
-  tieredHarnesses,
+  taskUrlBuilder,
 } from "@/lib/evals/eve-format";
 import type { EveDatasetResults, EveHarnessScore, EveModelResults } from "@/lib/evals/eve-results";
 import type { BenchmarkRow } from "@/lib/evals/results";
@@ -307,14 +306,11 @@ export const BenchmarksHub = ({
                     <code className="whitespace-nowrap font-mono text-[11px]">
                       reasoning: {activeModel.reasoning ?? "high"}
                     </code>
-                    ). Each attempt gets a fresh Vercel Sandbox with a 20-minute limit; only
-                    verified passes count, and crashes or timeouts score 0.
+                    ). Each attempt runs in a Vercel Sandbox with a 20-minute time limit.
                   </p>
                   <p>
-                    Runs refresh weekly on Mondays at 06:00 UTC from{" "}
-                    <code className="font-mono text-[11px]">main</code> across OpenAI and Anthropic.
-                    Harnesses within a 95% paired confidence interval share a rank tier. Full tables
-                    are also published in Markdown at{" "}
+                    Runs refresh weekly on Mondays at 06:00 UTC. Full results are published in
+                    Markdown at{" "}
                     <a
                       className={`whitespace-nowrap rounded-xs font-mono text-[11px] text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
                       href="/benchmarks.md"
@@ -541,18 +537,22 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
       </div>
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span>Updated {formatLongDate(modelResults.generatedAt)}</span>
-        {runUrl ? (
-          <a
-            className={`inline-flex items-center gap-1 rounded-xs py-0.5 text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
-            href={runUrl}
-            rel="noreferrer"
-            target="_blank"
-          >
-            Actions run
-            <ExternalLinkIcon aria-hidden="true" className="size-3" />
-          </a>
-        ) : null}
+        <span>
+          Updated{" "}
+          {runUrl ? (
+            <a
+              className={`inline-block rounded-xs py-0.5 text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
+              href={runUrl}
+              rel="noreferrer"
+              target="_blank"
+              title="Open the GitHub Actions run"
+            >
+              {formatLongDate(modelResults.generatedAt)}
+            </a>
+          ) : (
+            formatLongDate(modelResults.generatedAt)
+          )}
+        </span>
       </div>
     </div>
   );
@@ -567,19 +567,12 @@ function defaultScorecardDirection(key: ScorecardSortKey): SortDirection {
     : "ascending";
 }
 
-const ScorecardHarnessLabel = ({
-  row,
-  tierInfo,
-}: {
-  row: EveHarnessScore;
-  tierInfo: { tier: number; tied: boolean } | undefined;
-}) => {
+const ScorecardHarnessLabel = ({ row }: { row: EveHarnessScore }) => {
   const isEve = isReferenceHarness(row.harness);
   const label = `${row.harness}${row.version ? `@${row.version}` : ""}`;
 
   return (
     <div className="flex min-w-0 items-center gap-2 font-mono">
-      <span className={`size-2 shrink-0 rounded-full ${isEve ? "bg-gray-1000" : "bg-gray-500"}`} />
       {row.runUrl ? (
         <a
           className={`truncate rounded-xs hover:underline ${
@@ -598,11 +591,6 @@ const ScorecardHarnessLabel = ({
           {label}
         </span>
       )}
-      {tierInfo ? (
-        <span className="shrink-0 text-[11px] text-gray-900">
-          {formatTierPosition(tierInfo.tier, tierInfo.tied)}
-        </span>
-      ) : null}
     </div>
   );
 };
@@ -666,17 +654,6 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
       return right.resolveRate.estimate - left.resolveRate.estimate;
     });
   }, [modelResults.harnesses, modelResults.taskMatrix, sort]);
-
-  const tierByHarness = useMemo(
-    () =>
-      new Map(
-        tieredHarnesses(modelResults).map((entry) => [
-          entry.score.harness,
-          { tier: entry.tier, tied: entry.tied },
-        ]),
-      ),
-    [modelResults],
-  );
 
   const taskDenominator = modelResults.taskMatrix.length || modelResults.tasks;
   const passAnyLabel = `pass@${modelResults.attempts}`;
@@ -785,7 +762,6 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
 
       return {
         row,
-        tierInfo: tierByHarness.get(row.harness),
         bestResolve: bestResolve != null && row.resolveRate.estimate === bestResolve,
         resolveTitle: `95% interval: ${formatPercent(row.resolveRate.low)}–${formatPercent(row.resolveRate.high)}`,
         mobileMetrics: [
@@ -808,7 +784,6 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
     passAnyLabel,
     rows,
     taskDenominator,
-    tierByHarness,
   ]);
 
   const sortOptions: ReadonlyArray<{ key: ScorecardSortKey; label: string }> = [
@@ -835,10 +810,10 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
         />
 
         <div className="divide-y divide-gray-200 border-gray-300 border-y">
-          {rowSummaries.map(({ row, tierInfo, bestResolve, mobileMetrics }) => (
+          {rowSummaries.map(({ row, bestResolve, mobileMetrics }) => (
             <div className="py-3.5" key={row.harness}>
               <div className="flex items-baseline justify-between gap-2 text-xs">
-                <ScorecardHarnessLabel row={row} tierInfo={tierInfo} />
+                <ScorecardHarnessLabel row={row} />
                 <span
                   className={`shrink-0 font-mono tabular-nums ${
                     bestResolve ? "font-semibold text-gray-1000" : "text-gray-900"
@@ -939,10 +914,10 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-200">
-            {rowSummaries.map(({ row, tierInfo, bestResolve, resolveTitle, desktopMetrics }) => (
+            {rowSummaries.map(({ row, bestResolve, resolveTitle, desktopMetrics }) => (
               <tr className="transition-colors hover:bg-gray-100/50" key={row.harness}>
                 <td className="whitespace-nowrap py-2.5 pr-1.5 pl-0 text-gray-1000 lg:pr-3">
-                  <ScorecardHarnessLabel row={row} tierInfo={tierInfo} />
+                  <ScorecardHarnessLabel row={row} />
                 </td>
                 <td
                   className={`whitespace-nowrap px-1.5 py-2.5 text-right font-mono lg:px-3 ${
@@ -1020,24 +995,12 @@ const SortableTh = ({
 
 const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults }) => {
   const [taskMetric, setTaskMetric] = useState<TaskMetric>("resolved");
-  const [showSplitOnly, setShowSplitOnly] = useState(false);
   const harnesses = rankedHarnesses(modelResults);
-  const splitRows = useMemo(
-    () =>
-      modelResults.taskMatrix.filter((row) => {
-        const rates = harnesses
-          .map((h) => row.cells[h.harness])
-          .filter((cell): cell is NonNullable<typeof cell> => cell != null && cell.attempts > 0)
-          .map((cell) => cell.resolved / cell.attempts);
-        return rates.length > 1 && Math.max(...rates) !== Math.min(...rates);
-      }),
-    [harnesses, modelResults.taskMatrix],
-  );
-  const visibleRows = showSplitOnly && splitRows.length > 0 ? splitRows : modelResults.taskMatrix;
+  const taskHref = taskUrlBuilder(modelResults.dataset);
 
   const formattedRows = useMemo(
     () =>
-      visibleRows.map((row) => {
+      modelResults.taskMatrix.map((row) => {
         const bestLatency = bestOf(
           harnesses.map((h) => row.cells[h.harness]?.latencyMs),
           "min",
@@ -1079,8 +1042,23 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
           }),
         };
       }),
-    [harnesses, taskMetric, visibleRows],
+    [harnesses, modelResults.taskMatrix, taskMetric],
   );
+
+  const renderTaskName = (task: string) =>
+    taskHref ? (
+      <a
+        className={`rounded-xs hover:underline ${FOCUS_RING}`}
+        href={taskHref(task)}
+        rel="noreferrer"
+        target="_blank"
+        title={task}
+      >
+        {task}
+      </a>
+    ) : (
+      task
+    );
 
   return (
     <div>
@@ -1090,10 +1068,7 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
             Task Breakdown
           </h2>
           <p className="mt-0.5 text-gray-900 text-xs">
-            {showSplitOnly && splitRows.length > 0
-              ? `${splitRows.length} split tasks`
-              : `${modelResults.taskMatrix.length} tasks`}{" "}
-            ·{" "}
+            {modelResults.taskMatrix.length} tasks ·{" "}
             {taskMetric === "resolved"
               ? `${modelResults.attempts} attempts each`
               : taskMetric === "latency"
@@ -1101,38 +1076,7 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
                 : "average per attempt"}
           </p>
         </div>
-        <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs sm:w-auto sm:justify-end sm:gap-x-5">
-          {splitRows.length > 0 && splitRows.length < modelResults.taskMatrix.length ? (
-            <div aria-label="Task filter" className="inline-flex items-center gap-3" role="group">
-              <button
-                aria-pressed={!showSplitOnly}
-                className={`border-b py-1.5 transition-colors ${FOCUS_RING} ${
-                  !showSplitOnly
-                    ? "border-gray-1000 font-medium text-gray-1000"
-                    : "border-transparent text-gray-900 hover:text-gray-1000"
-                }`}
-                onClick={() => setShowSplitOnly(false)}
-                type="button"
-              >
-                All ({modelResults.taskMatrix.length})
-              </button>
-              <button
-                aria-pressed={showSplitOnly}
-                className={`border-b py-1.5 transition-colors ${FOCUS_RING} ${
-                  showSplitOnly
-                    ? "border-gray-1000 font-medium text-gray-1000"
-                    : "border-transparent text-gray-900 hover:text-gray-1000"
-                }`}
-                onClick={() => setShowSplitOnly(true)}
-                type="button"
-              >
-                Split ({splitRows.length})
-              </button>
-            </div>
-          ) : null}
-          {splitRows.length > 0 && splitRows.length < modelResults.taskMatrix.length ? (
-            <span aria-hidden="true" className="hidden h-3.5 w-px bg-gray-300 sm:inline-block" />
-          ) : null}
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
           <div aria-label="Task metric" className="inline-flex items-center gap-3" role="group">
             {(
               [
@@ -1182,7 +1126,9 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
         <div className="divide-y divide-gray-200 border-gray-400 border-b">
           {formattedRows.map((row) => (
             <div className="py-2.5" key={row.task}>
-              <div className="break-words font-mono text-gray-1000 text-xs">{row.task}</div>
+              <div className="break-words font-mono text-gray-1000 text-xs">
+                {renderTaskName(row.task)}
+              </div>
               <div
                 className="mt-1.5 grid gap-2 font-mono text-xs tabular-nums"
                 style={{
@@ -1252,7 +1198,7 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
             {formattedRows.map((row) => (
               <tr className="transition-colors hover:bg-gray-100/50" key={row.task}>
                 <td className="truncate py-2 pr-3 pl-0 font-mono text-gray-1000 text-xs">
-                  {row.task}
+                  {renderTaskName(row.task)}
                 </td>
                 {row.cells.map((cell) => (
                   <td
@@ -1299,11 +1245,6 @@ const OverheadProfileGrid = ({ modelResults }: { modelResults: EveModelResults }
           <div className="flex flex-col" key={entry.harness}>
             <div className="flex items-baseline justify-between gap-2 border-gray-300 border-b pb-2">
               <span className="flex min-w-0 items-center gap-2 font-mono text-sm">
-                <span
-                  className={`size-2 shrink-0 rounded-full ${
-                    isEve ? "bg-gray-1000" : "bg-gray-500"
-                  }`}
-                />
                 <span
                   className={`truncate ${
                     isEve ? "font-semibold text-gray-1000" : "font-medium text-gray-900"
