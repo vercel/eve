@@ -1015,7 +1015,13 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[640px] border-collapse border-gray-400 border-b text-left text-sm tabular-nums">
+        <table className="w-full min-w-[640px] table-fixed border-collapse border-gray-400 border-b text-left text-sm tabular-nums">
+          <colgroup>
+            <col />
+            {harnesses.map((h) => (
+              <col className={taskMetric === "tokens" ? "w-40" : "w-28"} key={h.harness} />
+            ))}
+          </colgroup>
           <thead className="border-gray-1000/30 border-t border-b border-b-gray-400 text-gray-900 text-xs">
             <tr>
               <th className="py-2.5 pr-3 pl-0 font-medium" scope="col">
@@ -1031,14 +1037,7 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
                     key={h.harness}
                     scope="col"
                   >
-                    <span className="inline-flex items-center justify-end gap-1.5">
-                      <span
-                        className={`size-1.5 rounded-full ${
-                          isEve ? "bg-gray-1000" : "bg-gray-500"
-                        }`}
-                      />
-                      {h.harness}
-                    </span>
+                    {h.harness}
                   </th>
                 );
               })}
@@ -1057,7 +1056,9 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
 
               return (
                 <tr className="transition-colors hover:bg-gray-100/50" key={row.task}>
-                  <td className="py-2 pr-3 pl-0 font-mono text-gray-1000 text-xs">{row.task}</td>
+                  <td className="truncate py-2 pr-3 pl-0 font-mono text-gray-1000 text-xs">
+                    {row.task}
+                  </td>
                   {harnesses.map((h) => {
                     const cell = row.cells[h.harness];
                     if (!cell) {
