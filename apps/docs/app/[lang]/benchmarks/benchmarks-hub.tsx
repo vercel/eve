@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, ExternalLinkIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { MetricComparisonPlot } from "./metric-comparison";
@@ -17,6 +17,7 @@ import {
   orderedModels,
   passAnyStats,
   rankedHarnesses,
+  taskUrlBuilder,
   tieredHarnesses,
 } from "@/lib/evals/eve-format";
 import type { EveDatasetResults, EveHarnessScore, EveModelResults } from "@/lib/evals/eve-results";
@@ -307,14 +308,11 @@ export const BenchmarksHub = ({
                     <code className="font-mono text-[11px]">
                       reasoning: {activeModel.reasoning ?? "high"}
                     </code>
-                    ). Each attempt gets a fresh Vercel Sandbox with a 20-minute limit; only
-                    verified passes count, and crashes or timeouts score 0.
+                    ). Each attempt runs in a Vercel Sandbox with a 20-minute time limit.
                   </p>
                   <p>
-                    Runs refresh weekly on Mondays at 06:00 UTC from{" "}
-                    <code className="font-mono text-[11px]">main</code> across OpenAI and Anthropic.
-                    Harnesses within a 95% paired confidence interval share a rank tier. Full tables
-                    are also published in Markdown at{" "}
+                    Runs refresh weekly on Mondays at 06:00 UTC. Full results are published in
+                    Markdown at{" "}
                     <a
                       className={`rounded-xs font-mono text-[11px] text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
                       href="/benchmarks.md"
@@ -541,18 +539,22 @@ const SelectedModelMetaBar = ({ modelResults }: { modelResults: EveModelResults 
       </div>
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span>Updated {formatLongDate(modelResults.generatedAt)}</span>
-        {runUrl ? (
-          <a
-            className={`inline-flex items-center gap-1 rounded-xs text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
-            href={runUrl}
-            rel="noreferrer"
-            target="_blank"
-          >
-            Actions run
-            <ExternalLinkIcon aria-hidden="true" className="size-3" />
-          </a>
-        ) : null}
+        <span>
+          Updated{" "}
+          {runUrl ? (
+            <a
+              className={`rounded-xs text-gray-1000 underline decoration-gray-500 underline-offset-2 hover:decoration-gray-1000 ${FOCUS_RING}`}
+              href={runUrl}
+              rel="noreferrer"
+              target="_blank"
+              title="Open the GitHub Actions run"
+            >
+              {formatLongDate(modelResults.generatedAt)}
+            </a>
+          ) : (
+            formatLongDate(modelResults.generatedAt)
+          )}
+        </span>
       </div>
     </div>
   );
@@ -747,11 +749,6 @@ const HarnessScorecardTable = ({ modelResults }: { modelResults: EveModelResults
               <tr className="transition-colors hover:bg-gray-100/50" key={row.harness}>
                 <td className="whitespace-nowrap py-2.5 pr-3 pl-0 font-mono text-gray-1000">
                   <div className="flex items-center gap-2">
-                    <span
-                      className={`size-2 shrink-0 rounded-full ${
-                        isEve ? "bg-gray-1000" : "bg-gray-500"
-                      }`}
-                    />
                     {row.runUrl ? (
                       <a
                         className={`rounded-xs hover:underline ${
@@ -939,6 +936,7 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
     [harnesses, modelResults.taskMatrix],
   );
   const visibleRows = showSplitOnly && splitRows.length > 0 ? splitRows : modelResults.taskMatrix;
+  const taskHref = taskUrlBuilder(modelResults.dataset);
 
   return (
     <div>
@@ -982,6 +980,7 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
                     : "border-transparent text-gray-900 hover:text-gray-1000"
                 }`}
                 onClick={() => setShowSplitOnly(true)}
+                title="Only tasks where harnesses resolved at different rates"
                 type="button"
               >
                 Split ({splitRows.length})
@@ -1061,7 +1060,19 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
               return (
                 <tr className="transition-colors hover:bg-gray-100/50" key={row.task}>
                   <td className="truncate py-2 pr-3 pl-0 font-mono text-gray-1000 text-xs">
-                    {row.task}
+                    {taskHref ? (
+                      <a
+                        className={`rounded-xs hover:underline ${FOCUS_RING}`}
+                        href={taskHref(row.task)}
+                        rel="noreferrer"
+                        target="_blank"
+                        title={row.task}
+                      >
+                        {row.task}
+                      </a>
+                    ) : (
+                      row.task
+                    )}
                   </td>
                   {harnesses.map((h) => {
                     const cell = row.cells[h.harness];
@@ -1146,11 +1157,6 @@ const OverheadProfileGrid = ({ modelResults }: { modelResults: EveModelResults }
           <div className="flex flex-col" key={entry.harness}>
             <div className="flex items-baseline justify-between gap-2 border-gray-300 border-b pb-2">
               <span className="flex min-w-0 items-center gap-2 font-mono text-sm">
-                <span
-                  className={`size-2 shrink-0 rounded-full ${
-                    isEve ? "bg-gray-1000" : "bg-gray-500"
-                  }`}
-                />
                 <span
                   className={`truncate ${
                     isEve ? "font-semibold text-gray-1000" : "font-medium text-gray-900"
