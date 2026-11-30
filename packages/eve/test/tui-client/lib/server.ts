@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -12,6 +12,8 @@ const HEALTH_TIMEOUT_MS = 60_000;
 const FORCE_KILL_GRACE_MS = 2_000;
 const TERMINATE_GRACE_MS = 5_000;
 const BUILD_LOCK_POLL_MS = 250;
+const BUILD_LOCK_TIMEOUT_MS = 120_000;
+const BUILD_LOCK_EMPTY_GRACE_MS = 5_000;
 const PROC_ROOT = "/proc";
 
 const BUILD_STATE_DIR = process.env.EVE_TUI_BUILD_STATE_DIR;
@@ -160,10 +162,13 @@ async function claimBuild(appName: string): Promise<boolean> {
   if (BUILD_STATE_DIR === undefined) return true;
 
   await mkdir(BUILD_STATE_DIR, { recursive: true });
-  for (;;) {
+  const lockPath = buildLockPath(appName);
+  const deadline = Date.now() + BUILD_LOCK_TIMEOUT_MS;
+
+  while (Date.now() < deadline) {
     if (await exists(join(BUILD_STATE_DIR, appName))) return false;
     try {
-      await mkdir(buildLockPath(appName));
+      await writeFile(lockPath, String(process.pid), { flag: "wx" });
       if (await exists(join(BUILD_STATE_DIR, appName))) {
         await releaseBuild(appName);
         return false;
@@ -172,7 +177,56 @@ async function claimBuild(appName: string): Promise<boolean> {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
+
+    if (await reclaimStaleBuildLock(lockPath)) continue;
     await sleep(BUILD_LOCK_POLL_MS);
+  }
+
+  const ownerPid = await readBuildLockPid(lockPath);
+  const owner = ownerPid === undefined ? "an unknown process" : `pid ${ownerPid}`;
+  throw new Error(
+    `Timed out after ${BUILD_LOCK_TIMEOUT_MS / 1000}s waiting for "${appName}" build lock held by ${owner}.`,
+  );
+}
+
+async function reclaimStaleBuildLock(lockPath: string): Promise<boolean> {
+  const ownerPid = await readBuildLockPid(lockPath);
+  if (ownerPid !== undefined) {
+    if (isPidAlive(ownerPid)) return false;
+    await rm(lockPath, { force: true, recursive: true });
+    return true;
+  }
+
+  try {
+    const info = await stat(lockPath);
+    if (Date.now() - info.mtimeMs >= BUILD_LOCK_EMPTY_GRACE_MS) {
+      await rm(lockPath, { force: true, recursive: true });
+      return true;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+  }
+
+  return false;
+}
+
+async function readBuildLockPid(lockPath: string): Promise<number | undefined> {
+  try {
+    const content = (await readFile(lockPath, "utf8")).trim();
+    if (!/^\d+$/u.test(content)) return undefined;
+    const pid = Number(content);
+    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

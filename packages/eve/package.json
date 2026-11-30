@@ -604,6 +604,12 @@
       "import": "./dist/src/internal/git.js",
       "default": "./dist/src/internal/git.js"
     },
+    "./internal/tools/bash": {
+      "eve-source": "./src/internal/tools/bash.ts",
+      "types": "./dist/src/internal/tools/bash.d.ts",
+      "import": "./dist/src/internal/tools/bash.js",
+      "default": "./dist/src/internal/tools/bash.js"
+    },
     "./tools/agent_router": {
       "types": "./dist/src/public/tools/agent-router.d.ts",
       "import": "./dist/src/public/tools/agent-router.js",
