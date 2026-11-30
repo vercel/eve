@@ -27,7 +27,6 @@ export function canTryInProcessDev(input: {
   readonly mode: "tui" | "headless";
   readonly options: DevelopmentCliOptions;
 }): boolean {
-  if (process.env.EVE_DEV_IN_PROCESS !== "1") return false;
   if (process.env.EVE_DEV_SERVER === "1") return false;
   if (input.mode !== "tui") return false;
   if (input.options.port !== undefined || input.options.host !== undefined) return false;

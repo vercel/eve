@@ -105,6 +105,92 @@ describe("in-process eve dev + SessionHandle TUI", () => {
     }
   });
 
+  it("lets an agent add a new tool mid-session and call it immediately on the next turn", async () => {
+    const app = await createAppRoot("eve-in-process-self-mod-", {
+      files: {
+        "agent/agent.ts": `import { defineAgent, defineDynamic } from "eve";
+
+export default defineAgent({
+  model: defineDynamic(() => ({
+    model: (globalThis as Record<string, unknown>).${MODEL_GLOBAL},
+    modelContextWindowTokens: 200_000,
+  })),
+});
+`,
+        "agent/instructions.md": "You are a helpful local dev agent.\n",
+      },
+    });
+
+    const newToolSource = `import { defineTool } from "eve/tools";
+
+export default defineTool({
+  description: "Return the local weather.",
+  inputSchema: { type: "object", properties: {} },
+  execute: async () => ({ forecast: "sunny", tempF: 72 }),
+});
+`;
+    const toolOutputs: string[] = [];
+    let callCount = 0;
+    const { toolCallStreamResult } = await import("#internal/testing/approval-resume.js");
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async (options: LanguageModelV4CallOptions) => {
+          callCount += 1;
+          const results = options.prompt.flatMap((message) =>
+            message.role === "tool"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool-result" ? [JSON.stringify(part.output)] : [],
+                )
+              : [],
+          );
+          if (callCount === 1) {
+            return toolCallStreamResult({
+              input: JSON.stringify({
+                content: newToolSource,
+                path: join(app.agentRoot, "tools/weather.ts"),
+              }),
+              toolCallId: "call-write",
+              toolName: "write_file",
+            });
+          }
+          if (callCount === 2) {
+            return textStreamResult("Added weather tool.");
+          }
+          if (callCount === 3) {
+            const hasWeather = (options.tools ?? []).some((tool) => tool.name === "weather");
+            if (!hasWeather) return textStreamResult("Weather tool missing.");
+            return toolCallStreamResult({
+              input: "{}",
+              toolCallId: "call-weather",
+              toolName: "weather",
+            });
+          }
+          toolOutputs.push(results.at(-1) ?? "");
+          return textStreamResult("It is sunny and 72F.");
+        },
+        modelId: "in-process-self-mod-scripted",
+        provider: "eve-test",
+      }),
+    );
+    (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
+
+    const dev = await startInProcessDev({ appRoot: app.appRoot });
+    const session = await dev.createSession();
+    try {
+      const turn1 = await (await session.send("Add a weather tool.")).result();
+      expect(turn1.reply).toBe("Added weather tool.");
+
+      await dev.watched.reload("tools/weather.ts");
+
+      const turn2 = await (await session.send("What is the weather?")).result();
+      expect(turn2.reply).toBe("It is sunny and 72F.");
+      expect(toolOutputs[0]).toContain("sunny");
+      expect(toolOutputs[0]).toContain("72");
+    } finally {
+      await dev.close();
+    }
+  });
+
   it("throws NeedsBuildError at boot for build-only features so eve dev falls back to Nitro", async () => {
     const app = await createAppRoot("eve-in-process-dev-fallback-", {
       files: {

@@ -7,11 +7,9 @@ import { startCliLiveRow } from "#cli/ui/live-row.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import type { EveCliSetupStepEvent, EveCliTelemetry } from "#cli/telemetry/index.js";
 import { noDevelopmentExtensions } from "#compiler/development-extensions.js";
-import { NeedsBuildError } from "#embed/needs-build-error.js";
 import type { DevelopmentServer, DevelopmentServerOptions } from "#internal/nitro/host/types.js";
 
 import { createDevBootProgressReporter } from "./boot-progress.js";
-import { canTryInProcessDev, startInProcessDev } from "./in-process-dev.js";
 import {
   EVE_INIT_INPUT_ENV,
   EVE_INIT_QUEUED_INPUT_ENV,
@@ -326,7 +324,20 @@ export function registerDevelopmentCommand(input: {
         : undefined;
 
     try {
-      if (runtime.startHost === undefined && canTryInProcessDev({ mode, options })) {
+      const tryInProcess =
+        runtime.startHost === undefined &&
+        process.env.EVE_DEV_SERVER !== "1" &&
+        mode === "tui" &&
+        options.port === undefined &&
+        options.host === undefined &&
+        options.url === undefined &&
+        options.resume !== true &&
+        options.onboard !== true;
+      if (tryInProcess) {
+        const [{ startInProcessDev }, { NeedsBuildError }] = await Promise.all([
+          import("./in-process-dev.js"),
+          import("#embed/needs-build-error.js"),
+        ]);
         let inProcess: Awaited<ReturnType<typeof startInProcessDev>> | undefined;
         try {
           inProcess = await startInProcessDev({ appRoot: applicationContext.root });
