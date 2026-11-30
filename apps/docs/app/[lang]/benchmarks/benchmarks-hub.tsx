@@ -1015,7 +1015,11 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[640px] table-fixed border-collapse border-gray-400 border-b text-left text-sm tabular-nums">
+        <table
+          className={`w-full table-fixed border-collapse border-gray-400 border-b text-left text-sm tabular-nums ${
+            taskMetric === "tokens" ? "min-w-[820px]" : "min-w-[640px]"
+          }`}
+        >
           <colgroup>
             <col />
             {harnesses.map((h) => (
