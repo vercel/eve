@@ -514,24 +514,18 @@ async function peekFirstLine(
 }> {
   const reader = stream.getReader();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let canceled = false;
   const read = reader.read();
   read.catch(() => {});
   let onAbort: (() => void) | undefined;
   const guard = new Promise<never>((_, reject) => {
-    const abortWith = (error: Error) => {
-      canceled = true;
-      void reader.cancel().catch(() => {});
-      reject(error);
-    };
     if (signal?.aborted) {
-      abortWith(new Error("Session stream read was aborted."));
+      reject(new Error("Session stream read was aborted."));
       return;
     }
-    onAbort = () => abortWith(new Error("Session stream read was aborted."));
+    onAbort = () => reject(new Error("Session stream read was aborted."));
     signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(
-      () => abortWith(new Error("Timed out reading the session's first line.")),
+      () => reject(new Error("Timed out reading the session's first line.")),
       SESSION_VERSION_CHECK_TIMEOUT_MS,
     );
   });
@@ -539,7 +533,7 @@ async function peekFirstLine(
     const result = await Promise.race([read, guard]);
     return { done: result.done, reader, value: result.value };
   } catch (error) {
-    if (!canceled) void reader.cancel().catch(() => {});
+    void reader.cancel().catch(() => {});
     throw error;
   } finally {
     clearTimeout(timer);

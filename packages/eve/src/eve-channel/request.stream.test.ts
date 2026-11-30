@@ -671,4 +671,26 @@ describe("createSessionStreamResponse", () => {
       process.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("returns 503 and cancels the reader when peeking line 0 on a bounded read times out", async () => {
+    vi.useFakeTimers();
+    let canceled = false;
+    const { session } = sessionOf([line("a")]);
+    const stalled: Session = {
+      ...session,
+      getLineStream: async () =>
+        new ReadableStream<unknown>({
+          cancel() {
+            canceled = true;
+          },
+        }),
+    };
+    const response = createSessionStreamResponse(
+      new Request(`https://eve.test/eve/v1/session/${stalled.id}/stream?follow=false`),
+      stalled,
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await response).status).toBe(503);
+    expect(canceled).toBe(true);
+  });
 });
