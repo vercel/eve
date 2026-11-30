@@ -65,8 +65,13 @@ jobs:
       - name: Run integration tests
         run: pnpm test:integration
 
-  test-scenario:
+  test-scenario-shard:
+    name: test-scenario (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
 
     steps:
       - name: Checkout code
@@ -111,8 +116,30 @@ jobs:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
           key: ${{ steps.verdict-cache.outputs.cache-primary-key }}
 
+      # eve's scenarios split by file across both shards. The other packages'
+      # scenarios are short, so they run in the first shard.
       - name: Run scenario tests
-        run: pnpm test:scenario
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          pnpm exec turbo run test:scenario --filter=eve -- --shard="$SHARD"
+          if [ "$SHARD" = "1/2" ]; then
+            pnpm exec turbo run test:scenario --filter='!eve'
+          fi
+
+  test-scenario:
+    runs-on: ubuntu-latest
+    needs: [test-scenario-shard]
+    if: always()
+    steps:
+      - name: Require both halves
+        env:
+          RESULT: ${{ needs.test-scenario-shard.result }}
+        run: |
+          if [ "$RESULT" != "success" ]; then
+            echo "Scenario shards: $RESULT"
+            exit 1
+          fi
 
   # The desktop job installs apt packages and pulls agent-desktop from npm, so it
   # runs only when its package changes. It skips at the job level instead of
