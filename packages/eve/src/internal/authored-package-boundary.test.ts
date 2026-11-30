@@ -53,7 +53,7 @@ describe("createGenerationPackageBoundaryPlugin", () => {
     }
   });
 
-  it("resolves package-private imports from the importing dependency", async () => {
+  it("externalizes framework package-private # imports so generation bundles do not inline eve runtime copies", async () => {
     const plugin = createGenerationPackageBoundaryPlugin({
       externalDependencies: [],
       packageRoot: join(PACKAGE_ROOT, "test/consumer-app"),
@@ -70,7 +70,8 @@ describe("createGenerationPackageBoundaryPlugin", () => {
         join(PACKAGE_ROOT, "dist/src/self-modification/extension/subagents/modify/agent.js"),
       ),
     ).resolves.toEqual({
-      id: join(PACKAGE_ROOT, "dist/src/shared/git.js"),
+      external: true,
+      id: normalizeEsmImportSpecifier(join(PACKAGE_ROOT, "dist/src/shared/git.js")),
     });
   });
 

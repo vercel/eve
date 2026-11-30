@@ -58,7 +58,6 @@ export function createGenerationPackageBoundaryPlugin(input: {
 
       if (input.extensionSpecifiers?.has(source)) return undefined;
       if (isFrameworkRuntimeImport(source, importer)) {
-        if (input.extensionSpecifiers?.has(source)) return undefined;
         return {
           external: true,
           id: toExternalModuleId(resolveFrameworkRuntimeImport(source), options.kind),
@@ -68,7 +67,15 @@ export function createGenerationPackageBoundaryPlugin(input: {
       if (source.startsWith("#")) {
         const resolvedPackageImport = resolvePackageImport(source, importer, input.packageRoot);
         if (resolvedPackageImport !== undefined) {
-          return { id: resolvedPackageImport };
+          return isFrameworkPackagePath(resolvedPackageImport)
+            ? {
+                external: true,
+                id: toExternalModuleId(
+                  normalizeEsmImportSpecifier(resolvedPackageImport),
+                  options.kind,
+                ),
+              }
+            : { id: resolvedPackageImport };
         }
       }
 

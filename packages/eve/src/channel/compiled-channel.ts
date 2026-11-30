@@ -16,15 +16,7 @@ import type {
 export const CHANNEL_SENTINEL = "eve:channel" as const;
 const CHANNEL_BUILD_METADATA = Symbol.for("eve.channel.buildMetadata");
 const CHANNEL_INSTRUMENTATION_KIND = Symbol.for("eve.channel.instrumentationKind");
-const CHANNEL_INSTRUMENTATION_KINDS = Symbol.for("eve.channel.instrumentationKinds");
-
-type ChannelInstrumentationKindGlobal = typeof globalThis & {
-  [CHANNEL_INSTRUMENTATION_KINDS]?: Map<string, string>;
-};
-
-const channelInstrumentationKindGlobal = globalThis as ChannelInstrumentationKindGlobal;
-channelInstrumentationKindGlobal[CHANNEL_INSTRUMENTATION_KINDS] ??= new Map();
-const channelInstrumentationKinds = channelInstrumentationKindGlobal[CHANNEL_INSTRUMENTATION_KINDS];
+const channelInstrumentationKinds = new Map<string, string>();
 
 interface ChannelBuildMetadata {
   readonly externalCredentials?: unknown;

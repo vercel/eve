@@ -73,7 +73,6 @@ export default defineConfig({
     server: {
       deps: {
         inline: [/@beeper\/chat-adapter-matrix/u],
-        external: [/\.workflow-vitest[\\/]/],
       },
     },
     testTimeout: 30_000,
