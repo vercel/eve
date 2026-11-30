@@ -41,8 +41,9 @@ export async function loadInvokeToolRuntime(input: {
   readonly callbackBaseUrl: string;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
 }): Promise<LoadedInvokeToolRuntime> {
-  const { compiledArtifactsSource } = input;
-  await materializeCompiledArtifactsSource(compiledArtifactsSource);
+  const compiledArtifactsSource = await materializeCompiledArtifactsSource(
+    input.compiledArtifactsSource,
+  );
   const [bundle, manifest] = await Promise.all([
     getCompiledRuntimeAgentBundle({ compiledArtifactsSource }),
     loadCompiledManifest({ compiledArtifactsSource }),
