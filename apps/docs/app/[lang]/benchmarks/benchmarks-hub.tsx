@@ -255,11 +255,6 @@ export const BenchmarksHub = ({
                   </p>
                 </div>
                 <HarnessScorecardTable modelResults={activeModel} />
-                <p className="mt-2.5 text-gray-900 text-xs leading-5">
-                  <code className="font-mono text-[11px]">pi</code> and{" "}
-                  <code className="font-mono text-[11px]">fx</code> don&apos;t report billed cost.
-                  Hover cells for 95% intervals, p90 latency, and cost per resolved task.
-                </p>
               </section>
 
               {activeModel.taskMatrix.length > 0 ? (
