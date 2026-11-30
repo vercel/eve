@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/2, 2/2]
+        shard: [1/2, 2/2, packages]
 
     steps:
       - name: Checkout code
@@ -77,16 +77,17 @@ jobs:
           key: vitest-results-${{ runner.os }}-integration-${{ strategy.job-index }}-${{ github.sha }}
           restore-keys: vitest-results-${{ runner.os }}-integration-${{ strategy.job-index }}-
 
-      # eve's integration suite splits by file across both shards. The other
-      # packages' integration suites are short, so they run in the first shard.
+      # eve's integration suite splits by file across 1/2 and 2/2; the other
+      # workspace packages run concurrently in the `packages` shard.
       - name: Run integration tests
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          pnpm exec turbo run test:integration --filter=eve -- --shard="$SHARD"
-          if [ "$SHARD" = "1/2" ]; then
+          if [ "$SHARD" = "packages" ]; then
             pnpm exec turbo run test:integration --filter='!eve'
+          else
+            pnpm exec turbo run test:integration --filter=eve -- --shard="$SHARD"
           fi
 
       - name: Save test file timings
@@ -147,7 +148,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/3, 2/3, 3/3]
+        shard: [1/3, 2/3, 3/3, packages]
 
     steps:
       - name: Checkout code
@@ -204,15 +205,16 @@ jobs:
           key: vitest-results-${{ runner.os }}-scenario-${{ strategy.job-index }}-${{ github.sha }}
           restore-keys: vitest-results-${{ runner.os }}-scenario-${{ strategy.job-index }}-
 
-      # eve's scenarios split by file across shards. The other packages'
-      # scenarios are short, so they run in the first shard.
+      # eve's scenarios split by file across 1/3..3/3; the other workspace
+      # packages run concurrently in the `packages` shard.
       - name: Run scenario tests
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          pnpm exec turbo run test:scenario --filter=eve -- --shard="$SHARD"
-          if [ "$SHARD" = "1/3" ]; then
+          if [ "$SHARD" = "packages" ]; then
             pnpm exec turbo run test:scenario --filter='!eve'
+          else
+            pnpm exec turbo run test:scenario --filter=eve -- --shard="$SHARD"
           fi
 
       - name: Save test file timings
