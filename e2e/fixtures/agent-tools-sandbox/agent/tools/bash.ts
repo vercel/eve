@@ -1,6 +1,6 @@
 import { defineTool } from "eve/tools";
 import { never } from "eve/tools/approval";
-import { createBashTool } from "eve/tools/bash";
+import { createBashTool } from "eve/internal/tools/bash";
 
 /**
  * Bash tool exposed to the model for sandbox preparation smoke

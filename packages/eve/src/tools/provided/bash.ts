@@ -45,13 +45,7 @@ export type BashToolOutput =
       truncated: boolean;
     };
 
-/** Configuration accepted by {@link createBashTool}. */
 export interface BashToolOptions {
-  /**
-   * Seconds to wait before promoting a command without an explicit `timeout`
-   * (or with `timeout > 120`) to a background task. Clamped to `[1, 120]`;
-   * defaults to `120`.
-   */
   readonly yieldSeconds?: number;
 }
 
@@ -103,12 +97,6 @@ export const BASH_OUTPUT_SCHEMA = defineJsonSchema<BashToolOutput>({
   ],
 });
 
-/**
- * Creates the framework-provided `bash` tool with custom options.
- *
- * Most agents use the default {@link bash} export directly; pass
- * `yieldSeconds` to promote long-running commands to background tasks sooner.
- */
 export function createBashTool(
   options: BashToolOptions = {},
 ): ToolDefinition<BashToolInput, BashToolOutput> {
