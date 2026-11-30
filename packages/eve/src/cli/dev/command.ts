@@ -7,9 +7,11 @@ import { startCliLiveRow } from "#cli/ui/live-row.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import type { EveCliSetupStepEvent, EveCliTelemetry } from "#cli/telemetry/index.js";
 import { noDevelopmentExtensions } from "#compiler/development-extensions.js";
+import { NeedsBuildError } from "#embed/needs-build-error.js";
 import type { DevelopmentServer, DevelopmentServerOptions } from "#internal/nitro/host/types.js";
 
 import { createDevBootProgressReporter } from "./boot-progress.js";
+import { canTryInProcessDev, startInProcessDev } from "./in-process-dev.js";
 import {
   EVE_INIT_INPUT_ENV,
   EVE_INIT_QUEUED_INPUT_ENV,
@@ -324,6 +326,43 @@ export function registerDevelopmentCommand(input: {
         : undefined;
 
     try {
+      if (runtime.startHost === undefined && canTryInProcessDev({ mode, options })) {
+        let inProcess: Awaited<ReturnType<typeof startInProcessDev>> | undefined;
+        try {
+          inProcess = await startInProcessDev({ appRoot: applicationContext.root });
+        } catch (error) {
+          if (!(error instanceof NeedsBuildError)) throw error;
+        }
+        if (inProcess !== undefined) {
+          try {
+            const startup = await tuiStartupPromise;
+            tuiStartup = startup;
+            if (lifecycle.signal.aborted) {
+              await tuiStartup?.shutdown();
+              return;
+            }
+            const runTui =
+              runtime.runDevelopmentTui ?? (await import("#cli/dev/tui/tui.js")).runDevelopmentTui;
+            await runTui({
+              ...resolveTuiDisplayOptions(options),
+              createSession: inProcess.createSession,
+              initialInput: options.input,
+              lifecycle,
+              onBootProgress,
+              startup,
+              target: {
+                kind: "local",
+                serverUrl: "",
+                workspaceRoot: applicationContext.root,
+              },
+            });
+            return;
+          } finally {
+            await inProcess.close();
+          }
+        }
+      }
+
       const startHost = runtime.startHost ?? (await loadStartHost());
       server = startHost(applicationContext.root, {
         ...(options.defaultExtensions === false

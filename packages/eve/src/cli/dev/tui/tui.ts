@@ -16,6 +16,7 @@ import {
 import { isVercelAuthChallenge } from "#services/dev-client/vercel-auth-error.js";
 import { resolveVercelDeployment } from "#setup/vercel-deployment.js";
 import { toErrorMessage } from "#shared/errors.js";
+import type { SessionHandle } from "#shared/session.js";
 
 import { createPromptCommandHandler } from "./prompt-command-handler.js";
 import { promptCommandsFor } from "./prompt-commands.js";
@@ -32,6 +33,7 @@ export type { DevelopmentTuiTarget } from "./target.js";
 
 export interface RunDevelopmentTuiInput extends TuiDisplayOptions {
   readonly target: DevelopmentTuiTarget;
+  readonly createSession?: () => Promise<SessionHandle>;
   readonly headers?: Readonly<Record<string, string>>;
   readonly initialInput?: string;
   readonly onboard?: boolean;
@@ -87,6 +89,7 @@ function withTuiUserAgent(
 export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<void> {
   const {
     target,
+    createSession,
     headers,
     initialInput,
     onboard,
@@ -103,35 +106,42 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   const { serverUrl } = target;
   const headerOptions = { headers: withTuiUserAgent(headers) };
 
-  const client = new Client(
-    prepared.kind === "local"
-      ? resolveLocalDevelopmentClientOptions({
-          ...headerOptions,
-          interactiveClient: true,
-          serverUrl,
-          token: () => resolveLinkedDevelopmentOidcToken(prepared.target.workspaceRoot),
-        })
-      : resolveRemoteDevelopmentClientOptions({
-          ...headerOptions,
-          serverUrl,
-          credentials: prepared.remote.credentials,
-        }),
-  );
+  const client =
+    createSession !== undefined
+      ? undefined
+      : new Client(
+          prepared.kind === "local"
+            ? resolveLocalDevelopmentClientOptions({
+                ...headerOptions,
+                interactiveClient: true,
+                serverUrl,
+                token: () => resolveLinkedDevelopmentOidcToken(prepared.target.workspaceRoot),
+              })
+            : resolveRemoteDevelopmentClientOptions({
+                ...headerOptions,
+                serverUrl,
+                credentials: prepared.remote.credentials,
+              }),
+        );
 
   const options: EveTUIRunnerOptions = {
     ...display,
-    client,
-    serverUrl,
     promptCommandHandler: createPromptCommandHandler({ target }),
     availablePromptCommands: promptCommandsFor(target.kind),
-    ...(target.kind === "local"
-      ? { argumentSuggestions: inlineArgumentSuggestions(target.workspaceRoot) }
-      : {}),
     formatTransportError: (error) =>
       isVercelAuthChallenge(error)
         ? formatRemoteAuthChallengeMessage(serverUrl)
         : toErrorMessage(error),
   };
+  if (createSession !== undefined) {
+    options.createSession = createSession;
+  } else {
+    options.client = client;
+    options.serverUrl = serverUrl;
+  }
+  if (target.kind === "local") {
+    options.argumentSuggestions = inlineArgumentSuggestions(target.workspaceRoot);
+  }
   if (prepared.kind === "local") {
     options.appRoot = prepared.target.workspaceRoot;
     options.probeMcpConnection = probeMcpConnection;

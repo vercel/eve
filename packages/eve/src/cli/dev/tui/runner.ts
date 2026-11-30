@@ -11,7 +11,13 @@ import type { Interaction } from "#protocol/session-projection/reader.js";
 import type { Delivery } from "#shared/delivery.js";
 import { optionStyle } from "#channel/interaction-prompts.js";
 import { type ConversationState } from "#client/conversation-state.js";
-import { attachSessionStore, detachSessionStore, SessionStore } from "#client/session-store.js";
+import {
+  attachSessionStore,
+  createSessionHandleStore,
+  detachSessionStore,
+  SessionStore,
+} from "#client/session-store.js";
+import type { SessionHandle } from "#shared/session.js";
 import { isAbortError } from "#client/session-store-helpers.js";
 import { formatStrandedSessionNotice } from "./stranded-session.js";
 import { isTerminalToolCallPart } from "./terminal-tool-part.js";
@@ -242,7 +248,9 @@ type TuiStartup = {
 
 export type EveTUIRunnerOptions = TuiDisplayOptions & {
   probeMcpConnection?: McpConnectionProbe;
-  client: Client;
+  client?: Client;
+  session?: SessionHandle;
+  createSession?: () => Promise<SessionHandle>;
   renderer?: AgentTUIRenderer;
   screen?: TerminalOutput;
   userInput?: TerminalInput;
@@ -288,7 +296,7 @@ function hasOpenTurn(snapshot: SessionStore["snapshot"]): boolean {
 }
 
 export class EveTUIRunner {
-  readonly #client: Client;
+  readonly #client?: Client;
   readonly #store: SessionStore;
   readonly #renderer: AgentTUIRenderer;
   readonly #diagnostics?: DevDiagnostics;
@@ -344,10 +352,17 @@ export class EveTUIRunner {
     if (options.lifecycle !== undefined) this.#lifecycle = options.lifecycle;
     if (options.diagnostics !== undefined) this.#diagnostics = options.diagnostics;
     this.#renderer = createRenderer(options);
-    this.#store = new SessionStore({
-      client: options.client,
-      followAgents: true,
-    });
+    this.#store =
+      options.session !== undefined || options.createSession !== undefined
+        ? createSessionHandleStore({
+            createSession: options.createSession,
+            followAgents: true,
+            session: options.session,
+          })
+        : new SessionStore({
+            client: options.client,
+            followAgents: true,
+          });
     this.#store.setCallbacks({
       onEvent: (event) => this.#recordDiagnostics(event),
       onSessionChange: (session) => {
@@ -385,7 +400,7 @@ export class EveTUIRunner {
       this.#promptCommandHandler = options.promptCommandHandler;
     }
     this.#availablePromptCommands = options.availablePromptCommands ?? PROMPT_COMMANDS;
-    if (options.remote !== undefined) {
+    if (options.remote !== undefined && this.#client !== undefined) {
       this.#remoteAuthFlow = options.remote.runAuthFlow;
       this.#remoteConnection = createRemoteConnectionController({
         client: this.#client,
