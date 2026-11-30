@@ -922,20 +922,7 @@ const SortableTh = ({
 
 const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults }) => {
   const [taskMetric, setTaskMetric] = useState<TaskMetric>("resolved");
-  const [showSplitOnly, setShowSplitOnly] = useState(false);
   const harnesses = rankedHarnesses(modelResults);
-  const splitRows = useMemo(
-    () =>
-      modelResults.taskMatrix.filter((row) => {
-        const rates = harnesses
-          .map((h) => row.cells[h.harness])
-          .filter((cell): cell is NonNullable<typeof cell> => cell != null && cell.attempts > 0)
-          .map((cell) => cell.resolved / cell.attempts);
-        return rates.length > 1 && Math.max(...rates) !== Math.min(...rates);
-      }),
-    [harnesses, modelResults.taskMatrix],
-  );
-  const visibleRows = showSplitOnly && splitRows.length > 0 ? splitRows : modelResults.taskMatrix;
   const taskHref = taskUrlBuilder(modelResults.dataset);
 
   return (
@@ -946,10 +933,7 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
             Task Breakdown
           </h2>
           <p className="mt-0.5 text-gray-900 text-xs">
-            {showSplitOnly && splitRows.length > 0
-              ? `${splitRows.length} split tasks`
-              : `${modelResults.taskMatrix.length} tasks`}{" "}
-            ·{" "}
+            {modelResults.taskMatrix.length} tasks ·{" "}
             {taskMetric === "resolved"
               ? `${modelResults.attempts} attempts each`
               : taskMetric === "latency"
@@ -958,35 +942,6 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
-          {splitRows.length > 0 && splitRows.length < modelResults.taskMatrix.length ? (
-            <div aria-label="Task filter" className="inline-flex items-center gap-3" role="group">
-              <button
-                aria-pressed={!showSplitOnly}
-                className={`border-b pb-1 transition-colors ${FOCUS_RING} ${
-                  !showSplitOnly
-                    ? "border-gray-1000 font-medium text-gray-1000"
-                    : "border-transparent text-gray-900 hover:text-gray-1000"
-                }`}
-                onClick={() => setShowSplitOnly(false)}
-                type="button"
-              >
-                All ({modelResults.taskMatrix.length})
-              </button>
-              <button
-                aria-pressed={showSplitOnly}
-                className={`border-b pb-1 transition-colors ${FOCUS_RING} ${
-                  showSplitOnly
-                    ? "border-gray-1000 font-medium text-gray-1000"
-                    : "border-transparent text-gray-900 hover:text-gray-1000"
-                }`}
-                onClick={() => setShowSplitOnly(true)}
-                title="Only tasks where harnesses resolved at different rates"
-                type="button"
-              >
-                Split ({splitRows.length})
-              </button>
-            </div>
-          ) : null}
           <div aria-label="Task metric" className="inline-flex items-center gap-3" role="group">
             {(
               [
@@ -1047,7 +1002,7 @@ const TaskBreakdownSection = ({ modelResults }: { modelResults: EveModelResults 
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-200">
-            {visibleRows.map((row) => {
+            {modelResults.taskMatrix.map((row) => {
               const bestLatency = bestOf(
                 harnesses.map((h) => row.cells[h.harness]?.latencyMs),
                 "min",
