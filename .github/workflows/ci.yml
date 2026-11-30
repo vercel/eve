@@ -123,11 +123,12 @@ jobs:
         with:
           bun-version: "1.4.4"
 
-      # This job builds agents whose sandboxes pull eve's default image.
+      # This job builds agents whose sandboxes pull eve's default image. The
+      # pull overlaps the install and the builds the scenarios depend on.
       - name: Resolve eve sandbox image
         uses: ./.github/actions/sandbox-image
         with:
-          pull: "true"
+          pull: "background"
 
       - name: Restore the lockfile verification verdict
         id: verdict-cache

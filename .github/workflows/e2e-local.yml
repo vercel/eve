@@ -99,9 +99,12 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      # The first sandbox needs the image; pulling it now overlaps install and build.
       - name: Resolve eve sandbox image
         if: needs.changes.outputs.relevant == 'true'
         uses: ./.github/actions/sandbox-image
+        with:
+          pull: "background"
 
       # The workspace packages a fixture's build and evals read: eve, the
       # shared fixtures, and the workspace packages they depend on (the e2e
