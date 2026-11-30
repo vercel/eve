@@ -62,8 +62,26 @@ jobs:
             ./e2e/fixtures/*
             ./apps/docs/registry
 
+      # Vitest runs the files it has timings for longest first, and files
+      # without timings by size. Restoring main's timings lets the longest
+      # files start first instead of trailing the run.
+      - name: Restore test file timings
+        id: vitest-results
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/*/node_modules/.vite/vitest
+          key: vitest-results-${{ runner.os }}-integration-${{ github.sha }}
+          restore-keys: vitest-results-${{ runner.os }}-integration-
+
       - name: Run integration tests
         run: pnpm test:integration
+
+      - name: Save test file timings
+        if: always() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/*/node_modules/.vite/vitest
+          key: ${{ steps.vitest-results.outputs.cache-primary-key }}
 
   # e2e-local and e2e-vercel install only the packages their fixtures read and
   # never run on main, so this job saves their pnpm store from main. Keep its
@@ -147,6 +165,17 @@ jobs:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
           key: ${{ steps.verdict-cache.outputs.cache-primary-key }}
 
+      # Vitest runs the files it has timings for longest first, and files
+      # without timings by size. Restoring main's timings lets the longest
+      # files start first instead of trailing the run.
+      - name: Restore test file timings
+        id: vitest-results
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/*/node_modules/.vite/vitest
+          key: vitest-results-${{ runner.os }}-scenario-${{ strategy.job-index }}-${{ github.sha }}
+          restore-keys: vitest-results-${{ runner.os }}-scenario-${{ strategy.job-index }}-
+
       # eve's scenarios split by file across both shards. The other packages'
       # scenarios are short, so they run in the first shard.
       - name: Run scenario tests
@@ -157,6 +186,13 @@ jobs:
           if [ "$SHARD" = "1/2" ]; then
             pnpm exec turbo run test:scenario --filter='!eve'
           fi
+
+      - name: Save test file timings
+        if: always() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/*/node_modules/.vite/vitest
+          key: ${{ steps.vitest-results.outputs.cache-primary-key }}
 
   test-scenario:
     runs-on: ubuntu-latest
