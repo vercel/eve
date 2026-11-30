@@ -103,10 +103,13 @@ function session(
     })!;
   const handle = handleFor(false);
   const relayHandle = handleFor(true);
-  const callModel = async (doGenerate: MockModelSettings["doGenerate"]) => {
+  const callModel = async (
+    doGenerate: MockModelSettings["doGenerate"],
+    step?: { runId: string; stepIndex: number },
+  ) => {
     const scope = attemptScopeOf(
       { channelAudience: audience, functionId: "weather", sessionId: "s", ...child },
-      { attempt: 0, runId: "run_compaction", turnId: "turn_0" },
+      { attempt: 0, runId: "run_compaction", turnId: "turn_0", ...step },
     );
     await generateText({
       maxRetries: 0,
@@ -818,6 +821,42 @@ describe("a session's spans, from its committed lines", () => {
     const invocation = exported.find((span) => span.name === "invoke_agent weather");
     expect(invocation?.attributes["gen_ai.input.messages"]).toBeUndefined();
     expect(invocation?.attributes["gen_ai.output.messages"]).toBeUndefined();
+  });
+
+  it("puts a step's generation id on its model call span as well as the step", async () => {
+    const { callModel, commit, spans } = session();
+    await commit(...opening);
+    await callModel(
+      async () => ({
+        content: [{ text: "Sunny in Oslo.", type: "text" }],
+        finishReason: { raw: undefined, unified: "stop" },
+        providerMetadata: { gateway: { cost: "0.0042", generationId: "gen_oslo" } },
+        usage: {
+          inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1200, total: 1200 },
+          outputTokens: { reasoning: 0, text: 80, total: 80 },
+        },
+        warnings: [],
+      }),
+      { runId: "run_0", stepIndex: 0 },
+    );
+    await commit(
+      {
+        data: { outcome: "completed", runId: "run_0" },
+        scope: run,
+        type: "model.settled",
+      } as SessionEvent,
+      turnSettled({ outcome: "completed" }),
+    );
+
+    const exported = await spans();
+    const step = exported.find((span) => span.name === "agent.step");
+    const model = exported.find((span) => span.name === "chat mock-model-id");
+    expect(model?.parentSpanContext?.spanId).toBe(step?.spanContext().spanId);
+    expect(step?.attributes).toMatchObject({
+      "gen_ai.generation.id": "gen_oslo",
+      "gen_ai.usage.cost": 0.0042,
+    });
+    expect(model?.attributes["gen_ai.generation.id"]).toBe("gen_oslo");
   });
 
   it("fails the step a failed turn's end cuts short", async () => {
