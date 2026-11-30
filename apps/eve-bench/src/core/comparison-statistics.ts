@@ -22,6 +22,8 @@ export interface ContenderScore {
   readonly resolved: number;
   /** Resolved attempts per attempt, with a 95% interval from resampling tasks. */
   readonly resolveRate: Interval;
+  /** Mean clamped [0, 1] reward per attempt (equals resolveRate for binary datasets). */
+  readonly meanReward: Interval;
   /** Total spend over every attempt; null unless every attempt reports a cost. */
   readonly costUsd: number | null;
   /** Median agent-model cost per completed or timed-out trial across all tasks. */
@@ -69,6 +71,8 @@ export interface PairedEffect {
 export interface TaskCell {
   readonly attempts: number;
   readonly resolved: number;
+  /** Mean clamped [0, 1] reward over trials with a finite reward (equals resolved/attempts when binary). */
+  readonly meanReward: number | null;
   /** Mean spend per attempt over every attempt, used for totals; null unless every attempt reports it. */
   readonly costUsd: number | null;
   /** Median cost per completed or timed-out attempt. */
@@ -180,12 +184,21 @@ function medianCost(trials: readonly Trial[]): number | null {
     : null;
 }
 
+function clampReward(value: unknown): number {
+  if (!finite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
 function taskCell(result: JobResult, task: string): TaskCell {
   const trials = result.trials.filter((trial) => trial.task === task);
   const samples = trials.filter(isEfficiencySample);
   return {
     attempts: trials.length,
     resolved: trials.filter((trial) => finite(trial.reward) && trial.reward >= 1).length,
+    meanReward:
+      trials.length > 0
+        ? sum(trials.map((trial) => clampReward(trial.reward))) / trials.length
+        : null,
     costUsd: meanOf(trials, (trial) => trial.usage?.costUsd),
     medianCostUsd: medianCost(samples),
     inputTokens: meanOf(trials, (trial) => trial.usage?.inputTokens),
@@ -211,12 +224,17 @@ function score(
       ? trials.reduce((sum, trial) => sum + read(trial)!, 0)
       : null;
   const resolved = trials.filter((trial) => finite(trial.reward) && trial.reward >= 1).length;
+  const rewardSum = trials.reduce((acc, trial) => acc + clampReward(trial.reward), 0);
   const costUsd = total((trial) => trial.usage?.costUsd);
   const inputTokens = total((trial) => trial.usage?.inputTokens);
   const cachedTokens = total((trial) => trial.usage?.cachedTokens);
   const rates = tasks.map((task) => {
     const cell = cells.get(task)!;
     return cell.attempts ? cell.resolved / cell.attempts : 0;
+  });
+  const rewardRates = tasks.map((task) => {
+    const cell = cells.get(task)!;
+    return cell.meanReward ?? 0;
   });
   const latencies = durations(samples);
   return {
@@ -226,6 +244,10 @@ function score(
     resolveRate: {
       estimate: trials.length ? resolved / trials.length : 0,
       ...percentileInterval(bootstrap(rates, mean)),
+    },
+    meanReward: {
+      estimate: trials.length ? rewardSum / trials.length : 0,
+      ...percentileInterval(bootstrap(rewardRates, mean)),
     },
     costUsd,
     medianCostUsd: medianCost(samples),

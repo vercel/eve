@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { datasetTaskNames, readCohort, readDatasetLock, type DatasetLock } from "./core/dataset.ts";
 import type { Harness, ReasoningLevel } from "./core/harness.ts";
 import { isHarnessName } from "./core/harness-names.ts";
+import { isAllowedEveCanaryUrl } from "./core/subject-eve.ts";
 import type { Task } from "./core/task.ts";
 import { createClaudeCodeHarness } from "./harnesses/claude-code.ts";
 import { createCodexHarness } from "./harnesses/codex.ts";
@@ -163,6 +164,7 @@ export function selectHarness(
 function parseEveSource(value: string): EveSource {
   if (!value || value === "installed") return { kind: "installed" };
   if (value === "prebuilt") return { kind: "prebuilt" };
+  if (isAllowedEveCanaryUrl(value)) return { kind: "release", version: value };
   const path = resolve(value);
   if (value.endsWith(".tgz")) return { kind: "tarball", path };
   if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) {

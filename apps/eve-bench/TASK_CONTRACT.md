@@ -34,7 +34,7 @@ For each task and attempt, the runner:
 1. Resolves or builds the task image and starts its container or Compose project.
 2. Uploads the prepared harness bundle to `/installed-agent`.
 3. Uploads the task instruction to `/installed-agent/instruction.md` and invokes the harness in the task working directory.
-4. Uploads the repository's shared `graders/` to `/graders` and the task's `tests/` to `/tests`, runs `/tests/test.sh`, and reads `/logs/verifier/reward.txt`.
+4. Uploads the task's `tests/` to `/tests` (and the repository's shared `graders/` to `/graders` when `verifier.shared_graders = true`), runs `/tests/test.sh`, and reads `/logs/verifier/reward.txt`.
 5. Copies declared artifacts and logs into the trial directory.
 6. Removes the task environment and writes `trial.json`.
 

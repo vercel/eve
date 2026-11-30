@@ -1,5 +1,5 @@
 import { access, readFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 
 import { parse as parseToml } from "smol-toml";
 
@@ -46,6 +46,8 @@ export interface Task {
     readonly dockerImage?: string;
     readonly dockerfileDir: string;
     readonly composeFile?: string;
+    readonly setupScript?: string;
+    readonly subjectEve?: boolean;
     readonly cpus?: number;
     readonly memoryMb?: number;
     readonly allowInternet: boolean;
@@ -64,6 +66,7 @@ export interface Task {
     /** Set in separate mode: `[verifier.environment]`, else a fresh copy of `[environment]`. */
     readonly environment?: VerifierEnvironment;
     readonly collect: readonly CollectHook[];
+    readonly sharedGraders?: boolean;
   };
   readonly artifacts: readonly TaskArtifact[];
 }
@@ -85,6 +88,21 @@ export async function loadTask(dir: string): Promise<Task> {
   const dockerfileDir = join(dir, "environment");
   const composeCandidate = join(dockerfileDir, "docker-compose.yaml");
   const composeFile = (await exists(composeCandidate)) ? composeCandidate : undefined;
+  const setupScriptRel = str(environment, "setup_script");
+  let setupScript: string | undefined;
+  if (setupScriptRel !== undefined) {
+    if (isAbsolute(setupScriptRel) || setupScriptRel.split(/[\\/]/u).includes("..")) {
+      throw new Error(
+        `task.toml: environment.setup_script "${setupScriptRel}" must be a relative path inside environment/`,
+      );
+    }
+    setupScript = join(dockerfileDir, setupScriptRel);
+    await access(setupScript);
+  }
+  const subjectEve = environment.subject_eve === true;
+  if (environment.subject_eve !== undefined && typeof environment.subject_eve !== "boolean") {
+    throw new Error("task.toml: environment.subject_eve must be a boolean");
+  }
   if (dockerImage === undefined) await access(join(dockerfileDir, "Dockerfile"));
   const taskEnvironment: { -readonly [K in keyof Task["environment"]]: Task["environment"][K] } = {
     dockerImage,
@@ -102,6 +120,8 @@ export async function loadTask(dir: string): Promise<Task> {
     ),
   };
   if (composeFile) taskEnvironment.composeFile = composeFile;
+  if (setupScript) taskEnvironment.setupScript = setupScript;
+  if (subjectEve) taskEnvironment.subjectEve = true;
   return {
     name: shortName(str(task, "name") ?? basename(dir)),
     dir,
@@ -159,7 +179,15 @@ async function loadVerifier(
       timeoutMs: seconds(hook, "timeout_sec", 60_000),
     };
   });
-  if ((declared ?? (own ? "separate" : "shared")) === "shared") return { mode: "shared", collect };
+  const sharedGraders = verifier.shared_graders === true;
+  if (verifier.shared_graders !== undefined && typeof verifier.shared_graders !== "boolean") {
+    throw new Error("task.toml: verifier.shared_graders must be a boolean");
+  }
+  if ((declared ?? (own ? "separate" : "shared")) === "shared") {
+    return sharedGraders
+      ? { mode: "shared", collect, sharedGraders: true }
+      : { mode: "shared", collect };
+  }
 
   const base = own ?? environment;
   const dockerImage = str(base, "docker_image");
@@ -178,11 +206,15 @@ async function loadVerifier(
     ),
   };
   if (dockerImage) verifierEnvironment.dockerImage = dockerImage;
-  return {
+  const separateVerifier: {
+    -readonly [K in keyof Task["verifier"]]: Task["verifier"][K];
+  } = {
     mode: "separate",
     environment: verifierEnvironment,
     collect,
   };
+  if (sharedGraders) separateVerifier.sharedGraders = true;
+  return separateVerifier;
 }
 
 function networkAllowed(mode: string | undefined, allowInternet: boolean): boolean {

@@ -20,6 +20,7 @@ import { renderOverheadTable, summarizeOverhead } from "../src/core/overhead.ts"
 import { aggregateTasks, renderPerformanceDetails, renderTaskTable } from "../src/core/report.ts";
 import { canPoolResults, poolJobResults } from "../src/core/result-pool.ts";
 import { ELIGIBLE_PUBLISH_EVENTS } from "../src/core/result-store.ts";
+import { isRemoteEveSpec } from "../src/core/subject-eve.ts";
 import { LocalJobBackend } from "../src/execution/local.ts";
 import { resultStoreToken, RESULT_STORE_TOKEN_ENV } from "../src/execution/vercel-blob.ts";
 import { VercelSandboxJobBackend } from "../src/execution/vercel-sandbox.ts";
@@ -101,14 +102,12 @@ export function validateConfig(input) {
       `--execution local runs exactly one harness; pass --execution vercel-sandbox to run ${harnessList.join(", ")} together.`,
     );
   if (
-    harnessList.includes("eve") &&
     input.eve &&
-    input.eve !== "installed" &&
-    !(execution === "local" && input.eve === "prebuilt") &&
-    !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(input.eve)
+    !isRemoteEveSpec(input.eve) &&
+    !(execution === "local" && harnessList.includes("eve") && input.eve === "prebuilt")
   ) {
     throw new Error(
-      "eve must be installed, an exact published version, or prebuilt (local only) for the eve harness",
+      "eve must be installed, latest, an exact published version, a https://pkg.eve.dev/.../eve.tgz URL, or prebuilt (local eve only)",
     );
   }
   const agentPaths = parseAgentPaths(input.agentPaths);
@@ -478,6 +477,11 @@ export function checkCompatibility(baseline, candidate) {
         `harness settings differ (${settingsDifference(bp.harnessSettings, cp.harnessSettings)})`,
       );
     if (stable(bp.verifiers) !== stable(cp.verifiers)) issues.push("verifier identity differs");
+    if (Boolean(bp.subjectEve) !== Boolean(cp.subjectEve)) {
+      issues.push("subject eve provenance mismatch");
+    } else if ((bp.subjectEve && !bp.subjectEve.spec) || (cp.subjectEve && !cp.subjectEve.spec)) {
+      issues.push("subject eve spec is missing");
+    }
     // A baseline is "the same harness at another agent revision"; run references are recorded, not gated.
     if (!bp.source?.revision) issues.push("baseline source revision is missing");
     if (bp.source?.path !== cp.source?.path) issues.push("agent source path differs");

@@ -12,6 +12,7 @@ import type { HarnessSettings } from "../core/harness.ts";
 import { isEveFamily } from "../core/harness-names.ts";
 import { summarize, type JobResult } from "../core/result.ts";
 import { scheduleTrials } from "../core/schedule.ts";
+import { isRemoteEveSpec } from "../core/subject-eve.ts";
 import { summarizeWorkerFailure } from "../core/worker-failure.ts";
 import type { FinishedTrialStatus, JobStatus } from "../jobs-registry.ts";
 import { paths } from "../options.ts";
@@ -727,6 +728,7 @@ export class VercelSandboxJobBackend implements JobBackend {
       trials.sort((a, b) => a.task.localeCompare(b.task) || a.attempt - b.attempt);
       const first = completed[0];
       const harnessSettings = agreedHarnessSettings(completed);
+      const subjectEve = agreedSubjectEve(completed);
       const execution: {
         attempts: number;
         concurrency: number;
@@ -747,6 +749,7 @@ export class VercelSandboxJobBackend implements JobBackend {
       const provenance: {
         harness: Record<string, unknown>;
         harnessSettings?: HarnessSettings;
+        subjectEve?: NonNullable<JobResult["provenance"]>["subjectEve"];
         verifiers: Record<string, string>;
         execution: typeof execution;
         runner: { repository: string; revision: string };
@@ -759,6 +762,7 @@ export class VercelSandboxJobBackend implements JobBackend {
         runner: { repository: this.#sourceUrl, revision: this.#sourceRevision },
       };
       if (harnessSettings) provenance.harnessSettings = harnessSettings;
+      if (subjectEve) provenance.subjectEve = subjectEve;
       if (this.#agentSource) {
         provenance.source = {
           repository: this.#agentSource.repository,
@@ -1141,6 +1145,7 @@ export class VercelSandboxJobBackend implements JobBackend {
         execution: NonNullable<JobResult["provenance"]>["execution"];
         harness: Record<string, unknown>;
         harnessSettings?: HarnessSettings;
+        subjectEve?: NonNullable<JobResult["provenance"]>["subjectEve"];
         verifiers: Record<string, string>;
         runner: { repository: string; revision: string };
         source?: { repository: string; revision: string; path: string };
@@ -1158,6 +1163,9 @@ export class VercelSandboxJobBackend implements JobBackend {
       };
       if (result.provenance?.harnessSettings) {
         trialProvenance.harnessSettings = result.provenance.harnessSettings;
+      }
+      if (result.provenance?.subjectEve) {
+        trialProvenance.subjectEve = result.provenance.subjectEve;
       }
       if (this.#agentSource) {
         trialProvenance.source = {
@@ -1794,13 +1802,9 @@ export function remoteWorkerRequest(
       "Hosted jobs do not accept taskDir or taskDirs; use a checked-in dataset task",
     );
   }
-  if (
-    request.eve !== "installed" &&
-    request.eve !== "latest" &&
-    !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(request.eve)
-  ) {
+  if (!isRemoteEveSpec(request.eve)) {
     throw new UnsupportedRemoteInputError(
-      "Hosted eve jobs require installed, latest, or an exact published version",
+      "Hosted eve jobs require installed, latest, an exact published version, or a https://pkg.eve.dev/.../eve.tgz URL",
     );
   }
   let agent: string | undefined;
@@ -2019,6 +2023,28 @@ function agreedHarnessSettings(results: readonly JobResult[]): HarnessSettings |
       const trial = result.trials[0];
       throw new Error(
         `Sandbox trial ${trial?.task ?? index}#${trial?.attempt ?? "?"} recorded different harness settings than the first trial`,
+      );
+    }
+  }
+  return recorded[0];
+}
+
+function agreedSubjectEve(
+  results: readonly JobResult[],
+): NonNullable<JobResult["provenance"]>["subjectEve"] | undefined {
+  const recorded = results
+    .map((result) => result.provenance?.subjectEve)
+    .filter((subject) => subject !== undefined);
+  if (recorded.length === 0) return undefined;
+  const canonical = (subject: NonNullable<NonNullable<JobResult["provenance"]>["subjectEve"]>) =>
+    JSON.stringify([subject.spec, subject.sha256 ?? null]);
+  const expected = canonical(recorded[0]!);
+  for (const [index, result] of results.entries()) {
+    const subject = result.provenance?.subjectEve;
+    if (!subject || canonical(subject) !== expected) {
+      const trial = result.trials[0];
+      throw new Error(
+        `Sandbox trial ${trial?.task ?? index}#${trial?.attempt ?? "?"} recorded different subject eve than the first trial`,
       );
     }
   }

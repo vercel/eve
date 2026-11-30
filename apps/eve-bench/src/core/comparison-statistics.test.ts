@@ -207,3 +207,48 @@ test("a crash after a model call scores 0 but never makes latency, median cost, 
   assert.equal(score.costUsd!.toFixed(2), (2 * 21 + 6 * 0.01).toFixed(2));
   assert.equal(summary.tasks[0]!.cells[1]!.costUsd!.toFixed(4), ((0.01 + 2) / 3).toFixed(4));
 });
+
+test("fractional rewards populate meanReward while preserving exact full-pass resolved counts", () => {
+  const a = job("a", 6, () => ({ reward: 0.5, costUsd: 1, inputTokens: 100, durationMs: 1_000 }));
+  const b = job("b", 6, (_, attempt) => ({
+    reward: attempt === 0 ? 1 : 0.5,
+    costUsd: 1,
+    inputTokens: 100,
+    durationMs: 1_000,
+  }));
+  const summary = summarizeComparison([a, b], ["a", "b"]);
+  assert.equal(summary.scores[0]!.resolved, 0);
+  assert.equal(summary.scores[0]!.meanReward.estimate, 0.5);
+  assert.equal(summary.scores[1]!.resolved, 6);
+  assert.ok(Math.abs(summary.scores[1]!.meanReward.estimate - 2 / 3) < 1e-12);
+  assert.equal(summary.tasks[0]!.cells[0]!.meanReward, 0.5);
+});
+
+test("meanReward cell and bootstrap interval treat null rewards consistently with resolveRate", () => {
+  const trials: TrialResult[] = ["task-00", "task-01"].flatMap((task) =>
+    [1, null].map((reward, index) => ({
+      task,
+      attempt: index + 1,
+      harness: "eve",
+      model: "none",
+      reward,
+      agent: { status: "completed" as const, exitCode: 0, durationMs: 1_000 },
+      verifier: { status: "completed" as const, exitCode: 0, durationMs: 1 },
+      startedAt: "2026-09-25T00:00:00.000Z",
+      finishedAt: "2026-09-25T00:00:01.000Z",
+    })),
+  );
+  const partialJob: JobResult = {
+    job: "a",
+    harness: "eve",
+    contender: "a",
+    model: "none",
+    dataset: { name: "d", version: "1", commit: "c" },
+    trials,
+    summary: summarize(trials),
+  };
+  const summary = summarizeComparison([partialJob], ["a"]);
+  assert.deepEqual(summary.scores[0]!.resolveRate, { estimate: 0.5, low: 0.5, high: 0.5 });
+  assert.deepEqual(summary.scores[0]!.meanReward, { estimate: 0.5, low: 0.5, high: 0.5 });
+  assert.equal(summary.tasks[0]!.cells[0]!.meanReward, 0.5);
+});

@@ -71,3 +71,20 @@ test("the CLI plans one named dataset from the checked-in locks", () => {
   assert.equal(trials.length, 35);
   assert.ok(trials.every((trial) => trial.dataset === "deepswe-lean" && !trial.task.includes("/")));
 });
+
+test("path-backed datasets without solution/solve.sh are skipped only for explicitly exempt datasets", () => {
+  const output = execFileSync(
+    process.execPath,
+    [new URL("./dataset-oracle.mjs", import.meta.url).pathname],
+    {
+      env: { ...process.env, DATASET: "authoring" },
+      encoding: "utf8",
+    },
+  );
+  const trials = JSON.parse(output.replace(/^trials=/u, ""));
+  assert.deepEqual(trials, []);
+  assert.deepEqual(
+    planOracleTrials(locks, ["datasets/local/gamma/tests/test.sh"], { root: "/nonexistent" }),
+    [{ dataset: "local", task: "gamma" }],
+  );
+});
