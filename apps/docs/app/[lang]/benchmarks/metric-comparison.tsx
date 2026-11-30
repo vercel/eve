@@ -129,17 +129,9 @@ export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelR
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
-        <div>
-          <h2
-            className="font-semibold text-gray-1000 text-lg tracking-tight"
-            id="metric-comparison"
-          >
-            Metric Comparison
-          </h2>
-          <p className="mt-0.5 text-gray-900 text-xs">
-            {metric.higherIsBetter ? "Higher is better" : "Lower is better"}
-          </p>
-        </div>
+        <h2 className="font-semibold text-gray-1000 text-lg tracking-tight" id="metric-comparison">
+          Metric Comparison
+        </h2>
 
         <div
           aria-label="Metric"
@@ -324,7 +316,8 @@ export const MetricComparisonPlot = ({ modelResults }: { modelResults: EveModelR
 
         <figcaption className="mt-2.5 text-gray-900 text-xs leading-5">
           {metric.footnote}
-          {hasSignificantDiff ? " Bold deltas are statistically significant." : ""}
+          {hasSignificantDiff ? " Bold deltas are statistically significant." : ""}{" "}
+          {metric.higherIsBetter ? "Higher is better." : "Lower is better."}
         </figcaption>
       </figure>
     </div>
