@@ -13,6 +13,7 @@ import {
   type EvalSlackWorkspaceState,
 } from "#evals/slack/server.js";
 import type { EveEvalContext, EveEvalLiveTurn } from "#evals/types.js";
+import { SLACK_CHANNEL_DEFAULT_ROUTE } from "#public/channels/slack/constants.js";
 import { EVE_DEV_AWAIT_DELIVERIES_HEADER, EVE_DEV_DELIVERIES_HEADER } from "#protocol/routes.js";
 
 /** One message in a {@link SlackEvalThread} fixture. */
@@ -40,6 +41,8 @@ export interface SlackEvalThread {
 export interface SlackWorkspaceOptions {
   /** Slack user IDs mapped to their display names, served by `users.info`. */
   readonly users?: Readonly<Record<string, string>>;
+  /** The route of the Slack channel to drive, as set by `slackChannel({ route })`. Defaults to `"/eve/v1/slack"`. */
+  readonly route?: string;
   /** The bot's Slack user ID. Defaults to `"U_BOT"`. */
   readonly botUserId?: string;
   readonly threads?: readonly SlackEvalThread[];
@@ -211,6 +214,7 @@ export async function slackWorkspace(
     state.channels.set(thread.channel, messages);
   }
   server.register(state);
+  const route = options.route ?? SLACK_CHANNEL_DEFAULT_ROUTE;
 
   const post = async (input: SlackEvalPostInput, mention: boolean) => {
     const ts = server.nextTs();
@@ -225,7 +229,7 @@ export async function slackWorkspace(
       user: input.user,
     };
     state.channels.set(input.channel, [...(state.channels.get(input.channel) ?? []), message]);
-    const deliveries = await deliver(t, server, state, {
+    const deliveries = await deliver(t, server, state, route, {
       channel_type: input.channel.startsWith("D") ? "im" : "channel",
       ...(input.threadTs !== undefined && { thread_ts: input.threadTs }),
       ...(message.files !== undefined && { files: message.files.map(slackFile) }),
@@ -273,7 +277,7 @@ export async function slackWorkspace(
       const editedTs = server.nextTs();
       message.text = input.text;
       message.edited = { ts: editedTs, user: input.user };
-      const deliveries = await deliver(t, server, state, {
+      const deliveries = await deliver(t, server, state, route, {
         channel: input.channel,
         channel_type: input.channel.startsWith("D") ? "im" : "channel",
         event_ts: editedTs,
@@ -341,6 +345,7 @@ async function deliver(
   t: EveEvalContext,
   server: EvalSlackServer,
   state: EvalSlackWorkspaceState,
+  route: string,
   event: Record<string, unknown>,
 ): Promise<readonly SlackEvalSessionDelivery[]> {
   nextEvent += 1;
@@ -352,7 +357,7 @@ async function deliver(
       teamId: state.teamId,
     }),
   );
-  const response = await t.target.fetch("/eve/v1/slack", {
+  const response = await t.target.fetch(route, {
     body,
     headers: {
       ...slackSignatureHeaders(server.signingSecret, body, "application/json"),

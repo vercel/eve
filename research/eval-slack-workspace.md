@@ -89,7 +89,9 @@ replaced only on the eval's own dev server (below).
   default, as in production.
 - `mention()` follows the delivery, not the session: a mention into a busy thread ends with
   its own delivery's settlement.
-- The workspace is per eval. Concurrent evals do not share threads or recorded calls.
+- The workspace is per eval, with its own team ID and recorded calls. The channel keys sessions by
+  channel and thread, so workspaces with a fixture thread at the same channel and `ts` share a
+  session, including `--repeat` attempts.
 - Run-level assertions (`t.calledTool`, `t.succeeded`) see the mention's session, because it is
   attached through the eval's session manager.
 
@@ -135,6 +137,10 @@ eve eval (one process)                         dev server (eve eval starts it)
   suites (`--url`) do not need a reachable fake Slack.
 
 ## Open questions
+
+- **Per-workspace channel IDs.** Slack channel IDs are unique across workspaces. Giving each
+  eval workspace its own channel IDs would keep fixture threads apart, but the eval then sees
+  IDs it did not author.
 
 - **Eval `send` defaults to `turnPolicy: "queue"`** while channel deliveries default to steer.
   Slack evals sidestep this. Whether `t.send`/`session.start` should follow the HTTP channel's

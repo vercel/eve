@@ -71,17 +71,17 @@ t.check(mention.deliveries.length, equals(0));
 
 ## Workspace
 
-| Member                                 | Returns                       | Meaning                                                  |
-| -------------------------------------- | ----------------------------- | -------------------------------------------------------- |
-| `slackWorkspace(t, options)`           | `Promise<SlackEvalWorkspace>` | Registers `users`, `threads`, and `files` for this eval. |
-| `mention(input)`                       | `Promise<SlackEvalMention>`   | Sends `app_mention` and follows the turn it started.     |
-| `sendMention(input)`                   | `Promise<SlackEvalDelivery>`  | Sends `app_mention` without following a turn.            |
-| `message(input)`                       | `Promise<SlackEvalDelivery>`  | Sends `message` without a mention.                       |
-| `edit({ user, channel, ts, text })`    | `Promise<SlackEvalDelivery>`  | Sends `message_changed` with `previous_message`.         |
-| `posts({ channel, threadTs?, from? })` | `SlackEvalPost[]`             | Messages as Slack shows them now, after the bot's edits. |
-| `calls(method?)`                       | `SlackEvalApiCall[]`          | Every Slack Web API call the agent made.                 |
+| Member                                 | Returns                       | Meaning                                                                                               |
+| -------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `slackWorkspace(t, options)`           | `Promise<SlackEvalWorkspace>` | Registers `users`, `threads`, and `files` for this eval. Set `route` for a channel on a custom route. |
+| `mention(input)`                       | `Promise<SlackEvalMention>`   | Sends `app_mention` and follows the turn it started.                                                  |
+| `sendMention(input)`                   | `Promise<SlackEvalDelivery>`  | Sends `app_mention` without following a turn.                                                         |
+| `message(input)`                       | `Promise<SlackEvalDelivery>`  | Sends `message` without a mention.                                                                    |
+| `edit({ user, channel, ts, text })`    | `Promise<SlackEvalDelivery>`  | Sends `message_changed` with `previous_message`.                                                      |
+| `posts({ channel, threadTs?, from? })` | `SlackEvalPost[]`             | Messages as Slack shows them now, after the bot's edits.                                              |
+| `calls(method?)`                       | `SlackEvalApiCall[]`          | Every Slack Web API call the agent made.                                                              |
 
-The fake workspace answers the Slack Web API calls the channel makes, such as `users.info` and `conversations.replies`, from `options`. Each eval gets its own workspace, so concurrent evals don't share threads or recorded calls.
+The fake workspace answers the Slack Web API calls the channel makes, such as `users.info` and `conversations.replies`, from `options`. Each eval gets its own workspace and recorded calls. The channel keys a session by channel and thread, so two workspaces with a thread at the same channel and `ts` reach the same session. That includes repeated attempts of one eval under `--repeat`. Give concurrent evals distinct fixture threads.
 
 ## What to read next
 
