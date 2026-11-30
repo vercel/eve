@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { resolvePackageRoot } from "#internal/application/package.js";
+import { resolvePackageExportPath, resolvePackageRoot } from "#internal/application/package.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
 import { bundleThroughPlugins } from "#internal/testing/rolldown-plugin-harness.js";
@@ -280,8 +280,11 @@ describe("hosted graph substitutions", () => {
     const nestedDepUrl = pathToFileURL(join(packageRoot, "node_modules", "dep", "index.js")).href;
     const externalize = (target: string) => ({
       name: "test:externalize",
-      resolveId(source: string) {
-        return source === target ? { external: true, id: target } : null;
+      resolveId: {
+        order: "pre" as const,
+        handler(source: string) {
+          return source === target ? { external: true, id: target } : null;
+        },
       },
     });
     const runWithExternal = (target: string) =>
@@ -303,5 +306,16 @@ describe("hosted graph substitutions", () => {
       /Production host left 1 external eve package import\(s\) that must be bundled:[\s\S]*internal-shell\.js/u,
     );
     await expect(runWithExternal(nestedDepUrl)).resolves.toContain(JSON.stringify(nestedDepUrl));
+    const workflowExportPath = resolvePackageExportPath("eve/tools/workflow")!;
+    await expect(
+      bundleThroughPlugins({
+        files: {
+          [appModule]: 'export { workflow } from "eve/tools/workflow";\n',
+          [workflowExportPath]: 'export const workflow = "resolved-eve-export";\n',
+        },
+        plugins: [hostedGraph({ pruneDevelopmentRuntime: true })],
+        reexports: [appModule],
+      }),
+    ).resolves.toContain("resolved-eve-export");
   });
 });

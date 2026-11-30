@@ -1,7 +1,7 @@
 import { isAbsolute, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolvePackageRoot } from "#internal/application/package.js";
+import { resolvePackageExportPath, resolvePackageRoot } from "#internal/application/package.js";
 import { canonicalizePath } from "#internal/bundler/extension-mount-plugin.js";
 import { exactRegex } from "#internal/bundler/filters.js";
 import {
@@ -87,6 +87,7 @@ const PRUNED_LOCAL_SANDBOX_SOURCE = [
 ].join("\n");
 
 const NITRO_TRACED_ID_RE = /^nitro:traced\/\d+\/(.+)$/u;
+const EVE_PACKAGE_SPECIFIER_RE = new RegExp(`^${EVE_PACKAGE_NAME}(?:/[^?#]*)?$`, "u");
 
 function stripQuery(id: string): string {
   return id.split(/[?#]/u, 1)[0] ?? id;
@@ -118,7 +119,12 @@ export function createHostedGraphPlugin(input: {
   const resolveFilter = [
     NITRO_DATA_RUNTIME_RE,
     ...(pruneDevelopment
-      ? [DEVELOPMENT_LAZY_PREWARM_SOURCE_RE, OPTIONAL_ENGINE_INSTALL_SOURCE_RE, ROLLDOWN_RE]
+      ? [
+          DEVELOPMENT_LAZY_PREWARM_SOURCE_RE,
+          OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
+          ROLLDOWN_RE,
+          EVE_PACKAGE_SPECIFIER_RE,
+        ]
       : []),
     ...(pruneSandbox ? [LOCAL_SANDBOX_SOURCE_FILTER] : []),
     ...[...untracedExternals].map((packageName) => exactRegex(packageName)),
@@ -145,7 +151,7 @@ export function createHostedGraphPlugin(input: {
     resolveId: {
       order: "pre",
       filter: { id: resolveFilter },
-      handler(source, importer) {
+      async handler(source, importer) {
         if (NITRO_DATA_RUNTIME_RE.test(source)) {
           throw new Error(
             `"${source}" is not available in eve agents: eve's server does not configure Nitro storage or databases. Keep data in agent state or memory (https://eve.dev/docs/concepts/state), or use your database's own client.`,
@@ -171,6 +177,13 @@ export function createHostedGraphPlugin(input: {
         }
         if (pruneSandbox && LOCAL_BINDING_SOURCE_RE.test(stripQuery(source))) {
           return PRUNED_LOCAL_SANDBOX_ID;
+        }
+        if (evePackageRoot !== undefined && EVE_PACKAGE_SPECIFIER_RE.test(source)) {
+          const resolved = await this.resolve?.(source, importer, { skipSelf: true });
+          if (resolved !== undefined && resolved !== null && !resolved.external) {
+            return null;
+          }
+          return resolvePackageExportPath(source) ?? null;
         }
         return null;
       },
@@ -254,13 +267,25 @@ function isExternalEvePackageImport(specifier: string, evePackageRoot: string): 
   return canonical !== undefined && isInsidePackageOwnFiles(canonical, evePackageRoot);
 }
 
+interface HostedGraphResolveContext {
+  readonly resolve?: (
+    source: string,
+    importer?: string,
+    options?: { readonly skipSelf?: boolean },
+  ) => Promise<{ readonly external?: boolean | string; readonly id?: string } | null>;
+}
+
 interface HostedGraphPlugin {
   readonly name: string;
   generateBundle?(outputOptions: unknown, bundle: CheckedBundle): void;
   resolveId: {
     readonly order: "pre";
     readonly filter: { readonly id: RegExp[] };
-    handler(source: string, importer?: string): string | { external: true; id: string } | null;
+    handler(
+      this: HostedGraphResolveContext,
+      source: string,
+      importer?: string,
+    ): Promise<string | { external: true; id: string } | null>;
   };
   load?: {
     readonly filter: { readonly id: RegExp[] };
