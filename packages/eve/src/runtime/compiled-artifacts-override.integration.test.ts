@@ -12,6 +12,10 @@ import {
   readCompiledArtifactsOverride,
 } from "#runtime/compiled-artifacts-override.js";
 import type { RuntimeDiskCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import {
+  type BundledCompiledArtifacts,
+  withBundledCompiledArtifacts,
+} from "#runtime/loaders/bundled-artifacts.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { createRuntimeSession, withRuntimeSession } from "#runtime/sessions/runtime-session.js";
 import { resolvePackageSourceFilePath } from "#internal/application/package.js";
@@ -92,6 +96,56 @@ describe("compiled artifacts override", () => {
       expect.objectContaining({ materializationRef: "ws@v1" }),
     );
     expect(bundle.resolvedAgent.config?.name).toBeDefined();
+  });
+
+  it("loads the source the materializer returns and keeps it on the bundle", async () => {
+    const { appRoot } = await compileFixtureApp();
+    const recorded: RuntimeDiskCompiledArtifactsSource = {
+      appRoot: join(appRoot, "recorded-elsewhere"),
+      kind: "disk",
+      materializationRef: "ws@v1",
+    };
+    const canonical: RuntimeDiskCompiledArtifactsSource = {
+      appRoot,
+      kind: "disk",
+      materializationRef: "ws@v2",
+    };
+    installCompiledArtifactsOverride({
+      materialize: async () => canonical,
+      resolve: () => undefined,
+    });
+
+    const bundle = await withRuntimeSession(createRuntimeSession("canonical"), () =>
+      getCompiledRuntimeAgentBundle({ compiledArtifactsSource: recorded }),
+    );
+
+    expect(bundle.compiledArtifactsSource).toEqual(canonical);
+    expect(bundle.resolvedAgent.config?.name).toBeDefined();
+  });
+
+  it("arms the schedules of a recorded source under the deployment's own collections when it has a build of its own", async () => {
+    installCompiledArtifactsOverride({ materialize: async () => {}, resolve: () => undefined });
+    const recorded: RuntimeDiskCompiledArtifactsSource = {
+      appRoot: "/recorded",
+      kind: "disk",
+      materializationRef: "ws@v1",
+      sandboxScope: "scope",
+    };
+    const hosted = { manifest: {}, moduleMap: {} } as unknown as BundledCompiledArtifacts;
+
+    expect(await materializeCompiledArtifactsSource(recorded)).toEqual(recorded);
+    expect(
+      await withBundledCompiledArtifacts(hosted, () =>
+        materializeCompiledArtifactsSource(recorded),
+      ),
+    ).toEqual({
+      ...recorded,
+      scheduleCollectionsSource: { kind: "bundled", sandboxScope: "scope" },
+    });
+    const named = { ...recorded, scheduleCollectionsSource: { kind: "bundled" } } as const;
+    expect(
+      await withBundledCompiledArtifacts(hosted, () => materializeCompiledArtifactsSource(named)),
+    ).toEqual(named);
   });
 
   it("does not load a wiped source that has no materialization reference", async () => {

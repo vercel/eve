@@ -150,10 +150,11 @@ async function loadAuthoredSourceCompiledModuleMap(
 async function getOrLoadFullBundle(
   compiledArtifactsSource: RuntimeCompiledArtifactsSource,
 ): Promise<CompiledRuntimeAgentBundle> {
-  const normalizedCompiledArtifactsSource =
-    normalizeCompiledArtifactsSource(compiledArtifactsSource);
-
-  await materializeCompiledArtifactsSource(normalizedCompiledArtifactsSource);
+  const normalizedCompiledArtifactsSource = normalizeCompiledArtifactsSource(
+    await materializeCompiledArtifactsSource(
+      normalizeCompiledArtifactsSource(compiledArtifactsSource),
+    ),
+  );
 
   if (isCacheDisabled) {
     return loadFullBundle(normalizedCompiledArtifactsSource);
