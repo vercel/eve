@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, rename, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -76,16 +76,6 @@ export async function resolveSubjectEve(
     }
   }
 
-  const envSpec = process.env.EVE_PACKAGE_SPEC;
-  if (envSpec) {
-    if (envSpec === "latest" || SEMVER_RE.test(envSpec) || isAllowedEveCanaryUrl(envSpec)) {
-      return { spec: envSpec };
-    }
-    throw new Error(
-      `EVE_PACKAGE_SPEC must be latest, a semver release, or a https://pkg.eve.dev/.../eve.tgz URL; got ${JSON.stringify(envSpec)}.`,
-    );
-  }
-
   throw new Error(
     "Authoring tasks require a built packages/eve checkout or an explicit --eve spec (semver, latest, local .tgz, or https://pkg.eve.dev/.../eve.tgz). Run `pnpm --filter eve build` or pass --eve.",
   );
@@ -125,7 +115,6 @@ async function packEveCheckout(repoRoot: string, cacheDir: string): Promise<stri
   const packed = JSON.parse(stdout.slice(jsonStart)) as { filename: string };
   const packedPath = resolve(destinationDir, packed.filename);
   if (packedPath !== cachedTarball) {
-    const { rename } = await import("node:fs/promises");
     await rename(packedPath, cachedTarball);
   }
   return cachedTarball;

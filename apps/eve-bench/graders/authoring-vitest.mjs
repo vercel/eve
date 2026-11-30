@@ -75,24 +75,16 @@ export function runAuthoringGrader({
   try {
     cpSync(evalPath, stagedEval);
     const localVitest = join(absWorkdir, "node_modules", ".bin", "vitest");
-    const cmd = existsSync(localVitest) ? localVitest : "npx";
-    const args = existsSync(localVitest)
-      ? [
-          "run",
-          "--reporter=verbose",
-          "--reporter=json",
-          `--outputFile=${vitestJsonPath}`,
-          STAGED_EVAL_REL,
-        ]
-      : [
-          "--no-install",
-          "vitest",
-          "run",
-          "--reporter=verbose",
-          "--reporter=json",
-          `--outputFile=${vitestJsonPath}`,
-          STAGED_EVAL_REL,
-        ];
+    const vitestArgs = [
+      "run",
+      "--reporter=verbose",
+      "--reporter=json",
+      `--outputFile=${vitestJsonPath}`,
+      STAGED_EVAL_REL,
+    ];
+    const [cmd, args] = existsSync(localVitest)
+      ? [localVitest, vitestArgs]
+      : ["npx", ["--no-install", "vitest", ...vitestArgs]];
     const run = spawnSync(cmd, args, {
       cwd: absWorkdir,
       encoding: "utf8",

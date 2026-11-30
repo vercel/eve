@@ -13,11 +13,23 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { eveInstallSpec } from "../datasets/authoring/_shared/bootstrap.mjs";
 import {
   parseVitestReport,
   runAuthoringGrader,
   scoreGraderResults,
 } from "../graders/authoring-vitest.mjs";
+
+test("eveInstallSpec prefixes eve@ only for bare semver and dist-tag specs", () => {
+  assert.equal(eveInstallSpec("1.6.0"), "eve@1.6.0");
+  assert.equal(eveInstallSpec("latest"), "eve@latest");
+  assert.equal(eveInstallSpec("eve@1.6.0"), "eve@1.6.0");
+  assert.equal(eveInstallSpec("file:/tmp/eve-subject/eve.tgz"), "file:/tmp/eve-subject/eve.tgz");
+  assert.equal(
+    eveInstallSpec("https://pkg.eve.dev/main/eve.tgz"),
+    "https://pkg.eve.dev/main/eve.tgz",
+  );
+});
 
 test("authoring Vitest grader computes exact full-pass and partial-credit rewards", () => {
   assert.deepEqual(

@@ -1,6 +1,2 @@
-#!/bin/bash
-set -euo pipefail
-
-export STARTING_POINT="empty"
-export PROJECT_DIRECTORY="tally"
-exec bash /tmp/eve-task-setup/_shared/bootstrap.sh
+#!/bin/sh
+exec node /tmp/eve-task-setup/_shared/bootstrap.mjs --empty --project-dir tally

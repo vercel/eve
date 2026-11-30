@@ -1,5 +1,2 @@
-#!/bin/bash
-set -euo pipefail
-
-export STARTING_POINT="scaffolded"
-exec bash /tmp/eve-task-setup/_shared/bootstrap.sh
+#!/bin/sh
+exec node /tmp/eve-task-setup/_shared/bootstrap.mjs --scaffolded

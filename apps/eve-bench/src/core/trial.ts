@@ -301,11 +301,7 @@ async function runTaskSetup(
   const scriptRel = relative(task.environment.dockerfileDir, task.environment.setupScript)
     .split("\\")
     .join("/");
-  const setupPrep = [
-    `rm -rf ${TASK_SETUP_DIR}`,
-    `mkdir -p ${TASK_SETUP_DIR}`,
-    ...(stageSubject?.tarballPath ? [`mkdir -p ${SUBJECT_EVE_DIR}`] : []),
-  ].join(" && ");
+  const setupPrep = `rm -rf ${TASK_SETUP_DIR} && mkdir -p ${TASK_SETUP_DIR}${stageSubject?.tarballPath ? ` ${SUBJECT_EVE_DIR}` : ""}`;
   await environment.exec(setupPrep, { timeoutMs: 30_000, signal: options.signal });
   await environment.upload(`${task.environment.dockerfileDir}/.`, TASK_SETUP_DIR, options.signal);
   const sharedDir = join(dirname(task.dir), "_shared");
