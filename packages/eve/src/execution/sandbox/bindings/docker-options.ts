@@ -9,19 +9,36 @@ import type {
 export const DEFAULT_DOCKER_SANDBOX_IMAGE = DEFAULT_EVE_SANDBOX_IMAGE;
 
 export interface ResolvedDockerSandboxOptions {
+  readonly cpus?: number;
   readonly env: Readonly<Record<string, string>>;
   readonly image: string;
+  readonly memory?: string;
+  readonly pidsLimit?: number;
   readonly pullPolicy: DockerSandboxPullPolicy;
+  readonly runtime?: string;
 }
 
 export function resolveDockerSandboxOptions(
   options: DockerSandboxEnvironmentOptions = {},
 ): ResolvedDockerSandboxOptions {
-  return {
+  const resolved: {
+    cpus?: number;
+    env: Readonly<Record<string, string>>;
+    image: string;
+    memory?: string;
+    pidsLimit?: number;
+    pullPolicy: DockerSandboxPullPolicy;
+    runtime?: string;
+  } = {
     env: options.env ?? {},
     image: options.image ?? DEFAULT_DOCKER_SANDBOX_IMAGE,
     pullPolicy: options.pullPolicy ?? "if-not-present",
   };
+  if (options.cpus !== undefined) resolved.cpus = options.cpus;
+  if (options.memory !== undefined) resolved.memory = options.memory;
+  if (options.pidsLimit !== undefined) resolved.pidsLimit = options.pidsLimit;
+  if (options.runtime !== undefined) resolved.runtime = options.runtime;
+  return resolved;
 }
 
 export function createDockerSandboxOptionsHash(options: ResolvedDockerSandboxOptions): string {

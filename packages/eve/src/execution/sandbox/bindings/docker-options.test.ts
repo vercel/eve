@@ -20,14 +20,22 @@ describe("resolveDockerSandboxOptions", () => {
   it("honors explicit options", () => {
     expect(
       resolveDockerSandboxOptions({
+        cpus: 1.5,
         env: { FOO: "bar" },
         image: "ubuntu:26.04",
+        memory: "512m",
+        pidsLimit: 256,
         pullPolicy: "never",
+        runtime: "runsc",
       }),
     ).toEqual({
+      cpus: 1.5,
       env: { FOO: "bar" },
       image: "ubuntu:26.04",
+      memory: "512m",
+      pidsLimit: 256,
       pullPolicy: "never",
+      runtime: "runsc",
     });
   });
 

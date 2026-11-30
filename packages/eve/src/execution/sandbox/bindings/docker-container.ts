@@ -40,6 +40,18 @@ export async function startDockerContainer(input: {
   for (const [key, value] of Object.entries({ ...SANDBOX_AGENT_ENV, ...input.options.env })) {
     args.push("-e", `${key}=${value}`);
   }
+  if (input.options.runtime !== undefined) {
+    args.push("--runtime", input.options.runtime);
+  }
+  if (input.options.memory !== undefined) {
+    args.push("--memory", input.options.memory);
+  }
+  if (input.options.cpus !== undefined) {
+    args.push("--cpus", String(input.options.cpus));
+  }
+  if (input.options.pidsLimit !== undefined) {
+    args.push("--pids-limit", String(input.options.pidsLimit));
+  }
   if (input.initialNetworkPolicy === "deny-all") {
     args.push("--network", "none");
   }

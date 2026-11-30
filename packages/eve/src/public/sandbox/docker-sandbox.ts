@@ -25,6 +25,14 @@ export interface DockerSandboxEnvironmentOptions extends SandboxIdleTimeoutOptio
   readonly env?: Readonly<Record<string, string>>;
   /** Base image pull behavior. @default "if-not-present" */
   readonly pullPolicy?: DockerSandboxPullPolicy;
+  /** OCI container runtime passed to `docker run --runtime` (for example `"runsc"` for gVisor). */
+  readonly runtime?: string;
+  /** Container memory limit passed to `docker run --memory` (for example `"512m"` or `"2g"`). */
+  readonly memory?: string;
+  /** Container CPU limit passed to `docker run --cpus` (for example `1` or `0.5`). */
+  readonly cpus?: number;
+  /** Container PID limit passed to `docker run --pids-limit` (for example `256`). */
+  readonly pidsLimit?: number;
   /** Idempotent setup captured in the prepared image. */
   readonly prepare?: (sandbox: DockerSandboxSession) => Promise<void> | void;
 }
