@@ -7,7 +7,7 @@ import type { SandboxConnection } from "#sandbox/provider.js";
 // paths on one module copy must be visible to the other, or HostSandbox loses its skills root.
 // See https://github.com/vercel/eve/issues/6971.
 describe("internal-shell fast paths across module instances (#6971)", () => {
-  it.fails("connection fast paths registered by one module copy are visible to another", async () => {
+  it("connection fast paths registered by one module copy are visible to another", async () => {
     vi.resetModules();
     const provider = await import("#execution/sandbox/internal-shell.js");
     const connection = {} as SandboxConnection<object>;
@@ -19,7 +19,7 @@ describe("internal-shell fast paths across module instances (#6971)", () => {
     expect(runtime.getConnectionFastPaths(connection)?.skillsRoot).toBe("/skills");
   });
 
-  it.fails("session fast paths registered by one module copy are visible to another", async () => {
+  it("session fast paths registered by one module copy are visible to another", async () => {
     vi.resetModules();
     const provider = await import("#execution/sandbox/internal-shell.js");
     const session = {};
