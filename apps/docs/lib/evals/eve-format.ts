@@ -7,10 +7,11 @@ import type {
 } from "./eve-results";
 import type { BenchmarkRow } from "./results";
 
-const FAMILY_ORDER = ["openai", "anthropic"];
+const FAMILY_ORDER = ["openai", "anthropic", "google"];
 
 const FAMILY_LABELS: Record<string, string> = {
   anthropic: "Anthropic",
+  google: "Google",
   openai: "OpenAI",
 };
 

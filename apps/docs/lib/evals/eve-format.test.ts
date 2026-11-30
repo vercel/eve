@@ -101,6 +101,31 @@ const results: EveDatasetResults = {
         },
       ],
     },
+    google: {
+      dataset: { name: "example", version: "v1" },
+      family: "google",
+      model: { id: "google/example-gemini" },
+      attempts: 3,
+      tasks: 1,
+      reasoning: "high",
+      generatedAt: "2026-10-06T12:00:00Z",
+      runUrl: null,
+      harnesses: [{ ...score }],
+      taskMatrix: [
+        {
+          task: "sample-task",
+          cells: {
+            alice: {
+              resolved: 2,
+              attempts: 3,
+              latencyMs: 110_000,
+              inputTokens: 450_000,
+              outputTokens: 7_500,
+            },
+          },
+        },
+      ],
+    },
     openai: {
       dataset: { name: "example", version: "v1" },
       family: "openai",
@@ -164,8 +189,10 @@ describe("benchmark formatting and Markdown export", () => {
     const md = renderBenchmarkMarkdown(results, "example");
     const openaiIdx = md.indexOf("### OpenAI (`openai/example-gpt`)");
     const anthropicIdx = md.indexOf("### Anthropic (`anthropic/example-sonnet`)");
+    const googleIdx = md.indexOf("### Google (`google/example-gemini`)");
     expect(openaiIdx).toBeGreaterThanOrEqual(0);
     expect(anthropicIdx).toBeGreaterThan(openaiIdx);
+    expect(googleIdx).toBeGreaterThan(anthropicIdx);
     expect(md).toContain("| pass@5 / pass^5 |");
     expect(md).toContain("| pass@3 / pass^3 |");
     expect(md).toContain(
@@ -250,11 +277,15 @@ describe("benchmark formatting and Markdown export", () => {
     const openaiTasksH4 = page.indexOf("#### Per-task pass rate — OpenAI");
     const anthropicH3 = page.indexOf("### Anthropic");
     const anthropicTasksH4 = page.indexOf("#### Per-task pass rate — Anthropic");
+    const googleH3 = page.indexOf("### Google");
+    const googleTasksH4 = page.indexOf("#### Per-task pass rate — Google");
     expect(page).toContain("## Harness Benchmarks (`example@v1`)");
     expect(openaiH3).toBeGreaterThan(-1);
     expect(openaiTasksH4).toBeGreaterThan(openaiH3);
     expect(anthropicH3).toBeGreaterThan(openaiTasksH4);
     expect(anthropicTasksH4).toBeGreaterThan(anthropicH3);
+    expect(googleH3).toBeGreaterThan(anthropicTasksH4);
+    expect(googleTasksH4).toBeGreaterThan(googleH3);
   });
 
   it("loads directly under native Node.js ESM for packages/eve/scripts/copy-docs.mjs", async () => {
