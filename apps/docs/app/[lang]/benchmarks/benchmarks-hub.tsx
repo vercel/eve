@@ -159,7 +159,7 @@ export const BenchmarksHub = ({
             </h1>
             <p className="mt-1.5 max-w-2xl text-gray-900 text-sm leading-6">
               {view === "harness"
-                ? "Stock eve vs peer coding harnesses on identical tasks, models, and sandboxes."
+                ? "Coding harnesses comparison on identical tasks, models, and sandboxes."
                 : "Coding agents creating and editing eve projects with and without generated AGENTS.md guidance."}
             </p>
           </div>
