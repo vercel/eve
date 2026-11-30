@@ -1,5 +1,5 @@
-import type { ClientSession } from "#client/session.js";
 import type { ClientAgentSession } from "#client/agent-session.js";
+import type { ChildSessionReader, SessionHandle } from "#shared/session.js";
 import { ClientError } from "#client/client-error.js";
 import {
   DEFAULT_STREAM_RECONNECT_POLICY,
@@ -24,8 +24,10 @@ interface Edge {
   child?: Node;
   excluded?: AgentObservationReason;
 }
+type FollowableReader = SessionHandle | ChildSessionReader | ClientAgentSession;
+
 interface Node {
-  reader: ClientSession | ClientAgentSession;
+  reader: FollowableReader;
   readerDepth: number;
   readonly conversation: Conversation;
   readonly depths: Set<number>;
@@ -52,7 +54,7 @@ export class AgentStreamFollower {
   #timer?: ReturnType<typeof setTimeout>;
 
   constructor(options: {
-    session: ClientSession;
+    session: SessionHandle;
     conversation: Conversation;
     policy: FollowAgents;
     onChange: () => void;
@@ -152,6 +154,7 @@ export class AgentStreamFollower {
           if (edge.child === undefined) edge.excluded = excluded;
           continue;
         }
+        if (parent.reader.agent === undefined) continue;
         const reader = parent.reader.agent({
           type: "child.opened",
           data: child,
@@ -225,51 +228,67 @@ export class AgentStreamFollower {
     const before = conversation.view.position;
     void (async () => {
       try {
-        const reader = node.reader as ClientAgentSession;
+        const reader = node.reader;
         let reachedTail = false;
-        for await (const { event } of reader.follow(
-          {
-            signal: controller.signal,
-            startIndex: conversation.view.position,
-            follow: false,
-            reconnect: false,
-          },
-          (key) => {
-            if (!current()) throw new Error("Observation stopped.");
-            if (node.key !== undefined && node.key !== key)
-              throw new ClientError(422, "Descendant reader identity changed.");
-            node.key = key;
-            const existing = this.#identities.get(key);
-            if (existing !== undefined && existing !== node) {
-              node.alias = existing;
-              if (existing !== this.#root) {
-                if (node.readerDepth < existing.readerDepth) {
-                  existing.reader = node.reader;
-                  existing.readerDepth = node.readerDepth;
-                }
-                for (const depth of node.depths) existing.depths.add(depth);
-                this.#discover(existing);
-              }
-              controller.abort();
-            } else this.#identities.set(key, node);
-          },
-          () => {
-            reachedTail = true;
-          },
-          (position) => {
-            if (!current() || position <= conversation.view.position) return;
-            conversation.advancePosition(position);
-            this.#publish();
-          },
-        )) {
-          if (!current()) return;
+        const handleEvent = (event: import("#protocol/session-event.js").SessionStreamEvent) => {
           conversation.observe(event);
           if (event.meta.endOfLine !== false) {
             this.#discover(node);
-            if (!current()) return;
+            if (!current()) return false;
             this.#publish();
             this.#schedule();
           }
+          return true;
+        };
+        if ("follow" in reader && typeof reader.follow === "function") {
+          for await (const { event } of reader.follow(
+            {
+              signal: controller.signal,
+              startIndex: conversation.view.position,
+              follow: false,
+              reconnect: false,
+            },
+            (key) => {
+              if (!current()) throw new Error("Observation stopped.");
+              if (node.key !== undefined && node.key !== key)
+                throw new ClientError(422, "Descendant reader identity changed.");
+              node.key = key;
+              const existing = this.#identities.get(key);
+              if (existing !== undefined && existing !== node) {
+                node.alias = existing;
+                if (existing !== this.#root) {
+                  if (node.readerDepth < existing.readerDepth) {
+                    existing.reader = node.reader;
+                    existing.readerDepth = node.readerDepth;
+                  }
+                  for (const depth of node.depths) existing.depths.add(depth);
+                  this.#discover(existing);
+                }
+                controller.abort();
+              } else this.#identities.set(key, node);
+            },
+            () => {
+              reachedTail = true;
+            },
+            (position) => {
+              if (!current() || position <= conversation.view.position) return;
+              conversation.advancePosition(position);
+              this.#publish();
+            },
+          )) {
+            if (!current()) return;
+            if (!handleEvent(event)) return;
+          }
+        } else {
+          for await (const event of reader.stream({
+            follow: false,
+            signal: controller.signal,
+            startIndex: conversation.view.position,
+          })) {
+            if (!current()) return;
+            if (!handleEvent(event)) return;
+          }
+          reachedTail = true;
         }
         if (!current()) return;
         if (!reachedTail)

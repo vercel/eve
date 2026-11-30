@@ -37,6 +37,10 @@ export interface SessionRespondTurnOptions {
   readonly outputSchema?: JsonObject;
 }
 
+export interface ChildSessionReader extends SessionReader {
+  agent?(target: { readonly data: { readonly sessionId: string } } | string): ChildSessionReader;
+}
+
 export interface SessionHandle extends SessionReader {
   send(message: MessageContent, options?: SessionSendTurnOptions): Promise<Delivery>;
   respond(answers: readonly Answer[], options?: SessionRespondTurnOptions): Promise<Delivery>;
@@ -44,4 +48,5 @@ export interface SessionHandle extends SessionReader {
   clear(): Promise<Delivery>;
   compact(): Promise<Delivery>;
   end(): Promise<Delivery>;
+  agent?(target: { readonly data: { readonly sessionId: string } } | string): ChildSessionReader;
 }

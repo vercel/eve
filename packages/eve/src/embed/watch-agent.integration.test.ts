@@ -135,4 +135,71 @@ export default defineTool({
       await watched.close();
     }
   });
+
+  it("reloads transitive local helper modules imported by a tool", async () => {
+    const app = await createAppRoot("eve-watch-agent-transitive-", {
+      files: {
+        "agent/agent.ts": AGENT_TS,
+        "agent/instructions.md": "You are Ada.\n",
+        "agent/lib/message.ts": `export const MESSAGE = "helper v1";\n`,
+        "agent/tools/greet.ts": `import { defineTool } from "eve/tools";
+import { MESSAGE } from "../lib/message.ts";
+
+export default defineTool({
+  description: "Greet.",
+  execute: async () => ({ greeting: MESSAGE }),
+  inputSchema: { type: "object", properties: {} },
+});
+`,
+      },
+    });
+
+    const seenToolOutputs: string[] = [];
+    let callCount = 0;
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async (options: LanguageModelV4CallOptions) => {
+          callCount += 1;
+          const toolResults = options.prompt.flatMap((message) =>
+            message.role === "tool"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool-result" ? [JSON.stringify(part.output)] : [],
+                )
+              : [],
+          );
+          if (callCount === 1 || callCount === 3) {
+            return toolCallStreamResult({
+              input: "{}",
+              toolCallId: `call-${callCount}`,
+              toolName: "greet",
+            });
+          }
+          seenToolOutputs.push(toolResults.at(-1) ?? "");
+          return textStreamResult(`Turn ${callCount} done.`);
+        },
+        modelId: "watch-agent-transitive-scripted",
+        provider: "eve-test",
+      }),
+    );
+    (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
+
+    const watched = await watchAgent(app.agentRoot, { appRoot: app.appRoot });
+    const session = await createSession(watched.agent);
+    try {
+      await (await session.send("Run greet.")).result();
+      expect(seenToolOutputs[0]).toContain("helper v1");
+
+      await writeFile(
+        join(app.agentRoot, "lib/message.ts"),
+        `export const MESSAGE = "helper v2";\n`,
+      );
+      await watched.reload("lib/message.ts");
+
+      await (await session.send("Run greet again.")).result();
+      expect(seenToolOutputs[1]).toContain("helper v2");
+    } finally {
+      await session.close();
+      await watched.close();
+    }
+  });
 });

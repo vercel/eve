@@ -15,6 +15,7 @@ import {
   sourcesOf,
 } from "#discover/manifest.js";
 import { type DynamicContext, dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
+import { importReloadableModule } from "#embed/import-ts-module.js";
 import { NeedsBuildError } from "#embed/needs-build-error.js";
 import { type AgentDefinition, isDefinedAgent } from "#public/definitions/agent.js";
 import type { SkillDefinition } from "#public/definitions/skill.js";
@@ -266,9 +267,15 @@ async function importExport(
   source: ModuleSourceRef,
   cacheBust: string | undefined,
 ) {
-  const url = pathToFileURL(join(manifest.agentRoot, source.logicalPath)).href;
-  const specifier = cacheBust === undefined ? url : `${url}?eve_reload=${cacheBust}`;
-  const namespace = (await import(specifier)) as Record<string, unknown>;
+  const entryPath = join(manifest.agentRoot, source.logicalPath);
+  const namespace =
+    cacheBust === undefined
+      ? ((await import(pathToFileURL(entryPath).href)) as Record<string, unknown>)
+      : await importReloadableModule({
+          appRoot: dirname(manifest.agentRoot),
+          cacheBust,
+          entryPath,
+        });
   return namespace[source.exportName ?? "default"];
 }
 

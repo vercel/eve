@@ -1,6 +1,7 @@
 import { join } from "node:path";
 
 import type { DevelopmentCliOptions } from "#cli/dev/command-options.js";
+import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import { NeedsBuildError } from "#embed/needs-build-error.js";
 import { createSession, type EmbeddedSession } from "#embed/session.js";
 import { watchAgent, type WatchAgentReloadEvent, type WatchedAgent } from "#embed/watch-agent.js";
@@ -38,6 +39,7 @@ export function canTryInProcessDev(input: {
 export async function startInProcessDev(
   options: StartInProcessDevOptions,
 ): Promise<InProcessDevHandle> {
+  await loadDevelopmentEnvironmentFiles(options.appRoot);
   const agentRoot = options.agentRoot ?? join(options.appRoot, "agent");
   const sandbox = codeSandbox(HostSandbox.environment({ cwd: options.appRoot }), {
     appRoot: options.appRoot,

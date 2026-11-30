@@ -11,7 +11,6 @@ import {
   SessionEventStream,
   type SessionEventStreamOptions,
 } from "#client/session-event-stream.js";
-import { ClientSession } from "#client/session.js";
 import type { SessionHandle } from "#shared/session.js";
 
 export class ConversationClient {
@@ -119,7 +118,7 @@ export class ConversationClient {
   }
 
   follow(session: SessionHandle, policy: FollowAgents): void {
-    if (!(session instanceof ClientSession)) return;
+    if (session.agent === undefined) return;
     this.#follower ??= new AgentStreamFollower({
       session,
       policy,

@@ -12,7 +12,7 @@ import {
 import type { Interaction } from "#protocol/session-projection/reader.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import { parseAnswers } from "#shared/input.js";
-import type { SessionHandle } from "#shared/session.js";
+import type { ChildSessionReader, SessionHandle, SessionStreamOptions } from "#shared/session.js";
 
 export interface EmbeddedSessionOptions {
   readonly identity?: SessionAuthContext | null;
@@ -41,8 +41,33 @@ export async function createSession(
     });
     const { session } = await address.create({ auth });
     const { id } = session;
+    const childReader = (
+      target: { readonly data: { readonly sessionId: string } } | string,
+    ): ChildSessionReader => {
+      const childId = typeof target === "string" ? target : target.data.sessionId;
+      return {
+        id: childId,
+        agent: childReader,
+        async *stream(streamOptions: SessionStreamOptions = {}): AsyncIterable<SessionStreamEvent> {
+          const readable = await runtime.getEventStream(childId, {
+            follow: streamOptions.follow,
+            signal: streamOptions.signal,
+            startIndex: streamOptions.startIndex,
+          });
+          const reader = readable.getReader();
+          try {
+            for (let next = await reader.read(); !next.done; next = await reader.read()) {
+              yield next.value;
+            }
+          } finally {
+            reader.releaseLock();
+          }
+        },
+      };
+    };
     return {
       id,
+      agent: childReader,
       send: async (message, sendOptions = {}) =>
         await session.send(message, { ...sendOptions, auth }),
       respond: async (answers, respondOptions = {}) =>
