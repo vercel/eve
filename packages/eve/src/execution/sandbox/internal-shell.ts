@@ -46,8 +46,21 @@ export interface SessionFastPaths {
   readonly spawnBounded?: SessionBoundedSpawner;
 }
 
-const connectionFastPaths = new WeakMap<SandboxConnection<object>, ConnectionFastPaths>();
-const sessionFastPaths = new WeakMap<object, SessionFastPaths>();
+const FAST_PATHS_GLOBAL_KEY = Symbol.for("eve.sandbox.internal-shell-fast-paths");
+
+type FastPathsGlobal = typeof globalThis & {
+  [FAST_PATHS_GLOBAL_KEY]?: {
+    readonly connections: WeakMap<SandboxConnection<object>, ConnectionFastPaths>;
+    readonly sessions: WeakMap<object, SessionFastPaths>;
+  };
+};
+
+const fastPaths = ((globalThis as FastPathsGlobal)[FAST_PATHS_GLOBAL_KEY] ??= {
+  connections: new WeakMap(),
+  sessions: new WeakMap(),
+});
+const connectionFastPaths = fastPaths.connections;
+const sessionFastPaths = fastPaths.sessions;
 
 export function withConnectionFastPaths<Connection extends SandboxConnection<object>>(
   connection: Connection,

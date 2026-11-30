@@ -255,4 +255,26 @@ describe("createConnectionSession", () => {
     expect(kill).toHaveBeenCalledOnce();
     expect(pulls).toBeLessThanOrEqual(4);
   });
+
+  it("shares connection fast paths, session fast paths, and disposal hooks across module evaluations", async () => {
+    vi.resetModules();
+    const providerFastPaths = await import("#execution/sandbox/internal-shell.js");
+    const providerDisposal = await import("#execution/sandbox/connection-disposal.js");
+    const { connection } = memoryConnection();
+    const session = {};
+    const dispose = vi.fn(async () => {});
+    providerFastPaths.withConnectionFastPaths(connection, { skillsRoot: "/skills" });
+    providerFastPaths.withSessionFastPaths(session, { jobsRoot: "/jobs", skillsRoot: "/skills" });
+    providerDisposal.withSandboxConnectionDisposal(connection, dispose);
+
+    vi.resetModules();
+    const runtimeFastPaths = await import("#execution/sandbox/internal-shell.js");
+    const runtimeDisposal = await import("#execution/sandbox/connection-disposal.js");
+
+    expect(runtimeFastPaths.getConnectionFastPaths(connection)?.skillsRoot).toBe("/skills");
+    expect(runtimeFastPaths.getSessionSkillsRoot(session)).toBe("/skills");
+    expect(runtimeFastPaths.getSessionJobsRoot(session)).toBe("/jobs");
+    await runtimeDisposal.sandboxConnectionDisposal(connection)?.();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
 });

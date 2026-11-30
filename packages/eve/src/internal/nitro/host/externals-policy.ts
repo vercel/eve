@@ -1,7 +1,6 @@
 import { dirname } from "node:path";
 
 import type { CompiledAgentManifest, CompiledExtensionMount } from "#compiler/manifest.js";
-import { resolvePackageSourceDirectoryPath } from "#internal/application/package.js";
 import {
   canonicalizePath,
   parseExtensionMountId,
@@ -93,7 +92,6 @@ export function createHostNoExternals(
     return entries;
   });
   return [
-    `${resolvePackageSourceDirectoryPath("src/execution")}/`,
     ...new Set([
       ...stepTargets.map((target) => parseExtensionMountId(target).filePath),
       ...mountPaths,
