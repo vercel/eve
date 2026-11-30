@@ -1,8 +1,9 @@
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 import type { CompiledAgentManifest, CompiledExtensionMount } from "#compiler/manifest.js";
 import {
   canonicalizePath,
+  EXTENSION_CHUNK_DIRECTORY,
   parseExtensionMountId,
 } from "#internal/bundler/extension-mount-plugin.js";
 import { escapeRegex } from "#internal/bundler/filters.js";
@@ -62,7 +63,7 @@ export function createExternalsPolicy(input: {
 }
 
 function exactPackageSpecifierRegex(specifier: string): RegExp {
-  return new RegExp(`^${escapeRegex(specifier)}(?:[/?#]|$)`);
+  return new RegExp(`^${escapeRegex(specifier)}(?:[?#]|$)`);
 }
 
 export function createHostNoExternals(
@@ -81,9 +82,9 @@ export function createHostNoExternals(
     const canonicalRoot = canonicalizePath(mount.sourceRoot);
     const entries = [
       `${mount.sourceRoot}/`,
-      `${dirname(mount.sourceRoot)}/`,
+      `${join(dirname(mount.sourceRoot), EXTENSION_CHUNK_DIRECTORY)}/`,
       `${canonicalRoot}/`,
-      `${dirname(canonicalRoot)}/`,
+      `${join(dirname(canonicalRoot), EXTENSION_CHUNK_DIRECTORY)}/`,
     ];
     if (mount.programmaticImport !== undefined) {
       addSpecifier(mount.programmaticImport.specifier);

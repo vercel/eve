@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, posix, relative, resolve, win32 } from "node:path";
+import { dirname, posix, relative, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
@@ -24,7 +24,11 @@ import type { CompiledExtensionMount } from "#compiler/manifest.js";
 import { escapeRegex, exactRegex, pathsRegex } from "#internal/bundler/filters.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
-import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
+import {
+  createHostedGraphPlugin,
+  isInsidePackageOwnFiles,
+  resolveCanonicalAbsolutePath,
+} from "#internal/nitro/host/hosted-graph-plugin.js";
 import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
 import type { WorkflowArtifacts } from "#internal/workflow-bundle/builder.js";
 import type { NitroBuildPlugin } from "nitro/types";
@@ -93,74 +97,116 @@ function createDevelopmentPackageExternalsPlugin(
   const compiledRoot = canonicalizePath(resolvePackageCompiledFilePath("src/compiled/"));
   const windows = process.platform === "win32";
   const toKey = (path: string) => (windows ? path.toLowerCase() : path);
-  const bundledStepTargetKeys = new Set(
-    stepTargets.map((target) => {
+  const bundledPackageKeys = new Set([
+    ...stepTargets.map((target) => {
       const filePath = parseExtensionMountId(target).filePath;
       return toKey(
         canonicalizePath(filePath.startsWith("file://") ? fileURLToPath(filePath) : filePath),
       );
     }),
+    ...extensionMounts.flatMap((mount) =>
+      mount.programmaticImport === undefined
+        ? []
+        : [toKey(canonicalizePath(mount.programmaticImport.entryPath))],
+    ),
+  ]);
+  const extensionMountRoots = extensionMounts.map((mount) =>
+    toKey(canonicalizePath(mount.sourceRoot)),
   );
-  const extensionMountRoots = extensionMounts.map((mount) => canonicalizePath(mount.sourceRoot));
 
-  const isInsidePackageOwnFiles = (canonicalPath: string): boolean =>
-    isPathInsideOrEqual(canonicalPath, packageRoot) &&
-    !relative(packageRoot, canonicalPath).split(/[\\/]/u).includes("node_modules");
-
-  const isBundledPackageTarget = (canonicalPath: string): boolean =>
-    bundledStepTargetKeys.has(toKey(canonicalPath)) ||
-    extensionMountRoots.some((mountRoot) => isExtensionModule(canonicalPath, mountRoot));
+  const mustLoadNatively = (canonicalPath: string): boolean =>
+    /\.[cm]?[jt]s$/u.test(canonicalPath) &&
+    isInsidePackageOwnFiles(canonicalPath, packageRoot) &&
+    (isPathInsideOrEqual(canonicalPath, sourceRoot) ||
+      isPathInsideOrEqual(canonicalPath, compiledRoot)) &&
+    !bundledPackageKeys.has(toKey(canonicalPath)) &&
+    !extensionMountRoots.some((mountRoot) => isExtensionModule(toKey(canonicalPath), mountRoot));
 
   const resolveExternalTarget = (
     targetPath: string,
     kind: string | undefined,
   ): { external: true; id: string } | null => {
     const canonicalTarget = canonicalizePath(targetPath);
-    if (!/\.[cm]?[jt]s$/u.test(canonicalTarget)) return null;
-    if (!isInsidePackageOwnFiles(canonicalTarget)) return null;
-    if (
-      !isPathInsideOrEqual(canonicalTarget, sourceRoot) &&
-      !isPathInsideOrEqual(canonicalTarget, compiledRoot)
-    ) {
-      return null;
-    }
-    if (isBundledPackageTarget(canonicalTarget)) return null;
+    if (!mustLoadNatively(canonicalTarget)) return null;
+    const isCommonJsRequire = kind === "require-call" || kind === "require-resolve";
     return {
       external: true,
-      id: kind === "require-call" ? canonicalTarget : pathToFileURL(canonicalTarget).href,
+      id: isCommonJsRequire ? canonicalTarget : pathToFileURL(canonicalTarget).href,
     };
   };
 
   const resolvePackageImporter = (importer: string | undefined): string | undefined => {
-    if (importer === undefined || importer.startsWith("\0")) return undefined;
-    const rawPath = stripPathQueryAndHash(importer);
-    const importerPath = rawPath.startsWith("file://") ? fileURLToPath(rawPath) : rawPath;
-    if (!isAbsolute(importerPath)) return undefined;
-    const canonicalImporter = canonicalizePath(importerPath);
-    return isInsidePackageOwnFiles(canonicalImporter) ? canonicalImporter : undefined;
+    const canonicalImporter =
+      importer === undefined ? undefined : resolveCanonicalAbsolutePath(importer);
+    return canonicalImporter !== undefined &&
+      isInsidePackageOwnFiles(canonicalImporter, packageRoot)
+      ? canonicalImporter
+      : undefined;
   };
 
   return {
     name: "eve:development-package-externals",
+    generateBundle(
+      this: {
+        readonly getModuleInfo?: (id: string) => {
+          readonly dynamicImporters?: readonly string[];
+          readonly importers?: readonly string[];
+        } | null;
+      },
+      _outputOptions: unknown,
+      bundle: Record<string, { readonly moduleIds?: readonly string[]; readonly type: string }>,
+    ) {
+      const leaked: string[] = [];
+      for (const output of Object.values(bundle)) {
+        if (output.type !== "chunk" || output.moduleIds === undefined) continue;
+        for (const moduleId of output.moduleIds) {
+          if (moduleId.includes("?") && parseExtensionMountId(moduleId).mountId === undefined) {
+            continue;
+          }
+          const canonicalPath = resolveCanonicalAbsolutePath(moduleId);
+          if (canonicalPath === undefined || !mustLoadNatively(canonicalPath)) continue;
+          const info = this.getModuleInfo?.(moduleId);
+          const importers = [
+            ...new Set(
+              [...(info?.importers ?? []), ...(info?.dynamicImporters ?? [])].map((importer) =>
+                formatPackageRelativePath(importer, packageRoot),
+              ),
+            ),
+          ];
+          const displayPath = formatPackageRelativePath(canonicalPath, packageRoot);
+          leaked.push(
+            importers.length > 0
+              ? `${displayPath} (imported by ${importers.join(", ")})`
+              : displayPath,
+          );
+        }
+      }
+      if (leaked.length > 0) {
+        const unique = [...new Set(leaked)].sort();
+        throw new Error(
+          `Development host bundled ${unique.length} eve package module(s) that must load natively from eve's install:\n` +
+            unique.map((entry) => `  - ${entry}`).join("\n"),
+        );
+      }
+    },
     resolveId: {
       filter: { id: [/^(?:#|\.{1,2}[\\/]|file:\/\/|[\\/]|[A-Za-z]:[\\/])/] },
       handler(source, importer, options) {
         if (importer === undefined || source.includes("?")) return null;
         const kind = typeof options?.kind === "string" ? options.kind : undefined;
-        if (source.startsWith("#compiled/")) {
-          if (resolvePackageImporter(importer) === undefined) return null;
-          return resolveExternalTarget(
-            resolvePackageCompiledFilePath(`src/${source.slice(1)}`),
-            kind,
-          );
-        }
         if (source.startsWith("#")) {
+          if (resolvePackageImporter(importer) === undefined) return null;
+          if (source.startsWith("#compiled/")) {
+            return resolveExternalTarget(
+              resolvePackageCompiledFilePath(`src/${source.slice(1)}`),
+              kind,
+            );
+          }
           if (
             source.length <= 4 ||
             source[1] === "/" ||
             !source.endsWith(".js") ||
-            source.startsWith("#eve/") ||
-            resolvePackageImporter(importer) === undefined
+            source.startsWith("#eve/")
           ) {
             return null;
           }
@@ -169,18 +215,13 @@ function createDevelopmentPackageExternalsPlugin(
             kind,
           );
         }
-        if (
-          source.startsWith("./") ||
-          source.startsWith("../") ||
-          source.startsWith(".\\") ||
-          source.startsWith("..\\")
-        ) {
-          if (source.includes("#")) return null;
-          const importerPath = resolvePackageImporter(importer);
-          if (importerPath === undefined) return null;
-          return resolveExternalTarget(resolve(dirname(importerPath), source), kind);
-        }
         if (source.includes("#")) return null;
+        if (/^\.{1,2}[\\/]/u.test(source)) {
+          const importerPath = resolvePackageImporter(importer);
+          return importerPath === undefined
+            ? null
+            : resolveExternalTarget(resolve(dirname(importerPath), source), kind);
+        }
         const targetPath = source.startsWith("file://") ? fileURLToPath(source) : source;
         return resolveExternalTarget(targetPath, kind);
       },
@@ -192,13 +233,16 @@ function normalizePath(path: string): string {
   return path.replaceAll("\\", "/");
 }
 
-function stripPathQueryAndHash(path: string): string {
-  const queryIndex = path.indexOf("?");
-  const hashIndex = path.indexOf("#");
-  const cutoff =
-    queryIndex === -1 ? hashIndex : hashIndex === -1 ? queryIndex : Math.min(queryIndex, hashIndex);
+function formatPackageRelativePath(id: string, packageRoot: string): string {
+  const canonical = resolveCanonicalAbsolutePath(id);
+  if (canonical === undefined) return id;
+  return isPathInsideOrEqual(canonical, packageRoot)
+    ? normalizePath(relative(packageRoot, canonical))
+    : normalizePath(canonical);
+}
 
-  return cutoff === -1 ? path : path.slice(0, cutoff);
+function stripPathQueryAndHash(path: string): string {
+  return path.split(/[?#]/u, 1)[0] ?? path;
 }
 
 export interface ModulePathMatcher {

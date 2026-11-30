@@ -1,12 +1,15 @@
-import { realpathSync } from "node:fs";
+import { isAbsolute, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { resolvePackageRoot } from "#internal/application/package.js";
+import { canonicalizePath } from "#internal/bundler/extension-mount-plugin.js";
 import { exactRegex } from "#internal/bundler/filters.js";
 import {
   type CheckedBundle,
   checkExternalDependencyOutput,
 } from "#internal/nitro/host/external-dependency-output-check.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
+import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 const QUERY_SUFFIX = String.raw`(?:[?#].*)?$`;
@@ -83,8 +86,24 @@ const PRUNED_LOCAL_SANDBOX_SOURCE = [
   "",
 ].join("\n");
 
+const NITRO_TRACED_ID_RE = /^nitro:traced\/\d+\/(.+)$/u;
+
 function stripQuery(id: string): string {
   return id.split(/[?#]/u, 1)[0] ?? id;
+}
+
+export function resolveCanonicalAbsolutePath(id: string): string | undefined {
+  if (id.startsWith("\0")) return undefined;
+  const raw = stripQuery(id);
+  const path = raw.startsWith("file://") ? fileURLToPath(raw) : raw;
+  return isAbsolute(path) ? canonicalizePath(path) : undefined;
+}
+
+export function isInsidePackageOwnFiles(canonicalPath: string, packageRoot: string): boolean {
+  return (
+    isPathInsideOrEqual(canonicalPath, packageRoot) &&
+    !relative(packageRoot, canonicalPath).split(/[\\/]/u).includes("node_modules")
+  );
 }
 
 export function createHostedGraphPlugin(input: {
@@ -95,7 +114,7 @@ export function createHostedGraphPlugin(input: {
   const pruneDevelopment = externals.pruneDevelopmentRuntime;
   const pruneSandbox = externals.pruneSandboxProviders;
   const untracedExternals = new Set(externals.untracedExternals);
-  const evePackageRoot = pruneDevelopment ? realpathSync(resolvePackageRoot()) : undefined;
+  const evePackageRoot = pruneDevelopment ? canonicalizePath(resolvePackageRoot()) : undefined;
   const resolveFilter = [
     NITRO_DATA_RUNTIME_RE,
     ...(pruneDevelopment
@@ -189,6 +208,11 @@ export function createHostedGraphPlugin(input: {
       },
     };
   }
+  if (evePackageRoot !== undefined) {
+    plugin.generateBundle = (_outputOptions, bundle) => {
+      assertNoExternalEvePackageImports(bundle, evePackageRoot);
+    };
+  }
   if (externals.checkedExternals.length > 0) {
     plugin.writeBundle = async (outputOptions, bundle) => {
       await checkExternalDependencyOutput({
@@ -202,8 +226,37 @@ export function createHostedGraphPlugin(input: {
   return plugin;
 }
 
+function assertNoExternalEvePackageImports(bundle: CheckedBundle, evePackageRoot: string): void {
+  const leaked: string[] = [];
+  for (const output of Object.values(bundle)) {
+    if (output.type !== "chunk") continue;
+    for (const specifier of [...output.imports, ...output.dynamicImports]) {
+      if (isExternalEvePackageImport(specifier, evePackageRoot)) {
+        leaked.push(`${output.fileName} -> ${specifier}`);
+      }
+    }
+  }
+  if (leaked.length > 0) {
+    const unique = [...new Set(leaked)].sort();
+    throw new Error(
+      `Production host left ${unique.length} external eve package import(s) that must be bundled:\n` +
+        unique.map((entry) => `  - ${entry}`).join("\n"),
+    );
+  }
+}
+
+function isExternalEvePackageImport(specifier: string, evePackageRoot: string): boolean {
+  const unwrapped = NITRO_TRACED_ID_RE.exec(specifier)?.[1] ?? specifier;
+  if (unwrapped.startsWith(".")) return false;
+  const raw = stripQuery(unwrapped);
+  if (raw === EVE_PACKAGE_NAME || raw.startsWith(`${EVE_PACKAGE_NAME}/`)) return true;
+  const canonical = resolveCanonicalAbsolutePath(raw);
+  return canonical !== undefined && isInsidePackageOwnFiles(canonical, evePackageRoot);
+}
+
 interface HostedGraphPlugin {
   readonly name: string;
+  generateBundle?(outputOptions: unknown, bundle: CheckedBundle): void;
   resolveId: {
     readonly order: "pre";
     readonly filter: { readonly id: RegExp[] };

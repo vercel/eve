@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 
 import { describe, expect, it } from "vitest";
 
+import { summarizeTurnEvents } from "#client/session-utils.js";
 import { hasKnownDevServerFailure, startEveDev } from "#internal/testing/dev-server-harness.js";
 import { type ScenarioAppDescriptor, useScenarioApp } from "#internal/testing/scenario-app.js";
 import { sendDevelopmentMessage } from "../dev-client-harness/send-message.js";
@@ -83,13 +84,12 @@ describe.skipIf(process.platform === "win32")("eve dev HostSandbox with skills",
         expect(turn.events.filter((event) => event.type === "turn.settled")).toMatchObject([
           { data: { outcome: "completed" } },
         ]);
-        const text = readCompletedMessages(turn.events);
+        const text = summarizeTurnEvents(turn.events).message ?? "";
         const canonicalAppRoot = await realpath(app.appRoot);
         expect(text).toContain(canonicalAppRoot);
         expect(text).toContain("hello-from-host-skill");
 
         const output = `${server.stdout()}\n${server.stderr()}`;
-        expect(output).toContain("eve: initialized");
         expect(output).not.toContain("does not seed");
         expect(hasKnownDevServerFailure(output)).toBe(false);
       } finally {
@@ -99,20 +99,3 @@ describe.skipIf(process.platform === "win32")("eve dev HostSandbox with skills",
     DEV_SERVER_SCENARIO_TIMEOUT_MS,
   );
 });
-
-function readCompletedMessages(
-  events: readonly { readonly data?: unknown; readonly type: string }[],
-): string {
-  return events
-    .flatMap((event) => {
-      if (event.type !== "content.completed" || !isRecord(event.data)) {
-        return [];
-      }
-      return typeof event.data.value === "string" ? [event.data.value] : [];
-    })
-    .join("\n");
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}

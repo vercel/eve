@@ -1,6 +1,7 @@
 import { ContextContainer, contextStorage, type AlsContext } from "#context/container.js";
 import type { SessionAuth, SessionParent, SessionTurn } from "#context/keys.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 
 const ENVIRONMENT = Symbol.for("eve.sandbox-environment");
@@ -58,11 +59,10 @@ interface ConstructorRuntime {
   }): Promise<RuntimeSandboxSession>;
 }
 
-const RUNTIMES = Symbol.for("eve.sandbox-constructor-runtimes");
-const globals = globalThis as typeof globalThis & {
-  [RUNTIMES]?: WeakMap<AlsContext, ConstructorRuntime>;
-};
-const runtimes = (globals[RUNTIMES] ??= new WeakMap<AlsContext, ConstructorRuntime>());
+const runtimes = eveGlobal(
+  "eve.sandbox-constructor-runtimes",
+  () => new WeakMap<AlsContext, ConstructorRuntime>(),
+);
 
 export function createSandboxEnvironment<
   Options extends object | undefined = object,

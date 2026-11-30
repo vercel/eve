@@ -1,15 +1,8 @@
 import type { SandboxConnection } from "#sandbox/provider.js";
 
-const CONNECTION_DISPOSALS_GLOBAL_KEY = Symbol.for("eve.sandbox.connection-disposals");
+const disposals = new WeakMap<SandboxConnection, () => Promise<void>>();
 
-type ConnectionDisposalsGlobal = typeof globalThis & {
-  [CONNECTION_DISPOSALS_GLOBAL_KEY]?: WeakMap<SandboxConnection<object>, () => Promise<void>>;
-};
-
-const disposals = ((globalThis as ConnectionDisposalsGlobal)[CONNECTION_DISPOSALS_GLOBAL_KEY] ??=
-  new WeakMap<SandboxConnection<object>, () => Promise<void>>());
-
-export function withSandboxConnectionDisposal<Connection extends SandboxConnection<object>>(
+export function withSandboxConnectionDisposal<Connection extends SandboxConnection>(
   connection: Connection,
   dispose: () => Promise<void>,
 ): Connection {
@@ -19,7 +12,7 @@ export function withSandboxConnectionDisposal<Connection extends SandboxConnecti
 }
 
 export function sandboxConnectionDisposal(
-  connection: SandboxConnection<object>,
+  connection: SandboxConnection,
 ): (() => Promise<void>) | undefined {
   return disposals.get(connection);
 }

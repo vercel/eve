@@ -192,6 +192,7 @@ describe("createHostPlugins", () => {
       [relativeRuntime]: "export const helper = 42;\n",
       [extensionEntry]: [
         'export { selfModificationConfigSchema } from "./config-schema.ts";',
+        'export { z } from "#compiled/zod/index.js";',
         'export { getConnectionFastPaths } from "#execution/sandbox/internal-shell.js";',
       ].join("\n"),
       [routeModule]: `export { getConnectionFastPaths } from ${JSON.stringify(pathToFileURL(internalShellPath).href)};\n`,
@@ -248,5 +249,31 @@ describe("createHostPlugins", () => {
     expect(await bundle(true, appModule)).toContain("unresolved:#compiled/zod/index.js");
     expect(await bundle(true, nestedDependency)).toContain("unresolved:#compiled/zod/index.js");
     expect(await bundle(false, eveModule)).toContain("unresolved:#compiled/zod/index.js");
+  });
+
+  it("fails the development host build when a non-step eve module leaks into the bundle", async () => {
+    const packageRoot = resolvePackageRoot();
+    const leakedModule = join(packageRoot, "src", "execution", "leaked-runtime.ts");
+    const appEntry = `${APP_ROOT}/agent/tools/leak.ts`;
+    const list = plugins({ loadPackageModulesNatively: true });
+    const forceBundleLeak = {
+      name: "test:force-bundle-leak",
+      resolveId(source: string) {
+        return source === "forced:eve-leak" ? leakedModule : null;
+      },
+    };
+
+    await expect(
+      bundleThroughPlugins({
+        files: {
+          [appEntry]: 'export { leaked } from "forced:eve-leak";\n',
+          [leakedModule]: "export const leaked = true;\n",
+        },
+        plugins: [forceBundleLeak, ...list],
+        reexports: [appEntry],
+      }),
+    ).rejects.toThrow(
+      /Development host bundled 1 eve package module\(s\) that must load natively from eve's install:[\s\S]*src\/execution\/leaked-runtime\.ts \(imported by .*agent\/tools\/leak\.ts\)/u,
+    );
   });
 });

@@ -289,7 +289,7 @@ export class WorkflowBundleBuilder {
           extensions: WORKFLOW_SOURCE_EXTENSIONS,
           packageRoot: this.authoredPackageRoot,
         }),
-        createEvePackageImportsPlugin(this.config.workingDir, { workflowCondition: true }),
+        createEvePackageImportsPlugin(this.config.workingDir),
         createWorkflowNodeBuiltinGuardPlugin(),
         options.graphPlugin,
       ],

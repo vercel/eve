@@ -7,6 +7,7 @@ import {
   ConnectionAuthorizationFailedError,
   ConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
+import { forgetSessionLive } from "#definitions/state.js";
 import { defineDynamic, type DynamicModelContext } from "#dynamic/definition.js";
 import {
   sessionCommandHookToken,
@@ -212,9 +213,6 @@ describe("a model that needs the caller's credential", () => {
   });
 
   describe("after the process drops the dynamic model's value", () => {
-    const dropLiveValues = () =>
-      (Reflect.get(globalThis, Symbol.for("eve.reactions.live")) as Map<string, unknown>).clear();
-
     it("fails the turn on the sign-in callback when the dynamic model throws", async () => {
       const billing = billingProvider();
       let throws = false;
@@ -229,7 +227,7 @@ describe("a model that needs the caller's credential", () => {
         async (session) => {
           await session.asked();
           throws = true;
-          dropLiveValues();
+          forgetSessionLive(session.run.runId);
           const answered = await session.callBack();
           expect(turnSettled(answered)).toMatchObject({
             error: { code: "REACTION_FAILED", message: "Selection service down." },
@@ -260,9 +258,9 @@ describe("a model that needs the caller's credential", () => {
       });
       const lookup = mockTool({
         name: "lookup",
-        execute() {
+        execute(_input, ctx) {
           throws = true;
-          dropLiveValues();
+          forgetSessionLive(ctx.session.id);
           return { found: true };
         },
       });

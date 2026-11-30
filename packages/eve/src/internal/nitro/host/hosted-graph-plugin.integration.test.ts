@@ -1,5 +1,6 @@
 import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
@@ -268,5 +269,39 @@ describe("hosted graph substitutions", () => {
     expect(
       await bundleImport(plugin, "/repo/packages/eve/dist/src/execution/sandbox/bindings/local.js"),
     ).not.toContain("isLinuxDockerDaemonAvailableSync");
+  });
+
+  it("fails a production host build when a chunk leaves an external eve package import, while allowing nested node_modules", async () => {
+    const appModule = join(APP_ROOT, "agent", "tools", "probe.js");
+    const packageRoot = resolvePackageRoot();
+    const internalFileUrl = pathToFileURL(
+      join(packageRoot, "dist", "src", "execution", "sandbox", "internal-shell.js"),
+    ).href;
+    const nestedDepUrl = pathToFileURL(join(packageRoot, "node_modules", "dep", "index.js")).href;
+    const externalize = (target: string) => ({
+      name: "test:externalize",
+      resolveId(source: string) {
+        return source === target ? { external: true, id: target } : null;
+      },
+    });
+    const runWithExternal = (target: string) =>
+      bundleThroughPlugins({
+        files: {
+          [appModule]: `export * from ${JSON.stringify(target)};\n`,
+        },
+        plugins: [externalize(target), hostedGraph({ pruneDevelopmentRuntime: true })],
+        reexports: [appModule],
+      });
+
+    await expect(runWithExternal("eve/sandbox/host")).rejects.toThrow(
+      /Production host left 1 external eve package import\(s\) that must be bundled:[\s\S]*-> eve\/sandbox\/host/u,
+    );
+    await expect(runWithExternal("nitro:traced/0/eve/sandbox/host")).rejects.toThrow(
+      /Production host left 1 external eve package import\(s\) that must be bundled:[\s\S]*-> nitro:traced\/0\/eve\/sandbox\/host/u,
+    );
+    await expect(runWithExternal(internalFileUrl)).rejects.toThrow(
+      /Production host left 1 external eve package import\(s\) that must be bundled:[\s\S]*internal-shell\.js/u,
+    );
+    await expect(runWithExternal(nestedDepUrl)).resolves.toContain(JSON.stringify(nestedDepUrl));
   });
 });
