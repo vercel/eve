@@ -77,6 +77,16 @@
         }
       },
       {
+        "name": "check:templates:4",
+        "env": {
+          "EVE_TELEMETRY_DISABLED": {
+            "constant": {
+              "value": "1"
+            }
+          }
+        }
+      },
+      {
         "name": "e2e:postgres",
         "env": {
           "EVE_TELEMETRY_DISABLED": {
