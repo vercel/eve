@@ -251,6 +251,7 @@ export type EveTUIRunnerOptions = TuiDisplayOptions & {
   client?: Client;
   session?: SessionHandle;
   createSession?: () => Promise<SessionHandle>;
+  initialAgentInfo?: AgentInfoResult;
   renderer?: AgentTUIRenderer;
   screen?: TerminalOutput;
   userInput?: TerminalInput;
@@ -297,6 +298,7 @@ function hasOpenTurn(snapshot: SessionStore["snapshot"]): boolean {
 
 export class EveTUIRunner {
   readonly #client?: Client;
+  readonly #initialAgentInfo?: AgentInfoResult;
   readonly #store: SessionStore;
   readonly #renderer: AgentTUIRenderer;
   readonly #diagnostics?: DevDiagnostics;
@@ -349,6 +351,7 @@ export class EveTUIRunner {
 
   constructor(options: EveTUIRunnerOptions) {
     this.#client = options.client;
+    if (options.initialAgentInfo !== undefined) this.#initialAgentInfo = options.initialAgentInfo;
     if (options.lifecycle !== undefined) this.#lifecycle = options.lifecycle;
     if (options.diagnostics !== undefined) this.#diagnostics = options.diagnostics;
     this.#renderer = createRenderer(options);
@@ -427,7 +430,8 @@ export class EveTUIRunner {
     const serverUrl = this.#serverUrl;
     if (serverUrl === undefined) {
       this.#reportBeforeFirstPaint();
-      if (!this.#onboard) await this.#renderSetupIssues(undefined);
+      const headerInfo = this.#replaceAgentInfo(this.#initialAgentInfo);
+      if (!this.#onboard) await this.#renderSetupIssues(headerInfo);
       return;
     }
 
