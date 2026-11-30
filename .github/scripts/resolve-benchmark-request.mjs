@@ -1,5 +1,5 @@
 export const BENCHMARK_HARNESSES = [
-  "eve-code",
+  "eve",
   "codex",
   "opencode",
   "claude-code",
@@ -9,18 +9,19 @@ export const BENCHMARK_HARNESSES = [
   "oracle",
 ];
 
-/** Harnesses compared on every automatic run; eve-code against opencode, pi, and fx. */
-export const DEFAULT_HARNESSES = ["eve-code", "opencode", "pi", "fx"];
+/** Harnesses compared on every automatic run; eve against opencode, pi, and fx. */
+export const DEFAULT_HARNESSES = ["eve", "opencode", "pi", "fx"];
 
 /**
  * eve-bench datasets a benchmark can run, with the settings each was calibrated for.
- * swe-lean needs five attempts to separate a 10-15% token change from trial noise.
- * deepswe-lean resolves almost nothing at low reasoning; its stored baselines use
- * three attempts. eve-bench compares only whole-dataset results with matching
- * attempts, so changing either count needs fresh baselines for every harness.
+ * Both swe-lean@v4 (26 non-saturated tasks, 78 trials/harness) and deepswe-lean@v2
+ * (35 non-saturated tasks, 105 trials/harness) use three attempts per task.
+ * deepswe-lean resolves almost nothing at low reasoning. eve-bench compares only
+ * whole-dataset results with matching attempts, so changing either count needs fresh
+ * baselines for every harness.
  */
 export const BENCHMARK_DATASETS = {
-  "swe-lean": { reasoning: "low", attempts: "5" },
+  "swe-lean": { reasoning: "low", attempts: "3" },
   "deepswe-lean": { reasoning: "high", attempts: "3" },
 };
 
@@ -97,10 +98,10 @@ function request({ dataset, harnesses, families }, models, sha, pr) {
   return {
     harness: harnesses.join(","),
     slug: harnesses.join("+"),
-    // eve-bench builds the agent checkout only for eve-code and rejects agent
+    // eve-bench builds the agent checkout only for eve and rejects agent
     // inputs without it. Such a run is measured but never published or compared
     // with stored results, which are keyed by the agent repository.
-    agentSource: harnesses.includes("eve-code"),
+    agentSource: harnesses.includes("eve"),
     dataset,
     ...BENCHMARK_DATASETS[dataset],
     models: families.map((family) => {

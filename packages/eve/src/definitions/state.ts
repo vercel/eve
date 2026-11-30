@@ -122,12 +122,8 @@ interface LiveEntry {
   readonly live: unknown;
 }
 
-const LIVE_GLOBAL_KEY = Symbol.for("eve.reactions.live");
 const MAX_CACHED_SESSIONS = 1_024;
-type LiveGlobal = typeof globalThis & {
-  [LIVE_GLOBAL_KEY]?: Map<string, Map<string, LiveEntry>>;
-};
-const liveSessions = ((globalThis as LiveGlobal)[LIVE_GLOBAL_KEY] ??= new Map());
+const liveSessions = new Map<string, Map<string, LiveEntry>>();
 
 export function sessionIdOf(ctx: Pick<ContextReader, "get">): string {
   const id = ctx.get(SessionIdKey);
