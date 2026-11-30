@@ -1315,6 +1315,104 @@ describe("createWorkflowRuntime#getLineStream", () => {
     ).rejects.toBeInstanceOf(WorkflowRunNotFoundError);
     expect(cancel).toHaveBeenCalled();
   });
+
+  it("pulls a historical stream in parallel with its tail lookup", async () => {
+    let releaseRun: (run: unknown) => void = () => {};
+    getRunRecordMock.mockReturnValue(new Promise((resolve) => (releaseRun = resolve)));
+    let pulled = false;
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        Object.assign(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulled = true;
+              controller.enqueue(encoder.encode(`${JSON.stringify({ line: 1 })}\n`));
+              controller.close();
+            },
+          }),
+          { getTailIndex: async () => 0 },
+        ),
+    });
+
+    const lines = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getLineStream("session-1", { follow: false, startIndex: 0 });
+    await vi.waitFor(() => expect(pulled).toBe(true));
+    expect(getRunRecordMock).toHaveBeenCalledTimes(1);
+    releaseRun({ status: "running" });
+
+    const reader = lines.getReader();
+    expect(await reader.read()).toEqual({ done: false, value: { line: 1 } });
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+  });
+
+  it("reuses a supplied tailIndex without extra tail lookups on follow: false", async () => {
+    const getTailIndex = vi.fn(async () => 0);
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        Object.assign(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(encoder.encode(`${JSON.stringify({ line: 1 })}\n`));
+              controller.close();
+            },
+          }),
+          { getTailIndex },
+        ),
+    });
+
+    const lines = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getLineStream("session-1", {
+      follow: false,
+      startIndex: 0,
+      tailIndex: Promise.resolve(0),
+    });
+    const reader = lines.getReader();
+    expect(await reader.read()).toEqual({ done: false, value: { line: 1 } });
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+    expect(getRunRecordMock).not.toHaveBeenCalled();
+    expect(getTailIndex).not.toHaveBeenCalled();
+  });
+
+  it("cancels the eagerly pulled historical stream when the run is empty", async () => {
+    const cancel = vi.fn();
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}), cancel }),
+    });
+
+    const lines = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getLineStream("session-1", {
+      follow: false,
+      startIndex: 0,
+      tailIndex: Promise.resolve(-1),
+    });
+    const reader = lines.getReader();
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+    expect(cancel).toHaveBeenCalled();
+  });
+});
+
+describe("createWorkflowRuntime#getStreamTailInfo", () => {
+  it("resolves tailIndex and streamVersion with a single runs.get call", async () => {
+    getRunRecordMock.mockResolvedValue({
+      attributes: { "$eve.version": "1.5.0" },
+      status: "running",
+    });
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        Object.assign(new ReadableStream<Uint8Array>(), { getTailIndex: async () => 4 }),
+    });
+
+    const info = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getStreamTailInfo!("session-1");
+
+    expect(info).toEqual({ streamVersion: "27", tailIndex: 4 });
+    expect(getRunRecordMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("createWorkflowRuntime#getStreamVersion", () => {

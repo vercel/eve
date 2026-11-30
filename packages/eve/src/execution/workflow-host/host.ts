@@ -21,13 +21,16 @@ import { cancelRun, getRun, getWorld, resumeHook } from "#internal/workflow/runt
 const workflowLineStore: SessionLineStore = {
   readable: (sessionId, startIndex) => getRun(sessionId).getReadable({ startIndex }),
   async tail(sessionId) {
+    return (await workflowLineStore.tailInfo!(sessionId)).tailIndex;
+  },
+  async tailInfo(sessionId) {
     const readable = getRun(sessionId).getReadable();
     try {
-      const [, tailIndex] = await Promise.all([
-        workflowLineStore.assertReadable(sessionId),
+      const [streamVersion, tailIndex] = await Promise.all([
+        workflowLineStore.streamVersion!(sessionId),
         readable.getTailIndex(),
       ]);
-      return tailIndex;
+      return { streamVersion, tailIndex };
     } finally {
       await readable.cancel().catch(() => {});
     }
