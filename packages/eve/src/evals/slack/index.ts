@@ -158,10 +158,15 @@ export async function slackWorkspace(
   t: EveEvalContext,
   options: SlackWorkspaceOptions = {},
 ): Promise<SlackEvalWorkspace> {
-  const server = activeEvalSlackServer();
-  if (t.target.kind !== "local" || server === undefined) {
+  if (t.target.kind !== "local") {
     throw new Error(
       'slackWorkspace() requires the local target `eve eval` starts. Skip the eval when t.target.kind is not "local".',
+    );
+  }
+  const server = activeEvalSlackServer();
+  if (server === undefined) {
+    throw new Error(
+      "slackWorkspace() requires `slackWorkspace: true` in evals.config.ts, so `eve eval` starts the fake Slack workspace.",
     );
   }
   nextWorkspace += 1;

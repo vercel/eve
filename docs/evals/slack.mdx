@@ -5,7 +5,15 @@ description: "Send Slack events through the agent's Slack channel and check what
 
 `slackWorkspace()` from `eve/evals/slack` connects the agent's own [Slack channel](../channels/slack) to a fake Slack workspace for one eval. The eval sends events the way Slack does. The channel verifies, routes, and renders them unchanged, so its hooks, thread context, and reply formatting all run. The eval then reads what the bot posted and which sessions each event reached.
 
-It needs the local target `eve eval` starts. Skip the eval on a remote target.
+Turn it on for the suite in `evals.config.ts`:
+
+```ts title="evals/evals.config.ts"
+import { defineEvalConfig } from "eve/evals";
+
+export default defineEvalConfig({ slackWorkspace: true });
+```
+
+`eve eval` then starts the fake workspace, and the agent's Slack channel uses its signing secret, bot token, and Web API in place of the authored credentials. Suites without the option keep their own Slack setup. It needs the local target `eve eval` starts, so skip the eval on a remote target.
 
 ## Send a mention
 

@@ -11,6 +11,12 @@ function defineInvalidConfig(input: Partial<EveEvalConfigInput> & Record<string,
 }
 
 describe("defineEvalConfig", () => {
+  it("rejects a non-boolean slackWorkspace", () => {
+    expect(() => defineInvalidConfig({ slackWorkspace: "yes" as never })).toThrow(
+      "Eval config `slackWorkspace` must be a boolean.",
+    );
+  });
+
   it("infers setup context for teardown and evals", () => {
     class Database {
       query() {

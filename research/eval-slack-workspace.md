@@ -106,7 +106,9 @@ eve eval (one process)                         dev server (eve eval starts it)
 └────────────────────────────┘                  └───────────────────────────────┘
 ```
 
-- **Fake Slack Web API.** `eve eval` starts it on `127.0.0.1` before the dev server and passes
+- **Opt-in.** A suite turns the workspace on with `slackWorkspace: true` in `evals.config.ts`.
+  Suites without it keep their authored Slack credentials and stubs.
+- **Fake Slack Web API.** For such a suite, `eve eval` starts it on `127.0.0.1` before the dev server and passes
   its URL and a random signing secret in `EVE_EVAL_SLACK_API_URL` and
   `EVE_EVAL_SLACK_SIGNING_SECRET`. It serves `conversations.replies`/`history`/`info`,
   `users.info`, `auth.test`, and file downloads from the fixture, applies `chat.postMessage`,

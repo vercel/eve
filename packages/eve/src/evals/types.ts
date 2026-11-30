@@ -795,6 +795,13 @@ export interface EveEvalConfigInput<TContext = unknown> {
    */
   readonly timeoutMs?: number;
   /**
+   * Connects the agent's Slack channel to a fake Slack workspace for local
+   * runs, so evals can call `slackWorkspace()` from `eve/evals/slack`. The
+   * channel then uses the workspace's signing secret, bot token, and Web API
+   * in place of its authored credentials. Defaults to `false`.
+   */
+  readonly slackWorkspace?: boolean;
+  /**
    * Number of times to run every eval, to measure repeatability. Must be a
    * positive integer. `eve eval --repeat` overrides it; defaults to 1. Each
    * attempt is a separate result tagged with its 1-based `attempt`.

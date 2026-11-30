@@ -160,9 +160,11 @@ export async function runEvalCommand(
       process.env[EVE_EVALUATION_RUN_ID_ENV] = evaluationRunId;
       devStateDirectory = await createEvalStateDirectory(appRoot, evaluationRunId);
       process.env[EVE_DEV_STATE_DIR_ENV] = devStateDirectory;
-      slackServer = await startEvalSlackServer();
-      process.env[EVE_EVAL_SLACK_API_URL_ENV] = slackServer.apiBaseUrl;
-      process.env[EVE_EVAL_SLACK_SIGNING_SECRET_ENV] = slackServer.signingSecret;
+      if (config.slackWorkspace === true) {
+        slackServer = await startEvalSlackServer();
+        process.env[EVE_EVAL_SLACK_API_URL_ENV] = slackServer.apiBaseUrl;
+        process.env[EVE_EVAL_SLACK_SIGNING_SECRET_ENV] = slackServer.signingSecret;
+      }
       devServer = createDevelopmentServer(appRoot, {
         developmentExtensions: noDevelopmentExtensions(),
         host: "127.0.0.1",
