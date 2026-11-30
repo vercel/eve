@@ -105,8 +105,9 @@ function request({ dataset, harnesses, families }, models, sha, pr) {
     // with stored results, which are keyed by the agent repository.
     agentSource,
     // Authoring tasks with eve pack packages/eve from the tested commit's checkout;
-    // standalone peer-harness runs resolve the main canary tarball.
-    eve: dataset === "authoring" && !agentSource ? "https://pkg.eve.dev/main/eve.tgz" : "",
+    // standalone peer-harness runs pin the commit's immutable pkg.eve.dev tarball
+    // (the workflow falls back to main's resolved commit SHA when eve-pkg skipped it).
+    eve: dataset === "authoring" && !agentSource ? `https://pkg.eve.dev/${sha}/eve.tgz` : "",
     dataset,
     ...BENCHMARK_DATASETS[dataset],
     models: families.map((family) => {

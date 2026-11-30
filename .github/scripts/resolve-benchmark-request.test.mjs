@@ -325,7 +325,7 @@ test("manual dispatch can publish a deepswe-lean result and rejects unknown data
   );
 });
 
-test("authoring runs use installed eve with agentSource and main canary for peer-only runs", async () => {
+test("authoring runs use installed eve with agentSource and pin the commit tarball for peer-only runs", async () => {
   const withEve = fixture({ body: "/benchmark authoring" });
   assert.deepEqual(await resolve(withEve), {
     ...defaults,
@@ -340,7 +340,7 @@ test("authoring runs use installed eve with agentSource and main canary for peer
     slug: "claude-code",
     agentSource: false,
     ...authoring,
-    eve: "https://pkg.eve.dev/main/eve.tgz",
+    eve: `https://pkg.eve.dev/${sha}/eve.tgz`,
     models: [anthropic],
     sha,
     pr: "42",

@@ -50,6 +50,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      statuses: read
     outputs:
       run: ${{ steps.request.outputs.run }}
       harness: ${{ steps.request.outputs.harness }}
@@ -59,7 +60,7 @@ jobs:
       attempts: ${{ steps.request.outputs.attempts }}
       models: ${{ steps.request.outputs.models }}
       agent-source: ${{ steps.request.outputs.agentSource }}
-      eve: ${{ steps.request.outputs.eve }}
+      eve: ${{ steps.canary.outputs.eve || steps.request.outputs.eve }}
       sha: ${{ steps.request.outputs.sha }}
       pr: ${{ steps.request.outputs.pr }}
     steps:
@@ -84,6 +85,42 @@ jobs:
             const request = await resolveBenchmarkRequest({ github, context, models });
             core.setOutput('run', Boolean(request));
             if (request) for (const [key, value] of Object.entries(request)) core.setOutput(key, value);
+      - id: canary
+        name: Resolve immutable authoring eve tarball
+        if: steps.request.outputs.run == 'true' && steps.request.outputs.dataset == 'authoring' && steps.request.outputs.agentSource != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.request.outputs.sha }}
+        run: |
+          set -euo pipefail
+          url="https://pkg.eve.dev/${HEAD_SHA}/eve.tgz"
+          for _ in $(seq 1 60); do
+            if curl -fsIL -o /dev/null "$url"; then
+              echo "eve=$url" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            status=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses" \
+              --jq '[.[] | select(.context == "Vercel – eve-pkg")][0] | "\(.state) \(.description)"')
+            case "$status" in
+              "success Skipped"*)
+                main_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://pkg.eve.dev/main/eve.tgz")
+                if [[ ! "$main_url" =~ ^https://pkg\.eve\.dev/[0-9a-f]{40}/eve\.tgz$ ]]; then
+                  echo "::error::main's eve package did not resolve to an immutable revision: $main_url"
+                  exit 1
+                fi
+                echo "This change does not affect packages/eve; pinning main's package at ${main_url}."
+                echo "eve=$main_url" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              failure* | error*)
+                echo "::error::The Vercel – eve-pkg deployment failed: ${status}"
+                exit 1
+                ;;
+            esac
+            sleep 30
+          done
+          echo "::error::$url was not published within 30 minutes."
+          exit 1
 
   benchmark:
     name: Benchmark harness (${{ matrix.family }})
