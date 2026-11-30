@@ -22,9 +22,13 @@ permissions:
 # and saved only on main, so pull requests don't fill the repository's cache.
 
 jobs:
-  test-integration:
-    name: test-integration (windows-latest)
+  test-integration-shard:
+    name: test-integration (windows-latest, ${{ matrix.shard }})
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
 
     steps:
       - name: Checkout code
@@ -70,11 +74,20 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: packages/*/node_modules/.vite/vitest
-          key: vitest-results-${{ runner.os }}-integration-${{ github.sha }}
-          restore-keys: vitest-results-${{ runner.os }}-integration-
+          key: vitest-results-${{ runner.os }}-integration-${{ strategy.job-index }}-${{ github.sha }}
+          restore-keys: vitest-results-${{ runner.os }}-integration-${{ strategy.job-index }}-
 
+      # eve's integration suite splits by file across both shards. The other
+      # packages' integration suites are short, so they run in the first shard.
       - name: Run integration tests
-        run: pnpm test:integration
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          pnpm exec turbo run test:integration --filter=eve -- --shard="$SHARD"
+          if [ "$SHARD" = "1/2" ]; then
+            pnpm exec turbo run test:integration --filter='!eve'
+          fi
 
       - name: Save test file timings
         if: always() && github.ref == 'refs/heads/main'
@@ -82,6 +95,21 @@ jobs:
         with:
           path: packages/*/node_modules/.vite/vitest
           key: ${{ steps.vitest-results.outputs.cache-primary-key }}
+
+  test-integration:
+    name: test-integration (windows-latest)
+    runs-on: ubuntu-latest
+    needs: [test-integration-shard]
+    if: always()
+    steps:
+      - name: Require all shards
+        env:
+          RESULT: ${{ needs.test-integration-shard.result }}
+        run: |
+          if [ "$RESULT" != "success" ]; then
+            echo "Windows integration shards: $RESULT"
+            exit 1
+          fi
 
   # e2e-local and e2e-vercel install only the packages their fixtures read and
   # never run on main, so this job saves their pnpm store from main. Keep its
@@ -119,7 +147,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/2, 2/2]
+        shard: [1/3, 2/3, 3/3]
 
     steps:
       - name: Checkout code
@@ -176,14 +204,14 @@ jobs:
           key: vitest-results-${{ runner.os }}-scenario-${{ strategy.job-index }}-${{ github.sha }}
           restore-keys: vitest-results-${{ runner.os }}-scenario-${{ strategy.job-index }}-
 
-      # eve's scenarios split by file across both shards. The other packages'
+      # eve's scenarios split by file across shards. The other packages'
       # scenarios are short, so they run in the first shard.
       - name: Run scenario tests
         env:
           SHARD: ${{ matrix.shard }}
         run: |
           pnpm exec turbo run test:scenario --filter=eve -- --shard="$SHARD"
-          if [ "$SHARD" = "1/2" ]; then
+          if [ "$SHARD" = "1/3" ]; then
             pnpm exec turbo run test:scenario --filter='!eve'
           fi
 
