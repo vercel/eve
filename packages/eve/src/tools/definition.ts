@@ -6,6 +6,7 @@ import type {
   StandardSchemaV1,
 } from "#compiled/@standard-schema/spec/index.js";
 
+import type { PortableStepOptions } from "#execution/portable-tools/types.js";
 import type { Approval } from "#approval/definition.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
@@ -232,6 +233,14 @@ export type ToolContext = SessionContext & {
    * person approved it; absent for calls that needed no approval.
    */
   readonly approval?: ApprovedCall;
+  /** Runs a memoized durable side effect when the tool suspends across wakes. */
+  step?<T>(name: string, fn: () => Promise<T> | T, options?: PortableStepOptions): Promise<T>;
+  /** Suspends the tool durably for `ms` milliseconds. */
+  sleep?(ms: number): Promise<void>;
+  /** Suspends the tool durably until a callback arrives for `token`. */
+  hook?<T = unknown>(token: string): Promise<T>;
+  /** Restarts a long-running durable tool with fresh journal state and `nextInput`. */
+  continueAsNew?(nextInput: unknown): never;
 };
 
 /**
@@ -274,6 +283,8 @@ export interface ToolDefinition<TInput = unknown, TOutput = unknown> extends Pub
   TOutput
 > {
   execute(input: TInput, ctx: ToolContext): Promise<TOutput> | TOutput | AsyncIterable<TOutput>;
+  /** Runs the tool asynchronously in the background, returning a task receipt to the model. */
+  background?: boolean;
   /**
    * Ends the turn after this tool succeeds, without another model call and
    * without a final reply. Use it for a tool whose action is the whole
