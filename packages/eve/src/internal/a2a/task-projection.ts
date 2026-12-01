@@ -1,6 +1,10 @@
 import { renderTextInteraction } from "#channel/resolve-text.js";
 import { signInChallengeText, signInOf } from "#channel/sign-in.js";
-import { readSessionStreamTailIndex, streamSessionLines } from "#execution/session-event-stream.js";
+import {
+  readSessionStreamTailIndex,
+  streamSessionLines,
+  type PositionedLine,
+} from "#execution/session-event-stream.js";
 import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
 import { interaction, openRequests, openSignIns } from "#protocol/session-projection/reader.js";
 import {
@@ -40,16 +44,18 @@ function legacySession(): A2aError {
   );
 }
 
+function foldStreamedLine(view: SessionView, entry: PositionedLine): void {
+  if (entry.line === undefined) {
+    if (entry.position === 0 && isV26Line(entry.record)) throw legacySession();
+    return;
+  }
+  foldLine(view, entry.line, entry.position);
+}
+
 export async function readSessionView(sessionId: string): Promise<SessionView> {
   const view = emptySessionView();
-  for await (const { line, position, record } of streamSessionLines(sessionId, {
-    follow: false,
-  })) {
-    if (line === undefined) {
-      if (position === 0 && isV26Line(record)) throw legacySession();
-      continue;
-    }
-    foldLine(view, line, position);
+  for await (const entry of streamSessionLines(sessionId, { follow: false })) {
+    foldStreamedLine(view, entry);
   }
   return view;
 }
@@ -61,16 +67,9 @@ export async function* followSessionView(
   const tail = await readSessionStreamTailIndex(sessionId);
   const view = emptySessionView();
   if (tail < 0) yield view;
-  for await (const { line, position, record } of streamSessionLines(sessionId, {
-    follow: true,
-    signal,
-  })) {
-    if (line === undefined) {
-      if (position === 0 && isV26Line(record)) throw legacySession();
-      continue;
-    }
-    foldLine(view, line, position);
-    if (position >= tail) yield view;
+  for await (const entry of streamSessionLines(sessionId, { follow: true, signal })) {
+    foldStreamedLine(view, entry);
+    if (entry.position >= tail) yield view;
   }
 }
 

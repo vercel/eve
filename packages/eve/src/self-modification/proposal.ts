@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import type { SandboxSession } from "eve/sandbox";
 
 import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "#discover/filesystem.js";
-import { shellQuote } from "#shared/shell-quote.js";
+import { shellQuote as quote } from "#shared/shell-quote.js";
 
 import type { PreparedSelfModificationWorkspace } from "./git-workspace.js";
 import { gitOutput, runGitCommand } from "./git.js";
@@ -270,8 +270,4 @@ async function blobSize(
   if (!/^\d+$/u.test(size) || !Number.isSafeInteger(Number(size)))
     throw new Error("Git returned an invalid blob size.");
   return Number(size);
-}
-
-function quote(value: string): string {
-  return shellQuote(value);
 }

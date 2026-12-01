@@ -1,12 +1,6 @@
 import picocolors from "#compiled/picocolors/index.js";
 
-import type {
-  AssertionResult,
-  EveEval,
-  EveEvalResult,
-  EveEvalRunSummary,
-  EveEvalTarget,
-} from "#evals/types.js";
+import type { EveEval, EveEvalResult, EveEvalRunSummary, EveEvalTarget } from "#evals/types.js";
 import {
   formatAssertionFailureDetailLines,
   formatAssertionFailureHeadline,
@@ -15,7 +9,12 @@ import {
   exportedAssertionName,
   groupAssertionScores,
 } from "#evals/runner/reporters/assertion-scores.js";
-import { formatAttemptLabel } from "#evals/runner/attempt-label.js";
+import {
+  evalResultView,
+  evalRunView,
+  type EvalResultView,
+  type EvalRunView,
+} from "#evals/runner/reporters/report-view.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 
 /**
@@ -56,34 +55,32 @@ class ConsoleReporter implements EvalReporter {
   }
 
   onEvalComplete(result: EveEvalResult): void {
-    const { assertions, verdict, error, skipReason } = result;
-    const gates = assertions.filter((assertion) => assertion.severity === "gate");
-    const softs = assertions.filter((assertion) => assertion.severity === "soft");
+    const view = evalResultView(result);
 
-    const icon = this.#verdictIcon(verdict);
+    const icon = this.#verdictIcon(view.verdict);
     const gateText =
-      gates.length > 0
-        ? this.#formatGateCount(gates.filter((gate) => gate.passed).length, gates.length)
+      view.gates.length > 0
+        ? this.#formatGateCount(view.gates.filter((gate) => gate.passed).length, view.gates.length)
         : "";
-    const scoreText = softs
+    const scoreText = view.softs
       .flatMap((assertion) =>
         assertion.score === undefined ? [] : [this.#formatScore(assertion.name, assertion.score)],
       )
       .join("  ");
 
-    const label = formatAttemptLabel(result.id, result.attempt);
-    const line = [icon, this.#colors.dim(label), gateText, scoreText].filter(Boolean).join("  ");
+    const line = [icon, this.#colors.dim(view.label), gateText, scoreText]
+      .filter(Boolean)
+      .join("  ");
     this.#log(line);
 
-    for (const assertion of assertions) {
-      if (assertion.passed !== false) continue;
+    for (const assertion of view.failedAssertions) {
       this.#log(`  ${this.#colors.red(`✗ ${formatAssertionFailureHeadline(assertion)}`)}`);
       for (const detailLine of formatAssertionFailureDetailLines(assertion)) {
         this.#log(`    ${this.#colors.red(detailLine)}`);
       }
     }
 
-    for (const group of groupAssertionScores(softs, exportedAssertionName).values()) {
+    for (const group of groupAssertionScores(view.softs, exportedAssertionName).values()) {
       if (group.assertions.every((assertion) => assertion.score === group.score)) continue;
       const name = group.assertions[0]!.name;
       this.#log(
@@ -93,54 +90,33 @@ class ConsoleReporter implements EvalReporter {
       );
     }
 
-    if (error) {
-      this.#log(`  ${this.#colors.red(error)}`);
+    if (view.error) {
+      this.#log(`  ${this.#colors.red(view.error)}`);
     }
-    if (skipReason) {
-      this.#log(`  ${this.#colors.dim(skipReason)}`);
+    if (view.skipReason) {
+      this.#log(`  ${this.#colors.dim(view.skipReason)}`);
     }
   }
 
   onRunComplete(summary: EveEvalRunSummary): void {
+    const run = evalRunView(summary);
     this.#log("");
 
-    const { passed, failed, scored, skipped, results } = summary;
-    const total = results.length;
-    const parts: string[] = [];
-
-    if (passed > 0) {
-      parts.push(this.#colors.green(`${passed} passed`));
-    }
-    if (failed > 0) {
-      parts.push(this.#colors.red(`${failed} failed`));
-    }
-    if (scored > 0) {
-      parts.push(this.#colors.yellow(`${scored} scored`));
-    }
-    if (skipped > 0) {
-      parts.push(this.#colors.dim(`${skipped} skipped`));
-    }
-    if (parts.length === 0) {
-      parts.push(this.#colors.dim("0 evals"));
-    }
-
     this.#log(
-      `${this.#colors.bold("Results:")} ${parts.join(", ")} ${this.#colors.dim(`(${total} total)`)}`,
+      `${this.#colors.bold("Results:")} ${this.#summaryParts(run).join(", ")} ${this.#colors.dim(`(${run.total} total)`)}`,
     );
 
-    const gateTotals = this.#aggregateGates(results);
-    if (gateTotals.total > 0) {
-      const passedText = this.#colors.green(`${gateTotals.passed} passed`);
+    if (run.gateTotals.total > 0) {
+      const passedText = this.#colors.green(`${run.gateTotals.passed} passed`);
       const failedText =
-        gateTotals.failed > 0 ? `, ${this.#colors.red(`${gateTotals.failed} failed`)}` : "";
+        run.gateTotals.failed > 0 ? `, ${this.#colors.red(`${run.gateTotals.failed} failed`)}` : "";
       this.#log(`${this.#colors.bold("Gates:")} ${passedText}${failedText}`);
     }
 
-    const repeatability = aggregateAttempts(results);
-    if (repeatability.length > 0) {
+    if (run.repeatability.length > 0) {
       this.#log("");
       this.#log(this.#colors.bold("Repeatability:"));
-      for (const { id, passed, total } of repeatability) {
+      for (const { id, passed, total } of run.repeatability) {
         const text = `${passed}/${total} passed`;
         const colored =
           passed === total
@@ -152,22 +128,30 @@ class ConsoleReporter implements EvalReporter {
       }
     }
 
-    const scoreAggregates = this.#aggregateScores(results);
-    if (scoreAggregates.length > 0) {
+    if (run.scoreAverages.length > 0) {
       this.#log("");
-      for (const { name, avg, count } of scoreAggregates) {
+      for (const { name, avg, count } of run.scoreAverages) {
         const avgText = this.#formatScore(name, avg);
         this.#log(`  ${avgText} ${this.#colors.dim(`(${count} evals)`)}`);
       }
     }
 
-    const duration = computeDurationMs(summary.startedAt, summary.completedAt);
     this.#log("");
-    this.#log(this.#colors.dim(`Completed in ${formatDuration(duration)}`));
+    this.#log(this.#colors.dim(`Completed in ${formatDuration(run.durationMs)}`));
     this.#log("");
   }
 
-  #verdictIcon(verdict: EveEvalResult["verdict"]): string {
+  #summaryParts(run: EvalRunView): string[] {
+    const parts: string[] = [];
+    if (run.passed > 0) parts.push(this.#colors.green(`${run.passed} passed`));
+    if (run.failed > 0) parts.push(this.#colors.red(`${run.failed} failed`));
+    if (run.scored > 0) parts.push(this.#colors.yellow(`${run.scored} scored`));
+    if (run.skipped > 0) parts.push(this.#colors.dim(`${run.skipped} skipped`));
+    if (parts.length === 0) parts.push(this.#colors.dim("0 evals"));
+    return parts;
+  }
+
+  #verdictIcon(verdict: EvalResultView["verdict"]): string {
     switch (verdict) {
       case "passed":
         return this.#colors.green("✓");
@@ -193,71 +177,6 @@ class ConsoleReporter implements EvalReporter {
     if (score === 0) return this.#colors.red(label);
     return this.#colors.yellow(label);
   }
-
-  #aggregateGates(results: readonly EveEvalResult[]): {
-    passed: number;
-    failed: number;
-    total: number;
-  } {
-    let passed = 0;
-    let failed = 0;
-    for (const result of results) {
-      for (const assertion of gatesOf(result)) {
-        if (assertion.passed) passed += 1;
-        else failed += 1;
-      }
-    }
-    return { passed, failed, total: passed + failed };
-  }
-
-  #aggregateScores(
-    results: readonly EveEvalResult[],
-  ): { name: string; avg: number; count: number }[] {
-    const totals = new Map<string, { sum: number; count: number }>();
-
-    for (const result of results) {
-      const softs = result.assertions.filter((assertion) => assertion.severity === "soft");
-      for (const [name, group] of groupAssertionScores(softs, (assertion) => assertion.name)) {
-        if (group.score === undefined) continue;
-        const entry = totals.get(name);
-        if (entry) {
-          entry.sum += group.score;
-          entry.count += 1;
-        } else {
-          totals.set(name, { sum: group.score, count: 1 });
-        }
-      }
-    }
-
-    return [...totals.entries()].map(([name, { sum, count }]) => ({
-      name,
-      avg: sum / count,
-      count,
-    }));
-  }
-}
-
-function aggregateAttempts(
-  results: readonly EveEvalResult[],
-): { id: string; passed: number; total: number }[] {
-  const totals = new Map<string, { passed: number; total: number }>();
-  for (const result of results) {
-    if (result.attempt === undefined) continue;
-    if (result.verdict !== "passed" && result.verdict !== "failed") continue;
-    const entry = totals.get(result.id) ?? { passed: 0, total: 0 };
-    entry.total += 1;
-    if (result.verdict === "passed") entry.passed += 1;
-    totals.set(result.id, entry);
-  }
-  return [...totals.entries()].map(([id, counts]) => ({ id, ...counts }));
-}
-
-function gatesOf(result: EveEvalResult): readonly AssertionResult[] {
-  return result.assertions.filter((assertion) => assertion.severity === "gate");
-}
-
-function computeDurationMs(startedAt: string, completedAt: string): number {
-  return new Date(completedAt).getTime() - new Date(startedAt).getTime();
 }
 
 function formatDuration(ms: number): string {

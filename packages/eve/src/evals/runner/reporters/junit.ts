@@ -1,10 +1,14 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import type { EveEvalResult, EveEvalRunSummary } from "#evals/types.js";
+import type { EveEvalRunSummary } from "#evals/types.js";
 import { truncateDiagnostic } from "#evals/diagnostics.js";
-import { formatAttemptLabel } from "#evals/runner/attempt-label.js";
 import { formatAssertionFailureHeadline } from "#evals/runner/reporters/assertion-diagnostics.js";
+import {
+  evalRunView,
+  type EvalResultView,
+  type EvalRunView,
+} from "#evals/runner/reporters/report-view.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 
 /** Options for {@link junitReporter}: the XML file to write and an optional testsuite name. */
@@ -33,27 +37,26 @@ class JUnitReporter implements EvalReporter {
   onEvalComplete(): void {}
 
   async onRunComplete(summary: EveEvalRunSummary): Promise<void> {
-    const xml = renderJUnit(summary, { suiteName: this.#config.suiteName });
+    const xml = renderJUnit(evalRunView(summary), { suiteName: this.#config.suiteName });
     await mkdir(dirname(this.#config.filePath), { recursive: true });
     await writeFile(this.#config.filePath, xml);
   }
 }
 
-function renderJUnit(summary: EveEvalRunSummary, input: { readonly suiteName?: string }): string {
-  const failures = summary.failed + summary.scored;
-  const cases = summary.results.map(renderTestCase);
+function renderJUnit(run: EvalRunView, input: { readonly suiteName?: string }): string {
+  const failures = run.failed + run.scored;
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    `<testsuite name="${escapeXml(input.suiteName ?? "eve evals")}" tests="${summary.results.length}" failures="${failures}" skipped="${summary.skipped}" time="${formatSeconds(durationSeconds(summary))}">`,
-    ...cases,
+    `<testsuite name="${escapeXml(input.suiteName ?? "eve evals")}" tests="${run.total}" failures="${failures}" skipped="${run.skipped}" time="${formatSeconds(durationSeconds(run.durationMs))}">`,
+    ...run.results.map(renderTestCase),
     "</testsuite>",
     "",
   ].join("\n");
 }
 
-function renderTestCase(result: EveEvalResult): string {
-  const attrs = `classname="eve.eval" name="${escapeXml(formatAttemptLabel(result.id, result.attempt))}" time="${formatSeconds(durationSeconds(result))}"`;
+function renderTestCase(result: EvalResultView): string {
+  const attrs = `classname="eve.eval" name="${escapeXml(result.label)}" time="${formatSeconds(durationSeconds(result.durationMs))}"`;
 
   if (result.verdict === "passed") {
     return `  <testcase ${attrs}/>`;
@@ -74,30 +77,28 @@ function renderTestCase(result: EveEvalResult): string {
   ].join("\n");
 }
 
-function buildFailureDetail(result: EveEvalResult): Record<string, unknown> {
+function buildFailureDetail(result: EvalResultView): Record<string, unknown> {
   return {
     verdict: result.verdict,
     error: result.error,
     assertions: result.assertions,
-    logs: result.result.logs,
+    logs: result.logs,
   };
 }
 
-function failureMessage(result: EveEvalResult): string {
+function failureMessage(result: EvalResultView): string {
   if (result.error !== undefined) return result.error;
-  const failed = result.assertions.filter((assertion) => assertion.passed === false);
-  if (failed.length > 0) {
-    return truncateDiagnostic(failed.map(formatAssertionFailureHeadline).join("; "), 1_000);
+  if (result.failedAssertions.length > 0) {
+    return truncateDiagnostic(
+      result.failedAssertions.map(formatAssertionFailureHeadline).join("; "),
+      1_000,
+    );
   }
   if (result.verdict === "scored") return "score below threshold";
   return result.verdict;
 }
 
-function durationSeconds(timed: {
-  readonly startedAt: string;
-  readonly completedAt: string;
-}): number {
-  const ms = new Date(timed.completedAt).getTime() - new Date(timed.startedAt).getTime();
+function durationSeconds(ms: number): number {
   return Math.max(0, ms / 1_000);
 }
 

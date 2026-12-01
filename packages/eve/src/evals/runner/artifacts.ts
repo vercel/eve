@@ -49,11 +49,7 @@ function buildSummaryArtifact(summary: EveEvalRunSummary): Record<string, unknow
     errored: summary.errored,
     totalEvals: summary.results.length,
     evals: summary.results.map((result) => ({
-      id: result.id,
-      attempt: result.attempt,
-      verdict: result.verdict,
-      status: result.result.status,
-      outcome: result.result.outcome,
+      ...resultEnvelope(result),
       assertions: result.assertions.map((a) => ({
         name: a.name,
         key: a.key,
@@ -65,38 +61,23 @@ function buildSummaryArtifact(summary: EveEvalRunSummary): Record<string, unknow
         message: a.message,
         metadata: a.metadata,
       })),
-      error: result.error,
-      skipReason: result.skipReason,
-      startedAt: result.startedAt,
-      completedAt: result.completedAt,
-      traceContexts: result.result.traceContexts,
     })),
   };
 }
 
 function buildResultLine(result: EveEvalResult): Record<string, unknown> {
   return {
-    id: result.id,
-    attempt: result.attempt,
-    verdict: result.verdict,
-    status: result.result.status,
-    outcome: result.result.outcome,
+    ...resultEnvelope(result),
     data: result.result.data,
     reply: result.result.reply,
     sessionEnded: result.result.sessionEnded,
     assertions: result.assertions,
-    error: result.error,
-    skipReason: result.skipReason,
-    startedAt: result.startedAt,
-    completedAt: result.completedAt,
-    traceContexts: result.result.traceContexts,
   };
 }
 
 function buildEvalArtifact(result: EveEvalResult): Record<string, unknown> {
   return {
-    id: result.id,
-    attempt: result.attempt,
+    ...resultEnvelope(result),
     result: {
       outcome: result.result.outcome,
       error: result.result.error,
@@ -111,12 +92,22 @@ function buildEvalArtifact(result: EveEvalResult): Record<string, unknown> {
       sessions: result.result.sessions,
       traceContexts: result.result.traceContexts,
     },
-    verdict: result.verdict,
     assertions: result.assertions,
+  };
+}
+
+function resultEnvelope(result: EveEvalResult): Record<string, unknown> {
+  return {
+    id: result.id,
+    attempt: result.attempt,
+    verdict: result.verdict,
+    status: result.result.status,
+    outcome: result.result.outcome,
     error: result.error,
     skipReason: result.skipReason,
     startedAt: result.startedAt,
     completedAt: result.completedAt,
+    traceContexts: result.result.traceContexts,
   };
 }
 

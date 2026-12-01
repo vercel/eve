@@ -177,7 +177,7 @@ function registerSkillHandlers(
       uri: snapshot.entry.uri,
       name: snapshot.name,
       description: snapshot.description,
-      mimeType: mimeTypeFor(SKILL_ENTRY_FILE_NAME),
+      mimeType: servedMimeType(SKILL_ENTRY_FILE_NAME, { bytes: new Uint8Array() }),
       size: snapshot.document.bytes.byteLength,
     }));
     return { resources };
@@ -508,8 +508,4 @@ function servedMimeType(path: string, file: ServedFile): string {
   const dot = name.lastIndexOf(".");
   const known = dot <= 0 ? undefined : MIME_TYPES.get(name.slice(dot + 1).toLowerCase());
   return known ?? (file.text === undefined ? "application/octet-stream" : "text/plain");
-}
-
-function mimeTypeFor(path: string): string {
-  return servedMimeType(path, { bytes: new Uint8Array() });
 }

@@ -1,9 +1,11 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, isAbsolute, join, parse, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { buildWithRolldown } from "../rolldown.mjs";
 import { onVendoredDependencyLog } from "../../src/internal/bundler/vendored-dependency-log.ts";
@@ -12,8 +14,36 @@ const declarationsDir = fileURLToPath(new URL("./declarations/", import.meta.url
 const require = createRequire(import.meta.url);
 const ts = createRequire(require.resolve("@microsoft/api-extractor/package.json"))("typescript");
 
+const execFileAsync = promisify(execFile);
+
 export async function loadDeclaration(relativePath) {
   return readFile(join(declarationsDir, relativePath), "utf8");
+}
+
+export async function recursiveDeclarationFiles({ distDir }) {
+  return (await collectFilesRecursively(distDir, [".d.ts"]))
+    .map((file) => relative(distDir, file).replaceAll("\\", "/"))
+    .sort()
+    .map((file) => ({ source: file, output: file }));
+}
+
+export function topLevelDeclarationFiles({ distEntries }) {
+  return distEntries
+    .filter((file) => file.endsWith(".d.ts"))
+    .sort()
+    .map((file) => ({ source: file, output: file }));
+}
+
+export function withEmittedDeclarations(copyDeclarations) {
+  const tscPath = join(dirname(require.resolve("typescript/package.json")), "bin", "tsc");
+  return async (context) => {
+    await execFileAsync(
+      process.execPath,
+      [tscPath, "-p", "tsconfig.build.json", "--emitDeclarationOnly", "--declarationMap", "false"],
+      { cwd: context.packageInfo.packageRoot },
+    );
+    await copyDeclarations(context);
+  };
 }
 
 export function createDeclarationCopier({

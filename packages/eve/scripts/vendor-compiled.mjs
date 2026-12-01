@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { resolveRolldownVersion } from "./rolldown.mjs";
 import { collectFilesRecursively, findPackageJson, runVendor } from "./vendor-compiled/_shared.mjs";
-import { MODULES } from "./vendor-compiled/index.mjs";
+import { MODULES } from "./vendor-compiled/manifest.mjs";
 import { syncExtensions } from "./sync-extensions.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));

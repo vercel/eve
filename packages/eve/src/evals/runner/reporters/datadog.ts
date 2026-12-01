@@ -1,9 +1,7 @@
-import { outputOf } from "#evals/output.js";
 import type { EveEval, EveEvalResult, EveEvalRunSummary, EveEvalTarget } from "#evals/types.js";
-import { resolveRuntimeTraceLinks } from "#evals/runner/reporters/datadog-runtime-trace-links.js";
+import { evalResultView, type EvalResultView } from "#evals/runner/reporters/report-view.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 import {
-  composeAssertionScoreMetadata,
   exportedAssertionName,
   groupAssertionScores,
 } from "#evals/runner/reporters/assertion-scores.js";
@@ -286,12 +284,12 @@ class DatadogReporter implements EvalReporter {
   }
 
   #composeDatasetRecord(result: EveEvalResult): DatadogDatasetRecordFields {
-    const evaluation = this.#evaluations.get(result.id);
+    const view = evalResultView(result, this.#evaluations.get(result.id));
     const expectedOutput = this.#recording.recordExpectedOutputs
-      ? toOptionalDatadogJsonValue(resolveExpectedOutput(evaluation))
+      ? toOptionalDatadogJsonValue(view.expectedOutput)
       : undefined;
     return {
-      input: toDatadogJsonValue(resolveInput(result, evaluation)),
+      input: toDatadogJsonValue(view.input),
       expectedOutput: expectedOutput ?? null,
       metadata: {
         [DATASET_RECORD_KEY_METADATA]: this.#getRecordKey(result.id),
@@ -300,28 +298,47 @@ class DatadogReporter implements EvalReporter {
     };
   }
 
+  #composeResultMetadata(view: EvalResultView): Record<string, unknown> {
+    const metadata: Record<string, unknown> = { ...view.metadata, ...view.runtimeMetadata };
+    if (view.runtimeTraceLinks.length > 0) {
+      metadata.experimentRuntimeTraceLinks = view.runtimeTraceLinks;
+    }
+    if (this.#recording.recordAssertionDetails) {
+      const failedAssertions = view.failedAssertions.map((assertion) => ({
+        name: assertion.name,
+        message: assertion.message,
+      }));
+      if (failedAssertions.length > 0) {
+        metadata.eveFailedAssertions = failedAssertions;
+      }
+      metadata.eveAssertionScores = view.assertionScores;
+    }
+    if (view.failureCode) {
+      metadata.eveFailureCode = view.failureCode;
+    }
+    return metadata;
+  }
+
   async #submitResult(result: EveEvalResult, datasetRecordId?: string): Promise<void> {
     if (!this.#experiment) return;
 
-    const evaluation = this.#evaluations.get(result.id);
+    const view = evalResultView(result, this.#evaluations.get(result.id));
     const spanInput: DatadogExternalExperimentSpanInput = {
       name: result.id,
-      metadata: toDatadogJsonRecord(
-        resolveResultMetadata(result, evaluation, this.#recording.recordAssertionDetails),
-      ),
-      tags: resolveResultTags(result, evaluation),
+      metadata: toDatadogJsonRecord(this.#composeResultMetadata(view)),
+      tags: resolveResultTags(view),
       startedAt: result.startedAt,
       completedAt: result.completedAt,
-      durationMs: elapsedMs(result.startedAt, result.completedAt),
+      durationMs: Number.isFinite(view.durationMs) ? Math.max(1, view.durationMs) : undefined,
     };
     if (this.#recording.recordInputs) {
-      spanInput.input = toOptionalDatadogJsonValue(resolveInput(result, evaluation));
+      spanInput.input = toOptionalDatadogJsonValue(view.input);
     }
     if (this.#recording.recordOutputs) {
-      spanInput.output = toOptionalDatadogJsonValue(outputOf(result.result));
+      spanInput.output = toOptionalDatadogJsonValue(view.output);
     }
     if (this.#recording.recordExpectedOutputs) {
-      spanInput.expectedOutput = toOptionalDatadogJsonValue(resolveExpectedOutput(evaluation));
+      spanInput.expectedOutput = toOptionalDatadogJsonValue(view.expectedOutput);
     }
     if (this.#recording.recordErrors && result.error !== undefined) {
       spanInput.error = result.error;
@@ -338,11 +355,6 @@ class DatadogReporter implements EvalReporter {
   }
 }
 
-const EXPECTED_OUTPUT_METADATA_KEYS: ReadonlySet<string> = new Set([
-  "expectedOutput",
-  "expected",
-  "expected_output",
-]);
 const BUILT_IN_METRIC_LABELS = [
   "eve_tool_call_count",
   "eve_subagent_call_count",
@@ -429,78 +441,16 @@ function resolveTargetOrigin(value: string): string | undefined {
   }
 }
 
-function resolveResultTags(
-  result: EveEvalResult,
-  evaluation: EveEval | undefined,
-): Record<string, string> {
+function resolveResultTags(view: EvalResultView): Record<string, string> {
   const tags: Record<string, string> = {
-    eval_id: result.id,
-    eval_verdict: result.verdict,
-    eval_status: result.result.status,
+    eval_id: view.id,
+    eval_verdict: view.verdict,
+    eval_status: view.status,
   };
-  if (evaluation?.tags?.length) {
-    tags.eval_tags = evaluation.tags.join(",");
+  if (view.tags.length) {
+    tags.eval_tags = view.tags.join(",");
   }
   return tags;
-}
-
-function resolveInput(result: EveEvalResult, evaluation: EveEval | undefined): unknown {
-  for (const event of result.result.events) {
-    if (event.type !== "delivery.consumed") continue;
-    return event.data.parts;
-  }
-
-  return evaluation?.description ?? "";
-}
-
-function resolveExpectedOutput(evaluation: EveEval | undefined): unknown {
-  if (!evaluation?.metadata) return undefined;
-  return (
-    evaluation.metadata.expectedOutput ??
-    evaluation.metadata.expected ??
-    evaluation.metadata.expected_output
-  );
-}
-
-function resolveResultMetadata(
-  result: EveEvalResult,
-  evaluation: EveEval | undefined,
-  recordAssertionDetails: boolean,
-): Record<string, unknown> {
-  const metadata: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(evaluation?.metadata ?? {})) {
-    if (!EXPECTED_OUTPUT_METADATA_KEYS.has(key)) {
-      metadata[key] = value;
-    }
-  }
-  Object.assign(metadata, {
-    eveSessionId: result.result.sessionId,
-    eveStatus: result.result.status,
-    eveVerdict: result.verdict,
-    eveSkipReason: result.skipReason,
-    eveToolCalls: result.result.derived.toolCalls.map((call) => call.name),
-    eveSubagentCalls: result.result.derived.subagentCalls.map((call) => call.name),
-    eveSkillLoads: result.result.derived.skillLoads.map((load) => load.skill),
-    eveAwaitingInput: result.result.status === "awaiting-input",
-    eveSessionEnded: result.result.sessionEnded,
-  });
-  const runtimeTraceLinks = resolveRuntimeTraceLinks(result.result.traceContexts);
-  if (runtimeTraceLinks.length > 0) {
-    metadata.experimentRuntimeTraceLinks = runtimeTraceLinks;
-  }
-  if (recordAssertionDetails) {
-    const failedAssertions = result.assertions
-      .filter((assertion) => assertion.passed === false)
-      .map((assertion) => ({ name: assertion.name, message: assertion.message }));
-    if (failedAssertions.length > 0) {
-      metadata.eveFailedAssertions = failedAssertions;
-    }
-    metadata.eveAssertionScores = composeAssertionScoreMetadata(result.assertions);
-  }
-  if (result.result.derived.failureCode) {
-    metadata.eveFailureCode = result.result.derived.failureCode;
-  }
-  return metadata;
 }
 
 function resolveEvaluationMetrics(result: EveEvalResult): DatadogEvaluationMetricInput[] {
@@ -552,12 +502,4 @@ function reserveDatadogMetricLabel(baseLabel: string, usedLabels: Set<string>): 
   }
   usedLabels.add(label);
   return label;
-}
-
-function elapsedMs(startedAt: string, completedAt: string): number | undefined {
-  const start = Date.parse(startedAt);
-  const completed = Date.parse(completedAt);
-  if (!Number.isFinite(start) || !Number.isFinite(completed)) return undefined;
-
-  return Math.max(1, completed - start);
 }

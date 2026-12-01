@@ -8,7 +8,6 @@ import type { SendTurnInput, SendTurnOptions } from "#client/types.js";
 import type { Client } from "#client/client.js";
 import { AssertionCollector } from "#evals/assertions/collector.js";
 import { EvalSessionDriver, type EvalSessionStartedEvent } from "#evals/session.js";
-import { cleanupEvalSessions } from "#evals/session-cleanup.js";
 import type { EveEvalSessionOptions, EveEvalSessionResult } from "#evals/types.js";
 import { createEveSessionStubsRoutePath, EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { isObject, readNonEmptyString } from "#shared/guards.js";
@@ -164,7 +163,7 @@ export class EvalSessionManager {
   }
   /** @internal */
   async cleanup(signal: AbortSignal): Promise<readonly PromiseSettledResult<void>[]> {
-    return await cleanupEvalSessions(this.#sessions, signal);
+    return await this.#cleanupSessions(signal);
   }
 
   #register(session: ClientSession, history?: readonly SessionStreamEvent[]): EvalSessionDriver {
@@ -195,6 +194,16 @@ export class EvalSessionManager {
     return this.#register(
       this.#client.sessions.attach(sessionId, { streamIndex: startIndex }),
       history,
+    );
+  }
+
+  async #cleanupSessions(signal: AbortSignal): Promise<readonly PromiseSettledResult<void>[]> {
+    const known = new Map<string, EvalSessionDriver>();
+    for (const session of this.#sessions) {
+      if (!known.has(session.id)) known.set(session.id, session);
+    }
+    return await Promise.allSettled(
+      [...known.values()].map(async (session) => await session.cleanup(signal)),
     );
   }
 }

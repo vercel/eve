@@ -3,7 +3,7 @@ import { isBuiltin } from "node:module";
 import { join, parse, relative } from "node:path";
 
 import { buildWithRolldown } from "./rolldown.mjs";
-import vendoredZod from "./vendor-compiled/zod.mjs";
+import { MODULES } from "./vendor-compiled/manifest.mjs";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
 
 const ROLLDOWN_RUNTIME_HELPER_NAMES = [
@@ -147,6 +147,11 @@ function isExternalPackageSpecifier(source) {
   return false;
 }
 
+const vendoredZod = MODULES.find((module) => module.packageName === "zod");
+if (vendoredZod?.sharedSpecifiers === undefined) {
+  throw new Error("scripts/vendor-compiled/manifest.mjs must declare zod sharedSpecifiers.");
+}
+
 const VENDORED_ZOD_IMPORTS = new Map(
   Object.entries(vendoredZod.sharedSpecifiers).map(([specifier, outputPath]) => [
     specifier,
@@ -163,7 +168,7 @@ function createVendoredZodPlugin() {
       if (id === undefined) {
         throw new Error(
           `${importer ?? "eve"} imports "${source}", which eve's vendored Zod does not export. ` +
-            `Add it to sharedSpecifiers in scripts/vendor-compiled/zod.mjs.`,
+            `Add it to the zod module's sharedSpecifiers in scripts/vendor-compiled/manifest.mjs.`,
         );
       }
       return { id, external: true };
@@ -179,7 +184,7 @@ function createVendoredConnectPlugin() {
       if (source !== "@vercel/connect") {
         throw new Error(
           `${importer ?? "eve"} imports "${source}", but eve vendors only the root ` +
-            `"@vercel/connect" entry. See scripts/vendor-compiled/@vercel/connect.mjs.`,
+            `"@vercel/connect" entry. See the @vercel/connect module in scripts/vendor-compiled/manifest.mjs.`,
         );
       }
       return { id: "#compiled/@vercel/connect/index.js", external: true };

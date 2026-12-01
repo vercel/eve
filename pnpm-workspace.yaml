@@ -73,7 +73,7 @@ overrides:
   "zod@>=4.0.0 <4.6.6": "4.6.7"
   "@modelcontextprotocol/sdk@<1.32.0": "1.32.2"
   "@sveltejs/kit@>=2.42.0 <3.1.1": "3.4.1"
-  # eve ships one vendored Zod (packages/eve/scripts/vendor-compiled/zod.mjs).
+  # eve ships one vendored Zod (packages/eve/scripts/vendor-compiled/manifest.mjs).
   # @vercel/cli-config, which @vercel/oidc uses, pins its own Zod 4 release,
   # and the vendor build fails on a second copy.
   "@vercel/cli-config>zod": "catalog:"

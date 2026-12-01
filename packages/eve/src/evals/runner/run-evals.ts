@@ -243,11 +243,7 @@ function buildSummary(
     results,
     startedAt,
     completedAt: new Date().toISOString(),
-    passed: countVerdicts(results, "passed"),
-    failed: countVerdicts(results, "failed"),
-    scored: countVerdicts(results, "scored"),
-    skipped: countVerdicts(results, "skipped"),
-    errored: results.filter((r) => r.error !== undefined).length,
+    ...countResults(results),
   };
 }
 
@@ -257,14 +253,18 @@ function scopeSummary(summary: EveEvalRunSummary, evalIds: ReadonlySet<string>):
   }
 
   const results = summary.results.filter((result) => evalIds.has(result.id));
+  return { ...summary, results, ...countResults(results) };
+}
+
+function countResults(
+  results: readonly EveEvalResult[],
+): Pick<EveEvalRunSummary, "passed" | "failed" | "scored" | "skipped" | "errored"> {
   return {
-    ...summary,
-    results,
     passed: countVerdicts(results, "passed"),
     failed: countVerdicts(results, "failed"),
     scored: countVerdicts(results, "scored"),
     skipped: countVerdicts(results, "skipped"),
-    errored: results.filter((r) => r.error !== undefined).length,
+    errored: results.filter((result) => result.error !== undefined).length,
   };
 }
 

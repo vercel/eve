@@ -1,12 +1,6 @@
-import { outputOf } from "#evals/output.js";
 import type { EveEval, EveEvalResult, EveEvalRunSummary, EveEvalTarget } from "#evals/types.js";
-import {
-  composeAssertionScoreMetadata,
-  exportedAssertionName,
-  groupAssertionScores,
-} from "#evals/runner/reporters/assertion-scores.js";
 import { resolveLocalGitMetadata } from "#evals/runner/resolve-git-metadata.js";
-import { formatAttemptLabel } from "#evals/runner/attempt-label.js";
+import { evalResultView } from "#evals/runner/reporters/report-view.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 
 /**
@@ -126,45 +120,26 @@ class BraintrustReporter implements EvalReporter {
   onEvalComplete(result: EveEvalResult): void {
     if (!this.#experiment) return;
     const evaluation = this.#evaluations.get(result.id);
-
-    const scores: Record<string, number> = {};
-    const groups = groupAssertionScores(result.assertions, exportedAssertionName);
-    for (const [name, group] of groups) {
-      if (group.score !== undefined) scores[name] = group.score;
-    }
-
-    const failedAssertions = result.assertions
-      .filter((assertion) => assertion.passed === false)
-      .map((assertion) => ({ ...assertion }));
+    const view = evalResultView(result, evaluation);
 
     const metadata: Record<string, unknown> = {
       ...evaluation?.metadata,
       eveAttempt: result.attempt,
-      eveSessionId: result.result.sessionId,
-      eveStatus: result.result.status,
-      eveVerdict: result.verdict,
-      eveSkipReason: result.skipReason,
-      eveToolCalls: result.result.derived.toolCalls.map((call) => call.name),
-      eveSubagentCalls: result.result.derived.subagentCalls.map((call) => call.name),
-      eveSkillLoads: result.result.derived.skillLoads.map((load) => load.skill),
-      eveAwaitingInput: result.result.status === "awaiting-input",
-      eveSessionEnded: result.result.sessionEnded,
-      eveAssertionScores: composeAssertionScoreMetadata(result.assertions),
+      ...view.runtimeMetadata,
+      eveAssertionScores: view.assertionScores,
     };
 
-    if (result.result.traceContexts.length > 0) {
-      metadata.eveTraceIds = [
-        ...new Set(result.result.traceContexts.map((traceContext) => traceContext.traceId)),
-      ];
-      metadata.eveTraceContexts = result.result.traceContexts;
+    if (view.traceContexts.length > 0) {
+      metadata.eveTraceIds = view.traceIds;
+      metadata.eveTraceContexts = view.traceContexts;
     }
 
-    if (failedAssertions.length > 0) {
-      metadata.eveFailedAssertions = failedAssertions;
+    if (view.failedAssertions.length > 0) {
+      metadata.eveFailedAssertions = view.failedAssertions.map((assertion) => ({ ...assertion }));
     }
 
-    if (result.result.derived.failureCode) {
-      metadata.eveFailureCode = result.result.derived.failureCode;
+    if (view.failureCode) {
+      metadata.eveFailureCode = view.failureCode;
     }
 
     const metrics: Record<string, number> = {
@@ -175,11 +150,11 @@ class BraintrustReporter implements EvalReporter {
     };
 
     this.#experiment.log({
-      id: formatAttemptLabel(result.id, result.attempt),
-      input: evaluation?.description ?? "",
-      output: outputOf(result.result) ?? "",
+      id: view.label,
+      input: view.description ?? "",
+      output: view.output ?? "",
       error: result.error ?? undefined,
-      scores,
+      scores: view.exportedScores,
       metadata,
       metrics,
       tags: evaluation?.tags ? [...evaluation.tags] : undefined,

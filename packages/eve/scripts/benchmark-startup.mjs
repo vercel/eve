@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+
+import { availablePort, spawnInTerminal, waitReady } from "./benchmark-shared.mjs";
 
 const packageRoot = resolve(process.argv[2] ?? "packages/eve");
 const runs = Number(process.argv[3] ?? 5);
@@ -61,9 +62,6 @@ console.log(
   }),
 );
 
-const PROBE_TIMEOUT_MS = 5000;
-const PROBE_INTERVAL_MS = 20;
-
 const ptyAvailable = process.platform === "linux" || process.platform === "darwin";
 const PROMPT_GLYPH = "❯";
 
@@ -113,7 +111,7 @@ for (let run = 1; run <= runs; run++) {
     const timeout = setTimeout(() => child.kill("SIGKILL"), 60000);
     try {
       if (mode === "dev") {
-        const probes = await waitReady(child, port, "/eve/v1/info", start, () => log);
+        const probes = await waitReady(child, port, "/eve/v1/info", start, { readLog: () => log });
         const wallMs = Math.round(performance.now() - start);
         const baseUrl = `http://127.0.0.1:${port}`;
         const client = new Client({ baseUrl, host: baseUrl });
@@ -127,14 +125,16 @@ for (let run = 1; run <= runs; run++) {
           throw new Error(`First turn ended without the mock reply: ${JSON.stringify(reply)}`);
         results.push({ run, mode, wallMs, sessionAcceptedMs, firstTurnMs, probes });
       } else if (mode === "dev-tui") {
-        const probes = await waitReady(child, port, "/eve/v1/info", start, () => log);
+        const probes = await waitReady(child, port, "/eve/v1/info", start, { readLog: () => log });
         const wallMs = Math.round(performance.now() - start);
         await Promise.race([promptVisible, exited]);
         if (promptVisibleMs === undefined)
           throw new Error(`The terminal UI never showed its prompt; see dev-tui-${run}.log.`);
         results.push({ run, mode, wallMs, promptVisibleMs, probes });
       } else if (mode === "start") {
-        const probes = await waitReady(child, port, "/eve/v1/health", start, () => log);
+        const probes = await waitReady(child, port, "/eve/v1/health", start, {
+          readLog: () => log,
+        });
         results.push({ run, mode, wallMs: Math.round(performance.now() - start), probes });
       } else {
         const { code } = await exited;
@@ -178,66 +178,4 @@ for (const mode of ["dev", "dev-tui", "build", "start"]) {
       maxMs: times.at(-1),
     }),
   );
-}
-
-function waitReady(child, port, path, start, readLog) {
-  const probes = { attempts: 0, timedOut: 0, refused: 0 };
-  const outstanding = new AbortController();
-  return new Promise((resolveReady, reject) => {
-    let timer;
-    let done = false;
-    const finish = (settle) => {
-      if (done) return;
-      done = true;
-      clearInterval(timer);
-      outstanding.abort();
-      settle();
-    };
-    const probe = async () => {
-      if (child.exitCode !== null || child.signalCode !== null)
-        return finish(() => reject(new Error(readLog())));
-      if (performance.now() - start >= 60000)
-        return finish(() => reject(new Error(`Readiness timeout: ${readLog()}`)));
-      probes.attempts += 1;
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-          signal: AbortSignal.any([outstanding.signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]),
-        });
-        const body = await response.text();
-        if (response.ok) {
-          JSON.parse(body);
-          finish(() => resolveReady(probes));
-        }
-      } catch (error) {
-        if (done) return;
-        if (error?.name === "TimeoutError") probes.timedOut += 1;
-        else if (error?.cause?.code === "ECONNREFUSED") probes.refused += 1;
-      }
-    };
-    timer = setInterval(probe, PROBE_INTERVAL_MS);
-    void probe();
-  });
-}
-
-function spawnInTerminal(argv, options) {
-  const quote = (value) => `'${String(value).replaceAll("'", `'\\''`)}'`;
-  const command = `stty cols 120 rows 40; exec ${argv.map(quote).join(" ")}`;
-  const scriptArgs =
-    process.platform === "darwin"
-      ? ["-q", "/dev/null", "sh", "-c", command]
-      : ["-qfec", `sh -c ${quote(command)}`, "/dev/null"];
-  return spawn("script", scriptArgs, { ...options, stdio: ["pipe", "pipe", "pipe"] });
-}
-
-async function availablePort() {
-  const server = createServer();
-  await new Promise((resolveListen, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolveListen);
-  });
-  const { port } = server.address();
-  await new Promise((resolveClose, reject) =>
-    server.close((error) => (error ? reject(error) : resolveClose())),
-  );
-  return port;
 }

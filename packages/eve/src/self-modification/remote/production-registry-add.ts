@@ -1,6 +1,6 @@
 import type { SandboxSession } from "eve/sandbox";
 
-import { shellQuote } from "#shared/shell-quote.js";
+import { shellQuote as quote } from "#shared/shell-quote.js";
 
 import type { PreparedSelfModificationWorkspace } from "../git-workspace.js";
 import { gitOutput, runGitCommand } from "../git.js";
@@ -302,7 +302,4 @@ async function runChecked(
 }
 function isolatedCommand(cwd: string, command: string): string {
   return `env -i HOME=/tmp/eve-selfmod-home PATH=${SAFE_PATH} CI=1 npm_config_ignore_scripts=true sh -c ${quote(`cd ${quote(cwd)} && ${command}`)}`;
-}
-function quote(value: string): string {
-  return shellQuote(value);
 }

@@ -4,14 +4,7 @@ import { createScopedAssertions } from "#evals/assertions/scoped.js";
 import { outputOf } from "#evals/output.js";
 import { buildJudgeContext } from "#evals/judge.js";
 import { EvalRequirementFailed, EvalSkipped } from "#evals/control-flow.js";
-import type {
-  Assertion,
-  AssertionEvaluation,
-  AssertionHandle,
-  EveEvalContext,
-  EveEvalJudgeConfig,
-  EveEvalTargetHandle,
-} from "#evals/types.js";
+import type { EveEvalContext, EveEvalJudgeConfig, EveEvalTargetHandle } from "#evals/types.js";
 
 export function createEvalContext(deps: {
   readonly setupContext?: unknown;
@@ -45,9 +38,12 @@ export function createEvalContext(deps: {
       select: (result) => ({ ...result, output: outputOf(result) }),
     }),
 
-    check: (value, assertion) => recordCheck(collector, value, assertion),
+    check: (value, assertion) => collector.check(value, assertion),
     score: (evaluation) => collector.recordScore(evaluation),
-    require: (value, assertion) => requireCheck(collector, value, assertion),
+    require: async (value, assertion) => {
+      if (!(await collector.require(value, assertion))) throw new EvalRequirementFailed();
+      return value;
+    },
     skip: (reason) => {
       if (reason.trim().length === 0) throw new Error("skip() requires a non-empty reason.");
       if (collector.hasEntries || deps.manager.hasActivity()) {
@@ -62,44 +58,6 @@ export function createEvalContext(deps: {
   };
 
   return { context, collector };
-}
-
-async function requireCheck<T>(
-  collector: AssertionCollector,
-  value: T,
-  assertion: Assertion,
-): Promise<T> {
-  const gated = assertion.gate(assertion.threshold);
-  const passed = await collector.recordRequirement({
-    name: gated.name,
-    threshold: gated.threshold,
-    score: () => evaluateAssertion(gated, value),
-  });
-  if (!passed) throw new EvalRequirementFailed();
-  return value;
-}
-
-function recordCheck(
-  collector: AssertionCollector,
-  value: unknown,
-  assertion: Assertion,
-): AssertionHandle {
-  return collector.recordValue({
-    name: assertion.name,
-    severity: assertion.severity,
-    threshold: assertion.threshold,
-    score: () => evaluateAssertion(assertion, value),
-  });
-}
-
-async function evaluateAssertion(
-  assertion: Assertion,
-  value: unknown,
-): Promise<AssertionEvaluation> {
-  if (assertion.evaluate !== undefined) {
-    return await assertion.evaluate(value);
-  }
-  return { score: await assertion.score(value) };
 }
 
 function sleep(ms = 1_000, signal?: AbortSignal): Promise<void> {

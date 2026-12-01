@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 
 import type ddTrace from "dd-trace";
 
-import { parseJsonValue, type JsonValue } from "#shared/json.js";
+import { parseJsonValue } from "#shared/json.js";
 
 export type DatadogJsonValue =
   | string
@@ -225,19 +225,5 @@ export function toDatadogJsonRecord(
 }
 
 export function toDatadogJsonValue(value: unknown): DatadogJsonValue {
-  return cloneDatadogJsonValue(parseJsonValue(value));
-}
-
-function cloneDatadogJsonValue(value: JsonValue): DatadogJsonValue {
-  if (Array.isArray(value)) {
-    return value.map((entry) => cloneDatadogJsonValue(entry));
-  }
-  if (value !== null && typeof value === "object") {
-    const output: Record<string, DatadogJsonValue> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      output[key] = cloneDatadogJsonValue(entry);
-    }
-    return output;
-  }
-  return value;
+  return parseJsonValue(value) as DatadogJsonValue;
 }

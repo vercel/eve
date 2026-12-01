@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
+
+import { availablePort, spawnInTerminal, waitReady } from "./benchmark-shared.mjs";
 
 const packageRoot = resolve(process.argv[2] ?? "packages/eve");
 const runs = Number(process.argv[3] ?? 3);
@@ -21,8 +22,6 @@ const MARKERS = {
   installStart: "Installing dependencies",
   created: "Created an",
 };
-const PROBE_TIMEOUT_MS = 5000;
-const PROBE_INTERVAL_MS = 20;
 const PROMPT_GRACE_MS = 30_000;
 const LOG_TAIL_CHARS = 2000;
 const AGENT_ENV = [
@@ -179,7 +178,9 @@ for (let run = 1; run <= runs; run++) {
     if (seen.created === undefined)
       throw new Error(`eve init exited before creating the project:\n${tail(log)}`);
     let readyError;
-    const readyMs = await waitReady(child, port, "/eve/v1/info", start).then(
+    const readyMs = await waitReady(child, port, "/eve/v1/info", start, {
+      timeoutMs: RUN_TIMEOUT_MS,
+    }).then(
       () => Math.round(performance.now() - start),
       (error) => {
         readyError = error;
@@ -258,60 +259,4 @@ function output(command, args, options) {
 
 function tail(log) {
   return stripVTControlCharacters(log).slice(-LOG_TAIL_CHARS);
-}
-
-function waitReady(child, port, path, start) {
-  const outstanding = new AbortController();
-  return new Promise((resolveReady, reject) => {
-    let timer;
-    let done = false;
-    const finish = (settle) => {
-      if (done) return;
-      done = true;
-      clearInterval(timer);
-      outstanding.abort();
-      settle();
-    };
-    const probe = async () => {
-      if (child.exitCode !== null || child.signalCode !== null)
-        return finish(() => reject(new Error("eve exited")));
-      if (performance.now() - start >= RUN_TIMEOUT_MS)
-        return finish(() => reject(new Error("Readiness timeout")));
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-          signal: AbortSignal.any([outstanding.signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]),
-        });
-        const body = await response.text();
-        if (response.ok) {
-          JSON.parse(body);
-          finish(() => resolveReady());
-        }
-      } catch {}
-    };
-    timer = setInterval(probe, PROBE_INTERVAL_MS);
-    void probe();
-  });
-}
-
-function spawnInTerminal(argv, options) {
-  const quote = (value) => `'${String(value).replaceAll("'", `'\\''`)}'`;
-  const command = `stty cols 120 rows 40; exec ${argv.map(quote).join(" ")}`;
-  const scriptArgs =
-    process.platform === "darwin"
-      ? ["-q", "/dev/null", "sh", "-c", command]
-      : ["-qfec", `sh -c ${quote(command)}`, "/dev/null"];
-  return spawn("script", scriptArgs, { ...options, stdio: ["pipe", "pipe", "pipe"] });
-}
-
-async function availablePort() {
-  const server = createServer();
-  await new Promise((resolveListen, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolveListen);
-  });
-  const { port } = server.address();
-  await new Promise((resolveClose, reject) =>
-    server.close((error) => (error ? reject(error) : resolveClose())),
-  );
-  return port;
 }

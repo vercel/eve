@@ -2,6 +2,7 @@ import { toErrorMessage } from "#shared/errors.js";
 import { outputOf } from "#evals/output.js";
 import { formatAssertionName } from "#evals/diagnostics.js";
 import type {
+  Assertion,
   AssertionEvaluation,
   AssertionHandle,
   AssertionResult,
@@ -74,6 +75,24 @@ export class AssertionCollector {
       name: "score",
       severity: "soft",
       score: async () => toOutcome(await evaluation),
+    });
+  }
+
+  check(value: unknown, assertion: Assertion): AssertionHandle {
+    return this.recordValue({
+      name: assertion.name,
+      severity: assertion.severity,
+      threshold: assertion.threshold,
+      score: async () => await evaluateAssertion(assertion, value),
+    });
+  }
+
+  async require(value: unknown, assertion: Assertion): Promise<boolean> {
+    const gated = assertion.gate(assertion.threshold);
+    return await this.recordRequirement({
+      name: gated.name,
+      threshold: gated.threshold,
+      score: async () => await evaluateAssertion(gated, value),
     });
   }
 
@@ -170,6 +189,13 @@ function toOutcome(value: number | AssertionOutcome): AssertionOutcome {
     throw new TypeError(`Scores must be numbers from 0 to 1; received ${String(outcome.score)}.`);
   }
   return outcome;
+}
+
+async function evaluateAssertion(assertion: Assertion, value: unknown): Promise<AssertionOutcome> {
+  if (assertion.evaluate !== undefined) {
+    return await assertion.evaluate(value);
+  }
+  return { score: await assertion.score(value) };
 }
 
 async function settleEntry(

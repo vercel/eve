@@ -6,7 +6,7 @@ type NetworkPolicySandboxSession = SandboxSession & {
 };
 
 import { gitHubRemoteUrl } from "#shared/git.js";
-import { shellQuote } from "#shared/shell-quote.js";
+import { shellQuote as quote } from "#shared/shell-quote.js";
 
 import type { GitHubRepository } from "./remote/config.js";
 import { gitOutput, runGitCommand, withBrokeredGitHubCredential } from "./git.js";
@@ -98,9 +98,6 @@ async function verifyApplicationRoot(
   }
 }
 
-function quote(value: string): string {
-  return shellQuote(value);
-}
 async function run(sandbox: Pick<SandboxSession, "run">, command: string): Promise<void> {
   await runGitCommand(sandbox, command);
 }
