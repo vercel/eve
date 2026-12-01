@@ -177,6 +177,7 @@ class EveAgentBinding implements SessionStoreBinding {
   #options: UseEveAgentOptions;
   #mounted = false;
   #resuming: boolean;
+  #resumingSnapshot?: { source: SessionStoreSnapshot; value: SessionStoreSnapshot };
   #attachTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: UseEveAgentOptions, hooks: EveAgentBindingHooks) {
@@ -225,9 +226,13 @@ class EveAgentBinding implements SessionStoreBinding {
 
   snapshot = (): SessionStoreSnapshot => {
     const snapshot = this.store.snapshot;
-    return this.#resuming && snapshot.status === "idle"
-      ? { ...snapshot, status: "resuming" }
-      : snapshot;
+    if (!this.#resuming || snapshot.status !== "idle") return snapshot;
+    let cached = this.#resumingSnapshot;
+    if (cached?.source !== snapshot) {
+      cached = { source: snapshot, value: { ...snapshot, status: "resuming" } };
+      this.#resumingSnapshot = cached;
+    }
+    return cached.value;
   };
 
   subscribe = (onChange: (snapshot: SessionStoreSnapshot) => void): (() => void) => {

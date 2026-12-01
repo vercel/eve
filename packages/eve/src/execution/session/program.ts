@@ -808,8 +808,8 @@ export class SessionExecution {
       const observation = inbox.handoverObservation;
       const handover =
         observation?.attemptKey === this.observedHandoverAttemptKey ? undefined : observation;
-      const step = (recover?: TurnStepInput["recover"]): Promise<TurnStepResult> =>
-        cursor.advanceWithHistory((state) =>
+      const result = await cursor.advanceWithHistory((state) => {
+        const run = (recover?: TurnStepInput["recover"]) =>
           host.runTurnStep({
             ...state,
             handover,
@@ -818,14 +818,14 @@ export class SessionExecution {
             input: nextStepInput,
             recover,
             steeringSignal: turn.steeringSignal,
-          }),
-        );
-      const result = await step().catch((error: unknown) => {
-        const thrown = exhaustedStepError(error);
-        const name = isObject(thrown) ? readNonEmptyString(thrown.name) : undefined;
-        return step({
-          error: name === undefined ? {} : { name },
-          ...(turn.signal.aborted && { stopped: true as const }),
+          });
+        return run().catch((error: unknown) => {
+          const thrown = exhaustedStepError(error);
+          const name = isObject(thrown) ? readNonEmptyString(thrown.name) : undefined;
+          return run({
+            error: name === undefined ? {} : { name },
+            ...(turn.signal.aborted && { stopped: true as const }),
+          });
         });
       });
       if (handover !== undefined) this.observedHandoverAttemptKey = handover.attemptKey;

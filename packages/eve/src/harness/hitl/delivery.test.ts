@@ -225,6 +225,18 @@ it("converts a stale approval into a non-authorizing user message", () => {
   );
 });
 
+it("keeps the typed message alongside a stale answer in the display message", () => {
+  const { displayMessage, input } = deliver(
+    viewWith([approvalCall, approvalOpened, approvalSettled]),
+    { message: "Weather in Oslo?", answers: [submitted("approval-1", "approve")] },
+    { takeQueued: false },
+  );
+
+  expect(displayMessage).toBe("Weather in Oslo?\n\nApprove");
+  expect(input?.message).toEqual(expect.stringContaining("Weather in Oslo?"));
+  expect(input?.message).toEqual(expect.stringContaining('"label": "Approve"'));
+});
+
 it("converts an attributed stale approval using its option label", () => {
   const { displayMessage, input } = deliver(
     viewWith([approvalCall, approvalOpened, approvalSettled]),

@@ -506,6 +506,33 @@ async function compactHistory(
   return result;
 }
 
+it("sizes the resumption budget without counting the current request twice", async () => {
+  const requestText = `Find the total in the attached invoice. ${"line item detail ".repeat(2500)}`;
+  const request: ModelMessage = {
+    content: [
+      { text: requestText, type: "text" },
+      { data: "x".repeat(200_000), mediaType: "application/pdf", type: "file" },
+    ],
+    role: "user",
+  };
+
+  const result = await compactHistory(
+    [user("earlier question"), assistant("earlier answer"), request],
+    { threshold: 8000, recentWindowSize: 4 },
+    summarizeWith("summary ".repeat(400)),
+    false,
+    true,
+  );
+
+  const last = result.at(-1);
+  const keptText =
+    typeof last?.content === "string"
+      ? last.content
+      : (last?.content ?? []).map((part) => (part.type === "text" ? part.text : "")).join("");
+  expect(keptText.length).toBeGreaterThan(20_000);
+  expectWellFormedCompaction(result, 8000);
+});
+
 async function compact(
   messages: ModelMessage[],
   overrides: Partial<CompactionConfig> & { readonly summary?: string } = {},

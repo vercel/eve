@@ -197,8 +197,8 @@ export async function compactMessages(
   }
   const guarded = (
     kept: ModelMessage[],
-    request: ModelMessage | undefined = replay,
-    threshold = config.threshold,
+    request: ModelMessage | undefined,
+    threshold: number = config.threshold,
   ) => (resume ? resumeAfter(kept, request, threshold) : kept);
 
   const noFiles = current === undefined ? undefined : omitFiles(current);
@@ -227,14 +227,14 @@ export async function compactMessages(
 
   const start = nextStage(config.lastStage);
   if (start === "tail") {
-    const verbatim = guarded([...head, ...recent]);
+    const verbatim = guarded([...head, ...recent], replay);
     if (reachesTarget(verbatim)) return { messages: verbatim, stage: "tail" };
   }
   if (start !== "summary-only") {
-    const stripped = guarded([...head, ...keepNonToolResultMessages(recent)]);
+    const stripped = guarded([...head, ...keepNonToolResultMessages(recent)], replay);
     if (reachesTarget(stripped)) return { messages: stripped, stage: "text-tail" };
   }
-  const noTail = guarded(head);
+  const noTail = guarded(head, replay);
   if (fits(noTail)) return { messages: noTail, stage: "summary-only" };
 
   const headWith = (chars: number, request: ModelMessage | undefined) =>

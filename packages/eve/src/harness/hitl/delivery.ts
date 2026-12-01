@@ -185,7 +185,7 @@ function resolveStaleAnswers(
   input: HarnessStepInput | undefined,
   tables: SessionTables,
   pendingRequestIds: ReadonlySet<string>,
-): { readonly displayMessage?: string; readonly stepInput?: HarnessStepInput } {
+): { readonly displayMessage?: MessageContent; readonly stepInput?: HarnessStepInput } {
   if (input === undefined) return {};
   const answers = input.answers ?? [];
   const live = answers.filter(({ interactionId }) => pendingRequestIds.has(interactionId));
@@ -202,7 +202,10 @@ function resolveStaleAnswers(
   }
   if (stale.length === 0) return { stepInput };
   return {
-    displayMessage: formatDisplayMessage(stale, tables),
+    displayMessage: appendOptionalUserContent(
+      stepInput.message,
+      formatDisplayMessage(stale, tables),
+    ),
     stepInput: {
       ...stepInput,
       message: appendOptionalUserContent(input.message, formatModelMessage(stale, tables)),
