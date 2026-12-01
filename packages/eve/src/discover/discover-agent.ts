@@ -143,6 +143,16 @@ export async function discoverAgentRoot(input: {
       slotName: "agent",
     }),
   ).module;
+  const platformModule =
+    role === "agent"
+      ? found(
+          discoverFlatModuleSource({
+            rootEntries,
+            rootPath,
+            slotName: "platform",
+          }),
+        ).module
+      : undefined;
   const channels = subagent
     ? []
     : found(
@@ -264,6 +274,7 @@ export async function discoverAgentRoot(input: {
     agentRoot: rootPath,
     appRoot,
     ...(role !== "extension" && config !== undefined && { configModule: config }),
+    ...(role === "agent" && platformModule !== undefined && { platformModule }),
     diagnostics,
     extensions: role === "extension" ? [] : mounts.map((descriptor) => descriptor.mountRef),
     lib,
