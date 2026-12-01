@@ -67,7 +67,11 @@ import { agentSettings } from "#execution/effective-agent-config.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { getInputTokenCount } from "#harness/compaction/engine.js";
 import { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
-import { compactedTurnInput, historyBeforeCall } from "#harness/compaction/step.js";
+import {
+  compactedTurnInput,
+  historyBeforeCall,
+  summarizesWithTurnModel,
+} from "#harness/compaction/step.js";
 import { reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import { buildGatewayAttributionHeaders, withGatewayTraceContext } from "./model.js";
 import {
@@ -255,13 +259,15 @@ export class ModelCaller {
     await step.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
   }
 
-  async failIfCompactionFailed(): Promise<StepResult | undefined> {
+  async failIfCompactionFailed(perUserModel: boolean): Promise<StepResult | undefined> {
     if (this.compactionFailure === undefined) return undefined;
     const { error } = this.compactionFailure;
     if (error instanceof CompactionOverLimitError) {
       return reportCompactionFailure(this.step, error);
     }
-    return reportModelCallFailure(this.step, error);
+    return reportModelCallFailure(this.step, error, {
+      perUserModel: perUserModel && summarizesWithTurnModel(this.step),
+    });
   }
 
   async abandon(): Promise<readonly ModelMessage[]> {

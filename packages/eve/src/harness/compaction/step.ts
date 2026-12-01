@@ -381,6 +381,14 @@ function historyConfig(
   };
 }
 
+function summaryReference(step: Step): RuntimeModelReference {
+  return agentSettings(step).compactionModel ?? stepReference(step);
+}
+
+export function summarizesWithTurnModel(step: Step): boolean {
+  return summaryReference(step) === stepReference(step);
+}
+
 async function compactionModel(
   step: Step,
   reference: RuntimeModelReference,
@@ -401,10 +409,10 @@ async function summaryExecutor(
   summarize(prompt: CompactionSummaryPrompt): ReturnType<typeof streamCompactionSummary>;
 }> {
   const { config, session } = step;
-  const turnReference = stepReference(step);
-  const reference = agentSettings(step).compactionModel ?? turnReference;
-  const { model, renew } =
-    reference === turnReference ? await input.turnModel() : await compactionModel(step, reference);
+  const reference = summaryReference(step);
+  const { model, renew } = summarizesWithTurnModel(step)
+    ? await input.turnModel()
+    : await compactionModel(step, reference);
   const profile = resolveModelProfile(model);
   const attempt = step.instrumentation?.prepareAttempt({
     attempt: 0,

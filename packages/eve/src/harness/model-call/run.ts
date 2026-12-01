@@ -121,10 +121,11 @@ export async function runModelStep(
         step.session = changeHistory(step.session, { extend: messages });
       });
     }
-    const compactionFailed = await caller.failIfCompactionFailed();
+    const perUserModel = resolved.scoped !== undefined;
+    const compactionFailed = await caller.failIfCompactionFailed(perUserModel);
     if (compactionFailed !== undefined) return compactionFailed;
     if (generation.interrupted) return caller.steered();
-    return reportModelCallFailure(step, error, caller.takeUnkeptUsage());
+    return reportModelCallFailure(step, error, { perUserModel, usage: caller.takeUnkeptUsage() });
   } finally {
     await earlyUsageRecord?.catch(() => {});
   }

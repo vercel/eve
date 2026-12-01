@@ -34,8 +34,9 @@ export function modelCallErrorInfo(error: unknown): ErrorInfo {
 export async function reportModelCallFailure(
   step: Step,
   error: unknown,
-  usage?: Usage,
+  options: { readonly perUserModel: boolean; readonly usage?: Usage },
 ): Promise<StepResult> {
+  const { usage } = options;
   step.instrumentation?.recordError(error);
   if (step.emit === undefined) throw error;
   const { sessionId } = step.session;
@@ -78,7 +79,9 @@ export async function reportModelCallFailure(
       : rejection !== null
         ? { errorId, message: toErrorMessage(error), name: rejection.name, ...diagnostics }
         : { ...formatError(error, errorId), ...diagnostics };
-  const terminal = !refusesOnlyTheCaller(error) && classifyModelCallError(error) === "terminal";
+  const terminal =
+    !refusesOnlyTheCaller(error, options.perUserModel) &&
+    classifyModelCallError(error) === "terminal";
   if (terminal && summary !== null) {
     log.error(`${summary.name}: ${summary.message}`, { ...coordinates, hint: summary.hint });
   } else {
