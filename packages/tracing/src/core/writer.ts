@@ -1,22 +1,55 @@
+import { intersectCapture, withoutDeclinedContent } from "./content-policy.js";
 import type {
+  ActiveOperation,
+  AgentTelemetry,
+  Attributes,
+  CaptureDecision,
+  ExecutionContext,
   PreparedSpan,
   SpanWriter,
-  ExecutionContext,
-  AgentTelemetry,
-  TraceReference,
-  CaptureDecision,
-  Attributes,
   TraceErrorHandler,
+  TraceReference,
 } from "./types.js";
-import { withoutDeclinedContent } from "./content-policy.js";
-import { runTraceContext } from "./context.js";
-import { intersectCapture } from "./activation.js";
+
 export interface TraceOperation extends SpanWriter {
   readonly capture: CaptureDecision;
   readonly finished: boolean;
   run<T>(execute: () => T): T;
   narrow(capture: CaptureDecision): void;
 }
+
+export function runTraceContext<T>(
+  telemetry: Pick<AgentTelemetry, "run" | "suppressed">,
+  operation: ActiveOperation,
+  execute: () => T,
+  host?: ExecutionContext,
+): T {
+  let entered = false;
+  try {
+    return telemetry.run(
+      operation,
+      () => {
+        entered = true;
+        return execute();
+      },
+      host,
+    );
+  } catch (error) {
+    if (entered) throw error;
+    if (telemetry.suppressed !== undefined) {
+      try {
+        return telemetry.suppressed(() => {
+          entered = true;
+          return execute();
+        });
+      } catch (inner) {
+        if (entered) throw inner;
+      }
+    }
+    return execute();
+  }
+}
+
 export function createSpanWriter(input: {
   telemetry: Pick<AgentTelemetry, "startSpan" | "run" | "suppressed">;
   onError?: TraceErrorHandler;
@@ -35,6 +68,7 @@ export function createSpanWriter(input: {
       return undefined;
     }
   }
+
   function start(
     span: PreparedSpan,
     capture: CaptureDecision,
@@ -65,11 +99,11 @@ export function createSpanWriter(input: {
       get capture() {
         return capture;
       },
-      narrow(next) {
-        capture = intersectCapture(capture, next);
-      },
       get finished() {
         return finished;
+      },
+      narrow(next) {
+        capture = intersectCapture(capture, next);
       },
       setAttribute(key, value) {
         const permitted = withoutDeclinedContent({ [key]: value }, capture);
@@ -81,14 +115,14 @@ export function createSpanWriter(input: {
             ),
           );
       },
-      addEvent(name, attributes, timeMs) {
+      addEvent(name, attrs, timeMs) {
         if (!finished)
           safely(() =>
             writer?.addEvent(
               name,
-              attributes === undefined
+              attrs === undefined
                 ? undefined
-                : ((withoutDeclinedContent(attributes, capture) ?? attributes) as Attributes),
+                : ((withoutDeclinedContent(attrs, capture) ?? attrs) as Attributes),
               timeMs,
             ),
           );
@@ -110,18 +144,18 @@ export function createSpanWriter(input: {
         finished = true;
         safely(() => writer?.end(timeMs));
       },
-      run(execute) {
-        return finished
+      run: (execute) =>
+        finished
           ? execute()
           : runTraceContext(
               input.telemetry,
               { type: span.type, reference, capture },
               execute,
               host,
-            );
-      },
+            ),
     };
   }
+
   return {
     start,
     startReserved: (

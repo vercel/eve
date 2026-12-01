@@ -1,34 +1,26 @@
-import type { ScopeRecord } from "./types.js";
-import type { ContentSerializer } from "./types.js";
+import {
+  fitBinarySearch,
+  semanticMessageText,
+  telemetryByteLength,
+} from "../adapters/serialization.js";
+import { preservingCapturePolicy, withoutDeclinedContent } from "./content-policy.js";
 import { capturedScopeData } from "./span-kinds.js";
+import type { ContentSerializer, ScopeRecord, TraceErrorHandler, TraceSnapshot } from "./types.js";
+
 const SERIALIZED_BYTES = 256 * 1024;
 const SNAPSHOT_BYTES = 512 * 1024;
 const UNFINISHED_CHILDREN = 10000;
-import { preservingCapturePolicy, withoutDeclinedContent } from "./content-policy.js";
-
-const TRUNCATION_MARKER = "… [truncated]";
 const TURN_CONTENT_ATTRIBUTES = ["gen_ai.input.messages", "gen_ai.output.messages"] as const;
-const encoder = new TextEncoder();
 
-function byteLength(value: string): number {
-  return encoder.encode(value).length;
-}
+const nodeBytes = (record: ScopeRecord): number =>
+  telemetryByteLength(JSON.stringify({ ...record, children: undefined }));
 
-function messageText(parts: unknown): string {
-  if (!Array.isArray(parts)) return "";
-  let text = "";
-  for (const part of parts) {
-    if (typeof part !== "object" || part === null) continue;
-    const record = part as Record<string, unknown>;
-    if (record.type !== "text" || typeof record.content !== "string") continue;
-    text += (text.length === 0 ? "" : "\n") + record.content;
-  }
-  return text;
-}
+export const traceSnapshot = (value: unknown): TraceSnapshot =>
+  JSON.parse(JSON.stringify(value)) as TraceSnapshot;
 
 function fitTurnContent(input: string, budgetBytes: number): string | undefined {
   if (budgetBytes <= 0) return undefined;
-  if (byteLength(input) <= budgetBytes) return input;
+  if (telemetryByteLength(input) <= budgetBytes) return input;
   let messages: unknown;
   try {
     messages = JSON.parse(input);
@@ -38,36 +30,18 @@ function fitTurnContent(input: string, budgetBytes: number): string | undefined 
   if (!Array.isArray(messages) || messages.length === 0) return undefined;
   const last = messages.at(-1);
   if (typeof last !== "object" || last === null) return undefined;
-  const message = last as Record<string, unknown>;
-  if (typeof message.role !== "string") return undefined;
-  const text = messageText(message.parts);
+  const msg = last as Record<string, unknown>;
+  if (typeof msg.role !== "string") return undefined;
+  const text = semanticMessageText(msg.parts, Number.MAX_SAFE_INTEGER);
   const base =
-    typeof message.kind === "string"
-      ? { kind: message.kind, role: message.role }
-      : { role: message.role };
-  const candidate = (length: number): string =>
-    JSON.stringify([
-      {
-        ...base,
-        parts: [{ content: `${text.slice(0, length)}${TRUNCATION_MARKER}`, type: "text" }],
-      },
+    typeof msg.kind === "string" ? { kind: msg.kind, role: msg.role } : { role: msg.role };
+  const build = (len: number): string | undefined => {
+    const s = JSON.stringify([
+      { ...base, parts: [{ content: `${text.slice(0, len)}… [truncated]`, type: "text" }] },
     ]);
-  let best: string | undefined;
-  let low = 1;
-  let high = text.length;
-  while (low <= high) {
-    const middle = Math.floor((low + high) / 2);
-    const probe = candidate(middle);
-    if (byteLength(probe) <= budgetBytes) {
-      best = probe;
-      low = middle + 1;
-    } else {
-      high = middle - 1;
-    }
-  }
-  if (best !== undefined) return best;
-  const minimal = candidate(0);
-  return byteLength(minimal) <= budgetBytes ? minimal : undefined;
+    return telemetryByteLength(s) <= budgetBytes ? s : undefined;
+  };
+  return fitBinarySearch(text.length, build) ?? build(0);
 }
 
 function withFittedTurnContent(
@@ -83,7 +57,7 @@ function withFittedTurnContent(
     delete withoutKey[key];
     const bare = { ...record, attributes: withoutKey } as ScopeRecord;
     let budget = Math.min(
-      SERIALIZED_BYTES - byteLength(JSON.stringify(bare.data)),
+      SERIALIZED_BYTES - telemetryByteLength(JSON.stringify(bare.data)),
       SNAPSHOT_BYTES - nodeBytes(bare),
     );
     while (budget > 0) {
@@ -100,18 +74,14 @@ function withFittedTurnContent(
   return fitted;
 }
 
-import type { TraceSnapshot } from "./types.js";
 export function boundedSerializer(
   serializer: ContentSerializer,
-  onError?: import("./types.js").TraceErrorHandler,
+  onError?: TraceErrorHandler,
 ): ContentSerializer {
-  function invoke(method: keyof ContentSerializer, args: unknown[]): string | undefined {
-    return bounded(() => Reflect.apply(serializer[method], serializer, args) as string | undefined);
-  }
-  function bounded(serialize: () => string | undefined): string | undefined {
+  function bounded(fn: () => string | undefined): string | undefined {
     try {
-      const value = serialize();
-      return value === undefined || new TextEncoder().encode(value).length > SERIALIZED_BYTES
+      const value = fn();
+      return value === undefined || telemetryByteLength(value) > SERIALIZED_BYTES
         ? undefined
         : value;
     } catch (error) {
@@ -122,31 +92,35 @@ export function boundedSerializer(
     }
   }
   return {
-    json: (value) => invoke("json", [value]),
-    text: (value) => invoke("text", [value]),
-    inputMessages: (value) => {
+    json: (v) => bounded(() => serializer.json(v)),
+    text: (v) => bounded(() => serializer.text(v)),
+    inputMessages: (v) => {
       let omitted = 0;
       const json = bounded(() => {
-        const content = serializer.inputMessages(value);
+        const content = serializer.inputMessages(v);
         omitted = content?.omitted ?? 0;
         return content?.json;
       });
       return json === undefined ? undefined : { json, omitted };
     },
-    instructions: (value) => invoke("instructions", [value]),
-    toolDefinitions: (value) => invoke("toolDefinitions", [value]),
-    outputMessages: (value, reason) => invoke("outputMessages", [value, reason]),
-    toolResults: (value) => invoke("toolResults", [value]),
+    instructions: (v) => bounded(() => serializer.instructions(v)),
+    toolDefinitions: (v) => bounded(() => serializer.toolDefinitions(v)),
+    outputMessages: (v, r) => bounded(() => serializer.outputMessages(v, r)),
+    toolResults: (v) => bounded(() => serializer.toolResults(v)),
   };
 }
 
-function nodeBytes(record: ScopeRecord): number {
-  return new TextEncoder().encode(JSON.stringify({ ...record, children: undefined })).length;
-}
+const REQUIRED_FIELDS: Record<string, readonly string[]> = {
+  activation: [],
+  step: [],
+  model: ["provider", "modelId"],
+  tool: ["callId", "name"],
+  approval: ["requestId"],
+  memory: ["operation", "phase", "slot", "storeId"],
+};
 
-export function traceSnapshot(value: unknown): TraceSnapshot {
-  return JSON.parse(JSON.stringify(value)) as TraceSnapshot;
-}
+const isHex = (v: unknown, len: number): boolean =>
+  typeof v === "string" && v.length === len && /^[a-f0-9]+$/u.test(v);
 
 export function validSnapshot(
   value: unknown,
@@ -154,118 +128,81 @@ export function validSnapshot(
   depth = 0,
 ): value is ScopeRecord {
   try {
-    if (depth > 16) return false;
-    if (typeof value !== "object" || value === null) return false;
-    const record = value as ScopeRecord;
+    if (depth > 16 || typeof value !== "object" || value === null) return false;
+    const r = value as ScopeRecord;
     if (
-      record.children !== undefined &&
-      (!Array.isArray(record.children) ||
-        record.children.length > UNFINISHED_CHILDREN ||
-        !record.children.every((child) => validSnapshot(child, maxBytes, depth + 1)))
-    )
-      return false;
-    if (record.version !== 1) return false;
-    if (record.finished !== undefined && typeof record.finished !== "boolean") return false;
-    if (
-      record.childSequence !== undefined &&
-      (!Number.isSafeInteger(record.childSequence) || record.childSequence < 0)
-    )
-      return false;
-    if (
-      typeof record.key !== "string" ||
-      typeof record.startTimeMs !== "number" ||
-      !Number.isFinite(record.startTimeMs)
-    )
-      return false;
-    if (record.reference.traceFlags !== 0 && record.reference.traceFlags !== 1) return false;
-    if (
-      record.reference.tracestate !== undefined &&
-      (typeof record.reference.tracestate !== "string" || record.reference.tracestate.length > 512)
-    )
-      return false;
-    if (
-      record.parent !== undefined &&
-      (!/^[a-f0-9]{32}$/u.test(record.parent.traceId) ||
-        !/^[a-f0-9]{16}$/u.test(record.parent.spanId))
-    )
-      return false;
-    if (
-      ![record.identity.conversationId, record.identity.runId, record.identity.turnId].every(
+      r.version !== 1 ||
+      (r.finished !== undefined && typeof r.finished !== "boolean") ||
+      (r.childSequence !== undefined &&
+        (!Number.isSafeInteger(r.childSequence) || r.childSequence < 0)) ||
+      typeof r.key !== "string" ||
+      typeof r.startTimeMs !== "number" ||
+      !Number.isFinite(r.startTimeMs) ||
+      (r.reference.traceFlags !== 0 && r.reference.traceFlags !== 1) ||
+      !isHex(r.reference.traceId, 32) ||
+      !isHex(r.reference.spanId, 16) ||
+      (r.reference.tracestate !== undefined &&
+        (typeof r.reference.tracestate !== "string" || r.reference.tracestate.length > 512)) ||
+      (r.parent !== undefined && (!isHex(r.parent.traceId, 32) || !isHex(r.parent.spanId, 16))) ||
+      ![r.identity.conversationId, r.identity.runId, r.identity.turnId].every(
         (v) => typeof v === "string",
-      )
-    )
-      return false;
-    const options = record.data.options as Record<string, unknown>;
-    const fields = {
-      activation: [],
-      step: [],
-      model: ["provider", "modelId"],
-      tool: ["callId", "name"],
-      approval: ["requestId"],
-      memory: ["operation", "phase", "slot", "storeId"],
-      decision: ["modelId"],
-    };
-    if (!fields[record.data.type].every((key) => typeof options[key] === "string")) return false;
-    if (
-      record.data.type === "approval" &&
-      !["kind", "connectionName", "callId", "toolName"].every(
-        (key) => options[key] === undefined || typeof options[key] === "string",
-      )
-    )
-      return false;
-    if (record.data.type === "activation" && !Number.isSafeInteger(options.sequence)) return false;
-    if (record.data.type === "step" && !Number.isSafeInteger(options.index)) return false;
-    if (
-      record.data.type === "memory" &&
-      options.operation !== "search_memory" &&
-      options.operation !== "upsert_memory"
-    )
-      return false;
-    if (
-      !/^[a-f0-9]{32}$/u.test(record.reference.traceId) ||
-      !/^[a-f0-9]{16}$/u.test(record.reference.spanId) ||
-      typeof record.reference.traceFlags !== "number"
-    )
-      return false;
-    if (
-      ![record.capture.emit, record.capture.recordInputs, record.capture.recordOutputs].every(
+      ) ||
+      ![r.capture.emit, r.capture.recordInputs, r.capture.recordOutputs].every(
         (v) => typeof v === "boolean",
       )
     )
       return false;
+
+    const required = REQUIRED_FIELDS[r.data.type];
+    const opts = r.data.options as Record<string, unknown>;
     if (
-      !["activation", "step", "model", "tool", "approval", "memory"].includes(record.data.type) ||
-      typeof record.data.options !== "object" ||
-      record.data.options === null
+      required === undefined ||
+      typeof opts !== "object" ||
+      opts === null ||
+      !required.every((k) => typeof opts[k] === "string") ||
+      (r.data.type === "approval" &&
+        !["kind", "connectionName", "callId", "toolName"].every(
+          (k) => opts[k] === undefined || typeof opts[k] === "string",
+        )) ||
+      (r.data.type === "activation" && !Number.isSafeInteger(opts.sequence)) ||
+      (r.data.type === "step" && !Number.isSafeInteger(opts.index)) ||
+      (r.data.type === "memory" &&
+        opts.operation !== "search_memory" &&
+        opts.operation !== "upsert_memory")
     )
       return false;
-    if (nodeBytes(record) > maxBytes) return false;
-    return true;
+
+    if (
+      r.children !== undefined &&
+      (!Array.isArray(r.children) ||
+        r.children.length > UNFINISHED_CHILDREN ||
+        !r.children.every((c) => validSnapshot(c, maxBytes, depth + 1)))
+    )
+      return false;
+
+    return nodeBytes(r) <= maxBytes;
   } catch {
     return false;
   }
 }
 
 export function snapshotRecord(record: ScopeRecord, serializer: ContentSerializer): ScopeRecord {
-  const terminal = record.terminal;
+  const { terminal, capture } = record;
   record = {
     ...record,
-    children: record.children?.map((child) =>
+    children: record.children?.map((c) =>
       snapshotRecord(
         {
-          ...child,
+          ...c,
           capture: {
-            emit: child.capture.emit && record.capture.emit,
-            recordInputs: child.capture.recordInputs && record.capture.recordInputs,
-            recordOutputs: child.capture.recordOutputs && record.capture.recordOutputs,
+            emit: c.capture.emit && capture.emit,
+            recordInputs: c.capture.recordInputs && capture.recordInputs,
+            recordOutputs: c.capture.recordOutputs && capture.recordOutputs,
           },
         },
         serializer,
       ),
     ),
-  };
-  record = {
-    ...record,
     terminal:
       terminal === undefined || record.finished
         ? undefined
@@ -274,76 +211,62 @@ export function snapshotRecord(record: ScopeRecord, serializer: ContentSerialize
             errorCode:
               terminal.errorCode ??
               (terminal.error instanceof Error ? terminal.error.name : undefined),
-            error: record.capture.recordOutputs
+            error: capture.recordOutputs
               ? terminal.error instanceof Error
                 ? { name: terminal.error.name, message: serializer.text(terminal.error.message) }
                 : terminal.error
               : undefined,
-            output: record.capture.recordOutputs ? terminal.output : undefined,
-            response: record.capture.recordOutputs ? terminal.response : undefined,
-            records: record.capture.recordInputs ? terminal.records : undefined,
-            model:
-              terminal.model === undefined
-                ? undefined
-                : {
-                    ...terminal.model,
-                    content: record.capture.recordOutputs ? terminal.model.content : undefined,
-                  },
+            output: capture.recordOutputs ? terminal.output : undefined,
+            response: capture.recordOutputs ? terminal.response : undefined,
+            records: capture.recordInputs ? terminal.records : undefined,
+            model: terminal.model && {
+              ...terminal.model,
+              content: capture.recordOutputs ? terminal.model.content : undefined,
+            },
           },
-  };
-  record = {
-    ...record,
-    attributes: (withoutDeclinedContent(record.attributes ?? {}, record.capture) ??
+    attributes: (withoutDeclinedContent(record.attributes ?? {}, capture) ??
       record.attributes) as ScopeRecord["attributes"],
   };
-  const data = capturedScopeData(record.data, record.capture);
+
+  const data = capturedScopeData(record.data, capture);
   let json: string | undefined;
   try {
     json = serializer.json(data);
   } catch {}
-  const fallback = () => {
-    const declined = {
-      emit: record.capture.emit,
-      recordInputs: false,
-      recordOutputs: false,
-    };
-    let structural = capturedScopeData(data, declined);
-    if (structural.type === "step")
-      structural = { ...structural, options: { ...structural.options, runtimeContext: undefined } };
-    if (structural.type === "model")
-      structural = { ...structural, options: { ...structural.options, runtimeContext: undefined } };
-    const original = record.attributes ?? {};
-    const attributes = withFittedTurnContent(
-      preservingCapturePolicy(withoutDeclinedContent(original, declined) ?? {}, original),
-      original,
-      { ...record, version: 1, data: structural },
-    );
-    return JSON.parse(
-      JSON.stringify({
-        ...record,
-        version: 1,
-        data: structural,
-        terminal:
-          record.terminal === undefined
-            ? undefined
-            : {
-                outcome: record.terminal.outcome,
-                failed: record.terminal.failed,
-                errorCode: record.terminal.errorCode,
-                usage: record.terminal.usage,
-              },
-        attributes,
-      }),
-    ) as ScopeRecord;
-  };
-  if (json === undefined || new TextEncoder().encode(json).length > SERIALIZED_BYTES)
-    return fallback();
-  try {
-    const snapshot = JSON.parse(
-      JSON.stringify({ ...record, version: 1, data: JSON.parse(json) }),
-    ) as ScopeRecord;
-    return nodeBytes(snapshot) <= SNAPSHOT_BYTES ? snapshot : fallback();
-  } catch {
-    return fallback();
+  if (json !== undefined && telemetryByteLength(json) <= SERIALIZED_BYTES) {
+    try {
+      const snapshot = JSON.parse(
+        JSON.stringify({ ...record, version: 1, data: JSON.parse(json) }),
+      ) as ScopeRecord;
+      if (nodeBytes(snapshot) <= SNAPSHOT_BYTES) return snapshot;
+    } catch {}
   }
+
+  const declined = { emit: capture.emit, recordInputs: false, recordOutputs: false };
+  let structural = capturedScopeData(data, declined);
+  if (structural.type === "step" || structural.type === "model")
+    structural = {
+      ...structural,
+      options: { ...structural.options, runtimeContext: undefined },
+    } as typeof structural;
+  const original = record.attributes ?? {};
+  const attributes = withFittedTurnContent(
+    preservingCapturePolicy(withoutDeclinedContent(original, declined) ?? {}, original),
+    original,
+    { ...record, version: 1, data: structural },
+  );
+  return JSON.parse(
+    JSON.stringify({
+      ...record,
+      version: 1,
+      data: structural,
+      terminal: record.terminal && {
+        outcome: record.terminal.outcome,
+        failed: record.terminal.failed,
+        errorCode: record.terminal.errorCode,
+        usage: record.terminal.usage,
+      },
+      attributes,
+    }),
+  ) as ScopeRecord;
 }

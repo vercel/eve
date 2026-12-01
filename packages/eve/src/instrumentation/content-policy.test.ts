@@ -1,7 +1,7 @@
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { describe, expect, it } from "vitest";
 
-import { instrumentationEventForTraceDecision } from "#instrumentation/content-policy.js";
+import { instrumentationEventForTraceDecision } from "#instrumentation/content.js";
 import type { InstrumentationEvent } from "#instrumentation/lifecycle.js";
 
 const event: InstrumentationEvent = {

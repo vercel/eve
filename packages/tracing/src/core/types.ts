@@ -107,10 +107,7 @@ export interface AgentTelemetry {
   /** Decides whether a durable turn's trace is recorded. Defaults to recording. */
   samples?(traceId: string, span: PreparedSpan): boolean;
   /** Derives stable IDs from keys. Present only when `startSpan` honors `reference`. */
-  readonly ids?: {
-    traceId(key: string): string;
-    spanId(key: string): string;
-  };
+  readonly ids?: { traceId(key: string): string; spanId(key: string): string };
   forceFlush(): Promise<void>;
   shutdown(): Promise<void>;
 }
@@ -128,7 +125,7 @@ export interface ActiveOperation {
   readonly reference: TraceReference;
   readonly capture: CaptureDecision;
   readonly mcp?: import("./mcp.js").McpLifecycle;
-  readonly memory?: import("./memory.js").MemoryToolLifecycle;
+  readonly memory?: import("./mcp.js").MemoryToolLifecycle;
 }
 
 /** The operation an {@link OutputMapping} is mapping attributes for. */
@@ -293,23 +290,6 @@ export interface ScopeRecord {
   readonly childSequence?: number;
   readonly children?: readonly ScopeRecord[];
   readonly terminal?: ScopeTerminal;
-}
-export interface Operation {
-  child(data: ScopeData, key?: string): Promise<Operation>;
-  waitUntil(completion: Promise<void>): void;
-  readonly type: ScopeData["type"];
-  readonly reference: TraceReference;
-  readonly parent?: TraceReference;
-  readonly startTimeMs: number;
-  readonly capture: CaptureDecision;
-  readonly finished: boolean;
-  snapshot(): TraceSnapshot;
-  run<T>(execute: () => T, ceiling?: CaptureDecision): T;
-  attributes(attributes: Attributes): void;
-  update(input: { attributes?: Attributes; links?: readonly TraceLink[] }): void;
-  complete(result?: ScopeTerminal & { errorType?: string; result?: ModelResult }): Promise<void>;
-  fail(error: unknown): Promise<void>;
-  modelCall(input: ModelOptions, key?: string): Promise<Operation>;
 }
 
 /** One part of model output: text, reasoning, or a tool call, result, or error. */

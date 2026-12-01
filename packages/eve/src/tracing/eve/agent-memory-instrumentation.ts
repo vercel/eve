@@ -13,7 +13,7 @@ import {
 import type { ConversationEnvironment } from "#shared/conversation-context.js";
 import type { AgentTraceStateStore } from "#tracing/eve/agent-trace-state.js";
 import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
-import { eveTurnIdentity } from "#tracing/eve/operation-input.js";
+import { eveTurnIdentity } from "#tracing/eve/session.js";
 import { type AgentRun } from "#compiled/@vercel/agent-runs/index.js";
 import { activeTraceOperation } from "#compiled/@vercel/agent-runs/otel.js";
 

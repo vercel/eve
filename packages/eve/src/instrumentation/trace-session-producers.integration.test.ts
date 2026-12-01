@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 describe("trace-session producers", () => {
-  it.each(["native-events.ts", "runtime.ts", "channel-delivery.ts", "memory.ts"])(
+  it.each(["native-events.ts", "runtime.ts", "memory.ts"])(
     "requires explicit trace-session fields in %s identity literals",
     async (file) => {
       const source = await readFile(new URL(file, import.meta.url), "utf8");

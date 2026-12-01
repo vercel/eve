@@ -1,3 +1,4 @@
+import { AgentSpanIdGenerator, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
 import { contextStorage } from "#context/container.js";
 import { ConversationIdKey } from "#context/keys.js";
 import {
@@ -8,21 +9,24 @@ import {
   registerInstrumentationRuntime,
   type InstrumentationRuntime,
 } from "#instrumentation/runtime.js";
-import { createLogger, formatError } from "#internal/logging.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-store.js";
-import { createAgentOtelInstrumentation } from "#tracing/eve/agent-otel-provider.js";
-import { hasConversationRelease, type LocalTracesProcessor } from "#tracing/local/traces.js";
-import type { CollectedOtel, RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
-import type { SpanProcessor, SpanProcessorOrName } from "#tracing/eve/otel-configuration.js";
-import { otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
-import type { RegisteredOtelPipeline } from "#tracing/eve/otel-registration.js";
-import { registerOtel } from "#tracing/eve/otel-registration.js";
-import { eveOutputMapping } from "#tracing/eve/profile.js";
+import { createLogger, formatError } from "#internal/logging.js";
 import { readConversationId } from "#shared/conversation-identity.js";
+import { createAgentOtelInstrumentation } from "#tracing/eve/agent-otel-provider.js";
+import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-store.js";
+import type { SpanProcessor, SpanProcessorOrName } from "#tracing/eve/otel-configuration.js";
+import type { CollectedOtel, RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
+import { registerOtel, type RegisteredOtelPipeline } from "#tracing/eve/otel-registration.js";
+import { eveOutputMapping } from "#tracing/eve/profile.js";
+import { hasConversationRelease } from "#tracing/local/traces.js";
 
 const log = createLogger("tracing.install-instrumentation-runtime");
+
+async function settleAll(ops: readonly (() => void | PromiseLike<void>)[]): Promise<void> {
+  for (const r of await Promise.allSettled(ops.map(async (fn) => fn())))
+    if (r.status === "rejected")
+      log.warn("instrumentation drain failed", { error: formatError(r.reason) });
+}
 
 export function installInstrumentationRuntime(input: {
   readonly collected: CollectedOtel;
@@ -34,11 +38,7 @@ export function installInstrumentationRuntime(input: {
   const serialBefore: InstrumentationProviderDefinition[] = [];
   const serialAfter: InstrumentationProviderDefinition[] = [];
   let otelRuntime: RegisteredOtelPipeline | undefined;
-  let prepareSessionTrace: InstrumentationRuntime["prepareSessionTrace"];
-  let prepareTurnTrace: InstrumentationRuntime["prepareTurnTrace"];
-  let readTurnTraceContext: InstrumentationRuntime["readTurnTraceContext"];
-  let decision: InstrumentationRuntime["decision"];
-  let runInContext: InstrumentationRuntime["runInContext"] = (_operation, execute) => execute();
+  let agentOtel: ReturnType<typeof createAgentOtelInstrumentation> | undefined;
   let idGenerator: AgentSpanIdGenerator;
 
   if (input.collected.declared) {
@@ -47,7 +47,7 @@ export function installInstrumentationRuntime(input: {
       otel: input.collected.configuration,
     });
     idGenerator = otelRuntime.idGenerator;
-    const agentOtel = createAgentOtelInstrumentation({
+    agentOtel = createAgentOtelInstrumentation({
       environment: resolveInstrumentationEnvironment(),
       frameworkVersion: input.frameworkVersion,
       telemetry: otelTelemetry({
@@ -65,16 +65,25 @@ export function installInstrumentationRuntime(input: {
       tracePolicy: input.collected.settings.tracePolicy,
     });
     serialBefore.push({ ...agentOtel.hook, stateNamespace: "internal:otel" });
-    prepareSessionTrace = agentOtel.prepareSessionTrace;
-    prepareTurnTrace = agentOtel.prepareTurnTrace;
-    readTurnTraceContext = agentOtel.readTurnTraceContext;
-    decision = agentOtel.decision;
-    runInContext = agentOtel.runInContext;
 
     const releasable = input.collected.configuration.spanProcessors
-      .filter(isSpanProcessor)
+      .filter((p: SpanProcessorOrName): p is SpanProcessor => p !== "auto")
       .filter(hasConversationRelease);
-    if (releasable.length > 0) serialAfter.push(sessionReleaseProvider(releasable));
+    if (releasable.length > 0) {
+      serialAfter.push({
+        name: "eve.conversation-release",
+        stateNamespace: "internal:conversation-release",
+        events: {
+          "session.ended": async (event: { readonly sessionId: string }) => {
+            const cid =
+              readConversationId(contextStorage.getStore()?.get(ConversationIdKey)) ??
+              event.sessionId;
+            if (cid === event.sessionId)
+              await Promise.all(releasable.map((p) => p.releaseConversation(cid)));
+          },
+        },
+      });
+    }
   } else {
     idGenerator = new AgentSpanIdGenerator();
   }
@@ -82,68 +91,32 @@ export function installInstrumentationRuntime(input: {
   const allProviders = [...serialBefore, ...input.providers, ...serialAfter];
   let shutdown: Promise<void> | undefined;
   return registerInstrumentationRuntime({
-    forceFlush: async () => {
-      await settleAll(allProviders.map((provider) => () => provider.flush?.()));
-      await settleAll(otelRuntime === undefined ? [] : [otelRuntime.forceFlush]);
-    },
-    hooks: createInstrumentationHooks({
-      parallel: input.providers,
-      serialAfter,
-      serialBefore,
-    }),
+    hooks: createInstrumentationHooks({ parallel: input.providers, serialAfter, serialBefore }),
     idGenerator,
-    memoryOperations: otelRuntime !== undefined || input.providers.some(hasMemoryOperationHandler),
+    memoryOperations:
+      otelRuntime !== undefined ||
+      input.providers.some(
+        (p) =>
+          p.events?.["memory.operation.started"] !== undefined ||
+          p.events?.["memory.operation.settled"] !== undefined,
+      ),
     otelSettings: input.collected.declared ? input.collected.settings : undefined,
     ownsAgentSpans: otelRuntime !== undefined,
-    prepareSessionTrace,
-    prepareTurnTrace,
-    readTurnTraceContext,
-    decision,
+    prepareSessionTrace: agentOtel?.prepareSessionTrace,
+    prepareTurnTrace: agentOtel?.prepareTurnTrace,
+    readTurnTraceContext: agentOtel?.readTurnTraceContext,
+    decision: agentOtel?.decision,
     runtimeContextResolvers: input.runtimeContextResolvers,
-    runInContext,
+    runInContext: agentOtel?.runInContext ?? ((_op, execute) => execute()),
     samplesTrace: otelRuntime?.samplesTrace,
-    shutdown: () => {
-      shutdown ??= (async () => {
-        await settleAll(allProviders.map((provider) => () => provider.shutdown?.()));
-        await settleAll(otelRuntime === undefined ? [] : [otelRuntime.shutdown]);
-      })();
-      return shutdown;
+    forceFlush: async () => {
+      await settleAll(allProviders.map((p) => () => p.flush?.()));
+      if (otelRuntime !== undefined) await settleAll([otelRuntime.forceFlush]);
     },
+    shutdown: () =>
+      (shutdown ??= (async () => {
+        await settleAll(allProviders.map((p) => () => p.shutdown?.()));
+        if (otelRuntime !== undefined) await settleAll([otelRuntime.shutdown]);
+      })()),
   });
-}
-
-function hasMemoryOperationHandler(provider: InstrumentationProviderDefinition): boolean {
-  return (
-    provider.events?.["memory.operation.started"] !== undefined ||
-    provider.events?.["memory.operation.settled"] !== undefined
-  );
-}
-
-function isSpanProcessor(processor: SpanProcessorOrName): processor is SpanProcessor {
-  return processor !== "auto";
-}
-
-function sessionReleaseProvider(
-  processors: readonly LocalTracesProcessor[],
-): InstrumentationProviderDefinition {
-  const release = async (event: { readonly sessionId: string }): Promise<void> => {
-    const conversationId =
-      readConversationId(contextStorage.getStore()?.get(ConversationIdKey)) ?? event.sessionId;
-    if (conversationId !== event.sessionId) return;
-    await Promise.all(processors.map((processor) => processor.releaseConversation(conversationId)));
-  };
-  return {
-    events: { "session.ended": release },
-    name: "eve.conversation-release",
-    stateNamespace: "internal:conversation-release",
-  };
-}
-
-async function settleAll(operations: readonly (() => void | PromiseLike<void>)[]): Promise<void> {
-  const results = await Promise.allSettled(operations.map(async (run) => run()));
-  for (const result of results) {
-    if (result.status === "rejected") {
-      log.warn("instrumentation drain failed", { error: formatError(result.reason) });
-    }
-  }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveParentLineage } from "#instrumentation/parent-lineage.js";
+import { resolveParentLineage } from "#instrumentation/session-context.js";
 
 const parent = {
   callId: "initial-call",

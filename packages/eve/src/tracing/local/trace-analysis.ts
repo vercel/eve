@@ -1,4 +1,3 @@
-import type { LocalTraceSpan } from "#tracing/local/trace-reader.js";
 import {
   localTraceOperations,
   traceModelName,
@@ -8,6 +7,7 @@ import {
   uniqueLocalTraceSpans,
   type LocalTraceOperation,
 } from "#tracing/local/trace-operations.js";
+import type { LocalTraceSpan } from "#tracing/local/trace-reader.js";
 import { summarizeLocalTrace, type LocalTraceSummary } from "#tracing/local/trace-summary.js";
 
 interface TraceAnalysisSelector {
@@ -44,16 +44,6 @@ interface TraceTimelineRecord {
   readonly usage?: TraceTokenUsage;
 }
 
-interface TraceAnalysis {
-  readonly summary: LocalTraceSummary;
-  readonly groups: readonly TraceAnalysisGroup[];
-  readonly modelWorkMs: number;
-  readonly toolWorkMs: number;
-  readonly records: readonly TraceTimelineRecord[];
-}
-
-type Mutable<T> = { -readonly [Key in keyof T]: T[Key] };
-
 export interface TraceAnalysisGroup {
   readonly modelWorkMs: number;
   readonly modelCalls: number;
@@ -63,55 +53,83 @@ export interface TraceAnalysisGroup {
   readonly turnId?: string;
 }
 
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+const TOKEN_FIELDS = [
+  ["inputTokens", "gen_ai.usage.input_tokens"],
+  ["outputTokens", "gen_ai.usage.output_tokens"],
+  ["cacheReadTokens", "gen_ai.usage.cache_read.input_tokens"],
+  ["cacheWriteTokens", "gen_ai.usage.cache_write.input_tokens"],
+] as const;
+
 export function analyzeLocalTrace(
   traceId: string,
   spans: readonly LocalTraceSpan[],
   selector: TraceAnalysisSelector = {},
-): TraceAnalysis {
+) {
   const unique = uniqueLocalTraceSpans(spans);
   const inherited = new Map(localTraceOperations(unique).map(({ span }) => [span.spanId, span]));
-  const selected = unique.filter((span) => matches(inherited.get(span.spanId) ?? span, selector));
+  const selected = unique.filter((s) => {
+    const span = inherited.get(s.spanId) ?? s;
+    const sessionId = traceSessionId(span);
+    const turnId = traceStringAttribute(span, "agent.turn.id");
+    const startMs = Number(span.startTimeNs / 1_000_000n);
+    return (
+      (selector.excludeSessionId === undefined || sessionId !== selector.excludeSessionId) &&
+      (selector.sessionId === undefined || sessionId === selector.sessionId) &&
+      (selector.turnId === undefined || turnId === selector.turnId) &&
+      (selector.fromMs === undefined || startMs >= selector.fromMs) &&
+      (selector.toMs === undefined || startMs <= selector.toMs)
+    );
+  });
   const startTimeNs = selected.reduce(
-    (start, span) => (span.startTimeNs < start ? span.startTimeNs : start),
+    (min, s) => (s.startTimeNs < min ? s.startTimeNs : min),
     selected[0]?.startTimeNs ?? 0n,
   );
   const records = localTraceOperations(selected)
-    .map((operation) => recordFor(operation, startTimeNs))
+    .map((op) => recordFor(op, startTimeNs))
     .sort(
-      (left, right) =>
-        left.startOffsetMs - right.startOffsetMs ||
-        left.endOffsetMs - right.endOffsetMs ||
-        left.spanId.localeCompare(right.spanId),
+      (a, b) =>
+        a.startOffsetMs - b.startOffsetMs ||
+        a.endOffsetMs - b.endOffsetMs ||
+        a.spanId.localeCompare(b.spanId),
     );
+  const byGroup = new Map<string, Mutable<TraceAnalysisGroup>>();
+  let modelWorkMs = 0;
+  let toolWorkMs = 0;
+  for (const r of records) {
+    const key = JSON.stringify([r.sessionId, r.turnId]);
+    let g = byGroup.get(key);
+    if (g === undefined) {
+      g = { modelCalls: 0, modelWorkMs: 0, toolCalls: 0, toolWorkMs: 0 };
+      if (r.sessionId !== undefined) g.sessionId = r.sessionId;
+      if (r.turnId !== undefined) g.turnId = r.turnId;
+      byGroup.set(key, g);
+    }
+    if (r.category === "model") {
+      g.modelCalls += 1;
+      g.modelWorkMs += r.durationMs;
+      modelWorkMs += r.durationMs;
+    } else if (r.category === "tool") {
+      g.toolCalls += 1;
+      g.toolWorkMs += r.durationMs;
+      toolWorkMs += r.durationMs;
+    }
+  }
   return {
-    summary: summarizeLocalTrace(traceId, selected),
-    groups: groups(records),
-    modelWorkMs: sum(records, "model"),
-    toolWorkMs: sum(records, "tool"),
+    summary: summarizeLocalTrace(traceId, selected) as LocalTraceSummary,
+    groups: [...byGroup.values()] as readonly TraceAnalysisGroup[],
+    modelWorkMs,
+    toolWorkMs,
     records,
   };
 }
 
-function matches(span: LocalTraceSpan, selector: TraceAnalysisSelector): boolean {
-  const sessionId = traceSessionId(span);
-  const turnId = traceStringAttribute(span, "agent.turn.id");
-  if (selector.excludeSessionId !== undefined && sessionId === selector.excludeSessionId)
-    return false;
-  if (selector.sessionId !== undefined && sessionId !== selector.sessionId) return false;
-  if (selector.turnId !== undefined && turnId !== selector.turnId) return false;
-  const startMs = Number(span.startTimeNs / 1_000_000n);
-  return (
-    (selector.fromMs === undefined || startMs >= selector.fromMs) &&
-    (selector.toMs === undefined || startMs <= selector.toMs)
-  );
-}
-
-function recordFor(operation: LocalTraceOperation, startTimeNs: bigint): TraceTimelineRecord {
-  const { span, category } = operation;
-  const durationMs = Number(span.endTimeNs - span.startTimeNs) / 1_000_000;
+function recordFor(op: LocalTraceOperation, startTimeNs: bigint): TraceTimelineRecord {
+  const { span, category } = op;
   const record: Mutable<TraceTimelineRecord> = {
     category,
-    durationMs,
+    durationMs: Number(span.endTimeNs - span.startTimeNs) / 1_000_000,
     endOffsetMs: Number(span.endTimeNs - startTimeNs) / 1_000_000,
     outcome: span.statusCode === 2 ? "failed" : "completed",
     spanId: span.spanId,
@@ -130,52 +148,14 @@ function recordFor(operation: LocalTraceOperation, startTimeNs: bigint): TraceTi
   if (name !== undefined && category === "tool") record.toolName = name;
   if (name !== undefined && category === "other") record.actionName = name;
   if (turnId !== undefined) record.turnId = turnId;
-  if (operation.actionDurationMs !== undefined)
-    record.actionDurationMs = operation.actionDurationMs;
+  if (op.actionDurationMs !== undefined) record.actionDurationMs = op.actionDurationMs;
   if (category === "model") {
     const usage: Mutable<TraceTokenUsage> = {};
-    for (const [field, attribute] of Object.entries({
-      inputTokens: "gen_ai.usage.input_tokens",
-      outputTokens: "gen_ai.usage.output_tokens",
-      cacheReadTokens: "gen_ai.usage.cache_read.input_tokens",
-      cacheWriteTokens: "gen_ai.usage.cache_write.input_tokens",
-    })) {
-      const value = span.attributes[attribute];
-      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-        usage[field as keyof TraceTokenUsage] = value;
-      }
+    for (const [field, attr] of TOKEN_FIELDS) {
+      const v = span.attributes[attr];
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0) usage[field] = v;
     }
     if (Object.keys(usage).length > 0) record.usage = usage;
   }
   return record;
-}
-
-function groups(records: readonly TraceTimelineRecord[]): TraceAnalysisGroup[] {
-  const values = new Map<string, Mutable<TraceAnalysisGroup>>();
-  for (const record of records) {
-    const key = JSON.stringify([record.sessionId, record.turnId]);
-    let group = values.get(key);
-    if (group === undefined) {
-      group = { modelCalls: 0, modelWorkMs: 0, toolCalls: 0, toolWorkMs: 0 };
-      if (record.sessionId !== undefined) group.sessionId = record.sessionId;
-      if (record.turnId !== undefined) group.turnId = record.turnId;
-      values.set(key, group);
-    }
-    if (record.category === "model") {
-      group.modelCalls += 1;
-      group.modelWorkMs += record.durationMs;
-    }
-    if (record.category === "tool") {
-      group.toolCalls += 1;
-      group.toolWorkMs += record.durationMs;
-    }
-  }
-  return [...values.values()];
-}
-
-function sum(records: readonly TraceTimelineRecord[], category: "model" | "tool"): number {
-  return records.reduce(
-    (total, record) => total + (record.category === category ? record.durationMs : 0),
-    0,
-  );
 }

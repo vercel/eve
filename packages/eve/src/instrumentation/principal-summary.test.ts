@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { summarizeInstrumentationPrincipal } from "#instrumentation/principal-summary.js";
+import { summarizeInstrumentationPrincipal } from "#instrumentation/session-context.js";
 
 const principal = {
   attributes: { email: "private@example.com" },

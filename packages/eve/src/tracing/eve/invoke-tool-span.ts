@@ -1,20 +1,4 @@
-import { instrumentationScope } from "#instrumentation/scope.js";
 import { context as otelContext, type Context } from "#compiled/@opentelemetry/api/index.js";
-
-import type { InvokeToolResult } from "#channel/invoke-tool.js";
-import type { SessionAuthContext } from "#channel/types.js";
-import type { ChannelAdapter } from "#channel/adapter.js";
-import { buildConversationContext } from "#channel/conversation-context.js";
-import {
-  toolCallIdempotencyKey,
-  type InstrumentationScope,
-  type InstrumentationHooks,
-} from "#instrumentation/lifecycle.js";
-import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
-import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
-import { createLogger, formatError } from "#internal/logging.js";
-import { applyLiveDeliveryAudienceCeiling } from "#shared/forwarded-trace-policy.js";
-import { resolveTracePolicy } from "#shared/trace-policy.js";
 import {
   otelTelemetry,
   type Attributes,
@@ -25,7 +9,21 @@ import {
   mcpLifecycle,
   withErrorContent,
 } from "#compiled/@vercel/agent-runs/otel.js";
-import { DIRECT_TOOL_CALL_ATTRIBUTE, DIRECT_TOOL_CALL_VALUE } from "#tracing/local/inspection.js";
+import type { ChannelAdapter } from "#channel/adapter.js";
+import { buildConversationContext } from "#channel/conversation-context.js";
+import type { InvokeToolResult } from "#channel/invoke-tool.js";
+import type { SessionAuthContext } from "#channel/types.js";
+import {
+  toolCallIdempotencyKey,
+  type InstrumentationHooks,
+  type InstrumentationScope,
+} from "#instrumentation/lifecycle.js";
+import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
+import { instrumentationScope } from "#instrumentation/scope.js";
+import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import { createLogger, formatError } from "#internal/logging.js";
+import { applyLiveDeliveryAudienceCeiling } from "#shared/forwarded-trace-policy.js";
+import { resolveTracePolicy } from "#shared/trace-policy.js";
 import { markAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
 import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
 import {
@@ -34,16 +32,32 @@ import {
 } from "#tracing/eve/conversation-context.js";
 import { MCP_SERIALIZER } from "#tracing/eve/mcp.js";
 import { eveOutputMapping } from "#tracing/eve/profile.js";
+import { DIRECT_TOOL_CALL_ATTRIBUTE, DIRECT_TOOL_CALL_VALUE } from "#tracing/local/inspection.js";
 
 const log = createLogger("invoke-tool");
-const agentTelemetry = () =>
-  otelTelemetry({ tracerName: "eve.agent", mapping: eveOutputMapping() });
 
 export interface InvokeToolTraceOrigin {
   readonly adapter: ChannelAdapter<any>;
   readonly agentName: string;
   readonly channelName: string;
 }
+
+export interface InvokeToolObserver {
+  executing(input: unknown): Promise<void>;
+  executed(
+    outcome: (
+      | { readonly type: "result"; readonly output: unknown }
+      | { readonly type: "error"; readonly error: unknown }
+    ) & { readonly durationMs: number },
+  ): Promise<void>;
+  failedWith(error: unknown): void;
+}
+
+const silentObserver: InvokeToolObserver = {
+  executed: async () => {},
+  executing: async () => {},
+  failedWith: () => {},
+};
 
 export async function withInvokeToolSpan(
   input: {
@@ -62,21 +76,82 @@ export async function withInvokeToolSpan(
   try {
     return await otelContext.with(base, () => traced(input, base, run));
   } finally {
-    await runtime?.forceFlush().catch((error: unknown) => {
-      log.warn("flushing a tool call's trace failed", { error: formatError(error) });
-    });
+    await runtime
+      ?.forceFlush()
+      .catch((error: unknown) =>
+        log.warn("flushing a tool call's trace failed", { error: formatError(error) }),
+      );
   }
 }
 
-export interface InvokeToolObserver {
-  executing(input: unknown): Promise<void>;
-  executed(
-    outcome: (
-      | { readonly type: "result"; readonly output: unknown }
-      | { readonly type: "error"; readonly error: unknown }
-    ) & { readonly durationMs: number },
-  ): Promise<void>;
-  failedWith(error: unknown): void;
+async function runWithToolEvents(
+  hooks: InstrumentationHooks,
+  scope: InstrumentationScope,
+  input: { readonly callId: string; readonly toolName: string; readonly input: unknown },
+  run: (observer: InvokeToolObserver) => Promise<InvokeToolResult>,
+  spanState?: {
+    readonly failedWith: (error: unknown) => void;
+    readonly recordInputs: boolean;
+    readonly span: SpanWriter;
+  },
+): Promise<InvokeToolResult> {
+  const capturesInputs = hooks.capturesInputs ?? hooks.capturesContent;
+  const capturesOutputs = hooks.capturesOutputs ?? hooks.capturesContent;
+  const idempotencyKey = toolCallIdempotencyKey(scope, input.callId, 0);
+  let durationMs: number | undefined;
+  let failure: unknown;
+  const observer: InvokeToolObserver = {
+    async executing(checked) {
+      if (spanState?.recordInputs) {
+        const args = contentAttribute(checked);
+        if (args !== undefined) spanState.span.setAttribute("gen_ai.tool.call.arguments", args);
+      }
+    },
+    async executed(outcome) {
+      durationMs = outcome.durationMs;
+      spanState?.span.setAttribute("gen_ai.execute_tool.duration", durationMs / 1000);
+    },
+    failedWith(error) {
+      failure = error;
+      spanState?.failedWith(error);
+    },
+  };
+  await hooks.publish({
+    capability: { kind: "tool", name: input.toolName },
+    callId: input.callId,
+    frameworkTool: false,
+    idempotencyKey,
+    input: capturesInputs ? input.input : undefined,
+    scope,
+    toolName: input.toolName,
+    type: "call.requested",
+  });
+  let result: InvokeToolResult;
+  try {
+    result = await run(observer);
+  } catch (error) {
+    await hooks.publish({
+      durationMs,
+      error: capturesOutputs ? error : undefined,
+      idempotencyKey,
+      outcome: "failed",
+      scope,
+      type: "call.settled",
+    });
+    throw error;
+  }
+  await hooks.publish({
+    durationMs,
+    idempotencyKey,
+    outcome: result.outcome,
+    scope,
+    type: "call.settled",
+    reason: result.outcome === "rejected" ? result.reason : undefined,
+    cause: result.outcome === "rejected" ? result.cause : undefined,
+    error: capturesOutputs && result.outcome === "failed" ? (failure ?? result.error) : undefined,
+    output: capturesOutputs && result.outcome === "completed" ? result.output : undefined,
+  });
+  return result;
 }
 
 async function traced(
@@ -85,9 +160,8 @@ async function traced(
   run: (observer: InvokeToolObserver) => Promise<InvokeToolResult>,
 ): Promise<InvokeToolResult> {
   const runtime = getInstrumentationRuntime();
-  if (runtime === undefined) return await run(silentObserver);
-  const telemetry = agentTelemetry();
-
+  if (runtime === undefined) return run(silentObserver);
+  const telemetry = otelTelemetry({ tracerName: "eve.agent", mapping: eveOutputMapping() });
   const conversation = buildConversationContext(
     {
       adapter: input.origin?.adapter ?? { kind: "channel" },
@@ -98,7 +172,7 @@ async function traced(
   );
   const hooks =
     runtime.hooks.forTrace?.({ agentName: input.agentName, ...conversation }) ?? runtime.hooks;
-  const scope: InstrumentationScope = instrumentationScope(
+  const scope = instrumentationScope(
     {
       runId: input.callId,
       attempt: 0,
@@ -110,22 +184,19 @@ async function traced(
     },
     0,
   );
-  const events = toolCallEvents(hooks, scope, input);
 
   const settings = runtime.otelSettings;
-  if (settings === undefined) return await events.run(run, undefined);
+  if (settings === undefined) return runWithToolEvents(hooks, scope, input, run);
 
   const decision = resolveTracePolicy(
     settings.tracePolicy,
     { agentName: input.agentName, ...conversation },
     (error) =>
-      log.warn("tracePolicy threw; dropping the tool call's trace", {
-        error: formatError(error),
-      }),
+      log.warn("tracePolicy threw; dropping the tool call's trace", { error: formatError(error) }),
   );
-  if (decision.action === "drop") {
-    return await telemetry.suppressed!(() => events.run(run, undefined));
-  }
+  if (decision.action === "drop")
+    return telemetry.suppressed!(() => runWithToolEvents(hooks, scope, input, run));
+
   const content = applyLiveDeliveryAudienceCeiling(
     decision,
     conversation.audience,
@@ -134,7 +205,6 @@ async function traced(
   );
   const recordInputs = content.action === "record" && content.recordInputs;
   const recordOutputs = content.action === "record" && content.recordOutputs;
-
   const spanName = `execute_tool ${input.toolName}`;
   const parent = withOperationTraceContext(withChannelAudience(base, conversation.audience), scope);
   const attributes: Record<string, Attributes[string]> = {
@@ -150,12 +220,13 @@ async function traced(
     "agent.run.id": input.sessionId,
     "agent.trace.schema.version": 4,
     "gen_ai.conversation.id": operationConversationId({ sessionId: input.sessionId }),
+    ...(process.env.VERCEL_ENV !== undefined && { "vercel.session_id": input.sessionId }),
+    ...(input.origin !== undefined && {
+      "eve.channel.kind": conversation.channel.kind,
+      "eve.channel.name": input.origin.channelName,
+    }),
   };
-  if (process.env.VERCEL_ENV !== undefined) attributes["vercel.session_id"] = input.sessionId;
-  if (input.origin !== undefined) {
-    attributes["eve.channel.kind"] = conversation.channel.kind;
-    attributes["eve.channel.name"] = input.origin.channelName;
-  }
+
   const span = telemetry.startSpan(
     { type: "tool", operationId: input.callId, name: spanName, kind: "INTERNAL", attributes },
     { context: parent },
@@ -165,22 +236,24 @@ async function traced(
   const mcp = mcpLifecycle({
     serializer: MCP_SERIALIZER,
     ...capture,
-    write: (attributes) => setDefined(span, attributes),
+    write(attrs) {
+      for (const [k, v] of Object.entries(attrs)) if (v !== undefined) span.setAttribute(k, v);
+    },
     error: (error, errorType) => span.fail(recordOutputs ? error : undefined, errorType),
   });
 
   let failure: { readonly error: unknown } | undefined;
-  const spanState = {
-    failedWith: (error: unknown) => {
-      failure = { error };
-    },
-    recordInputs,
-    span,
-  };
   try {
     const result = await telemetry.run(
       { type: "tool", reference: span.reference, capture, mcp },
-      () => events.run(run, spanState),
+      () =>
+        runWithToolEvents(hooks, scope, input, run, {
+          failedWith: (error) => {
+            failure = { error };
+          },
+          recordInputs,
+          span,
+        }),
       host,
     );
     span.setAttribute("eve.tool.outcome", result.outcome);
@@ -188,13 +261,13 @@ async function traced(
       const output = contentAttribute(result.output);
       if (output !== undefined) span.setAttribute("gen_ai.tool.call.result", output);
     }
-    if (result.outcome === "failed" && result.error.code === "INVALID_INPUT") {
-      span.fail(undefined, "invalid-input");
-    } else if (result.outcome === "failed") {
-      span.fail(
-        recordOutputs ? failure?.error : undefined,
-        failure === undefined ? result.outcome : undefined,
-      );
+    if (result.outcome === "failed") {
+      if (result.error.code === "INVALID_INPUT") span.fail(undefined, "invalid-input");
+      else
+        span.fail(
+          recordOutputs ? failure?.error : undefined,
+          failure === undefined ? result.outcome : undefined,
+        );
     }
     return result;
   } catch (error) {
@@ -202,95 +275,5 @@ async function traced(
     throw error;
   } finally {
     span.end();
-  }
-}
-
-const silentObserver: InvokeToolObserver = {
-  executed: async () => {},
-  executing: async () => {},
-  failedWith: () => {},
-};
-
-function toolCallEvents(
-  hooks: InstrumentationHooks,
-  scope: InstrumentationScope,
-  input: { readonly callId: string; readonly toolName: string; readonly input: unknown },
-) {
-  const capturesInputs = hooks.capturesInputs ?? hooks.capturesContent;
-  const capturesOutputs = hooks.capturesOutputs ?? hooks.capturesContent;
-  const idempotencyKey = toolCallIdempotencyKey(scope, input.callId, 0);
-  return {
-    async run(
-      run: (observer: InvokeToolObserver) => Promise<InvokeToolResult>,
-      spanState:
-        | {
-            readonly failedWith: (error: unknown) => void;
-            readonly recordInputs: boolean;
-            readonly span: SpanWriter;
-          }
-        | undefined,
-    ): Promise<InvokeToolResult> {
-      let durationMs: number | undefined;
-      let failure: unknown;
-      const observer: InvokeToolObserver = {
-        async executing(checked) {
-          if (spanState?.recordInputs) {
-            const args = contentAttribute(checked);
-            if (args !== undefined) spanState.span.setAttribute("gen_ai.tool.call.arguments", args);
-          }
-        },
-        async executed(outcome) {
-          durationMs = outcome.durationMs;
-          spanState?.span.setAttribute("gen_ai.execute_tool.duration", durationMs / 1000);
-        },
-        failedWith(error) {
-          failure = error;
-          spanState?.failedWith(error);
-        },
-      };
-      await hooks.publish({
-        capability: { kind: "tool", name: input.toolName },
-        callId: input.callId,
-        frameworkTool: false,
-        idempotencyKey,
-        input: capturesInputs ? input.input : undefined,
-        scope,
-        toolName: input.toolName,
-        type: "call.requested",
-      });
-      let result: InvokeToolResult;
-      try {
-        result = await run(observer);
-      } catch (error) {
-        await hooks.publish({
-          durationMs,
-          error: capturesOutputs ? error : undefined,
-          idempotencyKey,
-          outcome: "failed",
-          scope,
-          type: "call.settled",
-        });
-        throw error;
-      }
-      await hooks.publish({
-        durationMs,
-        idempotencyKey,
-        outcome: result.outcome,
-        scope,
-        type: "call.settled",
-        reason: result.outcome === "rejected" ? result.reason : undefined,
-        cause: result.outcome === "rejected" ? result.cause : undefined,
-        error:
-          capturesOutputs && result.outcome === "failed" ? (failure ?? result.error) : undefined,
-        output: capturesOutputs && result.outcome === "completed" ? result.output : undefined,
-      });
-      return result;
-    },
-  };
-}
-
-function setDefined(span: SpanWriter, attributes: Attributes): void {
-  for (const [name, value] of Object.entries(attributes)) {
-    if (value !== undefined) span.setAttribute(name, value);
   }
 }

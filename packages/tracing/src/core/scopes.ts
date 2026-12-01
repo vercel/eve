@@ -1,28 +1,39 @@
 import { randomBytes } from "node:crypto";
 import { boundedTraceError } from "../adapters/serialization.js";
-import { createSpanWriter, type TraceOperation } from "./writer.js";
-import { usageAttributes } from "./attributes.js";
 import {
-  completeScope,
-  capturedScopeData as capturedData,
-  prepareScope,
-  parentKinds,
-  applyAttributes,
-} from "./span-kinds.js";
-import { mcpLifecycle, type McpLifecycle } from "./mcp.js";
-import { memoryToolLifecycle, type MemoryToolLifecycle } from "./memory.js";
-import { intersectCapture } from "./activation.js";
-import { snapshotRecord, traceSnapshot, validSnapshot, boundedSerializer } from "./snapshot.js";
+  reportTracingError,
+  wrappedOperation,
+  type ApprovalInput,
+  type ApprovalOperation,
+  type AttemptInput,
+  type AttemptOperation,
+  type MemoryOpInput,
+  type ModelCallReturn,
+  type ModelOperation,
+  type ModelStreamReturn,
+  type Operation,
+  type ToolInput,
+  type ToolOperation,
+} from "../operations.js";
+import { intersectCapture, withoutDeclinedContent } from "./content-policy.js";
 import { withAgentHandoff } from "./delegation.js";
-import { withoutDeclinedContent } from "./content-policy.js";
-import { runTraceContext } from "./context.js";
+import { mcpLifecycle, memoryToolLifecycle } from "./mcp.js";
+import { boundedSerializer, snapshotRecord, validSnapshot } from "./snapshot.js";
+import {
+  applyAttributes,
+  capturedScopeData as capturedData,
+  completeScope,
+  parentKinds,
+  prepareScope,
+  usageAttributes,
+} from "./span-kinds.js";
 import type {
   AgentTelemetry,
   Attributes,
   CaptureDecision,
   ContentSerializer,
   ExecutionContext,
-  Operation,
+  ModelOptions,
   ScopeData,
   ScopeIdentity,
   ScopeRecord,
@@ -32,9 +43,12 @@ import type {
   TraceReference,
   Usage,
 } from "./types.js";
+import { createSpanWriter, runTraceContext, type TraceOperation } from "./writer.js";
 
 const UNFINISHED_CHILDREN = 10000;
 const NO_CAPTURE: CaptureDecision = { emit: false, recordInputs: false, recordOutputs: false };
+const DEFERRED_WHEN_DURABLE = new Set<ScopeData["type"]>(["activation", "tool", "approval"]);
+const OUTLIVES_ATTEMPT = new Set<ScopeData["type"]>(["tool", "approval"]);
 
 interface Construction extends Partial<ScopeRecord> {
   readonly key: string;
@@ -42,60 +56,51 @@ interface Construction extends Partial<ScopeRecord> {
   readonly executionContext?: ExecutionContext;
   readonly sample?: boolean;
 }
-export interface ChildOptions {
-  readonly links?: readonly TraceLink[];
-  readonly startTimeMs?: number;
-}
-export interface LiveOperation extends Operation {
-  child(data: ScopeData, key?: string, options?: ChildOptions): Promise<LiveOperation>;
-  find(data: ScopeData): LiveOperation | undefined;
-  readonly children: readonly LiveOperation[];
+
+export interface ScopeControl {
+  readonly handle: Operation;
+  readonly callId?: string;
+  readonly settled: boolean;
+  readonly children: readonly ScopeControl[];
+  record(): ScopeRecord;
+  useContext(context: ExecutionContext): void;
+  narrow(capture: CaptureDecision): void;
+  refine(data: ScopeData, startTimeMs?: number): void;
+  release(result: ScopeTerminal): Promise<void>;
   usage(usage: Usage, key?: string): Promise<void>;
   turnContent(content: { readonly input?: string; readonly output?: string }): void;
-  error(error?: unknown, type?: string): void;
-  useContext(context: ExecutionContext): void;
-  refine(data: ScopeData, startTimeMs?: number): void;
-  narrow(capture: CaptureDecision): void;
-  release(result: ScopeTerminal): Promise<void>;
-  readonly settled: boolean;
-  readonly callId?: string;
-  readonly mcp: McpLifecycle;
-  readonly memory?: MemoryToolLifecycle;
-  record(): ScopeRecord;
+  waitUntil(completion: Promise<void>): void;
 }
 
-const DEFERRED_WHEN_DURABLE: ReadonlySet<ScopeData["type"]> = new Set([
-  "activation",
-  "tool",
-  "approval",
-]);
-const OUTLIVES_ATTEMPT: ReadonlySet<ScopeData["type"]> = new Set(["tool", "approval"]);
-
-function segment(value: string | number): string {
-  return encodeURIComponent(String(value));
-}
+const segment = (value: string | number): string => encodeURIComponent(String(value));
 
 function semanticKey(data: ScopeData): string | undefined {
-  switch (data.type) {
-    case "step":
-      return `step:${segment(data.options.index)}:${segment(data.options.attempt ?? 0)}`;
-    case "tool":
-      return `tool:${segment(data.options.callId)}`;
-    case "approval":
-      return `approval:${segment(data.options.requestId)}`;
-    default:
-      return undefined;
-  }
+  if (data.type === "step")
+    return `step:${segment(data.options.index)}:${segment(data.options.attempt ?? 0)}`;
+  if (data.type === "tool") return `tool:${segment(data.options.callId)}`;
+  if (data.type === "approval") return `approval:${segment(data.options.requestId)}`;
+  return undefined;
 }
 
-function terminalOf(result: ScopeTerminal & { errorType?: string; result?: unknown }) {
-  const failed = result.failed || result.outcome === "failed";
-  return {
+const terminalOf = (
+  result: ScopeTerminal & { errorType?: string; result?: unknown },
+): ScopeTerminal =>
+  ({
     ...result,
     model: "result" in result ? result.result : result.model,
-    failed,
+    failed: result.failed || result.outcome === "failed",
     errorCode: "errorType" in result ? result.errorType : result.errorCode,
-  } as ScopeTerminal;
+  }) as ScopeTerminal;
+
+function findToolControl(parent: ScopeControl, callId: string): ToolOperation | undefined {
+  for (const next of parent.children) {
+    if (next.handle.type === "tool" && next.callId === callId) return next.handle as ToolOperation;
+    if (next.handle.type === "step" || next.handle.type === "tool") {
+      const found = findToolControl(next, callId);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
 }
 
 export function createScopes(input: {
@@ -104,12 +109,12 @@ export function createScopes(input: {
   readonly durable: boolean;
   readonly onError?: TraceErrorHandler;
 }) {
-  const telemetry = input.telemetry;
-  const serializer = boundedSerializer(input.serializer, input.onError);
-  const engine = createSpanWriter({ telemetry, onError: input.onError });
-  const report: TraceErrorHandler = (error, context) => {
+  const { telemetry, durable, onError } = input;
+  const serializer = boundedSerializer(input.serializer, onError);
+  const engine = createSpanWriter({ telemetry, onError });
+  const report: TraceErrorHandler = (error, ctx) => {
     try {
-      input.onError?.(error, context);
+      onError?.(error, ctx);
     } catch {}
   };
 
@@ -130,37 +135,38 @@ export function createScopes(input: {
     capture: CaptureDecision,
   ): TraceReference | undefined {
     const ids = telemetry.ids;
-    if (!input.durable || ids === undefined) return undefined;
-    if (data.type === "model" || data.type === "decision" || data.type === "memory")
+    if (
+      !durable ||
+      ids === undefined ||
+      data.type === "model" ||
+      data.type === "decision" ||
+      data.type === "memory"
+    )
       return undefined;
-    if (data.type === "activation" && parent !== undefined)
-      return {
-        traceId: parent.traceId,
-        spanId: ids.spanId(key),
-        traceFlags: capture.emit ? parent.traceFlags & 1 : 0,
-      };
     if (data.type === "activation") {
-      const traceId = ids.traceId(key);
-      return {
-        traceId,
-        spanId: ids.spanId(key),
-        traceFlags: capture.emit && (telemetry.samples?.(traceId, prepared) ?? true) ? 1 : 0,
-      };
+      const traceId = parent?.traceId ?? ids.traceId(key);
+      const flags =
+        parent !== undefined
+          ? capture.emit
+            ? parent.traceFlags & 1
+            : 0
+          : capture.emit && (telemetry.samples?.(traceId, prepared) ?? true)
+            ? 1
+            : 0;
+      return { traceId, spanId: ids.spanId(key), traceFlags: flags };
     }
-    return parent === undefined
-      ? undefined
-      : { ...parent, spanId: ids.spanId(key), isRemote: false };
+    return parent && { ...parent, spanId: ids.spanId(key), isRemote: false };
   }
 
   async function construct(
     identity: ScopeIdentity,
     capture: CaptureDecision,
     data: ScopeData,
-    parent: LiveOperation | undefined,
+    parent: ScopeControl | undefined,
     attempt: ScopeRecord["attempt"],
     binding: Construction,
     onChange: () => Promise<void>,
-  ): Promise<LiveOperation> {
+  ): Promise<ScopeControl> {
     try {
       return await constructOperation(identity, capture, data, parent, attempt, binding, onChange);
     } catch (error) {
@@ -177,7 +183,7 @@ export function createScopes(input: {
           reference: {
             traceId:
               binding.reference?.traceId ??
-              parent?.reference.traceId ??
+              parent?.handle.reference.traceId ??
               binding.parent?.traceId ??
               randomBytes(16).toString("hex"),
             spanId: binding.reference?.spanId ?? randomBytes(8).toString("hex"),
@@ -193,11 +199,11 @@ export function createScopes(input: {
     identity: ScopeIdentity,
     capture: CaptureDecision,
     data: ScopeData,
-    parent: LiveOperation | undefined,
+    parent: ScopeControl | undefined,
     attempt: ScopeRecord["attempt"],
     binding: Construction,
     onChange: () => Promise<void>,
-  ): Promise<LiveOperation> {
+  ): Promise<ScopeControl> {
     if (
       binding.terminal?.error !== null &&
       typeof binding.terminal?.error === "object" &&
@@ -209,9 +215,10 @@ export function createScopes(input: {
       error.name = binding.terminal.errorCode ?? "Error";
       binding = { ...binding, terminal: { ...binding.terminal, error } };
     }
-    const key = binding.key;
+
+    const { key } = binding;
     let startTimeMs = binding.startTimeMs ?? Date.now();
-    const parentReference = binding.parent ?? parent?.reference;
+    const parentReference = binding.parent ?? parent?.handle.reference;
     if (capture.emit) capture = intersectCapture(capture, telemetry.active()?.capture);
     let actualCapture = capture;
     let actualData = capturedData(data, actualCapture);
@@ -244,12 +251,12 @@ export function createScopes(input: {
       },
       serializer,
     ).data;
-    const deferred =
-      binding.deferred ?? (input.durable && DEFERRED_WHEN_DURABLE.has(actualData.type));
+
+    const deferred = binding.deferred ?? (durable && DEFERRED_WHEN_DURABLE.has(actualData.type));
     let host = binding.executionContext;
     let reference =
       binding.reference ?? reserve(data, key, parentReference, prepared, actualCapture);
-    if (binding.sample === true && reference !== undefined)
+    if (binding.sample === true && reference !== undefined) {
       reference = {
         ...reference,
         traceFlags:
@@ -260,12 +267,15 @@ export function createScopes(input: {
             ? 1
             : 0,
       };
+    }
+
     let operation: TraceOperation | undefined = deferred
       ? undefined
       : engine.start(prepared, actualCapture, host, reference);
     const retainedReference = reference ?? operation?.reference;
     if (retainedReference === undefined)
       throw new Error("A deferred trace scope requires a reserved reference.");
+
     const sampled = (retainedReference.traceFlags & 1) !== 0;
     actualCapture = {
       emit: actualCapture.emit && sampled,
@@ -273,24 +283,19 @@ export function createScopes(input: {
       recordOutputs: actualCapture.emit && sampled && actualCapture.recordOutputs,
     };
     actualData = capturedData(actualData, actualCapture);
-    const turnContentParent = parent?.type === "step" ? parent : undefined;
+
+    const turnContentParent = parent?.handle.type === "step" ? parent : undefined;
     let finished = binding.finished ?? false;
     let terminalResult = binding.terminal;
-    const children = new Map<string, LiveOperation>();
+    const children = new Map<string, ScopeControl>();
     const pending = new Set<Promise<void>>();
     let childSequence = binding.childSequence ?? 0;
     let totalUsage = binding.usage;
     const usageKeys = new Set(binding.usageKeys ?? []);
     const enrichment: Record<string, Attributes[string]> = {};
-    const callId = actualData.type === "tool" ? actualData.options.callId : undefined;
 
-    function changed(): void {
-      void onChange();
-    }
-
-    function current(): CaptureDecision {
-      return intersectCapture(actualCapture, telemetry.active()?.capture);
-    }
+    const current = (): CaptureDecision =>
+      intersectCapture(actualCapture, telemetry.active()?.capture);
 
     function enrich(attributes: Attributes): void {
       const permitted = (withoutDeclinedContent(attributes, current()) ?? attributes) as Attributes;
@@ -298,19 +303,118 @@ export function createScopes(input: {
       if (operation !== undefined) applyAttributes(operation, permitted);
     }
 
-    async function child(
+    function updateScope(update: { attributes?: Attributes; links?: readonly TraceLink[] }): void {
+      if (finished) return;
+      const attrs = (withoutDeclinedContent(update.attributes ?? {}, current()) ??
+        update.attributes) as Attributes;
+      prepared = {
+        ...prepared,
+        attributes: { ...prepared.attributes, ...attrs },
+        links: update.links ?? prepared.links,
+      };
+      if (operation !== undefined) applyAttributes(operation, attrs);
+      void onChange();
+    }
+
+    function recordErr(error?: unknown, errorType?: string): void {
+      terminalResult = {
+        ...terminalResult,
+        failed: true,
+        error: current().recordOutputs
+          ? error instanceof Error
+            ? boundedTraceError(error)
+            : snapshotContent(error)
+          : undefined,
+        errorCode: errorType ?? (error instanceof Error ? error.name : undefined),
+      };
+      if (operation !== undefined) operation.fail(terminalResult.error, terminalResult.errorCode);
+      void onChange();
+    }
+
+    async function closeChildren(result: ScopeTerminal, all: boolean): Promise<void> {
+      const container = actualData.type === "step" || actualData.type === "activation";
+      for (const next of children.values())
+        if (all || !container || !OUTLIVES_ATTEMPT.has(next.handle.type))
+          await next.release({ failed: result.failed, error: result.error, outcome: "abandoned" });
+    }
+
+    async function finish(result: ScopeTerminal): Promise<void> {
+      if (pending.size > 0) await Promise.allSettled(pending);
+      if (finished) return;
+      const cap = current();
+      if (!cap.recordOutputs) result = { ...result, error: undefined };
+      if (terminalResult?.failed) {
+        result = {
+          ...result,
+          outcome: result.outcome === "completed" ? "failed" : result.outcome,
+          failed: true,
+          error: terminalResult.error,
+          errorCode: result.errorCode ?? terminalResult.errorCode,
+        };
+      }
+      finished = true;
+      terminalResult = result;
+      await closeChildren(result, result.failed === true || !durable);
+      operation ??= engine.start(prepared, actualCapture, host, retainedReference);
+      const terminal =
+        actualData.type === "activation" && result.usage === undefined
+          ? { ...result, usage: totalUsage }
+          : result;
+      try {
+        completeScope(
+          operation,
+          actualData,
+          terminal,
+          { ...cap, emit: actualCapture.emit },
+          startTimeMs,
+          serializer,
+        );
+      } catch (error) {
+        report(error, {
+          phase: "complete",
+          operation: actualData.type,
+          reference: retainedReference,
+        });
+      }
+      applyAttributes(operation, enrichment);
+      if (actualData.type === "model" && result.model !== undefined) {
+        await parent?.usage(result.model.usage, key);
+        if (
+          cap.recordOutputs &&
+          actualCapture.recordOutputs &&
+          result.model.content !== undefined
+        ) {
+          const output = serializer.outputMessages(result.model.content, result.model.finishReason);
+          if (output !== undefined) turnContentParent?.turnContent({ output });
+        }
+      }
+      operation.end(result.endTimeMs);
+      await onChange();
+    }
+
+    const mcp = mcpLifecycle({ serializer, ...actualCapture, write: enrich, error: recordErr });
+    const memory = actualData.type === "tool" ? memoryToolLifecycle(enrich) : undefined;
+
+    async function startChild(
       childData: ScopeData,
-      childKey: string,
-      options: ChildOptions = {},
-    ): Promise<LiveOperation> {
-      const existing = children.get(childKey);
-      if (input.durable && existing !== undefined && !existing.settled) {
+      childKey?: string,
+      options: { readonly links?: readonly TraceLink[]; readonly startTimeMs?: number } = {},
+    ): Promise<Operation> {
+      if (!parentKinds(childData).includes(actualData.type))
+        throw new Error("The operation is not permitted in this trace scope.");
+      const name =
+        childKey === undefined
+          ? ((durable ? semanticKey(childData) : undefined) ??
+            `${childData.type}:${childSequence++}`)
+          : `${childData.type}:${segment(childKey)}`;
+      const fullKey = `${key}/${name}`;
+      const existing = children.get(fullKey);
+      if (durable && existing !== undefined && !existing.settled) {
         existing.refine(childData, options.startTimeMs);
-        return existing;
+        return existing.handle;
       }
       if (finished) throw new Error("The operation is not permitted in this trace scope.");
-      for (const [previousKey, previous] of children)
-        if (previous.settled) children.delete(previousKey);
+      for (const [k, prev] of children) if (prev.settled) children.delete(k);
       let childCapture = actualCapture;
       if (children.size >= UNFINISHED_CHILDREN) {
         report(new Error("Trace unfinished-child limit reached."), {
@@ -326,81 +430,224 @@ export function createScopes(input: {
         identity,
         childCapture,
         childData,
-        runtime,
+        control,
         childData.type === "step"
           ? { index: childData.options.index, attempt: childData.options.attempt ?? 0 }
           : attempt,
         {
-          key: childKey,
+          key: fullKey,
           executionContext: host,
           links: options.links,
           startTimeMs: options.startTimeMs,
         },
         onChange,
       );
-      if (childCapture.emit || children.size < UNFINISHED_CHILDREN) children.set(childKey, next);
+      if (childCapture.emit || children.size < UNFINISHED_CHILDREN) children.set(fullKey, next);
       await onChange();
-      return next;
+      return next.handle;
     }
 
-    async function closeChildren(result: ScopeTerminal, all: boolean): Promise<void> {
-      const container = actualData.type === "step" || actualData.type === "activation";
-      for (const next of children.values())
-        if (all || !container || !OUTLIVES_ATTEMPT.has(next.type))
-          await next.release({ failed: result.failed, error: result.error, outcome: "abandoned" });
+    function findChild<T extends Operation>(target: ScopeData): T | undefined {
+      const name = semanticKey(target);
+      const found = name === undefined ? undefined : children.get(`${key}/${name}`);
+      return found === undefined || found.settled ? undefined : (found.handle as T);
     }
 
-    async function finish(result: ScopeTerminal): Promise<void> {
-      if (pending.size > 0) await Promise.allSettled(pending);
-      if (finished) return;
-      const capture = current();
-      if (!capture.recordOutputs) result = { ...result, error: undefined };
-      if (terminalResult?.failed)
-        result = {
-          ...result,
-          outcome: result.outcome === "completed" ? "failed" : result.outcome,
-          failed: true,
-          error: terminalResult.error,
-          errorCode: result.errorCode ?? terminalResult.errorCode,
-        };
-      finished = true;
-      terminalResult = result;
-      await closeChildren(result, result.failed === true || !input.durable);
-      operation ??= engine.start(prepared, actualCapture, host, retainedReference);
-      const terminal =
-        actualData.type === "activation" && result.usage === undefined
-          ? { ...result, usage: totalUsage }
-          : result;
-      try {
-        completeScope(
-          operation,
-          actualData,
-          terminal,
-          { ...capture, emit: actualCapture.emit },
-          startTimeMs,
-          serializer,
-        );
-      } catch (error) {
-        report(error, {
-          phase: "complete",
-          operation: actualData.type,
-          reference: retainedReference,
-        });
-      }
-      applyAttributes(operation, enrichment);
-      if (actualData.type === "model" && result.model !== undefined) {
-        await parent?.usage(result.model.usage, key);
-        const content = result.model.content;
-        if (capture.recordOutputs && actualCapture.recordOutputs && content !== undefined) {
-          const output = serializer.outputMessages(content, result.model.finishReason);
-          if (output !== undefined) turnContentParent?.turnContent({ output });
-        }
-      }
-      operation.end(result.endTimeMs);
-      await onChange();
-    }
+    const toolOp = wrappedOperation(
+      ({ startTimeMs: s, ...opts }: ToolInput) =>
+        startChild({ type: "tool", options: opts }, undefined, {
+          startTimeMs: s,
+        }) as Promise<ToolOperation>,
+      undefined,
+      onError,
+    );
+    const memoryOp = wrappedOperation(
+      (opts: MemoryOpInput) => startChild({ type: "memory", options: opts }),
+      undefined,
+      onError,
+    );
+    const approvalOps = (call?: { callId: string; toolName: string }) => ({
+      findApproval: (requestId: string) =>
+        findChild<ApprovalOperation>({ type: "approval", options: { requestId, ...call } }),
+      approval: wrappedOperation(
+        (opts: ApprovalInput) => startChild({ type: "approval", options: { ...opts, ...call } }),
+        { outcome: "ignored" },
+        onError,
+      ),
+    });
 
-    const runtime: LiveOperation = {
+    const extra =
+      actualData.type === "activation"
+        ? {
+            memory: memoryOp,
+            ...approvalOps(),
+            links: (links: readonly TraceLink[]) => updateScope({ links }),
+            modelCall: (opts: ModelOptions, k?: string) =>
+              startChild({ type: "model", options: opts }, k),
+            findAttempt: ({ stepIndex, attempt: a }: { stepIndex: number; attempt: number }) =>
+              findChild<AttemptOperation>({
+                type: "step",
+                options: { index: stepIndex, attempt: a },
+              }),
+            findTool: (callId: string) => findToolControl(control, callId),
+            attempt: wrappedOperation(
+              (opts: AttemptInput) =>
+                startChild(
+                  {
+                    type: "step",
+                    options: {
+                      index: opts.stepIndex,
+                      attempt: opts.attempt,
+                      runtimeContext: opts.runtimeContext,
+                      channel: opts.channel,
+                    },
+                  },
+                  undefined,
+                  { links: opts.links },
+                ) as Promise<AttemptOperation>,
+              undefined,
+              onError,
+            ),
+          }
+        : actualData.type === "step"
+          ? (() => {
+              const delegation = (kind: string) =>
+                wrappedOperation(
+                  (opts: { callId: string; agentName: string }) =>
+                    startChild({
+                      type: "tool",
+                      options: { callId: opts.callId, name: opts.agentName, kind },
+                    }) as Promise<ToolOperation>,
+                  undefined,
+                  onError,
+                );
+              async function modelCall<T>(
+                opts: ModelOptions,
+                execute?: string | (() => ModelCallReturn<T> | PromiseLike<ModelCallReturn<T>>),
+              ): Promise<ModelOperation | T> {
+                if (typeof execute !== "function")
+                  return startChild({ type: "model", options: opts }, execute);
+                const h = await startChild({ type: "model", options: opts });
+                try {
+                  const res = await h.run(execute);
+                  await h
+                    .complete({ outcome: "completed", result: res })
+                    .catch((e) => reportTracingError(onError, e, "complete"));
+                  return res.result;
+                } catch (err) {
+                  await h.fail(err).catch((e) => reportTracingError(onError, e, "complete"));
+                  throw err;
+                }
+              }
+              return {
+                memory: memoryOp,
+                tool: toolOp,
+                callSubAgent: delegation("subagent-call"),
+                callRemoteAgent: delegation("remote-agent-call"),
+                modelCall: modelCall as AttemptOperation["modelCall"],
+                async modelStream<T>(
+                  opts: ModelOptions,
+                  execute: () => ModelStreamReturn<T> | PromiseLike<ModelStreamReturn<T>>,
+                ) {
+                  const h = await startChild({ type: "model", options: opts });
+                  try {
+                    const val = await h.run(execute);
+                    control.waitUntil(
+                      Promise.resolve(val.completion)
+                        .then(
+                          (res) => h.complete({ outcome: "completed", result: res }),
+                          (err) => h.fail(err),
+                        )
+                        .catch((e) => reportTracingError(onError, e, "complete")),
+                    );
+                    return val.result;
+                  } catch (err) {
+                    await h.fail(err).catch((e) => reportTracingError(onError, e, "complete"));
+                    throw err;
+                  }
+                },
+              };
+            })()
+          : actualData.type === "tool"
+            ? {
+                memory: memoryOp,
+                tool: toolOp,
+                ...approvalOps({
+                  callId: actualData.options.callId,
+                  toolName: actualData.options.name,
+                }),
+              }
+            : {};
+
+    const handle: Operation = Object.defineProperties(
+      {
+        type: actualData.type,
+        reference: retainedReference,
+        startTimeMs,
+        parent: parentReference,
+        finished,
+        capture: actualCapture,
+        attributes: (attributes: Attributes) => updateScope({ attributes }),
+        recordError: recordErr,
+        complete: async (result = terminalResult ?? {}) => {
+          if (!finished) await finish(terminalOf(result));
+        },
+        fail(error: unknown) {
+          recordErr(error);
+          return handle.complete({ outcome: "failed", failed: true });
+        },
+        run<T>(execute: () => T, ceiling?: CaptureDecision): T {
+          if (finished) throw new Error("The trace scope has already finished.");
+          const scoped = intersectCapture(
+            intersectCapture(actualCapture, ceiling),
+            telemetry.active()?.capture,
+          );
+          const delegation =
+            actualData.type === "tool" &&
+            (actualData.options.kind === "subagent-call" ||
+              actualData.options.kind === "remote-agent-call")
+              ? actualData.options
+              : undefined;
+          const callback = delegation
+            ? () =>
+                withAgentHandoff(
+                  {
+                    caller: retainedReference,
+                    conversationId: identity.conversationId,
+                    parentRunId: identity.runId,
+                    parentCallId: delegation.callId,
+                    agentName: delegation.name,
+                    capture: scoped,
+                  },
+                  execute,
+                )
+            : execute;
+          return runTraceContext(
+            telemetry,
+            { type: actualData.type, reference: retainedReference, capture: scoped, mcp, memory },
+            callback,
+            host,
+          );
+        },
+        ...extra,
+      },
+      {
+        startTimeMs: { get: () => startTimeMs, enumerable: true },
+        parent: { get: () => parentReference, enumerable: true },
+        finished: { get: () => finished, enumerable: true },
+        capture: { get: () => actualCapture, enumerable: true },
+      },
+    );
+
+    const control: ScopeControl = {
+      handle,
+      callId: actualData.type === "tool" ? actualData.options.callId : undefined,
+      get settled() {
+        return finished && [...children.values()].every((c) => c.settled);
+      },
+      get children() {
+        return [...children.values()].filter((c) => !c.settled);
+      },
       waitUntil(completion) {
         pending.add(completion);
         parent?.waitUntil(completion);
@@ -409,28 +656,9 @@ export function createScopes(input: {
           () => pending.delete(completion),
         );
       },
-      snapshot: () => traceSnapshot(runtime.record()),
-      attributes: (attributes) => runtime.update({ attributes }),
-      modelCall: (options, key) => runtime.child({ type: "model", options }, key),
-      fail(error) {
-        runtime.error(error);
-        return runtime.complete({ outcome: "failed", failed: true });
-      },
-      update(update) {
-        if (finished) return;
-        const attributes = (withoutDeclinedContent(update.attributes ?? {}, current()) ??
-          update.attributes) as Attributes;
-        prepared = {
-          ...prepared,
-          attributes: { ...prepared.attributes, ...attributes },
-          links: update.links ?? prepared.links,
-        };
-        if (operation !== undefined) applyAttributes(operation, attributes);
-        changed();
-      },
-      useContext(context) {
-        host = context;
-        for (const next of children.values()) next.useContext(context);
+      useContext(ctx) {
+        host = ctx;
+        for (const c of children.values()) c.useContext(ctx);
       },
       refine(next, earlierStart) {
         if (finished || operation !== undefined) return;
@@ -465,7 +693,7 @@ export function createScopes(input: {
           serializer,
         );
         const defined = Object.fromEntries(
-          Object.entries(again.attributes).filter(([, value]) => value !== undefined),
+          Object.entries(again.attributes).filter(([, v]) => v !== undefined),
         );
         prepared = {
           ...prepared,
@@ -474,11 +702,10 @@ export function createScopes(input: {
           startTimeMs,
           attributes: { ...prepared.attributes, ...defined },
         };
-        changed();
+        void onChange();
       },
       narrow(next) {
-        const narrowed = intersectCapture(actualCapture, next);
-        actualCapture = { ...narrowed, emit: actualCapture.emit };
+        actualCapture = { ...intersectCapture(actualCapture, next), emit: actualCapture.emit };
         actualData = capturedData(actualData, actualCapture);
         const kept = (withoutDeclinedContent(prepared.attributes, actualCapture) ??
           prepared.attributes) as Attributes;
@@ -494,19 +721,19 @@ export function createScopes(input: {
               : kept,
         };
         const permitted = withoutDeclinedContent(enrichment, actualCapture) ?? enrichment;
-        for (const key of Object.keys(enrichment)) if (!(key in permitted)) delete enrichment[key];
+        for (const k of Object.keys(enrichment)) if (!(k in permitted)) delete enrichment[k];
         if (!actualCapture.recordOutputs && terminalResult?.error !== undefined)
           terminalResult = { ...terminalResult, error: undefined };
         operation?.narrow(actualCapture);
-        for (const child of children.values()) child.narrow(actualCapture);
-        changed();
+        for (const c of children.values()) c.narrow(actualCapture);
+        void onChange();
       },
       async release(result) {
-        if (finished) await closeChildren(result, result.failed === true || !input.durable);
+        if (finished) await closeChildren(result, result.failed === true || !durable);
         else await finish(terminalOf(result));
       },
-      record() {
-        return snapshotRecord(
+      record: () =>
+        snapshotRecord(
           {
             version: 1,
             finished,
@@ -515,9 +742,7 @@ export function createScopes(input: {
             usageKeys: [...usageKeys],
             attributes: { ...prepared.attributes, ...enrichment },
             childSequence,
-            children: [...children.values()]
-              .filter((child) => !child.settled)
-              .map((child) => child.record()),
+            children: [...children.values()].filter((c) => !c.settled).map((c) => c.record()),
             key,
             identity,
             data: actualData,
@@ -529,162 +754,53 @@ export function createScopes(input: {
             links: prepared.links,
           },
           serializer,
-        );
-      },
-      get parent() {
-        return parentReference;
-      },
-      get startTimeMs() {
-        return startTimeMs;
-      },
-      child(data, childKey, options) {
-        if (!parentKinds(data).includes(actualData.type))
-          throw new Error("The operation is not permitted in this trace scope.");
-        const name =
-          childKey === undefined
-            ? ((input.durable ? semanticKey(data) : undefined) ?? `${data.type}:${childSequence++}`)
-            : `${data.type}:${segment(childKey)}`;
-        return child(data, `${key}/${name}`, options);
-      },
-      find(data) {
-        const name = semanticKey(data);
-        const found = name === undefined ? undefined : children.get(`${key}/${name}`);
-        return found === undefined || found.settled ? undefined : found;
-      },
-      get children() {
-        return [...children.values()].filter((next) => !next.settled);
-      },
-      type: actualData.type,
-      reference: retainedReference,
-      callId,
-      get capture() {
-        return actualCapture;
-      },
-      mcp: mcpLifecycle({
-        serializer,
-        ...actualCapture,
-        write: enrich,
-        error(error, type) {
-          runtime.error(error, type);
-        },
-      }),
-      memory: actualData.type === "tool" ? memoryToolLifecycle(enrich) : undefined,
-      get finished() {
-        return finished;
-      },
-      get settled() {
-        return finished && [...children.values()].every((next) => next.settled);
-      },
-      run(execute, ceiling) {
-        if (finished) throw new Error("The trace scope has already finished.");
-        const scoped = intersectCapture(
-          intersectCapture(actualCapture, ceiling),
-          telemetry.active()?.capture,
-        );
-        const delegation =
-          actualData.type === "tool" &&
-          (actualData.options.kind === "subagent-call" ||
-            actualData.options.kind === "remote-agent-call")
-            ? actualData.options
-            : undefined;
-        const callback =
-          delegation === undefined
-            ? execute
-            : () =>
-                withAgentHandoff(
-                  {
-                    caller: retainedReference,
-                    conversationId: identity.conversationId,
-                    parentRunId: identity.runId,
-                    parentCallId: delegation.callId,
-                    agentName: delegation.name,
-                    capture: scoped,
-                  },
-                  execute,
-                );
-        return runTraceContext(
-          telemetry,
-          {
-            type: runtime.type,
-            reference: retainedReference,
-            capture: scoped,
-            mcp: runtime.mcp,
-            memory: runtime.memory,
-          },
-          callback,
-          host,
-        );
-      },
-      async complete(result = terminalResult ?? {}) {
-        if (finished) return;
-        await finish(terminalOf(result));
-      },
+        ),
       async usage(usage, callKey) {
         if (callKey !== undefined && usageKeys.has(callKey)) return;
         if (callKey !== undefined) usageKeys.add(callKey);
         if (operation !== undefined) applyAttributes(operation, usageAttributes(usage));
+        const add = (a?: number, b?: number) => (b === undefined ? a : (a ?? 0) + b);
         totalUsage = {
-          inputTokens:
-            usage.inputTokens === undefined
-              ? totalUsage?.inputTokens
-              : (totalUsage?.inputTokens ?? 0) + usage.inputTokens,
-          outputTokens:
-            usage.outputTokens === undefined
-              ? totalUsage?.outputTokens
-              : (totalUsage?.outputTokens ?? 0) + usage.outputTokens,
-          costUsd:
-            usage.costUsd === undefined
-              ? totalUsage?.costUsd
-              : (totalUsage?.costUsd ?? 0) + usage.costUsd,
+          inputTokens: add(totalUsage?.inputTokens, usage.inputTokens),
+          outputTokens: add(totalUsage?.outputTokens, usage.outputTokens),
+          costUsd: add(totalUsage?.costUsd, usage.costUsd),
         };
         await parent?.usage(usage, callKey);
       },
       turnContent(content) {
         if (actualData.type !== "activation") return parent?.turnContent(content);
         if (finished) return;
-        const attributes: Record<string, Attributes[string]> = {};
+        const attrs: Record<string, Attributes[string]> = {};
         if (
           content.input !== undefined &&
           prepared.attributes["gen_ai.input.messages"] === undefined
         )
-          attributes["gen_ai.input.messages"] = content.input;
-        if (content.output !== undefined) attributes["gen_ai.output.messages"] = content.output;
-        if (Object.keys(attributes).length > 0) runtime.update({ attributes });
-      },
-      error(error, errorType) {
-        terminalResult = {
-          ...terminalResult,
-          failed: true,
-          error: current().recordOutputs
-            ? error instanceof Error
-              ? boundedTraceError(error)
-              : snapshotContent(error)
-            : undefined,
-          errorCode: errorType ?? (error instanceof Error ? error.name : undefined),
-        };
-        if (operation !== undefined) operation.fail(terminalResult.error, terminalResult.errorCode);
-        changed();
+          attrs["gen_ai.input.messages"] = content.input;
+        if (content.output !== undefined) attrs["gen_ai.output.messages"] = content.output;
+        if (Object.keys(attrs).length > 0) updateScope({ attributes: attrs });
       },
     };
-    for (const saved of binding.children ?? [])
+
+    for (const saved of binding.children ?? []) {
       children.set(
         saved.key,
         await construct(
           saved.identity,
           intersectCapture(saved.capture, actualCapture),
           saved.data,
-          runtime,
+          control,
           saved.attempt,
           { ...saved, deferred: true, executionContext: host },
           onChange,
         ),
       );
+    }
     if (!finished && operation !== undefined && actualData.type === "step")
       operation.addEvent("step.started", undefined, startTimeMs);
     const inputMessages = prepared.attributes["gen_ai.input.messages"];
     if (!finished && actualData.type === "model" && typeof inputMessages === "string")
       turnContentParent?.turnContent({ input: inputMessages });
-    return runtime;
+    return control;
   }
 
   return {
@@ -699,7 +815,7 @@ export function createScopes(input: {
       links?: readonly TraceLink[];
       context?: ExecutionContext;
       onChange?: () => Promise<void>;
-    }): Promise<LiveOperation> {
+    }): Promise<ScopeControl> {
       return construct(
         facts.identity,
         facts.capture,
@@ -725,7 +841,7 @@ export function createScopes(input: {
         context?: ExecutionContext;
         onChange?: () => Promise<void>;
       } = {},
-    ): Promise<LiveOperation | undefined> {
+    ): Promise<ScopeControl | undefined> {
       if (!validSnapshot(snapshot)) {
         report(new Error("Invalid tracing checkpoint."), { phase: "restore" });
         return undefined;

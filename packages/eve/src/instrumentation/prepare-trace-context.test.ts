@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionTraceSeedKey } from "#context/keys.js";
-import { prepareTurnTraceContext } from "#instrumentation/prepare-trace-context.js";
+import { prepareTurnTraceContext } from "#instrumentation/runtime.js";
 
 describe("prepareTurnTraceContext", () => {
   it("prepares only the session trace when turn zero does not exist yet", async () => {

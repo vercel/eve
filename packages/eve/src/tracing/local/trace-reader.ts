@@ -1,13 +1,14 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
+import { isAgentActivationSpan } from "#tracing/local/inspection.js";
 import {
   resolveLocalTraceSchemaDirectory,
   resolveLocalTraceSegmentsDirectory,
 } from "#tracing/local/trace-span-processor.js";
-import { isAgentActivationSpan } from "#tracing/local/inspection.js";
 
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/u;
+const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/u;
 const SPAN_FILE_PATTERN = /^[0-9a-f]{16}\.otlp\.json$/u;
 const MAX_SEGMENT_BYTES = 8 * 1024 * 1024;
 const MAX_UINT64 = 18_446_744_073_709_551_615n;
@@ -43,17 +44,22 @@ export interface LocalTrace {
   readonly traceId: string;
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const isMissing = (e: unknown): boolean => (e as NodeJS.ErrnoException).code === "ENOENT";
+
 export async function listLocalTraceIds(appRoot: string): Promise<string[]> {
-  let entries;
   try {
-    entries = await readdir(resolveLocalTraceSchemaDirectory(appRoot), { withFileTypes: true });
-  } catch (error) {
-    if (isMissing(error)) return [];
-    throw error;
+    const entries = await readdir(resolveLocalTraceSchemaDirectory(appRoot), {
+      withFileTypes: true,
+    });
+    return entries
+      .filter((e) => e.isDirectory() && TRACE_ID_PATTERN.test(e.name))
+      .map((e) => e.name);
+  } catch (e) {
+    if (isMissing(e)) return [];
+    throw e;
   }
-  return entries
-    .filter((entry) => entry.isDirectory() && TRACE_ID_PATTERN.test(entry.name))
-    .map((entry) => entry.name);
 }
 
 export async function readLocalTraceActivityMs(
@@ -62,9 +68,9 @@ export async function readLocalTraceActivityMs(
 ): Promise<number | undefined> {
   try {
     return (await stat(resolveLocalTraceSegmentsDirectory(appRoot, traceId))).mtimeMs;
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-    throw error;
+  } catch (e) {
+    if (isMissing(e)) return undefined;
+    throw e;
   }
 }
 
@@ -72,19 +78,18 @@ export async function listLocalTraceSegments(
   appRoot: string,
   traceId: string,
 ): Promise<string[] | undefined> {
-  let entries;
   try {
-    entries = await readdir(resolveLocalTraceSegmentsDirectory(appRoot, traceId), {
+    const entries = await readdir(resolveLocalTraceSegmentsDirectory(appRoot, traceId), {
       withFileTypes: true,
     });
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-    throw error;
+    return entries
+      .filter((e) => e.isFile() && SPAN_FILE_PATTERN.test(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b));
+  } catch (e) {
+    if (isMissing(e)) return undefined;
+    throw e;
   }
-  return entries
-    .filter((entry) => entry.isFile() && SPAN_FILE_PATTERN.test(entry.name))
-    .map((entry) => entry.name)
-    .sort((left, right) => left.localeCompare(right));
 }
 
 export async function readLocalTraceSegment(
@@ -93,202 +98,98 @@ export async function readLocalTraceSegment(
   fileName: string,
 ): Promise<LocalTraceSpan[]> {
   const path = join(resolveLocalTraceSegmentsDirectory(appRoot, traceId), fileName);
-  let content: string;
   try {
     if ((await stat(path)).size > MAX_SEGMENT_BYTES) return [];
-    content = await readFile(path, "utf8");
+    return parseLocalTraceSegment(await readFile(path, "utf8"), traceId);
   } catch {
     return [];
   }
-  return parseLocalTraceSegment(content, traceId);
 }
 
 export async function listLocalTraces(appRoot: string): Promise<LocalTrace[]> {
   const traces: LocalTrace[] = [];
   for (const traceId of await listLocalTraceIds(appRoot)) {
-    const trace = await readLocalTrace(appRoot, traceId).catch(() => undefined);
-    if (trace !== undefined) traces.push(trace);
+    const fileNames = await listLocalTraceSegments(appRoot, traceId).catch(() => undefined);
+    if (fileNames === undefined) continue;
+    const spans = new Map<string, LocalTraceSpan>();
+    for (const fileName of fileNames)
+      for (const span of await readLocalTraceSegment(appRoot, traceId, fileName))
+        if (!spans.has(span.spanId)) spans.set(span.spanId, span);
+    if (spans.size > 0) traces.push(assembleLocalTrace(traceId, [...spans.values()]));
   }
-  return traces.sort((left, right) =>
-    left.startTimeNs === right.startTimeNs
-      ? left.traceId.localeCompare(right.traceId)
-      : left.startTimeNs > right.startTimeNs
+  return traces.sort((a, b) =>
+    a.startTimeNs === b.startTimeNs
+      ? a.traceId.localeCompare(b.traceId)
+      : a.startTimeNs > b.startTimeNs
         ? -1
         : 1,
   );
 }
 
-async function readLocalTrace(appRoot: string, traceId: string): Promise<LocalTrace | undefined> {
-  const fileNames = await listLocalTraceSegments(appRoot, traceId);
-  if (fileNames === undefined) return undefined;
-  const spans = new Map<string, LocalTraceSpan>();
-  for (const fileName of fileNames) {
-    for (const span of await readLocalTraceSegment(appRoot, traceId, fileName)) {
-      if (!spans.has(span.spanId)) spans.set(span.spanId, span);
-    }
-  }
-  if (spans.size === 0) return undefined;
-  return assembleLocalTrace(traceId, [...spans.values()]);
-}
-
-export function compareLocalTraceSpans(left: LocalTraceSpan, right: LocalTraceSpan): number {
-  if (left.startTimeNs !== right.startTimeNs) return left.startTimeNs < right.startTimeNs ? -1 : 1;
-  if (left.endTimeNs !== right.endTimeNs) return left.endTimeNs < right.endTimeNs ? -1 : 1;
-  return left.name.localeCompare(right.name) || left.spanId.localeCompare(right.spanId);
-}
+export const compareLocalTraceSpans = (a: LocalTraceSpan, b: LocalTraceSpan): number =>
+  a.startTimeNs !== b.startTimeNs
+    ? a.startTimeNs < b.startTimeNs
+      ? -1
+      : 1
+    : a.endTimeNs !== b.endTimeNs
+      ? a.endTimeNs < b.endTimeNs
+        ? -1
+        : 1
+      : a.name.localeCompare(b.name) || a.spanId.localeCompare(b.spanId);
 
 export function assembleLocalTrace(traceId: string, spans: readonly LocalTraceSpan[]): LocalTrace {
   const ordered = [...spans].sort(compareLocalTraceSpans);
-  const attributes = ordered.map((span) => span.attributes);
-  const conversationIds = distinctAttributes(attributes, "gen_ai.conversation.id");
+  const convIds = new Set<string>();
+  let agentName: string | undefined;
+  let startTimeNs = ordered[0]!.startTimeNs;
+  let endTimeNs = 0n;
+  for (const s of ordered) {
+    if (s.startTimeNs < startTimeNs) startTimeNs = s.startTimeNs;
+    if (s.endTimeNs > endTimeNs) endTimeNs = s.endTimeNs;
+    const cid = s.attributes["gen_ai.conversation.id"];
+    if (typeof cid === "string" && cid.length > 0) convIds.add(cid);
+    if (
+      agentName === undefined &&
+      typeof s.attributes["agent.name"] === "string" &&
+      s.attributes["agent.name"].length > 0
+    )
+      agentName = s.attributes["agent.name"];
+  }
+  const conversationIds = [...convIds];
   return {
-    agentName: firstAttribute(attributes, "agent.name"),
-    endTimeNs: ordered.reduce(
-      (value, span) => (span.endTimeNs > value ? span.endTimeNs : value),
-      0n,
-    ),
+    agentName,
+    endTimeNs,
     conversationId: conversationIds[0],
     conversationIds,
     spans: ordered,
-    startTimeNs: ordered.reduce(
-      (value, span) => (span.startTimeNs < value ? span.startTimeNs : value),
-      ordered[0]!.startTimeNs,
-    ),
+    startTimeNs,
     traceId,
   };
 }
 
 export function describeLocalTraceSpan(span: LocalTraceSpan): string[] {
   const details: string[] = [];
-  const turnId = stringSpanAttribute(span, "agent.turn.id");
-  const stepIndex = valueSpanAttribute(span, "agent.step.index");
-  const attempt = valueSpanAttribute(span, "agent.step.attempt");
-  const actionKind = stringSpanAttribute(span, "agent.action.kind");
-  const actionName = stringSpanAttribute(span, "agent.action.name");
-  const model =
-    stringSpanAttribute(span, "agent.model.id") ??
-    stringSpanAttribute(span, "gen_ai.request.model");
-  if (isAgentTurnSpan(span) && turnId !== undefined) {
-    details.push(turnId);
-  }
-  if (span.name === "agent.step" && stepIndex !== undefined) {
+  const a = span.attributes;
+  const str = (k: string) => (typeof a[k] === "string" ? a[k] : undefined);
+  const val = (k: string) =>
+    typeof a[k] === "string" || typeof a[k] === "number" ? a[k] : undefined;
+  const turnId = str("agent.turn.id");
+  const stepIndex = val("agent.step.index");
+  const attempt = val("agent.step.attempt");
+  const actionName = str("agent.action.name");
+  const model = str("agent.model.id") ?? str("gen_ai.request.model");
+  if (isAgentTurnSpan(span) && turnId !== undefined) details.push(turnId);
+  if (span.name === "agent.step" && stepIndex !== undefined)
     details.push(
       `step ${String(stepIndex)}${attempt === undefined ? "" : `, attempt ${String(attempt)}`}`,
     );
-  }
-  if (span.name === "agent.action" && actionName !== undefined) {
-    details.push(`${actionKind ?? "action"}: ${actionName}`);
-  }
-  if (model !== undefined && span.name.includes("do")) {
-    details.push(`model ${model}`);
-  }
+  if (span.name === "agent.action" && actionName !== undefined)
+    details.push(`${str("agent.action.kind") ?? "action"}: ${actionName}`);
+  if (model !== undefined && span.name.includes("do")) details.push(`model ${model}`);
   return details;
 }
 
-export function isAgentTurnSpan(span: LocalTraceSpan): boolean {
-  return isAgentActivationSpan(span);
-}
-
-export function parseLocalTraceSegment(content: string, expectedTraceId: string): LocalTraceSpan[] {
-  try {
-    const request = JSON.parse(content) as unknown;
-    if (!isRecord(request) || !Array.isArray(request.resourceSpans)) return [];
-    const spans: LocalTraceSpan[] = [];
-    for (const resource of request.resourceSpans) {
-      if (!isRecord(resource) || !Array.isArray(resource.scopeSpans)) continue;
-      for (const scoped of resource.scopeSpans) {
-        if (!isRecord(scoped) || !Array.isArray(scoped.spans)) continue;
-        const scope =
-          isRecord(scoped.scope) && typeof scoped.scope.name === "string"
-            ? scoped.scope.name
-            : undefined;
-        for (const rawSpan of scoped.spans) {
-          const span = parseLocalTraceSpan(rawSpan, expectedTraceId, scope);
-          if (span !== undefined) spans.push(span);
-        }
-      }
-    }
-    return spans;
-  } catch {
-    return [];
-  }
-}
-
-function parseLocalTraceSpan(
-  raw: unknown,
-  expectedTraceId: string,
-  scope?: string,
-): LocalTraceSpan | undefined {
-  if (!isRecord(raw)) return undefined;
-  if (
-    raw.traceId !== expectedTraceId ||
-    typeof raw.spanId !== "string" ||
-    !/^[0-9a-f]{16}$/u.test(raw.spanId) ||
-    typeof raw.name !== "string"
-  ) {
-    return undefined;
-  }
-  const startTimeNs = parseNanos(raw.startTimeUnixNano);
-  const endTimeNs = parseNanos(raw.endTimeUnixNano);
-  if (startTimeNs === undefined || endTimeNs === undefined || endTimeNs < startTimeNs)
-    return undefined;
-  return {
-    attributes: parseAttributes(raw.attributes),
-    endTimeNs,
-    events: parseEvents(raw.events),
-    kind: typeof raw.kind === "number" ? raw.kind : undefined,
-    name: raw.name,
-    parentSpanId:
-      typeof raw.parentSpanId === "string" && /^[0-9a-f]{16}$/u.test(raw.parentSpanId)
-        ? raw.parentSpanId
-        : undefined,
-    scope,
-    spanId: raw.spanId,
-    startTimeNs,
-    statusCode: parseStatusCode(raw.status),
-    statusMessage: parseStatusMessage(raw.status),
-    traceId: expectedTraceId,
-  };
-}
-
-function parseEvents(value: unknown): LocalTraceSpanEvent[] {
-  if (!Array.isArray(value)) return [];
-  const events: LocalTraceSpanEvent[] = [];
-  for (const entry of value) {
-    if (!isRecord(entry) || typeof entry.name !== "string") continue;
-    const timeNs = parseNanos(entry.timeUnixNano);
-    if (timeNs === undefined) continue;
-    events.push({ attributes: parseAttributes(entry.attributes), name: entry.name, timeNs });
-  }
-  return events.sort((left, right) =>
-    left.timeNs === right.timeNs
-      ? left.name.localeCompare(right.name)
-      : left.timeNs < right.timeNs
-        ? -1
-        : 1,
-  );
-}
-
-function parseAttributes(value: unknown): Record<string, unknown> {
-  if (!Array.isArray(value)) return {};
-  const attributes: Record<string, unknown> = {};
-  for (const entry of value) {
-    if (!isRecord(entry) || typeof entry.key !== "string" || !isRecord(entry.value)) continue;
-    const parsed = parseAnyValue(entry.value);
-    if (parsed !== undefined) attributes[entry.key] = parsed;
-  }
-  return attributes;
-}
-
-function parseAnyValue(value: Record<string, unknown>): unknown {
-  for (const key of ["stringValue", "boolValue", "intValue", "doubleValue"] as const) {
-    if (key in value) return value[key];
-  }
-  if (isRecord(value.arrayValue) && Array.isArray(value.arrayValue.values)) {
-    return value.arrayValue.values.filter(isRecord).map((entry) => parseAnyValue(entry));
-  }
-  return undefined;
-}
+export const isAgentTurnSpan = (span: LocalTraceSpan): boolean => isAgentActivationSpan(span);
 
 function parseNanos(value: unknown): bigint | undefined {
   if (typeof value !== "string" && typeof value !== "number") return undefined;
@@ -300,54 +201,88 @@ function parseNanos(value: unknown): bigint | undefined {
   }
 }
 
-function parseStatusCode(value: unknown): number {
-  if (!isRecord(value)) return 0;
-  if (typeof value.code === "number") return value.code;
-  return value.code === "STATUS_CODE_ERROR" ? 2 : 0;
-}
-
-function parseStatusMessage(value: unknown): string | undefined {
-  if (!isRecord(value) || typeof value.message !== "string") return undefined;
-  return value.message.length === 0 ? undefined : value.message;
-}
-
-function firstAttribute(
-  attributes: readonly Readonly<Record<string, unknown>>[],
-  key: string,
-): string | undefined {
-  for (const values of attributes) {
-    const value = values[key];
-    if (typeof value === "string" && value.length > 0) return value;
-  }
+function parseAnyValue(value: Record<string, unknown>): unknown {
+  for (const key of ["stringValue", "boolValue", "intValue", "doubleValue"] as const)
+    if (key in value) return value[key];
+  if (isRecord(value.arrayValue) && Array.isArray(value.arrayValue.values))
+    return value.arrayValue.values.filter(isRecord).map(parseAnyValue);
   return undefined;
 }
 
-function distinctAttributes(
-  attributes: readonly Readonly<Record<string, unknown>>[],
-  key: string,
-): readonly string[] {
-  const values = new Set<string>();
-  for (const entry of attributes) {
-    const value = entry[key];
-    if (typeof value === "string" && value.length > 0) values.add(value);
+function parseAttributes(value: unknown): Record<string, unknown> {
+  if (!Array.isArray(value)) return {};
+  const attrs: Record<string, unknown> = {};
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.key !== "string" || !isRecord(entry.value)) continue;
+    const parsed = parseAnyValue(entry.value);
+    if (parsed !== undefined) attrs[entry.key] = parsed;
   }
-  return [...values];
+  return attrs;
 }
 
-function stringSpanAttribute(span: LocalTraceSpan, key: string): string | undefined {
-  const value = span.attributes[key];
-  return typeof value === "string" ? value : undefined;
-}
-
-function valueSpanAttribute(span: LocalTraceSpan, key: string): string | number | undefined {
-  const value = span.attributes[key];
-  return typeof value === "string" || typeof value === "number" ? value : undefined;
-}
-
-function isMissing(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException).code === "ENOENT";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+export function parseLocalTraceSegment(content: string, expectedTraceId: string): LocalTraceSpan[] {
+  try {
+    const req = JSON.parse(content) as unknown;
+    if (!isRecord(req) || !Array.isArray(req.resourceSpans)) return [];
+    const spans: LocalTraceSpan[] = [];
+    for (const resource of req.resourceSpans) {
+      if (!isRecord(resource) || !Array.isArray(resource.scopeSpans)) continue;
+      for (const scoped of resource.scopeSpans) {
+        if (!isRecord(scoped) || !Array.isArray(scoped.spans)) continue;
+        const scope =
+          isRecord(scoped.scope) && typeof scoped.scope.name === "string"
+            ? scoped.scope.name
+            : undefined;
+        for (const raw of scoped.spans) {
+          if (
+            !isRecord(raw) ||
+            raw.traceId !== expectedTraceId ||
+            typeof raw.spanId !== "string" ||
+            !SPAN_ID_PATTERN.test(raw.spanId) ||
+            typeof raw.name !== "string"
+          )
+            continue;
+          const startTimeNs = parseNanos(raw.startTimeUnixNano);
+          const endTimeNs = parseNanos(raw.endTimeUnixNano);
+          if (startTimeNs === undefined || endTimeNs === undefined || endTimeNs < startTimeNs)
+            continue;
+          const events: LocalTraceSpanEvent[] = [];
+          if (Array.isArray(raw.events)) {
+            for (const ev of raw.events) {
+              if (!isRecord(ev) || typeof ev.name !== "string") continue;
+              const timeNs = parseNanos(ev.timeUnixNano);
+              if (timeNs !== undefined)
+                events.push({ attributes: parseAttributes(ev.attributes), name: ev.name, timeNs });
+            }
+            events.sort((a, b) =>
+              a.timeNs === b.timeNs ? a.name.localeCompare(b.name) : a.timeNs < b.timeNs ? -1 : 1,
+            );
+          }
+          const st = isRecord(raw.status) ? raw.status : undefined;
+          spans.push({
+            attributes: parseAttributes(raw.attributes),
+            endTimeNs,
+            events,
+            kind: typeof raw.kind === "number" ? raw.kind : undefined,
+            name: raw.name,
+            parentSpanId:
+              typeof raw.parentSpanId === "string" && SPAN_ID_PATTERN.test(raw.parentSpanId)
+                ? raw.parentSpanId
+                : undefined,
+            scope,
+            spanId: raw.spanId,
+            startTimeNs,
+            statusCode:
+              typeof st?.code === "number" ? st.code : st?.code === "STATUS_CODE_ERROR" ? 2 : 0,
+            statusMessage:
+              typeof st?.message === "string" && st.message.length > 0 ? st.message : undefined,
+            traceId: expectedTraceId,
+          });
+        }
+      }
+    }
+    return spans;
+  } catch {
+    return [];
+  }
 }

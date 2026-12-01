@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runtimeContextAttributes } from "./attributes.js";
+import { runtimeContextAttributes } from "./span-kinds.js";
 
 describe("runtime context projection", () => {
   it("retains shared objects under each path while stopping cycles", () => {

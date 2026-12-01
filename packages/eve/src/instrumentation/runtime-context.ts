@@ -1,13 +1,10 @@
-import type { InstrumentationChannel } from "#public/channels/index.js";
 import type { ModelMessage, SystemModelMessage } from "ai";
-
 import type {
   ChannelInstrumentationProjection,
   SessionAuthContext,
   SessionParent,
 } from "#channel/types.js";
-import type { AlsContext } from "#context/container.js";
-import { contextStorage } from "#context/container.js";
+import { contextStorage, type AlsContext } from "#context/container.js";
 import {
   AuthKey,
   ChannelInstrumentationKey,
@@ -16,17 +13,15 @@ import {
 } from "#context/keys.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import type { RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
 import {
   normalizeInstrumentationChannelKind,
   resolveInstrumentationProjection,
 } from "#internal/instrumentation.js";
 import { createLogger, formatError } from "#internal/logging.js";
-import type {
-  InstrumentationRuntimeContext,
-  InstrumentationModelStartedInput,
-} from "#public/instrumentation/index.js";
+import type { InstrumentationChannel } from "#public/channels/index.js";
+import type { InstrumentationModelStartedInput } from "#public/instrumentation/index.js";
 import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
+import type { RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
 
 const log = createLogger("harness.instrumentation-runtime-context");
 
@@ -51,147 +46,10 @@ export interface InstrumentationRuntimeContextSnapshot {
   readonly parent?: SessionParent;
 }
 
-export function snapshotInstrumentationRuntimeContext(
-  context: AlsContext | undefined,
-): InstrumentationRuntimeContextSnapshot {
-  const currentAuth = context?.get(AuthKey) ?? null;
-  return {
-    channel: snapshotForInstrumentation(
-      context?.get(ChannelInstrumentationKey),
-      "channel.instrumentation",
-    ),
-    currentAuth: snapshotForInstrumentation(currentAuth, "session.auth.current") ?? null,
-    initiatorAuth:
-      snapshotForInstrumentation(
-        context?.get(InitiatorAuthKey) ?? currentAuth,
-        "session.auth.initiator",
-      ) ?? null,
-    parent: snapshotForInstrumentation(context?.get(ParentSessionKey), "session.parent"),
-  };
-}
-
-export function buildTelemetryRuntimeContext(
-  input: BuildTelemetryRuntimeContextInput,
-): Record<string, unknown> | undefined {
-  const hasProviderResolvers =
-    input.providerResolvers !== undefined && input.providerResolvers.length > 0;
-  if (!hasProviderResolvers) {
-    return undefined;
-  }
-
-  if (input.emissionState.runId === undefined) {
-    log.warn("cannot resolve instrumentation context without a model run");
-    return undefined;
-  }
-  const providerRuntimeContext = resolveProviderRuntimeContext(input);
-
-  return {
-    ...providerRuntimeContext,
-    "eve.environment": input.environment,
-  };
-}
-
-function buildInstrumentationModelStartedInput(
-  input: Omit<BuildTelemetryRuntimeContextInput, "environment">,
-): InstrumentationModelStartedInput {
-  const context = input.context ?? snapshotInstrumentationRuntimeContext(contextStorage.getStore());
-  const projection = context.channel;
-
-  return {
-    channel: {
-      kind: normalizeInstrumentationChannelKind(projection?.kind),
-      metadata: snapshotForInstrumentation(projection?.metadata, "channel.metadata") ?? {},
-    } as InstrumentationChannel,
-    modelInput: input.capturesContent
-      ? (snapshotForInstrumentation(input.modelInput, "modelInput") ?? {
-          instructions: undefined,
-          messages: [],
-        })
-      : { instructions: undefined, messages: [] },
-    session: {
-      auth: projectSessionAuth(context),
-      id: input.session.sessionId,
-      parent: context.parent,
-    },
-    run: { id: input.emissionState.runId!, attempt: input.attempt },
-    turn:
-      input.emissionState.turnId === undefined
-        ? undefined
-        : {
-            id: input.emissionState.turnId,
-            sequence: input.emissionState.sequence,
-          },
-  };
-}
-
-function filterAuthoredRuntimeContext(
-  value: JsonObject,
-  source: string,
-): InstrumentationRuntimeContext | undefined {
-  const runtimeContext: Record<string, JsonValue> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (key.startsWith("eve.")) {
-      log.warn("ignoring reserved instrumentation runtime context key", { key, source });
-      continue;
-    }
-    runtimeContext[key] = entry;
-  }
-
-  return Object.keys(runtimeContext).length > 0 ? runtimeContext : undefined;
-}
-
-function resolveProviderRuntimeContext(
-  input: BuildTelemetryRuntimeContextInput,
-): InstrumentationRuntimeContext | undefined {
-  const resolvers = input.providerResolvers;
-  if (resolvers === undefined || resolvers.length === 0) {
-    return undefined;
-  }
-
-  const merged: Record<string, JsonValue> = {};
-  let contributed = false;
-
-  for (const resolver of resolvers) {
-    const source = "provider.runtimeContext";
-    const invoke = () => {
-      const stepStartedInput = buildInstrumentationModelStartedInput(input);
-      return resolver(stepStartedInput);
-    };
-    const result = resolveInstrumentationProjection({
-      invoke,
-      log,
-      source,
-    });
-    if (result === undefined) continue;
-
-    const filtered = filterAuthoredRuntimeContext(result as JsonObject, source);
-    if (filtered === undefined) continue;
-
-    Object.assign(merged, filtered);
-    contributed = true;
-  }
-
-  return contributed ? merged : undefined;
-}
-
-function projectSessionAuth(context: InstrumentationRuntimeContextSnapshot): {
-  readonly current: SessionAuthContext | null;
-  readonly initiator: SessionAuthContext | null;
-} {
-  return {
-    current: context.currentAuth,
-    initiator: context.initiatorAuth,
-  };
-}
-
-function snapshotForInstrumentation<T>(value: T, source: string): T | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-
+function snap<T>(value: T, source: string): T | undefined {
+  if (value === undefined) return undefined;
   try {
-    const snapshot: unknown = parseJsonValue(value);
-    return snapshot as T;
+    return parseJsonValue(value) as T;
   } catch (error) {
     log.warn("dropping non-serializable instrumentation snapshot", {
       error: formatError(error),
@@ -199,4 +57,69 @@ function snapshotForInstrumentation<T>(value: T, source: string): T | undefined 
     });
     return undefined;
   }
+}
+
+export function snapshotInstrumentationRuntimeContext(
+  ctx: AlsContext | undefined,
+): InstrumentationRuntimeContextSnapshot {
+  const currentAuth = ctx?.get(AuthKey) ?? null;
+  return {
+    channel: snap(ctx?.get(ChannelInstrumentationKey), "channel.instrumentation"),
+    currentAuth: snap(currentAuth, "session.auth.current") ?? null,
+    initiatorAuth:
+      snap(ctx?.get(InitiatorAuthKey) ?? currentAuth, "session.auth.initiator") ?? null,
+    parent: snap(ctx?.get(ParentSessionKey), "session.parent"),
+  };
+}
+
+export function buildTelemetryRuntimeContext(
+  input: BuildTelemetryRuntimeContextInput,
+): Record<string, unknown> | undefined {
+  if (!input.providerResolvers?.length) return undefined;
+  if (input.emissionState.runId === undefined) {
+    log.warn("cannot resolve instrumentation context without a model run");
+    return undefined;
+  }
+
+  const merged: Record<string, JsonValue> = {};
+  for (const resolver of input.providerResolvers) {
+    const source = "provider.runtimeContext";
+    const result = resolveInstrumentationProjection({
+      log,
+      source,
+      invoke: () => {
+        const ctx =
+          input.context ?? snapshotInstrumentationRuntimeContext(contextStorage.getStore());
+        const stepInput: InstrumentationModelStartedInput = {
+          channel: {
+            kind: normalizeInstrumentationChannelKind(ctx.channel?.kind),
+            metadata: snap(ctx.channel?.metadata, "channel.metadata") ?? {},
+          } as InstrumentationChannel,
+          modelInput: input.capturesContent
+            ? (snap(input.modelInput, "modelInput") ?? { instructions: undefined, messages: [] })
+            : { instructions: undefined, messages: [] },
+          session: {
+            auth: { current: ctx.currentAuth, initiator: ctx.initiatorAuth },
+            id: input.session.sessionId,
+            parent: ctx.parent,
+          },
+          run: { id: input.emissionState.runId!, attempt: input.attempt },
+          turn:
+            input.emissionState.turnId === undefined
+              ? undefined
+              : { id: input.emissionState.turnId, sequence: input.emissionState.sequence },
+        };
+        return resolver(stepInput);
+      },
+    });
+    if (result === undefined) continue;
+    for (const [key, entry] of Object.entries(result as JsonObject)) {
+      if (key.startsWith("eve.")) {
+        log.warn("ignoring reserved instrumentation runtime context key", { key, source });
+        continue;
+      }
+      merged[key] = entry;
+    }
+  }
+  return { ...merged, "eve.environment": input.environment };
 }

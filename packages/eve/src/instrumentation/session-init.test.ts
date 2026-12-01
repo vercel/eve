@@ -7,7 +7,7 @@ import {
   ParentTraceContextKey,
   SessionTraceSeedKey,
 } from "#context/keys.js";
-import { initializeSessionInstrumentation } from "#instrumentation/session-init.js";
+import { initializeSessionInstrumentation } from "#instrumentation/runtime.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";

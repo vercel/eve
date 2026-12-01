@@ -1,5 +1,21 @@
 import { createHash } from "node:crypto";
 
+const HEX = "0123456789abcdef";
+
+function randomHexId(length: number): string {
+  let id: string;
+  do {
+    id = "";
+    for (let i = 0; i < length; i += 1) id += HEX[Math.trunc(Math.random() * 16)];
+  } while (!/[1-9a-f]/u.test(id));
+  return id;
+}
+
+function deriveHexId(key: string, length: number): string {
+  const id = createHash("sha256").update(key).digest("hex").slice(0, length);
+  return /^0+$/u.test(id) ? `${"0".repeat(length - 1)}1` : id;
+}
+
 /**
  * ID generator installed by the host OTel provider for reserved-ID emission. A span
  * whose lifetime crosses durable worker boundaries (`invoke_agent`) is emitted
@@ -7,40 +23,27 @@ import { createHash } from "node:crypto";
  * pre-allocated id its descendants already parented to.
  */
 export class AgentSpanIdGenerator {
-  #primedSpanId: string | undefined;
-  #primedTraceId: string | undefined;
+  #primedSpanId?: string;
+  #primedTraceId?: string;
 
   /** Reserves a span id for a span emitted later via {@link withSpanId}. */
-  allocateSpanId(): string {
-    return randomHexId(16);
-  }
+  allocateSpanId = (): string => randomHexId(16);
 
   /** Derives one span id for a replay-stable instrumentation event. */
-  deriveSpanId(key: string): string {
-    return deriveAgentSpanId(key);
-  }
+  deriveSpanId = (key: string): string => deriveHexId(key, 16);
 
-  deriveTraceId(key: string): string {
-    const traceId = createHash("sha256").update(key).digest("hex").slice(0, 32);
-    return /^0+$/u.test(traceId) ? "00000000000000000000000000000001" : traceId;
-  }
+  deriveTraceId = (key: string): string => deriveHexId(key, 32);
 
   generateSpanId(): string {
     const primed = this.#primedSpanId;
-    if (primed !== undefined) {
-      this.#primedSpanId = undefined;
-      return primed;
-    }
-    return randomHexId(16);
+    this.#primedSpanId = undefined;
+    return primed ?? randomHexId(16);
   }
 
   generateTraceId(): string {
     const primed = this.#primedTraceId;
-    if (primed !== undefined) {
-      this.#primedTraceId = undefined;
-      return primed;
-    }
-    return randomHexId(32);
+    this.#primedTraceId = undefined;
+    return primed ?? randomHexId(32);
   }
 
   /** Runs `startSpan` so the next span started carries `spanId`. */
@@ -61,22 +64,4 @@ export class AgentSpanIdGenerator {
       this.#primedTraceId = undefined;
     }
   }
-}
-
-function deriveAgentSpanId(key: string): string {
-  const spanId = createHash("sha256").update(key).digest("hex").slice(0, 16);
-  return /^0+$/u.test(spanId) ? "0000000000000001" : spanId;
-}
-
-const HEX_DIGITS = "0123456789abcdef";
-
-function randomHexId(length: number): string {
-  let id: string;
-  do {
-    id = "";
-    for (let index = 0; index < length; index += 1) {
-      id += HEX_DIGITS[Math.trunc(Math.random() * 16)];
-    }
-  } while (!/[1-9a-f]/u.test(id));
-  return id;
 }

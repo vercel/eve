@@ -1,18 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { runTelemetry } from "./core/run-telemetry.js";
 import { otelTelemetry } from "./adapters/otel.js";
 import { aiSdkContentSerializer } from "./adapters/serialization.js";
-import { createScopes, type LiveOperation } from "./core/scopes.js";
+import { intersectCapture } from "./core/content-policy.js";
 import { currentAgentHandoff } from "./core/delegation.js";
-import { intersectCapture } from "./core/activation.js";
+import { createScopes, type ScopeControl } from "./core/scopes.js";
 import { traceSnapshot } from "./core/snapshot.js";
-import {
-  operationHandle,
-  wrappedOperation,
-  type DecisionOperation,
-  type TurnOperation,
-  type WrappedOperation,
-} from "./operations.js";
 import type {
   AgentTelemetry,
   Attributes,
@@ -27,6 +19,17 @@ import type {
   TraceLink,
   TraceReference,
 } from "./core/types.js";
+import {
+  wrappedOperation,
+  type DecisionOperation,
+  type TurnOperation,
+  type WrappedOperation,
+} from "./operations.js";
+
+export const runTelemetry = new WeakMap<
+  AgentRun,
+  { telemetry: AgentTelemetry; usesGlobalProvider: boolean }
+>();
 
 /** Options for {@link createAgentRun}. */
 export interface AgentRunOptions {
@@ -131,6 +134,7 @@ export interface AgentRun {
   forceFlush(): Promise<void>;
   shutdown(): Promise<void>;
 }
+
 /** Records a memory search or write as one memory span around `execute`, under the active operation unless `parent` is given. */
 export interface AgentMemoryTracing {
   search<T>(data: MemoryInput<T>, execute: () => T | PromiseLike<T>): Promise<T>;
@@ -140,16 +144,15 @@ export interface AgentMemoryTracing {
 const METADATA_ONLY: CaptureDecision = { emit: true, recordInputs: false, recordOutputs: false };
 const NOT_SAMPLED: CaptureDecision = { emit: false, recordInputs: false, recordOutputs: false };
 const LIVE_TURNS = 1000;
+const REVISIONS_PER_TURN = 10000;
 
 interface LiveTurn {
-  readonly root: LiveOperation;
+  readonly root: ScopeControl;
   revision: string | undefined;
   readonly revisions: Set<string>;
   retired: boolean;
   writes: number;
 }
-
-const REVISIONS_PER_TURN = 10000;
 
 /**
  * Creates an {@link AgentRun} that records agent turns, attempts, model calls, and tool calls as spans.
@@ -157,14 +160,14 @@ const REVISIONS_PER_TURN = 10000;
  */
 export function createAgentRun(input: AgentRunOptions): AgentRun {
   const telemetry = input.telemetry ?? otelTelemetry();
-  const checkpointer = input.checkpointer;
+  const { checkpointer } = input;
   if (checkpointer !== undefined && telemetry.ids === undefined)
     throw new Error(
       "Durable agent tracing needs stable span IDs. Pass the AgentSpanIdGenerator installed on your tracer provider to otelTelemetry({ idGenerator }).",
     );
-  const report: TraceErrorHandler = (error, context) => {
+  const report: TraceErrorHandler = (error, ctx) => {
     try {
-      input.onError?.(error, context);
+      input.onError?.(error, ctx);
     } catch {}
   };
   const scopes = createScopes({
@@ -175,10 +178,10 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
   });
   const live = new Map<string, Promise<LiveTurn | undefined>>();
 
-  function turnKey(identity: RunIdentity): string {
-    if (checkpointer === undefined) return `turn:${randomUUID()}`;
-    return ["turn", identity.runId, identity.turnId].map(encodeURIComponent).join(":");
-  }
+  const turnKey = (identity: RunIdentity): string =>
+    checkpointer === undefined
+      ? `turn:${randomUUID()}`
+      : ["turn", identity.runId, identity.turnId].map(encodeURIComponent).join(":");
 
   function persistence(key: string, entry: () => LiveTurn | undefined) {
     let queue = Promise.resolve();
@@ -207,25 +210,23 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
     };
   }
 
-  async function loadCheckpoint(key: string): Promise<unknown> {
-    try {
-      return await checkpointer!.get(key);
-    } catch (error) {
-      report(error, { phase: "restore", operation: "activation" });
-      return undefined;
-    }
-  }
-
   async function hydrate(
     key: string,
     cached: LiveTurn | undefined,
-    open: ((onChange: () => Promise<void>) => Promise<LiveOperation>) | undefined,
+    open: ((onChange: () => Promise<void>) => Promise<ScopeControl>) | undefined,
     context: ExecutionContext | undefined,
     capture?: CaptureDecision,
   ): Promise<LiveTurn | undefined> {
     const ceiling = currentAgentHandoff()?.capture;
     capture = capture === undefined ? ceiling : intersectCapture(capture, ceiling);
-    const saved = checkpointer === undefined ? undefined : await loadCheckpoint(key);
+    let saved: unknown;
+    if (checkpointer !== undefined) {
+      try {
+        saved = await checkpointer.get(key);
+      } catch (error) {
+        report(error, { phase: "restore", operation: "activation" });
+      }
+    }
     const savedRevision = (saved as ScopeRecord | undefined)?.revision;
     if (
       cached !== undefined &&
@@ -276,15 +277,13 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
   function startTurn(data: TurnInput, key: string) {
     return (onChange: () => Promise<void>) => {
       const handoff = currentAgentHandoff();
-      const capture = intersectCapture(data.capture ?? METADATA_ONLY, handoff?.capture);
       const first = handoff !== undefined && data.sequence === 0;
-      const parent =
-        data.parent ?? (first && handoff?.remote !== true ? handoff?.caller : undefined);
-      const caller =
-        first && handoff?.remote === true
+      const links = [
+        ...(first && handoff.remote === true
           ? [{ relationship: "agent.dispatch", context: handoff.caller }]
-          : [];
-      const links = [...caller, ...(data.links ?? [])];
+          : []),
+        ...(data.links ?? []),
+      ];
       return scopes.start({
         identity: {
           ...data.identity,
@@ -293,8 +292,8 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
           framework: data.framework,
         },
         key,
-        capture,
-        parent,
+        capture: intersectCapture(data.capture ?? METADATA_ONLY, handoff?.capture),
+        parent: data.parent ?? (first && handoff.remote !== true ? handoff.caller : undefined),
         reference: telemetry.ids === undefined ? undefined : data.reference,
         startTimeMs: data.startTimeMs,
         data: {
@@ -316,14 +315,6 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
     };
   }
 
-  function handle(root: LiveOperation): TurnOperation {
-    return operationHandle(
-      root,
-      { type: "activation", options: { sequence: 0 } },
-      input.onError,
-    ) as TurnOperation;
-  }
-
   async function turnOperation(data: TurnInput): Promise<TurnOperation> {
     const key = turnKey(data.identity);
     const turn =
@@ -332,22 +323,7 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
         : await cache(key, (cached) =>
             hydrate(key, cached, startTurn(data, key), data.context, data.capture),
           );
-    return handle(turn!.root);
-  }
-
-  async function resume(data: ResumeInput): Promise<TurnOperation | undefined> {
-    if (checkpointer === undefined) return undefined;
-    const key = turnKey(data.identity);
-    const turn = await cache(key, (cached) => hydrate(key, cached, undefined, data.context));
-    return turn === undefined ? undefined : handle(turn.root);
-  }
-
-  async function lifecycle(callback: () => Promise<void>) {
-    try {
-      await callback();
-    } catch (error) {
-      report(error, { phase: "complete" });
-    }
+    return turn!.root.handle as TurnOperation;
   }
 
   async function memory<T>(
@@ -356,28 +332,29 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
     execute: () => T | PromiseLike<T>,
   ): Promise<T> {
     const active = telemetry.active();
-    const handle = await scopes.start({
-      identity: data.identity,
-      key: `memory:${randomUUID()}`,
-      capture: data.capture ?? active?.capture ?? METADATA_ONLY,
-      parent: data.parent ?? active?.reference,
-      context: data.context,
-      data: {
-        type: "memory",
-        options: { operation, phase: data.phase, slot: data.slot, storeId: data.storeId },
-      },
-    });
-    let value: T;
+    const op = (
+      await scopes.start({
+        identity: data.identity,
+        key: `memory:${randomUUID()}`,
+        capture: data.capture ?? active?.capture ?? METADATA_ONLY,
+        parent: data.parent ?? active?.reference,
+        context: data.context,
+        data: {
+          type: "memory",
+          options: { operation, phase: data.phase, slot: data.slot, storeId: data.storeId },
+        },
+      })
+    ).handle;
     try {
-      value = await handle.run(execute);
+      const value = await op.run(execute);
+      await op
+        .complete({ outcome: "completed", ...data.describe?.(value) })
+        .catch((e) => report(e, { phase: "complete" }));
+      return value;
     } catch (error) {
-      await handle.fail(error).catch((tracingError) => report(tracingError, { phase: "complete" }));
+      await op.fail(error).catch((e) => report(e, { phase: "complete" }));
       throw error;
     }
-    await handle
-      .complete({ outcome: "completed", ...data.describe?.(value) })
-      .catch((error) => report(error, { phase: "complete" }));
-    return value;
   }
 
   async function decision(data: DecisionInput): Promise<DecisionOperation> {
@@ -386,7 +363,7 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
     const span = telemetry.activeSpan?.(data.context);
     const parent = owner === undefined || span?.traceId === owner.traceId ? span : owner;
     const sampled = parent === undefined || (parent.traceFlags & 1) !== 0;
-    const live = await scopes.start({
+    const liveOp = await scopes.start({
       identity: {
         ...(data.identity ?? { conversationId: "", runId: "", turnId: "" }),
         agentName: data.agentName,
@@ -400,13 +377,27 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
         options: { modelId: data.modelId, provider: data.provider, purpose: data.purpose },
       },
     });
-    return operationHandle(live, live.record().data, input.onError);
+    return liveOp.handle;
   }
+
+  const lifecycle = async (cb: () => Promise<void>) => {
+    try {
+      await cb();
+    } catch (error) {
+      report(error, { phase: "complete" });
+    }
+  };
 
   const run: AgentRun = {
     turn: wrappedOperation(turnOperation, undefined, input.onError),
     decision: wrappedOperation(decision, undefined, input.onError),
-    resume,
+    async resume(data) {
+      if (checkpointer === undefined) return undefined;
+      const turn = await cache(turnKey(data.identity), (cached) =>
+        hydrate(turnKey(data.identity), cached, undefined, data.context),
+      );
+      return turn === undefined ? undefined : (turn.root.handle as TurnOperation);
+    },
     memory: {
       search: (data, execute) => memory("search_memory", data, execute),
       write: (data, execute) => memory("upsert_memory", data, execute),

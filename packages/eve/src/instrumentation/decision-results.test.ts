@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { DecisionQuestion } from "#ai/decision-types.js";
-import { decisionResults } from "#instrumentation/decision-results.js";
+import { decisionResults } from "#instrumentation/decide.js";
 
 const questions = {
   team: {

@@ -1,234 +1,30 @@
 import { createRequire } from "node:module";
 
 import {
+  SpanKind,
   context,
   metrics,
   propagation,
   trace,
-  SpanKind,
   type Context,
   type TracerProvider,
 } from "#compiled/@opentelemetry/api/index.js";
-import { registerOTel } from "#compiled/@vercel/otel/index.js";
-import type { Configuration, SpanProcessor, SpanProcessorOrName } from "./otel-configuration.js";
-
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import type { OtelConfiguration } from "./otel-configuration.js";
-import { type Attributes } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator, type Attributes } from "#compiled/@vercel/agent-runs/index.js";
 import { invocationName } from "#compiled/@vercel/agent-runs/otel.js";
-export type SamplingOperation = { readonly name: string; readonly attributes?: Attributes };
-
+import { registerOTel } from "#compiled/@vercel/otel/index.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import {
   conversationIdFromContext,
   traceSessionIdFromContext,
 } from "#tracing/eve/conversation-context.js";
-import { eveGlobal } from "#shared/eve-global.js";
+import type {
+  Configuration,
+  OtelConfiguration,
+  SpanProcessor,
+  SpanProcessorOrName,
+} from "./otel-configuration.js";
 
-const REGISTRATION_SPAN_NAME = "eve.otel.registration";
-const REPLAY_DEDUPLICATION_LIMIT = 100_000;
-const PENDING_CHILD_SPAN_LIMIT = 10_000;
-const require = createRequire(import.meta.url);
-
-class RegistrationMarkerPropagator {
-  #injected = false;
-
-  extract(carrierContext: Context): Context {
-    return carrierContext;
-  }
-
-  fields(): string[] {
-    return [];
-  }
-
-  inject(): void {
-    this.#injected = true;
-  }
-
-  isInstalled(): boolean {
-    this.#injected = false;
-    propagation.inject(context.active(), {}, { set: () => {} });
-    return this.#injected;
-  }
-}
-
-class PrivateSpanFilteringProcessor implements SpanProcessor {
-  private readonly endedSpans: Set<string>;
-  private readonly forwardedSpans = new Set<string>();
-  private readonly pendingByParent = new Map<string, unknown[]>();
-  private pendingSpanCount = 0;
-  private readonly processors: readonly SpanProcessor[];
-  private readonly startedSpans = new Set<string>();
-
-  constructor(processors: readonly SpanProcessor[], endedSpans: Set<string>) {
-    this.processors = processors;
-    this.endedSpans = endedSpans;
-  }
-
-  async forceFlush(): Promise<void> {
-    this.drainPendingSpans();
-    await Promise.all(this.processors.map((processor) => processor.forceFlush()));
-  }
-
-  onEnd(span: unknown): void {
-    if (isRegistrationSpan(span)) return;
-    const identity = spanIdentity(span);
-    if (identity !== undefined) {
-      if (this.endedSpans.has(identity)) return;
-      if (this.endedSpans.size >= REPLAY_DEDUPLICATION_LIMIT) {
-        const oldest = this.endedSpans.values().next().value;
-        if (oldest !== undefined) this.endedSpans.delete(oldest);
-      }
-      this.endedSpans.add(identity);
-    }
-    const parent = parentIdentity(span);
-    if (parent !== undefined && this.startedSpans.has(parent) && !this.forwardedSpans.has(parent)) {
-      const pending = this.pendingByParent.get(parent) ?? [];
-      pending.push(span);
-      this.pendingByParent.set(parent, pending);
-      this.pendingSpanCount += 1;
-      if (this.pendingSpanCount > PENDING_CHILD_SPAN_LIMIT) this.releaseOldestPendingParent();
-      return;
-    }
-    this.forward(span, identity);
-  }
-
-  onStart(span: unknown, parentContext: unknown): void {
-    if (isRegistrationSpan(span)) return;
-    const mutableSpan = span as {
-      readonly attributes?: Record<string, unknown>;
-      setAttribute(key: string, value: string): void;
-    };
-    const conversationId = conversationIdFromContext(parentContext);
-    if (
-      conversationId !== undefined &&
-      mutableSpan.attributes?.["gen_ai.conversation.id"] === undefined
-    )
-      mutableSpan.setAttribute("gen_ai.conversation.id", conversationId);
-    const traceSessionId = traceSessionIdFromContext(parentContext);
-    if (
-      process.env.VERCEL_ENV !== undefined &&
-      traceSessionId !== undefined &&
-      mutableSpan.attributes?.["vercel.session_id"] === undefined
-    )
-      mutableSpan.setAttribute("vercel.session_id", traceSessionId);
-    const identity = spanIdentity(span);
-    if (identity !== undefined) addBounded(this.startedSpans, identity);
-    for (const processor of this.processors) processor.onStart(span, parentContext);
-  }
-
-  async shutdown(): Promise<void> {
-    this.drainPendingSpans();
-    await Promise.all(this.processors.map((processor) => processor.shutdown()));
-  }
-
-  private drainPendingSpans(): void {
-    while (this.pendingByParent.size > 0) this.releaseOldestPendingParent();
-  }
-
-  private releaseOldestPendingParent(): void {
-    const parent = this.pendingByParent.keys().next().value;
-    if (parent === undefined) return;
-    this.releaseChildren(parent);
-  }
-
-  private releaseChildren(parent: string): void {
-    const children = this.pendingByParent.get(parent);
-    if (children === undefined) return;
-    this.pendingByParent.delete(parent);
-    this.pendingSpanCount -= children.length;
-    for (const child of children) this.forward(child, spanIdentity(child));
-  }
-
-  private forward(span: unknown, identity: string | undefined): void {
-    for (const processor of this.processors) processor.onEnd(span);
-    if (identity === undefined) return;
-    addBounded(this.forwardedSpans, identity);
-    this.releaseChildren(identity);
-  }
-}
-
-export function registerOtelPipeline(input: {
-  readonly otel: OtelConfiguration;
-  readonly serviceName: string;
-}): RegisteredOtelPipeline {
-  const pipeline = input.otel;
-  const optionalPeerTracerProxy = captureOptionalPeerTracerProxy();
-  const idGenerator = new AgentSpanIdGenerator();
-  const markerPropagator = new RegistrationMarkerPropagator();
-  const spanProcessors = privateSpanProcessors(pipeline.spanProcessors);
-  const configuration: Configuration = {
-    attributes: pipeline.resource,
-    autoDetectResources: false,
-    idGenerator,
-    instrumentations: pipeline.instrumentations ?? [],
-    metricReaders: pipeline.metricReaders,
-    propagators: [...(pipeline.propagators ?? ["auto"]), markerPropagator],
-    serviceName: input.serviceName,
-    spanProcessors,
-  };
-  registerOTel(
-    pipeline.sampler === undefined
-      ? configuration
-      : { ...configuration, traceSampler: pipeline.sampler },
-  );
-
-  const ownsTracer = globalTracerUses(idGenerator);
-  const ownsPropagator = markerPropagator.isInstalled();
-  if (!ownsTracer || !ownsPropagator) {
-    rollbackRegistration({ ownsPropagator, ownsTracer });
-  }
-  if (!ownsTracer) {
-    throw new Error(
-      "eve could not register OpenTelemetry because another runtime already owns the global tracer provider. Remove the other `registerOTel` call, or move its exporters into eve's `otelIntegration({ spanProcessors: [...] })`.",
-    );
-  }
-  if (!ownsPropagator) {
-    throw new Error(
-      "eve could not register OpenTelemetry because another runtime already owns the global propagator. Remove the other global propagator registration and declare propagators through eve's `otel()` instead.",
-    );
-  }
-  const provider = runtimeTracerProvider();
-  if (typeof provider.forceFlush !== "function" || typeof provider.shutdown !== "function") {
-    rollbackRegistration({ ownsPropagator, ownsTracer });
-    throw new Error("The registered OpenTelemetry tracer provider has no lifecycle methods.");
-  }
-  optionalPeerTracerProxy?.setDelegate(provider);
-  const meterProvider = runtimeMeterProvider();
-  return {
-    provider: trace.getTracerProvider() as TracerProvider,
-    forceFlush: async () => {
-      await Promise.all([provider.forceFlush!(), meterProvider.forceFlush?.()]);
-    },
-    idGenerator,
-    samplesTrace: (traceId, operation) => samplerAdmitsTrace(idGenerator, traceId, operation),
-    shutdown: async () => {
-      disableInstrumentations(pipeline.instrumentations);
-      await Promise.all([provider.shutdown!(), meterProvider.shutdown?.()]);
-    },
-  };
-}
-
-function privateSpanProcessors(processors: readonly SpanProcessorOrName[]): SpanProcessorOrName[] {
-  const concrete = processors.filter(isSpanProcessor);
-  if (concrete.length === 0) return [...processors];
-  const filtering = new PrivateSpanFilteringProcessor(concrete, replayDeduplicationRegistry());
-  const result: SpanProcessorOrName[] = [];
-  let inserted = false;
-  for (const processor of processors) {
-    if (!isSpanProcessor(processor)) {
-      result.push(processor);
-      continue;
-    }
-    if (inserted) continue;
-    inserted = true;
-    result.push(filtering);
-  }
-  return result;
-}
-
-function replayDeduplicationRegistry(): Set<string> {
-  return eveGlobal("eve.otel.replay-deduplication", () => new Set<string>());
-}
+export type SamplingOperation = { readonly name: string; readonly attributes?: Attributes };
 
 export interface RegisteredOtelPipeline {
   readonly provider: TracerProvider;
@@ -237,153 +33,267 @@ export interface RegisteredOtelPipeline {
   readonly samplesTrace: (traceId: string, operation?: SamplingOperation) => boolean;
   readonly shutdown: () => Promise<void>;
 }
-export const registerOtel = registerOtelPipeline;
 
-function samplerAdmitsTrace(
-  idGenerator: AgentSpanIdGenerator,
-  traceId: string,
-  operation: SamplingOperation = { name: invocationName(undefined) },
-): boolean {
-  const probe = idGenerator.withTraceId(traceId, () =>
-    trace.getTracer("eve.registration").startSpan(operation.name, {
-      attributes: operation.attributes,
-      kind: SpanKind.INTERNAL,
-      root: true,
-    }),
-  );
-  return (probe.spanContext().traceFlags & 1) === 1;
-}
+const REGISTRATION_SPAN_NAME = "eve.otel.registration";
+const REPLAY_DEDUP_LIMIT = 100_000;
+const PENDING_CHILD_LIMIT = 10_000;
+const require = createRequire(import.meta.url);
 
-interface RuntimeTracerProvider {
-  forceFlush(): Promise<void>;
-  shutdown(): Promise<void>;
-}
+const isSpanProcessor = (p: SpanProcessorOrName): p is SpanProcessor => p !== "auto";
+const addBounded = (set: Set<string>, v: string) => {
+  if (set.size >= REPLAY_DEDUP_LIMIT) set.delete(set.values().next().value!);
+  set.add(v);
+};
 
-interface RuntimeMeterProvider {
-  forceFlush(): Promise<void>;
-  shutdown(): Promise<void>;
-}
+const isRegistrationSpan = (span: unknown): boolean =>
+  typeof span === "object" &&
+  span !== null &&
+  (("name" in span && span.name === REGISTRATION_SPAN_NAME) ||
+    ("instrumentationScope" in span &&
+      (span.instrumentationScope as { name?: string } | undefined)?.name === "eve.registration"));
 
-interface ProxyTracerProvider {
-  getDelegate(): unknown;
-}
+const spanIdOf = (ctx: { readonly spanId?: unknown; readonly traceId?: unknown } | undefined) =>
+  typeof ctx?.traceId === "string" && typeof ctx.spanId === "string"
+    ? `${ctx.traceId}:${ctx.spanId}`
+    : undefined;
 
-function rollbackRegistration(input: {
-  readonly ownsPropagator: boolean;
-  readonly ownsTracer: boolean;
-}): void {
-  if (input.ownsPropagator) {
-    (propagation as typeof propagation & { disable(): void }).disable();
+const spanIdentity = (span: unknown) =>
+  typeof span === "object" &&
+  span !== null &&
+  "spanContext" in span &&
+  typeof span.spanContext === "function"
+    ? spanIdOf(span.spanContext() as { spanId?: unknown; traceId?: unknown })
+    : undefined;
+
+const parentIdentity = (span: unknown) =>
+  typeof span === "object" && span !== null && "parentSpanContext" in span
+    ? spanIdOf(span.parentSpanContext as { spanId?: unknown; traceId?: unknown } | undefined)
+    : undefined;
+
+class RegistrationMarkerPropagator {
+  #injected = false;
+  extract = (ctx: Context) => ctx;
+  fields = () => [] as string[];
+  inject = () => {
+    this.#injected = true;
+  };
+  isInstalled(): boolean {
+    this.#injected = false;
+    propagation.inject(context.active(), {}, { set: () => {} });
+    return this.#injected;
   }
-  if (!input.ownsTracer) return;
-  const provider = runtimeTracerProvider();
-  if (typeof provider.shutdown === "function") {
-    try {
-      void provider.shutdown().catch(() => {});
-    } catch {}
+}
+
+class PrivateSpanFilteringProcessor implements SpanProcessor {
+  readonly #processors: readonly SpanProcessor[];
+  readonly #ended: Set<string>;
+  readonly #forwarded = new Set<string>();
+  readonly #pendingByParent = new Map<string, unknown[]>();
+  readonly #started = new Set<string>();
+  #pendingCount = 0;
+
+  constructor(processors: readonly SpanProcessor[], ended: Set<string>) {
+    this.#processors = processors;
+    this.#ended = ended;
   }
-  (trace as typeof trace & { disable(): void }).disable();
+
+  onStart(span: unknown, parentContext: unknown): void {
+    if (isRegistrationSpan(span)) return;
+    const s = span as {
+      readonly attributes?: Record<string, unknown>;
+      setAttribute(k: string, v: string): void;
+    };
+    const cid = conversationIdFromContext(parentContext);
+    if (cid !== undefined && s.attributes?.["gen_ai.conversation.id"] === undefined)
+      s.setAttribute("gen_ai.conversation.id", cid);
+    const sid = traceSessionIdFromContext(parentContext);
+    if (
+      process.env.VERCEL_ENV !== undefined &&
+      sid !== undefined &&
+      s.attributes?.["vercel.session_id"] === undefined
+    )
+      s.setAttribute("vercel.session_id", sid);
+    const id = spanIdentity(span);
+    if (id !== undefined) addBounded(this.#started, id);
+    for (const p of this.#processors) p.onStart(span, parentContext);
+  }
+
+  onEnd(span: unknown): void {
+    if (isRegistrationSpan(span)) return;
+    const id = spanIdentity(span);
+    if (id !== undefined) {
+      if (this.#ended.has(id)) return;
+      addBounded(this.#ended, id);
+    }
+    const parent = parentIdentity(span);
+    if (parent !== undefined && this.#started.has(parent) && !this.#forwarded.has(parent)) {
+      const pending = this.#pendingByParent.get(parent) ?? [];
+      pending.push(span);
+      this.#pendingByParent.set(parent, pending);
+      if (++this.#pendingCount > PENDING_CHILD_LIMIT) this.#releaseOldest();
+      return;
+    }
+    this.#forward(span, id);
+  }
+
+  async forceFlush(): Promise<void> {
+    while (this.#pendingByParent.size > 0) this.#releaseOldest();
+    await Promise.all(this.#processors.map((p) => p.forceFlush()));
+  }
+
+  async shutdown(): Promise<void> {
+    while (this.#pendingByParent.size > 0) this.#releaseOldest();
+    await Promise.all(this.#processors.map((p) => p.shutdown()));
+  }
+
+  #releaseOldest(): void {
+    const parent = this.#pendingByParent.keys().next().value;
+    if (parent !== undefined) this.#releaseChildren(parent);
+  }
+
+  #releaseChildren(parent: string): void {
+    const children = this.#pendingByParent.get(parent);
+    if (children === undefined) return;
+    this.#pendingByParent.delete(parent);
+    this.#pendingCount -= children.length;
+    for (const child of children) this.#forward(child, spanIdentity(child));
+  }
+
+  #forward(span: unknown, id: string | undefined): void {
+    for (const p of this.#processors) p.onEnd(span);
+    if (id !== undefined) {
+      addBounded(this.#forwarded, id);
+      this.#releaseChildren(id);
+    }
+  }
 }
 
-function runtimeTracerProvider(): Partial<RuntimeTracerProvider> {
-  const globalProvider = trace.getTracerProvider() as Partial<ProxyTracerProvider>;
-  return (globalProvider.getDelegate?.() ?? globalProvider) as Partial<RuntimeTracerProvider>;
-}
-
-function runtimeMeterProvider(): Partial<RuntimeMeterProvider> {
-  const globalProvider = metrics.getMeterProvider() as {
-    forceFlush?: unknown;
-    shutdown?: unknown;
-  } | null;
-  return {
-    forceFlush:
-      typeof globalProvider?.forceFlush === "function"
-        ? () => (globalProvider as RuntimeMeterProvider).forceFlush()
-        : undefined,
-    shutdown:
-      typeof globalProvider?.shutdown === "function"
-        ? () => (globalProvider as RuntimeMeterProvider).shutdown()
-        : undefined,
+function runtimeTracerProvider() {
+  const gp = trace.getTracerProvider() as { getDelegate?(): unknown };
+  return (gp.getDelegate?.() ?? gp) as {
+    forceFlush?: () => Promise<void>;
+    shutdown?: () => Promise<void>;
   };
 }
 
-function disableInstrumentations(instrumentations: readonly unknown[] | undefined): void {
-  for (const instrumentation of instrumentations ?? []) {
-    const disable = (instrumentation as { disable?: unknown } | null)?.disable;
-    if (typeof disable !== "function") continue;
-    try {
-      disable.call(instrumentation);
-    } catch {}
-  }
+function rollback(ownsPropagator: boolean, ownsTracer: boolean): void {
+  if (ownsPropagator) (propagation as typeof propagation & { disable(): void }).disable();
+  if (!ownsTracer) return;
+  const p = runtimeTracerProvider();
+  try {
+    void p.shutdown?.().catch(() => {});
+  } catch {}
+  (trace as typeof trace & { disable(): void }).disable();
 }
 
-function globalTracerUses(idGenerator: AgentSpanIdGenerator): boolean {
-  const spanId = idGenerator.allocateSpanId();
-  const probe = idGenerator.withSpanId(spanId, () =>
-    trace.getTracer("eve.registration").startSpan(REGISTRATION_SPAN_NAME),
-  );
-  return probe.spanContext().spanId === spanId;
-}
-
-function isRegistrationSpan(span: unknown): boolean {
-  return (
-    typeof span === "object" &&
-    span !== null &&
-    (("name" in span && span.name === REGISTRATION_SPAN_NAME) ||
-      ("instrumentationScope" in span &&
-        (span.instrumentationScope as { name?: string } | undefined)?.name === "eve.registration"))
-  );
-}
-
-function spanIdentity(span: unknown): string | undefined {
-  if (
-    typeof span !== "object" ||
-    span === null ||
-    !("spanContext" in span) ||
-    typeof span.spanContext !== "function"
-  ) {
-    return undefined;
-  }
-  const context = span.spanContext() as { readonly spanId?: unknown; readonly traceId?: unknown };
-  return typeof context.traceId === "string" && typeof context.spanId === "string"
-    ? `${context.traceId}:${context.spanId}`
-    : undefined;
-}
-
-function parentIdentity(span: unknown): string | undefined {
-  if (typeof span !== "object" || span === null || !("parentSpanContext" in span)) {
-    return undefined;
-  }
-  const parent = span.parentSpanContext as
-    | { readonly spanId?: unknown; readonly traceId?: unknown }
-    | undefined;
-  return typeof parent?.traceId === "string" && typeof parent.spanId === "string"
-    ? `${parent.traceId}:${parent.spanId}`
-    : undefined;
-}
-
-function addBounded(values: Set<string>, value: string): void {
-  if (values.size >= REPLAY_DEDUPLICATION_LIMIT) {
-    const oldest = values.values().next().value;
-    if (oldest !== undefined) values.delete(oldest);
-  }
-  values.add(value);
-}
-
-function isSpanProcessor(processor: SpanProcessorOrName): processor is SpanProcessor {
-  return processor !== "auto";
-}
-
-interface OptionalPeerTracerProxy {
-  setDelegate(delegate: unknown): void;
-}
-
-function captureOptionalPeerTracerProxy(): OptionalPeerTracerProxy | undefined {
+export function registerOtelPipeline(input: {
+  readonly otel: OtelConfiguration;
+  readonly serviceName: string;
+}): RegisteredOtelPipeline {
+  const pipeline = input.otel;
+  let peerProxy: { setDelegate(d: unknown): void } | undefined;
   try {
     const api = require("@opentelemetry/api") as typeof import("@opentelemetry/api");
-    const provider = api.trace.getTracerProvider();
-    return provider instanceof api.ProxyTracerProvider ? provider : undefined;
-  } catch {
-    return undefined;
+    const p = api.trace.getTracerProvider();
+    if (p instanceof api.ProxyTracerProvider) peerProxy = p;
+  } catch {}
+
+  const idGenerator = new AgentSpanIdGenerator();
+  const marker = new RegistrationMarkerPropagator();
+  const concrete = pipeline.spanProcessors.filter(isSpanProcessor);
+  let spanProcessors: SpanProcessorOrName[];
+  if (concrete.length === 0) {
+    spanProcessors = [...pipeline.spanProcessors];
+  } else {
+    const filtering = new PrivateSpanFilteringProcessor(
+      concrete,
+      eveGlobal("eve.otel.replay-deduplication", () => new Set<string>()),
+    );
+    let inserted = false;
+    spanProcessors = pipeline.spanProcessors.flatMap<SpanProcessorOrName>((p) => {
+      if (!isSpanProcessor(p)) return [p];
+      if (inserted) return [];
+      inserted = true;
+      return [filtering];
+    });
   }
+
+  const config: Configuration = {
+    attributes: pipeline.resource,
+    autoDetectResources: false,
+    idGenerator,
+    instrumentations: pipeline.instrumentations ?? [],
+    metricReaders: pipeline.metricReaders,
+    propagators: [...(pipeline.propagators ?? ["auto"]), marker],
+    serviceName: input.serviceName,
+    spanProcessors,
+    ...(pipeline.sampler !== undefined && { traceSampler: pipeline.sampler }),
+  };
+  registerOTel(config);
+
+  const probeId = idGenerator.allocateSpanId();
+  const ownsTracer =
+    idGenerator
+      .withSpanId(probeId, () =>
+        trace.getTracer("eve.registration").startSpan(REGISTRATION_SPAN_NAME),
+      )
+      .spanContext().spanId === probeId;
+  const ownsPropagator = marker.isInstalled();
+  if (!ownsTracer || !ownsPropagator) rollback(ownsPropagator, ownsTracer);
+  if (!ownsTracer)
+    throw new Error(
+      "eve could not register OpenTelemetry because another runtime already owns the global tracer provider. Remove the other `registerOTel` call, or move its exporters into eve's `otelIntegration({ spanProcessors: [...] })`.",
+    );
+  if (!ownsPropagator)
+    throw new Error(
+      "eve could not register OpenTelemetry because another runtime already owns the global propagator. Remove the other global propagator registration and declare propagators through eve's `otel()` instead.",
+    );
+
+  const provider = runtimeTracerProvider();
+  if (typeof provider.forceFlush !== "function" || typeof provider.shutdown !== "function") {
+    rollback(ownsPropagator, ownsTracer);
+    throw new Error("The registered OpenTelemetry tracer provider has no lifecycle methods.");
+  }
+  peerProxy?.setDelegate(provider);
+  const mp = metrics.getMeterProvider() as {
+    forceFlush?: () => Promise<void>;
+    shutdown?: () => Promise<void>;
+  } | null;
+
+  return {
+    provider: trace.getTracerProvider() as TracerProvider,
+    idGenerator,
+    samplesTrace(traceId, op = { name: invocationName(undefined) }) {
+      const probe = idGenerator.withTraceId(traceId, () =>
+        trace.getTracer("eve.registration").startSpan(op.name, {
+          attributes: op.attributes,
+          kind: SpanKind.INTERNAL,
+          root: true,
+        }),
+      );
+      return (probe.spanContext().traceFlags & 1) === 1;
+    },
+    async forceFlush() {
+      await Promise.all([
+        provider.forceFlush!(),
+        typeof mp?.forceFlush === "function" ? mp.forceFlush() : undefined,
+      ]);
+    },
+    async shutdown() {
+      for (const inst of pipeline.instrumentations ?? []) {
+        const disable = (inst as { disable?: unknown } | null)?.disable;
+        if (typeof disable === "function") {
+          try {
+            disable.call(inst);
+          } catch {}
+        }
+      }
+      await Promise.all([
+        provider.shutdown!(),
+        typeof mp?.shutdown === "function" ? mp.shutdown() : undefined,
+      ]);
+    },
+  };
 }
+
+export const registerOtel = registerOtelPipeline;

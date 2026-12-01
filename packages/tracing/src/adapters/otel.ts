@@ -3,43 +3,44 @@ import {
   SpanKind,
   SpanStatusCode,
   context,
-  trace,
-  createTraceState,
   createContextKey,
+  createTraceState,
+  trace,
+  type Context,
+  type Span,
   type SpanContext,
-  type Context as OtelContext,
   type TracerProvider,
 } from "@opentelemetry/api";
-import { recordAgentSpanError } from "./otel-error.js";
-import { AgentSpanIdGenerator } from "./otel-ids.js";
+import { withCapture } from "../capture.js";
+import { activeOperation, intersectCapture } from "../core/content-policy.js";
 import type {
-  Attributes,
+  ActiveOperation,
   AgentTelemetry,
+  Attributes,
+  ExecutionContext,
   OutputMapping,
   PreparedSpan,
   SpanWriter,
   TraceReference,
-  ExecutionContext,
-  ActiveOperation,
 } from "../core/types.js";
-import { activeOperation, intersectCapture } from "../core/activation.js";
-import { withCapture } from "../capture.js";
+import { AgentSpanIdGenerator } from "./otel-ids.js";
+import {
+  boundedTraceError,
+  contentAttribute,
+  textContentAttribute,
+  truncateTelemetryText,
+} from "./serialization.js";
 
-type Context = OtelContext;
 const ACTIVE_OPERATION = createContextKey("agent.tracing.active-operation");
 const SUPPRESS_TRACING_KEY = createContextKey("OpenTelemetry SDK Context Key SUPPRESS_TRACING");
 const AGENT_RUNS_SCOPE = "vercel.ai.tracing";
 
 /** Returns `context` with a capture decision that allows or declines recording error content, such as exception messages, for spans started under it. */
 export function withErrorContent<T extends { setValue(key: symbol, value: unknown): T }>(
-  context: T,
+  ctx: T,
   allowed: boolean,
 ): T {
-  return withCapture(context, { emit: true, recordInputs: allowed, recordOutputs: allowed });
-}
-
-function suppressTracing(context: Context): Context {
-  return context.setValue(SUPPRESS_TRACING_KEY, true);
+  return withCapture(ctx, { emit: true, recordInputs: allowed, recordOutputs: allowed });
 }
 
 /**
@@ -55,43 +56,56 @@ export function activeTraceOperation(
     : undefined;
 }
 
-function parentContext(reference: TraceReference | undefined, host?: ExecutionContext): Context {
-  const base = (host as Context | undefined) ?? ROOT_CONTEXT;
-  return reference === undefined
-    ? base
-    : trace.setSpan(base, trace.wrapSpanContext(otelReference(reference)));
-}
+const otelReference = (reference: TraceReference): SpanContext => ({
+  ...reference,
+  traceState:
+    reference.tracestate === undefined ? undefined : createTraceState(reference.tracestate),
+});
 
-function otelReference(reference: TraceReference): SpanContext {
-  return {
-    ...reference,
-    traceState:
-      reference.tracestate === undefined ? undefined : createTraceState(reference.tracestate),
-  };
-}
+const portableReference = (reference: SpanContext): TraceReference => ({
+  traceId: reference.traceId,
+  spanId: reference.spanId,
+  traceFlags: reference.traceFlags,
+  isRemote: reference.isRemote,
+  tracestate: reference.traceState?.serialize(),
+});
 
-function portableReference(reference: SpanContext): TraceReference {
-  return {
-    traceId: reference.traceId,
-    spanId: reference.spanId,
-    traceFlags: reference.traceFlags,
-    isRemote: reference.isRemote,
-    tracestate: reference.traceState?.serialize(),
-  };
-}
-
-function mappedAttributes(
-  mapping: OutputMapping | undefined,
-  span: PreparedSpan,
-  attributes: Attributes,
-): Attributes {
-  return mapping?.attributes(span, attributes) ?? attributes;
+function recordAgentSpanError(span: Span, error: unknown, errorType?: string): void {
+  span.setAttribute(
+    "error.type",
+    truncateTelemetryText(errorType ?? (error instanceof Error ? error.name : "_OTHER"), 128),
+  );
+  const wrapped = error !== undefined && !(error instanceof Error);
+  if (wrapped) {
+    const serialized = contentAttribute(error);
+    const message =
+      typeof error === "object" && error !== null ? Reflect.get(error, "message") : undefined;
+    const detail =
+      typeof error === "string"
+        ? textContentAttribute(error)
+        : typeof message === "string"
+          ? textContentAttribute(serialized === undefined ? message : `${message}\n${serialized}`)
+          : serialized;
+    if (detail !== undefined) error = new Error(detail);
+  }
+  if (error instanceof Error) {
+    const bounded = boundedTraceError(error);
+    if (wrapped && errorType !== undefined) bounded.name = truncateTelemetryText(errorType, 128);
+    span.recordException(bounded);
+    span.setStatus({ code: SpanStatusCode.ERROR, message: bounded.message });
+  } else {
+    span.setStatus({ code: SpanStatusCode.ERROR });
+  }
 }
 
 const DEFAULT_MAPPING: OutputMapping = {
   attributes(_span, attributes) {
+    const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+      ?.env;
     const runId = attributes["agent.run.id"];
-    return onVercel() && typeof runId === "string" && attributes["vercel.session_id"] === undefined
+    return env?.VERCEL_ENV !== undefined &&
+      typeof runId === "string" &&
+      attributes["vercel.session_id"] === undefined
       ? { ...attributes, "vercel.session_id": runId }
       : attributes;
   },
@@ -99,12 +113,6 @@ const DEFAULT_MAPPING: OutputMapping = {
 };
 
 export const telemetryTracerProviders = new WeakMap<AgentTelemetry, () => TracerProvider>();
-
-function onVercel(): boolean {
-  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
-    ?.env;
-  return env?.VERCEL_ENV !== undefined;
-}
 
 /** Options for `otelTelemetry`. */
 export interface OtelTelemetryOptions {
@@ -135,49 +143,50 @@ export interface OtelTelemetryOptions {
 export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetry {
   const provider = () => options.provider ?? trace.getTracerProvider();
   const mapping = options.mapping ?? DEFAULT_MAPPING;
-  const idGenerator = options.idGenerator;
-  function lifecycle(method: "forceFlush" | "shutdown"): () => Promise<void> {
-    return (
-      options[method] ??
-      (async () => {
-        const selected = provider();
-        const current =
-          (selected as TracerProvider & { getDelegate?(): TracerProvider }).getDelegate?.() ??
-          selected;
-        const callback = (
-          current as TracerProvider & { forceFlush?(): Promise<void>; shutdown?(): Promise<void> }
-        )[method];
-        if (callback === undefined)
-          throw new Error(`The tracer provider does not support ${method}.`);
-        await callback.call(current);
-      })
-    );
-  }
+  const { idGenerator } = options;
+
+  const lifecycle = (method: "forceFlush" | "shutdown") =>
+    options[method] ??
+    (async () => {
+      const selected = provider();
+      const current =
+        (selected as TracerProvider & { getDelegate?(): TracerProvider }).getDelegate?.() ??
+        selected;
+      const callback = (
+        current as TracerProvider & { forceFlush?(): Promise<void>; shutdown?(): Promise<void> }
+      )[method];
+      if (callback === undefined)
+        throw new Error(`The tracer provider does not support ${method}.`);
+      await callback.call(current);
+    });
+
   function start(span: PreparedSpan, executionContext?: ExecutionContext): SpanWriter {
+    const base = (executionContext as Context | undefined) ?? ROOT_CONTEXT;
+    const parentCtx =
+      span.root || span.parent === undefined
+        ? base
+        : trace.setSpan(base, trace.wrapSpanContext(otelReference(span.parent)));
     const recorded = provider()
       .getTracer(options.tracerName ?? AGENT_RUNS_SCOPE, options.tracerVersion)
       .startSpan(
         span.name,
         {
-          attributes: mappedAttributes(mapping, span, span.attributes),
+          attributes: mapping.attributes(span, span.attributes),
           kind: span.kind === undefined ? undefined : SpanKind[span.kind],
           root: span.root,
           startTime: span.startTimeMs,
           links: span.links?.map((link) => ({
             context: otelReference(link.context),
-            attributes: mapping?.link(span, link) ?? { "agent.link.type": link.relationship },
+            attributes: mapping.link(span, link),
           })),
         },
-        parentContext(span.root ? undefined : span.parent, executionContext),
+        parentCtx,
       );
     return {
       reference: portableReference(recorded.spanContext()),
       setAttribute(key, value) {
-        for (const [name, mapped] of Object.entries(
-          mappedAttributes(mapping, span, { [key]: value }),
-        )) {
+        for (const [name, mapped] of Object.entries(mapping.attributes(span, { [key]: value })))
           if (mapped !== undefined) recorded.setAttribute(name, mapped);
-        }
       },
       addEvent: (name, attributes, timeMs) => {
         recorded.addEvent(name, attributes, timeMs);
@@ -191,6 +200,7 @@ export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetr
       },
     };
   }
+
   const telemetry: AgentTelemetry = {
     startSpan(span, { reference, context: host } = {}) {
       if (reference === undefined || idGenerator === undefined) return start(span, host);
@@ -200,9 +210,8 @@ export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetr
       if (
         writer.reference.spanId !== reference.spanId ||
         writer.reference.traceId !== reference.traceId
-      ) {
+      )
         throw new Error("The tracer provider must use the telemetry's ID generator.");
-      }
       return writer;
     },
     active: () => activeTraceOperation(),
@@ -210,9 +219,11 @@ export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetr
       const span = trace.getSpan((host as Context | undefined) ?? context.active());
       return span === undefined ? undefined : portableReference(span.spanContext());
     },
-    suppressed<T>(execute: () => T): T {
-      return context.with(withErrorContent(suppressTracing(ROOT_CONTEXT), false), execute);
-    },
+    suppressed: (execute) =>
+      context.with(
+        withErrorContent(ROOT_CONTEXT.setValue(SUPPRESS_TRACING_KEY, true), false),
+        execute,
+      ),
     run(operation, execute, executionContext) {
       let capture = intersectCapture(operation.capture, activeTraceOperation()?.capture);
       let active = trace.setSpan(
@@ -223,24 +234,23 @@ export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetr
         capture,
         (active.getValue(ACTIVE_OPERATION) as ActiveOperation | undefined)?.capture,
       );
-      active = active.setValue(ACTIVE_OPERATION, activeOperation(operation, capture));
-      active = withCapture(active, capture);
+      active = withCapture(
+        active.setValue(ACTIVE_OPERATION, activeOperation(operation, capture)),
+        capture,
+      );
       if (!capture.emit || (operation.reference.traceFlags & 1) === 0)
-        active = suppressTracing(active);
+        active = active.setValue(SUPPRESS_TRACING_KEY, true);
       return context.with(active, execute);
     },
     samples: (traceId, span) =>
       options.samplesTrace?.(traceId, {
         name: span.name,
-        attributes: mappedAttributes(mapping, span, span.attributes),
+        attributes: mapping.attributes(span, span.attributes),
       }) ?? true,
-    ids:
-      idGenerator === undefined
-        ? undefined
-        : {
-            traceId: (key) => idGenerator.deriveTraceId(key),
-            spanId: (key) => idGenerator.deriveSpanId(key),
-          },
+    ids: idGenerator && {
+      traceId: (key) => idGenerator.deriveTraceId(key),
+      spanId: (key) => idGenerator.deriveSpanId(key),
+    },
     forceFlush: lifecycle("forceFlush"),
     shutdown: lifecycle("shutdown"),
   };

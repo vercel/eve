@@ -1,41 +1,42 @@
 import type { InstrumentationProviderDefinition } from "#instrumentation/lifecycle.js";
 import {
+  isInstrumentationDisabled,
+  isInstrumentationProvider,
+  type InstrumentationProvider,
+} from "#instrumentation/provider.js";
+import {
   getInstrumentationRuntime,
   type InstrumentationRuntime,
 } from "#instrumentation/runtime.js";
-import { createInstrumentationSetupContext } from "#instrumentation/setup-context.js";
+import {
+  resolveEveEvaluationRunId,
+  resolveInstrumentationEnvironment,
+} from "#internal/application/dev-environment.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
 import { agentRuns, localTraces } from "#public/instrumentation/otel.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import { installInstrumentationRuntime } from "#tracing/eve/install-instrumentation-runtime.js";
 import {
   collectOtelPipeline,
   isOtelDeclaration,
   isOtelIntegration,
 } from "#tracing/eve/otel-declaration.js";
-import {
-  isInstrumentationDisabled,
-  type InstrumentationProvider,
-} from "#instrumentation/provider.js";
-import { eveGlobal } from "#shared/eve-global.js";
 
 export interface RegisteredInstrumentationProvider {
   readonly provider: InstrumentationProvider;
   readonly slot: string;
 }
 
-function providerRegistry(): Map<string, InstrumentationProvider> {
-  return eveGlobal("eve.harness-instrumentation-providers", () => new Map());
-}
+const providerRegistry = (): Map<string, InstrumentationProvider> =>
+  eveGlobal("eve.harness-instrumentation-providers", () => new Map());
 
 export function seedInstrumentationProviders(): void {
   const registry = providerRegistry();
-  if (process.env.VERCEL_ENV === "preview" || process.env.VERCEL_ENV === "production") {
+  if (process.env.VERCEL_ENV === "preview" || process.env.VERCEL_ENV === "production")
     registry.set("agent-runs", agentRuns());
-  }
-  if (process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV] !== undefined) {
+  if (process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV] !== undefined)
     registry.set("local", localTraces());
-  }
 }
 
 /** @internal */
@@ -48,43 +49,50 @@ export async function registerInstrumentationProvider(input: {
     providerRegistry().delete(input.slot);
     return;
   }
-
-  if (!isInstrumentationProvider(input.value)) {
+  if (!isInstrumentationProvider(input.value))
     throw new Error(
       `The default export of "instrumentation/${input.slot}" is not an instrumentation provider. Return the result of \`defineInstrumentation\` or \`disableInstrumentation\` from it.`,
     );
-  }
-
-  if (Object.hasOwn(input.value, "capture")) {
+  if (Object.hasOwn(input.value, "capture"))
     throw new Error(
       `The instrumentation provider "instrumentation/${input.slot}" no longer supports \`capture\`. Use \`tracePolicy\` to configure content capture.`,
     );
-  }
-
   providerRegistry().set(input.slot, input.value);
-  await input.value.setup?.(createInstrumentationSetupContext(input.agentName));
+  const runId = resolveEveEvaluationRunId();
+  await input.value.setup?.({
+    agentName: input.agentName,
+    environment: resolveInstrumentationEnvironment(),
+    evaluation: runId === undefined ? undefined : { runId },
+    frameworkVersion: resolveInstalledPackageInfo().version,
+  });
 }
 
 /** @internal */
-export function getInstrumentationProviders(): readonly RegisteredInstrumentationProvider[] {
-  return [...providerRegistry()]
-    .sort(([left], [right]) => left.localeCompare(right))
+export const getInstrumentationProviders = (): readonly RegisteredInstrumentationProvider[] =>
+  [...providerRegistry()]
+    .sort(([a], [b]) => a.localeCompare(b))
     .map(([slot, provider]) => ({ provider, slot }));
-}
 
 /** @internal */
 export function finalizeInstrumentationProviders(input: {
   readonly serviceName: string;
 }): InstrumentationRuntime {
   const registered = getInstrumentationProviders();
-  const providerDefinitions = registered
-    .filter((entry) => !isOtelDeclaration(entry.provider) && !isOtelIntegration(entry.provider))
-    .map(toProviderDefinition);
-  const collected = collectOtelPipeline(registered.map((entry) => entry.provider));
+  const providers: InstrumentationProviderDefinition[] = registered
+    .filter((e) => !isOtelDeclaration(e.provider) && !isOtelIntegration(e.provider))
+    .map((e) => ({
+      events: e.provider.events as InstrumentationProviderDefinition["events"],
+      flush: e.provider.flush,
+      name: e.slot,
+      shutdown: e.provider.shutdown,
+      stateNamespace: `authored:${e.slot}`,
+      tracePolicy: e.provider.tracePolicy,
+    }));
+  const collected = collectOtelPipeline(registered.map((e) => e.provider));
   return installInstrumentationRuntime({
     collected,
     frameworkVersion: resolveInstalledPackageInfo().version,
-    providers: providerDefinitions,
+    providers,
     runtimeContextResolvers: collected.runtimeContextResolvers,
     serviceName: input.serviceName,
   });
@@ -93,18 +101,3 @@ export function finalizeInstrumentationProviders(input: {
 export async function shutdownInstrumentationProviders(): Promise<void> {
   await getInstrumentationRuntime()?.shutdown();
 }
-
-function toProviderDefinition(
-  entry: RegisteredInstrumentationProvider,
-): InstrumentationProviderDefinition {
-  return {
-    events: entry.provider.events as InstrumentationProviderDefinition["events"],
-    flush: entry.provider.flush,
-    name: entry.slot,
-    shutdown: entry.provider.shutdown,
-    stateNamespace: `authored:${entry.slot}`,
-    tracePolicy: entry.provider.tracePolicy,
-  };
-}
-
-import { isInstrumentationProvider } from "#instrumentation/provider.js";

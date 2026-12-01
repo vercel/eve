@@ -1,71 +1,246 @@
-import type { DeliverHookPayload } from "#channel/types.js";
 import type { Telemetry, TelemetryOptions } from "ai";
 import { context as otelContext, trace } from "#compiled/@opentelemetry/api/index.js";
-
-import type {
-  InstrumentationScope,
-  InstrumentationContextRunner,
-  InstrumentationHooks,
-  InstrumentationSessionStartedEvent,
-  InstrumentationTraceContext,
-  InstrumentationTraceSeed,
-  InstrumentationTurnStartedEvent,
-} from "#instrumentation/lifecycle.js";
+import { AgentSpanIdGenerator, type AgentRun } from "#compiled/@vercel/agent-runs/index.js";
+import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
+import type { DeliverHookPayload } from "#channel/types.js";
+import { contextStorage, type ContextContainer } from "#context/container.js";
 import {
-  buildTelemetryRuntimeContext,
-  snapshotInstrumentationRuntimeContext,
-  type BuildTelemetryRuntimeContextInput,
-} from "#instrumentation/runtime-context.js";
+  AuthKey,
+  ChannelInstrumentationKey,
+  ConversationIdKey,
+  OtelTraceEnabledKey,
+  ParentSessionKey,
+  ParentTraceContextKey,
+  SessionTraceSeedKey,
+  type SessionTraceSeed,
+} from "#context/keys.js";
+import type { HandleEventFn } from "#harness/types.js";
+import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
   aiSdkCapture,
   ensureOtelIntegration,
   getRegisteredTelemetryIntegrations,
 } from "#instrumentation/ai-sdk-telemetry.js";
-import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
+import { ensureAiSdkWarningLogger } from "#instrumentation/ai-sdk-warnings.js";
+import {
+  sessionIdempotencyKey,
+  turnIdempotencyKey,
+  type InstrumentationContextRunner,
+  type InstrumentationHooks,
+  type InstrumentationScope,
+  type InstrumentationSessionStartedEvent,
+  type InstrumentationTraceContext,
+  type InstrumentationTraceSeed,
+  type InstrumentationTurnStartedEvent,
+} from "#instrumentation/lifecycle.js";
+import {
+  createMemoryInstrumentation,
+  type MemoryInstrumentation,
+} from "#instrumentation/memory.js";
 import {
   attemptScopeOf,
   createInstrumentationHandleEvent,
   type AttemptPlace,
   type CreateInstrumentationHandleEventInput,
 } from "#instrumentation/native-events.js";
-import type { HandleEventFn } from "#harness/types.js";
-import { recordErrorOnSpan } from "#internal/logging.js";
 import {
-  prepareTurnTraceContext,
-  type PrepareTurnTraceContextInput,
-} from "#instrumentation/prepare-trace-context.js";
-import type { TraceContext } from "#protocol/session-events/families/session.js";
-import type { OtelHarnessSettings, RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import { contextStorage, type ContextContainer } from "#context/container.js";
-import {
-  createMemoryInstrumentation,
-  type MemoryInstrumentation,
-} from "#instrumentation/memory.js";
-import { ConversationIdKey, ParentSessionKey } from "#context/keys.js";
-import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
-import type { AgentRun } from "#compiled/@vercel/agent-runs/index.js";
-import type { SamplingOperation as AgentSamplingOperation } from "#tracing/eve/otel-registration.js";
-import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
-import { readSessionTraceDecision } from "#tracing/eve/agent-trace-context-store.js";
-import { resolveInstrumentationTraceDecision } from "#instrumentation/trace-decision.js";
-import {
-  applyLiveDeliveryAudienceCeiling,
-  defaultContentCapture,
-} from "#shared/forwarded-trace-policy.js";
-import { readConversationId } from "#shared/conversation-identity.js";
-import { resolveTraceRootSessionId } from "#shared/trace-root.js";
+  buildTelemetryRuntimeContext,
+  snapshotInstrumentationRuntimeContext,
+  type BuildTelemetryRuntimeContextInput,
+} from "#instrumentation/runtime-context.js";
 import {
   getInstrumentationRuntime,
   registerInstrumentationRuntime,
 } from "#instrumentation/runtime-global.js";
-import { initializeSessionInstrumentation } from "#instrumentation/session-init.js";
-import { ensureAiSdkWarningLogger } from "#instrumentation/ai-sdk-warnings.js";
+import {
+  readInstrumentationSessionContext,
+  resolveInstrumentationTraceDecision,
+} from "#instrumentation/session-context.js";
+import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import { createLogger, formatError, recordErrorOnSpan } from "#internal/logging.js";
+import type { TraceContext } from "#protocol/session-events/families/session.js";
+import {
+  ConversationContextKey,
+  resolveConversationContext,
+} from "#shared/conversation-context.js";
+import { readConversationId } from "#shared/conversation-identity.js";
+import {
+  applyLiveDeliveryAudienceCeiling,
+  defaultContentCapture,
+  formatTraceContentCeiling,
+  readForwardedTraceAssertion,
+  traceContentCeilingToDecision,
+} from "#shared/forwarded-trace-policy.js";
+import {
+  intersectInstrumentationDecisions,
+  readInstrumentationDecision,
+  type InstrumentationDecision,
+} from "#shared/instrumentation-decision.js";
+import {
+  isSampledTrace,
+  resolveTracePolicy,
+  resolveTracePolicyDecision,
+} from "#shared/trace-policy.js";
+import { resolveTraceRootSessionId } from "#shared/trace-root.js";
+import { readSessionTraceDecision } from "#tracing/eve/agent-trace-context-store.js";
 import { createGatewayTraceContextHeaders } from "#tracing/eve/gateway.js";
+import type { OtelHarnessSettings, RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
+import type { SamplingOperation as AgentSamplingOperation } from "#tracing/eve/otel-registration.js";
 
 export { getInstrumentationRuntime, registerInstrumentationRuntime };
-export { initializeSessionInstrumentation };
+
 const TURN_TRACE_STATE_KEY = "eve.harness.turnTrace";
+const prepLog = createLogger("harness.prepare-trace-context");
+const initLog = createLogger("instrumentation.session-init");
+
+export interface PrepareTurnTraceContextInput {
+  readonly instrumentation?: {
+    readonly prepareSessionTrace?: (
+      e: InstrumentationSessionStartedEvent,
+    ) => Promise<InstrumentationTraceSeed>;
+    readonly prepareTurnTrace?: (
+      e: InstrumentationTurnStartedEvent,
+    ) => Promise<InstrumentationTraceSeed>;
+  };
+  readonly session: Omit<InstrumentationSessionStartedEvent, "idempotencyKey" | "type">;
+  readonly principals?: Pick<
+    InstrumentationTurnStartedEvent,
+    "currentPrincipal" | "initiatorPrincipal"
+  >;
+  readonly sequence: number;
+  readonly sessionStarted: boolean;
+  readonly traceContext?: TraceContext;
+  readonly turnId?: string;
+}
+
+export async function prepareTurnTraceContext(
+  input: PrepareTurnTraceContextInput,
+): Promise<TraceContext | undefined> {
+  let prepared: InstrumentationTraceSeed | undefined;
+  const { channelAudience, channelKind, channelType, traceSeed, ...session } = input.session;
+  if (!input.sessionStarted && input.instrumentation?.prepareSessionTrace !== undefined) {
+    try {
+      prepared = await input.instrumentation.prepareSessionTrace({
+        ...session,
+        channelAudience,
+        channelKind,
+        channelType,
+        idempotencyKey: sessionIdempotencyKey(session.sessionId),
+        traceSeed,
+        type: "session.started",
+      });
+    } catch (error) {
+      prepLog.warn("instrumentation trace preparation failed", {
+        boundary: "session.started",
+        error: formatError(error),
+      });
+    }
+  }
+  if (input.turnId !== undefined && input.instrumentation?.prepareTurnTrace !== undefined) {
+    try {
+      prepared = await input.instrumentation.prepareTurnTrace({
+        ...session,
+        ...input.principals,
+        idempotencyKey: turnIdempotencyKey(session.sessionId, input.turnId),
+        sequence: input.sequence,
+        turnId: input.turnId,
+        type: "turn.started",
+      });
+    } catch (error) {
+      prepLog.warn("instrumentation trace preparation failed", {
+        boundary: "turn.started",
+        error: formatError(error),
+      });
+    }
+  }
+  if (traceSeed === undefined && prepared?.decision !== undefined)
+    contextStorage.getStore()?.set(SessionTraceSeedKey, prepared);
+  return input.traceContext ?? prepared;
+}
+
+export function initializeSessionInstrumentation(input: {
+  readonly agentName: string;
+  readonly ctx: ContextContainer;
+}): InstrumentationDecision {
+  const runtime = getInstrumentationRuntime();
+  const parentTraceContext = input.ctx.get(ParentTraceContextKey);
+  const forwarded = readForwardedTraceAssertion(parentTraceContext?.forwardedTracePolicy);
+  const conversation = resolveConversationContext(
+    input.ctx.get(ConversationContextKey),
+    {
+      channelKind: input.ctx.get(ChannelInstrumentationKey)?.kind,
+      environment: resolveInstrumentationEnvironment(),
+      forwardedTracePolicy: forwarded,
+      principalType: input.ctx.get(AuthKey)?.principalType,
+    },
+    { forwardedOverridesStored: true },
+  );
+  const localDecision = () =>
+    resolveTracePolicy(runtime?.otelSettings?.tracePolicy, {
+      agentName: input.agentName,
+      ...conversation,
+    });
+
+  let traceSeed: SessionTraceSeed | undefined;
+  if (parentTraceContext !== undefined) {
+    const fwdCeiling = forwarded ? traceContentCeilingToDecision(forwarded.ceiling) : undefined;
+    const inherited = readInstrumentationDecision(parentTraceContext.decision);
+    const parentDecision = !isSampledTrace(parentTraceContext)
+      ? ({ action: "drop" } as const)
+      : fwdCeiling
+        ? inherited === undefined
+          ? fwdCeiling
+          : intersectInstrumentationDecisions(fwdCeiling, inherited)
+        : (inherited ??
+          resolveTracePolicyDecision(isSampledTrace(parentTraceContext), conversation));
+    const isRemote = "isRemote" in parentTraceContext && parentTraceContext.isRemote === true;
+    const decision =
+      forwarded || isRemote
+        ? intersectInstrumentationDecisions(parentDecision, localDecision())
+        : parentDecision;
+    const gen = runtime?.idGenerator ?? new AgentSpanIdGenerator();
+    traceSeed = {
+      decision,
+      ...(forwarded !== undefined && { forwardedTracePolicy: forwarded }),
+      spanId: gen.allocateSpanId(),
+      traceFlags: decision.action === "drop" ? 0 : parentTraceContext.traceFlags,
+      traceId: isRemote ? gen.generateTraceId() : parentTraceContext.traceId,
+    };
+  } else if (runtime?.prepareSessionTrace !== undefined && runtime.idGenerator !== undefined) {
+    const decision = localDecision();
+    traceSeed = {
+      decision,
+      spanId: runtime.idGenerator.allocateSpanId(),
+      traceFlags: decision.action === "record" ? 1 : 0,
+      traceId: runtime.idGenerator.generateTraceId(),
+    };
+  }
+
+  if (traceSeed !== undefined) {
+    input.ctx.set(SessionTraceSeedKey, traceSeed);
+    if (forwarded !== undefined) {
+      initLog.info("resolved forwarded trace policy", {
+        ceilingEffective:
+          traceSeed.decision?.action === "record"
+            ? formatTraceContentCeiling(traceSeed.decision)
+            : "drop",
+        ceilingIn: formatTraceContentCeiling(forwarded.ceiling),
+        originAudience: forwarded.originAudience,
+      });
+      if (parentTraceContext !== undefined) {
+        const resolvedParent = {
+          ...parentTraceContext,
+          decision: traceSeed.decision,
+          traceFlags: traceSeed.traceFlags,
+        };
+        delete resolvedParent.forwardedTracePolicy;
+        input.ctx.set(ParentTraceContextKey, resolvedParent);
+      }
+    }
+  }
+  input.ctx.set(OtelTraceEnabledKey, runtime?.prepareSessionTrace !== undefined);
+  return traceSeed?.decision ?? localDecision();
+}
 
 interface InstrumentedStepSession {
   readonly sessionId: string;
@@ -133,10 +308,10 @@ export interface InstrumentationRuntime {
   readonly memoryOperations?: boolean;
   readonly ownsAgentSpans?: boolean;
   readonly prepareSessionTrace?: (
-    event: InstrumentationSessionStartedEvent,
+    e: InstrumentationSessionStartedEvent,
   ) => Promise<InstrumentationTraceSeed>;
   readonly prepareTurnTrace?: (
-    event: InstrumentationTurnStartedEvent,
+    e: InstrumentationTurnStartedEvent,
   ) => Promise<InstrumentationTraceSeed>;
   readonly readTurnTraceContext?: (
     sessionId: string,
@@ -175,371 +350,323 @@ export interface ExecutionInstrumentation {
   readonly preparePreamble: InstrumentationStepScope<never>["preparePreamble"];
 }
 
+const isValidSpanContext = (sc: { readonly spanId: string; readonly traceId: string }): boolean =>
+  /^[0-9a-f]{32}$/u.test(sc.traceId) &&
+  !/^0+$/u.test(sc.traceId) &&
+  /^[0-9a-f]{16}$/u.test(sc.spanId) &&
+  !/^0+$/u.test(sc.spanId);
+
 export function bindInstrumentationRuntime(
   runtime: InstrumentationRuntime | undefined,
   ctx: ContextContainer,
   boundInput: Omit<BoundInstrumentationSession, "traceSessionId">,
 ): ExecutionInstrumentation | undefined {
-  const boundSession: BoundInstrumentationSession = {
-    ...boundInput,
-    traceSessionId: resolveTraceRootSessionId(ctx, boundInput.sessionId),
-  };
-  if (readConversationId(ctx.get(ConversationIdKey)) === undefined) {
+  const traceSessionId = resolveTraceRootSessionId(ctx, boundInput.sessionId);
+  if (readConversationId(ctx.get(ConversationIdKey)) === undefined)
     ctx.set(
       ConversationIdKey,
-      ctx.get(ParentSessionKey)?.rootSessionId ?? boundSession.rootSessionId,
+      ctx.get(ParentSessionKey)?.rootSessionId ?? boundInput.rootSessionId,
     );
-  }
   if (runtime === undefined) return undefined;
+
   let deliveryInput: DeliverHookPayload | undefined;
-  const baseHooks = runtime.hooks;
-  const traceSessionId = boundSession.traceSessionId;
   const readSessionContext = () => {
-    const sessionContext = readInstrumentationSessionContext(contextStorage.getStore() ?? ctx);
+    const sc = readInstrumentationSessionContext(contextStorage.getStore() ?? ctx);
     return {
-      ...sessionContext,
-      rootSessionId: sessionContext.parent?.rootSessionId ?? boundSession.rootSessionId,
+      ...sc,
+      rootSessionId: sc.parent?.rootSessionId ?? boundInput.rootSessionId,
       traceSessionId,
     };
   };
-  const bindHooks = (sessionContext: ReturnType<typeof readSessionContext>) => {
-    return (
-      baseHooks.forTrace?.(
-        { agentName: boundSession.agentName, ...sessionContext.conversation },
-        { ceiling: sessionContext.forwardedTracePolicy?.ceiling },
-      ) ?? baseHooks
-    );
-  };
-  const captureExecutionRuntime = () => {
-    const otelSettings = runtime.otelSettings;
+  const bindHooks = (sc: ReturnType<typeof readSessionContext>) =>
+    runtime.hooks.forTrace?.(
+      { agentName: boundInput.agentName, ...sc.conversation },
+      { ceiling: sc.forwardedTracePolicy?.ceiling },
+    ) ?? runtime.hooks;
+  const captureExec = () => {
     const ownsAgentSpans = runtime.ownsAgentSpans === true;
-    if (otelSettings !== undefined && !ownsAgentSpans) ensureOtelIntegration();
+    if (runtime.otelSettings !== undefined && !ownsAgentSpans) ensureOtelIntegration();
     return {
       ownsAgentSpans,
-      otelSettings,
+      otelSettings: runtime.otelSettings,
       runtimeContextResolvers: runtime.runtimeContextResolvers,
-      tracer: otelSettings === undefined ? undefined : trace.getTracer("eve"),
+      tracer: runtime.otelSettings === undefined ? undefined : trace.getTracer("eve"),
     };
   };
   const preparePreamble = (
     input: Parameters<ExecutionInstrumentation["preparePreamble"]>[0],
-    sessionContext: ReturnType<typeof readSessionContext>,
-  ) => {
-    return prepareTurnTraceContext({
+    sc: ReturnType<typeof readSessionContext>,
+  ) =>
+    prepareTurnTraceContext({
       ...input,
       instrumentation: runtime,
-      principals: sessionContext.principals,
+      principals: sc.principals,
       session: {
-        agentName: boundSession.agentName,
-        channelAudience: sessionContext.conversation.audience,
-        channelKind: sessionContext.conversation.channel.kind,
-        channelType: sessionContext.instrumentation?.channelType,
-        parentLineage: sessionContext.parentLineage,
-        parentTraceContext: sessionContext.parentTraceContext,
-        rootSessionId: sessionContext.rootSessionId,
-        traceSessionId: sessionContext.traceSessionId,
-        scheduleId: sessionContext.scheduleId,
-        sessionId: boundSession.sessionId,
-        title: sessionContext.title,
-        traceSeed: sessionContext.traceSeed,
+        agentName: boundInput.agentName,
+        channelAudience: sc.conversation.audience,
+        channelKind: sc.conversation.channel.kind,
+        channelType: sc.instrumentation?.channelType,
+        parentLineage: sc.parentLineage,
+        parentTraceContext: sc.parentTraceContext,
+        rootSessionId: sc.rootSessionId,
+        traceSessionId: sc.traceSessionId,
+        scheduleId: sc.scheduleId,
+        sessionId: boundInput.sessionId,
+        title: sc.title,
+        traceSeed: sc.traceSeed,
       },
     });
-  };
-  const memory: MemoryInstrumentation | undefined =
-    runtime.memoryOperations === true
-      ? createMemoryInstrumentation({
-          resolveContext: () => {
-            const sessionContext = readSessionContext();
-            return {
-              hooks: bindHooks(sessionContext),
-              rootSessionId: sessionContext.rootSessionId,
-              traceSessionId: sessionContext.traceSessionId,
-            };
-          },
-          runInContext: runtime.runInContext,
-          sessionId: boundSession.sessionId,
-        })
-      : undefined;
-  const prepareExecution = (): SessionInstrumentation => {
-    const executionRuntime = captureExecutionRuntime();
-    return {
-      installAiSdkWarningLogger: ensureAiSdkWarningLogger,
-      runStep: async (input, execute) => {
-        const policyContext = readSessionContext();
-        const hooks = bindHooks(policyContext);
-        const settings = executionRuntime.otelSettings;
-        const decision = resolveInstrumentationTraceDecision(
-          settings,
-          boundSession.agentName,
-          policyContext.conversation,
-          policyContext.traceSeed,
-          readSessionTraceDecision(policyContext.context, boundSession.sessionId),
-        );
-        const tracer = executionRuntime.tracer;
-        const attributes: Record<string, string> = {
-          "eve.environment": input.environment,
-          "eve.session.id": input.session.sessionId,
-          "eve.version": input.eveVersion,
-        };
-        const functionId = settings?.functionId ?? boundSession.agentName;
-        if (functionId) attributes["ai.telemetry.functionId"] = functionId;
-        let turnSpan =
-          tracer !== undefined &&
-          !executionRuntime.ownsAgentSpans &&
-          decision?.action !== "drop" &&
-          input.hasInput
-            ? tracer.startSpan("ai.eve.turn", { attributes })
-            : undefined;
-        const spanContext = turnSpan?.spanContext();
-        const session =
-          spanContext === undefined
-            ? input.session
-            : ({
-                ...input.session,
-                state: {
-                  ...input.session.state,
-                  [TURN_TRACE_STATE_KEY]: {
-                    spanId: spanContext.spanId,
-                    traceFlags: spanContext.traceFlags,
-                    traceId: spanContext.traceId,
-                  },
-                },
-              } as typeof input.session);
-        let parentContext =
-          turnSpan === undefined ? undefined : trace.setSpan(otelContext.active(), turnSpan);
-        if (parentContext === undefined && tracer !== undefined) {
-          const stored = input.session.state?.[TURN_TRACE_STATE_KEY] as
-            | { readonly spanId: string; readonly traceFlags: number; readonly traceId: string }
-            | undefined;
-          if (stored !== undefined) {
-            parentContext = trace.setSpan(
-              otelContext.active(),
-              trace.wrapSpanContext({ ...stored, isRemote: true }),
-            );
-          }
-        }
 
-        const sessionContext = readSessionContext();
-        const runtimeContextSnapshot = snapshotInstrumentationRuntimeContext(
-          sessionContext.context,
-        );
-        const conversation = sessionContext.conversation;
-        const audience = conversation.audience;
-        const defaultContent = defaultContentCapture(
-          conversation,
-          sessionContext.forwardedTracePolicy?.ceiling,
-        );
-        const effectiveDecision =
-          decision === undefined
-            ? decision
-            : applyLiveDeliveryAudienceCeiling(
-                decision,
-                audience,
-                sessionContext.forwardedTracePolicy,
-                conversation.environment,
-              );
-        const capturesRuntimeContextInput =
-          effectiveDecision === undefined
-            ? defaultContent.recordInputs
-            : effectiveDecision.action === "record" && effectiveDecision.recordInputs;
-        const dropsTrace = decision?.action === "drop";
-        const content = {
-          recordInputs:
-            !dropsTrace &&
-            (effectiveDecision?.action === "record"
-              ? effectiveDecision.recordInputs
-              : defaultContent.recordInputs),
-          recordOutputs:
-            !dropsTrace &&
-            (effectiveDecision?.action === "record"
-              ? effectiveDecision.recordOutputs
-              : defaultContent.recordOutputs),
-        };
-        const aiSdkContent =
-          settings !== undefined && !executionRuntime.ownsAgentSpans
-            ? content
-            : aiSdkCapture(content, hooks);
-        const telemetry = (telemetryInput: {
-          readonly bridgeIntegration?: Telemetry;
-          readonly runtimeContext?: Readonly<Record<string, unknown>>;
-        }): TelemetryOptions | undefined => {
-          if (settings === undefined && telemetryInput.bridgeIntegration === undefined) {
-            return undefined;
-          }
-          const includeRuntimeContext: Record<string, true> = {};
-          for (const key of Object.keys(telemetryInput.runtimeContext ?? {})) {
-            includeRuntimeContext[key] = true;
-          }
-          const sanitizeEveOtelErrors =
-            settings !== undefined && !(content.recordInputs && content.recordOutputs);
-          const integrations = () =>
-            getRegisteredTelemetryIntegrations({
-              ...(executionRuntime.ownsAgentSpans
-                ? { excludeEveOtelIntegration: true }
-                : undefined),
-              sanitizeEveOtelErrors,
-            });
-          return {
-            functionId: settings?.functionId ?? boundSession.agentName,
-            includeRuntimeContext,
-            integrations:
-              telemetryInput.bridgeIntegration === undefined
-                ? sanitizeEveOtelErrors
-                  ? [...integrations()]
-                  : undefined
-                : [telemetryInput.bridgeIntegration, ...integrations()],
-            isEnabled: true,
-            recordInputs: aiSdkContent.recordInputs,
-            recordOutputs: aiSdkContent.recordOutputs,
-          };
-        };
-        const attemptSession = {
-          channelAudience: audience,
-          functionId: settings?.functionId ?? boundSession.agentName,
-          rootSessionId: sessionContext.rootSessionId,
-          sessionId: boundSession.sessionId,
-          traceSessionId: sessionContext.traceSessionId,
-        };
-        const run = () =>
-          execute({
-            gatewayTraceContextHeaders: createGatewayTraceContextHeaders,
-            createHandleEvent: (eventInput) =>
-              createInstrumentationHandleEvent({
-                ...eventInput,
-                ...attemptSession,
-                deliveryInput,
-                agentName: boundSession.agentName,
-                channelKind: conversation.channel.kind,
-                environment: conversation.environment,
-                hooks,
-                parentLineage: sessionContext.parentLineage,
-                parentTraceContext: sessionContext.parentTraceContext,
-                scheduleId: sessionContext.scheduleId,
-                title: sessionContext.title,
-              }),
-            prepareAttempt: (attemptInput) => {
-              const scope = attemptScopeOf(attemptSession, attemptInput);
-              const providerMetadata = new Map<string, Readonly<Record<string, unknown>>>();
-              const bridgeIntegration = createAiSdkHookBridge(
-                scope,
-                hooks,
-                runtime.runInContext,
-                attemptInput.runtimeContext,
-                attemptInput.isFrameworkTool,
-                (callId) => {
-                  const metadata = providerMetadata.get(callId);
-                  providerMetadata.delete(callId);
-                  return metadata;
-                },
-              );
-              return {
-                onLanguageModelCallEnd: (event) => {
-                  if (event.providerMetadata !== undefined) {
-                    providerMetadata.set(event.callId, event.providerMetadata);
-                  }
-                },
-                scope,
-                telemetry: telemetry({
-                  bridgeIntegration,
-                  runtimeContext: attemptInput.runtimeContext,
-                }),
-              };
-            },
-            preparePreamble: (preambleInput) => preparePreamble(preambleInput, sessionContext),
-            recordError: (error) => {
-              if (turnSpan !== undefined) recordErrorOnSpan(turnSpan, error);
-            },
-            resolveRuntimeContext: (runtimeContextInput) => {
-              return buildTelemetryRuntimeContext({
-                ...runtimeContextInput,
-                capturesContent: capturesRuntimeContextInput,
-                context: runtimeContextSnapshot,
-                providerResolvers: executionRuntime.runtimeContextResolvers,
-              });
-            },
-            session,
-            setTurnId: (turnId) => turnSpan?.setAttribute("eve.turn.id", turnId),
-            telemetry: () => telemetry({}),
-            traceContext:
-              spanContext === undefined || !isValidSpanContext(spanContext)
-                ? undefined
-                : {
-                    spanId: spanContext.spanId,
-                    traceFlags: spanContext.traceFlags,
-                    traceId: spanContext.traceId,
-                  },
-          });
-        try {
-          return await otelContext.with(
-            withCapture(parentContext ?? otelContext.active(), {
-              emit: true,
-              recordInputs: content.recordInputs,
-              recordOutputs: content.recordOutputs,
-            }),
-            run,
-          );
-        } finally {
-          turnSpan?.end();
-          turnSpan = undefined;
-        }
-      },
-    };
-  };
   return {
-    prepareDelivery: (delivery) => {
+    prepareDelivery(delivery) {
       deliveryInput = delivery;
     },
-    createHandleEvent: (input) => {
-      const sessionContext = readSessionContext();
+    flush: runtime.forceFlush,
+    memory:
+      runtime.memoryOperations === true
+        ? createMemoryInstrumentation({
+            resolveContext: () => {
+              const sc = readSessionContext();
+              return {
+                hooks: bindHooks(sc),
+                rootSessionId: sc.rootSessionId,
+                traceSessionId: sc.traceSessionId,
+              };
+            },
+            runInContext: runtime.runInContext,
+            sessionId: boundInput.sessionId,
+          })
+        : undefined,
+    preparePreamble: (input) => preparePreamble(input, readSessionContext()),
+    createHandleEvent(input) {
+      const sc = readSessionContext();
       return createInstrumentationHandleEvent({
-        agentName: boundSession.agentName,
-        channelAudience: sessionContext.conversation.audience,
-        channelKind: sessionContext.conversation.channel.kind,
-        environment: sessionContext.conversation.environment,
-        functionId: captureExecutionRuntime().otelSettings?.functionId ?? boundSession.agentName,
+        agentName: boundInput.agentName,
+        channelAudience: sc.conversation.audience,
+        channelKind: sc.conversation.channel.kind,
+        environment: sc.conversation.environment,
+        functionId: captureExec().otelSettings?.functionId ?? boundInput.agentName,
         handleEvent: input.handleEvent,
         deliveryInput,
-        hooks: bindHooks(sessionContext),
+        hooks: bindHooks(sc),
         relayed: input.relayed,
-        rootSessionId: sessionContext.rootSessionId,
-        traceSessionId: sessionContext.traceSessionId,
-        parentLineage: sessionContext.parentLineage,
-        parentTraceContext: sessionContext.parentTraceContext,
-        scheduleId: sessionContext.scheduleId,
-        sessionId: boundSession.sessionId,
-        title: sessionContext.title,
+        rootSessionId: sc.rootSessionId,
+        traceSessionId: sc.traceSessionId,
+        parentLineage: sc.parentLineage,
+        parentTraceContext: sc.parentTraceContext,
+        scheduleId: sc.scheduleId,
+        sessionId: boundInput.sessionId,
+        title: sc.title,
       });
     },
-    flush: runtime.forceFlush,
-    memory,
-    prepareExecution,
-    preparePreamble: (input) => preparePreamble(input, readSessionContext()),
+    prepareExecution(): SessionInstrumentation {
+      const exec = captureExec();
+      return {
+        installAiSdkWarningLogger: ensureAiSdkWarningLogger,
+        async runStep(input, execute) {
+          const policyCtx = readSessionContext();
+          const hooks = bindHooks(policyCtx);
+          const settings = exec.otelSettings;
+          const decision = resolveInstrumentationTraceDecision(
+            settings,
+            boundInput.agentName,
+            policyCtx.conversation,
+            policyCtx.traceSeed,
+            readSessionTraceDecision(policyCtx.context, boundInput.sessionId),
+          );
+          const functionId = settings?.functionId ?? boundInput.agentName;
+          let turnSpan =
+            exec.tracer !== undefined &&
+            !exec.ownsAgentSpans &&
+            decision?.action !== "drop" &&
+            input.hasInput
+              ? exec.tracer.startSpan("ai.eve.turn", {
+                  attributes: {
+                    "eve.environment": input.environment,
+                    "eve.session.id": input.session.sessionId,
+                    "eve.version": input.eveVersion,
+                    ...(functionId ? { "ai.telemetry.functionId": functionId } : undefined),
+                  },
+                })
+              : undefined;
+          const spanCtx = turnSpan?.spanContext();
+          const session =
+            spanCtx === undefined
+              ? input.session
+              : ({
+                  ...input.session,
+                  state: {
+                    ...input.session.state,
+                    [TURN_TRACE_STATE_KEY]: {
+                      spanId: spanCtx.spanId,
+                      traceFlags: spanCtx.traceFlags,
+                      traceId: spanCtx.traceId,
+                    },
+                  },
+                } as typeof input.session);
+          let parentCtx =
+            turnSpan === undefined ? undefined : trace.setSpan(otelContext.active(), turnSpan);
+          if (parentCtx === undefined && exec.tracer !== undefined) {
+            const stored = input.session.state?.[TURN_TRACE_STATE_KEY] as
+              | { readonly spanId: string; readonly traceFlags: number; readonly traceId: string }
+              | undefined;
+            if (stored !== undefined)
+              parentCtx = trace.setSpan(
+                otelContext.active(),
+                trace.wrapSpanContext({ ...stored, isRemote: true }),
+              );
+          }
+
+          const sc = readSessionContext();
+          const runtimeCtxSnapshot = snapshotInstrumentationRuntimeContext(sc.context);
+          const { conversation } = sc;
+          const defaultCap = defaultContentCapture(conversation, sc.forwardedTracePolicy?.ceiling);
+          const effective =
+            decision &&
+            applyLiveDeliveryAudienceCeiling(
+              decision,
+              conversation.audience,
+              sc.forwardedTracePolicy,
+              conversation.environment,
+            );
+          const drops = decision?.action === "drop";
+          const content = {
+            recordInputs:
+              !drops &&
+              (effective?.action === "record" ? effective.recordInputs : defaultCap.recordInputs),
+            recordOutputs:
+              !drops &&
+              (effective?.action === "record" ? effective.recordOutputs : defaultCap.recordOutputs),
+          };
+          const aiSdkContent =
+            settings !== undefined && !exec.ownsAgentSpans ? content : aiSdkCapture(content, hooks);
+
+          const telemetry = (tInput: {
+            readonly bridgeIntegration?: Telemetry;
+            readonly runtimeContext?: Readonly<Record<string, unknown>>;
+          }): TelemetryOptions | undefined => {
+            if (settings === undefined && tInput.bridgeIntegration === undefined) return undefined;
+            const includeRuntimeContext = Object.fromEntries(
+              Object.keys(tInput.runtimeContext ?? {}).map((k) => [k, true as const]),
+            );
+            const sanitizeEveOtelErrors =
+              settings !== undefined && !(content.recordInputs && content.recordOutputs);
+            const integrations = () =>
+              getRegisteredTelemetryIntegrations({
+                ...(exec.ownsAgentSpans && { excludeEveOtelIntegration: true }),
+                sanitizeEveOtelErrors,
+              });
+            return {
+              functionId,
+              includeRuntimeContext,
+              integrations:
+                tInput.bridgeIntegration === undefined
+                  ? sanitizeEveOtelErrors
+                    ? [...integrations()]
+                    : undefined
+                  : [tInput.bridgeIntegration, ...integrations()],
+              isEnabled: true,
+              recordInputs: aiSdkContent.recordInputs,
+              recordOutputs: aiSdkContent.recordOutputs,
+            };
+          };
+
+          const attemptSession = {
+            channelAudience: conversation.audience,
+            functionId,
+            rootSessionId: sc.rootSessionId,
+            sessionId: boundInput.sessionId,
+            traceSessionId: sc.traceSessionId,
+          };
+
+          try {
+            return await otelContext.with(
+              withCapture(parentCtx ?? otelContext.active(), { emit: true, ...content }),
+              () =>
+                execute({
+                  gatewayTraceContextHeaders: createGatewayTraceContextHeaders,
+                  createHandleEvent: (evInput) =>
+                    createInstrumentationHandleEvent({
+                      ...evInput,
+                      ...attemptSession,
+                      deliveryInput,
+                      agentName: boundInput.agentName,
+                      channelKind: conversation.channel.kind,
+                      environment: conversation.environment,
+                      hooks,
+                      parentLineage: sc.parentLineage,
+                      parentTraceContext: sc.parentTraceContext,
+                      scheduleId: sc.scheduleId,
+                      title: sc.title,
+                    }),
+                  prepareAttempt(attemptInput) {
+                    const scope = attemptScopeOf(attemptSession, attemptInput);
+                    const pm = new Map<string, Readonly<Record<string, unknown>>>();
+                    const bridgeIntegration = createAiSdkHookBridge(
+                      scope,
+                      hooks,
+                      runtime.runInContext,
+                      attemptInput.runtimeContext,
+                      attemptInput.isFrameworkTool,
+                      (callId) => {
+                        const m = pm.get(callId);
+                        pm.delete(callId);
+                        return m;
+                      },
+                    );
+                    return {
+                      onLanguageModelCallEnd: (ev) => {
+                        if (ev.providerMetadata !== undefined)
+                          pm.set(ev.callId, ev.providerMetadata);
+                      },
+                      scope,
+                      telemetry: telemetry({
+                        bridgeIntegration,
+                        runtimeContext: attemptInput.runtimeContext,
+                      }),
+                    };
+                  },
+                  preparePreamble: (pInput) => preparePreamble(pInput, sc),
+                  recordError: (err) => {
+                    if (turnSpan !== undefined) recordErrorOnSpan(turnSpan, err);
+                  },
+                  resolveRuntimeContext: (rcInput) =>
+                    buildTelemetryRuntimeContext({
+                      ...rcInput,
+                      capturesContent:
+                        effective === undefined
+                          ? defaultCap.recordInputs
+                          : effective.action === "record" && effective.recordInputs,
+                      context: runtimeCtxSnapshot,
+                      providerResolvers: exec.runtimeContextResolvers,
+                    }),
+                  session,
+                  setTurnId: (turnId) => turnSpan?.setAttribute("eve.turn.id", turnId),
+                  telemetry: () => telemetry({}),
+                  traceContext:
+                    spanCtx && isValidSpanContext(spanCtx)
+                      ? {
+                          spanId: spanCtx.spanId,
+                          traceFlags: spanCtx.traceFlags,
+                          traceId: spanCtx.traceId,
+                        }
+                      : undefined,
+                }),
+            );
+          } finally {
+            turnSpan?.end();
+            turnSpan = undefined;
+          }
+        },
+      };
+    },
   };
 }
 
-export function bindSessionInstrumentation(input: {
+export const bindSessionInstrumentation = (input: {
   readonly agentName: string;
   readonly ctx: ContextContainer;
   readonly rootSessionId: string;
   readonly sessionId: string;
-}): ExecutionInstrumentation | undefined {
-  const session: BoundInstrumentationSession = {
-    agentName: input.agentName,
-    rootSessionId: input.rootSessionId,
-    traceSessionId: resolveTraceRootSessionId(input.ctx, input.sessionId),
-    sessionId: input.sessionId,
-  };
-  return bindInstrumentationRuntime(getInstrumentationRuntime(), input.ctx, session);
-}
-
-function isValidSpanContext(spanContext: {
-  readonly spanId: string;
-  readonly traceId: string;
-}): boolean {
-  return (
-    /^[0-9a-f]{32}$/u.test(spanContext.traceId) &&
-    spanContext.traceId !== "00000000000000000000000000000000" &&
-    /^[0-9a-f]{16}$/u.test(spanContext.spanId) &&
-    spanContext.spanId !== "0000000000000000"
-  );
-}
+}): ExecutionInstrumentation | undefined =>
+  bindInstrumentationRuntime(getInstrumentationRuntime(), input.ctx, input);

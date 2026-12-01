@@ -1,28 +1,24 @@
+import { createInstrumentationDispatcher } from "#instrumentation/dispatch.js";
+import type * as memory from "#instrumentation/memory.js";
+import type { InstrumentationStateSlot } from "#instrumentation/state.js";
 import type { Cause } from "#protocol/session-events/envelope.js";
-import type { ModelOutcome } from "#protocol/session-events/families/model.js";
-import type { Capability } from "#protocol/session-events/families/call.js";
+import type { CallOutcome, Capability } from "#protocol/session-events/families/call.js";
 import type { DeliverySettledData } from "#protocol/session-events/families/delivery.js";
 import type {
   InteractionOption,
   InteractionOutcome,
   InteractionRequest,
 } from "#protocol/session-events/families/interaction.js";
+import type { ModelOutcome } from "#protocol/session-events/families/model.js";
 import type { ResponseValue } from "#protocol/session-events/families/response.js";
-import type { CallOutcome } from "#protocol/session-events/families/call.js";
-import type { SessionOutcome } from "#protocol/session-events/families/session.js";
+import type { SessionOutcome, TraceContext } from "#protocol/session-events/families/session.js";
 import type { TurnOutcome } from "#protocol/session-events/families/turn.js";
-import { createInstrumentationDispatcher } from "#instrumentation/dispatch.js";
-import type * as memory from "#instrumentation/memory.js";
-import type { InstrumentationStateSlot } from "#instrumentation/state.js";
-import type { TraceContext } from "#protocol/session-events/families/session.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { TraceContentCeiling } from "#shared/forwarded-trace-policy.js";
 import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
 import type { TraceCaptureContext, TraceCapturePolicy } from "#shared/trace-policy.js";
 
-/**
- * Identifies one attempt of a model run. Compaction can run outside a turn.
- */
+/** Identifies one attempt of a model run. Compaction can run outside a turn. */
 export interface InstrumentationScope {
   readonly traceSessionId?: string;
   readonly channelAudience?: ChannelAudience;
@@ -94,44 +90,37 @@ export type InstrumentationContentPart =
       readonly toolName: string;
     };
 
-export function sessionIdempotencyKey(sessionId: string): string {
-  return `session:${sessionId}`;
-}
-
-export function turnIdempotencyKey(sessionId: string, turnId: string): string {
-  return `turn:${sessionId}:${turnId}`;
-}
-
-export function attemptIdempotencyKey(scope: InstrumentationScope): string {
-  return `model-run:${scope.sessionId}:${scope.runId}:${scope.attempt}`;
-}
-
-export function modelCallIdempotencyKey(
+export const sessionIdempotencyKey = (sessionId: string): string => `session:${sessionId}`;
+export const turnIdempotencyKey = (sessionId: string, turnId: string): string =>
+  `turn:${sessionId}:${turnId}`;
+export const attemptIdempotencyKey = (scope: InstrumentationScope): string =>
+  `model-run:${scope.sessionId}:${scope.runId}:${scope.attempt}`;
+export const modelCallIdempotencyKey = (
   scope: InstrumentationScope,
   stepNumber: number,
   callIndex: number,
-): string {
-  return `model:${scope.sessionId}:${scope.runId}:${scope.attempt}:${String(stepNumber)}:${String(callIndex)}`;
-}
-
-export function toolCallIdempotencyKey(
+): string => `model:${scope.sessionId}:${scope.runId}:${scope.attempt}:${stepNumber}:${callIndex}`;
+export const toolCallIdempotencyKey = (
   scope: InstrumentationScope,
   callId: string,
   stepNumber: number,
-): string {
-  return `tool:${scope.sessionId}:${scope.runId}:${scope.attempt}:${callId}:${String(stepNumber)}`;
-}
-
-export function inputIdempotencyKey(
+): string => `tool:${scope.sessionId}:${scope.runId}:${scope.attempt}:${callId}:${stepNumber}`;
+export const inputIdempotencyKey = (
   sessionId: string,
   turnId: string | undefined,
   interactionId: string,
-): string {
-  return `input:${sessionId}:${turnId}:${interactionId}`;
-}
+): string => `input:${sessionId}:${turnId}:${interactionId}`;
+export const channelDeliveryIdempotencyKey = (sessionId: string, deliveryId: string): string =>
+  `channel-delivery:${sessionId}:${deliveryId}`;
+export const actionIdempotencyKey = (
+  sessionId: string,
+  turnId: string | undefined,
+  callId: string,
+): string => `action:${sessionId}:${turnId}:${callId}`;
 
-export function channelDeliveryIdempotencyKey(sessionId: string, deliveryId: string): string {
-  return `channel-delivery:${sessionId}:${deliveryId}`;
+interface ScopedEvent {
+  readonly idempotencyKey: string;
+  readonly scope: InstrumentationScope;
 }
 
 export interface InstrumentationChannelDeliveryRef {
@@ -151,7 +140,8 @@ export interface InstrumentationChannelDeliveryInput {
   readonly outputSchema?: unknown;
 }
 
-interface InstrumentationChannelDeliveryScope {
+export interface InstrumentationDeliveryConsumedEvent {
+  readonly type: "delivery.consumed";
   readonly traceSessionId?: string;
   readonly agentName?: string;
   readonly delivery?: InstrumentationChannelDeliveryRef;
@@ -162,10 +152,6 @@ interface InstrumentationChannelDeliveryScope {
   readonly sessionId: string;
   readonly traceSeed?: InstrumentationTraceSeed;
   readonly turnId?: string;
-}
-
-export interface InstrumentationDeliveryConsumedEvent extends InstrumentationChannelDeliveryScope {
-  readonly type: "delivery.consumed";
   readonly input?: InstrumentationChannelDeliveryInput;
 }
 
@@ -177,47 +163,37 @@ export interface InstrumentationDeliverySettledEvent extends DeliverySettledData
 
 /** What a person is asked for: an approval, a question, the budget prompt, or a sign-in. */
 export type InstrumentationInteractionKind = InteractionRequest["kind"];
-
 export type InstrumentationInteractionOption = InteractionOption;
-
 /** User-facing input request content. */
 export type InstrumentationInteractionRequest = Pick<
   InteractionRequest,
   "allowFreeform" | "display" | "options" | "prompt" | "title"
 >;
-
 /** What a person answered. */
 export type InstrumentationAnswer = ResponseValue;
-
 /** How the request settled, as its `interaction.settled` says. */
 export type InstrumentationInteractionOutcome = InteractionOutcome;
 
 /** A person was asked: the session's `interaction.opened`. */
-export interface InstrumentationInteractionOpenedEvent {
+export interface InstrumentationInteractionOpenedEvent extends ScopedEvent {
   readonly type: "interaction.opened";
   /**
    * The call the request is about: the call an approval gates, the call that asked, or the call
    * that needs a sign-in. Absent for a budget prompt or a sign-in the turn needs before it runs.
    */
-  readonly call?: {
-    readonly callId: string;
-    readonly name: string;
-  };
+  readonly call?: { readonly callId: string; readonly name: string };
   /** For a sign-in, the connection or tool that needs it. Never its URL, code, or credential. */
   readonly signIn?: { readonly name: string };
-  readonly idempotencyKey: string;
   readonly interactionId: string;
   readonly kind: InstrumentationInteractionKind;
   /** Content. Absent unless this provider's trace policy records this direction. */
   readonly request?: InstrumentationInteractionRequest;
-  readonly scope: InstrumentationScope;
 }
 
 /** The request settled: the session's `interaction.settled`. */
-export interface InstrumentationInteractionSettledEvent {
+export interface InstrumentationInteractionSettledEvent extends ScopedEvent {
   readonly type: "interaction.settled";
   readonly error?: unknown;
-  readonly idempotencyKey: string;
   readonly kind: InstrumentationInteractionKind;
   readonly interactionId: string;
   readonly outcome: InstrumentationInteractionOutcome;
@@ -233,23 +209,12 @@ export interface InstrumentationInteractionSettledEvent {
    * decided it. Its `id` is absent unless this provider's trace policy records both directions.
    */
   readonly responder?: InstrumentationPrincipalSummary;
-  readonly scope: InstrumentationScope;
 }
 
-export function actionIdempotencyKey(
-  sessionId: string,
-  turnId: string | undefined,
-  callId: string,
-): string {
-  return `action:${sessionId}:${turnId}:${callId}`;
-}
-
-export interface InstrumentationModelStartedEvent {
+export interface InstrumentationModelStartedEvent extends ScopedEvent {
   readonly type: "model.started";
-  readonly idempotencyKey: string;
   readonly operation: InstrumentationOperationRef;
   readonly runtimeContext?: Readonly<Record<string, unknown>>;
-  readonly scope: InstrumentationScope;
 }
 
 export interface InstrumentationSessionStartedEvent {
@@ -287,12 +252,10 @@ export const INSTRUMENTATION_PRINCIPAL_TYPES = [
 ] as const;
 
 export type InstrumentationPrincipalType = (typeof INSTRUMENTATION_PRINCIPAL_TYPES)[number];
-
-export function isInstrumentationPrincipalType(
+export const isInstrumentationPrincipalType = (
   value: unknown,
-): value is InstrumentationPrincipalType {
-  return INSTRUMENTATION_PRINCIPAL_TYPES.some((type) => type === value);
-}
+): value is InstrumentationPrincipalType =>
+  INSTRUMENTATION_PRINCIPAL_TYPES.some((type) => type === value);
 
 export interface InstrumentationPrincipalSummary {
   readonly id?: string;
@@ -354,10 +317,8 @@ export interface InstrumentationTurnSettledEvent {
   readonly turnId: string;
 }
 
-export interface InstrumentationModelRetriedEvent {
+export interface InstrumentationModelRetriedEvent extends ScopedEvent {
   readonly type: "model.retried";
-  readonly idempotencyKey: string;
-  readonly scope: InstrumentationScope;
   readonly error?: unknown;
 }
 
@@ -367,11 +328,9 @@ export interface InstrumentationModelRetriedEvent {
  */
 export type InstrumentationModelOutcome = ModelOutcome | "cancelled";
 
-export interface InstrumentationModelSettledEvent {
+export interface InstrumentationModelSettledEvent extends ScopedEvent {
   readonly type: "model.settled";
   readonly outcome: InstrumentationModelOutcome;
-  readonly idempotencyKey: string;
-  readonly scope: InstrumentationScope;
   readonly error?: unknown;
 }
 
@@ -379,17 +338,15 @@ export type InstrumentationModelTerminalEvent =
   | InstrumentationModelRetriedEvent
   | InstrumentationModelSettledEvent;
 
-export interface InstrumentationModelCallStartedEvent {
+export interface InstrumentationModelCallStartedEvent extends ScopedEvent {
   readonly type: "model.call.started";
-  readonly idempotencyKey: string;
   /** Content. Absent unless this provider's trace policy records this direction. */
   readonly input?: InstrumentationModelInput;
   readonly model: InstrumentationModelRef;
   readonly runtimeContext?: Readonly<Record<string, unknown>>;
-  readonly scope: InstrumentationScope;
 }
 
-export interface InstrumentationModelCallCompletedEvent {
+export interface InstrumentationModelCallCompletedEvent extends ScopedEvent {
   readonly type: "model.call.settled";
   readonly outcome: "completed";
   /**
@@ -402,20 +359,16 @@ export interface InstrumentationModelCallCompletedEvent {
   /** Content. Absent unless this provider's trace policy records this direction. */
   readonly content?: readonly InstrumentationContentPart[];
   readonly finishReason: string;
-  readonly idempotencyKey: string;
   readonly responseModelId?: string;
   readonly responseId?: string;
-  readonly scope: InstrumentationScope;
   readonly usage: InstrumentationUsage;
 }
 
-export interface InstrumentationModelCallFailedEvent {
+export interface InstrumentationModelCallFailedEvent extends ScopedEvent {
   readonly type: "model.call.settled";
   readonly outcome: "failed";
   /** Content. Absent unless this provider's trace policy records this direction. */
   readonly error?: unknown;
-  readonly idempotencyKey: string;
-  readonly scope: InstrumentationScope;
 }
 
 export type InstrumentationModelCallTerminalEvent =
@@ -426,7 +379,7 @@ export type InstrumentationModelCallTerminalEvent =
  * A call was requested: the session's `call.requested`, or a tool a channel runs directly (with
  * `invokeTool`), which no session stream records.
  */
-export interface InstrumentationCallRequestedEvent {
+export interface InstrumentationCallRequestedEvent extends ScopedEvent {
   /** Durable dispatch metadata, when this call is owned by eve's tool loop. */
   readonly capability: Capability;
   readonly frameworkTool: boolean;
@@ -438,10 +391,8 @@ export interface InstrumentationCallRequestedEvent {
    * Absent for a call the model made itself.
    */
   readonly ownerCallId?: string;
-  readonly idempotencyKey: string;
   /** Content. Absent unless this provider's trace policy records inputs. */
   readonly input: unknown;
-  readonly scope: InstrumentationScope;
   readonly toolName: string;
 }
 
@@ -449,7 +400,7 @@ export interface InstrumentationCallRequestedEvent {
 export type InstrumentationCallOutcome = CallOutcome;
 
 /** The call settled: the session's `call.settled`, or a direct call's end. */
-export interface InstrumentationCallSettledEvent {
+export interface InstrumentationCallSettledEvent extends ScopedEvent {
   readonly type: "call.settled";
   readonly outcome: InstrumentationCallOutcome;
   /** A completed call's output. Content: absent unless this provider records outputs. */
@@ -466,8 +417,6 @@ export interface InstrumentationCallSettledEvent {
   readonly taskId?: string;
   /** How long the tool's `execute` ran, in milliseconds, when the publisher measured it. */
   readonly durationMs?: number;
-  readonly idempotencyKey: string;
-  readonly scope: InstrumentationScope;
 }
 
 export interface InstrumentationHandlerContext {
@@ -496,10 +445,6 @@ export interface InstrumentationProviderDefinition {
   readonly shutdown?: () => void | PromiseLike<void>;
 }
 
-type InstrumentationProviderInput = Omit<InstrumentationProviderDefinition, "name"> & {
-  readonly name?: string;
-};
-
 export interface InstrumentationDispatchGroups {
   readonly serialBefore?: readonly InstrumentationProviderDefinition[];
   readonly parallel?: readonly InstrumentationProviderDefinition[];
@@ -507,7 +452,7 @@ export interface InstrumentationDispatchGroups {
 }
 
 export type InstrumentationHooksInput =
-  | readonly InstrumentationProviderInput[]
+  | readonly (Omit<InstrumentationProviderDefinition, "name"> & { readonly name?: string })[]
   | InstrumentationDispatchGroups;
 
 /** Events that pair a start with its terminal under one `idempotencyKey`. */
@@ -532,9 +477,8 @@ export type InstrumentationPointEvent =
   | InstrumentationTurnSettledEvent;
 
 type LifecycleEvent = InstrumentationCorrelatedEvent | InstrumentationPointEvent;
-/**
- * A lifecycle event instrumentation providers can handle, optionally narrowed to one event `type`.
- */
+
+/** A lifecycle event instrumentation providers can handle, optionally narrowed to one event `type`. */
 export type InstrumentationEvent<K extends LifecycleEvent["type"] = LifecycleEvent["type"]> =
   Extract<LifecycleEvent, { readonly type: K }>;
 
@@ -584,9 +528,7 @@ export interface CreateInstrumentationHooksOptions {
   readonly handlerTimeoutMs?: number;
 }
 
-export function createInstrumentationHooks(
+export const createInstrumentationHooks = (
   input: InstrumentationHooksInput,
   options: CreateInstrumentationHooksOptions = {},
-): InstrumentationHooks {
-  return createInstrumentationDispatcher(input, options);
-}
+): InstrumentationHooks => createInstrumentationDispatcher(input, options);

@@ -1,5 +1,4 @@
-import type { Attributes } from "./types.js";
-import type { ContentSerializer } from "./types.js";
+import type { Attributes, ContentSerializer } from "./types.js";
 
 /** MCP request details to record on the active span, such as the connection, method, session, and response status. */
 export interface McpUpdate {
@@ -29,35 +28,52 @@ export function mcpLifecycle(input: {
   readonly recordOutputs: boolean;
 }): McpLifecycle {
   return {
-    update(update) {
-      if (update.connectionName !== undefined && update.method !== undefined)
+    update(u) {
+      if (u.connectionName !== undefined && u.method !== undefined) {
+        const isTool = u.method === "tools/call";
         input.write({
-          "agent.connection.name": update.connectionName,
-          "mcp.method.name": update.method,
+          "agent.connection.name": u.connectionName,
+          "mcp.method.name": u.method,
           "network.protocol.name": "http",
           "network.transport": "tcp",
-          "mcp.protocol.version": update.protocolVersion,
-          "jsonrpc.request.id": update.requestId,
-          "gen_ai.operation.name": update.method === "tools/call" ? "execute_tool" : undefined,
-          "gen_ai.tool.name": update.method === "tools/call" ? update.toolName : undefined,
+          "mcp.protocol.version": u.protocolVersion,
+          "jsonrpc.request.id": u.requestId,
+          "gen_ai.operation.name": isTool ? "execute_tool" : undefined,
+          "gen_ai.tool.name": isTool ? u.toolName : undefined,
         });
-      if (update.sessionId !== undefined) input.write({ "mcp.session.id": update.sessionId });
-      if (update.statusCode !== undefined)
-        input.write({ "rpc.response.status_code": update.statusCode });
+      }
+      if (u.sessionId !== undefined) input.write({ "mcp.session.id": u.sessionId });
+      if (u.statusCode !== undefined) input.write({ "rpc.response.status_code": u.statusCode });
     },
-    error(error, type) {
+    error: (error, type) =>
       input.error(
         input.recordOutputs ? error : undefined,
         type ?? (error instanceof Error ? error.name : undefined),
-      );
-    },
-    arguments(value) {
+      ),
+    arguments: (value) => {
       if (input.recordInputs)
         input.write({ "gen_ai.tool.call.arguments": input.serializer.json(value) });
     },
-    result(value) {
+    result: (value) => {
       if (input.recordOutputs)
         input.write({ "gen_ai.tool.call.result": input.serializer.json(value) });
     },
   };
 }
+
+export interface MemoryToolStore {
+  readonly storeId: string;
+  readonly slot: string;
+}
+
+/** Names the memory store a tool call reads or writes, matching the memory operation spans. */
+export interface MemoryToolLifecycle {
+  store(input: MemoryToolStore): void;
+}
+
+export const memoryToolLifecycle = (
+  write: (attributes: Attributes) => void,
+): MemoryToolLifecycle => ({
+  store: ({ storeId, slot }) =>
+    write({ "gen_ai.memory.store.id": storeId, "agent.memory.slot": slot }),
+});

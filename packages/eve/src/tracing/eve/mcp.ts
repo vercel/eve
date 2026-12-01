@@ -5,7 +5,6 @@ import {
   type Context as OtelContext,
   type TextMapSetter,
 } from "#compiled/@opentelemetry/api/index.js";
-
 import {
   otelTelemetry,
   type CaptureDecision,
@@ -15,102 +14,136 @@ import {
   activeTraceOperation,
   contentAttribute,
   mcpLifecycle,
+  telemetryByteLength,
   truncateTelemetryText,
   type McpLifecycle,
-  type McpUpdate,
 } from "#compiled/@vercel/agent-runs/otel.js";
 import { eveOutputMapping } from "./profile.js";
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
-type Context = Pick<OtelContext, "getValue">;
-const MAX_MCP_TRACE_REQUEST_BYTES = 1024 * 1024;
-const MAX_MCP_TRACE_CONTEXT_BYTES = 8192;
-const utf8Encoder = new TextEncoder();
-const traceContextSetter: TextMapSetter<Record<string, string>> = {
+const MAX_REQUEST_BYTES = 1024 * 1024;
+const MAX_CONTEXT_BYTES = 8192;
+const setter: TextMapSetter<Record<string, string>> = {
   set(carrier, key, value) {
     carrier[key] = value;
   },
 };
+
+type Context = Pick<OtelContext, "getValue">;
+interface JsonRpcRequest extends Record<string, unknown> {
+  readonly method: string;
+  readonly params?: unknown;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const withinReqLimit = (v: string) =>
+  v.length <= MAX_REQUEST_BYTES && telemetryByteLength(v) <= MAX_REQUEST_BYTES;
+
+function withinCtxLimit(carrier: Readonly<Record<string, string>>): boolean {
+  let bytes = 0;
+  for (const [k, v] of Object.entries(carrier)) {
+    if (k.length + v.length > MAX_CONTEXT_BYTES) return false;
+    bytes += telemetryByteLength(k) + telemetryByteLength(v) + 2;
+    if (bytes > MAX_CONTEXT_BYTES) return false;
+  }
+  return bytes > 0;
+}
+
+function headerValue(headers: RequestInit["headers"], name: string): string | undefined {
+  if (headers === undefined) return undefined;
+  try {
+    return new Headers(headers).get(name) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const jsonRpcErrorCode = (error: unknown): string | undefined => {
+  if (!isObj(error)) return undefined;
+  const code = error["code"];
+  return typeof code === "number" || typeof code === "string" ? String(code) : undefined;
+};
+
+const errorTypeOf = (error: unknown, code: string | undefined): string | undefined =>
+  code ?? (error instanceof Error ? error.name || "Error" : undefined);
 
 export function createMcpTraceFetch(input: {
   readonly connectionName: string;
   readonly fetcher?: typeof fetch;
   readonly getActiveContext?: () => Context;
   readonly getProtocolVersion: () => string | undefined;
-  readonly injectContext?: McpTraceContextInjector;
+  readonly injectContext?: (ctx: Context, carrier: Record<string, string>) => void;
   readonly filterCarrier?: (carrier: Record<string, string>) => void;
 }): typeof fetch {
-  const fetcher = input.fetcher ?? ((request, init) => globalThis.fetch(request, init));
-  const getActiveContext = input.getActiveContext ?? (() => otelContext.active());
-  const injectContext = input.injectContext ?? injectOpenTelemetryTraceContext;
+  const fetcher = input.fetcher ?? ((req, init) => globalThis.fetch(req, init));
+  const getActive = input.getActiveContext ?? (() => otelContext.active());
+  const inject =
+    input.injectContext ??
+    ((ctx, carrier) => propagation.inject(ctx as OtelContext, carrier, setter));
 
   return async (request, init) => {
-    const message = readJsonRpcRequest(init?.body);
-    if (message === undefined) return await fetcher(request, init);
+    const body = init?.body;
+    let message: JsonRpcRequest | undefined;
+    if (typeof body === "string" && withinReqLimit(body)) {
+      try {
+        const parsed: unknown = JSON.parse(body);
+        if (isObj(parsed) && typeof parsed["method"] === "string")
+          message = parsed as JsonRpcRequest;
+      } catch {}
+    }
+    if (message === undefined) return fetcher(request, init);
 
-    const activeContext = getActiveContext();
-    const propagated = injectMcpTraceContext(
-      message,
-      activeContext,
-      injectContext,
-      input.filterCarrier,
-    );
-    const annotateRequest =
+    const active = getActive();
+    let propagated: JsonRpcRequest | undefined;
+    if (
+      withinReqLimit(JSON.stringify(message)) &&
+      (message.params === undefined || isObj(message.params))
+    ) {
+      const carrier: Record<string, string> = {};
+      inject(active, carrier);
+      if (withinCtxLimit(carrier)) {
+        input.filterCarrier?.(carrier);
+        const params = isObj(message.params) ? message.params : {};
+        const existingMeta = isObj(params["_meta"]) ? params["_meta"] : {};
+        propagated = { ...message, params: { ...params, _meta: { ...existingMeta, ...carrier } } };
+      }
+    }
+
+    const annotate =
       message.method === "tools/call" ||
       ((message.method === "tools/list" || message.method === "events/list") &&
-        activeTraceOperation(activeContext)?.type === "mcp");
-    if (annotateRequest) {
-      activeTraceOperation(activeContext)?.mcp?.update(
-        mcpRequestMetadata({
-          connectionName: input.connectionName,
-          message,
-          params: isObject(message.params) ? message.params : {},
-          protocolVersion:
-            headerValue(init?.headers, "mcp-protocol-version") ?? input.getProtocolVersion(),
-        }),
-      );
+        activeTraceOperation(active)?.type === "mcp");
+    if (annotate) {
+      const params = isObj(message.params) ? message.params : {};
+      const meta = params["_meta"];
+      const reqId = message.id;
+      activeTraceOperation(active)?.mcp?.update({
+        connectionName: input.connectionName,
+        method: message.method,
+        toolName: typeof params["name"] === "string" ? params["name"] : undefined,
+        protocolVersion:
+          headerValue(init?.headers, "mcp-protocol-version") ??
+          input.getProtocolVersion() ??
+          (isObj(meta) && typeof meta["io.modelcontextprotocol/protocolVersion"] === "string"
+            ? meta["io.modelcontextprotocol/protocolVersion"]
+            : undefined),
+        requestId:
+          typeof reqId === "number" || typeof reqId === "string" ? String(reqId) : undefined,
+      });
     }
 
     const response = await fetcher(
       request,
       propagated === undefined ? init : { ...init, body: JSON.stringify(propagated) },
     );
-    if (annotateRequest) {
+    if (annotate) {
       const sessionId = response.headers.get("mcp-session-id");
-      if (sessionId !== null) {
-        activeTraceOperation(activeContext)?.mcp?.update({
+      if (sessionId !== null)
+        activeTraceOperation(active)?.mcp?.update({
           sessionId: truncateTelemetryText(sessionId, 512),
         });
-      }
     }
     return response;
-  };
-}
-
-function injectMcpTraceContext(
-  message: JsonRpcRequest,
-  activeContext: Context,
-  injectContext: McpTraceContextInjector = injectOpenTelemetryTraceContext,
-  filterCarrier?: (carrier: Record<string, string>) => void,
-): JsonRpcRequest | undefined {
-  if (!withinTraceRequestLimit(JSON.stringify(message))) return undefined;
-
-  if (message.params !== undefined && !isObject(message.params)) return undefined;
-  const propagated: Record<string, string> = {};
-  injectContext(activeContext, propagated);
-  if (!withinTraceContextLimit(propagated)) return undefined;
-  filterCarrier?.(propagated);
-
-  const params = isObject(message.params) ? message.params : {};
-  const existingMeta = isObject(params["_meta"]) ? params["_meta"] : {};
-  return {
-    ...message,
-    params: {
-      ...params,
-      _meta: { ...existingMeta, ...propagated },
-    },
   };
 }
 
@@ -125,8 +158,11 @@ export const MCP_SERIALIZER: ContentSerializer = {
   toolResults: noContent,
 };
 
+const DEFAULT_CAPTURE: CaptureDecision = { emit: true, recordInputs: false, recordOutputs: false };
+
 export function createMcpTracing() {
   const telemetry = otelTelemetry({ tracerName: "eve.mcp", mapping: eveOutputMapping() });
+
   function start(input: {
     method: "tools/list" | "tools/call" | "events/list";
     connectionName: string;
@@ -160,24 +196,45 @@ export function createMcpTracing() {
     const semantic = mcpLifecycle({
       serializer: MCP_SERIALIZER,
       ...input.capture,
-      write(attributes) {
-        for (const [key, value] of Object.entries(attributes))
-          if (value !== undefined) span.setAttribute(key, value);
+      write(attrs) {
+        for (const [k, v] of Object.entries(attrs)) if (v !== undefined) span.setAttribute(k, v);
       },
       error: span.fail,
     });
     return {
       ...semantic,
       end: span.end,
-      run<T>(execute: () => T): T {
-        return telemetry.run(
+      run: <T>(execute: () => T): T =>
+        telemetry.run(
           { type: "mcp", reference: span.reference, capture: input.capture, mcp: semantic },
           execute,
           input.executionContext,
-        );
-      },
+        ),
     };
   }
+
+  function runCall<T>(
+    input: { readonly arguments: unknown; readonly execute: () => Promise<T> },
+    fallbackSpan: McpLifecycle | undefined,
+  ): Promise<T> {
+    fallbackSpan?.arguments(input.arguments);
+    return input.execute().then(
+      (result) => {
+        if (isObj(result) && result["isError"] === true)
+          activeTraceOperation()?.mcp?.error(undefined, "tool_error");
+        fallbackSpan?.result(result);
+        return result;
+      },
+      (error: unknown) => {
+        const code = jsonRpcErrorCode(error);
+        if (code !== undefined) activeTraceOperation()?.mcp?.update({ statusCode: code });
+        if (fallbackSpan !== undefined)
+          activeTraceOperation()?.mcp?.error(error, errorTypeOf(error, code));
+        throw error;
+      },
+    );
+  }
+
   return {
     async list<T>(input: {
       readonly method?: "tools/list" | "events/list";
@@ -185,17 +242,12 @@ export function createMcpTracing() {
       readonly execute: () => Promise<T>;
       readonly protocolVersion?: string;
     }): Promise<T> {
-      const parent = otelContext.active();
       const span = start({
         method: input.method ?? "tools/list",
         connectionName: input.connectionName,
         protocolVersion: input.protocolVersion,
-        executionContext: parent,
-        capture: activeTraceOperation()?.capture ?? {
-          emit: true,
-          recordInputs: false,
-          recordOutputs: false,
-        },
+        executionContext: otelContext.active(),
+        capture: activeTraceOperation()?.capture ?? DEFAULT_CAPTURE,
       });
       try {
         return await span.run(async () => {
@@ -203,10 +255,8 @@ export function createMcpTracing() {
             return await input.execute();
           } catch (error) {
             const code = jsonRpcErrorCode(error);
-            if (code !== undefined) {
-              span.update({ statusCode: code });
-            }
-            span.error(error, errorType(error, code));
+            if (code !== undefined) span.update({ statusCode: code });
+            span.error(error, errorTypeOf(error, code));
             throw error;
           }
         });
@@ -221,155 +271,24 @@ export function createMcpTracing() {
       readonly protocolVersion?: string;
       readonly toolName: string;
     }): Promise<T> {
-      const parent = otelContext.active();
       const existing = activeTraceOperation();
       if (existing?.type === "tool" && existing.mcp !== undefined) {
         existing.mcp.update({ ...input, method: "tools/call" });
-        return await runMcpToolCall(input, undefined);
+        return runCall(input, undefined);
       }
-
       const span = start({
         method: "tools/call",
         connectionName: input.connectionName,
         toolName: truncateTelemetryText(input.toolName, 128),
         protocolVersion: input.protocolVersion,
-        executionContext: parent,
-        capture: existing?.capture ?? { emit: true, recordInputs: false, recordOutputs: false },
+        executionContext: otelContext.active(),
+        capture: existing?.capture ?? DEFAULT_CAPTURE,
       });
       try {
-        return await span.run(() => runMcpToolCall(input, span));
+        return await span.run(() => runCall(input, span));
       } finally {
         span.end();
       }
     },
   };
-}
-
-function runMcpToolCall<T>(
-  input: {
-    readonly arguments: unknown;
-    readonly execute: () => Promise<T>;
-  },
-  fallbackSpan: McpLifecycle | undefined,
-): Promise<T> {
-  if (fallbackSpan !== undefined) {
-    fallbackSpan.arguments(input.arguments);
-  }
-
-  return input
-    .execute()
-    .then((result) => {
-      if (isToolErrorResult(result)) {
-        activeTraceOperation()?.mcp?.error(undefined, "tool_error");
-      }
-      if (fallbackSpan !== undefined) {
-        fallbackSpan.result(result);
-      }
-      return result;
-    })
-    .catch((error: unknown) => {
-      const code = jsonRpcErrorCode(error);
-      if (code !== undefined) {
-        activeTraceOperation()?.mcp?.update({ statusCode: code });
-      }
-      if (fallbackSpan !== undefined) {
-        activeTraceOperation()?.mcp?.error(error, errorType(error, code));
-      }
-      throw error;
-    });
-}
-
-function mcpRequestMetadata(input: {
-  readonly connectionName: string;
-  readonly message?: JsonRpcRequest;
-  readonly method?: string;
-  readonly params?: Record<string, unknown>;
-  readonly protocolVersion?: string;
-  readonly toolName?: string;
-}): McpUpdate {
-  const method = input.method ?? input.message?.method;
-  const params = input.params ?? (isObject(input.message?.params) ? input.message.params : {});
-  const toolName =
-    input.toolName ?? (typeof params["name"] === "string" ? params["name"] : undefined);
-  const requestId = input.message?.id;
-  const meta = params["_meta"];
-  const protocolVersion =
-    input.protocolVersion ??
-    (isObject(meta) && typeof meta["io.modelcontextprotocol/protocolVersion"] === "string"
-      ? meta["io.modelcontextprotocol/protocolVersion"]
-      : undefined);
-  return {
-    connectionName: input.connectionName,
-    method: method ?? "unknown",
-    toolName,
-    protocolVersion,
-    requestId:
-      typeof requestId === "number" || typeof requestId === "string"
-        ? String(requestId)
-        : undefined,
-  };
-}
-
-interface JsonRpcRequest extends Record<string, unknown> {
-  readonly method: string;
-  readonly params?: unknown;
-}
-
-type McpTraceContextInjector = (context: Context, carrier: Record<string, string>) => void;
-
-function injectOpenTelemetryTraceContext(context: Context, carrier: Record<string, string>): void {
-  propagation.inject(context as OtelContext, carrier, traceContextSetter);
-}
-
-function readJsonRpcRequest(body: RequestInit["body"]): JsonRpcRequest | undefined {
-  if (typeof body !== "string" || !withinTraceRequestLimit(body)) return undefined;
-  try {
-    const value: unknown = JSON.parse(body);
-    return isObject(value) && typeof value["method"] === "string"
-      ? (value as JsonRpcRequest)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function withinTraceRequestLimit(value: string): boolean {
-  return (
-    value.length <= MAX_MCP_TRACE_REQUEST_BYTES &&
-    utf8Encoder.encode(value).byteLength <= MAX_MCP_TRACE_REQUEST_BYTES
-  );
-}
-
-function withinTraceContextLimit(carrier: Readonly<Record<string, string>>): boolean {
-  let bytes = 0;
-  for (const [key, value] of Object.entries(carrier)) {
-    if (key.length + value.length > MAX_MCP_TRACE_CONTEXT_BYTES) return false;
-    bytes += utf8Encoder.encode(key).byteLength + utf8Encoder.encode(value).byteLength + 2;
-    if (bytes > MAX_MCP_TRACE_CONTEXT_BYTES) return false;
-  }
-  return bytes > 0;
-}
-
-function headerValue(headers: RequestInit["headers"], name: string): string | undefined {
-  if (headers === undefined) return undefined;
-  try {
-    return new Headers(headers).get(name) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function isToolErrorResult(value: unknown): boolean {
-  return isObject(value) && value["isError"] === true;
-}
-
-function jsonRpcErrorCode(error: unknown): string | undefined {
-  if (!isObject(error)) return undefined;
-  const code = error["code"];
-  return typeof code === "number" || typeof code === "string" ? String(code) : undefined;
-}
-
-function errorType(error: unknown, code: string | undefined): string | undefined {
-  if (code !== undefined) return code;
-  return error instanceof Error ? error.name || "Error" : undefined;
 }

@@ -1,7 +1,6 @@
-import { formatTraceparent } from "#protocol/traceparent.js";
 import {
-  context,
   ROOT_CONTEXT,
+  context,
   trace,
   type Context,
   type SpanContext,
@@ -14,10 +13,11 @@ import {
 } from "#compiled/@vercel/agent-runs/otel.js";
 import { contextStorage, type AlsContext } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
+import { sessionAgent } from "#definitions/agent.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { sessionAgent } from "#definitions/agent.js";
+import { formatTraceparent } from "#protocol/traceparent.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";
 import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-store.js";
 import { markAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
@@ -25,6 +25,33 @@ import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
 import { eveOutputMapping } from "#tracing/eve/profile.js";
 
 const log = createLogger("connection.events");
+const SAFE_ERROR_NAMES = new Set([
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "AbortError",
+  "TimeoutError",
+  "MCPClientError",
+]);
+const SAFE_ERROR_CODES = new Set([
+  "invalid_delivery",
+  "verification_unavailable",
+  "configuration_error",
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+]);
+const SUBSCRIPTION_STATUSES = new Set([
+  "pending",
+  "active",
+  "needs_auth",
+  "stopped",
+  "expired",
+  "failed",
+]);
 
 export function connectionEventTraceContext(value: unknown): SpanContext | undefined {
   if (typeof value !== "object" || value === null) return undefined;
@@ -35,8 +62,8 @@ export function connectionEventTraceContext(value: unknown): SpanContext | undef
     (traceFlags !== 0 && traceFlags !== 1)
   )
     return undefined;
-  const reference = { traceId, spanId, traceFlags };
-  return formatTraceparent(reference) === undefined ? undefined : reference;
+  const ref = { traceId, spanId, traceFlags };
+  return formatTraceparent(ref) === undefined ? undefined : ref;
 }
 
 export function connectionEventAttributes(input: {
@@ -46,54 +73,31 @@ export function connectionEventAttributes(input: {
   deliveryId?: string;
   bindingId?: string;
 }): Record<string, string> {
-  const attributes: Record<string, string> = {};
-  for (const [key, value] of Object.entries({
+  const attrs: Record<string, string> = {};
+  for (const [k, v] of Object.entries({
     "agent.connection.name": input.connectionName,
     "agent.run.id": input.sessionId,
     "connect.subscription.id": input.subscriptionId,
     "connect.delivery.id": input.deliveryId,
     "eve.connection.event.binding.id": input.bindingId,
   }))
-    if (value !== undefined) attributes[key] = truncateTelemetryText(value, 256);
-  return attributes;
+    if (v !== undefined) attrs[k] = truncateTelemetryText(v, 256);
+  return attrs;
 }
 
 export function connectionEventError(error: unknown): Error {
   const summary = new Error("Connection event operation failed");
-  if (
-    error instanceof Error &&
-    [
-      "Error",
-      "TypeError",
-      "RangeError",
-      "SyntaxError",
-      "AbortError",
-      "TimeoutError",
-      "MCPClientError",
-    ].includes(error.name)
-  )
-    summary.name = error.name;
+  if (error instanceof Error && SAFE_ERROR_NAMES.has(error.name)) summary.name = error.name;
   if (typeof error !== "object" || error === null) return summary;
-  const candidate = error as { code?: unknown; status?: unknown; statusCode?: unknown };
-  const code = candidate.code;
-  const status = candidate.statusCode ?? candidate.status;
+  const c = error as { code?: unknown; status?: unknown; statusCode?: unknown };
   const safeCode =
-    typeof code === "number" && Number.isFinite(code)
-      ? code
-      : typeof code === "string" &&
-          [
-            "invalid_delivery",
-            "verification_unavailable",
-            "configuration_error",
-            "ETIMEDOUT",
-            "ECONNRESET",
-            "ECONNREFUSED",
-            "ENOTFOUND",
-            "EAI_AGAIN",
-          ].includes(code)
-        ? code
+    typeof c.code === "number" && Number.isFinite(c.code)
+      ? c.code
+      : typeof c.code === "string" && SAFE_ERROR_CODES.has(c.code)
+        ? c.code
         : undefined;
   if (safeCode !== undefined) Object.assign(summary, { code: safeCode });
+  const status = c.statusCode ?? c.status;
   if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599)
     Object.assign(summary, { statusCode: status });
   return summary;
@@ -164,20 +168,17 @@ export async function withConnectionEventSpan<T>(
         host,
       );
       if (
-        ["subscribe", "get", "unsubscribe"].includes(input.operation) &&
+        (input.operation === "subscribe" ||
+          input.operation === "get" ||
+          input.operation === "unsubscribe") &&
         typeof result === "object" &&
         result !== null
       ) {
-        const subscription = result as { id?: unknown; status?: unknown };
-        if (typeof subscription.id === "string")
-          span.setAttribute("connect.subscription.id", truncateTelemetryText(subscription.id, 256));
-        if (
-          typeof subscription.status === "string" &&
-          ["pending", "active", "needs_auth", "stopped", "expired", "failed"].includes(
-            subscription.status,
-          )
-        )
-          span.setAttribute("connect.subscription.status", subscription.status);
+        const sub = result as { id?: unknown; status?: unknown };
+        if (typeof sub.id === "string")
+          span.setAttribute("connect.subscription.id", truncateTelemetryText(sub.id, 256));
+        if (typeof sub.status === "string" && SUBSCRIPTION_STATUSES.has(sub.status))
+          span.setAttribute("connect.subscription.status", sub.status);
       }
       span.setAttribute("eve.connection.event.outcome", "completed");
       span.setStatus("OK");
@@ -212,19 +213,17 @@ export function sideSpanHost(
       agentName: sessionAgent(ctx).name ?? "eve",
     });
   const active = activeTraceOperation();
-  const reference = requestTraceContext ?? active?.reference ?? saved?.context;
+  const ref = requestTraceContext ?? active?.reference ?? saved?.context;
   if (
     decision.action === "drop" ||
     active?.capture.emit === false ||
     (session.traceSeed !== undefined && (session.traceSeed.traceFlags & 1) === 0) ||
     (saved !== undefined && (saved.context.traceFlags & 1) === 0) ||
-    (reference !== undefined && (reference.traceFlags & 1) === 0)
+    (ref !== undefined && (ref.traceFlags & 1) === 0)
   )
     return undefined;
   const parent =
-    reference === undefined
-      ? context.active()
-      : trace.setSpan(ROOT_CONTEXT, trace.wrapSpanContext(reference));
+    ref === undefined ? context.active() : trace.setSpan(ROOT_CONTEXT, trace.wrapSpanContext(ref));
   return markAgentTraceContext(
     withErrorContent(withChannelAudience(parent, session.audience), false),
   );
