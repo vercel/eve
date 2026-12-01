@@ -1,15 +1,19 @@
 import { z } from "#compiled/zod/index.js";
-import { withPhase, type ChannelSetupLog } from "#setup/cli/index.js";
+import { withPhase } from "#setup/cli/index.js";
+import type { ConnectConnectorRef } from "#setup/connect-provisioning.js";
+
 import {
-  parseCreatedConnector,
-  provisionConnectConnector,
-  type ConnectConnectorRef,
-  type ConnectProvisioningDeps,
-} from "#setup/connect-provisioning.js";
-import type { VercelProjectReference } from "#setup/project-resolution.js";
+  provisionChannelConnector,
+  type ChannelConnectorInput,
+  type ChannelConnectorSpec,
+} from "../shared/connect.js";
 
 interface GitHubConnectorRef extends ConnectConnectorRef {
   appSlug: string;
+}
+
+export interface GitHubConnectorInput extends ChannelConnectorInput {
+  events: readonly string[];
 }
 
 const GitHubDetailsSchema = z.object({
@@ -19,31 +23,19 @@ const GitHubDetailsSchema = z.object({
   uid: z.string().min(1),
 });
 
-export function parseCreatedGitHubConnector(stdout: string): ConnectConnectorRef | undefined {
-  return parseCreatedConnector(stdout, { requireAppSubject: true });
-}
-
-export async function provisionGitHubConnector(input: {
-  events: readonly string[];
-  log: ChannelSetupLog;
-  project: VercelProjectReference;
-  projectRoot: string;
-  slug: string;
-  signal?: AbortSignal;
-  deps?: ConnectProvisioningDeps;
-}): Promise<GitHubConnectorRef> {
+export async function provisionGitHubConnector(
+  input: GitHubConnectorInput,
+): Promise<GitHubConnectorRef> {
   let appSlug = "";
-  const { connector } = await provisionConnectConnector({
-    ...input,
+  const spec: ChannelConnectorSpec<GitHubConnectorInput> = {
     label: "GitHub",
     service: "github",
-    name: input.slug,
     triggerPath: "/eve/v1/github",
     triggerEvents: input.events,
     requireAppSubject: true,
     createPhase: "Creating GitHub connector...",
     attachPhase: "Connecting GitHub webhooks...",
-    afterCreate: async ({ connector: created, onOutput, deps }) => {
+    afterCreate: async (_input, { connector: created, onOutput, deps }) => {
       const details = await withPhase(input.log, "Reading GitHub App details...", () =>
         deps.runVercelCaptureStdout(
           [
@@ -70,6 +62,7 @@ export async function provisionGitHubConnector(input: {
       }
       appSlug = parsed.data.data.appSlug;
     },
-  });
+  };
+  const connector = await provisionChannelConnector(spec, input);
   return { ...connector, appSlug };
 }

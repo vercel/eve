@@ -10,14 +10,7 @@ import {
 } from "#setup/scaffold/create/web-template.js";
 import { resolveWebPackageVersions } from "#setup/scaffold/update/web-options.js";
 
-async function readOptional(path: string): Promise<string | undefined> {
-  try {
-    return await readFile(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-}
+import { readEnvFile } from "../shared/recipe.js";
 
 export async function prepareWebAuthScaffold(input: {
   environmentRoot: string;
@@ -47,7 +40,7 @@ export async function prepareWebAuthScaffold(input: {
     { path: channelPath, source: channel, previous: WEB_CHANNEL_TEMPLATES.default },
   ];
   for (const file of writes) {
-    const current = await readOptional(file.path);
+    const current = await readEnvFile(file.path);
     if (
       !input.force &&
       current !== undefined &&

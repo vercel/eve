@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ChannelSetupLog } from "#setup/cli/index.js";
-import { parseCreatedTeamsConnector, provisionTeamsConnector } from "./connect.js";
+import { provisionTeamsConnector } from "./connect.js";
 
 function log(): ChannelSetupLog {
   return {
@@ -15,11 +15,23 @@ function log(): ChannelSetupLog {
 }
 
 describe("Microsoft Teams Connect provisioning", () => {
-  it("parses a connector created by the Vercel CLI", () => {
-    expect(
-      parseCreatedTeamsConnector(JSON.stringify({ id: "scl_teams", uid: "microsoft-teams/agent" })),
-    ).toEqual({ id: "scl_teams", uid: "microsoft-teams/agent" });
-    expect(parseCreatedTeamsConnector("invalid")).toBeUndefined();
+  it("rejects invalid connector output from Vercel", async () => {
+    const runVercelCaptureStdout = vi.fn(async () => ({
+      ok: true as const,
+      stdout: "invalid",
+      stderr: "",
+    }));
+
+    await expect(
+      provisionTeamsConnector({
+        name: "Agent",
+        slug: "Agent",
+        log: log(),
+        project: { orgId: "team_123", projectId: "prj_123" },
+        projectRoot: "/project",
+        deps: { runVercel: vi.fn(), runVercelCaptureStdout },
+      }),
+    ).rejects.toThrow("Vercel returned an invalid Microsoft Teams connector.");
   });
 
   it("delegates app creation to Connect and registers the trigger destination", async () => {
@@ -33,6 +45,7 @@ describe("Microsoft Teams Connect provisioning", () => {
     await expect(
       provisionTeamsConnector({
         name: "Agent",
+        slug: "Agent",
         log: log(),
         project: { orgId: "team_123", projectId: "prj_123" },
         projectRoot: "/project",
@@ -85,6 +98,7 @@ describe("Microsoft Teams Connect provisioning", () => {
     await expect(
       provisionTeamsConnector({
         name: "Agent",
+        slug: "Agent",
         log: log(),
         project: { orgId: "team_123", projectId: "prj_123" },
         projectRoot: "/project",

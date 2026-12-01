@@ -1,9 +1,9 @@
 import { DISCORD_SETUP } from "./discord/setup.js";
-import { FILE_MEMORY_SETUP } from "./file-memory/setup.js";
+import { FILE_MEMORY_SETUP } from "./file-memory/vercel.js";
 import { GITHUB_SETUP } from "./github/setup.js";
 import { LINEAR_SETUP } from "./linear/setup.js";
 import { LINQ_SETUP } from "./linq/setup.js";
-import { PHOTON_SETUP } from "./photon/setup.js";
+import { PHOTON_SETUP } from "./photon/setup-flow.js";
 import {
   SELF_MODIFICATION_PRODUCTION_SETUP,
   SELF_MODIFICATION_SETUP,

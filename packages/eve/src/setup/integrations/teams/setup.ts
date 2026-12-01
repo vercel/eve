@@ -50,6 +50,7 @@ export async function applyTeamsSetup(
 ) {
   const connector = await deps.provisionConnector({
     ...plan,
+    slug: plan.name,
     log: context.presenter.log,
     projectRoot: context.projectRoot,
     signal: context.signal,

@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 
 import type { ChannelSetupLog } from "#setup/cli/index.js";
-import { parseCreatedPhotonConnector, provisionPhotonConnector } from "./connect.js";
+import { provisionPhotonConnector } from "./setup-flow.js";
 
 function log(): ChannelSetupLog {
   return {
@@ -15,16 +15,25 @@ function log(): ChannelSetupLog {
 }
 
 describe("Photon Connect provisioning", () => {
-  test("parses an app-scoped connector", () => {
-    expect(
-      parseCreatedPhotonConnector(
-        JSON.stringify({
-          id: "scl_photon",
-          uid: "photon/imessage0",
-          supportedSubjectTypes: ["app"],
+  test("rejects an empty identifier or a connector that is not app-scoped", async () => {
+    for (const stdout of [
+      JSON.stringify({ id: "", uid: "photon/imessage0", supportedSubjectTypes: ["app"] }),
+      JSON.stringify({ id: "scl_photon", uid: "photon/imessage0", supportedSubjectTypes: [] }),
+    ]) {
+      await expect(
+        provisionPhotonConnector({
+          credentials: { projectId: "project-id", projectSecret: "project-secret" },
+          log: log(),
+          project: { orgId: "team_123", projectId: "prj_123" },
+          projectRoot: "/tmp/imessage0",
+          slug: "imessage0",
+          deps: {
+            runVercel: vi.fn(),
+            runVercelCaptureStdout: vi.fn(async () => ({ ok: true as const, stdout, stderr: "" })),
+          },
         }),
-      ),
-    ).toEqual({ id: "scl_photon", uid: "photon/imessage0" });
+      ).rejects.toThrow("Vercel returned an invalid Photon connector after creation.");
+    }
   });
 
   test("includes Vercel stderr when connector creation fails", async () => {
@@ -127,18 +136,6 @@ describe("Photon Connect provisioning", () => {
       ],
       expect.objectContaining({ cwd: "/tmp/imessage0", nonInteractive: true }),
     );
-  });
-
-  test("rejects empty connector identifiers", () => {
-    expect(
-      parseCreatedPhotonConnector(
-        JSON.stringify({
-          id: "",
-          uid: "photon/imessage0",
-          supportedSubjectTypes: ["app"],
-        }),
-      ),
-    ).toBeUndefined();
   });
 
   test("fails closed when the default trigger destination cannot be removed", async () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ChannelSetupLog } from "#setup/cli/index.js";
-import { parseCreatedDiscordConnector, provisionDiscordConnector } from "./connect.js";
+import { provisionDiscordConnector } from "./setup.js";
 
 function log(): ChannelSetupLog {
   return {
@@ -15,16 +15,23 @@ function log(): ChannelSetupLog {
 }
 
 describe("Discord Connect provisioning", () => {
-  it("parses an app-scoped Discord connector", () => {
-    expect(
-      parseCreatedDiscordConnector(
-        JSON.stringify({
-          id: "scl_discord",
-          uid: "discord/agent",
-          supportedSubjectTypes: ["app"],
-        }),
-      ),
-    ).toEqual({ id: "scl_discord", uid: "discord/agent" });
+  it("rejects a connector that is not app-scoped", async () => {
+    const runVercelCaptureStdout = vi.fn(async () => ({
+      ok: true as const,
+      stdout: JSON.stringify({ id: "scl_discord", uid: "discord/agent" }),
+      stderr: "",
+    }));
+
+    await expect(
+      provisionDiscordConnector({
+        botToken: "bot-token",
+        log: log(),
+        project: { orgId: "team_123", projectId: "prj_123" },
+        projectRoot: "/project",
+        slug: "agent",
+        deps: { runVercel: vi.fn(), runVercelCaptureStdout },
+      }),
+    ).rejects.toThrow("Vercel returned an invalid Discord connector.");
   });
 
   it("creates the connector with stdin credentials and replaces its trigger", async () => {

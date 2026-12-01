@@ -1,6 +1,4 @@
-import { readFile } from "node:fs/promises";
-
-import { isErrnoCode, isObject } from "#shared/guards.js";
+import { isObject } from "#shared/guards.js";
 import { DEFAULT_CONNECT_PACKAGE_VERSION } from "#setup/scaffold/version-tokens.js";
 import {
   formatEveDependencySpecifier,
@@ -85,13 +83,4 @@ export function withDiscordDaemon(vercelJson: string | undefined): string | unde
       : DEFAULT_REGION;
   const daemon = discordDaemon(region);
   return `${JSON.stringify({ ...config, daemons: { ...daemons, [DISCORD_DAEMON_NAME]: daemon } }, null, 2)}\n`;
-}
-
-export async function readTextFile(path: string): Promise<string | undefined> {
-  try {
-    return await readFile(path, "utf8");
-  } catch (error) {
-    if (isErrnoCode(error, "ENOENT")) return undefined;
-    throw error;
-  }
 }

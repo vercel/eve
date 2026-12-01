@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ChannelSetupLog } from "#setup/cli/index.js";
-import { parseCreatedTelegramConnector, provisionTelegramConnector } from "./connect.js";
+import { provisionTelegramConnector } from "./setup.js";
 
 function log(): ChannelSetupLog {
   return {
@@ -17,11 +17,23 @@ function log(): ChannelSetupLog {
 const createdConnector = { id: "scl_telegram", uid: "telegram/agent" };
 
 describe("Telegram Connect provisioning", () => {
-  it("parses the created connector", () => {
-    expect(parseCreatedTelegramConnector(JSON.stringify(createdConnector))).toEqual(
-      createdConnector,
-    );
-    expect(parseCreatedTelegramConnector("not json")).toBeUndefined();
+  it("explains invalid connector output from Vercel", async () => {
+    const runVercelCaptureStdout = vi.fn(async () => ({
+      ok: true as const,
+      stdout: "not json",
+      stderr: "",
+    }));
+
+    await expect(
+      provisionTelegramConnector({
+        botToken: "123456:secret-token",
+        log: log(),
+        project: { orgId: "team_123", projectId: "prj_123" },
+        projectRoot: "/project",
+        slug: "agent",
+        deps: { runVercel: vi.fn(), runVercelCaptureStdout },
+      }),
+    ).rejects.toThrow("Vercel returned an invalid Telegram connector.");
   });
 
   it("creates an API-key connector with triggers without exposing the token in argv", async () => {

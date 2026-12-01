@@ -5,8 +5,12 @@ import { headlessAsker } from "#setup/ask.js";
 
 import { integrationSetupEnvironment } from "../shared/environment.js";
 import { createSetupContexts } from "../shared/ui.js";
-import { applyFileMemorySetup, type FileMemorySetupDeps, prepareFileMemorySetup } from "./setup.js";
-import type { FileMemoryBlobPlan } from "./vercel.js";
+import {
+  applyFileMemorySetup,
+  type FileMemoryBlobPlan,
+  type FileMemorySetupDeps,
+  prepareFileMemorySetup,
+} from "./vercel.js";
 
 const plan: FileMemoryBlobPlan = {
   action: "create",

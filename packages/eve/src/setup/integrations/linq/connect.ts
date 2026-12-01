@@ -1,11 +1,11 @@
 import { z } from "#compiled/zod/index.js";
-import type { ChannelSetupLog } from "#setup/cli/index.js";
+import type { ConnectConnectorRef } from "#setup/connect-provisioning.js";
+
 import {
-  provisionConnectConnector,
-  type ConnectConnectorRef,
-  type ConnectProvisioningDeps,
-} from "#setup/connect-provisioning.js";
-import type { VercelProjectReference } from "#setup/project-resolution.js";
+  provisionChannelConnector,
+  type ChannelConnectorInput,
+  type ChannelConnectorSpec,
+} from "../shared/connect.js";
 
 interface LinqConnectorRef extends ConnectConnectorRef {
   phoneNumber?: string;
@@ -14,6 +14,10 @@ interface LinqConnectorRef extends ConnectConnectorRef {
 export interface LinqExistingAccountCredentials {
   apiToken: string;
   phoneNumbers: string[];
+}
+
+export interface LinqConnectorInput extends ChannelConnectorInput {
+  existingAccount?: LinqExistingAccountCredentials;
 }
 
 const LinqConnectorSchema = z.object({
@@ -36,37 +40,25 @@ export function parseCreatedLinqConnector(stdout: string): LinqConnectorRef | un
   }
 }
 
-export async function provisionLinqConnector(input: {
-  existingAccount?: LinqExistingAccountCredentials;
-  log: ChannelSetupLog;
-  project: VercelProjectReference;
-  projectRoot: string;
-  slug: string;
-  signal?: AbortSignal;
-  deps?: ConnectProvisioningDeps;
-}): Promise<LinqConnectorRef> {
+export async function provisionLinqConnector(input: LinqConnectorInput): Promise<LinqConnectorRef> {
   let phoneNumber: string | undefined;
+  const account = input.existingAccount;
   const stdin =
-    input.existingAccount === undefined
+    account === undefined
       ? undefined
-      : JSON.stringify({
-          apiToken: input.existingAccount.apiToken,
-          phoneNumbers: input.existingAccount.phoneNumbers,
-        });
-  const { connector } = await provisionConnectConnector({
-    ...input,
+      : JSON.stringify({ apiToken: account.apiToken, phoneNumbers: account.phoneNumbers });
+  const spec: ChannelConnectorSpec<LinqConnectorInput> = {
     label: "Linq",
     service: "linq",
-    name: input.slug,
-    connectorType: stdin !== undefined ? "linq" : undefined,
-    stdin,
+    connectorType: account === undefined ? undefined : "linq",
+    stdin: () => stdin,
     triggerPath: "/eve/v1/linq",
     triggerEvents: ["message.received", "reaction.added", "reaction.removed"],
     requireAppSubject: true,
     suppressUrlOutput: true,
     createPhase: "Creating Linq connector...",
     attachPhase: "Connecting Linq credentials...",
-    afterCreate: async ({ connector: created, stdout, deps }) => {
+    afterCreate: async (_input, { connector: created, stdout, deps }) => {
       phoneNumber = parseCreatedLinqConnector(stdout)?.phoneNumber;
       const details = await deps.runVercelCaptureStdout(
         [
@@ -81,6 +73,7 @@ export async function provisionLinqConnector(input: {
         phoneNumber = parseCreatedLinqConnector(details.stdout)?.phoneNumber ?? phoneNumber;
       }
     },
-  });
+  };
+  const connector = await provisionChannelConnector(spec, input);
   return phoneNumber !== undefined ? { ...connector, phoneNumber } : connector;
 }

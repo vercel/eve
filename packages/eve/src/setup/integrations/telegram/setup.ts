@@ -2,13 +2,19 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 import { appendEnv } from "#setup/append-env.js";
-import { confirm, text } from "#setup/ask.js";
+import { confirm } from "#setup/ask.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import { pathExists, WriteFileExistsError, writeTextFile } from "#setup/scaffold/files.js";
 
 import {
+  provisionChannelConnector,
+  type ChannelConnectorInput,
+  type ChannelConnectorSpec,
+} from "../shared/connect.js";
+import {
   askConnectorSlug,
   askCredentialMode,
+  askSecret,
   parseEnvValue,
   readEnvFile,
   renderConnectChannel,
@@ -19,8 +25,25 @@ import {
   type SetupApplyContext,
   type SetupPrepareContext,
 } from "../types.js";
-import { provisionTelegramConnector } from "./connect.js";
 import { fetchTelegramBotUsername } from "./management.js";
+
+export interface TelegramConnectorInput extends ChannelConnectorInput {
+  botToken: string;
+}
+
+const TELEGRAM_CONNECTOR: ChannelConnectorSpec<TelegramConnectorInput> = {
+  label: "Telegram",
+  service: "telegram",
+  connectionMethod: "api-key",
+  stdin: (input) => JSON.stringify({ values: [{ value: input.botToken }] }),
+  triggerPath: "/eve/v1/telegram",
+  createPhase: "Creating Telegram connector...",
+  attachPhase: "Routing Telegram updates to eve...",
+};
+
+export async function provisionTelegramConnector(input: TelegramConnectorInput) {
+  return await provisionChannelConnector(TELEGRAM_CONNECTOR, input);
+}
 
 export interface TelegramSetupDeps {
   fetchBotUsername: typeof fetchTelegramBotUsername;
@@ -47,20 +70,13 @@ type TelegramSetupPlan =
   | { credentials: "portable"; botToken: string; botUsername: string; replaceBotToken: boolean };
 
 async function askBotToken(context: SetupPrepareContext, deps: TelegramSetupDeps) {
-  context.presenter.log.info(
-    "Open @BotFather in Telegram and send /newbot, then copy the token BotFather replies with.\nBotFather: https://t.me/BotFather\nFor an existing bot, send /token to BotFather instead.",
-  );
-  const botToken = (
-    await context.asker.ask(
-      text({
-        key: "telegram-bot-token",
-        message: "Telegram bot token",
-        required: true,
-        sensitive: true,
-        environment: "TELEGRAM_BOT_TOKEN",
-      }),
-    )
-  ).trim();
+  const botToken = await askSecret(context, {
+    key: "telegram-bot-token",
+    message: "Telegram bot token",
+    environment: "TELEGRAM_BOT_TOKEN",
+    introduction:
+      "Open @BotFather in Telegram and send /newbot, then copy the token BotFather replies with.\nBotFather: https://t.me/BotFather\nFor an existing bot, send /token to BotFather instead.",
+  });
   return { botToken, botUsername: await deps.fetchBotUsername(botToken, context.signal) };
 }
 

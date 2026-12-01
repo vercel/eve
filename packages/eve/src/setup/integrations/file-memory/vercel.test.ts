@@ -80,7 +80,6 @@ async function prepareWith(storageClient: FileMemoryVercelClient): Promise<FileM
   return await prepareFileMemoryBlob({
     appRoot: "/project",
     client: storageClient,
-    localRegions: async () => undefined,
     project,
   });
 }

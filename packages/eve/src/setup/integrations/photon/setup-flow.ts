@@ -1,13 +1,22 @@
 import { basename, join } from "node:path";
 
-import { select, text } from "../../ask.js";
+import { text } from "../../ask.js";
 import { appendEnv } from "../../append-env.js";
 import type { VercelProjectReference } from "../../project-resolution.js";
 import { openUrl } from "../../primitives/open-url.js";
 import { deriveSlackConnectorSlug } from "../../scaffold/index.js";
 import { writeTextFile } from "../../scaffold/files.js";
-import type { SetupApplyContext, SetupPrepareContext } from "../types.js";
-import { provisionPhotonConnector } from "./connect.js";
+import {
+  provisionChannelConnector,
+  type ChannelConnectorInput,
+  type ChannelConnectorSpec,
+} from "../shared/connect.js";
+import { askCredentialMode, askSecret, renderConnectChannel } from "../shared/recipe.js";
+import {
+  defineSetupIntegration,
+  type SetupApplyContext,
+  type SetupPrepareContext,
+} from "../types.js";
 import {
   findDedicatedPhotonLine,
   provisionPhotonProject,
@@ -15,6 +24,39 @@ import {
   validatePhotonPhoneNumber,
   type PhotonManagedProject,
 } from "./management.js";
+
+interface PhotonCredentials {
+  projectId: string;
+  projectSecret: string;
+}
+
+export interface PhotonConnectorInput extends ChannelConnectorInput {
+  credentials: PhotonCredentials;
+}
+
+const PHOTON_CONNECTOR: ChannelConnectorSpec<PhotonConnectorInput> = {
+  label: "Photon",
+  service: "photon",
+  connectorType: "photon",
+  stdin: (input) =>
+    JSON.stringify({
+      projectId: input.credentials.projectId.trim(),
+      projectSecret: input.credentials.projectSecret.trim(),
+    }),
+  triggerPath: "/eve/v1/photon",
+  requireAppSubject: true,
+  createPhase: "Creating Photon connector...",
+  attachPhase: "Connecting Photon credentials...",
+  invalidConnectorMessage: "Vercel returned an invalid Photon connector after creation.",
+  mapError: (error) =>
+    error instanceof Error && error.message.includes("its trigger could not be attached")
+      ? new Error(error.message.replace("its trigger", "its credentials"))
+      : error,
+};
+
+export async function provisionPhotonConnector(input: PhotonConnectorInput) {
+  return await provisionChannelConnector(PHOTON_CONNECTOR, input);
+}
 
 interface PhotonSetupPlan {
   agentName: string;
@@ -64,13 +106,12 @@ export default photonIMessageChannel({
 `;
 
 function connectTemplate(connectorUid: string): string {
-  return `import { connectPhotonCredentials } from "@vercel/connect/eve";
-import { photonIMessageChannel } from "eve/channels/photon";
-
-export default photonIMessageChannel({
-  credentials: connectPhotonCredentials(${JSON.stringify(connectorUid)}),
-});
-`;
+  return renderConnectChannel({
+    channelName: "photonIMessageChannel",
+    channelModule: "photon",
+    credentialsFn: "connectPhotonCredentials",
+    uid: connectorUid,
+  });
 }
 
 export async function preparePhotonSetup(
@@ -78,31 +119,15 @@ export async function preparePhotonSetup(
   deps: PhotonSetupDeps = defaultDeps,
 ): Promise<PhotonSetupPlan> {
   const agentName = basename(context.appRoot);
-  const credentials = await context.asker.ask(
-    select({
-      key: "photon-credentials",
-      message: "How would you like to configure Photon?",
-      options: [
-        {
-          id: "vercel",
-          value: "vercel-connect" as const,
-          label: "Set up Vercel Connect",
-          hint: "Use a linked Vercel project",
-        },
-        {
-          id: "portable",
-          value: "environment" as const,
-          label: "Use portable credentials",
-          hint: "Configure the Photon webhook manually after deployment",
-        },
-      ],
-      recommended:
-        context.environment.vercel.kind === "available"
-          ? ("vercel-connect" as const)
-          : ("environment" as const),
-      required: true,
-    }),
-  );
+  const credentials = await askCredentialMode(context, {
+    key: "photon-credentials",
+    integration: "Photon",
+    connectHint: "Use a linked Vercel project",
+    portableHint: "Configure the Photon webhook manually after deployment",
+    connectValue: "vercel-connect",
+    portableValue: "environment",
+    connectId: "vercel",
+  });
   const defaultName = `eve · ${agentName || "agent"}`;
   const project = await context.asker.askEditable({
     key: "photon-project-source",
@@ -136,16 +161,12 @@ export async function preparePhotonSetup(
     const projectId = await context.asker.ask(
       text({ key: "photon-project-id", message: "Photon project ID", required: true }),
     );
-    const projectSecret = await context.asker.ask(
-      text({
-        key: "photon-project-secret",
-        message: "Photon project secret",
-        required: true,
-        sensitive: true,
-        environment: "IMESSAGE_PROJECT_SECRET",
-      }),
-    );
-    photonProject = { projectId: projectId.trim(), projectSecret: projectSecret.trim() };
+    const projectSecret = await askSecret(context, {
+      key: "photon-project-secret",
+      message: "Photon project secret",
+      environment: "IMESSAGE_PROJECT_SECRET",
+    });
+    photonProject = { projectId: projectId.trim(), projectSecret };
   }
   const dedicatedLine =
     photonProject === "create" ? undefined : await deps.findDedicatedLine(photonProject);
@@ -163,16 +184,15 @@ export async function preparePhotonSetup(
       : undefined;
   const vercelProject =
     credentials === "vercel-connect" ? await context.resolveVercelProject("Photon") : undefined;
-  const plan: PhotonSetupPlan = {
+  return {
     agentName,
     credentials,
     photonProject,
     dedicatedLine,
     phoneNumber,
+    photonProjectName: project.value === "create" ? (project.text ?? defaultName) : undefined,
+    vercelProject,
   };
-  if (project.value === "create") plan.photonProjectName = project.text ?? defaultName;
-  if (vercelProject !== undefined) plan.vercelProject = vercelProject;
-  return plan;
 }
 
 async function resolvePhotonProject(
@@ -271,3 +291,11 @@ export async function applyPhotonSetup(
     throw error;
   }
 }
+
+export const PHOTON_SETUP = defineSetupIntegration({
+  kind: "photon",
+  label: "Photon",
+  hint: "Messages through Photon",
+  prepare: preparePhotonSetup,
+  apply: applyPhotonSetup,
+});

@@ -6,6 +6,12 @@ import { deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { WriteFileExistsError, writeTextFile } from "#setup/scaffold/files.js";
 
 import {
+  provisionChannelConnector,
+  type ChannelConnectorInput,
+  type ChannelConnectorSpec,
+} from "../shared/connect.js";
+import { askSecret, readEnvFile, renderConnectChannel } from "../shared/recipe.js";
+import {
   defineSetupIntegration,
   type SetupApplyContext,
   type SetupPrepareContext,
@@ -16,22 +22,39 @@ import {
   registerDiscordCommand,
   resolveDiscordApplication,
 } from "./api.js";
-import { provisionDiscordConnector } from "./connect.js";
 import {
   DISCORD_DAEMON_NAME,
   DISCORD_DAEMON_ROOT,
   discordDaemonEntry,
   discordDaemonFiles,
-  readTextFile,
   withDiscordDaemon,
 } from "./daemon.js";
+
+export interface DiscordConnectorInput extends ChannelConnectorInput {
+  botToken: string;
+}
+
+const DISCORD_CONNECTOR: ChannelConnectorSpec<DiscordConnectorInput> = {
+  label: "Discord",
+  service: "discord",
+  connectorType: "discord",
+  stdin: (input) => JSON.stringify({ botToken: input.botToken.trim() }),
+  triggerPath: "/eve/v1/discord",
+  requireAppSubject: true,
+  createPhase: "Creating Discord connector...",
+  attachPhase: "Connecting Discord interactions...",
+};
+
+export async function provisionDiscordConnector(input: DiscordConnectorInput) {
+  return await provisionChannelConnector(DISCORD_CONNECTOR, input);
+}
 
 export interface DiscordSetupDeps {
   configureEndpoint: typeof configureDiscordInteractionsEndpoint;
   deriveConnectorSlug: typeof deriveSlackConnectorSlug;
   enableMessageContent: typeof enableDiscordMessageContentIntent;
   provisionConnector: typeof provisionDiscordConnector;
-  readTextFile: typeof readTextFile;
+  readTextFile: (path: string) => Promise<string | undefined>;
   registerCommand: typeof registerDiscordCommand;
   resolveApplication: typeof resolveDiscordApplication;
   writeTextFile: typeof writeTextFile;
@@ -42,7 +65,7 @@ const defaultDeps: DiscordSetupDeps = {
   deriveConnectorSlug: deriveSlackConnectorSlug,
   enableMessageContent: enableDiscordMessageContentIntent,
   provisionConnector: provisionDiscordConnector,
-  readTextFile,
+  readTextFile: readEnvFile,
   registerCommand: registerDiscordCommand,
   resolveApplication: resolveDiscordApplication,
   writeTextFile,
@@ -58,13 +81,13 @@ function validateCommandName(value: string): string | null {
 }
 
 function connectTemplate(uid: string, gateway: boolean): string {
-  return `import { connectDiscordCredentials } from "@vercel/connect/eve";
-import { discordChannel } from "eve/channels/discord";
-
-export default discordChannel({
-  credentials: connectDiscordCredentials(${JSON.stringify(uid)}),${gateway ? "\n  gateway: {}," : ""}
-});
-`;
+  return renderConnectChannel({
+    channelName: "discordChannel",
+    channelModule: "discord",
+    credentialsFn: "connectDiscordCredentials",
+    uid,
+    appendFields: gateway ? ["  gateway: {},"] : undefined,
+  });
 }
 
 const COMMAND_PERMISSIONS = "3072";
@@ -111,28 +134,21 @@ export async function prepareDiscordSetup(
   context.presenter.log.info(
     "Create a Discord application or open an existing one, then go to Bot → Reset Token and copy the new bot token.\nCreate: https://discord.com/developers/applications?new_application=true\nExisting applications: https://discord.com/developers/applications",
   );
-  const botToken = (
-    await context.asker.ask(
-      text({
-        key: "discord-bot-token",
-        message: "Discord bot token",
-        required: true,
-        sensitive: true,
-        environment: "DISCORD_BOT_TOKEN",
-      }),
-    )
-  ).trim();
+  const botToken = await askSecret(context, {
+    key: "discord-bot-token",
+    message: "Discord bot token",
+    environment: "DISCORD_BOT_TOKEN",
+  });
   const command = messages === "commands" ? await askCommand(context) : undefined;
   const gateway = await preflightFiles(context, messages === "gateway", deps);
   const project = await context.resolveVercelProject("Discord");
-  const plan: DiscordSetupPlan = {
+  return {
     botToken,
     project,
     slug: await deps.deriveConnectorSlug(context.appRoot),
+    command,
+    gateway,
   };
-  if (command !== undefined) plan.command = command;
-  if (gateway !== undefined) plan.gateway = gateway;
-  return plan;
 }
 
 async function askCommand(

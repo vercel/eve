@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ChannelSetupLog } from "#setup/cli/index.js";
-import { parseCreatedGitHubConnector, provisionGitHubConnector } from "./connect.js";
+import { provisionGitHubConnector } from "./connect.js";
 
 function log(): ChannelSetupLog {
   return {
@@ -15,16 +15,23 @@ function log(): ChannelSetupLog {
 }
 
 describe("GitHub Connect provisioning", () => {
-  it("parses an app-scoped GitHub connector", () => {
-    expect(
-      parseCreatedGitHubConnector(
-        JSON.stringify({
-          id: "scl_github",
-          uid: "github/agent",
-          supportedSubjectTypes: ["app"],
-        }),
-      ),
-    ).toEqual({ id: "scl_github", uid: "github/agent" });
+  it("rejects a connector that is not app-scoped", async () => {
+    const runVercelCaptureStdout = vi.fn(async () => ({
+      ok: true as const,
+      stdout: JSON.stringify({ id: "scl_github", uid: "github/agent" }),
+      stderr: "",
+    }));
+
+    await expect(
+      provisionGitHubConnector({
+        events: ["issue_comment"],
+        log: log(),
+        project: { orgId: "team_123", projectId: "prj_123" },
+        projectRoot: "/project",
+        slug: "agent",
+        deps: { runVercel: vi.fn(), runVercelCaptureStdout },
+      }),
+    ).rejects.toThrow("Vercel returned an invalid GitHub connector.");
   });
 
   it("creates the connector and replaces its trigger", async () => {

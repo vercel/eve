@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { z } from "#compiled/zod/index.js";
@@ -9,6 +8,13 @@ import {
   type RunVercelOptions,
   type VercelCaptureResult,
 } from "#setup/primitives/run-vercel.js";
+
+import { readEnvFile } from "../shared/recipe.js";
+import {
+  defineSetupIntegration,
+  type SetupApplyContext,
+  type SetupPrepareContext,
+} from "../types.js";
 
 export const FILE_MEMORY_BLOB_PREFIX = "EVE_MEMORY_BLOB";
 export const FILE_MEMORY_BLOB_ENVIRONMENTS = ["production", "preview", "development"] as const;
@@ -127,22 +133,20 @@ export function createFileMemoryVercelClient(
   };
   const scope = ["--scope", input.project.orgId];
 
+  async function capture(args: string[], label: string, stdin?: string): Promise<string> {
+    const result = await captureVercel(args, { ...baseOptions, stdin });
+    input.signal?.throwIfAborted();
+    if (!result.ok) throw commandFailure(label, result);
+    return result.stdout;
+  }
+
   async function captureJson<T>(
     args: string[],
     schema: z.ZodType<T>,
     label: string,
     stdin?: string,
   ): Promise<T> {
-    const result = await captureVercel(args, { ...baseOptions, stdin });
-    input.signal?.throwIfAborted();
-    if (!result.ok) throw commandFailure(label, result);
-    return parseJson(result.stdout, schema, label.toLowerCase());
-  }
-
-  async function captureMutation(args: string[], label: string, stdin?: string): Promise<void> {
-    const result = await captureVercel(args, { ...baseOptions, stdin });
-    input.signal?.throwIfAborted();
-    if (!result.ok) throw commandFailure(label, result);
+    return parseJson(await capture(args, label, stdin), schema, label.toLowerCase());
   }
 
   return {
@@ -156,7 +160,7 @@ export function createFileMemoryVercelClient(
       return response.store;
     },
     async connectStore({ environments, prefix, projectId, storeId }) {
-      await captureMutation(
+      await capture(
         [
           "api",
           `/v1/storage/stores/${encodeURIComponent(storeId)}/connections`,
@@ -214,7 +218,7 @@ export function createFileMemoryVercelClient(
       return response.stores;
     },
     async pullEnvironment() {
-      await captureMutation(
+      await capture(
         ["env", "pull", ".env.local", "--yes", "--project", input.project.projectId, ...scope],
         "Vercel environment pull",
       );
@@ -250,8 +254,9 @@ export function fileMemoryStoreName(projectName: string, projectId: string): str
 }
 
 async function readLocalRegions(appRoot: string): Promise<readonly string[] | undefined> {
+  const contents = await readEnvFile(join(appRoot, "vercel.json"));
+  if (contents === undefined) return undefined;
   try {
-    const contents = await readFile(join(appRoot, "vercel.json"), "utf8");
     const parsed = z
       .object({ regions: z.array(z.string().min(1)).optional() })
       .safeParse(JSON.parse(contents));
@@ -260,7 +265,6 @@ async function readLocalRegions(appRoot: string): Promise<readonly string[] | un
     }
     return parsed.data.regions;
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     if (error instanceof SyntaxError) throw new Error("vercel.json contains invalid JSON.");
     throw error;
   }
@@ -325,7 +329,6 @@ export async function prepareFileMemoryBlob(input: {
   readonly appRoot: string;
   readonly project: VercelProjectReference;
   readonly client?: FileMemoryVercelClient;
-  readonly localRegions?: () => Promise<readonly string[] | undefined>;
   readonly signal?: AbortSignal;
 }): Promise<FileMemoryBlobPlan> {
   const client =
@@ -337,7 +340,7 @@ export async function prepareFileMemoryBlob(input: {
     });
   const [project, localRegions, stores] = await Promise.all([
     client.getProject(),
-    input.localRegions?.() ?? readLocalRegions(input.appRoot),
+    readLocalRegions(input.appRoot),
     client.listStores(),
   ]);
   input.signal?.throwIfAborted();
@@ -525,3 +528,70 @@ export async function applyFileMemoryBlob(input: {
   );
   return { action: input.plan.action, store };
 }
+
+export interface FileMemorySetupDeps {
+  readonly applyBlob: typeof applyFileMemoryBlob;
+  readonly prepareBlob: typeof prepareFileMemoryBlob;
+}
+
+const defaultDeps: FileMemorySetupDeps = {
+  applyBlob: applyFileMemoryBlob,
+  prepareBlob: prepareFileMemoryBlob,
+};
+
+export async function prepareFileMemorySetup(
+  context: SetupPrepareContext,
+  deps: FileMemorySetupDeps = defaultDeps,
+): Promise<FileMemoryBlobPlan> {
+  const project = await context.resolveVercelProject("file memory");
+  return await deps.prepareBlob({
+    appRoot: context.projectRoot,
+    project,
+    signal: context.signal,
+  });
+}
+
+export async function applyFileMemorySetup(
+  plan: FileMemoryBlobPlan,
+  context: SetupApplyContext,
+  deps: FileMemorySetupDeps = defaultDeps,
+) {
+  context.presenter.note(
+    [
+      `Project: ${plan.projectName} (${plan.project.projectId})`,
+      `Store: ${plan.storeName}`,
+      `Region: ${plan.region}`,
+      `Environments: ${FILE_MEMORY_BLOB_ENVIRONMENTS.join(", ")}`,
+      "Setup will create or connect a private Vercel Blob resource. Blob usage may incur charges.",
+    ].join("\n"),
+    "File-memory storage",
+  );
+  if (plan.regionWarning !== undefined) context.presenter.log.warning(plan.regionWarning);
+
+  const result = await deps.applyBlob({
+    appRoot: context.projectRoot,
+    log: context.presenter.log,
+    plan,
+    signal: context.signal,
+  });
+  const setupResult =
+    result.action === "create" ? "Created" : result.action === "repair" ? "Repaired" : "Reused";
+  return {
+    deploymentRequired: true as const,
+    facts: [
+      { label: "Blob store", value: result.store.name },
+      { label: "Vercel project", value: plan.projectName },
+      { label: "Region", value: result.store.region },
+      { label: "Environments", value: FILE_MEMORY_BLOB_ENVIRONMENTS.join(", ") },
+      { label: "Setup result", value: setupResult },
+    ],
+  };
+}
+
+export const FILE_MEMORY_SETUP = defineSetupIntegration({
+  kind: "file-memory",
+  label: "File memory",
+  hint: "Store durable facts in a private Vercel Blob store",
+  prepare: prepareFileMemorySetup,
+  apply: applyFileMemorySetup,
+});

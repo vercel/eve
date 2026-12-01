@@ -10,13 +10,15 @@ export interface SetupExternalAction {
   complete(): void;
 }
 
+export interface SetupExternalActionInput {
+  url: string;
+  userCode?: string;
+  message: string;
+}
+
 export type SetupPresenter = Pick<Prompter, "log" | "note"> & {
   nextSteps(lines: readonly string[]): void;
-  beginExternalAction(input: {
-    url: string;
-    userCode?: string;
-    message: string;
-  }): SetupExternalAction;
+  beginExternalAction(input: SetupExternalActionInput): SetupExternalAction;
 };
 
 export interface SetupPrepareContext {

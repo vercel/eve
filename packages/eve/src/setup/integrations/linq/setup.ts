@@ -1,10 +1,11 @@
-import { select, text } from "#setup/ask.js";
+import { select } from "#setup/ask.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 
 import {
   applyChannelScaffold,
   askConnectorSlug,
   askCredentialMode,
+  askSecret,
   renderConnectChannel,
   requireVercelConnect,
 } from "../shared/recipe.js";
@@ -82,17 +83,11 @@ export async function prepareLinqSetup(
       }),
     );
     if (account === "new") return { credentials, connectorSlug, project };
-    const apiToken = (
-      await context.asker.ask(
-        text({
-          key: "linq-existing-api-token",
-          message: "Linq partner API token",
-          required: true,
-          sensitive: true,
-          environment: "LINQ_API_KEY",
-        }),
-      )
-    ).trim();
+    const apiToken = await askSecret(context, {
+      key: "linq-existing-api-token",
+      message: "Linq partner API token",
+      environment: "LINQ_API_KEY",
+    });
     const agentPhoneNumbers = await deps.listPhoneNumbers(apiToken, context.signal);
     const phoneNumbers = await context.asker.askMany({
       key: "linq-existing-phone-numbers",
@@ -104,28 +99,16 @@ export async function prepareLinqSetup(
     });
     return { credentials, connectorSlug, existingAccount: { apiToken, phoneNumbers }, project };
   }
-  const apiKey = (
-    await context.asker.ask(
-      text({
-        key: "linq-api-key",
-        message: "Linq API key",
-        required: true,
-        sensitive: true,
-        environment: "LINQ_API_KEY",
-      }),
-    )
-  ).trim();
-  const signingSecret = (
-    await context.asker.ask(
-      text({
-        key: "linq-signing-secret",
-        message: "Linq webhook signing secret",
-        required: true,
-        sensitive: true,
-        environment: "LINQ_WEBHOOK_SECRET",
-      }),
-    )
-  ).trim();
+  const apiKey = await askSecret(context, {
+    key: "linq-api-key",
+    message: "Linq API key",
+    environment: "LINQ_API_KEY",
+  });
+  const signingSecret = await askSecret(context, {
+    key: "linq-signing-secret",
+    message: "Linq webhook signing secret",
+    environment: "LINQ_WEBHOOK_SECRET",
+  });
   return { credentials, apiKey, signingSecret };
 }
 

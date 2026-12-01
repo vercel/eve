@@ -2,20 +2,14 @@ import { readProjectLink, type VercelProjectReference } from "#setup/project-res
 
 import { SetupPrerequisiteRequired } from "./prerequisite.js";
 
-interface IntegrationVercelProjectDeps {
-  readProjectLink: typeof readProjectLink;
-}
-
-const defaultDeps: IntegrationVercelProjectDeps = { readProjectLink };
-
 export async function resolveIntegrationVercelProject(input: {
   appRoot: string;
   integration: string;
   signal?: AbortSignal;
-  deps?: IntegrationVercelProjectDeps;
+  deps?: { readProjectLink: typeof readProjectLink };
 }): Promise<VercelProjectReference> {
   input.signal?.throwIfAborted();
-  const project = await (input.deps ?? defaultDeps).readProjectLink(input.appRoot);
+  const project = await (input.deps?.readProjectLink ?? readProjectLink)(input.appRoot);
   if (project !== undefined) return project;
 
   throw new SetupPrerequisiteRequired({

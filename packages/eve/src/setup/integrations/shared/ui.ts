@@ -3,17 +3,14 @@ import type { Prompter } from "../../prompter.js";
 import type {
   SetupApplyContext,
   SetupExternalAction,
+  SetupExternalActionInput,
   SetupPrepareContext,
   SetupPresenter,
 } from "../types.js";
 
 export function createSetupPresenter(
   prompter: Prompter,
-  beginExternalAction?: (input: {
-    url: string;
-    userCode?: string;
-    message: string;
-  }) => SetupExternalAction,
+  beginExternalAction?: (input: SetupExternalActionInput) => SetupExternalAction,
 ): SetupPresenter {
   return {
     log: prompter.log,
@@ -40,11 +37,7 @@ export function createSetupContexts(input: {
   resolveVercelProject: SetupPrepareContext["resolveVercelProject"];
   signal?: AbortSignal;
   force?: boolean;
-  beginExternalAction?: (input: {
-    url: string;
-    userCode?: string;
-    message: string;
-  }) => SetupExternalAction;
+  beginExternalAction?: (input: SetupExternalActionInput) => SetupExternalAction;
 }): { prepare: SetupPrepareContext; apply: SetupApplyContext } {
   const presenter = createSetupPresenter(input.prompter, input.beginExternalAction);
   const apply: SetupApplyContext = {

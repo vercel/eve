@@ -1,11 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ChannelSetupLog } from "#setup/cli/index.js";
-import {
-  findLinearConnector,
-  parseCreatedLinearConnector,
-  provisionLinearConnector,
-} from "./connect.js";
+import { findLinearConnector, provisionLinearConnector } from "./connect.js";
 
 function log(): ChannelSetupLog {
   return {
@@ -19,16 +15,22 @@ function log(): ChannelSetupLog {
 }
 
 describe("Linear Connect provisioning", () => {
-  it("parses an app-scoped Linear connector", () => {
-    expect(
-      parseCreatedLinearConnector(
-        JSON.stringify({
-          id: "scl_linear",
-          uid: "linear/agent",
-          supportedSubjectTypes: ["app"],
-        }),
-      ),
-    ).toEqual({ id: "scl_linear", uid: "linear/agent" });
+  it("rejects a connector that is not app-scoped", async () => {
+    const runVercelCaptureStdout = vi.fn(async () => ({
+      ok: true as const,
+      stdout: JSON.stringify({ id: "scl_linear", uid: "linear/agent" }),
+      stderr: "",
+    }));
+
+    await expect(
+      provisionLinearConnector({
+        log: log(),
+        project: { orgId: "team_123", projectId: "prj_123" },
+        projectRoot: "/project",
+        slug: "agent",
+        deps: { runVercel: vi.fn(), runVercelCaptureStdout },
+      }),
+    ).rejects.toThrow("Vercel returned an invalid Linear connector.");
   });
 
   it("finds an existing Linear connector", async () => {

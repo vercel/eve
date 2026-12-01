@@ -5,29 +5,19 @@ import {
   runPackageManagerInstall,
 } from "#setup/primitives/pm/run.js";
 
-interface IntegrationScaffoldDeps {
-  detectPackageManager: typeof detectPackageManager;
-  runPackageManagerInstall: typeof runPackageManagerInstall;
-}
-
-const defaultDeps: IntegrationScaffoldDeps = { detectPackageManager, runPackageManagerInstall };
-
 export async function installScaffoldDependencies(input: {
   changed: boolean;
   log: ChannelSetupLog;
   projectPath: string;
   signal?: AbortSignal;
-  skip?: boolean;
-  deps?: IntegrationScaffoldDeps;
 }): Promise<void> {
-  if (!input.changed || input.skip) return;
-  const deps = input.deps ?? defaultDeps;
-  const packageManager = await deps.detectPackageManager(input.projectPath);
+  if (!input.changed) return;
+  const packageManager = await detectPackageManager(input.projectPath);
   const installResult = await withPhase(
     input.log,
     `Installing integration dependencies (${packageManager.kind} install)...`,
     () =>
-      deps.runPackageManagerInstall(packageManager.kind, input.projectPath, {
+      runPackageManagerInstall(packageManager.kind, input.projectPath, {
         onOutput: createPromptCommandOutput(input.log),
         signal: input.signal,
       }),

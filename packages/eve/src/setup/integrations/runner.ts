@@ -14,7 +14,11 @@ import {
 import { resolveIntegrationVercelProject } from "./shared/vercel-project.js";
 import { createSetupContexts } from "./shared/ui.js";
 import { setupIntegration } from "./registry.js";
-import type { IntegrationSetupResult, SetupExternalAction } from "./types.js";
+import type {
+  IntegrationSetupResult,
+  SetupExternalAction,
+  SetupExternalActionInput,
+} from "./types.js";
 
 interface RunIntegrationSetupOptions {
   appRoot: string;
@@ -23,11 +27,7 @@ interface RunIntegrationSetupOptions {
   asker?: Asker;
   signal?: AbortSignal;
   force?: boolean;
-  beginExternalAction?: (input: {
-    url: string;
-    userCode?: string;
-    message: string;
-  }) => SetupExternalAction;
+  beginExternalAction?: (input: SetupExternalActionInput) => SetupExternalAction;
   resolveVercelProject?: SetupProjectResolver;
 }
 

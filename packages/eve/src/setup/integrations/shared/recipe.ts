@@ -22,6 +22,7 @@ export async function askCredentialMode<
     portableValue?: P;
     connectId?: string;
     portableId?: string;
+    recommended?: C | P;
   },
 ): Promise<C | P> {
   const connectValue = (input.connectValue ?? "connect") as C;
@@ -44,7 +45,9 @@ export async function askCredentialMode<
           hint: input.portableHint,
         },
       ],
-      recommended: context.environment.vercel.kind === "available" ? connectValue : portableValue,
+      recommended:
+        input.recommended ??
+        (context.environment.vercel.kind === "available" ? connectValue : portableValue),
       required: true,
     }),
   );
@@ -56,6 +59,28 @@ export function requireVercelConnect(context: SetupPrepareContext, integration: 
       `Vercel Connect requires an authenticated Vercel CLI. Run \`vercel login\`, then retry ${integration} setup.`,
     );
   }
+}
+
+export async function askSecret(
+  context: SetupPrepareContext,
+  input: {
+    key: string;
+    message: string;
+    environment: string;
+    introduction?: string;
+  },
+): Promise<string> {
+  if (input.introduction !== undefined) context.presenter.log.info(input.introduction);
+  const value = await context.asker.ask(
+    text({
+      key: input.key,
+      message: input.message,
+      required: true,
+      sensitive: true,
+      environment: input.environment,
+    }),
+  );
+  return value.trim();
 }
 
 export async function askConnectorSlug(
@@ -91,10 +116,12 @@ export function renderConnectChannel(input: {
   uid: string;
   extraImports?: string;
   extraFields?: readonly string[];
+  appendFields?: readonly string[];
 }): string {
   const fields = [
     ...(input.extraFields ?? []),
     `  credentials: ${input.credentialsFn}(${JSON.stringify(input.uid)}),`,
+    ...(input.appendFields ?? []),
   ].join("\n");
   const extraImports = input.extraImports ? `, ${input.extraImports}` : "";
   return `import { ${input.credentialsFn} } from "@vercel/connect/eve";

@@ -1,41 +1,27 @@
-import type { ChannelSetupLog } from "#setup/cli/index.js";
 import {
   attachConnectTrigger,
   findConnectConnector,
   formatConnectAttachCommand,
-  parseCreatedConnector,
-  provisionConnectConnector,
   type ConnectConnectorRef,
-  type ConnectProvisioningDeps,
 } from "#setup/connect-provisioning.js";
-import type { VercelProjectReference } from "#setup/project-resolution.js";
+
+import {
+  provisionChannelConnector,
+  type ChannelConnectorInput,
+  type ChannelConnectorSpec,
+} from "../shared/connect.js";
 
 export type LinearConnectorRef = ConnectConnectorRef;
 
 const LINEAR_TRIGGER_PATH = "/eve/v1/linear";
 
-export function parseCreatedLinearConnector(stdout: string): LinearConnectorRef | undefined {
-  return parseCreatedConnector(stdout, { requireAppSubject: true });
-}
-
-export function findLinearConnector(input: {
-  project: VercelProjectReference;
-  projectRoot: string;
-  slug: string;
-  signal?: AbortSignal;
-  deps?: ConnectProvisioningDeps;
-}): Promise<LinearConnectorRef | undefined> {
+export function findLinearConnector(input: Omit<ChannelConnectorInput, "log">) {
   return findConnectConnector({ ...input, service: "linear" });
 }
 
-export function attachLinearConnector(input: {
-  connector: LinearConnectorRef;
-  log: ChannelSetupLog;
-  project: VercelProjectReference;
-  projectRoot: string;
-  signal?: AbortSignal;
-  deps?: ConnectProvisioningDeps;
-}): Promise<void> {
+export function attachLinearConnector(
+  input: Omit<ChannelConnectorInput, "slug"> & { connector: LinearConnectorRef },
+) {
   const attachCommand = formatConnectAttachCommand({
     connectorUid: input.connector.uid,
     projectId: input.project.projectId,
@@ -53,24 +39,16 @@ export function attachLinearConnector(input: {
   });
 }
 
-export async function provisionLinearConnector(input: {
-  log: ChannelSetupLog;
-  project: VercelProjectReference;
-  projectRoot: string;
-  slug: string;
-  signal?: AbortSignal;
-  deps?: ConnectProvisioningDeps;
-}): Promise<LinearConnectorRef> {
-  const { connector } = await provisionConnectConnector({
-    ...input,
-    label: "Linear",
-    service: "linear",
-    name: input.slug,
-    triggerPath: LINEAR_TRIGGER_PATH,
-    triggerEvents: ["AgentSessionEvent"],
-    requireAppSubject: true,
-    createPhase: "Creating Linear connector...",
-    attachPhase: "Connecting Linear Agent Sessions...",
-  });
-  return connector;
+const LINEAR_CONNECTOR: ChannelConnectorSpec<ChannelConnectorInput> = {
+  label: "Linear",
+  service: "linear",
+  triggerPath: LINEAR_TRIGGER_PATH,
+  triggerEvents: ["AgentSessionEvent"],
+  requireAppSubject: true,
+  createPhase: "Creating Linear connector...",
+  attachPhase: "Connecting Linear Agent Sessions...",
+};
+
+export async function provisionLinearConnector(input: ChannelConnectorInput) {
+  return await provisionChannelConnector(LINEAR_CONNECTOR, input);
 }

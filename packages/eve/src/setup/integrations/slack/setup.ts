@@ -22,6 +22,7 @@ import { slackMessageDeepLink } from "#setup/slack-connect.js";
 import { WizardCancelledError } from "#setup/step.js";
 
 import { installScaffoldDependencies, reportOverwrittenFiles } from "../shared/scaffold.js";
+import { askCredentialMode } from "../shared/recipe.js";
 import {
   defineSetupIntegration,
   type SetupApplyContext,
@@ -198,31 +199,6 @@ async function chooseConnector(
   }
 }
 
-async function askCredentials(context: SetupPrepareContext) {
-  return context.asker.ask(
-    select({
-      key: "slack-credentials",
-      message: "How would you like to configure Slack?",
-      options: [
-        {
-          id: "vercel",
-          value: "vercel-connect" as const,
-          label: "Set up Vercel Connect",
-          hint: "Use a linked Vercel project",
-        },
-        {
-          id: "portable",
-          value: "environment" as const,
-          label: "Use portable credentials",
-          hint: "Read Slack tokens from environment variables",
-        },
-      ],
-      recommended: "vercel-connect" as const,
-      required: true,
-    }),
-  );
-}
-
 export async function prepareSlackSetup(
   context: SetupPrepareContext,
   deps: SlackSetupDeps = defaultDeps,
@@ -241,7 +217,16 @@ export async function prepareSlackSetup(
   const channelConnectorUid = channelFile.kind === "connect" ? channelFile.connectorUid : undefined;
   const resuming = !context.force && channelConnectorUid !== undefined;
   if (!resuming) {
-    const credentials = await askCredentials(context);
+    const credentials = await askCredentialMode(context, {
+      key: "slack-credentials",
+      integration: "Slack",
+      connectHint: "Use a linked Vercel project",
+      portableHint: "Read Slack tokens from environment variables",
+      connectValue: "vercel-connect",
+      portableValue: "environment",
+      connectId: "vercel",
+      recommended: "vercel-connect",
+    });
     if (credentials === "environment") {
       return { credentials, slug: await deps.deriveSlackConnectorSlug(context.appRoot) };
     }
