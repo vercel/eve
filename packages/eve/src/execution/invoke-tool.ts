@@ -29,7 +29,7 @@ import type { HarnessToolMap } from "#harness/types.js";
 import { createLogger, logError } from "#internal/logging.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
-import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
+import { compiledSessionAgent } from "#runtime-env/compiled-agents.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";

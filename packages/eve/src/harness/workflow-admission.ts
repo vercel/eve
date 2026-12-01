@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "#shared/digest.js";
 
 import { requireClearance, type Clearance } from "#harness/clearance.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
@@ -20,19 +20,17 @@ export function hasWorkflowAdmission(task: RuntimeWorkflowTaskRequest): boolean 
 }
 
 function fingerprint(task: RuntimeWorkflowTaskRequest): string {
-  return createHash("sha256")
-    .update(
-      stableJson([
-        task.callId,
-        task.toolName,
-        task.workflowId,
-        task.entry,
-        task.input,
-        task.executeInput,
-        task.clearedBy,
-      ]),
-    )
-    .digest("hex");
+  return sha256Hex(
+    stableJson([
+      task.callId,
+      task.toolName,
+      task.workflowId,
+      task.entry,
+      task.input,
+      task.executeInput,
+      task.clearedBy,
+    ]),
+  );
 }
 
 function stableJson(value: unknown): string {
