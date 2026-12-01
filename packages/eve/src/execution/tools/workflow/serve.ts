@@ -68,21 +68,21 @@ interface PendingReceive {
 
 const FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID = `workflow//${EVE_PACKAGE_NAME}//agentModelsServeWorkflow`;
 
-function usesInWorkflowStretchAbort(workflowId: string): boolean {
+function usesInWorkflowAbort(workflowId: string): boolean {
   if (workflowId === agentToolServeWorkflowReference.workflowId) return true;
   const modelsId =
     readWorkflowFunctionId(agentModelsServeWorkflow) ?? FALLBACK_AGENT_MODELS_SERVE_WORKFLOW_ID;
   return workflowId === modelsId;
 }
 
-interface StretchAbortControl {
+interface AbortControl {
   readonly signal: AbortSignal;
   abort(reason: unknown): void;
 }
 
 type AbortListener = Parameters<AbortSignal["addEventListener"]>[1];
 
-class InWorkflowAbortSignal implements AbortSignal, StretchAbortControl {
+class InWorkflowAbortSignal implements AbortSignal, AbortControl {
   aborted = false;
   onabort: ((this: AbortSignal, ev: Event) => unknown) | null = null;
   reason: unknown = undefined;
@@ -132,7 +132,7 @@ class InWorkflowAbortSignal implements AbortSignal, StretchAbortControl {
 
 class WorkflowServeCalls implements WorkflowBodyControl {
   readonly asks: WorkflowToolRunAsks;
-  private readonly run = new InWorkflowAbortSignal();
+  private readonly run: AbortControl;
   private readonly first: ServedCall;
   private readonly runRef: WorkflowToolRunRef;
   private readonly runSession: SessionContext["session"];
@@ -140,14 +140,14 @@ class WorkflowServeCalls implements WorkflowBodyControl {
   readonly usage: RunUsageTally = createRunUsageTally(() => this.sendUncarriedUsage());
   private carriedUsage: TokenUsage | undefined;
   private readonly toolName: string;
-  private readonly inWorkflowStretchAbort: boolean;
+  private readonly inWorkflowAbort: boolean;
   private readonly seenCallIds: Set<string>;
   private firstReceived = false;
   private arrived: ServedCall[] = [];
   private waiting: ServedCall[];
   private latest: ServedCall;
   private pendingReceive: PendingReceive | undefined;
-  private stretch: StretchAbortControl | undefined;
+  private stretch: AbortControl | undefined;
   private unwindingCancel = false;
   private endedBy: Error | undefined;
   private replies: Promise<void> = Promise.resolve();
@@ -158,7 +158,8 @@ class WorkflowServeCalls implements WorkflowBodyControl {
     this.runSession = input.session;
     this.owner = input.owner;
     this.toolName = input.toolName;
-    this.inWorkflowStretchAbort = usesInWorkflowStretchAbort(input.workflowId);
+    this.inWorkflowAbort = usesInWorkflowAbort(input.workflowId);
+    this.run = this.inWorkflowAbort ? new InWorkflowAbortSignal() : new AbortController();
     this.seenCallIds = new Set([input.callId]);
     this.first = this.serve({
       agentContext: input.agentContext,
@@ -175,11 +176,11 @@ class WorkflowServeCalls implements WorkflowBodyControl {
   }
 
   get runSignal(): AbortSignal {
-    return this.run;
+    return this.run.signal;
   }
 
   get unwinding(): boolean {
-    return this.run.aborted || this.unwindingCancel;
+    return this.run.signal.aborted || this.unwindingCancel;
   }
 
   get currentSignal(): AbortSignal {
@@ -294,9 +295,7 @@ class WorkflowServeCalls implements WorkflowBodyControl {
   }
 
   private serve(call: WorkflowToolRunCall): ServedCall {
-    this.stretch ??= this.inWorkflowStretchAbort
-      ? new InWorkflowAbortSignal()
-      : new AbortController();
+    this.stretch ??= this.inWorkflowAbort ? new InWorkflowAbortSignal() : new AbortController();
     return {
       agentContext: call.agentContext,
       agents: createAgentsView(call.agentContext),

@@ -50,6 +50,7 @@ export function buildSubagentRunInput(input: {
   readonly inheritedConversation?: ConversationContext;
   readonly initiatorAuth: SessionAuthContext | null;
   readonly graph?: SubagentSandboxGraph;
+  readonly replyId?: string;
   readonly sandboxSessionId?: string;
   readonly selfAgent: boolean;
   readonly parent: SubagentParentContext;
@@ -73,6 +74,7 @@ export function buildSubagentRunInput(input: {
     callId: action.callId,
     parentContinuationToken: input.parent.continuationToken ?? session.continuationToken,
     parentSessionId: session.sessionId,
+    ...(input.replyId !== undefined && { replyId: input.replyId }),
     subagentName: action.subagentName,
   };
   const reusesOwnerSandbox =

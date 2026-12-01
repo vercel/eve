@@ -85,6 +85,7 @@ class RunAgentSession implements AgentSession {
   #remoteReplyHooks: Promise<unknown> = Promise.resolve();
   #localHook: RunHook<AgentTurnReply> | undefined;
   #localIterator: AsyncIterator<AgentTurnReply> | undefined;
+  #replySeq = 0;
   readonly #disposableHooks = new Set<RunHook<AgentTurnReply>>();
 
   constructor(input: {
@@ -115,13 +116,20 @@ class RunAgentSession implements AgentSession {
     const auth = this.#run.auth;
     this.#remote ||= sender.context.remoteAgents?.includes(this.#name) ?? true;
     const reuseLocal = !this.#remote && this.#awaited.length === 0;
+    const replyId = reuseLocal ? String(this.#replySeq++) : undefined;
     const hook = this.#remote
       ? await this.#openRemoteReplyHook()
       : reuseLocal
         ? (this.#localHook ??= this.#run.host.createHook<AgentTurnReply>())
         : this.#run.host.createHook<AgentTurnReply>();
-    const reply = this.#awaitReply(hook, outputSchema !== undefined, reuseLocal);
-    const sending: AgentSessionMessage = { auth, message, outputSchema, replyTo: hook.token };
+    const reply = this.#awaitReply(hook, outputSchema !== undefined, replyId);
+    const sending: AgentSessionMessage = {
+      auth,
+      message,
+      outputSchema,
+      ...(replyId !== undefined && { replyId }),
+      replyTo: hook.token,
+    };
     const delivery = this.#delivered.then(() => this.#deliver(sending, sender));
     this.#delivered = delivery.catch(() => undefined);
     try {
@@ -167,17 +175,18 @@ class RunAgentSession implements AgentSession {
   #awaitReply(
     hook: RunHook<AgentTurnReply>,
     expectsData: boolean,
-    reusable: boolean,
+    replyId: string | undefined,
   ): AwaitedReply {
     let settle: (end: AgentTurnEnd) => void = () => {};
     const ended = new Promise<AgentTurnEnd>((resolve) => {
       settle = resolve;
     });
+    const reusable = replyId !== undefined;
     const reply: AwaitedReply = { ended, expectsData, hook, reusable, settle };
     this.#awaited.push(reply);
-    if (reusable) {
+    if (replyId !== undefined) {
       this.#localIterator ??= hook[Symbol.asyncIterator]();
-      void this.#readLocalTurn(hook, this.#localIterator, expectsData).then((end) =>
+      void this.#readLocalTurn(hook, this.#localIterator, expectsData, replyId).then((end) =>
         this.#settleThrough(reply, end),
       );
     } else {
@@ -199,6 +208,7 @@ class RunAgentSession implements AgentSession {
     hook: RunHook<AgentTurnReply>,
     iterator: AsyncIterator<AgentTurnReply>,
     expectsData: boolean,
+    expectedReplyId: string,
   ): Promise<AgentTurnEnd> {
     try {
       for (;;) {
@@ -219,6 +229,9 @@ class RunAgentSession implements AgentSession {
           (candidate): candidate is RuntimeSubagentResult => candidate.kind === "subagent-result",
         );
         if (result !== undefined) {
+          if (result.origin === "child" && result.replyId !== expectedReplyId) {
+            continue;
+          }
           if (result.origin === "child") this.#usage.record(result.outcome.usageDelta);
           return { kind: "ended", result: toAgentMessageResult(result, expectsData) };
         }

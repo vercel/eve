@@ -13,7 +13,11 @@ import type {
 } from "#execution/tools/workflow/messages.js";
 
 interface PendingDelivery {
-  readonly input: { readonly auth: SessionAuth; readonly replyTo: string };
+  readonly input: {
+    readonly auth: SessionAuth;
+    readonly replyId?: string;
+    readonly replyTo: string;
+  };
   readonly admit: () => void;
 }
 
@@ -23,6 +27,7 @@ const mocks = vi.hoisted(() => {
   return {
     hooks,
     admitted: [] as string[],
+    admittedReplyIds: [] as Array<string | undefined>,
     pending: [] as PendingDelivery[],
     createRemoteReplyToken: vi.fn(async () => {
       const index = tokens++;
@@ -74,20 +79,24 @@ vi.mock("#execution/agent-sessions/steps.js", () => ({
   cancelAgentSessionTurnStep: vi.fn(async () => {}),
   endAgentSessionsStep: vi.fn(async () => {}),
   stopLateAgentSessionStep: vi.fn(async () => {}),
-  openAgentSessionStep: vi.fn(async (input: { readonly replyTo: string }) => {
-    mocks.admitted.push(input.replyTo);
-    return {
-      address: { kind: "local", name: "reviewer", nodeId: "reviewer", sessionId: "child" },
-      deliveryId: `delivery-${input.replyTo}`,
-    };
-  }),
+  openAgentSessionStep: vi.fn(
+    async (input: { readonly replyId?: string; readonly replyTo: string }) => {
+      mocks.admitted.push(input.replyTo);
+      mocks.admittedReplyIds.push(input.replyId);
+      return {
+        address: { kind: "local", name: "reviewer", nodeId: "reviewer", sessionId: "child" },
+        deliveryId: `delivery-${input.replyTo}`,
+      };
+    },
+  ),
   sendAgentSessionMessageStep: vi.fn(
-    (input: { readonly auth: SessionAuth; readonly replyTo: string }) =>
+    (input: { readonly auth: SessionAuth; readonly replyId?: string; readonly replyTo: string }) =>
       new Promise((resolve) => {
         mocks.pending.push({
           input,
           admit: () => {
             mocks.admitted.push(input.replyTo);
+            mocks.admittedReplyIds.push(input.replyId);
             resolve({ deliveryId: `delivery-${input.replyTo}`, sessionId: "child" });
           },
         });
@@ -157,15 +166,18 @@ function serveRun() {
   return {
     sessions: createAgentSessions(run, usage),
     sent,
+    usage,
     serve: (callId: string, principalId: string) => {
       current = { auth: auth(principalId), callId };
     },
   };
 }
 
-function endChildTurn(output: string): void {
+function endChildTurn(output: string, options?: { readonly replyId?: string }): void {
   const latest = mocks.admitted.at(-1);
   if (latest === undefined) throw new Error("The child admitted no message.");
+  const replyId =
+    options !== undefined && "replyId" in options ? options.replyId : mocks.admittedReplyIds.at(-1);
   const payload: RuntimeActionResultHookPayload = {
     kind: "runtime-action-result",
     results: [
@@ -179,6 +191,7 @@ function endChildTurn(output: string): void {
           usageDelta: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 1, outputTokens: 1 },
         },
         output,
+        ...(replyId !== undefined && { replyId }),
         subagentName: "reviewer",
       },
     ],
@@ -197,6 +210,7 @@ async function landNewestFirst(): Promise<void> {
 
 beforeEach(() => {
   mocks.admitted.length = 0;
+  mocks.admittedReplyIds.length = 0;
   mocks.pending.length = 0;
   mocks.createRemoteReplyToken.mockClear();
   mocks.reset();
@@ -413,5 +427,27 @@ it("retires the reusable local hook when delivery fails so a subsequent send doe
   endChildTurn("recovered reply");
   await expect(next.result()).resolves.toMatchObject({ reply: "recovered reply" });
   expect(mocks.admitted).toEqual(["reply-0", "reply-1"]);
+  await sessions.close();
+});
+
+it("ignores a duplicate reply from an earlier turn delivered to the reused local hook", async () => {
+  const { sessions, usage } = serveRun();
+  const reviewer = sessions.open("reviewer");
+
+  const first = await reviewer.send("first");
+  const firstReplyId = mocks.admittedReplyIds.at(-1);
+  endChildTurn("first reply", { replyId: firstReplyId });
+  await expect(first.result()).resolves.toMatchObject({ reply: "first reply" });
+
+  endChildTurn("first reply", { replyId: firstReplyId });
+
+  const secondSend = reviewer.send("second");
+  await landNewestFirst();
+  const second = await secondSend;
+  endChildTurn("second reply");
+  await expect(second.result()).resolves.toMatchObject({ reply: "second reply" });
+
+  expect(mocks.admitted).toEqual(["reply-0", "reply-0"]);
+  expect(usage.total()).toMatchObject({ inputTokens: 2, outputTokens: 2 });
   await sessions.close();
 });

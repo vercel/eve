@@ -119,6 +119,7 @@ export interface SessionAuthContext {
 
 export interface TurnCaller {
   readonly callId: string;
+  readonly replyId?: string;
   readonly subagentName: string;
   readonly replyTo:
     | { readonly kind: "hook"; readonly token: string }
