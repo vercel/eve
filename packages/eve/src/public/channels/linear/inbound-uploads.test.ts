@@ -59,14 +59,17 @@ describe("extractLinearUploadReferences", () => {
     ];
     let seed = 17;
     const random = (limit: number) => {
-      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-      return seed % limit;
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+      return (seed >>> 16) % limit;
     };
 
     const samples = [
       `[a](<${UPLOAD}>"t") [b](<${UPLOAD}> "t") [c](<${UPLOAD}>x)`,
       `x![a](${UPLOAD}) [[b]](${UPLOAD}) [c] (${UPLOAD}) [d](\n${UPLOAD}\n)`,
-      ...Array.from({ length: 5_000 }, () =>
+      `[a](<x [b](${UPLOAD})> "unclosed\n[c](<${UPLOAD}> (title))`,
+      `[user](https://user@uploads.linear.app/a) [password](https://:pass@uploads.linear.app/b)`,
+      `[empty](https://:@uploads.linear.app/c) [d](${UPLOAD})`,
+      ...Array.from({ length: 10_000 }, () =>
         Array.from({ length: 1 + random(3) }, () =>
           slots.map((options) => options[random(options.length)]).join(""),
         ).join(""),
@@ -75,15 +78,22 @@ describe("extractLinearUploadReferences", () => {
     let found = 0;
     for (const markdown of samples) {
       const expected = [...markdown.matchAll(pattern)].flatMap((match) => {
-        const href = match[3] ?? match[4] ?? "";
-        if (!URL.canParse(href) || new URL(href).origin !== "https://uploads.linear.app") return [];
+        const url = URL.parse(match[3] ?? match[4] ?? "");
+        if (
+          url === null ||
+          url.origin !== "https://uploads.linear.app" ||
+          url.username ||
+          url.password
+        ) {
+          return [];
+        }
         return [
           {
             end: match.index + match[0].length,
             image: match[1] === "!",
             label: match[2],
             start: match.index,
-            url: new URL(href).href,
+            url: url.href,
           },
         ];
       });
@@ -104,7 +114,8 @@ describe("extractLinearUploadReferences", () => {
     ["unclosed labels", "[".repeat(100_000)],
     ["unclosed destinations", "[](".repeat(100_000)],
     ["unclosed angle destinations", "[](<".repeat(100_000)],
-    ["unclosed titles", `[](${UPLOAD} "`.repeat(20_000)],
+    ["unclosed bare-destination titles", `[](${UPLOAD} (`.repeat(20_000)],
+    ["unclosed titles with angle-to-bare fallback", `[](<${UPLOAD} (> (`.repeat(20_000)],
   ])("scans %s in linear time", (_name, markdown) => {
     const started = performance.now();
     expect(extractLinearUploadReferences(markdown)).toEqual([]);

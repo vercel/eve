@@ -26,12 +26,12 @@ interface LinearUploadReference {
 
 export function extractLinearUploadReferences(markdown: string): readonly LinearUploadReference[] {
   const references: LinearUploadReference[] = [];
-  const next = createNextIndex(markdown);
+  const labelStop = createCursor(markdown, isLabelStop);
+  const scanDestination = createDestinationScanner(markdown);
   let index = 0;
   for (let open = markdown.indexOf("[", index); open !== -1; open = markdown.indexOf("[", index)) {
-    const labelEnd = next(open + 1, isLabelStop);
-    const link =
-      markdown[labelEnd] === "]" ? matchLinkDestination(markdown, next, labelEnd + 1) : null;
+    const labelEnd = labelStop(open + 1);
+    const link = markdown[labelEnd] === "]" ? scanDestination(labelEnd + 1) : null;
     if (link === null) {
       index = labelEnd;
       continue;
@@ -164,55 +164,71 @@ function buildLinearUploadContent(
 }
 
 type CharClass = (text: string, index: number) => boolean;
-type NextIndex = (from: number, stop: CharClass) => number;
-
-function createNextIndex(text: string): NextIndex {
-  const tables = new Map<CharClass, Int32Array>();
-  return (from, stop) => {
-    let table = tables.get(stop);
-    if (table === undefined) {
-      table = new Int32Array(text.length + 1);
-      table[text.length] = text.length;
-      for (let index = text.length - 1; index >= 0; index--) {
-        table[index] = stop(text, index) ? index : table[index + 1]!;
-      }
-      tables.set(stop, table);
-    }
-    return table[Math.min(from, text.length)]!;
+function createCursor(text: string, stop: CharClass): (from: number) => number {
+  let scannedFrom = 0;
+  let found = -1;
+  return (from) => {
+    const clamped = Math.min(from, text.length);
+    if (clamped >= scannedFrom && clamped <= found) return found;
+    let index = clamped;
+    while (index < text.length && !stop(text, index)) index++;
+    scannedFrom = clamped;
+    found = index;
+    return index;
   };
 }
 
-function matchLinkDestination(
-  text: string,
-  next: NextIndex,
-  open: number,
-): { readonly end: number; readonly href: string } | null {
-  if (text[open] !== "(") return null;
-  const start = next(open + 1, isNonWhitespace);
+function createDestinationScanner(text: string) {
+  const wsAfterParen = createCursor(text, isNonWhitespace);
+  const angleStop = createCursor(text, isAngleStop);
+  const bareHrefStop = createCursor(text, isBareHrefStop);
+  const angleTail = createTailScanner(text);
+  const bareTail = createTailScanner(text);
 
-  if (text[start] === "<") {
-    const close = next(start + 1, isAngleStop);
-    const end =
-      text[close] === ">" && close > start + 1 ? matchLinkTail(text, next, close + 1) : -1;
-    if (end !== -1) return { end, href: text.slice(start + 1, close) };
-  }
+  return (open: number): { readonly end: number; readonly href: string } | null => {
+    if (text[open] !== "(") return null;
+    const start = wsAfterParen(open + 1);
 
-  const hrefEnd = next(start, isBareHrefStop);
-  const end = hrefEnd > start ? matchLinkTail(text, next, hrefEnd) : -1;
-  return end === -1 ? null : { end, href: text.slice(start, hrefEnd) };
+    if (text[start] === "<") {
+      const close = angleStop(start + 1);
+      const end = text[close] === ">" && close > start + 1 ? angleTail(close + 1) : -1;
+      if (end !== -1) return { end, href: text.slice(start + 1, close) };
+    }
+
+    const hrefEnd = bareHrefStop(start);
+    const end = hrefEnd > start ? bareTail(hrefEnd) : -1;
+    return end === -1 ? null : { end, href: text.slice(start, hrefEnd) };
+  };
 }
 
-function matchLinkTail(text: string, next: NextIndex, from: number): number {
-  const start = next(from, isNonWhitespace);
-  const title = start > from ? LINK_TITLES.get(text[start] ?? "") : undefined;
-  if (title !== undefined) {
-    const close = next(start + 1, title.stop);
-    if (text[close] === title.closer) {
-      const end = next(close + 1, isNonWhitespace);
-      if (text[end] === ")") return end + 1;
-    }
-  }
-  return text[start] === ")" ? start + 1 : -1;
+function createTailScanner(text: string): (from: number) => number {
+  const wsBeforeTitle = createCursor(text, isNonWhitespace);
+  const titles = new Map([
+    ['"', createTitleScanner(text, '"')],
+    ["'", createTitleScanner(text, "'")],
+    ["(", createTitleScanner(text, ")")],
+  ]);
+
+  return (from) => {
+    const start = wsBeforeTitle(from);
+    const scanTitle = start > from ? titles.get(text[start] ?? "") : undefined;
+    if (scanTitle !== undefined) return scanTitle(start + 1);
+    return text[start] === ")" ? start + 1 : -1;
+  };
+}
+
+function createTitleScanner(text: string, closer: string): (from: number) => number {
+  const titleStop = createCursor(
+    text,
+    (text, index) => text[index] === closer || isLineBreak(text, index),
+  );
+  const wsAfterTitle = createCursor(text, isNonWhitespace);
+  return (from) => {
+    const close = titleStop(from);
+    if (text[close] !== closer) return -1;
+    const end = wsAfterTitle(close + 1);
+    return text[end] === ")" ? end + 1 : -1;
+  };
 }
 
 function isWhitespace(text: string, index: number): boolean {
@@ -228,17 +244,3 @@ const isNonWhitespace: CharClass = (text, index) => !isWhitespace(text, index);
 const isLabelStop: CharClass = (text, index) => text[index] === "]" || isLineBreak(text, index);
 const isAngleStop: CharClass = (text, index) => text[index] === ">" || isLineBreak(text, index);
 const isBareHrefStop: CharClass = (text, index) => text[index] === ")" || isWhitespace(text, index);
-const LINK_TITLES = new Map<string, LinkTitle>([
-  ['"', linkTitle('"')],
-  ["'", linkTitle("'")],
-  ["(", linkTitle(")")],
-]);
-
-interface LinkTitle {
-  readonly closer: string;
-  readonly stop: CharClass;
-}
-
-function linkTitle(closer: string): LinkTitle {
-  return { closer, stop: (text, index) => text[index] === closer || isLineBreak(text, index) };
-}
