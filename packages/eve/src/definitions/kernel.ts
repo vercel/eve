@@ -97,7 +97,10 @@ async function keepOne(
     if (slot === undefined) return undefined;
     if (slot.live !== true) return { value: slot.value };
     const live = readLive(ctx, definition.id, slot);
-    if (live !== undefined) return { live: live.live, value: slot.value };
+    if (live !== undefined) {
+      await definition.install?.(ctx);
+      return { live: live.live, value: slot.value };
+    }
   }
   const started = Date.now();
   let result: Awaited<ReturnType<typeof evaluate>>;
@@ -120,7 +123,7 @@ async function keepOne(
     definition: definition.label,
     durationMs: Date.now() - started,
   });
-  if (result.changed) await definition.install?.(ctx);
+  if (result.changed || run.mode === "evaluate") await definition.install?.(ctx);
   return result.kept;
 }
 

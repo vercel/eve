@@ -80,6 +80,7 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentCont
   const staticModel = agentModel(bundle);
   return {
     connections: declared(agent, "connection").map(connectionDefinition),
+    definitions: [],
     files: {
       dynamicSubagents: bundle.subagentRegistry.dynamicResolvers.map(subagentDefinition),
       hooks: declared(agent, "hook").map(hookDefinition),
@@ -96,6 +97,7 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentCont
     instructions: declared(agent, "instructions").map(instructionsDefinition),
     model: [staticModel, model].filter((definition) => definition !== undefined),
     skills: declared(agent, "skill").map(skillDefinition),
+    subagents: [],
     tools: declared(agent, "tool").map(toolDefinition),
   };
 }

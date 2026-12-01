@@ -11,6 +11,7 @@ import type { Definition } from "./definition.js";
 export interface SessionAgentInput {
   readonly id: () => string;
   readonly name?: () => string | undefined;
+  readonly description?: () => string | undefined;
   readonly nodeId?: () => string | undefined;
   readonly reference: () => SessionAgentReference;
   readonly contents: () => Promise<AgentContents>;
@@ -51,6 +52,9 @@ export function createSessionAgent(input: SessionAgentInput): SessionAgent {
     },
     get name() {
       return input.name?.();
+    },
+    get description() {
+      return input.description?.();
     },
     get nodeId() {
       return input.nodeId?.();

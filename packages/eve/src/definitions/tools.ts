@@ -4,11 +4,22 @@ import type { ContextReader } from "#context/key.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#discover/grammar.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { randomUUID } from "node:crypto";
+
+import {
+  registerCodeWorkflow,
+  type CodeWorkflowFunction as WorkflowFunction,
+} from "#execution/in-process/code-workflows.js";
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
 import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
+import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
+import {
+  isWebSearchToolDefinition,
+  resolveWebSearchActivityLabel,
+} from "#tools/provided/web-search.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
 import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
 import {
@@ -18,6 +29,7 @@ import {
   toOutputSchema,
   type ToolSchemaSource,
 } from "#tools/schema.js";
+import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
@@ -100,6 +112,7 @@ export function toolEntries(
 }
 
 export interface ToolSource {
+  readonly allowFrameworkTool?: boolean;
   readonly extensionNamespace?: string;
   readonly logicalPath: string;
   readonly slug: string;
@@ -115,7 +128,7 @@ export function contributeTools(source: ToolSource, result: unknown, ctx: Contex
 }
 
 const TOOLS: EntryKind = {
-  is: isBrandedToolEntry,
+  is: (value) => isBrandedToolEntry(value) || isWebSearchToolDefinition(value),
   made: "defineTool()",
   noun: "tool",
   pattern: TOOL_SLUG_PATTERN,
@@ -136,14 +149,19 @@ interface CompiledWorkflow {
 }
 
 function compiledWorkflow(source: ToolSource, name: string, entry: object): CompiledWorkflow {
-  if (isFrameworkTool(entry)) {
+  if (isFrameworkTool(entry) && source.allowFrameworkTool !== true) {
     throw new Error(
       `The defineDynamic() in "${source.logicalPath}" returned eve's built-in workflow tool "${name}", which only works as a static tool. Export it from its own file under agent/tools/ instead.`,
     );
   }
   const [entryPoint] = readWorkflowToolEntryPoints(entry);
-  const workflowId =
-    entryPoint === undefined ? undefined : readWorkflowFunctionId(Reflect.get(entry, entryPoint));
+  const fn = entryPoint === undefined ? undefined : Reflect.get(entry, entryPoint);
+  let workflowId = typeof fn === "function" ? readWorkflowFunctionId(fn) : undefined;
+  if (workflowId === undefined && typeof fn === "function" && process.env.EVE_DEV === "1") {
+    workflowId = `code-workflow:${source.logicalPath}:${name}:${entryPoint}:${randomUUID()}`;
+    Object.defineProperty(fn, "workflowId", { configurable: true, value: workflowId });
+    registerCodeWorkflow(workflowId, fn as WorkflowFunction);
+  }
   if (entryPoint === undefined || workflowId === undefined) {
     throw new Error(
       `The defineDynamic() in "${source.logicalPath}" returned workflow tool "${name}" whose entry point isn't a compiled workflow. Declare it as a top-level async function that starts with "use workflow", and pass that function to defineWorkflowTool() as execute, task, or serve.`,
@@ -192,6 +210,19 @@ function liveTool(
   name: string,
   authored: DynamicToolEntry,
 ): HarnessToolDefinition {
+  if (isWebSearchToolDefinition(authored)) {
+    return {
+      behavior: {
+        availability: [],
+        handling: { kind: "provider-tool", provider: authored.provider },
+      },
+      description: authored.description,
+      frameworkTool: true,
+      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+      label: { start: resolveWebSearchActivityLabel },
+      name,
+    };
+  }
   const entry = authored as ToolDefinition<unknown, unknown>;
   const definition = entry as ToolDefinition<unknown, unknown> & Partial<InternalToolDefinition>;
   const common = {
@@ -212,14 +243,20 @@ function liveTool(
   };
   if (isWorkflowToolDefinition(entry)) {
     const { entryPoint, workflowId } = compiledWorkflow(source, name, entry);
+    const workflowProgram = readWorkflowProgramOptions(entry);
     return createWorkflowToolHarnessDefinition({
       definition: {
         ...common,
+        ...(workflowProgram !== undefined && { workflowProgram }),
         behavior: {
           availability: [],
           handling: {
             kind: "dispatch",
-            target: { entryPoint, kind: "workflow-tool-call", workflowId },
+            target: {
+              entryPoint,
+              kind: "workflow-tool-call",
+              workflowId,
+            },
           },
         },
       },

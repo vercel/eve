@@ -20,6 +20,7 @@ import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
 import { bootInitialOwner } from "#execution/session/owner-boot.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { runPreparedSession } from "#execution/session/program.js";
+import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import { createUlid } from "#shared/ulid.js";
 import { createInProcessHost, type InProcessHost, type InProcessHostOptions } from "./host.js";
 import type { WorkflowFunction } from "./runs.js";
@@ -43,7 +44,13 @@ export function createInProcessRuntime(
   options: InProcessRuntimeOptions = {},
 ): InProcessRuntime {
   const runtimes = new Map<string, InProcessRuntime>();
+  const agentRuntimes = new WeakMap<SessionAgent, InProcessRuntime>();
   const runtimeFor = (child: SessionRuntimeConfig): InProcessRuntime => {
+    if (child.agent !== undefined) {
+      let runtime = agentRuntimes.get(child.agent);
+      if (runtime === undefined) agentRuntimes.set(child.agent, (runtime = runtimeOn(host, child)));
+      return runtime;
+    }
     const key = JSON.stringify(child);
     let runtime = runtimes.get(key);
     if (runtime === undefined) runtimes.set(key, (runtime = runtimeOn(host, child)));
@@ -55,6 +62,9 @@ export function createInProcessRuntime(
 
 function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcessRuntime {
   const { inboxes, lines, running } = host;
+  if (config.agent !== undefined && config.agent.reference.kind === "runtime") {
+    host.onDispose(holdSessionAgent(config.agent));
+  }
 
   const startEntry = (
     entry: Omit<InitialWorkflowEntryInput, "ownerDeploymentId">,

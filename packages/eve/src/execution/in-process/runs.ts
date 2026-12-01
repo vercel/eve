@@ -46,6 +46,9 @@ const FRAMEWORK_BODIES = new Map(
   FRAMEWORK_WORKFLOW_BODIES.map(({ body, workflowId }) => [workflowId, body]),
 );
 
+import { lookupCodeWorkflow, registerCodeWorkflow } from "#execution/in-process/code-workflows.js";
+export { registerCodeWorkflow };
+
 interface Run {
   readonly runId: string;
   readonly hookToken: string;
@@ -88,7 +91,10 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
       sleep: (ms) => host.timers.until(Date.now() + ms),
       resumeHook: async (token, payload, options) =>
         await resumeHookWherever(token, payload, options),
-      resolveWorkflow: (workflowId) => bodies.get(workflowId) ?? FRAMEWORK_BODIES.get(workflowId),
+      resolveWorkflow: (workflowId) =>
+        bodies.get(workflowId) ??
+        FRAMEWORK_BODIES.get(workflowId) ??
+        lookupCodeWorkflow(workflowId),
       toolStubs: host.toolStubs,
       agentSessions: agentSessionsOver({
         deliveryId: (kind, sessionId) =>

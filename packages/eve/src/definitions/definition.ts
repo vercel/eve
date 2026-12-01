@@ -13,6 +13,8 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { CodeSandbox } from "#runtime/sandbox/code-sandbox.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 
 export type Lazy<T> = T | (() => T | Promise<T>);
@@ -26,11 +28,26 @@ export function once<T>(fn: () => T | Promise<T>): () => Promise<T> {
   return () => (made ??= Promise.resolve().then(fn));
 }
 
+export interface DefinitionResources {
+  readonly remoteSubagent?: {
+    readonly description: string;
+    readonly name: string;
+    readonly remote: import("#public/definitions/remote-agent.js").RemoteAgentDefinition;
+  };
+  readonly sandbox?: CodeSandbox;
+  readonly subagent?: {
+    readonly agent: SessionAgent;
+    readonly description: string;
+    readonly name: string;
+  };
+}
+
 export interface Definition {
   readonly id: string;
   readonly label: string;
   readonly contribute: (ctx: DefinitionContext) => Contribution;
   readonly install?: (ctx: ContextContainer) => Promise<void>;
+  readonly resources?: DefinitionResources;
 }
 
 export interface ContributionValues {
