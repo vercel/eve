@@ -600,6 +600,7 @@ export function createEagerInlineCalls(input: {
   const gateSignal = AbortSignal.any([executionSignal, gateAbort.signal]);
   let abandoned = false;
   let noNewStarts = false;
+  let deadStreamError: SessionStreamWriteError | undefined;
 
   const findStreamWriteError = (error: unknown): SessionStreamWriteError | undefined => {
     try {
@@ -619,12 +620,14 @@ export function createEagerInlineCalls(input: {
       if (!isEagerEligible(definition)) return;
 
       const guardedPublish: HandleEventFn = async (publication, publishedMessages) => {
+        if (deadStreamError !== undefined) throw deadStreamError;
         if (abandoned) return;
         try {
           await streamPublish(publication, publishedMessages);
         } catch (error) {
           const dead = findStreamWriteError(error);
           if (dead !== undefined) {
+            deadStreamError ??= dead;
             abandoned = true;
             noNewStarts = true;
             if (!gateAbort.signal.aborted) gateAbort.abort(dead);
@@ -642,12 +645,15 @@ export function createEagerInlineCalls(input: {
             try {
               readOnly =
                 (await raceAbort(Promise.resolve(definition.readOnly()), gateSignal)) === true;
-            } catch {
+            } catch (error) {
+              throwIfSessionStreamDead(error);
+              if (deadStreamError !== undefined) throw deadStreamError;
               if (gateSignal.aborted || abandoned || noNewStarts) return { kind: "aborted" };
               return { kind: "ineligible" };
             }
             if (!readOnly) return { kind: "ineligible" };
           }
+          if (deadStreamError !== undefined) throw deadStreamError;
           if (gateSignal.aborted || abandoned || noNewStarts) return { kind: "aborted" };
           const decision = await raceAbort(
             decideApproval(definition, {
@@ -658,6 +664,7 @@ export function createEagerInlineCalls(input: {
             }),
             gateSignal,
           );
+          if (deadStreamError !== undefined) throw deadStreamError;
           if (gateSignal.aborted || abandoned || noNewStarts) return { kind: "aborted" };
           if (decision.awaitsPerson === true || decision.denied) {
             return { kind: "decided", decision };
@@ -682,12 +689,14 @@ export function createEagerInlineCalls(input: {
             "evaluate",
             decision.clearance,
           );
+          if (deadStreamError !== undefined) throw deadStreamError;
           if (!state.started && (executionSignal.aborted || abandoned)) {
             return { kind: "aborted" };
           }
           return { kind: "executed", outcome };
         } catch (error) {
           throwIfSessionStreamDead(error);
+          if (deadStreamError !== undefined) throw deadStreamError;
           if (gateSignal.aborted || abandoned) return { kind: "aborted" };
           return { kind: "error", error };
         }
@@ -850,8 +859,11 @@ export async function executeInlineCalls(input: {
                       });
               } else if (resolution.kind === "error") {
                 throw resolution.error;
-              } else {
+              } else if (resolution.kind === "ineligible") {
                 executed = await executeToolCall(action, { ...input, definition }, "evaluate");
+              } else {
+                throwIfTurnAborted(input.abortSignal);
+                executed = { settled: [], toolResults: [] };
               }
             } else {
               executed = isRunnableTool(definition)
