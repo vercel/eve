@@ -5,6 +5,7 @@ export interface IdleResourcePoolOptions<T extends object> {
   readonly idleMs?: number;
   readonly isReusable?: (resource: T) => boolean;
   readonly maxIdle?: number;
+  readonly now?: () => number;
 }
 
 export class IdleResourcePool<T extends object> {
@@ -14,12 +15,14 @@ export class IdleResourcePool<T extends object> {
   readonly #isReusable: ((resource: T) => boolean) | undefined;
   readonly #idleMs: number;
   readonly #maxIdle: number;
+  readonly #now: () => number;
 
   constructor(options: IdleResourcePoolOptions<T>) {
     this.#close = options.close;
     this.#isReusable = options.isReusable;
     this.#idleMs = options.idleMs ?? 60_000;
     this.#maxIdle = options.maxIdle ?? 128;
+    this.#now = options.now ?? (() => Date.now());
   }
 
   get size(): number {
@@ -27,7 +30,7 @@ export class IdleResourcePool<T extends object> {
   }
 
   getOrCreate(key: string, create: () => T): T {
-    let entry = this.#entries.get(key);
+    let entry = this.#liveEntry(key);
     if (entry === undefined) {
       entry = {
         key,
@@ -43,7 +46,7 @@ export class IdleResourcePool<T extends object> {
   }
 
   leaseExisting(key: string): T | undefined {
-    const entry = this.#entries.get(key);
+    const entry = this.#liveEntry(key);
     if (entry === undefined) return undefined;
     entry.state = transitionPoolEntry(entry.state, { type: "acquire" });
     this.#leased.set(entry.resource, entry);
@@ -51,7 +54,7 @@ export class IdleResourcePool<T extends object> {
   }
 
   adopt(key: string, resource: T): boolean {
-    if (this.#entries.has(key) || this.#leased.has(resource)) return false;
+    if (this.#liveEntry(key) !== undefined || this.#leased.has(resource)) return false;
     const entry: PoolEntry<T> = {
       key,
       resource,
@@ -72,6 +75,7 @@ export class IdleResourcePool<T extends object> {
         const idleTimer = setTimeout(() => void this.#evict(entry), this.#idleMs);
         idleTimer.unref?.();
         return {
+          expiresAt: this.#now() + this.#idleMs,
           idleTimer,
           releaseContext: AsyncLocalStorage.snapshot(),
         };
@@ -117,6 +121,21 @@ export class IdleResourcePool<T extends object> {
     await Promise.all(idle.map((entry) => this.#evict(entry)));
   }
 
+  #liveEntry(key: string): PoolEntry<T> | undefined {
+    const entry = this.#entries.get(key);
+    if (entry === undefined) return undefined;
+    const reusable = this.#isReusable?.(entry.resource) !== false;
+    if (entry.state.status === "idle" && (entry.state.expiresAt <= this.#now() || !reusable)) {
+      void this.#evict(entry);
+      return undefined;
+    }
+    if (!reusable) {
+      void this.#discardEntry(entry);
+      return undefined;
+    }
+    return entry;
+  }
+
   async #discardEntry(entry: PoolEntry<T>): Promise<void> {
     if (this.#entries.get(entry.key) === entry) this.#entries.delete(entry.key);
     if (entry.state.status === "idle") {
@@ -147,6 +166,7 @@ type PoolEntryState =
   | { readonly status: "leased"; readonly leases: number }
   | { readonly status: "retiring"; readonly leases: number }
   | {
+      readonly expiresAt: number;
       readonly status: "idle";
       readonly idleTimer: ReturnType<typeof setTimeout>;
       readonly releaseContext: ReleaseContext;
@@ -159,6 +179,7 @@ type PoolEntryTransition =
       readonly type: "release";
       readonly discard: boolean;
       readonly scheduleIdle: () => {
+        readonly expiresAt: number;
         readonly idleTimer: ReturnType<typeof setTimeout>;
         readonly releaseContext: ReleaseContext;
       };

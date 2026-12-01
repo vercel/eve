@@ -7,7 +7,14 @@ import { sandboxConnectionPool } from "#execution/sandbox/connection-pool.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
 import type { ContextContainer } from "#context/container.js";
-import { SandboxKey, SandboxTerminalCleanupKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import {
+  SandboxKey,
+  SandboxTerminalCleanupKey,
+  SessionIdKey,
+  SessionKey,
+  type SessionAuth,
+  type SessionAuthContext,
+} from "#context/keys.js";
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { FrameworkContextProvider } from "#context/provider.js";
@@ -81,7 +88,7 @@ export const sandboxProvider: FrameworkContextProvider<SandboxAccess> = {
       sessionContext === undefined
         ? undefined
         : {
-            authScope: JSON.stringify(sessionContext.auth),
+            authScope: sandboxAuthScope(sessionContext.auth),
             pool: sandboxConnectionPool,
           };
 
@@ -114,3 +121,21 @@ export const sandboxProvider: FrameworkContextProvider<SandboxAccess> = {
     });
   },
 };
+
+function principalIdentity(auth: SessionAuthContext | null) {
+  if (auth === null) return null;
+  return [
+    auth.principalType,
+    auth.issuer ?? auth.authenticator,
+    auth.principalId,
+    auth.subject ?? null,
+  ];
+}
+
+function sandboxAuthScope(auth: SessionAuth): string {
+  return JSON.stringify([
+    principalIdentity(auth.current),
+    principalIdentity(auth.initiator),
+    ...(auth.steeredBy ?? []).map(principalIdentity),
+  ]);
+}

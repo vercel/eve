@@ -1,18 +1,33 @@
 import type { SandboxConnection } from "#sandbox/provider.js";
 
+export interface SandboxConnectionPooling<
+  Connection extends SandboxConnection = SandboxConnection<object>,
+> {
+  readonly isReusable?: () => boolean;
+  readonly reopen: () => Connection;
+}
+
 const disposals = new WeakMap<SandboxConnection, () => Promise<void>>();
-const reopeners = new WeakMap<SandboxConnection, () => SandboxConnection<object>>();
+const poolings = new WeakMap<SandboxConnection, SandboxConnectionPooling>();
 
 export function withSandboxConnectionDisposal<Connection extends SandboxConnection>(
   connection: Connection,
   dispose: () => Promise<void>,
-  options?: { readonly reopen?: () => Connection },
+  pooling?: SandboxConnectionPooling<Connection>,
 ): Connection {
   let pending: Promise<void> | undefined;
   disposals.set(connection, () => (pending ??= dispose()));
-  if (options?.reopen !== undefined) {
-    reopeners.set(connection, options.reopen as () => SandboxConnection<object>);
+  if (pooling !== undefined) {
+    poolings.set(connection, pooling as SandboxConnectionPooling);
   }
+  return connection;
+}
+
+export function withSandboxConnectionPooling<Connection extends SandboxConnection>(
+  connection: Connection,
+  pooling: SandboxConnectionPooling<Connection>,
+): Connection {
+  poolings.set(connection, pooling as SandboxConnectionPooling);
   return connection;
 }
 
@@ -22,8 +37,8 @@ export function sandboxConnectionDisposal(
   return disposals.get(connection);
 }
 
-export function sandboxConnectionReopener(
+export function sandboxConnectionPooling(
   connection: SandboxConnection,
-): (() => SandboxConnection<object>) | undefined {
-  return reopeners.get(connection);
+): SandboxConnectionPooling | undefined {
+  return poolings.get(connection);
 }

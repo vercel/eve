@@ -585,12 +585,29 @@ function createSessionCreateParams(
   };
 }
 
+function isVercelSandboxReusable(sandbox: VercelSandbox): boolean {
+  const session = sandbox.currentSession();
+  if (session.status !== "running") return false;
+  const startedAt = (session.startedAt ?? session.createdAt)?.getTime();
+  if (startedAt === undefined || session.timeout === undefined) return true;
+  return startedAt + session.timeout > Date.now();
+}
+
 function createVercelConnection(
   sandbox: VercelSandbox,
+  health: { ok: boolean } = { ok: true },
 ): SandboxConnection<VercelSandboxExtensions> {
   let timeout: ReturnType<typeof createVercelTimeout> | undefined;
   let disposed = false;
   let closing: Promise<void> | undefined;
+  const track = async <T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (error) {
+      if (!disposed && signal?.aborted !== true) health.ok = false;
+      throw error;
+    }
+  };
   const activeTimeout = async () => {
     while (closing !== undefined) await closing;
     if (disposed)
@@ -618,146 +635,154 @@ function createVercelConnection(
   const connection: SandboxConnection<VercelSandboxExtensions> = {
     extensions: {
       name: sandbox.name,
-      setNetworkPolicy: async (policy, options) =>
-        (await activeTimeout()).run(() => setNetworkPolicy(policy, options)),
+      setNetworkPolicy: (policy, options) =>
+        track(undefined, async () =>
+          (await activeTimeout()).run(() => setNetworkPolicy(policy, options)),
+        ),
     },
-    async readFile(options) {
-      const release = await (await activeTimeout()).acquire(options.signal);
-      try {
-        return normalizeVercelReadStream(
-          await sandbox.readFile({ path: options.path }, { signal: options.signal }),
-          release,
+    readFile: (options) =>
+      track(options.signal, async () => {
+        const release = await (await activeTimeout()).acquire(options.signal);
+        try {
+          return normalizeVercelReadStream(
+            await sandbox.readFile({ path: options.path }, { signal: options.signal }),
+            release,
+          );
+        } catch (error) {
+          release();
+          throw error;
+        }
+      }),
+    removePath: (options: SandboxRemovePathOptions) =>
+      track(options.signal, async () => {
+        await (
+          await activeTimeout()
+        ).run(
+          () =>
+            sandbox.fs.rm(options.path, {
+              force: options.force,
+              recursive: options.recursive,
+              signal: options.signal,
+            }),
+          options.signal,
         );
-      } catch (error) {
-        release();
-        throw error;
-      }
-    },
-    async removePath(options: SandboxRemovePathOptions) {
-      await (
-        await activeTimeout()
-      ).run(
-        () =>
-          sandbox.fs.rm(options.path, {
-            force: options.force,
-            recursive: options.recursive,
+      }),
+    spawn: (options): Promise<SandboxProcess> =>
+      track(options.signal, async () => {
+        const release = await (await activeTimeout()).acquire(options.signal);
+        try {
+          const command = await sandbox.runCommand({
+            args: ["-lc", options.command],
+            cmd: "bash",
+            cwd: options.workingDirectory,
+            detached: true,
+            env: options.env,
             signal: options.signal,
-          }),
-        options.signal,
-      );
-    },
-    async spawn(options): Promise<SandboxProcess> {
+            stdin: options.stdin,
+          });
+          const finished = command.wait({ signal: options.signal });
+          void finished.then(release, release);
+          return adaptMultiplexedCommandToSandboxProcess({
+            abortSignal: options.signal,
+            command: {
+              async kill() {
+                await command.kill();
+                release();
+              },
+              logs: (opts) => command.logs(opts),
+              wait: () => finished,
+            },
+            getOutput: (log) => log.stream,
+            stdin: options.stdin === true ? command : undefined,
+          });
+        } catch (error) {
+          release();
+          throw error;
+        }
+      }),
+    stop: () => close(true),
+    writeFiles: (options: SandboxWriteFilesOptions) =>
+      track(options.signal, async () => {
+        if (options.files.length === 0) return;
+        await (
+          await activeTimeout()
+        ).run(async () => {
+          await sandbox.writeFiles(
+            await resolveVercelWriteFiles(sandbox, options.files, options.signal),
+            { signal: options.signal },
+          );
+        }, options.signal);
+      }),
+  };
+  const runSingleRequest = (args: string[], options: ConnectionCommandOptions) =>
+    track(options.signal, async () => {
       const release = await (await activeTimeout()).acquire(options.signal);
+      let startedCommand: { kill?(): PromiseLike<void> } | undefined;
+      let done = false;
+      let killed = false;
+      const killOnAbort = () => {
+        if (done || killed || startedCommand === undefined) return;
+        killed = true;
+        void Promise.resolve(startedCommand.kill?.()).catch(() => undefined);
+      };
+      options.signal?.addEventListener("abort", killOnAbort, { once: true });
       try {
-        const command = await sandbox.runCommand({
-          args: ["-lc", options.command],
+        const finished = await sandbox.runCommand({
+          args,
           cmd: "bash",
           cwd: options.workingDirectory,
-          detached: true,
+          detached: false,
           env: options.env,
-          signal: options.signal,
-          stdin: options.stdin,
-        });
-        const finished = command.wait({ signal: options.signal });
-        void finished.then(release, release);
-        return adaptMultiplexedCommandToSandboxProcess({
-          abortSignal: options.signal,
-          command: {
-            async kill() {
-              await command.kill();
-              release();
-            },
-            logs: (opts) => command.logs(opts),
-            wait: () => finished,
+          onStart(command) {
+            startedCommand = command;
+            if (options.signal?.aborted) killOnAbort();
           },
-          getOutput: (log) => log.stream,
-          stdin: options.stdin === true ? command : undefined,
+          signal: options.signal,
         });
+        done = true;
+        const [stdout, stderr] = await Promise.all([finished.stdout(), finished.stderr()]);
+        return { exitCode: finished.exitCode, stderr, stdout };
       } catch (error) {
-        release();
+        if (options.signal?.aborted && startedCommand !== undefined) {
+          killOnAbort();
+        }
+        done = true;
+        if (options.signal?.aborted) throw options.signal.reason;
         throw error;
+      } finally {
+        options.signal?.removeEventListener("abort", killOnAbort);
+        release();
       }
-    },
-    stop: () => close(true),
-    async writeFiles(options: SandboxWriteFilesOptions) {
-      if (options.files.length === 0) return;
-      await (
-        await activeTimeout()
-      ).run(async () => {
-        await sandbox.writeFiles(
-          await resolveVercelWriteFiles(sandbox, options.files, options.signal),
-          { signal: options.signal },
-        );
-      }, options.signal);
-    },
-  };
-  const runSingleRequest = async (args: string[], options: ConnectionCommandOptions) => {
-    const release = await (await activeTimeout()).acquire(options.signal);
-    let startedCommand: { kill?(): PromiseLike<void> } | undefined;
-    let done = false;
-    let killed = false;
-    const killOnAbort = () => {
-      if (done || killed || startedCommand === undefined) return;
-      killed = true;
-      void Promise.resolve(startedCommand.kill?.()).catch(() => undefined);
-    };
-    options.signal?.addEventListener("abort", killOnAbort, { once: true });
-    try {
-      const finished = await sandbox.runCommand({
-        args,
-        cmd: "bash",
-        cwd: options.workingDirectory,
-        detached: false,
-        env: options.env,
-        onStart(command) {
-          startedCommand = command;
-          if (options.signal?.aborted) killOnAbort();
-        },
-        signal: options.signal,
-      });
-      done = true;
-      const [stdout, stderr] = await Promise.all([finished.stdout(), finished.stderr()]);
-      return { exitCode: finished.exitCode, stderr, stdout };
-    } catch (error) {
-      if (options.signal?.aborted && startedCommand !== undefined) {
-        killOnAbort();
-      }
-      done = true;
-      if (options.signal?.aborted) throw options.signal.reason;
-      throw error;
-    } finally {
-      options.signal?.removeEventListener("abort", killOnAbort);
-      release();
-    }
-  };
+    });
   withConnectionFastPaths(connection, {
     runFast: (options) =>
       runSingleRequest(["--noprofile", "--norc", "-c", options.command], options),
     runLogin: (options) => runSingleRequest(["-lc", options.command], options),
-    async spawnBounded(options) {
-      const release = await (await activeTimeout()).acquire(options.signal);
-      try {
-        return await adaptStreamingCommandToSandboxProcess({
-          abortSignal: options.signal,
-          onRelease: release,
-          start: ({ onStart, stderr, stdout }) =>
-            sandbox.runCommand({
-              args: ["-lc", options.command],
-              cmd: "bash",
-              cwd: options.workingDirectory,
-              detached: false,
-              env: options.env,
-              onStart,
-              signal: options.signal,
-              stderr,
-              stdout,
-            }),
-        });
-      } catch (error) {
-        release();
-        throw error;
-      }
-    },
+    spawnBounded: (options) =>
+      track(options.signal, async () => {
+        const release = await (await activeTimeout()).acquire(options.signal);
+        try {
+          return await adaptStreamingCommandToSandboxProcess({
+            abortSignal: options.signal,
+            onRelease: release,
+            start: ({ onStart, stderr, stdout }) =>
+              sandbox.runCommand({
+                args: ["-lc", options.command],
+                cmd: "bash",
+                cwd: options.workingDirectory,
+                detached: false,
+                env: options.env,
+                onStart,
+                signal: options.signal,
+                stderr,
+                stdout,
+              }),
+          });
+        } catch (error) {
+          release();
+          throw error;
+        }
+      }),
   });
   return withSandboxConnectionDisposal(
     connection,
@@ -765,7 +790,10 @@ function createVercelConnection(
       disposed = true;
       await close();
     },
-    { reopen: () => createVercelConnection(sandbox) },
+    {
+      isReusable: () => health.ok && isVercelSandboxReusable(sandbox),
+      reopen: () => createVercelConnection(sandbox, health),
+    },
   );
 }
 

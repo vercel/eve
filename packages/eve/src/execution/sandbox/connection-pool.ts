@@ -1,6 +1,6 @@
 import {
-  sandboxConnectionDisposal,
-  sandboxConnectionReopener,
+  sandboxConnectionPooling,
+  type SandboxConnectionPooling,
 } from "#execution/sandbox/connection-disposal.js";
 import { IdleResourcePool } from "#runtime/idle-resource-pool.js";
 import type { SandboxConnection, SandboxProviderRuntime } from "#sandbox/provider.js";
@@ -24,20 +24,24 @@ export interface PooledSandboxLease {
   release(options?: { readonly discard?: boolean }): Promise<void>;
 }
 
-interface PooledSandboxEntry {
-  reopen(): SandboxConnection<object>;
-}
-
 export class SandboxConnectionPool {
-  readonly #pool: IdleResourcePool<PooledSandboxEntry>;
+  readonly #pool: IdleResourcePool<SandboxConnectionPooling>;
   readonly #providerIds = new WeakMap<SandboxProviderRuntime, number>();
   #nextProviderId = 0;
 
-  constructor(options: { readonly idleMs?: number; readonly maxIdleConnections?: number } = {}) {
-    this.#pool = new IdleResourcePool<PooledSandboxEntry>({
+  constructor(
+    options: {
+      readonly idleMs?: number;
+      readonly maxIdleConnections?: number;
+      readonly now?: () => number;
+    } = {},
+  ) {
+    this.#pool = new IdleResourcePool<SandboxConnectionPooling>({
       close: async () => {},
       idleMs: options.idleMs ?? 60_000,
+      isReusable: (entry) => entry.isReusable?.() !== false,
       maxIdle: options.maxIdleConnections ?? 64,
+      now: options.now,
     });
   }
 
@@ -55,18 +59,12 @@ export class SandboxConnectionPool {
     input: SandboxConnectionPoolKey,
     connection: SandboxConnection<object>,
   ): PooledSandboxLease | undefined {
-    const reopener = sandboxConnectionReopener(connection);
-    if (
-      reopener === undefined &&
-      (sandboxConnectionDisposal(connection) !== undefined || connection.close !== undefined)
-    ) {
+    const pooling = sandboxConnectionPooling(connection);
+    if (pooling === undefined || pooling.isReusable?.() === false) {
       return undefined;
     }
-    const entry: PooledSandboxEntry = {
-      reopen: reopener ?? (() => connection),
-    };
-    if (!this.#pool.adopt(this.#key(input), entry)) return undefined;
-    return this.#createLease(entry, connection);
+    if (!this.#pool.adopt(this.#key(input), pooling)) return undefined;
+    return this.#createLease(pooling, connection);
   }
 
   async discardSession(input: {
@@ -84,7 +82,7 @@ export class SandboxConnectionPool {
   }
 
   #createLease(
-    entry: PooledSandboxEntry,
+    entry: SandboxConnectionPooling,
     connection: SandboxConnection<object>,
   ): PooledSandboxLease {
     let released = false;

@@ -5,7 +5,10 @@ import { AuthKey, SandboxKey, SessionIdKey, type Session } from "#context/keys.j
 import { withContextScope } from "#context/run-step.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
-import { withSandboxConnectionDisposal } from "#execution/sandbox/connection-disposal.js";
+import {
+  withSandboxConnectionDisposal,
+  withSandboxConnectionPooling,
+} from "#execution/sandbox/connection-disposal.js";
 import {
   SandboxConnectionPool,
   sandboxConnectionPool,
@@ -26,9 +29,16 @@ vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
 }));
 
 function createTestSandboxProvider(
-  options: { readonly closable?: boolean; readonly idleTimeoutMs?: number } = {},
+  options: {
+    readonly closable?: boolean;
+    readonly failRun?: () => Error | undefined;
+    readonly idleTimeoutMs?: number;
+    readonly isReusable?: () => boolean;
+    readonly poolable?: boolean;
+  } = {},
 ) {
   const closable = options.closable ?? true;
+  const poolable = options.poolable ?? true;
   const disposeSpy = vi.fn(async () => {});
   const closeSpy = vi.fn(async () => {});
   const stopSpy = vi.fn(async () => {});
@@ -39,8 +49,15 @@ function createTestSandboxProvider(
 
   function makeConnection(): SandboxConnection {
     if (!closable) {
-      return mockSandbox({ stop: stopSpy }).connection;
+      const base = mockSandbox({ stop: stopSpy }).connection;
+      return poolable
+        ? withSandboxConnectionPooling(base, {
+            isReusable: options.isReusable,
+            reopen: () => base,
+          })
+        : base;
     }
+    const health = { ok: true };
     const createScoped = (): SandboxConnection => {
       let disposed = false;
       const { connection } = mockSandbox({ stop: stopSpy });
@@ -56,6 +73,11 @@ function createTestSandboxProvider(
         close: closeSpy,
         spawn: async (spawnOptions) => {
           checkScope();
+          const failure = options.failRun?.();
+          if (failure !== undefined) {
+            health.ok = false;
+            throw failure;
+          }
           return await connection.spawn(spawnOptions);
         },
       };
@@ -66,7 +88,12 @@ function createTestSandboxProvider(
           await disposeSpy();
           await closeSpy();
         },
-        { reopen: () => createScoped() },
+        poolable
+          ? {
+              isReusable: () => health.ok && options.isReusable?.() !== false,
+              reopen: () => createScoped(),
+            }
+          : undefined,
       );
     };
     return createScoped();
@@ -416,5 +443,123 @@ describe("SandboxConnectionPool", () => {
       }),
     ).rejects.toThrow("step failed");
     expect(sandboxConnectionPool.size).toBe(0);
+  });
+
+  it("evicts handles on Fluid freeze/thaw without waiting for timers, on tool errors, and skips non-opted-in providers", async () => {
+    let now = 1_000;
+    let shouldFail: Error | undefined;
+    const fixture = createTestSandboxProvider({
+      failRun: () => shouldFail,
+      idleTimeoutMs: 60_000,
+    });
+    const pool = new SandboxConnectionPool({ idleMs: 500, now: () => now });
+    const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
+    const poolScope = { authScope: "alice", pool };
+
+    const step1 = await ensureSandboxAccess({
+      compiledArtifactsSource,
+      nodeId: "__root__",
+      pool: poolScope,
+      registry: fixture.registry,
+      sessionId: "session-thaw",
+      state: null,
+    });
+    await step1.get();
+    const state = await step1.captureState();
+    await step1.release();
+    expect(pool.size).toBe(1);
+
+    now += 600;
+    const afterThaw = await ensureSandboxAccess({
+      compiledArtifactsSource,
+      nodeId: "__root__",
+      pool: poolScope,
+      registry: fixture.registry,
+      sessionId: "session-thaw",
+      state,
+    });
+    const sandbox = (await afterThaw.get())!;
+    expect(fixture.resumeSpy).toHaveBeenCalledOnce();
+
+    shouldFail = new Error("sandbox died externally");
+    await expect(sandbox.run({ command: "echo hi" })).rejects.toThrow("sandbox died externally");
+    await afterThaw.release();
+    expect(pool.size).toBe(0);
+
+    shouldFail = undefined;
+    const recovered = await ensureSandboxAccess({
+      compiledArtifactsSource,
+      nodeId: "__root__",
+      pool: poolScope,
+      registry: fixture.registry,
+      sessionId: "session-thaw",
+      state,
+    });
+    await recovered.get();
+    expect(fixture.resumeSpy).toHaveBeenCalledTimes(2);
+    await recovered.release();
+
+    const optOut = createTestSandboxProvider({ idleTimeoutMs: 60_000, poolable: false });
+    const unpooled = await ensureSandboxAccess({
+      compiledArtifactsSource,
+      nodeId: "__root__",
+      pool: poolScope,
+      registry: optOut.registry,
+      sessionId: "session-opt-out",
+      state: null,
+    });
+    await unpooled.get();
+    await unpooled.release();
+    expect(pool.size).toBe(1);
+  });
+
+  it("ignores ephemeral auth.attributes changes when scoping sandboxProvider pool keys", async () => {
+    const fixture = createTestSandboxProvider({ idleTimeoutMs: 60_000 });
+    const agent = fromCompiledBundle({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      graph: {
+        root: {
+          agent: { config: { name: "test-agent" }, connections: [], definitions: [] },
+          nodeId: "__root__",
+          sandboxRegistry: fixture.registry,
+        },
+      },
+    } as never);
+
+    const makeCtx = (requestNonce: string) => {
+      const ctx = new ContextContainer();
+      ctx.set(AuthKey, {
+        attributes: { requestNonce },
+        authenticator: "slack",
+        principalId: "alice",
+        principalType: "user",
+      });
+      ctx.set(SessionIdKey, "sess-attrs");
+      ctx.set(SessionAgentKey, agent);
+      ctx.set(ChannelKey, { kind: "slack" } as never);
+      return ctx;
+    };
+
+    const ctx1 = makeCtx("req-1");
+    const { session: afterStep1 } = await withContextScope(
+      ctx1,
+      {} as HarnessSessionBase,
+      async (s) => {
+        await ctx1.require(SandboxKey).get();
+        return { result: undefined, session: s };
+      },
+    );
+
+    const ctx2 = makeCtx("req-2");
+    await withContextScope(
+      ctx2,
+      { sandboxState: afterStep1.sandboxState } as HarnessSessionBase,
+      async (s) => {
+        await ctx2.require(SandboxKey).get();
+        return { result: undefined, session: s };
+      },
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(sandboxConnectionPool.size).toBe(1);
   });
 });
