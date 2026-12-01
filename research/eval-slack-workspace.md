@@ -114,7 +114,9 @@ eve eval (one process)                         dev server (eve eval starts it)
   its URL and a random signing secret in `EVE_EVAL_SLACK_API_URL` and
   `EVE_EVAL_SLACK_SIGNING_SECRET`. It serves `conversations.replies`/`history`/`info`,
   `users.info`, `auth.test`, and file downloads from the fixture, applies `chat.postMessage`,
-  `chat.update`, and `chat.delete` to it, and answers anything else with `ok`. Each workspace
+  `chat.update`, and `chat.delete` to it, and acknowledges `assistant.threads.setStatus`. It
+  refuses any other method with `eve_eval_unsupported_method`, and a refused call fails the
+  eval, so an eval can't pass while the channel depends on a call the fake ignored. Each workspace
   gets its own team ID; the channel's bot token is `xoxb-eval-<team>`, which routes every call
   to its workspace.
 - **Signing.** The eval signs each envelope with the run's secret. The channel verifies it

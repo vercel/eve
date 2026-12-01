@@ -1,5 +1,7 @@
 import { basename, resolve } from "node:path";
 
+import { evalContextCollector } from "#evals/context.js";
+import { outputOf } from "#evals/output.js";
 import { EvalSessionDriver } from "#evals/session.js";
 import { inferMediaType } from "#evals/session-content.js";
 import { slackEventCallback, slackSignatureHeaders } from "#evals/slack/envelope.js";
@@ -176,6 +178,7 @@ export async function slackWorkspace(
   const state: EvalSlackWorkspaceState = {
     botUserId: options.botUserId ?? "U_BOT",
     calls: [],
+    refused: [],
     channels: new Map(),
     files: new Map(),
     teamId: `T_EVAL${String(nextWorkspace).padStart(4, "0")}`,
@@ -214,6 +217,19 @@ export async function slackWorkspace(
     state.channels.set(thread.channel, messages);
   }
   server.register(state);
+  evalContextCollector(t)?.recordScoped(
+    {
+      name: "slackWorkspace: no unsupported Slack Web API calls",
+      evaluate: () =>
+        state.refused.length === 0
+          ? { score: 1 }
+          : {
+              score: 0,
+              message: `The agent called Slack Web API methods the eval workspace does not implement: ${[...new Set(state.refused)].join(", ")}.`,
+            },
+    },
+    (result) => ({ ...result, output: outputOf(result) }),
+  );
   const route = options.route ?? SLACK_CHANNEL_DEFAULT_ROUTE;
 
   const post = async (input: SlackEvalPostInput, mention: boolean) => {

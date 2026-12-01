@@ -55,6 +55,7 @@ export interface EvalSlackWorkspaceState {
   readonly channels: Map<string, EvalSlackMessage[]>;
   readonly files: Map<string, EvalSlackFile>;
   readonly calls: EvalSlackApiCall[];
+  readonly refused: string[];
 }
 
 export interface EvalSlackServer {
@@ -231,8 +232,15 @@ function answer(
         ok: true,
         permalink: `https://slack.invalid/archives/${channel}/p${String(body.message_ts ?? "").replace(".", "")}`,
       };
+    case "assistant.threads.setStatus":
+      return { ok: true };
     default:
-      return { ...bot, ok: true, ts: nextTs() };
+      workspace.refused.push(method);
+      return {
+        ok: false,
+        error: "eve_eval_unsupported_method",
+        detail: `The eval Slack workspace does not implement ${method}.`,
+      };
   }
 }
 

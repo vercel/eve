@@ -13,6 +13,12 @@ import type {
   EveEvalTargetHandle,
 } from "#evals/types.js";
 
+const collectors = new WeakMap<EveEvalContext, AssertionCollector>();
+
+export function evalContextCollector(context: EveEvalContext): AssertionCollector | undefined {
+  return collectors.get(context);
+}
+
 export function createEvalContext(deps: {
   readonly setupContext?: unknown;
   readonly manager: EvalSessionManager;
@@ -61,6 +67,7 @@ export function createEvalContext(deps: {
     judge,
   };
 
+  collectors.set(context, collector);
   return { context, collector };
 }
 
