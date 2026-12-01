@@ -81,6 +81,15 @@ On a connection, `principalType` says whose credential it is, for both `getToken
 
 `getToken` returns a `TokenResult` (`{ token, expiresAt? }`), as in the example at the top of this page. eve calls it on each connection attempt, so it can read the token from an env var, a secrets manager, or your own OAuth exchange.
 
+Return the object, not the token string. eve doesn't check the shape at run time, so `getToken: async () => process.env.API_TOKEN` sends `Authorization: Bearer undefined` and the service rejects every call. TypeScript catches the mistake, but `eve build` doesn't type-check, so run your typecheck too:
+
+```ts
+auth: {
+  principalType: "app",
+  getToken: async () => ({ token: process.env.API_TOKEN! }),
+},
+```
+
 Set `expiresAt` (milliseconds since epoch) when the token has a known TTL. After that time, eve calls `getToken` again before the next request, including on an MCP client that is already open.
 
 ## No auth
@@ -417,9 +426,10 @@ Tools from a dynamic connection can require approval, including an `approval.res
 
 ## Troubleshooting
 
-| What you see                                    | What to do                                                                                                                                                                                                                                                    |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The build fails with a connection name conflict | Rename one side; the error names both. Dynamic tools, subagents, and connections follow the same rule, but a dynamic connection with exactly a static connection's name replaces it. See [Naming and conflicts](/docs/guides/dynamic-capabilities#conflicts). |
+| What you see                                          | What to do                                                                                                                                                                                                                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every call returns 401 or 403 though the token is set | Check that `getToken` returns `{ token }`, not the token string. See [Static-token auth](#static-token-auth).                                                                                                                                                 |
+| The build fails with a connection name conflict       | Rename one side; the error names both. Dynamic tools, subagents, and connections follow the same rule, but a dynamic connection with exactly a static connection's name replaces it. See [Naming and conflicts](/docs/guides/dynamic-capabilities#conflicts). |
 
 ### Troubleshooting Vercel Connect auth
 

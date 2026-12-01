@@ -246,7 +246,7 @@ export default defineTool({
 The `response` policy receives:
 
 - `request`: the call's `interactionId`, `callId`, `toolName`, and typed `toolInput`. `request.principal` is the signed-in user whose turn requested the call, or `null` for an unauthenticated or anonymous caller. It is fixed when the approval opens, even if other people continue the session.
-- `response`: the submitted `decision` (`"approve"` or `"deny"`) and the responder's `principal` from your route or channel. `principal` has `principalId`, `principalType`, `authenticator`, and `attributes`.
+- `response`: the submitted `decision` (`"approve"` or `"deny"`) and the responder's `principal` from your route or channel. `principal` has `principalId`, `principalType`, `authenticator`, and `attributes`. The channel that receives the answer sets these fields. For example, an answer clicked in Slack has `authenticator: "slack-webhook"`, not `"slack"`; see [Identify Slack callers](/docs/channels/slack/reference#identify-slack-callers).
 - `session`: read-only `id`, `initiator`, `parent`, and `turn`.
 - `auth`: `getToken(provider, options?)` and `requireAuth(provider, options?)` for the responder, for checks that depend on a provider identity or permission. If the responder must sign in, eve waits for sign-in and then runs the policy again.
 
