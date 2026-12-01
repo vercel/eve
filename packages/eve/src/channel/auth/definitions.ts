@@ -11,7 +11,10 @@ import {
   readTrustedDevelopmentPeer,
 } from "#internal/nitro/dev-client-address.js";
 import { createLogger } from "#internal/logging.js";
-import { authenticateHttpBasicStrategy } from "#channel/auth/http-basic.js";
+import {
+  authenticateHttpBasicStrategy,
+  isHttpBasicStrategyConfigured,
+} from "#channel/auth/http-basic.js";
 import { authenticateJwtEcdsaStrategy } from "#channel/auth/jwt-ecdsa.js";
 import { authenticateJwtHmacStrategy } from "#channel/auth/jwt-hmac.js";
 import { authenticateOidcStrategy } from "#channel/auth/oidc.js";
@@ -26,6 +29,7 @@ import {
 import { isVercelOidcIssuer } from "#shared/vercel-project.js";
 
 const vercelOidcLog = createLogger("auth.vercel-oidc");
+const httpBasicLog = createLogger("auth.http-basic");
 import {
   createRuntimeIpAllowList,
   isRuntimeIpAllowed,
@@ -54,9 +58,9 @@ export interface HttpBasicCredentials {
 /**
  * Verifies an HTTP Basic credential against the supplied username and
  * password. Returns `{ ok: true, sessionAuth }` on success or `{ ok: false }`
- * on a missing or mismatched credential. The password is compared with
- * constant-time hash equality so a timing side channel cannot leak it. Both
- * values are normalized to Unicode NFC before comparison, matching the
+ * on a missing or mismatched credential, or when the configured username or
+ * password is empty or whitespace. Both values are compared with constant-time
+ * hash equality after Unicode NFC normalization, matching the
  * `charset="UTF-8"` challenge advertised by {@link httpBasic}.
  */
 export function verifyHttpBasic(
@@ -1095,8 +1099,19 @@ export function httpBasic(
     realm: options?.realm ?? "eve",
     charset: "UTF-8",
   };
+  const configured = isHttpBasicStrategyConfigured(credentials);
+  let reportedMisconfiguration = false;
   return withAuthChallenges(
     (request) => {
+      if (!configured) {
+        if (!reportedMisconfiguration) {
+          reportedMisconfiguration = true;
+          httpBasicLog.error(
+            "httpBasic is misconfigured: username and password must be non-empty. Every Basic credential is rejected until both are set.",
+          );
+        }
+        return null;
+      }
       const result = verifyHttpBasic(request.headers.get("authorization"), credentials);
       return result.ok ? result.sessionAuth : null;
     },

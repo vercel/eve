@@ -110,7 +110,7 @@ The response has `cache-control: no-store` and a `{ ok: false, code, error }` JS
 | `jwtEcdsa(...)`  | You verify asymmetric JWTs minted by another system.                                               |
 | `oidc(...)`      | You want eve to verify OIDC-issued tokens from an arbitrary issuer.                                |
 
-`httpBasic(credentials, { realm })` renders `realm` on the `WWW-Authenticate: Basic` challenge (e.g. `Basic realm="agent", charset="UTF-8"`) so browsers label their login prompt. Omit `realm` to use `"eve"`. Usernames and passwords are normalized to Unicode NFC before comparison.
+`httpBasic(credentials, { realm })` renders `realm` on the `WWW-Authenticate: Basic` challenge (e.g. `Basic realm="agent", charset="UTF-8"`) so browsers label their login prompt. Omit `realm` to use `"eve"`. Usernames and passwords are normalized to Unicode NFC before comparison. If the configured username or password is empty or whitespace, such as an unset environment variable, `httpBasic()` authenticates no request and logs an error.
 
 Exercise caution for agents that process non-public, sensitive, regulated, or production data unless you have implemented other access controls.
 
