@@ -1,3 +1,4 @@
+import { sandboxConnectionPool } from "#execution/sandbox/connection-pool.js";
 import { toErrorMessage } from "#shared/errors.js";
 
 interface ActiveSandboxConnection {
@@ -33,6 +34,7 @@ export function untrackActiveSandboxConnection(
 export async function shutdownActiveSandboxConnections(input?: {
   readonly log?: (message: string) => void;
 }): Promise<void> {
+  await sandboxConnectionPool.closeIdle();
   const entries = [...activeSandboxConnections.entries()];
   activeSandboxConnections.clear();
 

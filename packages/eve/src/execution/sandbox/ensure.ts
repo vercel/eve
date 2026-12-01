@@ -14,6 +14,7 @@ import {
   untrackActiveSandboxConnection,
 } from "#execution/sandbox/active-connections.js";
 import { sandboxConnectionDisposal } from "#execution/sandbox/connection-disposal.js";
+import type { SandboxConnectionPoolScope } from "#execution/sandbox/connection-pool.js";
 import { createConnectionSession } from "#execution/sandbox/session.js";
 import { evictCachedRefs } from "#internal/attachments/sandbox-ref-cache.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
@@ -57,6 +58,7 @@ interface EnsureSandboxAccessInput {
   readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly nodeId: string;
   readonly ownsSandbox?: boolean;
+  readonly pool?: SandboxConnectionPoolScope;
   readonly preparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
   readonly registry: RuntimeSandboxRegistry;
   readonly sessionId: string;
@@ -67,6 +69,7 @@ interface EnsureSandboxAccessInput {
 export interface EnsuredSandboxAccess extends SandboxAccess {
   readonly idleTimeoutMs: number | undefined;
   end(reason: SandboxSessionEndReason): Promise<void>;
+  markUnhealthy?(): void;
   release(): Promise<void>;
   settle(): Promise<void>;
   stopIdle(options: { readonly signal: AbortSignal }): Promise<void>;
@@ -74,6 +77,8 @@ export interface EnsuredSandboxAccess extends SandboxAccess {
 
 interface OpenedSandbox {
   readonly closable: boolean;
+  readonly connection: SandboxConnection<object>;
+  readonly pooled: boolean;
   readonly providerName: string;
   readonly sandbox: RuntimeSandboxSession;
   close(): Promise<void>;
@@ -136,7 +141,9 @@ export async function ensureSandboxAccess(
     process.cwd();
   const idle = input.ownsSandbox === false ? undefined : idleStop(input.registry, input.sessionId);
   const idleTimeoutMs = idle?.idleTimeoutMs;
-  let running = input.state?.running !== undefined;
+  const wasRunning = input.state?.running !== undefined;
+  let running = wasRunning;
+  let unhealthy = false;
   const captured = (): SandboxState =>
     running && idle !== undefined && recordedSandboxStopsIdle(idle.provider, persisted)
       ? { session: persisted, running: { idleTimeoutMs: idle.idleTimeoutMs } }
@@ -170,6 +177,46 @@ export async function ensureSandboxAccess(
     const pending = [...disposals];
     disposals.clear();
     await Promise.all(pending.map((dispose) => dispose()));
+  }
+
+  function leasePooledConnection(
+    provider: SandboxProviderRuntime,
+    sessionState: SandboxSessionState,
+  ): SandboxConnection<object> | undefined {
+    return input.pool?.pool.leaseExisting({
+      authScope: input.pool.authScope,
+      ownerNodeId,
+      persisted: sessionState,
+      provider,
+      sessionId: input.sessionId,
+    });
+  }
+
+  function adoptPooledConnection(
+    provider: SandboxProviderRuntime,
+    sessionState: SandboxSessionState,
+    connection: SandboxConnection<object>,
+  ): boolean {
+    return (
+      input.pool?.pool.adopt(
+        {
+          authScope: input.pool.authScope,
+          ownerNodeId,
+          persisted: sessionState,
+          provider,
+          sessionId: input.sessionId,
+        },
+        connection,
+      ) === true
+    );
+  }
+
+  async function discardPooledSession(provider: SandboxProviderRuntime): Promise<void> {
+    await input.pool?.pool.discardSession({
+      ownerNodeId,
+      provider,
+      sessionId: input.sessionId,
+    });
   }
 
   function providerContext(turnId: string): SandboxSessionContext {
@@ -247,13 +294,21 @@ export async function ensureSandboxAccess(
           `Sandbox provider "${provider.providerName}" returned non-serializable session state.`,
         );
       }
-      const started = await openSandbox(provider, context, result.connection, result.state);
-      persisted = {
+      const nextPersisted: SandboxSessionState = {
         generation: randomUUID(),
         providerName: provider.providerName,
         state: result.state,
         stateProtocolVersion: provider.stateProtocolVersion,
       };
+      const pooled = adoptPooledConnection(provider, nextPersisted, result.connection);
+      let started: OpenedSandbox;
+      try {
+        started = await openSandbox(provider, context, result.connection, result.state, pooled);
+      } catch (error) {
+        if (pooled) await input.pool?.pool.release(result.connection, { discard: true });
+        throw error;
+      }
+      persisted = nextPersisted;
       return started;
     };
     opening = start().catch((error: unknown) => {
@@ -278,15 +333,37 @@ export async function ensureSandboxAccess(
         `Sandbox session state protocol ${persisted.stateProtocolVersion} is incompatible with provider "${provider.providerName}" protocol ${provider.stateProtocolVersion}.`,
       );
     }
-    const artifact = await loadArtifact(provider);
     const state = snapshotValue(persisted.state);
-    opening = provider.implementation
-      .resume(context, artifact, state)
-      .then((connection) => openSandbox(provider, context, connection, state))
-      .catch((error: unknown) => {
-        opening = undefined;
-        throw error;
-      });
+    const reusePooled = idle === undefined || wasRunning;
+    const existing = reusePooled ? leasePooledConnection(provider, persisted) : undefined;
+    if (existing !== undefined) {
+      opening = openSandbox(provider, context, existing, state, true).catch(
+        async (error: unknown) => {
+          opening = undefined;
+          await input.pool?.pool.release(existing, { discard: true });
+          throw error;
+        },
+      );
+    } else {
+      if (!reusePooled) await discardPooledSession(provider);
+      const artifact = await loadArtifact(provider);
+      const sessionState = persisted;
+      opening = provider.implementation
+        .resume(context, artifact, state)
+        .then(async (connection) => {
+          const pooled = adoptPooledConnection(provider, sessionState, connection);
+          try {
+            return await openSandbox(provider, context, connection, state, pooled);
+          } catch (error) {
+            if (pooled) await input.pool?.pool.release(connection, { discard: true });
+            throw error;
+          }
+        })
+        .catch((error: unknown) => {
+          opening = undefined;
+          throw error;
+        });
+    }
     opened = await opening;
     track(opened);
     return opened;
@@ -360,7 +437,11 @@ export async function ensureSandboxAccess(
       }
     } catch (error) {
       await disposeConnections().catch(() => undefined);
-      await opened?.close().catch(() => undefined);
+      if (opened?.pooled === true) {
+        await input.pool?.pool.release(opened.connection, { discard: true }).catch(() => undefined);
+      } else {
+        await opened?.close().catch(() => undefined);
+      }
       opened = undefined;
       opening = undefined;
       persisted = null;
@@ -466,6 +547,7 @@ export async function ensureSandboxAccess(
     async delete(deleteOptions) {
       if (input.ownsSandbox === false)
         throw new Error("Only the owning session can delete this sandbox.");
+      unhealthy = true;
       await preparations;
       const current = await requireOpened();
       await disposeConnections();
@@ -474,16 +556,32 @@ export async function ensureSandboxAccess(
     },
     async end(reason: SandboxSessionEndReason) {
       if (input.ownsSandbox === false) return;
+      unhealthy = true;
       await preparations;
       if (requiring !== undefined) await requiring.catch(() => undefined);
       await disposeConnections();
-      await opened?.close().catch((error: unknown) => {
-        log.warn("failed to close a sandbox connection at session end", {
-          error,
-          sessionId: input.sessionId,
-        });
-      });
+      const current = forgetOpened();
+      if (current !== undefined) {
+        if (current.pooled) {
+          await input.pool?.pool
+            .release(current.connection, { discard: true })
+            .catch((error: unknown) => {
+              log.warn("failed to close a sandbox connection at session end", {
+                error,
+                sessionId: input.sessionId,
+              });
+            });
+        } else {
+          await current.close().catch((error: unknown) => {
+            log.warn("failed to close a sandbox connection at session end", {
+              error,
+              sessionId: input.sessionId,
+            });
+          });
+        }
+      }
       const provider = getSandboxEnvironmentRuntime(activeDefinition().environment);
+      await discardPooledSession(provider);
       const recorded = await recordedProvider(provider);
       try {
         await recorded?.implementation.onSessionEnd(
@@ -510,6 +608,9 @@ export async function ensureSandboxAccess(
         throw error;
       }
     },
+    markUnhealthy() {
+      unhealthy = true;
+    },
     async open() {
       const started = requiring === undefined;
       const pending = requireOpened();
@@ -535,7 +636,19 @@ export async function ensureSandboxAccess(
         });
         stopped = undefined;
       }
-      if (current === undefined || (tracking === "session" && !current.closable)) return;
+      if (current === undefined) return;
+      if (current.pooled) {
+        if (tracking !== "session" || current.closable || unhealthy) {
+          untrackActiveSandboxConnection({
+            connection: current,
+            providerName: current.providerName,
+            sessionId: input.sessionId,
+          });
+        }
+        await input.pool?.pool.release(current.connection, { discard: unhealthy });
+        return;
+      }
+      if (tracking === "session" && !current.closable) return;
       untrackActiveSandboxConnection({
         connection: current,
         providerName: current.providerName,
@@ -544,6 +657,7 @@ export async function ensureSandboxAccess(
       await current.close();
     },
     async stop() {
+      unhealthy = true;
       await preparations;
       const current = await requireOpened();
       await current.stop();
@@ -561,6 +675,7 @@ export async function ensureSandboxAccess(
     },
     async stopIdle({ signal }) {
       if (idle === undefined) return;
+      await discardPooledSession(idle.provider);
       const recorded = await recordedProvider(idle.provider);
       await recorded?.implementation.onSessionIdle?.(
         providerContext("sandbox-idle"),
@@ -577,31 +692,41 @@ export async function ensureSandboxAccess(
     context: SandboxSessionContext,
     connection: SandboxConnection<object>,
     state: SandboxJson,
+    pooled: boolean,
   ): Promise<OpenedSandbox> {
     const dispose = sandboxConnectionDisposal(connection);
     let session: SandboxSession;
     try {
       session = createConnectionSession(connection, input.sessionId);
     } catch (error) {
-      await dispose?.().catch(() => undefined);
-      await connection.close?.().catch((closeError: unknown) => {
-        log.warn("failed to close a sandbox connection eve could not use", {
-          error: closeError,
-          sessionId: input.sessionId,
+      if (!pooled) {
+        await dispose?.().catch(() => undefined);
+        await connection.close?.().catch((closeError: unknown) => {
+          log.warn("failed to close a sandbox connection eve could not use", {
+            error: closeError,
+            sessionId: input.sessionId,
+          });
         });
-      });
+      }
       throw error;
     }
-    if (dispose !== undefined) disposals.add(dispose);
+    if (!pooled && dispose !== undefined) disposals.add(dispose);
     const stopCompute = shared(() => connection.stop());
     const close = once(async () => await connection.close?.());
     const current: OpenedSandbox = {
       closable: connection.close !== undefined,
       close,
+      connection,
       async delete(options) {
+        unhealthy = true;
         try {
-          await dispose?.();
-          await close();
+          if (pooled) {
+            await input.pool?.pool.release(connection, { discard: true });
+            await discardPooledSession(provider);
+          } else {
+            await dispose?.();
+            await close();
+          }
         } finally {
           try {
             await provider.implementation.onSessionEnd(context, state, {
@@ -613,6 +738,7 @@ export async function ensureSandboxAccess(
           }
         }
       },
+      pooled,
       providerName: provider.providerName,
       sandbox: withRuntimeSandboxLifecycle(
         session,
@@ -620,10 +746,16 @@ export async function ensureSandboxAccess(
         () => current.stop(),
       ),
       async stop() {
+        unhealthy = true;
         try {
           await stopCompute();
         } finally {
-          await close();
+          if (pooled) {
+            await input.pool?.pool.release(connection, { discard: true });
+            await discardPooledSession(provider);
+          } else {
+            await close();
+          }
         }
       },
     };

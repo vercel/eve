@@ -54,7 +54,7 @@ const agent = fromCompiledBundle({
   graph: { root: { agent: { connections: [connection], definitions: [] } } },
 } as never);
 
-function session(turn: number, principalId = "user-1"): Session {
+function session(turn: number, principalId = "user-1", sessionId = "session-1"): Session {
   const auth = {
     attributes: {},
     authenticator: "test",
@@ -63,7 +63,7 @@ function session(turn: number, principalId = "user-1"): Session {
   };
   return {
     auth: { current: auth, initiator: auth },
-    sessionId: "session-1",
+    sessionId,
     turn: { id: `turn_${turn}`, sequence: turn },
   };
 }
@@ -145,10 +145,11 @@ describe("MCP clients shared across the steps of a turn", () => {
     expect(initializes()).toHaveLength(2);
   });
 
-  it("starts a new MCP session for a new turn or a different caller", async () => {
+  it("reuses one MCP session across turns for the same session and caller, and isolates other callers or sessions", async () => {
     await step(session(1));
     await step(session(2));
     await step(session(2, "user-2"));
+    await step(session(1, "user-1", "session-2"));
 
     expect(initializes()).toHaveLength(3);
     expect(sessions().size).toBe(3);
@@ -176,21 +177,24 @@ describe("MCP clients shared across the steps of a turn", () => {
     return ctx;
   };
 
-  it("serves tool metadata from cache on a new turn and skips tools/list on executeTool", async () => {
+  it("reuses the warm MCP session on a new turn and skips tools/list on a new session", async () => {
     await step(session(1));
     expect(rpcMethods.filter((method) => method === "tools/list")).toHaveLength(1);
 
     rpcMethods.length = 0;
     await runInScope(session(2), async (registry) => {
-      const tools = await registry.getClient("fixture").getToolMetadata();
+      const client = registry.getClient("fixture");
+      const tools = await client.getToolMetadata();
       expect(tools.map((tool) => tool.name)).toEqual(["ping"]);
+      await client.executeTool("ping", {}, { callId: "call-2" });
     });
-    expect(rpcMethods).toEqual([]);
+    expect(rpcMethods).toEqual(["tools/call"]);
 
-    await runInScope(session(2), async (registry) => {
+    rpcMethods.length = 0;
+    await runInScope(session(1, "user-1", "session-2"), async (registry) => {
       const client = registry.getClient("fixture");
       await client.getToolMetadata();
-      await client.executeTool("ping", {}, { callId: "call-2" });
+      await client.executeTool("ping", {}, { callId: "call-3" });
     });
     expect(rpcMethods).not.toContain("tools/list");
     expect(rpcMethods).toContain("initialize");
