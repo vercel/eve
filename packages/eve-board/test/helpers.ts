@@ -6,6 +6,7 @@ import { local } from "@vercel/board/backend-local";
 import type { ChannelFrom, ChannelSendOptions } from "eve/channels";
 
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
+import { resetTestState } from "./setup.ts";
 
 const EVE_TOKEN = "deployment:prj_eve:production";
 const realFetch = globalThis.fetch;
@@ -17,6 +18,7 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   delete process.env.BOARD_URL;
   delete process.env.BOARD_TOKEN;
+  resetTestState();
 });
 
 interface BoardOptions {
@@ -101,7 +103,10 @@ export async function startBoards<const TKey extends string>(
       const taken =
         options.clientIdTaken === true && (await clientIdTaken(entry.clientIds, request, path));
       if (taken) return taken;
-      if (options.leaseCap === undefined || !/^\/tasks\/(?:claim|[^/]+\/renew)$/u.test(path)) {
+      if (
+        options.leaseCap === undefined ||
+        !/^\/tasks\/(?:claim|[^/]+\/(?:claim|renew))$/u.test(path)
+      ) {
         return await entry.team.fetch(request);
       }
       const body = (await request.json()) as { lease?: number };
@@ -165,6 +170,7 @@ export function runTool(
   input: unknown,
   options: {
     readonly callId: string;
+    readonly channelKind?: string;
     readonly sessionId?: string;
     readonly metadata?: unknown;
     readonly auth?: unknown;
@@ -174,7 +180,10 @@ export function runTool(
   return (tool as Executable).execute(input, {
     abortSignal: new AbortController().signal,
     callId: options.callId,
-    channel: { kind: "channel:board__board", metadata: options.metadata ?? {} },
+    channel: {
+      kind: options.channelKind ?? "channel:board__board",
+      metadata: options.metadata ?? {},
+    },
     getSandbox: async () => ({
       readBinaryFile: async ({ path }: { path: string }) => options.files?.get(path) ?? null,
     }),
