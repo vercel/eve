@@ -573,7 +573,9 @@ function isTerminalGatewayType(type: string | undefined): boolean {
 }
 
 function isGatewayPolicyRefusalType(type: string | undefined): boolean {
-  return type === "no_providers_available" || type === "access_policy_denied";
+  return (
+    type === "no_providers_available" || type === "access_policy_denied" || type === "forbidden"
+  );
 }
 
 function isGatewayErrorSignal(signals: ModelCallErrorSignals): boolean {

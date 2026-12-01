@@ -304,7 +304,7 @@ describe("classifyModelCallError", () => {
     expect(classifyModelCallError(err)).toBe("recoverable");
   });
 
-  it.each(["no_providers_available", "access_policy_denied"])(
+  it.each(["no_providers_available", "access_policy_denied", "forbidden"])(
     "returns recoverable with AI Gateway's message for the policy refusal: %s",
     (upstreamType) => {
       const upstreamMessage =
