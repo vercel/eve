@@ -382,7 +382,7 @@ export async function collectCommentState() {
       if (
         comment.pos === 0 &&
         path.endsWith(".integration.test.ts") &&
-        comment.text.startsWith("// @linux-only:")
+        /^\/\/ @linux-only:/.test(comment.text)
       )
         continue;
       if (isDirective(comment.text)) continue;
