@@ -1,5 +1,27 @@
 # eve
 
+## 1.6.1
+
+Released 2026-12-01 · [Compare with 1.6.0](https://github.com/vercel/eve/compare/eve%401.6.0...eve%401.6.1)
+
+### Features
+
+- Avoid redundant Workflow hook lookups when a channel resolves a session immediately before sending to it. ([#6922](https://github.com/vercel/eve/pull/6922))
+- Deduplicate tail and stream-version lookups on bounded session stream reads and start pulling the historical stream in parallel with the tail lookup so snapshot reads overlap stream transfer and key resolution. ([#6986](https://github.com/vercel/eve/pull/6986))
+- Evaluate independent dynamic instructions, context, and announcements concurrently after model selection and tool/skill registration while preserving deterministic definition-order error reporting. ([#6925](https://github.com/vercel/eve/pull/6925))
+- Start writing workflow usage attributes before inline tool execution begins and skip the end-of-step write when usage did not change. ([#6928](https://github.com/vercel/eve/pull/6928))
+- Skip the redundant sandbox pre-lookup and base-runtime check for new Vercel sandbox sessions with non-shadowing Drive mounts. ([#6923](https://github.com/vercel/eve/pull/6923))
+- Skip the redundant base-runtime setup command when resuming a running prepared eve-base Vercel sandbox without shadowing Drive mounts. ([#6930](https://github.com/vercel/eve/pull/6930))
+
+### Bug Fixes
+
+- Disable prompt caching and session cache routing on standalone compaction summary calls. ([#6969](https://github.com/vercel/eve/pull/6969))
+- Load eve's non-step runtime modules natively in `eve dev` hosts instead of bundling a duplicate copy alongside `node_modules/eve`, fixing `HostSandbox` template preparation failing when an agent has skills and restoring sandbox fast paths and connection disposal hooks in development.
+  Thanks @muratsu for reporting this and diagnosing the duplicate module load in #6971. ([#6979](https://github.com/vercel/eve/pull/6979))
+- Record `gen_ai.generation.id` on a step's model call span as well as on the `agent.step` span, so the ID that names a single model call is on that call's span.
+  The step keeps its cost and generation attributes. ([#6998](https://github.com/vercel/eve/pull/6998))
+- Retry transient registry and network errors when pulling Docker sandbox base images, skipping retries if another process has already pulled the image locally. ([#6993](https://github.com/vercel/eve/pull/6993))
+
 ## 1.6.0
 
 Released 2026-11-28 · [Compare with 1.5.0](https://github.com/vercel/eve/compare/eve%401.5.0...eve%401.6.0)
