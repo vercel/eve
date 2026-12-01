@@ -1,4 +1,4 @@
-import { forwardSessionFastPaths } from "#execution/sandbox/internal-shell.js";
+import { forwardSessionBindings } from "#execution/sandbox/internal-shell.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 
 const SIGNAL_METHODS = [
@@ -26,5 +26,5 @@ export function bindSandboxAbortSignal<TSession extends SandboxSession>(
     wrapped[method] = (options: { readonly signal?: AbortSignal }) =>
       fn({ ...options, signal: compose(options.signal) });
   }
-  return forwardSessionFastPaths(session, wrapped as TSession, compose);
+  return forwardSessionBindings(session, wrapped as TSession, compose);
 }

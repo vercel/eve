@@ -85,7 +85,7 @@ export const getSessionJobsRoot = (sandbox: object): string | undefined =>
 export const getSessionSkillsRoot = (sandbox: object): string | undefined =>
   sessionTransports.get(sandbox)?.skillsRoot ?? sessionFastPaths.get(sandbox)?.skillsRoot;
 
-export function forwardSessionFastPaths<Target extends object>(
+export function forwardSessionBindings<Target extends object>(
   source: object,
   target: Target,
   wrapSignal?: (signal: AbortSignal | undefined) => AbortSignal,
@@ -102,6 +102,15 @@ export function forwardSessionFastPaths<Target extends object>(
             readFile: (options) =>
               transport.readFile({ ...options, signal: wrapSignal(options.signal) }),
           },
+    );
+  }
+  const runner = sessionRunners.get(source);
+  if (runner !== undefined) {
+    sessionRunners.set(
+      target,
+      wrapSignal === undefined
+        ? runner
+        : (options) => runner({ ...options, signal: wrapSignal(options.signal) }),
     );
   }
   const paths = sessionFastPaths.get(source);

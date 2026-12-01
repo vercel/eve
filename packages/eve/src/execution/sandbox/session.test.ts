@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { bindSandboxAbortSignal } from "#execution/sandbox/abort-bound-session.js";
 import { runInternalCommand } from "#execution/sandbox/internal-shell.js";
 import { createConnectionSession } from "#execution/sandbox/session.js";
 import { bufferToStream, streamToBuffer } from "#execution/sandbox/stream-utils.js";
@@ -104,6 +105,28 @@ describe("createConnectionSession", () => {
     const session = createConnectionSession(connection);
 
     await expect(runInternalCommand(session, { command: "yes" })).rejects.toThrow(
+      "exceeded the 4194304-byte limit",
+    );
+    expect(kill).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the bounded runner after the session is wrapped for aborts", async () => {
+    const { connection } = memoryConnection();
+    const kill = vi.fn(async () => {});
+    connection.spawn.mockResolvedValueOnce({
+      stderr: bufferToStream(new Uint8Array()),
+      stdout: bufferToStream(Buffer.alloc(5 * 1024 * 1024, 97)),
+      async wait() {
+        return { exitCode: 0 };
+      },
+      kill,
+    });
+    const wrapped = bindSandboxAbortSignal(
+      createConnectionSession(connection),
+      new AbortController().signal,
+    );
+
+    await expect(runInternalCommand(wrapped, { command: "yes" })).rejects.toThrow(
       "exceeded the 4194304-byte limit",
     );
     expect(kill).toHaveBeenCalledOnce();
