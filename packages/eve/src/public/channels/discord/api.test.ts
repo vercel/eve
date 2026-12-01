@@ -82,7 +82,7 @@ describe("sendDiscordChannelMessage", () => {
   });
 
   it("keeps mention suppression when a continuation chunk omits allowed_mentions", async () => {
-    const fetchMock = vi.fn(
+    const fetchMock = vi.fn<typeof fetch>(
       async () =>
         new Response(JSON.stringify({ channel_id: "C01", id: "M01" }), {
           headers: { "content-type": "application/json" },
