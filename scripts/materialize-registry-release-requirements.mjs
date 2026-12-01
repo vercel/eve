@@ -1,9 +1,8 @@
-import { readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-const registryPath = join("apps", "docs", "registry.json");
-const requirementsPath = join("apps", "docs", "registry.staged-requirements.json");
-const evePackagePath = join("packages", "eve", "package.json");
+import { readJson, writeJson } from "./lib/maintenance.mjs";
+
 const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 
 function isRecord(value) {
@@ -35,33 +34,24 @@ export function materializeRegistryRequirements(registry, requirements, eveVersi
   return registry;
 }
 
-export async function materializeRegistryReleaseRequirements(paths = {}) {
-  const resolvedRegistryPath = paths.registryPath ?? registryPath;
-  const resolvedRequirementsPath = paths.requirementsPath ?? requirementsPath;
-  const resolvedEvePackagePath = paths.packagePath ?? evePackagePath;
-
-  // An absent sidecar means this release has no registry requirements to stage.
-  try {
-    await stat(resolvedRequirementsPath);
-  } catch (error) {
-    if (error?.code === "ENOENT") return;
-    throw error;
-  }
-
-  const [registryText, requirementsText, packageText] = await Promise.all([
-    readFile(resolvedRegistryPath, "utf8"),
-    readFile(resolvedRequirementsPath, "utf8"),
-    readFile(resolvedEvePackagePath, "utf8"),
-  ]);
+/**
+ * Pins each item named in the staged-requirements sidecar to `>=` the selected
+ * eve version, then deletes the sidecar: it is one release's intent, so the
+ * generated release PR consumes it exactly once. No sidecar, nothing to do.
+ */
+export async function materializeRegistryReleaseRequirements({
+  registryPath = join("apps", "docs", "registry.json"),
+  requirementsPath = join("apps", "docs", "registry.staged-requirements.json"),
+  packagePath = join("packages", "eve", "package.json"),
+} = {}) {
+  if (!existsSync(requirementsPath)) return;
   const registry = materializeRegistryRequirements(
-    JSON.parse(registryText),
-    JSON.parse(requirementsText),
-    JSON.parse(packageText).version,
+    readJson(registryPath),
+    readJson(requirementsPath),
+    readJson(packagePath).version,
   );
-  await writeFile(resolvedRegistryPath, `${JSON.stringify(registry, null, 2)}\n`);
-  // This sidecar is one-release intent, not a standing policy. Deleting it
-  // makes the generated release PR consume the intent exactly once.
-  await rm(resolvedRequirementsPath);
+  writeJson(registryPath, registry);
+  rmSync(requirementsPath);
 }
 
 if (import.meta.main) await materializeRegistryReleaseRequirements();

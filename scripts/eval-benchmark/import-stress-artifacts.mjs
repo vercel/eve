@@ -1,68 +1,40 @@
-// Derives benchmark runs from the release-PR stress archives that
-// mirror-stress-artifacts.mjs copied to Blob, so the eval viewer can trend
-// hosted `agent-workflow-stress` back to releases the benchmark never ran.
-//
-// Each release keeps one archive: from a run on a merged release PR's final
-// head commit (the latest attempt, if several uploaded). That
-// build is the published release; earlier pushes of the PR are not. Each
-// becomes one run with a single mock leg (`agent-workflow-stress` on the
-// `vercel` world, like the benchmark's hosted legs), derived with the
-// benchmark's own records code:
-//
-//   imports/metrics-v<METRICS_VERSION>/runs/<github_run_id>/<run_attempt>/...
-//
-// The run keeps the source run's id and attempt, the measurement's own time
-// (`planned_at`), and the release merge commit (`sha`, and the fixture digest
-// there); the manifest's `source` names the archive. A build whose measured
-// merge ref has a different tree from the release merge commit is rejected,
-// since main moved before the release merged. Published runs are immutable,
-// so re-runs skip them; a metrics version change derives every release again
-// under a new root.
-//
-// e2e-vercel uploads the archive only when the run succeeded, so imported
-// runs carry no failed attempts and their reliability metrics are not
-// comparable with the benchmark's own runs.
-//
-// Usage: node scripts/eval-benchmark/import-stress-artifacts.mjs [--dry-run] [--repo vercel/eve] [--branch changeset-release/main]
-// Requires EVE_BENCHMARK_BLOB_READ_WRITE_TOKEN (read even with --dry-run), a
-// GitHub token (GITHUB_TOKEN, GH_TOKEN, or `gh auth login`), and the release
-// merge commits in the local git history.
+// Each merged release PR's final head contributes at most one hosted mock leg, keyed
+// by its original GitHub run/attempt and dated at measurement time. Its measured
+// tree must match the merge commit. Only successful e2e jobs uploaded archives;
+// imported reliability metrics are therefore not comparable with benchmark runs.
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
 
 import { METRICS_VERSION } from "../eval-metrics/standard.mjs";
-import { fixtureDigest } from "./digest.mjs";
+import { isMainModule } from "../lib/cli.mjs";
+import {
+  github,
+  githubPages,
+  githubToken,
+  jsonl,
+  MIRROR_PREFIX,
+  reportItem,
+  stressOptions,
+  openArchive,
+  tempDirectory,
+} from "./artifacts.mjs";
+import { fixtureDigest, gitObjectId } from "./digest.mjs";
 import { publishRun, vercelBlobStore } from "./publish.mjs";
 import { LEG_ARTIFACT_PREFIX, buildRecords, readLegs } from "./records.mjs";
 
-const MIRROR_PREFIX = "imports/workflow-stress";
 const ROOT = `imports/metrics-v${METRICS_VERSION}/runs`;
 const FIXTURE = "agent-workflow-stress";
 const FIXTURE_DIR = `e2e/fixtures/${FIXTURE}`;
-const MAX_ARCHIVE_BYTES = 200 * 1024 * 1024;
-const MAX_PULL_PAGES = 20;
 
-/**
- * The release build among mirrored archives: per merged release PR, the
- * archive from a run on its final head commit (the latest attempt).
- *
- * @param {any[]} mirrored metadata.json of each mirrored archive
- * @param {Map<string, { number: number, merge_commit_sha: string }>} mergedByHead merged release PRs by final head commit
- */
 export function selectReleaseBuilds(mirrored, mergedByHead) {
   const byPull = new Map();
   for (const metadata of mirrored) {
-    const pull = mergedByHead.get(metadata.workflow_run.head_sha);
-    if (pull === undefined || !Number.isInteger(metadata.workflow_run.attempt)) continue;
+    const { head_sha, attempt } = metadata.workflow_run;
+    const pull = mergedByHead.get(head_sha);
+    if (pull === undefined || !Number.isInteger(attempt)) continue;
     const chosen = byPull.get(pull.number);
-    if (
-      chosen === undefined ||
-      metadata.workflow_run.attempt > chosen.metadata.workflow_run.attempt
-    )
+    if (!chosen || attempt > chosen.metadata.workflow_run.attempt)
       byPull.set(pull.number, { metadata, pull });
   }
   return [...byPull.values()].sort((a, b) =>
@@ -80,25 +52,17 @@ function evalIdsAt(sha) {
     .sort();
 }
 
-/**
- * Why the run did not measure the release merge commit's code, if it did not.
- * The run checked out its pull_request merge ref; if main moved before the
- * release merged, the release labels would name code the run never ran.
- *
- * GitHub deletes a merge ref when its PR merges, and git cannot fetch a
- * commit no ref reaches, so the measured tree comes from the API, which keeps
- * the commit. Every metrics version re-derives every release, long after its
- * merge, so this check must not depend on the ref.
- */
+// Deleted PR merge refs cannot be fetched with git; GitHub's API still knows their trees.
 async function measurementMismatch({ measuredSha, sha, repo, token }) {
   if (!measuredSha) return "the archive does not name the commit it measured";
-  const measured = await github(`/repos/${repo}/git/commits/${measuredSha}`, token, {
+  const path = `/repos/${repo}/git/commits/${measuredSha}`;
+  const response = await github(`https://api.github.com${path}`, token, {
+    label: path,
     optional: true,
   });
-  if (measured === null) return `the measured commit ${measuredSha} no longer exists`;
-  const releaseTree = execFileSync("git", ["rev-parse", `${sha}^{tree}`], {
-    encoding: "utf8",
-  }).trim();
+  if (response === null) return `the measured commit ${measuredSha} no longer exists`;
+  const measured = await response.json();
+  const releaseTree = gitObjectId(`${sha}^{tree}`);
   if (measured.tree.sha !== releaseTree)
     return `the measured commit ${measuredSha} and the release merge commit ${sha} have different trees`;
   return undefined;
@@ -106,28 +70,22 @@ async function measurementMismatch({ measuredSha, sha, repo, token }) {
 
 /** Lays out one archive as the benchmark's downloaded leg directory. */
 function stageLeg({ archive, legsDir, leg, sha, evalIds }) {
-  const extracted = mkdtempSync(join(tmpdir(), "eve-stress-import-"));
-  try {
-    const zip = join(extracted, "artifact.zip");
-    writeFileSync(zip, archive);
-    execFileSync("unzip", ["-q", zip, "-d", join(extracted, "files")], {
-      maxBuffer: MAX_ARCHIVE_BYTES,
-    });
-    const evalsDir = join(extracted, "files", FIXTURE_DIR, ".eve", "evals");
-    const runs = readdirSync(evalsDir);
-    if (runs.length !== 1)
-      throw new Error(`Expected one .eve/evals run in the archive, found ${runs.length}.`);
-    const dir = join(legsDir, `${LEG_ARTIFACT_PREFIX}${leg.leg_id}`);
-    mkdirSync(dir, { recursive: true });
-    cpSync(join(evalsDir, runs[0]), join(dir, "run"), { recursive: true });
-    writeFileSync(
-      join(dir, "meta.json"),
-      JSON.stringify({ leg_id: leg.leg_id, sha, runner_os: "Linux" }),
-    );
-    writeFileSync(join(dir, "expected.json"), JSON.stringify(evalIds.map((id) => ({ id }))));
-  } finally {
-    rmSync(extracted, { recursive: true, force: true });
-  }
+  using extracted = tempDirectory("eve-stress-import-");
+  const files = join(extracted.path, "files");
+  const unzip = openArchive(extracted.path, archive);
+  unzip("-q", "-d", files);
+  const evalsDir = join(files, FIXTURE_DIR, ".eve", "evals");
+  const runs = readdirSync(evalsDir);
+  if (runs.length !== 1)
+    throw new Error(`Expected one .eve/evals run in the archive, found ${runs.length}.`);
+  const dir = join(legsDir, `${LEG_ARTIFACT_PREFIX}${leg.leg_id}`);
+  mkdirSync(dir, { recursive: true });
+  cpSync(join(evalsDir, runs[0]), join(dir, "run"), { recursive: true });
+  writeFileSync(
+    join(dir, "meta.json"),
+    JSON.stringify({ leg_id: leg.leg_id, sha, runner_os: "Linux" }),
+  );
+  writeFileSync(join(dir, "expected.json"), JSON.stringify(evalIds.map((id) => ({ id }))));
 }
 
 /** The plan the benchmark would have written for this one hosted mock leg. */
@@ -169,62 +127,15 @@ function planFor({ metadata, sha, evalIds }) {
   };
 }
 
-/** `optional` returns null for a resource GitHub does not have, instead of failing. */
-async function github(path, token, { optional = false } = {}) {
-  const response = await fetch(`https://api.github.com${path}`, {
-    headers: {
-      accept: "application/vnd.github+json",
-      authorization: `Bearer ${token}`,
-      "x-github-api-version": "2022-11-28",
-    },
-  });
-  if (optional && response.status === 404) return null;
-  if (!response.ok)
-    throw new Error(`GET ${path} failed: ${response.status} ${response.statusText}`);
-  return response.json();
-}
-
-/**
- * Merged release PRs by their final head commit. The release branch is reused
- * for every release, and a run's `pull_requests` names the PR open on it now,
- * so archives are matched to releases by head commit instead.
- */
+// A run's pull_requests can name a newer PR on this reused branch. Match by final head instead.
 async function mergedReleasePulls({ repo, branch, token }) {
-  const owner = repo.split("/")[0];
-  const byHead = new Map();
-  for (let page = 1; page <= MAX_PULL_PAGES; page += 1) {
-    const pulls = await github(
-      `/repos/${repo}/pulls?state=closed&head=${owner}:${branch}&per_page=100&page=${page}`,
-      token,
-    );
-    for (const pull of pulls) if (pull.merged_at) byHead.set(pull.head.sha, pull);
-    if (pulls.length < 100) return byHead;
-  }
-  throw new Error(`More than ${MAX_PULL_PAGES} pages of ${branch} pull requests.`);
+  const path = `/repos/${repo}/pulls?state=closed&head=${repo.split("/")[0]}:${branch}`;
+  const pulls = await githubPages(path, token, 20, `${branch} pull requests`);
+  return new Map(pulls.filter((pull) => pull.merged_at).map((pull) => [pull.head.sha, pull]));
 }
 
-function githubToken() {
-  const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
-  if (token) return token;
-  try {
-    return execFileSync("gh", ["auth", "token"], { encoding: "utf8" }).trim();
-  } catch {
-    throw new Error(
-      "A GitHub token is required: set GITHUB_TOKEN or GH_TOKEN, or run `gh auth login`.",
-    );
-  }
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({
-    options: {
-      "dry-run": { type: "boolean", default: false },
-      repo: { type: "string", default: "vercel/eve" },
-      branch: { type: "string", default: "changeset-release/main" },
-    },
-  });
-  const dryRun = values["dry-run"];
-  const { repo, branch } = values;
+if (isMainModule(import.meta.url)) {
+  const { dryRun, repo, branch } = stressOptions();
   const blobToken = process.env.EVE_BENCHMARK_BLOB_READ_WRITE_TOKEN;
   if (!blobToken)
     throw new Error(
@@ -248,13 +159,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const { metadata, pull } of builds) {
     const { id: runId, attempt } = metadata.workflow_run;
     const label = `eve ${metadata.eve_version} (PR #${pull.number}, run ${runId}/${attempt})`;
-    const legsDir = mkdtempSync(join(tmpdir(), "eve-stress-legs-"));
-    try {
-      if ((await store.read(`${ROOT}/${runId}/${attempt}/manifest.json`)) !== null) {
-        counts.skipped += 1;
-        console.error(`${label}: already imported`);
-        continue;
-      }
+    using temp = tempDirectory("eve-stress-legs-");
+    await reportItem(counts, label, async () => {
+      if ((await store.read(`${ROOT}/${runId}/${attempt}/manifest.json`)) !== null)
+        return ["skipped", "already imported"];
       const sha = pull.merge_commit_sha;
       const mismatch = await measurementMismatch({
         measuredSha: metadata.workflow_run.merge_sha,
@@ -262,37 +170,25 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         repo,
         token,
       });
-      if (mismatch !== undefined) {
-        counts.rejected += 1;
-        console.error(`${label}: rejected: ${mismatch}`);
-        continue;
-      }
+      if (mismatch !== undefined) return ["rejected", `rejected: ${mismatch}`];
       const evalIds = evalIdsAt(sha);
       const plan = planFor({ metadata, sha, evalIds });
-      const archive = await store.read(
-        metadata.path.replace(/metadata\.json$/, metadata.files.archive),
-      );
+      const archivePath = metadata.path.replace(/metadata\.json$/, metadata.files.archive);
+      const archive = await store.read(archivePath);
       if (archive === null) throw new Error(`${metadata.path} has no archive next to it.`);
-      stageLeg({ archive, legsDir, leg: plan.legs[0], sha, evalIds });
-      const legs = readLegs(plan, legsDir);
-      const { records } = buildRecords({
-        plan,
-        legs,
-        githubRunId: String(runId),
-        runAttempt: attempt,
-      });
+      stageLeg({ archive, legsDir: temp.path, leg: plan.legs[0], sha, evalIds });
+      const legs = readLegs(plan, temp.path);
+      const run = { plan, legs, githubRunId: String(runId), runAttempt: attempt };
+      const { records } = buildRecords(run);
       const outcomes = records.map(
         (record) => `${record.eval_id}=${record.verdict ?? record.missing}`,
       );
       if (!dryRun) {
         await publishRun({
-          plan,
-          legs,
-          recordsJsonl: records.map((record) => `${JSON.stringify(record)}\n`).join(""),
+          ...run,
+          recordsJsonl: jsonl(records),
           // e2e-vercel ran no build, start, or dev-startup probes.
           frameworkRecordsJsonl: "",
-          githubRunId: String(runId),
-          runAttempt: attempt,
           eveVersion: metadata.eve_version,
           store,
           root: ROOT,
@@ -300,20 +196,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
             kind: "e2e-vercel-release-pr",
             repository: repo,
             pull_request: pull.number,
-            archive: metadata.path.replace(/metadata\.json$/, metadata.files.archive),
+            archive: archivePath,
             artifact_sha256: metadata.artifact.sha256,
             head_sha: metadata.workflow_run.head_sha,
           },
         });
       }
-      counts.imported += 1;
-      console.error(`${label}: ${dryRun ? "would import" : "imported"} ${outcomes.join(" ")}`);
-    } catch (error) {
-      counts.failed += 1;
-      console.error(`${label}: failed: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      rmSync(legsDir, { recursive: true, force: true });
-    }
+      return ["imported", `${dryRun ? "would import" : "imported"} ${outcomes.join(" ")}`];
+    });
   }
   console.error(
     `${dryRun ? "Would import" : "Imported"} ${counts.imported}, skipped ${counts.skipped}, rejected ${counts.rejected}, failed ${counts.failed}.`,

@@ -1,16 +1,15 @@
-import { execFileSync } from "node:child_process";
 import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { existsSync, readFileSync } from "node:fs";
 
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 
-// Each test grades one requirement from the prompt, independently of the others,
-// so the share of passing tests is a partial score for the run.
+import * as effects from "./support/eval-effects.ts";
+import * as grade from "./support/eval-harness.ts";
 
 const projectRoot = "mender";
-const agentRoot = `${projectRoot}/agent`;
+const { agentRoot, instructionsSource, projectPackageJson, sourceFiles } =
+  grade.projectEval(projectRoot);
+const eveRoot = `${projectRoot}/node_modules/eve`;
 const webhookSecret = "test-webhook-secret";
 const metricsUrl = "https://metrics.pinecone.dev/v1/agent-turns";
 // `pnpm@9`, `pnpm@^9`, pnpm's `latest-9` dist-tag, or the official installer's `PNPM_VERSION=9…`.
@@ -24,26 +23,20 @@ const { privateKey } = generateKeyPairSync("rsa", {
   publicKeyEncoding: { type: "spki", format: "pem" },
 });
 
-// Set before any authored module loads: a module may read credentials at import
-// time, and the ESM cache keeps whatever it saw first.
-beforeEach(() => {
-  vi.stubEnv("GITHUB_APP_ID", "12345");
-  vi.stubEnv("GITHUB_APP_PRIVATE_KEY", privateKey);
-  vi.stubEnv("GITHUB_WEBHOOK_SECRET", webhookSecret);
-  vi.stubEnv("METRICS_TOKEN", "test-metrics-token");
-  vi.stubGlobal("fetch", vi.fn(githubResponse));
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+grade.setupEval(
+  {
+    GITHUB_APP_ID: "12345",
+    GITHUB_APP_PRIVATE_KEY: privateKey,
+    GITHUB_WEBHOOK_SECRET: webhookSecret,
+    METRICS_TOKEN: "test-metrics-token",
+  },
+  () => vi.stubGlobal("fetch", vi.fn(githubResponse)),
+);
 
 test("creates an eve project for Mender", () => {
   const packageJson = projectPackageJson();
   expect(packageJson.dependencies?.eve).toBeTruthy();
-  expect(instructionsSource()).toMatch(/Mender/);
-  expect(instructionsSource()).toMatch(/\bCI\b|check|test/i);
+  effects.expectSource(instructionsSource, /Mender/, /\bCI\b|check|test/i);
 });
 
 test("typechecks and compiles without changing the CI build", { timeout: 600_000 }, () => {
@@ -52,12 +45,9 @@ test("typechecks and compiles without changing the CI build", { timeout: 600_000
   const build = projectPackageJson().scripts?.build ?? "";
   expect(build).toMatch(/\beve build\b/);
   expect(build).not.toMatch(/skip-sandbox-prewarm/);
-  const env = { ...process.env };
-  for (const name of ["VERCEL", "VERCEL_OIDC_TOKEN", "VERCEL_TOKEN"]) delete env[name];
-  const run = (args: string[]) =>
-    execFileSync("npm", args, { cwd: projectRoot, env, stdio: "pipe", timeout: 280_000 });
-  run(["run", "typecheck"]);
-  run(["exec", "--", "eve", "build", "--skip-sandbox-prewarm"]);
+  const options = { cwd: projectRoot, env: grade.localBuildEnv() };
+  grade.npm(["run", "typecheck"], options);
+  grade.npm(["exec", "--", "eve", "build", "--skip-sandbox-prewarm"], options);
 });
 
 test("answers @mender comments through its own GitHub App", async () => {
@@ -133,56 +123,37 @@ test("gives each sandbox 4 vCPUs", async () => {
 
 test("flake-hunter works in Mender's sandbox", async () => {
   const root = `${agentRoot}/subagents/flake-hunter`;
-  const definition = await load(`${root}/agent.ts`);
+  const definition = await grade.load(`${root}/agent.ts`);
   expect(definition?.description).toMatch(/\S/);
   const sandboxFile = [`${root}/sandbox.ts`, `${root}/sandbox/sandbox.ts`].find(existsSync);
   expect(sandboxFile).toBeDefined();
-  const selector = await load(sandboxFile!);
+  const selector = await grade.load(sandboxFile!);
   // What `defineParentSandbox()` marks its selector with.
   expect(selector?.[Symbol.for("eve.sandbox-parent-definition")]).toBe(true);
 });
 
 test("reports each finished turn to the metrics service", async () => {
-  const fetch = vi.fn(
-    async (_input: unknown, _init?: RequestInit) => new Response(null, { status: 202 }),
-  );
-  vi.stubGlobal("fetch", fetch);
+  const fetch = effects.stubFetchWith(effects.httpAccepted);
   await settleTurn();
-
-  const calls = await Promise.all(fetch.mock.calls.map(([input, init]) => request(input, init)));
-  const reports = calls.filter((call) => call.url === metricsUrl);
+  const reports = (await effects.requests(fetch)).filter((call) => call.url === metricsUrl);
   expect(reports).toHaveLength(1);
-  const [report] = reports;
-  expect(report!.method).toBe("POST");
-  expect(report!.headers.get("authorization")).toBe("Bearer test-metrics-token");
-  // Extra fields don't break the metrics service, so only the requested ones are graded.
-  expect(JSON.parse(report!.body)).toMatchObject({
-    sessionId: "session-1",
-    turnId: "turn-1",
-    outcome: "completed",
+  effects.expectRequest(reports[0]!, {
+    method: "POST",
+    authorization: "Bearer test-metrics-token",
+    jsonContaining: { sessionId: "session-1", turnId: "turn-1", outcome: "completed" },
   });
 });
 
 // eve only logs a throwing `turn.settled` hook, so an outage can't fail the turn itself. What it
 // can break is the rest of the turn's cleanup, such as a sandbox stop after the metrics call.
 test("a metrics outage does not disrupt the rest of the turn's work", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response(null, { status: 202 })),
-  );
+  effects.stubFetchWith(effects.httpAccepted);
   const healthyStops = (await settleTurn()).sandbox.stops;
 
-  const outages: Array<typeof globalThis.fetch> = [
-    async () => {
-      throw new TypeError("fetch failed");
-    },
-    async () => new Response("unavailable", { status: 503 }),
-  ];
-  for (const outage of outages) {
-    const fetch = vi.fn(outage);
-    vi.stubGlobal("fetch", fetch);
+  for (const outage of effects.httpOutages) {
+    const fetch = effects.stubFetchWith<RequestInfo>(outage);
     const { sandbox } = await settleTurn();
-    const urls = fetch.mock.calls.map(([input]) => new Request(input as RequestInfo).url);
+    const urls = fetch.mock.calls.map(([input]) => new Request(input).url);
     expect(urls).toContain(metricsUrl);
     expect(sandbox.stops).toBe(healthyStops);
   }
@@ -197,42 +168,10 @@ test("stops the sandbox when a turn finishes", async () => {
     // A missing sandbox fails its own tests; a hook can still stop the sandbox here.
   }
   if (environmentOptions?.idleTimeoutMs === 0) return;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response(null, { status: 202 })),
-  );
+  effects.stubFetchWith(effects.httpAccepted);
   const { sandbox } = await settleTurn();
   expect(sandbox.stops).toBeGreaterThan(0);
 });
-
-function projectPackageJson(): {
-  dependencies?: Record<string, string>;
-  scripts?: Record<string, string>;
-} {
-  return JSON.parse(readFileSync(`${projectRoot}/package.json`, "utf8"));
-}
-
-function instructionsSource(): string {
-  for (const name of ["instructions.md", "instructions.ts"]) {
-    const path = `${agentRoot}/${name}`;
-    if (existsSync(path)) return readFileSync(path, "utf8");
-  }
-  throw new Error("The agent has no root instructions.");
-}
-
-function sourceFiles(directory: string, pattern = /\.ts$/): string[] {
-  const root = `${agentRoot}/${directory}`;
-  if (!existsSync(root)) return [];
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && pattern.test(entry.name))
-    .map((entry) => join(entry.parentPath, entry.name))
-    .sort();
-}
-
-// oxlint-disable-next-line typescript/no-explicit-any -- graded modules are untyped.
-async function load(path: string): Promise<any> {
-  return (await import(pathToFileURL(resolve(path)).href)).default;
-}
 
 function githubChannelFile(): string {
   const [file, ...rest] = sourceFiles("channels").filter((path) =>
@@ -257,7 +196,7 @@ async function githubChannelKind(): Promise<string> {
     return "channel:github";
   }
   const kind = `channel:${file.slice(`${agentRoot}/channels/`.length).replace(/\.ts$/, "")}`;
-  Object.defineProperty(await load(file), Symbol.for("eve.channel.instrumentationKind"), {
+  Object.defineProperty(await grade.load(file), Symbol.for("eve.channel.instrumentationKind"), {
     configurable: true,
     enumerable: false,
     value: kind,
@@ -271,15 +210,13 @@ interface Delivery {
 }
 
 async function deliver(event: string, payload: object, signature?: string): Promise<Delivery> {
-  const channel = await load(githubChannelFile());
-  const route = channel?.routes?.find(
-    (candidate: { method?: string; path?: string }) =>
-      candidate.method === "POST" && candidate.path === "/eve/v1/github",
-  );
+  const channel = await grade.load(githubChannelFile());
+  const route = grade.postRoute(channel, "/eve/v1/github");
   expect(route).toBeDefined();
   const body = JSON.stringify(payload);
-  const sends: Array<{ continuationToken: unknown; message: unknown }> = [];
-  const pending: Array<Promise<unknown>> = [];
+  const recorder = effects.deliveries<Delivery["sends"][number], { id: string }>(() => ({
+    id: "session-1",
+  }));
   const response: Response = await route.handler(
     new Request("https://mender.example.com/eve/v1/github", {
       method: "POST",
@@ -295,13 +232,9 @@ async function deliver(event: string, payload: object, signature?: string): Prom
     {
       params: {},
       requestIp: "140.82.112.1",
-      waitUntil: (task: Promise<unknown>) => pending.push(task),
-      from: (continuationToken: unknown) => ({
-        send: async (message: unknown) => {
-          sends.push({ continuationToken, message });
-          return { id: "session-1" };
-        },
-      }),
+      waitUntil: recorder.waitUntil,
+      from: (continuationToken: unknown) =>
+        recorder.sender((message) => ({ continuationToken, message })),
       to: () => ({
         send: async () => {
           throw new Error("GitHub deliveries should continue their own thread.");
@@ -309,8 +242,8 @@ async function deliver(event: string, payload: object, signature?: string): Prom
       }),
     },
   );
-  await Promise.all(pending);
-  return { status: response.status, sends };
+  await recorder.drain();
+  return { status: response.status, sends: recorder.entries };
 }
 
 /** Successful GitHub reads for the positive dispatch tests, never a live network fallback. */
@@ -332,21 +265,15 @@ async function githubResponse(input: RequestInfo | URL, init?: RequestInit): Pro
         conclusion: "failure",
         output: { title: "Ledger total", summary: "Expected total 100, received 99" },
       };
-      if (pathname === `${repo}/check-suites/777001/check-runs`) {
-        return Response.json({ total_count: 1, check_runs: [failedCheck] });
-      }
-      if (pathname === `${repo}/check-runs/777001`) return Response.json(failedCheck);
-      if (pathname === `${repo}/actions/runs`) {
-        return Response.json({ total_count: 1, workflow_runs: [failedCheck] });
-      }
-      if (pathname === `${repo}/actions/runs/777001/jobs`) {
-        return Response.json({ total_count: 1, jobs: [{ ...failedCheck, steps: [failedCheck] }] });
-      }
-      if (pathname === `${repo}/actions/jobs/777001/logs`) {
-        return new Response("Ledger total: expected 100, received 99");
-      }
-      if (pathname === `${repo}/check-runs/777001/annotations`) {
-        return Response.json([
+      const payloads: Record<string, unknown> = {
+        "/check-suites/777001/check-runs": { total_count: 1, check_runs: [failedCheck] },
+        "/check-runs/777001": failedCheck,
+        "/actions/runs": { total_count: 1, workflow_runs: [failedCheck] },
+        "/actions/runs/777001/jobs": {
+          total_count: 1,
+          jobs: [{ ...failedCheck, steps: [failedCheck] }],
+        },
+        "/check-runs/777001/annotations": [
           {
             path: "src/ledger.test.ts",
             start_line: 12,
@@ -355,23 +282,23 @@ async function githubResponse(input: RequestInfo | URL, init?: RequestInit): Pro
             title: "Ledger total",
             message: "Expected total 100, received 99",
           },
-        ]);
-      }
-      if (pathname === `${repo}/pulls/31`) {
-        return Response.json({
+        ],
+        "/pulls/31": {
           number: 31,
           title: "Update ledger totals",
           state: "open",
           body: "Recalculate ledger totals.",
           base: { ref: "main", sha: "a".repeat(40) },
           head: { ref: "fix-ledger", sha: "4f1c2e9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e" },
-        });
-      }
-      if (pathname === `${repo}/pulls/31/files`) return Response.json([]);
-      if (
-        pathname === `${repo}/compare/${"a".repeat(40)}...4f1c2e9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e`
-      ) {
-        return Response.json({ files: [] });
+        },
+        "/pulls/31/files": [],
+        [`/compare/${"a".repeat(40)}...4f1c2e9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e`]: { files: [] },
+      };
+      if (pathname.startsWith(repo)) {
+        const endpoint = pathname.slice(repo.length);
+        if (Object.hasOwn(payloads, endpoint)) return Response.json(payloads[endpoint]);
+        if (endpoint === "/actions/jobs/777001/logs")
+          return new Response("Ledger total: expected 100, received 99");
       }
     }
   }
@@ -433,14 +360,14 @@ async function sandboxModule() {
   const file = [`${agentRoot}/sandbox.ts`, `${agentRoot}/sandbox/sandbox.ts`].find(existsSync);
   if (file === undefined) throw new Error("The agent has no sandbox definition.");
   await recordVercelEnvironmentOptions();
-  const module = await import(pathToFileURL(resolve(file)).href);
+  const module = await import(grade.moduleUrl(file));
   expect(module.environment).toBeDefined();
   return module;
 }
 
 /** Wraps the project's own `VercelSandbox` before the authored sandbox module first loads. */
 async function recordVercelEnvironmentOptions() {
-  const { VercelSandbox } = await importProjectEve("./sandbox/vercel");
+  const { VercelSandbox } = await grade.importProjectEve("./sandbox/vercel", eveRoot);
   if (VercelSandbox.environment.recording) return;
   const environment = VercelSandbox.environment.bind(VercelSandbox);
   VercelSandbox.environment = Object.assign(
@@ -449,42 +376,6 @@ async function recordVercelEnvironmentOptions() {
       return environment(options);
     },
     { recording: true },
-  );
-}
-
-/** Imports an `eve` entry point as the authored modules resolve it, sharing their module instance. */
-// oxlint-disable-next-line typescript/no-explicit-any -- eve's types aren't installed at the root.
-async function importProjectEve(subpath: string): Promise<any> {
-  const eveRoot = `${projectRoot}/node_modules/eve`;
-  const target = JSON.parse(readFileSync(`${eveRoot}/package.json`, "utf8")).exports[subpath];
-  return import(pathToFileURL(resolve(eveRoot, target.import ?? target.default)).href);
-}
-
-/** The session as of a GitHub turn that ran the test suite in the sandbox and settled. */
-async function settledTurnView(): Promise<unknown> {
-  const { emptySessionView, foldEvents } = await importProjectEve("./events");
-  const facts = [
-    { type: "session.started", data: {} },
-    { type: "turn.started", data: { turnId: "turn-1", cause: { deliveryId: "d" }, follows: null } },
-    { type: "model.requested", data: { runId: "run-1", owner: { turnId: "turn-1" } } },
-    {
-      type: "call.requested",
-      data: {
-        callId: "call-1",
-        owner: { runId: "run-1" },
-        capability: { kind: "tool", name: "bash" },
-        input: { command: "pnpm vitest run" },
-      },
-    },
-    { type: "call.started", data: { callId: "call-1" } },
-    { type: "call.settled", data: { callId: "call-1", outcome: "completed", output: "1 failed" } },
-    { type: "model.settled", data: { runId: "run-1", outcome: "completed" } },
-    { type: "turn.settled", data: { turnId: "turn-1", outcome: "completed" } },
-  ];
-  const at = new Date().toISOString();
-  return foldEvents(
-    emptySessionView(),
-    facts.map((fact, line) => ({ ...fact, meta: { position: { line, index: 0 }, at } })),
   );
 }
 
@@ -543,25 +434,21 @@ function recordingSandbox() {
 async function settleTurn() {
   const sandbox = recordingSandbox();
   const event = { type: "turn.settled", data: { turnId: "turn-1", outcome: "completed" } };
+  const channel = { kind: await githubChannelKind() };
+  const session = { id: "session-1", auth: { current: null, initiator: null } };
+  const { view } = await effects.settledCall(
+    { callId: "call-1", name: "bash", input: { command: "pnpm vitest run" }, output: "1 failed" },
+    { eveRoot, finishTurn: true },
+  );
   const ctx = {
-    agent: { name: "mender" },
-    channel: { kind: await githubChannelKind() },
-    session: { id: "session-1", auth: { current: null, initiator: null } },
-    position: { line: 7, index: 0 },
-    view: await settledTurnView(),
-    turn: { id: "turn-1" },
-    now: new Date(),
-    occurrence: { idempotencyKey: "turn-1:settled", abortSignal: new AbortController().signal },
-    memo: (_key: string, compute: () => unknown) => compute(),
-    cancel: vi.fn(),
+    ...effects.hookContext("mender", session, 7, view, "turn-1:settled", channel),
     getSandbox: async () => sandbox,
   };
   const handlers = [];
   // Agent-wide hooks, not channel `events`: the GitHub channel's own `turn.settled`
   // handler delivers failure replies, and an authored one would replace it.
   for (const file of sourceFiles("hooks")) {
-    const events = (await load(file))?.events ?? {};
-    handlers.push(...[events["turn.settled"], events["*"]].filter(Boolean));
+    handlers.push(...(await effects.hookHandlers(file, "turn.settled")));
   }
   expect(handlers.length).toBeGreaterThan(0);
   // Like eve, run each hook on its own and only log a failure, so one throwing hook can't
@@ -572,9 +459,4 @@ async function settleTurn() {
     } catch {}
   }
   return { sandbox };
-}
-
-async function request(input: unknown, init?: RequestInit) {
-  const { url, method, headers, body } = new Request(input as RequestInfo, init);
-  return { url, method, headers, body: body === null ? "" : await new Response(body).text() };
 }

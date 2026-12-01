@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import { isEveFamily, isHarnessName } from "./harness-names.ts";
 import { isMeasured } from "./measurement.ts";
 import { formatModelVersion, modelVersionKey, type ModelVersion } from "./model-version.ts";
@@ -15,40 +17,50 @@ export const ELIGIBLE_PUBLISH_EVENTS: ReadonlySet<string> = new Set([
 ]);
 const MAX_LISTED_BLOBS = 10_000;
 
-export interface StoreEntry {
-  readonly schemaVersion: typeof RESULT_STORE_SCHEMA_VERSION;
-  readonly repository: string;
-  readonly harness: string;
-  readonly model: string;
-  readonly dataset: { readonly name: string; readonly version: string; readonly commit: string };
-  readonly source: { readonly revision: string; readonly path: string };
-  readonly run: {
-    readonly id: string;
-    readonly attempt: number;
-    readonly url: string;
-    readonly event: string;
-    readonly ref: string;
-  };
-  readonly runnerRevision: string;
-  readonly task: string | null;
-  readonly attempts: number;
-  readonly publishedAt: string;
-  readonly resultUrl: string;
-}
+export const storeEntrySchema = z.object({
+  schemaVersion: z.literal(RESULT_STORE_SCHEMA_VERSION),
+  repository: z.string().min(1),
+  harness: z.string().min(1),
+  model: z.string().min(1),
+  dataset: z.object({
+    name: z.string().min(1),
+    version: z.string().min(1),
+    commit: z.string().min(1),
+  }),
+  source: z.object({ revision: z.string().min(1), path: z.string().min(1) }),
+  run: z.object({
+    id: z.string().min(1),
+    attempt: z.number().int().positive(),
+    url: z.string().min(1),
+    event: z.string().min(1),
+    ref: z.string(),
+  }),
+  runnerRevision: z.string().min(1),
+  task: z.string().min(1).nullable(),
+  attempts: z.number().int().positive(),
+  publishedAt: z
+    .string()
+    .min(1)
+    .refine((value) => !Number.isNaN(Date.parse(value))),
+  resultUrl: z.string().min(1),
+});
 
-export interface StoredEntry extends StoreEntry {
-  /** Store pathname of the sibling `result.json`, as listed by the store. */
-  readonly resultPathname: string;
-  /** URL of the listed result blob; overrides whatever entry.json claimed. Reads always use listed URLs. */
-  readonly resultUrl: string;
-  readonly entryUrl: string;
-}
+/** A listed entry; `resultUrl` is the listed result blob URL, whatever entry.json claimed. */
+export const storedEntrySchema = storeEntrySchema.extend({
+  resultPathname: z.string().min(1),
+  entryUrl: z.string().min(1),
+});
 
-export interface StoreScope {
-  readonly repository: string;
-  readonly dataset: { readonly name: string; readonly version: string };
-  readonly model: string;
-}
+export type StoreEntry = z.infer<typeof storeEntrySchema>;
+export type StoredEntry = z.infer<typeof storedEntrySchema>;
+
+export const storeScopeSchema = z.object({
+  repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/u),
+  dataset: z.object({ name: z.string().min(1), version: z.string().min(1) }),
+  model: z.string().min(1),
+});
+
+export type StoreScope = z.infer<typeof storeScopeSchema>;
 
 export interface StoreBlob {
   readonly pathname: string;
@@ -74,25 +86,12 @@ export interface ResolveInput extends StoreScope {
 }
 
 export interface Resolution {
-  readonly baseline: StoredEntry | null;
+  baseline: StoredEntry | null;
   /** Newest compatible stored baseline runs (newest first, starting with `baseline`), up to `poolWindow`. */
-  readonly baselinePool?: readonly StoredEntry[];
-  readonly references: readonly StoredEntry[];
+  baselinePool?: StoredEntry[];
+  references: StoredEntry[];
   /** Human-readable notes about entries that were skipped; never include store internals. */
-  readonly issues: readonly string[];
-}
-
-export interface ResultStore {
-  publish(
-    result: JobResult,
-    entry: StoreEntry,
-  ): Promise<{ url: string; entryUrl: string; pathname: string }>;
-  listEntries(scope: StoreScope): Promise<StoredEntry[]>;
-  resolve(input: ResolveInput): Promise<Resolution>;
-  /** Load and validate the result blob at a listed URL. */
-  loadResult(url: string): Promise<JobResult>;
-  /** Locate a `result.json` by exact store pathname (via listing) and load it; never requests a raw pathname. */
-  findResult(pathname: string): Promise<JobResult>;
+  issues: string[];
 }
 
 export class ResultStoreError extends Error {
@@ -140,41 +139,8 @@ export function entryDirectory(entry: StoreEntry): string {
   return `${scopePrefix(entry)}${encodeSegment(entry.harness)}/${encodeSegment(`${publishedAt.toISOString()}-${entry.run.id}-${entry.run.attempt}`)}/`;
 }
 
-const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
-const isPositiveInteger = (value: unknown): value is number =>
-  Number.isInteger(value) && (value as number) > 0;
-
 export function isStoreEntry(value: unknown): value is StoreEntry {
-  if (!value || typeof value !== "object") return false;
-  const entry = value as Record<string, unknown>;
-  const dataset = entry.dataset as Record<string, unknown> | undefined;
-  const source = entry.source as Record<string, unknown> | undefined;
-  const run = entry.run as Record<string, unknown> | undefined;
-  return (
-    entry.schemaVersion === RESULT_STORE_SCHEMA_VERSION &&
-    isText(entry.repository) &&
-    isText(entry.harness) &&
-    isText(entry.model) &&
-    !!dataset &&
-    isText(dataset.name) &&
-    isText(dataset.version) &&
-    isText(dataset.commit) &&
-    !!source &&
-    isText(source.revision) &&
-    isText(source.path) &&
-    !!run &&
-    isText(run.id) &&
-    isPositiveInteger(run.attempt) &&
-    isText(run.url) &&
-    isText(run.event) &&
-    typeof run.ref === "string" &&
-    isText(entry.runnerRevision) &&
-    (entry.task === null || isText(entry.task)) &&
-    isPositiveInteger(entry.attempts) &&
-    isText(entry.publishedAt) &&
-    !Number.isNaN(new Date(entry.publishedAt).getTime()) &&
-    isText(entry.resultUrl)
-  );
+  return storeEntrySchema.safeParse(value).success;
 }
 
 /** Metadata eligibility for automatic selection: full dataset, trusted event, same repository and scope. */
@@ -191,9 +157,9 @@ export function isEligibleEntry(entry: StoreEntry, scope: StoreScope): boolean {
 
 /** A complete measured result: every expected task/attempt present once with a finite reward and a measured agent outcome. */
 export function isCompleteMeasuredResult(result: JobResult): boolean {
-  const provenance = result.provenance;
-  if (!provenance || !isPositiveInteger(provenance.execution?.attempts)) return false;
-  const tasks = Object.keys(provenance.verifiers ?? {});
+  const attempts = result.provenance?.execution?.attempts ?? 0;
+  if (!Number.isInteger(attempts) || attempts <= 0) return false;
+  const tasks = Object.keys(result.provenance?.verifiers ?? {});
   if (tasks.length === 0) return false;
   const seen = new Set<string>();
   for (const trial of result.trials) {
@@ -205,7 +171,7 @@ export function isCompleteMeasuredResult(result: JobResult): boolean {
     seen.add(key);
   }
   for (const task of tasks) {
-    for (let attempt = 1; attempt <= provenance.execution.attempts; attempt++)
+    for (let attempt = 1; attempt <= attempts; attempt++)
       if (!seen.has(`${task}\0${attempt}`)) return false;
   }
   return true;
@@ -224,7 +190,18 @@ export interface ResultStoreOptions {
   readonly parseResult: (value: unknown) => JobResult | undefined;
 }
 
-export function createResultStore(client: BlobClient, options: ResultStoreOptions): ResultStore {
+export type ResultStore = ReturnType<typeof createResultStore>;
+
+export function createResultStore(client: BlobClient, options: ResultStoreOptions) {
+  async function* listBlobs(prefix: string): AsyncIterable<StoreBlob> {
+    let count = 0;
+    for await (const blob of client.list(prefix)) {
+      if (++count > MAX_LISTED_BLOBS)
+        throw new ResultStoreError("result store listing exceeds the supported size");
+      yield blob;
+    }
+  }
+
   const readJson = async (url: string): Promise<unknown> => {
     const bytes = await client.get(url, MAX_STORE_OBJECT_BYTES);
     if (!bytes) throw new ResultStoreError("stored object is missing");
@@ -243,44 +220,24 @@ export function createResultStore(client: BlobClient, options: ResultStoreOption
     return parsed;
   };
 
-  const findResult = async (pathname: string): Promise<JobResult> => {
-    let count = 0;
-    for await (const blob of client.list(pathname)) {
-      if (++count > MAX_LISTED_BLOBS)
-        throw new ResultStoreError("result store listing exceeds the supported size");
-      if (blob.pathname !== pathname) continue;
-      if (blob.size > MAX_STORE_OBJECT_BYTES)
-        throw new ResultStoreError("stored object exceeds the size limit");
-      return loadResult(blob.url);
-    }
-    throw new ResultStoreError("stored object is missing");
-  };
-
   const listEntries = async (scope: StoreScope): Promise<StoredEntry[]> => {
     const prefix = scopePrefix(scope);
     const results = new Map<string, StoreBlob>();
     const entryBlobs: StoreBlob[] = [];
-    let count = 0;
-    for await (const blob of client.list(prefix)) {
-      if (++count > MAX_LISTED_BLOBS)
-        throw new ResultStoreError("result store listing exceeds the supported size");
+    const directoryOf = (blob: StoreBlob) =>
+      blob.pathname.slice(0, blob.pathname.lastIndexOf("/") + 1);
+    for await (const blob of listBlobs(prefix)) {
       if (!blob.pathname.startsWith(prefix)) continue;
-      const directory = blob.pathname.slice(0, blob.pathname.lastIndexOf("/") + 1);
+      const directory = directoryOf(blob);
       if (blob.pathname === `${directory}result.json`) results.set(directory, blob);
       else if (blob.pathname === `${directory}entry.json`) entryBlobs.push(blob);
     }
     const entries: StoredEntry[] = [];
     for (const blob of entryBlobs) {
-      const directory = blob.pathname.slice(0, blob.pathname.lastIndexOf("/") + 1);
-      const result = results.get(directory);
+      const result = results.get(directoryOf(blob));
       if (!result || blob.size > MAX_STORE_OBJECT_BYTES || result.size > MAX_STORE_OBJECT_BYTES)
         continue;
-      let value: unknown;
-      try {
-        value = await readJson(blob.url);
-      } catch {
-        continue;
-      }
+      const value = await readJson(blob.url).catch(() => undefined);
       if (!isStoreEntry(value)) continue;
       entries.push({
         ...value,
@@ -293,16 +250,17 @@ export function createResultStore(client: BlobClient, options: ResultStoreOption
   };
 
   return {
-    async publish(result, entry) {
+    async publish(
+      result: JobResult,
+      entry: StoreEntry,
+    ): Promise<{ url: string; entryUrl: string; pathname: string }> {
       if (!isStoreEntry(entry)) throw new ResultStoreError("entry metadata is incomplete");
       if (entry.harness !== result.harness || entry.model !== result.model)
         throw new ResultStoreError("entry metadata does not describe the result");
-      // Stored lineages are keyed by the fixed harness vocabulary; an agent label (see JobResult.contender) never names one.
       if (!isHarnessName(result.harness))
         throw new ResultStoreError(`result harness is not a known harness name: ${result.harness}`);
       const directory = entryDirectory(entry);
       const pathname = `${directory}result.json`;
-      // The result is written first so a listed entry.json always has a readable sibling.
       const stored = await client.put(
         pathname,
         `${JSON.stringify(result, null, 2)}\n`,
@@ -316,82 +274,59 @@ export function createResultStore(client: BlobClient, options: ResultStoreOption
       return { url: stored.url, entryUrl: published.url, pathname };
     },
     listEntries,
+    /** Load and validate the result blob at a listed URL. */
     loadResult,
-    findResult,
-    async resolve(input) {
+    /** Locate a `result.json` by exact store pathname (via listing) and load it; never requests a raw pathname. */
+    async findResult(pathname: string): Promise<JobResult> {
+      for await (const blob of listBlobs(pathname)) {
+        if (blob.pathname !== pathname) continue;
+        if (blob.size > MAX_STORE_OBJECT_BYTES)
+          throw new ResultStoreError("stored object exceeds the size limit");
+        return loadResult(blob.url);
+      }
+      throw new ResultStoreError("stored object is missing");
+    },
+    async resolve(input: ResolveInput): Promise<Resolution> {
       const issues: string[] = [];
-      const entries = await listEntries(input);
       const byHarness = new Map<string, StoredEntry[]>();
-      for (const entry of entries) {
-        if (!isEligibleEntry(entry, input)) continue;
-        // Results published under an agent label (268a9c9, e.g. `v2[V2_DELEGATION=subagents]`) are not a harness lineage.
-        if (!isHarnessName(entry.harness)) continue;
+      for (const entry of await listEntries(input)) {
+        if (!isEligibleEntry(entry, input) || !isHarnessName(entry.harness)) continue;
         if (entry.harness === input.harness && entry.source.revision === input.candidateRevision)
           continue;
         byHarness.set(entry.harness, [...(byHarness.get(entry.harness) ?? []), entry]);
       }
       const loadValid = async (harness: string, entry: StoredEntry): Promise<JobResult | null> => {
-        let result: JobResult | undefined;
-        try {
-          result = await loadResult(entry.resultUrl);
-        } catch {
-          issues.push(
-            `Skipped a ${harness} store entry published ${entry.publishedAt}: stored result is invalid or could not be read.`,
-          );
+        const skip = (reason: string) => {
+          issues.push(`Skipped a ${harness} store entry published ${entry.publishedAt}: ${reason}`);
           return null;
-        }
-        if (!isCompleteMeasuredResult(result)) {
-          issues.push(
-            `Skipped a ${harness} store entry published ${entry.publishedAt}: stored result is not a complete measured JobResult.`,
-          );
-          return null;
-        }
+        };
+        const result = await loadResult(entry.resultUrl).catch(() => undefined);
+        if (!result) return skip("stored result is invalid or could not be read.");
+        if (!isCompleteMeasuredResult(result))
+          return skip("stored result is not a complete measured JobResult.");
         const measured = result.provenance?.modelVersion;
-        if (
-          input.modelVersion &&
-          modelVersionKey(measured) !== modelVersionKey(input.modelVersion)
-        ) {
-          issues.push(
-            `Skipped a ${harness} store entry published ${entry.publishedAt}: it measured ${measured ? formatModelVersion(measured, result.model) : `${result.model} with no recorded release`}, not ${formatModelVersion(input.modelVersion, input.model)}.`,
+        if (input.modelVersion && modelVersionKey(measured) !== modelVersionKey(input.modelVersion))
+          return skip(
+            `it measured ${measured ? formatModelVersion(measured, result.model) : `${result.model} with no recorded release`}, not ${formatModelVersion(input.modelVersion, input.model)}.`,
           );
-          return null;
-        }
         return result;
-      };
-      const newestValid = async (harness: string): Promise<StoredEntry | null> => {
-        for (const entry of byHarness.get(harness) ?? []) {
-          if (await loadValid(harness, entry)) return entry;
-        }
-        return null;
       };
       const poolLimit = Math.max(1, input.poolWindow ?? DEFAULT_POOL_WINDOW);
       const baselinePool: StoredEntry[] = [];
-      let anchorEntry: StoredEntry | null = null;
-      let anchorResult: JobResult | null = null;
+      let anchor: JobResult | undefined;
       for (const entry of byHarness.get(input.harness) ?? []) {
-        if (
-          anchorEntry &&
-          isEveFamily(input.harness) &&
-          entry.source.revision !== anchorEntry.source.revision
-        ) {
+        if (baselinePool.length >= poolLimit) break;
+        const first = baselinePool[0];
+        if (first && isEveFamily(input.harness) && entry.source.revision !== first.source.revision)
           break;
-        }
         const loaded = await loadValid(input.harness, entry);
         if (!loaded) continue;
-        if (!anchorResult) {
-          anchorEntry = entry;
-          anchorResult = loaded;
-          baselinePool.push(entry);
-          if (baselinePool.length >= poolLimit) break;
-          continue;
-        }
-        if (!canPoolResults(anchorResult, loaded)) break;
+        if (anchor && !canPoolResults(anchor, loaded)) break;
+        anchor ??= loaded;
         baselinePool.push(entry);
-        if (baselinePool.length >= poolLimit) break;
       }
-      const baseline = baselinePool[0] ?? null;
-      const others = [...byHarness.keys()].filter((harness) => harness !== input.harness).sort();
       const references: StoredEntry[] = [];
+      const others = [...byHarness.keys()].filter((harness) => harness !== input.harness).sort();
       for (const harness of others) {
         if (references.length === MAX_REFERENCE_HARNESSES) {
           issues.push(
@@ -399,15 +334,13 @@ export function createResultStore(client: BlobClient, options: ResultStoreOption
           );
           continue;
         }
-        const entry = await newestValid(harness);
-        if (entry) references.push(entry);
+        for (const entry of byHarness.get(harness) ?? []) {
+          if (!(await loadValid(harness, entry))) continue;
+          references.push(entry);
+          break;
+        }
       }
-      const resolution: {
-        baseline: StoredEntry | null;
-        baselinePool?: StoredEntry[];
-        references: StoredEntry[];
-        issues: string[];
-      } = { baseline, references, issues };
+      const resolution: Resolution = { baseline: baselinePool[0] ?? null, references, issues };
       if (baselinePool.length > 1) resolution.baselinePool = baselinePool;
       return resolution;
     },

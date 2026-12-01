@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { agentTimeoutFailure, SUPERVISE_MJS } from "./agent-deadline.ts";
+import { agentTimeoutFailure, SUPERVISE_MJS } from "./runtime.ts";
 import {
   createFxHarness,
   deriveFxResult,

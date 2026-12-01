@@ -2,20 +2,49 @@ import { isEveFamily } from "./harness-names.ts";
 import { modelVersionKey } from "./model-version.ts";
 import { isCompleteMeasuredResult } from "./result-store.ts";
 import { summarize, type JobResult, type PooledRunReference, type TrialResult } from "./result.ts";
+import { compact } from "./object.ts";
 
 /** Default maximum number of recent compatible runs pooled for stored baselines and references. */
 export const DEFAULT_POOL_WINDOW = 5;
 
+/** Execution controls that must match for results to be compared or pooled. */
+export const EXECUTION_CONTROLS = [
+  "attempts",
+  "nativeBuild",
+  "topology",
+  "snapshot",
+  "vcpus",
+] as const;
+
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
   if (value && typeof value === "object") {
-    return `{${Object.keys(value as Record<string, unknown>)
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
       .sort()
-      .map((key) => `${JSON.stringify(key)}:${stable((value as Record<string, unknown>)[key])}`)
+      .map((key) => `${JSON.stringify(key)}:${stable(record[key])}`)
       .join(",")}}`;
   }
   return JSON.stringify(value);
 }
+
+type Provenance = NonNullable<JobResult["provenance"]>;
+
+const POOL_IDENTITY: readonly ((result: JobResult, provenance: Provenance) => unknown)[] = [
+  (result) => result.harness,
+  (result) => result.contender ?? null,
+  (result) => result.model,
+  (result) => result.dataset.name,
+  (result) => result.dataset.version,
+  (result) => result.dataset.commit,
+  ...EXECUTION_CONTROLS.map(
+    (key) => (_: JobResult, provenance: Provenance) => provenance.execution[key],
+  ),
+  (_, provenance) => stable(provenance.harnessSettings),
+  (_, provenance) => stable(provenance.subjectEve ?? null),
+  (_, provenance) => stable(provenance.verifiers),
+  (_, provenance) => provenance.source?.path,
+];
 
 /**
  * Whether `candidate` measures the exact same harness configuration, model release, dataset,
@@ -26,49 +55,38 @@ function stable(value: unknown): string {
  * `harnessSettings` and pool across agent-repo commits.
  */
 export function canPoolResults(anchor: JobResult, candidate: JobResult): boolean {
-  if (!isCompleteMeasuredResult(anchor) || !isCompleteMeasuredResult(candidate)) return false;
-  if (anchor.harness !== candidate.harness) return false;
-  if ((anchor.contender ?? null) !== (candidate.contender ?? null)) return false;
-  if (anchor.model !== candidate.model) return false;
-  if (
-    anchor.dataset.name !== candidate.dataset.name ||
-    anchor.dataset.version !== candidate.dataset.version ||
-    anchor.dataset.commit !== candidate.dataset.commit
-  ) {
-    return false;
-  }
   const ap = anchor.provenance;
   const cp = candidate.provenance;
-  if (!ap || !cp) return false;
-  if (anchor.model !== "none") {
-    if (!ap.modelVersion || !cp.modelVersion) return false;
-    if (modelVersionKey(ap.modelVersion) !== modelVersionKey(cp.modelVersion)) return false;
-  }
-  for (const key of ["attempts", "nativeBuild", "topology", "snapshot", "vcpus"] as const) {
-    if (ap.execution[key] !== cp.execution[key]) return false;
-  }
+  if (!isCompleteMeasuredResult(anchor) || !isCompleteMeasuredResult(candidate) || !ap || !cp)
+    return false;
   if (!ap.harnessSettings || !cp.harnessSettings) return false;
-  if (stable(ap.harnessSettings) !== stable(cp.harnessSettings)) return false;
-  if (stable(ap.subjectEve ?? null) !== stable(cp.subjectEve ?? null)) return false;
-  if (stable(ap.verifiers) !== stable(cp.verifiers)) return false;
-  if (ap.source?.path !== cp.source?.path) return false;
-  if (isEveFamily(anchor.harness)) {
-    if (!ap.source?.revision || ap.source.revision !== cp.source?.revision) return false;
-  }
-  return true;
+  if (
+    anchor.model !== "none" &&
+    (!ap.modelVersion ||
+      !cp.modelVersion ||
+      modelVersionKey(ap.modelVersion) !== modelVersionKey(cp.modelVersion))
+  )
+    return false;
+  if (
+    isEveFamily(anchor.harness) &&
+    (!ap.source?.revision || ap.source.revision !== cp.source?.revision)
+  )
+    return false;
+  return POOL_IDENTITY.every((key) => key(anchor, ap) === key(candidate, cp));
 }
 
 function runReference(result: JobResult): readonly PooledRunReference[] {
-  const existing = result.provenance?.pooledRuns;
-  if (existing && existing.length > 0) return existing;
-  const entry: { -readonly [K in keyof PooledRunReference]: PooledRunReference[K] } = {
-    job: result.job,
-    attempts: result.provenance?.execution.attempts ?? 1,
-  };
-  if (result.provenance?.run?.id) entry.runId = result.provenance.run.id;
-  if (result.provenance?.run?.url) entry.runUrl = result.provenance.run.url;
-  if (result.provenance?.source?.revision) entry.revision = result.provenance.source.revision;
-  return [entry];
+  const provenance = result.provenance;
+  if (provenance?.pooledRuns?.length) return provenance.pooledRuns;
+  return [
+    compact({
+      job: result.job,
+      attempts: provenance?.execution.attempts ?? 1,
+      runId: provenance?.run?.id || undefined,
+      runUrl: provenance?.run?.url || undefined,
+      revision: provenance?.source?.revision || undefined,
+    }),
+  ];
 }
 
 function runIdentityKey(result: JobResult): string {
@@ -83,39 +101,23 @@ function runIdentityKey(result: JobResult): string {
  */
 export function poolJobResults(results: readonly JobResult[]): JobResult {
   if (results.length === 0) throw new Error("poolJobResults requires at least one JobResult");
-  if (results.length === 1) return results[0]!;
   const anchor = results[0]!;
-  const unique: JobResult[] = [anchor];
-  const seenRuns = new Set([runIdentityKey(anchor)]);
+  const unique = new Map([[runIdentityKey(anchor), anchor]]);
   for (const candidate of results.slice(1)) {
-    if (!canPoolResults(anchor, candidate)) {
+    if (!canPoolResults(anchor, candidate))
       throw new Error(`Cannot pool incompatible JobResult ${candidate.job} with ${anchor.job}`);
-    }
-    const key = runIdentityKey(candidate);
-    if (seenRuns.has(key)) continue;
-    seenRuns.add(key);
-    unique.push(candidate);
+    if (!unique.has(runIdentityKey(candidate))) unique.set(runIdentityKey(candidate), candidate);
   }
-  if (unique.length === 1) return anchor;
-
-  const tasks = Object.keys(anchor.provenance!.verifiers).sort();
-  const trials: TrialResult[] = [];
-  for (const task of tasks) {
-    let nextAttempt = 1;
-    for (const run of unique) {
-      const taskTrials = run.trials
-        .filter((trial) => trial.task === task)
-        .sort((a, b) => a.attempt - b.attempt);
-      for (const trial of taskTrials) {
-        trials.push({ ...trial, attempt: nextAttempt++ });
-      }
-    }
-  }
-  const pooledRuns = unique.flatMap(runReference);
-  const totalAttempts = unique.reduce(
-    (sum, run) => sum + (run.provenance?.execution.attempts ?? 0),
-    0,
-  );
+  if (unique.size === 1) return anchor;
+  const runs = [...unique.values()];
+  const trials: TrialResult[] = Object.keys(anchor.provenance!.verifiers)
+    .sort()
+    .flatMap((task) => {
+      const ordered = runs.flatMap((run) =>
+        run.trials.filter((trial) => trial.task === task).sort((a, b) => a.attempt - b.attempt),
+      );
+      return ordered.map((trial, index) => ({ ...trial, attempt: index + 1 }));
+    });
   return {
     ...anchor,
     trials,
@@ -124,9 +126,9 @@ export function poolJobResults(results: readonly JobResult[]): JobResult {
       ...anchor.provenance!,
       execution: {
         ...anchor.provenance!.execution,
-        attempts: totalAttempts,
+        attempts: runs.reduce((sum, run) => sum + (run.provenance?.execution.attempts ?? 0), 0),
       },
-      pooledRuns,
+      pooledRuns: runs.flatMap(runReference),
     },
   };
 }

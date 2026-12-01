@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   cp,
@@ -8,7 +7,6 @@ import {
   readFile,
   readlink,
   realpath,
-  rename,
   rm,
   stat,
   symlink,
@@ -16,27 +14,56 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import type {
   Harness,
   HarnessBundle,
   HarnessPrepareContext,
-  HarnessRunContext,
   HarnessSettings,
   ReasoningLevel,
 } from "../../core/harness.ts";
-import { buildBundle, hashFile, hashInputs, listFiles } from "../bundle.ts";
-import { ensureNodeRuntime } from "../node-runtime.ts";
-import { agentTimeoutVariable, runnerFiles } from "./runner-files.ts";
-import { RUNNER_PROTOCOL } from "./runner-protocol.ts";
+import {
+  buildBundle,
+  ensureNodeRuntime,
+  execFileAsync,
+  exists,
+  fileSha256,
+  hashFile,
+  hashInputs,
+  listFiles,
+  NODE_VERSION,
+} from "../bundle.ts";
+import { compact } from "../../core/object.ts";
+import { record } from "../runtime.ts";
 import { copySource, hashTree } from "./snapshot.ts";
 
-const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
-export { runnerFiles };
-const NODE_VERSION = "24.19.0";
 const EVE_BUNDLE_RECIPE_VERSION = "13";
+/** Every module runner.mjs loads, relative to this directory. Bundles copy and hash exactly these. */
+export const runnerFiles = ["runner.mjs", "v27-wire.mjs"] as const;
+/**
+ * Version of the turn-boundary and scoring rules in runner.mjs, recorded as the `runnerProtocol`
+ * harness setting of every eve result. Baselines only compare when their settings agree, so bump
+ * this whenever those rules change what counts as an answered turn or how a trial is scored.
+ *
+ * 6: v27-only live streams, committed-line cursors, native model/usage/reply/turn evidence.
+ * 7: stock HostSandbox, production HTTP Basic auth, session.end() teardown, and
+ *    delegated-late usage accounting.
+ */
+export const RUNNER_PROTOCOL = 7;
+const BUILD_INPUTS = [
+  "agent",
+  "agent.ts",
+  "instructions.md",
+  "instructions.ts",
+  "instructions",
+  "package-lock.json",
+  ".npmrc",
+  "eve.tgz",
+  "tsconfig.json",
+  ".eve",
+  "node_modules",
+];
 
 export type EveSource =
   | { readonly kind: "installed" }
@@ -63,9 +90,13 @@ export function createEveHarness(options: EveHarnessOptions): Harness {
   return {
     name: "eve",
     contender: basename(options.agentDir),
-    prepare: (ctx) => prepare(options, ctx),
+    prepare: (ctx) => {
+      if (options.eve.kind === "prebuilt") return preparePrebuilt(options, ctx);
+      if (options.eve.kind === "installed") return prepareInstalled(options, ctx);
+      return prepareBuilt(options, options.eve, ctx);
+    },
     command: (ctx) => `exec '${ctx.installDir}/arch/node' '${ctx.installDir}/app/runner.mjs'`,
-    env: (ctx: HarnessRunContext) => {
+    env: (ctx) => {
       const env: Record<string, string> = {
         EVE_PROJECT_DIR: `${ctx.installDir}/app`,
         EVE_INSTRUCTION_PATH: ctx.instructionPath,
@@ -74,8 +105,8 @@ export function createEveHarness(options: EveHarnessOptions): Harness {
         EVE_BENCH_TASK_WORKDIR: ctx.taskWorkdir,
         EVE_BENCH_MCP_SERVERS: JSON.stringify(ctx.mcpServers),
         EVE_BENCH_O11Y_PATH: join(ctx.logsDir, "observability.ndjson"),
-        ...agentTimeoutVariable(ctx),
       };
+      if (ctx.agentTimeoutMs) env.EVE_AGENT_TIMEOUT_MS = String(ctx.agentTimeoutMs);
       if (options.reasoning) env.EVE_BENCH_REASONING = options.reasoning;
       return env;
     },
@@ -84,7 +115,7 @@ export function createEveHarness(options: EveHarnessOptions): Harness {
 
 /** Declared settings of an eve bundle; baselines compare only when these agree. */
 export function eveSettings(eve: string, reasoning?: ReasoningLevel): HarnessSettings {
-  const settings: Record<string, string | number | boolean | null> = {
+  const settings: Record<string, string | number> = {
     eve,
     nodeVersion: NODE_VERSION,
     runnerProtocol: RUNNER_PROTOCOL,
@@ -93,42 +124,65 @@ export function eveSettings(eve: string, reasoning?: ReasoningLevel): HarnessSet
   return settings;
 }
 
-async function prepare(
-  options: EveHarnessOptions,
+async function eveBundle(
+  ctx: HarnessPrepareContext,
+  provenance: { readonly key: string } & Record<string, unknown>,
+  settings: HarnessSettings,
+  fill: (app: string) => Promise<unknown>,
+): Promise<HarnessBundle> {
+  const arch = await ensureNodeRuntime(ctx.cacheDir);
+  const dir = await buildBundle(ctx.cacheDir, provenance.key, async (building) => {
+    const app = join(building, "app");
+    await mkdir(app, { recursive: true });
+    await fill(app);
+    for (const file of runnerFiles) await cp(join(here, file), join(app, file));
+    await writeFile(join(building, "provenance.json"), `${JSON.stringify(provenance, null, 2)}\n`);
+  });
+  return { dir, arch, provenance, settings };
+}
+
+function buildEnv(
+  ctx: HarnessPrepareContext,
+  reasoning: ReasoningLevel | undefined,
+  env: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  return compact({
+    PATH: process.env.PATH,
+    TMPDIR: process.env.TMPDIR,
+    CI: "true",
+    EVE_BENCH_MODEL: ctx.model,
+    ...env,
+    EVE_BENCH_REASONING: reasoning,
+  });
+}
+
+async function prepareBuilt(
+  { agentDir, reasoning }: EveHarnessOptions,
+  source: Exclude<EveSource, { kind: "prebuilt" } | { kind: "installed" }>,
   ctx: HarnessPrepareContext,
 ): Promise<HarnessBundle> {
-  if (options.eve.kind === "prebuilt") {
-    return preparePrebuilt(options.agentDir, options.reasoning, ctx);
-  }
-  if (options.eve.kind === "installed") {
-    return prepareInstalled(options.agentDir, options.reasoning, ctx);
-  }
-  await validateAgent(options.agentDir);
-  const resolvedEve = await resolveEve(options.eve);
+  await validateAgent(agentDir);
+  const eve = await resolveEve(source);
   const key = (
     await hashInputs(
-      resolvedEve.identity,
+      eve.identity,
       ctx.model,
-      options.reasoning ?? "",
+      reasoning ?? "",
       NODE_VERSION,
       EVE_BUNDLE_RECIPE_VERSION,
-      { dir: options.agentDir },
+      { dir: agentDir },
       ...runnerFiles.map((file) => ({ file: join(here, file) })),
     )
   ).slice(0, 16);
-  const provenance = { key, model: ctx.model, eve: resolvedEve.provenance };
-  const arch = await ensureNodeRuntime(ctx.cacheDir, NODE_VERSION);
-  const bundleDir = await buildBundle(ctx.cacheDir, key, async (building) => {
-    const app = join(building, "app");
-    await cp(options.agentDir, app, { recursive: true });
+  const provenance = { key, model: ctx.model, eve: eve.provenance };
+  return eveBundle(ctx, provenance, eveSettings(eve.identity, reasoning), async (app) => {
+    await cp(agentDir, app, { recursive: true });
     const packageJson = await readPackageJson(app);
-    const dependencies = objectValues(packageJson.dependencies);
-    packageJson.dependencies = { ...dependencies, eve: resolvedEve.dependency };
+    const dependencies = record(packageJson.dependencies);
+    packageJson.dependencies = { ...dependencies, eve: eve.dependency };
     await writeFile(join(app, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`);
     await writeFile(join(app, ".npmrc"), "registry=https://registry.npmjs.org/\n");
-    if (resolvedEve.artifact) {
-      await cp(await resolvedEve.artifact(ctx.cacheDir), join(app, "eve.tgz"));
-    }
+    if (eve.artifact) await cp(await eve.artifact(ctx.cacheDir), join(app, "eve.tgz"));
     const npm = (...args: string[]) =>
       execFileAsync("npm", [...args, "--ignore-scripts", "--userconfig", join(app, ".npmrc")], {
         cwd: app,
@@ -136,38 +190,19 @@ async function prepare(
       });
     await npm("install", "--package-lock-only");
     await npm("ci");
-    if (!(await exists(join(app, "tsconfig.json")))) {
+    if (!(await exists(join(app, "tsconfig.json"))))
       await writeFile(join(app, "tsconfig.json"), APP_TSCONFIG);
-    }
-    await execFileAsync(
-      process.execPath,
-      [join(app, "node_modules", "eve", "bin", "eve.js"), "build"],
-      {
-        cwd: app,
-        env: isolatedBuildEnv(app, options.reasoning, ctx),
-        maxBuffer: 64 * 1024 * 1024,
-      },
-    );
-    await rm(join(app, "agent"), { recursive: true, force: true });
-    await rm(join(app, "agent.ts"), { force: true });
-    await rm(join(app, "instructions.md"), { force: true });
-    await rm(join(app, "instructions.ts"), { force: true });
-    await rm(join(app, "instructions"), { recursive: true, force: true });
-    await rm(join(app, "package-lock.json"), { force: true });
-    await rm(join(app, ".npmrc"), { force: true });
-    await rm(join(app, "eve.tgz"), { force: true });
-    await rm(join(app, "tsconfig.json"), { force: true });
-    await rm(join(app, ".eve"), { recursive: true, force: true });
-    await rm(join(app, "node_modules"), { recursive: true, force: true });
-    await Promise.all(runnerFiles.map((file) => cp(join(here, file), join(app, file))));
-    await writeFile(join(building, "provenance.json"), `${JSON.stringify(provenance, null, 2)}\n`);
+    await execFileAsync(process.execPath, [join(app, "node_modules/eve/bin/eve.js"), "build"], {
+      cwd: app,
+      env: buildEnv(ctx, reasoning, {
+        HOME: app,
+        NPM_CONFIG_USERCONFIG: "/dev/null",
+        npm_config_cache: join(ctx.cacheDir, "npm"),
+      }),
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    for (const name of BUILD_INPUTS) await rm(join(app, name), { recursive: true, force: true });
   });
-  return {
-    dir: bundleDir,
-    arch,
-    provenance,
-    settings: eveSettings(resolvedEve.identity, options.reasoning),
-  };
 }
 
 /**
@@ -181,7 +216,7 @@ export async function assertInstalledEve(agentDir: string): Promise<{
   await validateAgent(agentDir);
   const entry = join(agentDir, "node_modules", "eve");
   let eveDir: string;
-  let manifest: { version?: string; exports?: Record<string, unknown> };
+  let manifest: { version?: string };
   try {
     eveDir = await realpath(entry);
     manifest = JSON.parse(await readFile(join(eveDir, "package.json"), "utf8")) as typeof manifest;
@@ -208,87 +243,92 @@ export async function assertInstalledEve(agentDir: string): Promise<{
  * the source checkout.
  */
 async function prepareInstalled(
-  agentDir: string,
-  reasoning: ReasoningLevel | undefined,
+  { agentDir, reasoning }: EveHarnessOptions,
   ctx: HarnessPrepareContext,
 ): Promise<HarnessBundle> {
   const agent = await realpath(agentDir);
   const { eveBin, eveDir, eveVersion } = await assertInstalledEve(agent);
-  const sourceSha256 = await hashTree(agent);
-  const eveDistSha256 = await hashTree(join(eveDir, "dist"));
   const adapter = createHash("sha256");
   for (const file of ["index.ts", "snapshot.ts", ...runnerFiles]) {
     adapter.update(await readFile(join(here, file)));
   }
   const identity = {
     recipe: EVE_BUNDLE_RECIPE_VERSION,
-    eve: { kind: "installed", version: eveVersion, distSha256: eveDistSha256 },
-    sourceSha256,
+    eve: {
+      kind: "installed",
+      version: eveVersion,
+      distSha256: await hashTree(join(eveDir, "dist")),
+    },
+    sourceSha256: await hashTree(agent),
     model: ctx.model,
     reasoning: reasoning ?? "authored",
     nodeVersion: NODE_VERSION,
     adapterSha256: adapter.digest("hex"),
   };
   const key = createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 32);
-  const cache = resolve(ctx.cacheDir);
-  const destination = join(cache, "eve", key);
-  const arch = await ensureNodeRuntime(cache, NODE_VERSION);
-  const provenance = { key, ...identity };
-  const bundle: HarnessBundle = {
-    dir: destination,
-    arch,
-    provenance,
-    settings: eveSettings(`installed@${eveVersion}`, reasoning),
-  };
-  if (await exists(join(destination, "provenance.json"))) return bundle;
-
-  const scratch = await mkdtemp(join(dirname(agent), ".eve-bench-"));
-  try {
-    await copySource(agent, scratch);
-    await symlink(join(agent, "node_modules"), join(scratch, "node_modules"));
-    if (!(await exists(join(scratch, "tsconfig.json")))) {
-      await writeFile(join(scratch, "tsconfig.json"), APP_TSCONFIG);
-    }
-    const buildEnv: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      TMPDIR: process.env.TMPDIR,
-      CI: "true",
-      EVE_BENCH_MODEL: ctx.model,
-    };
-    if (reasoning) buildEnv.EVE_BENCH_REASONING = reasoning;
-    await execFileAsync(eveBin, ["build"], {
-      cwd: scratch,
-      env: buildEnv,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    await mkdir(join(cache, "eve"), { recursive: true });
-    const publishing = await mkdtemp(join(cache, "eve", ".publish-"));
+  const settings = eveSettings(`installed@${eveVersion}`, reasoning);
+  return eveBundle(ctx, { key, ...identity }, settings, async (app) => {
+    const scratch = await mkdtemp(join(dirname(agent), ".eve-bench-"));
     try {
-      await mkdir(join(publishing, "app"));
-      await cp(join(scratch, ".output"), join(publishing, "app", ".output"), {
+      await copySource(agent, scratch);
+      await symlink(join(agent, "node_modules"), join(scratch, "node_modules"));
+      if (!(await exists(join(scratch, "tsconfig.json"))))
+        await writeFile(join(scratch, "tsconfig.json"), APP_TSCONFIG);
+      await execFileAsync(eveBin, ["build"], {
+        cwd: scratch,
+        env: buildEnv(ctx, reasoning, { HOME: process.env.HOME }),
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      await cp(join(scratch, ".output"), join(app, ".output"), {
         recursive: true,
         dereference: true,
       });
-      await Promise.all(
-        runnerFiles.map((file) => cp(join(here, file), join(publishing, "app", file))),
-      );
-      await writeFile(
-        join(publishing, "provenance.json"),
-        `${JSON.stringify(provenance, null, 2)}\n`,
-      );
-      try {
-        await rename(publishing, destination);
-      } catch (error) {
-        if (!(await exists(join(destination, "provenance.json")))) throw error;
-      }
     } finally {
-      await rm(publishing, { recursive: true, force: true });
+      await rm(scratch, { recursive: true, force: true });
     }
-    return bundle;
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
+  });
+}
+
+async function preparePrebuilt(
+  { agentDir, reasoning }: EveHarnessOptions,
+  ctx: HarnessPrepareContext,
+): Promise<HarnessBundle> {
+  const output = join(agentDir, ".output");
+  await readFile(join(output, "server/index.mjs"));
+  const outputSha256 = await hashPrebuiltOutput(output);
+  const key = (
+    await hashInputs(
+      "eve-prebuilt",
+      outputSha256,
+      ctx.model,
+      reasoning ?? "",
+      NODE_VERSION,
+      ...runnerFiles.map((file) => ({ file: join(here, file) })),
+    )
+  ).slice(0, 16);
+  const provenance = { key, model: ctx.model, eve: { kind: "prebuilt", outputSha256 } };
+  return eveBundle(ctx, provenance, eveSettings("prebuilt", reasoning), (app) =>
+    cp(output, join(app, ".output"), { recursive: true, verbatimSymlinks: true }),
+  );
+}
+
+async function hashPrebuiltOutput(output: string): Promise<string> {
+  const root = await realpath(output);
+  const hash = createHash("sha256");
+  for (const file of await listFiles(root)) {
+    const path = join(root, file);
+    hash.update(file).update("\0");
+    if ((await lstat(path)).isSymbolicLink()) {
+      const target = await readlink(path);
+      const destination = relative(root, await realpath(path));
+      if (isAbsolute(target) || destination === ".." || destination.startsWith("../")) {
+        throw new Error(`Prebuilt output link must be relative and stay inside .output: ${file}`);
+      }
+      hash.update("symlink\0").update(target);
+    } else await hashFile(hash, path);
+    hash.update("\0");
   }
+  return hash.digest("hex");
 }
 
 interface ResolvedEve {
@@ -318,11 +358,15 @@ async function resolveEve(
       artifact: async () => path,
     };
   }
-
   const repoRoot = resolve(source.dir);
   const evePackage = join(repoRoot, "packages/eve");
   const dist = join(evePackage, "dist");
-  if (!(await isDirectory(dist))) {
+  if (
+    !(await stat(dist).then(
+      (entry) => entry.isDirectory(),
+      () => false,
+    ))
+  ) {
     throw new Error(
       `eve checkout dist is missing at ${dist}. Run \`pnpm build\` or \`pnpm --filter eve build\` in ${repoRoot} first.`,
     );
@@ -366,24 +410,6 @@ async function packCheckout(repoRoot: string, cacheDir: string): Promise<string>
   return resolve(artifacts, packed.filename);
 }
 
-function isolatedBuildEnv(
-  home: string,
-  reasoning: ReasoningLevel | undefined,
-  ctx: HarnessPrepareContext,
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    HOME: home,
-    PATH: process.env.PATH,
-    TMPDIR: process.env.TMPDIR,
-    CI: "true",
-    EVE_BENCH_MODEL: ctx.model,
-    NPM_CONFIG_USERCONFIG: "/dev/null",
-    npm_config_cache: join(ctx.cacheDir, "npm"),
-  };
-  if (reasoning) env.EVE_BENCH_REASONING = reasoning;
-  return env;
-}
-
 async function validateAgent(path: string): Promise<void> {
   await readPackageJson(path);
   const nestedAgent = await exists(join(path, "agent"));
@@ -404,36 +430,9 @@ async function readPackageJson(path: string): Promise<Record<string, unknown>> {
   } catch (error) {
     throw new Error(`eve agent must contain a valid package.json: ${path}`, { cause: error });
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`eve agent package.json must be an object: ${path}`);
-  }
-  return parsed as Record<string, unknown>;
-}
-
-function objectValues(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-async function fileSha256(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  await hashFile(hash, path);
-  return hash.digest("hex");
-}
-
-async function isDirectory(path: string): Promise<boolean> {
-  return stat(path).then(
-    (entry) => entry.isDirectory(),
-    () => false,
-  );
-}
-
-async function exists(path: string): Promise<boolean> {
-  return stat(path).then(
-    () => true,
-    () => false,
-  );
+  const object = record(parsed);
+  if (!object) throw new Error(`eve agent package.json must be an object: ${path}`);
+  return object;
 }
 
 async function describeUnresolved(entry: string): Promise<string> {
@@ -471,51 +470,3 @@ const APP_TSCONFIG = `${JSON.stringify(
   null,
   2,
 )}\n`;
-
-async function preparePrebuilt(
-  agentDir: string,
-  reasoning: ReasoningLevel | undefined,
-  ctx: HarnessPrepareContext,
-): Promise<HarnessBundle> {
-  const output = join(agentDir, ".output");
-  await readFile(join(output, "server/index.mjs"));
-  const outputSha256 = await hashPrebuiltOutput(output);
-  const key = (
-    await hashInputs(
-      "eve-prebuilt",
-      outputSha256,
-      ctx.model,
-      reasoning ?? "",
-      NODE_VERSION,
-      ...runnerFiles.map((file) => ({ file: join(here, file) })),
-    )
-  ).slice(0, 16);
-  const provenance = { key, model: ctx.model, eve: { kind: "prebuilt", outputSha256 } };
-  const arch = await ensureNodeRuntime(ctx.cacheDir, NODE_VERSION);
-  const dir = await buildBundle(ctx.cacheDir, key, async (building) => {
-    await mkdir(join(building, "app"), { recursive: true });
-    await cp(output, join(building, "app/.output"), { recursive: true, verbatimSymlinks: true });
-    for (const file of runnerFiles) await cp(join(here, file), join(building, "app", file));
-    await writeFile(join(building, "provenance.json"), `${JSON.stringify(provenance, null, 2)}\n`);
-  });
-  return { dir, arch, provenance, settings: eveSettings("prebuilt", reasoning) };
-}
-
-export async function hashPrebuiltOutput(output: string): Promise<string> {
-  const root = await realpath(output);
-  const hash = createHash("sha256");
-  for (const file of await listFiles(root)) {
-    const path = join(root, file);
-    hash.update(file).update("\0");
-    if ((await lstat(path)).isSymbolicLink()) {
-      const target = await readlink(path);
-      const destination = relative(root, await realpath(path));
-      if (isAbsolute(target) || destination === ".." || destination.startsWith("../")) {
-        throw new Error(`Prebuilt output link must be relative and stay inside .output: ${file}`);
-      }
-      hash.update("symlink\0").update(target);
-    } else await hashFile(hash, path);
-    hash.update("\0");
-  }
-  return hash.digest("hex");
-}

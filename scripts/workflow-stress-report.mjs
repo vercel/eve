@@ -1,39 +1,30 @@
-import { readdir, readFile, mkdir, writeFile } from "node:fs/promises";
-import { dirname, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { readdir } from "node:fs/promises";
+import { relative, resolve, sep } from "node:path";
+import { isMainModule } from "./lib/cli.mjs";
+import { readJson } from "./lib/files.mjs";
+import { emitReport, markdownTable } from "./lib/reports.mjs";
 
 const PERFORMANCE_LOG_PREFIX = "EVE_WORKFLOW_STRESS_METRIC=";
 const REQUIRED_SCENARIOS = ["concurrent", "sequential"];
 
 export async function collectWorkflowStressMetrics(artifactsRoot) {
-  const artifactPaths = (await findJsonFiles(artifactsRoot)).sort();
+  const entries = await readdir(artifactsRoot, { recursive: true, withFileTypes: true });
+  const artifactPaths = entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+    .map((entry) => resolve(entry.parentPath, entry.name))
+    .sort();
   const metricsByRun = new Map();
-
   for (const artifactPath of artifactPaths) {
-    const artifact = JSON.parse(await readFile(artifactPath, "utf8"));
-    const logs = artifact?.result?.logs;
-
-    if (!Array.isArray(logs)) {
-      continue;
-    }
-
+    const logs = (await readJson(artifactPath))?.result?.logs;
+    if (!Array.isArray(logs)) continue;
     for (const log of logs) {
-      if (typeof log !== "string") {
-        continue;
-      }
-
-      const markerIndex = log.indexOf(PERFORMANCE_LOG_PREFIX);
-
-      if (markerIndex === -1) {
-        continue;
-      }
-
-      const metric = JSON.parse(log.slice(markerIndex + PERFORMANCE_LOG_PREFIX.length));
+      const marker = typeof log === "string" ? log.indexOf(PERFORMANCE_LOG_PREFIX) : -1;
+      if (marker < 0) continue;
+      const metric = JSON.parse(log.slice(marker + PERFORMANCE_LOG_PREFIX.length));
       validateMetric(metric, artifactPath);
-      const runDirectory = findEvalRunDirectory(artifactsRoot, artifactPath);
-      const metricsByScenario = metricsByRun.get(runDirectory) ?? new Map();
-      metricsByScenario.set(metric.scenario, { artifactPath, metric });
-      metricsByRun.set(runDirectory, metricsByScenario);
+      const run = findEvalRunDirectory(artifactsRoot, artifactPath);
+      if (!metricsByRun.has(run)) metricsByRun.set(run, new Map());
+      metricsByRun.get(run).set(metric.scenario, { artifactPath, metric });
     }
   }
 
@@ -55,23 +46,14 @@ export async function collectWorkflowStressMetrics(artifactsRoot) {
     }
   }
 
-  return {
-    runDirectory,
-    ...Object.fromEntries(
-      [...metricsByScenario.entries()].map(([scenario, entry]) => [scenario, entry]),
-    ),
-  };
+  return { runDirectory, ...Object.fromEntries(metricsByScenario) };
 }
 
 export function createWorkflowStressReport(metrics, metadata = {}) {
   const sequentialSamples = metrics.sequential.metric.samples;
-  const firstConcurrentBatch = metrics.concurrent.metric.batches.find(
-    (batch) => batch.turnNumber === 1,
+  const [firstConcurrentBatch, secondConcurrentBatch] = [1, 2].map((turn) =>
+    metrics.concurrent.metric.batches.find((batch) => batch.turnNumber === turn),
   );
-  const secondConcurrentBatch = metrics.concurrent.metric.batches.find(
-    (batch) => batch.turnNumber === 2,
-  );
-
   if (firstConcurrentBatch === undefined || secondConcurrentBatch === undefined) {
     throw new Error("Concurrent Workflow stress metric must include turn 1 and turn 2 batches");
   }
@@ -123,19 +105,16 @@ export function renderWorkflowStressMarkdown(report) {
     "",
     "> Informational hosted measurement. Compare paired base/head runs before attributing a change; this report is not a performance gate.",
     "",
-    "| Scenario | Samples | Mean | p50 | p90 | p95 | Min | Max |",
-    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ...rows.map(([label, summary]) =>
-      [
-        `| ${label}`,
+    ...markdownTable(
+      ["Scenario", "Samples", "Mean", "p50", "p90", "p95", "Min", "Max"],
+      rows.map(([label, summary]) => [
+        label,
         summary.count,
-        formatDuration(summary.meanMs),
-        formatDuration(summary.p50Ms),
-        formatDuration(summary.p90Ms),
-        formatDuration(summary.p95Ms),
-        formatDuration(summary.minMs),
-        `${formatDuration(summary.maxMs)} |`,
-      ].join(" | "),
+        ...["meanMs", "p50Ms", "p90Ms", "p95Ms", "minMs", "maxMs"].map((key) =>
+          formatDuration(summary[key]),
+        ),
+      ]),
+      1,
     ),
     "",
     `Sequential warm turn-order slope: **${sequential.sequentialTurnOrderSlopeMsPerTurn.toFixed(2)} ms/turn** (history-correlated, but also time-order confounded).`,
@@ -245,23 +224,6 @@ function isFiniteNonnegative(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
-async function findJsonFiles(root) {
-  const entries = await readdir(root, { withFileTypes: true });
-  const paths = await Promise.all(
-    entries.map(async (entry) => {
-      const path = resolve(root, entry.name);
-
-      if (entry.isDirectory()) {
-        return findJsonFiles(path);
-      }
-
-      return entry.isFile() && entry.name.endsWith(".json") ? [path] : [];
-    }),
-  );
-
-  return paths.flat();
-}
-
 function findEvalRunDirectory(artifactsRoot, artifactPath) {
   const root = resolve(artifactsRoot);
   const segments = relative(root, artifactPath).split(sep);
@@ -298,12 +260,7 @@ function parseArguments(argv) {
   return options;
 }
 
-async function writeOutput(path, value) {
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, value);
-}
-
-async function main() {
+if (isMainModule(import.meta.url)) {
   const options = parseArguments(process.argv.slice(2));
   const metrics = await collectWorkflowStressMetrics(options.artifacts);
   const report = createWorkflowStressReport(metrics, {
@@ -312,22 +269,10 @@ async function main() {
     runId: process.env.GITHUB_RUN_ID,
     sha: process.env.GITHUB_SHA,
   });
-  const markdown = renderWorkflowStressMarkdown(report);
-
-  if (options.json !== undefined) {
-    await writeOutput(options.json, `${JSON.stringify(report, null, 2)}\n`);
-  }
-
-  if (options.markdown !== undefined) {
-    await writeOutput(options.markdown, markdown);
-  }
-
-  process.stdout.write(markdown);
-}
-
-if (
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
-) {
-  await main();
+  await emitReport(
+    report,
+    renderWorkflowStressMarkdown(report),
+    { outputJson: options.json, outputMarkdown: options.markdown },
+    { stdout: true },
+  );
 }

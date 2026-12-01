@@ -1,5 +1,6 @@
 import type { AgentTelemetry } from "./agent-result.ts";
 import type { StepResult, TrialResult } from "./result.ts";
+import { compact } from "./object.ts";
 
 type MeasurementFields = Pick<TrialResult, "reward" | "agent" | "usage" | "reachedModel">;
 
@@ -35,19 +36,14 @@ export function isEfficiencySample(trial: MeasurementFields): boolean {
   );
 }
 
-/** Failure types the benchmark owns (such as `benchmark.responder`): never the harness's loss. */
-export function isBenchmarkFailure(type: string): boolean {
-  return type.startsWith("benchmark.");
-}
-
 /**
  * Scores what the agent left behind, as SWE-bench and Harbor do: a harness that crashed, errored,
  * or timed out after reaching the model is measured by the verifier's reward. Only failures the
  * harness is not responsible for are gaps: runner or environment errors, a missing reward, a
  * failure the benchmark owns (`benchmark.*`), and an agent that failed before completing any model
- * call (credentials, adapter configuration, or launch). A runner error is kept and the agent's
- * failure appended, so neither hides the other. A benchmark-owned failure leaves the agent step as
- * the process reported it, since the failure is not the harness's.
+ * call. The agent step records what the harness reported, not only its exit code: a reported
+ * failure fails a zero exit, and a reported deadline is a timeout. A runner error is kept and the
+ * agent's failure appended, so neither hides the other.
  */
 export function collectTrialMeasurement(input: {
   readonly agent: StepResult;
@@ -60,15 +56,15 @@ export function collectTrialMeasurement(input: {
   "agent" | "reward" | "usage" | "sessionMetrics" | "overhead" | "models" | "reachedModel" | "error"
 > {
   const { status, failure, usage, sessionMetrics, overhead, models } = input.telemetry;
-  const benchmarkFailed = failure !== undefined && isBenchmarkFailure(failure.type);
-  const reportedFailure = status === "failed" || failure !== undefined;
-  // The agent step records what the harness reported, not only its exit code: some CLIs exit 0
-  // after a provider error, and a harness-reported deadline stop is a timeout however it exited.
-  // A process timeout stays a timeout whatever partial telemetry a killed run left behind.
-  let agent: StepResult = input.agent;
+  const benchmarkFailed = failure !== undefined && failure.type.startsWith("benchmark.");
+  let agent = input.agent;
   if (agent.status !== "skipped" && failure?.type === "agent.timeout") {
     agent = { ...agent, status: "timeout" };
-  } else if (agent.status === "completed" && reportedFailure && !benchmarkFailed) {
+  } else if (
+    agent.status === "completed" &&
+    (status === "failed" || failure !== undefined) &&
+    !benchmarkFailed
+  ) {
     agent = { ...agent, status: "failed" };
   }
   const agentFailed = agent.status === "failed";
@@ -85,33 +81,19 @@ export function collectTrialMeasurement(input: {
     if (!ranModel) agentError += "; no model call completed, so the trial is not a measurement";
   }
   const error = [input.error, agentError].filter(Boolean).join("; ");
-  const measurement: {
-    agent: StepResult;
-    reward: number | null;
-    usage?: TrialResult["usage"];
-    sessionMetrics?: TrialResult["sessionMetrics"];
-    overhead?: TrialResult["overhead"];
-    models?: TrialResult["models"];
-    reachedModel?: true;
-    error?: string;
-  } = {
+  return compact({
     agent,
     reward: benchmarkFailed || (agentFailed && !ranModel) ? null : input.reward,
-  };
-  if (usage) measurement.usage = usage;
-  if (sessionMetrics) measurement.sessionMetrics = sessionMetrics;
-  if (overhead) measurement.overhead = overhead;
-  if (models) measurement.models = models;
-  if (input.telemetry.reachedModel) measurement.reachedModel = true;
-  if (error) measurement.error = sanitizeDiagnostic(error, input.forwardEnv);
-  return measurement;
+    usage,
+    sessionMetrics,
+    overhead,
+    models,
+    reachedModel: input.telemetry.reachedModel,
+    error: error ? sanitizeDiagnostic(error, input.forwardEnv) : undefined,
+  });
 }
 
-/** Redacts forwarded secret values, flattens control characters, and caps the message at 2 KiB. */
-export function sanitizeDiagnostic(
-  message: string,
-  forwardEnv: Readonly<Record<string, string>>,
-): string {
+function sanitizeDiagnostic(message: string, forwardEnv: Readonly<Record<string, string>>): string {
   const secrets = Object.values(forwardEnv)
     .filter((value) => value.length > 0)
     .sort((a, b) => b.length - a.length);

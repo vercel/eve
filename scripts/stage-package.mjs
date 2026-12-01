@@ -1,7 +1,11 @@
+// Stages a package's publishable files, manifest (catalog references resolved,
+// pack lifecycle scripts removed), and release notes into `<package>/.package`.
+//
+//   node scripts/stage-package.mjs [package-dir]
 import { execFileSync } from "node:child_process";
-import { access, cp, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
+import { cp, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { resolveCatalogReferences } from "./package-catalog.mjs";
 
 const root = resolve(process.argv[2] ?? ".");
@@ -37,32 +41,25 @@ try {
   const stagedManifest = {
     ...resolvedManifest,
     files: [...new Set([...manifest.files, "!dist/CHANGELOG.md", "CHANGELOG.md"])],
+    publishConfig: { ...manifest.publishConfig },
+    scripts: { ...manifest.scripts },
   };
-  stagedManifest.publishConfig = { ...manifest.publishConfig };
   delete stagedManifest.publishConfig.directory;
   delete stagedManifest.publishConfig.linkDirectory;
-  stagedManifest.scripts = { ...manifest.scripts };
   delete stagedManifest.scripts.prepack;
   delete stagedManifest.scripts.postpack;
   await writeFile(join(staging, "package.json"), `${JSON.stringify(stagedManifest, null, 2)}\n`);
   execFileSync(
     process.execPath,
-    [join(dirname(fileURLToPath(import.meta.url)), "write-package-changelog.mjs"), root, staging],
+    [join(import.meta.dirname, "write-package-changelog.mjs"), root, staging],
     { stdio: "inherit" },
   );
   await writeFile(join(staging, marker), "");
-  try {
-    await access(target);
-    await access(join(target, marker));
-    await rm(target, { recursive: true });
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-    try {
-      await access(target);
+  if (existsSync(target)) {
+    if (!existsSync(join(target, marker))) {
       throw new Error(`Refusing to overwrite unmanaged package staging directory ${target}.`);
-    } catch (missing) {
-      if (missing?.code !== "ENOENT") throw missing;
     }
+    await rm(target, { recursive: true });
   }
   await rename(staging, target);
 } finally {

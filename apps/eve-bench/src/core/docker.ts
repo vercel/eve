@@ -3,10 +3,14 @@ import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const CAPTURE_LIMIT_BYTES = 16 * 1024 * 1024;
 const LOG_LIMIT_BYTES = 64 * 1024 * 1024;
 const LOG_TRUNCATED_LINE = "[eve-bench] log truncated at 64 MiB\n";
+const TRANSIENT_PULL_ERROR =
+  /data limit exceeded|toomanyrequests|too many requests|rate limit|\b429\b|\b503\b|tls handshake timeout|i\/o timeout|unexpected EOF|connection reset by peer/iu;
+const PULL_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000] as const;
 
 export interface ProcessResult {
   readonly exitCode: number | null;
@@ -63,163 +67,171 @@ export interface ComposeEnvironmentOptions {
   readonly timeoutMs: number;
 }
 
-export interface RunnerContainer {
-  readonly id: string;
-  readonly name: string;
-  readonly job: string;
-  readonly task: string;
-  readonly createdAt: string;
+/** How one Docker CLI family addresses a running environment: a plain container or a Compose project. */
+interface DockerTarget {
+  readonly exec: readonly string[];
+  readonly envFlag: string;
+  readonly copy: readonly string[];
+  readonly service: (service?: string) => string;
+  readonly remove: readonly string[];
 }
 
-export class Container implements Environment {
-  readonly name: string;
+class DockerEnvironment implements Environment {
+  readonly #target: DockerTarget;
 
-  private constructor(name: string) {
-    this.name = name;
-  }
-
-  static async start(options: ContainerOptions, signal?: AbortSignal): Promise<Container> {
-    const args = [
-      "run",
-      "--detach",
-      "--name",
-      options.name,
-      "--label",
-      "eve-bench=1",
-      "--label",
-      `eve-bench.job=${options.job}`,
-      "--label",
-      `eve-bench.task=${options.task}`,
-      "--entrypoint",
-      "sh",
-    ];
-    if (options.cpus !== undefined) args.push("--cpus", String(options.cpus));
-    if (options.memoryMb !== undefined) args.push("--memory", `${options.memoryMb}m`);
-    if (!options.network) args.push("--network", "none");
-    for (const [key, value] of Object.entries(options.env ?? {}))
-      args.push("--env", `${key}=${value}`);
-    args.push(options.image, "-c", "sleep infinity");
-    await dockerOk(args, { signal });
-    return new Container(options.name);
+  constructor(target: DockerTarget) {
+    this.#target = target;
   }
 
   async exec(command: string, options: ExecOptions = {}): Promise<ProcessResult> {
+    const { exec, envFlag, service } = this.#target;
     const pidFile = `/tmp/.eve-bench-${randomUUID()}.pid`;
-    const wrapped = `echo $$ > ${pidFile}; exec sh -c "$0"`;
-    const args = ["exec"];
-    if (options.cwd) args.push("--workdir", options.cwd);
-    for (const [key, value] of Object.entries(options.env ?? {}))
-      args.push("--env", `${key}=${value}`);
-    args.push(this.name, "sh", "-c", wrapped, command);
-    const result = await docker(args, options);
+    const result = await docker(
+      [
+        ...exec,
+        ...(options.cwd ? ["--workdir", options.cwd] : []),
+        ...Object.entries(options.env ?? {}).flatMap(([key, value]) => [
+          envFlag,
+          `${key}=${value}`,
+        ]),
+        service(),
+        "sh",
+        "-c",
+        `echo $$ > ${pidFile}; exec sh -c "$0"`,
+        command,
+      ],
+      options,
+    );
     if (result.timedOut || result.aborted) {
-      await killExec(["exec", this.name], pidFile);
+      await docker(
+        [
+          ...exec,
+          service(),
+          "sh",
+          "-c",
+          `pid=$(cat ${pidFile} 2>/dev/null); [ -n "$pid" ] && { kill -KILL -- -$pid 2>/dev/null; kill -KILL $pid 2>/dev/null; }; true`,
+        ],
+        { timeoutMs: 10_000 },
+      );
     }
     return result;
   }
 
   async upload(hostPath: string, containerPath: string, signal?: AbortSignal): Promise<void> {
-    await dockerOk(["cp", hostPath, `${this.name}:${containerPath}`], { signal });
-  }
-
-  async download(containerPath: string, hostPath: string, signal?: AbortSignal): Promise<boolean> {
-    const result = await docker(["cp", `${this.name}:${containerPath}`, hostPath], { signal });
-    return result.exitCode === 0;
-  }
-
-  async remove(): Promise<void> {
-    await docker(["rm", "--force", "--volumes", this.name], { timeoutMs: 60_000 });
-  }
-}
-
-export class ComposeEnvironment implements Environment {
-  private readonly composeArgs: string[];
-
-  private constructor(options: ComposeEnvironmentOptions) {
-    this.composeArgs = composeArgs(options);
-  }
-
-  static async start(
-    options: ComposeEnvironmentOptions,
-    signal?: AbortSignal,
-    log?: Writable,
-  ): Promise<ComposeEnvironment> {
-    await writeFile(options.overrideFile, createComposeOverride(options));
-    const environment = new ComposeEnvironment(options);
-    try {
-      // Compose names images by project, which repeats for a rerun job; without --build it would
-      // reuse an image built from an older copy of the task's environment.
-      await dockerOk([...environment.composeArgs, "up", "-d", "--wait", "--build"], {
-        timeoutMs: options.timeoutMs,
-        signal,
-        log,
-      });
-      return environment;
-    } catch (error) {
-      await environment.remove();
-      throw error;
-    }
-  }
-
-  async exec(command: string, options: ExecOptions = {}): Promise<ProcessResult> {
-    const pidFile = `/tmp/.eve-bench-${randomUUID()}.pid`;
-    const wrapped = `echo $$ > ${pidFile}; exec sh -c "$0"`;
-    const args = [...this.composeArgs, "exec", "-T"];
-    if (options.cwd) args.push("--workdir", options.cwd);
-    for (const [key, value] of Object.entries(options.env ?? {}))
-      args.push("-e", `${key}=${value}`);
-    args.push("main", "sh", "-c", wrapped, command);
-    const result = await docker(args, options);
-    if (result.timedOut || result.aborted) {
-      await killExec([...this.composeArgs, "exec", "-T", "main"], pidFile);
-    }
-    return result;
-  }
-
-  async upload(hostPath: string, containerPath: string, signal?: AbortSignal): Promise<void> {
-    await dockerOk([...this.composeArgs, "cp", hostPath, `main:${containerPath}`], { signal });
+    await dockerOk([...this.#target.copy, hostPath, `${this.#target.service()}:${containerPath}`], {
+      signal,
+    });
   }
 
   async download(
     containerPath: string,
     hostPath: string,
     signal?: AbortSignal,
-    service = "main",
+    service?: string,
   ): Promise<boolean> {
-    const result = await docker(
-      [...this.composeArgs, "cp", `${service}:${containerPath}`, hostPath],
-      { signal },
-    );
+    const source = `${this.#target.service(service)}:${containerPath}`;
+    const result = await docker([...this.#target.copy, source, hostPath], { signal });
     return result.exitCode === 0;
   }
 
   async remove(): Promise<void> {
-    await docker([...this.composeArgs, "down", "-v", "--remove-orphans"], { timeoutMs: 60_000 });
+    await docker(this.#target.remove, { timeoutMs: 60_000 });
+  }
+}
+
+export async function startContainer(
+  options: ContainerOptions,
+  signal?: AbortSignal,
+): Promise<Environment> {
+  await dockerOk(
+    [
+      "run",
+      "--detach",
+      "--name",
+      options.name,
+      ...Object.entries(runnerLabels(options)).flatMap(([key, value]) => [
+        "--label",
+        `${key}=${value}`,
+      ]),
+      "--entrypoint",
+      "sh",
+      ...(options.cpus !== undefined ? ["--cpus", String(options.cpus)] : []),
+      ...(options.memoryMb !== undefined ? ["--memory", `${options.memoryMb}m`] : []),
+      ...(options.network ? [] : ["--network", "none"]),
+      ...Object.entries(options.env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+      options.image,
+      "-c",
+      "sleep infinity",
+    ],
+    { signal },
+  );
+  return new DockerEnvironment({
+    exec: ["exec"],
+    envFlag: "--env",
+    copy: ["cp"],
+    service: () => options.name,
+    remove: ["rm", "--force", "--volumes", options.name],
+  });
+}
+
+export async function startCompose(
+  options: ComposeEnvironmentOptions,
+  signal?: AbortSignal,
+  log?: Writable,
+): Promise<Environment> {
+  await writeFile(options.overrideFile, createComposeOverride(options));
+  const compose = [
+    "compose",
+    "-p",
+    options.project,
+    "-f",
+    options.composeFile,
+    "-f",
+    options.overrideFile,
+  ];
+  const environment = new DockerEnvironment({
+    exec: [...compose, "exec", "-T"],
+    envFlag: "-e",
+    copy: [...compose, "cp"],
+    service: (service = "main") => service,
+    remove: [...compose, "down", "-v", "--remove-orphans"],
+  });
+  try {
+    await dockerOk([...compose, "up", "-d", "--wait", "--build"], {
+      timeoutMs: options.timeoutMs,
+      signal,
+      log,
+    });
+    return environment;
+  } catch (error) {
+    await environment.remove();
+    throw error;
   }
 }
 
 export function composeProjectName(job: string, task: string, attempt: number): string {
-  const normalized = `eve-bench-${job}-${task}-${attempt}`
+  return `eve-bench-${job}-${task}-${attempt}`
     .toLowerCase()
     .replaceAll(/[^a-z0-9_-]+/gu, "-")
     .replaceAll(/^-+|-+$/gu, "");
-  return normalized;
 }
 
 export function createComposeOverride(options: ComposeEnvironmentOptions): string {
-  const labels = {
-    "eve-bench": "1",
-    "eve-bench.job": options.job,
-    "eve-bench.task": options.task,
-  };
-  const main: Record<string, unknown> = {};
-  if (options.image) main.image = options.image;
-  else main.build = { context: options.buildContext };
+  const labels = runnerLabels(options);
+  const networkMode =
+    !options.allowInternet || options.networkMode === "none"
+      ? "none"
+      : options.networkMode === "host"
+        ? "host"
+        : undefined;
+  const main: Record<string, unknown> = options.image
+    ? { image: options.image }
+    : { build: { context: options.buildContext } };
   main.command = ["sh", "-c", "sleep infinity"];
   main.labels = labels;
   if (options.cpus !== undefined) main.cpus = options.cpus;
   if (options.memoryMb !== undefined) main.mem_limit = `${options.memoryMb}m`;
-  Object.assign(main, composeNetwork(options.allowInternet, options.networkMode));
+  if (networkMode) main.network_mode = networkMode;
   const services: Record<string, unknown> = { main };
   for (const service of new Set(options.serviceNames)) {
     if (service !== "main") services[service] = { labels };
@@ -227,27 +239,8 @@ export function createComposeOverride(options: ComposeEnvironmentOptions): strin
   return `${JSON.stringify({ services }, null, 2)}\n`;
 }
 
-function composeNetwork(allowInternet: boolean, networkMode: string | undefined): object {
-  if (!allowInternet || networkMode === "none") return { network_mode: "none" };
-  if (networkMode === "host") return { network_mode: "host" };
-  // Harbor's "public" means the normal Compose network, which also keeps sidecars reachable.
-  return {};
-}
-
-function composeArgs(options: ComposeEnvironmentOptions): string[] {
-  return ["compose", "-p", options.project, "-f", options.composeFile, "-f", options.overrideFile];
-}
-
-async function killExec(prefix: readonly string[], pidFile: string): Promise<void> {
-  await docker(
-    [
-      ...prefix,
-      "sh",
-      "-c",
-      `pid=$(cat ${pidFile} 2>/dev/null); [ -n "$pid" ] && { kill -KILL -- -$pid 2>/dev/null; kill -KILL $pid 2>/dev/null; }; true`,
-    ],
-    { timeoutMs: 10_000 },
-  );
+function runnerLabels(options: { readonly job: string; readonly task: string }) {
+  return { "eve-bench": "1", "eve-bench.job": options.job, "eve-bench.task": options.task };
 }
 
 export async function assertDockerAvailable(): Promise<void> {
@@ -258,38 +251,47 @@ export async function assertDockerAvailable(): Promise<void> {
   }
 }
 
-export async function listRunnerContainers(
+export interface RunnerContainer {
+  readonly id: string;
+  readonly name: string;
+  readonly job: string;
+  readonly task: string;
+  readonly createdAt: string;
+}
+
+/** Removes the runner's labeled containers, optionally only one job's, and returns them. */
+export async function removeRunnerContainers(
   filter: { job?: string } = {},
 ): Promise<RunnerContainer[]> {
-  const args = [
-    "ps",
-    "-a",
-    "--filter",
-    "label=eve-bench=1",
-    ...(filter.job ? ["--filter", `label=eve-bench.job=${filter.job}`] : []),
-    "--format",
-    "{{json .}}",
-  ];
-  const result = await dockerOk(args, { timeoutMs: 30_000 });
-  return result.stdout
+  const listed = await dockerOk(
+    [
+      "ps",
+      "-a",
+      "--filter",
+      "label=eve-bench=1",
+      ...(filter.job ? ["--filter", `label=eve-bench.job=${filter.job}`] : []),
+      "--format",
+      "{{json .}}",
+    ],
+    { timeoutMs: 30_000 },
+  );
+  const containers = listed.stdout
     .split("\n")
     .filter(Boolean)
     .map((line) => {
       const row = JSON.parse(line) as Record<string, string>;
+      const label = (key: string) =>
+        row.Labels?.split(",")
+          .find((entry) => entry.startsWith(`${key}=`))
+          ?.slice(key.length + 1) ?? "";
       return {
         id: row.ID ?? "",
         name: row.Names ?? "",
-        job: labelValue(row.Labels, "eve-bench.job"),
-        task: labelValue(row.Labels, "eve-bench.task"),
+        job: label("eve-bench.job"),
+        task: label("eve-bench.task"),
         createdAt: row.CreatedAt ?? "",
       };
     });
-}
-
-export async function removeRunnerContainers(
-  filter: { job?: string } = {},
-): Promise<RunnerContainer[]> {
-  const containers = await listRunnerContainers(filter);
   if (containers.length > 0) {
     await dockerOk(["rm", "--force", "--volumes", ...containers.map((container) => container.id)], {
       timeoutMs: 60_000,
@@ -308,8 +310,7 @@ export function createBoundedWritable(output: Writable, limitBytes: number): Wri
   return new Writable({
     write(chunk: Buffer | string, encoding, callback) {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding);
-      const remaining = Math.max(0, limitBytes - written);
-      const kept = bytes.subarray(0, remaining);
+      const kept = bytes.subarray(0, Math.max(0, limitBytes - written));
       written += kept.length;
       if (kept.length < bytes.length) truncated = true;
       if (kept.length === 0) callback();
@@ -320,15 +321,6 @@ export function createBoundedWritable(output: Writable, limitBytes: number): Wri
     },
   });
 }
-
-export async function imageExists(tag: string): Promise<boolean> {
-  const result = await docker(["image", "inspect", tag], { timeoutMs: 30_000 });
-  return result.exitCode === 0;
-}
-
-const TRANSIENT_PULL_ERROR =
-  /data limit exceeded|toomanyrequests|too many requests|rate limit|\b429\b|\b503\b|tls handshake timeout|i\/o timeout|unexpected EOF|connection reset by peer/iu;
-const PULL_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000] as const;
 
 export function isTransientPullError(message: string): boolean {
   return TRANSIENT_PULL_ERROR.test(message);
@@ -349,25 +341,9 @@ export async function pullImage(image: string, options: ExecOptions = {}): Promi
       options.log?.write(
         `[eve-bench] transient docker pull failure (${message.split("\n")[0]}); retrying in ${delayMs / 1000}s...\n`,
       );
-      await waitAbortable(delayMs, options.signal);
+      await sleep(delayMs, undefined, { signal: options.signal }).catch(() => undefined);
     }
   }
-}
-
-function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 export async function buildImage(
@@ -387,6 +363,10 @@ export async function containerArch(environment: Environment): Promise<"x64" | "
   throw new Error(`Unsupported container architecture: ${machine || result.stderr.trim()}`);
 }
 
+async function imageExists(tag: string): Promise<boolean> {
+  return (await docker(["image", "inspect", tag], { timeoutMs: 30_000 })).exitCode === 0;
+}
+
 async function dockerOk(args: readonly string[], options: ExecOptions): Promise<ProcessResult> {
   const result = await docker(args, options);
   if (result.exitCode !== 0) {
@@ -400,13 +380,11 @@ async function dockerOk(args: readonly string[], options: ExecOptions): Promise<
   return result;
 }
 
-export function docker(args: readonly string[], options: ExecOptions): Promise<ProcessResult> {
+function docker(args: readonly string[], options: ExecOptions): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
     const child = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
+    const stdout = boundedCapture();
+    const stderr = boundedCapture();
     let timedOut = false;
     let aborted = false;
     const timer =
@@ -422,47 +400,39 @@ export function docker(args: readonly string[], options: ExecOptions): Promise<P
     };
     options.signal?.addEventListener("abort", onAbort, { once: true });
     if (options.signal?.aborted) onAbort();
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdoutBytes = appendHead(stdout, stdoutBytes, chunk, CAPTURE_LIMIT_BYTES);
-      options.log?.write(chunk);
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderrBytes = appendHead(stderr, stderrBytes, chunk, CAPTURE_LIMIT_BYTES);
-      options.log?.write(chunk);
-    });
+    for (const [stream, capture] of [
+      [child.stdout, stdout],
+      [child.stderr, stderr],
+    ] as const) {
+      stream.on("data", (chunk: Buffer) => {
+        capture.add(chunk);
+        options.log?.write(chunk);
+      });
+    }
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+    };
     child.once("error", (error) => {
       cleanup();
       reject(error);
     });
     child.once("close", (code) => {
       cleanup();
-      resolve({
-        exitCode: code,
-        timedOut,
-        aborted,
-        stdout: Buffer.concat(stdout).toString("utf8"),
-        stderr: Buffer.concat(stderr).toString("utf8"),
-      });
+      resolve({ exitCode: code, timedOut, aborted, stdout: stdout.text(), stderr: stderr.text() });
     });
-    function cleanup() {
-      if (timer) clearTimeout(timer);
-      options.signal?.removeEventListener("abort", onAbort);
-    }
   });
 }
 
-function appendHead(chunks: Buffer[], size: number, chunk: Buffer, limit: number): number {
-  const kept = chunk.subarray(0, Math.max(0, limit - size));
-  if (kept.length > 0) chunks.push(kept);
-  return size + kept.length;
-}
-
-function labelValue(labels: string | undefined, key: string): string {
-  const prefix = `${key}=`;
-  return (
-    labels
-      ?.split(",")
-      .find((label) => label.startsWith(prefix))
-      ?.slice(prefix.length) ?? ""
-  );
+function boundedCapture() {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  return {
+    add(chunk: Buffer) {
+      const kept = chunk.subarray(0, Math.max(0, CAPTURE_LIMIT_BYTES - size));
+      if (kept.length > 0) chunks.push(kept);
+      size += kept.length;
+    },
+    text: () => Buffer.concat(chunks).toString("utf8"),
+  };
 }

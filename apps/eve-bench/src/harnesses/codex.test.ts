@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { hashInputs } from "./bundle.ts";
-import { agentTimeoutFailure } from "./agent-deadline.ts";
+import { agentTimeoutFailure } from "./runtime.ts";
 import { exited } from "./test-processes.ts";
 
 import {

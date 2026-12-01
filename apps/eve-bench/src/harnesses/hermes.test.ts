@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { AGENT_BUDGET_ENV, agentTimeoutFailure } from "./agent-deadline.ts";
+import { AGENT_BUDGET_ENV, agentTimeoutFailure } from "./runtime.ts";
 import {
   createHermesHarness,
   HERMES_CONFIG,

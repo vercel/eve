@@ -1,6 +1,8 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 
+import { nonnegative, wholeCount } from "./comparison-statistics.ts";
+import { compact } from "./object.ts";
 import type { OverheadMetrics, RecordedModels, SessionMetrics, Usage } from "./result.ts";
 
 export interface AgentTelemetry {
@@ -15,57 +17,28 @@ export interface AgentTelemetry {
 }
 
 const MAX_RESULT_BYTES = 8 * 1024 * 1024;
+const MAX_TOOL_NAMES = 200;
+const MAX_MODEL_IDS = 16;
+const MAX_DELEGATES = 8;
 
+/** Keeps each valid field and drops invalid ones; strings stay intact until the collector redacts secrets. */
 export function parseAgentTelemetry(value: unknown): AgentTelemetry {
   if (!isRecord(value)) return {};
-  const result: {
-    status?: AgentTelemetry["status"];
-    reachedModel?: true;
-    usage?: Usage;
-    sessionMetrics?: SessionMetrics[];
-    overhead?: OverheadMetrics;
-    models?: RecordedModels;
-    failure?: { type: string; message: string };
-  } = {};
-  if (value.status === "completed" || value.status === "failed") {
-    result.status = value.status;
-  }
-  if (value.reachedModel === true) result.reachedModel = true;
-  const failure = value.failure;
-  if (
+  const { failure, usage, sessionMetrics: sessions } = value;
+  const validFailure =
     isRecord(failure) &&
     typeof failure.type === "string" &&
     typeof failure.message === "string" &&
     Buffer.byteLength(failure.type) + Buffer.byteLength(failure.message) <= MAX_RESULT_BYTES &&
     failure.type.trim().length > 0 &&
-    failure.message.trim().length > 0
-  ) {
-    // Keep strings intact until the collector redacts secrets, including across the output cap.
-    result.failure = { type: failure.type, message: failure.message };
-  }
-  const usage = value.usage;
-  if (
+    failure.message.trim().length > 0;
+  const validUsage =
     isRecord(usage) &&
-    isCount(usage.inputTokens) &&
+    nonnegative(usage.inputTokens) &&
     [usage.outputTokens, usage.cachedTokens, usage.costUsd].every(
-      (count) => count === undefined || isCount(count),
-    )
-  ) {
-    const normalizedUsage: {
-      inputTokens: number;
-      outputTokens: number;
-      cachedTokens: number;
-      costUsd?: number;
-    } = {
-      inputTokens: usage.inputTokens,
-      outputTokens: typeof usage.outputTokens === "number" ? usage.outputTokens : 0,
-      cachedTokens: typeof usage.cachedTokens === "number" ? usage.cachedTokens : 0,
-    };
-    if (typeof usage.costUsd === "number") normalizedUsage.costUsd = usage.costUsd;
-    result.usage = normalizedUsage;
-  }
-  const sessions = value.sessionMetrics;
-  if (
+      (count) => count === undefined || nonnegative(count),
+    );
+  const validSessions =
     Array.isArray(sessions) &&
     sessions.length <= 100 &&
     sessions.every(
@@ -73,54 +46,47 @@ export function parseAgentTelemetry(value: unknown): AgentTelemetry {
         isRecord(session) &&
         Array.isArray(session.toolCallsPerTurn) &&
         session.toolCallsPerTurn.length <= 10_000 &&
-        session.toolCallsPerTurn.every(
-          (count: unknown) => isCount(count) && Number.isSafeInteger(count),
-        ),
-    )
-  ) {
-    result.sessionMetrics = sessions.map((session) => ({
-      toolCallsPerTurn: [...session.toolCallsPerTurn],
-    }));
-  }
-  const overhead = parseOverhead(value.overhead);
-  if (overhead) result.overhead = overhead;
-  const models = parseRecordedModels(value.models);
-  if (models) result.models = models;
-  return result;
+        session.toolCallsPerTurn.every(wholeCount),
+    );
+  return compact({
+    status: value.status === "completed" || value.status === "failed" ? value.status : undefined,
+    reachedModel: value.reachedModel === true ? (true as const) : undefined,
+    failure: validFailure
+      ? { type: failure.type as string, message: failure.message as string }
+      : undefined,
+    usage: validUsage
+      ? compact({
+          inputTokens: usage.inputTokens as number,
+          outputTokens: typeof usage.outputTokens === "number" ? usage.outputTokens : 0,
+          cachedTokens: typeof usage.cachedTokens === "number" ? usage.cachedTokens : 0,
+          costUsd: typeof usage.costUsd === "number" ? usage.costUsd : undefined,
+        })
+      : undefined,
+    sessionMetrics: validSessions
+      ? sessions.map((session) => ({ toolCallsPerTurn: [...session.toolCallsPerTurn] }))
+      : undefined,
+    overhead: parseOverhead(value.overhead),
+    models: parseRecordedModels(value.models),
+  });
 }
 
-const MAX_TOOL_NAMES = 200;
-
-/** Each field stands alone: an invalid one is dropped (unavailable) without discarding the others. */
 function parseOverhead(value: unknown): OverheadMetrics | undefined {
   if (!isRecord(value)) return undefined;
-  const overhead: {
-    firstStepInputTokens?: number;
-    modelSteps?: number;
-    toolCalls?: Record<string, number>;
-  } = {};
-  if (isInteger(value.firstStepInputTokens))
-    overhead.firstStepInputTokens = value.firstStepInputTokens;
-  if (isInteger(value.modelSteps)) overhead.modelSteps = value.modelSteps;
-  const calls = value.toolCalls;
-  if (isRecord(calls)) {
-    const entries = Object.entries(calls);
-    if (
-      entries.length <= MAX_TOOL_NAMES &&
-      entries.every(([name, count]) => name.length > 0 && name.length <= 200 && isInteger(count))
-    ) {
-      overhead.toolCalls = Object.fromEntries(entries) as Record<string, number>;
-    }
-  }
+  const calls = isRecord(value.toolCalls) ? Object.entries(value.toolCalls) : undefined;
+  const overhead = compact({
+    firstStepInputTokens: wholeCount(value.firstStepInputTokens)
+      ? value.firstStepInputTokens
+      : undefined,
+    modelSteps: wholeCount(value.modelSteps) ? value.modelSteps : undefined,
+    toolCalls:
+      calls &&
+      calls.length <= MAX_TOOL_NAMES &&
+      calls.every(([name, count]) => name.length > 0 && name.length <= 200 && wholeCount(count))
+        ? (Object.fromEntries(calls) as Record<string, number>)
+        : undefined,
+  });
   return Object.keys(overhead).length ? overhead : undefined;
 }
-
-function isInteger(value: unknown): value is number {
-  return isCount(value) && Number.isSafeInteger(value);
-}
-
-const MAX_MODEL_IDS = 16;
-const MAX_DELEGATES = 8;
 
 function parseRecordedModels(value: unknown): RecordedModels | undefined {
   if (!isRecord(value) || !isModelList(value.root)) return undefined;
@@ -130,9 +96,8 @@ function parseRecordedModels(value: unknown): RecordedModels | undefined {
   if (
     entries.length > MAX_DELEGATES ||
     !entries.every(([name, models]) => name.length <= 64 && isModelList(models))
-  ) {
+  )
     return undefined;
-  }
   return {
     root: [...value.root],
     delegates: Object.fromEntries(
@@ -149,6 +114,7 @@ function isModelList(value: unknown): value is string[] {
   );
 }
 
+/** Reads a harness's telemetry file without following links; anything unreadable, oversized, or malformed is empty. */
 export async function readAgentTelemetry(path: string): Promise<AgentTelemetry> {
   let file;
   try {
@@ -173,8 +139,4 @@ export async function readAgentTelemetry(path: string): Promise<AgentTelemetry> 
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }

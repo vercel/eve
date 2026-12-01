@@ -6,13 +6,15 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
-const SHARED_PATHS = ["e2e/fixtures/e2e-config"];
+export function gitObjectId(revision, cwd) {
+  return execFileSync("git", ["rev-parse", revision], { cwd, encoding: "utf8" }).trim();
+}
 
 /** @returns {string} hex digest */
 export function fixtureDigest(sha, fixtureDir) {
   const hash = createHash("sha256");
-  for (const path of [fixtureDir, ...SHARED_PATHS]) {
-    const tree = execFileSync("git", ["rev-parse", `${sha}:${path}`], { encoding: "utf8" }).trim();
+  for (const path of [fixtureDir, "e2e/fixtures/e2e-config"]) {
+    const tree = gitObjectId(`${sha}:${path}`);
     hash.update(`${path}\0${tree}\n`);
   }
   return hash.digest("hex");

@@ -14,7 +14,7 @@ import {
   RESULT_WRITER,
   RUN_SH,
 } from "./claude-code.ts";
-import { agentTimeoutFailure, SUPERVISE_MJS } from "./agent-deadline.ts";
+import { agentTimeoutFailure, SUPERVISE_MJS } from "./runtime.ts";
 import { exited } from "./test-processes.ts";
 
 const ndjson = (...events: object[]) =>

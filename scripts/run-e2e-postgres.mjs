@@ -40,17 +40,38 @@ const stagedSources = process.env.CI
       join(repoRoot, "e2e", "fixtures", name, "extension"),
     )
   : [];
+const WORLD_ENV = {
+  AI_GATEWAY_API_KEY: "invalid-e2e-world-suite-key",
+  EVE_E2E_MODEL: "mock",
+  EVE_E2E_WORKFLOW_WORLD: world.package,
+  WORKFLOW_POSTGRES_MAX_POOL_SIZE: "52",
+  WORKFLOW_POSTGRES_URL: "postgres://world:world@127.0.0.1:5432/world",
+  WORKFLOW_POSTGRES_WORKER_CONCURRENCY: "50",
+};
 
-const run = (command, args, options = {}) =>
-  execFileSync(command, args, { stdio: "inherit", ...options });
-const capture = (command, args) => execFileSync(command, args, { encoding: "utf8" }).trim();
+const pnpmExec = (...args) =>
+  execFileSync("pnpm", ["exec", ...args], {
+    stdio: "inherit",
+    env: { ...process.env, ...WORLD_ENV },
+  });
+const EVAL_FLAGS = ["--strict", "--verbose", "--exclude-tag", "real-model"];
+const DATABASE = ["--username=world", "--dbname=world"];
+const dockerExec = (args, options) => execFileSync("docker", ["exec", container, ...args], options);
 const request = (path) =>
   fetch(`${url}${path}`, { signal: AbortSignal.timeout(2_000) }).then(
     (response) => response,
     () => undefined,
   );
-const printServerLog = () => {
+const poll = async (attempts, intervalMs, probe) => {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (await probe()) return true;
+    await sleep(intervalMs);
+  }
+  return false;
+};
+const failWithServerLog = (error) => {
   if (existsSync(serverLog)) process.stdout.write(readFileSync(serverLog, "utf8"));
+  throw error;
 };
 
 let server;
@@ -78,84 +99,54 @@ try {
     );
   }
   resolveSandboxImage();
-  let ready = false;
-  for (let attempt = 0; attempt < 180 && !ready; attempt++) {
+  const postgresReady = await poll(180, 1_000, () => {
     try {
-      execFileSync(
-        "docker",
-        ["exec", container, "pg_isready", "--host=127.0.0.1", "--username=world", "--dbname=world"],
-        { stdio: "ignore" },
-      );
-      ready = true;
+      dockerExec(["pg_isready", "--host=127.0.0.1", ...DATABASE], { stdio: "ignore" });
+      return true;
     } catch {
-      await sleep(1_000);
+      return false;
     }
-  }
-  if (!ready) {
+  });
+  if (!postgresReady) {
     throw new Error(
       `PostgreSQL in container ${container} was not ready after 180 seconds. @eve-e2e/postgres#postgres starts it; run this through \`turbo run <fixture>#e2e:postgres\`.`,
     );
   }
 
-  const env = {
-    ...process.env,
-    AI_GATEWAY_API_KEY: "invalid-e2e-world-suite-key",
-    EVE_E2E_MODEL: "mock",
-    EVE_E2E_WORKFLOW_WORLD: world.package,
-    WORKFLOW_POSTGRES_MAX_POOL_SIZE: "52",
-    WORKFLOW_POSTGRES_URL: "postgres://world:world@127.0.0.1:5432/world",
-    WORKFLOW_POSTGRES_WORKER_CONCURRENCY: "50",
-  };
   for (const source of stagedSources) {
     renameSync(source, `${source}.e2e-staged`);
     moved.push(source);
     console.log(`Moved ${source} aside, so the build uses that extension's dist tree.`);
   }
-  run("pnpm", ["exec", "bootstrap"], { env });
-  run("pnpm", ["exec", "eve", "build"], { env });
+  pnpmExec("bootstrap");
+  pnpmExec("eve", "build");
 
   const log = openSync(serverLog, "w");
   server = spawn(
     "pnpm",
     ["exec", "eve", "start", "--host", "127.0.0.1", "--port", new URL(url).port],
-    { detached: true, env: { ...env, EVE_DEV: "1" }, stdio: ["ignore", log, log] },
+    {
+      detached: true,
+      env: { ...process.env, ...WORLD_ENV, EVE_DEV: "1" },
+      stdio: ["ignore", log, log],
+    },
   );
   closeSync(log);
-  let healthy = false;
-  for (let attempt = 0; attempt < 120 && !healthy; attempt++) {
+  const healthy = await poll(120, 500, async () => {
     if (server.exitCode !== null) {
-      printServerLog();
-      throw new Error(`The eve server exited with code ${server.exitCode} before it was healthy.`);
+      failWithServerLog(
+        new Error(`The eve server exited with code ${server.exitCode} before it was healthy.`),
+      );
     }
-    healthy = (await request("/eve/v1/health"))?.ok === true;
-    if (!healthy) await sleep(500);
-  }
-  if (!healthy) {
-    printServerLog();
-    throw new Error("Timed out waiting for the Postgres-backed eve server.");
-  }
+    return (await request("/eve/v1/health"))?.ok === true;
+  });
+  if (!healthy)
+    failWithServerLog(new Error("Timed out waiting for the Postgres-backed eve server."));
 
   try {
-    run(
-      "pnpm",
-      [
-        "exec",
-        "eve",
-        "eval",
-        "--strict",
-        "--verbose",
-        "--exclude-tag",
-        "real-model",
-        "--url",
-        url,
-        "--junit",
-        junit,
-      ],
-      { env },
-    );
+    pnpmExec("eve", "eval", ...EVAL_FLAGS, "--url", url, "--junit", junit);
   } catch (error) {
-    printServerLog();
-    throw error;
+    failWithServerLog(error);
   }
 
   const report = existsSync(junit) ? readFileSync(junit, "utf8") : "";
@@ -166,19 +157,11 @@ try {
       "No evals executed on this world; build/boot/health verified, persistence assertion skipped.",
     );
   } else {
-    const runs = capture("docker", [
-      "exec",
-      container,
-      "psql",
-      "--username=world",
-      "--dbname=world",
-      "--tuples-only",
-      "--no-align",
-      "--command=SELECT count(*) FROM workflow.workflow_runs;",
-    ]);
+    const query = "--command=SELECT count(*) FROM workflow.workflow_runs;";
+    const flags = [...DATABASE, "--tuples-only", "--no-align", query];
+    const runs = dockerExec(["psql", ...flags], { encoding: "utf8" }).trim();
     if (!/^\d+$/u.test(runs) || Number(runs) < 1) {
-      printServerLog();
-      throw new Error(`Expected Postgres-backed workflow runs, found: ${runs}`);
+      failWithServerLog(new Error(`Expected Postgres-backed workflow runs, found: ${runs}`));
     }
     console.log(`Verified ${runs} workflow run(s) in PostgreSQL.`);
   }

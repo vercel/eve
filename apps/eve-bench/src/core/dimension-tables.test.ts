@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  compactCount,
-  compactDuration,
+  pairedResolveInterval,
+  pairedTInterval,
+  passAtK,
+  passHatK,
+} from "./comparison-statistics.ts";
+import {
   formatDurationDelta,
   formatPercentDelta,
   formatTokenDelta,
-  pairedInterval,
-  pairedResolveInterval,
-  passAtK,
-  passHatK,
   rankDimensions,
   rankPositions,
   renderBaselineTable,
@@ -20,6 +20,7 @@ import {
   taskLosses,
   type ComparisonColumn,
 } from "./dimension-tables.ts";
+import { compactCount, compactDuration } from "./report.ts";
 import type { JobResult, TrialResult } from "./result.ts";
 
 interface TrialSpec {
@@ -516,19 +517,15 @@ test("pass@k and pass^k: unbiased at-least-one and all-k estimators averaged per
 });
 
 test("paired intervals stay deterministic, need five shared tasks, and avoid small-sample false positives", () => {
-  const mean = (values: readonly number[]) => values.reduce((a, b) => a + b, 0) / values.length;
   const tasks = (values: readonly number[]) =>
     new Map(values.map((value, index) => [`t${index}`, value]));
-  const behind = pairedInterval(tasks([0, 0, 0, 0, 0, 0]), tasks([1, 1, 1, 1, 1, 1]), mean);
+  const behind = pairedTInterval(tasks([0, 0, 0, 0, 0, 0]), tasks([1, 1, 1, 1, 1, 1]));
   assert.deepEqual(behind, [-1, -1]);
-  const mixed = pairedInterval(tasks([1, 0, 1, 0, 1, 0]), tasks([0, 1, 0, 1, 1, 0]), mean);
+  const mixed = pairedTInterval(tasks([1, 0, 1, 0, 1, 0]), tasks([0, 1, 0, 1, 1, 0]));
   assert.ok(mixed && mixed[0] < 0 && mixed[1] > 0);
-  assert.deepEqual(
-    pairedInterval(tasks([1, 0, 1, 0, 1, 0]), tasks([0, 1, 0, 1, 1, 0]), mean),
-    mixed,
-  );
+  assert.deepEqual(pairedTInterval(tasks([1, 0, 1, 0, 1, 0]), tasks([0, 1, 0, 1, 1, 0])), mixed);
   // Only tasks both columns measured are paired.
-  assert.equal(pairedInterval(tasks([1, 1, 1, 1, 1, 1]), tasks([0, 0, 0, 0]), mean), null);
+  assert.equal(pairedTInterval(tasks([1, 1, 1, 1, 1, 1]), tasks([0, 0, 0, 0])), null);
 
   // Regression for swe-lean run 46167531832 (unchanged opencode@2.4.2 vs own baseline):
   // 4 tasks tied at 5/5 and 3 active tasks leaning negative (exact sign-flip p = 0.25) used to

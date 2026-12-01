@@ -112,11 +112,7 @@ import { selectTasks } from "../src/options.ts";
 import { claudeCodeSettings } from "../src/harnesses/claude-code.ts";
 import { hermesSettings } from "../src/harnesses/hermes.ts";
 import { publishComment } from "./github-publication.mjs";
-import "./action-runner-store-tests.mjs";
 import { FIXTURE_MODEL_VERSION, fixtureModelVersion } from "./test-fixtures.mjs";
-import "./action-runner-diagnostics-tests.mjs";
-import "./action-runner-harnesses-tests.mjs";
-import "./action-runner-investigate-tests.mjs";
 
 const shaA = "a".repeat(40),
   shaB = "b".repeat(40);
@@ -350,7 +346,11 @@ test("validates immutable, separate source and runner revisions", () => {
   const config = validateConfig(base);
   assert.equal(config.agentRef, shaA);
   assert.equal(config.runnerRevision, shaB);
-  assert.throws(() => validateConfig({ ...base, agentRef: "main" }), /immutable/u);
+  for (const harness of ["eve", "eve, pi"])
+    assert.throws(
+      () => validateConfig({ ...base, harness, agentRef: "main" }),
+      /agent-ref must be an immutable 40-character commit SHA/u,
+    );
   assert.throws(() => validateConfig({ ...base, runnerRevision: "main" }), /runner-revision/u);
   assert.throws(
     () => validateConfig({ ...base, agentPaths: '["../agent"]' }),

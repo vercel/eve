@@ -8,7 +8,7 @@
   "type": "module",
   "scripts": {
     "bench": "node bin/eve-bench.mjs",
-    "test": "node --test src/core/*.test.ts src/harnesses/*.test.ts src/harnesses/eve/*.test.ts src/harnesses/opencode/*.test.ts src/harnesses/pi/*.test.ts src/execution/*.test.ts src/surfaces/*.test.ts src/app.test.ts src/options.test.ts src/harness-comparison.integration.test.ts",
+    "test": "node --test src/core/*.test.ts src/harnesses/*.test.ts src/harnesses/eve/*.test.ts src/harnesses/opencode/*.test.ts src/harnesses/pi/*.test.ts src/execution/*.test.ts src/surfaces/*.test.ts src/app.test.ts src/options.test.ts src/harness-comparison.integration.test.ts test/datasets/task-packages.test.mjs",
     "test:release": "node --test release/*.test.mjs",
     "test:unit": "pnpm run test && pnpm run test:release",
     "test:stress": "node --test test/stress/*.test.ts",

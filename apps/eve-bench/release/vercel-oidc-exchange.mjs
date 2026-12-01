@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { appendFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { cliFailure, isMain } from "./cli.mjs";
 
 const TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ID_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id_token";
@@ -23,19 +22,16 @@ export async function exchangeVercelToken({
     );
   }
 
-  const oidcResponse = await fetchImpl(requestUrl, {
-    headers: { Authorization: `Bearer ${requestToken}`, Accept: "application/json" },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!oidcResponse.ok) {
-    throw new Error(
-      `GitHub OIDC token request failed with HTTP ${oidcResponse.status}: ${truncate(await oidcResponse.text())}`,
-    );
-  }
-  const oidc = await oidcResponse.json();
-  if (!oidc || typeof oidc.value !== "string" || !oidc.value) {
-    throw new Error("GitHub OIDC token response did not include value");
-  }
+  const idToken = await readToken(
+    fetchImpl,
+    requestUrl,
+    {
+      headers: { Authorization: `Bearer ${requestToken}`, Accept: "application/json" },
+    },
+    "GitHub OIDC token request",
+    "GitHub OIDC token response",
+    "value",
+  );
 
   const body = new URLSearchParams({
     grant_type: TOKEN_EXCHANGE_GRANT,
@@ -43,23 +39,28 @@ export async function exchangeVercelToken({
     subject_token_type: ID_TOKEN_TYPE,
     requested_token_type: ACCESS_TOKEN_TYPE,
     team_id_or_slug: teamId,
-    subject_token: oidc.value,
+    subject_token: idToken,
   });
-  const exchange = await fetchImpl(`${vercelApi}/login/oauth/token`, {
-    method: "POST",
-    body,
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!exchange.ok) {
+  return readToken(
+    fetchImpl,
+    `${vercelApi}/login/oauth/token`,
+    { method: "POST", body },
+    "Vercel OIDC token exchange",
+    "Vercel OIDC token exchange response",
+    "access_token",
+  );
+}
+
+async function readToken(fetchImpl, url, options, operation, responseName, field) {
+  const response = await fetchImpl(url, { ...options, signal: AbortSignal.timeout(30_000) });
+  if (!response.ok)
     throw new Error(
-      `Vercel OIDC token exchange failed with HTTP ${exchange.status}: ${truncate(await exchange.text())}`,
+      `${operation} failed with HTTP ${response.status}: ${truncate(await response.text())}`,
     );
-  }
-  const payload = await exchange.json();
-  if (!payload || typeof payload.access_token !== "string" || !payload.access_token) {
-    throw new Error("Vercel OIDC token exchange response did not include access_token");
-  }
-  return payload.access_token;
+  const payload = await response.json();
+  if (typeof payload?.[field] !== "string" || !payload[field])
+    throw new Error(`${responseName} did not include ${field}`);
+  return payload[field];
 }
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
@@ -79,9 +80,4 @@ function truncate(value) {
   return compact.length <= 1_000 ? compact : `${compact.slice(0, 1_000)}…`;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  });
-}
+if (isMain(import.meta.url)) main().catch(cliFailure);

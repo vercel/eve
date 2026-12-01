@@ -1,17 +1,21 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { compact } from "./core/object.ts";
 import type { JobResult, TrialResult } from "./core/result.ts";
 
-export type JobState =
-  | "queued"
-  | "provisioning"
-  | "running"
-  | "completed"
-  | "cancelled"
-  | "failed"
-  | "timed_out"
-  | "incomplete";
+export const JOB_STATES = [
+  "queued",
+  "provisioning",
+  "running",
+  "completed",
+  "cancelled",
+  "failed",
+  "timed_out",
+  "incomplete",
+] as const;
+
+export type JobState = (typeof JOB_STATES)[number];
 
 export interface ActiveTrialStatus {
   /** Harness running this trial; lets a multi-harness view name trials unambiguously. */
@@ -159,28 +163,13 @@ function fillRunning(entry: RegistryEntry, concurrency: number): void {
   }
 }
 
-function statusFromEntry(entry: RegistryEntry): JobStatus {
-  const status: {
-    job: string;
-    state: JobStatus["state"];
-    done: number;
-    total: number;
-    running: string[];
-    error?: string;
-  } = {
-    job: entry.job,
-    state: entry.state,
-    done: entry.done,
-    total: entry.total,
-    running: [...entry.running],
-  };
-  if (entry.error) status.error = entry.error;
-  return status;
+function statusFromEntry({ job, state, done, total, running, error }: RegistryEntry): JobStatus {
+  return compact({ job, state, done, total, running: [...running], error: error || undefined });
 }
 
 async function statusFromDisk(job: string, dir: string): Promise<JobStatus | undefined> {
-  try {
-    const result = JSON.parse(await readFile(join(dir, "result.json"), "utf8")) as JobResult;
+  const result = await readJsonIfPresent<JobResult>(join(dir, "result.json"));
+  if (result !== undefined) {
     return {
       job,
       state: "completed",
@@ -188,30 +177,32 @@ async function statusFromDisk(job: string, dir: string): Promise<JobStatus | und
       total: result.summary.attempts,
       running: [],
     };
-  } catch (error) {
-    if (!isMissing(error)) throw error;
   }
-
-  try {
-    const metadata = JSON.parse(await readFile(join(dir, "job.json"), "utf8")) as {
-      readonly tasks: readonly string[];
-      readonly attempts: number;
-    };
-    let done = 0;
-    for (const task of metadata.tasks) {
-      for (let attempt = 1; attempt <= metadata.attempts; attempt++) {
-        if (await exists(join(dir, task, String(attempt), "trial.json"))) done++;
-      }
+  const metadata = await readJsonIfPresent<{
+    readonly tasks: readonly string[];
+    readonly attempts: number;
+  }>(join(dir, "job.json"));
+  if (metadata === undefined) return undefined;
+  let done = 0;
+  for (const task of metadata.tasks) {
+    for (let attempt = 1; attempt <= metadata.attempts; attempt++) {
+      if (await exists(join(dir, task, String(attempt), "trial.json"))) done++;
     }
-    return {
-      job,
-      state: "incomplete",
-      done,
-      total: metadata.tasks.length * metadata.attempts,
-      running: [],
-    };
+  }
+  return {
+    job,
+    state: "incomplete",
+    done,
+    total: metadata.tasks.length * metadata.attempts,
+    running: [],
+  };
+}
+
+async function readJsonIfPresent<T>(path: string): Promise<T | undefined> {
+  try {
+    return JSON.parse(await readFile(path, "utf8")) as T;
   } catch (error) {
-    if (isMissing(error)) return undefined;
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     throw error;
   }
 }
@@ -223,8 +214,4 @@ async function exists(path: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-function isMissing(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }

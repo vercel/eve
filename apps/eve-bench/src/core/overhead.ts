@@ -1,6 +1,7 @@
-import { compactCount, median, type ComparisonColumn } from "./dimension-tables.ts";
+import { median, sum } from "./comparison-statistics.ts";
+import type { ComparisonColumn } from "./dimension-tables.ts";
 import { isEfficiencySample } from "./measurement.ts";
-import { escapeReportText } from "./report.ts";
+import { compactCount, escapeReportText, markdownTable, MISSING } from "./report.ts";
 import type { TrialResult } from "./result.ts";
 
 /**
@@ -27,19 +28,17 @@ export interface OverheadSummary {
   };
 }
 
-/** pi-mcp-extension (pi before 1.5.0) hash-truncates longer names to 64 characters, so only these are exact. */
 const PI_EXTENSION_UNTRUNCATED_NAME = 56;
-/** pi's built-in MCP and fx cut names at 64 characters, so only shorter ones are exact. */
-const PI_UNTRUNCATED_NAME = 63;
-const FX_UNTRUNCATED_NAME = 63;
+const UNTRUNCATED_NAME = 63;
 
 /**
  * One name for a task MCP tool across harnesses: `<server>.<tool>`. Recognizes eve's
  * `<server>__<tool>`, OpenCode code mode's `<server>.<tool>`, pi's built-in
  * `mcp__<server>__<tool>` and stored pi-mcp-extension results' `mcp_<server>_<tool>` (both turn
  * characters outside `[A-Za-z0-9_]` into `_`, in the tool name too, so pi keeps that spelling), and
- * fx's `mcp_<server>_<tool>` (the same, but keeping `-`). A name that matches no server, or more
- * than one, stays as it is.
+ * fx's `mcp_<server>_<tool>` (the same, but keeping `-`). Prefixed names are exact only below the
+ * harness's truncation: 57 characters for pi-mcp-extension (pi before 1.5.0), 64 for pi's built-in
+ * MCP and fx. A name that matches no server, or more than one, stays as it is.
  */
 export function canonicalToolName(name: string, servers: readonly string[]): string {
   const sanitize = (value: string) => value.replace(/[^A-Za-z0-9_]/gu, "_");
@@ -48,9 +47,9 @@ export function canonicalToolName(name: string, servers: readonly string[]): str
     const prefixes = [
       `${server}__`,
       `${server}.`,
-      ...(name.length <= PI_UNTRUNCATED_NAME ? [`mcp__${sanitize(server)}__`] : []),
+      ...(name.length <= UNTRUNCATED_NAME ? [`mcp__${sanitize(server)}__`] : []),
       ...(name.length <= PI_EXTENSION_UNTRUNCATED_NAME ? [`mcp_${sanitize(server)}_`] : []),
-      ...(name.length <= FX_UNTRUNCATED_NAME
+      ...(name.length <= UNTRUNCATED_NAME
         ? [`mcp_${server.replace(/[^A-Za-z0-9_-]/gu, "_")}_`]
         : []),
     ];
@@ -67,18 +66,21 @@ export function canonicalToolCalls(
   toolCalls: Readonly<Record<string, number>>,
   servers: readonly string[],
 ): Record<string, number> {
-  const canonical = new Map<string, number>();
-  for (const [name, count] of Object.entries(toolCalls)) {
-    const key = canonicalToolName(name, servers);
-    canonical.set(key, (canonical.get(key) ?? 0) + count);
-  }
-  return Object.fromEntries(canonical);
+  return Object.fromEntries(
+    countBy(
+      Object.entries(toolCalls).map(([name, count]) => [canonicalToolName(name, servers), count]),
+    ),
+  );
+}
+
+function countBy(entries: readonly (readonly [string, number])[]): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const [name, count] of entries) totals.set(name, (totals.get(name) ?? 0) + count);
+  return totals;
 }
 
 export function summarizeOverhead(trials: readonly TrialResult[]): OverheadSummary {
   const sample = trials.filter(isEfficiencySample);
-  // Like task latency: each task's median, then the median across tasks, so a task with more
-  // attempts carries no more weight. Totals still sum every sampled trial.
   const summarize = (read: (trial: TrialResult) => number | undefined) => {
     const values = sample.map(read);
     const reported = values.filter((value) => value !== undefined).length;
@@ -90,63 +92,52 @@ export function summarizeOverhead(trials: readonly TrialResult[]): OverheadSumma
     return {
       reported,
       median: median([...byTask.values()].map((taskValues) => median(taskValues)!)),
-      total: (values as number[]).reduce((a, b) => a + b, 0),
+      total: sum(values as number[]),
     };
   };
-  const calls = (trial: TrialResult) => {
-    const byName = trial.overhead?.toolCalls;
-    return byName ? Object.values(byName).reduce((a, b) => a + b, 0) : undefined;
-  };
   const first = summarize((trial) => trial.overhead?.firstStepInputTokens);
-  const steps = summarize((trial) => trial.overhead?.modelSteps);
-  const toolCalls = summarize(calls);
-  let byTool: Record<string, number> | null = null;
-  if (toolCalls.total !== null) {
-    const totals = new Map<string, number>();
-    for (const trial of sample)
-      for (const [name, count] of Object.entries(trial.overhead!.toolCalls!))
-        totals.set(name, (totals.get(name) ?? 0) + count);
-    byTool = Object.fromEntries([...totals].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)));
-  }
+  const toolCalls = summarize((trial) => {
+    const byName = trial.overhead?.toolCalls;
+    return byName ? sum(Object.values(byName)) : undefined;
+  });
+  const byTool =
+    toolCalls.total === null
+      ? null
+      : Object.fromEntries(
+          [...countBy(sample.flatMap((trial) => Object.entries(trial.overhead!.toolCalls!)))].sort(
+            ([a, x], [b, y]) => y - x || a.localeCompare(b),
+          ),
+        );
   return {
     trials: sample.length,
     firstStepInputTokens: { reported: first.reported, median: first.median },
-    modelSteps: steps,
+    modelSteps: summarize((trial) => trial.overhead?.modelSteps),
     toolCalls: { ...toolCalls, byTool },
   };
 }
 
-const MISSING = "—";
 const TOP_TOOLS = 3;
 
 /**
  * One row per compared column: medians of first-step input, model steps, and tool calls, plus the
- * most-called tools. Omitted when no column reports overhead, as in results
- * recorded before it existed.
+ * most-called tools. Omitted when no column reports overhead, as in results recorded before it existed.
  */
 export function renderOverheadTable(columns: readonly ComparisonColumn[]): string | undefined {
   const summaries = columns.map((column) => summarizeOverhead(column.result.trials));
-  if (
-    summaries.every(
-      (summary) =>
-        summary.firstStepInputTokens.reported +
-          summary.modelSteps.reported +
-          summary.toolCalls.reported ===
-        0,
-    )
-  ) {
-    return undefined;
-  }
+  const reported = (summary: OverheadSummary) =>
+    summary.firstStepInputTokens.reported +
+    summary.modelSteps.reported +
+    summary.toolCalls.reported;
+  if (summaries.every((summary) => reported(summary) === 0)) return undefined;
   const escape = (value: string) => escapeReportText(value, "markdown");
   const number = (value: number | null) =>
     value === null ? MISSING : Number.isInteger(value) ? String(value) : value.toFixed(1);
-  const rows = columns.map((column, index) => {
-    const summary = summaries[index]!;
+  const rows = summaries.map((summary, index) => {
     const tokens = summary.firstStepInputTokens.median;
     const top =
       summary.toolCalls.byTool && Object.entries(summary.toolCalls.byTool).slice(0, TOP_TOOLS);
     return [
-      `\`${escape(column.label)}\``,
+      `\`${escape(columns[index]!.label)}\``,
       tokens === null ? MISSING : compactCount(Math.round(tokens)),
       number(summary.modelSteps.median),
       number(summary.toolCalls.median),
@@ -158,9 +149,11 @@ export function renderOverheadTable(columns: readonly ComparisonColumn[]): strin
     ];
   });
   return [
-    "| Harness | First-step input | Model steps | Tool calls | Top tools (total) |",
-    "| --- | ---: | ---: | ---: | --- |",
-    ...rows.map((row) => `| ${row.join(" | ")} |`),
+    markdownTable(
+      ["Harness", "First-step input", "Model steps", "Tool calls", "Top tools (total)"],
+      rows,
+      [0, 4],
+    ),
     "",
     "_Median across tasks of each task's per-trial median, over attempts that completed or timed out, from each harness's root session; first-step input is the prompt before any task history, cache included. — when any of those attempts does not report the value._",
     "",

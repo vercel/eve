@@ -11,9 +11,9 @@ import * as tar from "tar";
 import type { JobResult } from "../core/result.ts";
 import { paths } from "../options.ts";
 import type { StartJobRequest } from "./backend.ts";
+import { createRunnerArchive } from "./runner-archive.ts";
 import {
   commandStderrSummary,
-  createRunnerArchive,
   DEFAULT_BOOT_COMMAND,
   DEFAULT_INSTALL_COMMAND,
   remoteWorkerRequest,

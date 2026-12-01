@@ -1,40 +1,9 @@
-// Derives records.jsonl from the run legs' uploaded artifacts. Each leg
-// artifact (downloaded to <legs-dir>/benchmark-leg-<leg_id>/) holds:
-//
-//   meta.json      { leg_id, sha, runner_os } written by the run job
-//   expected.json  `eve eval --list --json` under the leg's tag filters
-//   run/           the leg's single `.eve/evals/<timestamp>` tree
-//   world/         the world probe: <sessionId>.json workflow event logs
-//                  (export-world.mjs), when the leg exported one
-//   probes/        run-level probes (framework-records.mjs), when the leg ran any
-//
-// Each record is one attempt of one eval on one model and world, keyed by
-// (github_run_id, run_attempt, fixture, eval_id, model_id, world, attempt).
-// Model-scope metrics are comparable across runs when (eval_id,
-// fixture_digest, model_id, model_release, world) match; framework-scope
-// metrics when (eval_id, fixture_digest, world, runner_os, model_class) match.
-// Planned legs that uploaded nothing, and expected evals with no result,
-// become `missing` records (outcome "gap") so coverage stays honest.
-//
-// Each attempt also carries the standard metric set (latency, attribution,
-// cost, tokens, counts, reliability) derived from its eval detail artifact by
-// scripts/eval-metrics/standard.mjs, and an outcome from
-// scripts/eval-metrics/gaps.mjs that separates infrastructure gaps (provider
-// outages, timeouts before any model step) from real failures. A metric that
-// can't be derived is `unavailable` or `not-applicable` with a reason, never
-// zero.
-//
-// The world probe feeds the `durability.*` metrics; an eval on a leg without
-// one records them as unavailable.
-//
-// A live leg's eval whose model steps all ran on another model (fixtures script
-// some delegation evals with eve's mock models) says nothing about the leg's
-// model, so it is excluded; the mock track still measures it.
-//
-// Usage: node scripts/eval-benchmark/records.mjs <plan.json> <legs-dir> <records.jsonl>
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+// One record per planned or captured eval attempt. A missing job or eval is a gap;
+// a live eval that only used another model is excluded instead. Compare model
+// metrics by eval, fixture digest, model id/release and world; framework metrics
+// by eval, fixture digest, world, runner OS and model class.
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { classifyOutcome } from "../eval-metrics/gaps.mjs";
 import {
@@ -42,13 +11,16 @@ import {
   deriveAttemptMetrics,
   listEvalArtifacts,
 } from "../eval-metrics/standard.mjs";
+import { isMainModule } from "../lib/cli.mjs";
+import { readJsonSync } from "../lib/reports.mjs";
+import { cliArgs, recordInput, writeRecords } from "./artifacts.mjs";
 
 export const RECORD_SCHEMA_VERSION = 1;
 export const LEG_ARTIFACT_PREFIX = "benchmark-leg-";
 
 /** Map downloaded leg directories onto planned legs, rejecting anything unplanned. */
 export function readLegs(plan, legsDir) {
-  const planned = new Map(plan.legs.map((leg) => [leg.leg_id, leg]));
+  const planned = new Set(plan.legs.map((leg) => leg.leg_id));
   const found = new Map();
   const entries = existsSync(legsDir) ? readdirSync(legsDir, { withFileTypes: true }) : [];
   for (const entry of entries) {
@@ -59,7 +31,7 @@ export function readLegs(plan, legsDir) {
     const dir = join(legsDir, entry.name);
     const metaPath = join(dir, "meta.json");
     if (!existsSync(metaPath)) throw new Error(`${dir} has no meta.json.`);
-    const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+    const meta = readJsonSync(metaPath);
     if (`${LEG_ARTIFACT_PREFIX}${meta.leg_id}` !== entry.name)
       throw new Error(`${metaPath}: leg_id "${meta.leg_id}" does not match its artifact name.`);
     if (!planned.has(meta.leg_id))
@@ -72,7 +44,7 @@ export function readLegs(plan, legsDir) {
       meta,
       world: readWorldProbe(join(dir, "world")),
       expected: existsSync(expectedPath)
-        ? JSON.parse(readFileSync(expectedPath, "utf8")).map((entry) => entry.id)
+        ? readJsonSync(expectedPath).map((entry) => entry.id)
         : undefined,
     });
   }
@@ -85,7 +57,7 @@ function readWorldProbe(dir) {
   const runs = new Map();
   for (const name of readdirSync(dir)) {
     if (!name.endsWith(".json")) continue;
-    const run = JSON.parse(readFileSync(join(dir, name), "utf8"));
+    const run = readJsonSync(join(dir, name));
     if (`${run.runId}.json` !== name)
       throw new Error(`${join(dir, name)}: run "${run.runId}" does not match its file name.`);
     runs.set(run.runId, run);
@@ -98,14 +70,6 @@ export function legArtifactPath(leg) {
   return `raw/${leg.fixture}/${leg.model_name}/${leg.world}/${leg.attempt}`;
 }
 
-/**
- * @param {{
- *   plan: any,
- *   legs: ReturnType<typeof readLegs>,
- *   githubRunId: string,
- *   runAttempt: number,
- * }} input
- */
 export function buildRecords({ plan, legs, githubRunId, runAttempt }) {
   const excluded = [];
   const fixtures = new Map(plan.registry.fixtures.map((fixture) => [fixture.name, fixture]));
@@ -114,13 +78,11 @@ export function buildRecords({ plan, legs, githubRunId, runAttempt }) {
   for (const { leg, dir, meta, expected, world } of legs) {
     const fixture = fixtures.get(leg.fixture);
     const artifacts = dir === undefined ? [] : listEvalArtifacts(join(dir, "run"));
-    const results = new Map(
-      artifacts.map((path) => {
-        const artifact = JSON.parse(readFileSync(path, "utf8"));
-        return [artifact.id, artifact];
-      }),
-    );
-    const missingReason = dir === undefined ? "job-missing" : "eval-missing";
+    const results = new Map();
+    for (const path of artifacts) {
+      const artifact = readJsonSync(path);
+      results.set(artifact.id, artifact);
+    }
     const expectedIds = expected ?? fixture.eval_ids;
     for (const evalId of new Set([...expectedIds, ...results.keys()])) {
       const artifact = results.get(evalId);
@@ -128,28 +90,21 @@ export function buildRecords({ plan, legs, githubRunId, runAttempt }) {
         excluded.push({ leg_id: leg.leg_id, eval_id: evalId });
         continue;
       }
-      attempts.push({
-        leg,
-        meta,
-        evalId,
-        artifact,
-        world,
-        missingReason,
-      });
+      attempts.push({ leg, meta, world, dir, fixture, artifact, evalId });
     }
   }
 
-  const records = attempts.map(({ leg, meta, evalId, artifact, world, missingReason }) => {
+  const records = attempts.map(({ leg, meta, world, dir, fixture, artifact, evalId }) => {
+    const missing =
+      artifact !== undefined ? null : dir === undefined ? "job-missing" : "eval-missing";
     const startedAt = artifact?.startedAt ?? null;
     const completedAt = artifact?.completedAt ?? null;
-    const { outcome, gap_reason } =
-      artifact === undefined
-        ? { outcome: "gap", gap_reason: missingReason }
-        : classifyOutcome(artifact);
-    const { metrics_version, metrics, failures } =
-      artifact === undefined
-        ? { metrics_version: METRICS_VERSION, metrics: {}, failures: [] }
-        : deriveAttemptMetrics(artifact, { world });
+    const { outcome, gap_reason } = missing
+      ? { outcome: "gap", gap_reason: missing }
+      : classifyOutcome(artifact);
+    const measurements = missing
+      ? { metrics_version: METRICS_VERSION, metrics: {}, failures: [] }
+      : deriveAttemptMetrics(artifact, { world });
     return {
       schema_version: RECORD_SCHEMA_VERSION,
       github_run_id: String(githubRunId),
@@ -163,11 +118,11 @@ export function buildRecords({ plan, legs, githubRunId, runAttempt }) {
       model_class: leg.kind,
       world: leg.world,
       attempt: leg.attempt,
-      fixture_digest: fixtures.get(leg.fixture).digest,
+      fixture_digest: fixture.digest,
       sha: plan.sha,
       eve_version: artifact?.result?.runtimeIdentity?.eveVersion ?? null,
       runner_os: meta?.runner_os ?? null,
-      missing: artifact === undefined ? missingReason : null,
+      missing,
       verdict: artifact?.verdict ?? null,
       assertions: (artifact?.assertions ?? []).map(({ name, severity, score, passed }) => ({
         name,
@@ -178,16 +133,14 @@ export function buildRecords({ plan, legs, githubRunId, runAttempt }) {
       error: artifact?.error ?? null,
       outcome,
       gap_reason: gap_reason ?? null,
-      metrics_version,
-      metrics,
-      failures,
+      ...measurements,
       started_at: startedAt,
       completed_at: completedAt,
       duration_ms:
         startedAt !== null && completedAt !== null
           ? Date.parse(completedAt) - Date.parse(startedAt)
           : null,
-      artifact_path: missingReason === "job-missing" ? null : legArtifactPath(leg),
+      artifact_path: dir === undefined ? null : legArtifactPath(leg),
     };
   });
   return { records, excluded };
@@ -210,28 +163,10 @@ function ranOnModel(artifact, modelId) {
   return models.length === 0 || models.includes(modelId);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [planPath, legsDir, outPath] = process.argv.slice(2);
-  if (outPath === undefined) {
-    console.error(
-      "Usage: node scripts/eval-benchmark/records.mjs <plan.json> <legs-dir> <records.jsonl>",
-    );
-    process.exit(1);
-  }
-  const githubRunId = process.env.GITHUB_RUN_ID;
-  const runAttempt = Number(process.env.GITHUB_RUN_ATTEMPT ?? "1");
-  if (githubRunId === undefined)
-    throw new Error("GITHUB_RUN_ID is required to key benchmark records.");
-  const plan = JSON.parse(readFileSync(planPath, "utf8"));
-  const { records, excluded } = buildRecords({
-    plan,
-    legs: readLegs(plan, legsDir),
-    githubRunId,
-    runAttempt,
-  });
-  writeFileSync(outPath, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
-  const missing = records.filter((record) => record.missing !== null).length;
-  console.error(`Wrote ${records.length} records (${missing} missing) to ${outPath}.`);
+if (isMainModule(import.meta.url)) {
+  const [planPath, legsDir, out] = cliArgs("records", "<plan.json> <legs-dir> <records.jsonl>");
+  const { records, excluded } = buildRecords(recordInput(planPath, legsDir, readLegs));
+  writeRecords(out, records, "records");
   if (excluded.length > 0) {
     console.error(
       `Excluded ${excluded.length} live-leg evals whose model steps never used the leg's model:`,

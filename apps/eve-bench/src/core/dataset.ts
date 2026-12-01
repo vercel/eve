@@ -1,7 +1,18 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { access, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  access,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -63,6 +74,7 @@ interface ResolvedDataset {
   readonly name: string;
   readonly version: string;
   readonly lockSha256: string;
+  readonly packageSha256?: string;
   readonly sources: readonly Record<string, unknown>[];
   readonly tasks: readonly ResolvedTask[];
   readonly corrections: readonly Record<string, unknown>[];
@@ -133,14 +145,33 @@ export async function syncDataset(
 ): Promise<string> {
   const dir = datasetDir(root, lock);
   const repoRoot = options.repoRoot ?? packageRoot;
+  const packageCache = join(root, "task-packages");
+  const packages = new Map<string, string>();
+  for (const source of lock.sources) {
+    if (source.kind !== "path") continue;
+    const sourceDir = resolve(repoRoot, source.dir);
+    await Promise.all(
+      source.tasks.map(async (name) => {
+        const original = join(sourceDir, name);
+        const materialized = await materializeTaskDirectory(original, packageCache);
+        if (materialized !== original) packages.set(original, materialized);
+      }),
+    );
+  }
   const lockSha256 = sha256(JSON.stringify({ lock }));
-  if (await isSynced(dir, lockSha256)) {
+  const packageSha256 = packages.size ? sha256(JSON.stringify([...packages].sort())) : undefined;
+  const cached = await readResolved(dir);
+  const sameLock = cached?.lockSha256 === lockSha256;
+  if (sameLock && cached.packageSha256 === packageSha256) {
     syncedRoots.set(lockKey(lock), dir);
     return dir;
   }
 
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(join(dir, "sources"), { recursive: true });
+  if (!sameLock) {
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(join(dir, "sources"), { recursive: true });
+  }
+  const packageDirs = new Set(packages.values());
   const tasks: ResolvedTask[] = [];
   const sources: Record<string, unknown>[] = [];
 
@@ -152,7 +183,7 @@ export async function syncDataset(
       tasks.push(
         ...source.tasks.map((name) => ({
           name,
-          dir: join(sourceDir, name),
+          dir: packages.get(join(sourceDir, name)) ?? join(sourceDir, name),
           category: source.category,
           source: index,
         })),
@@ -161,7 +192,7 @@ export async function syncDataset(
     }
 
     const checkout = join(dir, "sources", String(index));
-    await checkoutGit(checkout, source.url, source.commit, source.tasks);
+    if (!sameLock) await checkoutGit(checkout, source.url, source.commit, source.tasks);
     sources.push({ kind: source.kind, url: source.url, commit: source.commit });
     tasks.push(
       ...source.tasks.map((path) => ({
@@ -180,10 +211,18 @@ export async function syncDataset(
         (candidate) => candidate.source === sourceIndex && candidate.name === correction.task,
       );
       if (!task) throw new Error(`Correction refers to unknown task ${correction.task}`);
-      const correctedDir = join(dir, "corrected", correction.task);
-      await rm(correctedDir, { recursive: true, force: true });
+      const correctedRoot = join(dir, "corrected", correction.task);
+      const correctedDir = packageDirs.has(task.dir)
+        ? join(correctedRoot, task.name)
+        : correctedRoot;
+      await rm(correctedRoot, { recursive: true, force: true });
       await mkdir(dirname(correctedDir), { recursive: true });
       await cp(task.dir, correctedDir, { recursive: true });
+      if (correctedDir !== correctedRoot) {
+        await cp(join(dirname(task.dir), "_shared"), join(correctedRoot, "_shared"), {
+          recursive: true,
+        });
+      }
       for (const [file, spec] of Object.entries(correction.files)) {
         const actual = sha256(await readFile(join(correctedDir, file)));
         if (actual !== spec.sourceSha256) {
@@ -207,13 +246,144 @@ export async function syncDataset(
     name: lock.name,
     version: lock.version,
     lockSha256,
+    packageSha256,
     sources,
     tasks,
     corrections: applied,
   };
-  await writeFile(join(dir, "resolved.json"), `${JSON.stringify(resolved, null, 2)}\n`);
+  const staged = join(dir, `.resolved-${randomUUID()}.json`);
+  try {
+    await writeFile(staged, `${JSON.stringify(resolved, null, 2)}\n`);
+    await rename(staged, join(dir, "resolved.json"));
+  } finally {
+    await rm(staged, { force: true });
+  }
   syncedRoots.set(lockKey(lock), dir);
   return dir;
+}
+
+function isPackageFile(path: string): boolean {
+  return basename(path) !== "node_modules" && basename(path) !== ".git";
+}
+
+const copyTaskOptions = { recursive: true, filter: isPackageFile } as const;
+
+export async function materializeTaskDirectory(
+  dir: string,
+  cacheRoot = join(packageRoot, ".generated", "task-packages"),
+): Promise<string> {
+  const shared = resolve(dirname(dir), "_shared");
+  const defaults = join(shared, "task");
+  if (!(await directoryExists(defaults))) return dir;
+
+  const hash = createHash("sha256").update(`eve-bench-task-package-v1\0${resolve(dir)}\0`);
+  await hashPackageTree(hash.update("shared\0"), shared);
+  await hashPackageTree(hash.update("task\0"), dir);
+  const destination = resolve(cacheRoot, hash.digest("hex"));
+  const name = basename(dir);
+  if (!(await directoryExists(destination))) {
+    await mkdir(cacheRoot, { recursive: true });
+    const temp = await mkdtemp(join(cacheRoot, ".task-"));
+    const task = join(temp, name);
+    try {
+      await cp(shared, join(temp, "_shared"), {
+        ...copyTaskOptions,
+        filter: (path) => path !== defaults && isPackageFile(path),
+      });
+      await cp(defaults, task, copyTaskOptions);
+      await cp(dir, task, copyTaskOptions);
+      await materializeTaskConfig(defaults, dir, task);
+      try {
+        await rename(temp, destination);
+      } catch (error) {
+        if (!(await directoryExists(destination))) throw error;
+      }
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  }
+  return join(destination, name);
+}
+
+async function materializeTaskConfig(
+  defaults: string,
+  source: string,
+  task: string,
+): Promise<void> {
+  const { parse, stringify } = await import("smol-toml");
+  const defaultsToml = await readFile(join(defaults, "task.toml"), "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const custom = await readFile(join(source, "task.toml"), "utf8");
+  const config = mergeConfig(parse(defaultsToml), parse(custom));
+  if (defaultsToml) await writeFile(join(task, "task.toml"), stringify(config));
+  const flags = configTable(configTable(config.metadata)?.eve_bench)?.setup_args;
+  if (flags === undefined) return;
+  if (
+    !Array.isArray(flags) ||
+    flags.some((flag) => typeof flag !== "string" || /[\r\n\0]/u.test(flag))
+  ) {
+    throw new Error(
+      `${source}/task.toml: metadata.eve_bench.setup_args must be an array of single-line strings`,
+    );
+  }
+  await writeFile(
+    join(task, "environment", "setup.args"),
+    flags.map((flag) => `${flag}\n`).join(""),
+  );
+}
+
+function configTable(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || prototype === Object.prototype
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function mergeConfig(
+  defaults: Record<string, unknown>,
+  custom: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    ...defaults,
+    ...Object.fromEntries(
+      Object.entries(custom).map(([key, value]) => {
+        const base = configTable(Object.hasOwn(defaults, key) ? defaults[key] : undefined);
+        const override = configTable(value);
+        return [key, base && override ? mergeConfig(base, override) : value];
+      }),
+    ),
+  };
+}
+
+async function hashPackageTree(hash: ReturnType<typeof createHash>, root: string, dir = root) {
+  for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  )) {
+    const path = join(dir, entry.name);
+    if (!isPackageFile(path)) continue;
+    hash.update(`${relative(root, path)}\0`);
+    if (entry.isDirectory()) {
+      hash.update("directory\0");
+      await hashPackageTree(hash, root, path);
+    } else if (entry.isFile()) {
+      hash.update(`${(await stat(path)).mode}\0${sha256(await readFile(path))}\0`);
+    } else {
+      throw new Error(`Task package contains an unsupported entry: ${path}`);
+    }
+  }
+}
+
+async function directoryExists(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
 }
 
 export async function taskDirs(
@@ -287,11 +457,6 @@ async function checkoutGit(
   );
   // Blobless checkouts may fetch missing objects while materializing the files.
   await authenticatedGit("checkout", "--quiet", commit);
-}
-
-async function isSynced(dir: string, lockSha256: string): Promise<boolean> {
-  const resolved = await readResolved(dir);
-  return resolved?.lockSha256 === lockSha256;
 }
 
 async function readResolved(dir: string): Promise<ResolvedDataset | undefined> {

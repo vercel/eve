@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { mkdir, open, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 
 import type { DatasetLock } from "./dataset.ts";
-import { assertDockerAvailable, listRunnerContainers, removeRunnerContainers } from "./docker.ts";
+import { assertDockerAvailable, removeRunnerContainers } from "./docker.ts";
+import { isDirectory, readRegularFile } from "./fs.ts";
+import { compact } from "./object.ts";
 import type { Harness, HarnessBundle } from "./harness.ts";
-import { summarize, type JobProvenance, type JobResult, type TrialResult } from "./result.ts";
-import { scheduleTrials } from "./schedule.ts";
+import { datasetIdentity, jobResult, type JobResult, type TrialResult } from "./result.ts";
+import { drainQueue, scheduleTrials } from "./schedule.ts";
 import { subjectEveProvenance, type ResolvedSubjectEve } from "./subject-eve.ts";
 import type { Task } from "./task.ts";
 import { runTrial, SHARED_GRADERS_DIR } from "./trial.ts";
@@ -43,19 +44,14 @@ export async function runJob(input: JobInput): Promise<JobResult> {
 
 /** Run a job with a bundle prepared by the hosted template. Internal worker API only. */
 export async function runPreparedJob(input: JobInput, bundle: HarnessBundle): Promise<JobResult> {
-  const verifiers = await prepareJob(input);
-  return executeJob(input, bundle, verifiers);
+  return executeJob(input, bundle, await prepareJob(input));
 }
 
 async function prepareJob(input: JobInput): Promise<Record<string, string>> {
   const verifiers = await verifierIdentities(input.tasks);
   await assertDockerAvailable();
-  const leftovers = await listRunnerContainers({ job: input.name });
-  if (leftovers.length > 0) {
-    await removeRunnerContainers({ job: input.name });
-    for (const container of leftovers) {
-      input.onLog?.(`Removed leftover container ${container.name} from job ${input.name}`);
-    }
+  for (const container of await removeRunnerContainers({ job: input.name })) {
+    input.onLog?.(`Removed leftover container ${container.name} from job ${input.name}`);
   }
   await mkdir(input.dir, { recursive: true });
   return verifiers;
@@ -66,98 +62,75 @@ async function executeJob(
   bundle: HarnessBundle,
   verifiers: Record<string, string>,
 ): Promise<JobResult> {
-  const recordedSubjectEve = subjectEveProvenance(input.subjectEve);
-  const jobMeta: Record<string, unknown> = {
-    job: input.name,
-    dataset: {
-      name: input.dataset.name,
-      version: input.dataset.version,
-      commit: datasetRevision(input.dataset),
-    },
-    harness: input.harness.name,
-    model: input.model,
-    attempts: input.attempts,
-    tasks: input.tasks.map((task) => task.name),
-    bundle: bundle.provenance ?? {},
-    startedAt: new Date().toISOString(),
-  };
-  if (recordedSubjectEve) jobMeta.subjectEve = recordedSubjectEve;
-  await writeFile(join(input.dir, "job.json"), `${JSON.stringify(jobMeta, null, 2)}\n`);
+  const subjectEve = subjectEveProvenance(input.subjectEve);
+  const dataset = datasetIdentity(input.dataset);
+  await writeJson(
+    join(input.dir, "job.json"),
+    compact({
+      job: input.name,
+      dataset,
+      harness: input.harness.name,
+      model: input.model,
+      attempts: input.attempts,
+      tasks: input.tasks.map((task) => task.name),
+      bundle: bundle.provenance ?? {},
+      startedAt: new Date().toISOString(),
+      subjectEve,
+    }),
+  );
 
   const queue = scheduleTrials(input.tasks, input.attempts, input.dataset.name);
   const trials: TrialResult[] = [];
-  const workers = Array.from({ length: Math.max(1, input.concurrency) }, async () => {
-    for (;;) {
-      const next = queue.shift();
-      if (!next || input.signal.aborted) return;
+  const outcomes = await drainQueue(
+    queue,
+    Math.max(1, input.concurrency),
+    input.signal,
+    async (next) => {
       const dir = join(input.dir, next.task.name, String(next.attempt));
       const existing = await readTrial(dir);
-      if (existing) {
-        trials.push(existing);
-        input.onTrial?.(existing, true);
-        continue;
-      }
-      const trialInput: {
-        -readonly [K in keyof Parameters<typeof runTrial>[0]]: Parameters<typeof runTrial>[0][K];
-      } = {
-        task: next.task,
-        attempt: next.attempt,
-        harness: input.harness,
-        bundle,
-        model: input.model,
-        forwardEnv: input.forwardEnv,
-        job: input.name,
-        dir,
-        signal: input.signal,
-      };
-      if (input.subjectEve) trialInput.subjectEve = input.subjectEve;
-      const trial = await runTrial(trialInput);
+      const trial =
+        existing ??
+        (await runTrial({
+          task: next.task,
+          attempt: next.attempt,
+          harness: input.harness,
+          bundle,
+          model: input.model,
+          forwardEnv: input.forwardEnv,
+          job: input.name,
+          dir,
+          signal: input.signal,
+          subjectEve: input.subjectEve,
+        }));
       trials.push(trial);
-      input.onTrial?.(trial, false);
-    }
-  });
-  const outcomes = await Promise.allSettled(workers);
+      input.onTrial?.(trial, existing !== undefined);
+    },
+  );
   if (input.signal.aborted) await removeRunnerContainers({ job: input.name });
   for (const outcome of outcomes) {
     if (outcome.status === "rejected") throw outcome.reason;
   }
 
-  trials.sort((a, b) => a.task.localeCompare(b.task) || a.attempt - b.attempt);
-  const provenance: { -readonly [K in keyof JobProvenance]: JobProvenance[K] } = {
-    execution: {
-      attempts: input.attempts,
-      concurrency: input.concurrency,
-      nativeBuild: input.nativeBuild,
-    },
-    harness: bundle.provenance ?? {},
-    harnessSettings: bundle.settings ?? {},
-    verifiers,
-  };
-  if (recordedSubjectEve) provenance.subjectEve = recordedSubjectEve;
-  const result: {
-    job: string;
-    dataset: JobResult["dataset"];
-    harness: string;
-    contender?: string;
-    model: string;
-    trials: TrialResult[];
-    summary: JobResult["summary"];
-    provenance: JobProvenance;
-  } = {
+  const result = jobResult({
     job: input.name,
-    dataset: {
-      name: input.dataset.name,
-      version: input.dataset.version,
-      commit: datasetRevision(input.dataset),
-    },
+    dataset,
     harness: input.harness.name,
+    contender: input.harness.contender,
     model: input.model,
     trials,
-    summary: summarize(trials),
-    provenance,
-  };
-  if (input.harness.contender) result.contender = input.harness.contender;
-  await writeFile(join(input.dir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+    provenance: compact({
+      execution: {
+        attempts: input.attempts,
+        concurrency: input.concurrency,
+        nativeBuild: input.nativeBuild,
+      },
+      harness: bundle.provenance ?? {},
+      harnessSettings: bundle.settings ?? {},
+      verifiers,
+      subjectEve,
+    }),
+  });
+  await writeJson(join(input.dir, "result.json"), result);
   return result;
 }
 
@@ -170,33 +143,9 @@ export function collectMcpServers(tasks: readonly Task[]) {
 }
 
 export async function readJobResult(dir: string): Promise<JobResult> {
-  const maxBytes = 32 * 1024 * 1024;
-  const file = await open(
-    join(dir, "result.json"),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.size > maxBytes) throw new Error("Invalid saved job result");
-    // Bound the read itself too: the file can grow after stat.
-    const buffer = Buffer.alloc(maxBytes + 1);
-    let size = 0;
-    while (size < buffer.length) {
-      const { bytesRead } = await file.read(buffer, size, buffer.length - size, null);
-      if (!bytesRead) break;
-      size += bytesRead;
-    }
-    if (size > maxBytes) throw new Error("Invalid saved job result");
-    return JSON.parse(buffer.subarray(0, size).toString("utf8")) as JobResult;
-  } finally {
-    await file.close();
-  }
-}
-
-function datasetRevision(dataset: DatasetLock): string {
-  return dataset.sources
-    .map((source) => (source.kind === "git" ? source.commit : `path:${source.dir}`))
-    .join(",");
+  const bytes = await readRegularFile(join(dir, "result.json"), 32 * 1024 * 1024);
+  if (!bytes) throw new Error("Invalid saved job result");
+  return JSON.parse(bytes.toString("utf8")) as JobResult;
 }
 
 export async function verifierIdentities(
@@ -233,7 +182,7 @@ export async function verifierIdentities(
           const envHash = await hashVerifierTree(envDir);
           hash.update(`setup\0${envHash}\0`);
           const sharedDir = join(dirname(task.dir), "_shared");
-          if (await directoryExists(sharedDir)) {
+          if (await isDirectory(sharedDir)) {
             const sharedHash = await hashVerifierTree(sharedDir);
             hash.update(`shared\0${sharedHash}\0`);
           }
@@ -241,13 +190,6 @@ export async function verifierIdentities(
         return [task.name, `sha256:${hash.digest("hex")}`] as const;
       }),
     ),
-  );
-}
-
-async function directoryExists(path: string): Promise<boolean> {
-  return stat(path).then(
-    (entry) => entry.isDirectory(),
-    () => false,
   );
 }
 
@@ -274,6 +216,10 @@ async function hashVerifierTree(root: string): Promise<string> {
     hash.update("\n");
   }
   return hash.digest("hex");
+}
+
+function writeJson(path: string, value: unknown): Promise<void> {
+  return writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 async function readTrial(dir: string): Promise<TrialResult | undefined> {

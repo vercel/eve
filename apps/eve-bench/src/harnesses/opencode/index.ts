@@ -1,32 +1,19 @@
-import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { chmod, copyFile, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
-import type {
-  Harness,
-  HarnessBundle,
-  HarnessPrepareContext,
-  HarnessRunContext,
-  ReasoningLevel,
-} from "../../core/harness.ts";
+import type { Harness, ReasoningLevel } from "../../core/harness.ts";
 import { REASONING_LEVELS } from "../../core/harness.ts";
 import type { McpServer } from "../../core/task.ts";
-import { buildBundle, hashInputs } from "../bundle.ts";
-import { ensureNodeRuntime, type NodeRuntimeArch } from "../node-runtime.ts";
-import { agentBudgetEnv, SUPERVISE_MJS, withAgentTimeout } from "../agent-deadline.ts";
+import { ensureTool, exists, extractVerified, NODE_VERSION, nodeArchBundles } from "../bundle.ts";
+import { assertPinned, gatewayModel, prepareScriptBundle, script, scriptHarness } from "../cli.ts";
+import { SUPERVISE_MJS, withAgentTimeout } from "../runtime.ts";
 
-const execFileAsync = promisify(execFile);
 const OPENCODE_VERSION = "2.4.2";
-const NODE_VERSION = "24.19.0";
-const ARCHES = ["x64", "arm64"] as const;
 /** SHA-256 of the npm platform tarballs `@opencode/cli-linux-<arch>@<version>`; their sha512 integrity matches the registry's. */
-const RELEASES: Readonly<Record<NodeRuntimeArch, { readonly sha256: string }>> = {
+const RELEASES = {
   x64: { sha256: "99d288cb5c68411622cbd5a5629afb8f07110cd0a748d7cdd7eb34b08cf56f5a" },
   arm64: { sha256: "d0847f587adca7339c69e22631c50edd6e4f97dee99cec8596e1ec810b98ae95" },
-};
+} as const;
 
 export interface OpenCodeHarnessOptions {
   readonly version?: string;
@@ -55,26 +42,68 @@ export interface OpenCodeResult {
 
 export function createOpenCodeHarness(options: OpenCodeHarnessOptions): Harness {
   const version = options.version ?? OPENCODE_VERSION;
-  if (version !== OPENCODE_VERSION) {
-    throw new Error(
-      `unsupported OpenCode version ${version}; checksums are pinned for ${OPENCODE_VERSION}`,
-    );
-  }
-
-  return {
+  const { reasoning } = options;
+  assertPinned("OpenCode", version, OPENCODE_VERSION);
+  return scriptHarness({
     name: "opencode",
-    prepare: (ctx) => prepare(version, options.reasoning, ctx),
-    command: (ctx) => `sh ${ctx.installDir}/run.sh`,
-    env: (ctx: HarnessRunContext) => ({
-      OPENCODE_INSTRUCTION_PATH: ctx.instructionPath,
-      OPENCODE_LOGS_DIR: ctx.logsDir,
-      OPENCODE_MODEL: mapOpenCodeModel(ctx.model),
+    envPrefix: "OPENCODE",
+    model: mapOpenCodeModel,
+    env: (ctx) => ({
       OPENCODE_MCP_SERVERS: JSON.stringify(ctx.mcpServers),
-      OPENCODE_REASONING: options.reasoning,
-      OPENCODE_TASK_WORKDIR: ctx.taskWorkdir,
-      ...agentBudgetEnv(ctx),
+      OPENCODE_REASONING: reasoning,
     }),
-  };
+    prepare: (ctx) =>
+      prepareScriptBundle(ctx, {
+        name: "opencode",
+        identity: [
+          `opencode:${version}`,
+          `reasoning:${reasoning}`,
+          `node:${NODE_VERSION}`,
+          JSON.stringify(RELEASES),
+        ],
+        files: {
+          "run.sh": RUN_SH,
+          "config-writer.mjs": CONFIG_WRITER_MJS,
+          "result.mjs": RESULT_MJS,
+          "supervise.mjs": SUPERVISE_MJS,
+        },
+        provenance: {
+          opencodeVersion: version,
+          reasoning,
+          nodeVersion: NODE_VERSION,
+          packaging: "official-npm-platform-binary",
+          releaseSha256: { x64: RELEASES.x64.sha256, arm64: RELEASES.arm64.sha256 },
+          provider:
+            "anthropic/* through built-in anthropic on AI Gateway's Anthropic Messages API; others through built-in vercel (AI Gateway)",
+          modelsFetch: "disabled; the catalog compiled into the pinned binary",
+          instruction:
+            "stdin, verbatim and once (argument messages are quote-wrapped, and arguments after -- are sent twice)",
+        },
+        settings: {
+          version,
+          reasoning,
+          nodeVersion: NODE_VERSION,
+          usageSemantics: 2,
+          instruction: "stdin",
+        },
+        arch: () =>
+          nodeArchBundles(ctx.cacheDir, `opencode-v${version}`, async (dir, arch) => {
+            const cached = join(ctx.cacheDir, `opencode-v${version}`, arch);
+            const filename = `cli-linux-${arch}-${version}.tgz`;
+            const url = `https://registry.npmjs.org/@opencode/cli-linux-${arch}/-/${filename}`;
+            await ensureTool(cached, "opencode", async (building) => {
+              const download = { url, sha256: RELEASES[arch].sha256, name: filename };
+              await extractVerified(building, download, "-xzf", ["package/bin/opencode"]);
+              const binary = join(building, "package", "bin", "opencode");
+              if (!(await exists(binary)))
+                throw new Error(`${filename} did not contain package/bin/opencode`);
+              await rename(binary, join(building, "opencode"));
+              await rm(join(building, "package"), { recursive: true, force: true });
+            });
+            await copyFile(join(cached, "opencode"), join(dir, "opencode"));
+          }),
+      }),
+  });
 }
 
 /**
@@ -89,9 +118,7 @@ export function createOpenCodeHarness(options: OpenCodeHarnessOptions): Harness 
  * the `vercel` provider does not. Other models keep the `vercel` provider.
  */
 export function mapOpenCodeModel(model: string): string {
-  if (!/^[^/\s]+\/[^\s#]+$/u.test(model)) {
-    throw new Error(`OpenCode model must use provider/model format: ${model}`);
-  }
+  gatewayModel("OpenCode", model, /^[^/\s]+\/[^\s#]+$/u);
   const anthropic = /^anthropic\/([^/]+)$/u.exec(model);
   return anthropic ? `anthropic/${anthropic[1]!.replaceAll(".", "-")}` : `vercel/${model}`;
 }
@@ -335,143 +362,6 @@ export function deriveOpenCodeOverhead(
   return overhead;
 }
 
-async function prepare(
-  version: string,
-  reasoning: OpenCodeHarnessOptions["reasoning"],
-  ctx: HarnessPrepareContext,
-): Promise<HarnessBundle> {
-  const key = (
-    await hashInputs(
-      `opencode:${version}`,
-      `reasoning:${reasoning}`,
-      `node:${NODE_VERSION}`,
-      JSON.stringify(RELEASES),
-      RUN_SH,
-      CONFIG_WRITER_MJS,
-      RESULT_MJS,
-      SUPERVISE_MJS,
-    )
-  ).slice(0, 16);
-  const provenance = {
-    key,
-    opencodeVersion: version,
-    reasoning,
-    nodeVersion: NODE_VERSION,
-    packaging: "official-npm-platform-binary",
-    releaseSha256: Object.fromEntries(ARCHES.map((arch) => [arch, RELEASES[arch].sha256])),
-    provider:
-      "anthropic/* through built-in anthropic on AI Gateway's Anthropic Messages API; others through built-in vercel (AI Gateway)",
-    modelsFetch: "disabled; the catalog compiled into the pinned binary",
-    instruction:
-      "stdin, verbatim and once (argument messages are quote-wrapped, and arguments after -- are sent twice)",
-  };
-  const [nodeRuntime, opencodeRuntime] = await Promise.all([
-    ensureNodeRuntime(ctx.cacheDir, NODE_VERSION),
-    ensureOpenCodeRuntime(ctx.cacheDir, version),
-  ]);
-  const arch = Object.fromEntries(
-    await Promise.all(
-      ARCHES.map(async (name) => {
-        const dir = join(ctx.cacheDir, `opencode-v${version}-node-v${NODE_VERSION}`, name);
-        await mkdir(dir, { recursive: true });
-        await Promise.all([
-          copyFile(join(opencodeRuntime[name], "opencode"), join(dir, "opencode")),
-          copyFile(join(nodeRuntime[name], "node"), join(dir, "node")),
-        ]);
-        await Promise.all([chmod(join(dir, "opencode"), 0o755), chmod(join(dir, "node"), 0o755)]);
-        return [name, dir] as const;
-      }),
-    ),
-  ) as Record<NodeRuntimeArch, string>;
-  const bundleDir = await buildBundle(ctx.cacheDir, key, async (building) => {
-    await writeFile(join(building, "run.sh"), RUN_SH, { mode: 0o755 });
-    await writeFile(join(building, "config-writer.mjs"), CONFIG_WRITER_MJS);
-    await writeFile(join(building, "result.mjs"), RESULT_MJS);
-    await writeFile(join(building, "supervise.mjs"), SUPERVISE_MJS);
-    await writeFile(join(building, "provenance.json"), `${JSON.stringify(provenance, null, 2)}\n`);
-  });
-  return {
-    dir: bundleDir,
-    arch,
-    provenance,
-    // Earlier results sent the instruction twice, so they are not this configuration's baselines.
-    settings: {
-      version,
-      reasoning,
-      nodeVersion: NODE_VERSION,
-      usageSemantics: 2,
-      instruction: "stdin",
-    },
-  };
-}
-
-async function ensureOpenCodeRuntime(
-  cacheDir: string,
-  version: string,
-): Promise<Record<NodeRuntimeArch, string>> {
-  const root = join(cacheDir, `opencode-v${version}`);
-  const runtimes = Object.fromEntries(ARCHES.map((arch) => [arch, join(root, arch)])) as Record<
-    NodeRuntimeArch,
-    string
-  >;
-  await mkdir(root, { recursive: true });
-  await Promise.all(ARCHES.map((arch) => ensureOpenCodeBinary(root, version, arch)));
-  return runtimes;
-}
-
-async function ensureOpenCodeBinary(
-  root: string,
-  version: string,
-  arch: NodeRuntimeArch,
-): Promise<void> {
-  const destination = join(root, arch);
-  if (await exists(join(destination, "opencode"))) return;
-
-  const filename = `cli-linux-${arch}-${version}.tgz`;
-  const url = `https://registry.npmjs.org/@opencode/cli-linux-${arch}/-/${filename}`;
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Failed to download ${url}: ${response.status}`);
-
-  const archive = join(root, `${filename}.${randomUUID()}.download`);
-  const building = `${destination}.${randomUUID()}.building`;
-  try {
-    await writeFile(archive, Buffer.from(await response.arrayBuffer()));
-    const actual = await fileSha256(archive);
-    const expected = RELEASES[arch].sha256;
-    if (actual !== expected) {
-      throw new Error(
-        `Checksum mismatch for ${filename}: expected ${expected}, received ${actual}`,
-      );
-    }
-    await mkdir(building, { recursive: true });
-    await execFileAsync("tar", ["-xzf", archive, "-C", building, "package/bin/opencode"]);
-    const binary = join(building, "package", "bin", "opencode");
-    if (!(await exists(binary)))
-      throw new Error(`${filename} did not contain package/bin/opencode`);
-    await rename(binary, join(building, "opencode"));
-    await rm(join(building, "package"), { recursive: true, force: true });
-    await chmod(join(building, "opencode"), 0o755);
-    await rm(destination, { recursive: true, force: true });
-    await rename(building, destination);
-  } finally {
-    await rm(building, { recursive: true, force: true });
-    await rm(archive, { force: true });
-  }
-}
-
-async function fileSha256(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
-}
-
-async function exists(path: string): Promise<boolean> {
-  return stat(path).then(
-    () => true,
-    () => false,
-  );
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -482,7 +372,7 @@ function numberValue(value: unknown): number | undefined {
 
 const CONFIG_WRITER_MJS = `import { writeFile } from "node:fs/promises";
 
-${renderOpenCodeConfig.toString()}
+${renderOpenCodeConfig}
 
 const [destination] = process.argv.slice(2);
 if (!destination) throw new Error("usage: config-writer.mjs <destination>");
@@ -493,41 +383,7 @@ if (!Array.isArray(mcpServers)) throw new Error("OPENCODE_MCP_SERVERS must be a 
 await writeFile(destination, renderOpenCodeConfig(mcpServers));
 `;
 
-// --standalone gives the run a private server, so it never attaches to or starts the shared
-// per-user background service; session export reads the same data directory afterwards.
-const RUN_SH = `#!/bin/sh
-set -eu
-dir=$(cd "$(dirname "$0")" && pwd)
-: "\${OPENCODE_INSTRUCTION_PATH:?}"
-: "\${OPENCODE_LOGS_DIR:?}"
-: "\${OPENCODE_MODEL:?}"
-: "\${OPENCODE_TASK_WORKDIR:?}"
-: "\${AI_GATEWAY_API_KEY:?}"
-# The anthropic provider reaches AI Gateway too, so it authenticates with the same key.
-export ANTHROPIC_API_KEY="$AI_GATEWAY_API_KEY"
-# The catalog compiled into the pinned binary replaces the models.dev fetch.
-export OPENCODE_DISABLE_MODELS_FETCH=1
-export OPENCODE_DISABLE_AUTOUPDATE=1
-export XDG_CONFIG_HOME="$OPENCODE_LOGS_DIR/xdg-config"
-export XDG_DATA_HOME="$OPENCODE_LOGS_DIR/xdg-data"
-export XDG_STATE_HOME="$OPENCODE_LOGS_DIR/xdg-state"
-export XDG_CACHE_HOME="$OPENCODE_LOGS_DIR/xdg-cache"
-mkdir -p "$XDG_CONFIG_HOME/opencode" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
-"$dir/arch/node" "$dir/config-writer.mjs" "$XDG_CONFIG_HOME/opencode/opencode.json"
-cp "$XDG_CONFIG_HOME/opencode/opencode.json" "$OPENCODE_LOGS_DIR/opencode.json"
-model="$OPENCODE_MODEL"
-if [ -n "\${OPENCODE_REASONING:-}" ]; then model="$model#$OPENCODE_REASONING"; fi
-# The instruction goes on stdin, the only verbatim path: run joins its message arguments with
-# each one containing a space wrapped in quotes (inner quotes escaped), and also re-appends
-# everything after --, so an argument message reached the model quoted and twice.
-set +e
-"$dir/arch/node" "$dir/supervise.mjs" "$OPENCODE_LOGS_DIR/agent-timeout.json" "$dir/arch/opencode" run --standalone --format json --auto --thinking -m "$model" <"$OPENCODE_INSTRUCTION_PATH" >"$OPENCODE_LOGS_DIR/events.ndjson" 2>&1
-code=$?
-set -e
-cat "$OPENCODE_LOGS_DIR/events.ndjson"
-"$dir/arch/node" "$dir/result.mjs" "$dir/arch/opencode" "$OPENCODE_LOGS_DIR" "$OPENCODE_TASK_WORKDIR/answer.json" "$code"
-exit "$code"
-`;
+const RUN_SH = script("opencode-run.sh");
 
 const RESULT_MJS = `import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";

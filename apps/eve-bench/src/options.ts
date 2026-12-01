@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { datasetTaskNames, readCohort, readDatasetLock, type DatasetLock } from "./core/dataset.ts";
 import type { Harness, ReasoningLevel } from "./core/harness.ts";
-import { isHarnessName } from "./core/harness-names.ts";
+import { isHarnessName, type HarnessName } from "./core/harness-names.ts";
 import { isAllowedEveCanaryUrl } from "./core/subject-eve.ts";
 import type { Task } from "./core/task.ts";
 import { createClaudeCodeHarness } from "./harnesses/claude-code.ts";
@@ -127,7 +127,7 @@ async function lockEntries(
   );
 }
 
-function isMissing(error: unknown): boolean {
+export function isMissing(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
@@ -142,23 +142,41 @@ export interface HarnessSelection {
   readonly reasoning: ReasoningLevel;
 }
 
-export function selectHarness(
-  name: string,
-  { eve, agentDir, reasoning }: HarnessSelection,
-): Harness {
-  if (!isHarnessName(name)) throw new Error(`unknown harness: ${name}`);
-  if (name === "oracle") return createOracleHarness();
-  if (name === "eve") {
+interface HarnessSpec {
+  readonly create: (selection: HarnessSelection) => Harness;
+  readonly credentials: readonly string[];
+  readonly modelConvention: string;
+}
+
+const gateway = (
+  create: HarnessSpec["create"],
+  modelConvention = "AI Gateway provider/model, for example openai/... or anthropic/...",
+): HarnessSpec => ({ create, credentials: ["AI_GATEWAY_API_KEY"], modelConvention });
+
+/** How each supported harness is constructed, which credentials it needs, and how it names models. */
+export const HARNESS_SPECS: Readonly<Record<HarnessName, HarnessSpec>> = {
+  eve: gateway(({ eve, agentDir, reasoning }) => {
     if (!agentDir) throw new Error("eve requires --agent pointing to an eve agent directory");
     return createEveHarness({ agentDir: resolve(agentDir), eve: parseEveSource(eve), reasoning });
-  }
-  if (name === "codex") return createCodexHarness({ reasoning });
-  if (name === "claude-code") return createClaudeCodeHarness({});
-  if (name === "opencode") return createOpenCodeHarness({ reasoning });
-  if (name === "pi") return createCliHarness("pi", { version: "1.7.0", reasoning });
-  if (name === "hermes") return createHermesHarness();
-  if (name === "fx") return createFxHarness({ reasoning });
-  throw new Error(`unknown harness: ${name}`);
+  }),
+  oracle: { create: () => createOracleHarness(), credentials: [], modelConvention: "none" },
+  codex: gateway(({ reasoning }) => createCodexHarness({ reasoning })),
+  "claude-code": gateway(
+    () => createClaudeCodeHarness({}),
+    "AI Gateway provider/model, for example anthropic/... or openai/...",
+  ),
+  opencode: gateway(({ reasoning }) => createOpenCodeHarness({ reasoning })),
+  pi: gateway(
+    ({ reasoning }) => createCliHarness("pi", { version: "1.7.0", reasoning }),
+    "AI Gateway provider/model; pinned pi 1.7.0 with high reasoning",
+  ),
+  hermes: gateway(() => createHermesHarness()),
+  fx: gateway(({ reasoning }) => createFxHarness({ reasoning })),
+};
+
+export function selectHarness(name: string, selection: HarnessSelection): Harness {
+  if (!isHarnessName(name)) throw new Error(`unknown harness: ${name}`);
+  return HARNESS_SPECS[name].create(selection);
 }
 
 function parseEveSource(value: string): EveSource {

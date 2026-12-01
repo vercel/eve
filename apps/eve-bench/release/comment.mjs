@@ -155,18 +155,36 @@ export function investigateCommand(report, entry) {
   return `${report.investigate?.command ?? "eve-bench trials logs <output-dir>"} ${flags}`;
 }
 
-/** One diagnostics bullet: name and status, optional detail lines, then the command in a fenced block. */
-export function renderDiagnosticEntry(report, entry, multiHarness) {
-  const lines = [`- ${escape(trialName(entry, multiHarness))} (${escape(entry.status)}):`];
-  for (const detail of [
+/** Render a diagnostic as a compact bullet or as a numbered entry in the full report. */
+export function renderDiagnosticEntry(report, entry, multiHarness, number) {
+  const full = number !== undefined;
+  const indent = full ? "   " : "    ";
+  const name = `${escape(trialName(entry, multiHarness))} (${escape(entry.status)})`;
+  const command = `${indent}\`\`\`${full ? "sh" : ""}\n${indent}${investigateCommand(report, entry)}\n${indent}\`\`\``;
+  return [
+    full ? `${number}. ${name}` : `- ${name}:`,
+    ...diagnosticDetails(entry).map((detail) => indent + detail),
+    command,
+  ].join(full ? "\n\n" : "\n");
+}
+
+function diagnosticDetails(entry) {
+  return [
     entry.error && `Error: ${entry.error}`,
     entry.note,
     !entry.files?.length && entry.directory && "No logs captured.",
-  ].filter(Boolean)) {
-    lines.push(`    ${escape(detail)}`);
-  }
-  lines.push("    ```", `    ${investigateCommand(report, entry)}`, "    ```");
-  return lines.join("\n");
+  ]
+    .filter(Boolean)
+    .map(escape);
+}
+
+export function renderOverheadSection(columns) {
+  const overhead = renderOverheadTable(columns);
+  return overhead ? `## Overhead\n\n${overhead}` : null;
+}
+
+export function datasetLabel(result) {
+  return `${result?.dataset?.name ?? "—"}@${result?.dataset?.version ?? "—"}`;
 }
 
 /** Only live harnesses can make a run incompatible; stored inputs that do not match are dropped. */
@@ -273,76 +291,70 @@ function runUrl(report) {
 export function commentMarkdown(report) {
   const harnessList = report.harnesses ?? [];
   const first = report.results?.[harnessList[0]];
-  const dataset = first?.dataset;
   const columns = comparisonColumns(report);
   const url = runUrl(report);
   const code = (value) => `\`${escape(value)}\``;
-  const lines = [
-    "# eve benchmark",
-    "",
+  const header = [
     "| Model | Dataset | Harnesses | Source |",
     "|--|--|--|--|",
-    `| ${code(modelLabel(report, first))} | ${code(`${dataset?.name ?? "—"}@${dataset?.version ?? "—"}`)} | ${(columns.length ? columns : harnessList.map((harness) => ({ label: harness }))).map((column) => code(column.label)).join(", ") || "—"} | ${url ? link("Run", url) : "—"} |`,
-  ];
-  const footer = url ? ["", `<sub>More details on the ${link("workflow run", url)}</sub>`] : [];
+    `| ${code(modelLabel(report, first))} | ${code(datasetLabel(first))} | ${(columns.length ? columns.map(({ label }) => label) : harnessList).map(code).join(", ") || "—"} | ${url ? link("Run", url) : "—"} |`,
+  ].join("\n");
+  const paragraphs = ["# eve benchmark", header];
+  const footer = url ? `<sub>More details on the ${link("workflow run", url)}</sub>` : null;
   const failure = failureSection(report);
-  if (failure) return `${[...lines, "", ...failure, ...footer].join("\n")}\n`;
+  if (failure) return finishComment([...paragraphs, failure.join("\n")], footer);
   const status = statusLine(report);
-  if (status) lines.push("", status);
+  if (status) paragraphs.push(status);
   if (comparable(report, columns)) {
     const tables = renderDimensionTables(columns);
-    // The caller names the contenders; the job summary (report.md) still lists every row.
     const selection = contenderSelection(columns, report.manifest?.contenders);
-    lines.push("", "# Results");
+    paragraphs.push("# Results");
     for (const ranking of rankDimensions(columns)) {
-      lines.push("", `## ${ranking.title}`, "", renderRankingTable(ranking, selection));
+      paragraphs.push(`## ${ranking.title}`, renderRankingTable(ranking, selection));
       const baselines = renderBaselineTable(ranking, selection);
-      if (baselines) lines.push("", baselines);
-      lines.push(
-        "",
+      if (baselines) paragraphs.push(baselines);
+      paragraphs.push(
         "<details><summary>All harnesses and tasks</summary>",
-        "",
         tables[ranking.dimension],
-        "",
         "</details>",
       );
     }
-    // Every column, even with contenders: overhead has no winner, and the point is the cross-harness view.
-    const overhead = renderOverheadTable(columns);
-    if (overhead) lines.push("", "## Overhead", "", overhead);
+    const overhead = renderOverheadSection(columns);
+    if (overhead) paragraphs.push(overhead);
   }
   const compared = renderComparedInputs(report);
-  if (compared.length) lines.push("", ...compared);
+  if (compared.length) paragraphs.push(compared.join("\n"));
   const diagnostics = diagnosticEntries(report.diagnostics ?? [], columns);
   if (diagnostics.length) {
     const noun = diagnostics.length === 1 ? "trial" : "trials";
-    lines.push(
-      "",
+    paragraphs.push(
       "## Diagnostics",
-      "",
       `<details><summary>${diagnostics.length} ${noun} to inspect</summary>`,
-      "",
     );
-    const closing = ["", "</details>"];
-    const budget =
+    // Reserve the blank line before the diagnostic list, closing tag, footer, and publication margin.
+    let remaining =
       MAX_COMMENT_CHARS -
-      lines.join("\n").length -
-      closing.join("\n").length -
-      footer.join("\n").length -
+      paragraphs.join("\n\n").length -
+      1 -
+      "\n</details>".length -
+      (footer ? footer.length + 1 : 0) -
       200;
-    let used = 0;
-    const rendered = [];
+    const blocks = [];
     for (const [index, entry] of diagnostics.entries()) {
       const block = renderDiagnosticEntry(report, entry, harnessList.length > 1);
-      if (used + block.length + 1 > budget) {
-        rendered.push(`- … ${diagnostics.length - index} more in the workflow run`);
+      remaining -= block.length + 1;
+      if (remaining < 0) {
+        blocks.push(`- … ${diagnostics.length - index} more in the workflow run`);
         break;
       }
-      rendered.push(block);
-      used += block.length + 1;
+      blocks.push(block);
     }
-    lines.push(...rendered, ...closing);
+    paragraphs.push(blocks.join("\n"), "</details>");
   }
-  lines.push(...footer);
-  return `${lines.join("\n")}\n`;
+  return finishComment(paragraphs, footer);
+}
+
+function finishComment(paragraphs, footer) {
+  if (footer) paragraphs.push(footer);
+  return `${paragraphs.join("\n\n")}\n`;
 }

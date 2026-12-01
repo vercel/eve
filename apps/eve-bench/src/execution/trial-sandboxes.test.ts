@@ -342,7 +342,7 @@ test("the template hands prepare-harness exactly the keyed request, and rejects 
     JSON.parse(JSON.stringify(harnessPreparationRequest(remoteWorkerRequest(parent, sourceUrl)))),
   );
   const keptKey = built.templates[0]!.input.tags["eve-bench-template-key"];
-  assert.equal(keptKey, built.backend.templateKeyFor(parent));
+  assert.equal(keptKey, keyFor(parent));
 
   const reused = fixture(t, {
     backend: { template: { snapshotId: "snap_kept" }, lookupTemplate: keptTemplate(keptKey) },
@@ -356,7 +356,7 @@ test("the template hands prepare-harness exactly the keyed request, and rejects 
   assert.match(
     (await reused.backend.status(lower.job))?.error ?? "",
     new RegExp(
-      `^Template snap_kept was built for a different configuration \\(recorded key ${keptKey}, this run needs ${reused.backend.templateKeyFor(lower)}\\)\\. The key covers .*reasoning`,
+      `^Template snap_kept was built for a different configuration \\(recorded key ${keptKey}, this run needs ${keyFor(lower)}\\)\\. The key covers .*reasoning`,
       "u",
     ),
   );

@@ -1,17 +1,20 @@
-import { escapeReportText, renderReportTable } from "./report.ts";
 import {
   BOOTSTRAP_RESAMPLES,
+  finite,
+  nonnegative,
   summarizeComparison,
   type ComparisonMetric,
   type ComparisonSummary,
   type TaskCell,
 } from "./comparison-statistics.ts";
-import type { JobResult } from "./result.ts";
-import { modelVersionKey } from "./model-version.ts";
-import { contenderModels, describeEve, describeModels, modelIssues } from "./recorded-models.ts";
 import { HARNESSES } from "./harness-names.ts";
 import { isMeasured } from "./measurement.ts";
+import { modelVersionKey } from "./model-version.ts";
+import { contenderModels, describeEve, describeModels, modelIssues } from "./recorded-models.ts";
+import { escapeReportText, MISSING, renderReportTable } from "./report.ts";
+import { EXECUTION_CONTROLS } from "./result-pool.ts";
 import { MAX_REFERENCE_HARNESSES } from "./result-store.ts";
+import type { JobResult } from "./result.ts";
 
 export interface HarnessComparison {
   readonly results: readonly JobResult[];
@@ -25,7 +28,6 @@ export interface HarnessComparison {
 
 export type HarnessComparisonFormat = "console" | "markdown" | "json";
 
-const executionControls = ["attempts", "nativeBuild", "topology", "snapshot", "vcpus"] as const;
 const datasetControls = ["name", "version", "commit"] as const;
 
 /**
@@ -34,6 +36,20 @@ const datasetControls = ["name", "version", "commit"] as const;
  */
 export const MAX_COMPARED_JOBS = HARNESSES.length + MAX_REFERENCE_HARNESSES;
 
+const boolean = (value: unknown) => typeof value === "boolean";
+const executionFields = [
+  ["attempts", positiveInteger],
+  ["concurrency", positiveInteger],
+  ["nativeBuild", boolean],
+  ["topology", text],
+  ["snapshot", boolean],
+  ["vcpus", positiveInteger],
+] as const;
+
+/**
+ * Checks that results can be compared: identities, dataset, model release, execution controls,
+ * verifiers, and task/attempt coverage match the first result, and every trial is a measured outcome.
+ */
 export function compareHarnesses(results: readonly JobResult[]): HarnessComparison {
   const issues: string[] = [];
   const gaps: string[] = [];
@@ -42,140 +58,121 @@ export function compareHarnesses(results: readonly JobResult[]): HarnessComparis
       `Comparison requires 2..${MAX_COMPARED_JOBS} jobs with distinct harness identities.`,
     );
   const contenders = new Set<string>();
-  const base = results[0];
+  const base = results[0]!;
   for (const result of results) {
-    const issue = (message: string) => {
-      issues.push(`${result.job} (${result.harness}): ${message}`);
+    const prefix = `${result.job} (${result.harness}): `;
+    const issue = (failed: unknown, message: string) => {
+      if (failed) issues.push(`${prefix}${message}`);
     };
-    const gap = (message: string) => {
-      gaps.push(`${result.job} (${result.harness}): ${message}`);
-    };
-    if (!text(result.job)) issue("missing job identity.");
-    if (!text(result.harness)) issue("missing harness identity.");
-    if (!text(result.model)) issue("missing model identity.");
+    const mismatch = (label: string, key: (result: JobResult) => unknown) =>
+      issue(key(result) !== key(base), `${label} mismatch with ${base.job}.`);
+    issue(!text(result.job), "missing job identity.");
+    issue(!text(result.harness), "missing harness identity.");
+    issue(!text(result.model), "missing model identity.");
     const contender = contenderIdentity(result);
-    if (contenders.has(contender))
-      issue("duplicate harness identity (harness, agent source, and harness settings).");
+    issue(
+      contenders.has(contender),
+      "duplicate harness identity (harness, agent source, and harness settings).",
+    );
     contenders.add(contender);
     for (const key of datasetControls) {
-      if (!text(result.dataset?.[key])) issue(`missing dataset.${key}.`);
-      if (base && result.dataset?.[key] !== base.dataset?.[key])
-        issue(`dataset.${key} mismatch with ${base.job}.`);
+      issue(!text(result.dataset?.[key]), `missing dataset.${key}.`);
+      mismatch(`dataset.${key}`, (job) => job.dataset?.[key]);
     }
-    if (base && result.model !== base.model) issue(`model mismatch with ${base.job}.`);
-    if (
-      base &&
-      modelVersionKey(result.provenance?.modelVersion) !==
-        modelVersionKey(base.provenance?.modelVersion)
-    )
-      issue(`model version mismatch with ${base.job}.`);
+    mismatch("model", (job) => job.model);
+    mismatch("model version", (job) => modelVersionKey(job.provenance?.modelVersion));
 
     const provenance = result.provenance;
-    if (!provenance) issue("missing provenance.");
-    // Peers are different harnesses, so only shared controls gate the comparison. Source, runner,
-    // and run references are optional here (the store requires them when publishing); when
-    // present they must be well-formed because the rendering links to them.
+    issue(!provenance, "missing provenance.");
     for (const key of ["runner", "source"] as const) {
       const reference = provenance?.[key];
-      if (reference && (!text(reference.repository) || !text(reference.revision)))
-        issue(`invalid ${key} repository/revision provenance.`);
+      issue(
+        reference && (!text(reference.repository) || !text(reference.revision)),
+        `invalid ${key} repository/revision provenance.`,
+      );
     }
-    if (provenance?.source && !text(provenance.source.path))
-      issue("invalid source path provenance.");
+    issue(provenance?.source && !text(provenance.source.path), "invalid source path provenance.");
     const run = provenance?.run;
-    if (
+    issue(
       run &&
-      (!text(run.repository) || !text(run.id) || !positiveInteger(run.attempt) || !runUrl(run.url))
-    ) {
-      issue("invalid run provenance (repository, id, attempt, HTTP(S) URL required).");
-    }
-    if (!record(provenance?.harness) || Object.keys(provenance.harness).length === 0) {
-      issue("missing harness bundle provenance.");
-    }
+        (!text(run.repository) ||
+          !text(run.id) ||
+          !positiveInteger(run.attempt) ||
+          !runUrl(run.url)),
+      "invalid run provenance (repository, id, attempt, HTTP(S) URL required).",
+    );
+    issue(
+      !record(provenance?.harness) || Object.keys(provenance.harness).length === 0,
+      "missing harness bundle provenance.",
+    );
     const subjectEve = provenance?.subjectEve;
-    if (
+    issue(
       subjectEve !== undefined &&
-      (!record(subjectEve) ||
-        !text(subjectEve.spec) ||
-        (subjectEve.sha256 !== undefined && !text(subjectEve.sha256)))
-    ) {
-      issue("invalid subjectEve provenance.");
-    }
-    if (base && subjectEveIdentity(result) !== subjectEveIdentity(base)) {
-      issue(`subjectEve mismatch with ${base.job}.`);
-    }
+        (!record(subjectEve) ||
+          !text(subjectEve.spec) ||
+          (subjectEve.sha256 !== undefined && !text(subjectEve.sha256))),
+      "invalid subjectEve provenance.",
+    );
+    mismatch("subjectEve", subjectEveIdentity);
     const execution = provenance?.execution;
-    if (!positiveInteger(execution?.attempts)) issue("missing or invalid execution.attempts.");
-    if (!positiveInteger(execution?.concurrency))
-      issue("missing or invalid execution.concurrency.");
-    if (typeof execution?.nativeBuild !== "boolean")
-      issue("missing or invalid execution.nativeBuild.");
-    if (!text(execution?.topology)) issue("missing or invalid execution.topology.");
-    if (typeof execution?.snapshot !== "boolean") issue("missing or invalid execution.snapshot.");
-    if (!positiveInteger(execution?.vcpus)) issue("missing or invalid execution.vcpus.");
-    for (const key of executionControls) {
-      if (base && execution?.[key] !== base.provenance?.execution?.[key])
-        issue(`execution.${key} mismatch with ${base.job}.`);
-    }
+    for (const [key, valid] of executionFields)
+      issue(!valid(execution?.[key]), `missing or invalid execution.${key}.`);
+    for (const key of EXECUTION_CONTROLS)
+      mismatch(`execution.${key}`, (job) => job.provenance?.execution?.[key]);
 
     const verifiers = record(provenance?.verifiers) ? provenance.verifiers : {};
     const tasks = Object.keys(verifiers).sort();
-    if (tasks.length === 0 || tasks.some((task) => !text(task) || !text(verifiers[task]))) {
-      issue("missing or invalid verifier hashes.");
-    }
-    if (base && verifierIdentity(result) !== verifierIdentity(base))
-      issue(`verifier hashes/task coverage mismatch with ${base.job}.`);
+    issue(
+      tasks.length === 0 || tasks.some((task) => !text(task) || !text(verifiers[task])),
+      "missing or invalid verifier hashes.",
+    );
+    mismatch("verifier hashes/task coverage", verifierIdentity);
+    issue(result.trials.length === 0, "empty trials; task/attempt coverage is incomplete.");
     const attemptsByTask = new Map<string, Set<number>>();
-    if (result.trials.length === 0) issue("empty trials; task/attempt coverage is incomplete.");
     for (const trial of result.trials) {
-      const label = `${trial.task} attempt ${trial.attempt}`;
-      if (!text(trial.task) || !Object.hasOwn(verifiers, trial.task))
-        issue(`${label}: missing task verifier provenance.`);
-      if (trial.harness !== result.harness)
-        issue(`${label}: trial harness identity mismatch with job.`);
-      if (trial.model !== result.model) issue(`${label}: trial model identity mismatch with job.`);
-      if (!positiveInteger(trial.attempt) || (execution && trial.attempt > execution.attempts))
-        issue(`${label}: invalid attempt identity.`);
+      const label = `${trial.task} attempt ${trial.attempt}: `;
+      issue(
+        !text(trial.task) || !Object.hasOwn(verifiers, trial.task),
+        `${label}missing task verifier provenance.`,
+      );
+      issue(trial.harness !== result.harness, `${label}trial harness identity mismatch with job.`);
+      issue(trial.model !== result.model, `${label}trial model identity mismatch with job.`);
+      issue(
+        !positiveInteger(trial.attempt) || (execution && trial.attempt > execution.attempts),
+        `${label}invalid attempt identity.`,
+      );
       const attempts = attemptsByTask.get(trial.task) ?? new Set<number>();
-      if (attempts.has(trial.attempt)) issue(`${label}: duplicate task/attempt.`);
-      attempts.add(trial.attempt);
-      attemptsByTask.set(trial.task, attempts);
-      if (!isMeasured(trial)) {
-        if (trial.agent?.status === "skipped")
-          gap(`${label}: agent skipped; not a valid measured outcome.`);
-        if (typeof trial.reward !== "number" || !Number.isFinite(trial.reward))
-          gap(`${label}: incomplete or invalid reward.`);
-        else if (trial.agent?.status === "failed")
-          gap(`${label}: agent failed before any model call; not a valid measured outcome.`);
-      }
+      issue(attempts.has(trial.attempt), `${label}duplicate task/attempt.`);
+      attemptsByTask.set(trial.task, attempts.add(trial.attempt));
+      if (isMeasured(trial)) continue;
+      const gap = (message: string) => gaps.push(`${prefix}${label}${message}`);
+      if (trial.agent?.status === "skipped") gap("agent skipped; not a valid measured outcome.");
+      if (!finite(trial.reward)) gap("incomplete or invalid reward.");
+      else if (trial.agent?.status === "failed")
+        gap("agent failed before any model call; not a valid measured outcome.");
     }
-    for (const task of tasks) {
-      if (attemptsByTask.get(task)?.size !== execution?.attempts)
-        issue(`${task}: incomplete task/attempt coverage.`);
-    }
-    if (base && trialCoverage(result) !== trialCoverage(base))
-      issue(`task/attempt coverage mismatch with ${base.job}.`);
+    for (const task of tasks)
+      issue(
+        attemptsByTask.get(task)?.size !== execution?.attempts,
+        `${task}: incomplete task/attempt coverage.`,
+      );
+    mismatch("task/attempt coverage", trialCoverage);
   }
-  // eve contenders are scored by the same runner; the turn-boundary rules they
-  // record must agree, or one side counted a delegated turn as answered earlier than the other.
-  const protocolBase = results.find(
-    (result) => result.provenance?.harnessSettings?.runnerProtocol !== undefined,
-  );
+  const protocol = (result: JobResult) => result.provenance?.harnessSettings?.runnerProtocol;
+  const protocolBase = results.find((result) => protocol(result) !== undefined);
   for (const result of results) {
-    const protocol = result.provenance?.harnessSettings?.runnerProtocol;
     if (
       protocolBase &&
-      protocol !== undefined &&
-      protocol !== protocolBase.provenance?.harnessSettings?.runnerProtocol
+      protocol(result) !== undefined &&
+      protocol(result) !== protocol(protocolBase)
     )
       issues.push(
         `${result.job} (${result.harness}): harnessSettings.runnerProtocol mismatch with ${protocolBase.job}.`,
       );
   }
-  // A shared `none` label says nothing about what ran; the recorded step models are the control.
   for (const { job, message } of modelIssues(results)) {
     const result = results.find((candidate) => candidate.job === job);
-    issues.push(`${job} (${result?.harness ?? "—"}): ${message}`);
+    issues.push(`${job} (${result?.harness ?? MISSING}): ${message}`);
   }
   return {
     results,
@@ -190,9 +187,7 @@ export function renderHarnessComparison(
   format: HarnessComparisonFormat,
   labels?: readonly string[],
 ): string {
-  // A saved compatibility flag is not evidence; retain the canonical jobs and recheck them.
   const checked = compareHarnesses(comparison.results);
-  // The offline comparison stays strict: an unmeasured trial must never read as a measured zero.
   const usable = checked.compatible && checked.complete;
   const names = checked.results.map(
     (result, index) => labels?.[index] ?? result.contender ?? result.harness,
@@ -222,16 +217,16 @@ export function renderHarnessComparison(
     ...new Set(
       checked.results.map(
         (result) =>
-          `${result.dataset?.name ?? "—"}@${result.dataset?.version ?? "—"} (commit ${result.dataset?.commit ?? "—"})`,
+          `${result.dataset?.name ?? MISSING}@${result.dataset?.version ?? MISSING} (commit ${result.dataset?.commit ?? MISSING})`,
       ),
     ),
   ];
   const authored = models.length === 1 && models[0] === "none";
   lines.push(
     escape(
-      `Model: ${authored ? "none requested; each agent ran its authored models (see Contenders)" : models.join(" | ") || "—"}`,
+      `Model: ${authored ? "none requested; each agent ran its authored models (see Contenders)" : models.join(" | ") || MISSING}`,
     ),
-    escape(`Dataset: ${datasets.join(" | ") || "—"}`),
+    escape(`Dataset: ${datasets.join(" | ") || MISSING}`),
     "",
   );
   const contenders = renderReportTable(
@@ -242,7 +237,7 @@ export function renderHarnessComparison(
         names[index]!,
         describeModels(contenderModels(result)),
         describeEve(result),
-        source ? `${source.path}@${source.revision.slice(0, 12)}` : "—",
+        source ? `${source.path}@${source.revision.slice(0, 12)}` : MISSING,
       ];
     }),
     format,
@@ -253,7 +248,7 @@ export function renderHarnessComparison(
     const runner = result.provenance?.runner;
     const run = result.provenance?.run;
     return `- ${escape(
-      `${(labels?.[index] ?? result.contender) ? `Contender: ${names[index]} | ` : ""}Harness: ${result.harness} | Job: ${result.job} | Source: ${source?.repository ?? "—"}@${source?.revision ?? "—"}:${source?.path ?? "—"} | Runner: ${runner?.repository ?? "—"}@${runner?.revision ?? "—"} | Run: ${run?.url ?? "—"} (${run?.repository ?? "—"} #${run?.id ?? "—"}, attempt ${run?.attempt ?? "—"})`,
+      `${(labels?.[index] ?? result.contender) ? `Contender: ${names[index]} | ` : ""}Harness: ${result.harness} | Job: ${result.job} | Source: ${source?.repository ?? MISSING}@${source?.revision ?? MISSING}:${source?.path ?? MISSING} | Runner: ${runner?.repository ?? MISSING}@${runner?.revision ?? MISSING} | Run: ${run?.url ?? MISSING} (${run?.repository ?? MISSING} #${run?.id ?? MISSING}, attempt ${run?.attempt ?? MISSING})`,
     )}`;
   });
   if (!usable) {
@@ -270,7 +265,6 @@ export function renderHarnessComparison(
       );
     return `${lines.join("\n")}\n`;
   }
-  // Details stay one click away in Markdown; a terminal has no disclosure widget, so it prints them.
   const collapsible = (title: string, body: readonly string[]) =>
     format === "markdown"
       ? ["<details>", `<summary>${escape(title)}</summary>`, "", ...body, "", "</details>", ""]
@@ -313,7 +307,7 @@ function renderMetricTables(
     "baseline",
     ...contenders.slice(1).map((contender) => {
       const effect = effects.find((row) => row.contender === contender && row.metric === metric);
-      if (!effect?.effect) return "—";
+      if (!effect?.effect) return MISSING;
       const show = metric === "resolveRate" ? points : ratio;
       const bound = (value: number) =>
         metric === "resolveRate" ? (100 * value).toFixed(1).replace("-", "−") : value.toFixed(2);
@@ -341,7 +335,6 @@ function renderMetricTables(
     ...(note ? [escape(note), ""] : []),
   ];
   const shared = tasks.filter((row) => row.spread !== "mixed");
-  // A share of total cost needs every contender's cost; an unknown cost is not a zero.
   const costKnown = scores.every((row) => row.costUsd !== null);
   const sharedCost = costKnown
     ? shared.reduce(
@@ -392,7 +385,7 @@ function renderMetricTables(
       ["Total", ...scores.map((row) => tokens(row.inputTokens))],
       [
         "Cached",
-        ...scores.map((row) => (row.cachedShare === null ? "—" : percent(row.cachedShare))),
+        ...scores.map((row) => (row.cachedShare === null ? MISSING : percent(row.cachedShare))),
       ],
       versus("inputTokens"),
     ]),
@@ -415,8 +408,7 @@ function renderTrials(
   const trials = [...result.trials].sort((a, b) =>
     a.task === b.task ? a.attempt - b.attempt : a.task < b.task ? -1 : 1,
   );
-  const measured = (value: number | undefined) =>
-    typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  const measured = (value: number | undefined) => (nonnegative(value) ? value : null);
   const run = result.provenance?.run?.url;
   return [
     ...(run ? [escape(`Run: ${run}`), ""] : []),
@@ -458,19 +450,19 @@ function renderTrials(
 }
 
 function usd(value: number | null): string {
-  if (value === null) return "—";
+  if (value === null) return MISSING;
   return value < 0.1 && value > 0 ? `$${value.toFixed(3)}` : `$${value.toFixed(2)}`;
 }
 
 function tokens(value: number | null): string {
-  if (value === null) return "—";
+  if (value === null) return MISSING;
   if (value >= 1e6) return `${(value / 1e6).toFixed(value >= 1e7 ? 1 : 2)}M`;
   if (value >= 1e3) return `${(value / 1e3).toFixed(value >= 1e5 ? 0 : 1)}k`;
   return formatCount(value);
 }
 
 function seconds(value: number | null): string {
-  if (value === null) return "—";
+  if (value === null) return MISSING;
   return `${(value / 1000).toFixed(value >= 100_000 ? 0 : 1)}s`;
 }
 
@@ -488,7 +480,7 @@ function ratio(value: number): string {
 }
 
 function pValue(value: number | null): string {
-  if (value === null) return "—";
+  if (value === null) return MISSING;
   return value < 0.001 ? "<0.001" : value.toFixed(3);
 }
 

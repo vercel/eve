@@ -4,7 +4,8 @@
  * may rewrite docs but not grow them. This check compares a branch with its
  * base: when the branch changes `packages/` and adds no `minor` or `major`
  * changeset, the lines it adds to `docs/` Markdown and to JSDoc in `packages/`
- * may not exceed the lines it deletes there.
+ * may not exceed the lines it deletes there. Code changes are detected by
+ * comparing tokens, so a comment-only edit is not a code change.
  *
  *   node scripts/check-docs-budget.mjs            working tree vs merge base with main
  *   node scripts/check-docs-budget.mjs --staged   index vs merge base (pre-commit hook)
@@ -12,36 +13,50 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { collectComments } from "./comment-policy.mjs";
+import { loadTypeScript, repoRoot } from "./lib/maintenance.mjs";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
 const MAIN_REPOSITORY = "https://github.com/vercel/eve.git";
 const SOURCE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const DOCS_RE = /^docs\/.*\.mdx?$/;
 const CHANGESET_RE = /^\.changeset\/(?!README\.md$)[^/]+\.md$/;
+const ts = loadTypeScript();
 
-const require = createRequire(import.meta.url);
-const ts = createRequire(require.resolve("@microsoft/api-extractor/package.json"))("typescript");
+const git = (args) =>
+  execFileSync("git", args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+const readOrUndefined = (read) => {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+};
+const gitOrUndefined = (args) => readOrUndefined(() => git(args));
+const hasRef = (ref) =>
+  gitOrUndefined(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) !== undefined;
+const hasMergeBase = (ref) => gitOrUndefined(["merge-base", "HEAD", ref]) !== undefined;
+const countLines = (text) =>
+  text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 
-/** @param {string} path */
-function scriptKind(path) {
-  if (path.endsWith(".tsx")) return ts.ScriptKind.TSX;
-  if (path.endsWith(".jsx")) return ts.ScriptKind.JSX;
-  if (/\.[cm]?js$/.test(path)) return ts.ScriptKind.JS;
-  return ts.ScriptKind.TS;
+function parseSource(path, text) {
+  if (text === undefined) return undefined;
+  const kind = path.endsWith(".tsx")
+    ? ts.ScriptKind.TSX
+    : path.endsWith(".jsx")
+      ? ts.ScriptKind.JSX
+      : /\.[cm]?js$/.test(path)
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS;
+  return ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false, kind);
 }
 
-/**
- * The file's tokens with their exact text. Comments and whitespace are trivia,
- * not tokens, so two versions that differ only in comments have equal tokens,
- * while any change inside a string or template literal changes a token.
- *
- * @param {import("typescript").SourceFile} file
- */
 function codeTokens(file) {
   const tokens = [];
   const visit = (node) => {
@@ -61,48 +76,12 @@ function codeTokens(file) {
   return tokens.join("\0");
 }
 
-/** @param {import("typescript").SourceFile} file */
-function jsDocLines(file) {
-  return collectComments(file)
-    .filter((comment) => comment.text.startsWith("/**") && !comment.text.startsWith("/**/"))
-    .reduce((total, comment) => total + comment.text.split("\n").length, 0);
-}
-
-/** @param {string} text */
-function countLines(text) {
-  if (text === "") return 0;
-  return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
-}
-
-/** @param {string[]} args */
-function git(args) {
-  return execFileSync("git", args, {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-}
-
-/** @param {string} ref */
-function hasRef(ref) {
-  try {
-    git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** @param {string} ref */
-function hasMergeBase(ref) {
-  try {
-    git(["merge-base", "HEAD", ref]);
-    return true;
-  } catch {
-    return false;
-  }
-}
+const jsDocLines = (file) =>
+  file === undefined
+    ? 0
+    : collectComments(file)
+        .filter((comment) => comment.text.startsWith("/**") && !comment.text.startsWith("/**/"))
+        .reduce((total, comment) => total + comment.text.split("\n").length, 0);
 
 /**
  * Vercel CI checks out the pushed commit without remotes or branches, so fetch
@@ -110,7 +89,6 @@ function hasMergeBase(ref) {
  * they share a merge base.
  */
 function fetchMain() {
-  /** @param {string[]} options @param {string[]} refspecs */
   const fetch = (options, refspecs = []) =>
     git([
       "fetch",
@@ -135,21 +113,6 @@ function fetchMain() {
   );
 }
 
-function defaultBase() {
-  const target = ["origin/main", "main"].find(hasRef) ?? fetchMain();
-  return git(["merge-base", "HEAD", target]).trim();
-}
-
-/**
- * @param {{ base: string; head?: string; staged?: boolean }} range
- */
-function rangeArgs({ base, head, staged }) {
-  if (head !== undefined) return [base, head];
-  if (staged) return ["--cached", base];
-  return [base];
-}
-
-/** @param {string} text */
 function changesetBumps(text) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   if (match === null) return [];
@@ -158,122 +121,70 @@ function changesetBumps(text) {
   );
 }
 
-/**
- * Measures a change: which paths it touches, its docs and JSDoc line counts,
- * and whether a changeset marks it as a feature.
- *
- * @param {{ base: string; head?: string; staged?: boolean }} range
- */
-export function measureDocsGrowth(range) {
-  const args = rangeArgs(range);
+const counter = () => ({ added: 0, deleted: 0, files: new Map() });
+const record = (counts, path, added, deleted) => {
+  counts.added += added;
+  counts.deleted += deleted;
+  counts.files.set(path, added - deleted);
+};
+
+/** Returns the reasons a change breaks the docs budget, or an empty list. */
+function docsBudgetIssues({ base, head, staged }) {
+  const range = head !== undefined ? [base, head] : staged ? ["--cached", base] : [base];
   const untracked =
-    range.head === undefined && !range.staged
+    head === undefined && !staged
       ? git(["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean)
       : [];
-  const readFile = (path) => {
-    if (range.head !== undefined) return git(["show", `${range.head}:${path}`]);
-    if (range.staged) return git(["show", `:${path}`]);
-    return readFileSync(join(root, path), "utf8");
-  };
-
-  const numstat = git(["diff", "--numstat", "--no-renames", ...args])
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      const [added, deleted, path] = line.split("\t");
-      return { path, added: Number(added) || 0, deleted: Number(deleted) || 0 };
-    });
-  const paths = [...numstat.map((item) => item.path), ...untracked];
-
-  const docs = { added: 0, deleted: 0, files: new Map() };
-  for (const item of numstat) {
-    if (!DOCS_RE.test(item.path)) continue;
-    docs.added += item.added;
-    docs.deleted += item.deleted;
-    docs.files.set(item.path, item.added - item.deleted);
-  }
-
-  for (const path of untracked) {
-    if (DOCS_RE.test(path) && existsSync(join(root, path))) {
-      const lines = countLines(readFileSync(join(root, path), "utf8"));
-      docs.added += lines;
-      docs.files.set(path, lines);
-    }
-  }
-
-  const present = [
-    ...git(["diff", "--name-only", "--no-renames", "--diff-filter=AM", ...args]).split("\n"),
-    ...untracked,
-  ];
-  const bumps = present
-    .filter((path) => CHANGESET_RE.test(path))
-    .flatMap((path) => changesetBumps(readFile(path)));
-
-  const readBase = (path) => {
-    try {
-      return git(["show", `${range.base}:${path}`]);
-    } catch {
-      return undefined;
-    }
-  };
   const readTarget = (path) => {
-    try {
-      return readFile(path);
-    } catch {
-      return undefined;
-    }
+    if (head !== undefined) return git(["show", `${head}:${path}`]);
+    if (staged) return git(["show", `:${path}`]);
+    return readFileSync(join(repoRoot, path), "utf8");
   };
 
-  const jsdoc = { added: 0, deleted: 0, files: new Map() };
+  const docs = counter();
+  const changed = [];
+  for (const line of git(["diff", "--numstat", "--no-renames", ...range]).split("\n")) {
+    if (!line) continue;
+    const [added, deleted, path] = line.split("\t");
+    changed.push(path);
+    if (DOCS_RE.test(path)) record(docs, path, Number(added) || 0, Number(deleted) || 0);
+  }
+  for (const path of untracked) {
+    if (!DOCS_RE.test(path) || !existsSync(join(repoRoot, path))) continue;
+    record(docs, path, countLines(readFileSync(join(repoRoot, path), "utf8")), 0);
+  }
+
+  const bumps = [
+    ...git(["diff", "--name-only", "--no-renames", "--diff-filter=AM", ...range]).split("\n"),
+    ...untracked,
+  ]
+    .filter((path) => CHANGESET_RE.test(path))
+    .flatMap((path) => changesetBumps(readTarget(path)));
+  if (bumps.includes("minor") || bumps.includes("major")) return [];
+
+  const jsdoc = counter();
   let changesCode = false;
-  for (const path of new Set(paths)) {
+  for (const path of new Set([...changed, ...untracked])) {
     if (!path.startsWith("packages/") || /(^|\/)(README|CHANGELOG)\.md$/.test(path)) continue;
     if (!SOURCE_RE.test(path)) {
       changesCode = true;
       continue;
     }
-    const before = readBase(path);
-    const after = readTarget(path);
-    const beforeFile =
-      before === undefined
-        ? undefined
-        : ts.createSourceFile(path, before, ts.ScriptTarget.Latest, false, scriptKind(path));
-    const afterFile =
-      after === undefined
-        ? undefined
-        : ts.createSourceFile(path, after, ts.ScriptTarget.Latest, false, scriptKind(path));
-    if (
-      beforeFile === undefined ||
-      afterFile === undefined ||
-      codeTokens(beforeFile) !== codeTokens(afterFile)
-    )
-      changesCode = true;
-    const delta =
-      (afterFile ? jsDocLines(afterFile) : 0) - (beforeFile ? jsDocLines(beforeFile) : 0);
-    if (delta > 0) jsdoc.added += delta;
-    if (delta < 0) jsdoc.deleted -= delta;
-    if (delta !== 0) jsdoc.files.set(path, delta);
+    const before = parseSource(path, gitOrUndefined(["show", `${base}:${path}`]));
+    const after = parseSource(
+      path,
+      readOrUndefined(() => readTarget(path)),
+    );
+    if (!before || !after || codeTokens(before) !== codeTokens(after)) changesCode = true;
+    const delta = jsDocLines(after) - jsDocLines(before);
+    if (delta !== 0) record(jsdoc, path, Math.max(delta, 0), Math.max(-delta, 0));
   }
+  if (!changesCode) return [];
 
-  return {
-    changesCode,
-    feature: bumps.includes("minor") || bumps.includes("major"),
-    docs,
-    jsdoc,
-  };
-}
-
-/**
- * Returns the reasons a change breaks the docs budget, or an empty list.
- *
- * @param {ReturnType<typeof measureDocsGrowth>} measured
- */
-export function docsBudgetIssues(measured) {
-  if (!measured.changesCode || measured.feature) return [];
   const issues = [];
   for (const [label, counts] of [
-    ["docs/ Markdown", measured.docs],
-    ["JSDoc in packages/", measured.jsdoc],
+    ["docs/ Markdown", docs],
+    ["JSDoc in packages/", jsdoc],
   ]) {
     const growth = counts.added - counts.deleted;
     if (growth <= 0) continue;
@@ -298,42 +209,41 @@ docs may be rewritten but not grow. Do one of these:
   - If the docs were wrong or incomplete apart from this change, fix them in a separate
     docs-only branch and PR titled docs(bugfix):.`;
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const argv = process.argv.slice(2);
-  const option = (name) => {
-    const index = argv.indexOf(name);
-    if (index === -1) return undefined;
-    const value = argv[index + 1];
-    if (value === undefined || value.startsWith("--")) throw new Error(`${name} needs a value.`);
-    return value;
-  };
-  const known = new Set(["--staged", "--base", "--head"]);
-  for (const arg of argv)
-    if (arg.startsWith("--") && !known.has(arg))
-      throw new Error(
-        `Unknown option ${arg}. Usage: check-docs-budget.mjs [--staged] [--base <sha> [--head <sha>]]`,
-      );
-  const staged = argv.includes("--staged");
-  if (staged && hasRef("MERGE_HEAD")) {
-    process.stdout.write(
-      "[eve:docs-budget] skipped during a merge; CI checks the merged branch.\n",
-    );
-    process.exit(0);
-  }
-  const head = option("--head");
-  const explicitBase = option("--base");
-  if (explicitBase === undefined && staged && !["origin/main", "main"].some(hasRef)) {
-    process.stdout.write(
-      "[eve:docs-budget] skipped: no main branch to compare with; CI checks the PR.\n",
-    );
-    process.exit(0);
-  }
-  const base = explicitBase ?? defaultBase();
-  const issues = docsBudgetIssues(measureDocsGrowth({ base, head, staged }));
-  if (issues.length === 0) {
-    process.stdout.write("[eve:docs-budget] ok\n");
-  } else {
-    process.stderr.write(`[eve:docs-budget] FAIL\n\n${issues.join("\n\n")}\n\n${HELP}\n`);
-    process.exitCode = 1;
-  }
+const argv = process.argv.slice(2);
+const option = (name) => {
+  const index = argv.indexOf(name);
+  if (index === -1) return undefined;
+  const value = argv[index + 1];
+  if (value === undefined || value.startsWith("--")) throw new Error(`${name} needs a value.`);
+  return value;
+};
+const unknown = argv.find(
+  (arg) => arg.startsWith("--") && !["--staged", "--base", "--head"].includes(arg),
+);
+if (unknown !== undefined) {
+  throw new Error(
+    `Unknown option ${unknown}. Usage: check-docs-budget.mjs [--staged] [--base <sha> [--head <sha>]]`,
+  );
+}
+const staged = argv.includes("--staged");
+const mainRef = ["origin/main", "main"].find(hasRef);
+if (staged && hasRef("MERGE_HEAD")) {
+  process.stdout.write("[eve:docs-budget] skipped during a merge; CI checks the merged branch.\n");
+  process.exit(0);
+}
+const head = option("--head");
+const explicitBase = option("--base");
+if (explicitBase === undefined && staged && mainRef === undefined) {
+  process.stdout.write(
+    "[eve:docs-budget] skipped: no main branch to compare with; CI checks the PR.\n",
+  );
+  process.exit(0);
+}
+const base = explicitBase ?? git(["merge-base", "HEAD", mainRef ?? fetchMain()]).trim();
+const issues = docsBudgetIssues({ base, head, staged });
+if (issues.length === 0) {
+  process.stdout.write("[eve:docs-budget] ok\n");
+} else {
+  process.stderr.write(`[eve:docs-budget] FAIL\n\n${issues.join("\n\n")}\n\n${HELP}\n`);
+  process.exitCode = 1;
 }

@@ -1,27 +1,7 @@
-// Re-derives published benchmark runs under the current METRICS_VERSION from
-// the raw leg artifacts each run keeps, so a metric definition change applies
-// to the runs before it. Imports need none of this: a new metrics version
-// writes a new import root (see import-stress-artifacts.mjs). Benchmark runs
-// keep their ids, so their records and manifest are rewritten in place:
-//
-//   1. the run's records.jsonl and manifest.json are copied to
-//      superseded/metrics-v<old>/<run prefix>/
-//   2. its manifest is removed, so readers stop treating the run as complete
-//   3. records.jsonl is replaced, then the manifest is written last; if either
-//      write fails, the published records and manifest are put back
-//
-// A re-derivation only changes metrics: one whose records name different
-// attempts than the published run fails before anything is written. Readers
-// that cache completed runs keep the old records until they restart.
-//
-// Usage: node scripts/eval-benchmark/rederive-runs.mjs [--dry-run] [--root runs --root preview/runs]
-// Requires EVE_BENCHMARK_BLOB_READ_WRITE_TOKEN; with --dry-run, read access
-// (such as eve-evals' OIDC credentials) suffices.
-import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+// Rewrite metrics, never attempt identity. Archive the old bytes, hide the manifest,
+// replace records, then commit the manifest last. A failed rewrite restores both.
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import {
@@ -29,6 +9,9 @@ import {
   METRIC_DEFINITIONS,
   STANDARD_METRICS,
 } from "../eval-metrics/standard.mjs";
+import { isMainModule } from "../lib/cli.mjs";
+import { prettyJson } from "../lib/reports.mjs";
+import { jsonl, reportItem, sha256, tempDirectory } from "./artifacts.mjs";
 import { mapLimit, putImmutable, vercelBlobStore } from "./publish.mjs";
 import { LEG_ARTIFACT_PREFIX, buildRecords, legArtifactPath, readLegs } from "./records.mjs";
 
@@ -56,9 +39,10 @@ export async function listRuns(store, root) {
  * @returns {Promise<{ status: "incomplete" | "current" | "rederived", from?: number, records?: number }>}
  */
 export async function rederiveRun({ store, prefix, dryRun = false }) {
-  const manifestBody = await store.read(`${prefix}/manifest.json`);
+  const manifestPath = `${prefix}/manifest.json`;
+  const manifestBody = await store.read(manifestPath);
   if (manifestBody === null) return { status: "incomplete" };
-  const manifest = JSON.parse(manifestBody.toString("utf8"));
+  const manifest = JSON.parse(manifestBody);
   const from = manifest.metrics?.metrics_version;
   if (from === METRICS_VERSION) return { status: "current", from };
 
@@ -72,89 +56,68 @@ export async function rederiveRun({ store, prefix, dryRun = false }) {
     registry: manifest.registry,
     legs: manifest.legs.map(({ uploaded: _uploaded, ...leg }) => leg),
   };
-  const legsDir = mkdtempSync(join(tmpdir(), "eve-rederive-"));
-  try {
-    await downloadLegs({ store, prefix, legs: manifest.legs, legsDir });
-    const { records } = buildRecords({
-      plan,
-      legs: readLegs(plan, legsDir),
-      githubRunId: manifest.github_run_id,
-      runAttempt: manifest.run_attempt,
-    });
-    const before = published.map(attemptKey).sort();
-    const after = records.map(attemptKey).sort();
-    if (JSON.stringify(before) !== JSON.stringify(after))
-      throw new Error(
-        `${prefix}: re-derived records name different attempts than the published run (${before.length} published, ${after.length} re-derived).`,
-      );
-    if (dryRun) return { status: "rederived", from, records: records.length };
-
-    const superseded = `superseded/metrics-v${from}/${prefix}`;
-    await putImmutable(
-      store,
-      `${superseded}/${manifest.files.records.path}`,
-      publishedBody,
-      "application/x-ndjson",
-    );
-    await putImmutable(store, `${superseded}/manifest.json`, manifestBody, "application/json");
-
-    const recordsBody = Buffer.from(
-      records.map((record) => `${JSON.stringify(record)}\n`).join(""),
-    );
-    const digest = sha256(recordsBody);
-    const next = {
-      ...manifest,
-      record_count: records.length,
-      records_sha256: digest,
-      files: {
-        ...manifest.files,
-        records: { ...manifest.files.records, count: records.length, sha256: digest },
-      },
-      metrics: {
-        ...manifest.metrics,
-        metrics_version: METRICS_VERSION,
-        definitions: METRIC_DEFINITIONS,
-        records: STANDARD_METRICS,
-      },
-    };
-    await store.remove(`${prefix}/manifest.json`);
-    try {
-      await store.replace(recordsPath, recordsBody, "application/x-ndjson");
-      await store.replace(
-        `${prefix}/manifest.json`,
-        Buffer.from(`${JSON.stringify(next, null, 2)}\n`),
-        "application/json",
-      );
-    } catch (error) {
-      // Without its manifest the run is gone from readers and later re-derivations skip it.
-      await restore({ store, recordsPath, publishedBody, prefix, manifestBody, superseded, error });
-    }
-    return { status: "rederived", from, records: records.length };
-  } finally {
-    rmSync(legsDir, { recursive: true, force: true });
-  }
-}
-
-/** Put the published records and manifest back after a failed rewrite, then rethrow. */
-async function restore({
-  store,
-  recordsPath,
-  publishedBody,
-  prefix,
-  manifestBody,
-  superseded,
-  error,
-}) {
-  try {
-    await store.replace(recordsPath, publishedBody, "application/x-ndjson");
-    await store.replace(`${prefix}/manifest.json`, manifestBody, "application/json");
-  } catch {
+  using temp = tempDirectory("eve-rederive-");
+  await downloadLegs({ store, prefix, legs: manifest.legs, legsDir: temp.path });
+  const { records } = buildRecords({
+    plan,
+    legs: readLegs(plan, temp.path),
+    githubRunId: manifest.github_run_id,
+    runAttempt: manifest.run_attempt,
+  });
+  const before = published.map(attemptKey).sort();
+  const after = records.map(attemptKey).sort();
+  if (JSON.stringify(before) !== JSON.stringify(after))
     throw new Error(
-      `${prefix}: rewrite failed and the published run could not be restored; copy it back from ${superseded}/.`,
-      { cause: error },
+      `${prefix}: re-derived records name different attempts than the published run (${before.length} published, ${after.length} re-derived).`,
     );
+  const result = { status: "rederived", from, records: records.length };
+  if (dryRun) return result;
+
+  const superseded = `superseded/metrics-v${from}/${prefix}`;
+  await putImmutable(
+    store,
+    `${superseded}/${manifest.files.records.path}`,
+    publishedBody,
+    "application/x-ndjson",
+  );
+  await putImmutable(store, `${superseded}/manifest.json`, manifestBody, "application/json");
+
+  const recordsBody = Buffer.from(jsonl(records));
+  const digest = sha256(recordsBody);
+  const next = {
+    ...manifest,
+    record_count: records.length,
+    records_sha256: digest,
+    files: {
+      ...manifest.files,
+      records: { ...manifest.files.records, count: records.length, sha256: digest },
+    },
+    metrics: {
+      ...manifest.metrics,
+      metrics_version: METRICS_VERSION,
+      definitions: METRIC_DEFINITIONS,
+      records: STANDARD_METRICS,
+    },
+  };
+  const replace = async (body, manifest) => {
+    await store.replace(recordsPath, body, "application/x-ndjson");
+    await store.replace(manifestPath, manifest, "application/json");
+  };
+  await store.remove(manifestPath);
+  try {
+    await replace(recordsBody, Buffer.from(prettyJson(next)));
+  } catch (cause) {
+    try {
+      await replace(publishedBody, manifestBody);
+    } catch {
+      throw new Error(
+        `${prefix}: rewrite failed and the published run could not be restored; copy it back from ${superseded}/.`,
+        { cause },
+      );
+    }
+    throw new Error(`${prefix}: rewrite failed; restored the published run.`, { cause });
   }
-  throw new Error(`${prefix}: rewrite failed; restored the published run.`, { cause: error });
+  return result;
 }
 
 /** Download each uploaded leg's JSON artifacts into the layout records.mjs reads. */
@@ -163,17 +126,11 @@ async function downloadLegs({ store, prefix, legs, legsDir }) {
   for (const leg of legs) {
     if (!leg.uploaded) continue;
     const legPrefix = `${prefix}/${legArtifactPath(leg)}/`;
+    const dir = join(legsDir, `${LEG_ARTIFACT_PREFIX}${leg.leg_id}`);
     for (const pathname of await store.list(legPrefix)) {
       // Records read only JSON: meta, expected, eval details, world probes.
       if (!pathname.endsWith(".json")) continue;
-      files.push({
-        pathname,
-        path: join(
-          legsDir,
-          `${LEG_ARTIFACT_PREFIX}${leg.leg_id}`,
-          pathname.slice(legPrefix.length),
-        ),
-      });
+      files.push({ pathname, path: join(dir, pathname.slice(legPrefix.length)) });
     }
   }
   await mapLimit(files, DOWNLOAD_CONCURRENCY, async ({ pathname, path }) => {
@@ -207,10 +164,6 @@ function parseJsonl(text) {
     .map((line) => JSON.parse(line));
 }
 
-function sha256(body) {
-  return createHash("sha256").update(body).digest("hex");
-}
-
 /** The benchmark Blob store, with the in-place writes a re-derivation needs. */
 async function mutableBlobStore(token) {
   const { del, list, put } = await import("@vercel/blob");
@@ -242,7 +195,7 @@ async function mutableBlobStore(token) {
   };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   const { values } = parseArgs({
     options: {
       "dry-run": { type: "boolean", default: false },
@@ -258,20 +211,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const counts = { rederived: 0, current: 0, incomplete: 0, failed: 0 };
   for (const root of values.root) {
     for (const prefix of await listRuns(store, root)) {
-      try {
+      await reportItem(counts, prefix, async () => {
         const result = await rederiveRun({ store, prefix, dryRun });
-        counts[result.status] += 1;
         const detail =
           result.status === "rederived"
             ? `${dryRun ? "would re-derive" : "re-derived"} ${result.records} records from metrics v${result.from}`
             : result.status;
-        console.error(`${prefix}: ${detail}`);
-      } catch (error) {
-        counts.failed += 1;
-        console.error(
-          `${prefix}: failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+        return [result.status, detail];
+      });
     }
   }
   console.error(

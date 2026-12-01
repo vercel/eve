@@ -1,38 +1,3 @@
-// Standard per-attempt metric set derived from one eval detail artifact
-// (`.eve/evals/<ts>/evals/<id>.json`). STANDARD_METRICS below lists every
-// metric with its unit and better direction. Sessions are read as v27 facts
-// (eve 0.84.0 and later); measurements/legacy.mjs upgrades older captures.
-//
-// A model step is a model run a turn owns: a compaction's summary run is not
-// one. A call's own time runs from `call.requested` to its `call.settled`, or
-// to the `call.started` that hands it to a task; from there it is task time.
-//
-// Scope: latency, attribution, peak context, and efficiency counts read the
-// eval's root sessions (sessions the eval opened, not delegated children).
-// Reliability counts read every captured session, because a failure anywhere
-// matters.
-//
-// Cost and tokens: `cost.total_usd` and `tokens.*` (but `tokens.peak_context`)
-// are the runner's `result.derived.usage`, the same totals the eval reporters
-// see: each captured session's latest usage, including delegated work and
-// compaction summaries, less sessions another captured session opened.
-//
-// Attribution partitions root turn time with a fixed precedence, so the parts
-// add up to the turn total: human wait, then task (delegated work, including
-// time a `task_wait` call blocks on it), tool (any other call), compaction,
-// model step, and the remainder is framework time. Human wait is every
-// interaction a person was asked, until it settled (an invalid answer leaves it
-// open). A model step ends at durable-harness's `model.done` mark (its call
-// requested, or its last output), not at `model.settled`: recording a finished
-// response is framework time, as it is on /compare.
-//
-// Framework overhead (`overhead.*`, `session.*`, `durability.*`) is derived in
-// framework.mjs, except `overhead.slack_new_thread_ms`, which the Slack
-// new-thread eval measures on the server and logs (see slackNewThread below).
-// Every metric has a scope: `model` metrics trend per model;
-// `framework` metrics trend per world and model class (mock or live), and the
-// `pooled` ones are normalized per unit of work, so live legs may pool them
-// across models.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,20 +10,27 @@ import {
   selectEvents,
   unavailable,
 } from "./measurements/events.mjs";
-import { clientOverheads, durability, median, readClock, serverOverheads } from "./framework.mjs";
+import {
+  STANDARD_METRICS,
+  attribution,
+  collectSamples,
+  mapFields,
+  measured,
+  median,
+  readScalars,
+  slack,
+} from "./schema.mjs";
+import { clientOverheads, durability, readClock, serverOverheads } from "./framework.mjs";
 import { coveredLengthBetween, pairIntervals } from "./measurements/intervals.mjs";
 import { sessionMarks } from "./measurements/marks.mjs";
 import { indexSession, sessionFailures } from "./measurements/session.mjs";
 
+export { STANDARD_METRICS };
+
 /** Bump whenever a definition below changes meaning. */
 export const METRICS_VERSION = 4;
 
-/**
- * Where the framework definitions come from. The conformance data in
- * fixtures/durable-harness/ was generated from this commit. `deviations`
- * ships in every manifest, so a reader comparing with /compare sees where
- * eve's values mean something else (see framework.mjs).
- */
+/** Pinned source of the conformance fixtures; deviations ship in each manifest. */
 export const METRIC_DEFINITIONS = Object.freeze({
   repository: "vercel-labs/durable-harness",
   path: "packages/demo-ui/src/compare-glossary.ts",
@@ -74,58 +46,9 @@ export const METRIC_DEFINITIONS = Object.freeze({
   }),
 });
 
-const model = (unit, direction) => ({ unit, direction, scope: "model" });
-/** `per`: the value is the attempt's p50 over that occurrence, with `count` and `samples`. */
-const framework = (unit, direction, { per, pooled }) => ({
-  unit,
-  direction,
-  scope: "framework",
-  ...(per === undefined ? {} : { per }),
-  pooled,
-});
-
-/** Every metric in the standard set: unit, better direction, and scope. */
-export const STANDARD_METRICS = Object.freeze({
-  "latency.eval_wall_ms": model("ms", "lower"),
-  "latency.turn_ms": model("ms", "lower"),
-  "latency.ttft_ms_p50": model("ms", "lower"),
-  "attribution.model_ms": model("ms", "lower"),
-  "attribution.tool_ms": model("ms", "lower"),
-  "attribution.task_ms": model("ms", "lower"),
-  "attribution.human_wait_ms": model("ms", "neutral"),
-  "attribution.compaction_ms": model("ms", "lower"),
-  "attribution.framework_ms": framework("ms", "lower", { pooled: false }),
-  "overhead.pre_model_ms": framework("ms", "lower", { per: "turn", pooled: true }),
-  "overhead.model_start_ms": framework("ms", "lower", { per: "step", pooled: true }),
-  "overhead.tool_hop_ms": framework("ms", "lower", { per: "batch", pooled: true }),
-  "overhead.finalize_ms": framework("ms", "lower", { per: "turn", pooled: true }),
-  "overhead.agent_start_ms": framework("ms", "lower", { per: "call", pooled: true }),
-  "overhead.first_output_ms": framework("ms", "lower", { per: "turn", pooled: true }),
-  "overhead.turn_ms": framework("ms", "lower", { per: "turn", pooled: true }),
-  "overhead.tool_call_ms": framework("ms", "lower", { per: "batch", pooled: true }),
-  "overhead.slack_new_thread_ms": framework("ms", "lower", { per: "session", pooled: true }),
-  "session.not_ready_ms": framework("ms", "lower", { per: "send", pooled: true }),
-  "session.create_ms": framework("ms", "lower", { per: "session", pooled: true }),
-  "durability.workflow_steps_per_turn": framework("ratio", "lower", { pooled: true }),
-  "durability.step_input_bytes_per_turn": framework("bytes", "lower", { pooled: true }),
-  "durability.step_output_bytes_per_turn": framework("bytes", "lower", { pooled: true }),
-  "durability.workflow_steps_per_model_step": framework("ratio", "lower", { pooled: true }),
-  "cost.total_usd": model("usd", "lower"),
-  "tokens.input": model("tokens", "lower"),
-  "tokens.output": model("tokens", "lower"),
-  "tokens.cache_hit_ratio": model("ratio", "higher"),
-  "tokens.peak_context": model("tokens", "lower"),
-  "counts.steps": model("count", "lower"),
-  "counts.tool_calls": model("count", "neutral"),
-  "counts.compactions": model("count", "lower"),
-  "reliability.turn_failures": model("count", "lower"),
-  "reliability.session_failures": model("count", "lower"),
-  "reliability.truncations": model("count", "lower"),
-});
-
-const TOOL_CAPABILITIES = new Set(["tool", "control"]);
-
 /**
+ * Attribute time and work to root sessions; count failures across all captured
+ * sessions. Cost and token totals are the runner's rollup, including delegated work.
  * @param {object} evalArtifact parsed eval detail JSON
  * @param {{ world?: Map<string, { events: object[] }> }} [probes] the leg's
  *   world probe, by session id; absent when the leg exported none
@@ -136,12 +59,13 @@ const TOOL_CAPABILITIES = new Set(["tool", "control"]);
  * }}
  */
 export function deriveAttemptMetrics(evalArtifact, { world } = {}) {
-  const logged = slackNewThread(evalArtifact);
-  const derived = deriveSessionMetrics(evalArtifact, { world });
-  return { ...derived, metrics: { ...derived.metrics, ...logged } };
-}
-
-function deriveSessionMetrics(evalArtifact, { world }) {
+  const logged = slackNewThread(evalArtifact?.result?.logs);
+  const report = (metrics, failures = []) => ({
+    metrics_version: METRICS_VERSION,
+    metrics: { ...metrics, ...logged },
+    failures,
+  });
+  const everyMetric = (measurement) => report(mapFields(STANDARD_METRICS, () => measurement));
   const sessions = Array.isArray(evalArtifact?.result?.sessions)
     ? evalArtifact.result.sessions.filter((session) => typeof session?.sessionId === "string")
     : undefined;
@@ -155,187 +79,109 @@ function deriveSessionMetrics(evalArtifact, { world }) {
       ),
     );
   }
-  if (capture === undefined) return everyMetric(unavailable("missing-session-capture"));
-  if (capture.bySession.size === 0) return everyMetric(notApplicable("no-sessions"));
+  if (!capture) return everyMetric(unavailable("missing-session-capture"));
+  if (!capture.bySession.size) return everyMetric(notApplicable("no-sessions"));
 
-  const indexes = new Map(
-    [...capture.bySession].map(([sessionId, events]) => [sessionId, indexSession(events)]),
+  const all = [...capture.bySession].map(([sessionId, events]) => ({
+    sessionId,
+    events,
+    index: indexSession(events),
+  }));
+  const children = new Set(
+    all.flatMap(({ index }) => index.children.map((child) => child.sessionId)),
   );
-  const rootIds = rootSessionIds(capture, indexes);
-  if (rootIds.length === 0) return everyMetric(unavailable("missing-root-session"));
+  const roots = all.filter(
+    ({ sessionId, events }) =>
+      !children.has(sessionId) &&
+      !selectEvents(events, "session.started").some((e) => e.data?.parent !== undefined),
+  );
+  if (!roots.length) return everyMetric(unavailable("missing-root-session"));
   const clock = readClock(sessions);
-  const roots = rootIds.map((sessionId) => {
-    const events = capture.bySession.get(sessionId);
-    const index = indexes.get(sessionId);
-    const arrival =
-      clock === undefined ? undefined : (event) => clock.arrivals.get(eventKey(sessionId, event));
-    const marks = sessionMarks(events, { index, arrival });
-    return { sessionId, events, index, marks, timeline: sessionTimeline(events, index, marks) };
-  });
-
+  for (const root of roots) {
+    const { index, events, sessionId } = root;
+    const arrival = clock && ((event) => clock.arrivals.get(eventKey(sessionId, event)));
+    root.marks = sessionMarks(events, { index, arrival });
+    root.timeline = sessionTimeline(events, index, root.marks);
+  }
+  const failures = all.flatMap(({ events, index }) => sessionFailures(events, index));
   const metrics = {
     ...latencyAndAttribution(evalArtifact, roots),
     ...serverOverheads(roots, capture.bySession),
     ...clientOverheads(clock, roots),
     ...durability(roots, world),
-    ...streaming(roots),
-    ...costAndTokens(evalArtifact, roots),
-    ...efficiency(roots),
-    ...reliability(capture, indexes),
+    "latency.ttft_ms_p50": streaming(roots),
+    ...readScalars({
+      failures,
+      usage: evalArtifact?.result?.derived?.usage,
+      events: roots.flatMap((root) => root.events),
+      calls: roots.flatMap(({ index }) => [...index.calls.values()]),
+      steps: roots.flatMap(({ index }) => index.steps),
+      allSteps: all.flatMap(({ index }) => index.steps),
+    }),
   };
-  return { metrics_version: METRICS_VERSION, metrics, failures: failureCodes(capture, indexes) };
+  return report(metrics, failureCodes(failures));
 }
 
-/** The prefix the agent-workflow-stress slack-new-thread eval logs its samples under. */
-const SLACK_NEW_THREAD_LOG_PREFIX = "EVE_SLACK_NEW_THREAD_METRIC=";
-/**
- * The log's shape and the stubbed Slack's per-call latency this definition
- * holds: a log with any other value measures something else, so it is
- * unavailable rather than mixed into the series.
- */
-const SLACK_NEW_THREAD_SCHEMA_VERSION = 1;
-const SLACK_NEW_THREAD_API_LATENCY_MS = 15;
-
-/**
- * `overhead.slack_new_thread_ms`: Slack webhook arrival to the model call for
- * an `app_mention` that starts a new thread, one sample per thread. The
- * agent-workflow-stress slack-new-thread eval measures it on the server
- * (both ends on the server's clock, with a stubbed Slack that answers each
- * call after a fixed delay) and logs it, since nothing in the session stream
- * marks the webhook's arrival. Evals that log nothing are not applicable.
- *
- * It is not an instance cold start: the clock starts when the webhook
- * verifier runs, after the receiving instance has booted and read the body.
- * The value is the median, so a slow first trial (first use of the Slack path
- * in the process) drops out of it but stays in `samples`.
- */
-function slackNewThread(evalArtifact) {
-  const logs = Array.isArray(evalArtifact?.result?.logs) ? evalArtifact.result.logs : [];
-  const line = logs.findLast(
-    (log) => typeof log === "string" && log.includes(SLACK_NEW_THREAD_LOG_PREFIX),
-  );
-  const key = "overhead.slack_new_thread_ms";
-  if (line === undefined) return { [key]: notApplicable("no-slack-new-thread") };
-  let logged;
-  try {
-    logged = JSON.parse(
-      line.slice(line.indexOf(SLACK_NEW_THREAD_LOG_PREFIX) + SLACK_NEW_THREAD_LOG_PREFIX.length),
-    );
-  } catch {
-    return { [key]: unavailable("invalid-slack-new-thread-log") };
-  }
-  if (
-    logged?.schemaVersion !== SLACK_NEW_THREAD_SCHEMA_VERSION ||
-    logged?.slackApiLatencyMs !== SLACK_NEW_THREAD_API_LATENCY_MS
-  )
-    return { [key]: unavailable("unsupported-slack-new-thread-log") };
-  const samples = (Array.isArray(logged.samples) ? logged.samples : [])
-    .map((sample) => sample?.modelCallMs)
-    .filter((value) => Number.isFinite(value));
-  if (samples.length === 0) return { [key]: unavailable("no-slack-new-thread-samples") };
-  return { [key]: { status: "measured", value: median(samples), count: samples.length, samples } };
+// The Slack eval times webhook arrival to the first model call on the server,
+// using a fixed 15 ms stub. Logs of other versions or latencies cannot be pooled.
+function slackNewThread(logs) {
+  const prefix = "EVE_SLACK_NEW_THREAD_METRIC=";
+  return collectSamples(slack, (bins) => {
+    const line =
+      Array.isArray(logs) &&
+      logs.findLast((log) => typeof log === "string" && log.includes(prefix));
+    if (!line) return;
+    let logged;
+    try {
+      logged = JSON.parse(line.slice(line.indexOf(prefix) + prefix.length));
+    } catch {
+      return unavailable("invalid-slack-new-thread-log");
+    }
+    if (logged?.schemaVersion !== 1 || logged?.slackApiLatencyMs !== 15)
+      return unavailable("unsupported-slack-new-thread-log");
+    bins["overhead.slack_new_thread_ms"] = (Array.isArray(logged.samples) ? logged.samples : [])
+      .map((sample) => sample?.modelCallMs)
+      .filter(Number.isFinite);
+    if (!bins["overhead.slack_new_thread_ms"].length)
+      return unavailable("no-slack-new-thread-samples");
+  });
 }
 
-function everyMetric(measurement) {
-  return {
-    metrics_version: METRICS_VERSION,
-    metrics: Object.fromEntries(Object.keys(STANDARD_METRICS).map((key) => [key, measurement])),
-    failures: [],
-  };
-}
-
-function measured(value) {
-  return { status: "measured", value };
-}
-
-/** Sessions the eval opened itself: none of the captured sessions opened them. */
-function rootSessionIds(capture, indexes) {
-  const children = new Set(
-    [...indexes.values()].flatMap((index) => index.children.map((child) => child.sessionId)),
-  );
-  for (const [sessionId, events] of capture.bySession) {
-    if (selectEvents(events, "session.started").some((e) => e.data?.parent !== undefined))
-      children.add(sessionId);
-  }
-  return [...capture.bySession.keys()].filter((sessionId) => !children.has(sessionId));
-}
-
-/** Pair every interval family of one session, clipping nothing yet. */
 function sessionTimeline(events, index, marks) {
-  const turnStarts = selectEvents(events, "turn.started");
-  const byTurn = (e) => [e.data?.turnId];
-  // A root session with no turns has no turn time to attribute; without this,
-  // every latency and attribution part would read as a measured zero.
-  const turns =
-    turnStarts.length === 0
-      ? unavailable("missing-turn")
-      : pairIntervals(turnStarts, selectEvents(events, "turn.settled"), {
-          startKeys: byTurn,
-          endKeys: byTurn,
-          subject: "turn",
-        });
-  const terminals = new Map(
-    turns.status === "ready" ? turns.intervals.map((turn) => [turn.key, turn.end]) : [],
-  );
-  // Work a turn abandons (a cancelled turn, a step cut off by a session
-  // limit) ends with that turn.
-  const closeOpen = (start) => terminals.get(index.turnOf(start));
-
-  const byRun = (e) => [e.data?.runId];
-  const steps = endStepsAtModelDone(
-    pairIntervals(
-      index.steps.map((run) => run.started),
-      index.steps.flatMap((run) => (run.settled === undefined ? [] : [run.settled])),
-      { startKeys: byRun, endKeys: byRun, subject: "step", closeOpen },
-    ),
-    marks,
-  );
-
-  // A call's own work ends when it settles, or when it hands off to a task,
-  // whose work is delegated time (`tasks`) instead.
-  const byCall = (e) => [e.data?.callId];
+  const select = (type, data) => selectEvents(events, type, data);
+  let terminals;
+  const closeOpen = (start) => terminals?.get(index.turnOf(start));
+  const pair = (subject, field, starts, ends, repeatedStarts) => {
+    const keys = (event) => [event.data?.[field]];
+    return pairIntervals(starts, ends, {
+      subject,
+      startKeys: keys,
+      endKeys: keys,
+      repeatedStarts,
+      closeOpen,
+    });
+  };
+  const starts = select("turn.started");
+  const turns = starts.length
+    ? pair("turn", "turnId", starts, select("turn.settled"))
+    : unavailable("missing-turn");
+  terminals = new Map(turns.intervals?.map((turn) => [turn.key, turn.end]));
   const calls = [...index.calls.values()];
-  const actions = pairIntervals(
-    selectEvents(events, "call.requested"),
-    [
-      ...calls.flatMap((call) => (call.end === undefined ? [] : [call.end])),
-      ...selectEvents(events, "call.settled").filter((e) => !index.calls.has(e.data?.callId)),
-    ],
-    {
-      startKeys: byCall,
-      endKeys: byCall,
-      subject: "action",
-      repeatedStarts: "earliest",
-      closeOpen,
-    },
-  );
   const tasked = calls.filter((call) => call.taskStarted !== undefined);
-  const tasks = pairIntervals(
-    tasked.map((call) => call.taskStarted),
-    tasked.flatMap((call) => (call.settled === undefined ? [] : [call.settled])),
-    { startKeys: byCall, endKeys: byCall, subject: "task", closeOpen },
-  );
-  const byChange = (e) => [e.data?.changeId];
-  const compactions = pairIntervals(
-    selectEvents(events, "context.started", { kind: "compaction" }),
-    selectEvents(events, "context.settled", { kind: "compaction" }),
-    { startKeys: byChange, endKeys: byChange, subject: "compaction", closeOpen },
-  );
-  // A person was asked something (an approval, an answer, a sign-in, more
-  // budget) until it settled; an invalid answer leaves the question open.
-  const byInteraction = (e) => [e.data?.interactionId];
-  const human = pairIntervals(
-    selectEvents(events, "interaction.opened"),
-    selectEvents(events, "interaction.settled").filter((e) => e.data?.outcome !== "invalid"),
-    {
-      startKeys: byInteraction,
-      endKeys: byInteraction,
-      subject: "interaction",
-      repeatedStarts: "earliest",
-      closeOpen,
-    },
-  );
-  return { turns, steps, actions, tasks, compactions, human };
+  const pick = (records, key) => records.map((record) => record[key]).filter(Boolean);
+  const steps = pair("step", "runId", pick(index.steps, "started"), pick(index.steps, "settled"));
+  const orphanEnds = select("call.settled").filter((e) => !index.calls.has(e.data?.callId));
+  const ends = [...pick(calls, "end"), ...orphanEnds];
+  const context = (type) => select(`context.${type}`, { kind: "compaction" });
+  const answers = select("interaction.settled").filter((e) => e.data?.outcome !== "invalid");
+  return {
+    turns,
+    human: pair("interaction", "interactionId", select("interaction.opened"), answers, "earliest"),
+    actions: pair("action", "callId", select("call.requested"), ends, "earliest"),
+    tasks: pair("task", "callId", pick(tasked, "taskStarted"), pick(tasked, "settled")),
+    compactions: pair("compaction", "changeId", context("started"), context("settled")),
+    steps: endStepsAtModelDone(steps, marks),
+  };
 }
 
 function endStepsAtModelDone(steps, marks) {
@@ -344,66 +190,39 @@ function endStepsAtModelDone(steps, marks) {
   const done = new Map(
     [...marks.turns.values()].flatMap((turn) => turn.steps.map((step) => [step.key, step.done])),
   );
-  return {
-    status: "ready",
-    intervals: steps.intervals.map((interval) => {
-      const doneAt = done.get(interval.key)?.t;
-      return doneAt === undefined || doneAt < interval.startAt || doneAt > interval.endAt
-        ? interval
-        : { ...interval, endAt: doneAt };
-    }),
-  };
+  for (const interval of steps.intervals) {
+    const end = done.get(interval.key)?.t;
+    if (end >= interval.startAt && end <= interval.endAt) interval.endAt = end;
+  }
+  return steps;
 }
 
 function latencyAndAttribution(evalArtifact, roots) {
-  const parts = {
-    turn: [],
-    human: [],
-    tool: [],
-    task: [],
-    compaction: [],
-    model: [],
-    framework: [],
-  };
-  let failure;
+  const parts = Object.fromEntries(Object.values(attribution).map((name) => [name, 0]));
   const humanIntervals = [];
+  let turnMs = 0;
+  let failure;
   for (const { timeline } of roots) {
-    const families = ["turns", "human", "actions", "tasks", "compactions", "steps"];
-    const broken = families.map((name) => timeline[name]).find((f) => f.status !== "ready");
-    if (broken !== undefined) {
-      failure ??= broken;
-      continue;
+    // Timeline declaration order is failure priority; time precedence is distinct.
+    failure = Object.values(timeline).find((family) => family.status !== "ready");
+    if (failure) break;
+    const within = timeline.turns.intervals;
+    const total = coveredLengthBetween(within);
+    let excluding = [];
+    for (const name of ["human", "tasks", "actions", "compactions", "steps"]) {
+      const intervals = timeline[name].intervals;
+      const duration = coveredLengthBetween(intervals, { within, excluding });
+      parts[name] += duration;
+      if (name === "human") turnMs += total - duration;
+      excluding = excluding.concat(intervals);
     }
-    const T = timeline.turns.intervals;
-    const H = timeline.human.intervals;
-    const A = timeline.actions.intervals;
-    const K = timeline.tasks.intervals;
-    const C = timeline.compactions.intervals;
-    const M = timeline.steps.intervals;
-    const total = coveredLengthBetween(T);
-    const human = coveredLengthBetween(H, { within: T });
-    parts.turn.push(total - human);
-    parts.human.push(human);
-    parts.task.push(coveredLengthBetween(K, { within: T, excluding: H }));
-    parts.tool.push(coveredLengthBetween(A, { within: T, excluding: [...H, ...K] }));
-    parts.compaction.push(coveredLengthBetween(C, { within: T, excluding: [...H, ...A, ...K] }));
-    parts.model.push(coveredLengthBetween(M, { within: T, excluding: [...H, ...A, ...K, ...C] }));
-    parts.framework.push(
-      total - coveredLengthBetween([...H, ...A, ...K, ...C, ...M], { within: T }),
-    );
-    humanIntervals.push(...H);
+    parts.framework += total - coveredLengthBetween(excluding, { within });
+    humanIntervals.push(...timeline.human.intervals);
   }
-
-  const sum = (values) => (failure ? failure : measured(values.reduce((a, b) => a + b, 0)));
   return {
     "latency.eval_wall_ms": failure ?? evalWall(evalArtifact, humanIntervals),
-    "latency.turn_ms": sum(parts.turn),
-    "attribution.model_ms": sum(parts.model),
-    "attribution.tool_ms": sum(parts.tool),
-    "attribution.task_ms": sum(parts.task),
-    "attribution.human_wait_ms": sum(parts.human),
-    "attribution.compaction_ms": sum(parts.compaction),
-    "attribution.framework_ms": sum(parts.framework),
+    "latency.turn_ms": failure ?? measured(turnMs),
+    ...mapFields(attribution, (name) => failure ?? measured(parts[name])),
   };
 }
 
@@ -420,116 +239,20 @@ function evalWall(evalArtifact, humanIntervals) {
 /** Median time to first token over model steps, from their marks. */
 function streaming(roots) {
   const broken = roots.find(({ marks }) => marks.status !== "ready");
-  if (broken !== undefined) return { "latency.ttft_ms_p50": broken.marks };
-  const ttfts = [];
-  for (const { marks } of roots) {
-    for (const turn of marks.turns.values()) {
-      for (const step of turn.steps) {
-        // A step whose first token can't be placed would leave the median biased.
-        if (step.untimed) return { "latency.ttft_ms_p50": unavailable("untimed-first-token") };
-        if (step.firstToken !== undefined) ttfts.push(step.firstToken.t - step.request.t);
-      }
-    }
-  }
-  return {
-    "latency.ttft_ms_p50":
-      ttfts.length === 0 ? notApplicable("no-streamed-steps") : measured(median(ttfts)),
-  };
-}
-
-/** A run's `usage.recorded` total for one field, or undefined when it recorded none or no such amount. */
-function usageOf(run, field) {
-  if (run.usage.length === 0) return undefined;
-  let total = 0;
-  for (const record of run.usage) {
-    const value = record.data?.usage?.[field];
-    if (!isAmount(value)) return undefined;
-    total += value;
-  }
-  return total;
-}
-
-function costAndTokens(evalArtifact, roots) {
-  const steps = roots.flatMap(({ index }) =>
-    index.steps.filter((run) => run.settled?.data?.outcome === "completed"),
+  if (broken) return broken.marks;
+  const steps = roots.flatMap(({ marks }) =>
+    [...marks.turns.values()].flatMap((turn) => turn.steps),
   );
-  // Absent when a counted session reported no usage; `costUsd` is absent when
-  // one reported no cost (eve's evalUsage).
-  const usage = evalArtifact?.result?.derived?.usage;
-  const rolled = (field, reason) =>
-    isAmount(usage?.[field]) ? measured(usage[field]) : unavailable(reason);
-
-  const input = rolled("inputTokens", "missing-rolled-up-usage");
-  const cacheRead = rolled("cacheReadTokens", "missing-rolled-up-usage");
-  let cacheHitRatio;
-  if (input.status !== "measured") cacheHitRatio = input;
-  else if (cacheRead.status !== "measured") cacheHitRatio = cacheRead;
-  else if (input.value === 0) cacheHitRatio = notApplicable("no-input-tokens");
-  else cacheHitRatio = measured(cacheRead.value / input.value);
-
-  let peak;
-  if (steps.length === 0) peak = notApplicable("no-model-steps");
-  else if (steps.some((run) => usageOf(run, "inputTokens") === undefined))
-    peak = unavailable("missing-step-input-tokens");
-  else peak = measured(Math.max(...steps.map((run) => usageOf(run, "inputTokens"))));
-
-  return {
-    "cost.total_usd": rolled("costUsd", "missing-rolled-up-cost"),
-    "tokens.input": input,
-    "tokens.output": rolled("outputTokens", "missing-rolled-up-usage"),
-    "tokens.cache_hit_ratio": cacheHitRatio,
-    "tokens.peak_context": peak,
-  };
+  if (steps.some((step) => step.untimed)) return unavailable("untimed-first-token");
+  const ttfts = steps
+    .filter((step) => step.firstToken !== undefined)
+    .map((step) => step.firstToken.t - step.request.t);
+  return ttfts.length ? measured(median(ttfts)) : notApplicable("no-streamed-steps");
 }
 
-function isAmount(value) {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function efficiency(roots) {
-  const rootEvents = roots.flatMap(({ events }) => events);
-  const steps = roots.reduce((total, { index }) => total + index.steps.length, 0);
-  const toolCalls = roots.reduce(
-    (total, { index }) =>
-      total +
-      [...index.calls.values()].filter((call) => TOOL_CAPABILITIES.has(call.capability?.kind))
-        .length,
-    0,
-  );
-  const compactions = selectEvents(rootEvents, "context.settled", {
-    kind: "compaction",
-    outcome: "completed",
-  }).length;
-  return {
-    "counts.steps": measured(steps),
-    "counts.tool_calls": measured(toolCalls),
-    "counts.compactions": measured(compactions),
-  };
-}
-
-/** Every captured session's failures, since a failure anywhere matters. */
-function allFailures(capture, indexes) {
-  return [...capture.bySession].flatMap(([sessionId, events]) =>
-    sessionFailures(events, indexes.get(sessionId)),
-  );
-}
-
-function reliability(capture, indexes) {
-  const failures = allFailures(capture, indexes);
-  const count = (type) => failures.filter((failure) => failure.type === type).length;
-  const truncations = [...indexes.values()]
-    .flatMap((index) => index.steps)
-    .filter((run) => run.settled?.data?.finishReason === "length").length;
-  return {
-    "reliability.turn_failures": measured(count("turn.failed")),
-    "reliability.session_failures": measured(count("session.failed")),
-    "reliability.truncations": measured(truncations),
-  };
-}
-
-function failureCodes(capture, indexes) {
+function failureCodes(failures) {
   const counts = new Map();
-  for (const { type, error } of allFailures(capture, indexes)) {
+  for (const { type, error } of failures) {
     const key = `${type}\0${typeof error.code === "string" ? error.code : "UNKNOWN"}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }

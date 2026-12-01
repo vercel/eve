@@ -7,24 +7,22 @@ export interface ContenderModels extends RecordedModels {
   readonly agent: string;
 }
 
+const agentName = (result: JobResult) => {
+  const path = result.provenance?.source?.path;
+  return path ? basename(path) : result.harness;
+};
+
 /** The models a job's trials actually ran on, merged across trials; undefined when none were recorded. */
 export function contenderModels(result: JobResult): ContenderModels | undefined {
   const recorded = result.trials.flatMap((trial) => (trial.models ? [trial.models] : []));
   if (recorded.length === 0) return undefined;
-  const root = new Set<string>();
   const delegates = new Map<string, Set<string>>();
-  for (const models of recorded) {
-    for (const id of models.root) root.add(id);
-    for (const [name, ids] of Object.entries(models.delegates)) {
-      const set = delegates.get(name) ?? new Set<string>();
-      for (const id of ids) set.add(id);
-      delegates.set(name, set);
-    }
-  }
-  const path = result.provenance?.source?.path;
+  for (const models of recorded)
+    for (const [name, ids] of Object.entries(models.delegates))
+      delegates.set(name, new Set([...(delegates.get(name) ?? []), ...ids]));
   return {
-    agent: path ? basename(path) : result.harness,
-    root: [...root].sort(),
+    agent: agentName(result),
+    root: [...new Set(recorded.flatMap((models) => models.root))].sort(),
     delegates: Object.fromEntries([...delegates].map(([name, ids]) => [name, [...ids].sort()])),
   };
 }
@@ -32,10 +30,11 @@ export function contenderModels(result: JobResult): ContenderModels | undefined 
 /**
  * Model controls for contenders that run their authored models: every contender on the `none`
  * model label must record its parent models (a contender that names its model is controlled by
- * that name, and most harnesses record nothing), one agent must run the same models wherever it appears (directly or as a
- * delegate), and contenders that delegate must share parent models. A contender that answers
- * directly may use another parent model by design; it is shown, not gated. A root agent run with
- * its own `agent-env` is a distinct configuration and is checked under its contender name.
+ * that name, and most harnesses record nothing), one agent must run the same models wherever it
+ * appears (directly or as a delegate), and contenders that delegate must share parent models. A
+ * contender that answers directly may use another parent model by design; it is shown, not gated.
+ * A root agent run with its own `agent-env` is a distinct configuration and is checked under its
+ * contender name.
  */
 export function modelIssues(
   results: readonly JobResult[],
@@ -51,17 +50,14 @@ export function modelIssues(
         issues.push({ job: result.job, message: "no recorded parent model." });
       continue;
     }
-    // A declared agent-env makes the root agent its own configuration (for example another
-    // D0_MODEL_ID), so it is checked as that contender; delegates stay checked by agent.
     const root =
       result.provenance?.harnessSettings?.agentEnv !== undefined
         ? (result.contender ?? models.agent)
         : models.agent;
-    const uses: [string, readonly string[]][] = [
+    for (const [agent, list] of [
       [root, models.root],
       ...Object.entries(models.delegates),
-    ];
-    for (const [agent, list] of uses) {
+    ] as const) {
       if (list.length === 0) continue;
       const ids = list.join(", ");
       const seen = byAgent.get(agent);
@@ -88,19 +84,20 @@ export function modelIssues(
 /** One-line description of what ran, e.g. `v2: openai/gpt-5.6-sol-fast; d0: anthropic/claude-opus-4.8`. */
 export function describeModels(models: ContenderModels | undefined): string {
   if (!models) return "not recorded";
-  const parts = [`${models.agent}: ${models.root.join(", ") || "none"}`];
-  for (const [name, ids] of Object.entries(models.delegates))
-    parts.push(`${name}: ${ids.join(", ") || "no model run"}`);
-  return parts.join("; ");
+  return [
+    `${models.agent}: ${models.root.join(", ") || "none"}`,
+    ...Object.entries(models.delegates).map(
+      ([name, ids]) => `${name}: ${ids.join(", ") || "no model run"}`,
+    ),
+  ].join("; ");
 }
 
 /** Installed eve per agent service, read from declared harness settings. */
 export function describeEve(result: JobResult): string {
   const settings = result.provenance?.harnessSettings ?? {};
-  const agent =
-    contenderModels(result)?.agent ??
-    (result.provenance?.source?.path ? basename(result.provenance.source.path) : result.harness);
-  const parts = [`${agent}: ${String(settings.eve ?? "not recorded")}`];
+  const parts = [
+    `${contenderModels(result)?.agent ?? agentName(result)}: ${String(settings.eve ?? "not recorded")}`,
+  ];
   if (typeof settings.delegateEve === "string") {
     try {
       for (const [name, eve] of Object.entries(

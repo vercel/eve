@@ -1,42 +1,27 @@
-import { execFile } from "node:child_process";
-import { cp, mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
-import type {
-  Harness,
-  HarnessBundle,
-  HarnessPrepareContext,
-  HarnessRunContext,
-  ReasoningLevel,
-} from "../core/harness.ts";
+import type { Harness, ReasoningLevel } from "../core/harness.ts";
 import { REASONING_LEVELS } from "../core/harness.ts";
 import type { McpServer } from "../core/task.ts";
-import { buildBundle, hashInputs } from "./bundle.ts";
-import { ensureNodeRuntime, type NodeRuntimeArch } from "./node-runtime.ts";
+import { execFileAsync, NODE_VERSION, nodeArchBundles } from "./bundle.ts";
+import { prepareScriptBundle, scriptHarness } from "./cli.ts";
 import {
   AGENT_BUDGET_ENV,
-  agentBudgetEnv,
   agentDeadline,
   agentTimeoutFailure,
   killProcessTree,
   msUntilDeadline,
   processParents,
   supervisedExitCode,
-} from "./agent-deadline.ts";
+} from "./runtime.ts";
 import { GATEWAY_BASE_URL, WITHHELD_CREDENTIAL_ENV } from "./pi/plan.ts";
 
-const execFileAsync = promisify(execFile);
-const ARCHES = ["x64", "arm64"] as const;
 const CODEX_VERSION = "0.154.0";
-const NODE_VERSION = "24.19.0";
-// The fixed cutoff makes the install reproducible and also permits a release that
-// is newer than npm's package-age guard at the time this harness was authored.
 const NPM_BEFORE = "2026-09-11T00:00:00Z";
 
 export interface CodexHarnessOptions {
   readonly version?: string;
-  readonly nodeVersion?: string;
   /** Written as `model_reasoning_effort`. */
   readonly reasoning: ReasoningLevel;
 }
@@ -60,21 +45,46 @@ export interface CodexResult {
 /** Installs pinned Codex CLI builds for both Linux architectures. */
 export function createCodexHarness(options: CodexHarnessOptions): Harness {
   const version = options.version ?? CODEX_VERSION;
-  const nodeVersion = options.nodeVersion ?? NODE_VERSION;
-  return {
+  const { reasoning } = options;
+  return scriptHarness({
     name: "codex",
-    prepare: (ctx) => prepare(version, nodeVersion, options.reasoning, ctx),
-    command: (ctx) => `sh ${ctx.installDir}/run.sh`,
-    env: (ctx: HarnessRunContext) => ({
-      CODEX_INSTRUCTION_PATH: ctx.instructionPath,
-      CODEX_LOGS_DIR: ctx.logsDir,
-      CODEX_MODEL: mapCodexModel(ctx.model),
+    envPrefix: "CODEX",
+    model: mapCodexModel,
+    env: (ctx) => ({
       CODEX_MCP_SERVERS: JSON.stringify(ctx.mcpServers),
-      CODEX_REASONING_EFFORT: options.reasoning,
-      CODEX_TASK_WORKDIR: ctx.taskWorkdir,
-      ...agentBudgetEnv(ctx),
+      CODEX_REASONING_EFFORT: reasoning,
     }),
-  };
+    prepare: (ctx) =>
+      prepareScriptBundle(ctx, {
+        name: "codex",
+        identity: ["codex", version, NODE_VERSION, `reasoning:${reasoning}`],
+        files: { "run.sh": RUN_SH, "runner.mjs": RUNNER_MJS },
+        provenance: { codex: version, node: NODE_VERSION, reasoningEffort: reasoning },
+        settings: { version, reasoning, nodeVersion: NODE_VERSION, usageSemantics: 2 },
+        arch: (key) =>
+          nodeArchBundles(ctx.cacheDir, `codex-${key}`, async (dir, arch) => {
+            await mkdir(join(dir, "app"));
+            await execFileAsync(
+              "npm",
+              [
+                "install",
+                "--prefix",
+                join(dir, "app"),
+                `@openai/codex@${version}`,
+                "--os=linux",
+                `--cpu=${arch}`,
+                `--before=${NPM_BEFORE}`,
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+                "--registry=https://registry.npmjs.org",
+                "--userconfig=/dev/null",
+              ],
+              { maxBuffer: 16 * 1024 * 1024 },
+            );
+          }),
+      }),
+  });
 }
 
 /** AI Gateway model identifiers are accepted by Codex without rewriting. */
@@ -260,72 +270,7 @@ function number(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-async function prepare(
-  version: string,
-  nodeVersion: string,
-  reasoning: CodexHarnessOptions["reasoning"],
-  ctx: HarnessPrepareContext,
-): Promise<HarnessBundle> {
-  const runner = runnerSource();
-  const key = (
-    await hashInputs("codex", version, nodeVersion, `reasoning:${reasoning}`, RUN_SH, runner)
-  ).slice(0, 16);
-  const provenance = { key, codex: version, node: nodeVersion, reasoningEffort: reasoning };
-  const runtime = await ensureNodeRuntime(ctx.cacheDir, nodeVersion);
-  const dir = await buildBundle(ctx.cacheDir, `codex-${key}`, async (building) => {
-    await writeFile(join(building, "run.sh"), RUN_SH, { mode: 0o755 });
-    await writeFile(join(building, "runner.mjs"), runner);
-    await writeFile(join(building, "provenance.json"), `${JSON.stringify(provenance, null, 2)}\n`);
-  });
-  const archEntries = await Promise.all(
-    ARCHES.map(
-      async (arch) => [arch, await prepareArch(ctx.cacheDir, key, version, arch, runtime)] as const,
-    ),
-  );
-  return {
-    dir,
-    arch: Object.fromEntries(archEntries) as Record<NodeRuntimeArch, string>,
-    provenance,
-    settings: { version, reasoning, nodeVersion, usageSemantics: 2 },
-  };
-}
-
-async function prepareArch(
-  cacheDir: string,
-  key: string,
-  version: string,
-  arch: NodeRuntimeArch,
-  runtime: Readonly<Record<NodeRuntimeArch, string>>,
-): Promise<string> {
-  return buildBundle(cacheDir, `codex-${key}-${arch}`, async (building) => {
-    const app = join(building, "app");
-    await mkdir(app, { recursive: true });
-    await execFileAsync(
-      "npm",
-      [
-        "install",
-        "--prefix",
-        app,
-        `@openai/codex@${version}`,
-        "--os=linux",
-        `--cpu=${arch}`,
-        `--before=${NPM_BEFORE}`,
-        "--ignore-scripts",
-        "--no-audit",
-        "--no-fund",
-        "--registry=https://registry.npmjs.org",
-        "--userconfig=/dev/null",
-      ],
-      { maxBuffer: 16 * 1024 * 1024 },
-    );
-    await cp(join(runtime[arch], "node"), join(building, "node"));
-    // buildBundle uses run.sh as its completion marker; only the top-level copy executes.
-    await writeFile(join(building, "run.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  });
-}
-
-function runnerSource(): string {
-  return `import { execFileSync, spawn } from "node:child_process";
+const RUNNER_MJS = `import { execFileSync, spawn } from "node:child_process";
 import { createWriteStream, readdirSync, readFileSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { finished } from "node:stream/promises";
@@ -421,7 +366,6 @@ process.exitCode = reportedExitCode;
 await writeFile(join(taskWorkdir, "answer.json"), await readFile(lastMessagePath, "utf8").catch(() => ""))
   .catch((error) => console.error("[eve-bench] could not write answer.json: " + error.message));
 `;
-}
 
 const RUN_SH = `#!/bin/sh
 set -eu

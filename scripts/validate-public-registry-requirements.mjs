@@ -1,13 +1,13 @@
-import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
-const registryPath = new URL("../apps/docs/registry.json", import.meta.url);
-const evePackagePath = new URL("../packages/eve/package.json", import.meta.url);
+import { readJson, repoRoot } from "./lib/maintenance.mjs";
+
 const requirementPattern =
   /^>=(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?: <(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?))?$/u;
 const versionPattern = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/u;
 
-function parseVersion(version, pattern) {
-  const match = pattern.exec(version);
+function parseVersion(version) {
+  const match = versionPattern.exec(version);
   if (match === null) return undefined;
   return {
     major: Number(match[1]),
@@ -28,7 +28,7 @@ function compareVersions(left, right) {
 }
 
 export function validatePublicRegistryRequirements(registry, eveVersion) {
-  const published = parseVersion(eveVersion, versionPattern);
+  const published = parseVersion(eveVersion);
   if (published === undefined)
     throw new Error(`invalid Eve package version: ${String(eveVersion)}`);
   if (!Array.isArray(registry?.items)) throw new Error("registry must contain an items array");
@@ -42,8 +42,8 @@ export function validatePublicRegistryRequirements(registry, eveVersion) {
       errors.push(`${item.name}: unsupported Eve requirement ${JSON.stringify(requirement)}`);
       continue;
     }
-    const minimum = parseVersion(match[1], versionPattern);
-    const maximum = match[2] === undefined ? undefined : parseVersion(match[2], versionPattern);
+    const minimum = parseVersion(match[1]);
+    const maximum = match[2] === undefined ? undefined : parseVersion(match[2]);
     if (maximum !== undefined && compareVersions(minimum, maximum) >= 0) {
       errors.push(`${item.name}: empty Eve requirement ${JSON.stringify(requirement)}`);
     } else if (compareVersions(minimum, published) > 0) {
@@ -61,14 +61,11 @@ export function validatePublicRegistryRequirements(registry, eveVersion) {
   }
 }
 
-export async function validatePublicRegistryRequirementsFromFiles(paths = {}) {
-  const resolvedRegistryPath = paths.registryPath ?? registryPath;
-  const resolvedEvePackagePath = paths.packagePath ?? evePackagePath;
-  const [registryText, packageText] = await Promise.all([
-    readFile(resolvedRegistryPath, "utf8"),
-    readFile(resolvedEvePackagePath, "utf8"),
-  ]);
-  validatePublicRegistryRequirements(JSON.parse(registryText), JSON.parse(packageText).version);
+export async function validatePublicRegistryRequirementsFromFiles({
+  registryPath = join(repoRoot, "apps/docs/registry.json"),
+  packagePath = join(repoRoot, "packages/eve/package.json"),
+} = {}) {
+  validatePublicRegistryRequirements(readJson(registryPath), readJson(packagePath).version);
 }
 
 if (import.meta.main) await validatePublicRegistryRequirementsFromFiles();

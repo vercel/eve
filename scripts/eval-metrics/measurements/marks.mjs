@@ -1,24 +1,6 @@
-// durable-harness's timing marks for one eve session, derived from its v27
-// facts the way its eve adapter does (`EveTranslator`, packages/bench/src/eve.ts):
-//
-//   model.request      the step's first `model.started`: eve chose the model and
-//                      the provider call begins
-//   model.first_token  the step's first text, reasoning, or call-input delta
-//                      (or its `call.requested`, when nothing streamed)
-//   model.done         the step's first `call.requested` for a tool step; else
-//                      its last output, written when `model.settled` arrives
-//   tool.start / end   `call.requested` / the call's `call.settled`, or the
-//                      `call.started` that handed it to a task
-//   idle               `turn.settled`
-//
-// A step is a model run a turn owns (not a compaction's summary run). Each mark
-// has a server time `t` and the event that carried it to the client (`via`).
-// They differ only for a back-dated `model.done`, whose time is the step's last
-// output but which arrives with `model.settled`. A progress record (a delta)
-// has no server time of its own. It was written between the commits around it,
-// so its time is its client arrival less the next commit's delivery lag (the
-// session's smallest when no commit followed), clamped between those commits.
-// That needs the eval's client clock.
+// durable-harness marks have server time `t` and an arrival carrier `via`.
+// model.done is the first call request or the last output, which can predate
+// the settled record that actually delivered it. See fixtures/durable-harness.
 import { hasOwnTime, selectEvents, timestamp, unavailable } from "./events.mjs";
 import { indexSession } from "./session.mjs";
 
@@ -36,174 +18,128 @@ const STREAMED_KINDS = new Set(["text", "reasoning"]);
  * @typedef {{ status: "ready", turns: Map<string, TurnMarks>, carriers: object[] }} SessionMarks
  */
 
-/**
- * @param {object[]} events one session's v27 events
- * @param {{ index?: ReturnType<typeof indexSession>, arrival?: (event: object) => number | undefined }} [options]
- *   `arrival` is an event's client arrival time, when the eval recorded a clock.
- * @returns {SessionMarks | { status: "unavailable", reason: string }}
- */
 export function sessionMarks(events, { index = indexSession(events), arrival } = {}) {
-  const mark = (event) => {
-    const t = timestamp(event);
-    return t === undefined ? undefined : { t, via: event };
-  };
-  const earliest = (a, b) => (a === undefined || b.t < a.t ? b : a);
-
+  const mark = (via) => ({ t: timestamp(via), via });
+  const earliest = (a, b) => (!a || b.t < a.t ? b : a);
   const turns = new Map();
-  for (const event of selectEvents(events, "turn.started")) {
+  const starts = selectEvents(events, "turn.started");
+  for (const event of starts) {
     const started = mark(event);
-    if (started === undefined) return unavailable("missing-timestamp");
+    if (started.t === undefined) return unavailable("missing-timestamp");
     const turnId = event.data?.turnId;
     if (typeof turnId !== "string") return unavailable("missing-turn-identity");
     if (turns.has(turnId)) return unavailable("ambiguous-turn");
-    turns.set(turnId, {
-      turnId,
-      started,
-      deliveries: index.deliveries.get(turnId) ?? new Set(),
-      steps: [],
-      tools: [],
-    });
+    const deliveries = index.deliveries.get(turnId) ?? new Set();
+    turns.set(turnId, { turnId, started, deliveries, steps: [], tools: [] });
   }
-  const requests = new Set();
-  for (const event of selectEvents(events, "model.requested")) {
-    if (requests.has(event.data?.runId)) return unavailable("ambiguous-step");
-    requests.add(event.data?.runId);
-  }
-
-  const steps = new Map();
-  for (const run of index.steps) {
-    const request = mark(run.started);
-    if (request === undefined) return unavailable("missing-timestamp");
-    const completed = run.settled?.data?.outcome === "completed" ? mark(run.settled) : undefined;
-    if (run.settled?.data?.outcome === "completed" && completed === undefined)
-      return unavailable("missing-timestamp");
-    steps.set(run.runId, { key: run.runId, turnId: run.turnId, request, completed, seen: [] });
-  }
-
-  const tools = [];
-  for (const call of index.calls.values()) {
-    const step = steps.get(call.runId);
-    if (step === undefined) continue;
-    const start = mark(call.requested);
-    if (start === undefined) return unavailable("missing-timestamp");
-    const end = call.end === undefined ? undefined : mark(call.end);
-    if (call.end !== undefined && end === undefined) return unavailable("missing-timestamp");
-    tools.push({ callId: call.callId, runId: call.runId, turnId: step.turnId, start, end });
-  }
-
-  for (const event of events) {
-    const isOutput =
-      FIRST_TOKEN.has(event.type) ||
-      (event.type === "content.completed" && event.data?.kind === "text");
-    if (!isOutput) continue;
-    const step = steps.get(index.runOf(event));
-    if (step === undefined) continue;
-    if (event.type === "content.delta" && !STREAMED_KINDS.has(partKind(index, event))) continue;
-    if (hasOwnTime(event) && timestamp(event) === undefined)
-      return unavailable("missing-timestamp");
-    step.seen.push(event);
-  }
-
-  // Server time for deltas: client arrival less the smallest delivery lag of the
-  // facts that carry marks, the same offset the client-clock overheads use.
+  const requests = selectEvents(events, "model.requested").map((e) => e.data?.runId);
+  if (requests.length !== new Set(requests).size) return unavailable("ambiguous-step");
+  const runs = new Map(index.steps.map((run) => [run.runId, run]));
+  const calls = [...index.calls.values()].filter((call) => runs.has(call.runId));
+  const ends = selectEvents(events, "turn.settled");
+  const completed = (run) => (run.settled?.data?.outcome === "completed" ? run.settled : undefined);
+  const endpoints = (start, end) => (end === undefined ? [start] : [start, end]);
   const own = [
-    ...[...turns.values()].map((turn) => turn.started.via),
-    ...selectEvents(events, "turn.settled"),
-    ...[...steps.values()].flatMap((step) => [step.request.via, step.completed?.via]),
-    ...tools.flatMap((tool) => [tool.start.via, tool.end?.via]),
-  ].filter((event) => event !== undefined);
-  const lags = arrival === undefined ? [] : own.map((event) => arrival(event) - timestamp(event));
-  const finiteLags = lags.filter((lag) => Number.isFinite(lag));
-  const offset = finiteLags.length === 0 ? undefined : Math.min(...finiteLags);
-  // A delta was written after the commit before it (its `meta.at`) and before
-  // the next one. Its arrival is mapped with the next commit's delivery lag, the
-  // nearest it has, or the session's smallest when nothing followed it.
-  const nextCommit = nextCommits(events);
-  const timeOf = (event) => {
-    if (hasOwnTime(event)) return timestamp(event);
-    const at = arrival?.(event);
-    if (!Number.isFinite(at)) return undefined;
-    const next = nextCommit.get(event);
-    const nextLag = next === undefined ? undefined : arrival(next) - timestamp(next);
-    const lag = Number.isFinite(nextLag) ? nextLag : offset;
-    if (lag === undefined) return undefined;
-    const after = timestamp(event) ?? -Infinity;
-    return Math.min(Math.max(at - lag, after), next === undefined ? Infinity : timestamp(next));
-  };
-
-  for (const step of steps.values()) {
-    step.outputs = [];
-    let first;
-    let last;
-    let requested;
-    let firstUnknown = false;
-    for (const event of step.seen) {
-      const t = timeOf(event);
-      if (FIRST_TOKEN.has(event.type)) {
-        if (t === undefined) firstUnknown = true;
-        else first = earliest(first, { t, via: event });
-      }
-      if (isVisibleOutput(event, index)) step.outputs.push(event);
-      if (t !== undefined && (last === undefined || t > last.t)) last = { t, via: event };
-      if (event.type === "call.requested" && t !== undefined)
-        requested = earliest(requested, { t, via: event });
+    ...starts,
+    ...ends,
+    ...index.steps.flatMap((run) => endpoints(run.started, completed(run))),
+    ...calls.flatMap((call) => endpoints(call.requested, call.end)),
+  ];
+  if (own.some((e) => timestamp(e) === undefined)) return unavailable("missing-timestamp");
+  const isOutput = (e) =>
+    FIRST_TOKEN.has(e.type) || (e.type === "content.completed" && e.data?.kind === "text");
+  const seen = Map.groupBy(events.filter(isOutput), (e) => index.runOf(e));
+  for (const [id, outputs] of seen) {
+    if (!runs.has(id)) continue;
+    const streamed = outputs.filter(
+      (e) => e.type !== "content.delta" || STREAMED_KINDS.has(partKind(index, e)),
+    );
+    if (streamed.some((e) => hasOwnTime(e) && timestamp(e) === undefined))
+      return unavailable("missing-timestamp");
+    seen.set(id, streamed);
+  }
+  const timeOf = progressClock(events, own, arrival);
+  for (const { runId: key, turnId, started, settled } of runs.values()) {
+    const records = seen.get(key) ?? [];
+    const timed = records.map((via) => ({ t: timeOf(via), via }));
+    const tokens = timed.filter((m) => FIRST_TOKEN.has(m.via.type));
+    const untimed = tokens.some((m) => m.t === undefined);
+    const firstToken = untimed ? undefined : tokens.reduce(earliest, undefined);
+    const step = {
+      key,
+      turnId,
+      request: mark(started),
+      outputs: records.filter((e) => isVisibleOutput(e, index)),
+      firstToken,
+      untimed,
+    };
+    const requested = timed
+      .filter((m) => m.via.type === "call.requested" && m.t !== undefined)
+      .reduce(earliest, undefined);
+    if (requested) step.done = requested;
+    else if (settled?.data?.outcome === "completed") {
+      const times = timed.map((m) => m.t).filter((t) => t !== undefined);
+      step.done = {
+        t: times.length ? times.reduce((a, b) => Math.max(a, b)) : timestamp(settled),
+        via: settled,
+      };
     }
-    // A delta it can't place in time could be the first token, so the step has none.
-    step.firstToken = firstUnknown ? undefined : first;
-    step.untimed = firstUnknown;
-    if (requested !== undefined) step.done = requested;
-    else if (step.completed !== undefined)
-      step.done = { t: last?.t ?? step.completed.t, via: step.completed.via };
-    delete step.seen;
-    turns.get(step.turnId)?.steps.push(step);
+    turns.get(turnId)?.steps.push(step);
   }
-  for (const turnEnd of selectEvents(events, "turn.settled")) {
-    const at = mark(turnEnd);
-    if (at === undefined) return unavailable("missing-timestamp");
-    const turn = turns.get(turnEnd.data?.turnId);
-    if (turn !== undefined) turn.idle = earliest(turn.idle, at);
+  for (const event of ends) {
+    const turn = turns.get(event.data?.turnId);
+    if (turn) turn.idle = earliest(turn.idle, mark(event));
   }
-  for (const tool of tools) turns.get(tool.turnId)?.tools.push(tool);
+  for (const { callId, runId, requested, end } of calls) {
+    const { turnId } = runs.get(runId);
+    turns
+      .get(turnId)
+      ?.tools.push({ callId, runId, turnId, start: mark(requested), end: end && mark(end) });
+  }
+  const carriers = new Set();
   for (const turn of turns.values()) {
     turn.steps.sort((a, b) => a.request.t - b.request.t);
     turn.tools.sort((a, b) => a.start.t - b.start.t);
-    for (const step of turn.steps) delete step.completed;
+    if (turn.idle) carriers.add(turn.idle.via);
+    for (const [, , mark] of workMarks(turn)) carriers.add(mark.via);
   }
-
-  // Every event that carries a mark: the offset rule maps server time onto
-  // the client clock with the smallest delivery lag any of them had.
-  const carriers = [];
-  for (const turn of turns.values()) {
-    if (turn.idle !== undefined) carriers.push(turn.idle.via);
-    for (const step of turn.steps)
-      for (const m of [step.request, step.firstToken, step.done]) if (m) carriers.push(m.via);
-    for (const tool of turn.tools)
-      for (const m of [tool.start, tool.end]) if (m) carriers.push(m.via);
-  }
-  return { status: "ready", turns, carriers: [...new Set(carriers)] };
+  return { status: "ready", turns, carriers: [...carriers] };
 }
 
-/** For each progress record, the first fact after it in its stream. */
-function nextCommits(events) {
-  const order = (event) => {
+// A delta lies between the surrounding commits. Use the next commit's delivery
+// lag, or the smallest lag of any mark carrier when there is no later commit.
+function progressClock(events, carriers, arrival) {
+  if (arrival === undefined) return (event) => (hasOwnTime(event) ? timestamp(event) : undefined);
+  const lag = (event) => arrival(event) - timestamp(event);
+  const lags = carriers.map(lag).filter(Number.isFinite);
+  const offset = lags.length ? Math.min(...lags) : undefined;
+  const position = (event) => {
     const { line, index } = event.meta?.position ?? {};
     return Number.isInteger(line) && Number.isInteger(index) ? line * 1e6 + index : undefined;
   };
-  const positioned = events
-    .filter((event) => order(event) !== undefined)
-    .sort((a, b) => order(a) - order(b));
-  const next = new Map();
-  let pending = [];
-  for (const event of positioned) {
-    if (!hasOwnTime(event)) {
-      pending.push(event);
-      continue;
-    }
-    if (timestamp(event) === undefined) continue;
-    for (const record of pending) next.set(record, event);
-    pending = [];
+  const ordered = events
+    .filter((e) => position(e) !== undefined)
+    .sort((a, b) => position(a) - position(b));
+  let next;
+  const following = new Map();
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const event = ordered[i];
+    if (!hasOwnTime(event)) following.set(event, next);
+    else if (timestamp(event) !== undefined) next = event;
   }
-  return next;
+  return (event) => {
+    if (hasOwnTime(event)) return timestamp(event);
+    const at = arrival(event);
+    if (!Number.isFinite(at)) return undefined;
+    const commit = following.get(event);
+    const nextLag = commit && lag(commit);
+    const delay = Number.isFinite(nextLag) ? nextLag : offset;
+    if (delay === undefined) return undefined;
+    return Math.min(
+      Math.max(at - delay, timestamp(event) ?? -Infinity),
+      timestamp(commit) ?? Infinity,
+    );
+  };
 }
 
 function partKind(index, event) {
@@ -220,37 +156,29 @@ function isVisibleOutput(event, index) {
   return event.type === "call.requested";
 }
 
-/** Marks in durable-harness's flat `{ name, key, t }` form, for conformance checks. */
-export function listMarks(marks) {
-  const list = [];
-  for (const turn of marks.turns.values()) {
-    for (const step of turn.steps) {
-      list.push({ name: "model.request", key: step.key, t: step.request.t });
-      if (step.firstToken)
-        list.push({ name: "model.first_token", key: step.key, t: step.firstToken.t });
-      if (step.done) list.push({ name: "model.done", key: step.key, t: step.done.t });
-    }
-    for (const tool of turn.tools) {
-      list.push({ name: "tool.start", key: tool.callId, t: tool.start.t });
-      if (tool.end) list.push({ name: "tool.end", key: tool.callId, t: tool.end.t });
-    }
-    if (turn.idle) list.push({ name: "idle", key: null, t: turn.idle.t });
+function* workMarks(turn) {
+  for (const step of turn.steps) {
+    yield ["model.request", step.key, step.request];
+    if (step.firstToken) yield ["model.first_token", step.key, step.firstToken];
+    if (step.done) yield ["model.done", step.key, step.done];
   }
-  return list;
+  for (const tool of turn.tools) {
+    yield ["tool.start", tool.callId, tool.start];
+    if (tool.end) yield ["tool.end", tool.callId, tool.end];
+  }
 }
 
-/**
- * A turn's tool calls, grouped by the model step that requested them. Calls
- * keep the turn's start order, so a batch's first call started first.
- */
+/** durable-harness's flat mark representation. */
+export function listMarks(marks) {
+  return [...marks.turns.values()].flatMap((turn) => {
+    const work = [...workMarks(turn)].map(([name, key, { t }]) => ({ name, key, t }));
+    if (turn.idle) work.push({ name: "idle", key: null, t: turn.idle.t });
+    return work;
+  });
+}
+
 export function toolBatches(turn) {
-  const batches = new Map();
-  for (const tool of turn.tools) {
-    const batch = batches.get(tool.runId) ?? [];
-    batch.push(tool);
-    batches.set(tool.runId, batch);
-  }
-  return [...batches.values()];
+  return [...Map.groupBy(turn.tools, (tool) => tool.runId).values()];
 }
 
 /** When the work just before a batch of tools ended: the step that asked for it, or an earlier tool. */

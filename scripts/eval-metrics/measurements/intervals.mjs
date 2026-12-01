@@ -5,36 +5,17 @@ import { timestamp, unavailable } from "./events.mjs";
  * @typedef {{ status: "ready", intervals: Interval[] } | { status: "unavailable", reason: string }} Intervals
  */
 
-/**
- * Pair start and end events by key, independent of capture order. One event
- * may open or close several keys (an `actions.requested` batch, an
- * `input.resolved` batch). Every start needs exactly one end and vice versa;
- * `repeatedStarts: "earliest"` tolerates re-announced starts such as repeated
- * approval candidates for one request.
- *
- * @param {object[]} starts
- * @param {object[]} ends
- * @param {{
- *   startKeys: (event: object) => unknown[],
- *   endKeys: (event: object) => unknown[],
- *   subject: string,
- *   repeatedStarts?: "ambiguous" | "earliest",
- *   closeOpen?: (start: object) => object | undefined,
- * }} options `closeOpen` may supply an end for a start that has none, such as
- *   the terminal event of a cancelled turn.
- * @returns {Intervals}
- */
+/** Pair every announced key in capture order, closing abandoned work with
+ * `closeOpen` when available. Only repeated announcements may use the earliest start. */
 export function pairIntervals(
   starts,
   ends,
   { startKeys, endKeys, subject, repeatedStarts, closeOpen },
 ) {
-  const opened = indexByKey(starts, startKeys, repeatedStarts === "earliest");
-  if (opened === undefined) return unavailable(`missing-${subject}-identity`);
-  if (opened === "ambiguous") return unavailable(`ambiguous-${subject}`);
-  const closed = indexByKey(ends, endKeys, false);
-  if (closed === undefined) return unavailable(`missing-${subject}-identity`);
-  if (closed === "ambiguous") return unavailable(`ambiguous-${subject}`);
+  const opened = indexByKey(starts, startKeys, subject, repeatedStarts === "earliest");
+  if (opened.status) return opened;
+  const closed = indexByKey(ends, endKeys, subject, false);
+  if (closed.status) return closed;
 
   const intervals = [];
   for (const [key, start] of opened) {
@@ -51,16 +32,18 @@ export function pairIntervals(
   return { status: "ready", intervals };
 }
 
-function indexByKey(events, keysOf, keepEarliest) {
+function indexByKey(events, keysOf, subject, keepEarliest) {
   const byKey = new Map();
   for (const event of events) {
     const keys = keysOf(event);
-    if (!Array.isArray(keys) || keys.length === 0) return undefined;
+    if (!Array.isArray(keys) || keys.length === 0)
+      return unavailable(`missing-${subject}-identity`);
     for (const key of keys) {
-      if (typeof key !== "string" || key.length === 0) return undefined;
+      if (typeof key !== "string" || key.length === 0)
+        return unavailable(`missing-${subject}-identity`);
       const earlier = byKey.get(key);
       if (earlier === undefined) byKey.set(key, event);
-      else if (!keepEarliest) return "ambiguous";
+      else if (!keepEarliest) return unavailable(`ambiguous-${subject}`);
       else if ((timestamp(event) ?? Infinity) < (timestamp(earlier) ?? Infinity))
         byKey.set(key, event);
     }
@@ -68,12 +51,6 @@ function indexByKey(events, keysOf, keepEarliest) {
   return byKey;
 }
 
-/**
- * Merge overlapping or touching intervals into a sorted disjoint list.
- *
- * @param {readonly { startAt: number, endAt: number }[]} intervals
- * @returns {{ startAt: number, endAt: number }[]}
- */
 export function unionIntervals(intervals) {
   const sorted = [...intervals].sort((a, b) => a.startAt - b.startAt);
   const merged = [];

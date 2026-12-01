@@ -4,11 +4,30 @@ import { syncDataset, taskDirs } from "../core/dataset.ts";
 import type { HarnessBundle } from "../core/harness.ts";
 import { readJobResult, runJob, runPreparedJob } from "../core/job.ts";
 import { resolveSubjectEve } from "../core/subject-eve.ts";
-import { loadTask } from "../core/task.ts";
+import { loadTask, type Task } from "../core/task.ts";
 import { JobsRegistry } from "../jobs-registry.ts";
-import { forwardedEnv, jobDir, paths, selectHarness, selectNativeBuild } from "../options.ts";
+import {
+  forwardedEnv,
+  jobDir,
+  paths,
+  selectHarness,
+  selectNativeBuild,
+  type TaskSelection,
+} from "../options.ts";
 import type { JobBackend, StartJobRequest } from "./backend.ts";
 
+/** Loads the selected dataset tasks (synced into the generated cache) and any local task directories. */
+export async function loadSelectedTasks(selection: TaskSelection): Promise<Task[]> {
+  const datasetTaskDirs = selection.tasks.length
+    ? await taskDirs(
+        await syncDataset(join(paths.generatedRoot, "datasets"), selection.lock),
+        selection.tasks,
+      )
+    : [];
+  return Promise.all([...datasetTaskDirs, ...selection.taskDirs].map((dir) => loadTask(dir)));
+}
+
+/** Runs jobs in-process against the local Docker daemon. */
 export class LocalJobBackend implements JobBackend {
   readonly #registry = new JobsRegistry();
   readonly #preparedBundle?: HarnessBundle;
@@ -27,36 +46,26 @@ export class LocalJobBackend implements JobBackend {
       agentDir: request.agent,
       reasoning: request.reasoning,
     });
-    const datasetTaskDirs = request.selection.tasks.length
-      ? await taskDirs(
-          await syncDataset(join(paths.generatedRoot, "datasets"), request.selection.lock),
-          request.selection.tasks,
-        )
-      : [];
-    const loaded = await selectNativeBuild(
-      await Promise.all(
-        [...datasetTaskDirs, ...request.selection.taskDirs].map((dir) => loadTask(dir)),
-      ),
+    const tasks = await selectNativeBuild(
+      await loadSelectedTasks(request.selection),
       request.nativeBuild,
     );
     const cacheDir = join(paths.generatedRoot, "cache");
-    const subjectEve = loaded.some((task) => task.environment.subjectEve === true)
+    const subjectEve = tasks.some((task) => task.environment.subjectEve === true)
       ? await resolveSubjectEve(request.eve, cacheDir)
       : undefined;
     this.#registry.start({
       job: request.job,
-      tasks: loaded.map((task) => task.name),
+      tasks: tasks.map((task) => task.name),
       attempts: request.attempts,
       concurrency: request.concurrency,
       run: ({ signal, onLog, onTrial }) => {
-        const input: {
-          -readonly [K in keyof Parameters<typeof runJob>[0]]: Parameters<typeof runJob>[0][K];
-        } = {
+        const input = {
           name: request.job,
           dir: jobDir(request.job),
           cacheDir,
           dataset: request.selection.lock,
-          tasks: loaded,
+          tasks,
           harness,
           model: request.model,
           attempts: request.attempts,
@@ -66,8 +75,8 @@ export class LocalJobBackend implements JobBackend {
           signal,
           onLog,
           onTrial,
+          subjectEve,
         };
-        if (subjectEve) input.subjectEve = subjectEve;
         return this.#preparedBundle ? runPreparedJob(input, this.#preparedBundle) : runJob(input);
       },
     });
@@ -78,19 +87,13 @@ export class LocalJobBackend implements JobBackend {
   }
 
   async result(job: string) {
-    try {
-      return await readJobResult(jobDir(job));
-    } catch (error) {
-      if (isMissing(error)) return undefined;
+    return readJobResult(jobDir(job)).catch((error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
       throw error;
-    }
+    });
   }
 
   cancel(job: string) {
     return this.#registry.cancel(job, jobDir(job));
   }
-}
-
-function isMissing(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }

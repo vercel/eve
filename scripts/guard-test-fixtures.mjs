@@ -3,26 +3,14 @@
  * CI lint that fails if a `packages/eve/test/fixtures/` tree appears.
  * Committed fixture trees are not allowed: scenario-tier app content is
  * defined as inline `ScenarioAppDescriptor` objects under
- * `packages/eve/src/internal/testing/scenario-apps/`. Contributors who
- * try to add a fixture tree get a loud failure pointing at the
- * descriptor pattern instead.
+ * `packages/eve/src/internal/testing/scenario-apps/`.
  */
-import { access, constants as fsConstants } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
-const FIXTURES_ROOT = resolve(
-  fileURLToPath(new URL("../packages/eve/test/fixtures", import.meta.url)),
-);
-
-async function main() {
-  try {
-    await access(FIXTURES_ROOT, fsConstants.F_OK);
-  } catch {
-    process.stdout.write("[eve:guard] ok — packages/eve/test/fixtures/ does not exist.\n");
-    return;
-  }
-
+if (!existsSync(resolve(import.meta.dirname, "../packages/eve/test/fixtures"))) {
+  process.stdout.write("[eve:guard] ok — packages/eve/test/fixtures/ does not exist.\n");
+} else {
   process.stderr.write(
     [
       "[eve:guard] FAIL: packages/eve/test/fixtures/ exists.",
@@ -36,5 +24,3 @@ async function main() {
   );
   process.exit(1);
 }
-
-await main();

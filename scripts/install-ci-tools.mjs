@@ -1,11 +1,9 @@
 #!/usr/bin/env node
 /**
- * Adds the tools that Vercel CI tasks need and its Linux image lacks: uv for the
- * template checks, and the Node.js release in .nvmrc, because the image ships an
- * older Node.js. The `ci.bootstrapping.installCommand` in vercel.json runs this
- * after installing dependencies. Each tool lands in the root node_modules/.bin,
- * which pnpm puts ahead of the system PATH for every package script, and is
- * verified against a pinned SHA-256.
+ * Installs the tools Vercel CI's Linux image lacks (uv for the template checks,
+ * and the Node.js release in .nvmrc) into the root node_modules/.bin, which
+ * pnpm puts first on PATH, after checking each against a pinned SHA-256.
+ * vercel.json's `ci.bootstrapping.installCommand` runs it after the install.
  */
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";

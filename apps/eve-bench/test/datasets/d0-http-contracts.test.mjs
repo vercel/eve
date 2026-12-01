@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { readDatasetLock, syncDataset, taskDirs } from "../../src/core/dataset.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const datasetRoot = join(repositoryRoot, "datasets/data-o11n");
@@ -13,21 +15,29 @@ const dependencyDir = join(
   datasetRoot,
   "customer-health-dossier/environment/mcp-server/node_modules",
 );
+const swe = await readDatasetLock(join(repositoryRoot, "datasets/swe-lean.json"));
+const source = swe.sources.find(
+  (entry) => entry.kind === "path" && entry.dir === "datasets/data-o11n",
+);
+assert.ok(source, "swe-lean includes the local data-o11n source");
+const workspace = await mkdtemp(join(tmpdir(), "fixture-contract-"));
+after(() => rm(workspace, { recursive: true, force: true }));
+const synced = await syncDataset(join(workspace, "datasets"), { ...swe, sources: [source] });
+const serverDir = (task) => join(task, "../_shared/mcp-server");
+for (const task of await taskDirs(synced, source.tasks)) {
+  await symlink(dependencyDir, join(serverDir(task), "node_modules"), "dir");
+}
 
 async function fixture(t, name) {
-  const path = await mkdtemp(join(tmpdir(), "fixture-contract-"));
+  const path = await mkdtemp(join(workspace, "trial-"));
   t.after(() => rm(path, { recursive: true, force: true }));
-  const task = join(datasetRoot, name);
-  const moduleDir = join(task, "environment/mcp-server");
-  for (const file of ["fixture-world.ts", "tool-contracts.ts", "server.ts"])
-    await cp(join(moduleDir, file), join(path, file));
-  await writeFile(join(path, "package.json"), '{"type":"module"}');
-  await symlink(dependencyDir, join(path, "node_modules"), "dir");
-  const child = spawn(process.execPath, [join(path, "server.ts")], {
+  const [task] = await taskDirs(synced, [name]);
+  const server = serverDir(task);
+  const child = spawn(process.execPath, [join(server, "server.ts")], {
     env: {
       ...process.env,
       PORT: "0",
-      FIXTURE_PATH: join(moduleDir, "fixture.json"),
+      FIXTURE_PATH: join(task, "environment/mcp-server/fixture.json"),
       FIXTURE_LOG_PATH: join(path, "calls.jsonl"),
     },
     stdio: ["ignore", "ignore", "pipe"],
@@ -66,7 +76,7 @@ async function fixture(t, name) {
       value: response.status === 404 ? null : await response.json(),
     };
   };
-  return { path, task, endpoint, call };
+  return { path, task, server, endpoint, call };
 }
 
 for (const name of [
@@ -138,8 +148,10 @@ for (const name of [
 
 test("embedded identity contract matches its JSON schema", async (t) => {
   const f = await fixture(t, "customer-health-dossier");
-  const { fixtureToolDefinitions } = await import(pathToFileURL(join(f.path, "tool-contracts.ts")));
-  const { z } = await import(pathToFileURL(join(f.path, "node_modules/zod/index.js")));
+  const { fixtureToolDefinitions } = await import(
+    pathToFileURL(join(f.server, "tool-contracts.ts"))
+  );
+  const { z } = await import(pathToFileURL(join(f.server, "node_modules/zod/index.js")));
   const schema = fixtureToolDefinitions.resolve_customer_identity.inputSchema;
   const wire = z.fromJSONSchema(schema["~standard"].jsonSchema.input({ target: "draft-07" }));
   for (const input of [

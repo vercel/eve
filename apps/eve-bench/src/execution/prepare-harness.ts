@@ -3,9 +3,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { collectMcpServers } from "../core/job.ts";
-import { loadTask } from "../core/task.ts";
-import { syncDataset, taskDirs } from "../core/dataset.ts";
 import { paths, selectHarness, selectTasks } from "../options.ts";
+import { loadSelectedTasks } from "./local.ts";
 
 const [requestPath, outputPath] = process.argv.slice(2);
 if (!requestPath || !outputPath) {
@@ -21,18 +20,9 @@ const request = JSON.parse(await readFile(requestPath, "utf8")) as {
   readonly cohort?: string;
   readonly tasks?: readonly string[];
 };
-const selection = await selectTasks({
-  dataset: request.dataset,
-  cohort: request.cohort,
-  task: request.tasks,
-});
-const selectedDirs = selection.tasks.length
-  ? await taskDirs(
-      await syncDataset(join(paths.generatedRoot, "datasets"), selection.lock),
-      selection.tasks,
-    )
-  : [];
-const tasks = await Promise.all(selectedDirs.map((dir) => loadTask(dir)));
+const tasks = await loadSelectedTasks(
+  await selectTasks({ dataset: request.dataset, cohort: request.cohort, task: request.tasks }),
+);
 const harness = selectHarness(request.harness, {
   eve: request.eve,
   agentDir: request.agent,

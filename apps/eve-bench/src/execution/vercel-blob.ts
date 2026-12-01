@@ -40,7 +40,6 @@ export function createVercelBlobClient(
       } while (cursor);
     },
     async get(url: string, maxBytes: number) {
-      // Reads use the URL returned by list(): the SDK re-encodes escapes in raw pathnames.
       if (!url.startsWith("https://"))
         throw new ResultStoreError("stored objects are read by their listed URL");
       const credential = token();
@@ -102,6 +101,5 @@ async function readBounded(
 }
 
 function wrap(message: string, cause: unknown): ResultStoreError {
-  // Provider messages can embed request URLs; keep them on the cause only.
   return new ResultStoreError(message, { cause });
 }

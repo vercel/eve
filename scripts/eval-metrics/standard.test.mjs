@@ -123,6 +123,12 @@ test("derives representative metrics from a captured tool eval", () => {
   );
   assert.equal(metrics_version, METRICS_VERSION);
   assert.deepEqual(Object.keys(metrics).sort(), Object.keys(STANDARD_METRICS).sort());
+  // Reports append streamed latency after durability, and the separately logged Slack metric last.
+  const ttft = "latency.ttft_ms_p50";
+  const slack = "overhead.slack_new_thread_ms";
+  const order = Object.keys(STANDARD_METRICS).filter((key) => key !== ttft && key !== slack);
+  order.splice(order.indexOf("cost.total_usd"), 0, ttft);
+  assert.deepEqual(Object.keys(metrics), [...order, slack]);
   assert.deepEqual(failures, []);
   const v = values(metrics);
   assert.equal(v["latency.eval_wall_ms"], 296);
@@ -461,7 +467,7 @@ test("Slack new-thread time comes from the eval's log, not the session capture",
   const metrics = deriveAttemptMetrics(noCapture).metrics;
   assert.equal(metrics["latency.turn_ms"].reason, "missing-session-capture");
   assert.equal(metrics[key].value, 650);
-  assert.deepEqual(Object.keys(metrics).sort(), Object.keys(STANDARD_METRICS).sort());
+  assert.deepEqual(Object.keys(metrics), Object.keys(STANDARD_METRICS));
   // Other evals log nothing; a Slack eval that measured no thread is a gap.
   assert.equal(deriveAttemptMetrics(synthetic([])).metrics[key].reason, "no-slack-new-thread");
   assert.equal(

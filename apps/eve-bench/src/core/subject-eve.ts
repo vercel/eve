@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { hashFile, listFiles } from "../harnesses/bundle.ts";
+import { isDirectory, isFile } from "./fs.ts";
+import { compact } from "./object.ts";
 import type { SubjectEveProvenance } from "./result.ts";
 
 const execFileAsync = promisify(execFile);
@@ -24,9 +26,7 @@ export function subjectEveProvenance(
   subjectEve: ResolvedSubjectEve | undefined,
 ): SubjectEveProvenance | undefined {
   if (!subjectEve) return undefined;
-  return subjectEve.sha256
-    ? { spec: subjectEve.spec, sha256: subjectEve.sha256 }
-    : { spec: subjectEve.spec };
+  return compact({ spec: subjectEve.spec, sha256: subjectEve.sha256 || undefined });
 }
 
 export function isAllowedEveCanaryUrl(value: string): boolean {
@@ -56,61 +56,38 @@ export async function resolveSubjectEve(
   eve: string,
   cacheDir: string,
 ): Promise<ResolvedSubjectEve> {
-  if (eve === "latest" || SEMVER_RE.test(eve) || isAllowedEveCanaryUrl(eve)) {
-    return { spec: eve };
-  }
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//u.test(eve)) {
-    throw new Error(
-      `Unsupported --eve subject ${JSON.stringify(eve)}; pass installed, latest, a semver release, a https://pkg.eve.dev/.../eve.tgz URL, a local .tgz path, or a built eve checkout directory.`,
-    );
-  }
+  if (eve === "latest" || SEMVER_RE.test(eve) || isAllowedEveCanaryUrl(eve)) return { spec: eve };
+  const unsupported = new Error(
+    `Unsupported --eve subject ${JSON.stringify(eve)}; pass installed, latest, a semver release, a https://pkg.eve.dev/.../eve.tgz URL, a local .tgz path, or a built eve checkout directory.`,
+  );
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//u.test(eve)) throw unsupported;
   if (eve.endsWith(".tgz")) {
     const tarballPath = resolve(eve);
     await stat(tarballPath);
-    return {
-      spec: "file:/tmp/eve-subject/eve.tgz",
-      tarballPath,
-      sha256: await sha256File(tarballPath),
-    };
+    return localTarball(tarballPath);
   }
-  if (eve !== "installed" && eve !== "prebuilt") {
-    const candidate = resolve(eve);
-    if (await isDirectory(join(candidate, "packages", "eve", "dist"))) {
-      const tarballPath = await packEveCheckout(candidate, cacheDir);
-      return {
-        spec: "file:/tmp/eve-subject/eve.tgz",
-        tarballPath,
-        sha256: await sha256File(tarballPath),
-      };
-    }
-    throw new Error(
-      `Unsupported --eve subject ${JSON.stringify(eve)}; pass installed, latest, a semver release, a https://pkg.eve.dev/.../eve.tgz URL, a local .tgz path, or a built eve checkout directory.`,
-    );
-  }
-
-  for (const root of candidateCheckoutRoots()) {
+  const roots =
+    eve === "installed" || eve === "prebuilt" ? candidateCheckoutRoots() : [resolve(eve)];
+  for (const root of roots) {
     if (await isDirectory(join(root, "packages", "eve", "dist"))) {
-      const tarballPath = await packEveCheckout(root, cacheDir);
-      return {
-        spec: "file:/tmp/eve-subject/eve.tgz",
-        tarballPath,
-        sha256: await sha256File(tarballPath),
-      };
+      return localTarball(await packEveCheckout(root, cacheDir));
     }
   }
-
+  if (eve !== "installed" && eve !== "prebuilt") throw unsupported;
   throw new Error(
     "Authoring tasks require a built packages/eve checkout or an explicit --eve spec (semver, latest, local .tgz, or https://pkg.eve.dev/.../eve.tgz). Run `pnpm --filter eve build` or pass --eve.",
   );
 }
 
+async function localTarball(tarballPath: string): Promise<ResolvedSubjectEve> {
+  const hash = createHash("sha256");
+  await hashFile(hash, tarballPath);
+  return { spec: "file:/tmp/eve-subject/eve.tgz", tarballPath, sha256: hash.digest("hex") };
+}
+
 function candidateCheckoutRoots(): string[] {
-  const roots: string[] = [];
-  if (process.env.EVE_BENCH_AGENT_SOURCE_ROOT) {
-    roots.push(resolve(process.env.EVE_BENCH_AGENT_SOURCE_ROOT));
-  }
-  roots.push(resolve(packageRoot, "../.."));
-  return roots;
+  const agentSource = process.env.EVE_BENCH_AGENT_SOURCE_ROOT;
+  return [...(agentSource ? [resolve(agentSource)] : []), resolve(packageRoot, "../..")];
 }
 
 async function packEveCheckout(repoRoot: string, cacheDir: string): Promise<string> {
@@ -141,24 +118,4 @@ async function packEveCheckout(repoRoot: string, cacheDir: string): Promise<stri
     await rename(packedPath, cachedTarball);
   }
   return cachedTarball;
-}
-
-async function sha256File(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  await hashFile(hash, path);
-  return hash.digest("hex");
-}
-
-async function isDirectory(path: string): Promise<boolean> {
-  return stat(path).then(
-    (entry) => entry.isDirectory(),
-    () => false,
-  );
-}
-
-async function isFile(path: string): Promise<boolean> {
-  return stat(path).then(
-    (entry) => entry.isFile(),
-    () => false,
-  );
 }

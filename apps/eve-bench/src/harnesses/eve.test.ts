@@ -5,8 +5,13 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { assertInstalledEve, createEveHarness, eveSettings, runnerFiles } from "./eve/index.ts";
-import { RUNNER_PROTOCOL } from "./eve/runner-protocol.ts";
+import {
+  assertInstalledEve,
+  createEveHarness,
+  eveSettings,
+  RUNNER_PROTOCOL,
+  runnerFiles,
+} from "./eve/index.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 

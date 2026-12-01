@@ -1,40 +1,11 @@
-// One-way upgrade of a pre-v27 session capture (eve before 0.84.0) into the
-// v27 facts the measurements read, so release backfills of older eve keep
-// their metrics. Nothing else may read the old vocabulary: when backfills no
-// longer reach eve before 0.84.0, delete this file and its imports in events.mjs
-// (the upgrade, and the pre-0.69 check in `captureSessions`).
-//
-// Upgraded events keep their source's `meta`, so `meta.id` still identifies
-// them and `meta.at` is still when they were written (pre-v27 deltas carried
-// their own times). Each gets a synthetic position whose line is its source
-// event, so facts upgraded from one event share a commit, as in v27.
-//
-// Old                          v27
-//   step.started                 model.requested + model.started (run `<turnId>/<stepIndex>`)
-//   step.completed / .failed     model.settled (+ usage.recorded)
-//   message|reasoning.appended   content.delta (the part's first is scoped to its run)
-//   message|reasoning.completed  content.completed
-//   action.input.appended        call.input
-//   actions.requested            call.requested, one per action (an agent task's call is `agent`)
-//   action.result                call.settled, except a task's start acknowledgement
-//   task.started / task.settled  call.started {taskId} / call.settled
-//   agent.started                child.opened
-//   turn.completed|failed|cancelled  turn.settled
-//   session.failed               session.ended
-//   input.*, approval.*, authorization.*  interaction.opened / interaction.settled
-//   compaction.*, context.cleared         context.started / context.settled
-
+// Upgrade pre-v27 captures for release backfills. Keep the old meta.id (it
+// also identifies client arrivals); all facts from one event share a line.
 const CAPABILITY = {
   "tool-call": "tool",
   "workflow-tool-call": "tool",
   "subagent-call": "agent",
   "remote-agent-call": "agent",
   "load-skill": "skill",
-};
-const TURN_OUTCOME = {
-  "turn.completed": "completed",
-  "turn.failed": "failed",
-  "turn.cancelled": "cancelled",
 };
 const TASK_OUTCOME = { completed: "completed", failed: "failed", cancelled: "interrupted" };
 
@@ -63,24 +34,19 @@ export function isLegacyCapture(events) {
 
 /** @param {object[]} events one session's pre-v27 events, deduplicated, in capture order */
 export function upgradeLegacyEvents(events) {
-  // A task's call is acknowledged with an `action.result` once the task starts;
-  // in v27 the call settles only with the task's result.
-  const taskStarts = events.filter((e) => e.type === "task.started");
-  const taskCalls = new Set(taskStarts.map((e) => e.data?.callId));
-  // An agent call was an ordinary tool call that started an agent task; v27
-  // names it an `agent` capability, which tool counts leave out.
-  const agentCalls = new Set(
-    taskStarts.filter((e) => e.data?.kind !== "tool").map((e) => e.data?.callId),
-  );
+  const byType = Map.groupBy(events, (e) => e.type);
+  const facts = (type) => byType.get(type) ?? [];
+  const array = (value) => (Array.isArray(value) ? value : []);
+  const taskStarts = facts("task.started");
+  const callsOf = (entries) => new Set(entries.map((e) => e.data?.callId));
+  const taskCalls = callsOf(taskStarts);
+  const agentCalls = callsOf(taskStarts.filter((e) => e.data?.kind !== "tool"));
   const requestedCalls = new Set(
-    events
-      .filter((e) => e.type === "actions.requested")
-      .flatMap((e) => (Array.isArray(e.data?.actions) ? e.data.actions : []))
-      .map((action) => action?.callId),
+    facts("actions.requested").flatMap((e) => array(e.data?.actions).map((a) => a?.callId)),
   );
   const approvalCandidates = new Set(
-    events
-      .filter((e) => e.type === "approval.candidate" && e.data?.outcome === "pending")
+    facts("approval.candidate")
+      .filter((e) => e.data?.outcome === "pending")
       .map((e) => e.data?.requestId),
   );
   const out = [];
@@ -95,14 +61,22 @@ export function upgradeLegacyEvents(events) {
         meta: { ...event.meta, position: { line, index: index++ } },
       });
     const d = event.data ?? {};
-    const runId = `${d.turnId}/${d.stepIndex}`;
-    const part = (kind) => `${runId}:${kind}`;
-    // As in v27, a part's first delta names the run it belongs to.
-    const announce = (partId) => {
-      if (announcedParts.has(partId)) return undefined;
+    const { turnId, callId, taskId, requestId, finishReason, usage } = d;
+    const runId = `${turnId}/${d.stepIndex}`;
+    const kind =
+      event.type === "message.appended" || event.type === "message.completed"
+        ? "text"
+        : "reasoning";
+    const delta = (part, kind, text) => {
+      const partId = `${runId}:${part}`;
+      const scope = announcedParts.has(partId) ? undefined : { runId, turnId };
       announcedParts.add(partId);
-      return { runId, turnId: d.turnId };
+      emit("content.delta", { partId, kind, delta: text }, scope);
     };
+    const open = (interactionId) =>
+      emit("interaction.opened", { interactionId, subject: { turnId } });
+    const settle = (interactionId, outcome = "accepted") =>
+      emit("interaction.settled", { interactionId, outcome });
     const error = { code: d.code ?? "UNKNOWN", message: d.message ?? "", details: d.details };
     switch (event.type) {
       case "session.started":
@@ -113,61 +87,51 @@ export function upgradeLegacyEvents(events) {
       case "turn.started": {
         const deliveryIds = event.meta?.deliveryIds ?? [];
         emit("turn.started", {
-          turnId: d.turnId,
+          turnId,
           trace: d.trace,
           ...(deliveryIds[0] !== undefined && { cause: { deliveryId: deliveryIds[0] } }),
         });
         for (const deliveryId of deliveryIds)
-          emit("delivery.consumed", { deliveryId, turnId: d.turnId, parts: [] });
+          emit("delivery.consumed", { deliveryId, turnId, parts: [] });
         return;
       }
       case "turn.completed":
       case "turn.failed":
       case "turn.cancelled":
         return emit("turn.settled", {
-          turnId: d.turnId,
-          outcome: TURN_OUTCOME[event.type],
+          turnId,
+          outcome: event.type.slice("turn.".length),
           ...(event.type === "turn.failed" && { error }),
         });
       case "session.failed":
         return emit("session.ended", { outcome: "failed", error });
       case "step.started":
-        emit("model.requested", { runId, owner: { turnId: d.turnId } });
+        emit("model.requested", { runId, owner: { turnId } });
         return emit("model.started", { runId, modelId: d.modelId, attempt: 0 });
       case "step.completed":
-        emit("model.settled", { runId, outcome: "completed", finishReason: d.finishReason });
-        if (d.usage !== undefined)
-          emit("usage.recorded", { owner: { runId }, kind: "model", usage: d.usage });
+        emit("model.settled", { runId, outcome: "completed", finishReason });
+        if (usage !== undefined) emit("usage.recorded", { owner: { runId }, kind: "model", usage });
         return;
       case "step.failed":
         return emit("model.settled", { runId, outcome: "failed", error });
       case "message.appended":
-      case "reasoning.appended": {
-        const kind = event.type === "message.appended" ? "text" : "reasoning";
-        return emit(
-          "content.delta",
-          { partId: part(kind), kind, delta: d.messageDelta ?? d.reasoningDelta ?? "" },
-          announce(part(kind)),
-        );
-      }
+      case "reasoning.appended":
+        return delta(kind, kind, d.messageDelta ?? d.reasoningDelta ?? "");
       case "message.completed":
-      case "reasoning.completed": {
-        const kind = event.type === "message.completed" ? "text" : "reasoning";
-        return emit("content.completed", { partId: part(kind), runId, kind, phase: "reply" });
-      }
+      case "reasoning.completed":
+        return emit("content.completed", {
+          partId: `${runId}:${kind}`,
+          runId,
+          kind,
+          phase: "reply",
+        });
       case "action.input.appended":
-        if (requestedCalls.has(d.callId))
-          return emit("call.input", { callId: d.callId, delta: d.inputTextDelta ?? "" });
-        // Old eve could stream a call's input and never request the call (v27
-        // requests it with `inputError`); such input was streamed output of its
-        // step, measured as a first token but never shown, like reasoning.
-        return emit(
-          "content.delta",
-          { partId: part("input"), kind: "reasoning", delta: d.inputTextDelta ?? "" },
-          announce(part("input")),
-        );
+        if (requestedCalls.has(callId))
+          return emit("call.input", { callId, delta: d.inputTextDelta ?? "" });
+        // An unrequested call streamed but was never shown, like reasoning.
+        return delta("input", "reasoning", d.inputTextDelta ?? "");
       case "actions.requested":
-        for (const action of Array.isArray(d.actions) ? d.actions : [])
+        for (const action of array(d.actions))
           emit("call.requested", {
             callId: action?.callId,
             owner: { runId },
@@ -186,54 +150,37 @@ export function upgradeLegacyEvents(events) {
           outcome: d.status === "failed" ? "failed" : "completed",
         });
       case "task.started":
-        return emit("call.started", { callId: d.callId, taskId: d.taskId });
+        return emit("call.started", { callId, taskId });
       case "task.settled":
         return emit("call.settled", {
-          callId: d.callId,
+          callId,
           outcome: TASK_OUTCOME[d.status] ?? "completed",
         });
       case "agent.started":
         return emit("child.opened", {
           sessionId: d.sessionId,
-          owner: { callId: d.callId },
+          owner: { callId },
           name: d.name,
         });
       case "input.requested":
-        for (const request of Array.isArray(d.requests) ? d.requests : [])
-          emit("interaction.opened", {
-            interactionId: `input:${request?.requestId}`,
-            subject: { turnId: d.turnId },
-          });
+        for (const item of array(d.requests)) open(`input:${item?.requestId}`);
         return;
       case "input.resolved":
-        for (const resolution of Array.isArray(d.resolutions) ? d.resolutions : [])
-          emit("interaction.settled", {
-            interactionId: `input:${resolution?.requestId}`,
-            outcome: resolution?.outcome === "invalid" ? "invalid" : "accepted",
-          });
+        for (const item of array(d.resolutions))
+          settle(`input:${item?.requestId}`, item?.outcome === "invalid" ? "invalid" : "accepted");
         return;
       case "approval.candidate":
-        if (d.outcome !== "pending") return;
-        return emit("interaction.opened", {
-          interactionId: `approval:${d.requestId}`,
-          subject: { turnId: d.turnId },
-        });
+        if (d.outcome === "pending") open(`approval:${requestId}`);
+        return;
       case "approval.settled":
-        // Only responder-bound candidates waited on a person; the rest settled an input request.
-        if (!approvalCandidates.has(d.requestId)) return;
-        return emit("interaction.settled", {
-          interactionId: `approval:${d.requestId}`,
-          outcome: "accepted",
-        });
+        if (approvalCandidates.has(requestId)) settle(`approval:${requestId}`);
+        return;
       case "authorization.required":
-      case "authorization.completed": {
-        const interactionId = `authorization:${d.turnId}/${d.name}`;
-        return event.type === "authorization.required"
-          ? emit("interaction.opened", { interactionId, subject: { turnId: d.turnId } })
-          : emit("interaction.settled", { interactionId, outcome: "accepted" });
-      }
+        return open(`authorization:${turnId}/${d.name}`);
+      case "authorization.completed":
+        return settle(`authorization:${turnId}/${d.name}`);
       case "compaction.requested":
-        return emit("context.started", { changeId: runId, kind: "compaction", turnId: d.turnId });
+        return emit("context.started", { changeId: runId, kind: "compaction", turnId });
       case "compaction.completed":
         return emit("context.settled", {
           changeId: runId,

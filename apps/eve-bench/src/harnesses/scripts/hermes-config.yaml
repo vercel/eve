@@ -1,0 +1,24 @@
+custom_providers:
+  - name: gateway
+    base_url: https://ai-gateway.vercel.sh/v1
+    key_env: OPENAI_API_KEY
+    api_mode: chat_completions
+model:
+  default: openai/gpt-5.4
+  provider: custom:gateway
+toolsets:
+  - hermes-cli
+agent:
+  max_turns: 90
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+checkpoints:
+  enabled: false
+terminal:
+  backend: local
+  timeout: 180
+  # The terminal tool snapshots a login shell, whose /etc/profile can replace the image's PATH;
+  # this file, sourced after the profile, restores the PATH run.sh started with.
+  shell_init_files:
+    - ${HERMES_HOME}/terminal-path.sh

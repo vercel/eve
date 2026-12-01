@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -32,7 +32,8 @@ export function parseVitestReport(reportPath) {
   const total = Number(report.numTotalTests ?? 0);
   const failures = [];
   for (const suite of report.testResults ?? []) {
-    for (const assertion of suite.assertionResults ?? []) {
+    const assertions = suite.assertionResults ?? [];
+    for (const assertion of assertions) {
       if (assertion.status === "failed") {
         const message = (assertion.failureMessages ?? []).join("\n").trim().slice(0, 600);
         failures.push(
@@ -40,16 +41,23 @@ export function parseVitestReport(reportPath) {
         );
       }
     }
-    if (
-      suite.status === "failed" &&
-      (!suite.assertionResults || suite.assertionResults.length === 0)
-    ) {
+    if (suite.status === "failed" && assertions.length === 0) {
       failures.push(
         `SUITE ERROR ${suite.name ?? "EVAL.ts"}: ${(suite.message ?? "").trim().slice(0, 600)}`,
       );
     }
   }
   return { passed, total, failures };
+}
+
+function capture(command, args, cwd, timeout) {
+  const { stdout, stderr, status, error } = spawnSync(command, args, {
+    cwd,
+    timeout,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return { output: `${stdout ?? ""}\n${stderr ?? ""}`.trim(), status, error };
 }
 
 export function runAuthoringGrader({
@@ -74,6 +82,8 @@ export function runAuthoringGrader({
   let vitestSummary;
   try {
     cpSync(evalPath, stagedEval);
+    const support = join(dirname(evalPath), "support");
+    if (existsSync(support)) cpSync(support, join(stageDir, "support"), { recursive: true });
     const localVitest = join(absWorkdir, "node_modules", ".bin", "vitest");
     const vitestArgs = [
       "run",
@@ -85,14 +95,8 @@ export function runAuthoringGrader({
     const [cmd, args] = existsSync(localVitest)
       ? [localVitest, vitestArgs]
       : ["npx", ["--no-install", "vitest", ...vitestArgs]];
-    const run = spawnSync(cmd, args, {
-      cwd: absWorkdir,
-      encoding: "utf8",
-      timeout: vitestTimeoutMs,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    const combined = `${run.stdout ?? ""}\n${run.stderr ?? ""}`.trim();
-    writeFileSync(vitestLogPath, `${combined}\n`);
+    const run = capture(cmd, args, absWorkdir, vitestTimeoutMs);
+    writeFileSync(vitestLogPath, `${run.output}\n`);
     vitestSummary = parseVitestReport(vitestJsonPath);
     if (vitestSummary.total === 0 && run.error) {
       vitestSummary.failures.push(`Vitest launch error: ${run.error.message}`);
@@ -104,16 +108,11 @@ export function runAuthoringGrader({
   const scripts = [];
   const failures = [...vitestSummary.failures];
   for (const script of requireScripts) {
-    const run = spawnSync("npm", ["run", script], {
-      cwd: absWorkdir,
-      encoding: "utf8",
-      timeout: scriptTimeoutMs,
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const run = capture("npm", ["run", script], absWorkdir, scriptTimeoutMs);
     const passed = run.status === 0;
     scripts.push({ script, passed, exitCode: run.status });
     if (!passed) {
-      const tail = `${run.stdout ?? ""}\n${run.stderr ?? ""}`.trim().slice(-600);
+      const tail = run.output.slice(-600);
       failures.push(`SCRIPT ${script} failed (exit ${run.status ?? "timeout"}): ${tail}`);
     }
   }

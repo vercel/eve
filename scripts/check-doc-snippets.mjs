@@ -1,40 +1,42 @@
 #!/usr/bin/env node
 /**
- * CI lint that validates documentation's `eve` import paths against the export
- * map and imported names against the TypeScript module exports.
- *
- * Docs are the most-copied surface of the framework, and the cheapest way for
- * a sample to rot is to import from a subpath that no longer exists (or never
- * did). Full type-checking of every snippet is noisy because many blocks are
- * intentional fragments. Checking paths and names catches broken imports without
- * trying to typecheck the rest of a fragment.
- *
- * Checks every ```ts / ```typescript fenced block under /docs: any
- * `from "eve..."` / `import("eve...")` specifier must resolve to a real
- * subpath in packages/eve/package.json#exports; static imports must name exports
- * of that entry. Run eve's build first to materialize generated extension sources.
+ * Validates the `eve` imports in every ```ts / ```tsx / ```typescript block
+ * under docs/: each `from "eve..."` / `import("eve...")` specifier must be a
+ * subpath in packages/eve/package.json#exports, and each name a static import
+ * takes must be an export of that entry. Snippets are often intentional
+ * fragments, so this checks imports instead of typechecking whole blocks. Run
+ * eve's build first to materialize generated extension sources.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
-import { relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
-const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const docsDir = `${repoRoot}/docs`;
-const pkg = JSON.parse(readFileSync(`${repoRoot}/packages/eve/package.json`, "utf8"));
-const require = createRequire(import.meta.url);
-const ts = createRequire(require.resolve("@microsoft/api-extractor/package.json"))("typescript");
+import {
+  docsMarkdownFiles,
+  docsRoot,
+  finishDocsCheck,
+  loadTypeScript,
+  readJson,
+  repoRoot,
+} from "./lib/maintenance.mjs";
+
+const ts = loadTypeScript();
+const pkg = readJson(join(repoRoot, "packages/eve/package.json"));
+const specifierFor = (key) => (key === "." ? "eve" : `eve/${key.slice(2)}`);
+
+const validSpecifiers = new Set(
+  Object.keys(pkg.exports ?? {})
+    .filter((key) => key !== "./package.json")
+    .map(specifierFor),
+);
 const entries = new Map();
 for (const [key, value] of Object.entries(pkg.exports ?? {})) {
   const declaration = typeof value === "object" ? value.types : value;
   if (typeof declaration !== "string" || !declaration.endsWith(".d.ts")) continue;
   const source = resolve(repoRoot, "packages/eve", declaration.replace(/^\.\/dist\//u, ""));
   const implementation = source.replace(/\.d\.ts$/u, ".ts");
-  entries.set(
-    key === "." ? "eve" : `eve/${key.slice(2)}`,
-    existsSync(implementation) ? implementation : source,
-  );
+  entries.set(specifierFor(key), existsSync(implementation) ? implementation : source);
 }
+
 const program = ts.createProgram([...entries.values()], {
   module: ts.ModuleKind.NodeNext,
   moduleResolution: ts.ModuleResolutionKind.NodeNext,
@@ -49,49 +51,29 @@ for (const [entry, source] of entries) {
   const file = program.getSourceFile(source);
   if (file === undefined) throw new Error(`Build eve before checking docs: missing ${source}`);
   const symbol = checker.getSymbolAtLocation(file);
-  exportedNames.set(
-    entry,
-    new Set(
-      symbol === undefined ? [] : checker.getExportsOfModule(symbol).map((symbol) => symbol.name),
-    ),
-  );
+  const names = symbol === undefined ? [] : checker.getExportsOfModule(symbol);
+  exportedNames.set(entry, new Set(names.map((name) => name.name)));
 }
 
-// Build the set of valid bare import specifiers from the exports map:
-//   "."            -> "eve"
-//   "./tools"      -> "eve/tools"
-//   "./channels/x" -> "eve/channels/x"
-const validSpecifiers = new Set();
-for (const key of Object.keys(pkg.exports ?? {})) {
-  if (key === "./package.json") continue;
-  validSpecifiers.add(key === "." ? "eve" : `eve/${key.slice(2)}`);
-}
-
-function walk(dir) {
-  const out = [];
-  for (const entry of readdirSync(dir)) {
-    const full = `${dir}/${entry}`;
-    if (statSync(full).isDirectory()) out.push(...walk(full));
-    else if (entry.endsWith(".md") || entry.endsWith(".mdx")) out.push(full);
+function importedNames(statement) {
+  const clause = statement.importClause;
+  const names = clause?.name === undefined ? [] : ["default"];
+  if (clause?.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings)) {
+    for (const element of clause.namedBindings.elements)
+      names.push((element.propertyName ?? element.name).text);
   }
-  return out;
+  return names;
 }
 
 const fenceRe = /```(ts|tsx|typescript)\b[^\n]*\n([\s\S]*?)```/g;
-// Capture the module specifier from static and dynamic imports/exports.
 const specRe = /(?:from|import|export\s+\*\s+from)\s*\(?\s*["']([^"']+)["']/g;
-
 const failures = [];
 let blockCount = 0;
 let specCount = 0;
 
-for (const abs of walk(docsDir)) {
-  const rel = relative(docsDir, abs);
-  const source = readFileSync(abs, "utf8");
-  let block;
-  while ((block = fenceRe.exec(source)) !== null) {
+for (const file of docsMarkdownFiles()) {
+  for (const [, , code] of readFileSync(join(docsRoot, file), "utf8").matchAll(fenceRe)) {
     blockCount += 1;
-    const code = block[2];
     const parsed = ts.createSourceFile(
       "snippet.tsx",
       code,
@@ -105,48 +87,27 @@ for (const abs of walk(docsDir)) {
       const spec = statement.moduleSpecifier.text;
       const names = exportedNames.get(spec);
       if (names === undefined) continue;
-      const clause = statement.importClause;
-      const imported = [];
-      if (clause?.name !== undefined) imported.push("default");
-      if (clause?.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings)) {
-        imported.push(
-          ...clause.namedBindings.elements.map(
-            (element) => (element.propertyName ?? element.name).text,
-          ),
-        );
-      }
-      for (const name of imported) {
-        if (!names.has(name)) failures.push({ file: rel, spec, name });
+      for (const name of importedNames(statement)) {
+        if (!names.has(name))
+          failures.push({ file, issue: `\`${spec}\` does not export \`${name}\`` });
       }
     }
-    let m;
-    while ((m = specRe.exec(code)) !== null) {
-      const spec = m[1];
-      if (spec !== "eve" && !spec.startsWith("eve/")) continue; // only validate eve imports
+    for (const [, spec] of code.matchAll(specRe)) {
+      if (spec !== "eve" && !spec.startsWith("eve/")) continue;
       specCount += 1;
       if (!validSpecifiers.has(spec)) {
-        failures.push({ file: rel, spec });
+        failures.push({
+          file,
+          issue: `imports \`${spec}\`, which is not an exported subpath of \`eve\``,
+        });
       }
     }
   }
 }
 
-if (failures.length === 0) {
-  process.stdout.write(
-    `[docs:snippets] ok — ${specCount} eve import path${specCount === 1 ? "" : "s"} across ${blockCount} code blocks resolve, with valid imported names.\n`,
-  );
-  process.exit(0);
-}
-
-process.stderr.write("[docs:snippets] FAIL\n\n");
-for (const { file, spec, name } of failures) {
-  process.stderr.write(
-    name === undefined
-      ? `  docs/${file}\n    → imports \`${spec}\`, which is not an exported subpath of \`eve\`\n\n`
-      : `  docs/${file}\n    → \`${spec}\` does not export \`${name}\`\n\n`,
-  );
-}
-process.stderr.write(
-  `Valid \`eve\` subpaths come from packages/eve/package.json#exports. Fix the import or add the export.\n`,
+finishDocsCheck(
+  "docs:snippets",
+  failures,
+  `${specCount} eve import path${specCount === 1 ? "" : "s"} across ${blockCount} code blocks resolve, with valid imported names.`,
+  "Valid `eve` subpaths come from packages/eve/package.json#exports. Fix the import or add the export.\n",
 );
-process.exit(1);

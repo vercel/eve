@@ -62,7 +62,6 @@ export function captureSessions(sessions) {
 
   const bySession = new Map();
   const identities = new Map();
-  const eventSessions = new Map();
   for (const session of sessions) {
     if (typeof session?.sessionId !== "string" || !Array.isArray(session.events))
       throw new Error("Unsupported session capture shape.");
@@ -77,13 +76,12 @@ export function captureSessions(sessions) {
       );
       const earlier = identities.get(key);
       if (earlier !== undefined) {
-        if (earlier !== record) throw new Error(`Conflicting event identity: ${key}`);
-        if (eventSessions.get(key) !== session.sessionId)
+        if (earlier.record !== record) throw new Error(`Conflicting event identity: ${key}`);
+        if (earlier.sessionId !== session.sessionId)
           throw new Error(`Ambiguous session evidence for event identity: ${key}`);
         continue;
       }
-      identities.set(key, record);
-      eventSessions.set(key, session.sessionId);
+      identities.set(key, { sessionId: session.sessionId, record });
       events.push(event);
     }
     bySession.set(session.sessionId, events);
@@ -98,11 +96,9 @@ export function captureSessions(sessions) {
 
 /** Match an event type and exact data fields, preserving capture order. */
 export function selectEvents(events, type, data = {}) {
-  return events.filter(
-    (event) =>
-      event.type === type &&
-      Object.entries(data).every(([key, value]) => event.data?.[key] === value),
-  );
+  const matches = (event) =>
+    Object.entries(data).every(([key, value]) => event.data?.[key] === value);
+  return events.filter((event) => event.type === type && matches(event));
 }
 
 export function timestamp(event) {

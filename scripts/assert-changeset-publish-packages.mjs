@@ -1,5 +1,9 @@
-import { access, readdir, readFile } from "node:fs/promises";
+// Fails `pnpm release` when a workspace package outside the allow-list is not
+// private, so Changesets cannot publish it by accident.
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+
+import { readJson } from "./lib/maintenance.mjs";
 
 const allowedPublicPackages = new Set([
   "eve",
@@ -10,70 +14,30 @@ const allowedPublicPackages = new Set([
   "@eve/self-improvement",
   "@eve/recall",
 ]);
-const workspaceRoots = ["apps", "packages"];
 
-async function readJson(path) {
-  return JSON.parse(await readFile(path, "utf8"));
-}
+const packageJsonPaths = [
+  "package.json",
+  ...["apps", "packages"].flatMap((root) =>
+    readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join(root, entry.name, "package.json"))
+      .filter((path) => existsSync(path)),
+  ),
+];
 
-async function pathExists(path) {
-  try {
-    await access(path);
-    return true;
-  } catch (error) {
-    if (error?.code === "ENOENT") {
-      return false;
-    }
+const disallowed = packageJsonPaths
+  .map((path) => ({ path, packageJson: readJson(path) }))
+  .filter(
+    ({ packageJson }) =>
+      packageJson.private !== true && !allowedPublicPackages.has(packageJson.name),
+  );
 
-    throw error;
-  }
-}
-
-async function readWorkspacePackageJsonPaths() {
-  const packageJsonPaths = ["package.json"];
-
-  for (const root of workspaceRoots) {
-    const entries = await readdir(root, { withFileTypes: true });
-
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        const packageJsonPath = join(root, entry.name, "package.json");
-
-        if (await pathExists(packageJsonPath)) {
-          packageJsonPaths.push(packageJsonPath);
-        }
-      }
-    }
-  }
-
-  return packageJsonPaths;
-}
-
-const disallowedPublicPackages = [];
-
-for (const packageJsonPath of await readWorkspacePackageJsonPaths()) {
-  const packageJson = await readJson(packageJsonPath);
-
-  if (packageJson.private === true || allowedPublicPackages.has(packageJson.name)) {
-    continue;
-  }
-
-  disallowedPublicPackages.push({
-    name: packageJson.name,
-    path: packageJsonPath,
-  });
-}
-
-if (disallowedPublicPackages.length > 0) {
-  const packageList = disallowedPublicPackages
-    .map((pkg) => `- ${pkg.name} (${pkg.path})`)
-    .join("\n");
-
+if (disallowed.length > 0) {
   throw new Error(
     [
       `Changesets publishing is restricted to: ${[...allowedPublicPackages].sort().join(", ")}.`,
       "Mark these packages private or add them to the explicit allow-list before releasing:",
-      packageList,
+      ...disallowed.map(({ path, packageJson }) => `- ${packageJson.name} (${path})`),
     ].join("\n"),
   );
 }

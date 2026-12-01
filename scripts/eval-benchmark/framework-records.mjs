@@ -1,327 +1,58 @@
-// Derives framework-records.jsonl: run-level framework metrics that belong to
-// a commit and a fixture, not to an eval attempt. Each record is one probe
-// sample, keyed by (github_run_id, run_attempt, probe, subject, world,
-// attempt), and comparable across runs when (probe, subject, subject_digest,
-// world, runner_os, cold) match. Records carry no model fields.
-//
-// `subject_digest` identifies what was measured: the fixture digest for a
-// fixture, or the startup script's blob id for an agent it generates. `cold`
-// marks a sample from an empty project: every mock-leg probe (a fresh runner)
-// and run 1 of each dev-startup agent. One-time setup, such as preparing
-// sandbox images, lands there, so warm and cold samples never pool.
-//
-//   build        `eve build --profile` on mock legs with a production server
-//                (leg probes/build-profile.json), and the dev-startup job's
-//                builds of its benchmark agents
-//   start        `eve start` → first `/eve/v1/health` 200 on the same legs
-//                (leg probes/start.json: { readyMs }), and on the
-//                dev-startup job's builds of its benchmark agents
-//   dev-startup  `eve dev` ready, then a first turn accepted and completed, and
-//                `eve dev` with its terminal UI to the first frame showing the
-//                prompt (input is taken and queued before the agent is ready),
-//                from packages/eve/scripts/benchmark-startup.mjs
-//                (<dev-startup-dir>/<subject>.jsonl: its stdout)
-//   package      eve's tarball and unpacked size, and a cold `npm install` of
-//                it into an empty project: time, size, and package count,
-//                from packages/eve/scripts/benchmark-package.mjs in the same
-//                job (<dev-startup-dir>/package.jsonl: its stdout); subject
-//                `eve`, every run cold (empty npm cache)
-//   init         `npx eve init my-agent` (the getting-started command) on the
-//                packed eve, in a pseudo-terminal from an empty directory,
-//                npm cache, and home directory: to eve running (npx's download), the project's
-//                dependency install, the project created, the terminal UI's
-//                prompt, and the dev server ready, from
-//                packages/eve/scripts/benchmark-init.mjs in the same job
-//                (<dev-startup-dir>/init.jsonl: its stdout, with each run's
-//                terminal output beside it as init-<run>.log); subject
-//                `scaffold` (init's default project), every run cold
-//
-// A planned probe without data is a `missing` record, as in records.jsonl.
-//
-// Usage: node scripts/eval-benchmark/framework-records.mjs <plan.json> <legs-dir> <dev-startup-dir> <framework-records.jsonl>
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+// Run-level framework metrics have no model dimension. Compare samples with the same
+// probe, subject, subject digest, world, OS, and cold/warm state. An absent planned
+// sample is a missing record, not a measured zero.
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { readBuildProfile } from "../build-profile-report.mjs";
+import { isMainModule } from "../lib/cli.mjs";
+import { cliArgs, optionalJson, recordInput, writeRecords } from "./artifacts.mjs";
 import { legArtifactPath, readLegs } from "./records.mjs";
 
 export const FRAMEWORK_RECORD_SCHEMA_VERSION = 1;
 export const DEV_STARTUP_ARTIFACT_PATH = "raw/dev-startup";
-
-const framework = (unit) => ({ unit, direction: "lower", scope: "framework", pooled: false });
-
-/** Every run-level metric; `*` stands for a build phase name. */
-export const FRAMEWORK_RECORD_METRICS = Object.freeze({
-  "build.total_ms": framework("ms"),
-  "build.phase_ms.*": framework("ms"),
-  // Sandbox preparation depends mostly on the runner and network, and
-  // dominates cold builds; this is the rest of the build.
-  "build.without_sandbox_prewarm_ms": framework("ms"),
-  "start.ready_ms": framework("ms"),
-  "dev_startup.prompt_visible_ms": framework("ms"),
-  "dev_startup.ready_ms": framework("ms"),
-  "dev_startup.session_accepted_ms": framework("ms"),
-  "dev_startup.first_turn_ms": framework("ms"),
-  "package.packed_bytes": framework("bytes"),
-  "package.unpacked_bytes": framework("bytes"),
-  "package.install_bytes": framework("bytes"),
-  "package.install_packages": framework("count"),
-  "package.install_ms": framework("ms"),
-  "init.download_ms": framework("ms"),
-  "init.install_ms": framework("ms"),
-  "init.created_ms": framework("ms"),
-  "init.prompt_visible_ms": framework("ms"),
-  "init.ready_ms": framework("ms"),
-});
-
-/** The package probe's file in the dev-startup directory, and its subject. */
 export const PACKAGE_RESULTS_FILE = "package.jsonl";
-const PACKAGE_SUBJECT = "eve";
-/** The init probe's file in the dev-startup directory, and its subject. */
 export const INIT_RESULTS_FILE = "init.jsonl";
-const INIT_SUBJECT = "scaffold";
 
-/** Legs that build and start a local production server, and so carry build and start probes. */
-export function probedLegs(legs) {
-  return legs.filter(({ leg }) => leg.kind === "mock" && leg.world !== "local" && !leg.hosted);
+// Each scalar probe's catalog entry and JSONL source field are defined together.
+// Build timings come from the phase tree; `*` stands for the phase name.
+const fields = {
+  "build.total_ms": ["ms"],
+  "build.phase_ms.*": ["ms"],
+  "build.without_sandbox_prewarm_ms": ["ms"],
+  "start.ready_ms": ["ms"],
+  "dev_startup.prompt_visible_ms": ["ms", "promptVisibleMs"],
+  "dev_startup.ready_ms": ["ms", "wallMs"],
+  "dev_startup.session_accepted_ms": ["ms", "sessionAcceptedMs"],
+  "dev_startup.first_turn_ms": ["ms", "firstTurnMs"],
+  "package.packed_bytes": ["bytes", "packedBytes"],
+  "package.unpacked_bytes": ["bytes", "unpackedBytes"],
+  "package.install_bytes": ["bytes", "installBytes"],
+  "package.install_packages": ["count", "installPackages"],
+  "package.install_ms": ["ms", "installMs"],
+  "init.download_ms": ["ms", "downloadMs"],
+  "init.install_ms": ["ms", "installMs"],
+  "init.created_ms": ["ms", "createdMs"],
+  "init.prompt_visible_ms": ["ms", "promptVisibleMs"],
+  "init.ready_ms": ["ms", "readyMs"],
+};
+const missingReason = { bytes: "missing-size", count: "missing-count", ms: "missing-duration" };
+const framework = (unit) => ({ unit, direction: "lower", scope: "framework", pooled: false });
+export const FRAMEWORK_RECORD_METRICS = Object.freeze(
+  Object.fromEntries(Object.entries(fields).map(([key, [unit]]) => [key, framework(unit)])),
+);
+
+function measure(value, unit = "ms") {
+  return Number.isFinite(value) && value >= 0
+    ? { status: "measured", value }
+    : { status: "unavailable", reason: missingReason[unit] };
 }
 
-/**
- * @param {{
- *   plan: any,
- *   legs: ReturnType<typeof readLegs>,
- *   devStartupDir: string | undefined,
- *   githubRunId: string,
- *   runAttempt: number,
- * }} input
- */
-export function buildFrameworkRecords({ plan, legs, devStartupDir, githubRunId, runAttempt }) {
-  const record = ({
-    probe,
-    subject,
-    subjectDigest,
-    world,
-    attempt,
-    cold,
-    runnerOs,
-    missing,
-    metrics,
-    path,
-  }) => ({
-    schema_version: FRAMEWORK_RECORD_SCHEMA_VERSION,
-    github_run_id: String(githubRunId),
-    run_attempt: runAttempt,
-    probe,
-    subject,
-    subject_digest: subjectDigest ?? null,
-    world,
-    attempt,
-    cold,
-    sha: plan.sha,
-    runner_os: runnerOs ?? null,
-    missing: missing ?? null,
-    metrics: metrics ?? {},
-    artifact_path: path ?? null,
-  });
-
-  const digests = new Map(plan.registry.fixtures.map((fixture) => [fixture.name, fixture.digest]));
-  const records = [];
-  for (const { leg, dir, meta } of probedLegs(legs)) {
-    const base = {
-      subject: leg.fixture,
-      subjectDigest: digests.get(leg.fixture),
-      world: leg.world,
-      attempt: leg.attempt,
-      cold: true,
-    };
-    const runnerOs = meta?.runner_os;
-    const path = dir === undefined ? undefined : legArtifactPath(leg);
-    const read = (name) => {
-      const file = dir === undefined ? undefined : join(dir, "probes", name);
-      return file !== undefined && existsSync(file)
-        ? JSON.parse(readFileSync(file, "utf8"))
-        : undefined;
-    };
-    const missing = (probe) =>
-      record({
-        ...base,
-        probe,
-        runnerOs,
-        missing: dir === undefined ? "job-missing" : "probe-missing",
-      });
-
-    const profile = read("build-profile.json");
-    records.push(
-      profile === undefined
-        ? missing("build")
-        : record({ ...base, probe: "build", runnerOs, path, metrics: buildMetrics(profile) }),
-    );
-    const start = read("start.json");
-    records.push(
-      start === undefined
-        ? missing("start")
-        : record({
-            ...base,
-            probe: "start",
-            runnerOs,
-            path,
-            metrics: { "start.ready_ms": duration(start.readyMs) },
-          }),
-    );
-  }
-
-  const devStartup = plan.registry.dev_startup;
-  const packageProbe = plan.registry.package;
-  const initProbe = plan.registry.init;
-  const meta =
-    devStartup || packageProbe || initProbe
-      ? readOptionalJson(devStartupDir && join(devStartupDir, "meta.json"))
-      : undefined;
-  if (meta !== undefined && meta.sha !== plan.sha)
-    throw new Error(`dev-startup ran at ${meta.sha}, but the plan is for ${plan.sha}.`);
-  if (devStartup) {
-    for (const { name, digest } of devStartup.subjects) {
-      const lines = readJsonLines(devStartupDir && join(devStartupDir, `${name}.jsonl`));
-      for (let run = 1; run <= devStartup.runs; run += 1) {
-        const base = {
-          subject: name,
-          subjectDigest: digest,
-          world: "local",
-          attempt: run,
-          cold: run === 1,
-          runnerOs: meta?.runner_os,
-        };
-        const missingReason =
-          meta === undefined
-            ? "job-missing"
-            : lines === undefined
-              ? "probe-missing"
-              : "run-missing";
-        const dev = lines?.find((line) => line.mode === "dev" && line.run === run);
-        // A separate `eve dev` process with the TUI; runs before its release
-        // (or without a terminal) have none, so the metric is unavailable.
-        const devTui = lines?.find((line) => line.mode === "dev-tui" && line.run === run);
-        records.push(
-          dev === undefined
-            ? record({ ...base, probe: "dev-startup", missing: missingReason })
-            : record({
-                ...base,
-                probe: "dev-startup",
-                path: DEV_STARTUP_ARTIFACT_PATH,
-                metrics: {
-                  "dev_startup.prompt_visible_ms": duration(devTui?.promptVisibleMs),
-                  "dev_startup.ready_ms": duration(dev.wallMs),
-                  "dev_startup.session_accepted_ms": duration(dev.sessionAcceptedMs),
-                  "dev_startup.first_turn_ms": duration(dev.firstTurnMs),
-                },
-              }),
-        );
-        const build = lines?.find((line) => line.mode === "build" && line.run === run);
-        records.push(
-          build === undefined
-            ? record({ ...base, probe: "build", missing: missingReason })
-            : record({
-                ...base,
-                probe: "build",
-                path: DEV_STARTUP_ARTIFACT_PATH,
-                metrics: buildMetrics(build.profile),
-              }),
-        );
-        // `eve start` on the build above, to /eve/v1/health (same metric as
-        // the mock legs' start probe, on a fixed agent instead of a fixture).
-        const start = lines?.find((line) => line.mode === "start" && line.run === run);
-        records.push(
-          start === undefined
-            ? record({ ...base, probe: "start", missing: missingReason })
-            : record({
-                ...base,
-                probe: "start",
-                path: DEV_STARTUP_ARTIFACT_PATH,
-                metrics: { "start.ready_ms": duration(start.wallMs) },
-              }),
-        );
-      }
-    }
-  }
-
-  if (packageProbe) {
-    const lines = readJsonLines(devStartupDir && join(devStartupDir, PACKAGE_RESULTS_FILE));
-    for (let run = 1; run <= packageProbe.runs; run += 1) {
-      const base = {
-        probe: "package",
-        subject: PACKAGE_SUBJECT,
-        subjectDigest: packageProbe.digest,
-        world: "local",
-        attempt: run,
-        cold: true,
-        runnerOs: meta?.runner_os,
-      };
-      const line = lines?.find((entry) => entry.mode === "package" && entry.run === run);
-      records.push(
-        line === undefined
-          ? record({
-              ...base,
-              missing:
-                meta === undefined
-                  ? "job-missing"
-                  : lines === undefined
-                    ? "probe-missing"
-                    : "run-missing",
-            })
-          : record({
-              ...base,
-              path: DEV_STARTUP_ARTIFACT_PATH,
-              metrics: {
-                "package.packed_bytes": amount(line.packedBytes, "missing-size"),
-                "package.unpacked_bytes": amount(line.unpackedBytes, "missing-size"),
-                "package.install_bytes": amount(line.installBytes, "missing-size"),
-                "package.install_packages": amount(line.installPackages, "missing-count"),
-                "package.install_ms": duration(line.installMs),
-              },
-            }),
-      );
-    }
-  }
-  if (initProbe) {
-    const lines = readJsonLines(devStartupDir && join(devStartupDir, INIT_RESULTS_FILE));
-    for (let run = 1; run <= initProbe.runs; run += 1) {
-      const base = {
-        probe: "init",
-        subject: INIT_SUBJECT,
-        subjectDigest: initProbe.digest,
-        world: "local",
-        attempt: run,
-        cold: true,
-        runnerOs: meta?.runner_os,
-      };
-      const line = lines?.find((entry) => entry.mode === "init" && entry.run === run);
-      records.push(
-        line === undefined
-          ? record({
-              ...base,
-              missing:
-                meta === undefined
-                  ? "job-missing"
-                  : lines === undefined
-                    ? "probe-missing"
-                    : "run-missing",
-            })
-          : record({
-              ...base,
-              path: DEV_STARTUP_ARTIFACT_PATH,
-              metrics: {
-                "init.download_ms": duration(line.downloadMs),
-                "init.install_ms": duration(line.installMs),
-                "init.created_ms": duration(line.createdMs),
-                "init.prompt_visible_ms": duration(line.promptVisibleMs),
-                "init.ready_ms": duration(line.readyMs),
-              },
-            }),
-      );
-    }
-  }
-  return records;
+function measurements(probe, row) {
+  const metrics = {};
+  for (const [key, [unit, source]] of Object.entries(fields))
+    if (key.startsWith(`${probe}.`)) metrics[key] = measure(row[source], unit);
+  return metrics;
 }
 
 function buildMetrics(value) {
@@ -334,60 +65,120 @@ function buildMetrics(value) {
   }
   const prewarm = profile.phases.find((phase) => phase.name === "sandbox.prewarm");
   return {
-    "build.total_ms": duration(profile.durationMs),
-    "build.without_sandbox_prewarm_ms": duration(profile.durationMs - (prewarm?.durationMs ?? 0)),
+    "build.total_ms": measure(profile.durationMs),
+    "build.without_sandbox_prewarm_ms": measure(profile.durationMs - (prewarm?.durationMs ?? 0)),
     ...Object.fromEntries(
-      profile.phases.map((phase) => [`build.phase_ms.${phase.name}`, duration(phase.durationMs)]),
+      profile.phases.map((phase) => [`build.phase_ms.${phase.name}`, measure(phase.durationMs)]),
     ),
   };
 }
 
-function duration(value) {
-  return amount(value, "missing-duration");
+export function probedLegs(legs) {
+  return legs.filter(({ leg }) => leg.kind === "mock" && leg.world !== "local" && !leg.hosted);
 }
 
-function amount(value, reason) {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? { status: "measured", value }
-    : { status: "unavailable", reason };
-}
-
-function readOptionalJson(path) {
-  return path !== undefined && existsSync(path)
-    ? JSON.parse(readFileSync(path, "utf8"))
-    : undefined;
-}
-
-/** benchmark-startup.mjs prints one JSON object per line; only result lines carry `run`. */
-function readJsonLines(path) {
-  if (path === undefined || !existsSync(path)) return undefined;
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter((line) => line.trim().startsWith("{"))
-    .map((line) => JSON.parse(line))
-    .filter((line) => Number.isInteger(line.run));
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [planPath, legsDir, devStartupDir, outPath] = process.argv.slice(2);
-  if (outPath === undefined) {
-    console.error(
-      "Usage: node scripts/eval-benchmark/framework-records.mjs <plan.json> <legs-dir> <dev-startup-dir> <framework-records.jsonl>",
-    );
-    process.exit(1);
+export function buildFrameworkRecords({ plan, legs, devStartupDir, githubRunId, runAttempt }) {
+  const records = [];
+  // One writer per sample context. Missing probes never point to raw artifacts.
+  const sample =
+    ({ subject, digest, world, attempt, cold, meta, missing, path }) =>
+    (probe, metrics) => {
+      records.push({
+        schema_version: FRAMEWORK_RECORD_SCHEMA_VERSION,
+        github_run_id: String(githubRunId),
+        run_attempt: runAttempt,
+        probe,
+        subject,
+        subject_digest: digest ?? null,
+        world,
+        attempt,
+        cold,
+        sha: plan.sha,
+        runner_os: meta?.runner_os ?? null,
+        missing: metrics === undefined ? missing : null,
+        metrics: metrics ?? {},
+        artifact_path: metrics === undefined ? null : path,
+      });
+    };
+  const digests = new Map(plan.registry.fixtures.map(({ name, digest }) => [name, digest]));
+  for (const { leg, dir, meta } of probedLegs(legs)) {
+    const add = sample({
+      subject: leg.fixture,
+      digest: digests.get(leg.fixture),
+      world: leg.world,
+      attempt: leg.attempt,
+      cold: true,
+      meta,
+      missing: dir === undefined ? "job-missing" : "probe-missing",
+      path: dir === undefined ? undefined : legArtifactPath(leg),
+    });
+    const read = (file) => optionalJson(dir === undefined ? undefined : join(dir, "probes", file));
+    const build = read("build-profile.json");
+    add("build", build === undefined ? undefined : buildMetrics(build));
+    const start = read("start.json");
+    add("start", start === undefined ? undefined : { "start.ready_ms": measure(start.readyMs) });
   }
-  const githubRunId = process.env.GITHUB_RUN_ID;
-  if (githubRunId === undefined)
-    throw new Error("GITHUB_RUN_ID is required to key benchmark records.");
-  const plan = JSON.parse(readFileSync(planPath, "utf8"));
+
+  const { dev_startup, package: pkg, init } = plan.registry;
+  if (!dev_startup && !pkg && !init) return records;
+  const meta = optionalJson(devStartupDir && join(devStartupDir, "meta.json"));
+  if (meta !== undefined && meta.sha !== plan.sha)
+    throw new Error(`dev-startup ran at ${meta.sha}, but the plan is for ${plan.sha}.`);
+
+  function localRuns(probe, subject, digest, runs, file) {
+    const path = devStartupDir && join(devStartupDir, file);
+    const lines =
+      path !== undefined && existsSync(path)
+        ? readFileSync(path, "utf8")
+            .split("\n")
+            .filter((line) => line.trim().startsWith("{"))
+            .map((line) => JSON.parse(line))
+            .filter((line) => Number.isInteger(line.run))
+        : undefined;
+    const missing =
+      meta === undefined ? "job-missing" : lines === undefined ? "probe-missing" : "run-missing";
+    for (let attempt = 1; attempt <= runs; attempt++) {
+      const add = sample({
+        subject,
+        digest,
+        world: "local",
+        attempt,
+        cold: probe !== "dev-startup" || attempt === 1,
+        meta,
+        missing,
+        path: DEV_STARTUP_ARTIFACT_PATH,
+      });
+      const row = (mode) => lines?.find((entry) => entry.mode === mode && entry.run === attempt);
+      if (probe === "dev-startup") {
+        const dev = row("dev");
+        const promptVisibleMs = row("dev-tui")?.promptVisibleMs;
+        add(probe, dev && measurements("dev_startup", { ...dev, promptVisibleMs }));
+        const build = row("build");
+        add("build", build && buildMetrics(build.profile));
+        const start = row("start");
+        add("start", start && { "start.ready_ms": measure(start.wallMs) });
+      } else {
+        const result = row(probe);
+        add(probe, result && measurements(probe, result));
+      }
+    }
+  }
+  if (dev_startup)
+    for (const { name, digest } of dev_startup.subjects)
+      localRuns("dev-startup", name, digest, dev_startup.runs, `${name}.jsonl`);
+  if (pkg) localRuns("package", "eve", pkg.digest, pkg.runs, PACKAGE_RESULTS_FILE);
+  if (init) localRuns("init", "scaffold", init.digest, init.runs, INIT_RESULTS_FILE);
+  return records;
+}
+
+if (isMainModule(import.meta.url)) {
+  const [planPath, legsDir, devStartupDir, out] = cliArgs(
+    "framework-records",
+    "<plan.json> <legs-dir> <dev-startup-dir> <framework-records.jsonl>",
+  );
   const records = buildFrameworkRecords({
-    plan,
-    legs: readLegs(plan, legsDir),
+    ...recordInput(planPath, legsDir, readLegs),
     devStartupDir,
-    githubRunId,
-    runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT ?? "1"),
   });
-  writeFileSync(outPath, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
-  const missing = records.filter((record) => record.missing !== null).length;
-  console.error(`Wrote ${records.length} framework records (${missing} missing) to ${outPath}.`);
+  writeRecords(out, records, "framework records");
 }

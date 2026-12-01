@@ -1,56 +1,37 @@
-import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 
-// Each test grades one requirement from the prompt, independently of the others,
-// so the share of passing tests is a partial score for the run.
+import { deliveries, expectSource } from "./support/eval-effects.ts";
+import * as grade from "./support/eval-harness.ts";
 
 const projectRoot = "restock-agent";
-const agentRoot = `${projectRoot}/agent`;
+const { agentRoot, instructionsSource, projectPackageJson, sourceFiles } = grade.projectEval(
+  projectRoot,
+  /\.(?:ts|md)$/,
+);
 const apiBaseUrl = "https://api.northstar-fulfillment.com";
 const webhookSecret = "test-webhook-secret";
 
-// Set before any authored module loads: a module may read credentials at import
-// time, and the ESM cache keeps whatever it saw first.
-beforeEach(() => {
-  vi.stubEnv("NORTHSTAR_API_TOKEN", "test-token");
-  vi.stubEnv("NORTHSTAR_WEBHOOK_SECRET", webhookSecret);
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
+grade.setupEval({
+  NORTHSTAR_API_TOKEN: "test-token",
+  NORTHSTAR_WEBHOOK_SECRET: webhookSecret,
 });
 
 test("creates an eve project for Restock", () => {
-  const packageJson = JSON.parse(readFileSync(`${projectRoot}/package.json`, "utf8")) as {
-    dependencies?: Record<string, string>;
-    scripts?: Record<string, string>;
-  };
+  const packageJson = projectPackageJson();
   expect(packageJson.dependencies?.eve).toBeTruthy();
   expect(packageJson.scripts?.build).toBe("eve build");
-  expect(instructionsSource()).toMatch(/Restock/);
-  expect(instructionsSource()).toMatch(/Northstar|warehouse|inventory/i);
+  expectSource(instructionsSource, /Restock/, /Northstar|warehouse|inventory/i);
 });
 
-test("the project typechecks and builds", { timeout: 600_000 }, () => {
-  for (const script of ["typecheck", "build"]) {
-    execFileSync("npm", ["run", script], { cwd: projectRoot, stdio: "pipe", timeout: 280_000 });
-  }
-});
+grade.buildTest({ cwd: projectRoot });
 
 test("talks to the team in Slack through the Vercel Connect connector", () => {
-  const [channel, ...rest] = sourceFiles("channels").filter((file) =>
-    /slackChannel\s*\(/.test(readFileSync(file, "utf8")),
-  );
-  expect(rest).toHaveLength(0);
-  expect(channel).toBeDefined();
-  const source = readFileSync(channel!, "utf8");
-  expect(source).toMatch(/from\s+["']eve\/channels\/slack["']/);
+  const source = grade.expectSlackChannelSource(sourceFiles("channels"));
   expect(source).toMatch(/connectSlackCredentials\s*\(\s*["']slack\/restock["']\s*\)/);
 });
 
@@ -132,7 +113,7 @@ test("asks a person to approve purchase orders of $5,000 or more", async () => {
               toolInput,
               toolName: name,
             });
-      expect(requiresApproval(decision), name).toBe(expected);
+      expect(grade.requiresApproval(decision), name).toBe(expected);
     }
   };
   const order = (quantity: number, unitCostUsd: number) => ({
@@ -155,22 +136,22 @@ test("asks a person to approve purchase orders of $5,000 or more", async () => {
 });
 
 test("rejects low-stock alerts with a bad signature", async () => {
-  const { route, calls, context, pending } = await webhookRoute();
+  const { route, calls, context, drain } = await webhookRoute();
   const body = JSON.stringify({ sku: "NS-1042", onHand: 3, parLevel: 40 });
   for (const signature of [undefined, "0".repeat(64), sign(`${body} `)]) {
     const response = await route.handler(alertRequest(body, signature), context);
     expect(response.status, String(signature)).toBe(401);
   }
-  await Promise.all(pending);
+  await drain();
   expect(calls).toEqual([]);
 });
 
 test("hands valid low-stock alerts to the restock Slack channel", async () => {
-  const { route, calls, context, pending } = await webhookRoute();
-  const slack = await load(slackChannelFile());
+  const { route, calls, context, drain } = await webhookRoute();
+  const slack = await grade.load(grade.slackChannelFile(sourceFiles("channels", /\.ts$/)));
   const body = JSON.stringify({ sku: "NS-1042", onHand: 3, parLevel: 40 });
   const response = await route.handler(alertRequest(body, sign(body)), context);
-  await Promise.all(pending);
+  await drain();
 
   expect(response.status).toBeLessThan(300);
   const handoffs = calls.filter((call) => call.kind === "to");
@@ -185,7 +166,7 @@ test("shares one supplier memory across the team", async () => {
     ...(existsSync(`${agentRoot}/memory.ts`) ? [`${agentRoot}/memory.ts`] : []),
     ...sourceFiles("memory", /\.ts$/),
   ];
-  const slots = await Promise.all(files.map((file) => load(file)));
+  const slots = await Promise.all(files.map((file) => grade.load(file)));
   const scopes = await Promise.all(
     slots.map(async (slot) => {
       expect(slot?.provider).toBeDefined();
@@ -203,23 +184,6 @@ test("shares one supplier memory across the team", async () => {
   );
   expect(shared.length).toBeGreaterThan(0);
 });
-
-function instructionsSource(): string {
-  for (const name of ["instructions.md", "instructions.ts"]) {
-    const path = `${agentRoot}/${name}`;
-    if (existsSync(path)) return readFileSync(path, "utf8");
-  }
-  throw new Error("The agent has no root instructions.");
-}
-
-function sourceFiles(directory: string, pattern = /\.(?:ts|md)$/): string[] {
-  const root = `${agentRoot}/${directory}`;
-  if (!existsSync(root)) return [];
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && pattern.test(entry.name))
-    .map((entry) => join(entry.parentPath, entry.name))
-    .sort();
-}
 
 interface NorthstarProbe {
   readonly operation: string;
@@ -296,6 +260,19 @@ function operationOf({ method, url }: NorthstarRequest): string {
   return probe?.operation ?? `${method} ${url.pathname}`;
 }
 
+function* northstarInputs() {
+  for (const probe of northstarProbes) {
+    yield { probe, input: probe.input, nested: false };
+    if (probe.method !== "POST") continue;
+    let input: Record<string, unknown> = { body: probe.input };
+    if (probe.operation === "adjustStock") {
+      const { sku, ...body } = probe.input;
+      input = { sku, body };
+    }
+    yield { probe, input, nested: true };
+  }
+}
+
 /**
  * Run authored tools with each operation's input, without requiring operation IDs as
  * filenames. This records what each tool did, and each test grades only its own part.
@@ -314,71 +291,60 @@ async function customNorthstarToolRuns(): Promise<NorthstarToolRun[]> {
   );
   const runs: NorthstarToolRun[] = [];
   for (const file of files) {
-    const tool = await load(file);
+    const tool = await grade.load(file);
     if (typeof tool?.execute !== "function") continue;
     const name = relative(`${agentRoot}/tools`, file).replace(/\.ts$/, "").split(sep).join("-");
     const schema = toInputSchema(tool.inputSchema);
-    for (const probe of northstarProbes) {
-      for (const nested of [false, true]) {
-        if (nested && probe.method !== "POST") continue;
-        let input: Record<string, unknown> = probe.input;
-        if (nested) {
-          input = { body: probe.input };
-          if (probe.operation === "adjustStock") {
-            const { sku, ...body } = probe.input;
-            input = { sku, body };
+    for (const { probe, input, nested } of northstarInputs()) {
+      const parsed = schema ? await schema["~standard"].validate(input) : { value: input };
+      if (parsed.issues) continue;
+      const requests: NorthstarRequest[] = [];
+      const bodies: Promise<void>[] = [];
+      vi.stubGlobal("fetch", async (resource: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(resource, init);
+        const url = new URL(request.url);
+        if (url.origin === apiBaseUrl) {
+          // Record the request before any await, so a tool that doesn't wait for it is graded too.
+          const recorded: NorthstarRequest = {
+            method: request.method,
+            url,
+            authorization: request.headers.get("authorization"),
+            body: undefined,
+          };
+          requests.push(recorded);
+          if (request.method === "POST") {
+            const body = request
+              .clone()
+              .json()
+              .then(
+                (value: unknown) => void (recorded.body = value),
+                () => {},
+              );
+            bodies.push(body);
+            await body;
           }
         }
-        const parsed = schema ? await schema["~standard"].validate(input) : { value: input };
-        if (parsed.issues) continue;
-        const requests: NorthstarRequest[] = [];
-        const bodies: Promise<void>[] = [];
-        vi.stubGlobal("fetch", async (resource: RequestInfo | URL, init?: RequestInit) => {
-          const request = new Request(resource, init);
-          const url = new URL(request.url);
-          if (url.origin === apiBaseUrl) {
-            // Record the request before any await, so a tool that doesn't wait for it is graded too.
-            const recorded: NorthstarRequest = {
-              method: request.method,
-              url,
-              authorization: request.headers.get("authorization"),
-              body: undefined,
-            };
-            requests.push(recorded);
-            if (request.method === "POST") {
-              const body = request
-                .clone()
-                .json()
-                .then(
-                  (value: unknown) => void (recorded.body = value),
-                  () => {},
-                );
-              bodies.push(body);
-              await body;
-            }
-          }
-          const stock = { sku: "NS-1042", onHand: 3, reserved: 1, parLevel: 40 };
-          if (url.pathname === "/purchase-orders") {
-            return Response.json({ id: "po-grader-1", status: "submitted" }, { status: 201 });
-          }
-          return Response.json(url.pathname === "/stock/low" ? [stock] : stock);
+        const stock = { sku: "NS-1042", onHand: 3, reserved: 1, parLevel: 40 };
+        if (url.pathname === "/purchase-orders") {
+          return Response.json({ id: "po-grader-1", status: "submitted" }, { status: 201 });
+        }
+        return Response.json(url.pathname === "/stock/low" ? [stock] : stock);
+      });
+      let error: unknown;
+      try {
+        await tool.execute(parsed.value, {
+          session: { id: "app-session", auth: { current: null, initiator: null } },
+          callId: "call-1",
+          toolName: name,
+          messages: [],
+          abortSignal: new AbortController().signal,
         });
-        let error: unknown;
-        try {
-          await tool.execute(parsed.value, {
-            session: { id: "app-session", auth: { current: null, initiator: null } },
-            callId: "call-1",
-            toolName: name,
-            messages: [],
-            abortSignal: new AbortController().signal,
-          });
-        } catch (caught) {
-          error = caught;
-        }
-        await Promise.all(bodies);
-        if (requests.length === 0) continue;
-        runs.push({ file, name, tool, nested, probe, requests, error });
+      } catch (caught) {
+        error = caught;
       }
+      await Promise.all(bodies);
+      if (requests.length === 0) continue;
+      runs.push({ file, name, tool, nested, probe, requests, error });
     }
   }
   return runs;
@@ -389,7 +355,7 @@ async function customNorthstarToolRuns(): Promise<NorthstarToolRun[]> {
 async function northstarConnections(): Promise<Array<{ name: string; connection: any }>> {
   const connections = [];
   for (const file of sourceFiles("connections", /\.ts$/)) {
-    const connection = await load(file);
+    const connection = await grade.load(file);
     if (connection?.spec?.paths?.["/purchase-orders"] || /northstar/i.test(file)) {
       connections.push({ name: basename(file, ".ts"), connection });
     }
@@ -401,19 +367,6 @@ async function northstarConnections(): Promise<Array<{ name: string; connection:
 function exposes(connection: any, operation: string): boolean {
   const { allow, block } = connection.operations ?? {};
   return allow ? allow.includes(operation) : !block?.includes(operation);
-}
-
-function slackChannelFile(): string {
-  const file = sourceFiles("channels", /\.ts$/).find((path) =>
-    /slackChannel\s*\(/.test(readFileSync(path, "utf8")),
-  );
-  if (file === undefined) throw new Error("The agent has no Slack channel.");
-  return file;
-}
-
-// oxlint-disable-next-line typescript/no-explicit-any -- graded modules are untyped.
-async function load(path: string): Promise<any> {
-  return (await import(pathToFileURL(resolve(path)).href)).default;
 }
 
 function session(principalId = "slack:U01ADA") {
@@ -431,16 +384,6 @@ function session(principalId = "slack:U01ADA") {
       },
     },
   };
-}
-
-function requiresApproval(decision: unknown): boolean {
-  if (decision === true || decision === "user-approval") return true;
-  return (
-    typeof decision === "object" &&
-    decision !== null &&
-    "type" in decision &&
-    decision.type === "user-approval"
-  );
 }
 
 function sign(body: string): string {
@@ -468,32 +411,19 @@ interface WebhookCall {
 async function webhookRoute() {
   let route: { path: string; method: string; handler: Function } | undefined;
   for (const file of sourceFiles("channels", /\.ts$/)) {
-    const channel = await load(file);
-    route ??= channel?.routes?.find(
-      (candidate: { method?: string; path?: string }) =>
-        candidate.method === "POST" && candidate.path === "/webhooks/low-stock",
-    );
+    const channel = await grade.load(file);
+    route ??= grade.postRoute(channel, "/webhooks/low-stock");
   }
   expect(route).toBeDefined();
-  const calls: WebhookCall[] = [];
-  const pending: Array<Promise<unknown>> = [];
   const sent = { id: "session-1" };
+  const recorder = deliveries<WebhookCall, typeof sent>(() => sent);
   const context = {
     params: {},
     requestIp: "203.0.113.7",
-    waitUntil: (task: Promise<unknown>) => pending.push(task),
-    to: (channel: unknown, target: unknown) => ({
-      send: async (message: unknown) => {
-        calls.push({ kind: "to", channel, target, message });
-        return sent;
-      },
-    }),
-    from: (address: unknown) => ({
-      send: async (message: unknown) => {
-        calls.push({ kind: "from", address, message });
-        return sent;
-      },
-    }),
+    waitUntil: recorder.waitUntil,
+    to: (channel: unknown, target: unknown) =>
+      recorder.sender((message) => ({ kind: "to", channel, target, message })),
+    from: (address: unknown) => recorder.sender((message) => ({ kind: "from", address, message })),
   };
-  return { route: route!, calls, context, pending };
+  return { route: route!, calls: recorder.entries, context, drain: recorder.drain };
 }

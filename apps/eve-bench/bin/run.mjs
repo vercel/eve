@@ -30,11 +30,17 @@ export const LOCAL_PASSTHROUGH = new Map([
   ["--json", false],
 ]);
 /** release/action-runner.mjs options a vercel-sandbox run may pass through; each takes a value. */
-export const SANDBOX_PASSTHROUGH = new Set(
-  [...KNOWN_INPUTS].map(
-    (key) => `--${key.replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`)}`,
-  ),
-);
+export const SANDBOX_PASSTHROUGH = new Set([...KNOWN_INPUTS].map(flagFor));
+
+function flagFor(key) {
+  return `--${key.replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`)}`;
+}
+
+function valueFlags(options) {
+  return Object.entries(options).flatMap(([key, value]) =>
+    value === undefined ? [] : [flagFor(key), String(value)],
+  );
+}
 
 export const USAGE = `Usage: eve-bench run -a <harness[,harness]> --model <provider/model> [options] [extra flags]
        eve-bench -a eve,pi,opencode --agent-dir /path/to/eve-app --model google/gemini-3.8-flash --scope vercel-internal-apps --execution vercel-sandbox
@@ -354,20 +360,17 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       fileURLToPath(new URL("../src/surfaces/cli.ts", import.meta.url)),
       "jobs",
       "start",
-      "--harness",
-      harnesses[0],
-      ...(agent ? ["--agent", agent] : []),
-      "--model",
-      model,
-      ...(task ? ["--task", task] : []),
-      "--reasoning",
-      reasoning,
-      ...(passthrough.has("--dataset") ||
-      passthrough.has("--cohort") ||
-      passthrough.has("--task-dir")
-        ? []
-        : ["--dataset", "swe-lean"]),
-      ...(passthrough.has("--job") ? [] : ["--job", `${label}-local-${stamp}`]),
+      ...valueFlags({
+        harness: harnesses[0],
+        agent,
+        model,
+        task: task || undefined,
+        reasoning,
+        dataset: ["--dataset", "--cohort", "--task-dir"].some((flag) => passthrough.has(flag))
+          ? undefined
+          : "swe-lean",
+        job: passthrough.has("--job") ? undefined : `${label}-local-${stamp}`,
+      }),
       ...(passthrough.has("--native-build") || arch() !== "arm64" ? [] : ["--native-build"]),
       ...(passthrough.has("--wait") ? [] : ["--wait"]),
       ...args,
@@ -380,45 +383,27 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     reportDir = output;
     command = [
       join(benchRoot, "release/action-runner.mjs"),
-      "--execution",
-      "vercel-sandbox",
-      "--harness",
-      harnesses.join(","),
-      ...(source
-        ? [
-            "--agent-repository",
-            source.repository,
-            "--agent-ref",
-            source.revision,
-            "--agent-paths",
-            JSON.stringify([source.path]),
-          ]
-        : []),
-      "--model",
-      model,
-      "--dataset",
-      "swe-lean",
-      ...(task ? ["--task", task] : []),
-      "--attempts",
-      "1",
-      "--concurrency",
-      concurrency,
-      "--vcpus",
-      vcpus,
-      "--native-build",
-      "false",
-      "--reasoning",
-      reasoning,
-      "--output",
-      output,
-      "--runner-revision",
-      runnerRevision,
-      "--publish",
-      "false",
-      ...(template ? ["--template", template] : []),
-      ...(contenders ? ["--contenders", contenders] : []),
-      "--keep-template",
-      keepTemplate ? "true" : "false",
+      ...valueFlags({
+        execution,
+        harness: harnesses.join(","),
+        agentRepository: source?.repository,
+        agentRef: source?.revision,
+        agentPaths: source && JSON.stringify([source.path]),
+        model,
+        dataset: "swe-lean",
+        task: task || undefined,
+        attempts: 1,
+        concurrency,
+        vcpus,
+        nativeBuild: false,
+        reasoning,
+        output,
+        runnerRevision,
+        publish: false,
+        template: template || undefined,
+        contenders: contenders || undefined,
+        keepTemplate,
+      }),
       ...args,
     ];
     Object.assign(env, {

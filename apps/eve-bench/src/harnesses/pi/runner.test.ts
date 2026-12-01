@@ -7,9 +7,9 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 
-import { agentBudgetEnv, agentTimeoutFailure } from "../agent-deadline.ts";
+import { agentBudgetEnv, agentTimeoutFailure } from "../runtime.ts";
 import { exited } from "../test-processes.ts";
-import { RUNTIME_SOURCES } from "./prepare.ts";
+import { RUNTIME_SOURCES } from "./index.ts";
 
 const exec = promisify(execFile);
 

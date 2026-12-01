@@ -1,23 +1,20 @@
-import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { chmod, copyFile, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
-import type {
-  Harness,
-  HarnessBundle,
-  HarnessPrepareContext,
-  HarnessRunContext,
-  HarnessSettings,
-} from "../core/harness.ts";
-import { buildBundle, hashInputs } from "./bundle.ts";
-import type { NodeRuntimeArch } from "./node-runtime.ts";
-import { AGENT_BUDGET_ENV, agentBudgetEnv, agentTimeoutFailure } from "./agent-deadline.ts";
+import type { Harness, HarnessSettings } from "../core/harness.ts";
+import {
+  downloadVerified,
+  ensureTool,
+  extractVerified,
+  fileSha256,
+  exists,
+  perArch,
+} from "./bundle.ts";
+import { assertPinned, gatewayModel, prepareScriptBundle, script, scriptHarness } from "./cli.ts";
+import { AGENT_BUDGET_ENV, agentTimeoutFailure } from "./runtime.ts";
 import { WITHHELD_CREDENTIAL_ENV } from "./pi/plan.ts";
 
-const execFileAsync = promisify(execFile);
 const HERMES_VERSION = "0.19.0";
 const HERMES_RELEASE = "v2026.7.20";
 const PYTHON_VERSION = "3.13";
@@ -36,13 +33,10 @@ const HERMES_LAUNCHER =
   'import sys; sys.argv[0] = "hermes-eve-bench"; from hermes_cli.main import main; sys.exit(main())';
 /** Hermes cost_status values that carry a priced amount; "included" and "unknown" do not. */
 const HERMES_PRICED_STATUSES: readonly string[] = ["actual", "estimated"];
-const ARCHES = ["x64", "arm64"] as const;
 const WHEEL_NAME = `hermes_agent-${HERMES_VERSION}-py3-none-any.whl`;
 const WHEEL_URL = `https://files.pythonhosted.org/packages/e5/30/c85be8290e9565dc3c7a9720e93f3e59e09b1b163487be4946c3aa848f80/${WHEEL_NAME}`;
 const WHEEL_SHA256 = "bd0bac012aee38a60894781f4597dc29ee7bedb3448540249921f10d3bef327f";
-const UV_RELEASES: Readonly<
-  Record<NodeRuntimeArch, { readonly target: string; readonly sha256: string }>
-> = {
+const UV_RELEASES = {
   x64: {
     target: "x86_64-unknown-linux-musl",
     sha256: "0b0bbd7144f91d9b694e29c920fca3a060322bd134e8507e5eb92049a3e2edf0",
@@ -51,94 +45,64 @@ const UV_RELEASES: Readonly<
     target: "aarch64-unknown-linux-musl",
     sha256: "82e59fff633cbd96fb675f37c7a748c056d909a59ecf476f8ff0e5bee76b9b23",
   },
-};
+} as const;
 
 export interface HermesHarnessOptions {
   readonly version?: string;
 }
 
-/** Packages Hermes Agent's published wheel with portable uv binaries for Linux. */
+/**
+ * Packages Hermes Agent's published wheel with portable uv binaries for Linux. Its setup step
+ * resolves the wheel's transitive dependencies from PyPI, bounded by upload date, in every trial
+ * container.
+ */
 export function createHermesHarness(options: HermesHarnessOptions = {}): Harness {
   const version = options.version ?? HERMES_VERSION;
-  if (version !== HERMES_VERSION) {
-    throw new Error(
-      `unsupported Hermes version ${version}; artifact checksums are pinned for ${HERMES_VERSION}`,
-    );
-  }
-
-  return {
+  assertPinned("Hermes", version, HERMES_VERSION);
+  return scriptHarness({
     name: "hermes",
+    envPrefix: "HERMES",
     supportsMcpServers: false,
-    prepare: (ctx) => prepare(version, ctx),
-    setupCommand: (ctx) => `sh ${ctx.installDir}/setup.sh`,
-    command: (ctx) => `sh ${ctx.installDir}/run.sh`,
-    env: (ctx: HarnessRunContext) => ({
-      HERMES_INSTRUCTION_PATH: ctx.instructionPath,
-      HERMES_LOGS_DIR: ctx.logsDir,
-      HERMES_MODEL: mapHermesModel(ctx.model),
-      HERMES_TASK_WORKDIR: ctx.taskWorkdir,
-      ...agentBudgetEnv(ctx),
-    }),
-  };
+    setup: true,
+    model: mapHermesModel,
+    prepare: async (ctx) =>
+      await prepareScriptBundle(ctx, {
+        name: "hermes",
+        identity: [
+          `hermes:${version}`,
+          `release:${HERMES_RELEASE}`,
+          `python:${PYTHON_VERSION}`,
+          `uv:${UV_VERSION}`,
+          WHEEL_SHA256,
+          JSON.stringify(UV_RELEASES),
+        ],
+        files: {
+          "setup.sh": SETUP_SH,
+          "run.sh": RUN_SH,
+          "result.py": RESULT_PY,
+          "supervise.py": SUPERVISE_PY,
+          "config.yaml": HERMES_CONFIG,
+        },
+        copies: [await ensureHermesWheel(ctx.cacheDir)],
+        provenance: {
+          version,
+          release: HERMES_RELEASE,
+          pythonVersion: PYTHON_VERSION,
+          uvVersion: UV_VERSION,
+          pypiExcludeNewer: PYPI_EXCLUDE_NEWER,
+          packaging: "official-pypi-wheel",
+          wheelSha256: WHEEL_SHA256,
+          uvSha256: { x64: UV_RELEASES.x64.sha256, arm64: UV_RELEASES.arm64.sha256 },
+          setupRequiresNetwork: true,
+        },
+        settings: hermesSettings(version),
+        arch: () => ensureUvRuntime(ctx.cacheDir),
+      }),
+  });
 }
 
 export function mapHermesModel(model: string): string {
-  if (!/^[^/\s]+\/[^\s]+$/u.test(model)) {
-    throw new Error(`Hermes model must use provider/model format: ${model}`);
-  }
-  // The named custom provider sends the complete gateway id to AI Gateway unchanged.
-  return model;
-}
-
-async function prepare(version: string, ctx: HarnessPrepareContext): Promise<HarnessBundle> {
-  const key = (
-    await hashInputs(
-      `hermes:${version}`,
-      `release:${HERMES_RELEASE}`,
-      `python:${PYTHON_VERSION}`,
-      `uv:${UV_VERSION}`,
-      WHEEL_SHA256,
-      JSON.stringify(UV_RELEASES),
-      SETUP_SH,
-      RUN_SH,
-      RESULT_PY,
-      SUPERVISE_PY,
-      HERMES_CONFIG,
-    )
-  ).slice(0, 16);
-  const provenance = {
-    key,
-    version,
-    release: HERMES_RELEASE,
-    pythonVersion: PYTHON_VERSION,
-    uvVersion: UV_VERSION,
-    pypiExcludeNewer: PYPI_EXCLUDE_NEWER,
-    packaging: "official-pypi-wheel",
-    wheelSha256: WHEEL_SHA256,
-    uvSha256: Object.fromEntries(ARCHES.map((arch) => [arch, UV_RELEASES[arch].sha256])),
-    // Setup resolves the wheel's transitive dependencies from PyPI, bounded by upload date, in every trial container.
-    setupRequiresNetwork: true,
-  };
-  const [wheel, arch] = await Promise.all([
-    ensureHermesWheel(ctx.cacheDir),
-    ensureUvRuntime(ctx.cacheDir),
-  ]);
-  const dir = await buildBundle(ctx.cacheDir, `hermes-${key}`, async (building) => {
-    await copyFile(wheel, join(building, WHEEL_NAME));
-    await writeFile(join(building, "setup.sh"), SETUP_SH, { mode: 0o755 });
-    await writeFile(join(building, "run.sh"), RUN_SH, { mode: 0o755 });
-    await writeFile(join(building, "result.py"), RESULT_PY);
-    await writeFile(join(building, "supervise.py"), SUPERVISE_PY);
-    await writeFile(join(building, "config.yaml"), HERMES_CONFIG);
-    await writeFile(join(building, "provenance.json"), `${JSON.stringify(provenance, null, 2)}\n`);
-    // TODO(mcp): merge task MCP servers into the per-run Hermes config.
-  });
-  return {
-    dir,
-    arch,
-    provenance,
-    settings: hermesSettings(version),
-  };
+  return gatewayModel("Hermes", model);
 }
 
 /** The adapter passes no reasoning option, so Hermes uses its own default and records no level. */
@@ -149,15 +113,12 @@ export function hermesSettings(version: string): HarnessSettings {
 async function ensureHermesWheel(cacheDir: string): Promise<string> {
   const root = join(cacheDir, `hermes-${HERMES_VERSION}`);
   const destination = join(root, WHEEL_NAME);
-  if (await verifiedFile(destination, WHEEL_SHA256)) return destination;
-
+  if ((await exists(destination)) && (await fileSha256(destination)) === WHEEL_SHA256)
+    return destination;
   await mkdir(root, { recursive: true });
   const temporary = `${destination}.${randomUUID()}.download`;
   try {
-    const response = await fetch(WHEEL_URL);
-    if (!response.ok) throw new Error(`Failed to download ${WHEEL_URL}: ${response.status}`);
-    await writeFile(temporary, Buffer.from(await response.arrayBuffer()));
-    await verifyChecksum(temporary, WHEEL_SHA256, WHEEL_NAME);
+    await downloadVerified(WHEEL_URL, temporary, WHEEL_SHA256, WHEEL_NAME);
     await rename(temporary, destination);
     return destination;
   } finally {
@@ -165,102 +126,28 @@ async function ensureHermesWheel(cacheDir: string): Promise<string> {
   }
 }
 
-async function ensureUvRuntime(cacheDir: string): Promise<Record<NodeRuntimeArch, string>> {
+async function ensureUvRuntime(cacheDir: string) {
   const root = join(cacheDir, `uv-v${UV_VERSION}`);
-  const runtimes = Object.fromEntries(ARCHES.map((arch) => [arch, join(root, arch)])) as Record<
-    NodeRuntimeArch,
-    string
-  >;
-  await mkdir(root, { recursive: true });
-  await Promise.all(ARCHES.map((arch) => ensureUvBinary(root, arch)));
-  return runtimes;
+  return perArch(async (arch) => {
+    const { target, sha256 } = UV_RELEASES[arch];
+    const filename = `uv-${target}.tar.gz`;
+    const url = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${filename}`;
+    await ensureTool(join(root, arch), "uv", (building) =>
+      extractVerified(building, { url, sha256, name: filename }, "-xzf", [
+        "--strip-components=1",
+        `uv-${target}/uv`,
+      ]),
+    );
+    return join(root, arch);
+  });
 }
 
-async function ensureUvBinary(root: string, arch: NodeRuntimeArch): Promise<void> {
-  const destination = join(root, arch);
-  if (await exists(join(destination, "uv"))) return;
+export const HERMES_CONFIG = script("hermes-config.yaml");
 
-  const release = UV_RELEASES[arch];
-  const filename = `uv-${release.target}.tar.gz`;
-  const url = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${filename}`;
-  const archive = join(root, `${filename}.${randomUUID()}.download`);
-  const building = `${destination}.${randomUUID()}.building`;
-  try {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Failed to download ${url}: ${response.status}`);
-    await writeFile(archive, Buffer.from(await response.arrayBuffer()));
-    await verifyChecksum(archive, release.sha256, filename);
-    await mkdir(building, { recursive: true });
-    await execFileAsync("tar", [
-      "-xzf",
-      archive,
-      "--strip-components=1",
-      "-C",
-      building,
-      `uv-${release.target}/uv`,
-    ]);
-    await chmod(join(building, "uv"), 0o755);
-    await rm(destination, { recursive: true, force: true });
-    await rename(building, destination);
-  } finally {
-    await rm(building, { recursive: true, force: true });
-    await rm(archive, { force: true });
-  }
-}
-
-async function verifiedFile(path: string, expected: string): Promise<boolean> {
-  if (!(await exists(path))) return false;
-  return (await fileSha256(path)) === expected;
-}
-
-async function verifyChecksum(path: string, expected: string, name: string): Promise<void> {
-  const actual = await fileSha256(path);
-  if (actual !== expected) {
-    throw new Error(`Checksum mismatch for ${name}: expected ${expected}, received ${actual}`);
-  }
-}
-
-async function fileSha256(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
-}
-
-async function exists(path: string): Promise<boolean> {
-  return stat(path).then(
-    () => true,
-    () => false,
-  );
-}
-
-export const HERMES_CONFIG = `custom_providers:
-  - name: gateway
-    base_url: https://ai-gateway.vercel.sh/v1
-    key_env: OPENAI_API_KEY
-    api_mode: chat_completions
-model:
-  default: openai/gpt-5.4
-  provider: custom:gateway
-toolsets:
-  - hermes-cli
-agent:
-  max_turns: 90
-memory:
-  memory_enabled: false
-  user_profile_enabled: false
-checkpoints:
-  enabled: false
-terminal:
-  backend: local
-  timeout: 180
-  # The terminal tool snapshots a login shell, whose /etc/profile can replace the image's PATH;
-  # this file, sourced after the profile, restores the PATH run.sh started with.
-  shell_init_files:
-    - \${HERMES_HOME}/terminal-path.sh
-`;
-
-// Runs as the harness setup step, so installing Python and the wheel's dependencies stays out of
-// the agent's timeout, latency, and egress. Everything lands under the install dir for run.sh.
+/**
+ * Runs as the harness setup step, so installing Python and the wheel's dependencies stays out of
+ * the agent's timeout, latency, and egress. Everything lands under the install dir for run.sh.
+ */
 export const SETUP_SH = `#!/bin/sh
 set -eu
 dir=$(cd "$(dirname "$0")" && pwd)
@@ -379,7 +266,7 @@ raise SystemExit(effective_exit_code)
 `;
 
 /**
- * `supervise.py <timeout-file> <command> [args...]` mirrors agent-deadline.ts SUPERVISE_MJS, since
+ * `supervise.py <timeout-file> <command> [args...]` mirrors runtime.ts SUPERVISE_MJS, since
  * the Hermes bundle ships Python but no Node: when the EVE_BENCH_AGENT_BUDGET_MS budget, counted on
  * its own monotonic clock from its start, runs out, it writes the agent.timeout failure to
  * <timeout-file>, kills the command's process tree, and exits 124.

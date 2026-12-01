@@ -1,55 +1,36 @@
-// Mirrors e2e-vercel's `workflow-stress-performance` artifacts from release
-// pull requests (`changeset-release/main`, whose build is exactly the
-// published release) to the benchmark Blob store before GitHub's 30-day
-// retention deletes them. They are the only hosted, version-aligned history
-// of agent-workflow-stress from before the benchmark ran it.
-//
-//   imports/workflow-stress/<github_run_id>/<artifact_id>/artifact.zip    the artifact, byte for byte
-//   imports/workflow-stress/<github_run_id>/<artifact_id>/metadata.json   written last: the mirror is complete
-//
-// Benchmark viewers list only `runs/` and `preview/runs/`, so imports stay
-// out of them until something derives records from these archives. Objects
-// are immutable and metadata.json is deterministic, so re-running skips what
-// is mirrored and retries what is not. A release PR runs once per push, so
-// several archives can carry one eve version. The release build is the one
-// whose head_sha is the release PR's final head commit; a cancelled or failed
-// final run uploads nothing, so the latest archive is not always that build.
-//
-// .github/workflows/mirror-stress-artifacts.yml runs it daily.
-//
-// Usage: node scripts/eval-benchmark/mirror-stress-artifacts.mjs [--dry-run] [--repo vercel/eve] [--branch changeset-release/main]
-// Requires a GitHub token with actions:read (GITHUB_TOKEN, GH_TOKEN, or `gh auth login`)
-// and, unless --dry-run, EVE_BENCHMARK_BLOB_READ_WRITE_TOKEN.
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
-
+// Save release-branch stress artifacts before GitHub retention expires. The zip is
+// immutable and byte-identical; metadata.json is the completion marker written last.
+import { isMainModule } from "../lib/cli.mjs";
+import { prettyJson } from "../lib/reports.mjs";
+import {
+  github,
+  githubPages,
+  githubToken,
+  MAX_ARCHIVE_BYTES,
+  MIRROR_PREFIX,
+  sha256,
+  reportItem,
+  stressOptions,
+  openArchive,
+  tempDirectory,
+} from "./artifacts.mjs";
 import { putImmutable, vercelBlobStore } from "./publish.mjs";
 
 const MIRROR_SCHEMA_VERSION = 1;
 const ARTIFACT_NAME = "workflow-stress-performance";
-const PREFIX = "imports/workflow-stress";
 const REPORT_PATH = ".artifacts/workflow-stress-report.json";
 const EVAL_ARTIFACT = /(^|\/)\.eve\/evals\/[^/]+\/evals\/[^/]+\.json$/;
-const PAGE_SIZE = 100;
-const MAX_PAGES = 200;
-const MAX_ARCHIVE_BYTES = 200 * 1024 * 1024;
 
 /** Every unexpired artifact named `name` from runs on `branch`, oldest first. */
 async function listArtifacts({ repo, branch, token }) {
-  const artifacts = [];
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const url = `https://api.github.com/repos/${repo}/actions/artifacts?name=${ARTIFACT_NAME}&per_page=${PAGE_SIZE}&page=${page}`;
-    const body = await (await github(url, token)).json();
-    artifacts.push(...body.artifacts);
-    if (body.artifacts.length < PAGE_SIZE) break;
-    if (page === MAX_PAGES)
-      throw new Error(`More than ${MAX_PAGES} pages of ${ARTIFACT_NAME} artifacts.`);
-  }
+  const path = `https://api.github.com/repos/${repo}/actions/artifacts?name=${ARTIFACT_NAME}`;
+  const artifacts = await githubPages(
+    path,
+    token,
+    200,
+    `${ARTIFACT_NAME} artifacts`,
+    (body) => body.artifacts,
+  );
   // A fork can name its branch changeset-release/main too; only same-repository runs are release builds.
   return artifacts
     .filter(
@@ -59,18 +40,6 @@ async function listArtifacts({ repo, branch, token }) {
         artifact.workflow_run.head_repository_id === artifact.workflow_run.repository_id,
     )
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
-}
-
-async function github(url, token) {
-  const response = await fetch(url, {
-    headers: {
-      accept: "application/vnd.github+json",
-      authorization: `Bearer ${token}`,
-      "x-github-api-version": "2022-11-28",
-    },
-  });
-  if (!response.ok) throw new Error(`GET ${url} failed: ${response.status} ${response.statusText}`);
-  return response;
 }
 
 /** Downloads an artifact's archive and checks it against GitHub's digest. */
@@ -85,46 +54,37 @@ async function downloadArchive(artifact, token) {
   );
   if (archive.length > MAX_ARCHIVE_BYTES)
     throw new Error(`Artifact ${artifact.id} downloaded ${archive.length} bytes, over the cap.`);
-  const sha256 = createHash("sha256").update(archive).digest("hex");
-  if (artifact.digest !== `sha256:${sha256}`)
+  const digest = sha256(archive);
+  if (artifact.digest !== `sha256:${digest}`)
     throw new Error(
-      `Artifact ${artifact.id} digest is sha256:${sha256}, but GitHub reports ${artifact.digest ?? "no digest"}.`,
+      `Artifact ${artifact.id} digest is sha256:${digest}, but GitHub reports ${artifact.digest ?? "no digest"}.`,
     );
-  return { archive, sha256 };
+  return { archive, sha256: digest };
 }
 
 /** The eve version and run identity a stress archive records. */
 function inspectArchive(archive) {
-  const dir = mkdtempSync(join(tmpdir(), "eve-stress-"));
-  try {
-    const zip = join(dir, "artifact.zip");
-    writeFileSync(zip, archive);
-    const unzip = (...args) =>
-      execFileSync("unzip", [...args], { encoding: "utf8", maxBuffer: MAX_ARCHIVE_BYTES });
-    const names = unzip("-Z1", zip).split("\n").filter(Boolean);
-    const read = (name) => JSON.parse(unzip("-p", zip, name));
+  using temp = tempDirectory("eve-stress-");
+  const unzip = openArchive(temp.path, archive);
+  const names = unzip("-Z1").split("\n").filter(Boolean);
+  const read = (name) => JSON.parse(unzip("-p", name));
 
-    if (!names.includes(REPORT_PATH)) throw new Error(`The archive has no ${REPORT_PATH}.`);
-    const report = read(REPORT_PATH);
-    const versions = new Set(
-      names
-        .filter((name) => EVAL_ARTIFACT.test(name))
-        .map((name) => read(name)?.result?.runtimeIdentity?.eveVersion)
-        .filter((version) => typeof version === "string"),
-    );
-    if (versions.size !== 1)
-      throw new Error(
-        `Expected one eve version across the eval artifacts, found ${versions.size}.`,
-      );
-    return {
-      eveVersion: [...versions][0],
-      attempt: Number(report.metadata?.attempt),
-      mergeSha: report.metadata?.sha ?? null,
-      reportGeneratedAt: report.generatedAt ?? null,
-    };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  if (!names.includes(REPORT_PATH)) throw new Error(`The archive has no ${REPORT_PATH}.`);
+  const report = read(REPORT_PATH);
+  const versions = new Set(
+    names
+      .filter((name) => EVAL_ARTIFACT.test(name))
+      .map((name) => read(name)?.result?.runtimeIdentity?.eveVersion)
+      .filter((version) => typeof version === "string"),
+  );
+  if (versions.size !== 1)
+    throw new Error(`Expected one eve version across the eval artifacts, found ${versions.size}.`);
+  return {
+    eveVersion: [...versions][0],
+    attempt: Number(report.metadata?.attempt),
+    mergeSha: report.metadata?.sha ?? null,
+    reportGeneratedAt: report.generatedAt ?? null,
+  };
 }
 
 function metadataFor({ repo, artifact, sha256, archive, inspected }) {
@@ -154,28 +114,8 @@ function metadataFor({ repo, artifact, sha256, archive, inspected }) {
   };
 }
 
-function githubToken() {
-  const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
-  if (token) return token;
-  try {
-    return execFileSync("gh", ["auth", "token"], { encoding: "utf8" }).trim();
-  } catch {
-    throw new Error(
-      "A GitHub token is required: set GITHUB_TOKEN or GH_TOKEN, or run `gh auth login`.",
-    );
-  }
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({
-    options: {
-      "dry-run": { type: "boolean", default: false },
-      repo: { type: "string", default: "vercel/eve" },
-      branch: { type: "string", default: "changeset-release/main" },
-    },
-  });
-  const dryRun = values["dry-run"];
-  const { repo, branch } = values;
+if (isMainModule(import.meta.url)) {
+  const { dryRun, repo, branch } = stressOptions();
   const token = githubToken();
   let store;
   if (!dryRun) {
@@ -191,14 +131,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   console.error(`Found ${artifacts.length} unexpired ${ARTIFACT_NAME} artifacts on ${branch}.`);
   const counts = { mirrored: 0, skipped: 0, failed: 0 };
   for (const artifact of artifacts) {
-    const prefix = `${PREFIX}/${artifact.workflow_run.id}/${artifact.id}`;
+    const prefix = `${MIRROR_PREFIX}/${artifact.workflow_run.id}/${artifact.id}`;
     const label = `${artifact.created_at} run ${artifact.workflow_run.id} artifact ${artifact.id}`;
-    try {
-      if (store !== undefined && (await store.read(`${prefix}/metadata.json`)) !== null) {
-        counts.skipped += 1;
-        console.error(`${label}: already mirrored`);
-        continue;
-      }
+    await reportItem(counts, label, async () => {
+      if (store !== undefined && (await store.read(`${prefix}/metadata.json`)) !== null)
+        return ["skipped", "already mirrored"];
       const { archive, sha256 } = await downloadArchive(artifact, token);
       const inspected = inspectArchive(archive);
       const metadata = metadataFor({ repo, artifact, sha256, archive, inspected });
@@ -207,18 +144,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         await putImmutable(
           store,
           `${prefix}/metadata.json`,
-          Buffer.from(`${JSON.stringify(metadata, null, 2)}\n`),
+          Buffer.from(prettyJson(metadata)),
           "application/json",
         );
       }
-      counts.mirrored += 1;
-      console.error(
-        `${label}: ${dryRun ? "would mirror" : "mirrored"} eve ${metadata.eve_version} (${archive.length} bytes)`,
-      );
-    } catch (error) {
-      counts.failed += 1;
-      console.error(`${label}: failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
+      return [
+        "mirrored",
+        `${dryRun ? "would mirror" : "mirrored"} eve ${metadata.eve_version} (${archive.length} bytes)`,
+      ];
+    });
   }
   console.error(
     `${dryRun ? "Would mirror" : "Mirrored"} ${counts.mirrored}, skipped ${counts.skipped}, failed ${counts.failed}.`,

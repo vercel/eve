@@ -3,6 +3,10 @@ import { basename, isAbsolute, join } from "node:path";
 
 import { parse as parseToml } from "smol-toml";
 
+import { materializeTaskDirectory } from "./dataset.ts";
+import { pathExists } from "./fs.ts";
+import { compact } from "./object.ts";
+
 type TomlTable = Record<string, unknown>;
 
 export interface McpServer {
@@ -76,7 +80,8 @@ export const ARTIFACTS_DIR = "/logs/artifacts";
 
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 
-export async function loadTask(dir: string): Promise<Task> {
+export async function loadTask(taskDir: string): Promise<Task> {
+  const dir = await materializeTaskDirectory(taskDir);
   const toml = parseToml(await readFile(join(dir, "task.toml"), "utf8"));
   const instruction = await readFile(join(dir, "instruction.md"), "utf8");
   await access(join(dir, "tests", "test.sh"));
@@ -87,7 +92,7 @@ export async function loadTask(dir: string): Promise<Task> {
   const dockerImage = str(environment, "docker_image");
   const dockerfileDir = join(dir, "environment");
   const composeCandidate = join(dockerfileDir, "docker-compose.yaml");
-  const composeFile = (await exists(composeCandidate)) ? composeCandidate : undefined;
+  const composeFile = (await pathExists(composeCandidate)) ? composeCandidate : undefined;
   const setupScriptRel = str(environment, "setup_script");
   let setupScript: string | undefined;
   if (setupScriptRel !== undefined) {
@@ -104,24 +109,21 @@ export async function loadTask(dir: string): Promise<Task> {
     throw new Error("task.toml: environment.subject_eve must be a boolean");
   }
   if (dockerImage === undefined) await access(join(dockerfileDir, "Dockerfile"));
-  const taskEnvironment: { -readonly [K in keyof Task["environment"]]: Task["environment"][K] } = {
+  const taskEnvironment: Task["environment"] = {
     dockerImage,
     dockerfileDir,
     cpus: num(environment, "cpus"),
     memoryMb: num(environment, "memory_mb") ?? memoryMb(str(environment, "memory")),
     allowInternet: environment.allow_internet !== false,
     networkMode: str(environment, "network_mode"),
-    // Never expanded from the host: these values reach the agent's own environment.
     env: Object.fromEntries(
       Object.entries(table(environment, "env")).map(([key, value]) => [
         key,
         requiredValueString(value, `environment.env.${key}`),
       ]),
     ),
+    ...compact({ composeFile, setupScript, subjectEve: subjectEve || undefined }),
   };
-  if (composeFile) taskEnvironment.composeFile = composeFile;
-  if (setupScript) taskEnvironment.setupScript = setupScript;
-  if (subjectEve) taskEnvironment.subjectEve = true;
   return {
     name: shortName(str(task, "name") ?? basename(dir)),
     dir,
@@ -137,7 +139,6 @@ export async function loadTask(dir: string): Promise<Task> {
       url: requiredString(server, "url", "environment.mcp_servers"),
       args: stringArray(server.args, "environment.mcp_servers.args"),
     })),
-    // Expansion happens once on the host so verifier-only credentials never enter the harness env.
     verifierEnv: Object.fromEntries(
       Object.entries(table(verifier, "env")).map(([key, value]) => [
         key,
@@ -183,38 +184,26 @@ async function loadVerifier(
   if (verifier.shared_graders !== undefined && typeof verifier.shared_graders !== "boolean") {
     throw new Error("task.toml: verifier.shared_graders must be a boolean");
   }
+  const graders = sharedGraders ? { sharedGraders: true } : {};
   if ((declared ?? (own ? "separate" : "shared")) === "shared") {
-    return sharedGraders
-      ? { mode: "shared", collect, sharedGraders: true }
-      : { mode: "shared", collect };
+    return { mode: "shared", collect, ...graders };
   }
 
   const base = own ?? environment;
   const dockerImage = str(base, "docker_image");
   const dockerfileDir = join(dir, "tests");
   if (dockerImage === undefined) await access(join(dockerfileDir, "Dockerfile"));
-  const verifierEnvironment: {
-    -readonly [K in keyof VerifierEnvironment]: VerifierEnvironment[K];
-  } = {
+  const environmentSpec: VerifierEnvironment = {
     dockerfileDir,
     cpus: num(base, "cpus"),
     memoryMb: num(base, "memory_mb") ?? memoryMb(str(base, "memory")),
-    // The [verifier] phase policy, when set, overrides its environment's baseline.
     network: networkAllowed(
       str(verifier, "network_mode") ?? str(base, "network_mode"),
       base.allow_internet !== false,
     ),
+    ...compact({ dockerImage }),
   };
-  if (dockerImage) verifierEnvironment.dockerImage = dockerImage;
-  const separateVerifier: {
-    -readonly [K in keyof Task["verifier"]]: Task["verifier"][K];
-  } = {
-    mode: "separate",
-    environment: verifierEnvironment,
-    collect,
-  };
-  if (sharedGraders) separateVerifier.sharedGraders = true;
-  return separateVerifier;
+  return { mode: "separate", environment: environmentSpec, collect, ...graders };
 }
 
 function networkAllowed(mode: string | undefined, allowInternet: boolean): boolean {
@@ -241,7 +230,7 @@ function artifacts(value: unknown): TaskArtifact[] {
     return {
       source: requiredString(entry, "source", "artifacts"),
       destination: requiredString(entry, "destination", "artifacts"),
-      ...(str(entry, "service") ? { service: str(entry, "service") } : {}),
+      ...compact({ service: str(entry, "service") }),
     };
   });
 }
@@ -316,13 +305,4 @@ function expandHostEnv(value: string): string {
       return resolved === undefined || resolved === "" ? (fallback ?? "") : resolved;
     },
   );
-}
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
 }

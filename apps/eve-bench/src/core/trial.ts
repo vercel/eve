@@ -1,16 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
-import {
-  lstat,
-  mkdir,
-  open,
-  readdir,
-  readFile,
-  rm,
-  stat,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
@@ -19,14 +8,16 @@ import { fileURLToPath } from "node:url";
 import {
   buildImage,
   composeProjectName,
-  ComposeEnvironment,
-  Container,
   containerArch,
   createBoundedLog,
   pullImage,
+  startCompose,
+  startContainer,
   type Environment,
   type ProcessResult,
 } from "./docker.ts";
+import { isDirectory, readRegularFile } from "./fs.ts";
+import { compact } from "./object.ts";
 import type { Harness, HarnessBundle, HarnessRunContext } from "./harness.ts";
 import type { StepResult, TrialResult } from "./result.ts";
 import { readAgentTelemetry } from "./agent-result.ts";
@@ -86,8 +77,7 @@ export async function runTrial(input: TrialInput): Promise<TrialResult> {
   await mkdir(input.dir, { recursive: true });
   const unsupported = unsupportedMcpServers(input.harness, task);
   if (unsupported) {
-    // Refused before any image, container, or upload: the harness would run without the servers.
-    const skippedResult: { -readonly [K in keyof TrialResult]: TrialResult[K] } = {
+    return writeTrialResult(input.dir, {
       task: task.name,
       attempt: input.attempt,
       harness: input.harness.name,
@@ -98,9 +88,8 @@ export async function runTrial(input: TrialInput): Promise<TrialResult> {
       error: unsupported,
       startedAt,
       finishedAt: new Date().toISOString(),
-    };
-    if (task.schemaVersion) skippedResult.schemaVersion = task.schemaVersion;
-    return writeTrialResult(input.dir, skippedResult);
+      ...compact({ schemaVersion: task.schemaVersion }),
+    });
   }
   const phase = (name: (typeof TRIAL_PHASES)[number]) =>
     writeFile(join(input.dir, "phase"), `${name}\n`).catch(() => undefined);
@@ -188,40 +177,23 @@ export async function runTrial(input: TrialInput): Promise<TrialResult> {
         log: containerLog,
       });
     } else {
-      // Service artifacts are collected before grading and copied to /logs/artifacts, so graders
-      // can use a sidecar's own record (such as a fixture call log), which does not depend on how
-      // the agent under test reached the sidecar.
       if (task.artifacts.length > 0) {
         artifacts = await downloadArtifacts(environment, task, input.dir, signal, containerLog);
         if (artifacts.some((artifact) => artifact.ok)) {
-          await environment.exec(`mkdir -p ${ARTIFACTS_DIR}`, { timeoutMs: 30_000, signal });
-          await environment.upload(`${join(input.dir, "artifacts")}/.`, ARTIFACTS_DIR, signal);
+          await uploadInto(environment, join(input.dir, "artifacts"), ARTIFACTS_DIR, signal);
         }
       }
       if (task.verifier.sharedGraders) {
-        if (!(await directoryExists(SHARED_GRADERS_DIR))) {
+        if (!(await isDirectory(SHARED_GRADERS_DIR))) {
           throw new Error(`Shared graders directory is missing: ${SHARED_GRADERS_DIR}`);
         }
-        await environment.exec(`mkdir -p ${GRADERS_DIR}`, { timeoutMs: 30_000, signal });
-        await environment.upload(`${SHARED_GRADERS_DIR}/.`, GRADERS_DIR, signal);
+        await uploadInto(environment, SHARED_GRADERS_DIR, GRADERS_DIR, signal);
       }
       await environment.upload(`${join(task.dir, "tests")}/.`, TESTS_DIR, signal);
       verifier = await runVerifier(environment, input, workdir);
-      if (!(await environment.download(`${LOGS_DIR}/verifier`, input.dir))) {
-        containerLog.write(`[eve-bench] could not download ${LOGS_DIR}/verifier\n`);
-      } else {
-        await sanitizeDownloadedDir(
-          join(input.dir, "verifier"),
-          MAX_DOWNLOADED_LOG_BYTES,
-          containerLog,
-        );
-      }
+      await downloadLogs(environment, "verifier", input.dir, containerLog);
     }
-    if (!(await environment.download(`${LOGS_DIR}/agent`, input.dir))) {
-      containerLog.write(`[eve-bench] could not download ${LOGS_DIR}/agent\n`);
-    } else {
-      await sanitizeDownloadedDir(join(input.dir, "agent"), MAX_DOWNLOADED_LOG_BYTES, containerLog);
-    }
+    await downloadLogs(environment, "agent", input.dir, containerLog);
     await phase("collecting results");
     reward = await readReward(join(input.dir, "verifier"));
     feedback = await readSafeRegularText(
@@ -230,7 +202,6 @@ export async function runTrial(input: TrialInput): Promise<TrialResult> {
       MAX_FEEDBACK_BYTES,
     );
     telemetry = await readAgentTelemetry(join(input.dir, "agent", "result.json"));
-    // Each harness spells task MCP tools its own way; the task's server names map them to one name.
     if (telemetry.overhead?.toolCalls) {
       const servers = task.mcpServers.map((server) => server.name);
       telemetry = {
@@ -248,22 +219,22 @@ export async function runTrial(input: TrialInput): Promise<TrialResult> {
     containerLog.end();
     await finished(containerLog);
   }
-  const result: { -readonly [K in keyof TrialResult]: TrialResult[K] } = {
+  return writeTrialResult(input.dir, {
     task: task.name,
     attempt: input.attempt,
     harness: input.harness.name,
     model: input.model,
     verifier,
-    // Carries the agent step, which records a harness-reported failure or deadline stop.
     ...collectTrialMeasurement({ agent, reward, telemetry, forwardEnv: input.forwardEnv, error }),
     startedAt,
     finishedAt: new Date().toISOString(),
-  };
-  if (feedback) result.feedback = feedback.trim();
-  if (setup) result.setup = setup;
-  if (artifacts) result.artifacts = artifacts;
-  if (task.schemaVersion) result.schemaVersion = task.schemaVersion;
-  return writeTrialResult(input.dir, result);
+    ...compact({
+      feedback: feedback ? feedback.trim() : undefined,
+      setup,
+      artifacts,
+      schemaVersion: task.schemaVersion,
+    }),
+  });
 }
 
 async function writeTrialResult(dir: string, result: TrialResult): Promise<TrialResult> {
@@ -308,12 +279,8 @@ async function runTaskSetup(
   await environment.exec(setupPrep, { timeoutMs: 30_000, signal: options.signal });
   await environment.upload(`${task.environment.dockerfileDir}/.`, TASK_SETUP_DIR, options.signal);
   const sharedDir = join(dirname(task.dir), "_shared");
-  if (await directoryExists(sharedDir)) {
-    await environment.exec(`mkdir -p ${TASK_SETUP_DIR}/_shared`, {
-      timeoutMs: 30_000,
-      signal: options.signal,
-    });
-    await environment.upload(`${sharedDir}/.`, `${TASK_SETUP_DIR}/_shared`, options.signal);
+  if (await isDirectory(sharedDir)) {
+    await uploadInto(environment, sharedDir, `${TASK_SETUP_DIR}/_shared`, options.signal);
   }
   if (stageSubject?.tarballPath) {
     await environment.upload(
@@ -336,24 +303,22 @@ async function runTaskSetup(
   await environment
     .exec(`rm -rf ${TASK_SETUP_DIR}`, { timeoutMs: 30_000, signal: options.signal })
     .catch(() => undefined);
-  if (result.timedOut) {
-    throw new Error(`Task setup timed out after ${task.buildTimeoutMs} ms (see task-setup.log)`);
-  }
-  if (result.aborted) {
-    throw new Error("Task setup was cancelled");
-  }
-  if (result.exitCode !== 0) {
-    throw new Error(
-      `Task setup failed (exit code ${result.exitCode ?? "unknown"}; see task-setup.log)`,
-    );
-  }
+  const error = setupError("Task setup", result, task.buildTimeoutMs, "task-setup.log");
+  if (error) throw new Error(error);
 }
 
-async function directoryExists(path: string): Promise<boolean> {
-  return stat(path).then(
-    (entry) => entry.isDirectory(),
-    () => false,
-  );
+function setupError(
+  label: string,
+  result: ProcessResult,
+  timeoutMs: number,
+  log: string,
+): string | undefined {
+  if (result.timedOut) return `${label} timed out after ${timeoutMs} ms (see ${log})`;
+  if (result.aborted) return `${label} was cancelled`;
+  if (result.exitCode !== 0) {
+    return `${label} failed (exit code ${result.exitCode ?? "unknown"}; see ${log})`;
+  }
+  return undefined;
 }
 
 /**
@@ -384,16 +349,8 @@ export async function runHarnessSetup(
     }),
   );
   const step = stepResult(result, Date.now() - started);
-  if (result.timedOut)
-    return { step, error: `Harness setup timed out after ${options.timeoutMs} ms (see setup.log)` };
-  if (result.aborted) return { step, error: "Harness setup was cancelled" };
-  if (result.exitCode !== 0) {
-    return {
-      step,
-      error: `Harness setup failed (exit code ${result.exitCode ?? "unknown"}; see setup.log)`,
-    };
-  }
-  return { step };
+  const error = setupError("Harness setup", result, options.timeoutMs, "setup.log");
+  return error ? { step, error } : { step };
 }
 
 async function startEnvironment(
@@ -412,31 +369,34 @@ async function startEnvironment(
     const image = task.environment.dockerImage;
     if (image) await pullImage(image, { timeoutMs: pullTimeoutMs(), signal, log });
     await onStart();
-    const composeOptions: {
-      -readonly [K in keyof Parameters<typeof ComposeEnvironment.start>[0]]: Parameters<
-        typeof ComposeEnvironment.start
-      >[0][K];
-    } = {
-      project: composeProjectName(input.job, task.name, input.attempt),
-      composeFile,
-      overrideFile: join(input.dir, "compose.override.json"),
-      buildContext: task.environment.dockerfileDir,
-      job: input.job,
-      task: task.name,
-      serviceNames: task.mcpServers.map((server) => server.name),
-      cpus: task.environment.cpus,
-      memoryMb: task.environment.memoryMb,
-      allowInternet: task.environment.allowInternet,
-      networkMode: task.environment.networkMode,
-      timeoutMs: task.buildTimeoutMs,
-    };
-    if (image) composeOptions.image = image;
-    return ComposeEnvironment.start(composeOptions, signal, log);
+    return startCompose(
+      {
+        project: composeProjectName(input.job, task.name, input.attempt),
+        composeFile,
+        overrideFile: join(input.dir, "compose.override.json"),
+        buildContext: task.environment.dockerfileDir,
+        job: input.job,
+        task: task.name,
+        serviceNames: task.mcpServers.map((server) => server.name),
+        cpus: task.environment.cpus,
+        memoryMb: task.environment.memoryMb,
+        allowInternet: task.environment.allowInternet,
+        networkMode: task.environment.networkMode,
+        timeoutMs: task.buildTimeoutMs,
+        ...compact({ image }),
+      },
+      signal,
+      log,
+    );
   }
 
-  const image = await resolveSingleImage(task, log, signal);
+  const image = await taskImage(task, task.environment, task.name, log, signal, async () =>
+    createHash("sha256")
+      .update(await readFile(join(task.environment.dockerfileDir, "Dockerfile")))
+      .digest("hex"),
+  );
   await onStart();
-  return Container.start(
+  return startContainer(
     {
       image,
       name: `eve-bench-${input.job}-${task.name}-${input.attempt}-${Date.now().toString(36)}`,
@@ -532,11 +492,7 @@ async function verifySeparately(
       await container.exec(`mkdir -p ${JSON.stringify(target)}`, { timeoutMs: 30_000, signal });
       await container.upload(isDirectory ? `${hostPath}/.` : hostPath, artifact.source, signal);
     }
-    // An image built from tests/ already owns /tests; a named image receives them.
-    if (spec.dockerImage) {
-      await container.exec(`mkdir -p ${TESTS_DIR}`, { timeoutMs: 30_000, signal });
-      await container.upload(`${join(task.dir, "tests")}/.`, TESTS_DIR, signal);
-    }
+    if (spec.dockerImage) await uploadInto(container, join(task.dir, "tests"), TESTS_DIR, signal);
     const result = await runVerifier(container, input, await resolveWorkdir(container));
     if (!(await container.download(`${LOGS_DIR}/verifier`, input.dir))) {
       options.log.write(
@@ -555,10 +511,21 @@ async function startVerifierContainer(
   log: Writable,
 ): Promise<Environment> {
   const { task, signal } = input;
-  const image = spec.dockerImage ?? (await buildVerifierImage(task, spec, log, signal));
-  if (spec.dockerImage)
-    await pullImage(spec.dockerImage, { timeoutMs: pullTimeoutMs(), signal, log });
-  return Container.start(
+  const image = await taskImage(task, spec, `${task.name}-verifier`, log, signal, async () => {
+    const hash = createHash("sha256");
+    const entries = await readdir(spec.dockerfileDir, { recursive: true, withFileTypes: true });
+    const files = entries
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name));
+    for (const file of files.sort()) {
+      hash
+        .update(`${file.slice(spec.dockerfileDir.length)}\0`)
+        .update(await readFile(file))
+        .update("\0");
+    }
+    return hash.digest("hex");
+  });
+  return startContainer(
     {
       image,
       name: `eve-bench-${input.job}-${task.name}-${input.attempt}-verifier-${Date.now().toString(36)}`,
@@ -572,23 +539,20 @@ async function startVerifierContainer(
   );
 }
 
-async function buildVerifierImage(
+/** Pulls a named image, or builds `dockerfileDir` under a tag keyed by its content hash. */
+async function taskImage(
   task: Task,
-  spec: VerifierEnvironment,
+  spec: { readonly dockerImage?: string; readonly dockerfileDir: string },
+  name: string,
   log: Writable,
   signal: AbortSignal,
+  contentHash: () => Promise<string>,
 ): Promise<string> {
-  const hash = createHash("sha256");
-  for (const file of (await readdir(spec.dockerfileDir, { recursive: true, withFileTypes: true }))
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name))
-    .sort()) {
-    hash
-      .update(`${file.slice(spec.dockerfileDir.length)}\0`)
-      .update(await readFile(file))
-      .update("\0");
+  if (spec.dockerImage) {
+    await pullImage(spec.dockerImage, { timeoutMs: pullTimeoutMs(), signal, log });
+    return spec.dockerImage;
   }
-  const tag = `eve-bench/${task.name}-verifier:${hash.digest("hex").slice(0, 12)}`;
+  const tag = `eve-bench/${name}:${(await contentHash()).slice(0, 12)}`;
   await buildImage(tag, spec.dockerfileDir, { timeoutMs: task.buildTimeoutMs, signal, log });
   return tag;
 }
@@ -616,6 +580,29 @@ async function downloadArtifacts(
   return results;
 }
 
+async function uploadInto(
+  environment: Environment,
+  hostDir: string,
+  containerDir: string,
+  signal: AbortSignal,
+): Promise<void> {
+  await environment.exec(`mkdir -p ${containerDir}`, { timeoutMs: 30_000, signal });
+  await environment.upload(`${hostDir}/.`, containerDir, signal);
+}
+
+async function downloadLogs(
+  environment: Environment,
+  name: "agent" | "verifier",
+  trialDir: string,
+  log: Writable,
+): Promise<void> {
+  if (await environment.download(`${LOGS_DIR}/${name}`, trialDir)) {
+    await sanitizeDownloadedDir(join(trialDir, name), MAX_DOWNLOADED_LOG_BYTES, log);
+  } else {
+    log.write(`[eve-bench] could not download ${LOGS_DIR}/${name}\n`);
+  }
+}
+
 async function withBoundedLog<T>(path: string, run: (log: Writable) => Promise<T>): Promise<T> {
   const log = createBoundedLog(path);
   try {
@@ -624,21 +611,6 @@ async function withBoundedLog<T>(path: string, run: (log: Writable) => Promise<T
     log.end();
     await finished(log);
   }
-}
-
-async function resolveSingleImage(task: Task, log: Writable, signal: AbortSignal): Promise<string> {
-  if (task.environment.dockerImage) {
-    await pullImage(task.environment.dockerImage, { timeoutMs: pullTimeoutMs(), signal, log });
-    return task.environment.dockerImage;
-  }
-  const dockerfile = await readFile(join(task.environment.dockerfileDir, "Dockerfile"));
-  const tag = `eve-bench/${task.name}:${createHash("sha256").update(dockerfile).digest("hex").slice(0, 12)}`;
-  await buildImage(tag, task.environment.dockerfileDir, {
-    timeoutMs: task.buildTimeoutMs,
-    signal,
-    log,
-  });
-  return tag;
 }
 
 function pullTimeoutMs(): number {
@@ -725,10 +697,7 @@ async function sanitizeDownloadedDir(
   await walk(dir);
 }
 
-/**
- * Reads a regular file inside `dir` without following symlinks on either `dir` or `filename`,
- * bounded to `maxBytes`. Returns `undefined` when missing, symlinked, special, or oversized.
- */
+/** Reads `dir/filename` without following symlinks on either; undefined when missing, special, or oversized. */
 async function readSafeRegularText(
   dir: string,
   filename: string,
@@ -736,28 +705,8 @@ async function readSafeRegularText(
 ): Promise<string | undefined> {
   const dirStat = await lstat(dir).catch(() => undefined);
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined;
-  let file;
-  try {
-    file = await open(
-      join(dir, filename),
-      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
-    );
-    const fileStat = await file.stat();
-    if (!fileStat.isFile() || fileStat.size > maxBytes) return undefined;
-    const buffer = Buffer.alloc(maxBytes + 1);
-    let size = 0;
-    while (size < buffer.length) {
-      const { bytesRead } = await file.read(buffer, size, buffer.length - size, null);
-      if (!bytesRead) break;
-      size += bytesRead;
-    }
-    if (size > maxBytes) return undefined;
-    return buffer.subarray(0, size).toString("utf8");
-  } catch {
-    return undefined;
-  } finally {
-    await file?.close();
-  }
+  const bytes = await readRegularFile(join(dir, filename), maxBytes).catch(() => undefined);
+  return bytes?.toString("utf8");
 }
 
 /**

@@ -7,21 +7,14 @@ import { app } from "../app.ts";
 
 export const cli = createCli(app, { invocationName: "eve-bench" });
 
-type SurfaceArgs = {
-  readonly argv: readonly string[];
-  readonly wait: boolean;
-  readonly format: string;
-};
-
-export function splitSurfaceArgs(argv: readonly string[]): SurfaceArgs {
+export function splitSurfaceArgs(argv: readonly string[]) {
   const forwarded: string[] = [];
   let wait = false;
   let format = "console";
   let json = false;
 
   for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index];
-    if (argument === undefined) break;
+    const argument = argv[index]!;
     if (argument === "--wait") {
       wait = true;
     } else if (argument === "--json") {
@@ -51,9 +44,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     process.stderr.write(`Unknown report format: ${surface.format}\n`);
     return 2;
   }
-  const startArgs = surface.argv;
   let output = "";
-  const exitCode = await cli.run([...startArgs, "--json"], {
+  const exitCode = await cli.run([...surface.argv, "--json"], {
     io: { stdout: (text) => (output += text) },
   });
   if (exitCode !== 0) return exitCode;

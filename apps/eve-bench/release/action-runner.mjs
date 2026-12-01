@@ -3,6 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { access, cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cliFailure, isMain } from "./cli.mjs";
 
 import { createLogUpdate } from "log-update";
 import { promisify } from "node:util";
@@ -16,7 +17,7 @@ import { HARNESSES } from "../src/core/harness-names.ts";
 import { isMeasured } from "../src/core/measurement.ts";
 import { contenderModels, describeEve, describeModels } from "../src/core/recorded-models.ts";
 import { modelVersionKey, resolveModelVersion } from "../src/core/model-version.ts";
-import { renderOverheadTable, summarizeOverhead } from "../src/core/overhead.ts";
+import { summarizeOverhead } from "../src/core/overhead.ts";
 import { aggregateTasks, renderPerformanceDetails, renderTaskTable } from "../src/core/report.ts";
 import { canPoolResults, poolJobResults } from "../src/core/result-pool.ts";
 import { ELIGIBLE_PUBLISH_EVENTS } from "../src/core/result-store.ts";
@@ -30,14 +31,16 @@ import {
   comparable,
   comparisonColumns,
   CONTENDER_ROLES,
+  datasetLabel,
   diagnosticEntries,
   failureSection,
   escape,
   EVE_FAMILY,
-  investigateCommand,
   link,
   modelLabel,
   renderComparedInputs,
+  renderDiagnosticEntry,
+  renderOverheadSection,
   trialName,
 } from "./comment.mjs";
 import { ArchiveRejectedError, extractTrialArchive } from "./trial-archive.mjs";
@@ -50,8 +53,6 @@ const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 // Every name a trial, result, or contender can carry: base harnesses and `<harness>.cpuprof`.
 const harnesses = new Set(HARNESSES);
-/** Harnesses that run an agent checkout; the others are self-contained CLIs and need no agent source. */
-const publishModes = new Set(["auto", "true", "false"]);
 const STORE_UNAVAILABLE_ISSUE = `The result store is not configured (${RESULT_STORE_TOKEN_ENV}); no stored baselines or references were compared.`;
 export const KNOWN_INPUTS = new Set([
   "harness",
@@ -85,10 +86,7 @@ export function validateConfig(input) {
       throw new Error(
         `unknown option --${key.replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`)}`,
       );
-  const required = ["harness", "model", "output", "runnerRevision"];
-  for (const key of required)
-    if (typeof input[key] !== "string" || input[key].length === 0)
-      throw new Error(`${key} is required`);
+  requireStrings(input, ["harness", "model", "output", "runnerRevision"]);
   if (!input.dataset && !input.cohort) throw new Error("dataset or cohort is required");
   const harnessList = parseHarnesses(input.harness);
   const needsAgent = usesAgentSource(harnessList);
@@ -112,15 +110,9 @@ export function validateConfig(input) {
   }
   const agentPaths = parseAgentPaths(input.agentPaths);
   if (needsAgent) {
-    for (const key of ["agentRef", "agentRepository"])
-      if (typeof input[key] !== "string" || input[key].length === 0)
-        throw new Error(
-          `${key} is required for ${harnessList.filter((name) => EVE_FAMILY.has(name)).join(", ")}`,
-        );
-    if (!agentPaths.length)
-      throw new Error(
-        `agentPaths is required for ${harnessList.filter((name) => EVE_FAMILY.has(name)).join(", ")}`,
-      );
+    const agents = harnessList.filter((name) => EVE_FAMILY.has(name)).join(", ");
+    requireStrings(input, ["agentRef", "agentRepository"], ` for ${agents}`);
+    if (!agentPaths.length) throw new Error(`agentPaths is required for ${agents}`);
     if (!/^[\w.-]+\/[\w.-]+$/u.test(input.agentRepository))
       throw new Error("agent-repository must be owner/repository");
     if (!/^[0-9a-f]{40}$/u.test(input.agentRef))
@@ -131,35 +123,12 @@ export function validateConfig(input) {
   }
   if (!/^[0-9a-f]{40}$/u.test(input.runnerRevision))
     throw new Error("runner-revision must be an immutable 40-character commit SHA");
-  if (isAbsolute(input.output) || input.output.split(/[\\/]/u).includes(".."))
+  if (!isRelativePath(input.output))
     throw new Error("output must be a relative path within the caller workspace");
-  const attempts = Number(input.attempts ?? 1);
-  if (!Number.isInteger(attempts) || attempts < 1 || attempts > 10)
-    throw new Error("attempts must be an integer from 1 to 10");
-  const concurrency = Number(input.concurrency ?? 4);
-  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16)
-    throw new Error("concurrency must be an integer from 1 to 16");
-  const vcpus = Number(input.vcpus ?? DEFAULT_SANDBOX_VCPUS);
-  if (!Number.isInteger(vcpus) || vcpus < 1 || vcpus > 8)
-    throw new Error("vcpus must be an integer from 1 to 8");
-  const nativeBuild = input.nativeBuild === true || input.nativeBuild === "true";
-  if (![true, false, "true", "false", undefined].includes(input.nativeBuild))
-    throw new Error("native-build must be true or false");
-  const reasoning = input.reasoning || "high";
-  if (!REASONING_LEVELS.includes(reasoning))
-    throw new Error(`reasoning must be one of ${REASONING_LEVELS.join(", ")}`);
-  const publish =
-    input.publish === undefined || input.publish === "" ? "auto" : String(input.publish);
-  if (!publishModes.has(publish)) throw new Error("publish must be auto, true, or false");
-  const executionId = input.executionId || undefined;
-  if (executionId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u.test(executionId))
-    throw new Error("execution-id must use 1-64 letters, digits, dots, underscores, or hyphens");
-  const template = input.template || undefined;
-  if (template !== undefined && !/^[A-Za-z0-9_.:-]{1,128}$/u.test(template))
-    throw new Error("template must be a Vercel Sandbox snapshot ID");
-  if (![true, false, "true", "false", "", undefined].includes(input.keepTemplate))
-    throw new Error("keep-template must be true or false");
-  const keepTemplate = input.keepTemplate === true || input.keepTemplate === "true";
+  const values = Object.fromEntries(
+    Object.entries(scalarOptions).map(([key, parse]) => [key, parse(input[key], key)]),
+  );
+  const { executionId, template, keepTemplate } = values;
   if ((template || keepTemplate) && execution !== "vercel-sandbox")
     throw new Error("template and keep-template require vercel-sandbox execution");
   if (template && harnessList.length > 1)
@@ -175,19 +144,78 @@ export function validateConfig(input) {
     agentPath: agentPaths[0],
     execution,
     executionId,
-    attempts,
-    concurrency,
-    vcpus,
-    nativeBuild,
-    reasoning,
-    publish,
-    template,
-    keepTemplate,
+    ...values,
     contenders,
     eve: input.eve || "installed",
     ...(needsAgent ? { agentRef, agentRepository } : {}),
   };
 }
+
+function requireStrings(input, keys, suffix = "") {
+  for (const key of keys)
+    if (typeof input[key] !== "string" || !input[key])
+      throw new Error(`${key} is required${suffix}`);
+}
+
+function isRelativePath(path) {
+  return !isAbsolute(path) && !path.split(/[\\/]/u).includes("..");
+}
+
+const numberOption = (fallback, max) => (input, key) => {
+  const value = Number(input ?? fallback);
+  if (!Number.isInteger(value) || value < 1 || value > max)
+    throw new Error(`${key} must be an integer from 1 to ${max}`);
+  return value;
+};
+
+const flagOption =
+  (key, allowEmpty = false) =>
+  (value) => {
+    if (value === undefined || (allowEmpty && value === "")) return false;
+    if (![true, false, "true", "false"].includes(value))
+      throw new Error(`${key} must be true or false`);
+    return value === true || value === "true";
+  };
+
+const choice = (values, message) => (value) => {
+  if (!values.includes(value)) throw new Error(message);
+  return value;
+};
+
+const optionalPattern = (pattern, message) => (value) => {
+  if (!value) return undefined;
+  if (!pattern.test(value)) throw new Error(message);
+  return value;
+};
+
+const chooseReasoning = choice(
+  REASONING_LEVELS,
+  `reasoning must be one of ${REASONING_LEVELS.join(", ")}`,
+);
+const choosePublish = choice(["auto", "true", "false"], "publish must be auto, true, or false");
+const scalarOptions = {
+  attempts: numberOption(1, 10),
+  concurrency: numberOption(4, 16),
+  vcpus: numberOption(DEFAULT_SANDBOX_VCPUS, 8),
+  nativeBuild: flagOption("native-build"),
+  reasoning: (value) => chooseReasoning(value || "high"),
+  publish: (value) => choosePublish(value === undefined || value === "" ? "auto" : String(value)),
+  executionId: optionalPattern(
+    /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u,
+    "execution-id must use 1-64 letters, digits, dots, underscores, or hyphens",
+  ),
+  template: optionalPattern(
+    /^[A-Za-z0-9_.:-]{1,128}$/u,
+    "template must be a Vercel Sandbox snapshot ID",
+  ),
+  keepTemplate: flagOption("keep-template", true),
+};
+
+const commaList = (text) =>
+  text
+    .split(",")
+    .map((token) => token.trim())
+    .filter(Boolean);
 
 /**
  * Contenders named by the caller for the comment's ranking tables: `<harness>@head` (the live run
@@ -198,10 +226,7 @@ export function parseContenders(value) {
   if (typeof value !== "string" || value.length > 400)
     throw new Error("contenders must be a comma-separated list");
   const forms = "<harness>, <harness>@head, <harness>@baseline, or <harness>@store";
-  const tokens = value
-    .split(",")
-    .map((token) => token.trim())
-    .filter(Boolean);
+  const tokens = commaList(value);
   for (const token of tokens) {
     const [harness, suffix, ...extra] = token.split("@");
     if (
@@ -218,34 +243,21 @@ export function parseContenders(value) {
 }
 
 function parseAgentPaths(pathsValue) {
-  let paths;
   if (pathsValue === undefined || pathsValue === "") return [];
+  let paths = pathsValue;
   if (typeof pathsValue === "string") {
     const trimmed = pathsValue.trim();
-    if (trimmed.startsWith("[")) {
-      try {
-        paths = JSON.parse(trimmed);
-      } catch {
-        throw new Error("agent-paths must be a JSON array");
-      }
-    } else {
-      paths = [trimmed];
+    try {
+      paths = trimmed.startsWith("[") ? JSON.parse(trimmed) : [trimmed];
+    } catch {
+      throw new Error("agent-paths must be a JSON array");
     }
-  } else {
-    paths = pathsValue;
   }
   if (!Array.isArray(paths) || paths.length > 1)
     throw new Error("agent-paths must contain a single agent directory");
-  for (const [index, path] of paths.entries()) {
-    if (
-      typeof path !== "string" ||
-      !path ||
-      isAbsolute(path) ||
-      path.split(/[\\/]/u).includes("..")
-    ) {
-      throw new Error(`agent-paths[${index}] must be a path within the source repository`);
-    }
-  }
+  const [path] = paths;
+  if (paths.length && (typeof path !== "string" || !path || !isRelativePath(path)))
+    throw new Error("agent-paths[0] must be a path within the source repository");
   return paths;
 }
 
@@ -253,10 +265,7 @@ function parseAgentPaths(pathsValue) {
 export function parseHarnesses(value) {
   if (typeof value !== "string" || value.length > 200)
     throw new Error("harness must be a comma-separated list of harness names");
-  const names = value
-    .split(",")
-    .map((name) => name.trim())
-    .filter(Boolean);
+  const names = commaList(value);
   if (!names.length) throw new Error(`harness is required (one of ${HARNESSES.join(", ")})`);
   for (const name of names) {
     if (!harnesses.has(name))
@@ -279,10 +288,18 @@ const FAILED_STATES = ["failed", "cancelled", "timed_out", "incomplete"];
  * `completed` only when every job completed, and `failed` when every job is terminal but some failed.
  */
 export function mergeStatuses(jobs, statuses) {
-  const tagged = (list, harness) => (list ?? []).map((trial) => ({ ...trial, harness }));
+  const states = statuses.map((status) => status?.state);
+  const settled = states.every(
+    (state) => state === "completed" || state === undefined || FAILED_STATES.includes(state),
+  );
+  const multiHarness = jobs.length > 1;
   const merged = {
     job: jobs[0]?.job ?? "",
-    state: "running",
+    state: states.every((state) => state === "completed")
+      ? "completed"
+      : settled
+        ? "failed"
+        : "running",
     done: 0,
     total: 0,
     failed: 0,
@@ -292,47 +309,33 @@ export function mergeStatuses(jobs, statuses) {
     harnesses: jobs.map((entry) => entry.harness),
   };
   const failures = [];
-  let provisioning = null;
-  for (const [index, entry] of jobs.entries()) {
+  let provisioning;
+  for (const [index, { harness, job }] of jobs.entries()) {
     const status = statuses[index];
-    if (!status) {
-      failures.push({
-        harness: entry.harness,
-        message: `${entry.harness}: Benchmark job disappeared: ${entry.job}`,
-      });
-      continue;
+    if (!status || FAILED_STATES.includes(status.state)) {
+      const reason = status
+        ? (status.error ?? `Benchmark job ${status.state}`)
+        : `Benchmark job disappeared: ${job}`;
+      failures.push({ harness, message: `${harness}: ${reason}` });
     }
+    if (!status) continue;
     merged.done += status.done;
     merged.total += status.total;
     merged.failed += status.failed ?? 0;
     merged.running.push(
-      ...(status.running ?? []).map((name) =>
-        jobs.length > 1 ? `${entry.harness}/${name}` : name,
-      ),
+      ...(status.running ?? []).map((name) => (multiHarness ? `${harness}/${name}` : name)),
     );
-    merged.trials.push(...tagged(status.trials, entry.harness));
-    merged.finished.push(...tagged(status.finished, entry.harness));
+    for (const key of ["trials", "finished"])
+      merged[key].push(...(status[key] ?? []).map((trial) => ({ ...trial, harness })));
     if (index === 0 && status.template) merged.template = status.template;
-    if (["queued", "provisioning"].includes(status.state) && !provisioning) provisioning = status;
-    if (FAILED_STATES.includes(status.state)) {
-      failures.push({
-        harness: entry.harness,
-        message: `${entry.harness}: ${status.error ?? `Benchmark job ${status.state}`}`,
-      });
-    }
+    if (isProvisioning(status.state)) provisioning ??= status;
   }
-  const states = statuses.map((status) => status?.state);
-  const settled = states.every(
-    (state) => state === "completed" || state === undefined || FAILED_STATES.includes(state),
-  );
-  if (states.every((state) => state === "completed")) merged.state = "completed";
-  else if (settled) merged.state = "failed";
-  else if (provisioning && !states.includes("running")) {
+  if (!settled && provisioning && !states.includes("running")) {
     merged.state = "provisioning";
-    if (provisioning.phase) merged.phase = provisioning.phase;
-    if (provisioning.phaseStartedAt) merged.phaseStartedAt = provisioning.phaseStartedAt;
+    for (const key of ["phase", "phaseStartedAt"])
+      if (provisioning[key]) merged[key] = provisioning[key];
   }
-  return { ...merged, multiHarness: jobs.length > 1, settled, failures };
+  return { ...merged, multiHarness, settled, failures };
 }
 
 /** Whether this run publishes its results: explicit `true`/`false`, or `auto` for trusted events only. */
@@ -344,17 +347,14 @@ export function shouldPublish(publish, eventName) {
 
 /** Start request for one harness. Only eve-family harnesses read the agent checkout; the rest ignore it. */
 export function harnessRequest(config, harness, selection, job, workspace = process.cwd()) {
-  const agent =
-    config.agentPath && config.execution === "local"
-      ? resolve(workspace, config.agentPath)
-      : undefined;
+  const agent = localAgent(config, workspace);
   return {
     job,
     harness,
     model: config.model,
     eve: config.eve,
     ...(agent ? { agent } : {}),
-    ...(config.cohort ? { cohort: config.cohort } : { dataset: config.dataset }),
+    ...datasetInput(config),
     ...(config.task ? { tasks: [config.task] } : {}),
     attempts: config.attempts,
     concurrency: config.concurrency,
@@ -362,6 +362,16 @@ export function harnessRequest(config, harness, selection, job, workspace = proc
     reasoning: config.reasoning,
     selection,
   };
+}
+
+function datasetInput(config) {
+  return config.cohort ? { cohort: config.cohort } : { dataset: config.dataset };
+}
+
+function localAgent(config, workspace) {
+  return config.execution === "local" && config.agentPath
+    ? resolve(workspace, config.agentPath)
+    : undefined;
 }
 
 export function resultPath(harness) {
@@ -408,9 +418,7 @@ export function buildManifest(config, results, store = emptyStore()) {
     executionTopology:
       config.execution === "local" ? "local-docker-per-trial" : "vercel-sandbox-per-trial",
     runnerRevision: config.runnerRevision,
-    source: config.agentRepository
-      ? { repository: config.agentRepository, revision: config.agentRef, path: config.agentPath }
-      : null,
+    source: config.agentRepository ? agentSource(config) : null,
     dataset: first?.dataset ?? null,
     task: config.task || null,
     cohort: config.cohort || null,
@@ -459,13 +467,11 @@ export function checkCompatibility(baseline, candidate) {
   if (!bp || !cp) issues.push("result provenance is missing");
   const pooledBaseline = Array.isArray(bp?.pooledRuns) && bp.pooledRuns.length > 1;
   if (bp && cp) {
-    if (pooledBaseline) {
-      const candidateAttempts = cp.execution?.attempts;
-      if (!bp.pooledRuns.every((run) => run.attempts === candidateAttempts))
-        issues.push("execution attempts differs");
-    } else if (bp.execution?.attempts !== cp.execution?.attempts) {
-      issues.push("execution attempts differs");
-    }
+    const candidateAttempts = cp.execution?.attempts;
+    const attemptsMatch = pooledBaseline
+      ? bp.pooledRuns.every((run) => run.attempts === candidateAttempts)
+      : bp.execution?.attempts === candidateAttempts;
+    if (!attemptsMatch) issues.push("execution attempts differs");
     for (const key of ["nativeBuild", "topology", "snapshot", "vcpus"])
       if (bp.execution?.[key] !== cp.execution?.[key]) issues.push(`execution ${key} differs`);
     // Only declared settings gate a baseline; build keys, source hashes, runner revision, and timings
@@ -519,7 +525,6 @@ export function checkCompatibility(baseline, candidate) {
   return { compatible: issues.length === 0, issues: [...new Set(issues)] };
 }
 
-/** Incomplete measurements or agent/verifier execution errors, independent of score. */
 /** Trials that are not measurements (see isMeasured); a timeout or zero score is still measured. */
 export function incompleteTrials(result) {
   return (result.trials ?? []).filter((trial) => !isMeasured(trial));
@@ -575,6 +580,8 @@ export function assessHarness(
 /** Combined report over every live harness, keyed by harness name in the given order. */
 export function buildReport(manifest, assessments) {
   const list = Array.isArray(assessments) ? assessments : [assessments];
+  const byHarness = (value) =>
+    Object.fromEntries(list.map((assessment) => [assessment.harness, value(assessment)]));
   const statuses = list.map((assessment) => assessment.status);
   const status = statuses.includes("incomplete")
     ? "incomplete"
@@ -589,25 +596,15 @@ export function buildReport(manifest, assessments) {
     status,
     manifest,
     harnesses: list.map((assessment) => assessment.harness),
-    results: Object.fromEntries(list.map((assessment) => [assessment.harness, assessment.result])),
-    assessments: Object.fromEntries(
-      list.map((assessment) => [
-        assessment.harness,
-        {
-          status: assessment.status,
-          baseline: assessment.baseline,
-          deltas: assessment.deltas,
-          compatibility: assessment.compatibility,
-        },
-      ]),
-    ),
+    results: byHarness((assessment) => assessment.result),
+    assessments: byHarness(({ status, baseline, deltas, compatibility }) => ({
+      status,
+      baseline,
+      deltas,
+      compatibility,
+    })),
     // Per-trial values stay on each trial in `results`; this is their per-harness summary.
-    overhead: Object.fromEntries(
-      list.map((assessment) => [
-        assessment.harness,
-        summarizeOverhead(assessment.result.trials ?? []),
-      ]),
-    ),
+    overhead: byHarness(({ result }) => summarizeOverhead(result.trials ?? [])),
     issues: list.flatMap((assessment) => assessment.issues),
     store: emptyStore(manifest.store?.status ?? "unavailable", manifest.store?.issues ?? []),
   };
@@ -621,56 +618,42 @@ export function buildReport(manifest, assessments) {
 async function compareResults(manifest, results, output, capabilities) {
   const compare = async (jobs) =>
     JSON.parse(await capabilities.jobs.compare({ jobs, format: "json" }));
-  const outcomes = new Map(),
-    loaded = [],
-    notes = [];
+  const references = (manifest.references ?? []).map((reference) => ({ ...reference }));
+  const loaded = new Map();
+  const notes = [];
   const drop = (reference, status, reason, job) => {
-    outcomes.set(reference, { ...reference, status, reason, ...(job ? { job } : {}) });
+    Object.assign(reference, { status, reason, ...(job ? { job } : {}) });
     notes.push(`Reference ${reference.harness} not compared: ${reason}`);
   };
-  for (const reference of manifest.references ?? []) {
-    try {
-      const { result: saved } = await capabilities.results.download({
-        pathname: reference.entry.resultPathname,
-        directory: join(output, dirname(reference.result)),
-      });
-      loaded.push({ reference, saved });
-    } catch {
-      drop(reference, "invalid", "stored result is invalid or could not be read.");
-    }
+  for (const reference of references) {
+    const directory = join(output, dirname(reference.result));
+    const saved = await attemptRead(() => downloadResult(capabilities, reference.entry, directory));
+    if (saved) loaded.set(reference, saved);
+    else drop(reference, "invalid", "stored result is invalid or could not be read.");
   }
   const live = results.length > 1 ? await compare(results) : null;
-  const liveIssues = live?.issues ?? [];
-  let kept = [];
-  if (live && !live.compatible) {
-    for (const { reference, saved } of loaded)
+  for (const [reference, saved] of loaded) {
+    if (live && !live.compatible) {
       drop(reference, "not compared", "the live harnesses are incompatible.", saved.job);
-  } else {
-    for (const { reference, saved } of loaded) {
+    } else {
       const check = await compare([...results, saved]);
-      if (check.compatible) kept.push({ reference, saved });
-      else
-        drop(
-          reference,
-          "incompatible",
-          `${check.issues.filter((issue) => !liveIssues.includes(issue)).join(" ") || "controls differ."}`,
-          saved.job,
-        );
+      if (check.compatible) continue;
+      const reason = check.issues
+        .filter((issue) => !(live?.issues ?? []).includes(issue))
+        .join(" ");
+      drop(reference, "incompatible", reason || "controls differ.", saved.job);
+    }
+    loaded.delete(reference);
+  }
+  let comparison = live;
+  if (loaded.size) {
+    const check = await compare([...results, ...loaded.values()]);
+    if (check.compatible) comparison = check;
+    for (const [reference, { job }] of loaded) {
+      if (check.compatible) Object.assign(reference, { status: "loaded", job });
+      else drop(reference, "incompatible", "it conflicts with another stored reference.", job);
     }
   }
-  let comparison = kept.length
-    ? await compare([...results, ...kept.map(({ saved }) => saved)])
-    : live;
-  if (kept.length && !comparison.compatible) {
-    // Each reference matched the live controls alone; together they conflict, so none is compared.
-    for (const { reference, saved } of kept)
-      drop(reference, "incompatible", "it conflicts with another stored reference.", saved.job);
-    kept = [];
-    comparison = live;
-  }
-  for (const { reference, saved } of kept)
-    outcomes.set(reference, { ...reference, status: "loaded", job: saved.job });
-  const references = (manifest.references ?? []).map((reference) => outcomes.get(reference));
   return {
     references,
     comparison,
@@ -680,6 +663,22 @@ async function compareResults(manifest, results, output, capabilities) {
   };
 }
 
+async function attemptRead(read) {
+  try {
+    return await read();
+  } catch {
+    return undefined;
+  }
+}
+
+async function downloadResult(capabilities, entry, directory) {
+  const { result } = await capabilities.results.download({
+    pathname: entry.resultPathname,
+    directory,
+  });
+  return result;
+}
+
 /** Same-harness baselines for every live harness plus store references for harnesses not run live. */
 async function resolveStore(config, dataset, capabilities, env, modelVersion) {
   if (!resultStoreToken(env)) return emptyStore("unavailable", [STORE_UNAVAILABLE_ISSUE]);
@@ -687,14 +686,7 @@ async function resolveStore(config, dataset, capabilities, env, modelVersion) {
     return emptyStore("unavailable", [
       "The result store is keyed by agent repository; runs without an eve-family harness are not compared with stored results.",
     ]);
-  const store = {
-    status: "resolved",
-    baselines: {},
-    baselinePools: {},
-    references: [],
-    issues: [],
-    published: {},
-  };
+  const store = emptyStore("resolved");
   const seen = new Map();
   try {
     for (const harness of config.harnesses) {
@@ -745,110 +737,95 @@ function storeEntryLine(label, entry) {
 }
 
 export async function reportMarkdown(report) {
-  const harnessList = report.harnesses;
-  const first = report.results[harnessList[0]];
-  const dataset = first?.dataset;
-  const lines = [
+  const { harnesses, manifest, results, store } = report;
+  const first = results[harnesses[0]];
+  const multi = harnesses.length > 1;
+  const paragraphs = [
     "# eve benchmark",
-    "",
     `Status: **${escape(report.status)}**`,
-    "",
-    `${harnessList.length > 1 ? "Harnesses" : "Harness"}: ${harnessList.map(escape).join(", ")}`,
-    "",
+    `${multi ? "Harnesses" : "Harness"}: ${harnesses.map(escape).join(", ")}`,
     `Model: ${escape(modelLabel(report, first))}`,
-    "",
-    ...harnessList.flatMap((harness) => {
-      const result = report.results[harness];
-      const models = result && contenderModels(result);
-      const eve = result?.provenance?.harnessSettings?.eve;
-      return [
-        ...(result?.contender
-          ? [
-              `Contender${harnessList.length > 1 ? ` (${escape(harness)})` : ""}: ${escape(result.contender)}`,
-              "",
-            ]
-          : []),
-        ...(models
-          ? [
-              `Recorded models${harnessList.length > 1 ? ` (${escape(harness)})` : ""}: ${escape(describeModels(models))}`,
-              "",
-            ]
-          : []),
-        ...(eve !== undefined
-          ? [
-              `Installed eve${harnessList.length > 1 ? ` (${escape(harness)})` : ""}: ${escape(describeEve(result))}`,
-              "",
-            ]
-          : []),
-      ];
-    }),
-    `Dataset: ${escape(`${dataset?.name ?? "—"}@${dataset?.version ?? "—"}`)}`,
-    "",
-    `Runner: ${escape(first?.provenance?.runner?.revision ?? report.manifest.runnerRevision ?? "unknown")}`,
-    "",
-    ...(report.manifest.template
-      ? [
-          `Template: ${escape(report.manifest.template.snapshotId)} (${templateDisposition(report.manifest.template)})`,
-          "",
-        ]
-      : []),
   ];
-  const source = report.manifest.source;
-  if (source)
-    lines.push(
-      `Source: ${escape(source.revision)} (${link("run", first?.provenance?.run?.url)})`,
-      "",
+  for (const harness of harnesses) {
+    const result = results[harness];
+    const suffix = multi ? ` (${escape(harness)})` : "";
+    const models = result && contenderModels(result);
+    if (result?.contender) paragraphs.push(`Contender${suffix}: ${escape(result.contender)}`);
+    if (models) paragraphs.push(`Recorded models${suffix}: ${escape(describeModels(models))}`);
+    if (result?.provenance?.harnessSettings?.eve !== undefined)
+      paragraphs.push(`Installed eve${suffix}: ${escape(describeEve(result))}`);
+  }
+  paragraphs.push(
+    `Dataset: ${escape(datasetLabel(first))}`,
+    `Runner: ${escape(first?.provenance?.runner?.revision ?? manifest.runnerRevision ?? "unknown")}`,
+  );
+  if (manifest.template)
+    paragraphs.push(
+      `Template: ${escape(manifest.template.snapshotId)} (${templateDisposition(manifest.template)})`,
+    );
+  if (manifest.source)
+    paragraphs.push(
+      `Source: ${escape(manifest.source.revision)} (${link("run", first?.provenance?.run?.url)})`,
     );
   const failure = failureSection(report);
-  if (failure) return `${[...lines, ...failure, ""].join("\n")}\n`;
-  for (const harness of harnessList) {
-    const assessment = report.assessments?.[harness] ?? { status: report.status };
-    const result = report.results[harness];
-    // Each harness's own run stays one click away; the dimension sections below carry the verdict.
-    lines.push(
-      `<details><summary><b>${escape(harness)}</b> · ${escape(assessment.status)}</summary>`,
-      "",
-    );
-    if (assessment.baseline) {
-      lines.push(
-        `Baseline: ${escape(assessment.baseline.provenance?.source?.revision ?? "unknown")} (${link("baseline run", assessment.baseline.provenance?.run?.url)})${assessment.compatibility?.compatible ? "" : ", not compared: its controls differ"}`,
-        "",
+  if (failure) return `${paragraphs.join("\n\n")}\n\n${failure.join("\n")}\n\n`;
+  for (const harness of harnesses) {
+    const { status, baseline, compatibility, deltas } = report.assessments?.[harness] ?? {
+      status: report.status,
+    };
+    paragraphs.push(`<details><summary><b>${escape(harness)}</b> · ${escape(status)}</summary>`);
+    if (baseline) {
+      const { source, run } = baseline.provenance ?? {};
+      const note = compatibility?.compatible ? "" : ", not compared: its controls differ";
+      paragraphs.push(
+        `Baseline: ${escape(source?.revision ?? "unknown")} (${link("baseline run", run?.url)})${note}`,
       );
     }
-    lines.push(
+    paragraphs.push(
       renderTaskTable(
-        result,
+        results[harness],
         "markdown",
-        assessment.status === "comparable" && assessment.deltas ? assessment.deltas : undefined,
+        status === "comparable" && deltas ? deltas : undefined,
       ),
-      "",
       "</details>",
-      "",
     );
   }
-  const results = harnessList.map((harness) => report.results?.[harness] ?? first).filter(Boolean);
-  lines.push(renderPerformanceDetails(results.length > 1 ? results : results[0]));
-  const feedback = results.flatMap((result) =>
-    result.trials
-      .filter((trial) => trial.feedback)
-      .map((trial) => ({ ...trial, harness: result.harness })),
+  const selected = harnesses.map((harness) => results?.[harness] ?? first).filter(Boolean);
+  paragraphs.push(renderPerformanceDetails(selected.length > 1 ? selected : selected[0]));
+  const feedback = selected.flatMap(({ harness, trials }) =>
+    trials.flatMap((trial) =>
+      trial.feedback
+        ? [`- ${escape(trialName({ ...trial, harness }, multi))}: ${escape(trial.feedback)}`]
+        : [],
+    ),
   );
-  if (feedback.length)
-    lines.push(
-      "",
-      ...feedback.map(
-        (trial) =>
-          `- ${escape(trialName(trial, harnessList.length > 1))}: ${escape(trial.feedback)}`,
-      ),
-    );
-  const store = report.store;
-  lines.push("", "## Result store", "");
-  if (store.status !== "resolved") {
-    lines.push(
-      `- Store: ${store.status === "failed" ? "unavailable (query failed)" : store.status === "skipped" ? "not consulted because the run did not complete" : "not configured"}; no stored baselines or references.`,
-    );
-  } else {
-    for (const harness of harnessList) {
+  if (feedback.length) paragraphs.push(feedback.join("\n"));
+  paragraphs.push("## Result store", storeLines(store, harnesses).join("\n"));
+  const columns = comparisonColumns(report);
+  if (comparable(report, columns)) {
+    paragraphs.push(renderDimensionSections(columns));
+    const overhead = renderOverheadSection(columns);
+    if (overhead) paragraphs.push(overhead);
+  }
+  if (report.comparison) paragraphs.push(renderComparedInputs(report).join("\n"));
+  const diagnostics = diagnosticEntries(report.diagnostics ?? [], columns);
+  if (diagnostics.length) {
+    paragraphs.push("## Diagnostics");
+    for (const [index, entry] of diagnostics.entries())
+      paragraphs.push(renderDiagnosticEntry(report, entry, multi, index + 1));
+  }
+  const issues = report.issues.map((issue) => `- ${escape(issue)}`).join("\n");
+  return `${paragraphs.join("\n\n")}\n${diagnostics.length ? "\n" : ""}${issues ? `\n${issues}\n` : ""}`;
+}
+
+function storeLines(store, harnesses) {
+  const status = {
+    failed: "unavailable (query failed)",
+    skipped: "not consulted because the run did not complete",
+  };
+  const lines = [];
+  if (store.status === "resolved") {
+    for (const harness of harnesses) {
       const entry = store.baselines?.[harness];
       lines.push(
         entry
@@ -856,47 +833,22 @@ export async function reportMarkdown(report) {
           : `- Baseline (${escape(harness)}): none yet`,
       );
     }
-    if (store.references.length)
-      for (const entry of store.references)
-        lines.push(storeEntryLine(`Reference ${entry.harness}`, entry));
-    else lines.push("- References: none yet");
+    lines.push(
+      ...(store.references.length
+        ? store.references.map((entry) => storeEntryLine(`Reference ${entry.harness}`, entry))
+        : ["- References: none yet"]),
+    );
+  } else {
+    const note = Object.hasOwn(status, store.status) ? status[store.status] : "not configured";
+    lines.push(`- Store: ${note}; no stored baselines or references.`);
   }
-  const published = Object.entries(store.published ?? {});
-  lines.push(
-    published.length
-      ? `- Published: ${published.map(([harness, entry]) => `${escape(harness)} → ${escape(entry.pathname)}`).join(", ")}`
-      : "- Published: no",
+  const published = Object.entries(store.published ?? {}).map(
+    ([harness, entry]) => `${escape(harness)} → ${escape(entry.pathname)}`,
   );
-  // Dimension sections rank this run's columns and compare each with its own baseline; the PR comment shares them.
-  const columns = comparisonColumns(report);
-  const compared = report.comparison;
-  if (comparable(report, columns)) {
-    lines.push("", renderDimensionSections(columns));
-    const overhead = renderOverheadTable(columns);
-    if (overhead) lines.push("", "## Overhead", "", overhead);
-  }
-  if (compared) lines.push("", ...renderComparedInputs(report));
-  const diagnostics = diagnosticEntries(report.diagnostics ?? [], columns);
-  if (diagnostics.length) {
-    lines.push("", "## Diagnostics", "");
-    diagnostics.forEach((entry, index) => {
-      lines.push(
-        `${index + 1}. ${escape(trialName(entry, harnessList.length > 1))} (${escape(entry.status)})`,
-        "",
-      );
-      for (const detail of [
-        entry.error && `Error: ${entry.error}`,
-        entry.note,
-        !entry.files?.length && entry.directory && "No logs captured.",
-      ].filter(Boolean)) {
-        lines.push(`   ${escape(detail)}`, "");
-      }
-      lines.push("   ```sh", `   ${investigateCommand(report, entry)}`, "   ```", "");
-    });
-  }
-  if (report.issues.length) lines.push("", ...report.issues.map((issue) => `- ${escape(issue)}`));
-  return `${lines.join("\n")}\n`;
+  return [...lines, `- Published: ${published.length ? published.join(", ") : "no"}`];
 }
+
+const logRoot = (config) => (config.execution === "local" ? "jobs" : "trials");
 
 const DIAGNOSTIC_FILES = [
   "agent.log",
@@ -920,10 +872,7 @@ export async function collectDiagnostics(config, results, output) {
     for (const trial of investigableTrials(result)) {
       const harness = result.harness;
       // Local execution copies the job directory beside result.json; sandbox archives land under trials/<harness>.
-      const directory =
-        config.execution === "local"
-          ? `jobs/${harness}/${trial.task}/${trial.attempt}`
-          : `trials/${harness}/${trial.task}/${trial.attempt}`;
+      const directory = `${logRoot(config)}/${harness}/${trial.task}/${trial.attempt}`;
       const files = [];
       for (const file of DIAGNOSTIC_FILES) {
         try {
@@ -1023,9 +972,13 @@ export function trialArchiveSink(root) {
   };
 }
 
-/** One line per active sandbox, redrawn in place on a TTY and printed on change otherwise. Always stderr. */
 /** Output older than this is called out: a sandbox that is neither logging nor changing phase looks stalled. */
 const QUIET_AFTER_MS = 2 * 60 * 1000;
+
+function quietSince(trial, now) {
+  const since = trial.lastOutputAt ?? trial.phaseStartedAt;
+  return since && now - Date.parse(since) >= QUIET_AFTER_MS ? since : null;
+}
 
 export function formatAge(since, now) {
   const seconds = Math.max(0, Math.round((now - Date.parse(since)) / 1000));
@@ -1112,10 +1065,6 @@ export function summarize(status, style = plain) {
 }
 
 /**
- * One row per trial. Finished rows keep their result; active rows show phase, age, and only
- * the last output line. Template provisioning shows as a single phase line.
- */
-/**
  * One result line: mark, name, outcome, tokens, duration, and the error. The live frame shortens
  * the error to keep its rows on screen; append-only logs keep all of it, since it is the only cause shown.
  */
@@ -1138,9 +1087,13 @@ function finishedRow(trial, name, now, style, maxError = 80) {
   return `${mark} ${ok ? style.green(name) : style.red(name)}  ${outcome}${usage}  ${style.dim(`in ${formatAge(new Date(now - trial.durationMs).toISOString(), now)}`)}${note}`;
 }
 
+/**
+ * One row per trial. Finished rows keep their result; active rows show phase, age, and only
+ * the last output line. Template provisioning shows as a single phase line.
+ */
 export function renderProgress(status, now = Date.now(), style = plain, tick = 0, pool) {
   const lines = [];
-  if (status.state === "provisioning" || status.state === "queued") {
+  if (isProvisioning(status.state)) {
     const age = status.phaseStartedAt ? ` ${style.dim(formatAge(status.phaseStartedAt, now))}` : "";
     lines.push(
       `${style.blue(SPINNER[tick % SPINNER.length])} template ${status.phase ?? status.state}${age}`,
@@ -1160,11 +1113,8 @@ export function renderProgress(status, now = Date.now(), style = plain, tick = 0
     lines.push("", `running ${style.bold(`${active.length}/${pool ?? active.length}`)}:`);
   for (const trial of active) {
     const age = trial.phaseStartedAt ? style.dim(formatAge(trial.phaseStartedAt, now)) : "";
-    const since = trial.lastOutputAt ?? trial.phaseStartedAt;
-    const quiet =
-      since && now - Date.parse(since) >= QUIET_AFTER_MS
-        ? `  ${style.yellow(`⚠ no output for ${formatAge(since, now)}`)}`
-        : "";
+    const since = quietSince(trial, now);
+    const quiet = since ? `  ${style.yellow(`⚠ no output for ${formatAge(since, now)}`)}` : "";
     lines.push(
       `${style.blue(SPINNER[tick % SPINNER.length])} ${name(trial)}  ${trial.phase} ${age}${quiet}`,
     );
@@ -1181,31 +1131,18 @@ export function renderProgress(status, now = Date.now(), style = plain, tick = 0
 export function truncateToWidth(line, columns) {
   if (!columns || columns < 2) return line;
   const limit = columns - 1;
-  let out = "",
-    width = 0,
-    index = 0,
-    cut = false;
-  while (index < line.length) {
-    // oxlint-disable-next-line no-control-regex
-    const escape = /^\u001b\[[0-9;?]*[A-Za-z]/u.exec(line.slice(index));
-    if (escape) {
-      out += escape[0];
-      index += escape[0].length;
-      continue;
-    }
-    const char = String.fromCodePoint(line.codePointAt(index));
-    if (width === limit) {
-      cut = true;
-      break;
-    }
-    out += char;
-    width += 1;
-    index += char.length;
-  }
-  if (!cut) return line;
-  // Replace the last visible character with an ellipsis and close any open style.
+  let out = "";
+  let width = 0;
   // oxlint-disable-next-line no-control-regex
-  return `${out.replace(/[^\u001b]((?:\u001b\[[0-9;?]*[A-Za-z])*)$/u, "…$1")}\u001b[0m`;
+  for (const [token, escape] of line.matchAll(/(\u001b\[[0-9;?]*[A-Za-z])|[\s\S]/gu)) {
+    if (!escape && width++ === limit) {
+      // Replace the last visible character with an ellipsis and close any open style.
+      // oxlint-disable-next-line no-control-regex
+      return `${out.replace(/[^\u001b]((?:\u001b\[[0-9;?]*[A-Za-z])*)$/u, "…$1")}\u001b[0m`;
+    }
+    out += token;
+  }
+  return line;
 }
 
 /**
@@ -1251,6 +1188,20 @@ export function fitToRows(lines, rows) {
   return [...head, ...completed, ...running];
 }
 
+function isProvisioning(state) {
+  return state === "queued" || state === "provisioning";
+}
+
+function createRunHeader(options, write, style, clear) {
+  let printed = false;
+  return (status) => {
+    if (printed || !options.config || (!status.template && isProvisioning(status.state))) return;
+    clear?.();
+    write(`${renderHeader(status, options.config, style)}\n\n`);
+    printed = true;
+  };
+}
+
 /**
  * Non-TTY output (CI logs, pipes, files) is append-only: redrawing a frame there reprints
  * every row on every change. After the header, each line is one event: a phase change, a
@@ -1264,25 +1215,21 @@ export function createLogRenderer(options = {}) {
   const phases = new Map(),
     stalled = new Map(),
     reported = new Set();
-  let header = false,
-    templatePhase = null,
+  const printHeader = createRunHeader(options, write);
+  let templatePhase = null,
     lastHeartbeat = startedAt,
     finalState = null;
   const key = (trial) => `${trial.harness ?? ""}/${trial.task}#${trial.attempt}`;
   return {
     update(status) {
       const now = clock();
-      const settled = status.template || !["queued", "provisioning"].includes(status.state);
-      if (!settled) {
+      if (!status.template && isProvisioning(status.state)) {
         const phase = status.phase ?? status.state;
         if (phase !== templatePhase) write(`eve-bench: template ${phase}\n`);
         templatePhase = phase;
         return;
       }
-      if (!header && options.config) {
-        write(`${renderHeader(status, options.config, plain)}\n\n`);
-        header = true;
-      }
+      printHeader(status);
       for (const trial of status.finished ?? []) {
         if (reported.has(key(trial))) continue;
         reported.add(key(trial));
@@ -1294,17 +1241,13 @@ export function createLogRenderer(options = {}) {
         const name = trialName(trial, status.multiHarness);
         if (phases.get(key(trial)) !== trial.phase) write(`  ${name}  ${trial.phase}\n`);
         phases.set(key(trial), trial.phase);
-        const since = trial.lastOutputAt ?? trial.phaseStartedAt;
-        if (
-          since &&
-          now - Date.parse(since) >= QUIET_AFTER_MS &&
-          stalled.get(key(trial)) !== since
-        ) {
+        const since = quietSince(trial, now);
+        if (since && stalled.get(key(trial)) !== since) {
           write(`⚠ ${name}  no output for ${formatAge(since, now)} (${trial.phase})\n`);
           stalled.set(key(trial), since);
         }
       }
-      const terminal = !["queued", "provisioning", "running"].includes(status.state);
+      const terminal = !isProvisioning(status.state) && status.state !== "running";
       if (terminal ? finalState !== status.state : now - lastHeartbeat >= heartbeatMs) {
         write(`${statusLine(status, now - startedAt)}\n`);
         lastHeartbeat = now;
@@ -1333,18 +1276,11 @@ export function createProgressRenderer(options = {}) {
   const write = options.write ?? ((text) => stream.write(text));
   const style = ansi;
   const frame = createLogUpdate(stream, { showCursor: true });
-  let header = false,
-    latest = null,
-    timer = null;
+  const printHeader = createRunHeader(options, write, style, () => frame.clear());
+  let latest = null;
+  let timer = null;
   const draw = (status) => {
-    // Print the header once the template is known so the runtime line is complete;
-    // until then the frame alone shows the provisioning phase.
-    const settled = status.template || !["queued", "provisioning"].includes(status.state);
-    if (!header && options.config && settled) {
-      frame.clear();
-      write(`${renderHeader(status, options.config, style)}\n\n`);
-      header = true;
-    }
+    printHeader(status);
     const now = options.now?.() ?? Date.now();
     const pool =
       options.config?.concurrency === undefined
@@ -1445,7 +1381,7 @@ export async function run(config, options = {}) {
   await rm(output, { recursive: true, force: true });
   await mkdir(join(output, "jobs"), { recursive: true });
   const selection = await selectTasks({
-    ...(config.cohort ? { cohort: config.cohort } : { dataset: config.dataset }),
+    ...datasetInput(config),
     ...(config.task ? { task: [config.task] } : {}),
   });
   // Local runs need a unique job name: sandbox names derive from it and collide otherwise.
@@ -1474,30 +1410,36 @@ export async function run(config, options = {}) {
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
-  const provenance = (result) =>
-    config.execution === "local"
-      ? {
-          ...result.provenance,
-          runner: { repository: "vercel/eve", revision: config.runnerRevision },
-          ...(config.agentRepository
-            ? {
-                source: {
-                  repository: config.agentRepository,
-                  revision: config.agentRef,
-                  path: config.agentPath,
-                },
-              }
-            : {}),
-          run: githubRunProvenance(env),
-        }
-      : result.provenance;
+  const runProvenance = () => ({
+    ...(config.agentRepository ? { source: agentSource(config) } : {}),
+    run: githubRunProvenance(env),
+  });
   let modelVersion;
-  const persist = async (entry, result) => {
-    const dir = join(output, "jobs", entry.harness);
-    await mkdir(dir, { recursive: true });
-    if (config.execution === "local") await copyLocalArtifacts(entry.job, dir);
-    result.provenance = { ...provenance(result), ...(modelVersion ? { modelVersion } : {}) };
-    await writeFile(join(dir, "result.json"), json(result));
+  const persist = async (entry, allowMissing) => {
+    const read = () => backend.result(entry.job);
+    const result = allowMissing ? ((await attemptRead(read)) ?? placeholder(entry)) : await read();
+    if (!allowMissing && !result)
+      throw new Error(`${entry.harness}: benchmark completed without a JobResult`);
+    const path = join(output, resultPath(entry.harness));
+    await mkdir(dirname(path), { recursive: true });
+    if (config.execution === "local") await copyLocalArtifacts(entry.job, dirname(path));
+    result.provenance = {
+      ...result.provenance,
+      ...(config.execution === "local"
+        ? {
+            runner: { repository: "vercel/eve", revision: config.runnerRevision },
+            ...runProvenance(),
+          }
+        : {}),
+      ...(modelVersion ? { modelVersion } : {}),
+    };
+    await writeFile(path, json(result));
+    return result;
+  };
+  const saveReport = async (report) => {
+    await writeFile(join(output, "report.json"), json(report));
+    await writeFile(join(output, "report.md"), await reportMarkdown(report));
+    await writeFile(join(output, "comment.md"), commentMarkdown(report));
   };
   // Stands in for a job that produced no JobResult, so the report still names that harness.
   const placeholder = (entry) => ({
@@ -1508,30 +1450,78 @@ export async function run(config, options = {}) {
     trials: [],
     // Nothing was measured, so there is no mean reward; summarize([]) has this shape.
     summary: { tasks: 0, attempts: 0, resolved: 0, gaps: 0, meanReward: null },
-    provenance: {
-      ...(config.agentRepository
-        ? {
-            source: {
-              repository: config.agentRepository,
-              revision: config.agentRef,
-              path: config.agentPath,
-            },
-          }
-        : {}),
-      run: githubRunProvenance(env),
-    },
+    provenance: runProvenance(),
   });
+  const writeManifest = (manifest) => writeFile(join(output, "manifest.json"), json(manifest));
+  const readReport = async (store, failures, error) => {
+    const results = [];
+    for (const entry of jobs) {
+      const result = await persist(entry, !failures || failures.has(entry.harness));
+      results.push(result);
+      const template = result.provenance?.execution?.template;
+      if (failures && template?.kept && !template.reused)
+        console.error(
+          `eve-bench: kept template ${template.snapshotId} (sandbox ${template.sandbox ?? "unknown"}, stopped; delete both when done) for ${entry.harness}`,
+        );
+    }
+    const measured = failures ? results.filter((result) => !failures.has(result.harness)) : [];
+    const reported = measured.length ? measured : results;
+    if (failures) {
+      const dataset = reported[0].dataset;
+      if (dataset?.name !== selection.lock.name || dataset?.version !== selection.lock.version)
+        store = await resolveStore(config, dataset, capabilities, env, modelVersion);
+    }
+    const manifest = { ...buildManifest(config, reported, store), tasks: selection.tasks };
+    if (failures) await writeManifest(manifest);
+    const assessments = [];
+    for (const result of results) {
+      const entry =
+        failures && !failures.has(result.harness) ? store.baselines[result.harness] : null;
+      const baseline = entry
+        ? await compareBaseline(
+            capabilities,
+            output,
+            result,
+            entry,
+            store.baselinePools[result.harness] ?? [],
+          )
+        : [];
+      assessments.push(assessHarness(manifest, result, ...baseline));
+    }
+    const report = buildReport(manifest, assessments);
+    if (!failures) {
+      report.status = "incomplete";
+      report.store.status = resultStoreToken(env) ? "skipped" : "unavailable";
+      const message = error instanceof Error ? error.message : String(error);
+      report.issues.push(message);
+      console.error(`eve-bench: ${message}`);
+      await writeManifest(manifest);
+    } else {
+      report.store = { ...store, published: {} };
+      report.issues.push(...failures.values());
+      if (measured.length > 1 || (measured.length && manifest.references)) {
+        const compared = await compareResults(manifest, measured, output, capabilities);
+        report.comparison = compared;
+        if (!compared.compatible && report.status !== "incomplete") report.status = "incompatible";
+        else if (
+          report.status === "comparable" &&
+          !compared.comparison &&
+          !assessments.some((assessment) => assessment.status === "comparable")
+        )
+          report.status = "measured";
+        report.issues.push(...compared.issues, ...compared.notes);
+      }
+      report.issues.push(...store.issues.filter((issue) => !report.issues.includes(issue)));
+    }
+    return { report, results, assessments };
+  };
   try {
     // Resolved before any trial so every result, baseline, and reference names the same catalog release.
     if (config.model !== "none")
       modelVersion = await (options.modelVersion ?? resolveModelVersion)(config.model);
-    if (config.execution === "local" && config.agentPath) {
-      const { stdout } = await execFileAsync("git", [
-        "-C",
-        resolve(workspace, config.agentPath),
-        "rev-parse",
-        "HEAD",
-      ]);
+    const agentDir = localAgent(config, workspace);
+    if (agentDir) {
+      const { stdout } = await execFileAsync("git", ["-C", agentDir, "rev-parse", "HEAD"]);
       if (stdout.trim() !== config.agentRef)
         throw new Error("local agent checkout must match agent-ref");
       if (config.prepare)
@@ -1541,14 +1531,14 @@ export async function run(config, options = {}) {
             ...env,
             BENCHMARK_ACTION: actionRoot,
             BENCHMARK_OUTPUT: output,
-            AGENT_DIR: resolve(workspace, config.agentPath),
+            AGENT_DIR: agentDir,
           },
         });
     }
     for (const entry of jobs)
       await backend.start(harnessRequest(config, entry.harness, selection, entry.job, workspace));
     // One resolution per run: the header names the same stored results the report compares.
-    let store = await resolveStore(config, selection.lock, capabilities, env, modelVersion);
+    const store = await resolveStore(config, selection.lock, capabilities, env, modelVersion);
     const agents = headerAgents(store);
     const progress = createProgressRenderer({
       config: {
@@ -1586,113 +1576,21 @@ export async function run(config, options = {}) {
       // Stop the frame timer on every exit so failures print below a settled frame.
       progress.done();
     }
-    const results = [];
-    for (const entry of jobs) {
-      let result;
-      if (failures.has(entry.harness)) {
-        try {
-          result = await backend.result(entry.job);
-        } catch {}
-        result ??= placeholder(entry);
-      } else {
-        result = await backend.result(entry.job);
-        if (!result) throw new Error(`${entry.harness}: benchmark completed without a JobResult`);
-      }
-      await persist(entry, result);
-      results.push(result);
-      const template = result.provenance?.execution?.template;
-      if (template && !template.reused && template.kept)
-        console.error(
-          `eve-bench: kept template ${template.snapshotId} (sandbox ${template.sandbox ?? "unknown"}, stopped; delete both when done) for ${entry.harness}`,
-        );
-    }
-    // Failed harnesses carry placeholders: the dataset, manifest, and comparison come from measured jobs only.
-    const measured = results.filter((result) => !failures.has(result.harness));
-    const dataset = (measured[0] ?? results[0]).dataset;
-    if (dataset?.name !== selection.lock.name || dataset?.version !== selection.lock.version)
-      store = await resolveStore(config, dataset, capabilities, env, modelVersion);
-    const manifest = {
-      ...buildManifest(config, measured.length ? measured : results, store),
-      tasks: selection.tasks,
-    };
-    await writeFile(join(output, "manifest.json"), json(manifest));
-    const assessments = [];
-    for (const result of results) {
-      let baseline = null,
-        deltas = null,
-        compatibility = null;
-      const entry = failures.has(result.harness) ? null : store.baselines[result.harness];
-      const poolEntries = failures.has(result.harness)
-        ? []
-        : (store.baselinePools?.[result.harness] ?? (entry ? [entry] : []));
-      if (entry) {
-        try {
-          const baseDir = join(output, dirname(baselinePath(result.harness)));
-          const { result: newest } = await capabilities.results.download({
-            pathname: entry.resultPathname,
-            directory: baseDir,
-          });
-          const pooled = [newest];
-          for (let index = 1; index < poolEntries.length; index++) {
-            try {
-              const { result: older } = await capabilities.results.download({
-                pathname: poolEntries[index].resultPathname,
-                directory: join(baseDir, `run-${index}`),
-              });
-              if (canPoolResults(newest, older)) pooled.push(older);
-            } catch {
-              // Keep the newer runs if an older pooled run cannot be read.
-            }
-          }
-          baseline = pooled.length > 1 ? poolJobResults(pooled) : newest;
-          if (pooled.length > 1) await writeFile(join(baseDir, "result.json"), json(baseline));
-          compatibility = checkCompatibility(baseline, result);
-          if (compatibility.compatible)
-            deltas = await capabilities.jobs.diff({ base: baseline, candidate: result });
-        } catch {
-          compatibility = {
-            compatible: false,
-            issues: ["The stored baseline result is invalid or could not be read."],
-          };
-          baseline = null;
-        }
-      }
-      assessments.push(assessHarness(manifest, result, baseline, deltas, compatibility));
-    }
-    const report = buildReport(manifest, assessments);
-    report.store = { ...store, published: {} };
-    report.issues.push(...failures.values());
-    if (measured.length > 1 || (measured.length && manifest.references)) {
-      report.comparison = await compareResults(manifest, measured, output, capabilities);
-      // Only live harnesses that do not share controls are incompatible; dropped stored inputs are notes.
-      if (!report.comparison.compatible && report.status !== "incomplete")
-        report.status = "incompatible";
-      else if (
-        report.status === "comparable" &&
-        !report.comparison.comparison &&
-        assessments.every((assessment) => assessment.status !== "comparable")
-      )
-        report.status = "measured";
-      report.issues.push(...report.comparison.issues, ...report.comparison.notes);
-    }
-    report.issues.push(...store.issues.filter((issue) => !report.issues.includes(issue)));
+    const { report, results, assessments } = await readReport(store, failures);
     const publishFailure = await publishResults(config, assessments, capabilities, env, report);
     report.diagnostics = await collectDiagnostics(config, results, output);
     // In CI the command pulls the run's artifact; locally it reads this run's output directory.
     // Relative to the workspace: published reports never carry the runner's absolute paths.
-    if (report.diagnostics.length)
+    if (report.diagnostics.length) {
       report.investigate = investigateHint(env) ?? {
         command: `eve-bench trials logs ${relative(workspace, output) || "."}`,
       };
-    if (report.diagnostics.length) {
       console.error(
-        `eve-bench: diagnostics for ${report.diagnostics.length} failed trial(s) under ${relative(workspace, join(output, config.execution === "local" ? "jobs" : "trials"))}`,
+        `eve-bench: diagnostics for ${report.diagnostics.length} failed trial(s) under ${relative(workspace, join(output, logRoot(config)))}`,
       );
       console.error(failureDigest(report).join("\n"));
     }
-    await writeFile(join(output, "report.json"), json(report));
-    await writeFile(join(output, "report.md"), await reportMarkdown(report));
-    await writeFile(join(output, "comment.md"), commentMarkdown(report));
+    await saveReport(report);
     if (publishFailure) throw publishFailure;
     return report;
   } catch (error) {
@@ -1700,34 +1598,48 @@ export async function run(config, options = {}) {
     if (error instanceof PublishError) throw error;
     // A global failure: no job may outlive the run it belongs to.
     await cancelAll();
-    const results = [];
-    for (const entry of jobs) {
-      let result;
-      try {
-        result = await backend.result(entry.job);
-      } catch {}
-      result ??= placeholder(entry);
-      await persist(entry, result);
-      results.push(result);
-    }
-    const manifest = { ...buildManifest(config, results), tasks: selection.tasks };
-    const report = buildReport(
-      manifest,
-      results.map((result) => assessHarness(manifest, result)),
-    );
-    report.status = "incomplete";
-    report.store = emptyStore(resultStoreToken(env) ? "skipped" : "unavailable");
-    const message = error instanceof Error ? error.message : String(error);
-    report.issues.push(message);
-    console.error(`eve-bench: ${message}`);
-    await writeFile(join(output, "manifest.json"), json(manifest));
-    await writeFile(join(output, "report.json"), json(report));
-    await writeFile(join(output, "report.md"), await reportMarkdown(report));
-    await writeFile(join(output, "comment.md"), commentMarkdown(report));
+    const { report } = await readReport(undefined, null, error);
+    await saveReport(report);
     return report;
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
+  }
+}
+
+async function compareBaseline(capabilities, output, result, entry, olderEntries) {
+  try {
+    const path = join(output, baselinePath(result.harness));
+    const baseDir = dirname(path);
+    const newest = await downloadResult(capabilities, entry, baseDir);
+    const pooled = [newest];
+    for (let index = 1; index < olderEntries.length; index++) {
+      const older = await attemptRead(async () => {
+        const loaded = await downloadResult(
+          capabilities,
+          olderEntries[index],
+          join(baseDir, `run-${index}`),
+        );
+        return canPoolResults(newest, loaded) ? loaded : undefined;
+      });
+      if (older) pooled.push(older);
+    }
+    const baseline = pooled.length > 1 ? poolJobResults(pooled) : newest;
+    if (pooled.length > 1) await writeFile(path, json(baseline));
+    const compatibility = checkCompatibility(baseline, result);
+    const deltas = compatibility.compatible
+      ? await capabilities.jobs.diff({ base: baseline, candidate: result })
+      : null;
+    return [baseline, deltas, compatibility];
+  } catch {
+    return [
+      null,
+      null,
+      {
+        compatible: false,
+        issues: ["The stored baseline result is invalid or could not be read."],
+      },
+    ];
   }
 }
 
@@ -1750,6 +1662,14 @@ async function publishResults(config, assessments, capabilities, env, report) {
   const provenance = githubRunProvenance(env);
   if (!provenance || !env.GITHUB_EVENT_NAME)
     return fail("Publishing requires GitHub Actions run metadata; no result was published.");
+  const { id, attempt, url } = provenance;
+  const request = {
+    repository: config.agentRepository,
+    source: { revision: config.agentRef, path: config.agentPath },
+    run: { id, attempt, url, event: env.GITHUB_EVENT_NAME, ref: env.GITHUB_REF ?? "" },
+    runnerRevision: config.runnerRevision,
+    task: config.task || null,
+  };
   let failure = null;
   for (const assessment of assessments) {
     if (assessment.status === "incomplete") {
@@ -1761,17 +1681,7 @@ async function publishResults(config, assessments, capabilities, env, report) {
     try {
       const published = await capabilities.results.publish({
         result: assessment.result,
-        repository: config.agentRepository,
-        source: { revision: config.agentRef, path: config.agentPath },
-        run: {
-          id: provenance.id,
-          attempt: provenance.attempt,
-          url: provenance.url,
-          event: env.GITHUB_EVENT_NAME,
-          ref: env.GITHUB_REF ?? "",
-        },
-        runnerRevision: config.runnerRevision,
-        task: config.task || null,
+        ...request,
       });
       report.store.published[assessment.harness] = {
         pathname: published.pathname,
@@ -1820,6 +1730,10 @@ async function copyLocalArtifacts(job, destination) {
   }
 }
 
+function agentSource(config) {
+  return { repository: config.agentRepository, revision: config.agentRef, path: config.agentPath };
+}
+
 function githubRunProvenance(env = process.env) {
   const repository = env.GITHUB_REPOSITORY;
   const id = env.GITHUB_RUN_ID;
@@ -1851,7 +1765,7 @@ function stable(value) {
   return JSON.stringify(value);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   run(validateConfig(parseArgs(process.argv.slice(2))))
     .then((report) => {
       const reason = exitReason(report);
@@ -1860,8 +1774,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         process.exitCode = 1;
       }
     })
-    .catch((error) => {
-      console.error(error instanceof Error ? error.message : String(error));
-      process.exitCode = 1;
-    });
+    .catch(cliFailure);
 }

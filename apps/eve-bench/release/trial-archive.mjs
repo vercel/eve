@@ -2,14 +2,13 @@
 // Expansion is bounded, only plain files and directories are extracted, every member path is
 // validated before anything touches disk, and extraction replaces `destination` atomically.
 import { randomBytes } from "node:crypto";
-import { mkdir, open, rename, rm } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { Parser } from "tar";
 
 export const MAX_EXPANDED_BYTES = 256 * 1024 * 1024;
 export const MAX_ARCHIVE_ENTRIES = 10_000;
-const segment = /^[^/\0]+$/u;
 
 export class ArchiveRejectedError extends Error {
   constructor(reason) {
@@ -35,21 +34,17 @@ export function inflateArchive(archive) {
  * relative path below `<task>/<attempt>`, or null for the two layout directories themselves.
  */
 export function memberRelativePath(path, task) {
-  if (path.startsWith("/") || path.includes("\0"))
-    throw new ArchiveRejectedError(`unsafe archive member: ${path}`);
-  const parts = path
-    .split("/")
-    .filter((part, index, all) => !(part === "" && index === all.length - 1));
+  const [root, attempt, ...members] = path.replace(/\/$/u, "").split("/");
   if (
-    parts.length === 0 ||
-    parts.some((part) => part === "" || part === "." || part === ".." || !segment.test(part))
-  ) {
+    !root ||
+    root !== task ||
+    path.includes("\0") ||
+    [".", ".."].includes(root) ||
+    (attempt !== undefined && !/^\d+$/u.test(attempt)) ||
+    members.some((member) => !member || member === "." || member === "..")
+  )
     throw new ArchiveRejectedError(`unsafe archive member: ${path}`);
-  }
-  if (parts[0] !== task) throw new ArchiveRejectedError(`unsafe archive member: ${path}`);
-  if (parts.length === 1) return null;
-  if (!/^\d+$/u.test(parts[1])) throw new ArchiveRejectedError(`unsafe archive member: ${path}`);
-  return parts.length === 2 ? null : parts.slice(2).join("/");
+  return members.length ? members.join("/") : null;
 }
 
 /**
@@ -70,12 +65,7 @@ export async function extractTrialArchive(archive, { task, destination }) {
         continue;
       }
       await mkdir(dirname(target), { recursive: true, mode: 0o755 });
-      const file = await open(target, "wx", 0o644);
-      try {
-        await file.writeFile(entry.content);
-      } finally {
-        await file.close();
-      }
+      await writeFile(target, entry.content, { flag: "wx", mode: 0o644 });
     }
     await rm(destination, { recursive: true, force: true });
     await mkdir(dirname(destination), { recursive: true });
@@ -106,33 +96,25 @@ function readEntries(buffer, task) {
       strict: true,
       onReadEntry(entry) {
         if (failed) return void entry.resume();
-        count += 1;
-        if (count > MAX_ARCHIVE_ENTRIES) {
-          entry.resume();
-          return fail(new ArchiveRejectedError(`more than ${MAX_ARCHIVE_ENTRIES} entries`));
-        }
-        let rel;
         try {
-          rel = memberRelativePath(entry.path, task);
+          if (++count > MAX_ARCHIVE_ENTRIES)
+            throw new ArchiveRejectedError(`more than ${MAX_ARCHIVE_ENTRIES} entries`);
+          const relative = memberRelativePath(entry.path, task);
+          if (entry.type === "File" && relative !== null) {
+            const chunks = [];
+            entry.on("data", (chunk) => chunks.push(chunk));
+            entry.on("end", () =>
+              entries.push({ type: "File", relative, content: Buffer.concat(chunks) }),
+            );
+            return;
+          }
+          if (entry.type === "Directory") {
+            if (relative !== null) entries.push({ type: "Directory", relative });
+          } else if (entry.type !== "File") skipped++;
         } catch (error) {
           entry.resume();
           return fail(error);
         }
-        if (entry.type === "Directory") {
-          if (rel !== null) entries.push({ type: "Directory", relative: rel });
-          entry.resume();
-          return;
-        }
-        if (entry.type === "File") {
-          const chunks = [];
-          entry.on("data", (chunk) => chunks.push(chunk));
-          entry.on("end", () => {
-            if (rel !== null)
-              entries.push({ type: "File", relative: rel, content: Buffer.concat(chunks) });
-          });
-          return;
-        }
-        skipped += 1;
         entry.resume();
       },
     });

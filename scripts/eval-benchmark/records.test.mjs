@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { hash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -583,6 +584,11 @@ test("publishes raw trees and records before the manifest, idempotently and immu
   assert(store.objects.has("runs/123/1/raw/agent-tools/alpha/local/1/meta.json"));
   assert(store.objects.has("runs/123/1/framework-records.jsonl"));
   const manifest = JSON.parse(store.objects.get("runs/123/1/manifest.json"));
+  for (const { path, sha256 } of Object.values(manifest.files)) {
+    const uploaded = store.objects.get(`${result.prefix}/${path}`);
+    assert.equal(sha256, hash("sha256", uploaded), path);
+  }
+  assert.equal(manifest.records_sha256, manifest.files.records.sha256);
   assert.equal(manifest.record_count, 6);
   assert.equal(manifest.files.records.count, 6);
   assert.equal(manifest.files.framework_records.path, "framework-records.jsonl");

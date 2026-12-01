@@ -5,9 +5,10 @@
 // `linguist-generated` in .gitattributes so GitHub collapses it in reviews.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative } from "node:path";
 
-const repoRoot = resolve(import.meta.dirname, "..");
+import { readJson, repoRoot } from "./lib/maintenance.mjs";
+
 const docsRoot = join(repoRoot, "apps", "docs");
 const templatesRoot = join(repoRoot, "apps", "templates");
 
@@ -57,10 +58,9 @@ const copies = [
 ];
 
 const check = process.argv.includes("--check");
-const registry = JSON.parse(readFileSync(join(docsRoot, "registry.json"), "utf8"));
+const registry = readJson(join(docsRoot, "registry.json"));
 const problems = [];
 
-/** Resolves each listed file to its source and the template path it is copied to. */
 function resolveFiles(copy) {
   if (copy.from !== undefined) {
     return copy.files.map((file) => ({
@@ -85,7 +85,7 @@ function resolveFiles(copy) {
 
 for (const copy of copies) {
   const templateRoot = join(templatesRoot, copy.template);
-  const manifest = JSON.parse(readFileSync(join(templateRoot, "package.json"), "utf8"));
+  const manifest = readJson(join(templateRoot, "package.json"));
 
   for (const { source, target } of resolveFiles(copy)) {
     const destination = join(templateRoot, target);

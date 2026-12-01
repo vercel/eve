@@ -1,34 +1,26 @@
 #!/usr/bin/env node
 /**
- * CI lint that compiles every docs page with the MDX compiler so syntax errors
- * are caught before the docs site build (turbopack + fumadocs-mdx) hits them.
- *
- * `check-docs.mjs` validates frontmatter, nav coverage, and links, but it does
- * not parse MDX, so a stray tag (e.g. a leaked `</...>`) or unbalanced JSX slips
- * through to the build. This compiles each `.md` / `.mdx` file the same way the
- * site does (markdown vs MDX by extension) and fails on the first parse error.
- *
- * `@mdx-js/mdx` is a transitive dependency (via fumadocs-mdx) and is not
- * importable by bare specifier from the repo root, so resolve it from the pnpm
- * store by globbing for the installed version.
+ * Compiles every docs page with the MDX compiler, the way the docs site does
+ * (Markdown or MDX by extension), so a syntax error such as a leaked `</...>`
+ * or unbalanced JSX fails here instead of in the site build. `@mdx-js/mdx` is
+ * a transitive dependency of fumadocs-mdx that the repository root cannot
+ * import by bare specifier, so it is resolved from the pnpm store.
  */
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { relative, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const docsDir = `${repoRoot}/docs`;
+import { docsMarkdownFiles, docsRoot, finishDocsCheck, repoRoot } from "./lib/maintenance.mjs";
 
 function findMdxPackage() {
-  const store = `${repoRoot}/node_modules/.pnpm`;
+  const store = join(repoRoot, "node_modules/.pnpm");
   let match;
   try {
-    match = readdirSync(store).find((d) => d.startsWith("@mdx-js+mdx@"));
+    match = readdirSync(store).find((name) => name.startsWith("@mdx-js+mdx@"));
   } catch {
     return null;
   }
-  if (!match) return null;
-  return `${store}/${match}/node_modules/@mdx-js/mdx/index.js`;
+  return match ? join(store, match, "node_modules/@mdx-js/mdx/index.js") : null;
 }
 
 const mdxPath = findMdxPackage();
@@ -40,34 +32,16 @@ if (!mdxPath) {
 }
 const { compile } = await import(pathToFileURL(mdxPath).href);
 
-function walk(dir) {
-  const out = [];
-  for (const entry of readdirSync(dir)) {
-    const full = `${dir}/${entry}`;
-    if (statSync(full).isDirectory()) out.push(...walk(full));
-    else if (entry.endsWith(".md") || entry.endsWith(".mdx")) out.push(full);
-  }
-  return out;
-}
-
-const files = walk(docsDir).filter((f) => relative(docsDir, f) !== "README.md");
+const files = docsMarkdownFiles().filter((file) => file !== "README.md");
 const failures = [];
-for (const abs of files) {
-  const rel = relative(docsDir, abs);
+for (const file of files) {
   try {
-    await compile(readFileSync(abs, "utf8"), { format: abs.endsWith(".mdx") ? "mdx" : "md" });
-  } catch (err) {
-    failures.push({ rel, message: String(err?.message ?? err).split("\n")[0] });
+    await compile(readFileSync(join(docsRoot, file), "utf8"), {
+      format: file.endsWith(".mdx") ? "mdx" : "md",
+    });
+  } catch (error) {
+    failures.push({ file, issue: String(error?.message ?? error).split("\n")[0] });
   }
 }
 
-if (failures.length === 0) {
-  process.stdout.write(`[docs:mdx] ok — ${files.length} docs compile.\n`);
-  process.exit(0);
-}
-
-process.stderr.write("[docs:mdx] FAIL\n\n");
-for (const { rel, message } of failures) {
-  process.stderr.write(`  docs/${rel}\n    → ${message}\n\n`);
-}
-process.exit(1);
+finishDocsCheck("docs:mdx", failures, `${files.length} docs compile.`);

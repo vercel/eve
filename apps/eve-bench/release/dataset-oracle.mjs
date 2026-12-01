@@ -8,8 +8,9 @@
 // Prints `trials=<json>` for $GITHUB_OUTPUT.
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMain } from "./cli.mjs";
 
 import { datasetTaskNames } from "../src/core/dataset.ts";
 
@@ -68,29 +69,27 @@ function readLocks(root) {
     }));
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const locks = readLocks(root);
   const { BASE: base, DATASET: dataset } = process.env;
-  let trials;
-  if (dataset) {
-    const lock = locks.find((candidate) => candidate.name === dataset);
-    if (!lock)
-      throw new Error(`unknown dataset ${dataset}; known: ${locks.map((l) => l.name).join(", ")}`);
-    trials = planOracleTrials([lock], [lock.file], { root });
-  } else {
-    if (!base)
-      throw new Error("set BASE to the commit to diff against, or DATASET to one dataset name");
-    const changed = execFileSync(
-      "git",
-      ["-C", root, "diff", "--name-only", "--relative", base, "HEAD"],
-      { encoding: "utf8" },
-    )
-      .split("\n")
-      .filter(Boolean);
-    const prLocks = locks.filter((lock) => !UPSTREAM_CATALOG_LOCKS.has(lock.name));
-    trials = planOracleTrials(prLocks, changed, { root });
-  }
+  const selected = dataset
+    ? locks.filter((lock) => lock.name === dataset).slice(0, 1)
+    : locks.filter((lock) => !UPSTREAM_CATALOG_LOCKS.has(lock.name));
+  if (dataset && !selected.length)
+    throw new Error(
+      `unknown dataset ${dataset}; known: ${locks.map((lock) => lock.name).join(", ")}`,
+    );
+  if (!dataset && !base)
+    throw new Error("set BASE to the commit to diff against, or DATASET to one dataset name");
+  const changed = dataset
+    ? [selected[0].file]
+    : execFileSync("git", ["-C", root, "diff", "--name-only", "--relative", base, "HEAD"], {
+        encoding: "utf8",
+      })
+        .split("\n")
+        .filter(Boolean);
+  const trials = planOracleTrials(selected, changed, { root });
   if (trials.length > MAX_TRIALS) {
     throw new Error(
       `${trials.length} oracle trials exceed the ${MAX_TRIALS}-job matrix limit; run the affected datasets with DATASET instead`,

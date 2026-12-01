@@ -29,8 +29,6 @@ const backend = new LocalJobBackend(envelope.preparedBundle);
 await backend.start({ ...envelope.request, selection });
 const { job } = envelope.request;
 
-// The agent runs inside Docker, so its output only exists in agent.log. Tail the
-// active trial's log to stdout: the control plane streams it as the live status.
 const offsets = new Map<string, number>();
 const phases = new Map<string, string>();
 async function tailAgentLogs(running: readonly string[]): Promise<void> {

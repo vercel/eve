@@ -1,18 +1,5 @@
 import { isEfficiencySample } from "./measurement.ts";
-import type { JobResult } from "./result.ts";
-
-/**
- * Task-paired comparison statistics.
- *
- * Attempts of one task are not independent: outcomes, cost, and latency are driven mostly by the
- * task. Every interval and test therefore treats the task as the unit — contenders are paired by
- * task, intervals resample tasks, and tests flip the sign of per-task differences. Resampling is
- * seeded so a report renders identically from the same results.
- *
- * Resolve rate counts every attempt, so a crash after a model call is a 0. Latency, median cost,
- * and the cost and token ratios use only attempts that completed or timed out: a crash is fast
- * and cheap, and counting it would reward failing. Totals are spend and include every attempt.
- */
+import type { JobResult, TrialResult } from "./result.ts";
 
 export type ComparisonMetric = "resolveRate" | "costUsd" | "inputTokens" | "latencyMs";
 
@@ -107,18 +94,61 @@ export interface ComparisonSummary {
   };
 }
 
-export const METRICS: readonly ComparisonMetric[] = [
-  "resolveRate",
-  "costUsd",
-  "inputTokens",
-  "latencyMs",
-];
 export const BOOTSTRAP_RESAMPLES = 10_000;
-const RESAMPLES = BOOTSTRAP_RESAMPLES;
+const METRICS: readonly ComparisonMetric[] = ["resolveRate", "costUsd", "inputTokens", "latencyMs"];
 const EXACT_LIMIT = 16;
 const ALPHA = 0.05;
+const Z_975 = 1.959963984540054;
+const MIN_INTERVAL_TASKS = 5;
 
-/** Expects results that already passed the comparison's control and completeness checks. */
+/** Sum in input order. */
+export const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
+
+export const finite = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+export const nonnegative = (value: unknown): value is number => finite(value) && value >= 0;
+
+export const wholeCount = (value: unknown): value is number =>
+  nonnegative(value) && Number.isSafeInteger(value);
+
+/** A reward clamped to [0, 1]; a missing or non-finite reward is 0. */
+export const clampReward = (value: unknown) =>
+  finite(value) ? Math.max(0, Math.min(1, value)) : 0;
+
+/** Middle value, or the mean of the two middle values; null for no values. */
+export function median(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+}
+
+function quantile(values: readonly number[], q: number, sorted = false): number | null {
+  if (values.length === 0) return null;
+  const ordered = sorted ? values : [...values].sort((a, b) => a - b);
+  const position = (ordered.length - 1) * q;
+  const lower = Math.floor(position);
+  const upper = Math.ceil(position);
+  return ordered[lower]! + (ordered[upper]! - ordered[lower]!) * (position - lower);
+}
+
+const mean = (values: readonly number[]) => sum(values) / values.length;
+
+function walshAverages(values: readonly number[]): number[] {
+  const averages: number[] = [];
+  for (let i = 0; i < values.length; i++)
+    for (let j = i; j < values.length; j++) averages.push((values[i]! + values[j]!) / 2);
+  return averages;
+}
+
+/**
+ * Task-paired comparison of contenders against the first. The task is the sampling unit: contenders
+ * are paired by task, intervals resample tasks (seeded, so a report renders identically), and tests
+ * flip the sign of per-task differences. Resolve rate counts every attempt; latency, median cost,
+ * and ratios use only completed or timed-out attempts; totals are spend over every attempt.
+ * Expects results that already passed the comparison's control and completeness checks.
+ */
 export function summarizeComparison(
   results: readonly JobResult[],
   contenders: readonly string[],
@@ -129,10 +159,6 @@ export function summarizeComparison(
   const cells = results.map(
     (result) => new Map(tasks.map((task) => [task, taskCell(result, task)])),
   );
-  const scores = results.map((result, index) =>
-    score(result, contenders[index]!, tasks, cells[index]!),
-  );
-
   const raw = results
     .slice(1)
     .flatMap((_, offset) =>
@@ -140,61 +166,73 @@ export function summarizeComparison(
         pairedEffect(contenders[offset + 1]!, metric, tasks, cells[0]!, cells[offset + 1]!),
       ),
     );
-  const adjusted = Array.from({ length: raw.length }, (): number | null => null);
+  const adjusted: (number | null)[] = raw.map(() => null);
   for (const metric of METRICS) {
     const family = raw.flatMap((effect, index) => (effect.metric === metric ? [index] : []));
     const values = holm(family.map((index) => raw[index]!.p));
     family.forEach((index, rank) => (adjusted[index] = values[rank]!));
   }
-  const effects: PairedEffect[] = raw.map((effect, index) => ({
-    ...effect,
-    adjustedP: adjusted[index]!,
-    verdict: verdict(effect, adjusted[index]!),
-  }));
-
   return {
     baseline: contenders[0]!,
     contenders,
-    scores,
-    effects,
+    scores: results.map((result, index) => score(result, contenders[index]!, tasks, cells[index]!)),
+    effects: raw.map((effect, index) => ({
+      ...effect,
+      adjustedP: adjusted[index]!,
+      verdict: verdict(effect, adjusted[index]!),
+    })),
     tasks: tasks.map((task) => {
       const row = cells.map((map) => map.get(task)!);
       const all = row.every((cell) => cell.resolved === cell.attempts);
       const none = row.every((cell) => cell.resolved === 0);
       return { task, cells: row, spread: all ? "all resolved" : none ? "none resolved" : "mixed" };
     }),
-    method: { unit: "task", confidence: 0.95, bootstrapResamples: RESAMPLES, alpha: ALPHA },
+    method: {
+      unit: "task",
+      confidence: 0.95,
+      bootstrapResamples: BOOTSTRAP_RESAMPLES,
+      alpha: ALPHA,
+    },
   };
 }
 
-type Trial = JobResult["trials"][number];
+type Read = (trial: TrialResult) => number | undefined;
 
-function meanOf(
-  trials: readonly Trial[],
-  read: (trial: Trial) => number | undefined,
-): number | null {
-  return trials.length > 0 && trials.every((trial) => nonnegative(read(trial)))
-    ? trials.reduce((sum, trial) => sum + read(trial)!, 0) / trials.length
+const reported = (trials: readonly TrialResult[], read: Read) =>
+  trials.length > 0 && trials.every((trial) => nonnegative(read(trial)));
+
+const total = (trials: readonly TrialResult[], read: Read) =>
+  reported(trials, read) ? sum(trials.map((trial) => read(trial)!)) : null;
+
+function meanOf(trials: readonly TrialResult[], read: Read) {
+  const value = total(trials, read);
+  return value === null ? null : value / trials.length;
+}
+
+const resolvedCount = (trials: readonly TrialResult[]) =>
+  trials.filter((trial) => finite(trial.reward) && trial.reward >= 1).length;
+
+const durations = (trials: readonly TrialResult[]) =>
+  trials.flatMap((trial) =>
+    trial.agent?.status !== "skipped" && nonnegative(trial.agent?.durationMs)
+      ? [trial.agent.durationMs]
+      : [],
+  );
+
+const medianCost = (trials: readonly TrialResult[]) =>
+  reported(trials, (trial) => trial.usage?.costUsd)
+    ? quantile(
+        trials.map((trial) => trial.usage!.costUsd!),
+        0.5,
+      )
     : null;
-}
-
-function medianCost(trials: readonly Trial[]): number | null {
-  return trials.length > 0 && trials.every((trial) => nonnegative(trial.usage?.costUsd))
-    ? median(trials.map((trial) => trial.usage!.costUsd!))
-    : null;
-}
-
-function clampReward(value: unknown): number {
-  if (!finite(value)) return 0;
-  return Math.max(0, Math.min(1, value));
-}
 
 function taskCell(result: JobResult, task: string): TaskCell {
   const trials = result.trials.filter((trial) => trial.task === task);
   const samples = trials.filter(isEfficiencySample);
   return {
     attempts: trials.length,
-    resolved: trials.filter((trial) => finite(trial.reward) && trial.reward >= 1).length,
+    resolved: resolvedCount(trials),
     meanReward:
       trials.length > 0
         ? sum(trials.map((trial) => clampReward(trial.reward))) / trials.length
@@ -203,7 +241,7 @@ function taskCell(result: JobResult, task: string): TaskCell {
     medianCostUsd: medianCost(samples),
     inputTokens: meanOf(trials, (trial) => trial.usage?.inputTokens),
     outputTokens: meanOf(trials, (trial) => trial.usage?.outputTokens),
-    latencyMs: median(durations(samples)),
+    latencyMs: quantile(durations(samples), 0.5),
     efficiency: {
       costUsd: meanOf(samples, (trial) => trial.usage?.costUsd),
       inputTokens: meanOf(samples, (trial) => trial.usage?.inputTokens),
@@ -218,43 +256,33 @@ function score(
   cells: ReadonlyMap<string, TaskCell>,
 ): ContenderScore {
   const trials = result.trials;
-  const samples = trials.filter(isEfficiencySample);
-  const total = (read: (trial: Trial) => number | undefined) =>
-    trials.length > 0 && trials.every((trial) => nonnegative(read(trial)))
-      ? trials.reduce((sum, trial) => sum + read(trial)!, 0)
-      : null;
-  const resolved = trials.filter((trial) => finite(trial.reward) && trial.reward >= 1).length;
+  const resolved = resolvedCount(trials);
   const rewardSum = trials.reduce((acc, trial) => acc + clampReward(trial.reward), 0);
-  const costUsd = total((trial) => trial.usage?.costUsd);
-  const inputTokens = total((trial) => trial.usage?.inputTokens);
-  const cachedTokens = total((trial) => trial.usage?.cachedTokens);
-  const rates = tasks.map((task) => {
-    const cell = cells.get(task)!;
-    return cell.attempts ? cell.resolved / cell.attempts : 0;
+  const costUsd = total(trials, (trial) => trial.usage?.costUsd);
+  const inputTokens = total(trials, (trial) => trial.usage?.inputTokens);
+  const cachedTokens = total(trials, (trial) => trial.usage?.cachedTokens);
+  const rate = (estimate: number, perTask: (cell: TaskCell) => number): Interval => ({
+    estimate: trials.length ? estimate / trials.length : 0,
+    ...percentileInterval(
+      bootstrap(
+        tasks.map((task) => perTask(cells.get(task)!)),
+        mean,
+      ),
+    ),
   });
-  const rewardRates = tasks.map((task) => {
-    const cell = cells.get(task)!;
-    return cell.meanReward ?? 0;
-  });
-  const latencies = durations(samples);
+  const latencies = durations(trials.filter(isEfficiencySample));
   return {
     contender,
     attempts: trials.length,
     resolved,
-    resolveRate: {
-      estimate: trials.length ? resolved / trials.length : 0,
-      ...percentileInterval(bootstrap(rates, mean)),
-    },
-    meanReward: {
-      estimate: trials.length ? rewardSum / trials.length : 0,
-      ...percentileInterval(bootstrap(rewardRates, mean)),
-    },
+    resolveRate: rate(resolved, (cell) => (cell.attempts ? cell.resolved / cell.attempts : 0)),
+    meanReward: rate(rewardSum, (cell) => cell.meanReward ?? 0),
     costUsd,
-    medianCostUsd: medianCost(samples),
+    medianCostUsd: medianCost(trials.filter(isEfficiencySample)),
     costPerResolvedUsd: costUsd !== null && resolved > 0 ? costUsd / resolved : null,
     inputTokens,
     cachedShare: inputTokens && cachedTokens !== null ? cachedTokens / inputTokens : null,
-    outputTokens: total((trial) => trial.usage?.outputTokens),
+    outputTokens: total(trials, (trial) => trial.usage?.outputTokens),
     latencyP50Ms: quantile(latencies, 0.5),
     latencyP90Ms: quantile(latencies, 0.9),
   };
@@ -267,6 +295,7 @@ function pairedEffect(
   baseline: ReadonlyMap<string, TaskCell>,
   candidate: ReadonlyMap<string, TaskCell>,
 ): Omit<PairedEffect, "adjustedP" | "verdict"> {
+  const rate = metric === "resolveRate";
   const differences: number[] = [];
   for (const task of tasks) {
     const a = baseline.get(task)!;
@@ -278,16 +307,13 @@ function pairedEffect(
     }
     const x = metric === "latencyMs" ? a.latencyMs : a.efficiency[metric];
     const y = metric === "latencyMs" ? b.latencyMs : b.efficiency[metric];
-    // A ratio needs both sides measured and nonzero; a free or instant side has no finite ratio.
     if (x !== null && y !== null && x > 0 && y > 0) differences.push(Math.log(y / x));
   }
-  const lowerIsBetter = metric !== "resolveRate";
-  const better = differences.filter((d) => (lowerIsBetter ? d < 0 : d > 0)).length;
-  const worse = differences.filter((d) => (lowerIsBetter ? d > 0 : d < 0)).length;
+  const better = differences.filter((d) => (rate ? d > 0 : d < 0)).length;
+  const worse = differences.filter((d) => (rate ? d < 0 : d > 0)).length;
   const base = { contender, metric, tasks: differences.length, better, worse };
   if (differences.length === 0) return { ...base, effect: null, p: null };
-  const rate = metric === "resolveRate";
-  const toEffect = rate ? (value: number) => value : Math.exp;
+  const toEffect = rate ? (estimate: number) => estimate : Math.exp;
   const statistic = rate ? mean : hodgesLehmann;
   const interval =
     differences.length >= 2
@@ -316,43 +342,39 @@ export function signFlipP(differences: readonly number[]): number | null {
   const values = differences.filter((d) => d !== 0);
   if (differences.length < 2) return null;
   if (values.length === 0) return 1;
-  // Differences within rounding of the observed statistic count as at least as extreme.
   const observed = Math.abs(sum(values)) - 1e-12;
   if (values.length <= EXACT_LIMIT) {
     const permutations = 2 ** values.length;
     let extreme = 0;
     for (let mask = 0; mask < permutations; mask++) {
-      let total = 0;
+      let flipped = 0;
       for (let index = 0; index < values.length; index++)
-        total += mask & (1 << index) ? -values[index]! : values[index]!;
-      if (Math.abs(total) >= observed) extreme++;
+        flipped += mask & (1 << index) ? -values[index]! : values[index]!;
+      if (Math.abs(flipped) >= observed) extreme++;
     }
     return extreme / permutations;
   }
   const random = generator(0x5eed);
   let extreme = 0;
-  for (let draw = 0; draw < RESAMPLES; draw++) {
-    let total = 0;
-    for (const value of values) total += random() < 0.5 ? -value : value;
-    if (Math.abs(total) >= observed) extreme++;
+  for (let draw = 0; draw < BOOTSTRAP_RESAMPLES; draw++) {
+    let flipped = 0;
+    for (const value of values) flipped += random() < 0.5 ? -value : value;
+    if (Math.abs(flipped) >= observed) extreme++;
   }
-  return (extreme + 1) / (RESAMPLES + 1);
+  return (extreme + 1) / (BOOTSTRAP_RESAMPLES + 1);
 }
 
 /** Median of all pairwise (Walsh) averages: the estimator that pairs with the signed-rank test. */
 export function hodgesLehmann(values: readonly number[]): number {
-  const averages: number[] = [];
-  for (let i = 0; i < values.length; i++)
-    for (let j = i; j < values.length; j++) averages.push((values[i]! + values[j]!) / 2);
-  return median(averages)!;
+  return quantile(walshAverages(values), 0.5)!;
 }
 
 /** Signed ranks of |d| with ties averaged; zeros keep rank 0 so the test ignores them. */
 export function signedRanks(values: readonly number[]): number[] {
   const nonzero = values
     .map((value, index) => ({ value, index }))
-    .filter((entry) => entry.value !== 0);
-  nonzero.sort((a, b) => Math.abs(a.value) - Math.abs(b.value));
+    .filter((entry) => entry.value !== 0)
+    .sort((a, b) => Math.abs(a.value) - Math.abs(b.value));
   const ranks = values.map(() => 0);
   for (let start = 0; start < nonzero.length;) {
     let end = start;
@@ -383,28 +405,22 @@ export function holm(values: readonly (number | null)[]): (number | null)[] {
   return adjusted;
 }
 
-function bootstrap(
-  values: readonly number[],
-  statistic: (sample: readonly number[]) => number,
-): number[] {
+function bootstrap(values: readonly number[], statistic: (sample: readonly number[]) => number) {
   const random = generator(0xbe7c);
-  const sample = Array.from({ length: values.length }, () => 0);
-  const estimates = Array.from({ length: RESAMPLES }, () => 0);
-  for (let draw = 0; draw < RESAMPLES; draw++) {
+  const sample = values.map(() => 0);
+  const estimates = Array.from({ length: BOOTSTRAP_RESAMPLES }, () => 0);
+  for (let draw = 0; draw < BOOTSTRAP_RESAMPLES; draw++) {
     for (let index = 0; index < values.length; index++)
       sample[index] = values[Math.floor(random() * values.length)]!;
     estimates[draw] = statistic(sample);
   }
-  return estimates;
+  return estimates.sort((a, b) => a - b);
 }
 
-function percentileInterval(estimates: number[]): { low: number | null; high: number | null } {
-  if (estimates.length === 0) return { low: null, high: null };
-  estimates.sort((a, b) => a - b);
-  return { low: quantile(estimates, 0.025, true), high: quantile(estimates, 0.975, true) };
+function percentileInterval(sorted: readonly number[]) {
+  return { low: quantile(sorted, 0.025, true), high: quantile(sorted, 0.975, true) };
 }
 
-/** mulberry32: small, fast, and deterministic across platforms. */
 function generator(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -416,39 +432,149 @@ function generator(seed: number): () => number {
   };
 }
 
-function durations(trials: readonly Trial[]): number[] {
-  return trials.flatMap((trial) =>
-    trial.agent?.status !== "skipped" && nonnegative(trial.agent?.durationMs)
-      ? [trial.agent.durationMs]
-      : [],
+function choose(n: number, r: number): number {
+  if (r < 0 || r > n) return 0;
+  let value = 1;
+  for (let i = 0; i < r; i++) value = (value * (n - i)) / (i + 1);
+  return value;
+}
+
+/** Per-task resolved and attempt counts, the input to pass@k and pass^k. */
+export type AttemptCounts = readonly { readonly resolved: number; readonly attempts: number }[];
+
+/** τ-bench's unbiased pass^k: the chance all `k` attempts pass, C(c, k) / C(n, k), averaged per task. */
+export function passHatK(counts: AttemptCounts, k: number): number {
+  return (
+    sum(
+      counts.map(({ resolved, attempts }) =>
+        resolved < k ? 0 : choose(resolved, k) / choose(attempts, k),
+      ),
+    ) / counts.length
   );
 }
 
-function quantile(values: readonly number[], q: number, sorted = false): number | null {
-  if (values.length === 0) return null;
-  const ordered = sorted ? values : [...values].sort((a, b) => a - b);
-  const position = (ordered.length - 1) * q;
-  const lower = Math.floor(position);
-  const upper = Math.ceil(position);
-  return ordered[lower]! + (ordered[upper]! - ordered[lower]!) * (position - lower);
+/** Unbiased pass@k: the chance at least one of `k` attempts passes, 1 − C(n − c, k) / C(n, k), averaged per task. */
+export function passAtK(counts: AttemptCounts, k: number): number {
+  return (
+    sum(
+      counts.map(({ resolved, attempts }) => {
+        const failed = attempts - resolved;
+        return failed < k ? 1 : 1 - choose(failed, k) / choose(attempts, k);
+      }),
+    ) / counts.length
+  );
 }
 
-function median(values: readonly number[]): number | null {
-  return quantile(values, 0.5);
+const STUDENT_T_975: readonly number[] = [
+  0, 12.7062, 4.3027, 3.1824, 2.7764, 2.5706, 2.4469, 2.3646, 2.306, 2.2622, 2.2281, 2.201, 2.1788,
+  2.1604, 2.1448, 2.1314, 2.1199, 2.1098, 2.1009, 2.093, 2.086, 2.0796, 2.0739, 2.0687, 2.0639,
+  2.0595, 2.0555, 2.0518, 2.0484, 2.0452, 2.0423,
+];
+
+function studentT975(df: number): number {
+  if (df <= 30) return STUDENT_T_975[Math.max(1, Math.round(df))]!;
+  const z = Z_975;
+  return z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df * df);
 }
 
-function mean(values: readonly number[]): number {
-  return sum(values) / values.length;
+const WILCOXON_95_K_FROM_6: readonly number[] = [
+  1, 3, 4, 6, 9, 11, 14, 18, 22, 26, 30, 35, 41, 47, 53,
+];
+
+/** Task-paired values; an interval needs this many shared tasks. */
+export type TaskValues<T = number> = ReadonlyMap<string, T>;
+
+function sharedTasks(row: TaskValues<unknown>, winner: TaskValues<unknown>): string[] | null {
+  const tasks = [...row.keys()].filter((task) => winner.has(task)).sort();
+  return tasks.length < MIN_INTERVAL_TASKS ? null : tasks;
 }
 
-function sum(values: readonly number[]): number {
-  return values.reduce((total, value) => total + value, 0);
+export interface PairedTIntervalOptions {
+  /** Multiplier applied to the mean per-task difference (1 for rates/averages, M for totals). */
+  readonly scale?: number;
+  /** Lower bound on the squared SE of the mean difference (e.g. Jeffreys within-task binomial variance). */
+  readonly minVariance?: number;
+  /** Optional [min, max] clamp (e.g. [-1, 1] for resolve-rate differences). */
+  readonly clamp?: readonly [number, number];
 }
 
-function finite(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
+/**
+ * Two-sided 95% paired Student-t interval of `row - winner` over shared tasks (clustered SE
+ * s_d / sqrt(M), exact t_{0.975, M-1}); null under five shared tasks. `minVariance` keeps
+ * identical task differences from claiming zero width.
+ */
+export function pairedTInterval(
+  row: TaskValues,
+  winner: TaskValues,
+  options: PairedTIntervalOptions = {},
+): readonly [number, number] | null {
+  const tasks = sharedTasks(row, winner);
+  if (!tasks) return null;
+  const m = tasks.length;
+  const diffs = tasks.map((task) => row.get(task)! - winner.get(task)!);
+  const meanDiff = sum(diffs) / m;
+  const sampleVar = sum(diffs.map((d) => (d - meanDiff) ** 2)) / (m - 1);
+  const seMean = Math.sqrt(Math.max(sampleVar / m, options.minVariance ?? 0));
+  const scale = options.scale ?? 1;
+  const half = studentT975(m - 1) * seMean * scale;
+  const center = meanDiff * scale;
+  const [low, high] = options.clamp ?? [-Infinity, Infinity];
+  return [Math.max(low, center - half), Math.min(high, center + half)];
 }
 
-function nonnegative(value: unknown): value is number {
-  return finite(value) && value >= 0;
+/** Resolved and clamped reward counts for one task. */
+export interface ResolveCount {
+  readonly resolved: number;
+  readonly attempts: number;
+  readonly rewardSum?: number;
+}
+
+/**
+ * Paired 95% interval of resolve-rate differences: the paired t-interval with a Jeffreys-smoothed
+ * within-task binomial variance floor, so boundary tasks (`0/n`, `n/n`) never claim zero uncertainty.
+ */
+export function pairedResolveInterval(
+  row: TaskValues<ResolveCount>,
+  winner: TaskValues<ResolveCount>,
+): readonly [number, number] | null {
+  const tasks = sharedTasks(row, winner);
+  if (!tasks) return null;
+  const rate = (count: ResolveCount) => (count.rewardSum ?? count.resolved) / count.attempts;
+  const variance = (count: ResolveCount) => {
+    const p = ((count.rewardSum ?? count.resolved) + 0.5) / (count.attempts + 1);
+    return (p * (1 - p)) / count.attempts;
+  };
+  let withinVar = 0;
+  for (const task of tasks) withinVar += variance(row.get(task)!) + variance(winner.get(task)!);
+  const rates = (values: TaskValues<ResolveCount>) =>
+    new Map(tasks.map((task) => [task, rate(values.get(task)!)]));
+  return pairedTInterval(rates(row), rates(winner), {
+    minVariance: withinVar / (tasks.length * tasks.length),
+    clamp: [-1, 1],
+  });
+}
+
+/**
+ * Nonparametric 95% paired Wilcoxon signed-rank (Walsh-average) interval over shared tasks, immune
+ * to single-task outliers; the paired t-interval at exactly five tasks, where exact Wilcoxon cannot
+ * reach p < 0.0625.
+ */
+export function pairedWilcoxonInterval(
+  row: TaskValues,
+  winner: TaskValues,
+): readonly [number, number] | null {
+  const tasks = sharedTasks(row, winner);
+  if (!tasks) return null;
+  const m = tasks.length;
+  if (m === 5) return pairedTInterval(row, winner);
+  const walsh = walshAverages(tasks.map((task) => row.get(task)! - winner.get(task)!)).sort(
+    (a, b) => a - b,
+  );
+  const k =
+    WILCOXON_95_K_FROM_6[m - 6] ??
+    Math.max(
+      1,
+      Math.floor((m * (m + 1)) / 4 - Z_975 * Math.sqrt((m * (m + 1) * (2 * m + 1)) / 24) + 0.5),
+    );
+  return [walsh[k - 1]!, walsh[walsh.length - k]!];
 }

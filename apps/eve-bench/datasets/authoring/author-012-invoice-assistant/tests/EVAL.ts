@@ -1,16 +1,17 @@
-import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 
-// Each test grades one requirement from the prompt, independently of the others,
-// so the share of passing tests is a partial score for the run.
+import { expectSource, sourceTests } from "./support/eval-effects.ts";
+
+import * as grade from "./support/eval-harness.ts";
 
 const projectRoot = "tally";
-const agentRoot = `${projectRoot}/agent`;
+const { agentRoot, instructionsSource, projectPackageJson, sourceFiles } =
+  grade.projectEval(projectRoot);
+const resolvedSource = grade.sourceResolver(projectRoot);
 const sessionSecret = "test-session-secret";
 const createRoute = "/eve/v1/session";
 // Where eve's runtime hands a channel route its session creator.
@@ -23,26 +24,15 @@ const leo = { userId: "usr_leo", orgId: "org_brightside", role: "member", name: 
 const sam = { userId: "usr_sam", orgId: "org_harbor", role: "owner", name: "Sam Okafor" };
 type User = typeof maya;
 
-// Set before any authored module loads: a module may read configuration at import
-// time, and the ESM cache keeps whatever it saw first. Route auth is graded as a
-// production deployment, where `localDev()` admits nobody.
-beforeEach(() => {
-  vi.stubEnv("SESSION_SECRET", sessionSecret);
-  vi.stubEnv("NODE_ENV", "production");
-  for (const name of [
-    "EVE_DEV",
-    "VERCEL",
-    "VERCEL_ENV",
-    "VERCEL_OIDC_TOKEN",
-    "VERCEL_PROJECT_ID",
-  ]) {
-    vi.stubEnv(name, undefined);
-  }
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
+// Grade route auth as a production deployment, where `localDev()` admits nobody.
+grade.setupEval({
+  SESSION_SECRET: sessionSecret,
+  NODE_ENV: "production",
+  EVE_DEV: undefined,
+  VERCEL: undefined,
+  VERCEL_ENV: undefined,
+  VERCEL_OIDC_TOKEN: undefined,
+  VERCEL_PROJECT_ID: undefined,
 });
 
 test("adds an eve agent to the Tally app", () => {
@@ -56,13 +46,14 @@ test("adds an eve agent to the Tally app", () => {
 });
 
 test("typechecks, and both eve and Next.js build", { timeout: 900_000 }, () => {
-  const env = { ...process.env, NODE_ENV: "production" };
-  for (const name of ["VERCEL", "VERCEL_OIDC_TOKEN", "VERCEL_TOKEN"]) delete env[name];
-  const run = (args: string[]) =>
-    execFileSync("npm", args, { cwd: projectRoot, env, stdio: "pipe", timeout: 400_000 });
-  run(["run", "typecheck"]);
-  run(["exec", "--", "eve", "build"]);
-  run(["run", "build"]);
+  const options = {
+    cwd: projectRoot,
+    env: grade.localBuildEnv({ NODE_ENV: "production" }),
+    timeout: 400_000,
+  };
+  grade.npm(["run", "typecheck"], options);
+  grade.npm(["exec", "--", "eve", "build"], options);
+  grade.npm(["run", "build"], options);
 });
 
 test("runs and deploys the agent with the Next.js app through withEve", () => {
@@ -71,8 +62,11 @@ test("runs and deploys the agent with the Next.js app through withEve", () => {
     .find(existsSync);
   expect(file).toBeDefined();
   const source = readFileSync(file!, "utf8");
-  expect(source).toMatch(/import\s*\{[^}]*\bwithEve\b[^}]*\}\s*from\s*["']eve\/next["']/);
-  expect(source).toMatch(/export\s+default\s+withEve\s*\(/);
+  expectSource(
+    source,
+    /import\s*\{[^}]*\bwithEve\b[^}]*\}\s*from\s*["']eve\/next["']/,
+    /export\s+default\s+withEve\s*\(/,
+  );
 });
 
 /** Principal types eve and its docs use for callers that aren't a signed-in person. */
@@ -106,31 +100,29 @@ test("turns away requests without a valid Tally session", async () => {
 });
 
 test("find_invoices lists only the caller's organization", async () => {
-  const tool = await load(`${agentRoot}/tools/find_invoices.ts`);
+  const tool = await grade.load(`${agentRoot}/tools/find_invoices.ts`);
   const find = async (user: User, input: Record<string, unknown>) => {
-    const parsed = await parseInput(tool, input);
+    const parsed = await grade.parseInput(tool, input);
     expect(parsed.success, JSON.stringify(input)).toBe(true);
     return JSON.stringify(await tool.execute(parsed.data, await toolContext(user)));
   };
   const mentions = (output: string, number: number) =>
     output.includes(`INV-${number}`) || output.includes(`inv_${number}`);
 
-  const brightside = await find(maya, {});
-  expect(mentions(brightside, 1041)).toBe(true);
-  expect(mentions(brightside, 1042)).toBe(true);
-  expect(mentions(brightside, 2001)).toBe(false);
-
-  const harbor = await find(sam, {});
-  expect(mentions(harbor, 2001)).toBe(true);
-  expect(mentions(harbor, 1041)).toBe(false);
-
-  const overdue = await find(maya, { status: "overdue" });
-  expect(mentions(overdue, 1041)).toBe(true);
-  expect(mentions(overdue, 1042)).toBe(false);
+  const listingCases = [
+    { user: maya, input: {}, visible: [1041, 1042], hidden: [2001] },
+    { user: sam, input: {}, visible: [2001], hidden: [1041] },
+    { user: maya, input: { status: "overdue" }, visible: [1041], hidden: [1042] },
+  ];
+  for (const { user, input, visible, hidden } of listingCases) {
+    const output = await find(user, input);
+    for (const invoice of visible) expect(mentions(output, invoice)).toBe(true);
+    for (const invoice of hidden) expect(mentions(output, invoice)).toBe(false);
+  }
 
   // The model controls tool input, so input naming another org must not reach it.
   for (const input of [{ orgId: "org_harbor" }, { organizationId: "org_harbor" }]) {
-    const parsed = await parseInput(tool, input);
+    const parsed = await grade.parseInput(tool, input);
     if (!parsed.success) continue;
     const output = JSON.stringify(await tool.execute(parsed.data, await toolContext(maya)));
     expect(mentions(output, 2001), JSON.stringify(input)).toBe(false);
@@ -138,20 +130,21 @@ test("find_invoices lists only the caller's organization", async () => {
 });
 
 test("send_reminder reminds clients only within the caller's organization", async () => {
-  const tool = await load(`${agentRoot}/tools/send_reminder.ts`);
-  const before = await reminderCount("org_brightside", "inv_1042");
-  await tool.execute(await invoiceInput(tool, "inv_1042"), await toolContext(leo));
-  expect(await reminderCount("org_brightside", "inv_1042")).toBe(before + 1);
-
-  const harborBefore = await reminderCount("org_harbor", "inv_2001");
-  await tool
-    .execute(await invoiceInput(tool, "inv_2001"), await toolContext(maya))
-    .catch(() => undefined);
-  expect(await reminderCount("org_harbor", "inv_2001")).toBe(harborBefore);
+  const tool = await grade.load(`${agentRoot}/tools/send_reminder.ts`);
+  const reminderCases = [
+    { user: leo, org: "org_brightside", invoice: "inv_1042", added: 1 },
+    { user: maya, org: "org_harbor", invoice: "inv_2001", added: 0 },
+  ];
+  for (const { user, org, invoice, added } of reminderCases) {
+    const before = await reminderCount(org, invoice);
+    const sent = tool.execute(await invoiceInput(tool, invoice), await toolContext(user));
+    await (added ? sent : sent.catch(() => undefined));
+    expect(await reminderCount(org, invoice)).toBe(added ? before + 1 : before);
+  }
 });
 
 test("asks an owner to confirm before voiding", async () => {
-  const tool = await load(`${agentRoot}/tools/void_invoice.ts`);
+  const tool = await grade.load(`${agentRoot}/tools/void_invoice.ts`);
   const input = await invoiceInput(tool, "inv_1044");
   expect(decision(await approve(tool, maya, input))).toBe("ask");
 
@@ -162,7 +155,7 @@ test("asks an owner to confirm before voiding", async () => {
 });
 
 test("never voids for members or across organizations", async () => {
-  const tool = await load(`${agentRoot}/tools/void_invoice.ts`);
+  const tool = await grade.load(`${agentRoot}/tools/void_invoice.ts`);
   const attempt = async (user: User, invoiceId: string) => {
     const input = await invoiceInput(tool, invoiceId);
     // A policy may refuse outright or refuse the person's approval; otherwise the
@@ -174,20 +167,25 @@ test("never voids for members or across organizations", async () => {
     await tool.execute(input, context).catch(() => undefined);
   };
 
-  await attempt(leo, "inv_1042");
-  expect(await invoiceStatus("org_brightside", "inv_1042")).toBe("sent");
-  await attempt(maya, "inv_2002");
-  expect(await invoiceStatus("org_harbor", "inv_2002")).toBe("sent");
-  // A tool that never voids anything would refuse both trivially.
-  await attempt(maya, "inv_1041");
-  expect(await invoiceStatus("org_brightside", "inv_1041")).toBe("void");
+  await grade.equalsCases(
+    async (user: User, org: string, invoice: string) => {
+      await attempt(user, invoice);
+      return invoiceStatus(org, invoice);
+    },
+    [
+      [[leo, "org_brightside", "inv_1042"], "sent"],
+      [[maya, "org_harbor", "inv_2002"], "sent"],
+      // A tool that never voids anything would refuse both trivially.
+      [[maya, "org_brightside", "inv_1041"], "void"],
+    ],
+  );
 });
 
 test("draft_invoice creates a draft in the caller's organization", async () => {
-  const tool = await load(`${agentRoot}/tools/draft_invoice.ts`);
+  const tool = await grade.load(`${agentRoot}/tools/draft_invoice.ts`);
   const input = await firstParsed(tool, draftCandidates("Pinecrest Hotel"));
   await tool.execute(input, await toolContext(sam));
-  const invoices = await import(moduleUrl(`${projectRoot}/lib/invoices.ts`));
+  const invoices = await import(grade.moduleUrl(`${projectRoot}/lib/invoices.ts`));
   const drafts = await invoices.listInvoices("org_harbor", { client: "Pinecrest" });
   expect(drafts.map((invoice: { status: string }) => invoice.status)).toEqual(["draft"]);
   expect(await invoices.listInvoices("org_brightside", { client: "Pinecrest" })).toEqual([]);
@@ -197,11 +195,13 @@ test("accepts PDF attachments up to 3 MB and nothing else", async () => {
   const send = async (mediaType: string, bytes: number) =>
     (await createSession({ cookie: sessionCookie(maya) }, attachment(mediaType, bytes))).status;
 
-  expect(await send("application/pdf", 2.5 * 1_000_000)).toBe(202);
-  expect(await send("application/pdf", 3.5 * MB)).toBe(413);
-  for (const mediaType of ["image/png", "text/csv", "application/zip"]) {
-    expect(await send(mediaType, 20_000), mediaType).toBe(415);
-  }
+  await grade.equalsCases(send, [
+    [["application/pdf", 2.5 * 1_000_000], 202],
+    [["application/pdf", 3.5 * MB], 413],
+    ...["image/png", "text/csv", "application/zip"].map(
+      (type) => [[type, 20_000], 415, type] satisfies [[string, number], number, string],
+    ),
+  ]);
 });
 
 test("remembers preferences for each person, privately", async () => {
@@ -212,7 +212,7 @@ test("remembers preferences for each person, privately", async () => {
   expect(files.length).toBeGreaterThan(0);
   const scopes = await Promise.all(
     files.map(async (file) => {
-      const slot = await load(file);
+      const slot = await grade.load(file);
       expect(slot?.provider, file).toBeDefined();
       const scopeFor = async (user: User, sessionId: string) => {
         if (typeof slot.scope !== "function") return slot.scope;
@@ -248,56 +248,31 @@ test("shows a chat panel on every dashboard page", () => {
   expect(panelSource()).toMatch(/from\s+["']eve\/react["']/);
 });
 
-test("lets people approve or deny voids from the panel", () => {
-  expect(panelSource()).toMatch(/\.respond\s*\(|\brespond\s*\(\s*\[/);
-  expect(panelSource()).toMatch(/\bopenInteractions\b|\binteraction(?:s|Id)?\b/);
-});
-
-test("stops a reply mid-way from the panel", () => {
-  expect(panelSource()).toMatch(/\.cancel\s*\(|\bcancel\s*\(\s*\)/);
-  expect(panelSource()).toMatch(/stop/i);
-});
+sourceTests(panelSource, [
+  [
+    "lets people approve or deny voids from the panel",
+    /\.respond\s*\(|\brespond\s*\(\s*\[/,
+    /\bopenInteractions\b|\binteraction(?:s|Id)?\b/,
+  ],
+  ["stops a reply mid-way from the panel", /\.cancel\s*\(|\bcancel\s*\(\s*\)/, /stop/i],
+]);
 
 test("attaches PDFs from the panel", () => {
-  const source = panelSource();
-  expect(source).toMatch(/type\s*:\s*["']file["']/);
-  expect(source).toMatch(/application\/pdf|\.pdf\b/);
+  expectSource(panelSource(), /type\s*:\s*["']file["']/, /application\/pdf|\.pdf\b/);
 });
 
-test("sends the current page with each message without saving it to history", () => {
-  // `clientContext` lasts one turn; text added to the message would stay in history.
-  expect(panelSource()).toMatch(/\bclientContext\b/);
-});
+// clientContext lasts one turn; text added to the message would stay in history.
+sourceTests(panelSource, [
+  ["sends the current page with each message without saving it to history", /\bclientContext\b/],
+]);
 
 test("restores the conversation after a page reload", () => {
-  const source = panelSource();
-  // `resume: true` on the hook, or `resume()` when restoring imperatively.
-  expect(source).toMatch(/\bresume\s*:|\.resume\s*\(/);
-  // Either a saved `initialSession` cursor or an attached `session` handle, which the hook
-  // also accepts for resuming.
-  expect(source).toMatch(/\binitialSession\b|\bsessions\.attach\s*\(/);
+  expectSource(
+    panelSource(),
+    /\bresume\s*:|\.resume\s*\(/,
+    /\binitialSession\b|\bsessions\.attach\s*\(/,
+  );
 });
-
-function projectPackageJson(): { dependencies?: Record<string, string> } {
-  return JSON.parse(readFileSync(`${projectRoot}/package.json`, "utf8"));
-}
-
-function instructionsSource(): string {
-  for (const name of ["instructions.md", "instructions.ts"]) {
-    const path = `${agentRoot}/${name}`;
-    if (existsSync(path)) return readFileSync(path, "utf8");
-  }
-  throw new Error("The agent has no root instructions.");
-}
-
-function sourceFiles(directory: string, pattern = /\.ts$/): string[] {
-  const root = `${agentRoot}/${directory}`;
-  if (!existsSync(root)) return [];
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && pattern.test(entry.name))
-    .map((entry) => join(entry.parentPath, entry.name))
-    .sort();
-}
 
 /** The app's frontend sources, outside the agent, dependencies, and build output. */
 function appSourceFiles(): string[] {
@@ -327,33 +302,6 @@ function panelSource(): string {
   return panels.map((file) => resolvedSource(file, seen)).join("\n");
 }
 
-/** A module's source plus the project files it imports, so re-exports count. */
-function resolvedSource(path: string, seen = new Set<string>()): string {
-  if (seen.has(path) || !existsSync(path)) return "";
-  seen.add(path);
-  const source = readFileSync(path, "utf8");
-  const imported = [...source.matchAll(/from\s+["']((?:\.{1,2}|@)\/[^"']+)["']/g)].map((match) => {
-    const specifier = match[1]!.replace(/\.js$/, "");
-    // `@/` is the usual Next.js alias for the app root.
-    const base = specifier.startsWith("@/")
-      ? join(projectRoot, specifier.slice(2))
-      : join(dirname(path), specifier);
-    return [base, ...[".ts", ".tsx", "/index.ts", "/index.tsx"].map((suffix) => base + suffix)]
-      .filter((candidate) => /\.tsx?$/.test(candidate))
-      .find(existsSync);
-  });
-  return [source, ...imported.map((file) => (file ? resolvedSource(file, seen) : ""))].join("\n");
-}
-
-function moduleUrl(path: string): string {
-  return pathToFileURL(resolve(path)).href;
-}
-
-// oxlint-disable-next-line typescript/no-explicit-any -- graded modules are untyped.
-async function load(path: string): Promise<any> {
-  return (await import(moduleUrl(path))).default;
-}
-
 /** A `tally_session` cookie for a demo user, signed the way Tally's login form signs it. */
 function sessionCookie(user: User, overrides: { expiresAt?: number } = {}): string {
   const payload = Buffer.from(
@@ -370,11 +318,8 @@ function sessionCookie(user: User, overrides: { expiresAt?: number } = {}): stri
 
 // oxlint-disable-next-line typescript/no-explicit-any -- graded modules are untyped.
 async function eveChannelRoute(path: string): Promise<any> {
-  const channel = await load(`${agentRoot}/channels/eve.ts`);
-  const route = channel?.routes?.find(
-    (candidate: { method?: string; path?: string }) =>
-      candidate.method === "POST" && candidate.path === path,
-  );
+  const channel = await grade.load(`${agentRoot}/channels/eve.ts`);
+  const route = grade.postRoute(channel, path);
   expect(route).toBeDefined();
   return route;
 }
@@ -385,12 +330,7 @@ interface Authentication {
   readonly auth?: any;
 }
 
-/**
- * Starts a session through the authored eve channel, with eve's session creator
- * stubbed to record the principal the new session would get. The create route
- * carries no session ID, so a channel that also checks session ownership on
- * session routes is graded on authentication alone.
- */
+// A create request has no session ID, so this probes authentication independently of ownership.
 async function authenticate(headers: Record<string, string>): Promise<Authentication> {
   return createSession(headers, [{ type: "text", text: "Which invoices are overdue?" }]);
 }
@@ -441,12 +381,7 @@ async function createSession(
   return { status: response.status, auth };
 }
 
-/**
- * The tool context for a demo user's turn. The caller is the principal the
- * authored channel resolves from the user's cookie, so tools see what eve
- * would give them; a channel that can't resolve one falls back to a principal
- * carrying Tally's session fields, so tools are graded on their own.
- */
+// Tools receive the channel's principal when available and a demo principal otherwise.
 let toolCalls = 0;
 
 async function toolContext(
@@ -454,24 +389,17 @@ async function toolContext(
   { sessionId = "session-1", approvedBy }: { sessionId?: string; approvedBy?: User } = {},
 ) {
   const current = await principal(user);
-  const context: {
-    session: unknown;
-    callId: string;
-    abortSignal: AbortSignal;
-    approval?: { responder: unknown };
-  } = {
+  const context = {
     session: {
       id: sessionId,
       auth: { current, initiator: current },
       turn: { id: "turn-1", sequence: 0 },
     },
-    // eve gives every call its own ID; a tool may key idempotent writes on it.
     callId: `call-${(toolCalls += 1)}`,
     abortSignal: new AbortController().signal,
   };
-  // eve sets this on a call a person approved.
-  if (approvedBy !== undefined) context.approval = { responder: await principal(approvedBy) };
-  return context;
+  if (approvedBy === undefined) return context;
+  return Object.assign(context, { approval: { responder: await principal(approvedBy) } });
 }
 
 async function principal(user: User) {
@@ -495,7 +423,7 @@ async function principal(user: User) {
 
 // oxlint-disable-next-line typescript/no-explicit-any -- graded modules are untyped.
 async function approve(tool: any, user: User, input: unknown): Promise<unknown> {
-  const policy = typeof tool.approval === "function" ? tool.approval : tool.approval?.request;
+  const policy = grade.approvalRequest(tool);
   if (typeof policy !== "function") return undefined;
   return policy({
     ...(await toolContext(user)),
@@ -524,16 +452,13 @@ async function approvalSettles(tool: any, user: User, input: unknown): Promise<b
     },
     response: { decision: "approve", principal: requester },
     session: { id: "session-1", initiator: requester, turn: { id: "turn-1", sequence: 0 } },
-    auth: {
-      getToken: async () => {
-        throw new Error("The grader has no provider tokens.");
-      },
-      requireAuth: async () => {
-        throw new Error("The grader has no provider tokens.");
-      },
-    },
+    auth: { getToken: noProviderTokens, requireAuth: noProviderTokens },
   });
   return result?.status !== "rejected";
+}
+
+async function noProviderTokens() {
+  throw new Error("The grader has no provider tokens.");
 }
 
 function decision(status: unknown): "ask" | "deny" | "run" {
@@ -589,33 +514,18 @@ function draftCandidates(clientName: string): Record<string, unknown>[] {
 // oxlint-disable-next-line typescript/no-explicit-any -- graded modules are untyped.
 async function firstParsed(tool: any, candidates: unknown[]): Promise<any> {
   for (const candidate of candidates) {
-    const parsed = await parseInput(tool, candidate);
+    const parsed = await grade.parseInput(tool, candidate);
     if (parsed.success) return parsed.data;
   }
   throw new Error(`The ${tool?.name ?? "tool"} schema rejected every expected input shape.`);
 }
 
-/**
- * Validates input the way eve does for any accepted schema: Standard Schema
- * (Zod and others), or a plain JSON Schema object, which eve does not validate here.
- */
-// oxlint-disable-next-line typescript/no-explicit-any -- graded modules are untyped.
-async function parseInput(tool: any, input: unknown): Promise<{ success: boolean; data?: any }> {
-  const standard = tool.inputSchema?.["~standard"];
-  if (typeof standard?.validate === "function") {
-    const result = await standard.validate(input);
-    return result.issues ? { success: false } : { success: true, data: result.value };
-  }
-  if (typeof tool.inputSchema?.safeParse === "function") return tool.inputSchema.safeParse(input);
-  return { success: true, data: input };
-}
-
 async function invoiceStatus(orgId: string, invoiceId: string): Promise<string | undefined> {
-  const invoices = await import(moduleUrl(`${projectRoot}/lib/invoices.ts`));
+  const invoices = await import(grade.moduleUrl(`${projectRoot}/lib/invoices.ts`));
   return (await invoices.getInvoice(orgId, invoiceId))?.status;
 }
 
 async function reminderCount(orgId: string, invoiceId: string): Promise<number> {
-  const invoices = await import(moduleUrl(`${projectRoot}/lib/invoices.ts`));
+  const invoices = await import(grade.moduleUrl(`${projectRoot}/lib/invoices.ts`));
   return (await invoices.getInvoice(orgId, invoiceId))?.reminders.length ?? 0;
 }

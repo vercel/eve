@@ -1,27 +1,9 @@
-// Publishes one benchmark run to private Vercel Blob. Every object is
-// immutable; re-running with identical content is a no-op and different
-// content fails. manifest.json is written last, so its presence tells ingest
-// the run is complete:
-//
-//   runs/<github_run_id>/<run_attempt>/raw/<fixture>/<model>/<world>/<attempt>/...
-//   runs/<github_run_id>/<run_attempt>/raw/dev-startup/...
-//   runs/<github_run_id>/<run_attempt>/records.jsonl
-//   runs/<github_run_id>/<run_attempt>/framework-records.jsonl
-//   runs/<github_run_id>/<run_attempt>/manifest.json
-//
-// The manifest lists both record files and carries the metric catalog (unit,
-// direction, and scope of every metric), so ingest reads scopes from the run.
-//
-// A release backfill (a plan with a `source`, see release.mjs) publishes
-// under imports/metrics-v<METRICS_VERSION>/runs/ instead of runs/, with the
-// plan's source in its manifest: it is not a run of main.
-//
-// Usage: node scripts/eval-benchmark/publish.mjs <plan.json> <legs-dir> <records.jsonl> <dev-startup-dir> <framework-records.jsonl>
-// Requires EVE_BENCHMARK_BLOB_READ_WRITE_TOKEN, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT.
-import { createHash } from "node:crypto";
+// Raw artifacts and record files are immutable. Publish the manifest last: ingest treats it as a commit marker.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { prettyJson, readJsonSync } from "../lib/reports.mjs";
+import { cliArgs, sha256 } from "./artifacts.mjs";
 
 import {
   METRICS_VERSION,
@@ -34,8 +16,6 @@ import {
   FRAMEWORK_RECORD_SCHEMA_VERSION,
 } from "./framework-records.mjs";
 import { RECORD_SCHEMA_VERSION, legArtifactPath, readLegs } from "./records.mjs";
-
-const UPLOAD_CONCURRENCY = 8;
 
 /**
  * @typedef {{
@@ -51,10 +31,7 @@ export function publishRoot(plan) {
 }
 
 /**
- * `root` and `source` let an importer publish runs it did not execute (see
- * import-stress-artifacts.mjs) outside `runs/`, saying where they came from.
- * They default to the plan's: a release backfill's plan has a `source`.
- *
+ * Importers override `root` and `source` to identify runs they did not execute.
  * @param {{ plan: any, legs: ReturnType<typeof readLegs>, recordsJsonl: string, frameworkRecordsJsonl: string, devStartupDir?: string, githubRunId: string, runAttempt: number, eveVersion: string, store: ImmutableStore, root?: string, source?: object }} input
  */
 export async function publishRun({
@@ -70,14 +47,15 @@ export async function publishRun({
   root = publishRoot(plan),
   source = plan.source,
 }) {
-  const parse = (jsonl) =>
-    jsonl
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-  const records = parse(recordsJsonl);
-  const frameworkRecords = parse(frameworkRecordsJsonl);
-  for (const record of [...records, ...frameworkRecords]) {
+  const datasets = {
+    records: recordFile("records.jsonl", RECORD_SCHEMA_VERSION, recordsJsonl),
+    framework_records: recordFile(
+      "framework-records.jsonl",
+      FRAMEWORK_RECORD_SCHEMA_VERSION,
+      frameworkRecordsJsonl,
+    ),
+  };
+  for (const record of [...datasets.records.rows, ...datasets.framework_records.rows]) {
     if (record.github_run_id !== String(githubRunId) || record.run_attempt !== runAttempt)
       throw new Error(
         `Record ${record.fixture ?? record.probe}/${record.eval_id ?? record.subject} belongs to another run.`,
@@ -85,10 +63,12 @@ export async function publishRun({
   }
 
   const prefix = `${root}/${githubRunId}/${runAttempt}`;
+  const upload = (path, body) =>
+    putImmutable(store, `${prefix}/${path}`, body, contentTypeOf(path));
   const tree = (dir, artifactPath) =>
-    listFiles(dir).map((path) => ({
-      pathname: `${prefix}/${artifactPath}/${relative(dir, path).replaceAll("\\", "/")}`,
-      path,
+    listFiles(dir).map((file) => ({
+      path: `${artifactPath}/${relative(dir, file).replaceAll("\\", "/")}`,
+      file,
     }));
   const uploads = [
     ...legs.flatMap(({ leg, dir }) => (dir === undefined ? [] : tree(dir, legArtifactPath(leg)))),
@@ -96,20 +76,13 @@ export async function publishRun({
       ? tree(devStartupDir, DEV_STARTUP_ARTIFACT_PATH)
       : []),
   ];
-  await mapLimit(uploads, UPLOAD_CONCURRENCY, ({ pathname, path }) =>
-    putImmutable(store, pathname, readFileSync(path), contentTypeOf(path)),
-  );
+  await mapLimit(uploads, 8, ({ path, file }) => upload(path, readFileSync(file)));
 
-  const recordsBody = Buffer.from(recordsJsonl);
-  const frameworkRecordsBody = Buffer.from(frameworkRecordsJsonl);
-  await putImmutable(store, `${prefix}/records.jsonl`, recordsBody, "application/x-ndjson");
-  await putImmutable(
-    store,
-    `${prefix}/framework-records.jsonl`,
-    frameworkRecordsBody,
-    "application/x-ndjson",
-  );
-  const sha256 = (body) => createHash("sha256").update(body).digest("hex");
+  const files = {};
+  for (const [key, { path, schema_version, body, rows }] of Object.entries(datasets)) {
+    await upload(path, body);
+    files[key] = { path, schema_version, count: rows.length, sha256: sha256(body) };
+  }
   const manifest = {
     schema_version: RECORD_SCHEMA_VERSION,
     github_run_id: String(githubRunId),
@@ -117,25 +90,12 @@ export async function publishRun({
     sha: plan.sha,
     eve_version: eveVersion,
     planned_at: plan.planned_at,
-    ...(source === undefined ? {} : { source }),
+    source,
     registry: plan.registry,
     legs: legs.map(({ leg, dir }) => ({ ...leg, uploaded: dir !== undefined })),
-    record_count: records.length,
-    records_sha256: sha256(recordsBody),
-    files: {
-      records: {
-        path: "records.jsonl",
-        schema_version: RECORD_SCHEMA_VERSION,
-        count: records.length,
-        sha256: sha256(recordsBody),
-      },
-      framework_records: {
-        path: "framework-records.jsonl",
-        schema_version: FRAMEWORK_RECORD_SCHEMA_VERSION,
-        count: frameworkRecords.length,
-        sha256: sha256(frameworkRecordsBody),
-      },
-    },
+    record_count: files.records.count,
+    records_sha256: files.records.sha256,
+    files,
     metrics: {
       metrics_version: METRICS_VERSION,
       definitions: METRIC_DEFINITIONS,
@@ -143,18 +103,21 @@ export async function publishRun({
       framework_records: FRAMEWORK_RECORD_METRICS,
     },
   };
-  await putImmutable(
-    store,
-    `${prefix}/manifest.json`,
-    Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`),
-    "application/json",
-  );
+  await upload("manifest.json", Buffer.from(prettyJson(manifest)));
   return {
     prefix,
     objects: uploads.length + 3,
-    records: records.length,
-    frameworkRecords: frameworkRecords.length,
+    records: files.records.count,
+    frameworkRecords: files.framework_records.count,
   };
+}
+
+function recordFile(path, schema_version, jsonl) {
+  const rows = jsonl
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  return { path, schema_version, rows, body: Buffer.from(jsonl) };
 }
 
 export async function putImmutable(store, pathname, body, contentType) {
@@ -226,14 +189,10 @@ export async function vercelBlobStore(token) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [planPath, legsDir, recordsPath, devStartupDir, frameworkRecordsPath] =
-    process.argv.slice(2);
-  if (frameworkRecordsPath === undefined) {
-    console.error(
-      "Usage: node scripts/eval-benchmark/publish.mjs <plan.json> <legs-dir> <records.jsonl> <dev-startup-dir> <framework-records.jsonl>",
-    );
-    process.exit(1);
-  }
+  const [planPath, legsDir, recordsPath, devStartupDir, frameworkRecordsPath] = cliArgs(
+    "publish",
+    "<plan.json> <legs-dir> <records.jsonl> <dev-startup-dir> <framework-records.jsonl>",
+  );
   const token = process.env.EVE_BENCHMARK_BLOB_READ_WRITE_TOKEN;
   if (!token)
     throw new Error(
@@ -242,7 +201,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const githubRunId = process.env.GITHUB_RUN_ID;
   if (githubRunId === undefined)
     throw new Error("GITHUB_RUN_ID is required to key the published run.");
-  const plan = JSON.parse(readFileSync(planPath, "utf8"));
+  const plan = readJsonSync(planPath);
   const result = await publishRun({
     plan,
     legs: readLegs(plan, legsDir),

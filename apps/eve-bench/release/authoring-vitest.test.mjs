@@ -106,11 +106,14 @@ test("runAuthoringGrader stages EVAL.ts with a Vitest-discoverable test filename
   mkdirSync(join(workdir, "node_modules", ".bin"), { recursive: true });
   symlinkSync(workspaceVitest, join(workdir, "node_modules", ".bin", "vitest"));
   const evalFile = join(dir, "EVAL.ts");
+  mkdirSync(join(dir, "support"));
+  writeFileSync(join(dir, "support/math.ts"), "export const sum = 1 + 1;\n");
   writeFileSync(
     evalFile,
     [
       'import { expect, test } from "vitest";',
-      'test("passes", () => { expect(1 + 1).toBe(2); });',
+      'import { sum } from "./support/math";',
+      'test("passes", () => { expect(sum).toBe(2); });',
       'test("fails", () => { expect(1 + 1).toBe(3); });',
       "",
     ].join("\n"),

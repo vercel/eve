@@ -1,39 +1,28 @@
-// World probe for one benchmark leg: writes the workflow event log of every
-// session in the leg's eval artifacts to <out-dir>/<sessionId>.json (a
-// session id is its workflow run id). The trusted publish job derives the
-// `durability.*` metrics from these files.
-//
-// Payloads are not copied: each event keeps its type, correlation id, time,
-// and step name, and the stored size of each payload field. That is all the
-// durable-work counters need, and it keeps transcripts out of the probe.
-//
-// The world is the one the leg's server ran on: the package named by
-// EVE_E2E_WORKFLOW_WORLD (configured from its own environment, such as
-// WORKFLOW_POSTGRES_URL), or eve's local world. A local world's data is under
-// `.eve/eval-servers/<run>/.workflow-data` after `eve eval --keep-state`, or
-// `.eve/.workflow-data` after `eve start`. The world is opened for reads only
-// and never started, so nothing is redelivered.
-//
-// Usage: node scripts/eval-benchmark/export-world.mjs <fixture-dir> <out-dir>
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+// Read (never start) the server's workflow world. Export only event identity and
+// stored payload sizes; the trusted publish job derives durability from this log.
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 import { listEvalArtifacts } from "../eval-metrics/standard.mjs";
+import { isMainModule } from "../lib/cli.mjs";
+import { readJsonSync } from "../lib/reports.mjs";
+import { cliArgs } from "./artifacts.mjs";
 
 const PAGE_LIMIT = 1000;
 const MAX_EVENTS_PER_RUN = 50_000;
+const entries = (path) => (existsSync(path) ? readdirSync(path) : []);
 
 /** Session ids of every captured session in a fixture's single eval run. */
 export function sessionIdsOf(fixtureDir) {
   const evalsDir = join(fixtureDir, ".eve", "evals");
-  const runs = existsSync(evalsDir) ? readdirSync(evalsDir) : [];
+  const runs = entries(evalsDir);
   if (runs.length !== 1)
     throw new Error(`Expected one .eve/evals run in ${fixtureDir}, found ${runs.length}.`);
   const ids = new Set();
   for (const path of listEvalArtifacts(join(evalsDir, runs[0]))) {
-    const artifact = JSON.parse(readFileSync(path, "utf8"));
+    const artifact = readJsonSync(path);
     for (const session of artifact?.result?.sessions ?? [])
       if (typeof session?.sessionId === "string") ids.add(session.sessionId);
   }
@@ -44,9 +33,7 @@ export function sessionIdsOf(fixtureDir) {
 export function localDataDir(fixtureDir) {
   const servers = join(fixtureDir, ".eve", "eval-servers");
   const candidates = [
-    ...(existsSync(servers)
-      ? readdirSync(servers).map((name) => join(servers, name, ".workflow-data"))
-      : []),
+    ...entries(servers).map((name) => join(servers, name, ".workflow-data")),
     join(fixtureDir, ".eve", ".workflow-data"),
   ].filter((dir) => existsSync(dir));
   if (candidates.length !== 1)
@@ -59,18 +46,19 @@ export function localDataDir(fixtureDir) {
 async function openWorld(fixtureDir) {
   const require = createRequire(join(resolve(fixtureDir), "package.json"));
   const worldPackage = process.env.EVE_E2E_WORKFLOW_WORLD;
-  if (worldPackage) {
-    const { createWorld } = await import(pathToFileURL(require.resolve(worldPackage)).href);
-    return { name: worldPackage, world: createWorld() };
-  }
-  // eve's vendored world-local is the one that wrote the data.
-  const eveDir = dirname(require.resolve("eve/package.json"));
-  const entry = join(eveDir, "dist", "src", "compiled", "@workflow", "world-local", "index.js");
+  const entry = worldPackage
+    ? require.resolve(worldPackage)
+    : join(
+        dirname(require.resolve("eve/package.json")),
+        "dist/src/compiled/@workflow/world-local/index.js",
+      );
   const { createWorld } = await import(pathToFileURL(entry).href);
-  return {
-    name: "local",
-    world: createWorld({ dataDir: localDataDir(fixtureDir), queueAuthKey: "read" }),
-  };
+  return worldPackage
+    ? { name: worldPackage, world: createWorld() }
+    : {
+        name: "local",
+        world: createWorld({ dataDir: localDataDir(fixtureDir), queueAuthKey: "read" }),
+      };
 }
 
 async function listRunEvents(world, runId) {
@@ -100,30 +88,24 @@ export function summarizeWorkflowEvent(event) {
     const bytes = storedBytes(data[field]);
     if (bytes !== undefined) payloadBytes[field] = bytes;
   }
-  const summary = {
+  return {
     eventType: event?.eventType,
     correlationId: event?.correlationId ?? null,
     createdAt: event?.createdAt ?? null,
     payloadBytes,
+    ...(typeof data.stepName === "string" ? { stepName: data.stepName } : {}),
   };
-  if (typeof data.stepName === "string") summary.stepName = data.stepName;
-  return summary;
 }
 
 /** Stored size of one payload: binary as is, anything else as JSON text. */
 function storedBytes(value) {
   if (value === undefined || value === null) return undefined;
   if (value instanceof Uint8Array) return value.byteLength;
-  if (typeof value === "string") return Buffer.byteLength(value);
-  return Buffer.byteLength(JSON.stringify(value));
+  return Buffer.byteLength(typeof value === "string" ? value : JSON.stringify(value));
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [fixtureDir, outDir] = process.argv.slice(2);
-  if (outDir === undefined) {
-    console.error("Usage: node scripts/eval-benchmark/export-world.mjs <fixture-dir> <out-dir>");
-    process.exit(1);
-  }
+if (isMainModule(import.meta.url)) {
+  const [fixtureDir, outDir] = cliArgs("export-world", "<fixture-dir> <out-dir>");
   const sessionIds = sessionIdsOf(fixtureDir);
   const { name, world } = await openWorld(fixtureDir);
   mkdirSync(outDir, { recursive: true });

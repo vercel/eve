@@ -4,18 +4,7 @@
 import { sessionEvents } from "./measurements/events.mjs";
 import { indexSession, sessionFailures } from "./measurements/session.mjs";
 
-/**
- * Gap reasons, in classification priority order:
- *
- * - `job-missing`: The publish job found no artifact for a planned leg.
- * - `eval-missing`: A planned eval has no result in its leg's artifacts.
- * - `provider-unavailable`: The model provider or network failed: HTTP 429/5xx, or a network-level error.
- * - `stream-write-failed`: eve could not write its durable event stream.
- * - `timeout-before-first-step`: The eval timed out before any model step completed.
- * - `error-before-first-step`: The eval errored before any model step completed.
- */
 /** @typedef {"completed" | "timed_out" | "skipped" | "parked" | "gap"} Outcome */
-
 const NETWORK_FAILURE =
   /\b(UND_ERR_(?:BODY|CONNECT|HEADERS)_TIMEOUT|UND_ERR_SOCKET|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND)\b/;
 // v27 failures carry only a code and message, not the provider's status. eve
@@ -32,10 +21,7 @@ const TRANSIENT_STATUS_TEXT =
   /^(Request Timeout|Request timed out|Too Many Requests|Rate limit exceeded|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|Overloaded)\b/i;
 const TIMEOUT_ERROR = /aborted due to timeout|TimeoutError/i;
 
-/**
- * @param {object} evalArtifact parsed eval detail JSON
- * @returns {{ outcome: Outcome, gap_reason?: string }}
- */
+/** @returns {{ outcome: Outcome, gap_reason?: string }} */
 export function classifyOutcome(evalArtifact) {
   if (evalArtifact?.verdict === "skipped") return { outcome: "skipped" };
 
@@ -48,27 +34,16 @@ export function classifyOutcome(evalArtifact) {
   if (failures.some(({ error }) => error.code === "WORKFLOW_STREAM_WRITE_FAILED"))
     return gap("stream-write-failed");
 
-  const completedSteps = sessions.reduce(
-    (total, { index }) =>
-      total + index.steps.filter((run) => run.settled?.data?.outcome === "completed").length,
-    0,
+  const completedStep = sessions.some(({ index }) =>
+    index.steps.some((run) => run.settled?.data?.outcome === "completed"),
   );
-  const error = typeof evalArtifact?.error === "string" ? evalArtifact.error : undefined;
-  const timedOut = error !== undefined && TIMEOUT_ERROR.test(error);
-  // An eval that never completed a model step is a gap only when nothing in its
-  // sessions failed for a real reason. Infrastructure failures returned above,
-  // so any failure left (a first step rejected for its request, such as a
-  // context too long, or a failed session) is the eval's own failure, even
-  // though the eval then records an error.
-  const realFailure = failures.length > 0;
-  if (completedSteps === 0 && timedOut && !realFailure) return gap("timeout-before-first-step");
-  if (completedSteps === 0 && error !== undefined && !realFailure)
-    return gap("error-before-first-step");
+  const error = evalArtifact?.error;
+  const timedOut = typeof error === "string" && TIMEOUT_ERROR.test(error);
+  // A rejected first step is the eval's failure, not an infrastructure gap.
+  if (!completedStep && !failures.length && typeof error === "string")
+    return gap(timedOut ? "timeout-before-first-step" : "error-before-first-step");
   if (timedOut) return { outcome: "timed_out" };
-  // The runner's own definition (eve's derive-run-facts), so the eval report
-  // and the benchmark record agree on what parked means.
-  if (evalArtifact?.result?.derived?.parked === true) return { outcome: "parked" };
-  return { outcome: "completed" };
+  return { outcome: evalArtifact?.result?.derived?.parked === true ? "parked" : "completed" };
 }
 
 function gap(reason) {
