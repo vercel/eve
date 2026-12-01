@@ -1,4 +1,5 @@
 // @linux-only: instrumentation dispatch order
+import { resetTestInstrumentation } from "#internal/testing/reset-test-realm.js";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { turnIdempotencyKey } from "#instrumentation/lifecycle.js";
@@ -7,9 +8,6 @@ import {
   registerInstrumentationProvider,
 } from "#instrumentation/providers.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
-
-const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
-const RUNTIME_GLOBAL_KEY = Symbol.for("eve.instrumentation-runtime");
 
 const traceContext = (audience: "public" | "private" | "unknown") => ({
   agentName: "weather",
@@ -29,8 +27,8 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
 
 describe("authored instrumentation provider dispatch", () => {
   beforeEach(() => {
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
-    delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
+    resetTestInstrumentation();
+    resetTestInstrumentation();
   });
 
   it("awaits setup in slot order while event handlers overlap", async () => {

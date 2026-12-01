@@ -1,5 +1,5 @@
 import { hostedSandboxEnvironment } from "#platform/hosted-sandbox.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";
 import { bindSandboxEnvironment, type SandboxSelector } from "#shared/sandbox-environment.js";
 import { shellQuote } from "#shared/shell-quote.js";
@@ -20,14 +20,14 @@ const VERCEL_SANDBOX_REQUIRED_MESSAGE =
 export function defineDeployedSelfModificationSandbox(
   config: DeployedSelfModificationConfig,
   hasCredentialTransforms: () => boolean = () =>
-    processPlatformNow().compute?.credentialTransforms === true,
+    ambientPlatform().compute?.credentialTransforms === true,
 ): SandboxSelector {
   if (!isDeployedRuntime()) {
     return createDisabledSelfModificationSandbox();
   }
 
   const deployed = resolveDeployedSelfModificationConfig(config);
-  const environment = hostedSandboxEnvironment(processPlatformNow().compute);
+  const environment = hostedSandboxEnvironment(ambientPlatform().compute);
   return bindSandboxEnvironment(
     defineSandbox(async ({ session }) => {
       if (!hasCredentialTransforms()) throw new Error(VERCEL_SANDBOX_REQUIRED_MESSAGE);

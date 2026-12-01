@@ -1,3 +1,4 @@
+import { resetTestInstrumentation } from "#internal/testing/reset-test-realm.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,9 +22,6 @@ import {
   type InstrumentationSetupContext,
 } from "#public/instrumentation/provider.js";
 
-const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
-const RUNTIME_GLOBAL_KEY = Symbol.for("eve.instrumentation-runtime");
-
 const traceContext = (audience: "public" | "private" | "unknown") => ({
   agentName: "weather",
   audience,
@@ -39,8 +37,8 @@ function register(slot: string, value: unknown): Promise<void> {
 describe("registerInstrumentationProvider", () => {
   beforeEach(() => {
     vi.unstubAllEnvs();
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
-    delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
+    resetTestInstrumentation();
+    resetTestInstrumentation();
   });
 
   it("registers a provider under its slot", async () => {
@@ -142,8 +140,8 @@ describe("registerInstrumentationProvider", () => {
 describe("seedInstrumentationProviders", () => {
   beforeEach(() => {
     vi.unstubAllEnvs();
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
-    delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
+    resetTestInstrumentation();
+    resetTestInstrumentation();
     vi.stubEnv("EVE_TRACES", "off");
     vi.stubEnv("VERCEL_ENV", undefined);
     vi.stubEnv(DEVELOPMENT_WORKER_APP_ROOT_ENV, "/tmp/eve-seed-test");
@@ -223,8 +221,8 @@ describe("finalizeInstrumentationProviders", () => {
 
   beforeEach(() => {
     vi.unstubAllEnvs();
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
-    delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
+    resetTestInstrumentation();
+    resetTestInstrumentation();
   });
 
   it("publishes to an authored handler", async () => {

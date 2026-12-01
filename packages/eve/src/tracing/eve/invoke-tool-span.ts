@@ -1,4 +1,4 @@
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { context as otelContext, type Context } from "#compiled/@opentelemetry/api/index.js";
 
@@ -152,7 +152,7 @@ async function traced(
     "agent.trace.schema.version": 4,
     "gen_ai.conversation.id": operationConversationId({ sessionId: input.sessionId }),
   };
-  const sessionAttribute = processPlatformNow().telemetry.sessionAttribute;
+  const sessionAttribute = ambientPlatform().telemetry.sessionAttribute;
   if (sessionAttribute !== undefined) attributes[sessionAttribute] = input.sessionId;
   if (input.origin !== undefined) {
     attributes["eve.channel.kind"] = conversation.channel.kind;

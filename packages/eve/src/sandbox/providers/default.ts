@@ -14,7 +14,7 @@ import {
 import type { VercelSandboxCreateOptions } from "#public/sandbox/vercel-sandbox.js";
 import { withAdoptedSandboxSessionStates, withRecordedSandboxProvider } from "#sandbox/state.js";
 import { hostedSandboxEnvironment } from "#platform/hosted-sandbox.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import { DockerSandbox } from "#sandbox/providers/docker.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { isObject } from "#shared/guards.js";
@@ -201,7 +201,7 @@ export const DefaultSandbox: SandboxProvider<
 });
 
 function selectProvider(): SelectedProvider | null {
-  const hosted = processPlatformNow().compute;
+  const hosted = ambientPlatform().compute;
   if (hosted !== undefined && hosted.selectByDefault !== false)
     return hosted.name as SelectedProvider;
   if (isLinuxDockerDaemonAvailableSync()) return "docker";
@@ -218,7 +218,7 @@ function createEnvironment(
     case "just-bash":
       return JustBashSandbox.environment(options.justBash ?? {});
     default: {
-      const compute = processPlatformNow().compute;
+      const compute = ambientPlatform().compute;
       if (compute?.defaultEnvironment !== undefined) {
         return compute.defaultEnvironment as ReturnType<typeof hostedSandboxEnvironment>;
       }

@@ -1,3 +1,4 @@
+import { AppKey } from "#context/app.js";
 import { type AlsContext, ContextContainer } from "#context/container.js";
 import { resolveKey } from "#context/key.js";
 import { createLogger, logError } from "#internal/logging.js";
@@ -25,6 +26,7 @@ export function serializeContext(ctx: AlsContext): Record<string, unknown> {
   const data: Record<string, unknown> = {};
   let holdsAgent = false;
   for (const [key, value] of ctx.entries()) {
+    if (key.name === AppKey.name) continue;
     try {
       if (key.name === SessionAgentKey.name) {
         const [name, reference] = writeAgentReference((value as SessionAgent).reference);

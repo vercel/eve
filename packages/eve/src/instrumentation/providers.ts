@@ -1,5 +1,5 @@
 import { exportsAgentRuns } from "#platform/runtime-spans.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import type { InstrumentationProviderDefinition } from "#instrumentation/lifecycle.js";
 import {
   getInstrumentationRuntime,
@@ -19,7 +19,7 @@ import {
   isInstrumentationDisabled,
   type InstrumentationProvider,
 } from "#instrumentation/provider.js";
-import { eveGlobal } from "#shared/eve-global.js";
+import { processApp } from "#runtime/app.js";
 
 export interface RegisteredInstrumentationProvider {
   readonly provider: InstrumentationProvider;
@@ -27,12 +27,12 @@ export interface RegisteredInstrumentationProvider {
 }
 
 function providerRegistry(): Map<string, InstrumentationProvider> {
-  return eveGlobal("eve.harness-instrumentation-providers", () => new Map());
+  return processApp().instrumentation.providers;
 }
 
 export function seedInstrumentationProviders(): void {
   const registry = providerRegistry();
-  const platform = processPlatformNow();
+  const platform = ambientPlatform();
   const env = platform.deployment.environment();
   if (exportsAgentRuns(platform) && (env === "preview" || env === "production")) {
     registry.set("agent-runs", agentRuns());

@@ -1,6 +1,6 @@
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 
 const SANDBOX_SHUTDOWN_TIMEOUT_MS = 15_000;
 
@@ -17,7 +17,7 @@ export function shouldInstallSandboxShutdown(env: Record<string, string | undefi
   if (env.EVE_DEVELOPMENT_SANDBOX_RUN_ID !== undefined) {
     return false;
   }
-  if (processPlatformNow().compute?.platformStopsSandboxes === true) {
+  if (ambientPlatform().compute?.platformStopsSandboxes === true) {
     return false;
   }
   return true;

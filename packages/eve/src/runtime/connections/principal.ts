@@ -3,7 +3,7 @@ import { AuthKey, type SessionAuthContext } from "#context/keys.js";
 import { ConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
 import { developmentIdentity } from "#platform/entities.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import type { AuthorizationDefinition, ConnectionPrincipal } from "#shared/connection-types.js";
 
 export function principalKey(principal: ConnectionPrincipal): string {
@@ -59,7 +59,7 @@ export function resolveConnectionPrincipalFromAuth(
 }
 
 export function isPlatformDevelopmentCaller(current: SessionAuthContext): boolean {
-  return developmentIdentity(processPlatformNow().identity)?.caller(current) ?? false;
+  return developmentIdentity(ambientPlatform().identity)?.caller(current) ?? false;
 }
 
 function buildUserPrincipalRequiredMessage(

@@ -32,6 +32,7 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
 import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
+import type { App } from "#runtime/app.js";
 
 export type {
   SessionAuthContext,
@@ -185,3 +186,5 @@ export interface DurableDynamicSkillMetadata {
 export const DynamicSkillSandboxKey = new ContextKey<Readonly<Record<string, string>>>(
   "eve.dynamicSkillSandbox",
 );
+
+export const AppKey = new ContextKey<App>("eve.app");

@@ -1,4 +1,4 @@
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
 import { resolveSessionUsageLimit } from "#execution/effective-agent-config.js";
@@ -45,7 +45,7 @@ export function fromCompiledBundle(bundle: CompiledBundle): SessionAgent {
       source: serializeDurableCompiledArtifactsSource(bundle.compiledArtifactsSource),
     }),
     revision: async () => {
-      const deploymentId = processPlatformNow().deployment.deploymentId();
+      const deploymentId = ambientPlatform().deployment.deploymentId();
       return deploymentId
         ? `deployment:${deploymentId}`
         : await resolveRuntimeCompiledArtifactsVersionedCacheKey(bundle.compiledArtifactsSource);
