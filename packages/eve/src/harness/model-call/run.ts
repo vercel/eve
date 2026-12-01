@@ -38,7 +38,7 @@ import type { StepResult } from "#harness/types.js";
 import { stepReference } from "#harness/step/context.js";
 import { ModelCaller } from "./call.js";
 import { type CredentialedModel, credentialedModel } from "./credential.js";
-import { credentialErrorIn, ModelCredentialFailure, refusesRequest } from "./errors.js";
+import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
 import { type EndsTurnTools, endsTurnTools, frameworkToolNames } from "./tools.js";
 import { reportModelCallFailure } from "./failure.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
@@ -124,9 +124,7 @@ export async function runModelStep(
     const compactionFailed = await caller.failIfCompactionFailed();
     if (compactionFailed !== undefined) return compactionFailed;
     if (generation.interrupted) return caller.steered();
-    return reportModelCallFailure(step, error, caller.takeUnkeptUsage(), {
-      keepsSession: resolved.scoped !== undefined && refusesRequest(error),
-    });
+    return reportModelCallFailure(step, error, caller.takeUnkeptUsage());
   } finally {
     await earlyUsageRecord?.catch(() => {});
   }

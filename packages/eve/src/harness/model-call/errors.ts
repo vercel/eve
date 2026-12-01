@@ -285,9 +285,19 @@ export function rejectsCredential(error: unknown): boolean {
   return readModelCallErrorSignals(error).statusCode === 401;
 }
 
-export function refusesRequest(error: unknown): boolean {
+const perUserModelErrors = new WeakSet<object>();
+
+export function rememberPerUserModelError(error: unknown): void {
+  if (isObject(error)) perUserModelErrors.add(error);
+}
+
+export function refusesOnlyTheCaller(error: unknown): boolean {
   const status = readModelCallErrorSignals(error).statusCode;
-  return status !== undefined && status >= 400 && status < 500;
+  if (status === undefined || status < 400 || status >= 500) return false;
+  for (const link of walkCauseChain(error)) {
+    if (isObject(link) && perUserModelErrors.has(link)) return true;
+  }
+  return false;
 }
 
 export function classifyModelCallError(error: unknown): "retry" | "recoverable" | "terminal" {

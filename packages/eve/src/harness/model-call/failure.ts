@@ -3,6 +3,7 @@ import {
   classifyModelCallError,
   extractModelCallErrorDetails,
   extractUpstreamRejectionMessage,
+  refusesOnlyTheCaller,
 } from "#harness/model-call/errors.js";
 import type { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
 import { createErrorId, createLogger, formatError } from "#internal/logging.js";
@@ -34,7 +35,6 @@ export async function reportModelCallFailure(
   step: Step,
   error: unknown,
   usage?: Usage,
-  options: { readonly keepsSession?: boolean } = {},
 ): Promise<StepResult> {
   step.instrumentation?.recordError(error);
   if (step.emit === undefined) throw error;
@@ -78,7 +78,7 @@ export async function reportModelCallFailure(
       : rejection !== null
         ? { errorId, message: toErrorMessage(error), name: rejection.name, ...diagnostics }
         : { ...formatError(error, errorId), ...diagnostics };
-  const terminal = options.keepsSession !== true && classifyModelCallError(error) === "terminal";
+  const terminal = !refusesOnlyTheCaller(error) && classifyModelCallError(error) === "terminal";
   if (terminal && summary !== null) {
     log.error(`${summary.name}: ${summary.message}`, { ...coordinates, hint: summary.hint });
   } else {

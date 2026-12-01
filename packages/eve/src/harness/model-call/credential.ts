@@ -1,4 +1,4 @@
-import type { LanguageModelV4 } from "@ai-sdk/provider";
+import type { LanguageModelV4, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { type LanguageModel, wrapLanguageModel } from "ai";
 
 import { isDefinedModel, type ModelDefinition, modelSignInName } from "#models/definition.js";
@@ -11,7 +11,11 @@ import {
 } from "#runtime/connections/scoped-authorization.js";
 import type { TokenResult } from "#shared/connection-types.js";
 import { isRuntimeLanguageModel } from "#internal/runtime-model.js";
-import { credentialFailureCode, ModelCredentialFailure } from "./errors.js";
+import {
+  credentialFailureCode,
+  ModelCredentialFailure,
+  rememberPerUserModelError,
+} from "./errors.js";
 
 export interface CredentialedModel {
   readonly model: LanguageModel;
@@ -29,8 +33,11 @@ export async function credentialedModel(model: RuntimeModel): Promise<Credential
   return {
     model: wrapLanguageModel({
       middleware: {
-        wrapGenerate: ({ params }) => current.doGenerate(params),
-        wrapStream: ({ params }) => current.doStream(params),
+        wrapGenerate: ({ params }) => rememberingErrors(() => current.doGenerate(params)),
+        wrapStream: async ({ params }) => {
+          const result = await rememberingErrors(() => current.doStream(params));
+          return { ...result, stream: result.stream.pipeThrough(rememberingErrorParts()) };
+        },
       },
       model: current,
     }),
@@ -42,6 +49,27 @@ export async function credentialedModel(model: RuntimeModel): Promise<Credential
       current = await create();
     },
   };
+}
+
+async function rememberingErrors<T>(call: () => PromiseLike<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    rememberPerUserModelError(error);
+    throw error;
+  }
+}
+
+function rememberingErrorParts(): TransformStream<
+  LanguageModelV4StreamPart,
+  LanguageModelV4StreamPart
+> {
+  return new TransformStream({
+    transform(part, controller) {
+      if (part.type === "error") rememberPerUserModelError(part.error);
+      controller.enqueue(part);
+    },
+  });
 }
 
 function scopedAuthorization(definition: ModelDefinition): ScopedAuthorization {

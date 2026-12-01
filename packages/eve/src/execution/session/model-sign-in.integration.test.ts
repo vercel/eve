@@ -40,6 +40,7 @@ const alice = {
 };
 const FIRST = "Summarize today's issues.";
 const BILLING_SIGN_IN = "eve__model__oauth_billing";
+const SUMMARY_REFUSAL = "Your team (acme-test) has restricted access to this provider.";
 
 beforeEach(() => {
   vi.stubEnv("NODE_ENV", "development");
@@ -143,6 +144,28 @@ describe("a model that needs the caller's credential", () => {
         expect(billing.summaryTokens).toEqual(["stale-token", "stale-token", "billing-token-1"]);
       },
       { bigFirstAnswer: true, rejectStaleOnlyInSummary: true },
+    );
+  });
+
+  it("fails only the turn when a team policy refuses a compaction summary on the person's credential", async () => {
+    const billing = billingProvider({ token: "billing-token" });
+    await withSession(
+      billing,
+      async (session) => {
+        await session.stream.nextUntil("first answer", isTurnSettled);
+        await session.send("And yesterday's?");
+        const settled = await session.stream.nextUntil(
+          "second turn",
+          (event) => isTurnSettled(event) || event.type === "session.ended",
+        );
+        expect(billing.summaryTokens).toEqual(["billing-token"]);
+        expect(filterEventsByType(settled, "session.ended")).toEqual([]);
+        expect(turnSettled(settled)).toMatchObject({
+          error: { code: "MODEL_CALL_FAILED", message: SUMMARY_REFUSAL },
+          outcome: "failed",
+        });
+      },
+      { bigFirstAnswer: true, refuseSummary: true },
     );
   });
 
@@ -703,6 +726,7 @@ describe("a model sign-in that ends without a credential", () => {
 interface SessionOptions {
   readonly bigFirstAnswer?: boolean;
   readonly tools?: readonly ReturnType<typeof mockTool>[];
+  readonly refuseSummary?: boolean;
   readonly rejectStaleOnlyInSummary?: boolean;
   readonly scheduled?: boolean;
 }
@@ -902,6 +926,8 @@ function billedModel(billing: BillingProvider, token: string, rejectEveryToken: 
       doStream: async ({ prompt }) => {
         if (JSON.stringify(prompt).includes("previous checkpoint")) {
           billing.summaryTokens.push(token);
+          if (billing.options.refuseSummary === true)
+            throw gatewayRefusal("no_providers_available", SUMMARY_REFUSAL);
           if (token === "stale-token") throw rejected();
           return textStreamResult("Checkpoint: Alice asked for today's issues.");
         }
