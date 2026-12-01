@@ -18,6 +18,7 @@ import { createLogger, isLogLevelEnabled } from "#internal/logging.js";
 import { resolveInitAgentSettings } from "#shared/default-agent-model.js";
 import type { NodeEngineOverride } from "#setup/node-engine.js";
 import {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   type PackageManagerKind,
@@ -76,6 +77,7 @@ export type { InitCliLogger, InitCommandOptions } from "./init-agent-workspace.j
 
 export interface InitCommandDependencies {
   addAgentToProject: typeof addAgentToProject;
+  detectDefaultPackageManager?: typeof detectDefaultPackageManager;
   detectInvokingPackageManager: typeof detectInvokingPackageManager;
   detectPackageManager: typeof detectPackageManager;
   ensureChannel: typeof ensureChannel;
@@ -92,6 +94,7 @@ export interface InitCommandDependencies {
 
 const defaultDependencies: InitCommandDependencies = {
   addAgentToProject,
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   ensureChannel,
@@ -157,18 +160,18 @@ async function addToExistingProject(
     if (rejection !== null) throw new Error(rejection);
   }
 
-  const manager = await dependencies.detectPackageManager(targetPath);
+  const packageManager = await resolveScaffoldPackageManager(targetPath, dependencies);
   const result = await dependencies.addAgentToProject({
     projectRoot: targetPath,
     ...resolveInitAgentSettings(options),
-    packageManager: manager.kind,
+    packageManager,
     evePackage,
   });
   return {
     configurationFilesChanged: result.configurationFilesChanged,
     dependenciesAdded: result.dependenciesAdded,
     filesWritten: result.filesWritten,
-    packageManager: manager.kind,
+    packageManager,
     nodeEngineOverride: result.nodeEngineOverride,
   };
 }
@@ -181,7 +184,11 @@ async function resolveScaffoldPackageManager(
   if (detected.source !== "default") {
     return detected.kind;
   }
-  return dependencies.detectInvokingPackageManager() ?? "pnpm";
+  return (
+    dependencies.detectInvokingPackageManager() ??
+    dependencies.detectDefaultPackageManager?.() ??
+    "pnpm"
+  );
 }
 
 async function scaffoldProject(

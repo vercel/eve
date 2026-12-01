@@ -6,6 +6,53 @@ You author an agent as a directory on disk. The directory is the contract — ma
 
 The framework is called eve. The published npm package is `eve`. The CLI binary is `eve`.
 
+## Quick Start
+
+When creating a new eve project, run `eve init <name>` as your first step — before designing the architecture, reading feature docs, or writing `package.json`, `tsconfig.json`, and `agent/` files by hand:
+
+```bash
+eve init my-agent        # if eve is on your PATH
+npx eve@latest init my-agent
+```
+
+In a non-interactive shell, CI, or coding agent, pass `-n` / `--non-interactive` (coding-agent invocations also return setup instructions automatically instead of opening the terminal UI):
+
+```bash
+eve init my-agent --non-interactive
+```
+
+Run `eve init` first because it scaffolds a minimal starter you edit afterward: `package.json` (with `eve dev`, `eve build`, and `typecheck` scripts), `tsconfig.json`, starter `agent/` files (`agent.ts`, `instructions.md`, `channels/eve.ts`), and `AGENTS.md`, installs dependencies with version-matched docs at `node_modules/eve/docs/`, and initializes Git. Read the generated `AGENTS.md` before planning or implementing features — it contains project authoring rules and scoping guidance. If the `eve` CLI is already on your `PATH`, prefer `eve init` over `npx eve@latest init` so the scaffold uses the installed `eve` version.
+
+Pass `--model openai/gpt-5.5` to choose another AI Gateway model, or `--reasoning high` to set a reasoning effort. Targeting an existing project directory (`eve init .`) adds `agent/` and missing dependencies instead. Initialization does not create a Vercel project, configure browser sign-in, or deploy the agent.
+
+To add Web Chat with **Sign in with Vercel**, run these commands from the agent's directory:
+
+```bash
+npx eve link
+npx eve add channel/web
+```
+
+Choose a hosting layout, then **Sign in with Vercel**. The terminal UI's `/add`
+channel picker offers the same setup. A team owner or a custom role with App and
+environment permissions can provision access for members of the project's team.
+Setup configures production and preview credentials; run `npx eve deploy` to publish.
+Local development works without browser sign-in. See the
+[Web Chat setup guide](https://eve.dev/docs/channels/eve#web-chat-with-sign-in-with-vercel)
+for recovery steps.
+
+CLI commands:
+
+- `eve init <name>` — create a new agent (add `--non-interactive` in scripts or coding agents)
+- `eve` (including `npx eve`) — initialize the current directory, or start development in an eve project
+- `eve info` — discovery results and compiled artifacts
+- `eve build` — compile `.eve/` and build the host output
+- `eve start` — serve the built `.output/` app
+- `eve dev` — start the local runtime and REPL
+- `eve add channel/web` — add Web Chat and configure browser authentication
+- `eve set [--model <model-id>] [--reasoning <effort>]` — change root model settings
+- `eve extension init <name>` — create a new extension package
+- `eve extension build` — build an extension package
+
 ## Release notes
 
 The installed package contains its release notes in `CHANGELOG.md`, with a link to the full changelog through that version. For an upgrade across releases, review the target version's history, replacing `<version>` with that version:
@@ -117,48 +164,6 @@ export default defineAgent({
   model: "openai/gpt-5.4-mini",
 });
 ```
-
-## Quick Start
-
-```bash
-npx eve@latest init my-agent
-```
-
-`eve init` writes a new agent with eve's default model. Pass `--model
-openai/gpt-5.5` to choose another AI Gateway model, or `--reasoning high` to set a
-reasoning effort. It installs dependencies, initializes Git, and opens the terminal UI in an interactive
-human terminal. Coding-agent invocations return setup instructions instead.
-Targeting an existing project directory (`eve init .`) adds the agent files and
-missing dependencies instead. Initialization does not create a Vercel project,
-configure browser sign-in, or deploy the agent.
-
-To add Web Chat with **Sign in with Vercel**, run these commands from the agent's directory:
-
-```bash
-npx eve link
-npx eve add channel/web
-```
-
-Choose a hosting layout, then **Sign in with Vercel**. The terminal UI's `/add`
-channel picker offers the same setup. A team owner or a custom role with App and
-environment permissions can provision access for members of the project's team.
-Setup configures production and preview credentials; run `npx eve deploy` to publish.
-Local development works without browser sign-in. See the
-[Web Chat setup guide](https://eve.dev/docs/channels/eve#web-chat-with-sign-in-with-vercel)
-for recovery steps.
-
-CLI commands:
-
-- `eve` (including `npx eve`) — initialize the current directory, or start development in an eve project
-- `eve init <name>` — create a new agent
-- `eve info` — discovery results and compiled artifacts
-- `eve build` — compile `.eve/` and build the host output
-- `eve start` — serve the built `.output/` app
-- `eve dev` — start the local runtime and REPL
-- `eve add channel/web` — add Web Chat and configure browser authentication
-- `eve set [--model <model-id>] [--reasoning <effort>]` — change root model settings
-- `eve extension init <name>` — create a new extension package
-- `eve extension build` — build an extension package
 
 ## Deploying
 
