@@ -34,10 +34,9 @@ interface GitHubBindingState {
   readonly triggeringCommentId: number | null;
 }
 
-/** GitHub operations exposed to hooks and events. */
-export interface GitHubHandle {
+/** GitHub REST access scoped to an installation, with no repository attached. */
+export interface GitHubInstallationHandle {
   readonly installationId: number | undefined;
-  readonly repository: GitHubRepositoryRef;
   /**
    * Calls an arbitrary GitHub REST path with installation-token auth. Use this
    * for any GitHub operation the channel does not wrap natively.
@@ -47,6 +46,11 @@ export interface GitHubHandle {
     readonly method: GitHubApiMethod;
     readonly path: string;
   }): Promise<GitHubApiResponse<T>>;
+}
+
+/** GitHub operations exposed to hooks and events. */
+export interface GitHubHandle extends GitHubInstallationHandle {
+  readonly repository: GitHubRepositoryRef;
 }
 
 /** Thread-scoped operations for the current GitHub conversation. */
@@ -66,6 +70,26 @@ export interface GitHubThread {
   react(content: GitHubReactionContent): Promise<void>;
 }
 
+export function buildGitHubInstallationHandle(input: {
+  readonly config: GitHubBindingConfig;
+  readonly installationId: number | undefined;
+}): GitHubInstallationHandle {
+  const { config, installationId } = input;
+  return {
+    installationId,
+    request(req) {
+      return callGitHubApi({
+        api: config.api,
+        body: req.body,
+        credentials: config.credentials,
+        installationId,
+        method: req.method,
+        path: req.path,
+      });
+    },
+  };
+}
+
 export function buildGitHubBinding(input: {
   readonly config: GitHubBindingConfig;
   readonly state: GitHubBindingState;
@@ -81,18 +105,8 @@ export function buildGitHubBinding(input: {
   const installationId = state.installationId ?? undefined;
 
   const github: GitHubHandle = {
-    installationId,
+    ...buildGitHubInstallationHandle({ config, installationId }),
     repository,
-    request(req) {
-      return callGitHubApi({
-        api: config.api,
-        body: req.body,
-        credentials: config.credentials,
-        installationId,
-        method: req.method,
-        path: req.path,
-      });
-    },
   };
 
   const thread: GitHubThread = {

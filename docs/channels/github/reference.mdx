@@ -60,7 +60,7 @@ GITHUB_APP_SLUG=...          # supplies botName when it is not set in config
 
 `appId`, `privateKey`, `webhookSecret`, and `botName` also accept a function. A `botName` function runs when a webhook arrives, so it can use that request's credentials. eve keeps its result, or tries again on the next event if it fails. Omit `botName` to use the credentials' `appSlug`, then `GITHUB_APP_SLUG`.
 
-Point the GitHub App webhook URL at `https://<deployment>/eve/v1/github`. Subscribe to `issue_comment` and `pull_request_review_comment` so comments reach the agent. Add `issues`, `pull_request`, `check_suite`, `check_run`, or `workflow_run` for their opt-in hooks. Install the App on the repository, and a new comment that includes `@botName` starts a turn.
+Point the GitHub App webhook URL at `https://<deployment>/eve/v1/github`. Subscribe to `issue_comment` and `pull_request_review_comment` so comments reach the agent. Add `issues`, `pull_request`, `check_suite`, `check_run`, `status`, or `workflow_run` for their opt-in hooks. Install the App on the repository, and a new comment that includes `@botName` starts a turn.
 
 The invocation token is plain text, not a GitHub mention, so GitHub may not autocomplete or link `@botName`. GitHub may show the App as `botName[bot]`.
 
@@ -82,7 +82,9 @@ The invocation token is plain text, not a GitHub mention, so GitHub may not auto
 | `onPullRequest`                      | None                                                                   | `(ctx, pullRequest)` hook for `pull_request` events.                                                                                                                                                                |
 | `onCheckSuite`                       | None                                                                   | `(ctx, checkSuite)` hook for `check_suite` events.                                                                                                                                                                  |
 | `onCheckRun`                         | None                                                                   | `(ctx, checkRun)` hook for `check_run` events.                                                                                                                                                                      |
+| `onStatus`                           | None                                                                   | `(ctx, status)` hook for `status` events (commit statuses).                                                                                                                                                         |
 | `onWorkflowRun`                      | None                                                                   | `(ctx, workflowRun)` hook for `workflow_run` events.                                                                                                                                                                |
+| `onEvent`                            | None                                                                   | `(ctx, event)` hook for every signed webhook no other hook claims, such as `merge_group` or edited comments. See [Other webhook events](#other-webhook-events).                                                     |
 | `experimental.subscriptions.onEvent` | None                                                                   | Enables channel event subscriptions and filters or formats each matching webhook occurrence for each subscriber.                                                                                                    |
 | `events`                             | eve's default handlers                                                 | Per-event handler overrides for replies, reactions, and checkout.                                                                                                                                                   |
 
@@ -119,6 +121,38 @@ export default githubChannel({
 
 The CI hooks expose normalized `action`, `status`, `conclusion`, `app.slug`, `headSha`, and `pullRequests` fields, plus `checkSuiteId`, `checkRunId`, or `workflowRunId`. For `workflow_run`, which only GitHub Actions sends, `app.slug` is `"github-actions"`. A CI turn replies on the first PR in `pullRequests`. When the array is empty, the hook still runs but must return `null`, because there is no thread to reply in.
 
+`onStatus` receives commit statuses, which CI and deployment services such as Vercel post instead of check runs. The App needs read access to the Commit statuses permission to receive them. It exposes `state` (`"error"`, `"failure"`, `"pending"`, or `"success"`), `context`, `description`, `targetUrl`, `headSha`, `statusId`, and `pullRequests`. A `status` event has no pull request list, so when `onStatus` is set eve fills `pullRequests` with the open pull requests from `GET /repos/{owner}/{repo}/commits/{sha}/pulls` before the hook runs. Without `onStatus`, eve makes no API call. If that lookup fails or finds no open pull request, `pullRequests` is empty and the hook must return `null`.
+
+## Other webhook events
+
+`onEvent(ctx, event)` receives every signed webhook that no other hook claims, such as `merge_group`, `deployment_status`, `push`, or an edited comment. It also receives `issues`, `pull_request`, and CI events when their own hook is unset. Created comments always go to `onComment` and `ping` never reaches `onEvent`. `onEvent` dispatches nothing itself. Call `ctx.send` to start a turn.
+
+`event` has `name` (the `x-github-event` header), `action` (`null` when the payload has none), and the raw `payload`. `ctx` has `delivery`, `idempotencyKey` (the delivery's session idempotency key, `undefined` when the id was inferred), `installationId`, `repository` and `sender` (both `null` for organization level webhooks), `github.request` for GitHub REST calls, and `waitUntil`. Because the webhook is not tied to one conversation, `ctx.send`, `respond`, `cancel`, `compact`, `clear`, `end`, and `resolveSession` each take a `target` naming one issue or pull request, like `receive`.
+
+```ts title="channels/github.ts"
+import { githubChannel } from "eve/channels/github";
+
+export default githubChannel({
+  async onEvent(ctx, event) {
+    if (event.name !== "merge_group" || event.action !== "checks_requested") return;
+    await ctx.send("A merge queue run started. Check that the queued pull request is ready.", {
+      auth: null,
+      idempotencyKey: ctx.idempotencyKey,
+      target: {
+        owner: "vercel",
+        repo: "eve",
+        pullRequestNumber: 7,
+        installationId: ctx.installationId,
+      },
+    });
+  },
+});
+```
+
+## Redelivered webhooks
+
+GitHub sends the same `x-github-delivery` id again when you redeliver a webhook or a delivery times out. Turns that `onComment`, `onIssue`, `onPullRequest`, `onCheckSuite`, `onCheckRun`, `onStatus`, and `onWorkflowRun` start use that id as their idempotency key, so a redelivery queues no second turn. `onEvent` runs once per delivery id in each channel instance, but a restart or another instance forgets it, so pass `idempotencyKey: ctx.idempotencyKey` to `ctx.send`. When a forwarded webhook has no `x-github-delivery` header, eve infers an id from the payload, does not deduplicate it, and `ctx.idempotencyKey` is `undefined`.
+
 ## Subscriptions
 
 Passing `experimental.subscriptions.onEvent` enables durable event subscriptions (`eve__subscribe` and `eve__subscription_stop`, with `eve__search` to find events) for the GitHub channel. The API is experimental and can change in any release.
@@ -130,7 +164,7 @@ Passing `experimental.subscriptions.onEvent` enables durable event subscriptions
 - **Callback input.** `onEvent({ auth, sessionId, event, subscription })`, where `event` has `{ id, name, data }` and `event.data` has `{ delivery, owner, repository, sender, numbers, payload }`, where `repository` is absent for an organization event.
 - **Return value.** A non-empty `string` sends that message, and `describeGitHubEvent(event)` from `eve/experimental/channels/github` builds the default message with the JSON payload truncated to 8,000 characters and marked as untrusted external data. `null` drops the event, and any other value fails the delivery. Subscriptions to events that `onEvent` drops still stay open and invoke `onEvent` on every webhook, so list the supported events in `experimental.subscriptions.events`.
 - **Bot-loop guard.** Comment and review events (`issue_comment`, `pull_request_review_comment`, `pull_request_review`) written by the channel's own App (identified by `appSlug` in `credentials`, or `GITHUB_APP_SLUG`) are skipped; when no App slug is known, comment and review events from any bot account are skipped. CI events triggered by the bot, such as `check_suite.completed`, still deliver.
-- **Interaction with inbound hooks.** Subscriptions run independently of `onComment`, `onIssue`, `onPullRequest`, `onCheckSuite`, `onCheckRun`, and `onWorkflowRun`. `onComment` still dispatches `@botName` mentions by default unless you pass `onComment: () => null`.
+- **Interaction with inbound hooks.** Subscriptions run independently of `onComment`, `onIssue`, `onPullRequest`, `onCheckSuite`, `onCheckRun`, `onStatus`, `onWorkflowRun`, and `onEvent`. `onComment` still dispatches `@botName` mentions by default unless you pass `onComment: () => null`.
 
 ## Delivery
 

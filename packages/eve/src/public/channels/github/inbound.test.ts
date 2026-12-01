@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   extractGitHubCommentTrigger,
   githubContinuationToken,
+  isInferredGitHubDeliveryId,
+  parseGitHubInboundEvent,
+  parseGitHubWebhookEnvelope,
   parseGitHubWebhookEvent,
   shouldDispatchGitHubComment,
 } from "#public/channels/github/inbound.js";
@@ -271,6 +274,58 @@ describe("GitHub inbound parsing", () => {
     });
   });
 
+  it("normalizes status payloads without a pull request list", () => {
+    const payload = basePayload({
+      branches: [{ commit: { sha: "abc123" }, name: "feature", protected: false }],
+      commit: { sha: "abc123" },
+      context: "Vercel",
+      description: "Deployment has completed",
+      id: 9001,
+      sha: "abc123",
+      state: "success",
+      target_url: "https://vercel.test/deployments/1",
+    });
+
+    const expected = {
+      conversation: { issueNumber: null, kind: "pull_request", pullRequestNumber: null },
+      kind: "status",
+      status: {
+        context: "Vercel",
+        description: "Deployment has completed",
+        headSha: "abc123",
+        pullRequests: [],
+        state: "success",
+        statusId: 9001,
+        targetUrl: "https://vercel.test/deployments/1",
+      },
+    };
+    expect(parse("status", payload)).toMatchObject(expected);
+    expect(parseWithoutGitHubHeaders(payload)).toMatchObject({
+      ...expected,
+      delivery: { event: "status", id: "inferred:status:9001:unknown" },
+    });
+  });
+
+  it.each([
+    { field: "sha", value: undefined },
+    { field: "context", value: undefined },
+    { field: "state", value: "queued" },
+    { field: "id", value: undefined },
+  ])("ignores status payloads with an invalid $field", ({ field, value }) => {
+    expect(
+      parse(
+        "status",
+        basePayload({
+          context: "ci",
+          id: 9001,
+          sha: "abc123",
+          state: "pending",
+          [field]: value,
+        }),
+      ),
+    ).toBeNull();
+  });
+
   it("extracts and strips the bot mention from a comment body", () => {
     expect(
       extractGitHubCommentTrigger({
@@ -327,5 +382,53 @@ describe("GitHub inbound parsing", () => {
         reviewThreadRootCommentId: 99,
       }),
     ).toBe("repo:123:pull:7:review-comment:99");
+  });
+
+  describe("webhook envelope", () => {
+    const headers = new Headers({
+      "x-github-delivery": "delivery-9",
+      "x-github-event": "merge_group",
+    });
+
+    it("decodes events eve has no typed shape for", () => {
+      const payload = basePayload({ action: "checks_requested", merge_group: { head_sha: "abc" } });
+      const envelope = parseGitHubWebhookEnvelope({ body: JSON.stringify(payload), headers });
+
+      expect(envelope).toMatchObject({
+        delivery: { event: "merge_group", id: "delivery-9" },
+        installationId: 55,
+        raw: payload,
+        repository: { fullName: "vercel/eve" },
+        sender: { login: "octocat" },
+      });
+      expect(parseGitHubInboundEvent(envelope!)).toBeNull();
+    });
+
+    it("keeps organization webhooks that name no repository or sender", () => {
+      const envelope = parseGitHubWebhookEnvelope({
+        body: JSON.stringify({ action: "member_added", installation: { id: 55 } }),
+        headers: new Headers({ "x-github-delivery": "d", "x-github-event": "organization" }),
+      });
+
+      expect(envelope).toMatchObject({ installationId: 55, repository: null, sender: null });
+      expect(parseGitHubInboundEvent(envelope!)).toBeNull();
+    });
+
+    it("returns null when neither header nor payload names an event", () => {
+      expect(
+        parseGitHubWebhookEnvelope({
+          body: JSON.stringify({ hello: "world" }),
+          headers: new Headers(),
+        }),
+      ).toBeNull();
+    });
+
+    it("tells inferred delivery ids from GitHub's own", () => {
+      const inferred = parseWithoutGitHubHeaders(
+        basePayload({ action: "edited", comment: { id: 1 }, issue: { number: 5 } }),
+      );
+      expect(isInferredGitHubDeliveryId(inferred?.delivery.id ?? "")).toBe(true);
+      expect(isInferredGitHubDeliveryId("c0ffee00-1234")).toBe(false);
+    });
   });
 });

@@ -271,6 +271,26 @@ export async function listGitHubCompareFiles(
   return (response.body.files ?? []).map(toPullRequestFile);
 }
 
+export async function listGitHubOpenCommitPullRequestNumbers(
+  input: GitHubResourceInput & { readonly sha: string },
+): Promise<readonly number[]> {
+  const response = await callGitHubApi({
+    api: input.api,
+    credentials: input.credentials,
+    installationId: input.installationId,
+    method: "GET",
+    path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}/commits/${encodePath(
+      input.sha,
+    )}/pulls`,
+  });
+  if (!Array.isArray(response.body)) return [];
+  return response.body.flatMap((pullRequest: unknown) =>
+    isObject(pullRequest) && pullRequest.state === "open" && typeof pullRequest.number === "number"
+      ? [pullRequest.number]
+      : [],
+  );
+}
+
 export function createGitHubReaction(
   input: GitHubResourceInput & {
     readonly commentId: number;

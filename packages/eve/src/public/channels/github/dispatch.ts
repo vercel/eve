@@ -3,16 +3,21 @@ import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
 
 import { createLogger, logError } from "#internal/logging.js";
+import { listGitHubOpenCommitPullRequestNumbers } from "#public/channels/github/api.js";
 import type { GitHubBotNameResolver } from "#public/channels/github/auth.js";
 import { buildGitHubBinding } from "#public/channels/github/binding.js";
 import {
   extractGitHubCommentTrigger,
   formatGitHubContextBlock,
+  githubDeliveryIdempotencyKey,
+  withCommitStatusPullRequests,
   type GitHubCheckRunWebhookEvent,
   type GitHubCheckSuiteWebhookEvent,
   type GitHubCiPayload,
   type GitHubCiWebhookEvent,
   type GitHubComment,
+  type GitHubCommitStatusEvent,
+  type GitHubCommitStatusWebhookEvent,
   type GitHubIssueComment,
   type GitHubIssueCommentEvent,
   type GitHubIssueWebhookEvent,
@@ -145,9 +150,8 @@ export async function dispatchCheckSuite(input: {
 }): Promise<void> {
   await dispatchCiEvent({
     ...input,
-    ci: input.event.checkSuite,
     handlerResult: (ctx) => input.handler(ctx, input.event.checkSuite),
-    label: "Check suite",
+    message: formatCiEventMessage("Check suite", input.event.checkSuite),
   });
 }
 
@@ -160,9 +164,8 @@ export async function dispatchCheckRun(input: {
 }): Promise<void> {
   await dispatchCiEvent({
     ...input,
-    ci: input.event.checkRun,
     handlerResult: (ctx) => input.handler(ctx, input.event.checkRun),
-    label: "Check run",
+    message: formatCiEventMessage("Check run", input.event.checkRun),
   });
 }
 
@@ -175,21 +178,59 @@ export async function dispatchWorkflowRun(input: {
 }): Promise<void> {
   await dispatchCiEvent({
     ...input,
-    ci: input.event.workflowRun,
     handlerResult: (ctx) => input.handler(ctx, input.event.workflowRun),
-    label: "Workflow run",
+    message: formatCiEventMessage("Workflow run", input.event.workflowRun),
   });
+}
+
+export async function dispatchCommitStatus(input: {
+  readonly botName: GitHubBotNameResolver;
+  readonly config: GitHubChannelConfig;
+  readonly event: GitHubCommitStatusWebhookEvent;
+  readonly handler: NonNullable<GitHubChannelConfig["onStatus"]>;
+  readonly from: ChannelFrom<GitHubChannelState>;
+}): Promise<void> {
+  const event = withCommitStatusPullRequests(
+    input.event,
+    await listCommitStatusPullRequests(input.config, input.event),
+  );
+  await dispatchCiEvent({
+    ...input,
+    event,
+    handlerResult: (ctx) => input.handler(ctx, event.status),
+    message: formatCommitStatusMessage(event.status),
+  });
+}
+
+async function listCommitStatusPullRequests(
+  config: GitHubChannelConfig,
+  event: GitHubCommitStatusWebhookEvent,
+): Promise<readonly number[]> {
+  try {
+    return await listGitHubOpenCommitPullRequestNumbers({
+      api: config.api,
+      credentials: config.credentials,
+      installationId: event.installationId,
+      owner: event.repository.owner,
+      repo: event.repository.name,
+      sha: event.status.headSha,
+    });
+  } catch (error) {
+    logError(log, "GitHub commit status pull-request lookup failed — swallowed", error, {
+      deliveryId: event.delivery.id,
+    });
+    return [];
+  }
 }
 
 async function dispatchCiEvent(input: {
   readonly botName: GitHubBotNameResolver;
-  readonly ci: GitHubCiPayload;
   readonly config: GitHubChannelConfig;
   readonly event: GitHubCiWebhookEvent;
   readonly handlerResult: (
     ctx: GitHubInboundContext,
   ) => GitHubInboundResult | Promise<GitHubInboundResult>;
-  readonly label: string;
+  readonly message: string;
   readonly from: ChannelFrom<GitHubChannelState>;
 }): Promise<void> {
   const state = stateFromCiEvent(input.event);
@@ -213,7 +254,7 @@ async function dispatchCiEvent(input: {
     config: input.config,
     event: input.event,
     handlerResult: () => input.handlerResult(ctx),
-    message: formatCiEventMessage(input.label, input.ci),
+    message: input.message,
     from: input.from,
     state,
   });
@@ -339,6 +380,7 @@ async function sendGitHubTurn(input: {
       auth: input.auth,
       context: [contextBlock, ...(input.context ?? [])],
       history: input.history,
+      idempotencyKey: await githubDeliveryIdempotencyKey(input.event.delivery.id),
       state: input.state,
       title: input.title,
       ...(input.turnPolicy !== undefined && { turnPolicy: input.turnPolicy }),
@@ -383,7 +425,10 @@ function buildInboundContext(
     | GitHubPullRequestReviewCommentEvent,
 ): GitHubInboundContext {
   const state =
-    event.kind === "check_suite" || event.kind === "check_run" || event.kind === "workflow_run"
+    event.kind === "check_suite" ||
+    event.kind === "check_run" ||
+    event.kind === "status" ||
+    event.kind === "workflow_run"
       ? stateFromCiEvent(event)
       : event.kind === "issue_comment"
         ? stateFromIssueCommentEvent(event)
@@ -431,6 +476,12 @@ function formatPullRequestEventMessage(event: GitHubPullRequestWebhookEvent): st
 function formatCiEventMessage(label: string, event: GitHubCiPayload): string {
   const outcome = event.conclusion ?? event.status;
   return `${label} ${event.action}: ${ciEventId(event)}${outcome ? ` (${outcome})` : ""}`;
+}
+
+function formatCommitStatusMessage(status: GitHubCommitStatusEvent): string {
+  return `Commit status ${status.state}: ${status.context}${
+    status.description ? ` (${status.description})` : ""
+  }`;
 }
 
 function ciEventId(event: GitHubCiPayload): number {
