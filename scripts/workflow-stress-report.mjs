@@ -2,7 +2,8 @@ import { readdir } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { isMainModule } from "./lib/cli.mjs";
 import { readJson } from "./lib/files.mjs";
-import { emitReport, markdownTable } from "./lib/reports.mjs";
+import { renderMarkdownTable as markdownTable } from "./lib/format.mjs";
+import { emitReport } from "./lib/reports.mjs";
 
 const PERFORMANCE_LOG_PREFIX = "EVE_WORKFLOW_STRESS_METRIC=";
 const REQUIRED_SCENARIOS = ["concurrent", "sequential"];
