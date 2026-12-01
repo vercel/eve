@@ -167,29 +167,46 @@ describe("executeBashOnSandbox", () => {
       const sandbox: SandboxSession = {
         ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
         run: async () => ({ exitCode: 0, stderr: "", stdout: "" }),
-        spawn: async ({ signal }) => ({
-          kill: async () => {},
-          stderr: new ReadableStream<Uint8Array>({
-            start(controller) {
-              signal?.addEventListener("abort", () => {
-                controller.error(new DOMException("Aborted", "AbortError"));
-              });
-            },
-          }),
-          stdout: new ReadableStream<Uint8Array>({
-            start(controller) {
-              signal?.addEventListener("abort", () => {
-                controller.error(new DOMException("Aborted", "AbortError"));
-              });
-            },
-          }),
-          wait: () =>
-            new Promise<{ exitCode: number }>((_resolve, reject) => {
-              signal?.addEventListener("abort", () => {
-                reject(new DOMException("Aborted", "AbortError"));
-              });
+        spawn: async ({ signal }) => {
+          if (signal === undefined)
+            return {
+              kill: async () => {},
+              stderr: new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.close();
+                },
+              }),
+              stdout: new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.close();
+                },
+              }),
+              wait: async () => ({ exitCode: 0 }),
+            };
+          return {
+            kill: async () => {},
+            stderr: new ReadableStream<Uint8Array>({
+              start(controller) {
+                signal?.addEventListener("abort", () => {
+                  controller.error(new DOMException("Aborted", "AbortError"));
+                });
+              },
             }),
-        }),
+            stdout: new ReadableStream<Uint8Array>({
+              start(controller) {
+                signal?.addEventListener("abort", () => {
+                  controller.error(new DOMException("Aborted", "AbortError"));
+                });
+              },
+            }),
+            wait: () =>
+              new Promise<{ exitCode: number }>((_resolve, reject) => {
+                signal?.addEventListener("abort", () => {
+                  reject(new DOMException("Aborted", "AbortError"));
+                });
+              }),
+          };
+        },
       };
 
       const pending = executeBashOnSandbox(sandbox, { command: "sleep 30", timeout: 1 });

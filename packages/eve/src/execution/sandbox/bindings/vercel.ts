@@ -66,6 +66,41 @@ const log = createLogger("execution.sandbox.vercel");
 const DEFAULT_SANDBOX_TIMEOUT_MS = 30 * 60 * 1_000;
 const VERCEL_SANDBOX_TAG_LIMIT = 5;
 const VERCEL_TOOL_SESSION_SNAPSHOT_EXPIRATION_MS = 24 * 60 * 60 * 1000;
+const boundedStream = (): {
+  readonly readable: ReadableStream<Uint8Array>;
+  readonly sink: { write(chunk: string): boolean };
+  close(): void;
+} => {
+  const encoder = new TextEncoder();
+  const pending: Uint8Array[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let closed = false;
+  const readable = new ReadableStream<Uint8Array>({
+    start(next) {
+      controller = next;
+      for (const chunk of pending.splice(0)) next.enqueue(chunk);
+    },
+  });
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      controller?.close();
+    },
+    readable,
+    sink: {
+      write(chunk: string) {
+        if (!closed) {
+          const bytes = encoder.encode(chunk);
+          if (controller === undefined) pending.push(bytes);
+          else controller.enqueue(bytes);
+        }
+        return true;
+      },
+    },
+  };
+};
+
 const REALPATH_ARGUMENT_BYTES = 64 * 1024;
 const EXCLUDED_IDENTITY_KEYS = new Set(["fetch", "projectId", "signal", "teamId", "token"]);
 const BASE_RUNTIME_PROTECTED_PATHS = [
@@ -536,6 +571,53 @@ function createVercelConnection(
         }),
     },
     async exec(options) {
+      if (options.mode === "bounded") {
+        return await withLease(options.signal, async (release) => {
+          const stdout = boundedStream();
+          const stderr = boundedStream();
+          let started: { kill?(): PromiseLike<void> } | undefined;
+          const finished = Promise.resolve(
+            sandbox.runCommand({
+              args: ["-lc", options.command],
+              cmd: "bash",
+              cwd: options.workingDirectory,
+              detached: false,
+              env: options.env,
+              onStart(command) {
+                started = command;
+              },
+              signal: options.signal,
+              stderr: stderr.sink,
+              stdout: stdout.sink,
+            }),
+          );
+          const settled = finished.then(
+            (command) => {
+              stdout.close();
+              stderr.close();
+              release();
+              return { exitCode: command.exitCode };
+            },
+            (error: unknown) => {
+              stdout.close();
+              stderr.close();
+              release();
+              throw error;
+            },
+          );
+          return {
+            kill: async () => {
+              await started?.kill?.();
+              stdout.close();
+              stderr.close();
+              release();
+            },
+            stderr: stderr.readable,
+            stdout: stdout.readable,
+            wait: () => settled,
+          };
+        });
+      }
       if (options.mode !== "stream") {
         const args =
           options.shell === "plain"

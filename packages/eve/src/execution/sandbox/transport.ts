@@ -15,7 +15,7 @@ export interface SandboxExecOptions {
   readonly signal?: AbortSignal;
   readonly stdin?: boolean;
   readonly shell?: "login" | "plain";
-  readonly mode?: "run" | "stream";
+  readonly mode?: "run" | "stream" | "bounded";
 }
 
 export interface SandboxStat {

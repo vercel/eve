@@ -2243,8 +2243,8 @@ describe("createVercelSandbox", () => {
       }),
     );
 
-    vi.mocked(sessionSandbox.runCommand).mockResolvedValueOnce(
-      createMockDetachedCommand([{ data: "bounded\n", stream: "stdout" }]) as never,
+    vi.mocked(sessionSandbox.runCommand).mockImplementationOnce(
+      createMockStreamingCommand({ logs: [{ data: "bounded\n", stream: "stdout" }] }) as never,
     );
     const bounded = await spawnBoundedCommand(handle.sandbox, {
       command: "echo bounded",
@@ -2256,7 +2256,7 @@ describe("createVercelSandbox", () => {
       expect.objectContaining({
         args: ["-lc", "echo bounded"],
         cmd: "bash",
-        detached: true,
+        detached: false,
         env: { DEPLOY_ENV: "staging" },
       }),
     );

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { runInternalCommand } from "#execution/sandbox/internal-shell.js";
 import { createConnectionSession } from "#execution/sandbox/session.js";
 import { bufferToStream, streamToBuffer } from "#execution/sandbox/stream-utils.js";
 import type { SandboxConnection } from "#sandbox/provider.js";
@@ -87,6 +88,25 @@ describe("createConnectionSession", () => {
       stdout: "hello",
     });
     await expect(session.ping()).resolves.toBe("pong");
+  });
+
+  it("bounds internal command output collection on the spawn fallback path and kills on overflow", async () => {
+    const { connection } = memoryConnection();
+    const kill = vi.fn(async () => {});
+    connection.spawn.mockResolvedValueOnce({
+      stderr: bufferToStream(new Uint8Array()),
+      stdout: bufferToStream(Buffer.alloc(5 * 1024 * 1024, 97)),
+      async wait() {
+        return { exitCode: 0 };
+      },
+      kill,
+    });
+    const session = createConnectionSession(connection);
+
+    await expect(runInternalCommand(session, { command: "yes" })).rejects.toThrow(
+      "exceeded the 4194304-byte limit",
+    );
+    expect(kill).toHaveBeenCalledOnce();
   });
 
   it("passes stdin to the connection and rejects a process without one", async () => {
