@@ -336,7 +336,7 @@ export default slackChannel({
 - If access depends on organization membership, resolve it from Slack's shared-channel and user data.
 - Keep authorization checks in sensitive tools too. The allowlist controls who starts a turn; tool checks control what that user may read or change.
 
-`defaultSlackAuth` and `ctx.defaultAuth` identify a person as `slack:<team>:<user>`. `<team>` is the app installation workspace when Slack reports one, otherwise the event's team. A Slack Connect user keeps one identity, and one connection sign-in, across messages and button clicks.
+`defaultSlackAuth` and `ctx.defaultAuth` identify a person as `slack:<team>:<user>`. `<team>` is the app installation workspace when Slack reports one, otherwise the event's team. A Slack Connect user keeps one identity, and one connection sign-in, across messages and button clicks. See [Identify Slack callers](#identify-slack-callers) for every field of that auth.
 
 `onAnswers` runs when someone clicks an approval or question control, before the session resumes:
 
@@ -348,6 +348,20 @@ export default slackChannel({
 While `onAnswers` or `approvalChannel` is set, only the Slack controls answer a pending request. A message typed in the thread or DM reaches the agent as a new message under the [turn policy](#control-overlapping-turns). With the default `"steer"` policy, it withdraws an open question.
 
 Post sensitive requests in conversations limited to the intended approvers. Re-check `ctx.session.auth.current` in a sensitive tool before it changes anything.
+
+#### Identify Slack callers
+
+`defaultSlackAuth` and `ctx.defaultAuth` return the same auth for a message and for a button click. Tools see it as `ctx.session.auth.current`, and approval policies see it as `request.principal` and `response.principal`:
+
+| Field           | Value                                                                                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `authenticator` | `"slack-webhook"`                                                                                                                               |
+| `issuer`        | `"slack:<team>"`, or `"slack"` when Slack reports no team                                                                                       |
+| `principalId`   | `"slack:<team>:<user>"`, or `"slack:<team>:bot:<user>"` for a bot                                                                               |
+| `principalType` | `"user"`, or `"service"` for a bot                                                                                                              |
+| `attributes`    | `user_id`, `channel_id`, and `author_type` (`"user"` or `"bot"`), plus `team_id`, `thread_ts`, `user_name`, `full_name`, and `email` when known |
+
+Match `principalId` against an allowlist to authorize specific people, and check `authenticator` and `principalType` to accept only people in Slack.
 
 #### Use Slack's action token
 

@@ -206,6 +206,12 @@ eve build [--profile <path>] [--skip-sandbox-prewarm]
 
 Compiles and bundles the agent, prepares sandbox artifacts, writes the host output, and prints its path. When discovery fails, it prints the full diagnostics report (severity, message, source path) and the diagnostics artifact path.
 
+`eve build` doesn't type-check TypeScript, so code with a type error can build and then fail at run time. Run `tsc` before you deploy. Projects created with `eve init` include it as the `typecheck` script:
+
+```bash
+npm run typecheck && eve build
+```
+
 Pass `--skip-sandbox-prewarm` when you only need compiled output, such as before a separate typecheck. Don't deploy that output, because it might not start its configured sandbox.
 
 Bundles preserve custom Node.js resolution conditions from `--conditions`, `-C`, or `NODE_OPTIONS`, so compilation and the bundle resolve each package to the same export. For example, `NODE_OPTIONS="--conditions=react-server" eve build` selects the `react-server` export of packages that publish one.
