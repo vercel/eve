@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import type { Plugin } from "rolldown";
 
@@ -121,18 +122,12 @@ async function doLoadAuthoredModuleNamespace(
   );
 }
 
-function createFileImportSpecifier(modulePath: string): string {
-  const normalizedPath = modulePath.replaceAll("\\", "/");
-
-  if (/^[A-Za-z]:\//.test(normalizedPath)) {
-    return `file:///${encodeURI(normalizedPath)}`;
+export function createFileImportSpecifier(modulePath: string): string {
+  if (isAbsolute(modulePath)) {
+    return pathToFileURL(modulePath).href;
   }
 
-  if (normalizedPath.startsWith("/")) {
-    return `file://${encodeURI(normalizedPath)}`;
-  }
-
-  return normalizedPath;
+  return modulePath;
 }
 
 export async function bundleAuthoredModuleCode(
