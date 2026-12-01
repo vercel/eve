@@ -759,10 +759,14 @@ function createVercelConnection(
       }
     },
   });
-  return withSandboxConnectionDisposal(connection, async () => {
-    disposed = true;
-    await close();
-  });
+  return withSandboxConnectionDisposal(
+    connection,
+    async () => {
+      disposed = true;
+      await close();
+    },
+    { reopen: () => createVercelConnection(sandbox) },
+  );
 }
 
 const REALPATH_ARGUMENT_BYTES = 64 * 1024;
