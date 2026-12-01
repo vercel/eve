@@ -4,6 +4,7 @@
   "HarnessContext",
   "HarnessDefinition",
   "HarnessOn",
+  "HarnessRequest",
   "HarnessTool",
   "HarnessTools",
   "defineHarness"
