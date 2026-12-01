@@ -11,7 +11,13 @@ import type { Interaction } from "#protocol/session-projection/reader.js";
 import type { Delivery } from "#shared/delivery.js";
 import { optionStyle } from "#channel/interaction-prompts.js";
 import { type ConversationState } from "#client/conversation-state.js";
-import { attachSessionStore, detachSessionStore, SessionStore } from "#client/session-store.js";
+import {
+  attachSessionStore,
+  createSessionHandleStore,
+  detachSessionStore,
+  SessionStore,
+} from "#client/session-store.js";
+import type { SessionHandle } from "#shared/session.js";
 import { isAbortError } from "#client/session-store-helpers.js";
 import { formatStrandedSessionNotice } from "./stranded-session.js";
 import { isTerminalToolCallPart } from "./terminal-tool-part.js";
@@ -26,10 +32,6 @@ import { renderApplicationInfo } from "#cli/commands/info.js";
 import type { EveCliSetupStepEvent, EveCliSetupTerminalEvent } from "#cli/telemetry/index.js";
 import type { OnboardingScreenEvent } from "./setup-commands.js";
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
-import {
-  createDevelopmentRuntimeArtifactRefresher,
-  type DevelopmentRuntimeArtifactRefresher,
-} from "#services/dev-client.js";
 import { inspectApplication } from "#services/inspect-application.js";
 import { toErrorMessage } from "#shared/errors.js";
 import {
@@ -105,9 +107,6 @@ import type { detectProjectIdentity } from "#setup/project-resolution.js";
 import { getVercelAuthStatus, type VercelAuthStatus } from "#setup/vercel-project.js";
 import type { DevDiagnostics } from "../diagnostics.js";
 import type { CommandLifecycle } from "../../shutdown.js";
-
-const idleRuntimeArtifactPollMs = 500;
-const idleChatGptAuthPollMs = 5_000;
 
 export type AgentTUISessionOptions = {
   title?: string;
@@ -242,7 +241,10 @@ type TuiStartup = {
 
 export type EveTUIRunnerOptions = TuiDisplayOptions & {
   probeMcpConnection?: McpConnectionProbe;
-  client: Client;
+  client?: Client;
+  session?: SessionHandle;
+  createSession?: () => Promise<SessionHandle>;
+  initialAgentInfo?: AgentInfoResult;
   renderer?: AgentTUIRenderer;
   screen?: TerminalOutput;
   userInput?: TerminalInput;
@@ -288,13 +290,13 @@ function hasOpenTurn(snapshot: SessionStore["snapshot"]): boolean {
 }
 
 export class EveTUIRunner {
-  readonly #client: Client;
+  readonly #client?: Client;
+  readonly #initialAgentInfo?: AgentInfoResult;
   readonly #store: SessionStore;
   readonly #renderer: AgentTUIRenderer;
   readonly #diagnostics?: DevDiagnostics;
   readonly #name: string;
   readonly #formatTransportError: (error: unknown) => string;
-  readonly #runtimeArtifacts?: DevelopmentRuntimeArtifactRefresher;
   readonly #serverUrl?: string;
   readonly #appRoot?: string;
   readonly #initialInput?: string;
@@ -341,13 +343,21 @@ export class EveTUIRunner {
 
   constructor(options: EveTUIRunnerOptions) {
     this.#client = options.client;
+    if (options.initialAgentInfo !== undefined) this.#initialAgentInfo = options.initialAgentInfo;
     if (options.lifecycle !== undefined) this.#lifecycle = options.lifecycle;
     if (options.diagnostics !== undefined) this.#diagnostics = options.diagnostics;
     this.#renderer = createRenderer(options);
-    this.#store = new SessionStore({
-      client: options.client,
-      followAgents: true,
-    });
+    this.#store =
+      options.session !== undefined || options.createSession !== undefined
+        ? createSessionHandleStore({
+            createSession: options.createSession,
+            followAgents: true,
+            session: options.session,
+          })
+        : new SessionStore({
+            client: options.client,
+            followAgents: true,
+          });
     this.#store.setCallbacks({
       onEvent: (event) => this.#recordDiagnostics(event),
       onSessionChange: (session) => {
@@ -385,7 +395,7 @@ export class EveTUIRunner {
       this.#promptCommandHandler = options.promptCommandHandler;
     }
     this.#availablePromptCommands = options.availablePromptCommands ?? PROMPT_COMMANDS;
-    if (options.remote !== undefined) {
+    if (options.remote !== undefined && this.#client !== undefined) {
       this.#remoteAuthFlow = options.remote.runAuthFlow;
       this.#remoteConnection = createRemoteConnectionController({
         client: this.#client,
@@ -401,18 +411,14 @@ export class EveTUIRunner {
     this.#inspectApplication = options.inspectApplication ?? inspectApplication;
     if (options.onBootProgress !== undefined) this.#onBootProgress = options.onBootProgress;
     if (options.serverUrl !== undefined) this.#serverUrl = options.serverUrl;
-    if (options.serverUrl !== undefined && options.remote === undefined) {
-      this.#runtimeArtifacts = createDevelopmentRuntimeArtifactRefresher({
-        serverUrl: options.serverUrl,
-      });
-    }
   }
 
   async #loadInitialAgentInfo(): Promise<void> {
     const serverUrl = this.#serverUrl;
     if (serverUrl === undefined) {
       this.#reportBeforeFirstPaint();
-      if (!this.#onboard) await this.#renderSetupIssues(undefined);
+      const headerInfo = this.#replaceAgentInfo(this.#initialAgentInfo);
+      if (!this.#onboard) await this.#renderSetupIssues(headerInfo);
       return;
     }
 
@@ -450,12 +456,11 @@ export class EveTUIRunner {
     const headerInfo =
       this.#appRoot === undefined ? info : normalizeLocalModelEndpoint(info, process.env);
     this.#agentInfo = headerInfo;
-    const serverUrl = this.#serverUrl;
-    if (serverUrl === undefined || this.#startupActive) return headerInfo;
+    if (this.#startupActive) return headerInfo;
 
     const header: AgentTUIAgentHeader = {
       name: this.#name,
-      serverUrl,
+      serverUrl: this.#serverUrl ?? "",
       localDevelopment: this.#appRoot !== undefined,
     };
     if (headerInfo !== undefined) header.info = headerInfo;
@@ -701,13 +706,6 @@ export class EveTUIRunner {
 
   async #prepareSend(input: SendTurnPayload): Promise<SendTurnPayload> {
     if (input.turnPolicy === "steer") return input;
-    if (this.#runtimeArtifacts !== undefined) {
-      await this.#runtimeArtifacts.refresh({
-        answers: input.answers,
-        message: typeof input.message === "string" ? input.message : undefined,
-        onRuntimeArtifactsChanged: () => this.#handleRuntimeArtifactsChanged(),
-      });
-    }
     if (input.message !== undefined) this.#renderer.flushDelayedDevBuildErrors?.();
     return input;
   }
@@ -884,7 +882,6 @@ export class EveTUIRunner {
     this.#handledHandoffs.clear();
     this.#callNames.clear();
     this.#recordedFailures = 0;
-    this.#runtimeArtifacts?.clear();
   }
 
   #cancelTurn(): void {
@@ -940,87 +937,11 @@ export class EveTUIRunner {
     const controller = new AbortController();
     this.#inputController = controller;
     try {
-      const input = await this.#withIdleRefresh(
-        this.#renderer.readInput({ ...options, signal: controller.signal }),
-      );
+      const input = await this.#renderer.readInput({ ...options, signal: controller.signal });
       if (input === undefined && !controller.signal.aborted) throw interruptedError();
       return input;
     } finally {
       if (this.#inputController === controller) this.#inputController = undefined;
-    }
-  }
-
-  async #withIdleRefresh<T>(prompt: Promise<T>): Promise<T> {
-    const runtimeArtifacts = this.#runtimeArtifacts;
-    if (runtimeArtifacts === undefined) {
-      return await prompt;
-    }
-
-    let stopped = false;
-    let refreshing = false;
-    let inFlightRefresh: Promise<void> | undefined;
-    let agentInfoRefreshPending = false;
-    let lastChatGptAuthRefresh = 0;
-    const refresh = async () => {
-      if (stopped || refreshing) {
-        return;
-      }
-
-      refreshing = true;
-      try {
-        await runtimeArtifacts.refreshIdle({
-          onRuntimeArtifactsChanged: () => this.#handleRuntimeArtifactsChanged(),
-        });
-        if (
-          this.#appRoot !== undefined &&
-          this.#agentInfo === undefined &&
-          !agentInfoRefreshPending
-        ) {
-          agentInfoRefreshPending = true;
-          void this.#refreshAgentInfo().finally(() => {
-            agentInfoRefreshPending = false;
-          });
-        }
-        const endpoint = this.#agentInfo?.agent.model.endpoint;
-        const shouldRefreshChatGptAuth =
-          endpoint?.kind === "chatgpt" &&
-          (endpoint.state === "signed-out" || endpoint.state === "reauth-required");
-        const now = Date.now();
-        if (shouldRefreshChatGptAuth && now - lastChatGptAuthRefresh >= idleChatGptAuthPollMs) {
-          lastChatGptAuthRefresh = now;
-          void this.#refreshAgentInfo();
-        }
-      } finally {
-        refreshing = false;
-      }
-    };
-
-    const startRefresh = () => {
-      if (stopped || refreshing) {
-        return;
-      }
-
-      const nextRefresh = refresh().finally(() => {
-        if (inFlightRefresh !== nextRefresh) {
-          return;
-        }
-        inFlightRefresh = undefined;
-      });
-      inFlightRefresh = nextRefresh;
-    };
-
-    startRefresh();
-    const timer = setInterval(() => {
-      startRefresh();
-    }, idleRuntimeArtifactPollMs);
-    timer.unref?.();
-
-    try {
-      return await prompt;
-    } finally {
-      stopped = true;
-      clearInterval(timer);
-      await inFlightRefresh;
     }
   }
 
@@ -1324,7 +1245,6 @@ export class EveTUIRunner {
     ++this.#agentInfoRevision;
     ++this.#setupAttentionRevision;
     await loadDevelopmentEnvironmentFiles(appRoot);
-    if (effect.reload) await this.#runtimeArtifacts?.refreshAfterSourceChange({});
     if (effect.model && this.#agentInfo) {
       this.#replaceAgentInfo({
         ...this.#agentInfo,
@@ -1357,10 +1277,6 @@ export class EveTUIRunner {
 
     const probe = await probeAgentInfo({ client });
     return probe.kind === "ready" ? probe.info : undefined;
-  }
-
-  #handleRuntimeArtifactsChanged(): void {
-    void this.#refreshAgentInfo(true);
   }
 
   #recordAgentToolFailures(conversation: ConversationState): void {

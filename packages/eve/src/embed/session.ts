@@ -1,0 +1,101 @@
+import { randomUUID } from "node:crypto";
+
+import { createChannelAddress } from "#channel/channel-address.js";
+import type { SessionAuthContext } from "#channel/types.js";
+import { createInProcessRuntime } from "#execution/in-process/runtime.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import {
+  emptySessionView,
+  foldEvents,
+  openInteractions,
+} from "#protocol/session-projection/public-view.js";
+import type { Interaction } from "#protocol/session-projection/reader.js";
+import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { parseAnswers } from "#shared/input.js";
+import type { ChildSessionReader, SessionHandle, SessionStreamOptions } from "#shared/session.js";
+
+export interface EmbeddedSessionOptions {
+  readonly identity?: SessionAuthContext | null;
+}
+
+export interface EmbeddedSession extends SessionHandle {
+  pending(): Promise<readonly Interaction[]>;
+  close(): Promise<void>;
+}
+
+const CHANNEL_NAME = "embedded";
+
+export async function createSession(
+  agent: SessionAgent,
+  options: EmbeddedSessionOptions = {},
+): Promise<EmbeddedSession> {
+  const auth = options.identity ?? null;
+  const release = holdSessionAgent(agent);
+  const runtime = createInProcessRuntime({ agent });
+  try {
+    const address = createChannelAddress({
+      adapter: { kind: "http" },
+      channelName: CHANNEL_NAME,
+      continuationToken: `embedded-${randomUUID()}`,
+      runtime,
+    });
+    const { session } = await address.create({ auth });
+    const { id } = session;
+    const childReader = (
+      target: { readonly data: { readonly sessionId: string } } | string,
+    ): ChildSessionReader => {
+      const childId = typeof target === "string" ? target : target.data.sessionId;
+      return {
+        id: childId,
+        agent: childReader,
+        async *stream(streamOptions: SessionStreamOptions = {}): AsyncIterable<SessionStreamEvent> {
+          const readable = await runtime.getEventStream(childId, {
+            follow: streamOptions.follow,
+            signal: streamOptions.signal,
+            startIndex: streamOptions.startIndex,
+          });
+          const reader = readable.getReader();
+          try {
+            for (let next = await reader.read(); !next.done; next = await reader.read()) {
+              yield next.value;
+            }
+          } finally {
+            reader.releaseLock();
+          }
+        },
+      };
+    };
+    return {
+      id,
+      agent: childReader,
+      send: async (message, sendOptions = {}) =>
+        await session.send(message, { ...sendOptions, auth }),
+      respond: async (answers, respondOptions = {}) =>
+        await session.respond(parseAnswers(answers), { ...respondOptions, auth }),
+      cancel: async () => await session.cancel({ auth }),
+      clear: async () => await session.clear({ auth }),
+      compact: async () => await session.compact({ auth }),
+      end: async () => await session.end({ auth }),
+      stream: (streamOptions) => session.stream(streamOptions),
+      async pending() {
+        const reader = (await runtime.getEventStream(id, { follow: false })).getReader();
+        const events: SessionStreamEvent[] = [];
+        for (let next = await reader.read(); !next.done; next = await reader.read())
+          events.push(next.value);
+        return openInteractions(foldEvents(emptySessionView(), events));
+      },
+      async close() {
+        try {
+          await (await session.end({ auth })).result().catch(() => {});
+          await runtime.dispose();
+        } finally {
+          release();
+        }
+      },
+    };
+  } catch (error) {
+    await runtime.dispose().catch(() => {});
+    release();
+    throw error;
+  }
+}

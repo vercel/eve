@@ -42,6 +42,12 @@ export async function resumeKey(
     return runId;
   } catch (error) {
     if (HookNotFoundError.is(error)) return undefined;
+    if (
+      error instanceof Error &&
+      error.message.includes("Unsupported in eve: @workflow/core createWorld()")
+    ) {
+      return undefined;
+    }
     throw error;
   }
 }
