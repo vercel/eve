@@ -27,9 +27,13 @@ function scaffolds(root = "."): string[] {
     const agents = join(dir, "AGENTS.md");
     const pkg = join(dir, "package.json");
     if (existsSync(agents) && existsSync(pkg)) {
-      const scripts = (
-        JSON.parse(readFileSync(pkg, "utf8")) as { scripts?: Record<string, string> }
-      ).scripts;
+      let scripts: Record<string, string> | undefined;
+      try {
+        scripts = (JSON.parse(readFileSync(pkg, "utf8")) as { scripts?: Record<string, string> })
+          .scripts;
+      } catch {
+        // Ignore a malformed package.json (e.g. mid-edit at the cutoff).
+      }
       if (readFileSync(agents, "utf8").includes(SCAFFOLD_MARKER) && scripts?.build === "eve build")
         found.push(dir);
     }
@@ -46,9 +50,10 @@ function scaffolds(root = "."): string[] {
 
 test("starts the project from eve init", () => {
   const invoked = initInvocations();
+  if (invoked.length > 0) return;
   const projects = scaffolds();
   expect(
-    invoked.length > 0 || projects.length > 0,
+    projects.length > 0,
     `No eve init within the time limit (wrapper calls: ${JSON.stringify(invoked)}, scaffolds: ${JSON.stringify(projects)}).`,
   ).toBe(true);
 });
