@@ -1,3 +1,5 @@
+import type { Readable, Writable } from "node:stream";
+
 import { isCancel, Prompt, settings, type State, TextPrompt } from "#compiled/@clack/core/index.js";
 import {
   cornerFor,
@@ -177,9 +179,9 @@ export interface Prompter {
 
 const DEFAULT_INTRO_SUBTITLE = "Production-grade agent framework.";
 
-function guardCancel<T>(value: T | symbol): T {
+function guardCancel<T>(value: T | symbol, output?: Writable): T {
   if (isCancel(value)) {
-    process.stdout.write(formatPromptCancellation("Setup cancelled.", pc));
+    (output ?? process.stdout).write(formatPromptCancellation("Setup cancelled.", pc));
     throw new WizardCancelledError();
   }
   return value as T;
@@ -233,6 +235,20 @@ function header(state: State, message: string, resolvedCount: number): string {
 
 const REDACTED_DISPLAY = "••••••••";
 
+export interface PrompterStreams {
+  input?: unknown;
+  output?: unknown;
+  escapeCancels?: boolean;
+}
+
+function asReadable(value: unknown): Readable | undefined {
+  return value as Readable | undefined;
+}
+
+function asWritable(value: unknown): Writable | undefined {
+  return value as Writable | undefined;
+}
+
 function textPrompt(
   resolvedCount: number,
   opts: {
@@ -241,6 +257,8 @@ function textPrompt(
     defaultValue?: string;
     mask?: boolean;
     validate?: (value: string) => string | undefined;
+    input?: Readable;
+    output?: Writable;
   },
 ): Promise<string | symbol | undefined> {
   let quitGuard: QuitGuard | undefined;
@@ -249,6 +267,8 @@ function textPrompt(
     placeholder: opts.placeholder,
     defaultValue: opts.defaultValue,
     initialValue: opts.defaultValue,
+    input: opts.input,
+    output: opts.output,
     render() {
       const head = header(this.state, opts.message, resolvedCount);
       const placeholderRendered = opts.placeholder
@@ -292,10 +312,14 @@ function cornerNote(note: string | undefined): string {
   return note ? `  ${note}` : "";
 }
 
-export function createPrompter(): Prompter {
+export function createPrompter(streams: PrompterStreams = {}): Prompter {
+  const input = asReadable(streams.input);
+  const output = asWritable(streams.output);
+  const outputStream = output ?? process.stdout;
   disableEscapeCancel();
+  if (streams.escapeCancels === true) settings.aliases.set("escape", "cancel");
   let resolvedCount = 0;
-  const log = createRailLog({ colors: pc, output: process.stdout });
+  const log = createRailLog({ colors: pc, output: outputStream });
 
   function printNotices(notices: readonly SelectNotice[] | undefined): void {
     for (const notice of notices ?? []) {
@@ -310,7 +334,10 @@ export function createPrompter(): Prompter {
     async text(opts) {
       log.settle();
       printNotices(opts.notices);
-      const result = guardCancel(await textPrompt(resolvedCount, opts));
+      const result = guardCancel(
+        await textPrompt(resolvedCount, { ...opts, input, output }),
+        output,
+      );
       resolvedCount += 1;
       return result ?? "";
     },
@@ -322,7 +349,10 @@ export function createPrompter(): Prompter {
           message: opts.message,
           mask: true,
           validate: opts.validate,
+          input,
+          output,
         }),
+        output,
       );
       resolvedCount += 1;
       return result ?? "";
@@ -341,6 +371,8 @@ export function createPrompter(): Prompter {
       }
       const result = guardCancel(
         await runSelectComponent<T>({
+          input,
+          output,
           message: opts.message,
           helpText: opts.helpText,
           options: opts.options,

@@ -1,19 +1,9 @@
 import type { Theme } from "./theme.js";
 import { sliceVisible, visibleLength } from "#cli/ui/terminal-text.js";
-import { renderFlowPanel, type FlowPanelState } from "./setup-panel.js";
 
 interface FlowDrawer {
   readonly rows: string[];
   readonly controls: string[];
-}
-
-export function renderFlowDrawer(state: FlowPanelState, theme: Theme, width: number): FlowDrawer {
-  const body = renderFlowPanel({ ...state, title: "" }, theme, width);
-  const footerStart = state.content.kind === "question" ? body.lastIndexOf("") : -1;
-  const controls =
-    footerStart === -1 ? [] : body.slice(footerStart + 1).map((row) => row.trimStart());
-  const drawerBody = footerStart === -1 ? body : body.slice(0, footerStart);
-  return { rows: frameDrawer(drawerBody, theme, width), controls };
 }
 
 export function renderTransientDrawer(

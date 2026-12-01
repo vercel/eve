@@ -249,17 +249,9 @@ describe("runInitCommand", () => {
       vi.spyOn(client, "info").mockResolvedValue(info);
       const server = new FakeEveServer(reply("Hello Alice, your agent is ready."));
       vi.stubGlobal("fetch", server.fetch);
-      const handle = vi.fn(async () => {
-        if (!connected) {
-          const provider = await renderer.setupFlow.readSelect({
-            kind: "single",
-            message: "Connect a model",
-            options: [{ label: "Test connection", value: "test" }],
-          });
-          expect(provider).toEqual(["test"]);
-        }
-        return { message: connected ? "Using existing connection." : "Model connected." };
-      });
+      const handle = vi.fn(async () => ({
+        message: connected ? "Using existing connection." : "Model connected.",
+      }));
       const readInput = vi.spyOn(renderer, "readInput");
       deps.spawnPackageManager.mockImplementation(async (_manager, projectPath, args) => {
         expect(args).toContain("--onboard");
@@ -286,9 +278,7 @@ describe("runInitCommand", () => {
       void run.catch(() => {});
       try {
         if (!connected) {
-          await screen.waitForText("Connect a model");
           expect(screen.snapshot()).not.toContain("Starting your agent");
-          input.enter();
         }
         await vi.waitFor(() => expect(readInput).toHaveBeenCalled());
         expect(screen.snapshot()).not.toContain("/login");

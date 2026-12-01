@@ -134,8 +134,20 @@ function assertSmoothJourney(frames: readonly string[], workRoot: string): void 
   const headerRow = (frame: string) =>
     frame.split("\n").findIndex((line) => STARTUP_HEADER.test(line));
   let lastStatus = -1;
+  const isSetupChrome = (frame: string) =>
+    frame.trim() === "" ||
+    /type to filter|Enter to submit|Anthropic API Key|Vercel Account|Vercel AI Gateway API Key|Setup cancelled|Press Esc again|^[△▲]/mu.test(
+      frame,
+    );
+  let inSetup = false;
   for (let index = firstScreen; index < frames.length; index += 1) {
     const frame = frames[index]!;
+    if (isSetupChrome(frame)) {
+      inSetup = true;
+      continue;
+    }
+    if (inSetup && /❯/u.test(frame)) inSetup = false;
+    if (inSetup) continue;
     const visible = frame.split("\n").slice(-ROWS);
     check(
       headerRow(frame) === headerRow(frames[firstScreen]!),

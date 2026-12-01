@@ -1,9 +1,8 @@
-import { WizardCancelledError } from "#setup/step.js";
+import { createPrompter } from "#setup/prompter.js";
 
 import type { RemoteAuthFlow } from "./remote-auth.js";
 import type { RemoteAuthCompletion, RemoteConnectionController } from "./remote-connection.js";
 import type { SetupFlowRenderer } from "./setup-flow.js";
-import { createTuiPrompter } from "./tui-prompter.js";
 
 export async function prepareRemoteTuiAccess(input: {
   connection: RemoteConnectionController;
@@ -21,33 +20,23 @@ export async function prepareRemoteTuiAccess(input: {
     return;
   }
 
-  const controller = new AbortController();
-  const signal = input.signal
-    ? AbortSignal.any([input.signal, controller.signal])
-    : controller.signal;
   renderer.begin("Deployment access");
-  const interrupt = renderer.waitForInterrupt();
   try {
-    const execution = connection.authenticate(async (signal) => {
-      const runAuthFlow = input.runAuthFlow ?? (await import("./remote-auth.js")).runRemoteAuthFlow;
-      if (signal.aborted) return { kind: "cancelled", completedMutations: [] };
-      return runAuthFlow({
-        workspaceRoot: target.workspaceRoot,
-        serverUrl: target.serverUrl,
-        configureTrustedSources: true,
-        prompter: createTuiPrompter(renderer),
-        signal,
-      });
-    }, signal);
-    const outcome = await Promise.race([
-      execution.then((result) => ({ kind: "settled" as const, result })),
-      interrupt.promise.then(() => ({ kind: "interrupted" as const })),
-    ]);
-    if (outcome.kind === "settled") return outcome.result;
-    controller.abort(new WizardCancelledError());
-    return await execution;
+    return await renderer.withInheritedStdio(async () =>
+      connection.authenticate(async (signal) => {
+        const runAuthFlow =
+          input.runAuthFlow ?? (await import("./remote-auth.js")).runRemoteAuthFlow;
+        if (signal.aborted) return { kind: "cancelled", completedMutations: [] };
+        return runAuthFlow({
+          workspaceRoot: target.workspaceRoot,
+          serverUrl: target.serverUrl,
+          configureTrustedSources: true,
+          prompter: createPrompter({ ...renderer.prompterStreams(), escapeCancels: true }),
+          signal,
+        });
+      }, input.signal),
+    );
   } finally {
-    interrupt.dispose();
     renderer.setStatus(undefined);
     renderer.end({ preserveDiagnostics: false });
   }

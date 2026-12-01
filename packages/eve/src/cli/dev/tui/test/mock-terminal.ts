@@ -26,6 +26,10 @@ export class MockUserInput extends EventEmitter implements TerminalInput {
     return this;
   }
 
+  unpipe() {
+    return this;
+  }
+
   type(text: string) {
     this.emit("data", Buffer.from(text));
   }

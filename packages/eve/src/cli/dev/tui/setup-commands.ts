@@ -10,25 +10,22 @@ import {
 } from "#setup/flows/install-vercel-cli.js";
 
 import { RegistryFlowFailedError, runRegistryFlow } from "#setup/flows/registry.js";
-import type { Prompter } from "#setup/prompter.js";
+import { createPrompter as createSharedPrompter, type Prompter } from "#setup/prompter.js";
 import { WizardCancelledError } from "#setup/step.js";
 
 import type { RegistrySessionResult } from "#setup/flows/registry-session.js";
 
 import { registryCommandOutcome, registryItemProgress } from "./registry-result-message.js";
 import type { PromptCommandOutcome } from "./runner.js";
-import { createTuiPrompter, type TuiPrompterRenderer } from "./tui-prompter.js";
 import type { PromptCommandExtensionName } from "./prompt-commands.js";
 import type { SetupFlowRenderer } from "./setup-flow.js";
 import type { VercelStatusEffect } from "./vercel-status.js";
 
 export type TuiSetupCommand = Exclude<PromptCommandExtensionName, "model">;
 
-export type TuiSetupCommandRenderer = TuiPrompterRenderer &
-  Pick<SetupFlowRenderer, "readProviderPicker" | "setNavigation" | "waitForInterrupt">;
+export type TuiSetupCommandRenderer = SetupFlowRenderer;
 
-type MuteableSetupRenderer = TuiPrompterRenderer &
-  Pick<SetupFlowRenderer, "readProviderPicker" | "setNavigation">;
+type MuteableSetupRenderer = SetupFlowRenderer;
 
 export type OnboardingScreenEvent = {
   screen:
@@ -53,7 +50,7 @@ export interface TuiSetupCommandInput {
   chatGptAccountLabel?: string;
   withExclusiveTerminal?<T>(task: () => Promise<T>): Promise<T>;
   signal?: AbortSignal;
-  createPrompter?: (renderer: TuiPrompterRenderer) => Prompter;
+  createPrompter?: (renderer: SetupFlowRenderer) => Prompter;
   flows?: Partial<TuiSetupFlows>;
 }
 
@@ -81,22 +78,8 @@ function muteableRenderer(
   warnings: string[],
 ): MuteableSetupRenderer {
   return {
-    readSelect: (options) =>
-      isMuted() ? Promise.resolve(undefined) : renderer.readSelect(options),
-    readEditableSelect: (options) =>
-      isMuted() ? Promise.resolve(undefined) : renderer.readEditableSelect(options),
-    readProviderPicker: (options) =>
-      isMuted() ? Promise.resolve(undefined) : renderer.readProviderPicker(options),
-    readText: (options) => (isMuted() ? Promise.resolve(undefined) : renderer.readText(options)),
-    readAcknowledge: (options) =>
-      isMuted() ? Promise.resolve() : renderer.readAcknowledge(options),
-    readChoice: (options) =>
-      isMuted()
-        ? { choice: Promise.resolve(undefined), close: () => {} }
-        : renderer.readChoice(options),
-    setNavigation: (navigation) => {
-      if (!isMuted()) renderer.setNavigation?.(navigation);
-    },
+    begin: (title) => renderer.begin(title),
+    end: (options) => renderer.end(options),
     setStatus: (text) => {
       if (!isMuted()) renderer.setStatus(text);
     },
@@ -112,6 +95,7 @@ function muteableRenderer(
     renderOutput: (text) => {
       if (!isMuted()) renderer.renderOutput(text);
     },
+    prompterStreams: () => renderer.prompterStreams(),
     withInheritedStdio: (task) => renderer.withInheritedStdio(task),
     withExclusiveTerminal: (task) => withSuspendedRuntime?.(task) ?? task(),
   };
@@ -124,7 +108,6 @@ function cancelledSetupResult(): TuiSetupCommandResult {
 export async function runTuiSetupCommand(
   input: TuiSetupCommandInput,
 ): Promise<TuiSetupCommandResult> {
-  const { command } = input;
   let interrupted = false;
   const controller = new AbortController();
   const warnings: string[] = [];
@@ -134,7 +117,10 @@ export async function runTuiSetupCommand(
     input.withExclusiveTerminal,
     warnings,
   );
-  const prompter = (input.createPrompter ?? createTuiPrompter)(renderer);
+  const prompter = (
+    input.createPrompter ??
+    ((target) => createSharedPrompter({ ...target.prompterStreams(), escapeCancels: true }))
+  )(renderer);
   const stopFromOutside = () => {
     interrupted = true;
     controller.abort(new WizardCancelledError());
@@ -142,58 +128,13 @@ export async function runTuiSetupCommand(
   if (input.signal?.aborted === true) stopFromOutside();
   input.signal?.addEventListener("abort", stopFromOutside, { once: true });
 
-  let cancelActiveRegistryItem: (() => void) | undefined;
-  const runRegistryItem = async <T>(task: (signal?: AbortSignal) => Promise<T>): Promise<T> => {
-    const itemController = new AbortController();
-    cancelActiveRegistryItem = () => itemController.abort(new WizardCancelledError());
-    try {
-      return await task(AbortSignal.any([controller.signal, itemController.signal]));
-    } finally {
-      cancelActiveRegistryItem = undefined;
-    }
-  };
-  let interrupt = input.renderer.waitForInterrupt();
-  const execution = executeSetupCommand(
-    input,
-    prompter,
-    renderer,
-    controller.signal,
-    runRegistryItem,
-    warnings,
-  );
-  const outcomePromise = execution.then((value) => ({ kind: "outcome" as const, value }));
+  const runRegistryItem = async <T>(task: (signal?: AbortSignal) => Promise<T>): Promise<T> =>
+    await task(controller.signal);
   try {
-    while (true) {
-      let rearm = false;
-      try {
-        const settled = await Promise.race([
-          outcomePromise,
-          interrupt.promise.then((interrupt) => ({ kind: "interrupt" as const, interrupt })),
-        ]);
-        if (settled.kind === "outcome") return withCommandSummary(input, settled.value);
-        if (
-          command === "add" &&
-          settled.interrupt === "escape" &&
-          cancelActiveRegistryItem !== undefined
-        ) {
-          cancelActiveRegistryItem();
-          rearm = true;
-        } else {
-          interrupted = true;
-          controller.abort(new WizardCancelledError());
-          const outcome = await execution;
-          return withCommandSummary(
-            input,
-            outcome.partial === true
-              ? outcome
-              : { ...outcome, ...cancelledSetupResult(), failed: undefined, summary: undefined },
-          );
-        }
-      } finally {
-        interrupt.dispose();
-      }
-      if (rearm) interrupt = input.renderer.waitForInterrupt();
-    }
+    const outcome = await renderer.withInheritedStdio(() =>
+      executeSetupCommand(input, prompter, renderer, controller.signal, runRegistryItem, warnings),
+    );
+    return withCommandSummary(input, outcome);
   } finally {
     input.signal?.removeEventListener("abort", stopFromOutside);
     input.renderer.setStatus(undefined);

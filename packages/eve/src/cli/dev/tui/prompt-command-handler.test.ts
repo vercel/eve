@@ -47,20 +47,12 @@ function setupFlowRenderer() {
   return {
     begin: vi.fn(),
     end: vi.fn(),
-    readSelect: vi.fn(async () => undefined),
-    readEditableSelect: vi.fn(async () => undefined),
-    readProviderPicker: vi.fn(async () => undefined),
-    readText: vi.fn(async () => undefined),
-    readAcknowledge: vi.fn(async () => {}),
-    readChoice: vi.fn(() => ({ choice: Promise.resolve(undefined), close: vi.fn() })),
     setStatus: vi.fn(),
     renderLine: vi.fn(),
     renderOutput: vi.fn(),
-    withInheritedStdio: (task) => task(),
-    waitForInterrupt: () => ({
-      promise: new Promise<"escape" | "ctrl-c">(() => {}),
-      dispose: vi.fn(),
-    }),
+    prompterStreams: () => ({ input: undefined, output: undefined }),
+    withInheritedStdio: <T>(task: () => Promise<T>) => task(),
+    withExclusiveTerminal: <T>(task: () => Promise<T>) => task(),
   } satisfies SetupFlowRenderer;
 }
 

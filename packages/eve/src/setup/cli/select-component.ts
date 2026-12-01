@@ -1,3 +1,5 @@
+import type { Readable, Writable } from "node:stream";
+
 import { isCancel, Prompt, type State } from "#compiled/@clack/core/index.js";
 import pc from "#compiled/picocolors/index.js";
 
@@ -48,9 +50,19 @@ export class SelectComponent extends Prompt<string | string[]> {
     searchAction?: SearchActionOption;
     required: boolean;
     initial: SelectState;
+    input?: Readable;
+    output?: Writable;
     render: (this: Omit<SelectComponent, "prompt">) => string | undefined;
   }) {
-    super({ render: input.render, validate: () => this.submitError() }, false);
+    super(
+      {
+        render: input.render,
+        validate: () => this.submitError(),
+        input: input.input,
+        output: input.output,
+      },
+      false,
+    );
     this.options = input.options;
     this.multiple = input.multiple;
     this.search = input.search;
@@ -233,6 +245,8 @@ export async function runSelectComponent<T extends PromptValue>(input: {
   initialValues?: readonly T[];
   leadingRail: "white" | "green";
   attachGuard?: (prompt: SelectComponent) => SelectGuard;
+  input?: Readable;
+  output?: Writable;
 }): Promise<T | T[] | symbol> {
   const codec = createSelectOptionCodec(input.options);
 
@@ -254,6 +268,8 @@ export async function runSelectComponent<T extends PromptValue>(input: {
       input.searchAction === undefined ? undefined : { label: input.searchAction.label },
     required: input.required,
     initial,
+    input: input.input,
+    output: input.output,
     render() {
       if (!promptRef) return "";
       return renderSelectComponent(

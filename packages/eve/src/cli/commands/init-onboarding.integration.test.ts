@@ -37,18 +37,17 @@ vi.mock("#cli/dev/tui/startup-onboarding.js", () => ({
     options.onOnboardingStep?.({ flow: "onboarding", step: "model_provider" });
     const flow = options.startup.renderer.setupFlow;
     flow.begin("");
-    try {
-      const answer = await flow
-        .readSelect({
-          kind: "single",
-          message: "Connect a model",
-          options: [{ label: "Alice's gateway", value: "gateway" }],
-        })
-        .catch(() => undefined);
-      return { outcome: answer === undefined ? { cancelled: true } : { message: "" } };
-    } finally {
+    flow.renderLine("Connect a model", "info");
+    const answer = await options.startup.renderer
+      .readInput?.({ signal: options.signal })
+      .catch(() => undefined);
+    if (answer?.type !== "submit") {
       flow.end({ preserveDiagnostics: false });
+      return { outcome: { cancelled: true } };
     }
+    options.startup.renderer.resumeStartupInput?.();
+    flow.end({ preserveDiagnostics: false });
+    return { outcome: { message: "" } };
   },
 }));
 
@@ -93,6 +92,7 @@ describe("startInitOnboarding", () => {
     await screen.waitForText("Connect a model");
 
     input.ctrlC();
+    input.ctrlC();
 
     await expect(onboarding.finished).resolves.toEqual({ cancelled: true });
     expect(onboarding.interrupted.aborted).toBe(true);
@@ -105,6 +105,7 @@ describe("startInitOnboarding", () => {
     const onboarding = await startInitOnboarding({ projectPath, telemetry: events });
     await screen.waitForText("Connect a model");
 
+    input.type("connected");
     input.enter();
     await expect(onboarding.finished).resolves.toEqual({ cancelled: false });
     input.type("Help Alice");
@@ -137,6 +138,7 @@ describe("startInitOnboarding", () => {
       preamble: ["○ Creating an eve agent in /tmp/alice", ""],
     });
     await screen.waitForText("Connect a model");
+    input.type("connected");
     input.enter();
     await onboarding.finished;
     onboarding.setInstalling(false);

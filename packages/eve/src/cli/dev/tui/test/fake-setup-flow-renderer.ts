@@ -3,24 +3,16 @@ import type { SetupFlowRenderer } from "../setup-flow.js";
 export function createFakeSetupFlowRenderer(
   overrides: Partial<SetupFlowRenderer> = {},
 ): SetupFlowRenderer {
-  const { readProviderPicker = async () => undefined, ...rest } = overrides;
   return {
     begin: () => {},
     end: () => {},
-    readSelect: async () => undefined,
-    readEditableSelect: async () => undefined,
-    readProviderPicker,
-    readText: async () => undefined,
-    readAcknowledge: async () => {},
-    readChoice: () => ({ choice: Promise.resolve(undefined), close: () => {} }),
     setStatus: () => {},
     renderLine: () => {},
+    replaceContent: () => {},
     renderOutput: () => {},
+    prompterStreams: () => ({ input: undefined, output: undefined }),
     withInheritedStdio: (task) => task(),
-    waitForInterrupt: () => ({
-      promise: new Promise<"escape" | "ctrl-c">(() => {}),
-      dispose: () => {},
-    }),
-    ...rest,
+    withExclusiveTerminal: (task) => task(),
+    ...overrides,
   };
 }
