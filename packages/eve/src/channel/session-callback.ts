@@ -1,5 +1,4 @@
 import { z } from "#compiled/zod/index.js";
-
 import type { SessionCallback } from "#channel/types.js";
 import { createEveCallbackRoutePath } from "#protocol/routes.js";
 import { normalizePublicEveRoutePath } from "#shared/eve-route-path.js";
@@ -7,15 +6,8 @@ import { isLocalDevelopmentServer } from "#internal/application/dev-environment.
 import { isBlockedDestinationHost } from "#shared/network-address.js";
 
 type SessionCallbackParseResult =
-  | {
-      readonly callback: SessionCallback;
-      readonly ok: true;
-    }
-  | {
-      readonly cause: unknown;
-      readonly message: string;
-      readonly ok: false;
-    };
+  | { readonly callback: SessionCallback; readonly ok: true }
+  | { readonly cause: unknown; readonly message: string; readonly ok: false };
 
 const sessionCallbackSchema = z
   .object({
@@ -26,53 +18,36 @@ const sessionCallbackSchema = z
   })
   .strict()
   .superRefine((callback, ctx) => {
+    const issue = (message: string) => ctx.addIssue({ code: "custom", message, path: ["url"] });
     let url: URL;
     try {
       url = new URL(callback.url);
     } catch {
-      ctx.addIssue({
-        code: "custom",
-        message: "Callback url must be absolute.",
-        path: ["url"],
-      });
+      issue("Callback url must be absolute.");
       return;
     }
-
     if (readCallbackUrlToken(url) !== callback.token) {
-      ctx.addIssue({
-        code: "custom",
-        message: "Callback url token must match callback token.",
-        path: ["url"],
-      });
+      issue("Callback url token must match callback token.");
     }
-
     if (url.protocol !== "http:" && url.protocol !== "https:") {
-      ctx.addIssue({
-        code: "custom",
-        message: "Callback url must use http or https.",
-        path: ["url"],
-      });
+      issue("Callback url must use http or https.");
     }
-
     if (isBlockedDestinationHost(url.hostname, { allowLoopback: isLocalDevelopmentServer() })) {
-      ctx.addIssue({
-        code: "custom",
-        message:
-          "Callback url host must not be a loopback, private, link-local, or reserved address. Loopback is allowed only on local development servers.",
-        path: ["url"],
-      });
+      issue(
+        "Callback url host must not be a loopback, private, link-local, or reserved address. Loopback is allowed only on local development servers.",
+      );
     }
   });
 
 export function parseSessionCallback(value: unknown): SessionCallbackParseResult {
   const parsed = sessionCallbackSchema.safeParse(value);
-  if (parsed.success) {
-    return { callback: parsed.data, ok: true };
-  }
-
+  if (parsed.success) return { callback: parsed.data, ok: true };
+  const messages = parsed.error.issues.map(
+    (i) => `${i.path.length === 0 ? "callback" : `callback.${i.path.join(".")}`}: ${i.message}`,
+  );
   return {
     cause: parsed.error,
-    message: formatSessionCallbackParseError(parsed.error),
+    message: `Invalid callback metadata: ${messages.join("; ")}`,
     ok: false,
   };
 }
@@ -80,27 +55,13 @@ export function parseSessionCallback(value: unknown): SessionCallbackParseResult
 function readCallbackUrlToken(url: URL): string | null {
   const tokenPrefix = createEveCallbackRoutePath("");
   const pathname = normalizePublicEveRoutePath(url.pathname);
-  const prefixIndex = pathname.lastIndexOf(tokenPrefix);
-  if (prefixIndex === -1) {
-    return null;
-  }
-
-  const encodedToken = pathname.slice(prefixIndex + tokenPrefix.length);
-  if (encodedToken.length === 0 || encodedToken.includes("/")) {
-    return null;
-  }
-
+  const idx = pathname.lastIndexOf(tokenPrefix);
+  if (idx === -1) return null;
+  const encoded = pathname.slice(idx + tokenPrefix.length);
+  if (!encoded || encoded.includes("/")) return null;
   try {
-    return decodeURIComponent(encodedToken);
+    return decodeURIComponent(encoded);
   } catch {
     return null;
   }
-}
-
-function formatSessionCallbackParseError(error: z.ZodError): string {
-  const messages = error.issues.map((issue) => {
-    const path = issue.path.length === 0 ? "callback" : `callback.${issue.path.join(".")}`;
-    return `${path}: ${issue.message}`;
-  });
-  return `Invalid callback metadata: ${messages.join("; ")}`;
 }

@@ -7,7 +7,6 @@ export {
   type GitHubPostedComment,
   type GitHubReactionContent,
 } from "#public/channels/github/api.js";
-export { type GitHubHandle, type GitHubThread } from "#public/channels/github/binding.js";
 export {
   type GitHubAppId,
   type GitHubBotName,
@@ -16,8 +15,24 @@ export {
   type GitHubPrivateKey,
   type GitHubWebhookSecret,
 } from "#public/channels/github/auth.js";
-export { defaultGitHubAuth } from "#public/channels/github/defaults.js";
 export {
+  defaultGitHubAuth,
+  githubChannel,
+  type GitHubChannel,
+  type GitHubChannelConfig,
+  type GitHubChannelContext,
+  type GitHubChannelEvents,
+  type GitHubChannelState,
+  type GitHubEventContext,
+  type GitHubHandle,
+  type GitHubInboundContext,
+  type GitHubInboundResult,
+  type GitHubProgressConfig,
+  type GitHubReceiveTarget,
+  type GitHubThread,
+} from "#public/channels/github/githubChannel.js";
+export {
+  githubContinuationToken,
   type GitHubAppRef,
   type GitHubCheckRunEvent,
   type GitHubCheckSuiteEvent,
@@ -35,20 +50,5 @@ export {
   type GitHubUser,
   type GitHubWorkflowRunEvent,
 } from "#public/channels/github/inbound.js";
-export {
-  githubChannel,
-  type GitHubChannel,
-  type GitHubChannelConfig,
-  type GitHubChannelContext,
-  type GitHubChannelEvents,
-  type GitHubEventContext,
-  type GitHubInboundContext,
-  type GitHubInboundResult,
-  type GitHubProgressConfig,
-  type GitHubReceiveTarget,
-} from "#public/channels/github/githubChannel.js";
 export { type GitHubPullRequestContextConfig } from "#public/channels/github/pr-context.js";
-export { type GitHubChannelState } from "#public/channels/github/state.js";
 export { type GitHubWebhookVerifier } from "#public/channels/github/verify.js";
-
-export { githubContinuationToken } from "#public/channels/github/inbound.js";

@@ -6,7 +6,7 @@ import {
   sendDiscordChannelMessage,
   splitDiscordMessageContent,
   triggerDiscordTypingIndicator,
-} from "#public/channels/discord/api.js";
+} from "#public/channels/discord/protocol.js";
 
 describe("discordContinuationToken", () => {
   it("builds a channel-local token from channel and conversation ids", () => {

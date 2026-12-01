@@ -33,7 +33,7 @@ export type IMessageTapbackType = (typeof IMESSAGE_TAPBACKS)[number];
 
 /** A tapback someone added to or removed from a message in an iMessage conversation. */
 export interface IMessageTapback {
-  /** `true` when the tapback was added, `false` when it was removed. */
+  /** `true` when added, `false` when removed. */
   readonly added: boolean;
   /** The person who sent the tapback. */
   readonly author: Author;
@@ -49,23 +49,15 @@ export interface IMessageTapback {
 
 /** Result of an `onTapback` hook. Return `null` to ignore the tapback. */
 export type IMessageTapbackResult = {
-  /**
-   * Option id that answers the input request eve posted in the message the
-   * tapback is on, such as `"approve"` or `"deny"` for a tool approval.
-   * When that message isn't waiting on an answer with this option, the agent
-   * receives the tapback as a message instead.
-   */
+  /** Option id answering the input request posted in the reacted message. */
   readonly answer?: string;
   readonly auth: SessionAuthContext | null;
   readonly context?: readonly string[];
-  /**
-   * Replaces the text the agent receives. Defaults to text like
-   * `Tapback: Loved “See you at 7”`.
-   */
+  /** Replaces the text the agent receives. */
   readonly message?: string;
   /** Overrides the workflow run title without changing the message sent to the model. */
   readonly title?: string;
-  /** How this one tapback treats a running turn, replacing the channel's `turnPolicy` as a whole. */
+  /** Replaces the channel's `turnPolicy` for this tapback. */
   readonly turnPolicy?: TurnPolicy;
 } | null;
 
@@ -80,11 +72,6 @@ export interface IMessageTapbackContext {
   /** Low-level Chat SDK thread for iMessage-specific operations. */
   readonly thread: Thread<unknown>;
 }
-
-type TapbackHook = (
-  ctx: IMessageTapbackContext,
-  tapback: IMessageTapback,
-) => IMessageTapbackResult | Promise<IMessageTapbackResult>;
 
 export type SendEmojiTapback = (
   adapter: Adapter,
@@ -113,9 +100,6 @@ const TAPBACK_BY_GLYPH: Readonly<Record<string, IMessageTapbackType>> = {
   "😂": "laugh",
 };
 
-const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
 const ADDED_VERB: Readonly<Record<IMessageTapbackType, string>> = {
   dislike: "Disliked",
   emphasize: "Emphasized",
@@ -125,7 +109,10 @@ const ADDED_VERB: Readonly<Record<IMessageTapbackType, string>> = {
   question: "Questioned",
 };
 
-const MAX_QUOTED_CHARS = 200;
+const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const isStandardTapback = (value: string): value is IMessageTapbackType =>
+  (IMESSAGE_TAPBACKS as readonly string[]).includes(value);
 
 export function toIMessageTapback(event: ReactionEvent): IMessageTapback {
   return {
@@ -140,9 +127,7 @@ export function toIMessageTapback(event: ReactionEvent): IMessageTapback {
 
 export function iMessageTapbackText(tapback: IMessageTapback): string {
   const text = tapback.message?.text.trim();
-  const target = text
-    ? `“${text.length > MAX_QUOTED_CHARS ? `${text.slice(0, MAX_QUOTED_CHARS - 1)}…` : text}”`
-    : "a message";
+  const target = text ? `“${text.length > 200 ? `${text.slice(0, 199)}…` : text}”` : "a message";
   const standard = isStandardTapback(tapback.tapback);
   if (!tapback.added) {
     return `Tapback: Removed ${standard ? `a ${tapback.tapback} tapback` : tapback.tapback} from ${target}`;
@@ -154,7 +139,10 @@ export function iMessageTapbackText(tapback: IMessageTapback): string {
 
 export function dispatchIMessageTapbacks<TAdapters extends Record<string, Adapter>>(
   bridge: ChatSdkChannelBridge<TAdapters>,
-  onTapback: TapbackHook,
+  onTapback: (
+    ctx: IMessageTapbackContext,
+    tapback: IMessageTapback,
+  ) => IMessageTapbackResult | Promise<IMessageTapbackResult>,
   eventId: (raw: unknown) => string | undefined,
 ): void {
   bridge.bot.onReaction(async (event: ReactionEvent) => {
@@ -230,11 +218,8 @@ export function iMessageTapbackTool(options: {
       }
       await bot.initialize();
       const chatAdapter = bot.getAdapter(adapterName);
-      if (isStandardTapback(tapback)) {
-        await chatAdapter.addReaction(threadId, messageId, tapback);
-      } else {
-        await sendEmoji(chatAdapter, threadId, messageId, tapback);
-      }
+      if (isStandardTapback(tapback)) await chatAdapter.addReaction(threadId, messageId, tapback);
+      else await sendEmoji(chatAdapter, threadId, messageId, tapback);
       return `Sent a ${tapback} tapback.`;
     },
   });
@@ -246,10 +231,5 @@ function normalizeOutgoingTapback(value: string): string | undefined {
   if (isStandardTapback(lower)) return lower;
   const standard = TAPBACK_BY_GLYPH[trimmed];
   if (standard !== undefined) return standard;
-  const segments = [...graphemes.segment(trimmed)];
-  return segments.length === 1 && EMOJI.test(trimmed) ? trimmed : undefined;
-}
-
-function isStandardTapback(value: string): value is IMessageTapbackType {
-  return (IMESSAGE_TAPBACKS as readonly string[]).includes(value);
+  return [...graphemes.segment(trimmed)].length === 1 && EMOJI.test(trimmed) ? trimmed : undefined;
 }

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { discordConversationSpace } from "#public/channels/discord/audience.js";
-import type { DiscordChannelState } from "#public/channels/discord/discordChannel.js";
+import {
+  discordConversationSpace,
+  type DiscordChannelState,
+} from "#public/channels/discord/discordChannel.js";
 
 function state(input: Partial<DiscordChannelState>): DiscordChannelState {
   return { channelId: "c1", guildId: null, ...input } as DiscordChannelState;

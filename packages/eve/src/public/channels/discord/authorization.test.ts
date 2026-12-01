@@ -7,7 +7,7 @@ import {
   answerDiscordAuthorizationReveal,
   readDiscordAuthorizationReveal,
   renderDiscordAuthorizationStatus,
-} from "#public/channels/discord/authorization.js";
+} from "#public/channels/discord/protocol.js";
 
 const pending = vi.hoisted(() => ({ signIns: [] as SignIn[] }));
 

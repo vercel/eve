@@ -2,6 +2,7 @@ export {
   LinearApiError,
   callLinearGraphQL,
   createLinearAgentActivity,
+  type LinearAccessToken,
   type LinearAgentActivityContent,
   type LinearAgentActivityCreateInput,
   type LinearAgentActivityRecord,
@@ -9,14 +10,11 @@ export {
   type LinearAgentSessionRecord,
   type LinearAgentSessionUpdateInput,
   type LinearApiOptions,
+  type LinearChannelCredentials,
   type LinearExternalUrl,
   type LinearFetch,
-} from "#public/channels/linear/api.js";
-export {
-  type LinearAccessToken,
-  type LinearChannelCredentials,
   type LinearWebhookSecret,
-} from "#public/channels/linear/auth.js";
+} from "#public/channels/linear/api.js";
 
 export { defaultLinearAuth } from "#public/channels/linear/defaults.js";
 

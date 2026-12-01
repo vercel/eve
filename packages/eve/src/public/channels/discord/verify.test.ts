@@ -2,7 +2,7 @@ import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import { verifyDiscordRequest, verifyDiscordSignature } from "#public/channels/discord/verify.js";
+import { verifyDiscordRequest, verifyDiscordSignature } from "#public/channels/discord/protocol.js";
 
 function testKeys(): {
   privateKey: KeyObject;

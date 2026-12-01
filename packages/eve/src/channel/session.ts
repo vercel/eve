@@ -1,8 +1,10 @@
+import { StreamDelivery } from "#client/delivery.js";
+import { deliveryEvents } from "#client/delivery-events.js";
+import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import type { RemoteChildBinding } from "#execution/child-binding.js";
 import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
 import type { SessionReader } from "#shared/session.js";
 import type { Delivery } from "#shared/delivery.js";
-import { commandDelivery } from "#channel/delivery.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { ContextAccessor } from "#context/key.js";
@@ -12,17 +14,21 @@ import {
   type ChannelDeliverySource,
 } from "#channel/delivery-metadata.js";
 import type { MessageContent } from "#shared/message-content.js";
-import type {
-  LineStreamOptions,
-  SessionStreamOptions,
-  SessionControlOptions,
-  Runtime,
-  SessionAuthContext,
-  SessionCallback,
-  TurnPolicy,
-  TurnCaller,
+import {
+  controlCommand,
+  DEFAULT_TURN_POLICY,
+  storedTurnPolicy,
+  type LineStreamOptions,
+  type Runtime,
+  type SessionAuthContext,
+  type SessionCallback,
+  type SessionCommand,
+  type SessionCommandResult,
+  type SessionControlOptions,
+  type SessionStreamOptions,
+  type TurnCaller,
+  type TurnPolicy,
 } from "#channel/types.js";
-import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/types.js";
 import { prepareSessionHistory, serializeFilePartsInMessage } from "#channel/send-input.js";
 import type { SessionAuth } from "#context/keys.js";
 import type { ChannelContext } from "#shared/channel-context.js";
@@ -54,11 +60,7 @@ export interface Session extends SessionReader {
   compact(options?: SessionControlOptions): Promise<Delivery>;
   /** Retires this session without creating a replacement or changing this handle's ID. */
   end(options?: SessionControlOptions & { readonly reason?: string }): Promise<Delivery>;
-  /**
-   * Opens the recorded stream. Following it throws `SessionStrandedError`
-   * while its owner is stranded; `follow: false` reads recorded history up to
-   * the current tail without inspecting or changing the session.
-   */
+  /** Opens the recorded stream. */
   stream(options?: SessionStreamOptions): AsyncIterable<SessionStreamEvent>;
 }
 
@@ -71,9 +73,7 @@ export interface InternalSession extends Session {
   hasRunnableOwner(): Promise<boolean>;
 }
 
-export function internalSession(session: Session): InternalSession {
-  return session as InternalSession;
-}
+export const internalSession = (session: Session): InternalSession => session as InternalSession;
 
 interface SessionDeliveryOptions {
   /** Stable delivery identity, deduplicated within this session's recent-key window. */
@@ -83,11 +83,7 @@ interface SessionDeliveryOptions {
   readonly outputSchema?: JsonObject;
 }
 
-/**
- * Options every server-side message send accepts: `Session.send()`,
- * `from(address).send()`, `to(channel, target).send()`, and the input a
- * channel's `receive()` hook gets.
- */
+/** Options every server-side message send accepts. */
 export interface SessionSendOptions {
   /** Who the session runs as. */
   readonly auth: SessionAuthContext | null;
@@ -95,24 +91,17 @@ export interface SessionSendOptions {
   readonly context?: readonly string[];
   /** Prior conversation added as user and assistant turns before this message and its `context`. */
   readonly history?: readonly SessionHistoryMessage[];
-  /**
-   * Stable delivery identity. Deduplicated within the receiving session's recent-key window, which
-   * every sender to that session shares, so make it unique across senders, for example by
-   * prefixing the source. A threadless Slack target also derives its session from it.
-   */
+  /** Stable delivery identity deduplicated within the receiving session's recent-key window. */
   readonly idempotencyKey?: string;
   /** JSON Schema for a structured final answer. */
   readonly outputSchema?: JsonObject;
-  /** Workflow run title for a session this send starts. Defaults to one derived from the message. */
+  /** Workflow run title for a session this send starts. */
   readonly title?: string;
-  /**
-   * How the message treats a running turn. `{ mode: "steer", principal }` also decides what it
-   * does to a turn that runs as someone else. Replaces the channel's `turnPolicy` as a whole.
-   */
+  /** How the message treats a running turn, replacing the channel's `turnPolicy`. */
   readonly turnPolicy?: TurnPolicy;
 }
 
-const SESSION_SEND_OPTION_FIELDS: Record<keyof SessionSendOptions, true> = {
+const SESSION_SEND_OPTION_KEYS = Object.keys({
   auth: true,
   context: true,
   history: true,
@@ -120,11 +109,7 @@ const SESSION_SEND_OPTION_FIELDS: Record<keyof SessionSendOptions, true> = {
   outputSchema: true,
   title: true,
   turnPolicy: true,
-};
-
-const SESSION_SEND_OPTION_KEYS = Object.keys(
-  SESSION_SEND_OPTION_FIELDS,
-) as readonly (keyof SessionSendOptions)[];
+} satisfies Record<keyof SessionSendOptions, true>) as readonly (keyof SessionSendOptions)[];
 
 export function toSessionSendOptions(options: SessionSendOptions): SessionSendOptions {
   validateDeliveryIdempotencyKey(options.idempotencyKey);
@@ -144,121 +129,129 @@ interface InternalSessionDeliveryOptions extends SessionDeliveryOptions {
   readonly deliveryId?: string;
 }
 
+export function commandDelivery(
+  runtime: Runtime,
+  result: SessionCommandResult<Exclude<SessionCommand, { readonly kind: "prewarm" }>>,
+  deliveryId: string,
+  options: { readonly follow?: boolean } = {},
+): Delivery {
+  if (result.status !== "accepted" && result.status !== "reset") throw new SessionNotActiveError();
+  const sessionId = result.status === "reset" ? result.previousSessionId : result.sessionId;
+  return new StreamDelivery({
+    inbox: "inbox" in result ? result.inbox : undefined,
+    sessionId,
+    deliveryId,
+    createStream: async function* (read) {
+      yield* deliveryEvents(
+        await runtime.getEventStream(sessionId, { ...options, signal: read?.signal }),
+        deliveryId,
+        read?.signal,
+      );
+    },
+  });
+}
+
 export function createSession(
   id: string,
   runtime: Runtime,
-  metadata: Partial<ChannelDeliverySource> & {
-    readonly turnPolicy?: TurnPolicy;
-  } = {},
+  metadata: Partial<ChannelDeliverySource> & { readonly turnPolicy?: TurnPolicy } = {},
 ): InternalSession {
+  const dispatchSend = async (
+    basePayload: Record<string, unknown>,
+    options: SessionDeliveryOptions & { readonly title?: string; readonly turnPolicy?: TurnPolicy },
+    includeTurnPolicy: boolean,
+  ): Promise<Delivery> => {
+    validateDeliveryIdempotencyKey(options.idempotencyKey);
+    const internalOpts = options as InternalSessionDeliveryOptions;
+    const baseDelivery = createChannelDeliveryMetadata({
+      channelKind: "http",
+      channelName: "http",
+      ...metadata,
+    });
+    const delivery = internalOpts.deliveryId
+      ? { ...baseDelivery, deliveryId: internalOpts.deliveryId }
+      : baseDelivery;
+    const caller = sessionCallbackToTurnCaller(internalOpts.callback);
+    const payload = attachClientContext(
+      {
+        ...basePayload,
+        ...(options.context !== undefined && { context: options.context }),
+        ...(options.outputSchema !== undefined && { outputSchema: options.outputSchema }),
+      },
+      readClientContext(options),
+    );
+    const result = await runtime.dispatchSession({
+      command: {
+        idempotencyKey: options.idempotencyKey,
+        auth: options.auth,
+        delivery,
+        kind: "send",
+        payload,
+        requestId: metadata.requestId,
+        ...(includeTurnPolicy && {
+          ...storedTurnPolicy(options.turnPolicy ?? metadata.turnPolicy ?? DEFAULT_TURN_POLICY),
+          title: options.title,
+        }),
+        ...(caller !== undefined && { caller }),
+      },
+      sessionId: id,
+      inbox: internalOpts.inbox,
+    });
+    return commandDelivery(runtime, result, delivery.deliveryId);
+  };
+
+  const dispatchControl = async <
+    TCommand extends { readonly kind: "cancel" | "clear" | "compact" | "reset" },
+  >(
+    spec: TCommand,
+    options?: SessionControlOptions,
+    deliveryOpts?: { readonly follow?: boolean },
+  ): Promise<Delivery> => {
+    const command = controlCommand(spec, options);
+    return commandDelivery(
+      runtime,
+      await runtime.dispatchSession({ command, sessionId: id }),
+      command.deliveryId,
+      deliveryOpts,
+    );
+  };
+
   return {
     id,
     async send(message, options) {
-      validateDeliveryIdempotencyKey(options.idempotencyKey);
-      const delivery = createDelivery(
-        metadata,
-        (options as InternalSessionDeliveryOptions).deliveryId,
-      );
-      const caller = sessionCallbackToTurnCaller(
-        (options as InternalSessionDeliveryOptions).callback,
-      );
       const history = prepareSessionHistory(options.history);
-      const payload = attachClientContext<{
-        context?: readonly string[];
-        history?: readonly SessionHistoryMessage[];
-        message: MessageContent | undefined;
-        outputSchema?: JsonObject;
-      }>({ message: serializeFilePartsInMessage(message) }, readClientContext(options));
-      if (options.context !== undefined) payload.context = options.context;
-      if (history !== undefined) payload.history = history;
-      if (options.outputSchema !== undefined) payload.outputSchema = options.outputSchema;
-      const commandWithoutCaller = {
-        idempotencyKey: options.idempotencyKey,
-        auth: options.auth,
-        delivery,
-        kind: "send" as const,
-        payload,
-        requestId: metadata.requestId,
-        ...storedTurnPolicy(options.turnPolicy ?? metadata.turnPolicy ?? DEFAULT_TURN_POLICY),
-        title: options.title,
-      };
-      const result = await runtime.dispatchSession({
-        command: caller === undefined ? commandWithoutCaller : { ...commandWithoutCaller, caller },
-        sessionId: id,
-        inbox: (options as InternalSessionDeliveryOptions).inbox,
-      });
-      return commandDelivery(runtime, result, delivery.deliveryId);
+      return await dispatchSend(
+        {
+          message: serializeFilePartsInMessage(message),
+          ...(history !== undefined && { history }),
+        },
+        options,
+        true,
+      );
     },
     async respond(answers, options) {
-      validateDeliveryIdempotencyKey(options.idempotencyKey);
-      if (answers.length === 0) {
-        throw new Error("respond() requires at least one answer.");
-      }
-      const validatedAnswers = parseAnswers(answers);
-      const caller = sessionCallbackToTurnCaller(
-        (options as InternalSessionDeliveryOptions).callback,
-      );
-      const delivery = createDelivery(
-        metadata,
-        (options as InternalSessionDeliveryOptions).deliveryId,
-      );
-      const payload = attachClientContext<{
-        context?: readonly string[];
-        answers: readonly Answer[];
-        outputSchema?: JsonObject;
-      }>({ answers: validatedAnswers }, readClientContext(options));
-      if (options.context !== undefined) payload.context = options.context;
-      if (options.outputSchema !== undefined) payload.outputSchema = options.outputSchema;
-      const commandWithoutCaller = {
-        idempotencyKey: options.idempotencyKey,
-        auth: options.auth,
-        delivery,
-        kind: "send" as const,
-        payload,
-        requestId: metadata.requestId,
-      };
-      const result = await runtime.dispatchSession({
-        command: caller === undefined ? commandWithoutCaller : { ...commandWithoutCaller, caller },
-        sessionId: id,
-        inbox: (options as InternalSessionDeliveryOptions).inbox,
-      });
-      return commandDelivery(runtime, result, delivery.deliveryId);
+      if (answers.length === 0) throw new Error("respond() requires at least one answer.");
+      return await dispatchSend({ answers: parseAnswers(answers) }, options, false);
     },
-    async cancel(options) {
-      const command = controlCommand({ kind: "cancel" as const, turnId: options?.turnId }, options);
-      const result = await runtime.dispatchSession({ command, sessionId: id });
-      return commandDelivery(runtime, result, command.deliveryId);
-    },
-    async prewarm() {
-      return await runtime.dispatchSession({
+    cancel: (options) => dispatchControl({ kind: "cancel", turnId: options?.turnId }, options),
+    prewarm: () =>
+      runtime.dispatchSession({
         command: { kind: "prewarm", targetDeploymentId: metadata.acceptedDeploymentId },
         sessionId: id,
-      });
-    },
-    async compact(options) {
-      const command = controlCommand({ kind: "compact" as const }, options);
-      const result = await runtime.dispatchSession({ command, sessionId: id });
-      return commandDelivery(runtime, result, command.deliveryId);
-    },
-    async clear(options) {
-      const command = controlCommand({ kind: "clear" as const }, options);
-      const result = await runtime.dispatchSession({ command, sessionId: id });
-      return commandDelivery(runtime, result, command.deliveryId);
-    },
-    async end(options) {
-      const command = controlCommand({ kind: "reset" as const, reason: options?.reason }, options);
-      const result = await runtime.dispatchSession({ command, sessionId: id });
-      return commandDelivery(runtime, result, command.deliveryId, { follow: false });
-    },
+      }),
+    compact: (options) => dispatchControl({ kind: "compact" }, options),
+    clear: (options) => dispatchControl({ kind: "clear" }, options),
+    end: (options) =>
+      dispatchControl({ kind: "reset", reason: options?.reason }, options, { follow: false }),
     stream(options?: SessionStreamOptions) {
       return {
         [Symbol.asyncIterator]() {
           let reader: Promise<ReadableStreamDefaultReader<SessionStreamEvent>> | undefined;
           return {
             async next() {
-              reader ??= runtime.getEventStream(id, options).then((stream) => stream.getReader());
-              const result = await (await reader).read();
-              return result.done ? { done: true, value: undefined } : result;
+              reader ??= runtime.getEventStream(id, options).then((s) => s.getReader());
+              const r = await (await reader).read();
+              return r.done ? { done: true, value: undefined } : r;
             },
             async return() {
               await (await reader?.catch(() => undefined))?.cancel();
@@ -268,44 +261,25 @@ export function createSession(
         },
       };
     },
-    async getLineStream(options?: LineStreamOptions) {
-      return runtime.getLineStream(id, options);
-    },
-    async getStreamTailIndex() {
-      return runtime.getStreamTailIndex(id);
-    },
+    getLineStream: (options?: LineStreamOptions) => runtime.getLineStream(id, options),
+    getStreamTailIndex: () => runtime.getStreamTailIndex(id),
     ...(runtime.getStreamTailInfo !== undefined && {
       getStreamTailInfo: () => runtime.getStreamTailInfo!(id),
     }),
-    async getStreamVersion() {
-      return await runtime.getStreamVersion?.(id);
-    },
-    async hasRunnableOwner() {
-      return (await runtime.hasRunnableOwner?.(id)) ?? true;
-    },
-    async getChildBinding(childSessionId: string) {
-      return await runtime.readChildBinding?.(id, childSessionId);
-    },
+    getStreamVersion: async () => await runtime.getStreamVersion?.(id),
+    hasRunnableOwner: async () => (await runtime.hasRunnableOwner?.(id)) ?? true,
+    getChildBinding: async (childSessionId: string) =>
+      await runtime.readChildBinding?.(id, childSessionId),
   };
 }
 
-export function createAttachSessionFn(
-  runtime: Runtime,
-  metadata: Partial<ChannelDeliverySource> & {
-    readonly turnPolicy?: TurnPolicy;
-  } = {},
-): (sessionId: string) => Session {
-  return (sessionId) => createSession(sessionId, runtime, metadata);
-}
-
-function createDelivery(metadata: Partial<ChannelDeliverySource>, deliveryId?: string) {
-  const delivery = createChannelDeliveryMetadata({
-    channelKind: "http",
-    channelName: "http",
-    ...metadata,
-  });
-  return deliveryId === undefined ? delivery : { ...delivery, deliveryId };
-}
+export const createAttachSessionFn =
+  (
+    runtime: Runtime,
+    metadata: Partial<ChannelDeliverySource> & { readonly turnPolicy?: TurnPolicy } = {},
+  ): ((sessionId: string) => Session) =>
+  (sessionId) =>
+    createSession(sessionId, runtime, metadata);
 
 export function buildChannelContext(accessor: ContextAccessor): ChannelContext {
   return {
@@ -318,18 +292,24 @@ export function buildChannelContext(accessor: ContextAccessor): ChannelContext {
         return {
           current: accessor.get(AuthKey) ?? null,
           initiator: accessor.get(InitiatorAuthKey) ?? null,
-          ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
+          ...(steeredBy?.length && { steeredBy }),
         };
       },
     },
     get continuation() {
       const currentToken = accessor.get(ContinuationTokenKey);
-      if (currentToken === undefined || currentToken.length === 0) return undefined;
+      if (!currentToken) return undefined;
       return {
         token: toChannelLocalContinuationToken(currentToken),
         alias(rawToken: string): void {
-          if (rawToken.length === 0) throw new Error("A session alias requires a nonempty token.");
-          const token = namespaceContinuationToken(currentToken, rawToken);
+          if (!rawToken) throw new Error("A session alias requires a nonempty token.");
+          const sep = currentToken.indexOf(":");
+          if (sep <= 0) {
+            throw new Error(
+              "Cannot set session continuation token without an existing namespaced continuation token. Start the session with a placeholder continuationToken.",
+            );
+          }
+          const token = `${currentToken.slice(0, sep + 1)}${rawToken}`;
           if (currentToken === token) return;
           accessor.set(ContinuationHookTokensKey, (claimed) => {
             const tokens = claimed ?? [currentToken];
@@ -342,26 +322,14 @@ export function buildChannelContext(accessor: ContextAccessor): ChannelContext {
   };
 }
 
-function namespaceContinuationToken(currentToken: string, rawToken: string): string {
-  const separatorIndex = currentToken.indexOf(":");
-  if (separatorIndex <= 0) {
-    throw new Error(
-      "Cannot set session continuation token without an existing namespaced " +
-        "continuation token. Start the session with a placeholder continuationToken.",
-    );
-  }
-  return `${currentToken.slice(0, separatorIndex + 1)}${rawToken}`;
-}
-
 /** @internal */
-export function sessionCallbackToTurnCaller(
+export const sessionCallbackToTurnCaller = (
   callback: SessionCallback | undefined,
-): TurnCaller | undefined {
-  return callback === undefined
+): TurnCaller | undefined =>
+  callback === undefined
     ? undefined
     : {
         callId: callback.callId,
         replyTo: { kind: "callback", token: callback.token, url: callback.url },
         subagentName: callback.subagentName,
       };
-}

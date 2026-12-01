@@ -9,14 +9,19 @@ export {
   type TwilioChannelState,
   type TwilioContext,
   type TwilioEventContext,
+  type TwilioGatherTwimlOptions,
   type TwilioHandle,
+  type TwilioInboundContext,
   type TwilioInboundResult,
   type TwilioInstrumentationMetadata,
   type TwilioMessagingConfig,
   type TwilioReceiveTarget,
   type TwilioSendMessageOptions,
+  type TwilioTextMessage,
+  type TwilioVoiceCall,
   type TwilioVoiceConfig,
   type TwilioVoiceResult,
+  type TwilioVoiceTranscription,
 } from "#public/channels/twilio/twilioChannel.js";
 
 export {
@@ -28,15 +33,6 @@ export {
   type TwilioSendMessageInput,
   type TwilioUpdateCallInput,
 } from "#public/channels/twilio/api.js";
-
-export type {
-  TwilioInboundContext,
-  TwilioTextMessage,
-  TwilioVoiceCall,
-  TwilioVoiceTranscription,
-} from "#public/channels/twilio/inbound.js";
-
-export { type TwilioGatherTwimlOptions } from "#public/channels/twilio/twiml.js";
 
 export {
   type TwilioAuthToken,

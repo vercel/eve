@@ -59,78 +59,34 @@ import {
   readRouteSessionCreator,
   readSkillFileSource,
 } from "#internal/nitro/routes/channel-route-context.js";
-/**
- * Options for {@link mcpChannel}: the required route auth, the route path, and which of the agent's
- * `agent_*` tools, tools, and skills to publish.
- */
+
+/** Options for {@link mcpChannel}. */
 export interface McpChannelConfig {
   /** Existing eve route-auth policy. Use `none()` for explicit public access. */
   readonly auth: AuthFn<Request> | readonly AuthFn<Request>[];
   /** Override the default MCP route path (`/eve/v1/mcp`). */
   readonly route?: string;
-  /**
-   * Serve the `agent_*` tools, which start and follow a durable agent task.
-   * With `false`, the channel serves only what `tools` and `skills` publish.
-   * @default true
-   */
+  /** Serve the `agent_*` durable invocation tools. @default true */
   readonly agent?: boolean;
-  /**
-   * Also publish the agent's invocable tools, each `tools/call` running the
-   * tool as the route-authenticated caller. While `agent` is on, an agent
-   * tool named like an `agent_*` tool is not published. Also advertises the
-   * `dev.eve/tool-sessions` extension: a client that declares it joins a tool
-   * session by sending `_meta["dev.eve/tool-session"]` on `tools/call`.
-   * @default false
-   */
+  /** Also publish the agent's invocable tools and `dev.eve/tool-sessions` extension. @default false */
   readonly tools?: boolean;
-  /**
-   * Lets a route-authenticated forwarder, such as another eve agent's
-   * `forwardPrincipal` connection, run the published tools as a user it names
-   * in the `eve-forwarded-principal` header. Receives the verified forwarder
-   * and what it asserts, as eveChannel's `trustedForwarders` does; match the
-   * forwarder precisely. Accepted principals carry the forwarder's id as the
-   * `eve:forwarded-by` attribute. `agent_*` tools still act as the route
-   * caller. Omit to refuse any request carrying the header with 403.
-   */
+  /** Forwarders trusted to run published tools as a caller named in `eve-forwarded-principal`. */
   readonly trustedForwarders?: TrustedForwarders;
-  /**
-   * Also serve the agent's skills as SEP-2640 skills under `skill://`
-   * (`skills/list`, `skills/get`, and the `resources/*` methods), readable
-   * by every route-authenticated caller.
-   * @default false
-   */
+  /** Also serve the agent's skills as SEP-2640 skills under `skill://`. @default false */
   readonly skills?: boolean;
-  /**
-   * When a request that reached eve over plain HTTP is accepted. `"loopback"` accepts it only
-   * from a loopback host, such as a local `eve dev`. `"forwarded-https"` also accepts it when
-   * `X-Forwarded-Proto` says the client used HTTPS, for a proxy that terminates TLS and sets
-   * the header itself; any client can send the header, so use it only when every request passes
-   * through such a proxy. `"allow"` accepts it from any host, for a network kept private some
-   * other way. The Host and Origin checks apply either way.
-   * @default "loopback"
-   */
+  /** Plain HTTP acceptance policy (`"loopback"`, `"forwarded-https"`, or `"allow"`). @default "loopback" */
   readonly plainHttp?: "loopback" | "forwarded-https" | "allow";
 }
 
 /** Public MCP channel publishing this agent's `agent_*` tools and, optionally, its tools and skills. */
 export type McpChannel = Channel;
 
-/**
- * Publishes this agent as a stateless Streamable HTTP MCP server.
- *
- * This channel owns MCP transport, durable eve invocation through the
- * `agent_*` tools (unless `agent: false`), with `tools: true` the agent's
- * invocable tools, each call run through `invokeTool`, and with
- * `skills: true` the agent's skills and their files. It reuses
- * eve's inbound auth strategies and recognizes `oauthResource(...)` metadata
- * when OAuth discovery is needed.
- * The file containing this channel must be `agent/channels/mcp.ts`.
- */
+/** Publishes this agent as a stateless Streamable HTTP MCP server (`agent/channels/mcp.ts`). */
 export function mcpChannel(input: McpChannelConfig): McpChannel {
   if (input?.auth === undefined) {
     throw new Error("mcpChannel requires auth. Use none() for explicit public access.");
   }
-  const publish: McpPublishOptions = {
+  const publish = {
     agent: input.agent ?? true,
     skills: input.skills ?? false,
     tools: input.tools ?? false,
@@ -142,32 +98,36 @@ export function mcpChannel(input: McpChannelConfig): McpChannel {
   }
   const path = input.route ?? "/eve/v1/mcp";
   const oauth = readOAuthResourceOptions(input.auth);
-  const handle = async (request: Request, args: RouteHandlerArgs) =>
-    await authenticateMcpRequest(request, args, input, oauth, publish);
+  const handle = async (request: Request, args: RouteHandlerArgs) => {
+    const failure = validateHttpEndpointRequest(request, "MCP", input.plainHttp);
+    if (failure !== undefined) return failure;
+    const auth = await routeAuth(request, input.auth);
+    if (auth instanceof Response) {
+      return oauth === undefined
+        ? auth
+        : addResourceChallenge(auth, request, oauth, input.plainHttp);
+    }
+    const sessionAuth = sessionAuthFromResult(auth);
+    const principals = await resolveMcpRequestPrincipals(
+      request,
+      sessionAuth,
+      input.trustedForwarders,
+    );
+    if (principals instanceof Response) return principals;
+    return await handleMcpRequest(request, args, sessionAuth, principals, publish);
+  };
   const routes = [GET(path, handle), POST(path, handle), DELETE(path, handle)];
   if (oauth !== undefined) {
-    routes.unshift(...protectedResourceMetadataRoutes(oauth, path, input.plainHttp));
+    const metadataPath = protectedResourceMetadataPath(oauth, path);
+    const meta = (method: "GET" | "HEAD" | "OPTIONS") => async (req: Request) =>
+      metadataResponse(req, oauth, path, method, input.plainHttp);
+    routes.unshift(
+      GET(metadataPath, meta("GET")),
+      HEAD(metadataPath, meta("HEAD")),
+      OPTIONS(metadataPath, meta("OPTIONS")),
+    );
   }
   return defineChannel({ routes });
-}
-
-function protectedResourceMetadataRoutes(
-  options: OAuthResourceOptions,
-  resourcePath: string,
-  plainHttp: PlainHttpPolicy | undefined,
-) {
-  const metadataPath = protectedResourceMetadataPath(options, resourcePath);
-  return [
-    GET(metadataPath, async (request) =>
-      protectedResourceMetadataResponse(request, options, resourcePath, false, plainHttp),
-    ),
-    HEAD(metadataPath, async (request) =>
-      protectedResourceMetadataResponse(request, options, resourcePath, true, plainHttp),
-    ),
-    OPTIONS(metadataPath, async (request) =>
-      protectedResourceMetadataOptionsResponse(request, plainHttp),
-    ),
-  ] as const;
 }
 
 function protectedResourceMetadataPath(
@@ -181,54 +141,42 @@ function protectedResourceMetadataPath(
     : `/.well-known/oauth-protected-resource${path}`;
 }
 
-function protectedResourceMetadataResponse(
+function metadataResponse(
   request: Request,
   options: OAuthResourceOptions,
   resourcePath: string,
-  head: boolean,
+  method: "GET" | "HEAD" | "OPTIONS",
   plainHttp: PlainHttpPolicy | undefined,
 ): Response {
-  const securityFailure = validateHttpMetadataRequest(request, "MCP", plainHttp);
-  if (securityFailure !== undefined) return securityFailure;
-  const resource =
-    options.resource ?? new URL(resourcePath, clientUrl(request, plainHttp).origin).toString();
-  const authorizationServers =
-    options.issuer !== undefined ? [options.issuer] : options.authorizationServers;
-  const response = Response.json(
-    createMcpProtectedResourceMetadata({
-      authorizationServers,
-      resource,
-      scopesSupported: options.scopes,
-    }),
-    {
-      headers: {
-        "access-control-allow-origin": "*",
-        "cache-control": "no-store",
-      },
-    },
-  );
-  return head
-    ? new Response(null, { headers: response.headers, status: response.status })
-    : response;
-}
-
-function protectedResourceMetadataOptionsResponse(
-  request: Request,
-  plainHttp: PlainHttpPolicy | undefined,
-): Response {
-  const securityFailure = validateHttpMetadataRequest(request, "MCP", plainHttp);
-  if (securityFailure !== undefined) return securityFailure;
+  const failure = validateHttpMetadataRequest(request, "MCP", plainHttp);
+  if (failure !== undefined) return failure;
   const headers = new Headers({
-    "access-control-allow-methods": "GET, HEAD, OPTIONS",
     "access-control-allow-origin": "*",
     "cache-control": "no-store",
   });
-  const requestedHeaders = request.headers.get("access-control-request-headers");
-  if (requestedHeaders !== null) {
-    headers.set("access-control-allow-headers", requestedHeaders);
-    headers.set("vary", "Access-Control-Request-Headers");
+  if (method === "OPTIONS") {
+    headers.set("access-control-allow-methods", "GET, HEAD, OPTIONS");
+    const requested = request.headers.get("access-control-request-headers");
+    if (requested !== null) {
+      headers.set("access-control-allow-headers", requested);
+      headers.set("vary", "Access-Control-Request-Headers");
+    }
+    return new Response(null, { headers, status: 204 });
   }
-  return new Response(null, { headers, status: 204 });
+  const resource =
+    options.resource ?? new URL(resourcePath, clientUrl(request, plainHttp).origin).toString();
+  const response = Response.json(
+    createMcpProtectedResourceMetadata({
+      authorizationServers:
+        options.issuer !== undefined ? [options.issuer] : options.authorizationServers,
+      resource,
+      scopesSupported: options.scopes,
+    }),
+    { headers },
+  );
+  return method === "HEAD"
+    ? new Response(null, { headers: response.headers, status: response.status })
+    : response;
 }
 
 function addResourceChallenge(
@@ -238,18 +186,41 @@ function addResourceChallenge(
   plainHttp: PlainHttpPolicy | undefined,
 ): Response {
   if (response.status !== 401 && response.status !== 403) return response;
-  const metadataPath = protectedResourceMetadataPath(options, new URL(request.url).pathname);
-  const publicBase = options.resource ?? clientUrl(request, plainHttp).origin;
-  const metadataUrl = new URL(metadataPath, publicBase).toString();
+  const metadataUrl = new URL(
+    protectedResourceMetadataPath(options, new URL(request.url).pathname),
+    options.resource ?? clientUrl(request, plainHttp).origin,
+  ).toString();
   const headers = new Headers(response.headers);
-  const existing = headers.get("www-authenticate");
-  if (response.status === 401) {
-    headers.set("www-authenticate", mergeMcpBearerChallenge(existing, metadataUrl, options.scopes));
-  } else {
-    const challenge = augmentInsufficientScopeChallenge(existing, metadataUrl);
-    if (challenge === undefined) return response;
-    headers.set("www-authenticate", challenge);
+  const challenges = parseAuthChallenges(headers.get("www-authenticate"));
+  const isBearer = (c: { readonly scheme: string }) => c.scheme.toLowerCase() === "bearer";
+  const selected =
+    response.status === 401
+      ? (challenges.find((c) => isBearer(c) && hasAuthParameter(c.value, "error")) ??
+        challenges.find(isBearer))
+      : challenges.find(
+          (c) => isBearer(c) && hasAuthParameter(c.value, "error", "insufficient_scope"),
+        );
+  if (response.status === 403 && !selected) return response;
+  const append = (str: string, name: string, val: string) =>
+    `${str}${str.trim().toLowerCase() === "bearer" ? " " : ", "}${name}="${escapeAuthChallengeParameter(val)}"`;
+  let replacement = selected
+    ? hasAuthParameter(selected.value, "resource_metadata")
+      ? selected.value
+      : append(selected.value, "resource_metadata", metadataUrl)
+    : createMcpResourceChallenge(metadataUrl, options.scopes);
+  if (
+    selected &&
+    response.status === 401 &&
+    options.scopes?.length &&
+    !hasAuthParameter(replacement, "scope")
+  ) {
+    replacement = append(replacement, "scope", options.scopes.join(" "));
   }
+  const out = challenges.flatMap((c) =>
+    !isBearer(c) ? [c.value] : c === selected ? [replacement] : [],
+  );
+  if (!selected) out.push(replacement);
+  headers.set("www-authenticate", out.join(", "));
   return new Response(response.body, {
     headers,
     status: response.status,
@@ -257,174 +228,42 @@ function addResourceChallenge(
   });
 }
 
-interface ParsedAuthChallenge {
-  readonly scheme: string;
-  readonly value: string;
-}
-
-function mergeMcpBearerChallenge(
-  header: string | null,
-  metadataUrl: string,
-  scopes: readonly string[] | undefined,
-): string {
-  const challenges = parseAuthChallenges(header);
-  const bearer =
-    challenges.find(
-      (challenge) =>
-        challenge.scheme.toLowerCase() === "bearer" && hasAuthParameter(challenge.value, "error"),
-    ) ?? challenges.find((challenge) => challenge.scheme.toLowerCase() === "bearer");
-  const canonical =
-    bearer === undefined
-      ? createMcpResourceChallenge(metadataUrl, scopes)
-      : augmentBearerChallenge(bearer.value, metadataUrl, scopes);
-  return replaceBearerChallenges(challenges, bearer, canonical);
-}
-
-function augmentInsufficientScopeChallenge(
-  header: string | null,
-  metadataUrl: string,
-): string | undefined {
-  const challenges = parseAuthChallenges(header);
-  const bearer = challenges.find(
-    (challenge) =>
-      challenge.scheme.toLowerCase() === "bearer" &&
-      hasAuthParameter(challenge.value, "error", "insufficient_scope"),
-  );
-  if (bearer === undefined) return undefined;
-  return replaceBearerChallenges(
-    challenges,
-    bearer,
-    augmentBearerChallenge(bearer.value, metadataUrl),
-  );
-}
-
-function replaceBearerChallenges(
-  challenges: readonly ParsedAuthChallenge[],
-  selected: ParsedAuthChallenge | undefined,
-  replacement: string,
-): string {
-  const result: string[] = [];
-  let inserted = false;
-  for (const challenge of challenges) {
-    if (challenge.scheme.toLowerCase() !== "bearer") {
-      result.push(challenge.value);
-      continue;
-    }
-    if (!inserted && challenge === selected) {
-      result.push(replacement);
-      inserted = true;
-    }
-  }
-  if (!inserted) result.push(replacement);
-  return result.join(", ");
-}
-
-function augmentBearerChallenge(
-  challenge: string,
-  metadataUrl: string,
-  scopes?: readonly string[],
-): string {
-  let result = challenge;
-  if (!hasAuthParameter(result, "resource_metadata")) {
-    result = appendAuthParameter(result, "resource_metadata", metadataUrl);
-  }
-  if (scopes?.length && !hasAuthParameter(result, "scope")) {
-    result = appendAuthParameter(result, "scope", scopes.join(" "));
-  }
-  return result;
-}
-
-function appendAuthParameter(challenge: string, name: string, value: string): string {
-  const separator = challenge.trim().toLowerCase() === "bearer" ? " " : ", ";
-  return `${challenge}${separator}${name}="${escapeAuthChallengeParameter(value)}"`;
-}
-
 function hasAuthParameter(challenge: string, name: string, value?: string): boolean {
-  const escapedName = name.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (value === undefined) {
-    return new RegExp(`(?:^|[\\s,])${escapedName}\\s*=`, "i").test(challenge);
-  }
-  const escapedValue = value.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(
-    `(?:^|[\\s,])${escapedName}\\s*=\\s*(?:"${escapedValue}"|${escapedValue})(?=$|[\\s,])`,
-    "i",
-  ).test(challenge);
+  const esc = (s: string) => s.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const n = esc(name);
+  if (value === undefined) return new RegExp(`(?:^|[\\s,])${n}\\s*=`, "i").test(challenge);
+  const v = esc(value);
+  return new RegExp(`(?:^|[\\s,])${n}\\s*=\\s*(?:"${v}"|${v})(?=$|[\\s,])`, "i").test(challenge);
 }
 
-function parseAuthChallenges(header: string | null): readonly ParsedAuthChallenge[] {
+function parseAuthChallenges(
+  header: string | null,
+): readonly { readonly scheme: string; value: string }[] {
   if (header === null) return [];
-  const challenges: Array<{ scheme: string; value: string }> = [];
-  for (const part of splitQuotedHeaderList(header)) {
-    const scheme = readChallengeScheme(part);
-    if (scheme !== undefined) {
-      challenges.push({ scheme, value: part });
-      continue;
-    }
-    const current = challenges.at(-1);
-    if (current !== undefined) current.value += `, ${part}`;
-  }
-  return challenges;
-}
-
-function splitQuotedHeaderList(header: string): readonly string[] {
   const parts: string[] = [];
   let escaped = false;
   let quoted = false;
   let start = 0;
-  for (let index = 0; index < header.length; index++) {
-    const character = header[index];
-    if (escaped) {
-      escaped = false;
-    } else if (character === "\\") {
-      escaped = true;
-    } else if (character === '"') {
-      quoted = !quoted;
-    } else if (character === "," && !quoted) {
-      const part = header.slice(start, index).trim();
-      if (part.length > 0) parts.push(part);
-      start = index + 1;
+  for (let i = 0; i <= header.length; i++) {
+    const ch = header[i];
+    if (i === header.length || (ch === "," && !quoted && !escaped)) {
+      const part = header.slice(start, i).trim();
+      if (part) parts.push(part);
+      start = i + 1;
+    } else if (escaped) escaped = false;
+    else if (ch === "\\") escaped = true;
+    else if (ch === '"') quoted = !quoted;
+  }
+  const challenges: { readonly scheme: string; value: string }[] = [];
+  for (const part of parts) {
+    const scheme = /^([!#$%&'*+\-.^_`|~0-9A-Za-z]+)(?:\s+|$)/.exec(part)?.[1];
+    if (scheme !== undefined && !part.slice(scheme.length).trimStart().startsWith("=")) {
+      challenges.push({ scheme, value: part });
+    } else if (challenges.length > 0) {
+      challenges[challenges.length - 1]!.value += `, ${part}`;
     }
   }
-  const last = header.slice(start).trim();
-  if (last.length > 0) parts.push(last);
-  return parts;
-}
-
-function readChallengeScheme(value: string): string | undefined {
-  const match = /^([!#$%&'*+\-.^_`|~0-9A-Za-z]+)(?:\s+|$)/.exec(value);
-  if (match === null) return undefined;
-  const scheme = match[1];
-  if (scheme === undefined) return undefined;
-  return value.slice(scheme.length).trimStart().startsWith("=") ? undefined : scheme;
-}
-
-async function authenticateMcpRequest(
-  request: Request,
-  args: RouteHandlerArgs,
-  input: McpChannelConfig,
-  oauth: OAuthResourceOptions | undefined,
-  publish: McpPublishOptions,
-): Promise<Response> {
-  const securityFailure = validateHttpEndpointRequest(request, "MCP", input.plainHttp);
-  if (securityFailure !== undefined) return securityFailure;
-  const auth = await routeAuth(request, input.auth);
-  if (auth instanceof Response) {
-    return oauth === undefined ? auth : addResourceChallenge(auth, request, oauth, input.plainHttp);
-  }
-  const sessionAuth = sessionAuthFromResult(auth);
-  const principals = await resolveMcpRequestPrincipals(
-    request,
-    sessionAuth,
-    input.trustedForwarders,
-  );
-  if (principals instanceof Response) return principals;
-  return await handleMcpRequest(request, args, sessionAuth, principals, publish);
-}
-
-interface McpPublishOptions {
-  readonly agent: boolean;
-  readonly skills: boolean;
-  readonly tools: boolean;
+  return challenges;
 }
 
 async function handleMcpRequest(
@@ -432,16 +271,12 @@ async function handleMcpRequest(
   args: RouteHandlerArgs,
   auth: SessionAuthContext,
   principals: McpRequestPrincipals,
-  publish: McpPublishOptions,
+  publish: { readonly agent: boolean; readonly skills: boolean; readonly tools: boolean },
 ): Promise<Response> {
   const createSession = readRouteSessionCreator(args);
   const channelName = readRouteChannelName(args);
   const respondWithAgentInfo = readAgentInfoRouteResponse(args);
-  if (
-    channelName === undefined ||
-    createSession === undefined ||
-    respondWithAgentInfo === undefined
-  ) {
+  if (!channelName || !createSession || !respondWithAgentInfo) {
     return Response.json({ error: "MCP requires agent route context." }, { status: 500 });
   }
   const agentInfoResponse = await respondWithAgentInfo();
@@ -452,16 +287,11 @@ async function handleMcpRequest(
   if (typeof agentInfo.agent?.name !== "string") {
     return Response.json({ error: "MCP requires compiled agent metadata." }, { status: 500 });
   }
-  const description =
-    typeof agentInfo.agent.description === "string" ? agentInfo.agent.description : undefined;
-  const execution = new WorkflowAgentInvocationExecution({
-    createSession,
-    from: args.from,
-  });
+  const execution = new WorkflowAgentInvocationExecution({ createSession, from: args.from });
   const agentTools = publish.agent
     ? createInvocationTools(
         execution,
-        description,
+        typeof agentInfo.agent.description === "string" ? agentInfo.agent.description : undefined,
         auth.authenticator === "none" && auth.principalType === "anonymous",
       )
     : [];
@@ -499,225 +329,48 @@ async function handleMcpRequest(
   })(request);
 }
 
-const MCP_SERVER_INSTRUCTIONS = [
-  "Each invocation is one durable agent task.",
-  "Call agent_start once per task and keep the returned invocationId.",
-  "Poll agent_get, waiting at least pollAfterMs between calls, until status is completed, failed, or cancelled.",
-  "If status is input_required, answer all non-sign-in interactions in one agent_update by interactionId; repeating accepted answers is safe.",
-  "For sign-in interactions, follow signIn instructions outside agent_update and keep polling.",
-  "isError on a tool result means your call was rejected; a failed status means the task failed.",
-  "agent_start is not idempotent and a lost response leaves no invocationId, so ask the user before starting again.",
-  "Work continues after your connection drops; agent_cancel stops it, then poll until any terminal status.",
-].join(" ");
+const MCP_SERVER_INSTRUCTIONS =
+  "Each invocation is one durable agent task. Call agent_start once per task and keep the returned invocationId. " +
+  "Poll agent_get, waiting at least pollAfterMs between calls, until status is completed, failed, or cancelled. " +
+  "If status is input_required, answer all non-sign-in interactions in one agent_update by interactionId; repeating accepted answers is safe. " +
+  "For sign-in interactions, follow signIn instructions outside agent_update and keep polling. " +
+  "isError on a tool result means your call was rejected; a failed status means the task failed. " +
+  "agent_start is not idempotent and a lost response leaves no invocationId, so ask the user before starting again. " +
+  "Work continues after your connection drops; agent_cancel stops it, then poll until any terminal status.";
 
-function createInvocationTools(
-  execution: WorkflowAgentInvocationExecution,
-  agentDescription: string | undefined,
-  publicAccess: boolean,
-): readonly McpServerTool[] {
-  const publicHandleDescription = publicAccess
-    ? " On this public channel, the invocation ID is a bearer capability until workflow retention expires."
-    : "";
-  const startDescription =
-    "Starts durable work and returns an invocation handle immediately. " +
-    "Call once per task; keep invocationId and poll agent_get. Not idempotent: if the response is lost, " +
-    `ask the user before starting again rather than retrying.${publicHandleDescription}`;
-  const tools: McpServerTool[] = [
-    defineMcpTool({
-      definition: {
-        annotations: {
-          destructiveHint: true,
-          idempotentHint: false,
-          openWorldHint: true,
-          readOnlyHint: false,
-        },
-        description:
-          agentDescription === undefined
-            ? startDescription
-            : `${agentDescription} ${startDescription}`,
-        inputSchema: z.strictObject({
-          message: utf8Bounded(MAX_MESSAGE_BYTES).min(1),
-        }),
-        name: "agent_start",
-        outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
-      },
-      async call(body, context) {
-        const invocation = await execution.create({
-          auth: context.auth,
-          message: body.message,
-        });
-        return invocationResult(invocation);
-      },
-    }),
-    defineMcpTool({
-      definition: {
-        annotations: {
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: false,
-          readOnlyHint: true,
-        },
-        description:
-          "Reads complete durable invocation state. Wait at least pollAfterMs between calls. " +
-          "While working, statusMessage, when present, describes the current activity. " +
-          "Terminal statuses are completed, failed, and cancelled. input_required includes questions, approvals, and sign-ins. " +
-          `Answer questions and approvals with agent_update; follow sign-in instructions and poll for sign-ins.${publicHandleDescription}`,
-        inputSchema: z.strictObject({ invocationId: z.string().min(1).max(MAX_ID_CHARS) }),
-        name: "agent_get",
-        outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
-      },
-      async call(body, context) {
-        return invocationResult(
-          requiredInvocation(
-            await execution.read({
-              auth: context.auth,
-              invocationId: body.invocationId,
-            }),
-          ),
-        );
-      },
-    }),
-    defineMcpTool({
-      definition: {
-        annotations: {
-          destructiveHint: true,
-          idempotentHint: false,
-          openWorldHint: true,
-          readOnlyHint: false,
-        },
-        description:
-          "Answers the pending input batch on an input_required invocation. Include one response per " +
-          "entry in interactions, naming it by its key as interactionId, in a single call; partial batches " +
-          "are rejected. " +
-          "Returns the current invocation state; repeating the same accepted answers is safe.",
-        inputSchema: z.strictObject({
-          invocationId: z.string().min(1).max(MAX_ID_CHARS),
-          responses: z.array(MCP_INPUT_RESPONSE_SCHEMA).min(1).max(MAX_RESPONSES_PER_UPDATE),
-        }),
-        name: "agent_update",
-        outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
-      },
-      async call(body, context) {
-        return invocationResult(
-          requiredMutation(
-            await execution.update({
-              auth: context.auth,
-              invocationId: body.invocationId,
-              responses: body.responses,
-            }),
-          ),
-        );
-      },
-    }),
-    defineMcpTool({
-      definition: {
-        annotations: {
-          destructiveHint: true,
-          idempotentHint: true,
-          openWorldHint: false,
-          readOnlyHint: false,
-        },
-        description:
-          "Requests cooperative cancellation of a non-terminal invocation. Cancellation is asynchronous and " +
-          "can race with completion: poll agent_get until status is terminal (cancelled, completed, or failed). " +
-          "Safe to call repeatedly.",
-        inputSchema: z.strictObject({ invocationId: z.string().min(1).max(MAX_ID_CHARS) }),
-        name: "agent_cancel",
-        outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
-      },
-      async call(body, context) {
-        return invocationResult(
-          requiredInvocation(
-            await execution.cancel({
-              auth: context.auth,
-              invocationId: body.invocationId,
-            }),
-          ),
-        );
-      },
-    }),
-  ];
-  return tools;
-}
-
+const MAX_ID_CHARS = 256;
 const INVOCATION_NOT_FOUND =
   "Invocation not found. It may have expired or belong to another caller.";
 
-function requiredInvocation(invocation: AgentInvocation | undefined): AgentInvocation {
-  if (invocation === undefined) {
-    throw new McpToolOperationError("not_found", INVOCATION_NOT_FOUND);
-  }
-  return invocation;
-}
-
-function requiredMutation(result: AgentInvocationMutationResult): AgentInvocation {
-  switch (result.type) {
-    case "success":
-      return result.invocation;
-    case "conflict":
-      throw new McpToolOperationError(
-        "conflict",
-        `${result.message} Call agent_get to read the current state before answering again.`,
-      );
-    case "not_found":
-      throw new McpToolOperationError("not_found", INVOCATION_NOT_FOUND);
-  }
-}
-
-function invocationResult(invocation: AgentInvocation): McpCallToolResult {
-  const structuredContent = parseJsonObject({
-    ...invocation,
-    status: invocation.status === "awaiting-input" ? "input_required" : invocation.status,
-  });
-  return {
-    content: [{ text: JSON.stringify(structuredContent), type: "text" }],
-    structuredContent,
-  };
-}
-
-const MAX_MESSAGE_BYTES = 64 * 1_024;
-const MAX_RESPONSE_TEXT_BYTES = 16 * 1_024;
-const MAX_ID_CHARS = 256;
-const MAX_RESPONSES_PER_UPDATE = 64;
-
-function utf8Bounded(maxBytes: number) {
+const utf8Bounded = (maxBytes: number) => {
   const encoder = new TextEncoder();
   return z.string().refine((value) => encoder.encode(value).byteLength <= maxBytes, {
     message: `must be at most ${String(maxBytes)} bytes when UTF-8 encoded`,
   });
-}
+};
 
-const MCP_INPUT_RESPONSE_SCHEMA = answerSchema.safeExtend({
-  optionId: z.string().max(MAX_ID_CHARS).optional(),
-  interactionId: z.string().min(1).max(MAX_ID_CHARS),
-  text: utf8Bounded(MAX_RESPONSE_TEXT_BYTES).optional(),
-});
-
-const AGENT_INVOCATION_BASE_SCHEMA = z.strictObject({
+const INVOCATION_ID_SCHEMA = z.strictObject({ invocationId: z.string().min(1).max(MAX_ID_CHARS) });
+const AGENT_INVOCATION_BASE = z.strictObject({
   sessionEnded: z.boolean(),
   createdAt: z.iso.datetime(),
   expiresAt: z.iso.datetime().optional(),
   invocationId: z.string(),
 });
-
 const AGENT_INVOCATION_OUTPUT_SCHEMA = z.discriminatedUnion("status", [
-  AGENT_INVOCATION_BASE_SCHEMA.extend({
+  AGENT_INVOCATION_BASE.extend({
     pollAfterMs: z.number().int().nonnegative(),
     result: z.json().optional(),
     status: z.literal("working"),
     statusMessage: z.string().optional(),
   }),
-  AGENT_INVOCATION_BASE_SCHEMA.extend({
+  AGENT_INVOCATION_BASE.extend({
     interactions: z.record(z.string(), interactionJsonSchema),
     pollAfterMs: z.number().int().nonnegative().optional(),
     result: z.json().optional(),
     status: z.literal("input_required"),
   }),
-  AGENT_INVOCATION_BASE_SCHEMA.extend({
-    result: z.json().optional(),
-    status: z.literal("completed"),
-  }),
-  AGENT_INVOCATION_BASE_SCHEMA.extend({
+  AGENT_INVOCATION_BASE.extend({ result: z.json().optional(), status: z.literal("completed") }),
+  AGENT_INVOCATION_BASE.extend({
     error: z.strictObject({
       code: z.number().int(),
       data: z.json().optional(),
@@ -725,5 +378,121 @@ const AGENT_INVOCATION_OUTPUT_SCHEMA = z.discriminatedUnion("status", [
     }),
     status: z.literal("failed"),
   }),
-  AGENT_INVOCATION_BASE_SCHEMA.extend({ status: z.literal("cancelled") }),
+  AGENT_INVOCATION_BASE.extend({ status: z.literal("cancelled") }),
 ]);
+
+function createInvocationTools(
+  execution: WorkflowAgentInvocationExecution,
+  agentDescription: string | undefined,
+  publicAccess: boolean,
+): readonly McpServerTool[] {
+  const publicHint = publicAccess
+    ? " On this public channel, the invocation ID is a bearer capability until workflow retention expires."
+    : "";
+  const startDesc =
+    "Starts durable work and returns an invocation handle immediately. Call once per task; keep invocationId and poll agent_get. " +
+    `Not idempotent: if the response is lost, ask the user before starting again rather than retrying.${publicHint}`;
+
+  const tool = <TInput extends z.ZodType>(
+    name: string,
+    description: string,
+    inputSchema: TInput,
+    annotations: {
+      destructiveHint: boolean;
+      idempotentHint: boolean;
+      openWorldHint: boolean;
+      readOnlyHint: boolean;
+    },
+    run: (body: z.output<TInput>, auth: SessionAuthContext | null) => Promise<AgentInvocation>,
+  ) =>
+    defineMcpTool({
+      definition: {
+        annotations,
+        description,
+        inputSchema,
+        name,
+        outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
+      },
+      call: async (body, { auth }): Promise<McpCallToolResult> => {
+        const inv = await run(body as z.output<TInput>, auth);
+        const structuredContent = parseJsonObject({
+          ...inv,
+          status: inv.status === "awaiting-input" ? "input_required" : inv.status,
+        });
+        return {
+          content: [{ text: JSON.stringify(structuredContent), type: "text" }],
+          structuredContent,
+        };
+      },
+    });
+
+  const requireInv = (inv: AgentInvocation | undefined): AgentInvocation => {
+    if (inv === undefined) throw new McpToolOperationError("not_found", INVOCATION_NOT_FOUND);
+    return inv;
+  };
+  const requireMut = (res: AgentInvocationMutationResult): AgentInvocation => {
+    if (res.type === "success") return res.invocation;
+    if (res.type === "conflict") {
+      throw new McpToolOperationError(
+        "conflict",
+        `${res.message} Call agent_get to read the current state before answering again.`,
+      );
+    }
+    throw new McpToolOperationError("not_found", INVOCATION_NOT_FOUND);
+  };
+
+  return [
+    tool(
+      "agent_start",
+      agentDescription === undefined ? startDesc : `${agentDescription} ${startDesc}`,
+      z.strictObject({ message: utf8Bounded(64 * 1_024).min(1) }),
+      { destructiveHint: true, idempotentHint: false, openWorldHint: true, readOnlyHint: false },
+      (body, auth) => execution.create({ auth, message: body.message }),
+    ),
+    tool(
+      "agent_get",
+      "Reads complete durable invocation state. Wait at least pollAfterMs between calls. While working, statusMessage, when present, describes the current activity. " +
+        "Terminal statuses are completed, failed, and cancelled. input_required includes questions, approvals, and sign-ins. " +
+        `Answer questions and approvals with agent_update; follow sign-in instructions and poll for sign-ins.${publicHint}`,
+      INVOCATION_ID_SCHEMA,
+      { destructiveHint: false, idempotentHint: true, openWorldHint: false, readOnlyHint: true },
+      async (body, auth) =>
+        requireInv(await execution.read({ auth, invocationId: body.invocationId })),
+    ),
+    tool(
+      "agent_update",
+      "Answers the pending input batch on an input_required invocation. Include one response per entry in interactions, naming it by its key as interactionId, in a single call; partial batches are rejected. " +
+        "Returns the current invocation state; repeating the same accepted answers is safe.",
+      z.strictObject({
+        invocationId: z.string().min(1).max(MAX_ID_CHARS),
+        responses: z
+          .array(
+            answerSchema.safeExtend({
+              optionId: z.string().max(MAX_ID_CHARS).optional(),
+              interactionId: z.string().min(1).max(MAX_ID_CHARS),
+              text: utf8Bounded(16 * 1_024).optional(),
+            }),
+          )
+          .min(1)
+          .max(64),
+      }),
+      { destructiveHint: true, idempotentHint: false, openWorldHint: true, readOnlyHint: false },
+      async (body, auth) =>
+        requireMut(
+          await execution.update({
+            auth,
+            invocationId: body.invocationId,
+            responses: body.responses,
+          }),
+        ),
+    ),
+    tool(
+      "agent_cancel",
+      "Requests cooperative cancellation of a non-terminal invocation. Cancellation is asynchronous and can race with completion: poll agent_get until status is terminal (cancelled, completed, or failed). Safe to call repeatedly.",
+      INVOCATION_ID_SCHEMA,
+      { destructiveHint: true, idempotentHint: true, openWorldHint: false, readOnlyHint: false },
+      async (body, auth) =>
+        requireInv(await execution.cancel({ auth, invocationId: body.invocationId })),
+    ),
+  ];
+}

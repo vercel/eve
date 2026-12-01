@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { signsInPrivately } from "#public/channels/discord/defaults.js";
-import type { DiscordChannelState } from "#public/channels/discord/discordChannel.js";
+import {
+  signsInPrivately,
+  type DiscordChannelState,
+} from "#public/channels/discord/discordChannel.js";
 
 const state: DiscordChannelState = {
   applicationId: "app",

@@ -10,7 +10,12 @@ export interface DiscordInstrumentationMetadata extends Record<string, unknown> 
 }
 
 export {
+  defaultDiscordAuth,
+  defaultDiscordMessageAuth,
   discordChannel,
+  type DiscordAnswerContext,
+  type DiscordAnswerInteraction,
+  type DiscordAnswerResult,
   type DiscordChannel,
   type DiscordChannelConfig,
   type DiscordChannelContext,
@@ -20,12 +25,15 @@ export {
   type DiscordCommandResult,
   type DiscordContext,
   type DiscordEventContext,
+  type DiscordGatewayConfig,
+  type DiscordGatewayMessage,
   type DiscordHandle,
-  type DiscordAnswerContext,
-  type DiscordAnswerInteraction,
-  type DiscordAnswerResult,
+  type DiscordMessageResult,
+  type DiscordMessageResultOrPromise,
   type DiscordReceiveTarget,
   type DiscordRequestOptions,
+  type DiscordStartThreadOptions,
+  type DiscordThreadAutoArchiveMinutes,
 } from "#public/channels/discord/discordChannel.js";
 
 export {
@@ -33,40 +41,20 @@ export {
   type DiscordApiOptions,
   type DiscordApiResponse,
   type DiscordApplicationId,
-  type DiscordBotToken,
-  type DiscordFetch,
-  type DiscordMessageBody,
-  type DiscordPostedMessage,
-} from "#public/channels/discord/api.js";
-
-export {
   type DiscordAttachment,
+  type DiscordBotToken,
   type DiscordCommandInteraction,
   type DiscordCommandOption,
   type DiscordComponentInteraction,
+  type DiscordFetch,
   type DiscordInboundContext,
   type DiscordInteraction,
   type DiscordInteractionBase,
   type DiscordMember,
+  type DiscordMessageBody,
   type DiscordModalSubmitInteraction,
-  type DiscordUser,
-} from "#public/channels/discord/inbound.js";
-
-export {
-  defaultDiscordAuth,
-  defaultDiscordMessageAuth,
-} from "#public/channels/discord/defaults.js";
-
-export type {
-  DiscordGatewayConfig,
-  DiscordGatewayMessage,
-  DiscordMessageResult,
-  DiscordMessageResultOrPromise,
-  DiscordStartThreadOptions,
-  DiscordThreadAutoArchiveMinutes,
-} from "#public/channels/discord/messages.js";
-
-export {
+  type DiscordPostedMessage,
   type DiscordPublicKey,
+  type DiscordUser,
   type DiscordWebhookVerifier,
-} from "#public/channels/discord/verify.js";
+} from "#public/channels/discord/protocol.js";

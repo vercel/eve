@@ -1,5 +1,4 @@
 import type { MessageContent } from "#shared/message-content.js";
-
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
 import type { InvokeToolFn } from "#channel/invoke-tool.js";
@@ -13,11 +12,7 @@ import type { AgentDescription, AgentSkillFileDescription } from "#channel/agent
 
 type WebSocketHeaders = Headers | readonly (readonly [string, string])[] | Record<string, string>;
 
-/**
- * Second argument passed to every route handler. `from` binds local operations,
- * `resolveSession` snapshots the current owner, `to` selects a proactive target
- * on another channel, and `attachSession` binds an immutable-ID handle.
- */
+/** Second argument passed to every channel route handler. */
 export interface RouteHandlerArgs<TState = undefined> {
   /** Binds a raw channel-local address to its current-owner operations. */
   readonly from: ChannelFrom<TState>;
@@ -25,26 +20,14 @@ export interface RouteHandlerArgs<TState = undefined> {
   readonly resolveSession: ChannelResolveSession;
   /** Attaches a fixed operation handle to one exact durable session ID without performing I/O. */
   attachSession: AttachSessionFn;
-  /**
-   * Selects a proactive target on another channel. Call `.send(message, options)`
-   * on the returned handle; the target channel owns its address and initial state.
-   */
+  /** Selects a proactive target on another channel. */
   readonly to: CrossChannelToFn;
-  /**
-   * Path parameters matched for the current route, percent-decoded except
-   * `%2F` and `%5C`, which stay encoded so a parameter never gains a path
-   * separator.
-   */
+  /** Path parameters matched for the current route. */
   params: Readonly<Record<string, string>>;
   /** Experimental. These fields can change in a minor release. */
   readonly experimental: {
     readonly subscriptions: {
-      /**
-       * Hands one occurrence of `event` to every session subscribed to it with an equal `input`.
-       * `occurrence.id` makes a redelivery of the same occurrence reach each subscriber once.
-       * Resolves `true` when at least one subscription holds it and `false` when nobody is
-       * subscribed. Throws when the host cannot hold subscriptions.
-       */
+      /** Hands one occurrence of `event` to every matching subscribed session. */
       readonly emit: EmitChannelEventFn;
     };
   };
@@ -52,26 +35,11 @@ export interface RouteHandlerArgs<TState = undefined> {
   waitUntil: (task: Promise<unknown>) => void;
   /** Best-effort client IP reported by the host, or `null` when unavailable. */
   requestIp: string | null;
-  /**
-   * Describes the agent for callers: its name, description, the compiled
-   * tools that can run outside a turn, and the name and description of each
-   * compiled skill, sorted by name. Reads the compiled manifest only, no
-   * skill file, and carries none of the inspection detail of `GET /eve/v1/info`.
-   */
+  /** Describes the agent's name, description, invocable tools, and compiled skills. */
   describe(): Promise<AgentDescription>;
-  /**
-   * Lists the regular files of one compiled skill, each with its path under
-   * the skill root and its size in bytes, sorted by path. Rejects a skill
-   * the agent does not have.
-   */
+  /** Lists the regular files of one compiled skill, sorted by path. */
   listSkillFiles(skill: string): Promise<readonly AgentSkillFileDescription[]>;
-  /**
-   * Reads one file of a compiled skill as raw bytes. `path` is relative to
-   * the skill root and defaults to its `SKILL.md`. Rejects paths that are
-   * absolute or contain `.`, `..`, or empty segments, files the skill does
-   * not list, and files over 512 KiB. Production builds embed skill files in
-   * the server bundle, so they count toward the deployed function's size.
-   */
+  /** Reads one file of a compiled skill as raw bytes (defaults to `SKILL.md`). */
   readSkill(skill: string, path?: string): Promise<Uint8Array>;
   /** Runs one of the agent's tools as `auth`, outside any conversation. */
   readonly invokeTool: InvokeToolFn;
@@ -94,12 +62,7 @@ export type RouteHandler<TState = undefined> = (
   args: RouteHandlerArgs<TState>,
 ) => Promise<Response>;
 
-/**
- * A connected WebSocket peer passed to every {@link WebSocketRouteHooks}
- * callback. Send frames with `send`; manage pub/sub topics with `subscribe`,
- * `unsubscribe`, and `publish` (`topics` is the current subscription set).
- * `close` closes gracefully; `terminate` aborts the socket immediately.
- */
+/** Connected WebSocket peer passed to {@link WebSocketRouteHooks} callbacks. */
 export interface WebSocketPeer {
   readonly id: string;
   readonly context: Record<string, unknown>;
@@ -115,11 +78,7 @@ export interface WebSocketPeer {
   unsubscribe(topic: string): void;
 }
 
-/**
- * An inbound WebSocket frame passed to the `message` hook. `rawData` is the
- * original payload as received; `data` is the decoded value. Use `json`,
- * `text`, `arrayBuffer`, `blob`, or `uint8Array` to decode it explicitly.
- */
+/** Inbound WebSocket frame passed to the `message` hook. */
 export interface WebSocketMessage {
   readonly data: unknown;
   readonly id: string;
@@ -131,19 +90,12 @@ export interface WebSocketMessage {
   uint8Array(): Uint8Array;
 }
 
-/**
- * The `Request` passed to the `upgrade` hook, extended with an optional
- * `context` bag carrying host-supplied data for the upgrade.
- */
+/** `Request` passed to the `upgrade` hook, with an optional host-supplied `context` bag. */
 export interface WebSocketUpgradeRequest extends Request {
   readonly context?: Record<string, unknown>;
 }
 
-/**
- * Return value of the `upgrade` hook. Return an object to attach `context`,
- * `headers`, or a `namespace`, or to mark the upgrade `handled`; return a
- * `Response` to reject the handshake; return `void` to proceed with defaults.
- */
+/** Return value of the `upgrade` hook. */
 export type WebSocketUpgradeResult =
   | {
       readonly context?: Record<string, unknown>;
@@ -154,11 +106,7 @@ export type WebSocketUpgradeResult =
   | Response
   | void;
 
-/**
- * Lifecycle callbacks for a WebSocket connection. `open`, `message`, `close`,
- * and `error` react to peer activity; `upgrade` runs first and may rewrite or
- * short-circuit the handshake by returning a {@link WebSocketUpgradeResult}.
- */
+/** Lifecycle callbacks for a WebSocket connection. */
 export interface WebSocketRouteHooks {
   close?(peer: WebSocketPeer, details: { code?: number; reason?: string }): void | Promise<void>;
   error?(peer: WebSocketPeer, error: Error): void | Promise<void>;
@@ -169,20 +117,13 @@ export interface WebSocketRouteHooks {
   ): Promise<WebSocketUpgradeResult> | WebSocketUpgradeResult;
 }
 
-/**
- * Handler for a {@link WS} route. Runs once per upgrade request and returns the
- * {@link WebSocketRouteHooks} for that connection.
- */
+/** Handler for a {@link WS} route returning {@link WebSocketRouteHooks} for the connection. */
 export type WebSocketRouteHandler<TState = undefined> = (
   req: Request,
   args: RouteHandlerArgs<TState>,
 ) => Promise<WebSocketRouteHooks> | WebSocketRouteHooks;
 
-/**
- * An HTTP route descriptor (method, path, handler). `transport` is optional and
- * treated as `"http"`: any route whose `transport` is not `"websocket"` is
- * dispatched over HTTP.
- */
+/** HTTP route descriptor (method, path, handler). */
 export interface HttpRouteDefinition<TState = undefined> {
   readonly transport?: "http";
   readonly method: ChannelMethod;
@@ -190,10 +131,7 @@ export interface HttpRouteDefinition<TState = undefined> {
   readonly handler: RouteHandler<TState>;
 }
 
-/**
- * A WebSocket route descriptor produced by {@link WS}. Its `handler` returns the
- * {@link WebSocketRouteHooks} for each connection.
- */
+/** WebSocket route descriptor produced by {@link WS}. */
 export interface WebSocketRouteDefinition<TState = undefined> {
   readonly transport: "websocket";
   readonly method: "WEBSOCKET";
@@ -201,100 +139,39 @@ export interface WebSocketRouteDefinition<TState = undefined> {
   readonly handler: WebSocketRouteHandler<TState>;
 }
 
-/**
- * A single channel route: either an {@link HttpRouteDefinition} or a
- * {@link WebSocketRouteDefinition}. Produced by the {@link GET}, {@link HEAD},
- * {@link POST}, {@link PUT}, {@link PATCH}, {@link DELETE}, {@link OPTIONS},
- * and {@link WS} helpers and listed in a channel's `routes` array.
- */
+/** Channel route descriptor: either HTTP or WebSocket. */
 export type RouteDefinition<TState = undefined> =
   | HttpRouteDefinition<TState>
   | WebSocketRouteDefinition<TState>;
 
-/**
- * Declares an HTTP `GET` route at `path`, dispatching to `handler`. The handler
- * receives the `Request` and {@link RouteHandlerArgs}.
- */
-export function GET<TState = undefined>(
-  path: string,
-  handler: RouteHandler<TState>,
-): HttpRouteDefinition<TState> {
-  return { transport: "http", method: "GET", path, handler };
-}
+const httpRoute =
+  (method: ChannelMethod) =>
+  <TState = undefined>(
+    path: string,
+    handler: RouteHandler<TState>,
+  ): HttpRouteDefinition<TState> => ({
+    transport: "http",
+    method,
+    path,
+    handler,
+  });
 
-/**
- * Declares an HTTP `HEAD` route at `path`. See {@link GET} for the handler
- * contract.
- */
-export function HEAD<TState = undefined>(
-  path: string,
-  handler: RouteHandler<TState>,
-): HttpRouteDefinition<TState> {
-  return { transport: "http", method: "HEAD", path, handler };
-}
+/** Declares an HTTP `GET` route at `path`. */
+export const GET = httpRoute("GET");
+/** Declares an HTTP `HEAD` route at `path`. */
+export const HEAD = httpRoute("HEAD");
+/** Declares an HTTP `POST` route at `path`. */
+export const POST = httpRoute("POST");
+/** Declares an HTTP `PUT` route at `path`. */
+export const PUT = httpRoute("PUT");
+/** Declares an HTTP `PATCH` route at `path`. */
+export const PATCH = httpRoute("PATCH");
+/** Declares an HTTP `DELETE` route at `path`. */
+export const DELETE = httpRoute("DELETE");
+/** Declares an HTTP `OPTIONS` route at `path`. */
+export const OPTIONS = httpRoute("OPTIONS");
 
-/**
- * Declares an HTTP `POST` route at `path`. See {@link GET} for the handler
- * contract.
- */
-export function POST<TState = undefined>(
-  path: string,
-  handler: RouteHandler<TState>,
-): HttpRouteDefinition<TState> {
-  return { transport: "http", method: "POST", path, handler };
-}
-
-/**
- * Declares an HTTP `PUT` route at `path`. See {@link GET} for the handler
- * contract.
- */
-export function PUT<TState = undefined>(
-  path: string,
-  handler: RouteHandler<TState>,
-): HttpRouteDefinition<TState> {
-  return { transport: "http", method: "PUT", path, handler };
-}
-
-/**
- * Declares an HTTP `PATCH` route at `path`. See {@link GET} for the handler
- * contract.
- */
-export function PATCH<TState = undefined>(
-  path: string,
-  handler: RouteHandler<TState>,
-): HttpRouteDefinition<TState> {
-  return { transport: "http", method: "PATCH", path, handler };
-}
-
-/**
- * Declares an HTTP `DELETE` route at `path`. See {@link GET} for the handler
- * contract.
- */
-export function DELETE<TState = undefined>(
-  path: string,
-  handler: RouteHandler<TState>,
-): HttpRouteDefinition<TState> {
-  return { transport: "http", method: "DELETE", path, handler };
-}
-
-/**
- * Declares an HTTP `OPTIONS` route at `path`. See {@link GET} for the handler
- * contract.
- */
-export function OPTIONS<TState = undefined>(
-  path: string,
-  handler: RouteHandler<TState>,
-): HttpRouteDefinition<TState> {
-  return { transport: "http", method: "OPTIONS", path, handler };
-}
-
-/**
- * Declares a WebSocket channel route.
- *
- * The handler runs once per upgrade request and returns lifecycle hooks for
- * that connection. The hooks are eve-owned structural types so channel authors
- * can use CrossWS-compatible helpers without eve exposing CrossWS directly.
- */
+/** Declares a WebSocket channel route at `path`. */
 export function WS<TState = undefined>(
   path: string,
   handler: WebSocketRouteHandler<TState>,

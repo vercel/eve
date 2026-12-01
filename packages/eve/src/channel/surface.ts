@@ -20,17 +20,13 @@ export interface ChannelSurface<TChannel> {
   typing?(channel: TChannel): Promise<void>;
   post(channel: TChannel, text: string): Promise<unknown>;
   readonly restart: string;
-  readonly requests: ButtonRequests<TChannel> | TextRequests<TChannel>;
+  readonly requests:
+    | {
+        show(channel: TChannel, request: Interaction, batch: RequestBatch): Promise<void>;
+        settle(channel: TChannel, settlement: RequestSettlement): Promise<void>;
+      }
+    | { showOne(channel: TChannel, request: Interaction): Promise<boolean | void> };
   signIns(channel: TChannel): SignInSurface;
-}
-
-export interface ButtonRequests<TChannel> {
-  show(channel: TChannel, request: Interaction, batch: RequestBatch): Promise<void>;
-  settle(channel: TChannel, settlement: RequestSettlement): Promise<void>;
-}
-
-export interface TextRequests<TChannel> {
-  showOne(channel: TChannel, request: Interaction): Promise<boolean | void>;
 }
 
 type Handler<T extends SessionEvent["type"], TChannel> = (
@@ -38,7 +34,9 @@ type Handler<T extends SessionEvent["type"], TChannel> = (
   ctx: ChannelEventContext<TChannel>,
 ) => Promise<void>;
 
-export interface SurfaceEvents<TChannel> {
+export function surfaceEvents<TChannel extends { readonly state: object }>(
+  surface: ChannelSurface<TChannel>,
+): {
   readonly committed?: (line: CommittedLine, ctx: ChannelEventContext<TChannel>) => Promise<void>;
   readonly "turn.started"?: Handler<"turn.started", TChannel>;
   readonly "call.requested"?: Handler<"call.requested", TChannel>;
@@ -47,61 +45,47 @@ export interface SurfaceEvents<TChannel> {
   readonly "content.completed": Handler<"content.completed", TChannel>;
   readonly "turn.settled": Handler<"turn.settled", TChannel>;
   readonly "session.ended": Handler<"session.ended", TChannel>;
-}
-
-export function surfaceEvents<TChannel extends { readonly state: object }>(
-  surface: ChannelSurface<TChannel>,
-): SurfaceEvents<TChannel> {
-  const { requests } = surface;
-  const queue =
-    "showOne" in requests
-      ? (promptQueue<TChannel & { state: PromptQueueState }>(requests.showOne) as (
-          line: CommittedLine,
-          ctx: ChannelEventContext<TChannel>,
-        ) => Promise<void>)
-      : undefined;
-  const { typing } = surface;
-  const working =
-    typing === undefined
-      ? undefined
-      : async (_event: unknown, { channel }: ChannelEventContext<TChannel>) => typing(channel);
+} {
+  const { requests, typing } = surface;
+  const working = typing
+    ? async (_event: unknown, { channel }: ChannelEventContext<TChannel>) => typing(channel)
+    : undefined;
   const post = async (channel: TChannel, text: string | undefined) => {
     if (text !== undefined) await surface.post(channel, text);
   };
   return {
-    ...(working !== undefined && {
+    ...(working && {
       "call.requested": async (event, ctx) => {
         if (!("callId" in event.data.owner)) await working(event, ctx);
       },
       "turn.started": working,
     }),
-    ...(queue !== undefined && { committed: queue }),
+    ...("showOne" in requests && {
+      committed: promptQueue<TChannel & { state: PromptQueueState }>(requests.showOne) as (
+        line: CommittedLine,
+        ctx: ChannelEventContext<TChannel>,
+      ) => Promise<void>,
+    }),
     async "interaction.opened"(event, ctx) {
-      const { channel } = ctx;
       const view = sessionTables(ctx.view);
       if ("show" in requests) {
         const batch = requestBatchOf(view, event.data);
-        for (const request of batch?.requests ?? []) await requests.show(channel, request, batch!);
+        for (const request of batch?.requests ?? [])
+          await requests.show(ctx.channel, request, batch!);
       }
-      await showSignIn(view, event.data.interactionId, surface.signIns(channel));
+      await showSignIn(view, event.data.interactionId, surface.signIns(ctx.channel));
     },
     async "interaction.settled"(event, ctx) {
-      const { channel } = ctx;
       const view = sessionTables(ctx.view);
       if ("settle" in requests) {
         const settlement = requestSettlementOf(view, event.data);
-        if (settlement !== undefined) await requests.settle(channel, settlement);
+        if (settlement !== undefined) await requests.settle(ctx.channel, settlement);
       }
-      await settleSignIn(view, event.data, surface.signIns(channel));
+      await settleSignIn(view, event.data, surface.signIns(ctx.channel));
     },
-    async "content.completed"({ data }, { channel }) {
-      await post(channel, replyTextOf(data));
-    },
-    async "turn.settled"({ data }, { channel }) {
-      await post(channel, failureNotice(data, "turn"));
-    },
-    async "session.ended"({ data }, { channel }) {
-      await post(channel, failureNotice(data, { restart: surface.restart }));
-    },
+    "content.completed": ({ data }, { channel }) => post(channel, replyTextOf(data)),
+    "turn.settled": ({ data }, { channel }) => post(channel, failureNotice(data, "turn")),
+    "session.ended": ({ data }, { channel }) =>
+      post(channel, failureNotice(data, { restart: surface.restart })),
   };
 }

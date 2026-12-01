@@ -1,9 +1,8 @@
-import type { MessageContent, MessageFilePart, MessageTextPart } from "#shared/message-content.js";
-
 import type { FetchFileContext, FetchFileResult } from "#channel/adapter.js";
 import { EveAttachmentError } from "#internal/attachments/errors.js";
 import { readLimitedBytes } from "#internal/attachments/limited-read.js";
 import { createLogger } from "#internal/logging.js";
+import { buildTurnMessageContent } from "#public/channels/shared/attachments.js";
 import {
   resolveSlackBotToken,
   THREAD_REFRESH_LIMIT,
@@ -22,30 +21,37 @@ import {
   type SlackTransportOptions,
 } from "#public/channels/slack/transport.js";
 import {
+  DEFAULT_UPLOAD_POLICY,
   evaluateFilePart,
   formatUploadPolicyViolation,
   isUploadsDisabled,
+  type UploadPolicy,
 } from "#public/channels/upload-policy.js";
-import { DEFAULT_UPLOAD_POLICY, type UploadPolicy } from "#public/channels/upload-policy.js";
+import type { MessageContent, MessageFilePart } from "#shared/message-content.js";
 
 const log = createLogger("slack.attachments");
-
 const THREAD_LOOKBACK_MESSAGES = 10;
-const FILE_FETCH_TIMEOUT_MS = 30_000;
 
 export function collectSlackFileParts(
   attachments: readonly SlackAttachment[] | undefined,
   policy: UploadPolicy,
 ): MessageFilePart[] {
   const parts: MessageFilePart[] = [];
-  for (const attachment of attachments ?? []) {
-    const part = toSlackFilePart(attachment, parts.length);
-    if (part === null) continue;
-
+  for (const att of attachments ?? []) {
+    if (!att.url) {
+      log.warn("dropped attachment — no url available", { name: att.name });
+      continue;
+    }
+    const part: MessageFilePart = {
+      data: new URL(att.url),
+      filename: att.name ?? `attachment-${parts.length}`,
+      mediaType: att.mimeType ?? "application/octet-stream",
+      type: "file",
+    };
     const violation = evaluateFilePart(part, policy);
-    if (violation !== null) {
+    if (violation) {
       log.warn(`dropped attachment — ${formatUploadPolicyViolation(violation)}`, {
-        name: attachment.name,
+        name: att.name,
       });
       continue;
     }
@@ -54,36 +60,20 @@ export function collectSlackFileParts(
   return parts;
 }
 
-function toSlackFilePart(attachment: SlackAttachment, index: number): MessageFilePart | null {
-  if (!attachment.url) {
-    log.warn("dropped attachment — no url available", {
-      name: attachment.name,
-    });
-    return null;
-  }
-
-  return {
-    type: "file",
-    mediaType: attachment.mimeType ?? "application/octet-stream",
-    filename: attachment.name ?? `attachment-${index}`,
-    data: new URL(attachment.url),
-  };
-}
-
 export async function collectInboundFileParts(input: {
-  readonly mention: Pick<SlackMessage, "attachments" | "threadTs" | "ts">;
-  readonly thread: SlackThread;
-  readonly policy: UploadPolicy;
-  readonly isMentioned: boolean;
   readonly botUserId: string | undefined;
   readonly fetchThreadWindow?: (
     latest: string,
     size: number,
   ) => Promise<readonly SlackThreadMessage[] | undefined>;
+  readonly isMentioned: boolean;
+  readonly mention: Pick<SlackMessage, "attachments" | "threadTs" | "ts">;
+  readonly policy: UploadPolicy;
+  readonly thread: SlackThread;
 }): Promise<MessageFilePart[]> {
   const fromMention = collectSlackFileParts(input.mention.attachments, input.policy);
-  if (fromMention.length > 0 || !input.isMentioned) return fromMention;
-  if (isUploadsDisabled(input.policy)) return [];
+  if (fromMention.length > 0 || !input.isMentioned || isUploadsDisabled(input.policy))
+    return fromMention;
   if (input.mention.threadTs === input.mention.ts) return [];
 
   if (input.thread.recentMessages.length === 0) {
@@ -95,64 +85,45 @@ export async function collectInboundFileParts(input: {
     }
   }
 
-  const recent = await withTrigger(input);
-  const trigger = recent.findIndex((message) => message.ts === input.mention.ts);
+  let recent: readonly SlackThreadMessage[] = input.thread.recentMessages;
+  if (!recent.some((m) => m.ts === input.mention.ts)) {
+    if (!input.fetchThreadWindow || recent.length < THREAD_REFRESH_LIMIT) return [];
+    try {
+      recent =
+        (await input.fetchThreadWindow(input.mention.ts, THREAD_LOOKBACK_MESSAGES + 1)) ?? [];
+    } catch (error) {
+      log.warn("slack thread window fetch failed for attachment collection", { error });
+      return [];
+    }
+  }
+
+  const trigger = recent.findIndex((m) => m.ts === input.mention.ts);
   if (trigger === -1) return [];
-  const earlier = recent.slice(Math.max(0, trigger - THREAD_LOOKBACK_MESSAGES), trigger);
   const attachments: SlackAttachment[] = [];
   const seen = new Set<string>();
-  for (const message of earlier.toReversed()) {
-    if (message.isMe) continue;
-    if (mentionsApp(message.text, input.botUserId)) break;
-    const raw = message.raw as { files?: readonly Record<string, unknown>[] } | undefined;
-    const files = parseAttachments(raw?.files).filter(
-      (file) => file.id === "" || !seen.has(file.id),
-    );
-    for (const file of files) seen.add(file.id);
+  for (const msg of recent
+    .slice(Math.max(0, trigger - THREAD_LOOKBACK_MESSAGES), trigger)
+    .toReversed()) {
+    if (msg.isMe) continue;
+    if (
+      input.botUserId &&
+      (msg.text.includes(`<@${input.botUserId}>`) || msg.text.includes(`<@${input.botUserId}|`))
+    ) {
+      break;
+    }
+    const raw = msg.raw as { files?: readonly Record<string, unknown>[] } | undefined;
+    const files = parseAttachments(raw?.files).filter((f) => f.id === "" || !seen.has(f.id));
+    files.forEach((f) => seen.add(f.id));
     attachments.unshift(...files);
   }
   return collectSlackFileParts(attachments, input.policy);
-}
-
-async function withTrigger(input: {
-  readonly mention: Pick<SlackMessage, "ts">;
-  readonly thread: SlackThread;
-  readonly fetchThreadWindow?: (
-    latest: string,
-    size: number,
-  ) => Promise<readonly SlackThreadMessage[] | undefined>;
-}): Promise<readonly SlackThreadMessage[]> {
-  const cached = input.thread.recentMessages;
-  if (cached.some((message) => message.ts === input.mention.ts)) return cached;
-  if (input.fetchThreadWindow === undefined || cached.length < THREAD_REFRESH_LIMIT) return [];
-  try {
-    return (await input.fetchThreadWindow(input.mention.ts, THREAD_LOOKBACK_MESSAGES + 1)) ?? [];
-  } catch (error) {
-    log.warn("slack thread window fetch failed for attachment collection", { error });
-    return [];
-  }
-}
-
-function mentionsApp(text: string, botUserId: string | undefined): boolean {
-  return (
-    botUserId !== undefined &&
-    (text.includes(`<@${botUserId}>`) || text.includes(`<@${botUserId}|`))
-  );
 }
 
 export function buildSlackTurnMessage(
   text: string,
   fileParts: readonly MessageFilePart[],
 ): MessageContent {
-  if (fileParts.length === 0) {
-    return text;
-  }
-  const trimmed = text.trim();
-  if (trimmed.length === 0) {
-    return [...fileParts];
-  }
-  const textPart: MessageTextPart = { type: "text", text };
-  return [textPart, ...fileParts];
+  return buildTurnMessageContent(text, fileParts);
 }
 
 export function createSlackFetchFile(input: {
@@ -162,16 +133,23 @@ export function createSlackFetchFile(input: {
 }): (url: string, context?: FetchFileContext) => Promise<FetchFileResult | null> {
   const api = resolveSlackTransportOptions(input.api);
   return async (url, context) => {
-    if (!isConfiguredSlackFileUrl(api, url) && !isSlackFileUrl(url)) {
-      return null;
-    }
-    const installationTeamId = context?.state.installationTeamId;
-    const token = await resolveSlackBotToken(input.botToken, {
-      teamId: typeof installationTeamId === "string" ? installationTeamId : undefined,
-    });
+    const parsed = URL.parse(url);
+    const isSlackHost =
+      parsed?.protocol === "https:" &&
+      (parsed.hostname === "files.slack.com" ||
+        ((parsed.hostname === "enterprise.slack.com" ||
+          parsed.hostname.endsWith(".enterprise.slack.com")) &&
+          parsed.pathname.startsWith("/files/")));
+    if (!isConfiguredSlackFileUrl(api, url) && !isSlackHost) return null;
+
+    const teamId =
+      typeof context?.state.installationTeamId === "string"
+        ? context.state.installationTeamId
+        : undefined;
+    const token = await resolveSlackBotToken(input.botToken, { teamId });
     const response = await (api?.fetch ?? fetch)(url, {
       headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS),
+      signal: AbortSignal.timeout(30_000),
     });
     if (!response.ok) {
       throw new EveAttachmentError({
@@ -181,8 +159,7 @@ export function createSlackFetchFile(input: {
       });
     }
     const mediaType = response.headers.get("content-type") ?? undefined;
-    const normalizedMediaType = mediaType?.split(";", 1)[0]?.trim().toLowerCase();
-    if (normalizedMediaType === "text/html") {
+    if (mediaType?.split(";", 1)[0]?.trim().toLowerCase() === "text/html") {
       throw new EveAttachmentError({
         adapterKind: "slack",
         kind: "resolver-threw",
@@ -199,19 +176,4 @@ export function createSlackFetchFile(input: {
       mediaType,
     };
   };
-}
-
-function isSlackFileUrl(url: string): boolean {
-  const parsed = URL.parse(url);
-  if (parsed?.protocol !== "https:") {
-    return false;
-  }
-  if (parsed.hostname === "files.slack.com") {
-    return true;
-  }
-  return (
-    (parsed.hostname === "enterprise.slack.com" ||
-      parsed.hostname.endsWith(".enterprise.slack.com")) &&
-    parsed.pathname.startsWith("/files/")
-  );
 }

@@ -4,7 +4,7 @@ import { Message } from "#compiled/chat/index.js";
 import {
   photonInboundContent,
   photonQuotedMessage,
-} from "#public/channels/photon/inboundContent.js";
+} from "#public/channels/photon/photonIMessageChannel.js";
 
 function message(
   text: string,

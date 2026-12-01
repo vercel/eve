@@ -1,6 +1,6 @@
 import type { MessageContent } from "#shared/message-content.js";
-
-import { isObject, readNonEmptyString } from "#shared/guards.js";
+import { asRecord, asString, asNonEmptyString } from "#public/channels/shared/json.js";
+import { isObject } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
 /** Linear Agent Session webhook actions supported by the channel. */
@@ -105,57 +105,51 @@ export function parseLinearWebhookEvent(input: {
     event: input.headers.get("linear-event") ?? undefined,
     id: input.headers.get("linear-delivery") ?? undefined,
   };
-  const type = readNonEmptyString(raw.type);
+  const type = asNonEmptyString(raw.type);
   if (!type) return null;
 
   if (type === "AgentSessionEvent") {
     const agentSession = readAgentSession(raw.agentSession);
-    if (agentSession === null) return null;
+    if (!agentSession) return null;
     return {
-      action: readNonEmptyString(raw.action) ?? "created",
+      action: asNonEmptyString(raw.action) ?? "created",
       agentActivity: readAgentActivity(raw.agentActivity),
       agentSession,
-      appUserId: readNonEmptyString(raw.appUserId),
-      createdAt: readNonEmptyString(raw.createdAt),
+      appUserId: asNonEmptyString(raw.appUserId),
+      createdAt: asNonEmptyString(raw.createdAt),
       delivery,
-      guidance: readNonEmptyString(raw.guidance),
+      guidance: asNonEmptyString(raw.guidance),
       kind: "agent_session",
-      oauthClientId: readNonEmptyString(raw.oauthClientId),
-      organizationId: readNonEmptyString(raw.organizationId),
-      previousComments: readPreviousComments(raw.previousComments),
-      promptContext: readNonEmptyString(raw.promptContext),
+      oauthClientId: asNonEmptyString(raw.oauthClientId),
+      organizationId: asNonEmptyString(raw.organizationId),
+      previousComments: Array.isArray(raw.previousComments)
+        ? raw.previousComments.flatMap((e) =>
+            typeof e === "string" ? [e] : isObject(e) && typeof e.body === "string" ? [e.body] : [],
+          )
+        : [],
+      promptContext: asNonEmptyString(raw.promptContext),
       raw,
     };
   }
 
   return {
-    action: readNonEmptyString(raw.action),
+    action: asNonEmptyString(raw.action),
     delivery,
     kind: "data",
-    organizationId: readNonEmptyString(raw.organizationId),
+    organizationId: asNonEmptyString(raw.organizationId),
     raw,
     type,
   };
 }
 
 export function messageFromLinearAgentSessionEvent(event: LinearAgentSessionEvent): MessageContent {
-  if (event.action === "prompted") {
-    const body = event.agentActivity?.body;
-    if (body !== undefined && body.trim().length > 0) return body;
+  if (event.action === "prompted" && event.agentActivity?.body?.trim()) {
+    return event.agentActivity.body;
   }
-
-  const prompt = event.promptContext?.trim();
-  if (prompt !== undefined && prompt.length > 0) return prompt;
-
-  const summary = event.agentSession.summary?.trim();
-  if (summary !== undefined && summary.length > 0) return summary;
-
+  const candidate = event.promptContext?.trim() || event.agentSession.summary?.trim();
+  if (candidate) return candidate;
   const issue = event.agentSession.issue;
-  if (issue?.title) {
-    const identifier = issue.identifier ? `${issue.identifier}: ` : "";
-    return `${identifier}${issue.title}`;
-  }
-
+  if (issue?.title) return `${issue.identifier ? `${issue.identifier}: ` : ""}${issue.title}`;
   return "Linear agent session started.";
 }
 
@@ -163,7 +157,7 @@ export function formatLinearContextBlock(event: LinearAgentSessionEvent): string
   const session = event.agentSession;
   const issue = session.issue;
   const appUserId = event.appUserId ?? session.appUserId;
-  const lines = [
+  return [
     "<linear_context>",
     `action: ${event.action}`,
     ...(appUserId ? [`app_user_id: ${appUserId}`] : []),
@@ -178,86 +172,88 @@ export function formatLinearContextBlock(event: LinearAgentSessionEvent): string
     `source_comment_id: ${session.sourceCommentId ?? ""}`,
     "response_medium: linear_agent_activity",
     "</linear_context>",
-  ];
-  return lines.join("\n");
+  ].join("\n");
+}
+
+function nullableString(v: unknown): string | null | undefined {
+  return v === null || typeof v === "string" ? v : undefined;
 }
 
 function readAgentSession(value: unknown): LinearAgentSessionRef | null {
-  if (!isObject(value) || typeof value.id !== "string") return null;
-  const session: LinearAgentSessionRef = { id: value.id };
-  if (typeof value.appUserId === "string") session.appUserId = value.appUserId;
-  if (typeof value.commentId === "string" || value.commentId === null) {
-    session.commentId = value.commentId;
-  }
-  session.creator = readUser(value.creator);
-  if (typeof value.creatorId === "string" || value.creatorId === null) {
-    session.creatorId = value.creatorId;
-  }
-  const issue = readIssue(value.issue);
-  if (issue !== undefined) session.issue = issue;
-  if (typeof value.issueId === "string" || value.issueId === null) session.issueId = value.issueId;
-  if (typeof value.organizationId === "string") session.organizationId = value.organizationId;
-  if (typeof value.sourceCommentId === "string" || value.sourceCommentId === null) {
-    session.sourceCommentId = value.sourceCommentId;
-  }
-  if (typeof value.status === "string") session.status = value.status;
-  if (typeof value.summary === "string" || value.summary === null) session.summary = value.summary;
-  if (typeof value.url === "string" || value.url === null) session.url = value.url;
-  return session;
+  const rec = asRecord(value);
+  const id = asString(rec?.id);
+  if (!rec || id === undefined) return null;
+  const issueRec = asRecord(rec.issue);
+  const issueId = asString(issueRec?.id);
+  const issue =
+    rec.issue === null
+      ? null
+      : issueRec && issueId !== undefined
+        ? {
+            id: issueId,
+            ...(asString(issueRec.identifier) !== undefined && {
+              identifier: asString(issueRec.identifier),
+            }),
+            ...(asString(issueRec.title) !== undefined && { title: asString(issueRec.title) }),
+            ...(asString(issueRec.url) !== undefined && { url: asString(issueRec.url) }),
+          }
+        : undefined;
+  return {
+    id,
+    ...(asString(rec.appUserId) !== undefined && { appUserId: asString(rec.appUserId) }),
+    ...(nullableString(rec.commentId) !== undefined && {
+      commentId: nullableString(rec.commentId),
+    }),
+    creator: readUser(rec.creator),
+    ...(nullableString(rec.creatorId) !== undefined && {
+      creatorId: nullableString(rec.creatorId),
+    }),
+    ...(issue !== undefined && { issue }),
+    ...(nullableString(rec.issueId) !== undefined && { issueId: nullableString(rec.issueId) }),
+    ...(asString(rec.organizationId) !== undefined && {
+      organizationId: asString(rec.organizationId),
+    }),
+    ...(nullableString(rec.sourceCommentId) !== undefined && {
+      sourceCommentId: nullableString(rec.sourceCommentId),
+    }),
+    ...(asString(rec.status) !== undefined && { status: asString(rec.status) }),
+    ...(nullableString(rec.summary) !== undefined && { summary: nullableString(rec.summary) }),
+    ...(nullableString(rec.url) !== undefined && { url: nullableString(rec.url) }),
+  };
 }
 
 function readAgentActivity(value: unknown): LinearAgentActivityRef | undefined {
-  if (!isObject(value) || typeof value.id !== "string") return undefined;
-  const content = isObject(value.content) ? parseJsonObject(value.content) : {};
-  const activity: LinearAgentActivityRef = {
-    body: readActivityBody(value.content),
+  const rec = asRecord(value);
+  const id = asString(rec?.id);
+  if (!rec || id === undefined) return undefined;
+  const content = isObject(rec.content) ? parseJsonObject(rec.content) : {};
+  return {
+    body: asNonEmptyString(asRecord(rec.content)?.body),
     content,
-    id: value.id,
+    id,
+    ...(nullableString(rec.signal) !== undefined && { signal: nullableString(rec.signal) }),
+    ...(rec.signalMetadata === null
+      ? { signalMetadata: null }
+      : isObject(rec.signalMetadata)
+        ? { signalMetadata: parseJsonObject(rec.signalMetadata) }
+        : {}),
+    ...(nullableString(rec.sourceCommentId) !== undefined && {
+      sourceCommentId: nullableString(rec.sourceCommentId),
+    }),
+    user: readUser(rec.user),
+    ...(nullableString(rec.userId) !== undefined && { userId: nullableString(rec.userId) }),
   };
-  if (typeof value.signal === "string" || value.signal === null) activity.signal = value.signal;
-  if (isObject(value.signalMetadata))
-    activity.signalMetadata = parseJsonObject(value.signalMetadata);
-  if (value.signalMetadata === null) activity.signalMetadata = null;
-  if (typeof value.sourceCommentId === "string" || value.sourceCommentId === null) {
-    activity.sourceCommentId = value.sourceCommentId;
-  }
-  activity.user = readUser(value.user);
-  if (typeof value.userId === "string" || value.userId === null) activity.userId = value.userId;
-  return activity;
-}
-
-function readActivityBody(content: unknown): string | undefined {
-  if (!isObject(content)) return undefined;
-  return readNonEmptyString(content.body);
-}
-
-function readIssue(value: unknown): LinearIssueRef | null | undefined {
-  if (value === null) return null;
-  if (!isObject(value) || typeof value.id !== "string") return undefined;
-  const issue: LinearIssueRef = { id: value.id };
-  if (typeof value.identifier === "string") issue.identifier = value.identifier;
-  if (typeof value.title === "string") issue.title = value.title;
-  if (typeof value.url === "string") issue.url = value.url;
-  return issue;
 }
 
 function readUser(value: unknown): LinearUser | undefined {
-  if (!isObject(value) || typeof value.id !== "string") return undefined;
-  const user: LinearUser = { id: value.id };
-  if (typeof value.displayName === "string") user.displayName = value.displayName;
-  if (typeof value.name === "string") user.name = value.name;
-  if (typeof value.email === "string") user.email = value.email;
-  if (typeof value.url === "string") user.url = value.url;
-  return user;
-}
-
-function readPreviousComments(value: unknown): readonly string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .map((entry) => {
-      if (typeof entry === "string") return entry;
-      if (isObject(entry) && typeof entry.body === "string") return entry.body;
-      return null;
-    })
-    .filter((entry): entry is string => entry !== null);
+  const rec = asRecord(value);
+  const id = asString(rec?.id);
+  if (!rec || id === undefined) return undefined;
+  return {
+    id,
+    ...(asString(rec.displayName) !== undefined && { displayName: asString(rec.displayName) }),
+    ...(asString(rec.name) !== undefined && { name: asString(rec.name) }),
+    ...(asString(rec.email) !== undefined && { email: asString(rec.email) }),
+    ...(asString(rec.url) !== undefined && { url: asString(rec.url) }),
+  };
 }

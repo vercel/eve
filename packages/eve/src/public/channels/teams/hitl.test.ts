@@ -3,14 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   deriveTeamsAnswers,
   isTeamsToolApprovalResponseActivity,
+  parseTeamsActivity,
   readTeamsInputReplyToActivityId,
   renderInteractionMessage,
   TEAMS_HITL_DATA_KEY,
   TEAMS_HITL_FREEFORM_INPUT_ID,
   TEAMS_HITL_PROMPT_KEY,
   TEAMS_HITL_REQUEST_KIND_KEY,
-} from "#public/channels/teams/hitl.js";
-import { parseTeamsActivity } from "#public/channels/teams/inbound.js";
+} from "#public/channels/teams/protocol.js";
 import type { Interaction } from "#protocol/session-projection/reader.js";
 
 describe("Teams HITL helpers", () => {

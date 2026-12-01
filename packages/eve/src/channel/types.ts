@@ -1,7 +1,6 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
-
 import type { RemoteChildBinding } from "#execution/child-binding.js";
 import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
 import type { SessionInboxAddress } from "#execution/session-inbox/address.js";
@@ -23,16 +22,12 @@ import type { InstrumentationDecision } from "#shared/instrumentation-decision.j
 import type { ForwardedTraceAssertion } from "#shared/forwarded-trace-policy.js";
 import type { ConversationContext } from "#shared/conversation-context.js";
 import type { StubScope } from "#tool-stubs/types.js";
+import type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
+import type { SessionStreamOptions } from "#shared/session.js";
 
 export type { ContextAccessor } from "#context/key.js";
 export type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
-
-import type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
-
-export interface CancelTurnInput {
-  readonly sessionId: string;
-  readonly turnId?: string | null;
-}
+export type { SessionStreamOptions } from "#shared/session.js";
 
 export type CancelTurnResult = ProtocolCancelTurnResult;
 
@@ -40,35 +35,17 @@ export type CompactSessionResult =
   | { readonly status: "accepted"; readonly sessionId: string }
   | { readonly status: "no_active_session" };
 
-export type ClearSessionResult =
-  | { readonly status: "accepted"; readonly sessionId: string }
-  | { readonly status: "no_active_session" };
+export type ClearSessionResult = CompactSessionResult;
 
-/**
- * Identifies one turn within a session.
- *
- * `id` is the stable, unique turn identifier. `sequence` is the turn's
- * zero-based position in the session's turn order (the first turn is `0`).
- */
+/** Identifies one turn within a session (`id` and zero-based `sequence`). */
 export interface SessionTurn {
   readonly id: string;
   readonly sequence: number;
 }
 
-/**
- * Lineage metadata for the eve parent execution that delegated this session.
- *
- * `sessionId` and `turn` describe the **immediate** parent that dispatched
- * this child. `rootSessionId` denormalizes the top of the dispatch chain so
- * descendants identify the user-facing session without walking up
- * parent-by-parent. Always populated at dispatch: a first-level child sets it
- * to the top session's id (its immediate parent), and deeper descendants
- * inherit the same root.
- */
+/** Lineage metadata for the eve parent execution that delegated this session. */
 export interface SessionParent {
-  /**
-   * Parent runtime-action tool call id that created this child session.
-   */
+  /** Parent runtime-action tool call id that created this child session. */
   readonly callId: string;
   readonly rootSessionId: string;
   readonly sessionId: string;
@@ -101,13 +78,7 @@ export interface ChannelDeliveryMetadataEntry extends ChannelDeliveryMetadata {
   readonly payloadIndex: number;
 }
 
-/**
- * Authenticated caller principal attached to a request.
- *
- * Route-level auth strategies (JWT, OIDC, HTTP Basic, etc.) produce this
- * and pass it to the runtime on {@link RunInput.auth} and
- * {@link DeliverInput.auth}.
- */
+/** Authenticated caller principal attached to a request. */
 export interface SessionAuthContext {
   readonly attributes: Readonly<Record<string, string | readonly string[]>>;
   readonly authenticator: string;
@@ -134,23 +105,10 @@ export interface DeliverPayload extends Omit<ChannelDelivery, "state"> {
 /** Whether a message joins a running turn (`"steer"`) or waits for it to end (`"queue"`). */
 export type TurnMode = "steer" | "queue";
 
-/**
- * What a steering message does when the running turn runs as another principal.
- * - `"match"` (the default): it joins only a turn whose caller is its sender.
- * - `"retain"`: it also joins another principal's turn as input, and the turn retains its caller.
- */
+/** What a steering message does when the running turn runs as another principal (`"match"` or `"retain"`). */
 export type PrincipalPolicy = "match" | "retain";
 
-/**
- * Controls how a channel message interacts with an active turn: `"steer"` joins it, and
- * `"queue"` waits for it to end. `"steer"` is `{ mode: "steer" }`, and `"queue"` is
- * `{ mode: "queue" }`.
- *
- * A steering policy's `principal` decides what the message does when the turn runs as someone
- * else:
- * - `"match"` (the default): the message waits for the turn to end, then starts a turn as its sender.
- * - `"retain"`: the message joins as input, and the turn retains its caller.
- */
+/** Controls how a channel message interacts with an active turn (`"steer"` or `"queue"`). */
 export type TurnPolicy =
   | TurnMode
   | { readonly mode: "queue" }
@@ -185,10 +143,7 @@ export type SessionCommand =
       readonly turnPolicy?: TurnMode;
       readonly principalPolicy?: PrincipalPolicy;
     }
-  | ({
-      readonly kind: "cancel";
-      readonly turnId?: string | null;
-    } & SessionControlIdentity)
+  | ({ readonly kind: "cancel"; readonly turnId?: string | null } & SessionControlIdentity)
   | { readonly kind: "prewarm"; readonly targetDeploymentId?: string }
   | ({ readonly kind: "compact" } & SessionControlIdentity)
   | ({ readonly kind: "clear" } & SessionControlIdentity)
@@ -275,14 +230,6 @@ export interface SessionTimeoutHookPayload {
   readonly ownerRunId: string;
 }
 
-export interface CompactSessionHookPayload {
-  readonly kind: "compact";
-}
-
-export interface ClearSessionHookPayload {
-  readonly kind: "clear";
-}
-
 export interface RuntimeActionResultHookPayload {
   readonly kind: "runtime-action-result";
   readonly results: readonly (
@@ -293,34 +240,21 @@ export interface RuntimeActionResultHookPayload {
 }
 
 export type RelayedInteractionEvent =
-  | {
-      readonly type: "interaction.opened";
-      readonly data: InteractionOpenedData;
-    }
-  | {
-      readonly type: "interaction.settled";
-      readonly data: InteractionSettledData;
-    }
+  | { readonly type: "interaction.opened"; readonly data: InteractionOpenedData }
+  | { readonly type: "interaction.settled"; readonly data: InteractionSettledData }
   | {
       readonly type: "response.admitted";
-      readonly data: RelayedResponseAdmission;
+      readonly data: { readonly interactionId: string; readonly deliveryId?: string };
     }
   | {
       readonly type: "response.settled";
-      readonly data: RelayedResponseSettlement;
+      readonly data: {
+        readonly interactionId: string;
+        readonly deliveryId?: string;
+        readonly outcome: ResponseOutcome;
+        readonly reason?: string;
+      };
     };
-
-export interface RelayedResponseAdmission {
-  readonly interactionId: string;
-  readonly deliveryId?: string;
-}
-
-export interface RelayedResponseSettlement {
-  readonly interactionId: string;
-  readonly deliveryId?: string;
-  readonly outcome: ResponseOutcome;
-  readonly reason?: string;
-}
 
 export interface RelayRoute {
   readonly childContinuationToken: string;
@@ -341,8 +275,8 @@ export interface SubagentInteractionHookPayload {
 }
 
 export type HookPayload =
-  | ClearSessionHookPayload
-  | CompactSessionHookPayload
+  | { readonly kind: "clear" }
+  | { readonly kind: "compact" }
   | DeliverHookPayload
   | RuntimeActionResultHookPayload
   | SessionTimeoutHookPayload
@@ -398,14 +332,6 @@ export interface RunInput {
   };
 }
 
-export interface DeliverInput {
-  readonly auth?: SessionAuthContext | null;
-  readonly caller?: TurnCaller;
-  readonly requestId?: string;
-  readonly continuationToken: string;
-  readonly payload: DeliverPayload;
-}
-
 export interface RunHandle {
   readonly deliveryId?: string;
   readonly events: ReadableStream<SessionStreamEvent>;
@@ -419,40 +345,27 @@ export interface LineStreamOptions extends SessionStreamOptions {
 
 export interface Runtime {
   createSession(input: RunInput): Promise<RunHandle>;
-
   dispatchContinuation<TCommand extends SessionCommand>(
     input: DispatchContinuationInput<TCommand>,
   ): Promise<SessionCommandResult<TCommand>>;
-
   dispatchSession<TCommand extends SessionCommand>(
     input: DispatchSessionInput<TCommand>,
   ): Promise<SessionCommandResult<TCommand>>;
-
   resolveContinuation(
     continuationToken: string,
     options?: { readonly runnable?: boolean },
   ): Promise<{ sessionId: string } | undefined>;
-
   getEventStream(
     sessionId: string,
     options?: SessionStreamOptions,
   ): Promise<ReadableStream<SessionStreamEvent>>;
-
   getLineStream(sessionId: string, options?: LineStreamOptions): Promise<ReadableStream<unknown>>;
-
   getStreamTailIndex(sessionId: string): Promise<number>;
-
   getStreamTailInfo?(sessionId: string): Promise<SessionStreamTailInfo>;
-
   getStreamVersion?(sessionId: string): Promise<string | undefined>;
-
   readChildBinding?(
     sessionId: string,
     childSessionId: string,
   ): Promise<RemoteChildBinding | undefined>;
-
   hasRunnableOwner?(sessionId: string): Promise<boolean>;
 }
-
-export type { SessionStreamOptions } from "#shared/session.js";
-import type { SessionStreamOptions } from "#shared/session.js";

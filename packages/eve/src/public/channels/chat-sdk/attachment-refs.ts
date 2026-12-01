@@ -12,11 +12,11 @@ export interface ChatSdkFileRef {
 
 export function encodeChatSdkFileRef(ref: ChatSdkFileRef): URL {
   const { fetchMetadata, mimeType, name, size, type, url } = ref.attachment;
+  const encoded = new URL(CHAT_SDK_FILE_PROTOCOL);
   const payload = {
     adapter: ref.adapter,
     attachment: { fetchMetadata, mimeType, name, size, type, url },
   };
-  const encoded = new URL(CHAT_SDK_FILE_PROTOCOL);
   encoded.searchParams.set("p", Buffer.from(JSON.stringify(payload)).toString("base64url"));
   return encoded;
 }

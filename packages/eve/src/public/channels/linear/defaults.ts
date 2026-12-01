@@ -5,48 +5,41 @@ import { failureNotice } from "#public/channels/reply.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { promptQueue } from "#channel/prompt-queue.js";
 import type { SessionAuthContext } from "#channel/types.js";
-
-import { createLinearAgentActivity, type LinearApiOptions } from "#public/channels/linear/api.js";
-import type { LinearChannelCredentials } from "#public/channels/linear/auth.js";
+import {
+  createLinearAgentActivity,
+  type LinearApiOptions,
+  type LinearChannelCredentials,
+} from "#public/channels/linear/api.js";
 import { linearInteractionSignal, renderLinearInteractions } from "#public/channels/linear/hitl.js";
-import type { LinearAgentSessionEvent, LinearUser } from "#public/channels/linear/inbound.js";
-import type { SessionContext } from "#public/definitions/callback-context.js";
-import type { Interaction } from "#channel/interaction-prompts.js";
+import type { LinearAgentSessionEvent } from "#public/channels/linear/inbound.js";
 import type {
   LinearChannelEvents,
   LinearEventContext,
   LinearInboundResult,
   LinearSessionContext,
 } from "#public/channels/linear/linearChannel.js";
+import { buildSessionAuth } from "#public/channels/shared/platform.js";
 
 /** Default Linear auth projection for Agent Session webhook actors. */
 export function defaultLinearAuth(event: LinearAgentSessionEvent): SessionAuthContext {
   const user = event.agentActivity?.user ?? event.agentSession.creator;
   const userId =
     event.agentActivity?.userId ?? event.agentSession.creatorId ?? user?.id ?? "unknown";
-  const attributes: Record<string, string> = {
-    action: event.action,
-    agent_session_id: event.agentSession.id,
-    organization_id: event.organizationId ?? event.agentSession.organizationId ?? "",
-  };
-  if (event.delivery.id !== undefined) attributes.delivery_id = event.delivery.id;
-  if (event.agentSession.issueId !== undefined && event.agentSession.issueId !== null) {
-    attributes.issue_id = event.agentSession.issueId;
-  }
-  if (event.agentSession.issue?.identifier !== undefined) {
-    attributes.issue_identifier = event.agentSession.issue.identifier;
-  }
-  if (user !== undefined) {
-    const label = linearUserLabel(user);
-    if (label !== undefined) attributes.user = label;
-  }
-
   return {
-    attributes,
-    authenticator: "linear-agent-webhook",
-    issuer: event.organizationId ? `linear:${event.organizationId}` : "linear",
-    principalId: `linear:${userId}`,
-    principalType: "user",
+    ...buildSessionAuth({
+      attributes: {
+        action: event.action,
+        agent_session_id: event.agentSession.id,
+        delivery_id: event.delivery.id,
+        issue_id: event.agentSession.issueId ?? undefined,
+        issue_identifier: event.agentSession.issue?.identifier,
+        organization_id: event.organizationId ?? event.agentSession.organizationId ?? "",
+        user: user ? (user.displayName ?? user.name ?? user.email) : undefined,
+      },
+      authenticator: "linear-agent-webhook",
+      issuer: event.organizationId ? `linear:${event.organizationId}` : "linear",
+      principalId: `linear:${userId}`,
+    }),
     subject: userId,
   };
 }
@@ -59,239 +52,127 @@ export function defaultOnAgentSession(
   return { auth: defaultLinearAuth(event) };
 }
 
-interface LinearDefaultEventOptions {
-  readonly api?: LinearApiOptions;
-  readonly credentials?: LinearChannelCredentials;
-}
-
-export function createDefaultEvents(options: LinearDefaultEventOptions = {}): LinearChannelEvents {
-  async function showPrompt(channel: LinearEventContext, request: Interaction): Promise<void> {
-    await postActivity(
-      channel,
-      options,
-      { body: renderLinearInteractions([request]), type: "elicitation" },
-      linearInteractionSignal([request]),
-    );
-  }
-
-  const prompts = promptQueue(showPrompt);
+export function createDefaultEvents(
+  options: {
+    readonly api?: LinearApiOptions;
+    readonly credentials?: LinearChannelCredentials;
+  } = {},
+): LinearChannelEvents {
+  const post = (
+    channel: LinearEventContext,
+    content: Parameters<typeof createLinearAgentActivity>[0]["activity"]["content"],
+    extra: Omit<
+      Parameters<typeof createLinearAgentActivity>[0]["activity"],
+      "agentSessionId" | "content"
+    > = {},
+  ) => {
+    if (channel.state.agentSessionId === null) {
+      throw new Error("linearChannel: cannot post Agent Activity without an Agent Session id.");
+    }
+    return createLinearAgentActivity({
+      api: options.api,
+      credentials: options.credentials,
+      activity: { agentSessionId: channel.state.agentSessionId, content, ...extra },
+    });
+  };
 
   return {
     async "turn.started"(_event, { channel }) {
       channel.state.pendingToolCallMessage = null;
-      await postActivity(
-        channel,
-        options,
-        {
-          body: "Working on this.",
-          type: "thought",
-        },
-        {
-          ephemeral: true,
-        },
-      );
+      await post(channel, { body: "Working on this.", type: "thought" }, { ephemeral: true });
     },
-
     async "call.requested"({ data }, { channel }) {
       if ("callId" in data.owner) return;
       const buffered = channel.state.pendingToolCallMessage;
       channel.state.pendingToolCallMessage = null;
       if (buffered) {
-        await postActivity(
-          channel,
-          options,
-          {
-            body: buffered,
-            type: "thought",
-          },
-          {
-            ephemeral: true,
-          },
-        );
+        await post(channel, { body: buffered, type: "thought" }, { ephemeral: true });
         return;
       }
       if (!showsActivity(data.capability)) return;
-      await postActivity(
-        channel,
-        options,
-        {
-          action: callLabel(data),
-          parameter: actionParameter({ input: data.input }),
-          type: "action",
-        },
-        {
-          ephemeral: true,
-        },
-      );
-    },
-
-    async "interaction.opened"(fact, ctx) {
-      const { data } = fact;
-      const { channel } = ctx;
-      const event = signInOf(sessionTables(ctx.view), data.interactionId);
-      if (event === undefined || event.waitsOn !== undefined) return;
-      const { displayName, url } = event;
-      const userId = linearUserId(ctx);
-      let authSignal: Parameters<typeof postActivity>[3];
-      if (url !== undefined) {
-        const signalMetadata: Record<string, string> = { providerName: displayName, url };
-        if (userId !== undefined) signalMetadata.userId = userId;
-        authSignal = { signal: "auth", signalMetadata };
+      let parameter = "";
+      if (data.input !== undefined) {
+        try {
+          parameter = JSON.stringify(data.input);
+        } catch {}
       }
-      await postActivity(
+      await post(
         channel,
-        options,
-        {
-          body: authorizationRequiredBody({
-            displayName,
-            instructions: event.instructions,
-            userCode: event.userCode,
-          }),
-          type: "elicitation",
-        },
-        authSignal,
+        { action: callLabel(data), parameter, type: "action" },
+        { ephemeral: true },
       );
     },
-
-    committed: prompts,
-
-    async "interaction.settled"(fact, ctx) {
-      const { data } = fact;
-      const { channel } = ctx;
+    async "interaction.opened"({ data }, ctx) {
       const event = signInOf(sessionTables(ctx.view), data.interactionId);
-      if (event === undefined || event.waitsOn !== undefined) return;
-      const { displayName } = event;
+      if (!event || event.waitsOn !== undefined) return;
+      const auth = ctx.session.auth.current;
+      const userId = auth?.authenticator === "linear-agent-webhook" ? auth.subject : undefined;
+      const authSignal = event.url
+        ? {
+            signal: "auth" as const,
+            signalMetadata: {
+              providerName: event.displayName,
+              url: event.url,
+              ...(userId && { userId }),
+            },
+          }
+        : undefined;
+      const body = [
+        `Authorization required for ${event.displayName}.`,
+        event.instructions,
+        event.userCode === undefined ? undefined : `Code: ${event.userCode}`,
+      ]
+        .filter((p): p is string => Boolean(p))
+        .join("\n\n");
+      await post(ctx.channel, { body, type: "elicitation" }, authSignal);
+    },
+    committed: promptQueue<LinearEventContext>(async (channel, request) => {
+      await post(
+        channel,
+        { body: renderLinearInteractions([request]), type: "elicitation" },
+        linearInteractionSignal([request]),
+      );
+    }),
+    async "interaction.settled"({ data }, ctx) {
+      const event = signInOf(sessionTables(ctx.view), data.interactionId);
+      if (!event || event.waitsOn !== undefined) return;
       if (data.outcome === "accepted") {
-        await postActivity(
-          channel,
-          options,
-          {
-            body: `Connected to ${displayName}. Resuming.`,
-            type: "thought",
-          },
+        await post(
+          ctx.channel,
+          { body: `Connected to ${event.displayName}. Resuming.`, type: "thought" },
           { ephemeral: true },
         );
         return;
       }
-
-      await postActivity(channel, options, {
-        body: signInEndedText({ displayName, outcome: data.outcome, reason: data.reason }),
+      await post(ctx.channel, {
+        body: signInEndedText({
+          displayName: event.displayName,
+          outcome: data.outcome,
+          reason: data.reason,
+        }),
         type: "thought",
       });
     },
-
     async "content.completed"({ data }, { channel }) {
       if (data.kind !== "text" || typeof data.value !== "string") return;
       if (contentPhase(data.phase) === "narration") {
-        channel.state.pendingToolCallMessage = data.value
-          ? (firstNonEmptyLine(data.value) ?? null)
-          : null;
+        channel.state.pendingToolCallMessage =
+          data.value
+            .split(/\r?\n/u)
+            .map((l) => l.trim())
+            .find((l) => l.length > 0) ?? null;
         return;
       }
       channel.state.pendingToolCallMessage = null;
-      if (!data.value) return;
-      await postActivity(channel, options, {
-        body: data.value,
-        type: "response",
-      });
+      if (data.value) await post(channel, { body: data.value, type: "response" });
     },
-
     async "session.ended"({ data }, { channel }) {
       const notice = failureNotice(data, { restart: "Linear agent session" });
-      if (notice === undefined) return;
-      await postActivity(channel, options, {
-        body: notice,
-        type: "error",
-      });
+      if (notice !== undefined) await post(channel, { body: notice, type: "error" });
     },
-
     async "turn.settled"({ data }, { channel }) {
       const notice = failureNotice(data, "turn");
-      if (notice === undefined) return;
-      await postActivity(channel, options, {
-        body: notice,
-        type: "error",
-      });
+      if (notice !== undefined) await post(channel, { body: notice, type: "error" });
     },
   };
-}
-
-function postActivity(
-  channel: Parameters<NonNullable<LinearChannelEvents["turn.started"]>>[1]["channel"],
-  options: LinearDefaultEventOptions,
-  content: Parameters<typeof createLinearAgentActivity>[0]["activity"]["content"],
-  activityOptions: {
-    readonly ephemeral?: boolean;
-    readonly signal?: Parameters<typeof createLinearAgentActivity>[0]["activity"]["signal"];
-    readonly signalMetadata?: Parameters<
-      typeof createLinearAgentActivity
-    >[0]["activity"]["signalMetadata"];
-  } = {},
-): Promise<{ readonly id: string; readonly success: boolean }> {
-  return createLinearAgentActivity({
-    api: options.api,
-    credentials: options.credentials,
-    activity: {
-      agentSessionId: requireAgentSessionId(channel.state.agentSessionId),
-      content,
-      ephemeral: activityOptions.ephemeral,
-      signal: activityOptions.signal,
-      signalMetadata: activityOptions.signalMetadata,
-    },
-  });
-}
-
-function requireAgentSessionId(agentSessionId: string | null): string {
-  if (agentSessionId === null) {
-    throw new Error("linearChannel: cannot post Agent Activity without an Agent Session id.");
-  }
-  return agentSessionId;
-}
-
-function linearUserLabel(user: LinearUser): string | undefined {
-  return user.displayName ?? user.name ?? user.email;
-}
-
-function authorizationRequiredBody(input: {
-  readonly displayName: string;
-  readonly instructions?: string;
-  readonly userCode?: string;
-}): string {
-  return [
-    `Authorization required for ${input.displayName}.`,
-    input.instructions,
-    input.userCode === undefined ? undefined : `Code: ${input.userCode}`,
-  ]
-    .filter((part): part is string => part !== undefined && part.length > 0)
-    .join("\n\n");
-}
-
-function linearUserId(ctx: SessionContext): string | undefined {
-  const auth = ctx.session.auth.current;
-  return auth?.authenticator === "linear-agent-webhook" ? auth.subject : undefined;
-}
-
-function firstNonEmptyLine(text: string): string | undefined {
-  for (const line of text.split(/\r?\n/u)) {
-    const trimmed = line.trim();
-    if (trimmed.length > 0) return trimmed;
-  }
-  return undefined;
-}
-
-function actionParameter(action: {
-  readonly description?: string;
-  readonly input?: unknown;
-  readonly name?: string;
-}): string {
-  if (action.description) return action.description;
-  if (action.name) return action.name;
-  if (action.input !== undefined) {
-    try {
-      return JSON.stringify(action.input);
-    } catch {
-      return "";
-    }
-  }
-  return "";
 }

@@ -4,7 +4,7 @@ import {
   formatTeamsContextBlock,
   parseTeamsActivity,
   teamsThreadRootActivityId,
-} from "#public/channels/teams/inbound.js";
+} from "#public/channels/teams/protocol.js";
 
 describe("Teams inbound parsing", () => {
   it("parses personal message activities", () => {

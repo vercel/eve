@@ -46,69 +46,61 @@ export interface ChannelRoutePorts {
 export function createChannelRouteArgs(ports: ChannelRoutePorts): RouteHandlerArgs {
   const { adapter, deliverySource, runtime, turnPolicy } = ports;
   const { channelName } = deliverySource;
-  const args = attachRouteSessionCreator(
-    attachHomeRouteMetadata(
-      attachRouteChannelName(
-        attachAgentInfoRouteResponse(
-          {
-            attachSession: createAttachSessionFn(runtime, { ...deliverySource, turnPolicy }),
-            ...createChannelOperations({
-              adapter,
-              channelName,
-              metadata: deliverySource,
-              runtime,
-              turnPolicy,
-            }),
-            ...ports.agent,
-            params: ports.params,
-            experimental: {
-              subscriptions: {
-                emit: createEmitChannelEventFn(
-                  channelName,
-                  ports.subscriptionCatalog,
-                  ports.compiledArtifactsSource,
-                ),
-              },
-            },
-            requestIp: ports.requestIp,
-            to: ports.to,
-            waitUntil: ports.waitUntil,
-          },
-          ports.agentInfo,
+  const base: RouteHandlerArgs = {
+    attachSession: createAttachSessionFn(runtime, { ...deliverySource, turnPolicy }),
+    ...createChannelOperations({
+      adapter,
+      channelName,
+      metadata: deliverySource,
+      runtime,
+      turnPolicy,
+    }),
+    ...ports.agent,
+    params: ports.params,
+    experimental: {
+      subscriptions: {
+        emit: createEmitChannelEventFn(
+          channelName,
+          ports.subscriptionCatalog,
+          ports.compiledArtifactsSource,
         ),
-        channelName,
-      ),
-      { agentName: ports.agentName },
-    ),
-    async ({ deliveryId, ...input }) => {
-      const generated = createChannelDeliveryMetadata(deliverySource);
-      const delivery = deliveryId === undefined ? generated : { ...generated, deliveryId };
-      const handle = await runtime.createSession({
-        ...input,
-        adapter,
-        channelName,
-        continuationToken:
-          input.continuationToken === undefined
-            ? undefined
-            : `${channelName}:${input.continuationToken}`,
-        delivery,
-        requestId: deliverySource.requestId,
-      });
-      return {
-        get events() {
-          return handle.events;
-        },
-        sessionId: handle.sessionId,
-        ...(handle.claimedContinuation !== undefined && {
-          claimedContinuation: handle.claimedContinuation,
-        }),
-        deliveryId: delivery.deliveryId,
-      };
+      },
     },
-  );
-  if (ports.skillFiles !== undefined) attachSkillFileSource(args, ports.skillFiles);
+    requestIp: ports.requestIp,
+    to: ports.to,
+    waitUntil: ports.waitUntil,
+  };
+  attachAgentInfoRouteResponse(base, ports.agentInfo);
+  attachRouteChannelName(base, channelName);
+  attachHomeRouteMetadata(base, { agentName: ports.agentName });
+  attachRouteSessionCreator(base, async ({ deliveryId, ...input }) => {
+    const generated = createChannelDeliveryMetadata(deliverySource);
+    const delivery = deliveryId === undefined ? generated : { ...generated, deliveryId };
+    const handle = await runtime.createSession({
+      ...input,
+      adapter,
+      channelName,
+      continuationToken:
+        input.continuationToken === undefined
+          ? undefined
+          : `${channelName}:${input.continuationToken}`,
+      delivery,
+      requestId: deliverySource.requestId,
+    });
+    return {
+      get events() {
+        return handle.events;
+      },
+      sessionId: handle.sessionId,
+      ...(handle.claimedContinuation !== undefined && {
+        claimedContinuation: handle.claimedContinuation,
+      }),
+      deliveryId: delivery.deliveryId,
+    };
+  });
+  if (ports.skillFiles !== undefined) attachSkillFileSource(base, ports.skillFiles);
   if (ports.remoteAgentStreamHeaders !== undefined) {
-    attachRemoteAgentStreamHeadersResolver(args, ports.remoteAgentStreamHeaders);
+    attachRemoteAgentStreamHeadersResolver(base, ports.remoteAgentStreamHeaders);
   }
-  return args;
+  return base;
 }

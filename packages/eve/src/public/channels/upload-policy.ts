@@ -1,20 +1,10 @@
 import type { MessageContent, MessageFilePart } from "#shared/message-content.js";
-
 import { getKnownByteLength } from "#internal/attachments/data.js";
 
-/**
- * Framework policy for inbound attachments. Either the literal
- * `"disabled"` (reject every attachment) or a structural config.
- */
+/** Framework policy for inbound attachments (`"disabled"` or a structural config). */
 export type UploadPolicy = "disabled" | UploadPolicyConfig;
 
-/**
- * - `maxBytes` caps the decoded payload size. Zero also rejects every
- *   attachment; negative values are invalid.
- * - `allowedMediaTypes` is either `"*"` or a list of exact or wildcard
- *   patterns. A pattern ending in `/*` matches any subtype (e.g.
- *   `image/*` matches `image/png`).
- */
+/** Caps decoded payload size (`maxBytes`) and permitted MIME types (`allowedMediaTypes`). */
 export interface UploadPolicyConfig {
   readonly maxBytes: number;
   readonly allowedMediaTypes: readonly string[] | "*";
@@ -49,83 +39,59 @@ export function mergeUploadPolicy(
 ): UploadPolicy {
   if (override === "disabled") return "disabled";
   if (override === undefined) return base;
-
   const maxBytes = override.maxBytes ?? base.maxBytes;
-  const allowedMediaTypes = override.allowedMediaTypes ?? base.allowedMediaTypes;
-
   if (maxBytes < 0 || !Number.isFinite(maxBytes)) {
     throw new RangeError(
       `UploadPolicy.maxBytes must be a non-negative finite number. Received: ${String(maxBytes)}.`,
     );
   }
-
-  return { allowedMediaTypes, maxBytes };
+  return { allowedMediaTypes: override.allowedMediaTypes ?? base.allowedMediaTypes, maxBytes };
 }
 
 export function isUploadsDisabled(policy: UploadPolicy): boolean {
-  if (policy === "disabled") return true;
-  if (policy.maxBytes === 0) return true;
-  if (Array.isArray(policy.allowedMediaTypes) && policy.allowedMediaTypes.length === 0) return true;
-  return false;
+  return (
+    policy === "disabled" ||
+    policy.maxBytes === 0 ||
+    (Array.isArray(policy.allowedMediaTypes) && policy.allowedMediaTypes.length === 0)
+  );
 }
 
 export function isMediaTypeAllowed(mediaType: string, policy: UploadPolicy): boolean {
   if (policy === "disabled") return false;
-  if (policy.allowedMediaTypes === "*") {
-    return true;
-  }
-
+  if (policy.allowedMediaTypes === "*") return true;
   const normalized = mediaType.toLowerCase();
-  for (const pattern of policy.allowedMediaTypes) {
-    const normalizedPattern = pattern.toLowerCase();
-    if (normalizedPattern === normalized) {
-      return true;
-    }
-    if (normalizedPattern.endsWith("/*")) {
-      const prefix = normalizedPattern.slice(0, -1);
-      if (normalized.startsWith(prefix)) {
-        return true;
-      }
-    }
-  }
-
-  return false;
+  return policy.allowedMediaTypes.some((pattern) => {
+    const p = pattern.toLowerCase();
+    return p === normalized || (p.endsWith("/*") && normalized.startsWith(p.slice(0, -1)));
+  });
 }
 
 export function evaluateFilePart(
   part: MessageFilePart,
   policy: UploadPolicy,
 ): UploadPolicyViolation | null {
+  const filename = part.filename !== undefined ? { filename: part.filename } : undefined;
   if (policy === "disabled" || !isMediaTypeAllowed(part.mediaType, policy)) {
-    const allowedMediaTypes =
-      policy === "disabled" || policy.allowedMediaTypes === "*"
-        ? []
-        : [...policy.allowedMediaTypes];
-    const violation: UploadPolicyViolation = {
-      allowedMediaTypes,
+    return {
+      allowedMediaTypes:
+        policy === "disabled" || policy.allowedMediaTypes === "*"
+          ? []
+          : [...policy.allowedMediaTypes],
       kind: "disallowed-media-type",
       mediaType: part.mediaType,
+      ...filename,
     };
-    if (part.filename !== undefined) {
-      return { ...violation, filename: part.filename };
-    }
-    return violation;
   }
-
   const byteLength = getKnownByteLength(part.data);
   if (byteLength !== null && byteLength > policy.maxBytes) {
-    const violation: UploadPolicyViolation = {
+    return {
       byteLength,
       kind: "too-large",
       limit: policy.maxBytes,
       mediaType: part.mediaType,
+      ...filename,
     };
-    if (part.filename !== undefined) {
-      return { ...violation, filename: part.filename };
-    }
-    return violation;
   }
-
   return null;
 }
 
@@ -133,19 +99,12 @@ export function collectUploadPolicyViolations(
   content: MessageContent,
   policy: UploadPolicy,
 ): readonly UploadPolicyViolation[] {
-  if (typeof content === "string") {
-    return [];
-  }
-
+  if (typeof content === "string") return [];
   const violations: UploadPolicyViolation[] = [];
   for (const part of content) {
-    if (part.type !== "file") {
-      continue;
-    }
+    if (part.type !== "file") continue;
     const violation = evaluateFilePart(part, policy);
-    if (violation !== null) {
-      violations.push(violation);
-    }
+    if (violation !== null) violations.push(violation);
   }
   return violations;
 }

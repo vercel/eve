@@ -1,26 +1,17 @@
 import type { SessionHistoryMessage } from "#shared/session-history.js";
-import type {
-  ChannelEventContext,
-  ChannelEventOf,
-  CommittedLine,
-} from "#public/definitions/channel.js";
-import type { SessionEvent } from "#protocol/session-event.js";
+import type { ChannelEventContext, CommittedLine } from "#public/definitions/channel.js";
 import type { PromptQueueState } from "#channel/prompt-queue.js";
-import type { ChannelContext } from "#shared/channel-context.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { ChannelFrom } from "#channel/channel-operations.js";
 import { createLogger } from "#internal/logging.js";
 import {
   createLinearAgentActivity,
-  createLinearAgentSessionOnComment,
-  createLinearAgentSessionOnIssue,
+  createLinearAgentSessionOnTarget,
   listLinearAgentSessionActivities,
   updateLinearAgentSession,
   type LinearAgentSessionRecord,
   type LinearApiOptions,
+  type LinearChannelCredentials,
 } from "#public/channels/linear/api.js";
-import type { LinearChannelCredentials } from "#public/channels/linear/auth.js";
-import { LINEAR_CHANNEL_DEFAULT_ROUTE } from "#public/channels/linear/constants.js";
 import { createDefaultEvents, defaultOnAgentSession } from "#public/channels/linear/defaults.js";
 import { attachLinearInboundUploads } from "#public/channels/linear/inbound-uploads.js";
 import {
@@ -34,6 +25,8 @@ import {
   type LinearDelivery,
 } from "#public/channels/linear/inbound.js";
 import { verifyLinearRequest } from "#public/channels/linear/verify.js";
+import type { StandardChannelEvents } from "#public/channels/shared/platform.js";
+import { jsonResponse, verifyOrUnauthorized } from "#public/channels/shared/webhook.js";
 import {
   defineChannel,
   POST,
@@ -44,6 +37,7 @@ import { isObject, readNonEmptyString } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 
 const log = createLogger("linear.channel");
+const LINEAR_CHANNEL_DEFAULT_ROUTE = "/eve/v1/linear";
 
 /** JSON-serializable state for one Linear Agent Session conversation. */
 export interface LinearChannelState extends PromptQueueState {
@@ -75,10 +69,7 @@ export interface LinearInstrumentationMetadata extends Record<string, unknown> {
 
 /** Target accepted by `receive(linear, { target })` for proactive Linear sessions. */
 export type LinearReceiveTarget =
-  | {
-      readonly agentSessionId: string;
-      readonly initialActivity?: string;
-    }
+  | { readonly agentSessionId: string; readonly initialActivity?: string }
   | {
       readonly externalLink?: string;
       readonly externalUrls?: readonly { readonly label: string; readonly url: string }[];
@@ -127,30 +118,13 @@ export interface LinearHandle {
   ): Promise<{ readonly success: boolean }>;
 }
 
-type LinearEventHandler<T extends SessionEvent["type"]> = (
-  event: ChannelEventOf<T>,
-  ctx: ChannelEventContext<LinearEventContext>,
-) => void | Promise<void>;
-
 /** Event handlers supported by `linearChannel({ events })`. */
-export interface LinearChannelEvents {
+export interface LinearChannelEvents extends StandardChannelEvents<LinearEventContext> {
   /** Runs once per committed line; eve's default shows the request a reply answers now. */
   readonly committed?: (
     line: CommittedLine,
     ctx: ChannelEventContext<LinearEventContext>,
   ) => void | Promise<void>;
-  readonly "turn.started"?: LinearEventHandler<"turn.started">;
-  readonly "call.requested"?: LinearEventHandler<"call.requested">;
-  readonly "call.progress"?: LinearEventHandler<"call.progress">;
-  readonly "call.settled"?: LinearEventHandler<"call.settled">;
-  readonly "content.completed"?: LinearEventHandler<"content.completed">;
-  readonly "content.delta"?: LinearEventHandler<"content.delta">;
-  readonly "interaction.opened"?: LinearEventHandler<"interaction.opened">;
-  readonly "interaction.settled"?: LinearEventHandler<"interaction.settled">;
-  readonly "response.admitted"?: LinearEventHandler<"response.admitted">;
-  readonly "turn.settled"?: LinearEventHandler<"turn.settled">;
-  readonly "session.ended"?: LinearEventHandler<"session.ended">;
-  readonly "delivery.settled"?: LinearEventHandler<"delivery.settled">;
 }
 
 /**
@@ -169,8 +143,6 @@ export type LinearInboundResult = {
   readonly turnPolicy?: TurnPolicy;
 } | null;
 
-/** Sync or async {@link LinearInboundResult}. */
-
 /** Configuration for {@link linearChannel}. */
 export interface LinearChannelConfig {
   readonly api?: LinearApiOptions;
@@ -181,13 +153,11 @@ export interface LinearChannelConfig {
   readonly route?: string;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
-
   /** Inbound Agent Session hook. Defaults to dispatching `created` and `prompted` events. */
   onAgentSession?(
     ctx: LinearSessionContext,
     event: LinearAgentSessionEvent,
   ): LinearInboundResult | Promise<LinearInboundResult>;
-
   /** Optional hook for generic Linear data webhooks sent to the same route. */
   onDataWebhook?(event: LinearDataWebhookEvent): void | Promise<void>;
 }
@@ -202,10 +172,29 @@ export interface LinearChannel extends Channel<
 /** Linear channel factory for Linear Agent Session webhooks and Agent Activities. */
 export function linearChannel(config: LinearChannelConfig = {}): LinearChannel {
   const onAgentSession = config.onAgentSession ?? defaultOnAgentSession;
-  const mergedEvents: LinearChannelEvents = {
-    ...createDefaultEvents({ api: config.api, credentials: config.credentials }),
-    ...config.events,
-  };
+  const buildHandle = (agentSessionId: string): LinearHandle => ({
+    agentSessionId,
+    createActivity: (content, options) =>
+      createLinearAgentActivity({
+        api: config.api,
+        credentials: config.credentials,
+        activity: { agentSessionId, content, ...options },
+      }),
+    listActivities: (options) =>
+      listLinearAgentSessionActivities({
+        api: config.api,
+        credentials: config.credentials,
+        agentSessionId,
+        last: options?.last,
+      }),
+    updateSession: (update) =>
+      updateLinearAgentSession({
+        api: config.api,
+        credentials: config.credentials,
+        id: agentSessionId,
+        update,
+      }),
+  });
 
   return defineChannel<
     LinearChannelState,
@@ -214,58 +203,130 @@ export function linearChannel(config: LinearChannelConfig = {}): LinearChannel {
     LinearInstrumentationMetadata
   >({
     turnPolicy: config.turnPolicy,
-    state: initialLinearState(),
-    metadata(state): LinearInstrumentationMetadata {
-      return {
-        agentSessionId: state.agentSessionId,
-        commentId: state.commentId ?? null,
-        issueId: state.issueId ?? null,
-        issueIdentifier: state.issueIdentifier ?? null,
-        organizationId: state.organizationId ?? null,
-      };
+    state: {
+      agentSessionId: null,
+      agentSessionUrl: null,
+      commentId: null,
+      issueId: null,
+      issueIdentifier: null,
+      issueTitle: null,
+      issueUrl: null,
+      organizationId: null,
+      pendingToolCallMessage: null,
+      sourceCommentId: null,
     },
-
-    context(state, session) {
-      return rebuildLinearContext(state, session, config);
-    },
-
+    metadata: (state) => ({
+      agentSessionId: state.agentSessionId,
+      commentId: state.commentId ?? null,
+      issueId: state.issueId ?? null,
+      issueIdentifier: state.issueIdentifier ?? null,
+      organizationId: state.organizationId ?? null,
+    }),
+    context: (state) => ({ linear: buildHandle(state.agentSessionId ?? ""), state }),
     routes: [
       POST<LinearChannelState>(
         config.route ?? LINEAR_CHANNEL_DEFAULT_ROUTE,
         async (req, { from, waitUntil }) => {
-          const body = await verifyInbound(req, config.credentials, config.maxSkewMs);
-          if (body === null) return new Response("unauthorized", { status: 401 });
+          const body = await verifyOrUnauthorized(
+            () =>
+              verifyLinearRequest(req, {
+                maxSkewMs: config.maxSkewMs,
+                webhookSecret: config.credentials?.webhookSecret,
+                webhookVerifier: config.credentials?.webhookVerifier,
+              }),
+            (error) => log.warn("linear inbound verification failed", { error }),
+          );
+          if (body instanceof Response) return body;
 
           let event;
           try {
             event = parseLinearWebhookEvent({ body, headers: req.headers });
           } catch (error) {
             log.warn("inbound Linear body is not valid JSON", { error });
-            return jsonOk({ ignored: true, ok: true });
+            return jsonResponse({ ignored: true, ok: true });
           }
-
-          if (event === null) return jsonOk({ ignored: true, ok: true });
+          if (!event) return jsonResponse({ ignored: true, ok: true });
 
           if (event.kind === "agent_session") {
-            waitUntil(dispatchAgentSession({ config, event, from, onAgentSession }));
-            return jsonOk({ ok: true });
+            waitUntil(
+              (async () => {
+                const result = await onAgentSession(
+                  {
+                    delivery: event.delivery,
+                    linear: buildHandle(event.agentSession.id),
+                    session: event.agentSession,
+                  },
+                  event,
+                );
+                if (result === null) return;
+                const message = await attachLinearInboundUploads({
+                  content: messageFromLinearAgentSessionEvent(event),
+                  credentials: config.credentials,
+                  fetch: config.api?.fetch,
+                });
+                await from(linearContinuationToken({ agentSessionId: event.agentSession.id })).send(
+                  message,
+                  {
+                    auth: result.auth,
+                    context: [
+                      formatLinearContextBlock(event),
+                      ...event.previousComments,
+                      ...(result.context ?? []),
+                    ],
+                    history: result.history,
+                    state: stateFromAgentSession(event.agentSession),
+                    title: result.title,
+                    ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
+                  },
+                );
+              })(),
+            );
+            return jsonResponse({ ok: true });
           }
 
-          if (config.onDataWebhook !== undefined) {
+          if (config.onDataWebhook) {
             waitUntil(Promise.resolve(config.onDataWebhook(event)));
-            return jsonOk({ ok: true });
+            return jsonResponse({ ok: true });
           }
-
-          return jsonOk({ ignored: true, ok: true });
+          return jsonResponse({ ignored: true, ok: true });
         },
       ),
     ],
-
     async receive({ message, target, ...send }, { from }) {
-      const receiveTarget = target as Record<string, unknown>;
-      const session = await resolveReceiveSession(receiveTarget, config);
+      const t = target as Record<string, unknown>;
+      const externalUrls = Array.isArray(t.externalUrls)
+        ? t.externalUrls.filter(
+            (e): e is { readonly label: string; readonly url: string } =>
+              isObject(e) && typeof e.label === "string" && typeof e.url === "string",
+          )
+        : undefined;
+      const session: LinearAgentSessionRecord = readNonEmptyString(t.agentSessionId)
+        ? { id: t.agentSessionId as string }
+        : readNonEmptyString(t.issueId)
+          ? await createLinearAgentSessionOnTarget({
+              api: config.api,
+              credentials: config.credentials,
+              externalLink: readNonEmptyString(t.externalLink),
+              externalUrls: externalUrls?.length ? externalUrls : undefined,
+              field: "issueId",
+              id: t.issueId as string,
+            })
+          : readNonEmptyString(t.commentId)
+            ? await createLinearAgentSessionOnTarget({
+                api: config.api,
+                credentials: config.credentials,
+                externalLink: readNonEmptyString(t.externalLink),
+                externalUrls: externalUrls?.length ? externalUrls : undefined,
+                field: "commentId",
+                id: t.commentId as string,
+              })
+            : (() => {
+                throw new Error(
+                  "linearChannel().receive requires target.agentSessionId, issueId, or commentId.",
+                );
+              })();
 
-      const initialActivity = readNonEmptyString(receiveTarget.initialActivity);
+      const initialActivity = readNonEmptyString(t.initialActivity);
       if (initialActivity !== undefined) {
         await createLinearAgentActivity({
           api: config.api,
@@ -276,129 +337,16 @@ export function linearChannel(config: LinearChannelConfig = {}): LinearChannel {
           },
         });
       }
-
       return from(linearContinuationToken({ agentSessionId: session.id })).send(message, {
         ...send,
         state: stateFromAgentSession(session),
       });
     },
-
-    events: mergedEvents,
+    events: {
+      ...createDefaultEvents({ api: config.api, credentials: config.credentials }),
+      ...config.events,
+    },
   });
-}
-
-function rebuildLinearContext(
-  state: LinearChannelState,
-  _session: ChannelContext,
-  config: LinearChannelConfig,
-): LinearChannelContext {
-  return {
-    linear: buildLinearHandle({ agentSessionId: state.agentSessionId ?? "", config }),
-    state,
-  };
-}
-
-function buildLinearHandle(input: {
-  readonly agentSessionId: string;
-  readonly config: LinearChannelConfig;
-}): LinearHandle {
-  return {
-    agentSessionId: input.agentSessionId,
-    createActivity(content, options) {
-      return createLinearAgentActivity({
-        api: input.config.api,
-        credentials: input.config.credentials,
-        activity: {
-          agentSessionId: input.agentSessionId,
-          content,
-          ephemeral: options?.ephemeral,
-          signal: options?.signal,
-          signalMetadata: options?.signalMetadata,
-        },
-      });
-    },
-    listActivities(options) {
-      return listLinearAgentSessionActivities({
-        api: input.config.api,
-        credentials: input.config.credentials,
-        agentSessionId: input.agentSessionId,
-        last: options?.last,
-      });
-    },
-    updateSession(update) {
-      return updateLinearAgentSession({
-        api: input.config.api,
-        credentials: input.config.credentials,
-        id: input.agentSessionId,
-        update,
-      });
-    },
-  };
-}
-
-async function dispatchAgentSession(input: {
-  readonly from: ChannelFrom<LinearChannelState>;
-  readonly config: LinearChannelConfig;
-  readonly event: LinearAgentSessionEvent;
-  readonly onAgentSession: NonNullable<LinearChannelConfig["onAgentSession"]>;
-}): Promise<void> {
-  const { event } = input;
-  const context: LinearSessionContext = {
-    delivery: event.delivery,
-    linear: buildLinearHandle({ agentSessionId: event.agentSession.id, config: input.config }),
-    session: event.agentSession,
-  };
-  const result = await input.onAgentSession(context, event);
-  if (result === null) return;
-
-  const message = await attachLinearInboundUploads({
-    content: messageFromLinearAgentSessionEvent(event),
-    credentials: input.config.credentials,
-    fetch: input.config.api?.fetch,
-  });
-
-  await input
-    .from(linearContinuationToken({ agentSessionId: event.agentSession.id }))
-    .send(message, {
-      auth: result.auth,
-      context: [
-        formatLinearContextBlock(event),
-        ...event.previousComments,
-        ...(result.context ?? []),
-      ],
-      history: result.history,
-      state: stateFromAgentSession(event.agentSession),
-      title: result.title,
-      ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
-    });
-}
-
-async function resolveReceiveSession(
-  target: Record<string, unknown>,
-  config: LinearChannelConfig,
-): Promise<LinearAgentSessionRecord> {
-  if (hasString(target, "agentSessionId")) {
-    return { id: target.agentSessionId };
-  }
-  if (hasString(target, "issueId")) {
-    return createLinearAgentSessionOnIssue({
-      api: config.api,
-      credentials: config.credentials,
-      externalLink: readNonEmptyString(target.externalLink),
-      externalUrls: readExternalUrls(target.externalUrls),
-      issueId: target.issueId,
-    });
-  }
-  if (hasString(target, "commentId")) {
-    return createLinearAgentSessionOnComment({
-      api: config.api,
-      credentials: config.credentials,
-      commentId: target.commentId,
-      externalLink: readNonEmptyString(target.externalLink),
-      externalUrls: readExternalUrls(target.externalUrls),
-    });
-  }
-  throw new Error("linearChannel().receive requires target.agentSessionId, issueId, or commentId.");
 }
 
 function stateFromAgentSession(
@@ -416,61 +364,4 @@ function stateFromAgentSession(
     pendingToolCallMessage: null,
     sourceCommentId: session.sourceCommentId ?? null,
   };
-}
-
-function initialLinearState(): LinearChannelState {
-  return {
-    agentSessionId: null,
-    agentSessionUrl: null,
-    commentId: null,
-    issueId: null,
-    issueIdentifier: null,
-    issueTitle: null,
-    issueUrl: null,
-    organizationId: null,
-    pendingToolCallMessage: null,
-    sourceCommentId: null,
-  };
-}
-
-async function verifyInbound(
-  req: Request,
-  credentials: LinearChannelCredentials | undefined,
-  maxSkewMs: number | undefined,
-): Promise<string | null> {
-  try {
-    return await verifyLinearRequest(req, {
-      maxSkewMs,
-      webhookSecret: credentials?.webhookSecret,
-      webhookVerifier: credentials?.webhookVerifier,
-    });
-  } catch (error) {
-    log.warn("linear inbound verification failed", { error });
-    return null;
-  }
-}
-
-function hasString<T extends string>(
-  value: Record<string, unknown>,
-  key: T,
-): value is Record<string, unknown> & Record<T, string> {
-  return typeof value[key] === "string" && value[key].length > 0;
-}
-
-function readExternalUrls(
-  value: unknown,
-): readonly { readonly label: string; readonly url: string }[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const urls = value.filter(
-    (entry): entry is { readonly label: string; readonly url: string } =>
-      isObject(entry) && typeof entry.label === "string" && typeof entry.url === "string",
-  );
-  return urls.length > 0 ? urls : undefined;
-}
-
-function jsonOk(body: Record<string, unknown>): Response {
-  return new Response(JSON.stringify(body), {
-    headers: { "content-type": "application/json; charset=utf-8" },
-    status: 200,
-  });
 }

@@ -36,58 +36,16 @@ export interface LoadThreadContextMessagesOptions {
  */
 export async function loadThreadContextMessages(
   thread: Pick<SlackThread, "recentMessages" | "refresh">,
-  message: {
-    readonly threadTs: string;
-    readonly ts: string;
-  },
+  message: { readonly threadTs: string; readonly ts: string },
   options: LoadThreadContextMessagesOptions = {},
 ): Promise<SlackThreadMessage[]> {
-  if (isThreadRootMessage(message)) {
-    return [];
-  }
-
-  if (thread.recentMessages.length === 0) {
-    await thread.refresh();
-  }
-  const currentIndex = thread.recentMessages.findIndex((entry) => entry.ts === message.ts);
-  const candidateMessages =
-    currentIndex === -1 ? thread.recentMessages : thread.recentMessages.slice(0, currentIndex);
-  const priorMessages = candidateMessages.filter(
-    (entry) => entry.threadTs === message.threadTs && entry.ts !== message.ts,
-  );
-
-  return applySinceBoundary(priorMessages, options.since);
-}
-
-function isThreadRootMessage(message: { readonly threadTs: string; readonly ts: string }): boolean {
-  return message.threadTs === message.ts;
-}
-
-function findLastIndex<T>(items: readonly T[], predicate: (item: T) => boolean): number {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (predicate(items[index]!)) {
-      return index;
-    }
-  }
-  return -1;
-}
-
-function applySinceBoundary(
-  messages: readonly SlackThreadMessage[],
-  since: ThreadContextSince | undefined,
-): SlackThreadMessage[] {
-  const boundary = since ?? "thread-root";
-  if (typeof boundary === "function") {
-    const lastMatchingIndex = findLastIndex(messages, boundary);
-    return messages.slice(lastMatchingIndex + 1);
-  }
-
-  switch (boundary) {
-    case "thread-root":
-      return [...messages];
-    case "last-agent-reply": {
-      const lastAgentReplyIndex = findLastIndex(messages, (entry) => entry.isMe);
-      return messages.slice(lastAgentReplyIndex + 1);
-    }
-  }
+  if (message.threadTs === message.ts) return [];
+  if (thread.recentMessages.length === 0) await thread.refresh();
+  const idx = thread.recentMessages.findIndex((e) => e.ts === message.ts);
+  const candidates = idx === -1 ? thread.recentMessages : thread.recentMessages.slice(0, idx);
+  const prior = candidates.filter((e) => e.threadTs === message.threadTs && e.ts !== message.ts);
+  const since = options.since ?? "thread-root";
+  if (since === "thread-root") return [...prior];
+  const pred = typeof since === "function" ? since : (e: SlackThreadMessage) => e.isMe;
+  return prior.slice(prior.findLastIndex(pred) + 1);
 }

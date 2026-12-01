@@ -1,17 +1,8 @@
-/** The owner of a stranded session, as far as it recorded itself. */
 interface StrandedSessionOwner {
-  /** eve version that built the owner, when it recorded one. */
   readonly eveVersion?: string;
 }
 
-/**
- * Thrown when sending, responding, clearing, or following the live stream of
- * a session whose owner another eve version built, on a World that only runs
- * this build, so the owner can never execute again. Nothing is delivered and
- * nothing is mutated. Historical reads with `follow: false` still succeed.
- * Call `end()` to retire the session, then start a new one. Narrow with
- * {@link SessionStrandedError.is}.
- */
+/** Thrown when mutating or live-following a session owned by an unavailable eve build. */
 export class SessionStrandedError extends Error {
   readonly owner: StrandedSessionOwner;
 
@@ -21,7 +12,7 @@ export class SessionStrandedError extends Error {
     this.owner = owner;
   }
 
-  /** Narrows stranded-session errors across bundle boundaries, where `instanceof` can miss. */
+  /** Narrows stranded-session errors across bundle boundaries. */
   static is(error: unknown): error is SessionStrandedError {
     return (
       error instanceof SessionStrandedError ||
@@ -33,10 +24,5 @@ export class SessionStrandedError extends Error {
   }
 }
 
-export function describeStrandedSession(owner: StrandedSessionOwner, nextStep?: string): string {
-  const builtBy =
-    owner.eveVersion === undefined
-      ? "it was created by an earlier eve release"
-      : `it was created by eve ${owner.eveVersion}`;
-  return `This session is stranded: ${builtBy} on a deployment that is no longer available, so it cannot process messages. ${nextStep ?? "Reset the session to start fresh."}`;
-}
+export const describeStrandedSession = (owner: StrandedSessionOwner, nextStep?: string): string =>
+  `This session is stranded: ${owner.eveVersion === undefined ? "it was created by an earlier eve release" : `it was created by eve ${owner.eveVersion}`} on a deployment that is no longer available, so it cannot process messages. ${nextStep ?? "Reset the session to start fresh."}`;

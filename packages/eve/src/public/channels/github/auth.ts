@@ -1,8 +1,10 @@
 import { createSign } from "node:crypto";
 
 import { createLogger } from "#internal/logging.js";
-import { isObject } from "#shared/guards.js";
 import type { GitHubWebhookVerifier } from "#public/channels/github/verify.js";
+import { parseJsonBody } from "#public/channels/shared/http.js";
+import { asRecord, asString } from "#public/channels/shared/json.js";
+import { resolveSecret, type SecretProvider } from "#public/channels/shared/verify.js";
 
 const log = createLogger("github.auth");
 
@@ -10,57 +12,27 @@ const log = createLogger("github.auth");
 export type GitHubAppId = number | string | (() => number | string | Promise<number | string>);
 
 /** GitHub App private key, supplied directly or resolved lazily from a secret manager. */
-export type GitHubPrivateKey = string | (() => string | Promise<string>);
+export type GitHubPrivateKey = SecretProvider;
 
 /** GitHub webhook secret, supplied directly or resolved lazily from a secret manager. */
-export type GitHubWebhookSecret = string | (() => string | Promise<string>);
+export type GitHubWebhookSecret = SecretProvider;
 
-/**
- * Pre-resolved GitHub installation access token, supplied directly or
- * resolved lazily from a secret manager. When present, eve skips the native
- * `appId`/`privateKey`/`installationId` JWT-minting path. Integrations such
- * as Connect derive the installation token out-of-band and set this field.
- */
-export type GitHubInstallationToken = string | (() => string | Promise<string>);
+/** Pre-resolved GitHub installation access token, supplied directly or resolved lazily. */
+export type GitHubInstallationToken = SecretProvider;
 
-/**
- * The name the channel answers to in `@mentions` (the GitHub App slug,
- * without the `[bot]` suffix), supplied directly or resolved lazily.
- *
- * A lazy resolver runs on first use inside request handling, where
- * credentials that only exist per request (such as the Vercel OIDC token
- * behind Connect metadata lookups) are available; a fulfilled value is
- * cached, and a rejection is retried on the next event instead of pinned.
- */
-export type GitHubBotName = string | (() => string | Promise<string>);
+/** The name the channel answers to in `@mentions` (the GitHub App slug, without `[bot]`). */
+export type GitHubBotName = SecretProvider;
 
 /** Credentials used by the native GitHub channel. */
 export interface GitHubChannelCredentials {
   readonly appId?: GitHubAppId;
   readonly privateKey?: GitHubPrivateKey;
   readonly webhookSecret?: GitHubWebhookSecret;
-  /**
-   * The GitHub App's slug (its `@mention` handle, without the `[bot]`
-   * suffix), supplied directly or resolved lazily. Used as the channel's
-   * `botName` when the config does not set one, so integrations that broker
-   * credentials can make mention dispatch work with no explicit
-   * configuration.
-   */
+  /** The GitHub App's slug, used as `botName` when config does not set one. */
   readonly appSlug?: GitHubBotName;
-  /**
-   * Pre-resolved GitHub installation access token. When supplied, eve uses
-   * it directly for authenticated GitHub API calls and skips the native
-   * `appId`/`privateKey` JWT exchange; `installationId` is not required.
-   * Integrations such as Connect derive the token out-of-band and set this
-   * field.
-   */
+  /** Pre-resolved installation access token that skips JWT exchange. */
   readonly installationToken?: GitHubInstallationToken;
-  /**
-   * Custom inbound webhook verifier. When supplied, eve skips the
-   * `GITHUB_WEBHOOK_SECRET` fallback and delegates verification to this
-   * function. Integrations such as Connect authenticate webhooks
-   * out-of-band and set this field.
-   */
+  /** Custom inbound webhook verifier that skips `GITHUB_WEBHOOK_SECRET`. */
   readonly webhookVerifier?: GitHubWebhookVerifier;
 }
 
@@ -70,57 +42,47 @@ export interface GitHubAuthApiOptions {
   readonly fetch?: typeof fetch;
 }
 
-interface CachedInstallationToken {
-  readonly expiresAtMs: number;
-  readonly token: string;
-}
+export type GitHubBotNameResolver = () => Promise<string | undefined>;
 
-const installationTokenCache = new Map<string, CachedInstallationToken>();
-const TOKEN_REFRESH_SKEW_MS = 60_000;
+const installationTokenCache = new Map<string, { expiresAtMs: number; token: string }>();
 
 export async function resolveGitHubAppId(appId?: GitHubAppId): Promise<string> {
   const source = appId ?? process.env.GITHUB_APP_ID;
   if (source === undefined || source === "") {
     throw new Error("githubChannel: GITHUB_APP_ID is required.");
   }
-  const value = typeof source === "function" ? await source() : source;
-  return String(value);
+  return String(typeof source === "function" ? await source() : source);
 }
 
 export async function resolveGitHubPrivateKey(privateKey?: GitHubPrivateKey): Promise<string> {
-  const source = privateKey ?? process.env.GITHUB_APP_PRIVATE_KEY;
-  if (!source) {
-    throw new Error("githubChannel: GITHUB_APP_PRIVATE_KEY is required.");
-  }
-  const value = typeof source === "function" ? await source() : source;
-  return normalizeGitHubPrivateKey(value);
+  return normalizeGitHubPrivateKey(
+    await resolveSecret(
+      privateKey,
+      "GITHUB_APP_PRIVATE_KEY",
+      "githubChannel: GITHUB_APP_PRIVATE_KEY is required.",
+    ),
+  );
 }
 
-export async function resolveGitHubWebhookSecret(
-  webhookSecret?: GitHubWebhookSecret,
-): Promise<string> {
-  const source = webhookSecret ?? process.env.GITHUB_WEBHOOK_SECRET;
-  if (!source) {
-    throw new Error("githubChannel: GITHUB_WEBHOOK_SECRET is required.");
-  }
-  return typeof source === "function" ? await source() : source;
+export function resolveGitHubWebhookSecret(webhookSecret?: GitHubWebhookSecret): Promise<string> {
+  return resolveSecret(
+    webhookSecret,
+    "GITHUB_WEBHOOK_SECRET",
+    "githubChannel: GITHUB_WEBHOOK_SECRET is required.",
+  );
 }
-
-export type GitHubBotNameResolver = () => Promise<string | undefined>;
 
 function createCachedNameResolver(
   sources: readonly (GitHubBotName | undefined)[],
 ): GitHubBotNameResolver {
   let cached: string | undefined;
   return async () => {
-    if (cached !== undefined) {
-      return cached;
-    }
+    if (cached !== undefined) return cached;
     for (const source of sources) {
       if (source === undefined) continue;
-      const name = normalizeBotName(typeof source === "function" ? await source() : source);
-      if (name !== undefined) {
-        cached = name;
+      const trimmed = (typeof source === "function" ? await source() : source).trim();
+      if (trimmed.length > 0) {
+        cached = trimmed;
         return cached;
       }
     }
@@ -153,11 +115,6 @@ export function createGitHubAppSlugResolver(input: {
   return createCachedNameResolver([input.credentials?.appSlug, process.env.GITHUB_APP_SLUG]);
 }
 
-function normalizeBotName(value: string): string | undefined {
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
 export function normalizeGitHubPrivateKey(privateKey: string): string {
   return privateKey.replace(/\\n/gu, "\n");
 }
@@ -170,15 +127,13 @@ export async function createGitHubAppJwt(input: {
   const appId = await resolveGitHubAppId(input.appId);
   const privateKey = await resolveGitHubPrivateKey(input.privateKey);
   const nowSeconds = Math.floor((input.now?.getTime() ?? Date.now()) / 1000);
-  const header = { alg: "RS256", typ: "JWT" };
-  const payload = {
-    exp: nowSeconds + 10 * 60,
+  const encode = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  const signingInput = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({
+    exp: nowSeconds + 600,
     iat: nowSeconds - 60,
     iss: appId,
-  };
-  const signingInput = `${base64UrlJson(header)}.${base64UrlJson(payload)}`;
-  const signature = createSign("RSA-SHA256").update(signingInput).sign(privateKey, "base64url");
-  return `${signingInput}.${signature}`;
+  })}`;
+  return `${signingInput}.${createSign("RSA-SHA256").update(signingInput).sign(privateKey, "base64url")}`;
 }
 
 export async function resolveGitHubInstallationToken(input: {
@@ -186,17 +141,15 @@ export async function resolveGitHubInstallationToken(input: {
   readonly credentials?: GitHubChannelCredentials;
   readonly installationId: number | undefined;
 }): Promise<string> {
-  const installationToken = input.credentials?.installationToken;
-  if (installationToken !== undefined) {
-    return typeof installationToken === "function" ? await installationToken() : installationToken;
+  const preResolved = input.credentials?.installationToken;
+  if (preResolved !== undefined) {
+    return typeof preResolved === "function" ? await preResolved() : preResolved;
   }
-
   if (input.installationId === undefined) {
     throw new Error(
       "githubChannel: installationId is required for authenticated GitHub API calls.",
     );
   }
-
   return createGitHubInstallationToken({
     api: input.api,
     appId: input.credentials?.appId,
@@ -215,16 +168,10 @@ export async function createGitHubInstallationToken(input: {
   const apiBaseUrl = input.api?.apiBaseUrl ?? "https://api.github.com";
   const cacheKey = `${apiBaseUrl}:${appId}:${input.installationId}`;
   const cached = installationTokenCache.get(cacheKey);
-  if (cached !== undefined && Date.now() < cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS) {
-    return cached.token;
-  }
+  if (cached !== undefined && Date.now() < cached.expiresAtMs - 60_000) return cached.token;
 
-  const jwt = await createGitHubAppJwt({
-    appId,
-    privateKey: input.privateKey,
-  });
-  const apiFetch = input.api?.fetch ?? fetch;
-  const response = await apiFetch(
+  const jwt = await createGitHubAppJwt({ appId, privateKey: input.privateKey });
+  const response = await (input.api?.fetch ?? fetch)(
     `${apiBaseUrl}/app/installations/${input.installationId}/access_tokens`,
     {
       headers: {
@@ -235,39 +182,18 @@ export async function createGitHubInstallationToken(input: {
       method: "POST",
     },
   );
-  const body = await parseJsonBody(response);
+  const body = asRecord(await parseJsonBody(response));
   if (!response.ok) {
     throw new Error(
       `githubChannel: create installation token failed with HTTP ${response.status}.`,
     );
   }
-  if (!isObject(body) || typeof body.token !== "string") {
+  const token = asString(body?.token);
+  if (!token) {
     throw new Error("githubChannel: installation token response did not include a token.");
   }
-
-  const expiresAtMs = parseExpiryMs(body.expires_at);
-  installationTokenCache.set(cacheKey, { expiresAtMs, token: body.token });
-  return body.token;
-}
-
-function base64UrlJson(value: unknown): string {
-  return Buffer.from(JSON.stringify(value)).toString("base64url");
-}
-
-async function parseJsonBody(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return text;
-  }
-}
-
-function parseExpiryMs(value: unknown): number {
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return Date.now() + 60 * 60 * 1000;
+  const parsedExpiry = typeof body?.expires_at === "string" ? Date.parse(body.expires_at) : NaN;
+  const expiresAtMs = Number.isFinite(parsedExpiry) ? parsedExpiry : Date.now() + 3_600_000;
+  installationTokenCache.set(cacheKey, { expiresAtMs, token });
+  return token;
 }

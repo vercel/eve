@@ -1,15 +1,28 @@
-import type { TwilioChannelCredentials } from "#public/channels/twilio/credentials.js";
-export type { TwilioChannelCredentials } from "#public/channels/twilio/credentials.js";
-import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
-import type { SessionEvent } from "#protocol/session-event.js";
-import type { PromptQueueState } from "#channel/prompt-queue.js";
-import type { ChannelContext } from "#shared/channel-context.js";
-import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { RouteHandler } from "#channel/routes.js";
+import {
+  emptyTwilioResponse,
+  gatherSpeechTwilioResponse,
+  parseTwilioVoiceCall,
+  parseTwilioVoiceTranscription,
+  sayTwilioResponse,
+  type TwilioGatherSpeechResponseOptions,
+} from "#compiled/@chat-adapter/twilio/voice.js";
+import {
+  parseTwilioWebhookBody,
+  type TwilioMediaPayload,
+} from "#compiled/@chat-adapter/twilio/webhook.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
-
+import type { PromptQueueState } from "#channel/prompt-queue.js";
+import type { RouteHandler } from "#channel/routes.js";
+import { surfaceEvents } from "#channel/surface.js";
+import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import { createLogger } from "#internal/logging.js";
+import {
+  buildContextBlock,
+  buildSessionAuth,
+  postTextPrompt,
+  simpleSignInSurface,
+  type StandardChannelEvents,
+} from "#public/channels/shared/platform.js";
 import {
   callTwilioApi,
   createTwilioFetchFile,
@@ -18,39 +31,71 @@ import {
   updateTwilioCall,
   type TwilioApiOptions,
   type TwilioApiResponse,
+  type TwilioChannelCredentials,
 } from "#public/channels/twilio/api.js";
+import { verifyTwilioRequest, type TwilioWebhookUrl } from "#public/channels/twilio/verify.js";
 import {
-  defaultEvents,
-  defaultOnText,
-  defaultOnVoice,
-  defaultOnVoiceTranscription,
-} from "#public/channels/twilio/defaults.js";
-import {
-  formatTwilioContextBlock,
-  parseTwilioTextMessage,
-  parseTwilioVoiceCall,
-  parseTwilioVoiceTranscription,
-  twilioMessageContent,
-  type TwilioTextMessage,
-  type TwilioVoiceCall,
-  type TwilioVoiceTranscription,
-} from "#public/channels/twilio/inbound.js";
-import {
-  emptyTwilioResponse,
-  gatherSpeechTwilioResponse,
-  sayTwilioResponse,
-} from "#public/channels/twilio/twiml.js";
-import {
-  buildTwilioActionUrl,
-  buildTwilioRoutes,
-  verifyTwilioInbound,
-  type TwilioRoutes,
-} from "#public/channels/twilio/routing.js";
-import { type TwilioWebhookUrl } from "#public/channels/twilio/verify.js";
+  defineChannel,
+  GET,
+  POST,
+  type Channel,
+  type ChannelContinuationOps,
+} from "#public/definitions/channel.js";
 import { readNonEmptyString } from "#shared/guards.js";
-import { defineChannel, GET, POST, type Channel } from "#public/definitions/channel.js";
+import type { MessageContent } from "#shared/message-content.js";
+
+export type { TwilioChannelCredentials };
+
+/** Options for rendering a Twilio `<Gather input="speech">` TwiML response. */
+export type TwilioGatherTwimlOptions = TwilioGatherSpeechResponseOptions;
 
 const log = createLogger("twilio.channel");
+
+const TWILIO_SMS_RESPONSE_INSTRUCTIONS =
+  "Reply for SMS in plain text. Keep the response concise and avoid Markdown formatting, " +
+  "tables, headings, code fences, and long lists. Ask at most one short follow-up question " +
+  "when more information is needed.";
+
+/** Channel-owned representation of one inbound Twilio text or media message. */
+export interface TwilioTextMessage {
+  readonly from: string;
+  readonly to: string | undefined;
+  readonly body: string;
+  readonly messageSid: string | undefined;
+  readonly accountSid: string | undefined;
+  /** MMS media metadata parsed from Twilio's `MediaUrl*` webhook fields. */
+  readonly media?: readonly TwilioMediaPayload[];
+  readonly raw: URLSearchParams;
+}
+
+/** Channel-owned representation of one inbound Twilio voice call. */
+export interface TwilioVoiceCall {
+  readonly from: string;
+  readonly to: string | undefined;
+  readonly callSid: string | undefined;
+  readonly accountSid: string | undefined;
+  readonly raw: URLSearchParams;
+}
+
+/** Channel-owned representation of one inbound Twilio voice transcription. */
+export interface TwilioVoiceTranscription {
+  readonly from: string;
+  readonly to: string | undefined;
+  readonly callSid: string | undefined;
+  readonly text: string;
+  readonly confidence: number | undefined;
+  readonly transcriptionSid: string | undefined;
+  readonly raw: URLSearchParams;
+}
+
+/** Inbound identity fields for the model-visible `<twilio_context>` block. */
+export interface TwilioInboundContext {
+  readonly from: string;
+  readonly to?: string;
+  readonly messageSid?: string;
+  readonly callSid?: string;
+  readonly channel: "text" | "voice";
+}
 
 /** Pre-dispatch Twilio context passed to the inbound text, voice, and voice-transcription hooks. */
 export interface TwilioContext {
@@ -87,8 +132,6 @@ export interface TwilioInstrumentationMetadata extends Record<string, unknown> {
   readonly to: string | null;
 }
 
-/** Twilio channel credentials. `authToken` also verifies inbound webhook signatures. */
-
 /** Target accepted by `receive(twilio, { target })` for proactive phone-number sessions. */
 export interface TwilioReceiveTarget {
   readonly phoneNumber: string;
@@ -104,8 +147,6 @@ export type TwilioInboundResult = {
   /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
   turnPolicy?: TurnPolicy;
 } | null;
-
-/** Sync or async {@link TwilioInboundResult}. */
 
 /** Phone-number allow list for inbound Twilio webhook triggers. `"*"` allows every sender. */
 export type TwilioAllowFrom =
@@ -136,28 +177,8 @@ export interface TwilioVoiceResult {
   readonly profanityFilter?: boolean;
 }
 
-/** Sync or async {@link TwilioVoiceResult}. */
-
-type TwilioEventHandler<T extends SessionEvent["type"]> = (
-  event: ChannelEventOf<T>,
-  ctx: ChannelEventContext<TwilioEventContext>,
-) => void | Promise<void>;
-
 /** Event handlers supported by `twilioChannel({ events })`. */
-export interface TwilioChannelEvents {
-  readonly "turn.started"?: TwilioEventHandler<"turn.started">;
-  readonly "call.requested"?: TwilioEventHandler<"call.requested">;
-  readonly "call.progress"?: TwilioEventHandler<"call.progress">;
-  readonly "call.settled"?: TwilioEventHandler<"call.settled">;
-  readonly "content.completed"?: TwilioEventHandler<"content.completed">;
-  readonly "content.delta"?: TwilioEventHandler<"content.delta">;
-  readonly "interaction.opened"?: TwilioEventHandler<"interaction.opened">;
-  readonly "interaction.settled"?: TwilioEventHandler<"interaction.settled">;
-  readonly "response.admitted"?: TwilioEventHandler<"response.admitted">;
-  readonly "turn.settled"?: TwilioEventHandler<"turn.settled">;
-  readonly "session.ended"?: TwilioEventHandler<"session.ended">;
-  readonly "delivery.settled"?: TwilioEventHandler<"delivery.settled">;
-}
+export interface TwilioChannelEvents extends StandardChannelEvents<TwilioEventContext> {}
 
 /** SMS/Messaging defaults for Twilio outbound replies. */
 export interface TwilioMessagingConfig {
@@ -216,7 +237,6 @@ export interface TwilioChannelConfig {
   readonly messaging?: TwilioMessagingConfig;
   readonly voice?: TwilioVoiceConfig;
   readonly api?: Omit<TwilioApiOptions, "credentials">;
-
   /** Inbound text hook. Defaults to phone-number auth and dispatch. */
   onText?(
     ctx: TwilioContext,
@@ -232,7 +252,6 @@ export interface TwilioChannelConfig {
     ctx: TwilioContext,
     transcription: TwilioVoiceTranscription,
   ): TwilioInboundResult | Promise<TwilioInboundResult>;
-
   readonly events?: TwilioChannelEvents;
 }
 
@@ -274,17 +293,197 @@ export interface TwilioChannel extends Channel<
   TwilioInstrumentationMetadata
 > {}
 
+const defaultEvents: TwilioChannelEvents = surfaceEvents<TwilioEventContext>({
+  post: (channel, text) => channel.twilio.sendMessage(text),
+  restart: "message",
+  requests: {
+    showOne: (channel, request) => postTextPrompt((t) => channel.twilio.sendMessage(t), request),
+  },
+  signIns: (channel) =>
+    simpleSignInSurface(
+      (text) => channel.twilio.sendMessage(text),
+      channel.state,
+      "pendingSignIns",
+    ),
+});
+
 /** Twilio channel factory for SMS and speech-transcribed inbound calls. */
 export function twilioChannel(config: TwilioChannelConfig): TwilioChannel {
-  assertAllowFromConfigured(config);
-  const routes = buildTwilioRoutes(config.route ?? "/eve/v1/twilio");
-  const onText = config.onText ?? defaultOnText;
-  const onVoice = config.onVoice ?? defaultOnVoice;
-  const onVoiceTranscription = config.onVoiceTranscription ?? defaultOnVoiceTranscription;
-  const mergedEvents: TwilioChannelEvents = { ...defaultEvents, ...config.events };
-  const messages = handleTwilioMessages({ config, onText });
-  const voice = handleTwilioVoice({ config, onVoice, routes });
-  const transcription = handleTwilioTranscription({ config, onVoiceTranscription, routes });
+  if (config?.allowFrom === undefined) {
+    throw new Error('twilioChannel requires allowFrom. Use allowFrom: "*" to allow all numbers.');
+  }
+  const base = (config.route ?? "/eve/v1/twilio").replace(/\/$/, "");
+  const routes = {
+    messages: `${base}/messages`,
+    transcription: `${base}/voice/transcription`,
+    voice: `${base}/voice`,
+  };
+  const onText =
+    config.onText ??
+    ((_ctx, msg) => ({
+      auth: buildSessionAuth({
+        attributes: { channel: "text", from: msg.from, to: msg.to },
+        authenticator: "twilio-webhook",
+        issuer: "twilio",
+        principalId: `twilio:${msg.from}`,
+      }),
+    }));
+  const onVoice = config.onVoice ?? (() => ({}));
+  const onVoiceTranscription =
+    config.onVoiceTranscription ??
+    ((_ctx, t) => ({
+      auth: buildSessionAuth({
+        attributes: { channel: "voice", from: t.from, to: t.to },
+        authenticator: "twilio-webhook",
+        issuer: "twilio",
+        principalId: `twilio:${t.from}`,
+      }),
+    }));
+
+  const verify = async (req: Request) => {
+    try {
+      return await verifyTwilioRequest(req, {
+        authToken: config.credentials?.authToken,
+        webhookUrl: config.webhookUrl,
+      });
+    } catch (error) {
+      log.warn("twilio inbound verification failed", { error });
+      return null;
+    }
+  };
+
+  const actionUrl = async (request: Request) => {
+    const publicBase =
+      typeof config.publicBaseUrl === "function"
+        ? await config.publicBaseUrl(request)
+        : config.publicBaseUrl;
+    if (publicBase) {
+      return new URL(
+        routes.transcription,
+        publicBase.endsWith("/") ? publicBase : `${publicBase}/`,
+      ).toString();
+    }
+    const url = new URL(request.url);
+    url.pathname = routes.transcription;
+    url.search = "";
+    return url.toString();
+  };
+
+  const messages: RouteHandler<TwilioChannelState> = async (req, { from, waitUntil }) => {
+    const verified = await verify(req);
+    if (!verified) return new Response("unauthorized", { status: 401 });
+    const parsed = parseTwilioWebhookBody(verified.params);
+    if (parsed.kind !== "text") return emptyTwilioResponse();
+    if (!(await isAllowed(parsed.from, config.allowFrom)))
+      return new Response("forbidden", { status: 403 });
+    const textMessage: TwilioTextMessage = {
+      accountSid: parsed.accountSid,
+      body: parsed.body,
+      from: parsed.from,
+      media: parsed.media,
+      messageSid: parsed.messageSid,
+      raw: parsed.raw,
+      to: parsed.to,
+    };
+    waitUntil(
+      dispatchInbound({
+        channel: "text",
+        config,
+        content: twilioMessageContent(textMessage),
+        from,
+        fromNumber: textMessage.from,
+        hook: (ctx) => onText(ctx, textMessage),
+        messageSid: textMessage.messageSid,
+        toNumber: textMessage.to,
+      }),
+    );
+    return emptyTwilioResponse();
+  };
+
+  const voice: RouteHandler<TwilioChannelState> = async (req) => {
+    const verified = await verify(req);
+    if (!verified) return new Response("unauthorized", { status: 401 });
+    const rawCall = parseTwilioVoiceCall(verified.params);
+    if (!rawCall) return sayTwilioResponse("Missing caller information.");
+    if (!(await isAllowed(rawCall.from, config.allowFrom)))
+      return new Response("forbidden", { status: 403 });
+    const call: TwilioVoiceCall = {
+      accountSid: rawCall.accountSid,
+      callSid: rawCall.callSid,
+      from: rawCall.from,
+      raw: rawCall.raw,
+      to: rawCall.to,
+    };
+    let voiceResult: TwilioVoiceResult | null | undefined;
+    try {
+      voiceResult = await onVoice(
+        {
+          twilio: buildTwilioHandle({
+            callSid: call.callSid,
+            config,
+            from: call.from,
+            to: call.to,
+          }),
+        },
+        call,
+      );
+    } catch (error) {
+      log.error("voice handler failed", { error });
+      return new Response("forbidden", { status: 403 });
+    }
+    if (voiceResult === null) return new Response("forbidden", { status: 403 });
+    const opts = voiceResult ?? {};
+    return gatherSpeechTwilioResponse({
+      actionUrl: await actionUrl(req),
+      hints: opts.hints ?? config.voice?.hints,
+      language: opts.language ?? config.voice?.language,
+      profanityFilter: opts.profanityFilter ?? config.voice?.profanityFilter,
+      prompt: opts.prompt ?? config.voice?.prompt ?? "Please say your message after the tone.",
+      speechModel: opts.speechModel ?? config.voice?.speechModel,
+      speechTimeout: opts.speechTimeout ?? config.voice?.speechTimeout ?? "auto",
+      timeoutSeconds: opts.timeoutSeconds ?? config.voice?.timeoutSeconds,
+      voice: opts.voice ?? config.voice?.voice,
+    });
+  };
+
+  const transcription: RouteHandler<TwilioChannelState> = async (req, { from, waitUntil }) => {
+    const verified = await verify(req);
+    if (!verified) return new Response("unauthorized", { status: 401 });
+    const parsed = parseTwilioVoiceTranscription(verified.params);
+    if (!parsed?.from) {
+      return gatherSpeechTwilioResponse({
+        actionUrl: await actionUrl(req),
+        language: config.voice?.language,
+        prompt: config.voice?.prompt ?? "Please say your message after the tone.",
+        speechTimeout: config.voice?.speechTimeout ?? "auto",
+        timeoutSeconds: config.voice?.timeoutSeconds,
+      });
+    }
+    if (!(await isAllowed(parsed.from, config.allowFrom)))
+      return new Response("forbidden", { status: 403 });
+    const t: TwilioVoiceTranscription = {
+      callSid: parsed.callSid,
+      confidence: parsed.confidence,
+      from: parsed.from,
+      raw: parsed.raw,
+      text: parsed.text,
+      to: parsed.to,
+      transcriptionSid: parsed.transcriptionSid,
+    };
+    waitUntil(
+      dispatchInbound({
+        callSid: t.callSid,
+        channel: "voice",
+        config,
+        content: t.text,
+        from,
+        fromNumber: t.from,
+        hook: (ctx) => onVoiceTranscription(ctx, t),
+        toNumber: t.to,
+      }),
+    );
+    return sayTwilioResponse(config.voice?.acknowledgement ?? "Thanks. I'll follow up by text.");
+  };
 
   return defineChannel<
     TwilioChannelState,
@@ -293,27 +492,24 @@ export function twilioChannel(config: TwilioChannelConfig): TwilioChannel {
     TwilioInstrumentationMetadata
   >({
     turnPolicy: config.turnPolicy,
-    state: {
-      from: null as string | null,
-      to: null as string | null,
-      lastCallSid: null,
-      lastMessageSid: null,
-    },
-    metadata(state): TwilioInstrumentationMetadata {
-      return {
-        from: state.from,
-        lastCallSid: state.lastCallSid ?? null,
-        lastMessageSid: state.lastMessageSid ?? null,
-        to: state.to,
-      };
-    },
+    state: { from: null, lastCallSid: null, lastMessageSid: null, to: null },
+    metadata: (state) => ({
+      from: state.from,
+      lastCallSid: state.lastCallSid ?? null,
+      lastMessageSid: state.lastMessageSid ?? null,
+      to: state.to,
+    }),
     audience: () => "private",
     fetchFile: createTwilioFetchFile({ ...config.api, credentials: config.credentials }),
-
-    context(state, session) {
-      return rebuildTwilioContext(state, session, config);
-    },
-
+    context: (state) => ({
+      state,
+      twilio: buildTwilioHandle({
+        callSid: state.lastCallSid ?? undefined,
+        config,
+        from: state.from ?? "",
+        to: state.to ?? undefined,
+      }),
+    }),
     routes: [
       GET<TwilioChannelState>(routes.messages, messages),
       POST<TwilioChannelState>(routes.messages, messages),
@@ -322,147 +518,32 @@ export function twilioChannel(config: TwilioChannelConfig): TwilioChannel {
       GET<TwilioChannelState>(routes.transcription, transcription),
       POST<TwilioChannelState>(routes.transcription, transcription),
     ],
-
     async receive({ message, target, ...send }, { from }) {
       const phoneNumber = readNonEmptyString(target.phoneNumber);
-      if (!phoneNumber) {
-        throw new Error("twilioChannel().receive requires target.phoneNumber.");
-      }
+      if (!phoneNumber) throw new Error("twilioChannel().receive requires target.phoneNumber.");
       const senderNumber = readNonEmptyString(target.from) ?? config.messaging?.from ?? null;
       return from(
         twilioContinuationToken({ from: phoneNumber, to: senderNumber ?? undefined }),
       ).send(message, {
         ...send,
-        state: {
-          from: phoneNumber,
-          lastCallSid: null,
-          lastMessageSid: null,
-          to: senderNumber,
-        },
+        state: { from: phoneNumber, lastCallSid: null, lastMessageSid: null, to: senderNumber },
       });
     },
-
-    events: mergedEvents,
+    events: { ...defaultEvents, ...config.events },
   });
 }
 
-function handleTwilioMessages(input: {
-  readonly config: TwilioChannelConfig;
-  readonly onText: NonNullable<TwilioChannelConfig["onText"]>;
-}): RouteHandler<TwilioChannelState> {
-  return async (req, { from, waitUntil }) => {
-    const verified = await verifyTwilioInbound(req, input.config);
-    if (verified === null) return new Response("unauthorized", { status: 401 });
-
-    const message = parseTwilioTextMessage(verified.params);
-    if (!message) return emptyTwilioResponse();
-    if (!(await isAllowed(message.from, input.config.allowFrom))) {
-      return new Response("forbidden", { status: 403 });
-    }
-
-    waitUntil(
-      dispatchText({
-        config: input.config,
-        message,
-        onText: input.onText,
-        from,
-      }),
-    );
-    return emptyTwilioResponse();
-  };
-}
-
-function handleTwilioVoice(input: {
-  readonly config: TwilioChannelConfig;
-  readonly onVoice: NonNullable<TwilioChannelConfig["onVoice"]>;
-  readonly routes: TwilioRoutes;
-}): RouteHandler<TwilioChannelState> {
-  return async (req) => {
-    const verified = await verifyTwilioInbound(req, input.config);
-    if (verified === null) return new Response("unauthorized", { status: 401 });
-
-    const call = parseTwilioVoiceCall(verified.params);
-    if (!call) return sayTwilioResponse("Missing caller information.");
-    if (!(await isAllowed(call.from, input.config.allowFrom))) {
-      return new Response("forbidden", { status: 403 });
-    }
-
-    const voiceResult = await acceptVoiceCall({
-      call,
-      config: input.config,
-      onVoice: input.onVoice,
-    });
-    if (voiceResult === null) return new Response("forbidden", { status: 403 });
-    const voiceOptions = voiceResult ?? {};
-
-    return gatherSpeechTwilioResponse({
-      actionUrl: await buildTwilioActionUrl(req, input.config, input.routes.transcription),
-      hints: voiceOptions.hints ?? input.config.voice?.hints,
-      language: voiceOptions.language ?? input.config.voice?.language,
-      profanityFilter: voiceOptions.profanityFilter ?? input.config.voice?.profanityFilter,
-      prompt:
-        voiceOptions.prompt ??
-        input.config.voice?.prompt ??
-        "Please say your message after the tone.",
-      speechModel: voiceOptions.speechModel ?? input.config.voice?.speechModel,
-      speechTimeout: voiceOptions.speechTimeout ?? input.config.voice?.speechTimeout ?? "auto",
-      timeoutSeconds: voiceOptions.timeoutSeconds ?? input.config.voice?.timeoutSeconds,
-      voice: voiceOptions.voice ?? input.config.voice?.voice,
-    });
-  };
-}
-
-function handleTwilioTranscription(input: {
-  readonly config: TwilioChannelConfig;
-  readonly onVoiceTranscription: NonNullable<TwilioChannelConfig["onVoiceTranscription"]>;
-  readonly routes: TwilioRoutes;
-}): RouteHandler<TwilioChannelState> {
-  return async (req, { from, waitUntil }) => {
-    const verified = await verifyTwilioInbound(req, input.config);
-    if (verified === null) return new Response("unauthorized", { status: 401 });
-
-    const transcription = parseTwilioVoiceTranscription(verified.params);
-    if (!transcription) {
-      return gatherSpeechTwilioResponse({
-        actionUrl: await buildTwilioActionUrl(req, input.config, input.routes.transcription),
-        language: input.config.voice?.language,
-        prompt: input.config.voice?.prompt ?? "Please say your message after the tone.",
-        speechTimeout: input.config.voice?.speechTimeout ?? "auto",
-        timeoutSeconds: input.config.voice?.timeoutSeconds,
-      });
-    }
-    if (!(await isAllowed(transcription.from, input.config.allowFrom))) {
-      return new Response("forbidden", { status: 403 });
-    }
-
-    waitUntil(
-      dispatchVoiceTranscription({
-        config: input.config,
-        onVoiceTranscription: input.onVoiceTranscription,
-        from,
-        transcription,
-      }),
-    );
-    return sayTwilioResponse(
-      input.config.voice?.acknowledgement ?? "Thanks. I'll follow up by text.",
-    );
-  };
-}
-
-function rebuildTwilioContext(
-  state: TwilioChannelState,
-  _session: ChannelContext,
-  config: TwilioChannelConfig,
-): TwilioChannelContext {
-  return {
-    state,
-    twilio: buildTwilioHandle({
-      callSid: state.lastCallSid ?? undefined,
-      config,
-      from: state.from ?? "",
-      to: state.to ?? undefined,
-    }),
-  };
+function twilioMessageContent(message: TwilioTextMessage): MessageContent {
+  const media = message.media ?? [];
+  if (media.length === 0) return message.body;
+  const files = media.map((item) => ({
+    data: new URL(item.url),
+    mediaType: item.contentType ?? "application/octet-stream",
+    type: "file" as const,
+  }));
+  return message.body.trim().length > 0
+    ? [{ text: message.body, type: "text" as const }, ...files]
+    : files;
 }
 
 function buildTwilioHandle(input: {
@@ -471,181 +552,89 @@ function buildTwilioHandle(input: {
   readonly from: string;
   readonly to: string | undefined;
 }): TwilioHandle {
-  const api = input.config.api;
-  const credentials = input.config.credentials;
-  const defaultFrom = input.config.messaging?.from ?? input.to;
-  const defaultMessagingServiceSid = input.config.messaging?.messagingServiceSid;
-  const defaultStatusCallbackUrl = input.config.messaging?.statusCallbackUrl;
-
+  const { api, credentials, messaging } = input.config;
+  const defaultFrom = messaging?.from ?? input.to;
   return {
     callSid: input.callSid,
     from: input.from,
     to: input.to,
-    request(path, body) {
-      return callTwilioApi({
-        apiBaseUrl: api?.apiBaseUrl,
-        body,
-        credentials,
-        fetch: api?.fetch,
-        path,
-      });
-    },
-    sendMessage(message, options) {
-      return sendTwilioMessage({
+    request: (path, body) =>
+      callTwilioApi({ apiBaseUrl: api?.apiBaseUrl, body, credentials, fetch: api?.fetch, path }),
+    sendMessage: (message, options) =>
+      sendTwilioMessage({
         apiBaseUrl: api?.apiBaseUrl,
         body: message,
         credentials,
         fetch: api?.fetch,
         from: options?.from ?? defaultFrom,
-        messagingServiceSid: options?.messagingServiceSid ?? defaultMessagingServiceSid,
-        statusCallbackUrl: options?.statusCallbackUrl ?? defaultStatusCallbackUrl,
+        messagingServiceSid: options?.messagingServiceSid ?? messaging?.messagingServiceSid,
+        statusCallbackUrl: options?.statusCallbackUrl ?? messaging?.statusCallbackUrl,
         to: options?.to ?? input.from,
-      });
-    },
-    updateCall(callSid, twiml) {
-      return updateTwilioCall({
+      }),
+    updateCall: (callSid, twiml) =>
+      updateTwilioCall({
         apiBaseUrl: api?.apiBaseUrl,
         callSid,
         credentials,
         fetch: api?.fetch,
         twiml,
-      });
-    },
+      }),
   };
 }
 
-function assertAllowFromConfigured(
-  config: TwilioChannelConfig | undefined,
-): asserts config is TwilioChannelConfig {
-  if (config?.allowFrom === undefined) {
-    throw new Error('twilioChannel requires allowFrom. Use allowFrom: "*" to allow all numbers.');
-  }
-}
-
-async function dispatchText(input: {
+async function dispatchInbound(input: {
+  readonly callSid?: string;
+  readonly channel: "text" | "voice";
   readonly config: TwilioChannelConfig;
-  readonly message: TwilioTextMessage;
-  readonly onText: NonNullable<TwilioChannelConfig["onText"]>;
+  readonly content: MessageContent;
   readonly from: ChannelFrom<TwilioChannelState>;
+  readonly fromNumber: string;
+  readonly hook: (ctx: TwilioContext) => TwilioInboundResult | Promise<TwilioInboundResult>;
+  readonly messageSid?: string;
+  readonly toNumber?: string;
 }): Promise<void> {
-  const { message } = input;
-  const twilio: TwilioContext = {
+  const ctx: TwilioContext = {
     twilio: buildTwilioHandle({
-      callSid: undefined,
+      callSid: input.callSid,
       config: input.config,
-      from: message.from,
-      to: message.to,
+      from: input.fromNumber,
+      to: input.toNumber,
     }),
   };
-
   let result: TwilioInboundResult;
   try {
-    result = await input.onText(twilio, message);
+    result = await input.hook(ctx);
   } catch (error) {
-    log.error("text handler failed", { error });
+    log.error(`${input.channel} handler failed`, { error });
     return;
   }
-  if (result === null || result === undefined) return;
-
-  const contextBlock = formatTwilioContextBlock({
-    channel: "text",
-    from: message.from,
-    messageSid: message.messageSid,
-    to: message.to,
-  });
-
+  if (!result) return;
+  const contextBlock = buildContextBlock("twilio_context", [
+    ["channel", input.channel],
+    ["response_medium", "sms"],
+    ["response_instructions", TWILIO_SMS_RESPONSE_INSTRUCTIONS],
+    ["from", input.fromNumber],
+    ["to", input.toNumber],
+    ["message_sid", input.messageSid],
+    ["call_sid", input.callSid],
+  ]);
   try {
     await input
-      .from(twilioContinuationToken({ from: message.from, to: message.to }))
-      .send(twilioMessageContent(message), {
+      .from(twilioContinuationToken({ from: input.fromNumber, to: input.toNumber }))
+      .send(input.content, {
         auth: result.auth,
         context: [contextBlock],
         state: {
-          from: message.from,
-          lastCallSid: null,
-          lastMessageSid: message.messageSid ?? null,
-          to: message.to ?? null,
+          from: input.fromNumber,
+          lastCallSid: input.callSid ?? null,
+          lastMessageSid: input.messageSid ?? null,
+          to: input.toNumber ?? null,
         },
         title: result.title,
         ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
       });
   } catch (error) {
-    log.error("text delivery failed", { error });
-  }
-}
-
-async function acceptVoiceCall(input: {
-  readonly call: TwilioVoiceCall;
-  readonly config: TwilioChannelConfig;
-  readonly onVoice: NonNullable<TwilioChannelConfig["onVoice"]>;
-}): Promise<TwilioVoiceResult | null | undefined> {
-  const { call } = input;
-  const twilio: TwilioContext = {
-    twilio: buildTwilioHandle({
-      callSid: call.callSid,
-      config: input.config,
-      from: call.from,
-      to: call.to,
-    }),
-  };
-
-  try {
-    return await input.onVoice(twilio, call);
-  } catch (error) {
-    log.error("voice handler failed", { error });
-    return null;
-  }
-}
-
-async function dispatchVoiceTranscription(input: {
-  readonly config: TwilioChannelConfig;
-  readonly onVoiceTranscription: NonNullable<TwilioChannelConfig["onVoiceTranscription"]>;
-  readonly from: ChannelFrom<TwilioChannelState>;
-  readonly transcription: TwilioVoiceTranscription;
-}): Promise<void> {
-  const { transcription } = input;
-  const twilio: TwilioContext = {
-    twilio: buildTwilioHandle({
-      callSid: transcription.callSid,
-      config: input.config,
-      from: transcription.from,
-      to: transcription.to,
-    }),
-  };
-
-  let result: TwilioInboundResult;
-  try {
-    result = await input.onVoiceTranscription(twilio, transcription);
-  } catch (error) {
-    log.error("voice transcription handler failed", { error });
-    return;
-  }
-  if (result === null || result === undefined) return;
-
-  const contextBlock = formatTwilioContextBlock({
-    callSid: transcription.callSid,
-    channel: "voice",
-    from: transcription.from,
-    to: transcription.to,
-  });
-
-  try {
-    await input
-      .from(twilioContinuationToken({ from: transcription.from, to: transcription.to }))
-      .send(transcription.text, {
-        auth: result.auth,
-        context: [contextBlock],
-        state: {
-          from: transcription.from,
-          lastCallSid: transcription.callSid ?? null,
-          lastMessageSid: null,
-          to: transcription.to ?? null,
-        },
-        title: result.title,
-        ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
-      });
-  } catch (error) {
-    log.error("voice transcription delivery failed", { error });
+    log.error(`${input.channel} delivery failed`, { error });
   }
 }
 

@@ -4,7 +4,7 @@ import { type Attachment, Message } from "#compiled/chat/index.js";
 import {
   addPhotonAttachmentDownloads,
   addPhotonAttachmentRehydration,
-} from "#public/channels/photon/attachments.js";
+} from "#public/channels/photon/photonIMessageChannel.js";
 
 function message(raw: unknown, names: readonly string[]): Message {
   return new Message({

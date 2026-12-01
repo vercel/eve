@@ -1,66 +1,47 @@
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
-import { sameEnvironmentVercelOidc } from "#public/channels/same-environment-oidc.js";
-import {
-  chatSdkChannel,
-  type ChatSdkChannelBridge,
-  type ChatSdkChannelEvents,
-  type ChatSdkChannelState,
-  type ChatSdkInstrumentationMetadata,
-  type ChatSdkReceiveTarget,
-} from "#public/channels/chat-sdk/index.js";
-import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
-import type { Channel } from "#public/definitions/channel.js";
-import {
-  dispatchIMessageTapbacks,
-  iMessageTapbackTool,
-  type IMessageTapback,
-  type IMessageTapbackContext,
-  type IMessageTapbackResult,
-  type IMessageTapbackToolInput,
-} from "#public/channels/imessage-tapbacks.js";
-import type { ToolDefinition } from "#public/tools/index.js";
 import {
   createLinqAdapter,
   type LinqAdapterConfig,
-  type LinqCredentialProvider,
   type LinqCredentials,
 } from "#compiled/@linqapp/chat-sdk-adapter/index.js";
-import type { Message, Thread } from "#compiled/chat/index.js";
-import { formatReplyContext } from "#public/channels/chat-sdk/reply-context.js";
+import type { Attachment, Message } from "#compiled/chat/index.js";
+import { ResponseTooLargeError } from "#execution/public-destination.js";
+import { requestPublicUrl } from "#execution/web-fetch/request.js";
+import { overLimit } from "#internal/attachments/limited-read.js";
 import {
-  linqInboundContent,
-  linqQuotedMessage,
-  rehydrateLinqAttachment,
-} from "#public/channels/linq/inboundContent.js";
+  fetchMessageBestEffort,
+  type MessageLookup,
+} from "#public/channels/chat-sdk/fetch-message.js";
+import {
+  createIMessageChatSdkChannel,
+  iMessageAuthorAuth,
+  iMessageInboundContent,
+  type IMessageInboundContext,
+  type IMessageInboundResult,
+  type QuotedMessage,
+} from "#public/channels/chat-sdk/imessage.js";
+import type { ChatSdkChannel, ChatSdkChannelEvents } from "#public/channels/chat-sdk/index.js";
+import type {
+  IMessageTapback,
+  IMessageTapbackContext,
+  IMessageTapbackResult,
+  IMessageTapbackToolInput,
+} from "#public/channels/imessage-tapbacks.js";
+import { sameEnvironmentVercelOidc } from "#public/channels/same-environment-oidc.js";
+import { asNonEmptyString } from "#public/channels/shared/json.js";
+import { DEFAULT_UPLOAD_POLICY } from "#public/channels/upload-policy.js";
+import type { ToolDefinition } from "#public/tools/index.js";
 
 /** Context passed to {@link LinqChannelConfig.onMessage}. */
-export interface LinqInboundMessageContext {
-  /** Low-level Chat SDK thread for Linq-specific operations. */
-  readonly thread: Thread;
-}
+export type LinqInboundMessageContext = IMessageInboundContext;
 
 /** Result of {@link LinqChannelConfig.onMessage}. Return `null` to drop the message. */
-export type LinqInboundResult = {
-  readonly auth: SessionAuthContext | null;
-  readonly context?: readonly string[];
-  /** Prior conversation added as user and assistant turns before this message. */
-  readonly history?: readonly SessionHistoryMessage[];
-  /** Overrides the workflow run title without changing the message sent to the model. */
-  readonly title?: string;
-  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
-  readonly turnPolicy?: TurnPolicy;
-} | null;
-
-/** Sync or async {@link LinqInboundResult}. */
+export type LinqInboundResult = IMessageInboundResult;
 
 /** A direct value or lazy resolver for a Linq credential. */
 export type LinqCredentialValue = string | (() => string | Promise<string>);
 
-/**
- * Verifies a webhook forwarded by a trusted provider such as Vercel Connect, given the request
- * and its raw body. Return a falsy value or throw to reject the request.
- */
+/** Verifies a webhook forwarded by a trusted provider such as Vercel Connect. */
 export type LinqWebhookVerifier = (request: Request, rawBody: Uint8Array) => unknown;
 
 /** Linq credentials for outbound API calls and inbound webhook verification. */
@@ -86,11 +67,7 @@ export interface LinqChannelConfig {
     ctx: LinqInboundMessageContext,
     message: Message,
   ) => LinqInboundResult | Promise<LinqInboundResult>;
-  /**
-   * Inbound tapback policy. Tapbacks are ignored by default. Return a result to
-   * send the tapback to the agent as a message such as `Tapback: Loved “See you at 7”`,
-   * or `null` to ignore it.
-   */
+  /** Inbound tapback policy. Tapbacks are ignored by default. */
   readonly onTapback?: (
     ctx: IMessageTapbackContext,
     tapback: IMessageTapback,
@@ -104,166 +81,96 @@ export interface LinqChannelConfig {
 }
 
 /** First-class eve channel backed by Linq iMessage and SMS. */
-export interface LinqChannel extends Channel<
-  ChatSdkChannelState,
-  ChatSdkReceiveTarget,
-  ChatSdkInstrumentationMetadata
-> {
-  /**
-   * Returns a tool that lets the model react to the latest message in the
-   * conversation with a tapback. Export it from a file in `agent/tools/`.
-   */
+export interface LinqChannel extends ChatSdkChannel {
+  /** Returns a tool that lets the model react to the latest message with a tapback. */
   tapbackTool(): ToolDefinition<IMessageTapbackToolInput, string>;
 }
 
-/**
- * Creates an eve channel for Linq-powered iMessage and SMS conversations.
- *
- * @example
- * ```ts
- * import { connectLinqCredentials } from "@vercel/connect/eve";
- * import { linqChannel } from "eve/channels/linq";
- *
- * export default linqChannel({
- *   credentials: connectLinqCredentials("linq/my-agent"),
- * });
- * ```
- */
+/** Creates an eve channel for Linq-powered iMessage and SMS conversations. */
 export function linqChannel(config: LinqChannelConfig): LinqChannel {
-  const adapterConfig: LinqAdapterConfig = normalizeCredentials(config.credentials);
-  if (config.baseURL !== undefined) adapterConfig.baseURL = config.baseURL;
-  const linq = createLinqAdapter(adapterConfig);
-  linq.rehydrateAttachment = rehydrateLinqAttachment;
-  const bridge = chatSdkChannel({
-    adapters: { linq },
-    concurrency: "concurrent",
-    events: config.events,
-    routes: { linq: config.route ?? "/eve/v1/linq" },
-    state: createMemoryState(),
-    streaming: false,
-    turnPolicy: config.turnPolicy,
-    userName: config.userName ?? "eve",
-  });
-  const onMessage = config.onMessage ?? defaultOnMessage;
-
-  bridge.bot.onDirectMessage(async (thread: Thread, message: Message) => {
-    await dispatchMessage(bridge, onMessage, thread, message);
-  });
-  bridge.bot.onNewMessage(/[\s\S]*/, async (thread: Thread, message: Message) => {
-    await dispatchMessage(bridge, onMessage, thread, message);
-  });
-  if (config.onTapback) {
-    dispatchIMessageTapbacks(
-      bridge,
-      config.onTapback,
-      (raw) => (raw as { event_id?: string }).event_id,
-    );
-  }
-
-  const channel: LinqChannel = Object.assign(bridge.channel, {
-    tapbackTool: () =>
-      iMessageTapbackTool({
-        adapterName: "linq",
-        bot: bridge.bot,
-        channel,
-        channelLabel: "Linq",
-      }),
-  });
-  return channel;
-}
-
-function normalizeCredentials(
-  credentials: LinqChannelConfig["credentials"],
-): Partial<Pick<LinqAdapterConfig, "credentials" | "webhookVerifier">> {
-  const { apiKey, signingSecret, webhookVerifier } = credentials ?? {};
-  const config: Partial<Pick<LinqAdapterConfig, "credentials" | "webhookVerifier">> = {};
-  if (apiKey !== undefined) {
-    config.credentials = createCredentialProvider(apiKey, signingSecret);
-  }
+  const { apiKey, signingSecret, webhookVerifier } = config.credentials ?? {};
+  const resolve = (v: LinqCredentialValue) => (typeof v === "function" ? v() : v);
   const verifier =
     webhookVerifier ?? (signingSecret === undefined ? sameEnvironmentVercelOidc() : undefined);
-  if (verifier !== undefined) config.webhookVerifier = rejectFalsyResults(verifier);
-  return config;
-}
-
-function rejectFalsyResults(verifier: LinqWebhookVerifier): LinqWebhookVerifier {
-  return async (request: Request, rawBody: Uint8Array) =>
-    (await verifier(request, rawBody)) || false;
-}
-
-function createCredentialProvider(
-  apiKey: LinqCredentialValue,
-  signingSecret: LinqCredentialValue | undefined,
-): LinqCredentialProvider {
-  return async () => {
-    const credentials: LinqCredentials = { apiKey: await resolveCredentialValue(apiKey) };
-    if (signingSecret !== undefined) {
-      credentials.signingSecret = await resolveCredentialValue(signingSecret);
-    }
-    return credentials;
+  const adapterConfig: LinqAdapterConfig = {
+    ...(config.baseURL !== undefined && { baseURL: config.baseURL }),
+    ...(apiKey !== undefined && {
+      credentials: async (): Promise<LinqCredentials> => ({
+        apiKey: await resolve(apiKey),
+        ...(signingSecret !== undefined && { signingSecret: await resolve(signingSecret) }),
+      }),
+    }),
+    ...(verifier !== undefined && {
+      webhookVerifier: async (req: Request, rawBody: Uint8Array) =>
+        (await verifier(req, rawBody)) || false,
+    }),
   };
-}
-
-async function resolveCredentialValue(value: LinqCredentialValue): Promise<string> {
-  return typeof value === "function" ? await value() : value;
+  const linq = createLinqAdapter(adapterConfig);
+  linq.rehydrateAttachment = rehydrateLinqAttachment;
+  return createIMessageChatSdkChannel({
+    adapter: linq,
+    adapterName: "linq",
+    channelLabel: "Linq",
+    defaultAuth: defaultLinqAuth,
+    defaultRoute: "/eve/v1/linq",
+    events: config.events,
+    onMessage: config.onMessage,
+    onTapback: config.onTapback,
+    route: config.route,
+    tapbackId: (raw) => (raw as { event_id?: string }).event_id,
+    turnPolicy: config.turnPolicy,
+    userName: config.userName,
+    prepareInbound: async (adapter, message, markRead) => {
+      const content = linqInboundContent(message);
+      const [, quoted] = await Promise.all([
+        markRead(),
+        content === undefined ? undefined : linqQuotedMessage(adapter, message),
+      ]);
+      return { content, quoted };
+    },
+  });
 }
 
 /** Default Linq auth projection for inbound Chat SDK message authors. */
 export function defaultLinqAuth(message: Pick<Message, "author">): SessionAuthContext {
-  const attributes: Record<string, string> = {};
-  if (message.author.userName !== undefined) attributes.user_name = message.author.userName;
+  return iMessageAuthorAuth("linq", "linq-message", message);
+}
+
+export const linqInboundContent = iMessageInboundContent;
+
+export async function linqQuotedMessage(
+  adapter: MessageLookup,
+  message: Message,
+): Promise<QuotedMessage | undefined> {
+  const id = asNonEmptyString(
+    (message.raw as { readonly reply_to?: { readonly message_id?: unknown } | null })?.reply_to
+      ?.message_id,
+  );
+  if (!id) return undefined;
+  const target = await fetchMessageBestEffort(adapter, message.threadId, id);
+  return target === null ? { id } : { fromAgent: target.author.isMe, id, text: target.text };
+}
+
+export function rehydrateLinqAttachment(attachment: Attachment): Attachment {
+  const { url } = attachment;
+  if (!url) return attachment;
   return {
-    attributes,
-    authenticator: "linq-message",
-    issuer: "linq",
-    principalId: `linq:${message.author.userId}`,
-    principalType: message.author.isBot ? "service" : "user",
-    subject: message.author.userId,
+    ...attachment,
+    async fetchData() {
+      try {
+        const response = await requestPublicUrl(url, {
+          headers: {},
+          maxResponseSize: DEFAULT_UPLOAD_POLICY.maxBytes,
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!response.ok) throw new Error(`Linq CDN returned HTTP ${response.status}.`);
+        return Buffer.from(await response.arrayBuffer());
+      } catch (error) {
+        if (error instanceof ResponseTooLargeError) {
+          throw overLimit(DEFAULT_UPLOAD_POLICY.maxBytes, "linq");
+        }
+        throw error;
+      }
+    },
   };
-}
-
-async function defaultOnMessage(
-  _ctx: LinqInboundMessageContext,
-  message: Message,
-): Promise<LinqInboundResult> {
-  return { auth: defaultLinqAuth(message) };
-}
-
-async function dispatchMessage(
-  bridge: ChatSdkChannelBridge<{ linq: ReturnType<typeof createLinqAdapter> }>,
-  onMessage: NonNullable<LinqChannelConfig["onMessage"]>,
-  thread: Thread,
-  message: Message,
-): Promise<void> {
-  const result = await onMessage({ thread }, message);
-  if (result === null) return;
-  const adapter = bridge.bot.getAdapter("linq");
-  const content = linqInboundContent(message);
-  const [, quoted] = await Promise.all([
-    markReadBestEffort(adapter, thread, message),
-    content === undefined ? undefined : linqQuotedMessage(adapter, message),
-  ]);
-  if (content === undefined) return;
-  await bridge.send(content, {
-    idempotencyKey: message.id,
-    auth: result.auth,
-    context: [
-      ...(result.context ?? []),
-      ...(quoted ? [formatReplyContext(quoted, message.text)] : []),
-    ],
-    history: result.history,
-    thread,
-    title: result.title,
-    ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
-  });
-}
-
-async function markReadBestEffort(
-  adapter: ReturnType<typeof createLinqAdapter>,
-  thread: Thread,
-  message: Message,
-): Promise<void> {
-  try {
-    await adapter.markRead(thread.id, message.id);
-  } catch {}
 }

@@ -4,7 +4,8 @@ import {
   type GitHubAuthApiOptions,
   type GitHubChannelCredentials,
 } from "#public/channels/github/auth.js";
-import { isObject } from "#shared/guards.js";
+import { callJsonApi } from "#public/channels/shared/api.js";
+import { asNonEmptyString, asNumber, asRecord, asString } from "#public/channels/shared/json.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
 /** JSON object accepted by GitHub helper calls. */
@@ -13,23 +14,10 @@ export type GitHubJsonObject = JsonObject;
 /** HTTP methods supported by the low-level GitHub request helper. */
 export type GitHubApiMethod = "DELETE" | "GET" | "PATCH" | "POST" | "PUT";
 
-/**
- * Transport options for GitHub API calls: `apiBaseUrl` (defaults to
- * `https://api.github.com`) and a custom `fetch` (defaults to the global
- * `fetch`).
- */
+/** Transport options for GitHub API calls. */
 export interface GitHubApiOptions extends GitHubAuthApiOptions {}
 
-interface GitHubRequestOptions {
-  readonly auth?: boolean;
-  readonly headers?: Readonly<Record<string, string>>;
-  readonly installationId?: number;
-}
-
-/**
- * Successful (2xx) GitHub API response; non-2xx throws {@link GitHubApiError},
- * so `ok` is always true here. `T` is the parsed JSON body type.
- */
+/** Successful (2xx) GitHub API response; non-2xx throws {@link GitHubApiError}. */
 export interface GitHubApiResponse<T = unknown> {
   readonly body: T;
   readonly ok: boolean;
@@ -58,15 +46,7 @@ export class GitHubApiError extends Error {
   }
 }
 
-interface GitHubCommentBody {
-  readonly body: string;
-}
-
-/**
- * Posted-comment result from thread helpers. `id` is the GitHub comment id (0 if
- * absent), `htmlUrl`/`url` are undefined when GitHub omits them, and `raw` holds
- * the untyped original response for escape-hatch access.
- */
+/** Posted-comment result from thread helpers. */
 export interface GitHubPostedComment {
   readonly htmlUrl: string | undefined;
   readonly id: number;
@@ -93,138 +73,32 @@ interface GitHubResourceInput {
   readonly repo: string;
 }
 
-export async function callGitHubApi<T = unknown>(input: {
-  readonly api?: GitHubApiOptions;
-  readonly body?: GitHubJsonObject;
-  readonly credentials?: GitHubChannelCredentials;
-  readonly installationId?: number;
-  readonly method: GitHubApiMethod;
-  readonly path: string;
-  readonly options?: GitHubRequestOptions;
-}): Promise<GitHubApiResponse<T>> {
-  const apiFetch = input.api?.fetch ?? fetch;
-  const authEnabled = input.options?.auth !== false;
-  const headers: Record<string, string> = {
-    accept: "application/vnd.github+json",
-    "x-github-api-version": "2022-11-28",
-    ...input.options?.headers,
-  };
-  if (input.body !== undefined) {
-    headers["content-type"] = "application/json; charset=utf-8";
-  }
-  if (authEnabled) {
-    const token = await resolveGitHubInstallationToken({
-      api: input.api,
-      credentials: input.credentials,
-      installationId: input.options?.installationId ?? input.installationId,
-    });
-    headers.authorization = `Bearer ${token}`;
-  }
-
-  const response = await apiFetch(
-    `${input.api?.apiBaseUrl ?? "https://api.github.com"}${input.path}`,
-    {
-      body: input.body === undefined ? undefined : JSON.stringify(parseJsonObject(input.body)),
-      headers,
-      method: input.method,
-    },
-  );
-  const body = (await parseResponseBody(response)) as T;
-  if (!response.ok) {
-    throw new GitHubApiError({
-      body,
-      method: input.method,
-      path: input.path,
-      status: response.status,
-    });
-  }
-  return { body, ok: response.ok, status: response.status };
-}
-
-export async function createGitHubIssueComment(
-  input: GitHubResourceInput & {
-    readonly body: string | GitHubCommentBody;
-    readonly issueNumber: number;
-  },
-): Promise<GitHubPostedComment> {
-  const response = await callGitHubApi({
-    api: input.api,
-    body: normalizeCommentBody(input.body),
-    credentials: input.credentials,
-    installationId: input.installationId,
-    method: "POST",
-    path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}/issues/${
-      input.issueNumber
-    }/comments`,
-  });
-  return toPostedComment(response.body);
-}
-
-export async function createGitHubReviewCommentReply(
-  input: GitHubResourceInput & {
-    readonly body: string | GitHubCommentBody;
-    readonly commentId: number;
-    readonly pullRequestNumber: number;
-  },
-): Promise<GitHubPostedComment> {
-  const response = await callGitHubApi({
-    api: input.api,
-    body: normalizeCommentBody(input.body),
-    credentials: input.credentials,
-    installationId: input.installationId,
-    method: "POST",
-    path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}/pulls/${
-      input.pullRequestNumber
-    }/comments/${input.commentId}/replies`,
-  });
-  return toPostedComment(response.body);
-}
-
 export interface GitHubPullRequestDetails {
   readonly additions: number | undefined;
-  readonly author: GitHubPullRequestUser | undefined;
-  readonly base: GitHubPullRequestRefDetails;
+  readonly author:
+    | { readonly id: number; readonly login: string; readonly type: string }
+    | undefined;
+  readonly base: {
+    readonly ref: string | undefined;
+    readonly repoFullName: string | undefined;
+    readonly sha: string | undefined;
+  };
   readonly body: string | undefined;
   readonly changedFiles: number | undefined;
   readonly defaultBranch: string | undefined;
   readonly deletions: number | undefined;
   readonly draft: boolean;
-  readonly head: GitHubPullRequestRefDetails;
+  readonly head: {
+    readonly ref: string | undefined;
+    readonly repoFullName: string | undefined;
+    readonly sha: string | undefined;
+  };
   readonly htmlUrl: string | undefined;
   readonly mergeable: boolean | null | undefined;
   readonly number: number;
   readonly raw: unknown;
   readonly state: string | undefined;
   readonly title: string;
-}
-
-export interface GitHubPullRequestUser {
-  readonly id: number;
-  readonly login: string;
-  readonly type: string;
-}
-
-export interface GitHubPullRequestRefDetails {
-  readonly ref: string | undefined;
-  readonly repoFullName: string | undefined;
-  readonly sha: string | undefined;
-}
-
-export async function getGitHubPullRequest(
-  input: GitHubResourceInput & {
-    readonly pullRequestNumber: number;
-  },
-): Promise<GitHubPullRequestDetails> {
-  const response = await callGitHubApi({
-    api: input.api,
-    credentials: input.credentials,
-    installationId: input.installationId,
-    method: "GET",
-    path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}/pulls/${
-      input.pullRequestNumber
-    }`,
-  });
-  return toPullRequestDetails(response.body);
 }
 
 export interface GitHubPullRequestFile {
@@ -236,39 +110,174 @@ export interface GitHubPullRequestFile {
   readonly status: string | undefined;
 }
 
-export async function listGitHubPullRequestFiles(
-  input: GitHubResourceInput & {
-    readonly perPage?: number;
-    readonly pullRequestNumber: number;
-  },
-): Promise<readonly GitHubPullRequestFile[]> {
-  const perPage = input.perPage === undefined ? "" : `?per_page=${Math.min(input.perPage, 100)}`;
-  const response = await callGitHubApi<unknown[]>({
+export async function callGitHubApi<T = unknown>(input: {
+  readonly api?: GitHubApiOptions;
+  readonly body?: GitHubJsonObject;
+  readonly credentials?: GitHubChannelCredentials;
+  readonly installationId?: number;
+  readonly method: GitHubApiMethod;
+  readonly path: string;
+  readonly options?: {
+    readonly auth?: boolean;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly installationId?: number;
+  };
+}): Promise<GitHubApiResponse<T>> {
+  const headers: Record<string, string> = {
+    accept: "application/vnd.github+json",
+    "x-github-api-version": "2022-11-28",
+    ...input.options?.headers,
+  };
+  if (input.options?.auth !== false) {
+    const token = await resolveGitHubInstallationToken({
+      api: input.api,
+      credentials: input.credentials,
+      installationId: input.options?.installationId ?? input.installationId,
+    });
+    headers.authorization = `Bearer ${token}`;
+  }
+  const response = await callJsonApi({
+    body: input.body === undefined ? undefined : parseJsonObject(input.body),
+    fetchImpl: input.api?.fetch,
+    headers,
+    method: input.method,
+    url: `${input.api?.apiBaseUrl ?? "https://api.github.com"}${input.path}`,
+  });
+  if (!response.ok) {
+    throw new GitHubApiError({
+      body: response.body,
+      method: input.method,
+      path: input.path,
+      status: response.status,
+    });
+  }
+  return { body: response.body as T, ok: response.ok, status: response.status };
+}
+
+function repoCall<T = unknown>(
+  input: GitHubResourceInput,
+  method: GitHubApiMethod,
+  subpath: string,
+  body?: GitHubJsonObject,
+  options?: { readonly auth?: boolean; readonly headers?: Readonly<Record<string, string>> },
+): Promise<GitHubApiResponse<T>> {
+  return callGitHubApi<T>({
     api: input.api,
+    body,
     credentials: input.credentials,
     installationId: input.installationId,
-    method: "GET",
-    path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}/pulls/${
-      input.pullRequestNumber
-    }/files${perPage}`,
+    method,
+    options,
+    path: `/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}${subpath}`,
   });
-  return response.body.map(toPullRequestFile);
+}
+
+const toPostedComment = (raw: unknown): GitHubPostedComment => {
+  const r = asRecord(raw);
+  return { htmlUrl: asString(r?.html_url), id: asNumber(r?.id) ?? 0, raw, url: asString(r?.url) };
+};
+
+const toPullRequestFile = (raw: unknown): GitHubPullRequestFile => {
+  const f = asRecord(raw);
+  return {
+    additions: asNumber(f?.additions),
+    changes: asNumber(f?.changes),
+    deletions: asNumber(f?.deletions),
+    filename: asString(f?.filename) ?? "",
+    patch: asString(f?.patch),
+    status: asString(f?.status),
+  };
+};
+
+export async function createGitHubIssueComment(
+  input: GitHubResourceInput & {
+    readonly body: string | { readonly body: string };
+    readonly issueNumber: number;
+  },
+): Promise<GitHubPostedComment> {
+  const text = typeof input.body === "string" ? input.body : input.body.body;
+  return toPostedComment(
+    (await repoCall(input, "POST", `/issues/${input.issueNumber}/comments`, { body: text })).body,
+  );
+}
+
+export async function createGitHubReviewCommentReply(
+  input: GitHubResourceInput & {
+    readonly body: string | { readonly body: string };
+    readonly commentId: number;
+    readonly pullRequestNumber: number;
+  },
+): Promise<GitHubPostedComment> {
+  const text = typeof input.body === "string" ? input.body : input.body.body;
+  return toPostedComment(
+    (
+      await repoCall(
+        input,
+        "POST",
+        `/pulls/${input.pullRequestNumber}/comments/${input.commentId}/replies`,
+        { body: text },
+      )
+    ).body,
+  );
+}
+
+export async function getGitHubPullRequest(
+  input: GitHubResourceInput & { readonly pullRequestNumber: number },
+): Promise<GitHubPullRequestDetails> {
+  const { body } = await repoCall(input, "GET", `/pulls/${input.pullRequestNumber}`);
+  const r = asRecord(body) ?? {};
+  const user = asRecord(r.user);
+  const toRef = (raw: unknown) => {
+    const ref = asRecord(raw);
+    return {
+      ref: asString(ref?.ref),
+      repoFullName: asString(asRecord(ref?.repo)?.full_name),
+      sha: asString(ref?.sha),
+    };
+  };
+  return {
+    additions: asNumber(r.additions),
+    author:
+      user && typeof user.login === "string"
+        ? { id: asNumber(user.id) ?? 0, login: user.login, type: asString(user.type) ?? "User" }
+        : undefined,
+    base: toRef(r.base),
+    body: asNonEmptyString(r.body),
+    changedFiles: asNumber(r.changed_files),
+    defaultBranch: asString(asRecord(asRecord(r.base)?.repo)?.default_branch),
+    deletions: asNumber(r.deletions),
+    draft: r.draft === true,
+    head: toRef(r.head),
+    htmlUrl: asString(r.html_url),
+    mergeable: typeof r.mergeable === "boolean" || r.mergeable === null ? r.mergeable : undefined,
+    number: asNumber(r.number) ?? 0,
+    raw: body,
+    state: asString(r.state),
+    title: asString(r.title) ?? "",
+  };
+}
+
+export async function listGitHubPullRequestFiles(
+  input: GitHubResourceInput & { readonly perPage?: number; readonly pullRequestNumber: number },
+): Promise<readonly GitHubPullRequestFile[]> {
+  const qs = input.perPage === undefined ? "" : `?per_page=${Math.min(input.perPage, 100)}`;
+  const { body } = await repoCall<unknown[]>(
+    input,
+    "GET",
+    `/pulls/${input.pullRequestNumber}/files${qs}`,
+  );
+  return body.map(toPullRequestFile);
 }
 
 export async function listGitHubCompareFiles(
-  input: GitHubResourceInput & {
-    readonly baseSha: string;
-    readonly headSha: string;
-  },
+  input: GitHubResourceInput & { readonly baseSha: string; readonly headSha: string },
 ): Promise<readonly GitHubPullRequestFile[]> {
-  const response = await callGitHubApi<{ readonly files?: unknown[] }>({
-    api: input.api,
-    credentials: input.credentials,
-    installationId: input.installationId,
-    method: "GET",
-    path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}/compare/${input.baseSha}...${input.headSha}`,
-  });
-  return (response.body.files ?? []).map(toPullRequestFile);
+  const { body } = await repoCall<{ readonly files?: unknown[] }>(
+    input,
+    "GET",
+    `/compare/${input.baseSha}...${input.headSha}`,
+  );
+  return (body.files ?? []).map(toPullRequestFile);
 }
 
 export function createGitHubReaction(
@@ -278,37 +287,24 @@ export function createGitHubReaction(
     readonly subject: "issue_comment" | "pull_request_review_comment";
   },
 ): Promise<GitHubApiResponse> {
-  const segment = input.subject === "issue_comment" ? "issues/comments" : "pulls/comments";
-  return callGitHubApi({
-    api: input.api,
-    body: { content: input.content },
-    credentials: input.credentials,
-    installationId: input.installationId,
-    method: "POST",
-    options: {
-      headers: { accept: "application/vnd.github+json" },
-    },
-    path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}/${segment}/${
-      input.commentId
-    }/reactions`,
-  });
+  const seg = input.subject === "issue_comment" ? "issues/comments" : "pulls/comments";
+  return repoCall(
+    input,
+    "POST",
+    `/${seg}/${input.commentId}/reactions`,
+    { content: input.content },
+    { headers: { accept: "application/vnd.github+json" } },
+  );
 }
 
 export async function getGitHubRepository(
   input: GitHubResourceInput & { readonly auth?: boolean },
 ): Promise<{ readonly id: number; readonly defaultBranch: string | undefined }> {
-  const response = await callGitHubApi({
-    api: input.api,
-    credentials: input.credentials,
-    installationId: input.installationId,
-    method: "GET",
-    options: { auth: input.auth ?? input.installationId !== undefined },
-    path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}`,
+  const { body } = await repoCall(input, "GET", "", undefined, {
+    auth: input.auth ?? input.installationId !== undefined,
   });
-  const body = isObject(response.body) ? response.body : {};
-  const id = typeof body.id === "number" ? body.id : 0;
-  const defaultBranch = typeof body.default_branch === "string" ? body.default_branch : undefined;
-  return { defaultBranch, id };
+  const r = asRecord(body);
+  return { defaultBranch: asString(r?.default_branch), id: asNumber(r?.id) ?? 0 };
 }
 
 export async function getGitHubAppWebhookEvents(input: {
@@ -319,7 +315,7 @@ export async function getGitHubAppWebhookEvents(input: {
   let response: GitHubApiResponse;
   if (input.credentials?.installationToken !== undefined) {
     const appSlug = await input.appSlug();
-    if (appSlug === undefined) {
+    if (!appSlug) {
       throw new Error(
         "githubChannel: the App's slug is required to read its webhook events. Set credentials.appSlug or GITHUB_APP_SLUG.",
       );
@@ -328,7 +324,7 @@ export async function getGitHubAppWebhookEvents(input: {
       api: input.api,
       credentials: input.credentials,
       method: "GET",
-      path: `/apps/${encodePath(appSlug)}`,
+      path: `/apps/${encodeURIComponent(appSlug)}`,
     });
   } else {
     const jwt = await createGitHubAppJwt({
@@ -342,97 +338,9 @@ export async function getGitHubAppWebhookEvents(input: {
       path: "/app",
     });
   }
-  const events = isObject(response.body) ? response.body.events : undefined;
-  if (!Array.isArray(events) || !events.every((event) => typeof event === "string")) {
+  const events = asRecord(response.body)?.events;
+  if (!Array.isArray(events) || !events.every((e) => typeof e === "string")) {
     throw new Error("githubChannel: GitHub's App response did not list its webhook events.");
   }
   return events;
-}
-
-function normalizeCommentBody(body: string | GitHubCommentBody): GitHubJsonObject {
-  return { body: typeof body === "string" ? body : body.body };
-}
-
-function toPostedComment(raw: unknown): GitHubPostedComment {
-  const body = isObject(raw) ? raw : {};
-  return {
-    htmlUrl: typeof body.html_url === "string" ? body.html_url : undefined,
-    id: typeof body.id === "number" ? body.id : 0,
-    raw,
-    url: typeof body.url === "string" ? body.url : undefined,
-  };
-}
-
-function toPullRequestFile(raw: unknown): GitHubPullRequestFile {
-  const file = isObject(raw) ? raw : {};
-  return {
-    additions: typeof file.additions === "number" ? file.additions : undefined,
-    changes: typeof file.changes === "number" ? file.changes : undefined,
-    deletions: typeof file.deletions === "number" ? file.deletions : undefined,
-    filename: typeof file.filename === "string" ? file.filename : "",
-    patch: typeof file.patch === "string" ? file.patch : undefined,
-    status: typeof file.status === "string" ? file.status : undefined,
-  };
-}
-
-function toPullRequestDetails(raw: unknown): GitHubPullRequestDetails {
-  const body = isObject(raw) ? raw : {};
-  const base = toPullRequestRefDetails(body.base);
-  return {
-    additions: typeof body.additions === "number" ? body.additions : undefined,
-    author: toPullRequestUser(body.user),
-    base,
-    body: typeof body.body === "string" && body.body.length > 0 ? body.body : undefined,
-    changedFiles: typeof body.changed_files === "number" ? body.changed_files : undefined,
-    defaultBranch: readDefaultBranch(body.base),
-    deletions: typeof body.deletions === "number" ? body.deletions : undefined,
-    draft: body.draft === true,
-    head: toPullRequestRefDetails(body.head),
-    htmlUrl: typeof body.html_url === "string" ? body.html_url : undefined,
-    mergeable:
-      typeof body.mergeable === "boolean" || body.mergeable === null ? body.mergeable : undefined,
-    number: typeof body.number === "number" ? body.number : 0,
-    raw,
-    state: typeof body.state === "string" ? body.state : undefined,
-    title: typeof body.title === "string" ? body.title : "",
-  };
-}
-
-function toPullRequestRefDetails(raw: unknown): GitHubPullRequestRefDetails {
-  const ref = isObject(raw) ? raw : {};
-  const repo = isObject(ref.repo) ? ref.repo : {};
-  return {
-    ref: typeof ref.ref === "string" ? ref.ref : undefined,
-    repoFullName: typeof repo.full_name === "string" ? repo.full_name : undefined,
-    sha: typeof ref.sha === "string" ? ref.sha : undefined,
-  };
-}
-
-function toPullRequestUser(raw: unknown): GitHubPullRequestUser | undefined {
-  if (!isObject(raw) || typeof raw.login !== "string") return undefined;
-  return {
-    id: typeof raw.id === "number" ? raw.id : 0,
-    login: raw.login,
-    type: typeof raw.type === "string" ? raw.type : "User",
-  };
-}
-
-function readDefaultBranch(raw: unknown): string | undefined {
-  const ref = isObject(raw) ? raw : {};
-  const repo = isObject(ref.repo) ? ref.repo : {};
-  return typeof repo.default_branch === "string" ? repo.default_branch : undefined;
-}
-
-async function parseResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return text;
-  }
-}
-
-function encodePath(segment: string): string {
-  return encodeURIComponent(segment);
 }

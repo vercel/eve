@@ -25,8 +25,7 @@ export function buildConversationContext(
   run: ConversationSource,
   environment: ConversationEnvironment,
 ): ConversationContext {
-  const hasRouteAuth = Object.hasOwn(run, "audienceAuth");
-  const auth = hasRouteAuth ? (run.audienceAuth ?? null) : run.auth;
+  const auth = Object.hasOwn(run, "audienceAuth") ? (run.audienceAuth ?? null) : run.auth;
   const projection = buildChannelInstrumentationProjection({
     adapter: run.adapter,
     channelName: run.channelName,
@@ -48,9 +47,7 @@ export function buildConversationContext(
       channel,
       environment,
     });
-
   const space = inherited === undefined ? resolveSpace(run.adapter) : inherited.space;
-
   return {
     ...resolveConversationContext(undefined, {
       channelKind: projection.kind,
@@ -65,9 +62,7 @@ export function buildConversationContext(
 }
 
 export function toAudienceCaller(auth: SessionAuthContext | null | undefined): AudienceCaller {
-  if (auth === null || auth === undefined || auth.principalType === "anonymous") {
-    return { type: "anonymous" };
-  }
+  if (!auth || auth.principalType === "anonymous") return { type: "anonymous" };
   return {
     type: "principal",
     principal: {

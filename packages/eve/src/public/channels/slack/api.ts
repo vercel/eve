@@ -6,7 +6,6 @@ import {
   uploadSlackFiles,
   type SlackApiOptions,
   type SlackApiResponse as SlackPrimitiveApiResponse,
-  type SlackFileUpload,
   type SlackMessageOptions,
 } from "#compiled/@chat-adapter/slack/api.js";
 import { isCardElement } from "#compiled/chat/index.js";
@@ -428,50 +427,40 @@ export function buildSlackBinding(input: {
   readonly botToken: SlackBotToken | undefined;
   readonly botUserId?: string;
   readonly channelId: string;
-  readonly threadTs: string;
   readonly codeChannel?: boolean;
-  readonly replyThreadTs?: () => string | undefined;
-  readonly threadHasReplies?: boolean;
   readonly installationTeamId?: string;
-  readonly teamId: string | undefined;
-  readonly onThreadTsChanged?: (ts: string) => void;
   readonly onPosted?: () => void;
+  readonly onThreadTsChanged?: (ts: string) => void;
+  readonly replyThreadTs?: () => string | undefined;
+  readonly teamId: string | undefined;
+  readonly threadHasReplies?: boolean;
+  readonly threadTs: string;
 }): SlackBinding {
   const context = { teamId: input.installationTeamId };
-  const token = () => resolveSlackBotToken(input.botToken, context);
-  const apiOptions = slackApiOptions(input.api, token);
+  const apiOptions = slackApiOptions(input.api, () =>
+    resolveSlackBotToken(input.botToken, context),
+  );
   const send = createSlackRequester(input.api, input.botToken, context);
+  const codeChannel = input.codeChannel === true;
+  let currentThreadTs = codeChannel ? "" : input.threadTs;
+  const hasSessionThread = () => codeChannel || currentThreadTs !== "";
+  let threadHasReplies = input.threadHasReplies ?? hasSessionThread();
+  let messages: readonly SlackThreadMessage[] = [];
+  let refreshInFlight: Promise<void> | undefined;
+  const postThreadTs = () => (codeChannel ? input.replyThreadTs?.() : undefined) || currentThreadTs;
+  const parseMsg = (raw: Record<string, unknown>) =>
+    parseThreadMessage(raw, currentThreadTs, { appId: input.appId, botUserId: input.botUserId });
+
   const request: SlackHandle["request"] = async (operation, body) => {
     const response = await send(operation, body);
     if (operation === "chat.postMessage" && response.ok === true) {
-      const target = body as { readonly channel?: unknown; readonly thread_ts?: unknown };
-      if (
-        currentThreadTs &&
-        target.channel === input.channelId &&
-        target.thread_ts === currentThreadTs
-      ) {
+      const t = body as { readonly channel?: unknown; readonly thread_ts?: unknown };
+      if (currentThreadTs && t.channel === input.channelId && t.thread_ts === currentThreadTs) {
         input.onPosted?.();
       }
     }
     return response;
   };
-  let messages: readonly SlackThreadMessage[] = [];
-  const codeChannel = input.codeChannel === true;
-  let currentThreadTs = codeChannel ? "" : input.threadTs;
-  const hasSessionThread = () => codeChannel || currentThreadTs !== "";
-  let threadHasReplies = input.threadHasReplies ?? hasSessionThread();
-  let refreshInFlight: Promise<void> | undefined;
-
-  function postThreadTs(): string {
-    const replyThreadTs = codeChannel ? input.replyThreadTs?.() : undefined;
-    return replyThreadTs || currentThreadTs;
-  }
-
-  function handleMessageTs(ts: string): void {
-    if (hasSessionThread() || ts === currentThreadTs) return;
-    currentThreadTs = ts;
-    input.onThreadTsChanged?.(ts);
-  }
 
   async function uploadFiles(
     files: readonly FileUpload[],
@@ -479,85 +468,29 @@ export function buildSlackBinding(input: {
   ): Promise<SlackUploadFilesResult> {
     const channelId = options?.channelId ?? input.channelId;
     const threadTs = options?.threadTs ?? postThreadTs();
-    const uploads = files.map((file) => toSlackFileUpload(file, options?.snippetType));
-    const result = await uploadSlackFiles(uploads, {
-      ...apiOptions,
-      channelId: channelId || undefined,
-      initialComment: options?.initialComment,
-      threadTs: slackThreadTsParam(threadTs),
-    });
+    const result = await uploadSlackFiles(
+      files.map((file) => ({
+        data:
+          file.data instanceof ArrayBuffer ||
+          (typeof Blob !== "undefined" && file.data instanceof Blob)
+            ? file.data
+            : ArrayBuffer.isView(file.data)
+              ? new Uint8Array(file.data.buffer, file.data.byteOffset, file.data.byteLength)
+              : file.data,
+        filename: file.filename,
+        snippetType: options?.snippetType,
+      })),
+      {
+        ...apiOptions,
+        channelId: channelId || undefined,
+        initialComment: options?.initialComment,
+        threadTs: slackThreadTsParam(threadTs),
+      },
+    );
     if (channelId === input.channelId && hasSessionThread() && threadTs === postThreadTs()) {
       input.onPosted?.();
     }
     return result;
-  }
-
-  function refreshMessages(): Promise<void> {
-    if (refreshInFlight !== undefined) return refreshInFlight;
-
-    async function fetchAndReplace(): Promise<void> {
-      if (!input.channelId || !currentThreadTs || codeChannel) {
-        messages = [];
-        return;
-      }
-      try {
-        const response = await fetchSlackThreadReplies({
-          ...apiOptions,
-          channel: input.channelId,
-          limit: THREAD_REFRESH_LIMIT,
-          ts: currentThreadTs,
-        });
-        messages = (response.messages as Record<string, unknown>[]).map((raw) =>
-          parseThreadMessage(raw, currentThreadTs, {
-            appId: input.appId,
-            botUserId: input.botUserId,
-          }),
-        );
-      } catch (error) {
-        logError(log, "refresh threw — swallowed", error, { channelId: input.channelId });
-      }
-    }
-
-    const refresh = fetchAndReplace().finally(() => {
-      if (refreshInFlight === refresh) {
-        refreshInFlight = undefined;
-      }
-    });
-    refreshInFlight = refresh;
-    return refresh;
-  }
-
-  async function fetchWindow(
-    latest: string,
-    size: number,
-  ): Promise<readonly SlackThreadMessage[] | undefined> {
-    if (!input.channelId || !currentThreadTs || codeChannel) {
-      return undefined;
-    }
-    let window: Record<string, unknown>[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < WINDOW_MAX_PAGES; page += 1) {
-      const response = await fetchSlackThreadReplies({
-        ...apiOptions,
-        channel: input.channelId,
-        cursor,
-        inclusive: true,
-        latest,
-        limit: WINDOW_PAGE_SIZE,
-        ts: currentThreadTs,
-      });
-      window = [...window, ...(response.messages as Record<string, unknown>[])].slice(-size);
-      cursor = response.nextCursor;
-      if (cursor === undefined || cursor === "") {
-        return window.map((raw) =>
-          parseThreadMessage(raw, currentThreadTs, {
-            appId: input.appId,
-            botUserId: input.botUserId,
-          }),
-        );
-      }
-    }
-    return undefined;
   }
 
   const thread: SlackThread = {
@@ -566,23 +499,16 @@ export function buildSlackBinding(input: {
     },
     async listParticipants() {
       await thread.refresh();
-      const participants = new Set<string>();
-      for (const message of messages) {
-        if (message.user !== undefined && message.botId === undefined) {
-          participants.add(message.user);
-        }
-      }
-      return [...participants];
+      return [...new Set(messages.flatMap((m) => (m.user && !m.botId ? [m.user] : [])))];
     },
     async post(rawMessage) {
       const message = normalizePostInput(rawMessage);
       const files = message.files ?? [];
-      const hasStructured = "blocks" in message || "card" in message;
-      const shouldPostBeforeFiles = hasStructured || "markdown" in message;
-
-      if (files.length > 0 && !shouldPostBeforeFiles) {
-        const comment = "text" in message ? message.text : undefined;
-        const result = await uploadFiles(files, { initialComment: comment });
+      const postBeforeFiles = "blocks" in message || "card" in message || "markdown" in message;
+      if (files.length > 0 && !postBeforeFiles) {
+        const result = await uploadFiles(files, {
+          initialComment: "text" in message ? message.text : undefined,
+        });
         if (hasSessionThread()) threadHasReplies = true;
         const id =
           Array.isArray(result.raw.files) && result.raw.files.length > 0
@@ -590,30 +516,31 @@ export function buildSlackBinding(input: {
             : "";
         return { id, raw: result.raw };
       }
-
       const replyTo = postThreadTs();
       const response = await postSlackMessage(
-        buildPostMessageOptions(message, input.channelId, postThreadTs(), apiOptions),
+        buildPostMessageOptions(message, input.channelId, replyTo, apiOptions),
       );
-      const id = response.id;
       if (replyTo || codeChannel) input.onPosted?.();
       if (hasSessionThread()) threadHasReplies = true;
-      handleMessageTs(id);
-
-      if (files.length > 0 && shouldPostBeforeFiles) {
-        try {
-          await uploadFiles(files);
-        } catch (error) {
-          log.warn("file upload after message post failed", { error });
-        }
+      if (!hasSessionThread() && response.id !== currentThreadTs) {
+        currentThreadTs = response.id;
+        input.onThreadTsChanged?.(response.id);
       }
-      return { id, raw: response.raw };
+      if (files.length > 0 && postBeforeFiles) {
+        await uploadFiles(files).catch((error) =>
+          log.warn("file upload after message post failed", { error }),
+        );
+      }
+      return { id: response.id, raw: response.raw };
     },
     async postEphemeral(userId, rawMessage) {
-      const message = normalizePostInput(rawMessage);
-      const threadTs = threadHasReplies ? postThreadTs() : "";
       const response = await postSlackEphemeral({
-        ...buildPostMessageOptions(message, input.channelId, threadTs, apiOptions),
+        ...buildPostMessageOptions(
+          normalizePostInput(rawMessage),
+          input.channelId,
+          threadHasReplies ? postThreadTs() : "",
+          apiOptions,
+        ),
         user: userId,
       });
       return { id: response.id, raw: response.raw };
@@ -622,12 +549,11 @@ export function buildSlackBinding(input: {
       const open = await request("conversations.open", { users: userId });
       const imChannelId =
         open.ok === true ? (open.channel as { id?: unknown } | undefined)?.id : undefined;
-      if (typeof imChannelId !== "string" || imChannelId.length === 0) {
+      if (typeof imChannelId !== "string" || !imChannelId) {
         throw new Error(`Slack conversations.open failed: ${open.error ?? "unknown_error"}`);
       }
-      const message = normalizePostInput(rawMessage);
       const response = await postSlackMessage(
-        buildPostMessageOptions(message, imChannelId, "", apiOptions),
+        buildPostMessageOptions(normalizePostInput(rawMessage), imChannelId, "", apiOptions),
       );
       return { id: response.id, raw: response.raw };
     },
@@ -639,52 +565,85 @@ export function buildSlackBinding(input: {
       }
       if (!currentThreadTs) return;
       try {
-        const normalizedStatus = status === undefined ? "" : truncateTypingStatus(status);
+        const normalized = status === undefined ? "" : truncateTypingStatus(status);
         const body: Record<string, unknown> = {
           channel_id: input.channelId,
+          status: normalized,
           thread_ts: currentThreadTs,
-          status: normalizedStatus,
         };
-        if (normalizedStatus.length > 0) {
-          body.loading_messages = [normalizedStatus];
-        }
+        if (normalized) body.loading_messages = [normalized];
         const response = await request("assistant.threads.setStatus", body);
-        if (response.ok !== true) {
-          log.warn("assistant.threads.setStatus returned not-ok", {
-            error: response.error,
-          });
-        }
+        if (response.ok !== true)
+          log.warn("assistant.threads.setStatus returned not-ok", { error: response.error });
       } catch (error) {
         logError(log, "startTyping threw — swallowed", error, { channelId: input.channelId });
       }
     },
     refresh() {
-      return refreshMessages();
+      if (refreshInFlight) return refreshInFlight;
+      const run = (async () => {
+        if (!input.channelId || !currentThreadTs || codeChannel) {
+          messages = [];
+          return;
+        }
+        try {
+          const res = await fetchSlackThreadReplies({
+            ...apiOptions,
+            channel: input.channelId,
+            limit: THREAD_REFRESH_LIMIT,
+            ts: currentThreadTs,
+          });
+          messages = (res.messages as Record<string, unknown>[]).map(parseMsg);
+        } catch (error) {
+          logError(log, "refresh threw — swallowed", error, { channelId: input.channelId });
+        }
+      })().finally(() => {
+        if (refreshInFlight === run) refreshInFlight = undefined;
+      });
+      return (refreshInFlight = run);
     },
-    mentionUser(userId) {
-      return `<@${userId}>`;
-    },
+    mentionUser: (userId) => `<@${userId}>`,
   };
 
-  const slack: SlackHandle = {
-    channelId: input.channelId,
-    get threadTs() {
-      return currentThreadTs;
-    },
-    codeChannel,
-    teamId: input.teamId,
-    request,
-    uploadFiles,
-  };
+  threadWindowFetchers.set(thread, async (latest, size) => {
+    if (!input.channelId || !currentThreadTs || codeChannel) return undefined;
+    let window: Record<string, unknown>[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < WINDOW_MAX_PAGES; page += 1) {
+      const res = await fetchSlackThreadReplies({
+        ...apiOptions,
+        channel: input.channelId,
+        cursor,
+        inclusive: true,
+        latest,
+        limit: WINDOW_PAGE_SIZE,
+        ts: currentThreadTs,
+      });
+      window = [...window, ...(res.messages as Record<string, unknown>[])].slice(-size);
+      cursor = res.nextCursor;
+      if (!cursor) return window.map(parseMsg);
+    }
+    return undefined;
+  });
 
-  threadWindowFetchers.set(thread, fetchWindow);
-  return { thread, slack };
+  return {
+    slack: {
+      channelId: input.channelId,
+      codeChannel,
+      request,
+      teamId: input.teamId,
+      get threadTs() {
+        return currentThreadTs;
+      },
+      uploadFiles,
+    },
+    thread,
+  };
 }
 
 function normalizePostInput(message: string | CardElement | SlackPostInput): SlackPostInput {
   if (typeof message === "string") return { markdown: message };
-  if (isCardElement(message)) return { card: message };
-  return message;
+  return isCardElement(message) ? { card: message } : message;
 }
 
 function buildPostMessageOptions(
@@ -700,76 +659,48 @@ function buildPostMessageOptions(
     unfurlLinks: false,
     unfurlMedia: false,
   };
-
   if ("card" in message) {
-    base.blocks = cardToBlocks(message.card);
-    base.text = message.fallbackText ?? cardToFallbackText(message.card);
-    return base;
+    return {
+      ...base,
+      blocks: cardToBlocks(message.card),
+      text: message.fallbackText ?? cardToFallbackText(message.card),
+    };
   }
   if ("blocks" in message) {
-    base.blocks = [...message.blocks];
-    if (message.text !== undefined) base.text = message.text;
-    return base;
+    return {
+      ...base,
+      blocks: [...message.blocks],
+      ...(message.text !== undefined && { text: message.text }),
+    };
   }
-  if ("markdown" in message) {
-    base.markdownText = message.markdown;
-    return base;
-  }
-  base.text = message.text;
-  return base;
+  if ("markdown" in message) return { ...base, markdownText: message.markdown };
+  return { ...base, text: message.text };
 }
 
 function normalizeSlackApiBody(body: unknown): Record<string, unknown> {
-  if (body && typeof body === "object" && !Array.isArray(body)) {
-    return body as Record<string, unknown>;
-  }
-  return {};
-}
-
-function toSlackFileUpload(file: FileUpload, snippetType?: string): SlackFileUpload {
-  return {
-    data: normalizeFileData(file.data),
-    filename: file.filename,
-    snippetType,
-  };
-}
-
-function normalizeFileData(data: FileUpload["data"]): SlackFileUpload["data"] {
-  if (data instanceof ArrayBuffer) return data;
-  if (typeof Blob !== "undefined" && data instanceof Blob) return data;
-  if (ArrayBuffer.isView(data)) {
-    const view = data as ArrayBufferView;
-    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-  }
-  return data;
+  return body && typeof body === "object" && !Array.isArray(body)
+    ? (body as Record<string, unknown>)
+    : {};
 }
 
 function parseThreadMessage(
   raw: Record<string, unknown>,
   threadRootTs: string,
-  identity: {
-    readonly appId: string | undefined;
-    readonly botUserId: string | undefined;
-  },
+  identity: { readonly appId: string | undefined; readonly botUserId: string | undefined },
 ): SlackThreadMessage {
-  const topLevelText = typeof raw.text === "string" ? raw.text : "";
-  const text = resolveSlackInboundMrkdwn(topLevelText, raw);
-  const ts = typeof raw.ts === "string" ? raw.ts : "";
-  const threadTs = typeof raw.thread_ts === "string" ? raw.thread_ts : threadRootTs;
+  const text = resolveSlackInboundMrkdwn(typeof raw.text === "string" ? raw.text : "", raw);
   const user = typeof raw.user === "string" ? raw.user : undefined;
-  const botId = typeof raw.bot_id === "string" ? raw.bot_id : undefined;
   const appId = typeof raw.app_id === "string" ? raw.app_id : undefined;
-  const isMe =
-    (identity.botUserId !== undefined && user === identity.botUserId) ||
-    (identity.appId !== undefined && appId === identity.appId);
   return {
-    text,
+    botId: typeof raw.bot_id === "string" ? raw.bot_id : undefined,
+    isMe:
+      (identity.botUserId !== undefined && user === identity.botUserId) ||
+      (identity.appId !== undefined && appId === identity.appId),
     markdown: slackMrkdwnToGfm(text),
-    user,
-    botId,
-    ts,
-    threadTs,
-    isMe,
     raw,
+    text,
+    threadTs: typeof raw.thread_ts === "string" ? raw.thread_ts : threadRootTs,
+    ts: typeof raw.ts === "string" ? raw.ts : "",
+    user,
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { teamsMentionUser } from "#public/channels/teams/defaults.js";
+import { teamsMentionUser } from "#public/channels/teams/teamsChannel.js";
 
 describe("Teams mention text", () => {
   it.each([

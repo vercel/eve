@@ -17,7 +17,6 @@ import type {
   ChannelResolveSession,
   ChannelSource,
 } from "#channel/channel-operations.js";
-import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -1078,36 +1077,6 @@ export interface SlackChannelConfig {
   readonly renderers?: readonly SlackRenderer[];
 }
 
-function rebuildSlackContext(
-  state: SlackChannelState,
-  session: ChannelContext,
-  api: SlackTransportOptions | undefined,
-  credentials: SlackChannelCredentials | undefined,
-): SlackChannelContext {
-  const { thread, slack } = buildSlackBinding({
-    api,
-    botToken: credentials?.botToken,
-    channelId: state.channelId ?? "",
-    threadTs: state.threadTs ?? "",
-    codeChannel: state.codeChannel === true,
-    replyThreadTs: () => state.replyThreadTs ?? undefined,
-    installationTeamId: state.installationTeamId ?? undefined,
-    teamId: state.teamId ?? undefined,
-    onThreadTsChanged(ts) {
-      state.threadTs = ts;
-      if (state.channelId) {
-        session.continuation?.alias(
-          slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
-        );
-      }
-    },
-    onPosted() {
-      state.postedInThread = true;
-    },
-  });
-  return { thread, slack, state };
-}
-
 /**
  * Concrete return type of {@link slackChannel}. Named so consumers can
  * default-export a `slackChannel(...)` call under `declaration: true`
@@ -1133,12 +1102,9 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
   const usersOption = config.messageContext?.users;
   const userResolver = createSlackUserResolver(usersOption);
   const conversationKindReader = createSlackConversationKindReader();
-  const slackFetchFile = createSlackFetchFile({
-    api,
-    botToken: config.credentials?.botToken,
-    maxBytes: maxBytesOf(uploadPolicy),
-  });
-  const onAnswers = config.onAnswers ?? defaultOnAnswers;
+  const onAnswers =
+    config.onAnswers ??
+    ((ctx: SlackAnswerContext): SlackAnswerResult => ({ auth: ctx.defaultAuth }));
   const interactionCard = composeInteractionCards(config.renderers ?? []);
   const rendering = composeSlackRenderers(config.renderers ?? [], {
     events: {
@@ -1148,43 +1114,35 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     received: defaultReceived,
     taskCard: renderDefaultSlackTaskCard,
   });
-  const renderTurnStarted = rendering.events["turn.started"];
-  const renderCallSettled = rendering.events["call.settled"];
-  const renderTurnSettled = rendering.events["turn.settled"];
   const events = withTaskCards(
     {
       ...rendering.events,
       "content.completed": withFinalReplyDelivery(rendering.events["content.completed"]),
       async "turn.started"(event, ctx) {
-        const { channel } = ctx;
-        const triggeringUserId = slackUserIdFromAuthContext(ctx.session.auth.current);
-        if (triggeringUserId !== undefined) {
-          channel.state.triggeringUserId = triggeringUserId;
+        const { state } = ctx.channel;
+        const uid = slackUserIdFromAuthContext(ctx.session.auth.current);
+        if (uid !== undefined) state.triggeringUserId = uid;
+        if (state.pendingReplyThreadTs !== undefined) {
+          state.replyThreadTs = state.pendingReplyThreadTs;
+          state.pendingReplyThreadTs = undefined;
         }
-        if (channel.state.pendingReplyThreadTs !== undefined) {
-          channel.state.replyThreadTs = channel.state.pendingReplyThreadTs;
-          channel.state.pendingReplyThreadTs = undefined;
-        }
-        channel.state.quietStatus = channel.state.pendingQuietTurn === true;
-        channel.state.pendingQuietTurn = null;
-        await renderTurnStarted?.(event, ctx);
+        state.quietStatus = state.pendingQuietTurn === true;
+        state.pendingQuietTurn = null;
+        await rendering.events["turn.started"]?.(event, ctx);
       },
       async "call.settled"(event, ctx) {
         const settled = sessionTables(ctx.view).calls[event.data.callId];
-        if (settled === undefined || settled.capability.hidden !== true) {
-          ctx.channel.state.quietStatus = null;
-        }
-        await renderCallSettled?.(event, ctx);
+        if (!settled || settled.capability.hidden !== true) ctx.channel.state.quietStatus = null;
+        await rendering.events["call.settled"]?.(event, ctx);
       },
       async "turn.settled"(event, ctx) {
         ctx.channel.state.quietStatus = null;
         ctx.channel.state.pendingQuietTurn = null;
-        await renderTurnSettled?.(event, ctx);
+        await rendering.events["turn.settled"]?.(event, ctx);
       },
     },
     rendering.taskCard,
   );
-
   const handledEvents = new Set<string>();
 
   const channel = defineChannel<
@@ -1196,252 +1154,249 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     turnPolicy: config.turnPolicy,
     uploadPolicy: config.uploadPolicy,
     state: {
-      channelId: null as string | null,
-      threadTs: null as string | null,
-      teamId: null as string | null,
-      installationTeamId: null as string | null,
-      triggeringUserId: null,
-      triggeringMessageTs: null,
-      pendingToolCallMessage: null,
-      pendingAuthMessageTs: {},
+      channelId: null,
+      installationTeamId: null,
       interactionCards: [],
+      pendingAuthMessageTs: {},
+      pendingToolCallMessage: null,
       slackUsersByPrincipal: {},
+      teamId: null,
+      threadTs: null,
+      triggeringMessageTs: null,
+      triggeringUserId: null,
     },
-    fetchFile: slackFetchFile,
-    metadata(state): SlackInstrumentationMetadata {
-      return {
-        channelId: state.channelId,
-        teamId: state.teamId,
-        threadTs: state.threadTs,
-        triggeringUserId: state.triggeringUserId ?? null,
-        installationTeamId: state.installationTeamId ?? null,
-        triggeringMessageTs: state.triggeringMessageTs ?? null,
-        ...(state.codeChannel === true && { codeChannel: true }),
-      };
-    },
+    fetchFile: createSlackFetchFile({
+      api,
+      botToken: config.credentials?.botToken,
+      maxBytes: maxBytesOf(uploadPolicy),
+    }),
+    metadata: (state) => ({
+      channelId: state.channelId,
+      installationTeamId: state.installationTeamId ?? null,
+      teamId: state.teamId,
+      threadTs: state.threadTs,
+      triggeringMessageTs: state.triggeringMessageTs ?? null,
+      triggeringUserId: state.triggeringUserId ?? null,
+      ...(state.codeChannel === true && { codeChannel: true }),
+    }),
     audience: ({ state }) => state.audience ?? "unknown",
     space: ({ state }) => slackConversationSpace(state),
-
-    context(state, session) {
-      return rebuildSlackContext(state, session, api, config.credentials);
-    },
-
-    deliver(
-      payload,
-      channel: SlackChannelContext & { readonly session: ChannelContext["session"] },
-    ) {
-      recordSlackPrincipal(
-        channel.state,
-        payload.auth !== undefined ? payload.auth : channel.session.auth.current,
-        payload,
-      );
-      followReplyThread(channel.state, payload);
-      followTriggeringMessage(channel.state, payload);
-      followQuietTurn(channel.state, payload);
-      return withUndeliveredReplyNote(channel.state, payload, "Slack");
-    },
-
-    routes: [
-      POST<SlackChannelState>(config.route ?? SLACK_CHANNEL_DEFAULT_ROUTE, async (req, args) => {
-        const { waitUntil } = args;
-        const { from, resolveSession } = args;
-        const body = await verifyInbound(req, config.credentials);
-        if (body === null) return new Response("unauthorized", { status: 401 });
-
-        if (shouldDropSlackHttpTimeoutRetry(req.headers)) {
-          return new Response("ok");
-        }
-
-        const contentType = req.headers.get("content-type") ?? "";
-        if (contentType.includes("application/x-www-form-urlencoded")) {
-          return handleInteractionPost(
-            body,
-            { from, resolveSession, waitUntil },
-            { api, config, onAnswers },
-          );
-        }
-        return handleEventPost({
-          api,
-          body,
-          from,
-          resolveSession,
-          waitUntil,
-          config,
-          received: rendering.received,
-          userResolver,
-          conversationKindReader,
-          uploadPolicy,
-          handledEvents,
-          headers: req.headers,
-        });
+    context: (state, session) => ({
+      ...buildSlackBinding({
+        api,
+        botToken: config.credentials?.botToken,
+        channelId: state.channelId ?? "",
+        codeChannel: state.codeChannel === true,
+        installationTeamId: state.installationTeamId ?? undefined,
+        onPosted: () => {
+          state.postedInThread = true;
+        },
+        onThreadTsChanged: (ts) => {
+          state.threadTs = ts;
+          if (state.channelId) {
+            session.continuation?.alias(
+              slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
+            );
+          }
+        },
+        replyThreadTs: () => state.replyThreadTs ?? undefined,
+        teamId: state.teamId ?? undefined,
+        threadTs: state.threadTs ?? "",
       }),
+      state,
+    }),
+    deliver(payload, ch: SlackChannelContext & { readonly session: ChannelContext["session"] }) {
+      const caller = payload.auth !== undefined ? payload.auth : ch.session.auth.current;
+      const stamped = payload.state as Partial<SlackChannelState> | undefined;
+      if (caller !== null) {
+        const uid =
+          slackUserIdFromAuthContext(caller) ??
+          (typeof stamped?.triggeringUserId === "string" ? stamped.triggeringUserId : undefined);
+        if (uid !== undefined)
+          ch.state.slackUsersByPrincipal = {
+            ...ch.state.slackUsersByPrincipal,
+            [caller.principalId]: uid,
+          };
+      }
+      if (payload.message !== undefined) {
+        if (ch.state.codeChannel === true)
+          ch.state.pendingReplyThreadTs = stamped?.replyThreadTs ?? null;
+        if (typeof stamped?.triggeringMessageTs === "string")
+          ch.state.triggeringMessageTs = stamped.triggeringMessageTs;
+        const quiet = stamped?.quiet === true;
+        ch.state.pendingQuietTurn = quiet && ch.state.pendingQuietTurn !== false;
+        if (!quiet) ch.state.quietStatus = null;
+      }
+      return withUndeliveredReplyNote(ch.state, payload, "Slack");
+    },
+    routes: [
+      POST<SlackChannelState>(
+        config.route ?? SLACK_CHANNEL_DEFAULT_ROUTE,
+        async (req, { from, resolveSession, waitUntil }) => {
+          let body: string;
+          try {
+            body = await verifySlackRequest(req, {
+              signingSecret:
+                config.credentials?.signingSecret ??
+                (config.credentials?.webhookVerifier
+                  ? undefined
+                  : process.env.SLACK_SIGNING_SECRET),
+              webhookVerifier: config.credentials?.webhookVerifier,
+            });
+          } catch (error) {
+            log.warn("slack inbound verification failed", { error });
+            return new Response("unauthorized", { status: 401 });
+          }
+          if (
+            Number(req.headers.get("x-slack-retry-num") ?? "0") >= 1 &&
+            req.headers.get("x-slack-retry-reason") === "http_timeout"
+          ) {
+            return new Response("ok");
+          }
+          if (
+            (req.headers.get("content-type") ?? "").includes("application/x-www-form-urlencoded")
+          ) {
+            return handleInteractionPost(
+              body,
+              { from, resolveSession, waitUntil },
+              { api, config, onAnswers },
+            );
+          }
+          return handleEventPost({
+            api,
+            body,
+            config,
+            conversationKindReader,
+            from,
+            handledEvents,
+            headers: req.headers,
+            received: rendering.received,
+            resolveSession,
+            uploadPolicy,
+            userResolver,
+            waitUntil,
+          });
+        },
+      ),
     ],
-
-    receive(input, { from }) {
-      return receiveOnSlack(input, {
-        from,
+    receive: (input, { from }) =>
+      receiveOnSlack(input, {
         api,
         codeChannels: config.codeChannels === true,
         credentials: config.credentials,
-      });
-    },
-
+        from,
+      }),
     events,
   });
-  const credentials = config.credentials as { readonly vercelConnect?: unknown } | undefined;
+
   const manifest = defineSlackAppManifest({
     botName: config.botName,
     codeChannels: config.codeChannels === true,
-    users: userResolver !== undefined,
     userEmails: typeof usersOption === "object" && usersOption.email === true,
+    users: userResolver !== undefined,
   });
   setChannelBuildMetadata(channel, (channelName) => ({
-    externalCredentials: credentials?.vercelConnect,
+    externalCredentials: (config.credentials as { readonly vercelConnect?: unknown } | undefined)
+      ?.vercelConnect,
     manifest: manifest.build(channelName),
   }));
   return channel;
 }
 
-function defaultOnAnswers(ctx: SlackAnswerContext): SlackAnswerResult {
-  return { auth: ctx.defaultAuth };
-}
-
 async function receiveOnSlack(
   input: GenericReceiveInput<SlackReceiveTarget>,
   deps: {
-    readonly from: ChannelFrom<SlackChannelState>;
     readonly api: SlackTransportOptions | undefined;
     readonly codeChannels: boolean;
     readonly credentials: SlackChannelCredentials | undefined;
+    readonly from: ChannelFrom<SlackChannelState>;
     readonly installationTeamId?: string;
     readonly teamId?: string;
     readonly triggeringUserId?: string;
   },
 ): Promise<Delivery> {
   const { message, target, ...send } = input;
-  const receiveTarget = target as Partial<SlackReceiveTarget>;
-  const channelId = receiveTarget.channelId;
+  const t = target as Partial<SlackReceiveTarget>;
+  const channelId = t.channelId;
   if (!channelId || typeof channelId !== "string") {
     throw new Error("slackChannel().receive requires target.channelId.");
   }
-  const requestedThreadTs =
-    typeof receiveTarget.threadTs === "string" ? receiveTarget.threadTs : "";
+  const requestedThreadTs = typeof t.threadTs === "string" ? t.threadTs : "";
   const installationTeamId =
-    typeof receiveTarget.installationTeamId === "string"
-      ? receiveTarget.installationTeamId
-      : deps.installationTeamId;
-  const initialMessage = receiveTarget.initialMessage;
-  if (initialMessage && requestedThreadTs.length > 0) {
+    typeof t.installationTeamId === "string" ? t.installationTeamId : deps.installationTeamId;
+  if (t.initialMessage && requestedThreadTs) {
     throw new Error(
       "slackChannel().receive: `threadTs` and `initialMessage` are mutually exclusive.",
     );
   }
-  if (receiveTarget.codeChannel !== undefined) {
+  if (t.codeChannel !== undefined) {
     if (!deps.codeChannels) {
       throw new Error(
         "slackChannel().receive: set `codeChannels: true` on slackChannel() to open code channels.",
       );
     }
-    if (initialMessage || requestedThreadTs.length > 0) {
+    if (t.initialMessage || requestedThreadTs) {
       throw new Error(
         "slackChannel().receive: `codeChannel` can't be combined with `threadTs` or `initialMessage`.",
       );
     }
-    return await receiveInNewCodeChannel(input, deps, {
-      codeChannel: receiveTarget.codeChannel,
-      installationTeamId,
-      originChannelId: channelId,
-    });
-  }
-
-  let threadTs = requestedThreadTs;
-  if (initialMessage) {
-    const { thread, slack } = buildSlackBinding({
+    const { request } = buildSlackWorkspaceHandle({
       api: deps.api,
       botToken: deps.credentials?.botToken,
-      channelId,
-      threadTs: "",
       installationTeamId,
       teamId: deps.teamId,
     });
-    const { files, ...rootMessage } = initialMessage;
-    const posted = await thread.post(rootMessage);
-    threadTs = posted.id;
-    if (files?.length) {
-      try {
-        await slack.uploadFiles(files);
-      } catch (error) {
-        log.warn("file upload after initial message post failed", { error });
-      }
-    }
+    const opened = await openSlackCodeChannel({
+      auth: input.auth,
+      installationTeamId,
+      name: t.codeChannel.name,
+      originChannelId: channelId,
+      originTs: t.codeChannel.originTs,
+      request,
+      teamId: deps.teamId,
+      triggeringUserId: deps.triggeringUserId ?? slackUserIdFromAuthContext(input.auth),
+    });
+    return deps
+      .from(opened.address)
+      .send(message, { ...send, auth: opened.auth, state: opened.state });
   }
 
+  let threadTs = requestedThreadTs;
+  if (t.initialMessage) {
+    const { slack, thread } = buildSlackBinding({
+      api: deps.api,
+      botToken: deps.credentials?.botToken,
+      channelId,
+      installationTeamId,
+      teamId: deps.teamId,
+      threadTs: "",
+    });
+    const { files, ...rootMessage } = t.initialMessage;
+    threadTs = (await thread.post(rootMessage)).id;
+    if (files?.length) {
+      await slack
+        .uploadFiles(files)
+        .catch((error) => log.warn("file upload after initial message post failed", { error }));
+    }
+  }
   const continuationThreadTs =
     threadTs ||
     (send.idempotencyKey === undefined
       ? crypto.randomUUID()
-      : threadlessIdentityFromKey(send.idempotencyKey));
-  const audience =
-    receiveTarget.audience === undefined
-      ? undefined
-      : normalizeChannelAudience(receiveTarget.audience);
-  const state: {
-    channelId: string;
-    installationTeamId: string | null;
-    threadTs: string | null;
-    teamId: string | null;
-    triggeringUserId: string | null;
-    audience?: ChannelAudience;
-  } = {
-    channelId,
-    installationTeamId: installationTeamId ?? null,
-    threadTs: threadTs || null,
-    teamId: deps.teamId ?? null,
-    triggeringUserId: deps.triggeringUserId ?? null,
-  };
-  if (audience !== undefined) {
-    state.audience = audience;
-  }
-
+      : `key-${createHash("sha256").update(send.idempotencyKey).digest("hex").slice(0, 32)}`);
   return deps
-    .from(slackContinuationToken({ channelId: channelId, threadTs: continuationThreadTs }))
-    .send(message, { ...send, state });
-}
-
-function threadlessIdentityFromKey(idempotencyKey: string): string {
-  return `key-${createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32)}`;
-}
-
-async function receiveInNewCodeChannel(
-  input: Parameters<typeof receiveOnSlack>[0],
-  deps: Parameters<typeof receiveOnSlack>[1],
-  target: {
-    readonly codeChannel: SlackCodeChannelTarget;
-    readonly installationTeamId: string | undefined;
-    readonly originChannelId: string;
-  },
-): Promise<Delivery> {
-  const { codeChannel, installationTeamId, originChannelId } = target;
-  const { request } = buildSlackWorkspaceHandle({
-    api: deps.api,
-    botToken: deps.credentials?.botToken,
-    installationTeamId,
-    teamId: deps.teamId,
-  });
-  const opened = await openSlackCodeChannel({
-    auth: input.auth,
-    installationTeamId,
-    name: codeChannel.name,
-    originChannelId,
-    originTs: codeChannel.originTs,
-    request,
-    teamId: deps.teamId,
-    triggeringUserId: deps.triggeringUserId ?? slackUserIdFromAuthContext(input.auth),
-  });
-  const { message, target: _target, ...send } = input;
-  return await deps
-    .from(opened.address)
-    .send(message, { ...send, auth: opened.auth, state: opened.state });
+    .from(slackContinuationToken({ channelId, threadTs: continuationThreadTs }))
+    .send(message, {
+      ...send,
+      state: {
+        ...(t.audience !== undefined && { audience: normalizeChannelAudience(t.audience) }),
+        channelId,
+        installationTeamId: installationTeamId ?? null,
+        teamId: deps.teamId ?? null,
+        threadTs: threadTs || null,
+        triggeringUserId: deps.triggeringUserId ?? null,
+      },
+    });
 }
 
 async function openSlackCodeChannel(input: {
@@ -1453,25 +1408,20 @@ async function openSlackCodeChannel(input: {
   readonly request: SlackRequest;
   readonly teamId: string | undefined;
   readonly triggeringUserId: string | undefined;
-}): Promise<{
-  readonly address: string;
-  readonly auth: SessionAuthContext | null;
-  readonly channelId: string;
-  readonly state: SlackChannelState;
-}> {
+}) {
   const { channelId, isPrivate } = await createSlackCodeChannel({
     name: input.name ?? "",
     originChannelId: input.originChannelId,
     originTs: input.originTs,
-    requester: input.auth?.principalId ?? "anonymous",
     request: input.request,
+    requester: input.auth?.principalId ?? "anonymous",
   });
   return {
     address: slackCodeChannelContinuationToken(channelId),
     auth: codeChannelAuth(input.auth, channelId),
     channelId,
     state: {
-      audience: isPrivate ? "private" : "public",
+      audience: (isPrivate ? "private" : "public") as ChannelAudience,
       channelId,
       codeChannel: true,
       installationTeamId: input.installationTeamId ?? null,
@@ -1479,7 +1429,7 @@ async function openSlackCodeChannel(input: {
       teamId: input.teamId ?? null,
       threadTs: null,
       triggeringUserId: input.triggeringUserId ?? null,
-    },
+    } satisfies SlackChannelState,
   };
 }
 
@@ -1488,16 +1438,8 @@ function codeChannelAuth(
   codeChannelId: string,
 ): SessionAuthContext | null {
   if (auth?.authenticator !== "slack-webhook") return auth;
-  const { thread_ts: _threadTs, ...attributes } = auth.attributes;
-  return {
-    ...auth,
-    attributes: { ...attributes, channel_id: codeChannelId },
-  };
-}
-
-function shouldDropSlackHttpTimeoutRetry(headers: Headers): boolean {
-  const retryNum = Number(headers.get("x-slack-retry-num") ?? "0");
-  return retryNum >= 1 && headers.get("x-slack-retry-reason") === "http_timeout";
+  const { thread_ts: _, ...attributes } = auth.attributes;
+  return { ...auth, attributes: { ...attributes, channel_id: codeChannelId } };
 }
 
 async function handleEventPost(input: {
@@ -2081,23 +2023,6 @@ async function dispatchSlackEvent(input: {
   await Promise.allSettled(waitUntilTasks);
 }
 
-async function verifyInbound(
-  req: Request,
-  credentials: SlackChannelCredentials | undefined,
-): Promise<string | null> {
-  try {
-    return await verifySlackRequest(req, {
-      signingSecret:
-        credentials?.signingSecret ??
-        (credentials?.webhookVerifier ? undefined : process.env.SLACK_SIGNING_SECRET),
-      webhookVerifier: credentials?.webhookVerifier,
-    });
-  } catch (error) {
-    log.warn("slack inbound verification failed", { error });
-    return null;
-  }
-}
-
 async function deliverSlackMessage(input: {
   readonly acknowledged: Promise<void> | undefined;
   readonly applyConversationKind: (kind: SlackConversationKind) => void;
@@ -2253,42 +2178,4 @@ async function cancelledARunningTurn(
     if (error instanceof SessionNotActiveError) return false;
     throw error;
   }
-}
-
-function followReplyThread(state: SlackChannelState, payload: ChannelDelivery<unknown>): void {
-  if (payload.message === undefined || state.codeChannel !== true) return;
-  const stamped = payload.state as Partial<SlackChannelState> | undefined;
-  state.pendingReplyThreadTs = stamped?.replyThreadTs ?? null;
-}
-
-function followQuietTurn(state: SlackChannelState, payload: ChannelDelivery<unknown>): void {
-  if (payload.message === undefined) return;
-  const quiet = (payload.state as Partial<SlackChannelState> | undefined)?.quiet === true;
-  state.pendingQuietTurn = quiet && state.pendingQuietTurn !== false;
-  if (!quiet) state.quietStatus = null;
-}
-
-function followTriggeringMessage(
-  state: SlackChannelState,
-  payload: ChannelDelivery<unknown>,
-): void {
-  if (payload.message === undefined) return;
-  const stamped = (payload.state as Partial<SlackChannelState> | undefined)?.triggeringMessageTs;
-  if (typeof stamped === "string") state.triggeringMessageTs = stamped;
-}
-
-function recordSlackPrincipal(
-  state: SlackChannelState,
-  caller: SessionAuthContext | null,
-  payload: ChannelDelivery<SlackChannelState>,
-): void {
-  if (caller === null) return;
-  const stamped = payload.state?.triggeringUserId;
-  const slackUserId =
-    slackUserIdFromAuthContext(caller) ?? (typeof stamped === "string" ? stamped : undefined);
-  if (slackUserId === undefined) return;
-  state.slackUsersByPrincipal = {
-    ...state.slackUsersByPrincipal,
-    [caller.principalId]: slackUserId,
-  };
 }

@@ -6,11 +6,11 @@ import type {
 } from "#shared/message-content.js";
 
 import { readLimitedBytes } from "#internal/attachments/limited-read.js";
-import type { LinearFetch } from "#public/channels/linear/api.js";
 import {
   resolveLinearAccessToken,
   type LinearChannelCredentials,
-} from "#public/channels/linear/auth.js";
+  type LinearFetch,
+} from "#public/channels/linear/api.js";
 import { DEFAULT_UPLOAD_POLICY } from "#public/channels/upload-policy.js";
 
 const LINEAR_UPLOAD_ORIGIN = "https://uploads.linear.app";

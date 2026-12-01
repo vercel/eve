@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createDiscordFetchFile, discordCommandContent } from "./attachments.js";
+import { createDiscordFetchFile, discordCommandContent } from "./protocol.js";
 
 const OVER_LIMIT = 25 * 1024 * 1024 + 1;
 const CDN_URL = "https://cdn.discordapp.com/attachments/C1/A1/report.pdf?ex=signed";

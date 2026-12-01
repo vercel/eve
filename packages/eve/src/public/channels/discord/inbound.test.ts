@@ -4,7 +4,7 @@ import {
   commandInteractionMessage,
   formatDiscordContextBlock,
   parseDiscordInteraction,
-} from "#public/channels/discord/inbound.js";
+} from "#public/channels/discord/protocol.js";
 
 describe("parseDiscordInteraction", () => {
   it("parses an application command interaction", () => {

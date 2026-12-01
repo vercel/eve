@@ -7,11 +7,9 @@ import {
   deriveModalAnswers,
   isDiscordFreeformComponent,
   renderInteractionComponents,
-} from "#public/channels/discord/hitl.js";
-import type {
-  DiscordComponentInteraction,
-  DiscordModalSubmitInteraction,
-} from "#public/channels/discord/inbound.js";
+  type DiscordComponentInteraction,
+  type DiscordModalSubmitInteraction,
+} from "#public/channels/discord/protocol.js";
 import type { Interaction } from "#protocol/session-projection/reader.js";
 
 const BASE_COMPONENT: Omit<

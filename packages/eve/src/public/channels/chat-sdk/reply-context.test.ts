@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatReplyContext } from "#public/channels/chat-sdk/reply-context.js";
+import { formatReplyContext } from "#public/channels/chat-sdk/imessage.js";
 
 describe("formatReplyContext", () => {
   it("quotes the replied-to message and says when the agent sent it", () => {

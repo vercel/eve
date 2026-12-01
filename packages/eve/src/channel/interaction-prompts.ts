@@ -6,7 +6,7 @@ import type {
   InteractionSettledData,
 } from "#protocol/session-events/families/interaction.js";
 import type { ResponseSettledData } from "#protocol/session-events/families/response.js";
-import { interactionOwner } from "#protocol/session-projection/selectors.js";
+import { interactionBatches, interactionOwner } from "#protocol/session-projection/selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import {
   interaction,
@@ -15,9 +15,6 @@ import {
   type Interaction,
 } from "#protocol/session-projection/reader.js";
 import type { Answer } from "#shared/input.js";
-import { interactionBatches } from "#protocol/session-projection/selectors.js";
-
-type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 export {
   interaction,
@@ -60,12 +57,16 @@ export function requestBatchOf(
   const requests = batch.flatMap((entry) => interaction(view, entry.interactionId) ?? []);
   if (requests.length === 0) return undefined;
   const owner = interactionOwner(view, row);
-  const result: Mutable<RequestBatch> = { requests, turnId: owner.turnId ?? "" };
-  if (owner.taskId !== undefined) result.taskId = owner.taskId;
-  if (row.origin !== undefined || row.request.kind === "question") {
-    if ("callId" in row.subject) result.callId = row.subject.callId;
-  }
-  return result;
+  const callId =
+    (row.origin !== undefined || row.request.kind === "question") && "callId" in row.subject
+      ? row.subject.callId
+      : undefined;
+  return {
+    requests,
+    turnId: owner.turnId ?? "",
+    ...(owner.taskId !== undefined && { taskId: owner.taskId }),
+    ...(callId !== undefined && { callId }),
+  };
 }
 
 export function requestSettlementOf(
@@ -74,20 +75,19 @@ export function requestSettlementOf(
 ): RequestSettlement | undefined {
   const row = view.interactions[data.interactionId];
   if (row === undefined || row.request.kind === "sign-in") return undefined;
-  const settled: Mutable<RequestSettlement> = {
-    interactionId: row.interactionId,
-    kind: row.request.kind,
-    outcome: data.outcome,
-  };
   const answer = decidingAnswer({ ...row, response: data.response });
-  if (answer !== undefined) settled.answer = answer;
-  if (data.reason !== undefined) settled.reason = data.reason;
   const responder =
     data.cause !== undefined && "responseId" in data.cause
       ? responderOf(view, data.cause.responseId)
       : undefined;
-  if (responder !== undefined) settled.responder = responder;
-  return settled;
+  return {
+    interactionId: row.interactionId,
+    kind: row.request.kind,
+    outcome: data.outcome,
+    ...(answer !== undefined && { answer }),
+    ...(data.reason !== undefined && { reason: data.reason }),
+    ...(responder !== undefined && { responder }),
+  };
 }
 
 export function refusedAnswerOf(
@@ -97,14 +97,13 @@ export function refusedAnswerOf(
   if (data.outcome !== "refused" && data.outcome !== "failed") return undefined;
   const row = view.responses[data.responseId];
   if (row === undefined) return undefined;
-  const refused: Mutable<RefusedAnswer> = {
+  const responder = responderOf(view, data.responseId);
+  return {
     interactionId: row.interactionId,
     outcome: data.outcome,
+    ...(data.reason !== undefined && { reason: data.reason }),
+    ...(responder !== undefined && { responder }),
   };
-  if (data.reason !== undefined) refused.reason = data.reason;
-  const responder = responderOf(view, data.responseId);
-  if (responder !== undefined) refused.responder = responder;
-  return refused;
 }
 
 export function optionStyle(option: {

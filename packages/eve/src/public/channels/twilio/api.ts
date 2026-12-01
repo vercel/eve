@@ -1,5 +1,3 @@
-import type { TwilioChannelCredentials } from "#public/channels/twilio/credentials.js";
-export type { TwilioChannelCredentials } from "#public/channels/twilio/credentials.js";
 import {
   callTwilioApi as callPrimitive,
   encodeTwilioForm,
@@ -10,12 +8,11 @@ import {
   type TwilioCredential,
   type TwilioFetch,
 } from "#compiled/@chat-adapter/twilio/api.js";
-
 import type { FetchFileResult } from "#channel/adapter.js";
 import { EveAttachmentError } from "#internal/attachments/errors.js";
 import { limitedFetch } from "#internal/attachments/limited-read.js";
 import { DEFAULT_UPLOAD_POLICY } from "#public/channels/upload-policy.js";
-import { resolveTwilioAuthToken } from "#public/channels/twilio/verify.js";
+import { resolveTwilioAuthToken, type TwilioAuthToken } from "#public/channels/twilio/verify.js";
 
 const DEFAULT_TWILIO_API_BASE_URL = "https://api.twilio.com";
 
@@ -36,9 +33,13 @@ export function twilioContinuationToken({
 /** Twilio Account SID, materialized directly or from an async secret provider. */
 export type TwilioAccountSid = TwilioCredential;
 
-export type { TwilioApiResponse, TwilioFetch };
+/** Credentials for the Twilio channel and its API. */
+export interface TwilioChannelCredentials {
+  readonly accountSid?: TwilioAccountSid;
+  readonly authToken?: TwilioAuthToken;
+}
 
-/** Credentials used for Twilio REST API calls and webhook verification. */
+export type { TwilioApiResponse, TwilioFetch };
 
 /** Shared Twilio REST API options. */
 export interface TwilioApiOptions {
@@ -62,7 +63,7 @@ export interface TwilioUpdateCallInput extends TwilioApiOptions {
   readonly twiml: string;
 }
 
-export async function resolveTwilioAccountSid(accountSid?: TwilioAccountSid): Promise<string> {
+async function resolveTwilioAccountSid(accountSid?: TwilioAccountSid): Promise<string> {
   try {
     return await resolveTwilioCredential(accountSid, "TWILIO_ACCOUNT_SID");
   } catch (error) {
@@ -73,23 +74,35 @@ export async function resolveTwilioAccountSid(accountSid?: TwilioAccountSid): Pr
   }
 }
 
-export async function callTwilioApi(input: {
-  readonly credentials?: TwilioChannelCredentials;
-  readonly apiBaseUrl?: string;
-  readonly fetch?: TwilioFetch;
-  readonly path: string;
-  readonly body: Readonly<Record<string, string | number | boolean | undefined | null>>;
-}): Promise<TwilioApiResponse> {
-  const credentials = await resolveCredentials(input.credentials);
-  return preserveTwilioApiResponse(
-    callPrimitive({
+async function resolveCredentials(
+  credentials: TwilioChannelCredentials | undefined,
+): Promise<{ accountSid: string; authToken: string }> {
+  return {
+    accountSid: await resolveTwilioAccountSid(credentials?.accountSid),
+    authToken: await resolveTwilioAuthToken(credentials?.authToken),
+  };
+}
+
+export async function callTwilioApi(
+  input: TwilioApiOptions & {
+    readonly path: string;
+    readonly body: Readonly<Record<string, string | number | boolean | undefined | null>>;
+  },
+): Promise<TwilioApiResponse> {
+  try {
+    return await callPrimitive({
       apiBaseUrl: input.apiBaseUrl,
       body: encodeTwilioForm(input.body),
-      credentials,
+      credentials: await resolveCredentials(input.credentials),
       fetch: input.fetch,
       path: input.path,
-    }),
-  );
+    });
+  } catch (error) {
+    if (error instanceof TwilioApiError && error.status !== 0) {
+      return { body: error.body, ok: false, status: error.status };
+    }
+    throw error;
+  }
 }
 
 export async function sendTwilioMessage(input: TwilioSendMessageInput): Promise<TwilioApiResponse> {
@@ -97,38 +110,26 @@ export async function sendTwilioMessage(input: TwilioSendMessageInput): Promise<
     throw new Error("twilioChannel: sending a message requires from or messagingServiceSid.");
   }
   const accountSid = await resolveTwilioAccountSid(input.credentials?.accountSid);
-  const credentials = await resolveCredentials(input.credentials);
-  return preserveTwilioApiResponse(
-    callPrimitive({
-      apiBaseUrl: input.apiBaseUrl,
-      body: encodeTwilioForm({
-        Body: input.body,
-        From: input.from,
-        MessagingServiceSid: input.messagingServiceSid,
-        StatusCallback: input.statusCallbackUrl,
-        To: input.to,
-      }),
-      credentials,
-      fetch: input.fetch,
-      path: `/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`,
-    }),
-  );
+  return callTwilioApi({
+    ...input,
+    body: {
+      Body: input.body,
+      From: input.from,
+      MessagingServiceSid: input.messagingServiceSid,
+      StatusCallback: input.statusCallbackUrl,
+      To: input.to,
+    },
+    path: `/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`,
+  });
 }
 
 export async function updateTwilioCall(input: TwilioUpdateCallInput): Promise<TwilioApiResponse> {
   const accountSid = await resolveTwilioAccountSid(input.credentials?.accountSid);
-  const credentials = await resolveCredentials(input.credentials);
-  return preserveTwilioApiResponse(
-    callPrimitive({
-      apiBaseUrl: input.apiBaseUrl,
-      body: encodeTwilioForm({ Twiml: input.twiml }),
-      credentials,
-      fetch: input.fetch,
-      path: `/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Calls/${encodeURIComponent(
-        input.callSid,
-      )}.json`,
-    }),
-  );
+  return callTwilioApi({
+    ...input,
+    body: { Twiml: input.twiml },
+    path: `/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Calls/${encodeURIComponent(input.callSid)}.json`,
+  });
 }
 
 export function createTwilioFetchFile(
@@ -158,30 +159,4 @@ export function createTwilioFetchFile(
       });
     }
   };
-}
-
-async function resolveCredentials(
-  credentials: TwilioChannelCredentials | undefined,
-): Promise<{ accountSid: string; authToken: string }> {
-  return {
-    accountSid: await resolveTwilioAccountSid(credentials?.accountSid),
-    authToken: await resolveTwilioAuthToken(credentials?.authToken),
-  };
-}
-
-async function preserveTwilioApiResponse(
-  response: Promise<TwilioApiResponse>,
-): Promise<TwilioApiResponse> {
-  try {
-    return await response;
-  } catch (error) {
-    if (error instanceof TwilioApiError && error.status !== 0) {
-      return {
-        body: error.body,
-        ok: false,
-        status: error.status,
-      };
-    }
-    throw error;
-  }
 }

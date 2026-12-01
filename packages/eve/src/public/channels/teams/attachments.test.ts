@@ -4,7 +4,7 @@ import {
   collectTeamsFileParts,
   createTeamsFetchFile,
   normalizeTeamsFilesPolicy,
-} from "./attachments.js";
+} from "./protocol.js";
 
 describe("createTeamsFetchFile", () => {
   afterEach(() => {

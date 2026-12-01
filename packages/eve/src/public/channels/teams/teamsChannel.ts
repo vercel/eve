@@ -1,82 +1,57 @@
-import type { SessionHistoryMessage } from "#shared/session-history.js";
-import type { TeamsChannelCredentials } from "#public/channels/teams/credentials.js";
-export type { TeamsChannelCredentials } from "#public/channels/teams/credentials.js";
-import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
-import type { SessionEvent } from "#protocol/session-event.js";
-import type { TeamsInstrumentationMetadata } from "#public/channels/teams/index.js";
-import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
-import type { ChannelContext } from "#shared/channel-context.js";
 import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
   type PromptResponse,
 } from "#channel/inactive-prompt.js";
+import type { Interaction, RequestSettlement } from "#channel/interaction-prompts.js";
+import { resolvedPromptAnswer } from "#channel/resolved-prompt.js";
+import { postedIn, type SignIn, type SignInSurface } from "#channel/sign-in.js";
+import { surfaceEvents } from "#channel/surface.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
-
 import { createLogger, logError } from "#internal/logging.js";
+import type { InteractionOption } from "#protocol/session-events/families/interaction.js";
+import { buildTurnMessageContent } from "#public/channels/shared/attachments.js";
 import {
-  buildTeamsTurnMessage,
-  collectTeamsFileParts,
-  createTeamsFetchFile,
-  normalizeTeamsFilesPolicy,
-  type TeamsFilesConfig,
-  type TeamsFilesPolicy,
-} from "#public/channels/teams/attachments.js";
+  buildSessionAuth,
+  type StandardChannelEvents,
+  type StandardEventType,
+} from "#public/channels/shared/platform.js";
+import { parseJsonBodyOrNull, verifyOrUnauthorized } from "#public/channels/shared/webhook.js";
+import type { TeamsInstrumentationMetadata } from "#public/channels/teams/index.js";
+import * as P from "#public/channels/teams/protocol.js";
+import type {
+  TeamsActivity,
+  TeamsApiOptions,
+  TeamsApiResponse,
+  TeamsChannelAccount,
+  TeamsChannelCredentials,
+  TeamsFilesConfig,
+  TeamsInvokeActivity,
+  TeamsMention,
+  TeamsMessageActivity,
+  TeamsMessageBody,
+  TeamsOutboundActivity,
+  TeamsPostedActivity,
+} from "#public/channels/teams/protocol.js";
+import { verifyTeamsRequest } from "#public/channels/teams/verify.js";
 import {
-  callTeamsConnectorApi,
-  normalizeTeamsContinuationAddress,
-  normalizeTeamsPostInput,
-  replyToTeamsActivity,
-  sendTeamsActivity,
-  teamsContinuationToken,
-  triggerTeamsTypingIndicator,
-  updateTeamsActivity,
-  type TeamsApiOptions,
-  type TeamsApiResponse,
-  type TeamsChannelAccount,
-  type TeamsMention,
-  type TeamsMessageBody,
-  type TeamsOutboundActivity,
-  type TeamsPostedActivity,
-} from "#public/channels/teams/api.js";
-import {
-  answerTeamsAuthorizationReveal,
-  readTeamsAuthorizationReveal,
-  type TeamsAuthorizationReveal,
-} from "#public/channels/teams/authorization.js";
-import {
-  defaultEvents,
-  defaultOnMessage,
-  defaultTeamsAuth,
-  teamsMentionUser,
-} from "#public/channels/teams/defaults.js";
-import {
-  deriveTeamsAnswers,
-  isTeamsAnswerActivity,
-  isTeamsToolApprovalResponseActivity,
-  readTeamsInputReplyToActivityId,
-  readTeamsToolApprovalPrompt,
-  readTeamsInputPrompt,
-  renderInactiveInputRequestMessage,
-  teamsInvokeResponse,
-} from "#public/channels/teams/hitl.js";
-import {
-  formatTeamsContextBlock,
-  parseTeamsActivity,
-  teamsThreadRootActivityId,
-  type TeamsActivity,
-  type TeamsInboundContext,
-  type TeamsInvokeActivity,
-  type TeamsMessageActivity,
-} from "#public/channels/teams/inbound.js";
-import { verifyTeamsRequest, type VerifiedTeamsRequest } from "#public/channels/teams/verify.js";
+  defineChannel,
+  POST,
+  type Channel,
+  type ChannelContinuationOps,
+} from "#public/definitions/channel.js";
+import type { ChannelAudience } from "#shared/channel-audience.js";
+import type { ChannelContext } from "#shared/channel-context.js";
+import type {
+  ConversationSpace,
+  ConversationSpaceType,
+  ConversationSpaceVisibility,
+} from "#shared/conversation-context.js";
 import { readNonEmptyString } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
-import type { ChannelAudience } from "#shared/channel-audience.js";
-import { teamsConversationSpace } from "#public/channels/teams/space.js";
-import type { InteractionOption } from "#protocol/session-events/families/interaction.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
+
+export type { TeamsChannelCredentials } from "#public/channels/teams/protocol.js";
 
 const log = createLogger("teams.channel");
 
@@ -88,7 +63,6 @@ export interface TeamsContext {
 
 /** Message-scoped context handed to `teamsChannel({ onMessage })`. */
 export interface TeamsInboundMessageContext extends TeamsContext {
-  /** Returns whether this message belongs to a thread with an active eve session. */
   isSubscribed(): Promise<boolean>;
 }
 
@@ -104,134 +78,78 @@ export interface TeamsEventContext extends TeamsChannelContext, ChannelContinuat
 /** A posted question or approval card, kept until eve resolves its request. */
 export interface TeamsPendingPromptCard {
   readonly activityId: string;
-  /** A question's options, so its card can show the chosen label. */
   readonly options?: readonly Pick<InteractionOption, "id" | "label">[];
   readonly prompt: string;
 }
 
 /** JSON-serializable Teams channel state. */
 export interface TeamsChannelState {
-  /** Bot account captured from the inbound activity recipient. */
   bot: TeamsChannelAccount | null;
   channelId: string | null;
   conversationId: string | null;
-  /** Teams conversation type (`personal`, `groupChat`, `channel`, or platform value). */
   conversationType: string | null;
-  /** Activity id used for thread replies in channel/group contexts. */
   replyToActivityId: string | null;
   serviceUrl: string | null;
   teamId: string | null;
   tenantId: string | null;
-  /** User account that triggered the latest turn/session. */
   triggeringUser: TeamsChannelAccount | null;
-  /** @internal What the default sign-in flow posted for each open sign-in, by connection name. */
+  /** @internal */
   pendingAuthActivityIds?: Record<string, string>;
-  /** @internal Posted question and approval cards, by request id, until eve resolves them. */
+  /** @internal */
   pendingPromptCards?: Record<string, TeamsPendingPromptCard>;
-  /**
-   * Teams account behind each principal that sent a message or answer. The
-   * default handlers name who decided an approval and whom a sign-in is for.
-   */
   approvalResponderAccounts?: Record<string, TeamsChannelAccount>;
 }
 
-/** Teams channel credentials. */
-
-/**
- * Target accepted by `receive(teams, { target })` for proactive sessions.
- * `serviceUrl` and `conversationId` are required. Mutually exclusive:
- * `replyToActivityId` threads onto an existing activity, `initialMessage` posts
- * a new root that anchors non-personal threads.
- */
+/** Target accepted by `receive(teams, { target })` for proactive sessions. */
 export interface TeamsReceiveTarget {
-  /** Teams team/channel id, for channel conversations. */
   readonly channelId?: string;
   readonly conversationId: string;
-  /** Teams conversation type (`personal`, `groupChat`, `channel`, or platform value). */
   readonly conversationType?: string;
-  /** Root message posted before the session message. */
   readonly initialMessage?: string | TeamsMessageBody;
-  /** Existing activity id to thread replies onto. */
   readonly replyToActivityId?: string;
   readonly serviceUrl: string;
-  /** Teams team id, when targeting a team channel. */
   readonly teamId?: string;
-  /** Teams tenant id, when known. */
   readonly tenantId?: string;
 }
 
-/** Result of an inbound Teams message hook. Return `null` to acknowledge without dispatching. */
+/** Result of an inbound Teams message hook. Return `null` to ignore. */
 export type TeamsInboundResult = {
   readonly auth: SessionAuthContext | null;
   readonly context?: readonly string[];
-  /** Prior conversation added as user and assistant turns before this message. */
   readonly history?: readonly SessionHistoryMessage[];
-  /** Overrides the workflow run title without changing the message sent to the model. */
   readonly title?: string;
-  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
   readonly turnPolicy?: TurnPolicy;
 } | null;
-
-/** Sync or async {@link TeamsInboundResult}. */
 
 /** Result of a Teams HITL submission authorization hook. Return `null` to reject. */
 export type TeamsAnswerResult = { readonly auth: SessionAuthContext | null } | null;
 
-/** Result of a non-HITL Teams invoke hook. A `Response` returns verbatim, a plain object is JSON-encoded as the body, and `null`/`undefined` yields a 200 OK. */
+/** Result of a non-HITL Teams invoke hook. */
 export type TeamsInvokeResult = Record<string, unknown> | Response | null | undefined;
 
-/** Sync or async {@link TeamsInvokeResult}. */
-
-type TeamsEventHandler<T extends SessionEvent["type"]> = (
-  event: ChannelEventOf<T>,
-  ctx: ChannelEventContext<TeamsEventContext>,
-) => void | Promise<void>;
-
 /** Event handlers supported by `teamsChannel({ events })`. */
-export interface TeamsChannelEvents {
-  readonly "interaction.opened"?: TeamsEventHandler<"interaction.opened">;
-  readonly "interaction.settled"?: TeamsEventHandler<"interaction.settled">;
-  readonly "turn.started"?: TeamsEventHandler<"turn.started">;
-  readonly "call.requested"?: TeamsEventHandler<"call.requested">;
-  readonly "call.progress"?: TeamsEventHandler<"call.progress">;
-  readonly "call.settled"?: TeamsEventHandler<"call.settled">;
-  readonly "content.completed"?: TeamsEventHandler<"content.completed">;
-  readonly "content.delta"?: TeamsEventHandler<"content.delta">;
-  readonly "turn.settled"?: TeamsEventHandler<"turn.settled">;
-  readonly "session.ended"?: TeamsEventHandler<"session.ended">;
-  readonly "delivery.settled"?: TeamsEventHandler<"delivery.settled">;
-}
+export type TeamsChannelEvents = StandardChannelEvents<
+  TeamsEventContext,
+  Exclude<StandardEventType, "response.admitted">
+>;
 
 /** Configuration for {@link teamsChannel}. */
 export interface TeamsChannelConfig {
-  /** Adaptive Card schema version emitted for HITL input and connection-auth cards. Defaults to `"1.5"`. */
   readonly adaptiveCardVersion?: string;
-  /** Shared Connector API options (fetch override, login base URL). Credentials come from {@link credentials}. */
   readonly api?: Omit<TeamsApiOptions, "credentials">;
-  /** Bot Connector credentials (app id/password, tenant id, custom token provider, or a webhook verifier). Falls back to `MICROSOFT_APP_*`/`TEAMS_APP_*` env vars when omitted. */
   readonly credentials?: TeamsChannelCredentials;
-  /** Overrides merged over the built-in event handlers (typing, replies, HITL cards, auth cards, terminal errors). */
   readonly events?: TeamsChannelEvents;
-  /** Inbound attachment handling. File ingestion is off unless `enabled: true`. */
   readonly files?: TeamsFilesConfig;
-  /** Override the default webhook route path (`/eve/v1/teams`). */
   readonly route?: string;
-  /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
-
-  /** Inbound message hook. Defaults to user-scoped auth and mention-gated dispatch outside personal chats. */
   onMessage?(
     ctx: TeamsInboundMessageContext,
     message: TeamsMessageActivity,
   ): TeamsInboundResult | Promise<TeamsInboundResult>;
-
-  /** Authorizes HITL card submissions. Defaults to the submitting Teams user. */
   onAnswers?(
     ctx: TeamsContext,
     activity: TeamsInvokeActivity | TeamsMessageActivity,
   ): TeamsAnswerResult | Promise<TeamsAnswerResult>;
-
-  /** Handler for non-HITL Teams invoke activities. Return a body, a Response, or `null`/`undefined` for a 200 OK. */
   onInvoke?(
     ctx: TeamsContext,
     activity: TeamsInvokeActivity,
@@ -247,18 +165,14 @@ export interface TeamsHandle {
   readonly serviceUrl: string;
   readonly teamId: string | undefined;
   readonly tenantId: string | undefined;
-
-  /** Raw Bot Connector API escape hatch. */
   request(
     path: string,
     body: TeamsOutboundActivity | JsonObject,
     options?: TeamsRequestOptions,
   ): Promise<TeamsApiResponse>;
-  /** Sends a Bot Framework activity to the current conversation. */
   sendActivity(
     activity: TeamsMessageBody | TeamsOutboundActivity | string,
   ): Promise<TeamsPostedActivity>;
-  /** Sends a Bot Framework reply to the current thread anchor. Throws if no anchor is set (e.g. personal chats); use {@link sendActivity} there. */
   replyToActivity(
     activity: TeamsMessageBody | TeamsOutboundActivity | string,
   ): Promise<TeamsPostedActivity>;
@@ -266,23 +180,19 @@ export interface TeamsHandle {
     activityId: string,
     activity: TeamsMessageBody | TeamsOutboundActivity | string,
   ): Promise<TeamsPostedActivity>;
-  /** Triggers Teams' typing indicator. The thread helper ignores failures. */
   startTyping(): Promise<void>;
 }
 
 /** Conversation-scoped Teams operations. */
 export interface TeamsThread {
-  /** Builds a Teams mention entity and matching text for one user. */
   mentionUser(user: { readonly id: string; readonly name?: string }): TeamsMention;
   post(message: string | TeamsMessageBody): Promise<TeamsPostedActivity>;
-  /** Starts Teams' typing indicator. Ignores failures. */
   startTyping(): Promise<void>;
   update(activityId: string, message: string | TeamsMessageBody): Promise<TeamsPostedActivity>;
 }
 
 /** Options for {@link TeamsHandle.request}. */
 export interface TeamsRequestOptions {
-  /** HTTP verb for the raw Connector call. Defaults to `POST`. */
   readonly method?: "DELETE" | "GET" | "POST" | "PUT";
 }
 
@@ -293,13 +203,156 @@ export interface TeamsChannel extends Channel<
   TeamsInstrumentationMetadata
 > {}
 
+/** Default auth projection for Teams message actors. */
+export function defaultTeamsAuth(
+  m: TeamsMessageActivity | TeamsInvokeActivity,
+): SessionAuthContext {
+  return {
+    ...buildSessionAuth({
+      attributes: {
+        activity_id: m.id,
+        conversation_id: m.conversation.id,
+        scope: m.scope,
+        user_id: m.from.id,
+        user_name: m.from.name,
+        aad_object_id: m.from.aadObjectId,
+        tenant_id: m.tenantId,
+        team_id: m.teamId,
+        channel_id: m.teamsChannelId,
+      },
+      authenticator: "teams-activity",
+      issuer: m.tenantId ? `teams:${m.tenantId}` : "teams",
+      principalId: m.tenantId ? `teams:${m.tenantId}:${m.from.id}` : `teams:${m.from.id}`,
+      principalType: m.from.role === "bot" ? "service" : "user",
+    }),
+    subject: m.from.aadObjectId,
+  };
+}
+
+export function teamsMentionUser(user: {
+  readonly id: string;
+  readonly name?: string;
+}): TeamsMention {
+  const label = (user.name ?? user.id)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+  return {
+    mentioned: { id: user.id, name: user.name },
+    text: `<at>${label}</at>`,
+    type: "mention",
+  };
+}
+
+export function teamsConversationSpace(
+  s: Pick<TeamsChannelState, "channelId" | "conversationId" | "conversationType" | "tenantId">,
+): ConversationSpace | undefined {
+  if (!s.tenantId) return undefined;
+  const ws = `teams:${s.tenantId}`;
+  const mk = (
+    id: string,
+    type: ConversationSpaceType,
+    visibility?: ConversationSpaceVisibility,
+  ): ConversationSpace => ({
+    id: `${ws}:${id}`,
+    type,
+    ...(visibility && { visibility }),
+    workspaceId: ws,
+  });
+  if (s.conversationType === "channel") return s.channelId ? mk(s.channelId, "shared") : undefined;
+  if (!s.conversationId) return undefined;
+  if (s.conversationType === "personal") return mk(s.conversationId, "direct", "private");
+  return s.conversationType === "groupChat" ? mk(s.conversationId, "shared", "private") : undefined;
+}
+
+const defaultEvents: TeamsChannelEvents = surfaceEvents<TeamsEventContext>({
+  typing: (ch) => ch.thread.startTyping(),
+  async post(ch, text) {
+    for (const chunk of P.splitTeamsMessageText(text)) await ch.thread.post(chunk);
+  },
+  restart: "Teams conversation",
+  requests: {
+    async show(ch, request: Interaction) {
+      const posted = await ch.thread.post(
+        P.renderInteractionMessage(request, {
+          adaptiveCardVersion: ch.adaptiveCardVersion,
+          replyToActivityId: ch.teams.replyToActivityId,
+        }),
+      );
+      if (!posted.id) return;
+      const card = { activityId: posted.id, prompt: request.request.prompt };
+      ch.state.pendingPromptCards = {
+        ...ch.state.pendingPromptCards,
+        [request.interactionId]:
+          request.request.kind === "question"
+            ? {
+                ...card,
+                options: (request.request.options ?? []).map(({ id, label }) => ({ id, label })),
+              }
+            : card,
+      };
+    },
+    async settle(ch, s: RequestSettlement) {
+      const { [s.interactionId]: card, ...rest } = ch.state.pendingPromptCards ?? {};
+      if (!card) return;
+      const decided = s.outcome === "accepted" || s.outcome === "declined";
+      const account =
+        decided && s.responder ? ch.state.approvalResponderAccounts?.[s.responder.id] : undefined;
+      const actor = account?.name ?? account?.id;
+      let label = resolvedPromptAnswer(s, card.options);
+      let by: string | undefined;
+      if (s.kind === "approval" && actor !== undefined) label = `${label} by ${actor}`;
+      else by = actor;
+      await ch.thread.update(
+        card.activityId,
+        P.renderAnsweredInteractionMessage({ by, includeText: false, label, prompt: card.prompt }),
+      );
+      ch.state.pendingPromptCards = rest;
+    },
+  },
+  signIns(ch): SignInSurface {
+    const opts = (signIn: SignIn) => {
+      const responder = signIn.principalId
+        ? ch.state.approvalResponderAccounts?.[signIn.principalId]
+        : undefined;
+      const user = responder ?? (signIn.responseId === undefined ? ch.state.triggeringUser : null);
+      return {
+        adaptiveCardVersion: ch.adaptiveCardVersion,
+        replyToActivityId: ch.teams.replyToActivityId,
+        requester: user ? (user.name ?? user.id) : undefined,
+      };
+    };
+    return {
+      private: ch.state.conversationType === "personal",
+      postChallenge: async (s) =>
+        (await ch.thread.post(P.renderTeamsAuthorizationPrompt(s, opts(s)))).id,
+      post: async (text) => (await ch.thread.post({ text })).id,
+      postStatus: async (s) =>
+        (await ch.thread.post(P.renderTeamsAuthorizationStatus(s, opts(s)))).id,
+      edit: async (id, text) => {
+        await ch.thread.update(id, P.renderAnsweredInteractionMessage({ prompt: text }));
+      },
+      typing: () => ch.thread.startTyping(),
+      posted: postedIn(ch.state, "pendingAuthActivityIds"),
+    };
+  },
+});
+
 /** Teams channel factory for Bot Framework Activities and proactive messages. */
 export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
-  const filesPolicy = normalizeTeamsFilesPolicy(config.files);
-  const onMessage = config.onMessage ?? defaultOnMessage;
+  const filesPolicy = P.normalizeTeamsFilesPolicy(config.files);
+  const onMessage =
+    config.onMessage ??
+    (async (ctx, m) => {
+      if (m.from.role === "bot" || m.from.id === m.recipient.id) return null;
+      if (m.scope !== "personal" && !m.isBotMentioned) return null;
+      await ctx.thread.startTyping();
+      return { auth: defaultTeamsAuth(m) };
+    });
   const onAnswers =
-    config.onAnswers ?? (config.onMessage === undefined ? defaultOnAnswers : rejectInput);
-  const mergedEvents: TeamsChannelEvents = { ...defaultEvents, ...config.events };
+    config.onAnswers ??
+    (config.onMessage === undefined ? (_ctx, a) => ({ auth: defaultTeamsAuth(a) }) : () => null);
+  const ok = () => new Response("ok", { status: 200 });
 
   return defineChannel<
     TeamsChannelState,
@@ -310,259 +363,264 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
     turnPolicy: config.turnPolicy,
     uploadPolicy: config.files?.uploadPolicy,
     state: initialTeamsState(),
-    fetchFile: createTeamsFetchFile(filesPolicy, {
+    fetchFile: P.createTeamsFetchFile(filesPolicy, {
       ...config.api,
       credentials: config.credentials,
     }),
-    metadata: (state) => ({
-      channelId: state.channelId,
-      conversationType: state.conversationType,
-      teamId: state.teamId,
+    metadata: (s) => ({
+      channelId: s.channelId,
+      conversationType: s.conversationType,
+      teamId: s.teamId,
     }),
-    audience: ({ state }) => teamsAudience(state.conversationType),
+    audience: ({ state }): ChannelAudience =>
+      state.conversationType === "personal" || state.conversationType === "groupChat"
+        ? "private"
+        : "unknown",
     space: ({ state }) => teamsConversationSpace(state),
+    context: (state, session) => ({
+      ...buildTeamsBinding(config, state, session),
+      adaptiveCardVersion: config.adaptiveCardVersion ?? "1.5",
+      state,
+    }),
 
-    context(state, session) {
-      return rebuildTeamsContext(state, session, config);
-    },
-
-    deliver(
-      payload,
-      channel: TeamsChannelContext & { readonly session: ChannelContext["session"] },
-    ) {
-      const state = payload.state;
-      const cards = state?.pendingPromptCards;
-      if (cards !== undefined) {
-        channel.state.pendingPromptCards = {
-          ...cards,
-          ...channel.state.pendingPromptCards,
-        };
-      }
-      const caller = payload.auth !== undefined ? payload.auth : channel.session.auth.current;
-      const sender = payload.message === undefined ? undefined : state?.triggeringUser;
+    deliver(payload, ch) {
+      const s = payload.state;
+      if (s?.pendingPromptCards)
+        ch.state.pendingPromptCards = { ...s.pendingPromptCards, ...ch.state.pendingPromptCards };
+      const caller = payload.auth !== undefined ? payload.auth : ch.session.auth.current;
+      const sender = payload.message === undefined ? undefined : s?.triggeringUser;
       const responders =
-        caller !== null && sender !== undefined && sender !== null
-          ? { ...state?.approvalResponderAccounts, [caller.principalId]: sender }
-          : state?.approvalResponderAccounts;
-      if (responders !== undefined) {
-        channel.state.approvalResponderAccounts = {
-          ...channel.state.approvalResponderAccounts,
+        caller && sender
+          ? { ...s?.approvalResponderAccounts, [caller.principalId]: sender }
+          : s?.approvalResponderAccounts;
+      if (responders)
+        ch.state.approvalResponderAccounts = {
+          ...ch.state.approvalResponderAccounts,
           ...responders,
         };
-      }
     },
 
     routes: [
       POST<TeamsChannelState>(
         config.route ?? "/eve/v1/teams",
         async (req, { from, resolveSession, waitUntil }) => {
-          const verified = await verifyInbound(req, config.credentials);
-          if (verified === null) return new Response("unauthorized", { status: 401 });
-
+          const verified = await verifyOrUnauthorized(
+            () =>
+              verifyTeamsRequest(req, {
+                appId: config.credentials?.webhookVerifier ? undefined : config.credentials?.appId,
+                webhookVerifier: config.credentials?.webhookVerifier,
+              }),
+            (error) => log.warn("teams inbound verification failed", { error }),
+          );
+          if (verified instanceof Response) return verified;
+          const parsed = parseJsonBodyOrNull(verified.body);
           let raw: JsonObject;
           try {
-            raw = parseJsonObject(JSON.parse(verified.body) as unknown);
+            if (parsed === null) throw new Error("invalid JSON");
+            raw = parseJsonObject(parsed);
           } catch (error) {
             log.warn("inbound Teams body is not valid JSON", { error });
-            return teamsOk();
+            return ok();
           }
-
           if (verified.serviceUrl !== undefined && raw.serviceUrl !== verified.serviceUrl) {
             log.warn("Teams activity service URL does not match the verified token.");
             return new Response("unauthorized", { status: 401 });
           }
-          const activity = parseTeamsActivity(raw);
-          if (activity === null) return teamsOk();
+          const activity = P.parseTeamsActivity(raw);
+          if (!activity) return ok();
+
+          const dispatchAnswers = async (
+            act: TeamsInvokeActivity | TeamsMessageActivity,
+          ): Promise<PromptResponse | undefined> => {
+            const answers = P.deriveTeamsAnswers(act as TeamsActivity);
+            if (!answers.length) return undefined;
+            const state = stateFromActivity(act);
+            const ctx = buildTeamsBinding(config, state);
+            let res: TeamsAnswerResult;
+            try {
+              res = await onAnswers(ctx, act);
+            } catch (error) {
+              log.error("Teams input response authorization failed", { error });
+              return undefined;
+            }
+            if (res === null) return undefined;
+            return respondOrRetireInactivePrompt(
+              () =>
+                from(cardToken(act, state, P.readTeamsInputReplyToActivityId(act))).respond(
+                  answers,
+                  { auth: res.auth, state: answerStatePatch(act, res.auth) },
+                ),
+              {
+                async retirePrompt(label) {
+                  if (act.replyToId)
+                    await ctx.thread.update(
+                      act.replyToId,
+                      P.renderSettledCard(P.readTeamsInputPrompt(act), { text: label }),
+                    );
+                },
+              },
+              log,
+            );
+          };
 
           if (activity.type === "message") {
             waitUntil(
-              isTeamsAnswerActivity(activity)
-                ? dispatchAnswers({ activity, config, from, onAnswers }).then((answer) =>
-                    answer?.outcome === "inactive" ? answer.retirement : undefined,
+              P.deriveTeamsAnswers(activity).length > 0
+                ? dispatchAnswers(activity).then((a) =>
+                    a?.outcome === "inactive" ? a.retirement : undefined,
                   )
-                : dispatchMessage({
-                    activity,
-                    config,
-                    filesPolicy,
-                    onMessage,
-                    from,
-                    resolveSession,
-                  }),
+                : (async () => {
+                    const state = stateFromActivity(activity);
+                    const token = stateToken(state);
+                    const ctx: TeamsInboundMessageContext = {
+                      ...buildTeamsBinding(config, state),
+                      isSubscribed: async () => (await resolveSession(token)) !== undefined,
+                    };
+                    let res: TeamsInboundResult;
+                    try {
+                      res = await onMessage(ctx, activity);
+                    } catch (error) {
+                      log.error("Teams message handler failed", { error });
+                      return;
+                    }
+                    if (!res) return;
+                    try {
+                      await from(token).send(
+                        buildTurnMessageContent(
+                          activity.text,
+                          P.collectTeamsFileParts(activity.attachments, filesPolicy),
+                        ),
+                        {
+                          auth: res.auth,
+                          context: [
+                            P.formatTeamsContextBlock({
+                              activityId: activity.id,
+                              botId: activity.recipient.id,
+                              channelId: activity.teamsChannelId,
+                              conversationId: activity.conversation.id,
+                              conversationType: activity.conversationType,
+                              isMentioned: activity.isBotMentioned,
+                              scope: activity.scope,
+                              teamId: activity.teamId,
+                              tenantId: activity.tenantId,
+                              userId: activity.from.id,
+                              userName: activity.from.name,
+                            }),
+                            ...(res.context ?? []),
+                          ],
+                          history: res.history,
+                          state,
+                          title: res.title,
+                          ...(res.turnPolicy !== undefined && { turnPolicy: res.turnPolicy }),
+                        },
+                      );
+                    } catch (error) {
+                      log.error("Teams message delivery failed", { error });
+                    }
+                  })(),
             );
-            return teamsOk();
+            return ok();
           }
 
           if (activity.type === "invoke") {
-            return handleInvoke({
+            const reveal = P.readTeamsAuthorizationReveal(activity);
+            if (reveal !== null) {
+              const state = stateFromActivity(activity);
+              let auth: SessionAuthContext | null = null;
+              try {
+                auth = (await onAnswers(buildTeamsBinding(config, state), activity))?.auth ?? null;
+              } catch (error) {
+                log.error("Teams sign-in press authorization failed", { error });
+              }
+              const token = cardToken(activity, state, reveal.replyToActivityId ?? null);
+              return Response.json(
+                await P.answerTeamsAuthorizationReveal({
+                  adaptiveCardVersion: config.adaptiveCardVersion ?? "1.5",
+                  auth,
+                  presser: activity.from,
+                  resolveSession: () => resolveSession(token),
+                  reveal,
+                }),
+              );
+            }
+            if (P.deriveTeamsAnswers(activity).length > 0) {
+              const answer = await dispatchAnswers(activity);
+              if (answer?.outcome !== "inactive") return Response.json(P.teamsInvokeResponse());
+              waitUntil(answer.retirement);
+              return Response.json(P.teamsInvokeResponse({ message: INACTIVE_REQUEST_NOTICE }));
+            }
+            if (!config.onInvoke) return ok();
+            const result = await config.onInvoke(
+              buildTeamsBinding(config, stateFromActivity(activity)),
               activity,
-              config,
-              onAnswers,
-              resolveSession,
-              waitUntil,
-              from,
-            });
+            );
+            if (result instanceof Response) return result;
+            return result && typeof result === "object" ? Response.json(result) : ok();
           }
-
-          return teamsOk();
+          return ok();
         },
       ),
     ],
 
     async receive({ message, target, ...send }, { from }) {
-      const receiveTarget = target as Partial<TeamsReceiveTarget>;
-      const serviceUrl = readNonEmptyString(receiveTarget.serviceUrl);
-      const conversationId = readNonEmptyString(receiveTarget.conversationId);
+      const t = target as Partial<TeamsReceiveTarget>;
+      const serviceUrl = readNonEmptyString(t.serviceUrl);
+      const conversationId = readNonEmptyString(t.conversationId);
       if (!serviceUrl || !conversationId) {
         throw new Error(
           "teamsChannel().receive requires target.serviceUrl and target.conversationId.",
         );
       }
-
-      const conversationType = readNonEmptyString(receiveTarget.conversationType) ?? null;
-      let replyToActivityId = readNonEmptyString(receiveTarget.replyToActivityId) ?? null;
-      const initialMessage = receiveTarget.initialMessage;
-      if (initialMessage !== undefined && replyToActivityId !== null) {
+      const conversationType = readNonEmptyString(t.conversationType) ?? null;
+      let replyToActivityId = readNonEmptyString(t.replyToActivityId) ?? null;
+      if (t.initialMessage !== undefined && replyToActivityId !== null) {
         throw new Error(
           "teamsChannel().receive: `replyToActivityId` and `initialMessage` are mutually exclusive.",
         );
       }
-
       const state: TeamsChannelState = {
         ...initialTeamsState(),
-        channelId: readNonEmptyString(receiveTarget.channelId) ?? null,
+        channelId: readNonEmptyString(t.channelId) ?? null,
         conversationId,
         conversationType,
         replyToActivityId,
         serviceUrl,
-        teamId: readNonEmptyString(receiveTarget.teamId) ?? null,
-        tenantId: readNonEmptyString(receiveTarget.tenantId) ?? null,
+        teamId: readNonEmptyString(t.teamId) ?? null,
+        tenantId: readNonEmptyString(t.tenantId) ?? null,
       };
-
-      if (initialMessage !== undefined) {
-        const ctx = buildTeamsBinding({ config, state });
-        const posted = await ctx.thread.post(initialMessage);
+      if (t.initialMessage !== undefined) {
+        const posted = await buildTeamsBinding(config, state).thread.post(t.initialMessage);
         if (conversationType !== "personal" && posted.id) {
           replyToActivityId = posted.id;
           state.replyToActivityId = posted.id;
         }
       }
-
       return from(
-        teamsContinuationToken({
-          conversationId,
-          replyToActivityId,
-          tenantId: state.tenantId,
-        }),
+        P.teamsContinuationToken({ conversationId, replyToActivityId, tenantId: state.tenantId }),
       ).send(message, { ...send, state });
     },
 
-    events: mergedEvents,
+    events: { ...defaultEvents, ...config.events },
   });
 }
 
-function teamsAudience(conversationType: string | null): ChannelAudience {
-  if (conversationType === "personal" || conversationType === "groupChat") return "private";
-  return "unknown";
-}
-
-function rebuildTeamsContext(
-  state: TeamsChannelState,
-  session: ChannelContext,
+function buildTeamsBinding(
   config: TeamsChannelConfig,
-): TeamsChannelContext {
-  const binding = buildTeamsBinding({ config, session, state });
-  return {
-    ...binding,
-    adaptiveCardVersion: config.adaptiveCardVersion ?? "1.5",
-    state,
-  };
-}
-
-function buildTeamsBinding(input: {
-  readonly config: TeamsChannelConfig;
-  readonly session?: ChannelContext;
-  readonly state: TeamsChannelState;
-}): TeamsContext {
-  const teams = buildTeamsHandle(input);
-  return {
-    teams,
-    thread: {
-      mentionUser: teamsMentionUser,
-      post(message) {
-        return teams.sendActivity(message);
-      },
-      async startTyping() {
-        try {
-          await teams.startTyping();
-        } catch (error) {
-          logError(log, "Teams typing indicator failed — swallowed", error);
-        }
-      },
-      update(activityId, message) {
-        return teams.updateActivity(activityId, message);
-      },
-    },
-  };
-}
-
-function buildTeamsHandle(input: {
-  readonly config: TeamsChannelConfig;
-  readonly session?: ChannelContext;
-  readonly state: TeamsChannelState;
-}): TeamsHandle {
-  const state = input.state;
-  const api = input.config.api;
-  const credentials = input.config.credentials;
-
-  function requireAddress(): { readonly conversationId: string; readonly serviceUrl: string } {
-    const conversationId = state.conversationId ?? "";
-    const serviceUrl = state.serviceUrl ?? "";
-    if (!conversationId || !serviceUrl) {
+  state: TeamsChannelState,
+  session?: ChannelContext,
+): TeamsContext {
+  const conn = () => {
+    if (!state.conversationId || !state.serviceUrl) {
       throw new Error("teamsChannel: missing serviceUrl or conversationId for outbound message.");
     }
-    return { conversationId, serviceUrl };
-  }
-
-  function anchor(posted: TeamsPostedActivity): void {
-    if (!posted.id || state.replyToActivityId || state.conversationType === "personal") return;
-    state.replyToActivityId = posted.id;
-    const conversationId = state.conversationId;
-    if (conversationId) {
-      input.session?.continuation?.alias(
-        teamsContinuationToken({
-          conversationId,
-          replyToActivityId: posted.id,
-          tenantId: state.tenantId,
-        }),
-      );
-    }
-  }
-
-  async function send(activity: TeamsMessageBody | TeamsOutboundActivity | string) {
-    const address = requireAddress();
-    const body = buildOutboundActivity(state, activity);
-    const posted =
-      state.replyToActivityId !== null
-        ? await replyToTeamsActivity({
-            ...api,
-            body,
-            credentials,
-            activityId: state.replyToActivityId,
-            conversationId: address.conversationId,
-            serviceUrl: address.serviceUrl,
-          })
-        : await sendTeamsActivity({
-            ...api,
-            body,
-            credentials,
-            conversationId: address.conversationId,
-            serviceUrl: address.serviceUrl,
-          });
-    anchor(posted);
-    return posted;
-  }
-
-  return {
+    return {
+      ...config.api,
+      credentials: config.credentials,
+      conversationId: state.conversationId,
+      serviceUrl: state.serviceUrl,
+    };
+  };
+  const teams: TeamsHandle = {
     channelId: state.channelId ?? undefined,
     conversationId: state.conversationId ?? "",
     conversationType: state.conversationType ?? undefined,
@@ -570,374 +628,178 @@ function buildTeamsHandle(input: {
     serviceUrl: state.serviceUrl ?? "",
     teamId: state.teamId ?? undefined,
     tenantId: state.tenantId ?? undefined,
-    request(path, body, options) {
-      const address = requireAddress();
-      return callTeamsConnectorApi({
-        ...api,
-        body,
-        credentials,
-        method: options?.method,
-        path,
-        serviceUrl: address.serviceUrl,
-      });
+    request: (path, body, options) =>
+      P.callTeamsConnectorApi({ ...conn(), body, method: options?.method, path }),
+    async sendActivity(activity) {
+      const base = conn();
+      const body = buildOutboundActivity(state, activity);
+      const posted =
+        state.replyToActivityId !== null
+          ? await P.replyToTeamsActivity({ ...base, body, activityId: state.replyToActivityId })
+          : await P.sendTeamsActivity({ ...base, body });
+      if (posted.id && !state.replyToActivityId && state.conversationType !== "personal") {
+        state.replyToActivityId = posted.id;
+        if (state.conversationId) {
+          session?.continuation?.alias(
+            P.teamsContinuationToken({
+              conversationId: state.conversationId,
+              replyToActivityId: posted.id,
+              tenantId: state.tenantId,
+            }),
+          );
+        }
+      }
+      return posted;
     },
-    sendActivity: send,
     replyToActivity(activity) {
-      const address = requireAddress();
-      const activityId = state.replyToActivityId ?? "";
-      if (!activityId) throw new Error("teamsChannel: missing reply activity id.");
-      return replyToTeamsActivity({
-        ...api,
+      if (!state.replyToActivityId) throw new Error("teamsChannel: missing reply activity id.");
+      return P.replyToTeamsActivity({
+        ...conn(),
         body: buildOutboundActivity(state, activity),
-        credentials,
-        activityId,
-        conversationId: address.conversationId,
-        serviceUrl: address.serviceUrl,
+        activityId: state.replyToActivityId,
       });
     },
     updateActivity(activityId, activity) {
-      const address = requireAddress();
-      return updateTeamsActivity({
-        ...api,
-        body: buildUpdateActivity(state, activity),
-        credentials,
+      const base = conn();
+      return P.updateTeamsActivity({
+        ...base,
         activityId,
-        conversationId: normalizeTeamsContinuationAddress({
-          conversationId: address.conversationId,
-        }).conversationId,
-        serviceUrl: address.serviceUrl,
+        body: buildUpdateActivity(activity),
+        conversationId: P.normalizeTeamsContinuationAddress({ conversationId: base.conversationId })
+          .conversationId,
       });
     },
-    async startTyping() {
-      const address = requireAddress();
-      await triggerTeamsTypingIndicator({
-        ...api,
-        credentials,
-        conversationId: address.conversationId,
-        serviceUrl: address.serviceUrl,
-      });
-    },
+    startTyping: () => P.triggerTeamsTypingIndicator(conn()),
   };
-}
-
-async function verifyInbound(
-  req: Request,
-  credentials: TeamsChannelCredentials | undefined,
-): Promise<VerifiedTeamsRequest | null> {
-  try {
-    return await verifyTeamsRequest(req, {
-      appId: credentials?.webhookVerifier ? undefined : credentials?.appId,
-      webhookVerifier: credentials?.webhookVerifier,
-    });
-  } catch (error) {
-    log.warn("teams inbound verification failed", { error });
-    return null;
-  }
-}
-
-async function dispatchMessage(input: {
-  readonly activity: TeamsMessageActivity;
-  readonly from: ChannelFrom<TeamsChannelState>;
-  readonly resolveSession: ChannelResolveSession;
-  readonly config: TeamsChannelConfig;
-  readonly filesPolicy: TeamsFilesPolicy;
-  readonly onMessage: NonNullable<TeamsChannelConfig["onMessage"]>;
-}): Promise<void> {
-  const state = stateFromActivity(input.activity);
-  const binding = buildTeamsBinding({ config: input.config, state });
-  const continuationToken = stateToken(state);
-  const ctx: TeamsInboundMessageContext = {
-    ...binding,
-    isSubscribed: async () => (await input.resolveSession(continuationToken)) !== undefined,
-  };
-
-  let result: TeamsInboundResult;
-  try {
-    result = await input.onMessage(ctx, input.activity);
-  } catch (error) {
-    log.error("Teams message handler failed", { error });
-    return;
-  }
-  if (result === null || result === undefined) return;
-
-  const fileParts = collectTeamsFileParts(input.activity.attachments, input.filesPolicy);
-  const turnMessage = buildTeamsTurnMessage(input.activity.text, fileParts);
-  const inboundContext: TeamsInboundContext = {
-    activityId: input.activity.id,
-    botId: input.activity.recipient.id,
-    channelId: input.activity.teamsChannelId,
-    conversationId: input.activity.conversation.id,
-    conversationType: input.activity.conversationType,
-    isMentioned: input.activity.isBotMentioned,
-    scope: input.activity.scope,
-    teamId: input.activity.teamId,
-    tenantId: input.activity.tenantId,
-    userId: input.activity.from.id,
-    userName: input.activity.from.name,
-  };
-  const channelContext = result.context ?? [];
-
-  try {
-    await input.from(continuationToken).send(turnMessage, {
-      auth: result.auth,
-      context: [formatTeamsContextBlock(inboundContext), ...channelContext],
-      history: result.history,
-      state,
-      title: result.title,
-      ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
-    });
-  } catch (error) {
-    log.error("Teams message delivery failed", { error });
-  }
-}
-
-async function handleInvoke(input: {
-  readonly activity: TeamsInvokeActivity;
-  readonly from: ChannelFrom<TeamsChannelState>;
-  readonly config: TeamsChannelConfig;
-  readonly onAnswers: NonNullable<TeamsChannelConfig["onAnswers"]>;
-  readonly resolveSession: ChannelResolveSession;
-  readonly waitUntil: (task: Promise<unknown>) => void;
-}): Promise<Response> {
-  const reveal = readTeamsAuthorizationReveal(input.activity);
-  if (reveal !== null) return Response.json(await revealAuthorization({ ...input, reveal }));
-  if (isTeamsAnswerActivity(input.activity)) {
-    const answer = await dispatchAnswers({
-      activity: input.activity,
-      config: input.config,
-      onAnswers: input.onAnswers,
-      from: input.from,
-    });
-    if (answer?.outcome !== "inactive") return Response.json(teamsInvokeResponse());
-    input.waitUntil(answer.retirement);
-    return Response.json(teamsInvokeResponse({ message: INACTIVE_REQUEST_NOTICE }));
-  }
-
-  if (input.config.onInvoke === undefined) return teamsOk();
-  const ctx = buildTeamsBinding({ config: input.config, state: stateFromActivity(input.activity) });
-  const result = await input.config.onInvoke(ctx, input.activity);
-  if (result instanceof Response) return result;
-  if (result && typeof result === "object") return Response.json(result);
-  return teamsOk();
-}
-
-async function revealAuthorization(input: {
-  readonly activity: TeamsInvokeActivity;
-  readonly config: TeamsChannelConfig;
-  readonly onAnswers: NonNullable<TeamsChannelConfig["onAnswers"]>;
-  readonly resolveSession: ChannelResolveSession;
-  readonly reveal: TeamsAuthorizationReveal;
-}): Promise<JsonObject> {
-  const state = stateFromActivity(input.activity);
-  const ctx = buildTeamsBinding({ config: input.config, state });
-  let auth: SessionAuthContext | null = null;
-  try {
-    auth = (await input.onAnswers(ctx, input.activity))?.auth ?? null;
-  } catch (error) {
-    log.error("Teams sign-in press authorization failed", { error });
-  }
-  const token = cardContinuationToken(
-    input.activity,
-    state,
-    input.reveal.replyToActivityId ?? null,
-  );
-  return await answerTeamsAuthorizationReveal({
-    adaptiveCardVersion: input.config.adaptiveCardVersion ?? "1.5",
-    auth,
-    presser: input.activity.from,
-    resolveSession: () => input.resolveSession(token),
-    reveal: input.reveal,
-  });
-}
-
-async function dispatchAnswers(input: {
-  readonly activity: TeamsInvokeActivity | TeamsMessageActivity;
-  readonly from: ChannelFrom<TeamsChannelState>;
-  readonly config: TeamsChannelConfig;
-  readonly onAnswers: NonNullable<TeamsChannelConfig["onAnswers"]>;
-}): Promise<PromptResponse | undefined> {
-  const answers = deriveTeamsAnswers(input.activity as TeamsActivity);
-  if (answers.length === 0) return undefined;
-  const state = stateFromActivity(input.activity);
-  const ctx = buildTeamsBinding({ config: input.config, state });
-  let result: TeamsAnswerResult;
-  try {
-    result = await input.onAnswers(ctx, input.activity);
-  } catch (error) {
-    log.error("Teams input response authorization failed", { error });
-    return undefined;
-  }
-  if (result === null) return undefined;
-  const auth = result.auth;
-  const activity = input.activity;
-  return respondOrRetireInactivePrompt(
-    () =>
-      input
-        .from(cardContinuationToken(activity, state, readTeamsInputReplyToActivityId(activity)))
-        .respond(answers, {
-          auth,
-          state: answerStatePatch(activity, auth),
-        }),
-    {
-      async retirePrompt(label) {
-        if (activity.replyToId === undefined) return;
-        await ctx.thread.update(
-          activity.replyToId,
-          renderInactiveInputRequestMessage(readTeamsInputPrompt(activity), label),
-        );
+  return {
+    teams,
+    thread: {
+      mentionUser: teamsMentionUser,
+      post: (m) => teams.sendActivity(m),
+      startTyping: async () => {
+        try {
+          await teams.startTyping();
+        } catch (error) {
+          logError(log, "Teams typing indicator failed — swallowed", error);
+        }
       },
+      update: (id, m) => teams.updateActivity(id, m),
     },
-    log,
-  );
+  };
 }
 
-function stateFromActivity(
-  activity: TeamsMessageActivity | TeamsInvokeActivity,
-): TeamsChannelState {
-  const address = normalizeTeamsContinuationAddress({
-    conversationId: activity.conversation.id,
-    replyToActivityId: teamsThreadRootActivityId(activity),
+function stateFromActivity(a: TeamsMessageActivity | TeamsInvokeActivity): TeamsChannelState {
+  const { replyToActivityId } = P.normalizeTeamsContinuationAddress({
+    conversationId: a.conversation.id,
+    replyToActivityId: P.teamsThreadRootActivityId(a),
   });
   return {
-    bot: activity.recipient,
-    channelId: activity.teamsChannelId ?? null,
-    conversationId: activity.conversation.id,
-    conversationType: activity.conversationType ?? activity.scope,
+    bot: a.recipient,
+    channelId: a.teamsChannelId ?? null,
+    conversationId: a.conversation.id,
+    conversationType: a.conversationType ?? a.scope,
     pendingAuthActivityIds: {},
-    replyToActivityId: address.replyToActivityId,
-    serviceUrl: activity.serviceUrl,
-    teamId: activity.teamId ?? null,
-    tenantId: activity.tenantId ?? null,
-    triggeringUser: activity.from,
+    replyToActivityId,
+    serviceUrl: a.serviceUrl,
+    teamId: a.teamId ?? null,
+    tenantId: a.tenantId ?? null,
+    triggeringUser: a.from,
   };
 }
 
-function cardContinuationToken(
-  activity: TeamsMessageActivity | TeamsInvokeActivity,
-  state: TeamsChannelState,
+const cardToken = (
+  a: TeamsMessageActivity | TeamsInvokeActivity,
+  s: TeamsChannelState,
   replyToActivityId: string | null,
-): string {
-  if (replyToActivityId === null) return stateToken(state);
-  return teamsContinuationToken({
-    conversationId: activity.conversation.id,
-    replyToActivityId,
-    tenantId: activity.tenantId,
-  });
-}
+) =>
+  replyToActivityId === null
+    ? stateToken(s)
+    : P.teamsContinuationToken({
+        conversationId: a.conversation.id,
+        replyToActivityId,
+        tenantId: a.tenantId,
+      });
 
 function answerStatePatch(
-  activity: TeamsInvokeActivity | TeamsMessageActivity,
+  a: TeamsInvokeActivity | TeamsMessageActivity,
   auth: SessionAuthContext | null,
 ): Partial<TeamsChannelState> | undefined {
   if (auth?.principalId === undefined) return undefined;
-  if (!isTeamsToolApprovalResponseActivity(activity)) {
-    return { approvalResponderAccounts: { [auth.principalId]: activity.from } };
-  }
-  const requestId = deriveTeamsAnswers(activity)[0]?.interactionId;
-  const activityId = activity.replyToId;
-  if (requestId === undefined || activityId === undefined) {
-    return { approvalResponderAccounts: { [auth.principalId]: activity.from } };
-  }
-  return {
-    approvalResponderAccounts: { [auth.principalId]: activity.from },
-    pendingPromptCards: {
-      [requestId]: {
-        activityId,
-        prompt: readTeamsToolApprovalPrompt(activity) ?? "Tool approval",
-      },
-    },
-  };
+  const approvalResponderAccounts = { [auth.principalId]: a.from };
+  const requestId = P.isTeamsToolApprovalResponseActivity(a)
+    ? P.deriveTeamsAnswers(a)[0]?.interactionId
+    : undefined;
+  return requestId && a.replyToId
+    ? {
+        approvalResponderAccounts,
+        pendingPromptCards: {
+          [requestId]: {
+            activityId: a.replyToId,
+            prompt: P.readTeamsInputPrompt(a) ?? "Tool approval",
+          },
+        },
+      }
+    : { approvalResponderAccounts };
 }
 
-function defaultOnAnswers(
-  _ctx: TeamsContext,
-  activity: TeamsInvokeActivity | TeamsMessageActivity,
-): TeamsAnswerResult {
-  return { auth: defaultTeamsAuth(activity) };
-}
+const initialTeamsState = (): TeamsChannelState => ({
+  bot: null,
+  channelId: null,
+  conversationId: null,
+  conversationType: null,
+  approvalResponderAccounts: {},
+  pendingPromptCards: {},
+  pendingAuthActivityIds: {},
+  replyToActivityId: null,
+  serviceUrl: null,
+  teamId: null,
+  tenantId: null,
+  triggeringUser: null,
+});
 
-function rejectInput(): null {
-  return null;
-}
-
-function initialTeamsState(): TeamsChannelState {
-  return {
-    bot: null,
-    channelId: null,
-    conversationId: null,
-    conversationType: null,
-    approvalResponderAccounts: {},
-    pendingPromptCards: {},
-    pendingAuthActivityIds: {},
-    replyToActivityId: null,
-    serviceUrl: null,
-    teamId: null,
-    tenantId: null,
-    triggeringUser: null,
-  };
-}
-
-function stateToken(state: TeamsChannelState): string {
-  const conversationId = state.conversationId ?? "";
-  if (!conversationId) throw new Error("teamsChannel: missing conversation id.");
-  return teamsContinuationToken({
-    conversationId,
-    replyToActivityId: state.replyToActivityId,
-    tenantId: state.tenantId,
+function stateToken(s: TeamsChannelState): string {
+  if (!s.conversationId) throw new Error("teamsChannel: missing conversation id.");
+  return P.teamsContinuationToken({
+    conversationId: s.conversationId,
+    replyToActivityId: s.replyToActivityId,
+    tenantId: s.tenantId,
   });
 }
 
 function buildOutboundActivity(
-  state: TeamsChannelState,
-  message: TeamsMessageBody | TeamsOutboundActivity | string,
+  s: TeamsChannelState,
+  msg: TeamsMessageBody | TeamsOutboundActivity | string,
 ): TeamsOutboundActivity {
-  if (typeof message !== "string" && "type" in message && message.type === "typing") {
-    return message;
-  }
-
-  const body = normalizeTeamsPostInput(message);
-  const channelData = mergeChannelData(state, body.channelData);
+  if (typeof msg !== "string" && "type" in msg && msg.type === "typing") return msg;
+  const body = P.normalizeTeamsPostInput(msg);
+  const merged: Record<string, unknown> = { ...body.channelData };
+  if (s.tenantId) merged.tenant = { id: s.tenantId };
+  if (s.teamId) merged.team = { id: s.teamId };
+  if (s.channelId) merged.channel = { id: s.channelId };
   return {
     ...body,
-    channelData,
-    conversation: state.conversationId ? { id: state.conversationId } : undefined,
-    from: state.bot ?? undefined,
-    replyToId: state.replyToActivityId ?? undefined,
+    channelData: Object.keys(merged).length > 0 ? parseJsonObject(merged) : undefined,
+    conversation: s.conversationId ? { id: s.conversationId } : undefined,
+    from: s.bot ?? undefined,
+    replyToId: s.replyToActivityId ?? undefined,
     type: "message",
   };
 }
 
 function buildUpdateActivity(
-  _state: TeamsChannelState,
-  message: TeamsMessageBody | TeamsOutboundActivity | string,
+  msg: TeamsMessageBody | TeamsOutboundActivity | string,
 ): TeamsOutboundActivity {
-  if (typeof message !== "string" && "type" in message && message.type === "typing") {
+  if (typeof msg !== "string" && "type" in msg && msg.type === "typing") {
     throw new Error("teamsChannel: cannot replace an activity with a typing indicator.");
   }
-  const body = normalizeTeamsPostInput(message);
   const {
-    channelData: _channelData,
-    conversation: _conversation,
-    from: _from,
-    recipient: _recipient,
-    replyToId: _replyToId,
-    type: _type,
+    channelData: _cd,
+    conversation: _c,
+    from: _f,
+    recipient: _r,
+    replyToId: _rt,
+    type: _t,
     ...content
-  } = body as TeamsOutboundActivity;
+  } = P.normalizeTeamsPostInput(msg) as TeamsOutboundActivity;
   return { ...content, type: "message" };
-}
-
-function mergeChannelData(
-  state: TeamsChannelState,
-  channelData: JsonObject | undefined,
-): JsonObject | undefined {
-  const merged: Record<string, unknown> = { ...channelData };
-  if (state.tenantId) merged.tenant = { id: state.tenantId };
-  if (state.teamId) merged.team = { id: state.teamId };
-  if (state.channelId) merged.channel = { id: state.channelId };
-  return Object.keys(merged).length > 0 ? parseJsonObject(merged) : undefined;
-}
-
-function teamsOk(): Response {
-  return new Response("ok", { status: 200 });
 }

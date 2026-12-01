@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { teamsConversationSpace } from "#public/channels/teams/space.js";
+import { teamsConversationSpace } from "#public/channels/teams/teamsChannel.js";
 
 const base = { channelId: null, conversationId: null, conversationType: null, tenantId: "t1" };
 

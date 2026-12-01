@@ -1,11 +1,11 @@
-import { signInEnding } from "#protocol/session-projection/reader.js";
+import { displayProperName } from "#protocol/session-projection/display-name.js";
 import type { InteractionOutcome } from "#protocol/session-events/families/interaction.js";
+import { signInEnding } from "#protocol/session-projection/reader.js";
 import { truncatePlainText } from "#public/channels/slack/limits.js";
 import {
   SIGN_IN_CANCEL_ACTION_ID,
   type SignInCancelTarget,
 } from "#public/channels/slack/sign-in-cancel.js";
-import { displayProperName } from "#protocol/session-projection/display-name.js";
 
 export type { InteractionOutcome };
 
@@ -17,10 +17,9 @@ export function buildAuthRequiredPublicText(input: {
   readonly displayName: string;
   readonly recipientUserId: string | null;
 }): string {
-  if (input.recipientUserId === null) {
-    return `${input.displayName} needs to be connected to continue, but the sign-in link couldn't be sent privately.`;
-  }
-  return `Paused: waiting for <@${input.recipientUserId}> to connect ${input.displayName}…`;
+  return input.recipientUserId === null
+    ? `${input.displayName} needs to be connected to continue, but the sign-in link couldn't be sent privately.`
+    : `Paused: waiting for <@${input.recipientUserId}> to connect ${input.displayName}…`;
 }
 
 export function buildAuthCompletedText(input: {
@@ -28,15 +27,11 @@ export function buildAuthCompletedText(input: {
   readonly outcome: InteractionOutcome;
   readonly reason?: string;
 }): string {
-  if (input.outcome === "accepted") {
-    return `:white_check_mark: ${input.displayName} connected`;
-  }
+  if (input.outcome === "accepted") return `:white_check_mark: ${input.displayName} connected`;
   const ending = signInEnding(input.outcome);
-  if (input.outcome === "declined" || ending === "cancelled") {
+  if (input.outcome === "declined" || ending === "cancelled")
     return `${input.displayName} sign-in cancelled`;
-  }
-  const tail = input.reason !== undefined ? ` (${input.reason})` : "";
-  return `:x: ${input.displayName} authorization ${ending}${tail}`;
+  return `:x: ${input.displayName} authorization ${ending}${input.reason !== undefined ? ` (${input.reason})` : ""}`;
 }
 
 interface AuthEphemeralPrompt {
@@ -48,75 +43,68 @@ interface AuthEphemeralPrompt {
 }
 
 export function buildAuthEphemeralBlocks(
-  input: AuthEphemeralPrompt & {
-    readonly cancel?: SignInCancelTarget;
-  },
+  input: AuthEphemeralPrompt & { readonly cancel?: SignInCancelTarget },
 ): unknown[] {
-  const origin = hasText(input.requestedInChannelId)
+  const origin = input.requestedInChannelId
     ? `This is for your request in <#${input.requestedInChannelId}>.`
-    : undefined;
+    : "";
   const intro =
     input.cancel === undefined
-      ? `*Connect ${input.displayName}*\nTo continue, I need access to your ${input.displayName} account.${origin === undefined ? "" : ` ${origin}`}`
-      : `*Connect ${input.displayName}*${origin === undefined ? "" : `\n${origin}`}`;
-  const blocks: unknown[] = [
-    {
-      type: "section",
-      text: {
-        type: "mrkdwn",
-        text: hasText(input.instructions) ? `${intro}\n\n${input.instructions}` : intro,
-      },
-    },
-  ];
+      ? `*Connect ${input.displayName}*\nTo continue, I need access to your ${input.displayName} account.${origin ? ` ${origin}` : ""}`
+      : `*Connect ${input.displayName}*${origin ? `\n${origin}` : ""}`;
   const buttons = [
-    ...(!hasText(input.url)
-      ? []
-      : [
+    ...(input.url
+      ? [
           {
-            type: "button",
-            text: { type: "plain_text", text: truncatePlainText(`Connect ${input.displayName}`) },
-            url: input.url,
             style: "primary",
-          },
-        ]),
-    ...(input.cancel === undefined
-      ? []
-      : [
-          {
+            text: { text: truncatePlainText(`Connect ${input.displayName}`), type: "plain_text" },
             type: "button",
+            url: input.url,
+          },
+        ]
+      : []),
+    ...(input.cancel
+      ? [
+          {
             action_id: SIGN_IN_CANCEL_ACTION_ID,
-            text: { type: "plain_text", text: "Cancel" },
+            text: { text: "Cancel", type: "plain_text" },
+            type: "button",
             value: JSON.stringify(input.cancel),
           },
-        ]),
+        ]
+      : []),
   ];
-  if (buttons.length > 0) blocks.push({ type: "actions", elements: buttons });
-  if (hasText(input.userCode)) {
-    blocks.push({
-      type: "context",
-      elements: [
-        {
-          type: "mrkdwn",
-          text: `If ${input.displayName} asks for a confirmation code, enter \`${input.userCode}\`.`,
-        },
-      ],
-    });
-  }
-  return blocks;
+  return [
+    {
+      text: {
+        text: input.instructions ? `${intro}\n\n${input.instructions}` : intro,
+        type: "mrkdwn",
+      },
+      type: "section",
+    },
+    ...(buttons.length ? [{ elements: buttons, type: "actions" }] : []),
+    ...(input.userCode
+      ? [
+          {
+            elements: [
+              {
+                text: `If ${input.displayName} asks for a confirmation code, enter \`${input.userCode}\`.`,
+                type: "mrkdwn",
+              },
+            ],
+            type: "context",
+          },
+        ]
+      : []),
+  ];
 }
 
 export function buildAuthEphemeralText(input: AuthEphemeralPrompt): string {
-  const parts = [
-    !hasText(input.url)
-      ? `Connect your ${input.displayName} account to continue.`
-      : `Connect your ${input.displayName} account to continue: ${input.url}`,
-  ];
-  if (hasText(input.instructions)) parts.push(input.instructions);
-  if (hasText(input.userCode))
-    parts.push(`If asked for a confirmation code, enter ${input.userCode}.`);
-  return parts.join(" ");
-}
-
-function hasText(value: string | undefined): value is string {
-  return value !== undefined && value.length > 0;
+  return [
+    input.url
+      ? `Connect your ${input.displayName} account to continue: ${input.url}`
+      : `Connect your ${input.displayName} account to continue.`,
+    ...(input.instructions ? [input.instructions] : []),
+    ...(input.userCode ? [`If asked for a confirmation code, enter ${input.userCode}.`] : []),
+  ].join(" ");
 }

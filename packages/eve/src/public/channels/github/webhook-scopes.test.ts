@@ -1,22 +1,11 @@
-import { readFileSync } from "node:fs";
-
 import { describe, expect, it } from "vitest";
 
-import { GITHUB_WEBHOOK_SCOPES } from "#public/channels/github/webhook-scopes.js";
+import { GITHUB_WEBHOOK_SCOPES } from "#public/channels/github/subscriptions.js";
 
 describe("GITHUB_WEBHOOK_SCOPES", () => {
-  it("matches the payload schemas of the installed @octokit/openapi-webhooks, so run `node scripts/github-webhook-scopes.mjs` and `npx oxfmt` on its output after upgrading it", async () => {
+  it("matches the payload schemas of the installed @octokit/openapi-webhooks", async () => {
     const { deriveWebhookScopes } = await import("../../../../scripts/github-webhook-scopes.mjs");
     expect(deriveWebhookScopes()).toEqual(GITHUB_WEBHOOK_SCOPES);
-  });
-
-  it("renders the event name types that githubChannel.ts imports, so running the generator keeps them", async () => {
-    const { deriveWebhookScopes, renderWebhookScopes } =
-      await import("../../../../scripts/github-webhook-scopes.mjs");
-    const rendered = renderWebhookScopes(deriveWebhookScopes());
-    const types = rendered.slice(rendered.indexOf("type GitHubWebhookScopeName"));
-    expect(types).toContain("export type GitHubWebhookEventName");
-    expect(readFileSync(new URL("./webhook-scopes.ts", import.meta.url), "utf8")).toContain(types);
   });
 
   it("scopes an issue or pull request number only to events that have a repository", () => {

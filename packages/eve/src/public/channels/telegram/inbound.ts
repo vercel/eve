@@ -1,4 +1,12 @@
-import { isNonEmptyString, isObject } from "#shared/guards.js";
+import {
+  asIdString,
+  asNonEmptyString,
+  asNumber,
+  asRecord,
+  asString,
+} from "#public/channels/shared/json.js";
+import { buildContextBlock } from "#public/channels/shared/platform.js";
+import { isObject } from "#shared/guards.js";
 
 /**
  * Telegram chat types the channel recognizes. Note: the channel parses
@@ -101,182 +109,131 @@ export interface TelegramInboundContext {
 }
 
 export function parseTelegramUpdate(value: unknown): TelegramUpdate | null {
-  if (!isObject(value)) return null;
-
-  const message = parseTelegramMessage(value.message);
-  if (message !== null) return { kind: "message", message };
-
-  const callbackQuery = parseTelegramCallbackQuery(value.callback_query);
-  if (callbackQuery !== null) return { callbackQuery, kind: "callback_query" };
-
-  return null;
-}
-
-export function formatTelegramContextBlock(context: TelegramInboundContext): string {
-  const lines = [
-    "<telegram_context>",
-    "response_medium: telegram",
-    `response_instructions: ${TELEGRAM_RESPONSE_INSTRUCTIONS}`,
-    `chat_id: ${context.chatId}`,
-    `chat_type: ${context.chatType}`,
-    ...(context.chatTitle ? [`chat_title: ${context.chatTitle}`] : []),
-    `message_id: ${context.messageId}`,
-    ...(context.messageThreadId !== undefined
-      ? [`message_thread_id: ${context.messageThreadId}`]
-      : []),
-    ...(context.userId ? [`user_id: ${context.userId}`] : []),
-    ...(context.username ? [`username: ${context.username}`] : []),
-    ...(context.botUsername ? [`bot_username: ${context.botUsername}`] : []),
-    ...(context.isMentioned !== undefined ? [`is_mentioned: ${context.isMentioned}`] : []),
-    "</telegram_context>",
-  ];
-  return lines.join("\n");
-}
-
-function parseTelegramMessage(value: unknown): TelegramMessage | null {
-  if (!isObject(value)) return null;
-  const chat = parseTelegramChat(value.chat);
-  const messageId = numberLikeToString(value.message_id);
-  if (!chat || !messageId) return null;
-
-  return {
-    attachments: parseAttachments(value),
-    caption: typeof value.caption === "string" ? value.caption : "",
-    chat,
-    from: parseTelegramUser(value.from),
-    messageId,
-    messageThreadId:
-      typeof value.message_thread_id === "number" ? value.message_thread_id : undefined,
-    raw: value,
-    replyToMessage: parseMessageReference(value.reply_to_message),
-    text: typeof value.text === "string" ? value.text : "",
-  };
-}
-
-function parseTelegramCallbackQuery(value: unknown): TelegramCallbackQuery | null {
-  if (!isObject(value) || !isNonEmptyString(value.id)) return null;
-  const from = parseTelegramUser(value.from);
-  if (!from) return null;
-  return {
-    data: typeof value.data === "string" ? value.data : undefined,
-    from,
-    id: value.id,
-    message: parseMessageReference(value.message),
-    raw: value,
-  };
-}
-
-function parseMessageReference(value: unknown): TelegramMessageReference | undefined {
-  if (!isObject(value)) return undefined;
-  const chat = parseTelegramChat(value.chat);
-  const messageId = numberLikeToString(value.message_id);
-  if (!chat || !messageId) return undefined;
-  return {
-    chat,
-    from: parseTelegramUser(value.from),
-    messageId,
-    messageThreadId:
-      typeof value.message_thread_id === "number" ? value.message_thread_id : undefined,
-    text: typeof value.text === "string" ? value.text : undefined,
-  };
-}
-
-function parseTelegramChat(value: unknown): TelegramChat | null {
-  if (!isObject(value)) return null;
-  const id = numberLikeToString(value.id);
-  const type = parseTelegramChatType(value.type);
-  if (!id || !type) return null;
-  return {
-    id,
-    title: typeof value.title === "string" ? value.title : undefined,
-    type,
-    username: typeof value.username === "string" ? value.username : undefined,
-  };
-}
-
-function parseTelegramUser(value: unknown): TelegramUser | undefined {
-  if (!isObject(value)) return undefined;
-  const id = numberLikeToString(value.id);
-  if (!id) return undefined;
-  return {
-    firstName: typeof value.first_name === "string" ? value.first_name : undefined,
-    id,
-    isBot: value.is_bot === true,
-    languageCode: typeof value.language_code === "string" ? value.language_code : undefined,
-    lastName: typeof value.last_name === "string" ? value.last_name : undefined,
-    username: typeof value.username === "string" ? value.username : undefined,
-  };
-}
-
-function parseAttachments(value: Record<string, unknown>): TelegramAttachment[] {
-  const attachments: TelegramAttachment[] = [];
-
-  const photo = parseLargestPhoto(value.photo);
-  if (photo !== null) attachments.push(photo);
-
-  const document = parseDocument(value.document);
-  if (document !== null) attachments.push(document);
-
-  return attachments;
-}
-
-function parseLargestPhoto(value: unknown): TelegramAttachment | null {
-  if (!Array.isArray(value) || value.length === 0) return null;
-  const photos = value
-    .filter(isObject)
-    .map((photo) => ({
-      fileId: typeof photo.file_id === "string" ? photo.file_id : "",
-      fileUniqueId: typeof photo.file_unique_id === "string" ? photo.file_unique_id : undefined,
-      height: typeof photo.height === "number" ? photo.height : undefined,
-      size: typeof photo.file_size === "number" ? photo.file_size : undefined,
-      width: typeof photo.width === "number" ? photo.width : undefined,
-    }))
-    .filter((photo) => photo.fileId.length > 0)
-    .sort((a, b) => scorePhoto(b) - scorePhoto(a));
-  const selected = photos[0];
-  if (!selected) return null;
-  return {
-    fileId: selected.fileId,
-    fileName: "photo.jpg",
-    fileUniqueId: selected.fileUniqueId,
-    height: selected.height,
-    kind: "photo",
-    mediaType: "image/jpeg",
-    size: selected.size,
-    width: selected.width,
-  };
-}
-
-function parseDocument(value: unknown): TelegramAttachment | null {
-  if (!isObject(value) || typeof value.file_id !== "string") return null;
-  return {
-    fileId: value.file_id,
-    fileName: typeof value.file_name === "string" ? value.file_name : undefined,
-    fileUniqueId: typeof value.file_unique_id === "string" ? value.file_unique_id : undefined,
-    kind: "document",
-    mediaType: typeof value.mime_type === "string" ? value.mime_type : undefined,
-    size: typeof value.file_size === "number" ? value.file_size : undefined,
-  };
-}
-
-function scorePhoto(photo: {
-  readonly height?: number;
-  readonly size?: number;
-  readonly width?: number;
-}) {
-  if (photo.size !== undefined) return photo.size;
-  return (photo.width ?? 0) * (photo.height ?? 0);
-}
-
-export function parseTelegramChatType(value: unknown): TelegramChatType | null {
-  if (value === "channel" || value === "group" || value === "private" || value === "supergroup") {
-    return value;
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const msg = parseTelegramMessage(rec.message);
+  if (msg) return { kind: "message", message: msg };
+  const cq = asRecord(rec.callback_query);
+  const cqId = asNonEmptyString(cq?.id);
+  const cqFrom = parseTelegramUser(cq?.from);
+  if (cq && cqId && cqFrom) {
+    return {
+      kind: "callback_query",
+      callbackQuery: {
+        data: asString(cq.data),
+        from: cqFrom,
+        id: cqId,
+        message: parseMessageReference(cq.message),
+        raw: cq,
+      },
+    };
   }
   return null;
 }
 
-function numberLikeToString(value: unknown): string | undefined {
-  if (typeof value === "string" && value.length > 0) return value;
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return undefined;
+export function formatTelegramContextBlock(context: TelegramInboundContext): string {
+  return buildContextBlock("telegram_context", [
+    ["response_medium", "telegram"],
+    ["response_instructions", TELEGRAM_RESPONSE_INSTRUCTIONS],
+    ["chat_id", context.chatId],
+    ["chat_type", context.chatType],
+    ["chat_title", context.chatTitle],
+    ["message_id", context.messageId],
+    ["message_thread_id", context.messageThreadId],
+    ["user_id", context.userId],
+    ["username", context.username],
+    ["bot_username", context.botUsername],
+    ["is_mentioned", context.isMentioned],
+  ]);
+}
+
+export function parseTelegramChatType(value: unknown): TelegramChatType | null {
+  return value === "channel" || value === "group" || value === "private" || value === "supergroup"
+    ? value
+    : null;
+}
+
+function parseTelegramMessage(value: unknown): TelegramMessage | null {
+  const rec = asRecord(value);
+  const ref = parseMessageReference(rec);
+  if (!rec || !ref) return null;
+  const attachments: TelegramAttachment[] = [];
+  if (Array.isArray(rec.photo)) {
+    const best = rec.photo
+      .filter(isObject)
+      .map((p) => ({
+        fileId: asString(p.file_id) ?? "",
+        fileUniqueId: asString(p.file_unique_id),
+        height: asNumber(p.height),
+        size: asNumber(p.file_size),
+        width: asNumber(p.width),
+      }))
+      .filter((p) => p.fileId.length > 0)
+      .sort(
+        (a, b) =>
+          (b.size ?? (b.width ?? 0) * (b.height ?? 0)) -
+          (a.size ?? (a.width ?? 0) * (a.height ?? 0)),
+      )[0];
+    if (best) {
+      attachments.push({ ...best, fileName: "photo.jpg", kind: "photo", mediaType: "image/jpeg" });
+    }
+  }
+  const doc = asRecord(rec.document);
+  const docId = asString(doc?.file_id);
+  if (doc && docId !== undefined) {
+    attachments.push({
+      fileId: docId,
+      fileName: asString(doc.file_name),
+      fileUniqueId: asString(doc.file_unique_id),
+      kind: "document",
+      mediaType: asString(doc.mime_type),
+      size: asNumber(doc.file_size),
+    });
+  }
+  return {
+    attachments,
+    caption: asString(rec.caption) ?? "",
+    chat: ref.chat,
+    from: ref.from,
+    messageId: ref.messageId,
+    messageThreadId: ref.messageThreadId,
+    raw: rec,
+    replyToMessage: parseMessageReference(rec.reply_to_message),
+    text: asString(rec.text) ?? "",
+  };
+}
+
+function parseMessageReference(value: unknown): TelegramMessageReference | undefined {
+  const rec = asRecord(value);
+  const chatRec = asRecord(rec?.chat);
+  const chatId = asIdString(chatRec?.id);
+  const chatType = parseTelegramChatType(chatRec?.type);
+  const messageId = asIdString(rec?.message_id);
+  if (!rec || !chatRec || !chatId || !chatType || !messageId) return undefined;
+  return {
+    chat: {
+      id: chatId,
+      title: asString(chatRec.title),
+      type: chatType,
+      username: asString(chatRec.username),
+    },
+    from: parseTelegramUser(rec.from),
+    messageId,
+    messageThreadId: asNumber(rec.message_thread_id),
+    text: asString(rec.text),
+  };
+}
+
+function parseTelegramUser(value: unknown): TelegramUser | undefined {
+  const rec = asRecord(value);
+  const id = asIdString(rec?.id);
+  if (!rec || !id) return undefined;
+  return {
+    firstName: asString(rec.first_name),
+    id,
+    isBot: rec.is_bot === true,
+    languageCode: asString(rec.language_code),
+    lastName: asString(rec.last_name),
+    username: asString(rec.username),
+  };
 }

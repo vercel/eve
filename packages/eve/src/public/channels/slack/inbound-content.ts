@@ -1,371 +1,254 @@
 import { formatSlackLink } from "#compiled/@chat-adapter/slack/format.js";
+import { asNonEmptyString, asString } from "#public/channels/shared/json.js";
 import { isObject } from "#shared/guards.js";
 
 export function resolveSlackInboundMrkdwn(text: string, raw: Record<string, unknown>): string {
   try {
-    return resolveSlackInboundMrkdwnUnsafe(text, raw);
+    const extracted = [
+      ...extractBlockKitLines(raw.blocks),
+      ...extractLegacyAttachmentLines(raw.attachments),
+    ]
+      .join("\n")
+      .trim();
+    const trimmed = text.trim();
+    if (!trimmed) return extracted;
+    if (!extracted) return text;
+    const normText = normalizeComparable(trimmed);
+    const normExtracted = normalizeComparable(extracted);
+    if (normExtracted === normText) return text;
+    const attachmentText = extractLegacyAttachmentLines(raw.attachments).join("\n").trim();
+    if (attachmentText) {
+      const blockText = extractBlockKitLines(raw.blocks).join("\n").trim();
+      return [
+        text,
+        ...(blockText && !normText.includes(normalizeComparable(blockText)) ? [blockText] : []),
+        ...(!normText.includes(normalizeComparable(attachmentText)) ? [attachmentText] : []),
+      ].join("\n");
+    }
+    if (
+      (extracted.length > trimmed.length && normExtracted.includes(normText)) ||
+      extracted.length >= trimmed.length * 2
+    ) {
+      return extracted;
+    }
+    return text;
   } catch {
     return text;
   }
 }
 
-function resolveSlackInboundMrkdwnUnsafe(text: string, raw: Record<string, unknown>): string {
-  const extracted = extractSlackStructuredMrkdwn(raw.blocks, raw.attachments);
-  const trimmedText = text.trim();
-
-  if (!trimmedText) return extracted;
-  if (!extracted) return text;
-
-  const normalizedTrimmed = normalizeComparableText(trimmedText);
-  const normalizedExtracted = normalizeComparableText(extracted);
-  if (normalizedExtracted === normalizedTrimmed) return text;
-
-  const attachmentText = extractLegacyAttachmentLines(raw.attachments).join("\n").trim();
-  if (attachmentText) {
-    const blockText = extractBlockKitLines(raw.blocks).join("\n").trim();
-    const content = [
-      text,
-      ...(blockText && !normalizedTrimmed.includes(normalizeComparableText(blockText))
-        ? [blockText]
-        : []),
-      ...(!normalizedTrimmed.includes(normalizeComparableText(attachmentText))
-        ? [attachmentText]
-        : []),
-    ];
-    return content.join("\n");
-  }
-
-  if (extracted.length > trimmedText.length && normalizedExtracted.includes(normalizedTrimmed)) {
-    return extracted;
-  }
-  if (extracted.length >= trimmedText.length * 2) return extracted;
-  return text;
+export function readSlackTextObject(textObject: unknown): string {
+  return isObject(textObject) && typeof textObject.text === "string" ? textObject.text : "";
 }
 
-function extractSlackStructuredMrkdwn(blocks: unknown, legacyAttachments: unknown): string {
-  const lines = [
-    ...extractBlockKitLines(blocks),
-    ...extractLegacyAttachmentLines(legacyAttachments),
-  ];
-  return lines.join("\n").trim();
+function pushText(lines: string[], value: unknown): void {
+  const t = readSlackTextObject(value);
+  if (t) lines.push(t);
+}
+
+function pushActions(lines: string[], elements: unknown): void {
+  if (!Array.isArray(elements)) return;
+  const labels = elements
+    .map((e) => (isObject(e) ? readSlackTextObject(e.text) : ""))
+    .filter(Boolean);
+  if (labels.length > 0) lines.push(labels.map((l) => `[${l}]`).join(" "));
+}
+
+function pushCard(lines: string[], card: Record<string, unknown>): void {
+  pushText(lines, card.title);
+  pushText(lines, card.subtitle);
+  pushText(lines, card.body);
+  pushText(lines, card.subtext);
+  pushActions(lines, card.actions);
 }
 
 function extractBlockKitLines(blocks: unknown): string[] {
   if (!Array.isArray(blocks)) return [];
-
   const lines: string[] = [];
   for (const block of blocks) {
     if (!isObject(block)) continue;
-
     switch (block.type) {
       case "section":
-        appendTextObjectLine(lines, block.text);
-        appendFieldLines(lines, block.fields);
-        appendSectionAccessoryLine(lines, block.accessory);
+        pushText(lines, block.text);
+        if (Array.isArray(block.fields)) block.fields.forEach((f) => pushText(lines, f));
+        if (isObject(block.accessory) && block.accessory.type === "button")
+          pushActions(lines, [block.accessory]);
         break;
       case "header":
-        appendTextObjectLine(lines, block.text);
+        pushText(lines, block.text);
         break;
       case "video":
-        appendTextObjectLine(lines, block.title);
-        appendTextObjectLine(lines, block.description);
+        pushText(lines, block.title);
+        pushText(lines, block.description);
         break;
       case "markdown":
-        if (typeof block.text === "string" && block.text.length > 0) {
-          lines.push(block.text);
-        }
+        if (asNonEmptyString(block.text)) lines.push(block.text as string);
         break;
       case "table":
       case "data_table":
-        appendTableLines(lines, block);
-        break;
-      case "card":
-        appendCardLines(lines, block);
-        break;
-      case "carousel":
-        if (Array.isArray(block.elements)) {
-          for (const card of block.elements) {
-            if (isObject(card)) appendCardLines(lines, card);
+        pushText(lines, block.caption);
+        if (Array.isArray(block.rows)) {
+          for (const row of block.rows) {
+            if (!Array.isArray(row)) continue;
+            const cells = row.map((cell) => {
+              if (!isObject(cell)) return "";
+              if (cell.type === "rich_text") return richTextPartsToPlain(cell.elements);
+              if (typeof cell.text === "string") return cell.text;
+              return typeof cell.value === "number" || typeof cell.value === "string"
+                ? String(cell.value)
+                : "";
+            });
+            if (cells.some(Boolean)) lines.push(cells.join(" | "));
           }
         }
         break;
+      case "card":
+        pushCard(lines, block);
+        break;
+      case "carousel":
+        if (Array.isArray(block.elements))
+          block.elements.forEach((c) => isObject(c) && pushCard(lines, c));
+        break;
       case "container":
-        appendTextObjectLine(lines, block.title);
-        appendTextObjectLine(lines, block.subtitle);
+        pushText(lines, block.title);
+        pushText(lines, block.subtitle);
         lines.push(...extractBlockKitLines(block.child_blocks));
         break;
       case "context":
-        appendElementLines(lines, block.elements);
+        if (Array.isArray(block.elements)) {
+          for (const el of block.elements) {
+            if (!isObject(el)) continue;
+            if (el.type === "image") {
+              if (asNonEmptyString(el.alt_text)) lines.push(el.alt_text as string);
+            } else {
+              pushText(lines, el);
+            }
+          }
+        }
         break;
       case "actions":
-        appendActionsLine(lines, block.elements);
+        pushActions(lines, block.elements);
         break;
-      case "rich_text":
-        appendRichTextLine(lines, block.elements);
+      case "rich_text": {
+        const t = richTextPartsToPlain(block.elements);
+        if (t) lines.push(t);
         break;
+      }
       case "image":
-        if (typeof block.alt_text === "string" && block.alt_text.length > 0) {
-          lines.push(block.alt_text);
-        }
-        if (typeof block.title === "object" && block.title !== null) {
-          appendTextObjectLine(lines, block.title);
-        }
-        break;
-      default:
+        if (asNonEmptyString(block.alt_text)) lines.push(block.alt_text as string);
+        if (isObject(block.title)) pushText(lines, block.title);
         break;
     }
   }
-
   return lines;
 }
 
 function extractLegacyAttachmentLines(legacyAttachments: unknown): string[] {
   if (!Array.isArray(legacyAttachments)) return [];
-
   const lines: string[] = [];
-  for (const attachment of legacyAttachments) {
-    if (!isObject(attachment)) continue;
-
-    const attachmentStart = lines.length;
-
-    if (typeof attachment.pretext === "string" && attachment.pretext.length > 0) {
-      lines.push(attachment.pretext);
+  for (const att of legacyAttachments) {
+    if (!isObject(att)) continue;
+    const start = lines.length;
+    for (const key of ["pretext", "title", "text"] as const) {
+      if (asNonEmptyString(att[key])) lines.push(att[key] as string);
     }
-    if (typeof attachment.title === "string" && attachment.title.length > 0) {
-      lines.push(attachment.title);
-    }
-    if (typeof attachment.text === "string" && attachment.text.length > 0) {
-      lines.push(attachment.text);
-    }
-    appendLegacyFieldLines(lines, attachment.fields);
-    if (typeof attachment.footer === "string" && attachment.footer.length > 0) {
-      lines.push(attachment.footer);
-    }
-    lines.push(...extractBlockKitLines(attachment.blocks));
-    lines.push(...extractSlackMessageUnfurlLines(attachment.message_blocks));
-    if (
-      lines.length === attachmentStart &&
-      typeof attachment.fallback === "string" &&
-      attachment.fallback.length > 0
-    ) {
-      lines.push(attachment.fallback);
-    }
-  }
-
-  return lines;
-}
-
-function extractSlackMessageUnfurlLines(messageBlocks: unknown): string[] {
-  if (!Array.isArray(messageBlocks)) return [];
-
-  const lines: string[] = [];
-  for (const messageBlock of messageBlocks) {
-    if (!isObject(messageBlock) || !isObject(messageBlock.message)) continue;
-
-    const blockLines = extractBlockKitLines(messageBlock.message.blocks);
-    if (blockLines.length > 0) {
-      lines.push(...blockLines);
-    } else if (
-      typeof messageBlock.message.text === "string" &&
-      messageBlock.message.text.length > 0
-    ) {
-      lines.push(messageBlock.message.text);
-    }
-  }
-
-  return lines;
-}
-
-function appendTextObjectLine(lines: string[], textObject: unknown): void {
-  const text = readSlackTextObject(textObject);
-  if (text) lines.push(text);
-}
-
-function appendFieldLines(lines: string[], fields: unknown): void {
-  if (!Array.isArray(fields)) return;
-  for (const field of fields) {
-    appendTextObjectLine(lines, field);
-  }
-}
-
-function appendElementLines(lines: string[], elements: unknown): void {
-  if (!Array.isArray(elements)) return;
-  for (const element of elements) {
-    if (!isObject(element)) continue;
-    if (element.type === "image") {
-      if (typeof element.alt_text === "string" && element.alt_text.length > 0) {
-        lines.push(element.alt_text);
+    if (Array.isArray(att.fields)) {
+      for (const f of att.fields) {
+        if (!isObject(f)) continue;
+        const title = asString(f.title)?.trim() ?? "";
+        const value = asString(f.value)?.trim() ?? "";
+        if (title && value) lines.push(`${title}: ${value}`);
+        else if (value || title) lines.push(value || title);
       }
-      continue;
     }
-    appendTextObjectLine(lines, element);
-  }
-}
-
-function appendSectionAccessoryLine(lines: string[], accessory: unknown): void {
-  if (!isObject(accessory)) return;
-  if (accessory.type === "button") {
-    appendActionsLine(lines, [accessory]);
-  }
-}
-
-function appendCardLines(lines: string[], card: Record<string, unknown>): void {
-  appendTextObjectLine(lines, card.title);
-  appendTextObjectLine(lines, card.subtitle);
-  appendTextObjectLine(lines, card.body);
-  appendTextObjectLine(lines, card.subtext);
-  appendActionsLine(lines, card.actions);
-}
-
-function appendTableLines(lines: string[], block: Record<string, unknown>): void {
-  appendTextObjectLine(lines, block.caption);
-  if (!Array.isArray(block.rows)) return;
-  for (const row of block.rows) {
-    if (!Array.isArray(row)) continue;
-    const cells = row.map(tableCellToPlain);
-    if (cells.some((cell) => cell.length > 0)) {
-      lines.push(cells.join(" | "));
+    if (asNonEmptyString(att.footer)) lines.push(att.footer as string);
+    lines.push(...extractBlockKitLines(att.blocks));
+    if (Array.isArray(att.message_blocks)) {
+      for (const mb of att.message_blocks) {
+        if (!isObject(mb) || !isObject(mb.message)) continue;
+        const bLines = extractBlockKitLines(mb.message.blocks);
+        if (bLines.length > 0) lines.push(...bLines);
+        else if (asNonEmptyString(mb.message.text)) lines.push(mb.message.text as string);
+      }
     }
+    if (lines.length === start && asNonEmptyString(att.fallback))
+      lines.push(att.fallback as string);
   }
-}
-
-function tableCellToPlain(cell: unknown): string {
-  if (!isObject(cell)) return "";
-  if (cell.type === "rich_text") return richTextPartsToPlain(cell.elements);
-  if (typeof cell.text === "string") return cell.text;
-  if (typeof cell.value === "number" || typeof cell.value === "string") {
-    return String(cell.value);
-  }
-  return "";
-}
-
-function appendActionsLine(lines: string[], elements: unknown): void {
-  if (!Array.isArray(elements)) return;
-  const labels = elements
-    .map((element) => (isObject(element) ? readSlackTextObject(element.text) : ""))
-    .filter((label) => label.length > 0);
-  if (labels.length > 0) {
-    lines.push(labels.map((label) => `[${label}]`).join(" "));
-  }
-}
-
-function appendLegacyFieldLines(lines: string[], fields: unknown): void {
-  if (!Array.isArray(fields)) return;
-  for (const field of fields) {
-    if (!isObject(field)) continue;
-    const title = typeof field.title === "string" ? field.title.trim() : "";
-    const value = typeof field.value === "string" ? field.value.trim() : "";
-    if (title && value) {
-      lines.push(`${title}: ${value}`);
-    } else if (value) {
-      lines.push(value);
-    } else if (title) {
-      lines.push(title);
-    }
-  }
-}
-
-function appendRichTextLine(lines: string[], elements: unknown): void {
-  const text = richTextPartsToPlain(elements);
-  if (text) lines.push(text);
+  return lines;
 }
 
 function richTextPartsToPlain(elements: unknown): string {
   if (!Array.isArray(elements)) return "";
   return elements
-    .map((element) => (isObject(element) ? richTextPartToPlain(element) : ""))
-    .filter((part) => part.length > 0)
-    .join("\n");
-}
-
-function richTextPartToPlain(element: Record<string, unknown>): string {
-  switch (element.type) {
-    case "rich_text_section":
-    case "rich_text_preformatted":
-    case "rich_text_quote":
-      return richTextInlineToPlain(element.elements);
-    case "rich_text_list":
-      return richTextListToPlain(element);
-    default:
+    .map((el) => {
+      if (!isObject(el)) return "";
+      if (el.type === "rich_text_list") {
+        return Array.isArray(el.elements)
+          ? el.elements
+              .map((item) => (isObject(item) ? richTextInlineToPlain(item.elements) : ""))
+              .filter(Boolean)
+              .join("\n")
+          : "";
+      }
+      if (
+        el.type === "rich_text_section" ||
+        el.type === "rich_text_preformatted" ||
+        el.type === "rich_text_quote"
+      ) {
+        return richTextInlineToPlain(el.elements);
+      }
       return "";
-  }
+    })
+    .filter(Boolean)
+    .join("\n");
 }
 
 function richTextInlineToPlain(elements: unknown): string {
   if (!Array.isArray(elements)) return "";
-
   const parts: string[] = [];
-  for (const element of elements) {
-    if (!isObject(element)) continue;
-
-    switch (element.type) {
+  for (const el of elements) {
+    if (!isObject(el)) continue;
+    switch (el.type) {
       case "text":
-        if (typeof element.text === "string") parts.push(element.text);
+        if (typeof el.text === "string") parts.push(el.text);
         break;
       case "link":
-        if (typeof element.url === "string" && typeof element.text === "string") {
-          parts.push(formatInboundRichTextLink(element.url, element.text));
-        } else if (typeof element.text === "string") {
-          parts.push(element.text);
-        } else if (typeof element.url === "string") {
-          parts.push(element.url);
-        }
+        if (typeof el.url === "string" && typeof el.text === "string") {
+          try {
+            parts.push(formatSlackLink(el.url, el.text));
+          } catch (error) {
+            if (error instanceof TypeError) parts.push(`${el.text} (${el.url})`);
+            else throw error;
+          }
+        } else if (typeof el.text === "string") parts.push(el.text);
+        else if (typeof el.url === "string") parts.push(el.url);
         break;
       case "emoji":
-        if (typeof element.name === "string") parts.push(`:${element.name}:`);
+        if (typeof el.name === "string") parts.push(`:${el.name}:`);
         break;
       case "user":
-        if (typeof element.user_id === "string") parts.push(`<@${element.user_id}>`);
+        if (typeof el.user_id === "string") parts.push(`<@${el.user_id}>`);
         break;
       case "channel":
-        if (typeof element.channel_id === "string") parts.push(`<#${element.channel_id}>`);
+        if (typeof el.channel_id === "string") parts.push(`<#${el.channel_id}>`);
         break;
       case "usergroup":
-        if (typeof element.usergroup_id === "string") {
-          parts.push(`<!subteam^${element.usergroup_id}>`);
-        }
+        if (typeof el.usergroup_id === "string") parts.push(`<!subteam^${el.usergroup_id}>`);
         break;
       case "broadcast":
-        if (typeof element.range === "string") parts.push(`<!${element.range}>`);
+        if (typeof el.range === "string") parts.push(`<!${el.range}>`);
         break;
       case "date":
-        if (typeof element.fallback === "string") parts.push(element.fallback);
-        break;
-      default:
+        if (typeof el.fallback === "string") parts.push(el.fallback);
         break;
     }
   }
-
   return parts.join("");
 }
 
-function richTextListToPlain(list: Record<string, unknown>): string {
-  if (!Array.isArray(list.elements)) return "";
-  return list.elements
-    .map((item) => (isObject(item) ? richTextInlineToPlain(item.elements) : ""))
-    .filter((line) => line.length > 0)
-    .join("\n");
-}
-
-export function readSlackTextObject(textObject: unknown): string {
-  if (!isObject(textObject)) return "";
-  return typeof textObject.text === "string" ? textObject.text : "";
-}
-
-function normalizeComparableText(input: string): string {
+function normalizeComparable(input: string): string {
   return input
     .replace(/<(https?:\/\/[^|>]+)>/gu, "$1")
     .replace(/\s+/gu, " ")
     .trim();
-}
-
-function formatInboundRichTextLink(url: string, label: string): string {
-  try {
-    return formatSlackLink(url, label);
-  } catch (error) {
-    if (error instanceof TypeError) {
-      return `${label} (${url})`;
-    }
-    throw error;
-  }
 }

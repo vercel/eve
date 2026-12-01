@@ -41,16 +41,15 @@ export function signInOf(view: SessionView, interactionId: string): SignIn | und
   };
 }
 
-export function signInChallengeText(signIn: SignIn): string {
-  return [
+export const signInChallengeText = (signIn: SignIn): string =>
+  [
     `Authorization required for ${signIn.displayName}.`,
     signIn.instructions,
     signIn.userCode === undefined ? undefined : `Code: ${signIn.userCode}`,
     signIn.url,
   ]
-    .filter((part): part is string => part !== undefined && part.length > 0)
+    .filter((part): part is string => Boolean(part))
     .join("\n\n");
-}
 
 export function signInEndedText(input: {
   readonly displayName: string;
@@ -62,8 +61,7 @@ export function signInEndedText(input: {
   if (input.outcome === "declined" || ending === "cancelled") {
     return `${input.displayName} sign-in cancelled.`;
   }
-  const reason = input.reason === undefined ? "" : ` (${input.reason})`;
-  return `${input.displayName} sign-in ${ending}${reason}.`;
+  return `${input.displayName} sign-in ${ending}${input.reason === undefined ? "" : ` (${input.reason})`}.`;
 }
 
 export interface SignInSurface {
@@ -80,28 +78,32 @@ export interface SignInSurface {
   };
 }
 
+const directSignIn = (view: SessionView, interactionId: string): SignIn | undefined => {
+  const signIn = signInOf(view, interactionId);
+  return signIn && signIn.responseId === undefined && signIn.waitsOn === undefined
+    ? signIn
+    : undefined;
+};
+
 export async function showSignIn(
   view: SessionView,
   interactionId: string,
   surface: SignInSurface,
 ): Promise<void> {
-  const signIn = signInOf(view, interactionId);
-  if (signIn === undefined || signIn.responseId !== undefined || signIn.waitsOn !== undefined)
-    return;
-  if (surface.posted.get(signIn.name) !== undefined) return;
+  const signIn = directSignIn(view, interactionId);
+  if (!signIn || surface.posted.get(signIn.name) !== undefined) return;
   let posted: string | undefined;
   if (surface.private) {
     posted = await surface.postChallenge(signIn);
   } else {
     const delivered = (await surface.deliverPrivately?.(signIn)) === true;
-    posted =
-      surface.postStatus === undefined
-        ? await surface.post(
-            delivered
-              ? `Authorization required for ${signIn.displayName}. I sent you the sign-in details privately.`
-              : `Authorization required for ${signIn.displayName}. Continue in a direct message with this agent.`,
-          )
-        : await surface.postStatus(signIn, delivered);
+    posted = surface.postStatus
+      ? await surface.postStatus(signIn, delivered)
+      : await surface.post(
+          delivered
+            ? `Authorization required for ${signIn.displayName}. I sent you the sign-in details privately.`
+            : `Authorization required for ${signIn.displayName}. Continue in a direct message with this agent.`,
+        );
   }
   surface.posted.set(signIn.name, posted ?? "");
 }
@@ -111,11 +113,9 @@ export async function settleSignIn(
   data: InteractionSettledData,
   surface: SignInSurface,
 ): Promise<void> {
-  const signIn = signInOf(view, data.interactionId);
-  if (signIn === undefined || signIn.responseId !== undefined || signIn.waitsOn !== undefined)
-    return;
-  const posted = surface.posted.get(signIn.name);
-  if (posted === undefined) return;
+  const signIn = directSignIn(view, data.interactionId);
+  const posted = signIn ? surface.posted.get(signIn.name) : undefined;
+  if (!signIn || posted === undefined) return;
   surface.posted.set(signIn.name, undefined);
   const text = signInEndedText({ ...signIn, outcome: data.outcome, reason: data.reason });
   if (posted !== "" && surface.edit !== undefined) await surface.edit(posted, text);

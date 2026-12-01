@@ -1,4 +1,4 @@
-import type { CompiledAgentManifest, CompiledToolDefinition } from "#compiler/manifest.js";
+import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import {
   comparePaths,
   createCompiledSkillFileSource,
@@ -26,7 +26,7 @@ export interface AgentToolDescription {
   readonly approval: boolean;
 }
 
-/** One file of a skill, as `listSkillFiles` returns it. `readSkill` rejects files over 512 KiB. */
+/** One file of a skill, as `listSkillFiles` returns it. */
 export interface AgentSkillFileDescription {
   /** `/`-separated path under the skill root, e.g. `references/api.md`. */
   readonly path: string;
@@ -34,30 +34,18 @@ export interface AgentSkillFileDescription {
   readonly size: number;
 }
 
-/** One compiled skill. `listSkillFiles` enumerates its files. */
+/** One compiled skill. */
 export interface AgentSkillDescription {
   readonly name: string;
   readonly description: string;
 }
 
-/**
- * The caller-facing view of an agent: its name, description, the compiled
- * tools `invokeTool` can run, and its compiled skills, each sorted by name.
- * Unlike `GET /eve/v1/info`, it carries no paths, config, diagnostics, or
- * other inspection detail, so channels can publish it as is. Tools and
- * skills added by dynamic resolvers and subagents are not listed.
- */
+/** Caller-facing view of an agent: name, description, invocable tools, and compiled skills. */
 export interface AgentDescription {
   readonly name: string;
   readonly description?: string;
   readonly tools: readonly AgentToolDescription[];
   readonly skills: readonly AgentSkillDescription[];
-}
-
-export interface AgentDescriptionRouteArgs {
-  describe(): Promise<AgentDescription>;
-  listSkillFiles(skill: string): Promise<readonly AgentSkillFileDescription[]>;
-  readSkill(skill: string, path?: string): Promise<Uint8Array>;
 }
 
 export interface DescribedAgent {
@@ -93,7 +81,14 @@ export async function loadDescribedAgent(
 
 export function createAgentDescriptionRouteArgs(
   resolveCompiledArtifactsSource: () => RuntimeCompiledArtifactsSource,
-): { readonly args: AgentDescriptionRouteArgs; readonly skillFiles: SkillFileSource } {
+): {
+  readonly args: {
+    describe(): Promise<AgentDescription>;
+    listSkillFiles(skill: string): Promise<readonly AgentSkillFileDescription[]>;
+    readSkill(skill: string, path?: string): Promise<Uint8Array>;
+  };
+  readonly skillFiles: SkillFileSource;
+} {
   const load = () => loadDescribedAgent(resolveCompiledArtifactsSource());
   const skillFiles: SkillFileSource = {
     listFiles: async (skill) => await (await load()).files.listFiles(skill),
@@ -125,29 +120,21 @@ export function createAgentDescriptionRouteArgs(
 export function describeCompiledAgent(manifest: CompiledAgentManifest): AgentDescription {
   const tools = manifest.tools
     .filter((tool) => isInvocableCompiledTool(manifest, tool))
-    .sort((left, right) => comparePaths(left.name, right.name))
-    .map(describeTool);
+    .sort((a, b) => comparePaths(a.name, b.name))
+    .map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema ?? {},
+      approval: tool.requiresApproval,
+      ...(tool.outputSchema !== undefined && { outputSchema: tool.outputSchema }),
+    }));
   const skills = [...manifest.skills]
-    .sort((left, right) => comparePaths(left.name, right.name))
+    .sort((a, b) => comparePaths(a.name, b.name))
     .map(({ name, description }) => ({ name, description }));
-  const description: { -readonly [K in keyof AgentDescription]: AgentDescription[K] } = {
+  return {
     name: manifest.config.name,
     tools,
     skills,
+    ...(manifest.config.description !== undefined && { description: manifest.config.description }),
   };
-  if (manifest.config.description !== undefined) {
-    description.description = manifest.config.description;
-  }
-  return description;
-}
-
-function describeTool(tool: CompiledToolDefinition): AgentToolDescription {
-  const description: { -readonly [K in keyof AgentToolDescription]: AgentToolDescription[K] } = {
-    name: tool.name,
-    description: tool.description,
-    inputSchema: tool.inputSchema ?? {},
-    approval: tool.requiresApproval,
-  };
-  if (tool.outputSchema !== undefined) description.outputSchema = tool.outputSchema;
-  return description;
 }

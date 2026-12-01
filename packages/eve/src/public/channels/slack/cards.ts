@@ -1,12 +1,10 @@
 import * as chat from "#compiled/chat/index.js";
-declare const _Actions: ActionsComponent;
-interface ActionsComponent {
-  (
-    children: (ButtonElement | LinkButtonElement | SelectElement | RadioSelectElement)[],
-  ): ActionsElement;
-}
+
+/** Visual style of a {@link Button} or {@link LinkButton}. */
+export type ButtonStyle = "primary" | "danger" | "default";
+
 /** Clickable button inside an {@link Actions} row, created with {@link Button}. */
-interface ButtonElement {
+export interface ButtonElement {
   actionType?: "action" | "modal";
   callbackUrl?: string;
   disabled?: boolean;
@@ -18,10 +16,9 @@ interface ButtonElement {
   value?: string;
   visibleTo?: string[];
 }
-/** Visual style of a {@link Button} or {@link LinkButton}. */
-type ButtonStyle = "primary" | "danger" | "default";
+
 /** Button that opens a URL, created with {@link LinkButton}. */
-interface LinkButtonElement {
+export interface LinkButtonElement {
   id?: string;
   label: string;
   style?: ButtonStyle;
@@ -30,8 +27,16 @@ interface LinkButtonElement {
   url: string;
   visibleTo?: string[];
 }
+
+/** One choice in a {@link Select} or {@link RadioSelect}, created with {@link SelectOption}. */
+export interface SelectOptionElement {
+  description?: string;
+  label: string;
+  value: string;
+}
+
 /** Dropdown menu of fixed choices, created with {@link Select}. */
-interface SelectElement {
+export interface SelectElement {
   dispatchAction?: boolean;
   id: string;
   initialOption?: string;
@@ -41,14 +46,9 @@ interface SelectElement {
   placeholder?: string;
   type: "select";
 }
-/** One choice in a {@link Select} or {@link RadioSelect}, created with {@link SelectOption}. */
-interface SelectOptionElement {
-  description?: string;
-  label: string;
-  value: string;
-}
+
 /** Radio button group of fixed choices, created with {@link RadioSelect}. */
-interface RadioSelectElement {
+export interface RadioSelectElement {
   dispatchAction?: boolean;
   id: string;
   initialOption?: string;
@@ -57,18 +57,25 @@ interface RadioSelectElement {
   options: SelectOptionElement[];
   type: "radio_select";
 }
+
 /** Row of buttons and select controls, created with {@link Actions}. */
-interface ActionsElement {
+export interface ActionsElement {
   children: (ButtonElement | LinkButtonElement | SelectElement | RadioSelectElement)[];
   type: "actions";
 }
+
 type CardWidth = "default" | "full";
+
 /** Display style of a {@link CardText} block. */
-type TextStyle = "plain" | "bold" | "muted";
-/**
- * Options for {@link Table}: column headers, rows of cell text, and optional layout settings.
- */
-interface TableOptions {
+export type TextStyle = "plain" | "bold" | "muted";
+
+/** Horizontal alignment of a {@link Table} column. */
+export type TableAlignment = "left" | "center" | "right";
+type TableGridStyle = "default" | "emphasis" | "accent" | "good" | "attention" | "warning";
+type TableVerticalAlignment = "top" | "center" | "bottom";
+
+/** Options for {@link Table}: column headers, rows of cell text, and optional layout settings. */
+export interface TableOptions {
   align?: TableAlignment[];
   caption?: string;
   gridLines?: boolean;
@@ -79,46 +86,28 @@ interface TableOptions {
   verticalAlign?: TableVerticalAlignment;
   widths?: number[];
 }
-/** Horizontal alignment of a {@link Table} column. */
-type TableAlignment = "left" | "center" | "right";
-type TableGridStyle = "default" | "emphasis" | "accent" | "good" | "attention" | "warning";
-type TableVerticalAlignment = "top" | "center" | "bottom";
-type ChartDefinition = PieChartDefinition | SeriesChartDefinition;
-interface PieChartDefinition {
-  segments: ChartSegment[];
-  type: "pie";
-}
-interface ChartSegment {
-  label: string;
-  value: number;
-}
-interface SeriesChartDefinition {
-  categories: string[];
-  series: ChartSeries[];
-  type: "area" | "bar" | "line";
-  xLabel?: string;
-  yLabel?: string;
-}
-interface ChartSeries {
-  data: ChartDataPoint[];
-  name: string;
-}
-interface ChartDataPoint {
-  label: string;
-  value: number;
-}
-/**
- * Options for {@link Card}: an optional title, subtitle, header image, width, and child elements.
- */
-interface CardOptions {
+
+type ChartDefinition =
+  | { segments: { label: string; value: number }[]; type: "pie" }
+  | {
+      categories: string[];
+      series: { data: { label: string; value: number }[]; name: string }[];
+      type: "area" | "bar" | "line";
+      xLabel?: string;
+      yLabel?: string;
+    };
+
+/** Options for {@link Card}: an optional title, subtitle, header image, width, and child elements. */
+export interface CardOptions {
   children?: CardChild[];
   imageUrl?: string;
   subtitle?: string;
   title?: string;
   width?: CardWidth;
 }
+
 /** Any element that can appear inside a {@link Card} or {@link Section}. */
-type CardChild =
+export type CardChild =
   | TextElement
   | ImageElement
   | DividerElement
@@ -128,55 +117,65 @@ type CardChild =
   | LinkElement
   | TableElement
   | ChartElement;
+
 /** Block of Slack mrkdwn text, created with {@link CardText}. */
-interface TextElement {
+export interface TextElement {
   content: string;
   style?: TextStyle;
   type: "text";
 }
+
 /** Image shown in a card, created with {@link Image}. */
-interface ImageElement {
+export interface ImageElement {
   alt?: string;
   type: "image";
   url: string;
 }
+
 /** Horizontal rule between card elements, created with {@link Divider}. */
-interface DividerElement {
+export interface DividerElement {
   type: "divider";
 }
+
 /** Group of card elements, created with {@link Section}. */
-interface SectionElement {
+export interface SectionElement {
   children: CardChild[];
   type: "section";
 }
-/** Group of labeled values, created with {@link Fields}. */
-interface FieldsElement {
-  children: FieldElement[];
-  type: "fields";
-}
+
 /** One labeled value inside {@link Fields}, created with {@link Field}. */
-interface FieldElement {
+export interface FieldElement {
   label: string;
   type: "field";
   value: string;
 }
+
+/** Group of labeled values, created with {@link Fields}. */
+export interface FieldsElement {
+  children: FieldElement[];
+  type: "fields";
+}
+
 /** Inline link in a card, created with {@link CardLink}. */
-interface LinkElement {
+export interface LinkElement {
   label: string;
   type: "link";
   url: string;
 }
+
 /** Table of rows and columns, created with {@link Table}. */
-interface TableElement extends TableOptions {
+export interface TableElement extends TableOptions {
   type: "table";
 }
+
 interface ChartElement {
   chart: ChartDefinition;
   title: string;
   type: "chart";
 }
+
 /** Root card layout, created with {@link Card} and posted with `thread.post({ card })`. */
-interface CardElement {
+export interface CardElement {
   children: CardChild[];
   imageUrl?: string;
   subtitle?: string;
@@ -184,182 +183,82 @@ interface CardElement {
   type: "card";
   width?: CardWidth;
 }
-/**
- * Options for {@link Button}. `id` identifies the button in `onInteraction`, and `value` is passed back
- * when it is clicked.
- */
-interface ButtonOptions {
-  actionType?: "action" | "modal";
-  callbackUrl?: string;
-  disabled?: boolean;
-  id: string;
-  label: string;
-  style?: ButtonStyle;
-  tooltip?: string;
-  value?: string;
-  visibleTo?: string[];
-}
+
+/** Options for {@link Button}. `id` identifies the button in `onInteraction`, and `value` is passed back when it is clicked. */
+export type ButtonOptions = Omit<ButtonElement, "type">;
+
 /** Options for {@link LinkButton}: the label and the URL to open. */
-interface LinkButtonOptions {
-  id?: string;
-  label: string;
-  style?: ButtonStyle;
-  tooltip?: string;
-  url: string;
-  visibleTo?: string[];
-}
+export type LinkButtonOptions = Omit<LinkButtonElement, "type">;
+
 /** Options for {@link Select}. `id` identifies the control in `onInteraction`. */
-interface SelectOptions {
-  dispatchAction?: boolean;
-  id: string;
-  initialOption?: string;
-  label: string;
-  optional?: boolean;
-  options: SelectOptionElement[];
-  placeholder?: string;
-}
+export type SelectOptions = Omit<SelectElement, "type">;
+
 /** Options for {@link RadioSelect}. `id` identifies the control in `onInteraction`. */
-interface RadioSelectOptions {
-  dispatchAction?: boolean;
-  id: string;
-  initialOption?: string;
-  label: string;
-  optional?: boolean;
-  options: SelectOptionElement[];
-}
-declare function _Table(options: TableOptions): TableElement;
-declare const _ButtonInternal: ButtonComponent;
-interface ButtonComponent {
-  (options: ButtonOptions): ButtonElement;
-}
-declare const _CardInternal: CardComponent;
-interface CardComponent {
-  (options?: CardOptions): CardElement;
-}
-declare const _CardLinkInternal: CardLinkComponent;
-interface CardLinkComponent {
-  (options: { url: string; label: string }): LinkElement;
-}
-declare const _CardText: TextComponent;
-interface TextComponent {
-  (
-    content: string,
-    options?: {
-      style?: TextStyle;
-    },
-  ): TextElement;
-}
-declare const _DividerInternal: DividerComponent;
-interface DividerComponent {
-  (): DividerElement;
-}
-declare const _FieldInternal: FieldComponent;
-interface FieldComponent {
-  (options: { label: string; value: string }): FieldElement;
-}
-declare const _FieldsInternal: FieldsComponent;
-interface FieldsComponent {
-  (children: FieldElement[]): FieldsElement;
-}
-declare const _ImageInternal: ImageComponent;
-interface ImageComponent {
-  (options: { url: string; alt?: string }): ImageElement;
-}
-declare const _LinkButtonInternal: LinkButtonComponent;
-interface LinkButtonComponent {
-  (options: LinkButtonOptions): LinkButtonElement;
-}
-declare const _RadioSelectInternal: RadioSelectComponent;
-interface RadioSelectComponent {
-  (options: RadioSelectOptions): RadioSelectElement;
-}
-declare const _SectionInternal: SectionComponent;
-interface SectionComponent {
-  (children: CardChild[]): SectionElement;
-}
-declare const _SelectInternal: SelectComponent;
-interface SelectComponent {
-  (options: SelectOptions): SelectElement;
-}
-declare const _SelectOptionInternal: SelectOptionComponent;
-interface SelectOptionComponent {
-  (options: { label: string; value: string; description?: string }): SelectOptionElement;
-}
-declare const _TableInternal: typeof _Table;
+export type RadioSelectOptions = Omit<RadioSelectElement, "type">;
+
 /** File to attach to a posted card. */
-interface FileUpload {
+export interface FileUpload {
   data: Buffer | Blob | ArrayBuffer;
   filename: string;
   mimeType?: string;
 }
-/**
- * Message that posts a card with `thread.post`. When `fallbackText` is omitted, eve derives the
- * notification text from the card.
- */
-interface PostableCard {
+
+/** Message that posts a card with `thread.post`. When `fallbackText` is omitted, eve derives the notification text from the card. */
+export interface PostableCard {
   aiGenerated?: boolean;
   card: CardElement;
   fallbackText?: string;
   files?: FileUpload[];
 }
 
-export type {
-  ActionsElement,
-  ButtonElement,
-  ButtonOptions,
-  ButtonStyle,
-  CardChild,
-  CardElement,
-  CardOptions,
-  DividerElement,
-  FieldElement,
-  FieldsElement,
-  FileUpload,
-  ImageElement,
-  LinkButtonElement,
-  LinkButtonOptions,
-  LinkElement,
-  PostableCard,
-  RadioSelectElement,
-  RadioSelectOptions,
-  SectionElement,
-  SelectElement,
-  SelectOptionElement,
-  SelectOptions,
-  TableAlignment,
-  TableElement,
-  TableOptions,
-  TextElement,
-  TextStyle,
-};
 /** Groups buttons, link buttons, and select controls into one row of a card. */
-export const Actions: typeof _Actions = chat.Actions as typeof _Actions;
+export const Actions: (children: ActionsElement["children"]) => ActionsElement = chat.Actions as (
+  children: ActionsElement["children"],
+) => ActionsElement;
 /** Creates a button whose clicks reach your channel's `onInteraction` handler. */
-export const Button: typeof _ButtonInternal = chat.Button as typeof _ButtonInternal;
+export const Button: (options: ButtonOptions) => ButtonElement = chat.Button as (
+  options: ButtonOptions,
+) => ButtonElement;
 /** Creates a card, the root layout for a rich Slack message built from typed elements. */
-export const Card: typeof _CardInternal = chat.Card as typeof _CardInternal;
+export const Card: (options?: CardOptions) => CardElement = chat.Card as (
+  options?: CardOptions,
+) => CardElement;
 /** Creates a link with a label for use inside a card. */
-export const CardLink: typeof _CardLinkInternal = chat.CardLink as typeof _CardLinkInternal;
+export const CardLink: (options: { url: string; label: string }) => LinkElement =
+  chat.CardLink as (options: { url: string; label: string }) => LinkElement;
 /** Creates a block of Slack mrkdwn text, optionally styled bold or muted. */
-export const CardText: typeof _CardText = chat.CardText as typeof _CardText;
+export const CardText: (content: string, options?: { style?: TextStyle }) => TextElement =
+  chat.CardText as (content: string, options?: { style?: TextStyle }) => TextElement;
 /** Creates a horizontal rule between card elements. */
-export const Divider: typeof _DividerInternal = chat.Divider;
+export const Divider: () => DividerElement = chat.Divider;
 /** Creates one labeled value for {@link Fields}. */
-export const Field: typeof _FieldInternal = chat.Field;
+export const Field: (options: { label: string; value: string }) => FieldElement = chat.Field;
 /** Groups {@link Field} values into a compact labeled list. */
-export const Fields: typeof _FieldsInternal = chat.Fields as typeof _FieldsInternal;
+export const Fields: (children: FieldElement[]) => FieldsElement = chat.Fields as (
+  children: FieldElement[],
+) => FieldsElement;
 /** Creates an image element from a URL with optional alt text. */
-export const Image: typeof _ImageInternal = chat.Image;
+export const Image: (options: { url: string; alt?: string }) => ImageElement = chat.Image;
 /** Creates a button that opens a URL. */
-export const LinkButton: typeof _LinkButtonInternal = chat.LinkButton as typeof _LinkButtonInternal;
+export const LinkButton: (options: LinkButtonOptions) => LinkButtonElement = chat.LinkButton as (
+  options: LinkButtonOptions,
+) => LinkButtonElement;
 /** Creates a radio button group of fixed choices for use inside {@link Actions}. */
-export const RadioSelect: typeof _RadioSelectInternal =
-  chat.RadioSelect as typeof _RadioSelectInternal;
+export const RadioSelect: (options: RadioSelectOptions) => RadioSelectElement =
+  chat.RadioSelect as (options: RadioSelectOptions) => RadioSelectElement;
 /** Groups card elements together. */
-export const Section: typeof _SectionInternal = chat.Section as typeof _SectionInternal;
+export const Section: (children: CardChild[]) => SectionElement = chat.Section as (
+  children: CardChild[],
+) => SectionElement;
 /** Creates a dropdown menu of fixed choices for use inside {@link Actions}. */
-export const Select: typeof _SelectInternal = chat.Select as typeof _SelectInternal;
+export const Select: (options: SelectOptions) => SelectElement = chat.Select as (
+  options: SelectOptions,
+) => SelectElement;
 /** Creates one choice for {@link Select} or {@link RadioSelect}. */
-export const SelectOption: typeof _SelectOptionInternal = chat.SelectOption;
+export const SelectOption: (options: {
+  label: string;
+  value: string;
+  description?: string;
+}) => SelectOptionElement = chat.SelectOption;
 /** Creates a table from column headers and rows of cell text. */
-export const Table: typeof _TableInternal = chat.Table;
+export const Table: (options: TableOptions) => TableElement = chat.Table;

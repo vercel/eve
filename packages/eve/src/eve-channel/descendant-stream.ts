@@ -13,12 +13,18 @@ import {
   type DescendantHop,
 } from "#protocol/descendant-observation.js";
 import { createSessionStreamResponse } from "#eve-channel/request.js";
-import { findRemoteAgentBinding, type RemoteAgentBinding } from "#eve-channel/support.js";
-import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
+import {
+  findRemoteAgentBinding,
+  proxyStreamResponse,
+  type RemoteAgentBinding,
+} from "#eve-channel/support.js";
 import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
 import { waitWithSignal } from "#shared/wait-with-signal.js";
 import { isObject } from "#shared/guards.js";
 import { isRunExpired } from "#shared/run-errors.js";
+
+const unavailable = (code = "descendant_unavailable", status = 404) =>
+  Response.json({ ok: false, code, error: "Descendant history is unavailable." }, { status });
 
 export async function descendantStreamResponse(input: {
   readonly request: Request;
@@ -45,6 +51,15 @@ export async function descendantStreamResponse(input: {
   const signal = AbortSignal.any([input.request.signal, deadline.signal]);
   let parent = input.root;
   const ancestry = new Set([parent.id]);
+  const waitResponse = async (pending: Promise<Response>) => {
+    void pending.then(
+      (res) => {
+        if (signal.aborted) void res.body?.cancel().catch(() => {});
+      },
+      () => {},
+    );
+    return await waitWithSignal(pending, signal);
+  };
   try {
     for (const [index, hop] of children.entries()) {
       const childId = hop.sessionId;
@@ -56,10 +71,7 @@ export async function descendantStreamResponse(input: {
         ancestry.add(childId);
         parent = input.attachSession(childId);
         if (remaining.length !== 0) continue;
-        const response = await resolvedResponse(
-          createSessionStreamResponse(input.request, parent),
-          signal,
-        );
+        const response = await waitResponse(createSessionStreamResponse(input.request, parent));
         response.headers.set(EVE_OBSERVATION_KEY_HEADER, localObservationKey(childId));
         return response;
       }
@@ -72,12 +84,9 @@ export async function descendantStreamResponse(input: {
         }),
         signal,
       );
-      if (
-        binding === undefined ||
-        binding.earlierProtocol !== undefined ||
-        input.resolveHeaders === undefined
-      )
+      if (!binding || binding.earlierProtocol !== undefined || !input.resolveHeaders) {
         return unavailable("unsupported", 422);
+      }
       const headers = await waitWithSignal(input.resolveHeaders(binding), signal);
       const route =
         remaining.length === 0
@@ -90,14 +99,8 @@ export async function descendantStreamResponse(input: {
       }
       if (remaining.length !== 0)
         upstreamUrl.searchParams.set("children", JSON.stringify(remaining));
-      const upstream = await resolvedResponse(
-        fetch(upstreamUrl, {
-          cache: "no-store",
-          headers,
-          redirect: "manual",
-          signal,
-        }),
-        signal,
+      const upstream = await waitResponse(
+        fetch(upstreamUrl, { cache: "no-store", headers, redirect: "manual", signal }),
       );
       if (upstream.status >= 300 && upstream.status < 400) {
         void upstream.body?.cancel().catch(() => {});
@@ -121,8 +124,7 @@ export async function descendantStreamResponse(input: {
       return response;
     }
   } catch (error) {
-    if (isRunExpired(error)) return unavailable("session_expired", 410);
-    return unavailable();
+    return isRunExpired(error) ? unavailable("session_expired", 410) : unavailable();
   } finally {
     clearTimeout(timeout);
   }
@@ -130,44 +132,22 @@ export async function descendantStreamResponse(input: {
 }
 
 function parseDescendantPath(value: unknown): DescendantHop[] | undefined {
-  if (!Array.isArray(value) || value.length === 0 || value.length > DESCENDANT_MAX_DEPTH)
+  if (!Array.isArray(value) || value.length === 0 || value.length > DESCENDANT_MAX_DEPTH) {
     return undefined;
-  const hops: readonly unknown[] = value;
-  const path: DescendantHop[] = [];
-  for (const hop of hops) {
-    if (
-      !isObject(hop) ||
-      typeof hop.sessionId !== "string" ||
-      hop.sessionId.length === 0 ||
-      hop.sessionId.length > 256 ||
-      typeof hop.position !== "number" ||
-      !Number.isSafeInteger(hop.position) ||
-      hop.position < 0
-    )
-      return undefined;
-    path.push({ sessionId: hop.sessionId, position: hop.position });
   }
-  return path;
-}
-
-async function resolvedResponse(
-  pending: Promise<Response>,
-  signal: AbortSignal,
-): Promise<Response> {
-  void pending.then(
-    (response) => {
-      if (signal.aborted) void response.body?.cancel().catch(() => {});
-    },
-    () => {},
+  const ok = (value as readonly unknown[]).every(
+    (hop): hop is DescendantHop =>
+      isObject(hop) &&
+      typeof hop.sessionId === "string" &&
+      hop.sessionId.length > 0 &&
+      hop.sessionId.length <= 256 &&
+      typeof hop.position === "number" &&
+      Number.isSafeInteger(hop.position) &&
+      hop.position >= 0,
   );
-  return await waitWithSignal(pending, signal);
-}
-
-function unavailable(code = "descendant_unavailable", status = 404): Response {
-  return Response.json(
-    { ok: false, code, error: "Descendant history is unavailable." },
-    { status },
-  );
+  return ok
+    ? (value as DescendantHop[]).map(({ sessionId, position }) => ({ sessionId, position }))
+    : undefined;
 }
 
 async function recordedChild(
@@ -191,11 +171,12 @@ async function recordedChild(
       return started?.sessionId === hop.sessionId ? started : undefined;
     }
     for (const event of eventsOfLine(record, hop.position, "")) {
-      if (event.type === "child.opened" && event.data.sessionId === hop.sessionId)
+      if (event.type === "child.opened" && event.data.sessionId === hop.sessionId) {
         return {
           ...("callId" in event.data.owner && { callId: event.data.owner.callId }),
           stream: event.data.stream,
         };
+      }
     }
     return undefined;
   } finally {

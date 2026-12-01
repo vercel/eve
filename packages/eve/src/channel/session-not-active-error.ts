@@ -1,12 +1,7 @@
 import { EveError } from "#shared/eve-error.js";
 import { SessionStrandedError } from "#channel/session-stranded-error.js";
 
-/**
- * A session could not accept a command. No delivery was accepted.
- *
- * `code` is the HTTP channel's `409` code: `session_not_ready` (with `retryable: true`) when a
- * new session's address kept changing owners, otherwise `session_not_active`.
- */
+/** Error thrown when a session cannot accept a command (`session_not_active` or `session_not_ready`). */
 export class SessionNotActiveError extends EveError {
   static override readonly errorName = "SessionNotActiveError";
   declare readonly code: "session_not_active" | "session_not_ready";
@@ -24,6 +19,5 @@ export class SessionNotActiveError extends EveError {
   }
 }
 
-export function isUnanswerableResponseError(error: unknown): boolean {
-  return SessionNotActiveError.is(error) || SessionStrandedError.is(error);
-}
+export const isUnanswerableResponseError = (error: unknown): boolean =>
+  SessionNotActiveError.is(error) || SessionStrandedError.is(error);

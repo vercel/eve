@@ -4,11 +4,7 @@ import { recordChannelDeliveryFailure } from "#tracing/eve/channel-delivery-span
 
 /** Channel state that remembers a final reply the user never saw. */
 export interface UndeliveredReplyState {
-  /**
-   * Error id of a final reply that never reached the user. The next delivered
-   * message tells the model the reply was not seen, then clears it.
-   * @internal
-   */
+  /** @internal */
   undeliveredReplyErrorId?: string | null;
 }
 
@@ -46,9 +42,11 @@ export function withUndeliveredReplyNote<T extends ChannelDelivery<unknown>>(
   const errorId = state.undeliveredReplyErrorId;
   if (!errorId || payload.message === undefined) return payload;
   state.undeliveredReplyErrorId = null;
-  const note = [
-    `Your previous reply was not delivered to ${surfaceName} (error id ${errorId}).`,
-    "The user has not seen it. Do not assume they read it; send the answer again if they ask for it.",
-  ].join(" ");
-  return { ...payload, context: [note, ...(payload.context ?? [])] };
+  return {
+    ...payload,
+    context: [
+      `Your previous reply was not delivered to ${surfaceName} (error id ${errorId}). The user has not seen it. Do not assume they read it; send the answer again if they ask for it.`,
+      ...(payload.context ?? []),
+    ],
+  };
 }

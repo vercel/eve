@@ -14,24 +14,16 @@ export interface ChannelDeliverySource {
 export function createChannelDeliveryMetadata(
   source: ChannelDeliverySource,
 ): ChannelDeliveryMetadata {
-  const metadata: {
-    acceptedDeploymentId?: string;
-    channelKind: string;
-    channelName: string;
-    deliveryId: string;
-    requestId?: string;
-    requestTraceContext?: SessionTraceSeed;
-  } = {
+  return {
     channelKind: source.channelKind,
     channelName: source.channelName,
     deliveryId: crypto.randomUUID(),
+    ...(source.acceptedDeploymentId !== undefined && {
+      acceptedDeploymentId: source.acceptedDeploymentId,
+    }),
+    ...(source.requestId !== undefined && { requestId: source.requestId }),
+    ...(source.requestTraceContext !== undefined && {
+      requestTraceContext: source.requestTraceContext,
+    }),
   };
-  if (source.acceptedDeploymentId !== undefined) {
-    metadata.acceptedDeploymentId = source.acceptedDeploymentId;
-  }
-  if (source.requestId !== undefined) metadata.requestId = source.requestId;
-  if (source.requestTraceContext !== undefined) {
-    metadata.requestTraceContext = source.requestTraceContext;
-  }
-  return metadata;
 }

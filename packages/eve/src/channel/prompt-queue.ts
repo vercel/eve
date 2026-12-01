@@ -2,13 +2,9 @@ import { nextPrompt } from "#protocol/session-projection/public-view.js";
 import type { SessionView } from "#protocol/session-projection/session-view.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 
-/**
- * Channel state for showing a session's open requests one at a time. A typed
- * reply answers the first open request, so a channel that can only show text
- * shows that one and holds the rest until it is answered.
- */
+/** Channel state tracking the single open request shown on text-only channels. */
 export interface PromptQueueState {
-  /** @internal The request the channel last showed, which a typed reply answers. */
+  /** @internal */
   shownPromptId?: string;
 }
 
@@ -20,12 +16,11 @@ export function promptQueue<TChannel extends { state: PromptQueueState }>(
     { channel, view }: { readonly channel: TChannel; readonly view: SessionView },
   ): Promise<void> => {
     const first = nextPrompt(view);
-    if (first === undefined) {
+    if (!first) {
       delete channel.state.shownPromptId;
       return;
     }
     if (first.interactionId === channel.state.shownPromptId) return;
-    if ((await show(channel, first)) === false) return;
-    channel.state.shownPromptId = first.interactionId;
+    if ((await show(channel, first)) !== false) channel.state.shownPromptId = first.interactionId;
   };
 }

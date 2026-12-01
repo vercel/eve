@@ -1,4 +1,5 @@
 import { createLogger, logError } from "#internal/logging.js";
+import { asRecord } from "#public/channels/shared/json.js";
 import type { SlackRequest } from "#public/channels/slack/code-channel.js";
 import type { SlackMessage } from "#public/channels/slack/inbound.js";
 import { createSlackLookupCache } from "#public/channels/slack/lookup-cache.js";
@@ -19,27 +20,15 @@ export interface SlackUserInfo {
 export type SlackUsersOption =
   | boolean
   | {
-      /**
-       * Adds each sender's display and real names. Defaults to `true`; set
-       * `false` with `email: true` to add emails only.
-       */
+      /** Adds each sender's display and real names. Defaults to `true`; set `false` with `email: true` to add emails only. */
       readonly name?: boolean;
       /** Adds each sender's email. Needs the `users:read.email` scope. */
       readonly email?: boolean;
-      /**
-       * Resolves one user, for example from your own cache. `next()` is eve's
-       * uncached `users.info` call and throws when Slack rejects it. Return
-       * `undefined` to leave the user's profile fields out.
-       */
+      /** Resolves one user, for example from your own cache. `next()` is eve's uncached `users.info` call and throws when Slack rejects it. Return `undefined` to leave the user's profile fields out. */
       readonly resolve?: (
         user: {
           readonly userId: string;
-          /**
-           * Workspace whose app installation received the message, falling
-           * back to the message's team: `message.installationTeamId ??
-           * message.teamId`. Slack user ids are scoped to it, so key caches on
-           * it rather than on `message.teamId`.
-           */
+          /** Workspace whose app installation received the message, falling back to the message's team: `message.installationTeamId ?? message.teamId`. Slack user ids are scoped to it, so key caches on it rather than on `message.teamId`. */
           readonly teamId: string | undefined;
         },
         next: () => Promise<SlackUserInfo>,
@@ -47,48 +36,38 @@ export type SlackUsersOption =
     };
 
 export type SlackUserResolver = (input: {
-  readonly userId: string;
-  readonly teamId: string | undefined;
   readonly request: SlackRequest;
+  readonly teamId: string | undefined;
+  readonly userId: string;
 }) => Promise<SlackUserInfo | undefined>;
-
-const PROFILE_TTL_MS = 60 * 60 * 1000;
-const FAILED_LOOKUP_TTL_MS = 60_000;
-const LOOKUP_TIMEOUT_MS = 2000;
-const MAX_LOOKUPS_PER_MESSAGE = 20;
 
 export function createSlackUserResolver(
   option: SlackUsersOption | undefined,
   now?: () => number,
 ): SlackUserResolver | undefined {
-  if (option === undefined || option === false) return undefined;
+  if (!option) return undefined;
   const includeName = option === true || option.name !== false;
   const includeEmail = option !== true && option.email === true;
   if (!includeName && !includeEmail) return undefined;
   const authored = option === true ? undefined : option.resolve;
   const cache = createSlackLookupCache<SlackUserInfo | undefined>({
-    failedTtlMs: FAILED_LOOKUP_TTL_MS,
+    failedTtlMs: 60_000,
     now,
-    ttlMs: PROFILE_TTL_MS,
+    ttlMs: 60 * 60 * 1000,
   });
 
-  const cached: SlackUserResolver = ({ userId, teamId, request }) => {
-    const key = `${teamId ?? ""}:${userId}`;
-    return cache.getOrLoad(key, async () => {
-      try {
-        return { value: await fetchSlackUserInfo(userId, request) };
-      } catch (error) {
-        logError(log, "Slack user lookup failed; omitting it", error, { userId });
-        return { failed: true, value: undefined };
-      }
-    });
-  };
-
-  const lookup: SlackUserResolver =
-    authored === undefined
-      ? cached
-      : ({ userId, teamId, request }) =>
-          authored({ userId, teamId }, () => fetchSlackUserInfo(userId, request));
+  const lookup: SlackUserResolver = authored
+    ? ({ request, teamId, userId }) =>
+        authored({ teamId, userId }, () => fetchSlackUserInfo(userId, request))
+    : ({ request, teamId, userId }) =>
+        cache.getOrLoad(`${teamId ?? ""}:${userId}`, async () => {
+          try {
+            return { value: await fetchSlackUserInfo(userId, request) };
+          } catch (error) {
+            logError(log, "Slack user lookup failed; omitting it", error, { userId });
+            return { failed: true, value: undefined };
+          }
+        });
 
   return async (input) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -99,15 +78,14 @@ export function createSlackUserResolver(
           timer = setTimeout(() => {
             log.warn("Slack user lookup timed out; omitting it", { userId: input.userId });
             resolve(undefined);
-          }, LOOKUP_TIMEOUT_MS);
+          }, 2000);
         }),
       ]);
-      if (profile === undefined) return undefined;
-      const { displayName, realName, email } = profile;
+      if (!profile) return undefined;
       return {
-        ...(includeName && displayName && { displayName }),
-        ...(includeName && realName && { realName }),
-        ...(includeEmail && email && { email }),
+        ...(includeName && profile.displayName && { displayName: profile.displayName }),
+        ...(includeName && profile.realName && { realName: profile.realName }),
+        ...(includeEmail && profile.email && { email: profile.email }),
       };
     } catch (error) {
       logError(log, "Slack user lookup threw; omitting it", error, { userId: input.userId });
@@ -121,16 +99,15 @@ export function createSlackUserResolver(
 export async function resolveSlackUsers(
   resolver: SlackUserResolver,
   input: {
-    readonly userIds: readonly string[];
-    readonly teamId: string | undefined;
     readonly request: SlackRequest;
+    readonly teamId: string | undefined;
+    readonly userIds: readonly string[];
   },
 ): Promise<ReadonlyMap<string, SlackUserInfo>> {
-  const userIds = [...new Set(input.userIds)].slice(0, MAX_LOOKUPS_PER_MESSAGE);
   const entries = await Promise.all(
-    userIds.map(async (userId) => {
-      const profile = await resolver({ userId, teamId: input.teamId, request: input.request });
-      return profile === undefined ? [] : [[userId, profile] as const];
+    [...new Set(input.userIds)].slice(0, 20).map(async (userId) => {
+      const profile = await resolver({ request: input.request, teamId: input.teamId, userId });
+      return profile ? [[userId, profile] as const] : [];
     }),
   );
   return new Map(entries.flat());
@@ -139,12 +116,12 @@ export async function resolveSlackUsers(
 export async function withSlackUserInfo(
   message: SlackMessage,
   resolver: SlackUserResolver,
-  input: { readonly teamId: string | undefined; readonly request: SlackRequest },
+  input: { readonly request: SlackRequest; readonly teamId: string | undefined },
 ): Promise<SlackMessage> {
   const author = message.author;
-  if (author === undefined || author.isBot) return message;
+  if (!author || author.isBot) return message;
   const info = await resolver({ userId: author.userId, ...input });
-  if (info === undefined) return message;
+  if (!info) return message;
   return {
     ...message,
     author: {
@@ -157,35 +134,24 @@ export async function withSlackUserInfo(
 }
 
 async function fetchSlackUserInfo(userId: string, request: SlackRequest): Promise<SlackUserInfo> {
-  const response = await request("users.info", { user: userId });
-  if (response.ok !== true) {
-    const error = typeof response.error === "string" ? response.error : "unknown_error";
+  const res = await request("users.info", { user: userId });
+  if (res.ok !== true) {
+    const err = typeof res.error === "string" ? res.error : "unknown_error";
     throw new Error(
-      error === "missing_scope"
+      err === "missing_scope"
         ? "Slack users.info failed with missing_scope: add the users:read scope (and users:read.email for emails), then reinstall the Slack app."
-        : `Slack users.info failed with ${error}.`,
+        : `Slack users.info failed with ${err}.`,
     );
   }
-  return userInfoFromSlack(response.user);
-}
-
-function userInfoFromSlack(user: unknown): SlackUserInfo {
-  if (typeof user !== "object" || user === null) return {};
-  const record = user as Record<string, unknown>;
-  const profile =
-    typeof record.profile === "object" && record.profile !== null
-      ? (record.profile as Record<string, unknown>)
-      : {};
-  const displayName = nonEmpty(profile.display_name);
-  const realName = nonEmpty(profile.real_name) ?? nonEmpty(record.real_name);
-  const email = nonEmpty(profile.email);
+  const rec = asRecord(res.user);
+  const profile = asRecord(rec?.profile);
+  const trim = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+  const displayName = trim(profile?.display_name);
+  const realName = trim(profile?.real_name) ?? trim(rec?.real_name);
+  const email = trim(profile?.email);
   return {
     ...(displayName && { displayName }),
     ...(realName && { realName }),
     ...(email && { email }),
   };
-}
-
-function nonEmpty(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }

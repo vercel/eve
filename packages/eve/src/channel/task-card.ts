@@ -10,27 +10,18 @@ import type { ChannelAudience } from "#shared/channel-audience.js";
 
 const MAX_CALLS_PER_CARD = 100;
 
-/**
- * One card of a turn. A turn keeps one card unless it starts a task after every task on its card
- * ended, as a turn its caller keeps talking to does: that card is finished, and the next begins.
- */
+/** One activity card of a turn. */
 export interface TaskCard {
   readonly turnId: string;
-  /** Where the card begins on the stream: `0` for a turn's first card. */
+  /** Stream position where the card begins (`0` for a turn's first card). */
   readonly since: number;
-  /**
-   * `blocked` while any of its tasks waits on an interaction, `working` while one works, or, for the
-   * turn's latest card, while the turn does; then `finished`.
-   */
+  /** Card state: `"blocked"`, `"working"`, or `"finished"`. */
   readonly state: "working" | "blocked" | "finished";
-  /**
-   * The turn's calls the card shows, in call order. A task's call has a `taskId`. A call that
-   * isn't a task belongs to the card open when it ended, or to the latest card while it runs.
-   */
+  /** The turn's calls shown on the card, in call order. */
   readonly calls: readonly CallObservation[];
-  /** The immutable observation snapshot used to build the card. */
+  /** Immutable observation snapshot used to build the card. */
   readonly view: SessionView;
-  /** Who reads the card. A failed task's error and a request's prompt are for `private` only. */
+  /** Audience reading the card. */
   readonly audience: ChannelAudience;
 }
 
@@ -44,29 +35,36 @@ export function taskCards(
   let open: CallRow[] = [];
   for (const row of calls) {
     if (row.taskId === undefined) continue;
-    const ended = (task: CallRow) =>
-      task.closedAt !== undefined && task.closedAt < row.introducedAt;
-    if (open.length > 0 && open.every(ended)) {
+    if (
+      open.length > 0 &&
+      open.every((t) => t.closedAt !== undefined && t.closedAt < row.introducedAt)
+    ) {
       starts.push(row.introducedAt);
       open = [];
     }
     open.push(row);
   }
-  const cardOf = (row: CallRow) => {
-    const at = row.taskId !== undefined ? row.introducedAt : (row.closedAt ?? Infinity);
-    return starts.findLastIndex((start) => start <= at);
-  };
+  const cardOf = (row: CallRow) =>
+    starts.findLastIndex(
+      (s) => s <= (row.taskId !== undefined ? row.introducedAt : (row.closedAt ?? Infinity)),
+    );
   const turnWorks = view.turns[turnId]?.status !== "settled";
   const snapshot = snapshotOf(view);
   return starts.map((since, index): TaskCard => {
-    const shown = bounded(calls.filter((row) => cardOf(row) === index));
+    const matching = calls.filter((row) => cardOf(row) === index);
+    let overflow = matching.length - MAX_CALLS_PER_CARD;
+    const shown =
+      overflow <= 0
+        ? matching
+        : matching.filter(
+            (row) => !(overflow > 0 && row.status === "settled" && ((overflow -= 1), true)),
+          );
     const tasks = shown.filter((row) => row.taskId !== undefined && row.status !== "settled");
-    const latest = index === starts.length - 1;
     const state = tasks.some(
       (row) => openInteractions(view, { about: { callId: row.callId } }).length > 0,
     )
       ? "blocked"
-      : tasks.length > 0 || (latest && turnWorks)
+      : tasks.length > 0 || (index === starts.length - 1 && turnWorks)
         ? "working"
         : "finished";
     return {
@@ -93,16 +91,4 @@ function turnCalls(view: SessionTables, turnId: string): readonly CallRow[] {
         showsActivity(row.capability) && !("callId" in row.owner) && callTurn(view, row) === turnId,
     )
     .sort((a, b) => a.introducedAt - b.introducedAt);
-}
-
-function bounded(calls: readonly CallRow[]): readonly CallRow[] {
-  let overflow = calls.length - MAX_CALLS_PER_CARD;
-  if (overflow <= 0) return calls;
-  return calls.filter((row) => {
-    if (overflow > 0 && row.status === "settled") {
-      overflow -= 1;
-      return false;
-    }
-    return true;
-  });
 }

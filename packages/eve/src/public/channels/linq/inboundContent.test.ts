@@ -1,10 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Message } from "#compiled/chat/index.js";
-import {
-  linqQuotedMessage,
-  rehydrateLinqAttachment,
-} from "#public/channels/linq/inboundContent.js";
+import { linqQuotedMessage, rehydrateLinqAttachment } from "#public/channels/linq/linqChannel.js";
 
 afterEach(() => vi.restoreAllMocks());
 

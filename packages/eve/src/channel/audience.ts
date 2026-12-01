@@ -3,32 +3,22 @@ import type { AudienceContext } from "#shared/conversation-context.js";
 import { normalizeChannelAudience } from "#shared/channel-audience.js";
 import { isThenable } from "#shared/guards.js";
 
-type ChannelAudienceSource = {
-  readonly kind: string;
-  readonly state?: Record<string, unknown> | undefined;
-  readonly instrumentation?: {
-    readonly audience?: ChannelAudienceProjector;
-    readonly metadata?: (state: Record<string, unknown> | undefined) => unknown;
-  };
-};
-
 export type ChannelAudienceProjector = (
   input: AudienceContext<Record<string, unknown> | undefined>,
 ) => ChannelAudience;
 
 export function resolveAudience(
-  adapter: ChannelAudienceSource,
+  adapter: {
+    readonly kind: string;
+    readonly state?: Record<string, unknown> | undefined;
+    readonly instrumentation?: {
+      readonly audience?: ChannelAudienceProjector;
+      readonly metadata?: (state: Record<string, unknown> | undefined) => unknown;
+    };
+  },
   input: AudienceContext<Record<string, unknown> | undefined>,
 ): ChannelAudience {
-  return normalize(adapter, input);
-}
-
-function normalize(
-  adapter: ChannelAudienceSource,
-  input: AudienceContext<Record<string, unknown> | undefined>,
-): ChannelAudience {
-  const instrumentation = adapter.instrumentation;
-  const project = instrumentation?.audience;
+  const project = adapter.instrumentation?.audience;
   if (project === undefined) return "unknown";
   try {
     const value = project(input);

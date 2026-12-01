@@ -25,14 +25,13 @@ import {
 
 const log = createLogger("channel.adapter");
 
+export type { FetchFileContext, FetchFileResult };
+
 export interface ChannelAdapterContext<TState = Record<string, unknown>> extends ChannelContext {
   state: TState;
-
   readonly ctx: ContextAccessor;
-
   /** @internal */
   readonly inputSource?: string;
-
   readonly position?: FactPosition;
   readonly scope?: Scope;
   readonly view?: SessionView;
@@ -42,56 +41,42 @@ export interface ChannelAdapterContext<TState = Record<string, unknown>> extends
 
 type StateOf<TCtx> = TCtx extends ChannelAdapterContext<infer S> ? S : Record<string, unknown>;
 
-type EventHandler<
-  T extends SessionEvent["type"],
-  TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext,
-> = (event: Extract<SessionEvent, { type: T }>, ctx: TCtx) => void | Promise<void>;
-
-export type ChannelEventHandlers<TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext> =
-  {
-    [K in SessionEvent["type"]]?: EventHandler<K, TCtx>;
-  } & {
-    committed?: (line: CommittedLine, ctx: TCtx) => void | Promise<void>;
-  };
-
 /** A line the session committed: the facts its channel heard, in order, and its position. */
 export interface CommittedLine {
   readonly facts: readonly SessionEvent[];
   readonly position: number;
 }
 
-export type { FetchFileContext, FetchFileResult };
-
 export type ChannelInstrumentationMetadata = Readonly<Record<string, unknown>>;
-
-export type ChannelInstrumentationMetadataProjector = (
-  state: Record<string, unknown> | undefined,
-) => ChannelInstrumentationMetadata;
 
 export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext> = {
   readonly kind: string;
-
   readonly state?: Record<string, unknown>;
-
   deliver?(payload: DeliverPayload, ctx: TCtx): StepInput | void | Promise<StepInput | void>;
-
   /** @internal */
   createAdapterContext?(base: ChannelAdapterContext<StateOf<TCtx>>): TCtx;
-
   readonly fetchFile?: FetchFileFunction;
-
   readonly uploadPolicy?: UploadPolicy;
-
   readonly instrumentation?: {
-    readonly metadata?: ChannelInstrumentationMetadataProjector;
+    readonly metadata?: (
+      state: Record<string, unknown> | undefined,
+    ) => ChannelInstrumentationMetadata;
     readonly audience?: ChannelAudienceProjector;
     readonly space?: ChannelSpaceProjector;
   };
-} & ChannelEventHandlers<TCtx>;
+} & {
+  [K in SessionEvent["type"]]?: (
+    event: Extract<SessionEvent, { type: K }>,
+    ctx: TCtx,
+  ) => void | Promise<void>;
+} & {
+  committed?: (line: CommittedLine, ctx: TCtx) => void | Promise<void>;
+};
 
 export function defaultDeliverResult(
   payload: Pick<ChannelDelivery, "message" | "answers" | "context" | "outputSchema">,
 ): StepInput | undefined {
+  const clientContext = readClientContext(payload);
   if (payload.message !== undefined) {
     return attachClientContext(
       attachInputText(
@@ -103,36 +88,22 @@ export function defaultDeliverResult(
         },
         readInputText(payload),
       ),
-      readClientContext(payload),
+      clientContext,
     );
   }
-
   if (payload.answers !== undefined && payload.answers.length > 0) {
     return attachClientContext(
-      {
-        answers: payload.answers,
-        context: payload.context,
-        outputSchema: payload.outputSchema,
-      },
-      readClientContext(payload),
+      { answers: payload.answers, context: payload.context, outputSchema: payload.outputSchema },
+      clientContext,
     );
   }
-
-  if (
-    (payload.context !== undefined && payload.context.length > 0) ||
-    (readClientContext(payload)?.length ?? 0) > 0
-  ) {
+  if ((payload.context?.length ?? 0) > 0 || (clientContext?.length ?? 0) > 0) {
     return attachClientContext(
       { context: payload.context, outputSchema: payload.outputSchema },
-      readClientContext(payload),
+      clientContext,
     );
   }
-
-  if (payload.outputSchema !== undefined) {
-    return { outputSchema: payload.outputSchema };
-  }
-
-  return undefined;
+  return payload.outputSchema !== undefined ? { outputSchema: payload.outputSchema } : undefined;
 }
 
 export function getAdapterKind(adapter: ChannelAdapter): string {
@@ -156,32 +127,24 @@ export async function callAdapterEventHandler(
     | ((event: SessionEvent | CommittedLine, ctx: ChannelAdapterContext) => void | Promise<void>)
     | undefined;
   if (handler === undefined) return;
-  const adapterKind = getAdapterKind(adapter);
-  const delivery = {
-    adapterKind,
-    eventType: type,
-    reachesPerson: reachesPerson(event),
-    turnId: ctx.scope?.turnId,
-  };
-  await withChannelDeliverySpan(delivery, async () => {
-    try {
-      await handler(event, ctx);
-    } catch (error) {
-      const errorId = logError(log, "adapter event handler threw — event swallowed", error, {
-        adapterKind,
-        eventType: type,
-      });
-      recordChannelDeliveryFailure("channel_handler_failed", errorId);
-    }
-  });
-}
-
-function reachesPerson(event: SessionEvent | CommittedLine): boolean {
-  if ("facts" in event) return false;
-  if (event.type === "interaction.opened") return true;
-  return (
-    event.type === "content.completed" &&
-    event.data.kind === "text" &&
-    contentPhase(event.data.phase) === "reply"
+  const reachesPerson =
+    !("facts" in event) &&
+    (event.type === "interaction.opened" ||
+      (event.type === "content.completed" &&
+        event.data.kind === "text" &&
+        contentPhase(event.data.phase) === "reply"));
+  await withChannelDeliverySpan(
+    { adapterKind: adapter.kind, eventType: type, reachesPerson, turnId: ctx.scope?.turnId },
+    async () => {
+      try {
+        await handler(event, ctx);
+      } catch (error) {
+        const errorId = logError(log, "adapter event handler threw — event swallowed", error, {
+          adapterKind: adapter.kind,
+          eventType: type,
+        });
+        recordChannelDeliveryFailure("channel_handler_failed", errorId);
+      }
+    },
   );
 }

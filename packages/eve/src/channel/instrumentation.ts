@@ -1,5 +1,4 @@
 import type { ChannelAdapter, ChannelInstrumentationMetadata } from "#channel/adapter.js";
-import { getAdapterKind } from "#channel/adapter.js";
 import {
   isInstrumentationChannelKind,
   resolveInstrumentationProjection,
@@ -20,45 +19,22 @@ export function buildChannelInstrumentationProjection(input: {
   readonly existingKind?: string;
 }): ChannelInstrumentationProjection {
   const { adapter, channelName, existingKind } = input;
-
-  return {
-    channelType: getAdapterKind(adapter),
-    kind: resolveKind({ adapter, channelName, existingKind }),
-    metadata: resolveMetadata(adapter),
-  };
-}
-
-function resolveKind(input: {
-  readonly adapter: ChannelAdapter;
-  readonly channelName?: string;
-  readonly existingKind?: string;
-}): string {
-  const { adapter, channelName, existingKind } = input;
-
-  if (existingKind !== undefined) {
-    return existingKind;
-  }
-
-  if (channelName !== undefined && channelName.length > 0) {
-    return `channel:${channelName}`;
-  }
-
-  const adapterKind = getAdapterKind(adapter);
-  return isInstrumentationChannelKind(adapterKind) ? adapterKind : `channel:${adapterKind}`;
-}
-
-function resolveMetadata(adapter: ChannelAdapter): ChannelInstrumentationMetadata {
+  const kind =
+    existingKind ??
+    (channelName
+      ? `channel:${channelName}`
+      : isInstrumentationChannelKind(adapter.kind)
+        ? adapter.kind
+        : `channel:${adapter.kind}`);
   const project = adapter.instrumentation?.metadata;
-  if (project === undefined) {
-    return {};
-  }
-
-  const projection = resolveInstrumentationProjection({
-    invoke: () => project(adapter.state),
-    log,
-    source: getAdapterKind(adapter),
-  });
-
+  const projection =
+    project === undefined
+      ? undefined
+      : resolveInstrumentationProjection({
+          invoke: () => project(adapter.state),
+          log,
+          source: adapter.kind,
+        });
   const { audience: _ignoredAudience, ...metadata } = projection ?? {};
-  return metadata;
+  return { channelType: adapter.kind, kind, metadata };
 }

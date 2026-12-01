@@ -11,7 +11,9 @@ export interface TeamsInstrumentationMetadata extends Record<string, unknown> {
 }
 
 export {
+  defaultTeamsAuth,
   teamsChannel,
+  type TeamsAnswerResult,
   type TeamsChannel,
   type TeamsChannelConfig,
   type TeamsChannelContext,
@@ -23,7 +25,6 @@ export {
   type TeamsHandle,
   type TeamsInboundMessageContext,
   type TeamsInboundResult,
-  type TeamsAnswerResult,
   type TeamsInvokeResult,
   type TeamsReceiveTarget,
   type TeamsRequestOptions,
@@ -33,37 +34,29 @@ export {
 export {
   teamsContinuationToken,
   type TeamsAccessTokenResult,
+  type TeamsActivity,
+  type TeamsActivityBase,
   type TeamsApiOptions,
   type TeamsApiResponse,
   type TeamsAppId,
   type TeamsAppPassword,
   type TeamsAttachment,
   type TeamsChannelAccount,
+  type TeamsConversationAccount,
+  type TeamsConversationScope,
+  type TeamsConversationUpdateActivity,
   type TeamsFetch,
+  type TeamsFilesConfig,
+  type TeamsFilesPolicy,
+  type TeamsInboundContext,
+  type TeamsInvokeActivity,
   type TeamsMention,
+  type TeamsMessageActivity,
   type TeamsMessageBody,
   type TeamsOutboundActivity,
   type TeamsPostedActivity,
   type TeamsTenantId,
   type TeamsTokenProvider,
-} from "#public/channels/teams/api.js";
-
-export {
-  type TeamsActivity,
-  type TeamsActivityBase,
-  type TeamsConversationAccount,
-  type TeamsConversationScope,
-  type TeamsConversationUpdateActivity,
-  type TeamsInboundContext,
-  type TeamsInvokeActivity,
-  type TeamsMessageActivity,
-} from "#public/channels/teams/inbound.js";
-
-export {
-  type TeamsFilesConfig,
-  type TeamsFilesPolicy,
-} from "#public/channels/teams/attachments.js";
-
-export { defaultTeamsAuth } from "#public/channels/teams/defaults.js";
+} from "#public/channels/teams/protocol.js";
 
 export { type TeamsWebhookVerifier } from "#public/channels/teams/verify.js";

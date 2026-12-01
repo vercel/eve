@@ -1,4 +1,7 @@
-import type { CurrentVercelProject } from "#channel/auth/types.js";
+export interface CurrentVercelProject {
+  readonly environment?: string;
+  readonly projectId: string;
+}
 
 type VercelOidcProjectResolver = () =>
   | CurrentVercelProject
@@ -19,11 +22,8 @@ export async function withVercelOidcProjectResolver<T>(
   try {
     return await callback();
   } finally {
-    if (previous === undefined) {
-      projectResolvers.delete(input.request);
-    } else {
-      projectResolvers.set(input.request, previous);
-    }
+    if (previous === undefined) projectResolvers.delete(input.request);
+    else projectResolvers.set(input.request, previous);
   }
 }
 

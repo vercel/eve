@@ -24,11 +24,6 @@ export interface TwilioVerifiedRequest {
   readonly params: URLSearchParams;
 }
 
-export interface TwilioVerifyOptions {
-  readonly authToken: TwilioAuthToken | undefined;
-  readonly webhookUrl?: TwilioWebhookUrl;
-}
-
 export async function resolveTwilioAuthToken(authToken?: TwilioAuthToken): Promise<string> {
   try {
     return await resolveTwilioCredential(authToken, "TWILIO_AUTH_TOKEN");
@@ -42,19 +37,17 @@ export async function resolveTwilioAuthToken(authToken?: TwilioAuthToken): Promi
 
 export async function verifyTwilioRequest(
   request: Request,
-  options: TwilioVerifyOptions,
+  options: {
+    readonly authToken: TwilioAuthToken | undefined;
+    readonly webhookUrl?: TwilioWebhookUrl;
+  },
 ): Promise<TwilioVerifiedRequest> {
-  const signature = request.headers.get("x-twilio-signature");
-  if (!signature) {
+  if (!request.headers.get("x-twilio-signature")) {
     throw new Error("twilioChannel: inbound request missing X-Twilio-Signature.");
   }
-
   const authToken = await resolveTwilioAuthToken(options.authToken);
   try {
-    return await verifyPrimitive(request, {
-      authToken,
-      webhookUrl: options.webhookUrl,
-    });
+    return await verifyPrimitive(request, { authToken, webhookUrl: options.webhookUrl });
   } catch (error) {
     if (error instanceof TwilioWebhookVerificationError) {
       throw new Error("twilioChannel: inbound request signature mismatch.");
@@ -68,8 +61,9 @@ export function signTwilioRequest(input: {
   readonly url: string;
   readonly params: URLSearchParams;
 }): string {
-  const base = buildTwilioSignatureBase(input.url, input.params);
-  return createHmac("sha1", input.authToken).update(base).digest("base64");
+  return createHmac("sha1", input.authToken)
+    .update(twilioSignatureBase(input.url, input.params))
+    .digest("base64");
 }
 
 export function buildTwilioSignatureBase(url: string, params: URLSearchParams): string {

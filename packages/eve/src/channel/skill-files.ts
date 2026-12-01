@@ -1,19 +1,14 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import nodePath from "node:path";
-
 import type { CompiledWorkspaceResourceRoot } from "#compiler/manifest.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
 import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
 
 export const MAX_SKILL_FILE_BYTES = 512 * 1024;
-
 export const SKILL_ENTRY_FILE_NAME = "SKILL.md";
-
-export function isSkillEntryFileName(name: string): boolean {
-  return name.toLowerCase() === "skill.md";
-}
+export const isSkillEntryFileName = (name: string): boolean => name.toLowerCase() === "skill.md";
 
 export type SkillReadErrorCode =
   | "invalid-path"
@@ -24,7 +19,6 @@ export type SkillReadErrorCode =
 
 export class SkillReadError extends Error {
   readonly code: SkillReadErrorCode;
-
   constructor(code: SkillReadErrorCode, message: string) {
     super(message);
     this.name = "SkillReadError";
@@ -53,22 +47,18 @@ export interface SkillFilesIndex {
   ])[];
 }
 
-export interface BundledSkillFiles {
-  readonly index: string;
-  readonly read: (sha256: string) => Promise<Uint8Array>;
-}
-
 export interface InstalledSkillFiles {
   readonly read: (sha256: string) => Promise<Uint8Array>;
-  readonly skills: ReadonlyMap<string, IndexedSkill>;
+  readonly skills: ReadonlyMap<
+    string,
+    { readonly files: readonly SkillFilesIndexEntry[]; readonly directories: readonly string[] }
+  >;
 }
 
-interface IndexedSkill {
-  readonly files: readonly SkillFilesIndexEntry[];
-  readonly directories: readonly string[];
-}
-
-export function installBundledSkillFiles(input: BundledSkillFiles): void {
+export function installBundledSkillFiles(input: {
+  readonly index: string;
+  readonly read: (sha256: string) => Promise<Uint8Array>;
+}): void {
   const index = JSON.parse(input.index) as SkillFilesIndex;
   getActiveRuntimeSession().skillFiles = {
     read: input.read,
@@ -82,9 +72,7 @@ export function createCompiledSkillFileSource(input: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
 }): SkillFileSource {
-  if (input.compiledArtifactsSource.kind !== "disk") {
-    return bundledSkillFileSource;
-  }
+  if (input.compiledArtifactsSource.kind !== "disk") return bundledSkillFileSource;
   const { compileDirectoryPath } = resolveRuntimeCompilerArtifactPaths(
     input.compiledArtifactsSource.appRoot,
   );
@@ -125,39 +113,32 @@ function installedSkillFiles(): InstalledSkillFiles {
 }
 
 export function createDiskSkillFileSource(skillsRoot: string): SkillFileSource {
+  const walkIfDir = async (skill: string) => {
+    const root = `${skillsRoot}/${skill}`;
+    return (await lstatOrUndefined(root))?.isDirectory() === true
+      ? await walkSkill(root)
+      : undefined;
+  };
   return {
-    async listFiles(skill) {
-      const skillRoot = `${skillsRoot}/${skill}`;
-      if (!(await isRealDirectory(skillRoot))) return [];
-      const { files } = await walkSkill(skillRoot);
-      return files.sort((left, right) => comparePaths(left.path, right.path));
-    },
-    async listDirectories(skill) {
-      const skillRoot = `${skillsRoot}/${skill}`;
-      if (!(await isRealDirectory(skillRoot))) return [];
-      const { directories } = await walkSkill(skillRoot);
-      return directories.sort(comparePaths);
-    },
+    listFiles: async (skill) =>
+      ((await walkIfDir(skill))?.files ?? []).sort((a, b) => comparePaths(a.path, b.path)),
+    listDirectories: async (skill) =>
+      ((await walkIfDir(skill))?.directories ?? []).sort(comparePaths),
     async readFile(skill, path) {
-      const skillRoot = `${skillsRoot}/${skill}`;
-      if (!(await isRealDirectory(skillRoot))) throw unknownFile(skill, path);
+      const root = `${skillsRoot}/${skill}`;
+      if ((await lstatOrUndefined(root))?.isDirectory() !== true) throw unknownFile(skill, path);
       const segments = path.split("/");
-      let current = skillRoot;
+      let current = root;
       for (const [index, segment] of segments.entries()) {
         current = `${current}/${segment}`;
         const stats = await lstatOrUndefined(current);
-        const isLeaf = index === segments.length - 1;
-        if (stats === undefined || (isLeaf ? !stats.isFile() : !stats.isDirectory())) {
+        if (!stats || (index === segments.length - 1 ? !stats.isFile() : !stats.isDirectory())) {
           throw unknownFile(skill, path);
         }
       }
-      const [realRoot, realTarget] = await Promise.all([realpath(skillRoot), realpath(current)]);
-      const relative = nodePath.relative(realRoot, realTarget);
-      if (
-        relative === "" ||
-        nodePath.isAbsolute(relative) ||
-        relative.split(nodePath.sep)[0] === ".."
-      ) {
+      const [realRoot, realTarget] = await Promise.all([realpath(root), realpath(current)]);
+      const rel = nodePath.relative(realRoot, realTarget);
+      if (!rel || nodePath.isAbsolute(rel) || rel.split(nodePath.sep)[0] === "..") {
         throw unknownFile(skill, path);
       }
       const handle = await open(current, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -188,10 +169,6 @@ async function lstatOrUndefined(path: string) {
   }
 }
 
-async function isRealDirectory(path: string): Promise<boolean> {
-  return (await lstatOrUndefined(path))?.isDirectory() === true;
-}
-
 async function walkSkill(
   skillRoot: string,
 ): Promise<{ files: SkillFileEntry[]; directories: string[] }> {
@@ -213,16 +190,14 @@ async function walkSkill(
   return { directories, files };
 }
 
-function unknownFile(skill: string, path: string): SkillReadError {
-  return new SkillReadError("unknown-file", `Skill "${skill}" has no file "${path}".`);
-}
+const unknownFile = (skill: string, path: string) =>
+  new SkillReadError("unknown-file", `Skill "${skill}" has no file "${path}".`);
 
-function tooLarge(skill: string, path: string, size: number): SkillReadError {
-  return new SkillReadError(
+const tooLarge = (skill: string, path: string, size: number) =>
+  new SkillReadError(
     "too-large",
     `Skill "${skill}" file "${path}" is ${size} bytes, over the ${MAX_SKILL_FILE_BYTES}-byte limit.`,
   );
-}
 
 export async function readSkillFile(input: {
   readonly path?: string;
@@ -230,37 +205,29 @@ export async function readSkillFile(input: {
   readonly source: SkillFileSource;
 }): Promise<Uint8Array> {
   const requested = input.path ?? SKILL_ENTRY_FILE_NAME;
-  assertRelativeSkillPath(requested);
+  const invalid = (reason: string) =>
+    new SkillReadError("invalid-path", `Skill file path "${requested}" ${reason}.`);
+  if (!requested) throw invalid("must not be empty");
+  if (requested.startsWith("/") || /^[A-Za-z]:/.test(requested)) {
+    throw invalid("must be relative to the skill root");
+  }
+  if (requested.includes("\\") || requested.includes("\0")) {
+    throw invalid('must use "/" separators and contain no NUL bytes');
+  }
+  if (requested.split("/").some((s) => s === "" || s === "." || s === "..")) {
+    throw invalid('must not contain empty, ".", or ".." segments');
+  }
   const files = await input.source.listFiles(input.skill);
   const file =
     files.find((entry) => entry.path === requested) ??
-    (isSkillEntryFileName(requested)
-      ? files.find((entry) => isSkillEntryFileName(entry.path))
-      : undefined);
+    (isSkillEntryFileName(requested) ? files.find((e) => isSkillEntryFileName(e.path)) : undefined);
   if (file === undefined) throw unknownFile(input.skill, requested);
   if (file.size > MAX_SKILL_FILE_BYTES) throw tooLarge(input.skill, file.path, file.size);
   const bytes = await input.source.readFile(input.skill, file.path);
-  if (bytes.byteLength > MAX_SKILL_FILE_BYTES) {
+  if (bytes.byteLength > MAX_SKILL_FILE_BYTES)
     throw tooLarge(input.skill, file.path, bytes.byteLength);
-  }
   return bytes;
 }
 
-function assertRelativeSkillPath(path: string): void {
-  const invalid = (reason: string) =>
-    new SkillReadError("invalid-path", `Skill file path "${path}" ${reason}.`);
-  if (path.length === 0) throw invalid("must not be empty");
-  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) {
-    throw invalid("must be relative to the skill root");
-  }
-  if (path.includes("\\") || path.includes("\0")) {
-    throw invalid('must use "/" separators and contain no NUL bytes');
-  }
-  if (path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) {
-    throw invalid('must not contain empty, ".", or ".." segments');
-  }
-}
-
-export function comparePaths(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
+export const comparePaths = (left: string, right: string): number =>
+  left < right ? -1 : left > right ? 1 : 0;

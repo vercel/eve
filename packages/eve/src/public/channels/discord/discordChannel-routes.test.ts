@@ -9,7 +9,7 @@ import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import { captureLogRecords } from "#internal/testing/log-records.js";
 import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
 import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import { renderInteractionComponents } from "#public/channels/discord/hitl.js";
+import { renderInteractionComponents } from "#public/channels/discord/protocol.js";
 import { discordChannel } from "#public/channels/discord/index.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");

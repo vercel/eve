@@ -1,23 +1,36 @@
-import {
-  resolveLinearAccessToken,
-  type LinearChannelCredentials,
-} from "#public/channels/linear/auth.js";
+import { parseJsonBody } from "#public/channels/shared/http.js";
+import { asRecord, asString } from "#public/channels/shared/json.js";
+import type { LinearWebhookSecret, LinearWebhookVerifier } from "#public/channels/linear/verify.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
+
+export type { LinearWebhookSecret };
+
+/** Linear access token or lazy resolver for GraphQL calls. */
+export type LinearAccessToken = string | (() => string | Promise<string>);
+
+/**
+ * Credentials the Linear channel uses to verify inbound webhooks and call Linear's GraphQL API.
+ */
+export interface LinearChannelCredentials {
+  /**
+   * OAuth app-token or API key used for Linear GraphQL calls. For the Agent
+   * surface this should usually be an OAuth token installed with `actor=app`.
+   */
+  readonly accessToken?: LinearAccessToken;
+  /** Signing secret from the Linear webhook configuration. */
+  readonly webhookSecret?: LinearWebhookSecret;
+  /** Optional custom verifier for trusted webhook forwarders. */
+  readonly webhookVerifier?: LinearWebhookVerifier;
+}
 
 /** `fetch`-compatible function used for Linear GraphQL requests. */
 export type LinearFetch = typeof fetch;
 
 const AGENT_SESSION_FIELDS = `
   fragment AgentSessionFields on AgentSession {
-    id
-    appUser { id }
-    comment { id }
-    creator { id }
-    issue { id identifier title url }
-    sourceComment { id }
-    status
-    url
+    id appUser { id } comment { id } creator { id }
+    issue { id identifier title url } sourceComment { id } status url
   }
 `;
 
@@ -29,20 +42,12 @@ export interface LinearApiOptions {
   readonly fetch?: LinearFetch;
 }
 
-/**
- * Signal attached to a Linear Agent Activity, such as asking the user to sign in or select an option.
- */
+/** Signal attached to a Linear Agent Activity, such as asking the user to sign in or select an option. */
 export type LinearAgentActivitySignal = "auth" | "continue" | "select" | "stop";
 
-/**
- * Content of a Linear Agent Activity: a thought, response, elicitation, or error body, or an action
- * the agent took with its parameter and optional result.
- */
+/** Content of a Linear Agent Activity: a thought, response, elicitation, or error body, or an action the agent took with its parameter and optional result. */
 export type LinearAgentActivityContent =
-  | {
-      readonly body: string;
-      readonly type: "elicitation" | "error" | "response" | "thought";
-    }
+  | { readonly body: string; readonly type: "elicitation" | "error" | "response" | "thought" }
   | {
       readonly action: string;
       readonly parameter: string;
@@ -74,20 +79,13 @@ export interface LinearAgentSessionUpdateInput {
   removedExternalUrls?: readonly string[];
 }
 
-/**
- * Linear Agent Session as returned by the Linear API, with its issue and comment references.
- */
+/** Linear Agent Session as returned by the Linear API, with its issue and comment references. */
 export interface LinearAgentSessionRecord {
   appUserId?: string;
   commentId?: string | null;
   creatorId?: string | null;
   id: string;
-  issue?: {
-    id: string;
-    identifier?: string;
-    title?: string;
-    url?: string;
-  } | null;
+  issue?: { id: string; identifier?: string; title?: string; url?: string } | null;
   issueId?: string | null;
   sourceCommentId?: string | null;
   status?: string;
@@ -96,21 +94,14 @@ export interface LinearAgentSessionRecord {
 
 /** Agent Activity as returned by the Linear API. */
 export interface LinearAgentActivityRecord {
-  content: {
-    body?: string;
-    type?: string;
-    __typename?: string;
-  };
+  content: { body?: string; type?: string; __typename?: string };
   id: string;
   signal?: string | null;
   signalMetadata?: JsonObject | null;
   updatedAt?: string;
 }
 
-/**
- * Error thrown when a Linear GraphQL call fails with a non-OK HTTP status, GraphQL errors, or a
- * response without `data`. `body` holds the parsed response for inspection.
- */
+/** Error thrown when a Linear GraphQL call fails with a non-OK HTTP status, GraphQL errors, or a response without `data`. `body` holds the parsed response for inspection. */
 export class LinearApiError extends Error {
   readonly body: unknown;
   readonly queryName: string;
@@ -129,10 +120,27 @@ export class LinearApiError extends Error {
   }
 }
 
-/**
- * Sends an authenticated GraphQL request to Linear and returns its `data`. Throws
- * {@link LinearApiError} when the request fails.
- */
+export async function resolveLinearAccessToken(
+  token: LinearAccessToken | undefined,
+): Promise<string> {
+  const resolved =
+    typeof token === "function"
+      ? await token()
+      : (token ??
+        process.env.LINEAR_AGENT_ACCESS_TOKEN ??
+        process.env.LINEAR_ACCESS_TOKEN ??
+        process.env.LINEAR_API_KEY ??
+        process.env.LINEAR_API_TOKEN);
+  if (!resolved) {
+    throw new Error(
+      "linearChannel: missing Linear access token. Pass credentials.accessToken or set " +
+        "LINEAR_AGENT_ACCESS_TOKEN, LINEAR_ACCESS_TOKEN, LINEAR_API_KEY, or LINEAR_API_TOKEN.",
+    );
+  }
+  return resolved;
+}
+
+/** Sends an authenticated GraphQL request to Linear and returns its `data`. Throws {@link LinearApiError} when the request fails. */
 export async function callLinearGraphQL<T>(input: {
   readonly api?: LinearApiOptions;
   readonly credentials?: LinearChannelCredentials;
@@ -140,26 +148,21 @@ export async function callLinearGraphQL<T>(input: {
   readonly queryName: string;
   readonly variables?: JsonObject;
 }): Promise<T> {
-  const apiFetch = input.api?.fetch ?? fetch;
   const token = await resolveLinearAccessToken(input.credentials?.accessToken);
-  const response = await apiFetch(input.api?.apiBaseUrl ?? "https://api.linear.app/graphql", {
-    body: JSON.stringify({
-      query: input.query,
-      variables: input.variables ?? {},
-    }),
-    headers: {
-      authorization: `Bearer ${token}`,
-      "content-type": "application/json; charset=utf-8",
+  const response = await (input.api?.fetch ?? fetch)(
+    input.api?.apiBaseUrl ?? "https://api.linear.app/graphql",
+    {
+      body: JSON.stringify({ query: input.query, variables: input.variables ?? {} }),
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json; charset=utf-8",
+      },
+      method: "POST",
     },
-    method: "POST",
-  });
-
-  const body = await parseResponseBody(response);
-  if (!response.ok || hasGraphQLErrors(body)) {
-    throw new LinearApiError({ body, queryName: input.queryName, status: response.status });
-  }
-
-  if (!isObject(body) || !isObject(body.data)) {
+  );
+  const body = (await parseJsonBody(response)) ?? null;
+  const hasErrors = isObject(body) && Array.isArray(body.errors) && body.errors.length > 0;
+  if (!response.ok || hasErrors || !isObject(body) || !isObject(body.data)) {
     throw new LinearApiError({ body, queryName: input.queryName, status: response.status });
   }
   return body.data as T;
@@ -179,22 +182,13 @@ export async function createLinearAgentActivity(input: {
   }>({
     api: input.api,
     credentials: input.credentials,
-    query: `
-      mutation AgentActivityCreate($input: AgentActivityCreateInput!) {
-        agentActivityCreate(input: $input) {
-          success
-          agentActivity { id }
-        }
-      }
-    `,
+    query: `mutation AgentActivityCreate($input: AgentActivityCreateInput!) { agentActivityCreate(input: $input) { success agentActivity { id } } }`,
     queryName: "AgentActivityCreate",
     variables: { input: parseJsonObject(input.activity) },
   });
-
   const payload = data.agentActivityCreate;
-  const id = payload?.agentActivity?.id;
   return {
-    id: typeof id === "string" ? id : "",
+    id: asString(payload?.agentActivity?.id) ?? "",
     success: payload?.success === true,
   };
 }
@@ -211,99 +205,41 @@ export async function updateLinearAgentSession(input: {
   }>({
     api: input.api,
     credentials: input.credentials,
-    query: `
-      mutation AgentSessionUpdate($id: String!, $input: AgentSessionUpdateInput!) {
-        agentSessionUpdate(id: $id, input: $input) {
-          success
-        }
-      }
-    `,
+    query: `mutation AgentSessionUpdate($id: String!, $input: AgentSessionUpdateInput!) { agentSessionUpdate(id: $id, input: $input) { success } }`,
     queryName: "AgentSessionUpdate",
-    variables: {
-      id: input.id,
-      input: parseJsonObject(input.update),
-    },
+    variables: { id: input.id, input: parseJsonObject(input.update) },
   });
-
   return { success: data.agentSessionUpdate?.success === true };
 }
 
-export async function createLinearAgentSessionOnIssue(input: {
+export async function createLinearAgentSessionOnTarget(input: {
   readonly api?: LinearApiOptions;
   readonly credentials?: LinearChannelCredentials;
-  readonly issueId: string;
   readonly externalLink?: string;
   readonly externalUrls?: readonly LinearExternalUrl[];
+  readonly field: "issueId" | "commentId";
+  readonly id: string;
 }): Promise<LinearAgentSessionRecord> {
-  const data = await callLinearGraphQL<{
-    readonly agentSessionCreateOnIssue?: {
-      readonly agentSession?: unknown;
-      readonly success?: unknown;
-    };
-  }>({
+  const op =
+    input.field === "issueId" ? "AgentSessionCreateOnIssue" : "AgentSessionCreateOnComment";
+  const mutation =
+    input.field === "issueId" ? "agentSessionCreateOnIssue" : "agentSessionCreateOnComment";
+  const data = await callLinearGraphQL<
+    Record<string, { readonly agentSession?: unknown } | undefined>
+  >({
     api: input.api,
     credentials: input.credentials,
-    query: `
-      mutation AgentSessionCreateOnIssue($input: AgentSessionCreateOnIssue!) {
-        agentSessionCreateOnIssue(input: $input) {
-          success
-          agentSession {
-            ...AgentSessionFields
-          }
-        }
-      }
-      ${AGENT_SESSION_FIELDS}
-    `,
-    queryName: "AgentSessionCreateOnIssue",
+    query: `mutation ${op}($input: ${op}!) { ${mutation}(input: $input) { success agentSession { ...AgentSessionFields } } } ${AGENT_SESSION_FIELDS}`,
+    queryName: op,
     variables: {
       input: parseJsonObject({
         externalLink: input.externalLink,
         externalUrls: input.externalUrls,
-        issueId: input.issueId,
+        [input.field]: input.id,
       }),
     },
   });
-
-  return normalizeAgentSessionRecord(data.agentSessionCreateOnIssue?.agentSession);
-}
-
-export async function createLinearAgentSessionOnComment(input: {
-  readonly api?: LinearApiOptions;
-  readonly credentials?: LinearChannelCredentials;
-  readonly commentId: string;
-  readonly externalLink?: string;
-  readonly externalUrls?: readonly LinearExternalUrl[];
-}): Promise<LinearAgentSessionRecord> {
-  const data = await callLinearGraphQL<{
-    readonly agentSessionCreateOnComment?: {
-      readonly agentSession?: unknown;
-      readonly success?: unknown;
-    };
-  }>({
-    api: input.api,
-    credentials: input.credentials,
-    query: `
-      mutation AgentSessionCreateOnComment($input: AgentSessionCreateOnComment!) {
-        agentSessionCreateOnComment(input: $input) {
-          success
-          agentSession {
-            ...AgentSessionFields
-          }
-        }
-      }
-      ${AGENT_SESSION_FIELDS}
-    `,
-    queryName: "AgentSessionCreateOnComment",
-    variables: {
-      input: parseJsonObject({
-        commentId: input.commentId,
-        externalLink: input.externalLink,
-        externalUrls: input.externalUrls,
-      }),
-    },
-  });
-
-  return normalizeAgentSessionRecord(data.agentSessionCreateOnComment?.agentSession);
+  return normalizeAgentSessionRecord(data[mutation]?.agentSession);
 }
 
 /** Reads recent Agent Activities for reconstructing Linear-native HITL replies. */
@@ -314,118 +250,98 @@ export async function listLinearAgentSessionActivities(input: {
   readonly last?: number;
 }): Promise<readonly LinearAgentActivityRecord[]> {
   const data = await callLinearGraphQL<{
-    readonly agentSession?: {
-      readonly activities?: {
-        readonly nodes?: unknown;
-      };
-    };
+    readonly agentSession?: { readonly activities?: { readonly nodes?: unknown } };
   }>({
     api: input.api,
     credentials: input.credentials,
-    query: `
-      query AgentSessionActivities($id: String!, $last: Int!) {
-        agentSession(id: $id) {
-          activities(last: $last) {
-            nodes {
-              id
-              signal
-              signalMetadata
-              updatedAt
-              content {
-                __typename
-                ... on AgentActivityElicitationContent { body type }
-                ... on AgentActivityPromptContent { body type }
-                ... on AgentActivityResponseContent { body type }
-                ... on AgentActivityThoughtContent { body type }
-                ... on AgentActivityErrorContent { body type }
-              }
-            }
-          }
+    query: `query AgentSessionActivities($id: String!, $last: Int!) {
+      agentSession(id: $id) {
+        activities(last: $last) {
+          nodes { id signal signalMetadata updatedAt content {
+            __typename
+            ... on AgentActivityElicitationContent { body type }
+            ... on AgentActivityPromptContent { body type }
+            ... on AgentActivityResponseContent { body type }
+            ... on AgentActivityThoughtContent { body type }
+            ... on AgentActivityErrorContent { body type }
+          } }
         }
       }
-    `,
+    }`,
     queryName: "AgentSessionActivities",
     variables: { id: input.agentSessionId, last: input.last ?? 20 },
   });
-
   const nodes = data.agentSession?.activities?.nodes;
-  return Array.isArray(nodes) ? nodes.map(normalizeAgentActivityRecord).filter(notNull) : [];
-}
-
-function normalizeAgentSessionRecord(value: unknown): LinearAgentSessionRecord {
-  if (!isObject(value) || typeof value.id !== "string") {
-    throw new Error("linearChannel: Linear Agent Session response was malformed.");
-  }
-
-  const issue = normalizeIssue(value.issue);
-  const record: LinearAgentSessionRecord = { id: value.id };
-  const appUserId = relationId(value.appUser);
-  if (typeof appUserId === "string") record.appUserId = appUserId;
-  const commentId = relationId(value.comment);
-  if (commentId !== undefined) record.commentId = commentId;
-  const creatorId = relationId(value.creator);
-  if (creatorId !== undefined) record.creatorId = creatorId;
-  if (issue !== undefined) record.issue = issue;
-  const issueId = relationId(value.issue);
-  if (issueId !== undefined) record.issueId = issueId;
-  const sourceCommentId = relationId(value.sourceComment);
-  if (sourceCommentId !== undefined) record.sourceCommentId = sourceCommentId;
-  if (typeof value.status === "string") record.status = value.status;
-  if (typeof value.url === "string" || value.url === null) record.url = value.url;
-  return record;
+  return Array.isArray(nodes)
+    ? nodes.flatMap((node) => {
+        const rec = normalizeAgentActivityRecord(node);
+        return rec ? [rec] : [];
+      })
+    : [];
 }
 
 function relationId(value: unknown): string | null | undefined {
   if (value === null) return null;
-  if (isObject(value) && typeof value.id === "string") return value.id;
-  return undefined;
+  return asString(asRecord(value)?.id);
 }
 
-function normalizeAgentActivityRecord(value: unknown): LinearAgentActivityRecord | null {
-  if (!isObject(value) || typeof value.id !== "string" || !isObject(value.content)) return null;
-
-  const content: LinearAgentActivityRecord["content"] = {};
-  if (typeof value.content.body === "string") content.body = value.content.body;
-  if (typeof value.content.type === "string") content.type = value.content.type;
-  if (typeof value.content.__typename === "string") content.__typename = value.content.__typename;
-
-  const record: LinearAgentActivityRecord = {
-    content,
-    id: value.id,
-  };
-  if (typeof value.signal === "string" || value.signal === null) record.signal = value.signal;
-  if (isObject(value.signalMetadata)) {
-    record.signalMetadata = parseJsonObject(value.signalMetadata);
+function normalizeAgentSessionRecord(value: unknown): LinearAgentSessionRecord {
+  const rec = asRecord(value);
+  const id = asString(rec?.id);
+  if (!rec || id === undefined) {
+    throw new Error("linearChannel: Linear Agent Session response was malformed.");
   }
-  if (value.signalMetadata === null) record.signalMetadata = null;
-  if (typeof value.updatedAt === "string") record.updatedAt = value.updatedAt;
+  const issueRec = asRecord(rec.issue);
+  const issueId = asString(issueRec?.id);
+  const issue =
+    rec.issue === null
+      ? null
+      : issueRec && issueId !== undefined
+        ? {
+            id: issueId,
+            ...(asString(issueRec.identifier) !== undefined && {
+              identifier: asString(issueRec.identifier),
+            }),
+            ...(asString(issueRec.title) !== undefined && { title: asString(issueRec.title) }),
+            ...(asString(issueRec.url) !== undefined && { url: asString(issueRec.url) }),
+          }
+        : undefined;
+  const record: LinearAgentSessionRecord = { id };
+  const appUserId = relationId(rec.appUser);
+  if (typeof appUserId === "string") record.appUserId = appUserId;
+  const commentId = relationId(rec.comment);
+  if (commentId !== undefined) record.commentId = commentId;
+  const creatorId = relationId(rec.creator);
+  if (creatorId !== undefined) record.creatorId = creatorId;
+  if (issue !== undefined) record.issue = issue;
+  const relIssueId = relationId(rec.issue);
+  if (relIssueId !== undefined) record.issueId = relIssueId;
+  const sourceCommentId = relationId(rec.sourceComment);
+  if (sourceCommentId !== undefined) record.sourceCommentId = sourceCommentId;
+  const status = asString(rec.status);
+  if (status !== undefined) record.status = status;
+  if (rec.url === null || typeof rec.url === "string") record.url = rec.url;
   return record;
 }
 
-function normalizeIssue(value: unknown): LinearAgentSessionRecord["issue"] | undefined {
-  if (value === null) return null;
-  if (!isObject(value) || typeof value.id !== "string") return undefined;
-  const issue: NonNullable<LinearAgentSessionRecord["issue"]> = { id: value.id };
-  if (typeof value.identifier === "string") issue.identifier = value.identifier;
-  if (typeof value.title === "string") issue.title = value.title;
-  if (typeof value.url === "string") issue.url = value.url;
-  return issue;
-}
-
-async function parseResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return text;
-  }
-}
-
-function hasGraphQLErrors(body: unknown): boolean {
-  return isObject(body) && Array.isArray(body.errors) && body.errors.length > 0;
-}
-
-function notNull<T>(value: T | null): value is T {
-  return value !== null;
+function normalizeAgentActivityRecord(value: unknown): LinearAgentActivityRecord | null {
+  const rec = asRecord(value);
+  const id = asString(rec?.id);
+  const rawContent = asRecord(rec?.content);
+  if (!rec || id === undefined || !rawContent) return null;
+  const content: LinearAgentActivityRecord["content"] = {
+    ...(asString(rawContent.body) !== undefined && { body: asString(rawContent.body) }),
+    ...(asString(rawContent.type) !== undefined && { type: asString(rawContent.type) }),
+    ...(asString(rawContent.__typename) !== undefined && {
+      __typename: asString(rawContent.__typename),
+    }),
+  };
+  const record: LinearAgentActivityRecord = { content, id };
+  if (rec.signal === null || typeof rec.signal === "string") record.signal = rec.signal;
+  if (rec.signalMetadata === null) record.signalMetadata = null;
+  else if (isObject(rec.signalMetadata))
+    record.signalMetadata = parseJsonObject(rec.signalMetadata);
+  const updatedAt = asString(rec.updatedAt);
+  if (updatedAt !== undefined) record.updatedAt = updatedAt;
+  return record;
 }

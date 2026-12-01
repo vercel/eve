@@ -1,55 +1,27 @@
-import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { TelegramInstrumentationMetadata } from "#public/channels/telegram/index.js";
 import type { TelegramChannelState } from "#public/channels/telegram/telegramChannel.js";
+import type { ChannelAudience } from "#shared/channel-audience.js";
 import type {
   AudienceContext,
   ConversationSpace,
   ConversationSpaceContext,
 } from "#shared/conversation-context.js";
 
-function telegramInstrumentationMetadata(
-  state: TelegramChannelState,
-): TelegramInstrumentationMetadata {
-  return {
+export const telegramInstrumentation = {
+  audience: ({ state }: AudienceContext<TelegramChannelState>): ChannelAudience =>
+    state.chatType ? "private" : "unknown",
+  metadata: (state: TelegramChannelState): TelegramInstrumentationMetadata => ({
     chatId: state.chatId,
     chatType: state.chatType,
     triggeringUserId: state.triggeringUserId ?? null,
-  };
-}
-
-function telegramAudience(state: TelegramChannelState): ChannelAudience {
-  return telegramAudienceForChatType(state.chatType);
-}
-
-function telegramSpace(state: TelegramChannelState): ConversationSpace | undefined {
-  if (!state.chatId) return undefined;
-  switch (state.chatType) {
-    case "private":
-      return { id: `telegram:${state.chatId}`, type: "direct", visibility: "private" };
-    case "group":
-      return { id: `telegram:${state.chatId}`, type: "shared", visibility: "private" };
-    case "supergroup":
-    case "channel":
-      return { id: `telegram:${state.chatId}`, type: "shared" };
-    default:
-      return undefined;
-  }
-}
-
-export const telegramInstrumentation = {
-  audience: (input: AudienceContext<TelegramChannelState>) => telegramAudience(input.state),
-  space: (input: ConversationSpaceContext<TelegramChannelState>) => telegramSpace(input.state),
-  metadata: telegramInstrumentationMetadata,
+  }),
+  space: ({
+    state,
+  }: ConversationSpaceContext<TelegramChannelState>): ConversationSpace | undefined => {
+    if (!state.chatId || !state.chatType) return undefined;
+    const id = `telegram:${state.chatId}`;
+    if (state.chatType === "private") return { id, type: "direct", visibility: "private" };
+    if (state.chatType === "group") return { id, type: "shared", visibility: "private" };
+    return { id, type: "shared" };
+  },
 } as const;
-
-function telegramAudienceForChatType(chatType: TelegramChannelState["chatType"]): ChannelAudience {
-  if (
-    chatType === "private" ||
-    chatType === "group" ||
-    chatType === "supergroup" ||
-    chatType === "channel"
-  ) {
-    return "private";
-  }
-  return "unknown";
-}

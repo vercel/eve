@@ -1,11 +1,8 @@
 import type { MessageContent } from "#shared/message-content.js";
 import type { Delivery } from "#shared/delivery.js";
-
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { ChannelDeliverySource } from "#channel/delivery-metadata.js";
 import { type ChannelCreateResult, createChannelAddressFn } from "#channel/channel-address.js";
-
-export type { ChannelCreateResult } from "#channel/channel-address.js";
 import type { SessionSendOptions, Session } from "#channel/session.js";
 import type {
   Runtime,
@@ -18,18 +15,17 @@ import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { attachInputText } from "#internal/input-text.js";
 
+export type { ChannelCreateResult } from "#channel/channel-address.js";
+
 /** Options for sending a message from a channel-local continuation address. */
 export type ChannelSendOptions<TState = undefined> = SessionSendOptions & {
-  /**
-   * What the person typed or said, when `message` wraps it for the model, such as with a speaker
-   * prefix. A pending question or approval resolves against this text instead of `message`. The
-   * model still reads `message`.
-   */
+  /** Raw user text used to match pending questions/approvals when `message` wraps it. */
   readonly answerText?: string;
   readonly state?: Partial<TState>;
 };
 
-interface BaseChannelRespondOptions<TState = undefined> {
+/** Options for answering pending input requests at an existing continuation address. */
+export interface ChannelRespondOptions<TState = undefined> {
   /** Stable delivery identity, with the same scope and retention as `send()`. */
   readonly idempotencyKey?: string;
   readonly auth: SessionAuthContext | null;
@@ -37,9 +33,6 @@ interface BaseChannelRespondOptions<TState = undefined> {
   readonly context?: readonly string[];
   readonly state?: Partial<TState>;
 }
-
-/** Options for answering pending input requests at an existing continuation address. */
-export type ChannelRespondOptions<TState = undefined> = BaseChannelRespondOptions<TState>;
 
 /** Options for creating a session at a channel-local address without running a turn. */
 export type ChannelCreateOptions<TState = undefined> = {
@@ -52,13 +45,7 @@ export type ChannelCreateOptions<TState = undefined> = {
 
 /** Dynamic handle for whichever session currently owns one channel-local address. */
 export interface ChannelSource<TState = undefined> {
-  /**
-   * Creates a session that waits for its first message, without running a
-   * turn. When another session owns the address, or claims it concurrently,
-   * returns that session unchanged with `created: false`; its `history` was not
-   * added. Throws `SessionStrandedError` when the owner is stranded; end the session at the
-   * address, then create again.
-   */
+  /** Creates a session waiting for its first message, or returns the existing owner. */
   create(options: ChannelCreateOptions<TState>): Promise<ChannelCreateResult>;
   /** Starts or resumes a turn with a user message. May create a session. */
   send(message: MessageContent, options: ChannelSendOptions<TState>): Promise<Delivery>;
@@ -101,9 +88,9 @@ export function createChannelOperations<TState = undefined>(input: {
   return {
     from(address) {
       const bound = channelAddress(address);
-      const source: ChannelSource<TState> = {
-        async send(message, options) {
-          return await bound.deliver(
+      return {
+        send: (message, options) =>
+          bound.deliver(
             attachInputText(
               {
                 context: options.context,
@@ -115,43 +102,26 @@ export function createChannelOperations<TState = undefined>(input: {
               options.answerText,
             ),
             options,
-          );
-        },
-        async create(options) {
-          return await bound.create(options);
-        },
-        async respond(answers, options) {
-          if (answers.length === 0) {
-            throw new Error("respond() requires at least one answer.");
-          }
-          const validatedAnswers = parseAnswers(answers);
-          return await bound.deliver(
+          ),
+        create: bound.create,
+        respond: (answers, options) => {
+          if (answers.length === 0) throw new Error("respond() requires at least one answer.");
+          return bound.deliver(
             {
               context: options.context,
               outputSchema: options.outputSchema,
-              answers: validatedAnswers,
+              answers: parseAnswers(answers),
               state: options.state,
             },
             options,
           );
         },
-        async cancel(options) {
-          return await bound.cancel(options);
-        },
-        async compact(options) {
-          return await bound.compact(options);
-        },
-        async clear(options) {
-          return await bound.clear(options);
-        },
-        async end(options) {
-          return await bound.end(options);
-        },
+        cancel: bound.cancel,
+        compact: bound.compact,
+        clear: bound.clear,
+        end: bound.end,
       };
-      return source;
     },
-    async resolveSession(address) {
-      return await channelAddress(address).resolveSession();
-    },
+    resolveSession: (address) => channelAddress(address).resolveSession(),
   };
 }

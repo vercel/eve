@@ -1,117 +1,115 @@
-import { sessionTables } from "#protocol/session-projection/session-view.js";
-import { failureNotice } from "#public/channels/reply.js";
-import { callLabel, showsActivity } from "#protocol/session-projection/selectors.js";
-import { contentPhase } from "#protocol/session-events/catalog.js";
-import { type PromptQueueState, promptQueue } from "#channel/prompt-queue.js";
-import type { MessageContent } from "#shared/message-content.js";
-
 import type {
   ChannelFrom,
   ChannelRespondOptions,
   ChannelSendOptions,
 } from "#channel/channel-operations.js";
-import type { ChannelDelivery } from "#shared/channel-delivery.js";
-import type { ChannelContext } from "#shared/channel-context.js";
 import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
 } from "#channel/inactive-prompt.js";
+import {
+  optionStyle,
+  requestSettlementOf,
+  type Interaction,
+  type RequestSettlement,
+} from "#channel/interaction-prompts.js";
+import { promptQueue, type PromptQueueState } from "#channel/prompt-queue.js";
+import { renderTextInteraction } from "#channel/resolve-text.js";
+import { resolvedPromptLabel, responderName } from "#channel/resolved-prompt.js";
+import {
+  postedIn,
+  settleSignIn,
+  showSignIn,
+  signInChallengeText,
+  type SignInSurface,
+} from "#channel/sign-in.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
+import {
+  Actions,
+  Button,
+  Card,
+  CardText,
+  Chat,
+  Message,
+  ThreadImpl,
+  type ActionEvent,
+  type Adapter,
+  type Attachment,
+  type CardChild,
+  type ChatConfig,
+  type SerializedThread,
+  type Thread,
+  type WebhookOptions,
+} from "#compiled/chat/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { EveAttachmentError } from "#internal/attachments/errors.js";
 import { assertWithinLimit } from "#internal/attachments/limited-read.js";
-import { createLogger } from "#internal/logging.js";
-import type { RequestSettlement } from "#channel/interaction-prompts.js";
-import type { FetchFileResult } from "#shared/channel-definition.js";
-import type { Interaction } from "#channel/interaction-prompts.js";
-import { type Answer, parseAnswers, type StrictAnswers } from "#shared/input.js";
-import type {
-  ActionEvent,
-  Adapter,
-  ChatConfig,
-  SerializedThread,
-  Thread,
-  WebhookOptions,
-} from "#compiled/chat/index.js";
-import { Chat, Message, ThreadImpl } from "#compiled/chat/index.js";
-import { chatSdkSignIns } from "#public/channels/chat-sdk/authorization.js";
-import { requestSettlementOf } from "#channel/interaction-prompts.js";
-import { settleSignIn, showSignIn } from "#channel/sign-in.js";
-import { parseChatSdkFileRef } from "#public/channels/chat-sdk/attachment-refs.js";
+import { createLogger, logError } from "#internal/logging.js";
+import { contentPhase } from "#protocol/session-events/catalog.js";
+import { callLabel, showsActivity } from "#protocol/session-projection/selectors.js";
+import { sessionTables } from "#protocol/session-projection/session-view.js";
 import {
-  decodeInputAction,
-  renderInteractions,
-  renderRetiredInputRequest,
-} from "#public/channels/chat-sdk/input-actions.js";
+  encodeChatSdkFileRef,
+  parseChatSdkFileRef,
+} from "#public/channels/chat-sdk/attachment-refs.js";
+import { failureNotice } from "#public/channels/reply.js";
+import { wrapAttachmentError } from "#public/channels/shared/attachments.js";
+import { recordPrincipalName } from "#public/channels/shared/platform.js";
 import {
   reportUndeliveredReply,
-  type UndeliveredReplyState,
   withUndeliveredReplyNote,
+  type UndeliveredReplyState,
 } from "#public/channels/undelivered-reply.js";
 import { DEFAULT_UPLOAD_POLICY } from "#public/channels/upload-policy.js";
-import { isNotImplemented } from "#public/channels/chat-sdk/notImplemented.js";
 import {
   defineChannel,
   GET,
   POST,
   type Channel,
-  type ChannelEvents,
   type ChannelContinuationOps,
-  type RouteHandlerArgs,
+  type ChannelEvents,
   type Delivery,
+  type RouteHandlerArgs,
 } from "#public/definitions/channel.js";
-import { chatSdkInstrumentation } from "#public/channels/chat-sdk/audience.js";
+import type { ChannelAudience } from "#shared/channel-audience.js";
+import type { ChannelContext } from "#shared/channel-context.js";
+import type { FetchFileResult } from "#shared/channel-definition.js";
+import type { ChannelDelivery } from "#shared/channel-delivery.js";
+import type {
+  AudienceContext,
+  ConversationSpace,
+  ConversationSpaceContext,
+} from "#shared/conversation-context.js";
+import { parseAnswers, type Answer, type StrictAnswers } from "#shared/input.js";
+import type { MessageContent, MessagePart } from "#shared/message-content.js";
 
 const log = createLogger("chat-sdk.channel");
-const DEFAULT_ROUTE = "/eve/v1";
-const DEFAULT_INPUT_ACTION_PREFIX = "eve_input:";
-const DEFAULT_STREAMING_EDIT_INTERVAL_MS = 1_000;
-const MAX_TYPING_STATUS = 80;
+const authLog = createLogger("chat-sdk.authorization");
 const SURFACE_NAME = "this chat";
+const FREEFORM_HINT = "Reply with your answer.";
 
 type ChatSdkAdapters = Record<string, Adapter>;
-interface ActiveWebhookContext {
-  readonly from: ChannelFrom<ChatSdkChannelState>;
-}
-
-const ActiveWebhookKey = new ContextKey<ActiveWebhookContext>("chat-sdk.active-webhook");
+const ActiveWebhookKey = new ContextKey<{ readonly from: ChannelFrom<ChatSdkChannelState> }>(
+  "chat-sdk.active-webhook",
+);
 
 /** Durable Chat SDK thread state. */
 export interface ChatSdkChannelState
   extends Record<string, unknown>, PromptQueueState, UndeliveredReplyState {
   thread: SerializedThread | null;
-  /** @internal The session started from a thread ID whose DM status is unknown, so it reports no space. */
   spaceUnknown?: boolean;
-  /** @internal Message id of the in-flight streamed assistant post (edit fallback). */
   anchorMessageId?: string | null;
-  /** @internal Text streamed for the anchor so far, including deltas no throttled edit has shown yet. */
   streamText?: string | null;
-  /** @internal Text the anchor showed after its last successful post or edit. */
   shownText?: string | null;
-  /**
-   * Whether `adapter.editMessage` works for this session. Set to `false` once
-   * an edit throws {@link isNotImplemented}, which disables streaming edits for
-   * the rest of the session.
-   * @internal
-   */
   editSupported?: boolean;
-  /** @internal Epoch ms of the last streaming edit, used to throttle edits. */
   lastEditAtMs?: number | null;
-  /** @internal Buffered first line of a tool-call message, surfaced as typing status. */
   pendingToolCallMessage?: string | null;
-  /** @internal Authorization status messages, keyed by connection name. */
   pendingAuthMessageIds?: Record<string, string>;
-  /**
-   * The Chat SDK user behind each principal that sent a message, so a sign-in
-   * reaches them privately. `null` once more than one person sent as it.
-   */
+  /** Chat SDK user behind each principal so sign-in can reach them privately. */
   usersByPrincipal?: Record<string, string | null>;
-  /** @internal The name of the person behind each principal that sent or answered, so an answered card can name them. */
   namesByPrincipal?: Record<string, string>;
-  /** @internal Posted input request cards, keyed by message id, until eve resolves every request on them. */
   pendingInputCards?: Record<string, ChatSdkPendingInputCard>;
-  /** @internal Id of the content part streaming into the anchor. */
   streamPartId?: string | null;
   /** Id of the latest message someone other than the bot sent in the thread. */
   latestMessageId?: string;
@@ -123,20 +121,14 @@ export interface ChatSdkPendingInputCard {
   readonly resolved: Readonly<Record<string, RequestSettlement>>;
 }
 
-/**
- * Thread selector accepted by `chatSdkChannel().receive`. Pass a serialized
- * Chat SDK thread when possible; `threadId` plus `adapterName` is supported for
- * proactive sends that only have a provider-native thread id.
- */
+/** Thread selector accepted by `chatSdkChannel().receive`. */
 export interface ChatSdkReceiveTarget {
   readonly adapterName?: string;
   readonly thread?: SerializedThread;
   readonly threadId?: string;
 }
 
-/**
- * Channel-owned metadata exposed to eve instrumentation.
- */
+/** Channel-owned metadata exposed to eve instrumentation. */
 export interface ChatSdkInstrumentationMetadata extends Record<string, unknown> {
   readonly adapterName: string | null;
   readonly channelId: string | null;
@@ -144,11 +136,7 @@ export interface ChatSdkInstrumentationMetadata extends Record<string, unknown> 
   readonly threadId: string | null;
 }
 
-/**
- * Per-session context passed to `chatSdkChannel({ events })` handlers. `thread`
- * is rebuilt from persisted channel state using the configured Chat SDK
- * adapter, so default handlers can post back to the originating chat thread.
- */
+/** Per-session context passed to `chatSdkChannel({ events })` handlers. */
 export interface ChatSdkChannelContext<TAdapters extends ChatSdkAdapters = ChatSdkAdapters> {
   readonly bot: Chat<TAdapters>;
   readonly thread: Thread | null;
@@ -163,40 +151,21 @@ export interface ChatSdkChannelContext<TAdapters extends ChatSdkAdapters = ChatS
 export interface ChatSdkEventContext<TAdapters extends ChatSdkAdapters = ChatSdkAdapters>
   extends ChatSdkChannelContext<TAdapters>, ChannelContinuationOps {}
 
-/**
- * Per-event handlers for `chatSdkChannel({ events })`. Each supplied handler
- * replaces the built-in default for that event.
- */
+/** Per-event handlers for `chatSdkChannel({ events })`. */
 export type ChatSdkChannelEvents<TAdapters extends ChatSdkAdapters = ChatSdkAdapters> =
   ChannelEvents<ChatSdkChannelContext<TAdapters>>;
 
-/** Selects the Chat SDK thread that owns the eve continuation token. */
 interface ChatSdkThreadOptions {
   readonly auth?: SessionAuthContext | null;
   readonly thread: SerializedThread | Thread | string;
-  /**
-   * Required when `thread` is a string that does not include the Chat SDK
-   * adapter prefix. Prefer passing the `Thread` object from the Chat SDK handler
-   * when possible.
-   */
   readonly adapterName?: string;
 }
 
-/**
- * Options for `bridge.send`: channel send options plus the thread. The thread
- * determines the eve continuation token and persisted channel state.
- */
+/** Options for `bridge.send`: channel send options plus the thread. */
 export interface ChatSdkSendOptions extends ChatSdkThreadOptions, Omit<ChannelSendOptions, "auth"> {
-  /**
-   * Answers the input request on the card eve posted as `messageId` with
-   * `optionId`, when that card is still waiting on it. Otherwise eve delivers
-   * the message as usual.
-   */
+  /** Answers a pending input card posted as `messageId` with `optionId`. */
   readonly inputAnswer?: ChatSdkInputAnswer;
-  /**
-   * Controls how this input interacts with an active eve turn on the same
-   * thread. Defaults to the channel's `turnPolicy`, then `"steer"`.
-   */
+  /** Controls how this input interacts with an active eve turn on the same thread. */
   readonly turnPolicy?: TurnPolicy;
 }
 
@@ -210,25 +179,15 @@ export interface ChatSdkInputAnswer {
 export interface ChatSdkRespondOptions
   extends ChatSdkThreadOptions, Omit<ChannelRespondOptions, "auth" | "state"> {}
 
-/**
- * Configuration for {@link chatSdkChannel}. It accepts normal Chat SDK
- * `ChatConfig` fields, plus eve route and event settings.
- */
+/** Configuration for {@link chatSdkChannel}. */
 export interface ChatSdkChannelConfig<
   TAdapters extends ChatSdkAdapters = ChatSdkAdapters,
 > extends Omit<ChatConfig<TAdapters>, "adapters"> {
   /** Map of Chat SDK adapter name to adapter instance. */
   readonly adapters: TAdapters;
-  /**
-   * Base route for generated adapter webhooks. Defaults to `/eve/v1`, so an
-   * adapter named `slack` mounts at `/eve/v1/slack`.
-   */
+  /** Base route for generated adapter webhooks. Defaults to `/eve/v1`. */
   readonly route?: string;
-  /**
-   * Per-adapter route overrides. Use when a provider requires a fixed webhook
-   * URL or when migrating an existing endpoint without changing provider
-   * settings.
-   */
+  /** Per-adapter route overrides. */
   readonly routes?: Partial<Record<Extract<keyof TAdapters, string>, string>>;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
@@ -236,29 +195,15 @@ export interface ChatSdkChannelConfig<
   readonly webhook?: Omit<WebhookOptions, "waitUntil">;
   /** Optional eve event handlers. Supplied handlers replace built-in defaults. */
   readonly events?: ChatSdkChannelEvents<TAdapters>;
-  /**
-   * Prefix for default eve HITL button action ids. Change this if your Chat SDK
-   * app already uses the `eve_input:` prefix.
-   */
+  /** Prefix for default eve HITL button action ids. Defaults to `eve_input:`. */
   readonly inputActionPrefix?: string;
-  /**
-   * Auth resolver for default HITL button clicks. Defaults to `null`; provide a
-   * resolver when continued sessions should keep user or tenant auth.
-   */
+  /** Auth resolver for default HITL button clicks. Defaults to `null`. */
   readonly resolveInputAuth?: (
     event: ActionEvent,
   ) => SessionAuthContext | null | Promise<SessionAuthContext | null>;
-  /**
-   * Whether the default handlers stream assistant output by posting an initial
-   * message and editing it as deltas arrive. Defaults to `true`. Set to `false`
-   * for adapters that only deliver a single message per turn (e.g. email), so
-   * replies post once on completion.
-   */
+  /** Whether default handlers stream output via post+edit. Defaults to `true`. */
   readonly streaming?: boolean;
-  /**
-   * Minimum interval between streaming edits, in ms. Defaults to `1000`. Only
-   * used when `streaming` is enabled and the adapter supports editing.
-   */
+  /** Minimum interval between streaming edits, in ms. Defaults to `1000`. */
   readonly streamingEditIntervalMs?: number;
 }
 
@@ -269,83 +214,162 @@ export interface ChatSdkChannel extends Channel<
   ChatSdkInstrumentationMetadata
 > {}
 
-/**
- * Return value of {@link chatSdkChannel}. Export `channel` from
- * `agent/channels/<name>.ts`, then register handlers on `bot` and call `send`
- * from those handlers to hand work to eve.
- */
+/** Return value of {@link chatSdkChannel}. */
 export interface ChatSdkChannelBridge<TAdapters extends ChatSdkAdapters = ChatSdkAdapters> {
   readonly bot: Chat<TAdapters>;
   readonly channel: ChatSdkChannel;
-  /**
-   * Starts or resumes an eve session from inside a Chat SDK webhook handler.
-   * Use `channel.receive(...)` for proactive sends that are not handling an
-   * inbound Chat SDK webhook.
-   */
+  /** Starts or resumes an eve session from inside a Chat SDK webhook handler. */
   send(message: MessageContent, options: ChatSdkSendOptions): Promise<Delivery>;
-  /**
-   * Answers pending input requests on the thread's session from inside a Chat
-   * SDK webhook handler. Never creates a session.
-   */
+  /** Answers pending input requests on the thread's session from inside a webhook handler. */
   respond<const TResponses extends readonly Answer[]>(
     answers: StrictAnswers<TResponses>,
     options: ChatSdkRespondOptions,
   ): Promise<Delivery>;
 }
 
-/**
- * Creates an eve channel backed by one Chat SDK runtime and its adapters.
- *
- * @example
- * ```ts
- * import { createSlackAdapter } from "@chat-adapter/slack";
- * import { createMemoryState } from "@chat-adapter/state-memory";
- * import { chatSdkChannel } from "eve/channels/chat-sdk";
- *
- * export const { bot, channel, send } = chatSdkChannel({
- *   userName: "acme",
- *   adapters: { slack: createSlackAdapter() },
- *   state: createMemoryState(),
- * });
- *
- * bot.onNewMention(async (thread, message) => {
- *   await send(message.text, { thread });
- * });
- * ```
- */
+/** True when `error` signals a Chat SDK operation the active adapter does not support. */
+export function isNotImplemented(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "NotImplementedError" ||
+      (error as { code?: unknown }).code === "NOT_IMPLEMENTED")
+  );
+}
+
+/** Converts a Chat SDK `Message` into the input shape `chatSdkChannel().send` accepts. */
+export function messageContentOf(message: Message): MessageContent {
+  const attachments = message.attachments ?? [];
+  if (attachments.length === 0) return message.text;
+  const adapter = message.threadId.split(":")[0]!;
+  return [
+    ...(message.text ? [{ text: message.text, type: "text" as const }] : []),
+    ...attachments.map((a: Attachment): MessagePart => {
+      const mediaType = a.mimeType ?? "application/octet-stream";
+      if (a.fetchData === undefined) {
+        return a.url
+          ? { data: new URL(a.url), filename: a.name, mediaType, type: "file" }
+          : {
+              text: `Attachment ${a.name ?? "file"} was not retrieved: the platform did not provide a download for it.`,
+              type: "text",
+            };
+      }
+      if (a.size !== undefined && a.size > DEFAULT_UPLOAD_POLICY.maxBytes) {
+        return {
+          text: `Attachment ${a.name ?? "file"} was not retrieved: it is over the upload limit.`,
+          type: "text",
+        };
+      }
+      return {
+        data: encodeChatSdkFileRef({ adapter, attachment: a }),
+        filename: a.name,
+        mediaType,
+        type: "file",
+      };
+    }),
+  ];
+}
+
+const channelVisibility = (thread: SerializedThread | null): "public" | "private" | undefined =>
+  thread?.channelVisibility === "workspace"
+    ? "public"
+    : thread?.channelVisibility === "private" || thread?.channelVisibility === "external"
+      ? "private"
+      : undefined;
+
+export const chatSdkInstrumentation = {
+  audience: ({ state: { thread } }: AudienceContext<ChatSdkChannelState>): ChannelAudience =>
+    thread?.isDM === true ? "private" : (channelVisibility(thread) ?? "unknown"),
+  space: ({
+    state,
+  }: ConversationSpaceContext<ChatSdkChannelState>): ConversationSpace | undefined => {
+    const thread = state.thread;
+    if (state.spaceUnknown === true || !thread?.channelId) return undefined;
+    const prefix = `${thread.adapterName}:`;
+    const id = thread.channelId.startsWith(prefix) ? thread.channelId : prefix + thread.channelId;
+    if (thread.isDM) return { id, type: "direct", visibility: "private" };
+    const visibility = channelVisibility(thread);
+    return { id, type: "shared", ...(visibility && { visibility }) };
+  },
+  metadata: ({ thread }: ChatSdkChannelState): ChatSdkInstrumentationMetadata => ({
+    adapterName: thread?.adapterName ?? null,
+    channelId: thread?.channelId ?? null,
+    isDM: thread?.isDM ?? null,
+    threadId: thread?.id ?? null,
+  }),
+} as const;
+
+interface ChatSdkDeliveryState extends ChatSdkChannelState {
+  inputAnswer?: ChatSdkInputAnswer;
+  responderName?: string;
+}
+
+/** Creates an eve channel backed by one Chat SDK runtime and its adapters. */
 export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
   config: ChatSdkChannelConfig<TAdapters>,
 ): ChatSdkChannelBridge<TAdapters> {
   const bot = new Chat<TAdapters>(config as ChatConfig<TAdapters>);
-  const inputActionPrefix = config.inputActionPrefix ?? DEFAULT_INPUT_ACTION_PREFIX;
+  const inputActionPrefix = config.inputActionPrefix ?? "eve_input:";
   const streaming = config.streaming ?? true;
-  const streamingEditIntervalMs =
-    config.streamingEditIntervalMs ?? DEFAULT_STREAMING_EDIT_INTERVAL_MS;
-  const mergedEvents: ChatSdkChannelEvents<TAdapters> = {
-    ...defaultEvents<TAdapters>(inputActionPrefix),
-    ...config.events,
+  const streamingEditIntervalMs = config.streamingEditIntervalMs ?? 1_000;
+
+  const activeThread = (op: "respond" | "send", opts: ChatSdkThreadOptions) => {
+    const active = contextStorage.getStore()?.get(ActiveWebhookKey);
+    if (!active) {
+      throw new Error(
+        `chatSdkChannel().${op} can only run during a Chat SDK webhook handler for this bridge.`,
+      );
+    }
+    return { from: active.from, thread: serializeThread(bot, opts.thread, opts.adapterName) };
+  };
+
+  const send = (message: MessageContent, options: ChatSdkSendOptions) => {
+    const { adapterName: _, auth, inputAnswer, thread: _t, ...rest } = options;
+    const { from, thread } = activeThread("send", options);
+    const state: ChatSdkDeliveryState = { thread, ...(inputAnswer && { inputAnswer }) };
+    return from(thread.id).send(message, { ...rest, auth: auth ?? null, state });
+  };
+
+  const respond = (
+    answers: readonly Answer[],
+    options: ChatSdkRespondOptions,
+    state?: Partial<ChatSdkDeliveryState>,
+  ) => {
+    const { adapterName: _, auth, thread: _t, ...rest } = options;
+    const { from, thread } = activeThread("respond", options);
+    return from(thread.id).respond(parseAnswers(answers), {
+      ...rest,
+      auth: auth ?? null,
+      ...(state && { state }),
+    });
   };
 
   bot.onAction(async (event: ActionEvent) => {
     const response = decodeInputAction(event.actionId, inputActionPrefix, event.value);
     if (!response) return;
     const { thread } = event;
-    if (!thread) {
+    if (!thread)
       throw new Error(
         "chatSdkChannel input actions require a thread on the Chat SDK action event.",
       );
-    }
     const auth = config.resolveInputAuth ? await config.resolveInputAuth(event) : null;
     const answer = await respondOrRetireInactivePrompt(
       () =>
-        bridgeRespond(
-          bot,
+        respond(
           [response],
           { auth, thread: thread.toJSON() },
-          { responderName: chatSdkUserName(event.user) },
+          { responderName: event.user.fullName || event.user.userName || undefined },
         ),
       {
-        retirePrompt: (label) => retireInputCard(thread, event.messageId, label),
+        retirePrompt: async (label) => {
+          try {
+            await thread.adapter.editMessage(thread.id, event.messageId, {
+              card: Card({ children: [CardText(label)] }),
+              fallbackText: label,
+            });
+          } catch (error) {
+            if (!isNotImplemented(error)) throw error;
+          }
+        },
       },
       log,
     );
@@ -367,137 +391,99 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
   >({
     turnPolicy: config.turnPolicy,
     fetchFile: (url) => fetchAttachment(bot, url),
-    state: initialState(),
+    state: { pendingAuthMessageIds: {}, thread: null },
     ...chatSdkInstrumentation,
-    context(state) {
-      return {
-        bot,
-        state,
-        streaming,
-        streamingEditIntervalMs,
-        thread: threadFromState(bot, state),
-      };
-    },
-    routes: adapterNames(config.adapters).flatMap((adapterName) => {
-      const path = routeForAdapter(adapterName, config);
-      const handler = async (
-        request: Request,
-        args: RouteHandlerArgs<ChatSdkChannelState>,
-      ): Promise<Response> => {
-        const webhook = bot.webhooks[adapterName];
-        const ctx = new ContextContainer();
-        ctx.setVirtualContext(ActiveWebhookKey, { from: args.from });
-        return contextStorage.run(ctx, () =>
-          webhook(request, {
-            ...config.webhook,
-            waitUntil(task: Promise<unknown>) {
-              args.waitUntil(task);
-            },
-          }),
-        );
-      };
-      return [GET<ChatSdkChannelState>(path, handler), POST<ChatSdkChannelState>(path, handler)];
+    context: (state) => ({
+      bot,
+      state,
+      streaming,
+      streamingEditIntervalMs,
+      thread: threadFromState(bot, state),
     }),
-    async receive({ message, target, ...send }, { from }) {
-      const thread = serializeReceiveTarget(bot, target);
+    routes: (Object.keys(config.adapters) as Extract<keyof TAdapters, string>[]).flatMap(
+      (adapterName) => {
+        const path =
+          config.routes?.[adapterName] ??
+          `${(config.route ?? "/eve/v1").replace(/\/$/u, "")}/${adapterName}`;
+        const handler = async (request: Request, args: RouteHandlerArgs<ChatSdkChannelState>) => {
+          const ctx = new ContextContainer();
+          ctx.setVirtualContext(ActiveWebhookKey, { from: args.from });
+          return contextStorage.run(ctx, () =>
+            bot.webhooks[adapterName](request, {
+              ...config.webhook,
+              waitUntil: (task: Promise<unknown>) => args.waitUntil(task),
+            }),
+          );
+        };
+        return [GET<ChatSdkChannelState>(path, handler), POST<ChatSdkChannelState>(path, handler)];
+      },
+    ),
+    async receive({ message, target, ...rest }, { from }) {
+      if (!target.thread && !target.threadId) {
+        throw new Error("chatSdkChannel().receive requires target.thread or target.threadId.");
+      }
+      const thread = target.thread ?? serializeThread(bot, target.threadId!, target.adapterName);
       const spaceUnknown =
         target.thread === undefined && bot.getAdapter(thread.adapterName).isDM === undefined;
       return from(thread.id).send(message, {
-        ...send,
+        ...rest,
         state: { thread, ...(spaceUnknown && { spaceUnknown: true }) },
       });
     },
     deliver(
       payload,
-      channel: ChatSdkChannelContext<TAdapters> & { readonly session: ChannelContext["session"] },
+      ctx: ChatSdkChannelContext<TAdapters> & { readonly session: ChannelContext["session"] },
     ) {
-      const sender = payload.auth !== undefined ? payload.auth : channel.session.auth.current;
-      recordPrincipalUser(channel.state, sender, payload);
-      recordPrincipalName(channel.state, sender, payload);
-      recordLatestMessage(channel.state, payload);
-      const answer = resolveInputAnswer(channel.state, payload);
-      if (answer !== undefined)
-        return { answers: parseAnswers([answer]), context: payload.context };
-      return withUndeliveredReplyNote(channel.state, payload, SURFACE_NAME);
+      const sender = payload.auth !== undefined ? payload.auth : ctx.session.auth.current;
+      recordDeliveryMetadata(ctx.state, sender, payload);
+      const answer = resolveInputAnswer(ctx.state, payload);
+      return answer !== undefined
+        ? { answers: parseAnswers([answer]), context: payload.context }
+        : withUndeliveredReplyNote(ctx.state, payload, SURFACE_NAME);
     },
-    events: mergedEvents,
+    events: { ...defaultEvents<TAdapters>(inputActionPrefix), ...config.events },
   });
 
+  return { bot, channel, send, respond };
+}
+
+function chatSdkSignIns(channel: ChatSdkChannelContext): SignInSurface | undefined {
+  const { thread } = channel;
+  if (!thread) return undefined;
+  const post = async (markdown: string) => (await thread.post({ markdown })).id || undefined;
   return {
-    bot,
-    channel,
-    send(message, options) {
-      return bridgeSend(bot, message, options);
+    private: thread.isDM,
+    postChallenge: (signIn) => post(signInChallengeText(signIn)),
+    async deliverPrivately(signIn) {
+      const userId = signIn.principalId && channel.state.usersByPrincipal?.[signIn.principalId];
+      if (typeof userId !== "string") return false;
+      try {
+        return (
+          (await thread.postEphemeral(
+            userId,
+            { markdown: signInChallengeText(signIn) },
+            { fallbackToDM: true },
+          )) !== null
+        );
+      } catch (error) {
+        if (!isNotImplemented(error))
+          logError(authLog, "failed to deliver sign-in privately", error, { threadId: thread.id });
+        return false;
+      }
     },
-    respond(answers, options) {
-      return bridgeRespond(bot, answers, options);
+    post,
+    async edit(messageId, markdown) {
+      if (!(await tryEditMessage(channel, thread, messageId, { markdown })))
+        await thread.post({ markdown });
     },
+    typing: (status) => safeStartTyping(thread, status),
+    posted: postedIn(channel.state, "pendingAuthMessageIds"),
   };
 }
 
 function defaultEvents<TAdapters extends ChatSdkAdapters>(
   inputActionPrefix: string,
 ): ChatSdkChannelEvents<TAdapters> {
-  type EventChannel = Parameters<
-    NonNullable<ChatSdkChannelEvents<TAdapters>["interaction.opened"]>
-  >[1]["channel"];
-
-  async function showPrompt(channel: EventChannel, request: Interaction) {
-    if (!channel.thread) return false;
-    const posted = await channel.thread.post(renderInteractions([request], inputActionPrefix));
-    if (!posted.id) return;
-    channel.state.pendingInputCards = {
-      ...channel.state.pendingInputCards,
-      [posted.id]: { requests: [request], resolved: {} },
-    };
-  }
-
-  async function clearAnsweredCards(
-    event: { readonly resolutions: readonly RequestSettlement[] },
-    channel: EventChannel,
-  ) {
-    const thread = channel.thread;
-    if (!thread) return;
-    for (const [messageId, card] of Object.entries(channel.state.pendingInputCards ?? {})) {
-      const resolutions = event.resolutions.filter((resolution) =>
-        card.requests.some((request) => request.interactionId === resolution.interactionId),
-      );
-      if (resolutions.length === 0) continue;
-      const resolved = {
-        ...card.resolved,
-        ...Object.fromEntries(
-          resolutions.map((resolution) => [resolution.interactionId, resolution]),
-        ),
-      };
-      const { [messageId]: _, ...rest } = channel.state.pendingInputCards ?? {};
-      channel.state.pendingInputCards = card.requests.every(
-        (request) => resolved[request.interactionId] !== undefined,
-      )
-        ? rest
-        : { ...rest, [messageId]: { requests: card.requests, resolved } };
-      if (channel.state.editSupported === false) continue;
-      try {
-        await thread.adapter.editMessage(
-          thread.id,
-          messageId,
-          renderInteractions(
-            card.requests,
-            inputActionPrefix,
-            resolved,
-            channel.state.namesByPrincipal,
-          ),
-        );
-      } catch (error) {
-        if (!isNotImplemented(error)) {
-          log.warn("answered input card edit failed", { error, messageId });
-          continue;
-        }
-        channel.state.editSupported = false;
-      }
-    }
-  }
-
-  const prompts = promptQueue(showPrompt);
   return {
     async "turn.started"(_event, { channel }) {
       channel.state.pendingToolCallMessage = null;
@@ -508,83 +494,120 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
       if ("callId" in data.owner) return;
       const buffered = channel.state.pendingToolCallMessage;
       channel.state.pendingToolCallMessage = null;
-      if (buffered) {
-        await safeStartTyping(channel.thread, truncate(buffered));
-        return;
-      }
-      if (!showsActivity(data.capability)) return;
-      const label = callLabel(data);
-      await safeStartTyping(channel.thread, truncate(`${label}...`));
+      const status = buffered ?? (showsActivity(data.capability) ? `${callLabel(data)}...` : null);
+      if (status)
+        await safeStartTyping(
+          channel.thread,
+          status.length <= 80 ? status : `${status.slice(0, 79)}\u2026`,
+        );
     },
     async "content.delta"({ data }, { channel }) {
-      if (!channel.thread || !canStream(channel)) return;
+      if (!channel.thread || !channel.streaming || channel.state.editSupported === false) return;
       const streaming = channel.state.streamPartId === data.partId;
       if (data.kind === undefined ? !streaming : data.kind !== "text") return;
-      const currentText = streaming ? channel.state.streamText : null;
-      const message = (currentText ?? "") + data.delta;
+      const message = ((streaming ? channel.state.streamText : null) ?? "") + data.delta;
       if (!message) return;
       channel.state.streamText = message;
       const anchor = channel.state.anchorMessageId;
       if (!anchor || !streaming) {
         const sent = await channel.thread.post({ markdown: message });
-        channel.state.shownText = message;
-        channel.state.anchorMessageId = sent.id;
-        channel.state.streamPartId = data.partId;
-        channel.state.lastEditAtMs = Date.now();
+        Object.assign(channel.state, {
+          anchorMessageId: sent.id,
+          lastEditAtMs: Date.now(),
+          shownText: message,
+          streamPartId: data.partId,
+        });
         return;
       }
-      const lastEdit = channel.state.lastEditAtMs ?? 0;
-      if (Date.now() - lastEdit < channel.streamingEditIntervalMs) return;
-      try {
-        await editMessage(channel.thread, anchor, message);
+      if (Date.now() - (channel.state.lastEditAtMs ?? 0) < channel.streamingEditIntervalMs) return;
+      if (await tryEditMessage(channel, channel.thread, anchor, { markdown: message })) {
         channel.state.shownText = message;
         channel.state.lastEditAtMs = Date.now();
-      } catch (error) {
-        if (!isNotImplemented(error)) throw error;
-        channel.state.editSupported = false;
       }
     },
-    async "interaction.opened"(event, ctx) {
-      const { data } = event;
-      const { channel } = ctx;
-      const signIns = chatSdkSignIns(channel);
-      if (signIns !== undefined)
-        await showSignIn(sessionTables(ctx.view), data.interactionId, signIns);
+    async "interaction.opened"({ data }, ctx) {
+      const signIns = chatSdkSignIns(ctx.channel);
+      if (signIns) await showSignIn(sessionTables(ctx.view), data.interactionId, signIns);
     },
-    async "interaction.settled"(event, ctx) {
-      const { data } = event;
-      const { channel } = ctx;
-      const signIns = chatSdkSignIns(channel);
-      if (signIns !== undefined) await settleSignIn(sessionTables(ctx.view), data, signIns);
+    async "interaction.settled"({ data }, ctx) {
+      const signIns = chatSdkSignIns(ctx.channel);
+      if (signIns) await settleSignIn(sessionTables(ctx.view), data, signIns);
       const resolution = requestSettlementOf(sessionTables(ctx.view), data);
-      if (resolution !== undefined)
-        await clearAnsweredCards({ resolutions: [resolution] }, channel);
+      const thread = ctx.channel.thread;
+      if (!resolution || !thread) return;
+      for (const [messageId, card] of Object.entries(ctx.channel.state.pendingInputCards ?? {})) {
+        if (!card.requests.some((r) => r.interactionId === resolution.interactionId)) continue;
+        const resolved = { ...card.resolved, [resolution.interactionId]: resolution };
+        const { [messageId]: _, ...rest } = ctx.channel.state.pendingInputCards ?? {};
+        ctx.channel.state.pendingInputCards = card.requests.every(
+          (r) => resolved[r.interactionId] !== undefined,
+        )
+          ? rest
+          : { ...rest, [messageId]: { requests: card.requests, resolved } };
+        if (ctx.channel.state.editSupported === false) continue;
+        try {
+          await tryEditMessage(
+            ctx.channel,
+            thread,
+            messageId,
+            renderInteractions(
+              card.requests,
+              inputActionPrefix,
+              resolved,
+              ctx.channel.state.namesByPrincipal,
+            ),
+          );
+        } catch (error) {
+          log.warn("answered input card edit failed", { error, messageId });
+        }
+      }
     },
-    committed: prompts,
+    committed: promptQueue(
+      async (channel: ChatSdkChannelContext<TAdapters>, request: Interaction) => {
+        if (!channel.thread) return false;
+        const posted = await channel.thread.post(renderInteractions([request], inputActionPrefix));
+        if (posted.id) {
+          channel.state.pendingInputCards = {
+            ...channel.state.pendingInputCards,
+            [posted.id]: { requests: [request], resolved: {} },
+          };
+        }
+      },
+    ),
     async "content.completed"({ data }, { channel, session }) {
       if (data.kind !== "text") return;
       const text = typeof data.value === "string" ? data.value : "";
-      if (contentPhase(data.phase) === "narration") {
-        channel.state.pendingToolCallMessage = text ? (firstNonEmptyLine(text) ?? null) : null;
-        if (text) {
-          try {
-            await finalizeStreamedMessage(channel, text, false);
-          } catch (error) {
-            if (!isNotImplemented(error)) throw error;
-          }
-        } else {
-          clearStream(channel.state);
-        }
-        return;
-      }
-      channel.state.pendingToolCallMessage = null;
+      const narration = contentPhase(data.phase) === "narration";
+      channel.state.pendingToolCallMessage =
+        narration && text
+          ? (text
+              .split(/\r?\n/u)
+              .map((l) => l.trim())
+              .find(Boolean) ?? null)
+          : null;
       if (!text) {
         clearStream(channel.state);
         return;
       }
       try {
-        await finalizeStreamedMessage(channel, text, true);
+        const { anchorMessageId: anchor, shownText } = channel.state;
+        clearStream(channel.state);
+        if (!channel.thread) return;
+        if (!anchor) {
+          if (!narration) await channel.thread.post({ markdown: text });
+        } else if (shownText !== text) {
+          try {
+            await channel.thread.adapter.editMessage(channel.thread.id, anchor, { markdown: text });
+          } catch (error) {
+            if (isNotImplemented(error)) channel.state.editSupported = false;
+            throw error;
+          }
+        }
       } catch (error) {
+        if (narration) {
+          if (!isNotImplemented(error)) throw error;
+          return;
+        }
         await reportUndeliveredReply(
           {
             log,
@@ -608,6 +631,93 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
   };
 }
 
+function renderInteractions(
+  requests: readonly Interaction[],
+  prefix: string,
+  resolved: Readonly<Record<string, RequestSettlement>> = {},
+  names?: Readonly<Record<string, string>>,
+) {
+  const outcome = (r: Interaction) =>
+    resolved[r.interactionId] === undefined
+      ? undefined
+      : resolvedPromptLabel(
+          resolved[r.interactionId]!,
+          r.request.options,
+          responderName(names, resolved[r.interactionId]!),
+        );
+  return {
+    card: Card({
+      children: requests.flatMap((r): CardChild[] => {
+        const label = outcome(r);
+        if (label !== undefined) return [CardText(r.request.prompt), CardText(label)];
+        const opts = r.request.options;
+        if (!opts?.length) return [CardText(r.request.prompt), CardText(FREEFORM_HINT)];
+        return [
+          CardText(r.request.prompt),
+          Actions(
+            opts.map((o) =>
+              Button({
+                id: `${prefix}${encodeURIComponent(r.interactionId)}:${encodeURIComponent(o.id)}`,
+                label: o.label,
+                style: optionStyle(o),
+                value: o.id,
+              }),
+            ),
+          ),
+          ...(r.request.allowFreeform === true ? [CardText("Or reply with your own answer.")] : []),
+        ];
+      }),
+    }),
+    fallbackText: requests
+      .map((r) => {
+        const label = outcome(r);
+        if (label !== undefined) return `${r.request.prompt}\n\n${label}`;
+        const hint = !r.request.options?.length
+          ? FREEFORM_HINT
+          : r.request.allowFreeform === true
+            ? "Reply with a number, or with your own answer."
+            : "Reply with a number to choose.";
+        return `${renderTextInteraction(r.request)}\n\n${hint}`;
+      })
+      .join("\n\n"),
+  };
+}
+
+function decodeInputAction(
+  actionId: string,
+  prefix: string,
+  value: string | undefined,
+): { interactionId: string; optionId: string } | null {
+  if (!actionId.startsWith(prefix)) return null;
+  const encoded = actionId.slice(prefix.length);
+  const sep = encoded.indexOf(":");
+  if (sep <= 0) return null;
+  try {
+    return {
+      interactionId: decodeURIComponent(encoded.slice(0, sep)),
+      optionId: value ?? decodeURIComponent(encoded.slice(sep + 1)),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function tryEditMessage(
+  channel: ChatSdkChannelContext,
+  thread: Thread,
+  messageId: string,
+  content: Parameters<Adapter["editMessage"]>[2],
+): Promise<boolean> {
+  try {
+    await thread.adapter.editMessage(thread.id, messageId, content);
+    return true;
+  } catch (error) {
+    if (!isNotImplemented(error)) throw error;
+    channel.state.editSupported = false;
+    return false;
+  }
+}
+
 async function safeStartTyping(thread: Thread | null, status?: string): Promise<void> {
   if (!thread) return;
   try {
@@ -617,155 +727,44 @@ async function safeStartTyping(thread: Thread | null, status?: string): Promise<
   }
 }
 
-async function editMessage(thread: Thread, messageId: string, markdown: string): Promise<void> {
-  await thread.adapter.editMessage(thread.id, messageId, { markdown });
-}
-
-async function retireInputCard(
-  thread: Pick<Thread, "adapter" | "id">,
-  messageId: string,
-  label: string,
-): Promise<void> {
-  try {
-    await thread.adapter.editMessage(thread.id, messageId, renderRetiredInputRequest(label));
-  } catch (error) {
-    if (!isNotImplemented(error)) throw error;
-  }
-}
-
-async function finalizeStreamedMessage(
-  channel: ChatSdkChannelContext,
-  message: string,
-  postWhenNoAnchor: boolean,
-): Promise<void> {
-  const { anchorMessageId: anchor, shownText } = channel.state;
-  clearStream(channel.state);
-  const thread = channel.thread;
-  if (!thread) return;
-  if (!anchor) {
-    if (postWhenNoAnchor) await thread.post({ markdown: message });
-    return;
-  }
-  if (shownText === message) return;
-  try {
-    await editMessage(thread, anchor, message);
-  } catch (error) {
-    if (isNotImplemented(error)) channel.state.editSupported = false;
-    throw error;
-  }
-}
-
-function canStream(channel: ChatSdkChannelContext): boolean {
-  return channel.streaming && channel.state.editSupported !== false;
-}
-
 function clearStream(state: ChatSdkChannelState): void {
-  state.anchorMessageId = null;
-  state.lastEditAtMs = null;
-  state.streamPartId = null;
-  state.streamText = null;
-  state.shownText = null;
-}
-
-function firstNonEmptyLine(text: string): string | undefined {
-  for (const line of text.split(/\r?\n/u)) {
-    const trimmed = line.trim();
-    if (trimmed.length > 0) return trimmed;
-  }
-  return undefined;
-}
-
-function truncate(text: string, max = MAX_TYPING_STATUS): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}\u2026`;
-}
-
-async function bridgeSend<TAdapters extends ChatSdkAdapters>(
-  bot: Chat<TAdapters>,
-  message: MessageContent,
-  options: ChatSdkSendOptions,
-): Promise<Delivery> {
-  const from = activeFrom("send");
-  const { adapterName, auth, inputAnswer, thread: threadInput, ...sendOptions } = options;
-  const thread = serializeThread(bot, threadInput, adapterName);
-  const state: ChatSdkDeliveryState = { thread };
-  if (inputAnswer !== undefined) state.inputAnswer = inputAnswer;
-  return from(thread.id).send(message, {
-    ...sendOptions,
-    auth: auth ?? null,
-    state,
+  Object.assign(state, {
+    anchorMessageId: null,
+    lastEditAtMs: null,
+    shownText: null,
+    streamPartId: null,
+    streamText: null,
   });
 }
 
-async function bridgeRespond<TAdapters extends ChatSdkAdapters>(
-  bot: Chat<TAdapters>,
-  answers: readonly Answer[],
-  options: ChatSdkRespondOptions,
-  state?: Partial<ChatSdkDeliveryState>,
-): Promise<Delivery> {
-  const from = activeFrom("respond");
-  const { adapterName, auth, thread: threadInput, ...respondOptions } = options;
-  const thread = serializeThread(bot, threadInput, adapterName);
-  return from(thread.id).respond(parseAnswers(answers), {
-    ...respondOptions,
-    auth: auth ?? null,
-    ...(state !== undefined && { state }),
-  });
-}
-
-function recordPrincipalUser(
+function recordDeliveryMetadata(
   state: ChatSdkChannelState,
   caller: SessionAuthContext | null,
   payload: ChannelDelivery<ChatSdkChannelState>,
 ): void {
-  if (caller === null) return;
-  const thread = payload.state?.thread;
-  const author = thread?.currentMessage?.author;
-  if (author === undefined || author.isBot === true || author.isMe) return;
-  const recorded = state.usersByPrincipal?.[caller.principalId];
-  if (recorded === author.userId || recorded === null) return;
-  state.usersByPrincipal = {
-    ...state.usersByPrincipal,
-    [caller.principalId]: recorded === undefined ? author.userId : null,
-  };
-}
-
-function recordLatestMessage(
-  state: ChatSdkChannelState,
-  payload: ChannelDelivery<ChatSdkChannelState>,
-): void {
-  const message = payload.state?.thread?.currentMessage;
-  if (message === undefined || message.author.isMe) return;
-  state.latestMessageId = message.id;
-}
-
-interface ChatSdkDeliveryState extends ChatSdkChannelState {
-  inputAnswer?: ChatSdkInputAnswer;
-  responderName?: string;
-}
-
-function chatSdkUserName(user: {
-  readonly fullName?: string;
-  readonly userName?: string;
-}): string | undefined {
-  return user.fullName || user.userName || undefined;
-}
-
-function recordPrincipalName(
-  state: ChatSdkChannelState,
-  caller: SessionAuthContext | null,
-  payload: ChannelDelivery<ChatSdkChannelState>,
-): void {
-  if (caller === null) return;
   const delivered = payload.state as Partial<ChatSdkDeliveryState> | undefined;
-  const author =
-    payload.message === undefined ? undefined : delivered?.thread?.currentMessage?.author;
+  const currentMessage = delivered?.thread?.currentMessage;
+  if (currentMessage && !currentMessage.author.isMe) state.latestMessageId = currentMessage.id;
+  if (!caller) return;
+  const author = currentMessage?.author;
+  if (author && author.isBot !== true && !author.isMe) {
+    const recorded = state.usersByPrincipal?.[caller.principalId];
+    if (recorded !== author.userId && recorded !== null) {
+      state.usersByPrincipal = {
+        ...state.usersByPrincipal,
+        [caller.principalId]: recorded === undefined ? author.userId : null,
+      };
+    }
+  }
+  const msgAuthor = payload.message === undefined ? undefined : author;
   const name =
     delivered?.responderName ??
-    (author === undefined || author.isBot === true || author.isMe
-      ? undefined
-      : chatSdkUserName(author));
-  if (name === undefined || state.namesByPrincipal?.[caller.principalId] === name) return;
-  state.namesByPrincipal = { ...state.namesByPrincipal, [caller.principalId]: name };
+    (msgAuthor && msgAuthor.isBot !== true && !msgAuthor.isMe
+      ? msgAuthor.fullName || msgAuthor.userName || undefined
+      : undefined);
+  if (name !== undefined && state.namesByPrincipal?.[caller.principalId] !== name) {
+    state.namesByPrincipal = recordPrincipalName(state.namesByPrincipal, caller.principalId, name);
+  }
 }
 
 function resolveInputAnswer(
@@ -773,31 +772,15 @@ function resolveInputAnswer(
   payload: ChannelDelivery<ChatSdkChannelState>,
 ): Answer | undefined {
   const answer = (payload.state as Partial<ChatSdkDeliveryState> | undefined)?.inputAnswer;
-  if (answer === undefined) return undefined;
+  if (!answer) return undefined;
   const card = state.pendingInputCards?.[answer.messageId];
-  const request = card?.requests.find(
-    (candidate) =>
-      card.resolved[candidate.interactionId] === undefined &&
-      candidate.request.kind !== "sign-in" &&
-      candidate.request.options?.some((option) => option.id === answer.optionId) === true,
+  const req = card?.requests.find(
+    (c) =>
+      card.resolved[c.interactionId] === undefined &&
+      c.request.kind !== "sign-in" &&
+      c.request.options?.some((o) => o.id === answer.optionId) === true,
   );
-  return request === undefined
-    ? undefined
-    : { optionId: answer.optionId, interactionId: request.interactionId };
-}
-
-function activeFrom(operation: "respond" | "send"): ChannelFrom<ChatSdkChannelState> {
-  const active = contextStorage.getStore()?.get(ActiveWebhookKey);
-  if (!active) {
-    throw new Error(
-      `chatSdkChannel().${operation} can only run during a Chat SDK webhook handler for this bridge.`,
-    );
-  }
-  return active.from;
-}
-
-function initialState(): ChatSdkChannelState {
-  return { pendingAuthMessageIds: {}, thread: null };
+  return req ? { optionId: answer.optionId, interactionId: req.interactionId } : undefined;
 }
 
 async function fetchAttachment<TAdapters extends ChatSdkAdapters>(
@@ -805,10 +788,10 @@ async function fetchAttachment<TAdapters extends ChatSdkAdapters>(
   url: string,
 ): Promise<FetchFileResult | null> {
   const ref = parseChatSdkFileRef(new URL(url));
-  if (ref === null) return null;
+  if (!ref) return null;
   await bot.initialize();
   const rehydrated = bot.getAdapter(ref.adapter).rehydrateAttachment?.(ref.attachment);
-  if (rehydrated?.fetchData === undefined) {
+  if (!rehydrated?.fetchData) {
     throw new EveAttachmentError({
       adapterKind: "chat-sdk",
       kind: "resolver-threw",
@@ -819,13 +802,7 @@ async function fetchAttachment<TAdapters extends ChatSdkAdapters>(
   try {
     data = await rehydrated.fetchData();
   } catch (cause) {
-    if (cause instanceof EveAttachmentError) throw cause;
-    throw new EveAttachmentError({
-      adapterKind: "chat-sdk",
-      cause,
-      kind: "resolver-threw",
-      message: `the ${ref.adapter} download failed.`,
-    });
+    throw wrapAttachmentError("chat-sdk", cause, `the ${ref.adapter} download failed.`);
   }
   const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);
   assertWithinLimit(bytes, DEFAULT_UPLOAD_POLICY.maxBytes, "chat-sdk");
@@ -838,16 +815,14 @@ function threadFromState<TAdapters extends ChatSdkAdapters>(
 ): Thread | null {
   if (!state.thread) return null;
   try {
-    const serialized = state.thread;
+    const s = state.thread;
     return new ThreadImpl({
-      adapter: bot.getAdapter(serialized.adapterName),
-      channelId: serialized.channelId,
-      channelVisibility: serialized.channelVisibility,
-      currentMessage: serialized.currentMessage
-        ? Message.fromJSON(serialized.currentMessage)
-        : undefined,
-      id: serialized.id,
-      isDM: serialized.isDM,
+      adapter: bot.getAdapter(s.adapterName),
+      channelId: s.channelId,
+      channelVisibility: s.channelVisibility,
+      currentMessage: s.currentMessage ? Message.fromJSON(s.currentMessage) : undefined,
+      id: s.id,
+      isDM: s.isDM,
       stateAdapter: bot.getState(),
     });
   } catch (error) {
@@ -856,62 +831,30 @@ function threadFromState<TAdapters extends ChatSdkAdapters>(
   }
 }
 
-function serializeReceiveTarget<TAdapters extends ChatSdkAdapters>(
-  bot: Chat<TAdapters>,
-  target: ChatSdkReceiveTarget,
-): SerializedThread {
-  if (target.thread) return target.thread;
-  if (!target.threadId) {
-    throw new Error("chatSdkChannel().receive requires target.thread or target.threadId.");
-  }
-  return serializeThread(bot, target.threadId, target.adapterName);
-}
-
 function serializeThread<TAdapters extends ChatSdkAdapters>(
   bot: Chat<TAdapters>,
   thread: SerializedThread | Thread | string,
   adapterName?: string,
 ): SerializedThread {
-  if (typeof thread === "string") {
-    const resolvedAdapterName = adapterName ?? inferAdapterName(thread);
-    const adapter = bot.getAdapter(resolvedAdapterName);
-    return {
-      _type: "chat:Thread",
-      adapterName: resolvedAdapterName,
-      channelId: adapter.channelIdFromThreadId(thread),
-      channelVisibility: adapter.getChannelVisibility?.(thread),
-      id: thread,
-      isDM: adapter.isDM?.(thread) ?? false,
-    };
+  if (typeof thread !== "string") {
+    if ("_type" in thread && thread._type === "chat:Thread") return thread;
+    return (thread as Thread).toJSON();
   }
-  if (isSerializedThread(thread)) return thread;
-  return thread.toJSON();
-}
-
-function isSerializedThread(value: SerializedThread | Thread): value is SerializedThread {
-  return "_type" in value && value._type === "chat:Thread";
-}
-
-function inferAdapterName(threadId: string): string {
-  const separator = threadId.indexOf(":");
-  if (separator <= 0) {
-    throw new Error("chatSdkChannel string thread references require options.adapterName.");
-  }
-  return threadId.slice(0, separator);
-}
-
-function adapterNames<TAdapters extends ChatSdkAdapters>(
-  adapters: TAdapters,
-): Extract<keyof TAdapters, string>[] {
-  return Object.keys(adapters) as Extract<keyof TAdapters, string>[];
-}
-
-function routeForAdapter<TAdapters extends ChatSdkAdapters>(
-  adapterName: Extract<keyof TAdapters, string>,
-  config: ChatSdkChannelConfig<TAdapters>,
-): string {
-  const override = config.routes?.[adapterName];
-  if (override) return override;
-  const route = config.route ?? DEFAULT_ROUTE;
-  return `${route.replace(/\/$/u, "")}/${adapterName}`;
+  const sep = thread.indexOf(":");
+  const resolved =
+    adapterName ??
+    (sep > 0
+      ? thread.slice(0, sep)
+      : (() => {
+          throw new Error("chatSdkChannel string thread references require options.adapterName.");
+        })());
+  const adapter = bot.getAdapter(resolved);
+  return {
+    _type: "chat:Thread",
+    adapterName: resolved,
+    channelId: adapter.channelIdFromThreadId(thread),
+    channelVisibility: adapter.getChannelVisibility?.(thread),
+    id: thread,
+    isDM: adapter.isDM?.(thread) ?? false,
+  };
 }

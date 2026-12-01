@@ -6,7 +6,7 @@ import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-ch
 import type { Delivery } from "#shared/delivery.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { commandDelivery } from "#channel/delivery.js";
+import { commandDelivery } from "#channel/session.js";
 import type {
   DispatchContinuationInput,
   RunInput,
@@ -38,28 +38,12 @@ import {
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 
 export { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
-
 export const SCHEDULE_ADAPTER_KIND = "schedule";
+export const SCHEDULE_ADAPTER: ChannelAdapter = { kind: SCHEDULE_ADAPTER_KIND };
 
-export const SCHEDULE_ADAPTER: ChannelAdapter = {
-  kind: SCHEDULE_ADAPTER_KIND,
-};
-export interface ScheduleDispatchInput {
-  readonly scheduleId: string;
-  readonly run?: ScheduleRunHandler;
-  readonly markdown?: string;
-}
-export interface ScheduleDispatchResult {
+interface ScheduleDispatchResult {
   readonly sessions: readonly Delivery[];
   readonly waitUntilTasks: readonly Promise<unknown>[];
-}
-export interface ScheduleCollectionDispatchInput {
-  readonly collectionId: string;
-  readonly definition: DynamicSchedulesDefinition<any, any, any>;
-  readonly payload: ScheduleCollectionPayload<unknown>;
-  readonly occurrence: ScheduleOccurrenceIdentity;
-  readonly schedule: DynamicSchedulesRunArgs<unknown>["schedule"];
-  readonly verifyDelivery?: () => Promise<void>;
 }
 
 export class ScheduleDispatcher {
@@ -69,22 +53,41 @@ export class ScheduleDispatcher {
     readonly runtime: Runtime;
     readonly channels: readonly ResolvedChannelDefinition[];
   }) {
-    this.runtime = config.runtime;
-    this.channels = config.channels;
+    ({ runtime: this.runtime, channels: this.channels } = config);
   }
 
-  async trigger(input: ScheduleDispatchInput): Promise<ScheduleDispatchResult> {
+  async trigger(input: {
+    readonly scheduleId: string;
+    readonly run?: ScheduleRunHandler;
+    readonly markdown?: string;
+  }): Promise<ScheduleDispatchResult> {
     const scope = new ContextContainer();
     scope.set(ScheduleIdKey, input.scheduleId);
-    return await contextStorage.run(scope, () => this.triggerInScope(input));
+    return await contextStorage.run(scope, async () => {
+      const { args, sessions, waitUntilTasks } = this.createHandlerContext();
+      if (input.run) await input.run(args);
+      else if (input.markdown !== undefined) sessions.push(await this.runMarkdown(input.markdown));
+      else {
+        throw new Error(
+          `Schedule "${input.scheduleId}" has neither "run" nor "markdown" — at least one must be set.`,
+        );
+      }
+      return { sessions, waitUntilTasks };
+    });
   }
 
-  async triggerCollection(input: ScheduleCollectionDispatchInput): Promise<ScheduleDispatchResult> {
-    const parsed = parseSchedulePayload<unknown>(input.payload, {
+  async triggerCollection(input: {
+    readonly collectionId: string;
+    readonly definition: DynamicSchedulesDefinition<any, any, any>;
+    readonly payload: ScheduleCollectionPayload<unknown>;
+    readonly occurrence: ScheduleOccurrenceIdentity;
+    readonly schedule: DynamicSchedulesRunArgs<unknown>["schedule"];
+    readonly verifyDelivery?: () => Promise<void>;
+  }): Promise<ScheduleDispatchResult> {
+    const { envelope } = parseSchedulePayload<unknown>(input.payload, {
       application: input.payload.eve.application,
       collection: input.collectionId,
     });
-    const { envelope } = parsed;
     const { definition } = input;
     const occurrence = {
       ...input.occurrence,
@@ -109,16 +112,7 @@ export class ScheduleDispatcher {
     scope.set(AuthKey, auth);
     scope.set(OccurrenceIdKey, occurrence.executionId);
     scope.set(ScheduleInstanceKey, occurrence.name);
-    const scheduledToken = (run: RunInput) =>
-      `${run.channelName ? `${run.channelName}:` : ""}eve-scheduled-send:${
-        run.idempotencyKey === undefined
-          ? randomUUID()
-          : createHash("sha256")
-              .update(
-                JSON.stringify([occurrence.scheduleId, run.continuationToken, run.idempotencyKey]),
-              )
-              .digest("hex")
-      }`;
+
     const repeats = new Map<unknown, Map<string, number>>();
     const occurrenceKey = (channel: unknown, target: unknown, message: MessageContent): string => {
       const digest = messageDigest(message);
@@ -127,19 +121,9 @@ export class ScheduleDispatcher {
       const slot = JSON.stringify([target, digest]);
       const repeat = sent.get(slot) ?? 0;
       sent.set(slot, repeat + 1);
-      return `eve-occurrence:${createHash("sha256")
-        .update(JSON.stringify([occurrence.executionId, digest, repeat]))
-        .digest("hex")}`;
+      return `eve-occurrence:${sha256Json([occurrence.executionId, digest, repeat])}`;
     };
-    const freshRun = (run: RunInput): RunInput => ({
-      ...run,
-      auth,
-      initiatorAuth: auth,
-      capabilities: { requestInput: false },
-      continuationToken: scheduledToken(run),
-      continuationConflictCommand:
-        run.idempotencyKey === undefined ? undefined : run.continuationConflictCommand,
-    });
+
     return await contextStorage.run(scope, async () => {
       const runtime: Runtime = {
         ...this.runtime,
@@ -147,11 +131,25 @@ export class ScheduleDispatcher {
         dispatchContinuation: async <TCommand extends SessionCommand>(
           delivery: DispatchContinuationInput<TCommand>,
         ) => {
-          if (delivery.command.kind !== "send")
+          if (delivery.command.kind !== "send") {
             throw new Error("Scheduled channel receive can only start a fresh session.");
+          }
           return { status: "session_not_active" } as SessionCommandResult<TCommand>;
         },
-        createSession: async (run) => await this.runtime.createSession(freshRun(run)),
+        createSession: async (run: RunInput) =>
+          await this.runtime.createSession({
+            ...run,
+            auth,
+            initiatorAuth: auth,
+            capabilities: { requestInput: false },
+            continuationToken: `${run.channelName ? `${run.channelName}:` : ""}eve-scheduled-send:${
+              run.idempotencyKey === undefined
+                ? randomUUID()
+                : sha256Json([occurrence.scheduleId, run.continuationToken, run.idempotencyKey])
+            }`,
+            continuationConflictCommand:
+              run.idempotencyKey === undefined ? undefined : run.continuationConflictCommand,
+          }),
       };
       const { args, sessions, waitUntilTasks } = this.createHandlerContext(runtime);
       await definition.run({
@@ -172,17 +170,6 @@ export class ScheduleDispatcher {
       await Promise.all(waitUntilTasks);
       return { sessions, waitUntilTasks };
     });
-  }
-
-  private async triggerInScope(input: ScheduleDispatchInput): Promise<ScheduleDispatchResult> {
-    const { args, sessions, waitUntilTasks } = this.createHandlerContext();
-    if (input.run) await input.run(args);
-    else if (input.markdown !== undefined) sessions.push(await this.runMarkdown(input.markdown));
-    else
-      throw new Error(
-        `Schedule "${input.scheduleId}" has neither "run" nor "markdown" — at least one must be set.`,
-      );
-    return { sessions, waitUntilTasks };
   }
 
   private createHandlerContext(runtime = this.runtime): {
@@ -208,7 +195,7 @@ export class ScheduleDispatcher {
             },
           };
         },
-        waitUntil(task) {
+        waitUntil: (task) => {
           waitUntilTasks.push(task);
         },
       },
@@ -236,15 +223,17 @@ export class ScheduleDispatcher {
   }
 }
 
+const sha256Json = (value: unknown) =>
+  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
 function messageDigest(message: MessageContent): string {
   const hash = createHash("sha256");
   const field = (value: string | Uint8Array) => {
     hash.update(`${typeof value === "string" ? Buffer.byteLength(value) : value.byteLength}:`);
     hash.update(value);
   };
-  for (const part of typeof message === "string"
-    ? [{ type: "text", text: message } as const]
-    : message) {
+  const parts = typeof message === "string" ? [{ type: "text", text: message } as const] : message;
+  for (const part of parts) {
     field(part.type);
     if (part.type === "text") {
       field(part.text);
@@ -253,16 +242,14 @@ function messageDigest(message: MessageContent): string {
     field(part.mediaType);
     field(part.filename ?? "");
     const { data } = part;
-    if (typeof data === "string") {
-      field("encoded");
-      field(data);
-    } else if (data instanceof URL) {
-      field("url");
-      field(data.href);
-    } else {
-      field("bytes");
-      field(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
-    }
+    const [kind, raw]: [string, string | Uint8Array] =
+      typeof data === "string"
+        ? ["encoded", data]
+        : data instanceof URL
+          ? ["url", data.href]
+          : ["bytes", data instanceof ArrayBuffer ? new Uint8Array(data) : data];
+    field(kind);
+    field(raw);
   }
   return hash.digest("hex");
 }
@@ -271,10 +258,11 @@ function resolveCreatorAuth(
   resolved: Awaited<ReturnType<DynamicSchedulesDefinition["auth"]>>,
   principal: SchedulePrincipalReference,
 ): SessionAuthContext {
-  if (resolved === null)
+  if (resolved === null) {
     throw new PermanentScheduleMessageError(
       'Scheduled execution is no longer authorized: "auth" returned null for the schedule creator.',
     );
+  }
   if (typeof resolved === "object" && "principalId" in resolved) {
     if (
       resolved.principalId !== principal.principalId ||
@@ -282,26 +270,27 @@ function resolveCreatorAuth(
       resolved.authenticator !== principal.authenticator ||
       resolved.issuer !== principal.issuer ||
       resolved.subject !== principal.subject
-    )
+    ) {
       throw new PermanentScheduleMessageError(
         "Scheduled execution auth must resolve the schedule creator.",
       );
+    }
     return resolved;
   }
   const attributes = (resolved as { readonly attributes?: unknown } | undefined)?.attributes;
-  if (typeof attributes !== "object" || attributes === null)
+  if (typeof attributes !== "object" || attributes === null) {
     throw new PermanentScheduleMessageError(
       'Scheduled execution "auth" must return { attributes }, a SessionAuthContext for the schedule creator, or null.',
     );
-  const auth: { -readonly [K in keyof SessionAuthContext]: SessionAuthContext[K] } = {
+  }
+  return {
     attributes: attributes as SessionAuthContext["attributes"],
     authenticator: principal.authenticator,
     principalId: principal.principalId,
     principalType: principal.type,
+    ...(principal.issuer !== undefined && { issuer: principal.issuer }),
+    ...(principal.subject !== undefined && { subject: principal.subject }),
   };
-  if (principal.issuer !== undefined) auth.issuer = principal.issuer;
-  if (principal.subject !== undefined) auth.subject = principal.subject;
-  return auth;
 }
 
 export function expectScheduleRun(
@@ -310,10 +299,11 @@ export function expectScheduleRun(
   exportName: string | undefined,
 ): ScheduleRunHandler {
   const definition = value as ScheduleDefinition;
-  if (definition === null || typeof definition !== "object")
+  if (definition === null || typeof definition !== "object") {
     throw new Error(
       `Schedule export "${exportName ?? "default"}" from "${logicalPath}" must be an object.`,
     );
+  }
   return expectFunction(
     definition.run,
     `Expected the schedule export "${exportName ?? "default"}" from "${logicalPath}" to export a \`run\` handler function.`,

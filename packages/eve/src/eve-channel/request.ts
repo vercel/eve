@@ -1,20 +1,19 @@
-import { internalSession } from "#channel/session.js";
+import { internalSession, type Session } from "#channel/session.js";
 import { MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH } from "#channel/delivery-idempotency.js";
 import { parseToolStubs } from "#tool-stubs/rules.js";
+import type { ToolStub } from "#tool-stubs/types.js";
 import {
   MAX_MESSAGE_PARTS,
   type MessageContent,
   type MessageFilePart,
   type MessageTextPart,
 } from "#shared/message-content.js";
-
 import type {
   SessionAuthContext,
   SessionCallback,
   SessionCapabilities,
   TurnMode,
 } from "#channel/types.js";
-import type { Session } from "#channel/session.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import { isV26Line } from "#protocol/v26-lines.js";
 import { v26LineStream } from "#execution/v26-history.js";
@@ -49,12 +48,36 @@ import {
 } from "#public/channels/upload-policy.js";
 import { isAnswer, type ValidatedAnswer } from "#shared/input.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import { parseTurnPolicyField } from "#eve-channel/turn-policy-request.js";
-import { type ParsedCreateBody, validateMessageFreeCreate } from "#eve-channel/create-request.js";
 
 const SESSION_STREAM_HEARTBEAT_MS = 10_000;
 const SESSION_STREAM_LEASE_MS = 60_000;
 const SESSION_VERSION_CHECK_TIMEOUT_MS = 5_000;
+
+const badRequest = (error: string) => Response.json({ error, ok: false }, { status: 400 });
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+
+export interface ParsedCreateBody {
+  stubs?: readonly ToolStub[];
+  callback?: SessionCallback;
+  capabilities?: SessionCapabilities;
+  message?: MessageContent;
+  context?: ClientContextValue;
+  operationId?: string;
+  outputSchema?: JsonObject;
+  protocolVersion?: number;
+}
+
+interface ParsedSessionMessageBody {
+  inbox?: string;
+  callback?: SessionCallback;
+  idempotencyKey?: string;
+  message?: MessageContent;
+  answers?: readonly ValidatedAnswer[];
+  context?: ClientContextValue;
+  outputSchema?: JsonObject;
+  turnPolicy?: TurnMode;
+}
 
 export function rejectUnknownFields(
   payload: Record<string, unknown>,
@@ -72,12 +95,8 @@ export function rejectUnknownFields(
     .sort()
     .map((key) => `'${JSON.stringify(key).slice(1, -1).replaceAll("'", "\\'")}'`);
   const omitted = unknown.length > 8 ? " (additional unknown fields omitted)" : "";
-  return Response.json(
-    {
-      ok: false,
-      error: `Unknown field${unknown.length === 1 ? "" : "s"} ${names.join(", ")}${omitted}. Accepted fields: ${fields.length === 0 ? "(none)" : fields.join(", ")}.`,
-    },
-    { status: 400 },
+  return badRequest(
+    `Unknown field${unknown.length === 1 ? "" : "s"} ${names.join(", ")}${omitted}. Accepted fields: ${fields.length === 0 ? "(none)" : fields.join(", ")}.`,
   );
 }
 
@@ -94,223 +113,202 @@ export async function deriveOperationContinuationToken(input: {
     input.operationId,
   ]);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
-  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   return `eve:op:${hex.slice(0, 32)}`;
 }
 
+function parseSharedTurnFields(input: Record<string, unknown>) {
+  const message = parseMessageField(input.message);
+  if (message instanceof Response) return message;
+  const context = parseClientContextField(input.clientContext);
+  if (context instanceof Response) return context;
+  let callback: SessionCallback | undefined;
+  if (input.callback !== undefined) {
+    const parsed = parseSessionCallback(input.callback);
+    if (!parsed.ok) return badRequest(parsed.message);
+    callback = parsed.callback;
+  }
+  let outputSchema: JsonObject | undefined;
+  if (input.outputSchema !== undefined) {
+    try {
+      outputSchema = parseJsonObject(input.outputSchema);
+    } catch {
+      return badRequest("Expected 'outputSchema' to be a JSON-serializable object.");
+    }
+  }
+  return { callback, context, message, outputSchema };
+}
+
 export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBody | Response {
-  const protocolVersion =
-    input.callback === undefined ? undefined : parseProtocolVersionField(input.protocolVersion);
-  if (protocolVersion instanceof Response) return protocolVersion;
-  const fields = [
-    "message",
-    "clientContext",
-    "outputSchema",
-    "operationId",
-    "callback",
-    "protocolVersion",
-    "capabilities",
-    "stubs",
-    "forwardedPrincipal",
-  ];
+  let protocolVersion: number | undefined;
+  if (input.callback !== undefined) {
+    if (input.protocolVersion !== undefined && typeof input.protocolVersion !== "number") {
+      return badRequest("Expected 'protocolVersion' to be a number.");
+    }
+    const callerVersion = readRemoteAgentProtocolVersion(input.protocolVersion);
+    if (!servesRemoteAgentCaller(callerVersion)) {
+      return Response.json(
+        {
+          code: REMOTE_AGENT_PROTOCOL_MISMATCH,
+          error: `This deployment speaks eve remote agent protocol ${String(REMOTE_AGENT_PROTOCOL_VERSION)}, but the caller speaks protocol ${String(callerVersion)}. Upgrade both deployments to the same eve release.`,
+          ok: false,
+          protocolVersion: REMOTE_AGENT_PROTOCOL_VERSION,
+        },
+        { status: 409 },
+      );
+    }
+    protocolVersion = callerVersion;
+  }
+  const fields =
+    "message,clientContext,outputSchema,operationId,callback,protocolVersion,capabilities,stubs,forwardedPrincipal".split(
+      ",",
+    );
   if (input.callback !== undefined) fields.push("activityObserver");
   const rejection = rejectUnknownFields(input, fields);
   if (rejection !== undefined) return rejection;
-  const payload = input;
-  const message = parseMessageField(payload.message);
-  if (message instanceof Response) return message;
 
-  const context = parseClientContextField(payload.clientContext);
-  if (context instanceof Response) return context;
+  const shared = parseSharedTurnFields(input);
+  if (shared instanceof Response) return shared;
 
-  const callback = parseCallbackField(payload.callback);
-  if (callback instanceof Response) return callback;
-  const capabilities = parseCapabilitiesField(payload.capabilities);
-  if (capabilities instanceof Response) return capabilities;
+  let capabilities: SessionCapabilities | undefined;
+  if (input.capabilities !== undefined) {
+    if (!isPlainObject(input.capabilities))
+      return badRequest("Expected 'capabilities' to be an object.");
+    const reqInput = input.capabilities.requestInput;
+    if (
+      Object.keys(input.capabilities).some((k) => k !== "requestInput") ||
+      (reqInput !== undefined && typeof reqInput !== "boolean")
+    ) {
+      return badRequest("Expected 'capabilities.requestInput' to be a boolean when provided.");
+    }
+    capabilities = reqInput === undefined ? {} : { requestInput: reqInput };
+  }
 
-  const outputSchema = parseOutputSchemaField(payload.outputSchema);
-  if (outputSchema instanceof Response) return outputSchema;
-
-  const messageFreeRejection = validateMessageFreeCreate({
-    callback,
-    hasClientContext: payload.clientContext !== undefined,
-    hasMessageField: "message" in payload,
-    message,
-    outputSchema,
-  });
-  if (messageFreeRejection !== undefined) return messageFreeRejection;
-
-  const rawOperationId = payload.operationId;
-  if (rawOperationId !== undefined && (typeof rawOperationId !== "string" || !rawOperationId)) {
-    return Response.json(
-      { error: "Expected 'operationId' to be a non-empty string.", ok: false },
-      { status: 400 },
+  if ("message" in input && shared.message === undefined) {
+    return badRequest("Expected 'message' to be non-empty when provided.");
+  }
+  if (
+    shared.message === undefined &&
+    (input.clientContext !== undefined ||
+      shared.callback !== undefined ||
+      shared.outputSchema !== undefined)
+  ) {
+    return badRequest(
+      "Creating a session without a message does not accept 'clientContext', 'callback', or 'outputSchema'.",
     );
+  }
+  if (
+    input.operationId !== undefined &&
+    (typeof input.operationId !== "string" || !input.operationId)
+  ) {
+    return badRequest("Expected 'operationId' to be a non-empty string.");
   }
 
   const result: ParsedCreateBody = {
-    callback,
+    callback: shared.callback,
     capabilities,
-    context,
-    outputSchema,
+    context: shared.context,
+    outputSchema: shared.outputSchema,
   };
-  if (payload.stubs !== undefined) {
+  if (input.stubs !== undefined) {
     try {
-      result.stubs = parseToolStubs(payload.stubs);
+      result.stubs = parseToolStubs(input.stubs);
     } catch (error) {
-      return Response.json(
-        { ok: false, error: error instanceof Error ? error.message : "Invalid tool stubs." },
-        { status: 400 },
-      );
+      return badRequest(error instanceof Error ? error.message : "Invalid tool stubs.");
     }
   }
-  if (message !== undefined) result.message = message;
-  if (typeof rawOperationId === "string") result.operationId = rawOperationId;
+  if (shared.message !== undefined) result.message = shared.message;
+  if (typeof input.operationId === "string") result.operationId = input.operationId;
   if (protocolVersion !== undefined) result.protocolVersion = protocolVersion;
   return result;
-}
-
-interface ParsedSessionMessageBody {
-  inbox?: string;
-  callback?: SessionCallback;
-  idempotencyKey?: string;
-  message?: MessageContent;
-  answers?: readonly ValidatedAnswer[];
-  context?: ClientContextValue;
-  outputSchema?: JsonObject;
-  turnPolicy?: TurnMode;
 }
 
 export function parseSessionMessageBody(
   input: Record<string, unknown>,
 ): ParsedSessionMessageBody | Response {
-  const fields = [
-    "inbox",
-    "message",
-    "answers",
-    "clientContext",
-    "outputSchema",
-    "turnPolicy",
-    "callback",
-    "forwardedPrincipal",
-    "idempotencyKey",
-  ];
+  const fields =
+    "inbox,message,answers,clientContext,outputSchema,turnPolicy,callback,forwardedPrincipal,idempotencyKey".split(
+      ",",
+    );
   if (input.callback !== undefined) fields.push("activityObserver");
   const rejection = rejectUnknownFields(input, fields);
   if (rejection !== undefined) return rejection;
-  const payload = input;
-  const idempotencyKey = parseIdempotencyKeyField(payload.idempotencyKey);
-  if (idempotencyKey instanceof Response) return idempotencyKey;
 
-  const message = parseMessageField(payload.message);
-  if (message instanceof Response) return message;
-  const callback = parseCallbackField(payload.callback);
-  if (callback instanceof Response) return callback;
-  const answers = parseAnswers(payload.answers);
-  if (answers instanceof Response) return answers;
-  const context = parseClientContextField(payload.clientContext);
-  if (context instanceof Response) return context;
-  const outputSchema = parseOutputSchemaField(payload.outputSchema);
-  if (outputSchema instanceof Response) return outputSchema;
-  const turnPolicy = parseTurnPolicyField(payload.turnPolicy);
-  if (turnPolicy instanceof Response) return turnPolicy;
-
-  if (message === undefined && answers === undefined) {
-    return Response.json(
-      {
-        error: "Expected a non-empty 'message' or a non-empty 'answers' array.",
-        ok: false,
-      },
-      { status: 400 },
+  const rawKey = input.idempotencyKey;
+  if (
+    rawKey !== undefined &&
+    (typeof rawKey !== "string" || !rawKey || rawKey.length > MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH)
+  ) {
+    return badRequest(
+      `Expected 'idempotencyKey' to be a nonempty string of at most ${String(MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH)} characters.`,
     );
   }
 
-  if (message !== undefined && answers !== undefined) {
-    return Response.json(
-      { error: "'message' and 'answers' are mutually exclusive.", ok: false },
-      { status: 400 },
-    );
+  const shared = parseSharedTurnFields(input);
+  if (shared instanceof Response) return shared;
+
+  let answers: readonly ValidatedAnswer[] | undefined;
+  if (input.answers !== undefined) {
+    if (!Array.isArray(input.answers) || input.answers.length === 0) {
+      return badRequest("Expected 'answers' to be a non-empty array.");
+    }
+    answers = input.answers.filter(isAnswer);
+    if (answers.length !== input.answers.length) {
+      return badRequest("Expected every 'answers' entry to match the HITL response schema.");
+    }
+  }
+
+  const turnPolicy = input.turnPolicy;
+  if (turnPolicy !== undefined && turnPolicy !== "queue" && turnPolicy !== "steer") {
+    return badRequest("Expected 'turnPolicy' to be either 'queue' or 'steer'.");
+  }
+  if (shared.message === undefined && answers === undefined) {
+    return badRequest("Expected a non-empty 'message' or a non-empty 'answers' array.");
+  }
+  if (shared.message !== undefined && answers !== undefined) {
+    return badRequest("'message' and 'answers' are mutually exclusive.");
   }
 
   return {
-    inbox: typeof payload.inbox === "string" ? payload.inbox : undefined,
-    callback,
-    message,
+    inbox: typeof input.inbox === "string" ? input.inbox : undefined,
+    ...shared,
     answers,
-    context,
-    outputSchema,
     turnPolicy,
-    ...(idempotencyKey !== undefined && { idempotencyKey }),
+    ...(typeof rawKey === "string" && { idempotencyKey: rawKey }),
   };
 }
 
-function parseIdempotencyKeyField(value: unknown): string | undefined | Response {
-  if (value === undefined) return undefined;
-  if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    value.length > MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH
-  ) {
-    return Response.json(
-      {
-        error: `Expected 'idempotencyKey' to be a nonempty string of at most ${String(MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH)} characters.`,
-        ok: false,
-      },
-      { status: 400 },
-    );
-  }
-  return value;
-}
-
-interface ParsedCancelTurnBody {
-  turnId?: string | null;
-}
-
-export async function parseCancelTurnBody(req: Request): Promise<ParsedCancelTurnBody | Response> {
-  const payload = await parseOptionalJsonRequest(req);
-  if (payload instanceof Response) return payload;
-  const rejection = rejectUnknownFields(payload, ["turnId"]);
-  if (rejection !== undefined) return rejection;
-
-  const turnId = payload.turnId;
-  if (
-    turnId !== undefined &&
-    turnId !== null &&
-    (typeof turnId !== "string" || turnId.length === 0)
-  ) {
-    return Response.json(
-      { error: "Expected 'turnId' to be a non-empty string or null.", ok: false },
-      { status: 400 },
-    );
-  }
-  return turnId === null || typeof turnId === "string" ? { turnId } : {};
-}
-
-export async function parseResetBody(
+async function parseOptionalStringField(
   req: Request,
-): Promise<{ readonly reason?: string } | Response> {
+  field: string,
+  allowNull = false,
+): Promise<Record<string, string | null> | Response> {
   const payload = await parseOptionalJsonRequest(req);
   if (payload instanceof Response) return payload;
-  const rejection = rejectUnknownFields(payload, ["reason"]);
+  const rejection = rejectUnknownFields(payload, [field]);
   if (rejection !== undefined) return rejection;
-  const reason = payload.reason;
-  if (reason !== undefined && (typeof reason !== "string" || reason.length === 0)) {
-    return Response.json(
-      { error: "Expected 'reason' to be a non-empty string.", ok: false },
-      { status: 400 },
+  const val = payload[field];
+  if (val === undefined) return {};
+  if (allowNull && val === null) return { [field]: null };
+  if (typeof val !== "string" || !val) {
+    return badRequest(
+      `Expected '${field}' to be a non-empty string${allowNull ? " or null" : ""}.`,
     );
   }
-  return reason === undefined ? {} : { reason };
+  return { [field]: val };
 }
+
+export const parseCancelTurnBody = (req: Request) =>
+  parseOptionalStringField(req, "turnId", true) as Promise<{ turnId?: string | null } | Response>;
+
+export const parseResetBody = (req: Request) =>
+  parseOptionalStringField(req, "reason") as Promise<{ readonly reason?: string } | Response>;
 
 export async function parseSessionControlBody(
   req: Request,
 ): Promise<Record<string, unknown> | Response> {
   const payload = await parseOptionalJsonRequest(req);
-  if (payload instanceof Response) return payload;
-  return rejectUnknownFields(payload, []) ?? payload;
+  return payload instanceof Response ? payload : (rejectUnknownFields(payload, []) ?? payload);
 }
 
 export async function parseOptionalJsonRequest(
@@ -320,26 +318,19 @@ export async function parseOptionalJsonRequest(
   try {
     text = await req.text();
   } catch {
-    return Response.json({ error: "Unreadable request body.", ok: false }, { status: 400 });
+    return badRequest("Unreadable request body.");
   }
   if (text.trim().length === 0) return {};
-
-  let payload: unknown;
   try {
-    payload = JSON.parse(text);
+    const payload: unknown = JSON.parse(text);
+    return isPlainObject(payload) ? payload : badRequest("Expected a JSON object.");
   } catch {
-    return Response.json({ error: "Invalid JSON body.", ok: false }, { status: 400 });
+    return badRequest("Invalid JSON body.");
   }
-  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
-    return Response.json({ error: "Expected a JSON object.", ok: false }, { status: 400 });
-  }
-  return payload as Record<string, unknown>;
 }
 
-export function requireSessionId(params: Readonly<Record<string, string>>): string | Response {
-  const sessionId = params.sessionId;
-  return sessionId || Response.json({ error: "Missing session id.", ok: false }, { status: 400 });
-}
+export const requireSessionId = (params: Readonly<Record<string, string>>): string | Response =>
+  params.sessionId || badRequest("Missing session id.");
 
 export async function createSessionStreamResponse(
   request: Request,
@@ -347,28 +338,27 @@ export async function createSessionStreamResponse(
 ): Promise<Response> {
   const startIndex = parseStartIndex(request);
   if (startIndex instanceof Response) return startIndex;
-  const follow = parseFollow(request);
+  const rawFollow = new URL(request.url).searchParams.get("follow");
+  const follow = rawFollow !== "0" && rawFollow !== "false";
   const includeTailIndex = !follow || parseIncludeTailIndex(request);
   const needsTail = includeTailIndex || (startIndex !== undefined && startIndex < 0);
   const canOpenEarly = startIndex === undefined || startIndex >= 0;
-  const requestedStart = canOpenEarly ? (startIndex ?? 0) : undefined;
-  const canPeekEarly = !follow && canOpenEarly && requestedStart === 0 && needsTail;
+  const canPeekEarly = !follow && canOpenEarly && (startIndex ?? 0) === 0 && needsTail;
+
+  const openStream = (f: boolean, start: number, tail?: Promise<number>) =>
+    internalSession(session).getLineStream({
+      follow: f,
+      startIndex: start,
+      ...(tail !== undefined && { tailIndex: tail }),
+    });
 
   try {
     const tailInfoPromise = needsTail ? readStreamTailInfo(session) : undefined;
     const tailIndexPromise = tailInfoPromise?.then((info) => info.tailIndex);
     const streamVersionPromise = tailInfoPromise?.then((info) => info.streamVersion);
-    tailInfoPromise?.catch(() => {});
-    tailIndexPromise?.catch(() => {});
-    streamVersionPromise?.catch(() => {});
+    for (const p of [tailInfoPromise, tailIndexPromise, streamVersionPromise]) p?.catch(() => {});
 
-    const early = canOpenEarly
-      ? internalSession(session).getLineStream({
-          follow,
-          startIndex: requestedStart!,
-          ...(tailIndexPromise !== undefined && { tailIndex: tailIndexPromise }),
-        })
-      : undefined;
+    const early = canOpenEarly ? openStream(follow, startIndex ?? 0, tailIndexPromise) : undefined;
     early?.catch(() => {});
 
     const earlierEve = canPeekEarly
@@ -381,31 +371,18 @@ export async function createSessionStreamResponse(
     let v26: boolean;
     let lines: ReadableStream<unknown> | undefined;
     try {
-      if (tailInfoPromise !== undefined) {
-        const tailInfo = await tailInfoPromise;
-        tailIndex = tailInfo.tailIndex;
-        streamVersion = tailInfo.streamVersion;
-      }
+      if (tailInfoPromise !== undefined) ({ tailIndex, streamVersion } = await tailInfoPromise);
       if (canPeekEarly) {
-        if (currentSessions.has(session.id)) {
+        if (currentSessions.has(session.id) || (tailIndex !== undefined && tailIndex < 0)) {
           v26 = false;
         } else if (streamVersion === EVE_MESSAGE_STREAM_VERSION) {
           rememberCurrentSession(session.id);
           v26 = false;
-        } else if (tailIndex !== undefined && tailIndex < 0) {
-          v26 = false;
         } else {
-          const opened = await early!;
-          const peeked = await peekFirstLine(opened, request.signal);
+          const peeked = await readFirstLine(await early!, request.signal);
           lines = prependLine(peeked, peeked.reader);
-          if (peeked.done) {
-            v26 = false;
-          } else if (isV26Line(peeked.value)) {
-            v26 = true;
-          } else {
-            rememberCurrentSession(session.id);
-            v26 = false;
-          }
+          v26 = !peeked.done && isV26Line(peeked.value);
+          if (!peeked.done && !v26) rememberCurrentSession(session.id);
         }
       } else {
         v26 = await earlierEve!;
@@ -429,22 +406,10 @@ export async function createSessionStreamResponse(
         void early?.then((opened) => opened.cancel()).catch(() => {});
         const live = follow && (await internalSession(session).hasRunnableOwner());
         if (follow && !live) lineLimit = undefined;
-        lines = v26LineStream(
-          await internalSession(session).getLineStream({
-            follow: live,
-            startIndex: 0,
-            ...(tailIndexPromise !== undefined && !live && { tailIndex: tailIndexPromise }),
-          }),
-          from,
-        );
+        lines = v26LineStream(await openStream(live, 0, live ? undefined : tailIndexPromise), from);
       }
     } else if (lines === undefined) {
-      lines = await (early ??
-        internalSession(session).getLineStream({
-          follow,
-          startIndex: from,
-          ...(tailIndexPromise !== undefined && { tailIndex: tailIndexPromise }),
-        }));
+      lines = await (early ?? openStream(follow, from, tailIndexPromise));
     }
     const headers = new Headers({
       "cache-control": "no-store, no-transform",
@@ -476,13 +441,12 @@ export async function createSessionStreamResponse(
 }
 
 const currentSessions = new Set<string>();
-const CURRENT_SESSIONS_LIMIT = 10_000;
 
 export function rememberCurrentSession(sessionId: string): void {
   if (currentSessions.has(sessionId)) return;
-  if (currentSessions.size >= CURRENT_SESSIONS_LIMIT) {
+  if (currentSessions.size >= 10_000) {
     const oldest = currentSessions.values().next();
-    if (oldest.done !== true) currentSessions.delete(oldest.value);
+    if (!oldest.done) currentSessions.delete(oldest.value);
   }
   currentSessions.add(sessionId);
 }
@@ -491,10 +455,8 @@ async function readStreamTailInfo(
   session: Session,
 ): Promise<{ readonly tailIndex: number; readonly streamVersion?: string }> {
   const internal = internalSession(session);
-  if (internal.getStreamTailInfo !== undefined) {
-    return await internal.getStreamTailInfo();
-  }
-  if (currentSessions.has(session.id) || internal.getStreamVersion === undefined) {
+  if (internal.getStreamTailInfo) return await internal.getStreamTailInfo();
+  if (currentSessions.has(session.id) || !internal.getStreamVersion) {
     return { tailIndex: await internal.getStreamTailIndex() };
   }
   const [tailIndex, streamVersion] = await Promise.all([
@@ -504,22 +466,15 @@ async function readStreamTailInfo(
   return { streamVersion, tailIndex };
 }
 
-async function peekFirstLine(
-  stream: ReadableStream<unknown>,
-  signal?: AbortSignal,
-): Promise<{
-  readonly done: boolean;
-  readonly value?: unknown;
-  readonly reader: ReadableStreamDefaultReader<unknown>;
-}> {
+async function readFirstLine(stream: ReadableStream<unknown>, signal?: AbortSignal) {
   if (signal?.aborted) {
     void stream.cancel().catch(() => {});
     throw new Error("Session stream read was aborted.");
   }
   const reader = stream.getReader();
-  let timer: ReturnType<typeof setTimeout> | undefined;
   const read = reader.read();
   read.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   const guard = new Promise<never>((_, reject) => {
     onAbort = () => reject(new Error("Session stream read was aborted."));
@@ -530,14 +485,14 @@ async function peekFirstLine(
     );
   });
   try {
-    const result = await Promise.race([guard, read]);
-    return { done: result.done, reader, value: result.value };
+    const { done, value } = await Promise.race([guard, read]);
+    return { done, reader, value };
   } catch (error) {
     void reader.cancel().catch(() => {});
     throw error;
   } finally {
     clearTimeout(timer);
-    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -545,36 +500,25 @@ function prependLine(
   first: { readonly done: boolean; readonly value?: unknown },
   reader: ReadableStreamDefaultReader<unknown>,
 ): ReadableStream<unknown> {
-  let sentFirst = first.done;
+  let sent = first.done;
   return new ReadableStream<unknown>({
     async pull(controller) {
-      if (!sentFirst) {
-        sentFirst = true;
-        controller.enqueue(first.value);
-        return;
+      if (!sent) {
+        sent = true;
+        return controller.enqueue(first.value);
       }
-      if (first.done) {
-        controller.close();
-        return;
-      }
+      if (first.done) return controller.close();
       const next = await reader.read();
-      if (next.done) {
-        controller.close();
-        return;
-      }
-      controller.enqueue(next.value);
+      if (next.done) controller.close();
+      else controller.enqueue(next.value);
     },
-    async cancel(reason) {
-      await reader.cancel(reason).catch(() => {});
-    },
+    cancel: (reason) => reader.cancel(reason).catch(() => {}),
   });
 }
 
 async function readStoredStreamVersion(session: Session): Promise<string | undefined> {
-  const readVersion = internalSession(session).getStreamVersion;
-  if (readVersion === undefined) return undefined;
   try {
-    return await readVersion();
+    return await internalSession(session).getStreamVersion?.();
   } catch (error) {
     if (isRunMissing(error) || isRunExpired(error)) throw error;
     return undefined;
@@ -598,9 +542,9 @@ async function startedOnEarlierEve(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reader: ReadableStreamDefaultReader<unknown> | undefined;
   let settled = false;
+  const open = (follow: boolean) =>
+    internalSession(session).getLineStream({ follow, startIndex: 0 });
   const first = (async () => {
-    const open = (follow: boolean) =>
-      internalSession(session).getLineStream({ follow, startIndex: 0 });
     const lines = await (hasFirstLine
       ? open(true).catch((error: unknown) => {
           if (settled || isRunMissing(error) || isRunExpired(error)) throw error;
@@ -634,274 +578,101 @@ async function startedOnEarlierEve(
   }
 }
 
-function parseOutputSchemaField(value: unknown): JsonObject | Response | undefined {
-  if (value === undefined) return undefined;
-
-  try {
-    return parseJsonObject(value);
-  } catch {
-    return Response.json(
-      { error: "Expected 'outputSchema' to be a JSON-serializable object.", ok: false },
-      { status: 400 },
-    );
-  }
-}
-
-function parseCallbackField(value: unknown): SessionCallback | Response | undefined {
-  if (value === undefined) return undefined;
-  const parsed = parseSessionCallback(value);
-  if (parsed.ok) return parsed.callback;
-
-  return Response.json({ error: parsed.message, ok: false }, { status: 400 });
-}
-
-function parseProtocolVersionField(value: unknown): number | Response {
-  if (value !== undefined && typeof value !== "number") {
-    return Response.json(
-      { error: "Expected 'protocolVersion' to be a number.", ok: false },
-      { status: 400 },
-    );
-  }
-  const callerVersion = readRemoteAgentProtocolVersion(value);
-  if (servesRemoteAgentCaller(callerVersion)) return callerVersion;
-  return Response.json(
-    {
-      code: REMOTE_AGENT_PROTOCOL_MISMATCH,
-      error: `This deployment speaks eve remote agent protocol ${String(REMOTE_AGENT_PROTOCOL_VERSION)}, but the caller speaks protocol ${String(callerVersion)}. Upgrade both deployments to the same eve release.`,
-      ok: false,
-      protocolVersion: REMOTE_AGENT_PROTOCOL_VERSION,
-    },
-    { status: 409 },
-  );
-}
-
-function parseCapabilitiesField(value: unknown): SessionCapabilities | Response | undefined {
-  if (value === undefined) return undefined;
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return Response.json(
-      { error: "Expected 'capabilities' to be an object.", ok: false },
-      { status: 400 },
-    );
-  }
-
-  const keys = Object.keys(value);
-  const requestInput = Reflect.get(value, "requestInput");
-  if (
-    keys.some((key) => key !== "requestInput") ||
-    (requestInput !== undefined && typeof requestInput !== "boolean")
-  ) {
-    return Response.json(
-      { error: "Expected 'capabilities.requestInput' to be a boolean when provided.", ok: false },
-      { status: 400 },
-    );
-  }
-
-  return requestInput === undefined ? {} : { requestInput };
-}
-
 function parseMessageField(value: unknown): MessageContent | undefined | Response {
   if (value === undefined) return undefined;
-  if (typeof value === "string") return value.length > 0 ? value : undefined;
-
+  if (typeof value === "string") return value || undefined;
   if (!Array.isArray(value)) {
-    return Response.json(
-      { error: "Expected 'message' to be a string or an array of text/file parts.", ok: false },
-      { status: 400 },
+    return badRequest("Expected 'message' to be a string or an array of text/file parts.");
+  }
+  if (value.length === 0) return undefined;
+  if (value.length > MAX_MESSAGE_PARTS) {
+    return badRequest(
+      `Expected at most ${MAX_MESSAGE_PARTS} message parts. Combine text or reduce attachments.`,
     );
   }
-
-  if (value.length === 0) return undefined;
-  if (value.length > MAX_MESSAGE_PARTS)
-    return Response.json(
-      {
-        ok: false,
-        error: `Expected at most ${MAX_MESSAGE_PARTS} message parts. Combine text or reduce attachments.`,
-      },
-      { status: 400 },
-    );
-
   const parts: Array<MessageTextPart | MessageFilePart> = [];
   for (const raw of value) {
-    const parsed = parseMessagePart(raw);
-    if (parsed instanceof Response) return parsed;
-    parts.push(parsed);
+    if (raw === null || typeof raw !== "object") {
+      return badRequest("Expected each message part to be an object.");
+    }
+    const p = raw as Record<string, unknown>;
+    if (p.type === "text") {
+      if (typeof p.text !== "string" || !p.text) {
+        return badRequest("Text parts require a non-empty 'text' string.");
+      }
+      parts.push({ type: "text", text: p.text });
+    } else if (p.type === "file") {
+      if (typeof p.mediaType !== "string" || !p.mediaType) {
+        return badRequest("File parts require a non-empty 'mediaType' string.");
+      }
+      if (typeof p.data !== "string") {
+        return badRequest("File parts require a 'data' string (base64, data URL, or URL).");
+      }
+      if (hasInternalRefScheme(p.data)) {
+        return badRequest("File part 'data' must not use a framework-internal ref scheme.");
+      }
+      parts.push({
+        type: "file",
+        mediaType: p.mediaType,
+        data: p.data,
+        ...(typeof p.filename === "string" && p.filename && { filename: p.filename }),
+      });
+    } else {
+      return badRequest(`Unsupported message part type "${String(p.type)}". Use 'text' or 'file'.`);
+    }
   }
   return parts;
-}
-
-function parseMessagePart(raw: unknown): MessageTextPart | MessageFilePart | Response {
-  if (raw === null || typeof raw !== "object") {
-    return Response.json(
-      { error: "Expected each message part to be an object.", ok: false },
-      { status: 400 },
-    );
-  }
-
-  const part = raw as Record<string, unknown>;
-  if (part.type === "text") {
-    if (typeof part.text !== "string" || part.text.length === 0) {
-      return Response.json(
-        { error: "Text parts require a non-empty 'text' string.", ok: false },
-        { status: 400 },
-      );
-    }
-    return { type: "text", text: part.text };
-  }
-
-  if (part.type === "file") {
-    if (typeof part.mediaType !== "string" || part.mediaType.length === 0) {
-      return Response.json(
-        { error: "File parts require a non-empty 'mediaType' string.", ok: false },
-        { status: 400 },
-      );
-    }
-    if (typeof part.data !== "string") {
-      return Response.json(
-        { error: "File parts require a 'data' string (base64, data URL, or URL).", ok: false },
-        { status: 400 },
-      );
-    }
-    if (hasInternalRefScheme(part.data)) {
-      return Response.json(
-        { error: "File part 'data' must not use a framework-internal ref scheme.", ok: false },
-        { status: 400 },
-      );
-    }
-    const filePart: MessageFilePart = { type: "file", mediaType: part.mediaType, data: part.data };
-    return typeof part.filename === "string" && part.filename.length > 0
-      ? { ...filePart, filename: part.filename }
-      : filePart;
-  }
-
-  return Response.json(
-    {
-      error: `Unsupported message part type "${String(part.type)}". Use 'text' or 'file'.`,
-      ok: false,
-    },
-    { status: 400 },
-  );
 }
 
 export function checkUploadPolicy(
   body: ParsedCreateBody | ParsedSessionMessageBody,
   policy: UploadPolicy,
 ): Response | null {
-  if (!body.message) return null;
-  const violations = collectUploadPolicyViolations(body.message, policy);
-  if (violations.length === 0) return null;
-
+  const violations = body.message ? collectUploadPolicyViolations(body.message, policy) : [];
   const [first] = violations;
-  if (!first) return null;
-
-  const status = first.kind === "too-large" ? 413 : 415;
-  return Response.json(
-    {
-      error: formatUploadPolicyViolation(first),
-      ok: false,
-      violations: violations.map((v) =>
-        v.kind === "too-large"
-          ? {
-              byteLength: v.byteLength,
-              filename: v.filename,
-              kind: v.kind,
-              limit: v.limit,
-              mediaType: v.mediaType,
-            }
-          : {
-              allowedMediaTypes: v.allowedMediaTypes,
-              filename: v.filename,
-              kind: v.kind,
-              mediaType: v.mediaType,
-            },
-      ),
-    },
-    { status },
-  );
-}
-
-function parseAnswers(value: unknown): readonly ValidatedAnswer[] | Response | undefined {
-  if (value === undefined) return undefined;
-  if (!Array.isArray(value) || value.length === 0) {
-    return Response.json(
-      { error: "Expected 'answers' to be a non-empty array.", ok: false },
-      { status: 400 },
-    );
-  }
-  const answers = value.filter(isAnswer);
-  if (answers.length !== value.length) {
-    return Response.json(
-      {
-        error: "Expected every 'answers' entry to match the HITL response schema.",
-        ok: false,
-      },
-      { status: 400 },
-    );
-  }
-  return answers;
+  return first
+    ? Response.json(
+        {
+          error: formatUploadPolicyViolation(first),
+          ok: false,
+          violations: violations.map((v) => ({ ...v })),
+        },
+        { status: first.kind === "too-large" ? 413 : 415 },
+      )
+    : null;
 }
 
 function parseClientContextField(value: unknown): ClientContextValue | Response | undefined {
   if (value === undefined) return undefined;
-
-  if (typeof value === "string") {
-    return value.length > 0 ? value : undefined;
-  }
-
+  if (typeof value === "string") return value || undefined;
   if (Array.isArray(value)) {
     if (value.length === 0) return undefined;
-
-    if (!value.every((entry) => typeof entry === "string" && entry.length > 0)) {
-      return Response.json(
-        { error: "Expected 'clientContext' array entries to be non-empty strings.", ok: false },
-        { status: 400 },
-      );
-    }
-
-    return value;
+    return value.every((e) => typeof e === "string" && e.length > 0)
+      ? value
+      : badRequest("Expected 'clientContext' array entries to be non-empty strings.");
   }
-
   if (value === null || typeof value !== "object") {
-    return Response.json(
-      {
-        error: "Expected 'clientContext' to be a string, string array, or JSON object.",
-        ok: false,
-      },
-      { status: 400 },
-    );
+    return badRequest("Expected 'clientContext' to be a string, string array, or JSON object.");
   }
-
   try {
-    const json = parseJsonObject(value);
-    return json;
+    return parseJsonObject(value);
   } catch {
-    return Response.json(
-      { error: "Expected 'clientContext' to be a JSON-serializable object.", ok: false },
-      { status: 400 },
-    );
+    return badRequest("Expected 'clientContext' to be a JSON-serializable object.");
   }
 }
 
-export function parseIncludeTailIndex(request: Request): boolean {
+export const parseIncludeTailIndex = (request: Request): boolean => {
   const raw = new URL(request.url).searchParams.get("includeTailIndex");
   return raw === "1" || raw === "true";
-}
-
-function parseFollow(request: Request): boolean {
-  const raw = new URL(request.url).searchParams.get("follow");
-  return raw !== "0" && raw !== "false";
-}
+};
 
 export function parseStartIndex(request: Request): number | undefined | Response {
   const raw = new URL(request.url).searchParams.get("startIndex");
   if (raw === null) return undefined;
   const parsed = Number(raw);
-  if (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(parsed)) {
-    return Response.json(
-      { error: "Expected startIndex to be an integer.", ok: false },
-      { status: 400 },
-    );
-  }
-  return parsed;
+  return /^-?\d+$/.test(raw) && Number.isSafeInteger(parsed)
+    ? parsed
+    : badRequest("Expected startIndex to be an integer.");
 }
 
 function serializeLines(
@@ -914,12 +685,10 @@ function serializeLines(
   let lineCount = 0;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
   let lease: ReturnType<typeof setTimeout> | undefined;
-
   const clearTimers = () => {
     clearTimeout(heartbeat);
     clearTimeout(lease);
-    heartbeat = undefined;
-    lease = undefined;
+    heartbeat = lease = undefined;
   };
   const scheduleHeartbeat = (controller: TransformStreamDefaultController<Uint8Array>) => {
     clearTimeout(heartbeat);
@@ -932,14 +701,10 @@ function serializeLines(
       }
     }, SESSION_STREAM_HEARTBEAT_MS);
   };
-
   const transform = new TransformStream<unknown, Uint8Array>({
     start(controller) {
       controller.enqueue(record(HEARTBEAT_RECORD));
-      if (lineLimit === 0) {
-        controller.terminate();
-        return;
-      }
+      if (lineLimit === 0) return controller.terminate();
       scheduleHeartbeat(controller);
       lease = setTimeout(() => {
         clearTimers();
@@ -951,8 +716,7 @@ function serializeLines(
     },
     transform(line, controller) {
       controller.enqueue(record(line));
-      lineCount += 1;
-      if (lineCount === lineLimit) {
+      if (++lineCount === lineLimit) {
         clearTimers();
         controller.terminate();
       } else {

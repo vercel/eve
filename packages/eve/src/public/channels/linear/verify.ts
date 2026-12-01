@@ -1,13 +1,16 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
-
-import { createLogger } from "#internal/logging.js";
 import {
-  resolveLinearWebhookSecret,
-  type LinearWebhookSecret,
-} from "#public/channels/linear/auth.js";
+  constantTimeCompare,
+  hmacHex,
+  verifyWebhookRequest,
+  type WebhookVerifier,
+} from "#public/channels/shared/verify.js";
 import { isObject } from "#shared/guards.js";
 
-const log = createLogger("linear.verify");
+/**
+ * Linear webhook signing secret, as a string or a function that resolves it at request time.
+ * Falls back to `LINEAR_WEBHOOK_SECRET` when omitted.
+ */
+export type LinearWebhookSecret = string | (() => string | Promise<string>);
 
 /**
  * Caller-supplied inbound webhook verifier. Use it as an alternative to
@@ -19,7 +22,7 @@ const log = createLogger("linear.verify");
  * - Return any other truthy value: request accepted and the original body is
  *   used.
  */
-export type LinearWebhookVerifier = (request: Request, body: string) => unknown | Promise<unknown>;
+export type LinearWebhookVerifier = WebhookVerifier;
 
 export interface LinearVerifyOptions {
   readonly maxSkewMs?: number;
@@ -27,67 +30,55 @@ export interface LinearVerifyOptions {
   readonly webhookVerifier?: LinearWebhookVerifier;
 }
 
+export async function resolveLinearWebhookSecret(
+  secret: LinearWebhookSecret | undefined,
+): Promise<string> {
+  const resolved =
+    typeof secret === "function" ? await secret() : (secret ?? process.env.LINEAR_WEBHOOK_SECRET);
+  if (!resolved) {
+    throw new Error(
+      "linearChannel: missing webhook secret. Pass credentials.webhookSecret, set " +
+        "LINEAR_WEBHOOK_SECRET, or supply credentials.webhookVerifier.",
+    );
+  }
+  return resolved;
+}
+
 export async function verifyLinearRequest(
   request: Request,
   options: LinearVerifyOptions,
 ): Promise<string> {
-  const body = await request.text();
-
-  if (options.webhookVerifier !== undefined) {
-    const result = await options.webhookVerifier(request, body);
-    if (!result) {
-      throw new Error("linearChannel: inbound webhook verifier rejected the request.");
-    }
-    return typeof result === "string" ? result : body;
-  }
-
-  const secret = await resolveLinearWebhookSecret(options.webhookSecret);
-  const signatureHeader = request.headers.get("linear-signature") ?? "";
-  if (!signatureHeader) {
-    throw new Error("linearChannel: inbound request missing Linear-Signature.");
-  }
-
-  const expected = signLinearWebhookBody(body, secret);
-  if (!constantTimeCompare(expected, signatureHeader)) {
-    throw new Error("linearChannel: inbound request signature mismatch.");
-  }
-
-  verifyWebhookTimestamp(body, options.maxSkewMs ?? 60_000);
-  return body;
+  return verifyWebhookRequest(request, {
+    channelName: "linearChannel",
+    webhookVerifier: options.webhookVerifier,
+    async verifyNative(req, body) {
+      const secret = await resolveLinearWebhookSecret(options.webhookSecret);
+      const signature = req.headers.get("linear-signature") ?? "";
+      if (!signature) throw new Error("linearChannel: inbound request missing Linear-Signature.");
+      if (!constantTimeCompare(signLinearWebhookBody(body, secret), signature)) {
+        throw new Error("linearChannel: inbound request signature mismatch.");
+      }
+      const maxSkewMs = options.maxSkewMs ?? 60_000;
+      if (!Number.isFinite(maxSkewMs) || maxSkewMs < 0) {
+        throw new Error("linearChannel: maxSkewMs must be a non-negative finite number.");
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body) as unknown;
+      } catch {
+        throw new Error("linearChannel: inbound request body is not valid JSON.");
+      }
+      const timestamp = isObject(parsed) ? parsed.webhookTimestamp : undefined;
+      if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) {
+        throw new Error("linearChannel: inbound request missing webhookTimestamp.");
+      }
+      if (Math.abs(Date.now() - timestamp) > maxSkewMs) {
+        throw new Error("linearChannel: inbound request timestamp outside allowed skew.");
+      }
+    },
+  });
 }
 
 export function signLinearWebhookBody(body: string, secret: string): string {
-  return createHmac("sha256", secret).update(body).digest("hex");
-}
-
-function verifyWebhookTimestamp(body: string, maxSkewMs: number): void {
-  if (!Number.isFinite(maxSkewMs) || maxSkewMs < 0) {
-    throw new Error("linearChannel: maxSkewMs must be a non-negative finite number.");
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body) as unknown;
-  } catch {
-    throw new Error("linearChannel: inbound request body is not valid JSON.");
-  }
-
-  const timestamp = isObject(parsed) ? parsed.webhookTimestamp : undefined;
-  if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) {
-    throw new Error("linearChannel: inbound request missing webhookTimestamp.");
-  }
-
-  if (Math.abs(Date.now() - timestamp) > maxSkewMs) {
-    throw new Error("linearChannel: inbound request timestamp outside allowed skew.");
-  }
-}
-
-function constantTimeCompare(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(a), Buffer.from(b));
-  } catch (error) {
-    log.debug("timingSafeEqual threw", { error });
-    return false;
-  }
+  return hmacHex(secret, body, "sha256");
 }

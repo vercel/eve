@@ -1,5 +1,14 @@
-import { decodeJwt } from "#compiled/jose/index.js";
-
+import { createHash, createSecretKey, timingSafeEqual } from "node:crypto";
+import { BlockList, isIP } from "node:net";
+import {
+  createRemoteJWKSet,
+  decodeJwt,
+  importJWK,
+  importSPKI,
+  jwtVerify,
+  type JWTPayload,
+} from "#compiled/jose/index.js";
+import { z } from "#compiled/zod/index.js";
 import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#channel/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import {
@@ -12,454 +21,531 @@ import {
 } from "#internal/nitro/dev-client-address.js";
 import { createLogger } from "#internal/logging.js";
 import {
-  authenticateHttpBasicStrategy,
-  isHttpBasicStrategyConfigured,
-} from "#channel/auth/http-basic.js";
-import { authenticateJwtEcdsaStrategy } from "#channel/auth/jwt-ecdsa.js";
-import { authenticateJwtHmacStrategy } from "#channel/auth/jwt-hmac.js";
-import { authenticateOidcStrategy } from "#channel/auth/oidc.js";
-import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
-import {
-  createRuntimeSessionAuthContext,
-  type ResolvedJwtEcdsaAuthStrategy,
-  type ResolvedJwtHmacAuthStrategy,
-  type ResolvedOidcAuthStrategy,
-  type RouteStrategyAuthenticationResult,
-} from "#channel/auth/types.js";
+  resolveVercelOidcCurrentProject,
+  type CurrentVercelProject,
+} from "#channel/auth/vercel-oidc-project.js";
+import type { RuntimeSessionAuthAttributes } from "#shared/session-auth.js";
 import { isVercelOidcIssuer } from "#shared/vercel-project.js";
-import {
-  createRuntimeIpAllowList,
-  isRuntimeIpAllowed,
-  type RuntimeIpAllowList,
-} from "#channel/ip-allow-list.js";
-import { HttpError } from "#channel/http-error.js";
+import { EveError } from "#shared/eve-error.js";
 import { isLoopbackHostname } from "#shared/network-address.js";
 
 const vercelOidcLog = createLogger("auth.vercel-oidc");
 const httpBasicLog = createLogger("auth.http-basic");
+const STANDARD_CLAIMS = new Set(["aud", "exp", "iat", "iss", "jti", "nbf", "sub"]);
+const discoverySchema = z
+  .object({ issuer: z.string().optional(), jwks_uri: z.string().url() })
+  .passthrough();
+const discoveryCache = new Map<string, Promise<z.output<typeof discoverySchema>>>();
+const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+type ImportedKey = Awaited<ReturnType<typeof importJWK>> | Awaited<ReturnType<typeof importSPKI>>;
+const ecdsaKeyCache = new Map<string, Promise<ImportedKey>>();
 
-/**
- * Result returned by the verifier helpers below. On success, `sessionAuth`
- * is a fully-constructed {@link SessionAuthContext}; on failure no detail is
- * returned so routes do not leak which credential check failed.
- */
+const sha256 = (value: string) =>
+  createHash("sha256").update(value.normalize("NFC"), "utf8").digest();
+
+const cachedAsync = <T>(cache: Map<string, Promise<T>>, key: string, load: () => Promise<T>) => {
+  let pending = cache.get(key);
+  if (!pending) {
+    pending = load().catch((err) => {
+      cache.delete(key);
+      throw err;
+    });
+    cache.set(key, pending);
+  }
+  return pending;
+};
+
+/** Result returned by verifier helpers. */
 export type VerifyResult =
   | { readonly ok: true; readonly sessionAuth: SessionAuthContext }
   | { readonly ok: false };
 
-/**
- * Credentials accepted by {@link verifyHttpBasic}.
- */
+/** Credentials accepted by {@link verifyHttpBasic}. */
 export interface HttpBasicCredentials {
   readonly username: string;
   readonly password: string;
 }
 
+const isHttpBasicStrategyConfigured = (strategy: {
+  readonly username: string;
+  readonly password: string;
+}): boolean =>
+  typeof strategy?.username === "string" &&
+  strategy.username.trim().length > 0 &&
+  typeof strategy?.password === "string" &&
+  strategy.password.trim().length > 0;
+
 /**
- * Verifies an HTTP Basic credential against the supplied username and
- * password. Returns `{ ok: true, sessionAuth }` on success or `{ ok: false }`
- * on a missing or mismatched credential or invalid configuration. Both values
- * must be strings with non-whitespace content and are compared with constant-time
- * hash equality after Unicode NFC normalization, matching the
- * `charset="UTF-8"` challenge advertised by {@link httpBasic}.
+ * Verifies an HTTP Basic credential against the supplied username and password.
+ * Both must be strings with non-whitespace content; an unconfigured credential
+ * never authenticates.
  */
 export function verifyHttpBasic(
   authorizationHeader: string | null,
   credentials: HttpBasicCredentials,
 ): VerifyResult {
-  if (authorizationHeader === null || credentials === null || credentials === undefined) {
+  if (!authorizationHeader || !isHttpBasicStrategyConfigured(credentials)) return { ok: false };
+  const encoded = /^Basic\s+(.+)$/i.exec(authorizationHeader)?.[1];
+  if (!encoded) return { ok: false };
+  let decoded: string;
+  try {
+    decoded = Buffer.from(encoded, "base64").toString("utf8");
+  } catch {
     return { ok: false };
   }
-
-  const result = authenticateHttpBasicStrategy({
-    authorization: authorizationHeader,
-    strategy: {
-      kind: "http-basic",
-      password: credentials.password,
-      username: credentials.username,
-    },
-  });
-
-  if (result.kind !== "authenticated") {
+  const sep = decoded.indexOf(":");
+  if (
+    sep === -1 ||
+    !timingSafeEqual(sha256(decoded.slice(0, sep)), sha256(credentials.username)) ||
+    !timingSafeEqual(sha256(decoded.slice(sep + 1)), sha256(credentials.password))
+  ) {
     return { ok: false };
   }
-
   return {
     ok: true,
-    sessionAuth: createRuntimeSessionAuthContext(result.principal),
+    sessionAuth: {
+      attributes: Object.freeze({}),
+      authenticator: "http-basic",
+      principalId: credentials.username,
+      principalType: "user",
+    },
   };
 }
 
-/**
- * Configuration for {@link verifyJwtHmac}. Optional fields have defaults so
- * adapters can omit unused matchers. `secret` is read by the adapter from its
- * secret store (e.g. `process.env`) and passed in directly.
- */
-export interface VerifyJwtHmacConfig {
-  readonly algorithm: "HS256" | "HS384" | "HS512";
+interface BaseJwtVerifyConfig {
   readonly audiences: readonly string[];
   readonly issuer: string;
-  readonly secret: string;
-  /**
-   * Tolerance in seconds for the `exp` and `nbf` claims. Defaults to 30.
-   */
+  /** Tolerance in seconds for `exp` and `nbf` claims. Defaults to 30. */
   readonly clockSkewSeconds?: number;
-  /**
-   * AWS IAM-style `*`-wildcard patterns matched against the token `sub`.
-   * When supplied, the token is rejected unless one matches.
-   */
+  /** `*`-wildcard patterns matched against the token `sub`. */
   readonly subjects?: readonly string[];
-  /**
-   * Per-claim membership matcher: each named claim must contain at least one
-   * of the listed values, or the token is rejected.
-   */
+  /** Per-claim membership matcher. */
   readonly claims?: Readonly<Record<string, readonly string[]>>;
 }
 
-/**
- * Verifies a bearer JWT signed with an HMAC secret. Pass the token without
- * the `Bearer ` prefix (see {@link extractBearerToken}). Returns
- * `{ ok: true, sessionAuth }` on success or `{ ok: false }` when verification
- * fails or the token's claims don't match the supplied matchers.
- */
+/** Configuration for {@link verifyJwtHmac}. */
+export interface VerifyJwtHmacConfig extends BaseJwtVerifyConfig {
+  readonly algorithm: "HS256" | "HS384" | "HS512";
+  readonly secret: string;
+}
+
+/** Verifies a bearer JWT signed with an HMAC secret. */
 export async function verifyJwtHmac(
   token: string | null,
   config: VerifyJwtHmacConfig,
 ): Promise<VerifyResult> {
-  if (token === null || token.length === 0) {
-    return { ok: false };
-  }
-
-  const strategy: ResolvedJwtHmacAuthStrategy = {
-    algorithm: config.algorithm,
-    audiences: [...config.audiences],
-    clockSkewSeconds: config.clockSkewSeconds ?? 30,
-    issuer: config.issuer,
-    kind: "jwt-hmac",
-    secret: config.secret,
-    claims: config.claims,
-    subjects: config.subjects,
-  };
-
-  const result = await authenticateJwtHmacStrategy({ strategy, token });
-  if (result.kind !== "authenticated") {
-    return { ok: false };
-  }
-
-  return {
-    ok: true,
-    sessionAuth: createRuntimeSessionAuthContext(result.principal),
-  };
+  if (!token) return { ok: false };
+  return await verifySignedJwt(
+    token,
+    createSecretKey(Buffer.from(config.secret, "utf8")),
+    "jwt-hmac",
+    config,
+  );
 }
 
-/**
- * Configuration for {@link verifyJwtEcdsa}.
- */
-export interface VerifyJwtEcdsaConfig {
+/** Configuration for {@link verifyJwtEcdsa}. */
+export interface VerifyJwtEcdsaConfig extends BaseJwtVerifyConfig {
   readonly algorithm: "ES256" | "ES384" | "ES512";
-  readonly audiences: readonly string[];
-  readonly issuer: string;
-  /**
-   * PEM-encoded ECDSA public key (`-----BEGIN PUBLIC KEY-----` ...).
-   */
+  /** PEM-encoded ECDSA public key. */
   readonly publicKey: string;
-  /**
-   * Tolerance in seconds for the `exp` and `nbf` claims. Defaults to 30.
-   */
-  readonly clockSkewSeconds?: number;
-  /**
-   * AWS IAM-style `*`-wildcard patterns matched against the token `sub`.
-   * When supplied, the token is rejected unless one matches.
-   */
-  readonly subjects?: readonly string[];
-  /**
-   * Per-claim membership matcher: each named claim must contain at least one
-   * of the listed values, or the token is rejected.
-   */
-  readonly claims?: Readonly<Record<string, readonly string[]>>;
 }
 
-/**
- * Verifies a bearer JWT signed with an ECDSA private key against the supplied
- * PEM public key. Pass the token without the `Bearer ` prefix (see
- * {@link extractBearerToken}). Returns `{ ok: true, sessionAuth }` on success
- * or `{ ok: false }` when verification fails or the token's claims do not
- * match the configured `subjects`/`claims`.
- */
+/** Verifies a bearer JWT signed with an ECDSA private key against the supplied PEM public key. */
 export async function verifyJwtEcdsa(
   token: string | null,
   config: VerifyJwtEcdsaConfig,
 ): Promise<VerifyResult> {
-  if (token === null || token.length === 0) {
+  if (!token) return { ok: false };
+  try {
+    const key = await cachedAsync(ecdsaKeyCache, `${config.algorithm}:${config.publicKey}`, () => {
+      const trimmed = config.publicKey.trim();
+      return trimmed.startsWith("{")
+        ? importJWK(JSON.parse(trimmed), config.algorithm)
+        : importSPKI(trimmed, config.algorithm);
+    });
+    return await verifySignedJwt(token, key, "jwt-ecdsa", config);
+  } catch {
     return { ok: false };
   }
-
-  const strategy: ResolvedJwtEcdsaAuthStrategy = {
-    algorithm: config.algorithm,
-    audiences: [...config.audiences],
-    clockSkewSeconds: config.clockSkewSeconds ?? 30,
-    issuer: config.issuer,
-    kind: "jwt-ecdsa",
-    publicKey: config.publicKey,
-    claims: config.claims,
-    subjects: config.subjects,
-  };
-
-  const result = await authenticateJwtEcdsaStrategy({ strategy, token });
-  if (result.kind !== "authenticated") {
-    return { ok: false };
-  }
-
-  return {
-    ok: true,
-    sessionAuth: createRuntimeSessionAuthContext(result.principal),
-  };
 }
 
-/**
- * Configuration for {@link verifyOidc}.
- */
-export interface VerifyOidcConfig {
-  readonly audiences: readonly string[];
-  readonly issuer: string;
-  /**
-   * OIDC discovery URL. Defaults to
-   * `${issuer}/.well-known/openid-configuration` (any trailing slash on
-   * `issuer` is stripped first).
-   */
+async function verifySignedJwt(
+  token: string,
+  key: Parameters<typeof jwtVerify>[1],
+  authenticator: "jwt-hmac" | "jwt-ecdsa",
+  config: VerifyJwtHmacConfig | VerifyJwtEcdsaConfig,
+): Promise<VerifyResult> {
+  try {
+    const { payload } = await jwtVerify(token, key, {
+      algorithms: [config.algorithm],
+      audience: [...config.audiences],
+      clockTolerance: config.clockSkewSeconds ?? 30,
+      issuer: config.issuer,
+    });
+    return typeof payload.sub === "string" && payload.sub && matchTokenClaims(payload, config)
+      ? { ok: true, sessionAuth: jwtSessionAuth(authenticator, payload, "service") }
+      : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Configuration for {@link verifyOidc}. */
+export interface VerifyOidcConfig extends BaseJwtVerifyConfig {
+  /** OIDC discovery URL. Defaults to `${issuer}/.well-known/openid-configuration`. */
   readonly discoveryUrl?: string;
-  /**
-   * Tolerance in seconds for the `exp` and `nbf` claims. Defaults to 30.
-   */
-  readonly clockSkewSeconds?: number;
-  /**
-   * AWS IAM-style `*`-wildcard patterns matched against the token `sub`.
-   * When supplied, the token is rejected unless one matches.
-   */
-  readonly subjects?: readonly string[];
-  /**
-   * Per-claim membership matcher: each named claim must contain at least one
-   * of the listed values, or the token is rejected.
-   */
-  readonly claims?: Readonly<Record<string, readonly string[]>>;
 }
 
-/**
- * Verifies a bearer OIDC token against an issuer's discovery URL. Pass the
- * token without the `Bearer ` prefix (see {@link extractBearerToken}). The
- * token must satisfy the configured `subjects`/`claims` matchers; on success
- * the principal is tagged `principalType: "service"`. Unlike
- * {@link verifyVercelOidc}, this never grants the Vercel current-project
- * bypass. Returns `{ ok: false }` on failed verification or matchers.
- */
+/** Verifies a bearer OIDC token against an issuer's discovery URL. */
 export async function verifyOidc(
   token: string | null,
   config: VerifyOidcConfig,
 ): Promise<VerifyResult> {
-  const result = await runOidcVerification(token, {
+  if (!token) return { ok: false };
+  const result = await authenticateOidc(token, {
     ...config,
     acceptCurrentVercelProject: false,
-    currentVercelProject: undefined,
+    discoveryUrl:
+      config.discoveryUrl ?? `${config.issuer.replace(/\/$/, "")}/.well-known/openid-configuration`,
   });
   return result.kind === "authenticated"
-    ? { ok: true, sessionAuth: createRuntimeSessionAuthContext(result.principal) }
+    ? { ok: true, sessionAuth: result.sessionAuth }
     : { ok: false };
 }
 
-async function runOidcVerification(
-  token: string | null,
+type OidcVerifyOutcome =
+  | { readonly kind: "authenticated"; readonly sessionAuth: SessionAuthContext }
+  | { readonly kind: "caller-not-allowed" | "not-authenticated" }
+  | { readonly kind: "misconfigured"; readonly message: string };
+
+/** @internal */
+export async function authenticateOidc(
+  token: string,
   config: VerifyOidcConfig & {
     readonly acceptCurrentVercelProject: boolean;
-    readonly currentVercelProject: ResolvedOidcAuthStrategy["currentVercelProject"] | undefined;
+    readonly currentVercelProject?: CurrentVercelProject;
+    readonly discoveryUrl: string;
   },
-): Promise<RouteStrategyAuthenticationResult> {
-  if (token === null || token.length === 0) {
+): Promise<OidcVerifyOutcome> {
+  try {
+    if (decodeJwt(token).iss !== config.issuer) return { kind: "not-authenticated" };
+  } catch {
     return { kind: "not-authenticated" };
   }
-
-  const baseStrategy = {
-    acceptCurrentVercelProject: config.acceptCurrentVercelProject,
-    audiences: [...config.audiences],
-    clockSkewSeconds: config.clockSkewSeconds ?? 30,
-    discoveryUrl:
-      config.discoveryUrl ?? `${config.issuer.replace(/\/$/, "")}/.well-known/openid-configuration`,
-    issuer: config.issuer,
-    kind: "oidc",
-    claims: config.claims,
-    subjects: config.subjects,
-  } satisfies ResolvedOidcAuthStrategy;
-  const strategy =
-    config.currentVercelProject === undefined
-      ? baseStrategy
-      : { ...baseStrategy, currentVercelProject: config.currentVercelProject };
-
-  return await authenticateOidcStrategy({ strategy, token });
-}
-
-/**
- * Extracts the bearer token from an `Authorization: Bearer <token>` header.
- * Returns `null` if the header is missing, the scheme isn't `Bearer`, or the
- * value after `Bearer ` is empty.
- */
-export function extractBearerToken(authorizationHeader: string | null): string | null {
-  if (authorizationHeader === null) {
-    return null;
+  let remoteJwks: ReturnType<typeof createRemoteJWKSet>;
+  try {
+    const doc = await cachedAsync(discoveryCache, config.discoveryUrl, async () => {
+      const res = await fetch(config.discoveryUrl, { headers: { accept: "application/json" } });
+      if (!res.ok) throw new Error(`Discovery route returned HTTP ${res.status}.`);
+      return discoverySchema.parse(await res.json());
+    });
+    remoteJwks = jwksCache.get(doc.jwks_uri) ?? createRemoteJWKSet(new URL(doc.jwks_uri));
+    jwksCache.set(doc.jwks_uri, remoteJwks);
+  } catch (error) {
+    return {
+      kind: "misconfigured",
+      message: `Failed to load OIDC discovery metadata. ${error instanceof Error ? error.message : "Unknown discovery failure."}`,
+    };
   }
-  const match = /^Bearer\s+(.+)$/i.exec(authorizationHeader);
-  const value = match?.[1]?.trim();
-  return value === undefined || value.length === 0 ? null : value;
+  try {
+    const { payload } = await jwtVerify(token, remoteJwks, {
+      audience: [...config.audiences],
+      clockTolerance: config.clockSkewSeconds ?? 30,
+      issuer: config.issuer,
+    });
+    const isVercel = config.acceptCurrentVercelProject && isVercelOidcIssuer(config.issuer);
+    const cur = config.currentVercelProject;
+    const projectOk = Boolean(cur && payload.project_id === cur.projectId);
+    const envOk = Boolean(cur?.environment && payload.environment === cur.environment);
+    const ok = (sessionAuth: SessionAuthContext): OidcVerifyOutcome => ({
+      kind: "authenticated",
+      sessionAuth,
+    });
+
+    if (isVercel && payload.external_sub !== undefined) {
+      if (
+        typeof payload.external_sub !== "string" ||
+        !payload.external_sub ||
+        !projectOk ||
+        !envOk
+      ) {
+        return { kind: "caller-not-allowed" };
+      }
+      return ok(
+        jwtSessionAuth("oidc", payload, "user", "external_sub", ["external_iss", "connector_id"]),
+      );
+    }
+    if (isVercel && payload.user_id !== undefined) {
+      if (
+        typeof payload.user_id !== "string" ||
+        !payload.user_id ||
+        payload.environment !== "development" ||
+        !projectOk
+      ) {
+        return { kind: "caller-not-allowed" };
+      }
+      if (envOk) return ok(jwtSessionAuth("oidc", payload, "user", "user_id"));
+    }
+    if (typeof payload.sub !== "string" || !payload.sub) return { kind: "not-authenticated" };
+    const isCurrentProject = isVercel && projectOk;
+    if (!isCurrentProject && !matchTokenClaims(payload, config))
+      return { kind: "caller-not-allowed" };
+    return ok(jwtSessionAuth("oidc", payload, isCurrentProject && envOk ? "runtime" : "service"));
+  } catch {
+    return { kind: "not-authenticated" };
+  }
 }
 
-/**
- * Parsed IP allowlist for repeated checks. Construct once at module load,
- * then call {@link isIpAllowed} per request.
- */
-export type IpAllowList = RuntimeIpAllowList;
+function normalizeClaims(payload: JWTPayload): RuntimeSessionAuthAttributes {
+  const out: Record<string, string | readonly string[]> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (typeof v === "string") out[k] = v;
+    else if (Array.isArray(v) && v.every((i) => typeof i === "string")) {
+      out[k] = Object.freeze([...v]);
+    }
+  }
+  return Object.freeze(out);
+}
 
-/**
- * Parses exact IP addresses or CIDR blocks into a reusable
- * {@link IpAllowList}. Entries are trimmed; throws on an empty entry, a `*`
- * wildcard (use exact IP/CIDR syntax), or an invalid address or CIDR prefix.
- */
+function matchTokenClaims(
+  payload: JWTPayload,
+  matchers: Pick<BaseJwtVerifyConfig, "claims" | "subjects">,
+): boolean {
+  if (matchers.subjects !== undefined) {
+    const sub = typeof payload.sub === "string" ? payload.sub : null;
+    if (sub === null || !matchers.subjects.some((p) => matchesWildcard(p, sub))) return false;
+  }
+  if (!matchers.claims) return true;
+  const normalized = normalizeClaims(payload);
+  return Object.entries(matchers.claims).every(([name, expected]) => {
+    const val = normalized[name];
+    return (
+      val !== undefined &&
+      (typeof val === "string" ? expected.includes(val) : val.some((v) => expected.includes(v)))
+    );
+  });
+}
+
+function jwtSessionAuth(
+  authenticator: SessionAuthContext["authenticator"],
+  payload: JWTPayload,
+  principalType: SessionAuthContext["principalType"],
+  subjectClaim = "sub",
+  issuerClaims: readonly string[] = [],
+): SessionAuthContext {
+  const firstStr = (names: readonly string[]) =>
+    names.map((n) => payload[n]).find((v): v is string => typeof v === "string" && v.length > 0);
+  const issuer = firstStr([...issuerClaims, "iss"]);
+  const subject = firstStr([subjectClaim]);
+  if (!issuer || !subject) {
+    throw new Error(
+      `Expected verified JWT payloads to include string iss and ${subjectClaim} claims.`,
+    );
+  }
+  const attributes = Object.freeze(
+    Object.fromEntries(
+      Object.entries(normalizeClaims(payload)).filter(([k]) => !STANDARD_CLAIMS.has(k)),
+    ),
+  );
+  return {
+    attributes,
+    authenticator,
+    issuer,
+    principalId: `${issuer}:${subject}`,
+    principalType,
+    subject,
+  };
+}
+
+/** @internal */
+export const matchesWildcard = (pattern: string, value: string): boolean =>
+  !pattern.includes("*")
+    ? pattern === value
+    : new RegExp(
+        `^${pattern.replaceAll(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`,
+      ).test(value);
+
+/** Extracts the bearer token from an `Authorization: Bearer <token>` header. */
+export const extractBearerToken = (authorizationHeader: string | null): string | null =>
+  authorizationHeader ? /^Bearer\s+(.+)$/i.exec(authorizationHeader)?.[1]?.trim() || null : null;
+
+/** Parsed IP allowlist for repeated checks. */
+export interface IpAllowList {
+  readonly blockList: BlockList;
+  readonly entries: readonly string[];
+}
+
+/** Parses exact IP addresses or CIDR blocks into a reusable {@link IpAllowList}. */
 export function createIpAllowList(entries: readonly string[]): IpAllowList {
-  return createRuntimeIpAllowList(entries);
-}
-
-/**
- * Returns whether `ip` is permitted by `allowList`. `null` always returns
- * `false`. Adapters that need to allow unknown IPs should not call this.
- */
-export function isIpAllowed(ip: string | null, allowList: IpAllowList): boolean {
-  if (ip === null) {
-    return false;
+  const blockList = new BlockList();
+  for (const rawEntry of entries) {
+    const entry = rawEntry.trim();
+    if (!entry) throw new Error("Expected every network.ipAllowList entry to be non-empty.");
+    if (entry.includes("*")) {
+      throw new Error(`Expected "${entry}" to use exact IP or CIDR syntax instead of "*".`);
+    }
+    const slash = entry.indexOf("/");
+    const { addr, family } = parseIp(slash === -1 ? entry : entry.slice(0, slash));
+    if (slash === -1) {
+      blockList.addAddress(addr, family);
+      continue;
+    }
+    const prefix = Number.parseInt(entry.slice(slash + 1), 10);
+    if (!Number.isInteger(prefix) || prefix < 0 || prefix > (family === "ipv4" ? 32 : 128)) {
+      throw new Error(`Expected "${entry}" to use a valid ${family} CIDR prefix length.`);
+    }
+    blockList.addSubnet(addr, prefix, family);
   }
-  return isRuntimeIpAllowed(ip, allowList);
+  return { blockList, entries: [...entries] };
 }
 
-/**
- * One challenge entry attached to the `www-authenticate` header on a failure
- * response. For a Basic+Bearer prompt, pass both:
- * `[{ scheme: "Basic", parameters: { realm: "agent" } }, { scheme: "Bearer" }]`
- */
+/** Returns whether `ip` is permitted by `allowList`. */
+export function isIpAllowed(ip: string | null, allowList: IpAllowList): boolean {
+  if (ip === null) return false;
+  const { addr, family } = parseIp(ip);
+  return allowList.blockList.check(addr, family);
+}
+
+function parseIp(value: string): { readonly addr: string; readonly family: "ipv4" | "ipv6" } {
+  const trimmed = value.trim().replace(/^\[(.*)\]$/, "$1");
+  const percent = trimmed.indexOf("%");
+  let addr = percent === -1 ? trimmed : trimmed.slice(0, percent);
+  if (addr.startsWith("::ffff:") && isIP(addr.slice(7)) === 4) addr = addr.slice(7);
+  const kind = isIP(addr);
+  if (kind === 4 || kind === 6) return { addr, family: kind === 4 ? "ipv4" : "ipv6" };
+  throw new Error(`Expected "${addr}" to be a valid IP address.`);
+}
+
+/** Options for {@link HttpError}. */
+export interface HttpErrorOptions {
+  /** Machine-readable `code` in the JSON body. Defaults to `"request_rejected"`. */
+  readonly code?: string;
+  /** Human-readable `error` in the JSON body. Defaults to `"The request was rejected."`. */
+  readonly message?: string;
+  /** Extra response headers, such as `retry-after`. */
+  readonly headers?: ConstructorParameters<typeof Headers>[0];
+}
+
+/** Error that rejects a channel request with a chosen HTTP status and JSON body. */
+export class HttpError extends EveError {
+  static override readonly errorName: string = "HttpError";
+  /** HTTP status of {@link HttpError.response}, from `400` to `599`. */
+  readonly status: number;
+  readonly #headers: Headers;
+  constructor(status: number, opts: HttpErrorOptions = {}) {
+    super(opts.code ?? "request_rejected", opts.message ?? "The request was rejected.");
+    if (!Number.isInteger(status) || status < 400 || status > 599) {
+      throw new RangeError(`HttpError status must be an integer from 400 to 599, got ${status}.`);
+    }
+    this.status = status;
+    this.#headers = new Headers(opts.headers);
+    this.#headers.set("cache-control", "no-store");
+  }
+  /** A new response for this error on every read. */
+  get response(): Response {
+    return Response.json(
+      { code: this.code, error: this.message, ok: false },
+      { headers: new Headers(this.#headers), status: this.status },
+    );
+  }
+}
+
+/** Options for {@link TooManyRequestsError}. */
+export interface TooManyRequestsErrorOptions extends Omit<HttpErrorOptions, "headers"> {
+  /** Seconds until the caller may retry, rounded up into `retry-after`. Must be finite. */
+  readonly retryAfter?: number;
+}
+
+/** {@link HttpError} with status `429` and code `"rate_limited"`. */
+export class TooManyRequestsError extends HttpError {
+  static override readonly errorName = "TooManyRequestsError";
+  constructor(opts: TooManyRequestsErrorOptions = {}) {
+    if (opts.retryAfter !== undefined && !Number.isFinite(opts.retryAfter)) {
+      throw new RangeError(
+        `TooManyRequestsError retryAfter must be a finite number, got ${opts.retryAfter}.`,
+      );
+    }
+    super(429, {
+      code: opts.code ?? "rate_limited",
+      message: opts.message ?? "Too many requests. Try again later.",
+      headers:
+        opts.retryAfter === undefined
+          ? undefined
+          : { "retry-after": String(Math.max(0, Math.ceil(opts.retryAfter))) },
+    });
+  }
+}
+
+/** One challenge entry attached to the `www-authenticate` header on a failure response. */
 export interface UnauthorizedChallenge {
   readonly scheme: "Basic" | "Bearer";
   readonly parameters?: Readonly<Record<string, string>>;
 }
 
-/**
- * Options accepted by {@link createUnauthorizedResponse}.
- */
+/** Options accepted by {@link createUnauthorizedResponse}. */
 export interface UnauthorizedResponseOptions {
-  /**
-   * HTTP status code. Defaults to `401`. Use `403` for "authenticated but
-   * not allowed" outcomes.
-   */
+  /** HTTP status code. Defaults to `401`. */
   readonly status?: 401 | 403;
-  /**
-   * Machine-readable error code returned in the JSON body. Defaults to
-   * `"unauthorized"` (401) or `"forbidden"` (403).
-   */
+  /** Machine-readable error code returned in the JSON body. */
   readonly code?: string;
-  /**
-   * Human-readable error message returned in the JSON body. Defaults to a
-   * generic prompt.
-   */
+  /** Human-readable error message returned in the JSON body. */
   readonly message?: string;
-  /**
-   * Optional `www-authenticate` challenge entries.
-   */
+  /** Optional `www-authenticate` challenge entries. */
   readonly challenges?: readonly UnauthorizedChallenge[];
 }
 
-/**
- * Builds a JSON failure response shaped like the framework's other auth
- * failures: `cache-control: no-store`, one `www-authenticate` header per
- * challenge, and a `{ ok: false, code, error }` body.
- */
+/** Builds a JSON auth failure response with `cache-control: no-store` and `www-authenticate` headers. */
 export function createUnauthorizedResponse(opts: UnauthorizedResponseOptions = {}): Response {
   const { status, ...rest } = opts;
   return (status === 403 ? new ForbiddenError(rest) : new UnauthenticatedError(rest)).response;
 }
 
-function challengeHeaders(challenges: readonly UnauthorizedChallenge[] = []): Headers {
-  const headers = new Headers();
-  for (const challenge of challenges) {
-    headers.append("www-authenticate", formatChallenge(challenge));
-  }
-  return headers;
-}
-
-function formatChallenge(challenge: UnauthorizedChallenge): string {
-  if (challenge.parameters === undefined || Object.keys(challenge.parameters).length === 0) {
-    return challenge.scheme;
-  }
-  const renderedParameters = Object.entries(challenge.parameters)
-    .map(([key, value]) => `${key}="${escapeAuthChallengeParameter(value)}"`)
-    .join(", ");
-  return `${challenge.scheme} ${renderedParameters}`;
-}
+const formatChallenge = (c: UnauthorizedChallenge): string => {
+  const entries = c.parameters ? Object.entries(c.parameters) : [];
+  return entries.length === 0
+    ? c.scheme
+    : `${c.scheme} ${entries.map(([k, v]) => `${k}="${escapeAuthChallengeParameter(v)}"`).join(", ")}`;
+};
 
 /** @internal */
-export function escapeAuthChallengeParameter(value: string): string {
-  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-}
+export const escapeAuthChallengeParameter = (value: string): string =>
+  value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 
 function isValidOAuthIdentifierUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    const secureTransport =
-      url.protocol === "https:" || (url.protocol === "http:" && isLoopbackHostname(url.hostname));
-    return (
-      secureTransport &&
-      url.username.length === 0 &&
-      url.password.length === 0 &&
-      url.search.length === 0 &&
-      url.hash.length === 0
-    );
-  } catch {
-    return false;
-  }
+  const url = URL.parse(value);
+  return (
+    url !== null &&
+    (url.protocol === "https:" || (url.protocol === "http:" && isLoopbackHostname(url.hostname))) &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash
+  );
 }
 
-function isValidMetadataPath(value: string): boolean {
-  if (!value.startsWith("/") || value.startsWith("//")) return false;
-  const url = new URL(value, "https://eve.invalid");
-  return url.origin === "https://eve.invalid" && url.search.length === 0 && url.hash.length === 0;
-}
-
-/**
- * Options accepted by auth error classes. The class chooses the HTTP status.
- */
+/** Options accepted by auth error classes. */
 export type AuthErrorOptions = Omit<UnauthorizedResponseOptions, "status">;
 
-/**
- * {@link HttpError} that rejects a route with a structured 401 response and its
- * `www-authenticate` challenges.
- */
+/** {@link HttpError} that rejects a route with a 401 response and its `www-authenticate` challenges. */
 export class UnauthenticatedError extends HttpError {
   static override readonly errorName = "UnauthenticatedError";
-
   constructor(opts: AuthErrorOptions = {}) {
     super(401, {
       code: opts.code ?? "unauthorized",
       message: opts.message ?? "Authorization is required for this route.",
-      headers: challengeHeaders(opts.challenges),
+      headers: opts.challenges?.map((c) => ["www-authenticate", formatChallenge(c)]),
     });
   }
 }
 
-/**
- * {@link HttpError} that rejects a route with a structured 403 response and its
- * `www-authenticate` challenges.
- */
+/** {@link HttpError} that rejects a route with a 403 response and its `www-authenticate` challenges. */
 export class ForbiddenError extends HttpError {
   static override readonly errorName = "ForbiddenError";
-
   constructor(opts: AuthErrorOptions = {}) {
     super(403, {
       code: opts.code ?? "forbidden",
       message: opts.message ?? "Forbidden.",
-      headers: challengeHeaders(opts.challenges),
+      headers: opts.challenges?.map((c) => ["www-authenticate", formatChallenge(c)]),
     });
   }
 }
@@ -467,67 +553,55 @@ export class ForbiddenError extends HttpError {
 /** Verified identity returned by a shared HTTP authenticator. */
 export type AuthResult = SessionAuthContext;
 
-/**
- * Route auth callback. Returned value semantics inside {@link routeAuth}:
- *
- * - A {@link SessionAuthContext} accepts the request and halts the walk.
- * - `null` or `undefined` skips to the next entry.
- *
- * If every entry skips (including the empty `[]` case), the walker returns a
- * 401. To reject with a specific response, throw an
- * {@link UnauthenticatedError} or {@link ForbiddenError}. To accept anonymous
- * traffic, include {@link none} as the final entry.
- */
+/** Route auth callback returning a {@link SessionAuthContext} to accept or `null`/`undefined` to skip. */
 export type AuthFn<TEvent = Request, TResult extends AuthResult = AuthResult> = (
   event: TEvent,
 ) => TResult | null | undefined | Promise<TResult | null | undefined>;
 
-/**
- * OAuth protected-resource metadata attached to an inbound auth policy.
- * `issuer` is shorthand for a single authorization server.
- */
+/** OAuth protected-resource metadata attached to an inbound auth policy. */
 export type OAuthResourceOptions = {
   readonly metadataPath?: string;
   readonly resource?: string;
   readonly scopes?: readonly string[];
 } & (
-  | {
-      readonly authorizationServers?: never;
-      readonly issuer: string;
-    }
-  | {
-      readonly authorizationServers: readonly string[];
-      readonly issuer?: never;
-    }
+  | { readonly authorizationServers?: never; readonly issuer: string }
+  | { readonly authorizationServers: readonly string[]; readonly issuer?: never }
 );
 
 const OAUTH_RESOURCE_SYMBOL = Symbol.for("eve.channels.auth.oauthResource");
+const AUTH_CHALLENGES_SYMBOL = Symbol.for("eve.channels.auth.challenges");
+const LOCAL_DEV_AUTH_SYMBOL = Symbol.for("eve.channels.auth.localDev");
 
-/**
- * An ordinary route authenticator decorated with OAuth protected-resource
- * discovery metadata.
- */
+/** An {@link AuthFn} decorated with OAuth protected-resource discovery metadata. */
 export type OAuthResourceAuth = AuthFn<Request> & {
   readonly [OAUTH_RESOURCE_SYMBOL]: OAuthResourceOptions;
 };
 
-/**
- * Adds OAuth protected-resource metadata to an existing inbound auth policy.
- *
- * The returned value remains an {@link AuthFn}: it preserves the ordered auth
- * walk and can be used by any channel. A protocol-aware channel such as
- * `mcpChannel` may additionally publish the metadata and discovery challenge.
- */
+const toAuthList = <TResult extends AuthResult>(
+  auth: AuthFn<Request, TResult> | readonly AuthFn<Request, TResult>[],
+): readonly AuthFn<Request, TResult>[] =>
+  Array.isArray(auth)
+    ? (auth as readonly AuthFn<Request, TResult>[])
+    : [auth as AuthFn<Request, TResult>];
+
+async function resolveAuthList<TResult extends AuthResult>(
+  list: readonly AuthFn<Request, TResult>[],
+  request: Request,
+): Promise<TResult | null> {
+  for (const fn of list) {
+    const result = await fn(request);
+    if (result) return result;
+  }
+  return null;
+}
+
+/** Adds OAuth protected-resource metadata to an existing inbound auth policy. */
 export function oauthResource(
   auth: AuthFn<Request> | readonly AuthFn<Request>[],
   options: OAuthResourceOptions,
 ): OAuthResourceAuth {
-  const authorizationServers =
-    options.issuer !== undefined ? [options.issuer] : options.authorizationServers;
-  if (
-    authorizationServers.length === 0 ||
-    authorizationServers.some((value) => !isValidOAuthIdentifierUrl(value))
-  ) {
+  const servers = options.issuer !== undefined ? [options.issuer] : options.authorizationServers;
+  if (servers.length === 0 || servers.some((v) => !isValidOAuthIdentifierUrl(v))) {
     throw new Error(
       "oauthResource requires at least one HTTPS authorization server URL (HTTP is allowed only on loopback).",
     );
@@ -537,274 +611,111 @@ export function oauthResource(
       "oauthResource resource must be an HTTPS URL without credentials, query, or fragment (HTTP is allowed only on loopback).",
     );
   }
-  if (options.metadataPath !== undefined && !isValidMetadataPath(options.metadataPath)) {
-    throw new Error(
-      "oauthResource metadataPath must be an absolute path without a host, query, or fragment.",
-    );
-  }
-
-  const list: readonly AuthFn<Request>[] = Array.isArray(auth)
-    ? (auth as readonly AuthFn<Request>[])
-    : [auth as AuthFn<Request>];
-  const composed: AuthFn<Request> = async (request) => {
-    for (const fn of list) {
-      const result = await fn(request);
-      if (result) return result;
+  if (options.metadataPath !== undefined) {
+    const p = options.metadataPath;
+    const url =
+      p.startsWith("/") && !p.startsWith("//") ? URL.parse(p, "https://eve.invalid") : null;
+    if (!url || url.origin !== "https://eve.invalid" || url.search || url.hash) {
+      throw new Error(
+        "oauthResource metadataPath must be an absolute path without a host, query, or fragment.",
+      );
     }
-    return null;
-  };
-  const declaredChallenges = collectDeclaredChallenges(list);
+  }
+  const list = toAuthList(auth);
+  const declared = collectDeclaredChallenges(list);
   const wrapped = withAuthChallenges(
-    composed,
-    declaredChallenges.length > 0 ? declaredChallenges : [{ scheme: "Bearer" }],
+    (request) => resolveAuthList(list, request),
+    declared.length > 0 ? declared : [{ scheme: "Bearer" }],
   ) as OAuthResourceAuth;
-  Object.defineProperty(wrapped, OAUTH_RESOURCE_SYMBOL, {
+  return Object.defineProperty(wrapped, OAUTH_RESOURCE_SYMBOL, {
     enumerable: false,
     value: options,
   });
-  return wrapped;
 }
 
 /** @internal */
-export function readOAuthResourceOptions(
+export const readOAuthResourceOptions = (
   auth: AuthFn<Request> | readonly AuthFn<Request>[],
-): OAuthResourceOptions | undefined {
-  if (Array.isArray(auth)) return undefined;
-  return (auth as Partial<OAuthResourceAuth>)[OAUTH_RESOURCE_SYMBOL];
-}
+): OAuthResourceOptions | undefined =>
+  Array.isArray(auth) ? undefined : (auth as Partial<OAuthResourceAuth>)[OAUTH_RESOURCE_SYMBOL];
 
-const AUTH_CHALLENGES_SYMBOL = Symbol.for("eve.channels.auth.challenges");
-
-/**
- * Attaches declared `www-authenticate` challenges to an {@link AuthFn}
- * without changing its call signature or behavior. {@link routeAuth} reads
- * the declared challenges back when every entry in the walk skips, so the
- * resulting 401 advertises the scheme(s) the configured strategies actually
- * accept (e.g. `Basic` for {@link httpBasic}) instead of a fixed default.
- *
- * Built-in strategies (`httpBasic`, `jwtHmac`, `jwtEcdsa`, `oidc`,
- * `vercelOidc`) already declare their challenge. Use this directly when
- * authoring a custom `AuthFn`:
- *
- * ```ts
- * const apiKey = withAuthChallenges(
- *   (request) => (isValidApiKey(request) ? sessionAuth : null),
- *   [{ scheme: "Bearer" }],
- * );
- * ```
- */
+/** Attaches declared `www-authenticate` challenges to an {@link AuthFn}. */
 export function withAuthChallenges<TEvent, TResult extends AuthResult = AuthResult>(
   fn: AuthFn<TEvent, TResult>,
   challenges: readonly UnauthorizedChallenge[],
 ): AuthFn<TEvent, TResult> {
   const wrapped: AuthFn<TEvent, TResult> = (event) => fn(event);
-  Object.defineProperty(wrapped, AUTH_CHALLENGES_SYMBOL, {
-    value: challenges,
-  });
-  return wrapped;
-}
-
-function getDeclaredChallenges<TEvent>(
-  fn: AuthFn<TEvent>,
-): readonly UnauthorizedChallenge[] | undefined {
-  return (fn as Partial<Record<typeof AUTH_CHALLENGES_SYMBOL, readonly UnauthorizedChallenge[]>>)[
-    AUTH_CHALLENGES_SYMBOL
-  ];
+  return Object.defineProperty(wrapped, AUTH_CHALLENGES_SYMBOL, { value: challenges });
 }
 
 function collectDeclaredChallenges(
   list: readonly AuthFn<Request>[],
 ): readonly UnauthorizedChallenge[] {
-  const seenRendered = new Set<string>();
+  const seen = new Set<string>();
   const challenges: UnauthorizedChallenge[] = [];
   for (const fn of list) {
-    for (const challenge of getDeclaredChallenges(fn) ?? []) {
+    const declared = (
+      fn as Partial<Record<typeof AUTH_CHALLENGES_SYMBOL, readonly UnauthorizedChallenge[]>>
+    )[AUTH_CHALLENGES_SYMBOL];
+    for (const challenge of declared ?? []) {
       const rendered = formatChallenge(challenge);
-      if (seenRendered.has(rendered)) continue;
-      seenRendered.add(rendered);
+      if (seen.has(rendered)) continue;
+      seen.add(rendered);
       challenges.push(challenge);
     }
   }
   return challenges;
 }
 
-/**
- * Walks an `AuthFn` (or array) in order against `request`. The first entry
- * returning a {@link SessionAuthContext} wins; entries returning `null` or
- * `undefined` are skipped. If the walk exhausts without a winner (including
- * the empty-array case), returns a 401 {@link createUnauthorizedResponse}
- * whose `www-authenticate` challenges are collected from the entries'
- * declared schemes (see {@link withAuthChallenges}), falling back to
- * `Bearer` when none declared any. An entry that throws an {@link HttpError}
- * ends the walk with that error's response; other errors propagate.
- *
- * Channel factories that share this resolution policy (e.g. `eveChannel`, or
- * a custom `defineChannel` route handler) should call `routeAuth` rather than
- * re-implement the walk.
- */
+/** Walks an `AuthFn` (or array) in order against `request`, returning the first match or a 401/HttpError response. */
 export async function routeAuth<TResult extends AuthResult = AuthResult>(
   request: Request,
   auth: AuthFn<Request, TResult> | readonly AuthFn<Request, TResult>[],
 ): Promise<TResult | Response> {
-  const list: readonly AuthFn<Request, TResult>[] = Array.isArray(auth)
-    ? (auth as readonly AuthFn<Request, TResult>[])
-    : [auth as AuthFn<Request, TResult>];
-
+  const list = toAuthList(auth);
   try {
-    for (const fn of list) {
-      const result = await fn(request);
-      if (result) return result;
-    }
+    const matched = await resolveAuthList(list, request);
+    if (matched) return matched;
   } catch (error) {
     if (HttpError.is(error)) return error.response;
     throw error;
   }
-
-  const declaredChallenges = collectDeclaredChallenges(list);
+  const declared = collectDeclaredChallenges(list);
+  const authHeader = request.headers.get("authorization");
+  const isBearerReq = authHeader !== null && /^Bearer(?:\s|$)/i.test(authHeader.trim());
   const challenges =
-    declaredChallenges.length > 0
-      ? addInvalidBearerTokenError(request, declaredChallenges)
-      : [{ scheme: "Bearer" } satisfies UnauthorizedChallenge];
-  return createUnauthorizedResponse({
-    challenges,
+    declared.length === 0
+      ? [{ scheme: "Bearer" } satisfies UnauthorizedChallenge]
+      : isBearerReq && declared.some((c) => c.scheme === "Bearer")
+        ? declared.map((c) =>
+            c.scheme !== "Bearer" || c.parameters?.error !== undefined
+              ? c
+              : { ...c, parameters: { ...c.parameters, error: "invalid_token" } },
+          )
+        : declared;
+  return createUnauthorizedResponse({ challenges });
+}
+
+/** Returns an {@link AuthFn} that fails with 401 in production until replaced with real auth. */
+export const placeholderAuth = (): AuthFn<Request> => () => {
+  if (process.env.VERCEL_ENV !== "production") return null;
+  throw new UnauthenticatedError({
+    code: "eve_production_auth_not_configured",
+    message:
+      "Production auth is not configured. Replace placeholderAuth() in agent/channels/eve.ts with your app's auth provider.",
   });
-}
+};
 
-function addInvalidBearerTokenError(
-  request: Request,
-  challenges: readonly UnauthorizedChallenge[],
-): readonly UnauthorizedChallenge[] {
-  const authorization = request.headers.get("authorization");
-  if (authorization === null || !/^Bearer(?:\s|$)/i.test(authorization.trim())) {
-    return challenges;
-  }
-  if (!challenges.some((challenge) => challenge.scheme === "Bearer")) {
-    return challenges;
-  }
-  return challenges.map((challenge) =>
-    challenge.scheme !== "Bearer" || challenge.parameters?.error !== undefined
-      ? challenge
-      : {
-          ...challenge,
-          parameters: {
-            ...challenge.parameters,
-            error: "invalid_token",
-          },
-        },
-  );
-}
-
-/**
- * Returns an {@link AuthFn} for scaffolded apps that makes unfinished
- * production auth fail as an intentional 401 rather than an internal route
- * error. Replace it before serving real users:
- *
- * ```ts
- * eveChannel({ auth: [vercelOidc(), localDev(), placeholderAuth()] });
- * ```
- *
- * Outside production it returns `null`, so the auth walk keeps the same local
- * development behavior as any other skipped entry.
- */
-export function placeholderAuth(): AuthFn<Request> {
-  return () => {
-    if (process.env.VERCEL_ENV !== "production") {
-      return null;
-    }
-
-    throw new UnauthenticatedError({
-      code: "eve_production_auth_not_configured",
-      message:
-        "Production auth is not configured. Replace placeholderAuth() in agent/channels/eve.ts with your app's auth provider.",
-    });
-  };
-}
-
-/**
- * Returns an {@link AuthFn} that accepts any request anonymously, producing
- * a synthetic principal with `principalType: "anonymous"`. Use it as the
- * final entry in an `auth` array to opt routes into unauthenticated access:
- *
- * ```ts
- * eveChannel({ auth: [none()] }); // every request accepted anonymously
- * ```
- *
- * The returned `SessionAuthContext` halts the {@link routeAuth} walk, so
- * `none()` terminates whatever array it appears in. It ignores its event
- * argument, so `TEvent` is inferred from the surrounding array (defaulting
- * to `unknown`) and composes with `AuthFn<Request>` entries without a type
- * argument.
- */
-export function none<TEvent = unknown>(): AuthFn<TEvent> {
-  return () => ANONYMOUS_SESSION_AUTH_CONTEXT;
-}
+/** Returns an {@link AuthFn} that accepts any request as an anonymous principal. */
+export const none =
+  <TEvent = unknown>(): AuthFn<TEvent> =>
+  () =>
+    ANONYMOUS_SESSION_AUTH_CONTEXT;
 
 /** @internal */
-export function declaredAuthChallenges(
+export const declaredAuthChallenges = (
   auth: AuthFn<Request> | readonly AuthFn<Request>[],
-): readonly UnauthorizedChallenge[] {
-  return collectDeclaredChallenges(
-    Array.isArray(auth) ? (auth as readonly AuthFn<Request>[]) : [auth as AuthFn<Request>],
-  );
-}
-
-const LOCAL_DEV_AUTH_SYMBOL = Symbol.for("eve.channels.auth.localDev");
-
-/**
- * Returns an {@link AuthFn} that authenticates a synthetic `local-dev`
- * principal while the process is a local development server, and returns
- * `null` everywhere else so the {@link routeAuth} walk falls through to the
- * next entry.
- *
- * A process counts as a local development server when it is `eve dev`
- * (`EVE_DEV=1`) or `vercel dev` (`VERCEL=1` with `VERCEL_ENV=development`).
- * This is a property of the deployment, never of the inbound request, so no
- * request header (for example `Host`) can flip the decision. A production
- * deployment (`eve start`, a Vercel deployment, or any container host) sets
- * neither flag, so `localDev()` authenticates nothing there. Layer a real
- * authenticator on those hosts.
- *
- * On a development server, `localDev()` also refuses requests a browser sent
- * on behalf of another site: a request addressed to a host that is neither
- * loopback nor one of this machine's addresses, or one whose `Origin` is not. Browsers set both themselves and
- * send `Origin` on every cross-origin request that can change state, so a web
- * page cannot use the developer's browser to reach the local agent, including
- * through DNS rebinding. Frontends on any loopback host and port, or on this
- * machine's own address, still authenticate.
- *
- * On `eve dev`, `localDev()` also refuses callers whose connection comes from
- * another machine, such as LAN clients of a server started with
- * `--host 0.0.0.0`. A tunnel or reverse proxy on this machine still forwards
- * its callers as `local-dev`, so expose a development server that way only
- * behind an authenticator that runs before `localDev()`.
- */
-export function localDev(): AuthFn<Request> {
-  const authenticate: AuthFn<Request> = (request) =>
-    isLocalDevelopmentServer() && !isCrossSiteBrowserRequest(request) && !isFromRemotePeer(request)
-      ? LOCAL_DEV_SESSION_AUTH_CONTEXT
-      : null;
-  Object.defineProperty(authenticate, LOCAL_DEV_AUTH_SYMBOL, { value: true });
-  return authenticate;
-}
-
-/** @internal */
-export function isLocalDevAuth(fn: AuthFn<never>): boolean {
-  return (
-    (fn as Partial<Record<typeof LOCAL_DEV_AUTH_SYMBOL, true>>)[LOCAL_DEV_AUTH_SYMBOL] === true
-  );
-}
-
-function isCrossSiteBrowserRequest(request: Request): boolean {
-  if (!isLocalMachineAddress(new URL(request.url).hostname)) return true;
-  const origin = request.headers.get("origin");
-  if (origin === null) return false;
-  const hostname = URL.parse(origin)?.hostname;
-  return hostname === undefined || !isLocalMachineAddress(hostname);
-}
-
-function isFromRemotePeer(request: Request): boolean {
-  return readTrustedDevelopmentPeer(request.headers) === "remote";
-}
+): readonly UnauthorizedChallenge[] => collectDeclaredChallenges(toAuthList(auth));
 
 const LOCAL_DEV_SESSION_AUTH_CONTEXT: SessionAuthContext = {
   attributes: {},
@@ -813,295 +724,173 @@ const LOCAL_DEV_SESSION_AUTH_CONTEXT: SessionAuthContext = {
   principalType: "local-dev",
 };
 
-const VERCEL_OIDC_AUDIENCE_PREFIX = "https://vercel.com/";
-
-/**
- * Options for verifying a Vercel OIDC token with {@link verifyVercelOidc}.
- */
-export interface VerifyVercelOidcOptions {
-  /**
-   * Explicit current-project binding for the verified token. When omitted,
-   * the verifier reads `VERCEL_PROJECT_ID` and `VERCEL_TARGET_ENV` /
-   * `VERCEL_ENV` from the runtime environment.
-   */
-  readonly currentVercelProject?: {
-    readonly environment?: string;
-    readonly projectId: string;
+/** Returns an {@link AuthFn} that authenticates a `local-dev` principal on local development servers. */
+export function localDev(): AuthFn<Request> {
+  const authenticate: AuthFn<Request> = (request) => {
+    const origin = request.headers.get("origin");
+    const originHost = origin === null ? null : URL.parse(origin)?.hostname;
+    const ok =
+      isLocalDevelopmentServer() &&
+      readTrustedDevelopmentPeer(request.headers) !== "remote" &&
+      isLocalMachineAddress(new URL(request.url).hostname) &&
+      (originHost === null || (originHost !== undefined && isLocalMachineAddress(originHost)));
+    return ok ? LOCAL_DEV_SESSION_AUTH_CONTEXT : null;
   };
-  /**
-   * Optional `sub` patterns granting callers access on top of the always-on
-   * current-project bypass. Patterns use AWS IAM-style `*` wildcards and may
-   * target tokens minted by other Vercel projects (e.g.
-   * `"owner:acme:project:partner-agent:environment:*"`). The current project
-   * is always accepted regardless of this list.
-   */
+  Object.defineProperty(authenticate, LOCAL_DEV_AUTH_SYMBOL, { value: true });
+  return authenticate;
+}
+
+/** @internal */
+export const isLocalDevAuth = (fn: AuthFn<never>): boolean =>
+  (fn as Partial<Record<typeof LOCAL_DEV_AUTH_SYMBOL, true>>)[LOCAL_DEV_AUTH_SYMBOL] === true;
+
+/** Options for verifying a Vercel OIDC token with {@link verifyVercelOidc}. */
+export interface VerifyVercelOidcOptions {
+  /** Explicit current-project binding; defaults to `VERCEL_PROJECT_ID` and `VERCEL_TARGET_ENV`/`VERCEL_ENV`. */
+  readonly currentVercelProject?: { readonly environment?: string; readonly projectId: string };
+  /** Optional `sub` wildcard patterns granting access to tokens from other Vercel projects. */
   readonly subjects?: readonly string[];
 }
 
-/**
- * Verifies a bearer JWT minted by Vercel OIDC.
- *
- * Acceptance rule:
- *
- * - Current-project tokens that reach the service/runtime path are accepted
- *   regardless of `subjects`, so the deployment's own runtime callers
- *   (subagent, internal fetches) authenticate without being enumerated.
- * - Tokens with an `external_sub` claim authenticate as
- *   `principalType: "user"` when they match the configured current project
- *   and environment. `external_sub`
- *   becomes the eve subject, `external_iss` or `connector_id` the eve issuer
- *   when present, and string-valued OIDC profile claims (`name`, `picture`,
- *   `email`) are exposed as auth attributes.
- * - Development tokens with a `user_id` claim authenticate as
- *   `principalType: "user"` only when both the token and configured current
- *   project environment are `development`. Other same-project target
- *   environments may use one as a `"service"` principal.
- * - Tokens from other Vercel projects are accepted **only** when their `sub`
- *   matches one of {@link VerifyVercelOidcOptions.subjects}.
- *
- * Tokens without a `user_id` claim are accepted for the current project in
- * production, preview, and development. They are tagged `"runtime"` when the
- * token's `environment` matches the current deployment, otherwise `"service"`.
- */
+/** Verifies a bearer JWT minted by Vercel OIDC. */
 export async function verifyVercelOidc(
   token: string | null,
   opts: VerifyVercelOidcOptions = {},
 ): Promise<VerifyResult> {
-  if (token === null || token.length === 0) {
+  const reject = (message: string, data?: Record<string, unknown>): VerifyResult => {
+    vercelOidcLog.debug(message, data);
     return { ok: false };
+  };
+  if (!token) return { ok: false };
+  let issuer: string;
+  let audiences: readonly string[];
+  try {
+    const payload = decodeJwt(token);
+    if (typeof payload.iss !== "string" || !payload.iss) {
+      return reject("Rejected token that failed to decode as a JWT.");
+    }
+    issuer = payload.iss;
+    audiences =
+      typeof payload.aud === "string"
+        ? [payload.aud]
+        : Array.isArray(payload.aud)
+          ? payload.aud.filter((v): v is string => typeof v === "string")
+          : [];
+  } catch {
+    return reject("Rejected token that failed to decode as a JWT.");
   }
-
-  const claims = decodeUnverifiedJwtClaims(token);
-  if (claims === null) {
-    vercelOidcLog.debug("Rejected token that failed to decode as a JWT.");
-    return { ok: false };
+  if (!isVercelOidcIssuer(issuer)) {
+    return reject("Rejected token whose issuer is not a Vercel OIDC issuer.", { issuer });
   }
-
-  if (!isVercelOidcIssuer(claims.issuer)) {
-    vercelOidcLog.debug("Rejected token whose issuer is not a Vercel OIDC issuer.", {
-      issuer: claims.issuer,
-    });
-    return { ok: false };
+  if (audiences.length === 0) return reject("Rejected token with no audience claim.", { issuer });
+  if (!audiences.some((a) => a.startsWith("https://vercel.com/"))) {
+    return reject("Rejected token whose audience is not a Vercel audience.", { audiences, issuer });
   }
-
-  if (claims.audiences.length === 0) {
-    vercelOidcLog.debug("Rejected token with no audience claim.", { issuer: claims.issuer });
-    return { ok: false };
-  }
-
-  if (!claims.audiences.some((audience) => audience.startsWith(VERCEL_OIDC_AUDIENCE_PREFIX))) {
-    vercelOidcLog.debug("Rejected token whose audience is not a Vercel audience.", {
-      audiences: claims.audiences,
-      issuer: claims.issuer,
-    });
-    return { ok: false };
-  }
-
-  const currentVercelProject = resolveCurrentVercelProject(opts);
-  const result = await runOidcVerification(token, {
+  const projectId = process.env.VERCEL_PROJECT_ID?.trim();
+  const env = process.env.VERCEL_TARGET_ENV?.trim() || process.env.VERCEL_ENV?.trim();
+  const currentVercelProject =
+    opts.currentVercelProject ??
+    (projectId ? (env ? { environment: env, projectId } : { projectId }) : undefined);
+  const result = await authenticateOidc(token, {
     acceptCurrentVercelProject: true,
-    audiences: claims.audiences,
+    audiences,
     currentVercelProject,
-    issuer: claims.issuer,
+    discoveryUrl: `${issuer.replace(/\/$/, "")}/.well-known/openid-configuration`,
+    issuer,
     subjects: opts.subjects ?? [],
   });
-
   if (result.kind === "authenticated") {
     vercelOidcLog.debug("Accepted Vercel OIDC token.", {
-      issuer: claims.issuer,
-      principalType: result.principal.principalType,
-      subject: result.principal.subject,
+      issuer,
+      principalType: result.sessionAuth.principalType,
+      subject: result.sessionAuth.subject,
     });
-    return { ok: true, sessionAuth: createRuntimeSessionAuthContext(result.principal) };
+    return { ok: true, sessionAuth: result.sessionAuth };
   }
-
-  vercelOidcLog.debug("Rejected Vercel OIDC token after verification.", {
-    audiences: claims.audiences,
-    issuer: claims.issuer,
+  return reject("Rejected Vercel OIDC token after verification.", {
+    audiences,
+    issuer,
     reason: result.kind,
     subjectsConfigured: (opts.subjects ?? []).length > 0,
     detail: result.kind === "misconfigured" ? result.message : undefined,
   });
-  return { ok: false };
 }
 
-function resolveCurrentVercelProject(
-  opts: VerifyVercelOidcOptions,
-): NonNullable<ResolvedOidcAuthStrategy["currentVercelProject"]> | undefined {
-  if (opts.currentVercelProject !== undefined) return opts.currentVercelProject;
-
-  const projectId = process.env.VERCEL_PROJECT_ID?.trim();
-  if (projectId === undefined || projectId.length === 0) return undefined;
-
-  const environment = process.env.VERCEL_TARGET_ENV?.trim() || process.env.VERCEL_ENV?.trim();
-  return environment === undefined || environment.length === 0
-    ? { projectId }
-    : { environment, projectId };
-}
-
-/**
- * Allowed values for {@link VercelSubjectInput.environment}. Use `"*"`
- * to match any of `production`, `preview`, and `development` for the
- * named project.
- */
+/** Allowed values for {@link VercelSubjectInput.environment}. */
 export type VercelSubjectEnvironment = "production" | "preview" | "development" | "*";
 
-/**
- * Strict input shape accepted by {@link vercelSubject}.
- *
- * The `sub` claim carries human-readable slugs/names, not IDs. Stable
- * project and team IDs (`prj_...`, `team_...`) live on the separate
- * `project_id` / `owner_id` claims, which `verifyVercelOidc` matches
- * against `VERCEL_PROJECT_ID` for the current-project bind. This helper
- * composes a `sub` matcher, so its inputs are slugs.
- */
+/** Input shape accepted by {@link vercelSubject}. */
 export interface VercelSubjectInput {
-  /**
-   * Vercel team slug (a.k.a. "owner"; e.g. `"acme"`) as embedded in the
-   * `sub` claim, **not** the stable team ID `team_...` (`VERCEL_TEAM_ID`).
-   *
-   * Must not contain `*` or `:` so authors cannot widen the matcher to
-   * "any team with a project of this name". Hand-write the subject string
-   * when cross-team federation is intentional.
-   */
+  /** Vercel team slug embedded in `sub` (not `VERCEL_TEAM_ID`). */
   readonly teamSlug: string;
-  /**
-   * Vercel project name (e.g. `"acme_website"`) as embedded in the `sub`
-   * claim, **not** the stable project ID `prj_...` (`VERCEL_PROJECT_ID`).
-   * Same constraints as {@link teamSlug}.
-   */
+  /** Vercel project name embedded in `sub` (not `VERCEL_PROJECT_ID`). */
   readonly projectName: string;
-  /**
-   * Vercel deployment environment, or `"*"` to match any environment for
-   * the named project. Defaults to `"production"` so an unspecified
-   * environment cannot silently accept preview/development tokens.
-   */
+  /** Vercel deployment environment, or `"*"`. Defaults to `"production"`. */
   readonly environment?: VercelSubjectEnvironment;
 }
 
-/**
- * Builds a Vercel OIDC `sub` matcher pattern from a typed input.
- *
- * Vercel-issued tokens carry a `sub` of the form
- * `owner:[TEAM_SLUG]:project:[PROJECT_NAME]:environment:[ENVIRONMENT]`.
- * Hand-writing it invites two foot-guns: a misspelled slug (silently
- * rejecting all callers) and over-broad wildcards (silently accepting
- * unrelated callers). This helper rejects malformed inputs at construction
- * time and forces an explicit `environment`.
- *
- * Use it inside {@link VerifyVercelOidcOptions.subjects} to layer
- * additional Vercel-project callers on top of the current-project bypass:
- *
- * ```ts
- * vercelOidc({
- *   subjects: [vercelSubject({ teamSlug: "partner", projectName: "data" })],
- * });
- * ```
- *
- * The `sub` claim flips when a team or project name changes, so any policy
- * built on this helper must update with it; the stable team/project IDs are
- * not exposed in `sub`. See Vercel's OIDC reference for the token anatomy.
- */
+/** Builds a Vercel OIDC `sub` matcher pattern from a typed input. */
 export function vercelSubject(input: VercelSubjectInput): string {
-  assertVercelSubjectSegment("teamSlug", input.teamSlug);
-  assertVercelSubjectSegment("projectName", input.projectName);
-  const environment = input.environment ?? "production";
-  if (
-    environment !== "production" &&
-    environment !== "preview" &&
-    environment !== "development" &&
-    environment !== "*"
-  ) {
+  for (const [field, value] of [
+    ["teamSlug", input.teamSlug],
+    ["projectName", input.projectName],
+  ] as const) {
+    if (!value) throw new Error(`vercelSubject: ${field} must be a non-empty string.`);
+    if (value.includes("*") || value.includes(":")) {
+      throw new Error(
+        `vercelSubject: ${field} ${JSON.stringify(value)} may not contain ${value.includes(":") ? "':'" : "'*'"}. Hand-write the subject string when wildcards are intentional.`,
+      );
+    }
+  }
+  const env = input.environment ?? "production";
+  if (env !== "production" && env !== "preview" && env !== "development" && env !== "*") {
     throw new Error(
-      `vercelSubject: invalid environment ${JSON.stringify(environment)}; expected "production", "preview", "development", or "*".`,
+      `vercelSubject: invalid environment ${JSON.stringify(env)}; expected "production", "preview", "development", or "*".`,
     );
   }
-  return `owner:${input.teamSlug}:project:${input.projectName}:environment:${environment}`;
-}
-
-function assertVercelSubjectSegment(field: "teamSlug" | "projectName", value: string): void {
-  if (value.length === 0) {
-    throw new Error(`vercelSubject: ${field} must be a non-empty string.`);
-  }
-  if (value.includes("*") || value.includes(":")) {
-    throw new Error(
-      `vercelSubject: ${field} ${JSON.stringify(value)} may not contain ${value.includes(":") ? "':'" : "'*'"}. Hand-write the subject string when wildcards are intentional.`,
-    );
-  }
+  return `owner:${input.teamSlug}:project:${input.projectName}:environment:${env}`;
 }
 
 /** Verification options for the Vercel OIDC route authenticator. */
 export type VercelOidcOptions = VerifyVercelOidcOptions;
 
-/**
- * Returns an HTTP route auth callback backed by Vercel OIDC. See
- * {@link verifyVercelOidc} for the always-on current-project bypass and how
- * `subjects` extends acceptance to other Vercel projects. Declares a
- * `Bearer` {@link withAuthChallenges} challenge for {@link routeAuth}'s 401.
- */
+/** Returns an HTTP route auth callback backed by Vercel OIDC. */
 export function vercelOidc(opts: VercelOidcOptions = {}): AuthFn<Request> {
   if (opts.subjects?.some((entry: unknown) => typeof entry !== "string")) {
     throw new TypeError(
       'vercelOidc: every subjects entry must be a string. For entries such as { subject, allowToolStubs: true }, use eveVercelOidc from "eve/channels/eve".',
     );
   }
-  return withAuthChallenges(
-    async (request) => {
-      const token = extractBearerToken(request.headers.get("authorization"));
-      const currentVercelProject =
-        opts.currentVercelProject ??
-        (token !== null && isLocalDevelopmentVercelOidc()
-          ? await resolveVercelOidcCurrentProject(request)
-          : undefined);
-      const result = await verifyVercelOidc(
-        token,
-        currentVercelProject === undefined ? opts : { ...opts, currentVercelProject },
-      );
-      if (!result.ok) return null;
-      return result.sessionAuth;
-    },
-    [{ scheme: "Bearer" }],
-  );
+  return bearerAuth(async (token, request) => {
+    const env = process.env.VERCEL_ENV;
+    const isLocalDevOidc =
+      env === "development" || (env !== "preview" && env !== "production" && isEveDevEnvironment());
+    const currentVercelProject =
+      opts.currentVercelProject ??
+      (token !== null && isLocalDevOidc
+        ? await resolveVercelOidcCurrentProject(request)
+        : undefined);
+    return await verifyVercelOidc(
+      token,
+      currentVercelProject === undefined ? opts : { ...opts, currentVercelProject },
+    );
+  });
 }
 
-function isLocalDevelopmentVercelOidc(): boolean {
-  if (process.env.VERCEL_ENV === "development") return true;
-  if (process.env.VERCEL_ENV === "preview" || process.env.VERCEL_ENV === "production") {
-    return false;
-  }
-  return isEveDevEnvironment();
-}
-
-/**
- * Options accepted by {@link httpBasic}.
- */
+/** Options accepted by {@link httpBasic}. */
 export interface HttpBasicAuthOptions {
-  /**
-   * Optional `realm` parameter advertised on the `WWW-Authenticate: Basic`
-   * challenge (e.g. browsers show it in the native login prompt). Defaults
-   * to `"eve"`.
-   */
+  /** Optional `realm` parameter advertised on `WWW-Authenticate: Basic`. Defaults to `"eve"`. */
   readonly realm?: string;
 }
 
-/**
- * Returns an {@link AuthFn} that verifies HTTP Basic credentials via
- * {@link verifyHttpBasic}. Declares a `Basic` {@link withAuthChallenges}
- * challenge so a {@link routeAuth} 401 advertises `WWW-Authenticate: Basic`
- * (with `realm` first, when given, then `charset="UTF-8"`) instead of the
- * `Bearer` fallback.
- */
-export function httpBasic(
+/** Returns an {@link AuthFn} that verifies HTTP Basic credentials. */
+export const httpBasic = (
   credentials: HttpBasicCredentials,
   options?: HttpBasicAuthOptions,
-): AuthFn<Request> {
-  const parameters: Record<string, string> = {
-    realm: options?.realm ?? "eve",
-    charset: "UTF-8",
-  };
+): AuthFn<Request> => {
   let reportedMisconfiguration = false;
   return withAuthChallenges(
-    (request) => {
+    (req) => {
       if (!isHttpBasicStrategyConfigured(credentials)) {
         if (!reportedMisconfiguration) {
           reportedMisconfiguration = true;
@@ -1111,88 +900,32 @@ export function httpBasic(
         }
         return null;
       }
-      const result = verifyHttpBasic(request.headers.get("authorization"), credentials);
-      return result.ok ? result.sessionAuth : null;
+      const r = verifyHttpBasic(req.headers.get("authorization"), credentials);
+      return r.ok ? r.sessionAuth : null;
     },
-    [
-      {
-        parameters,
-        scheme: "Basic",
-      },
-    ],
+    [{ parameters: { realm: options?.realm ?? "eve", charset: "UTF-8" }, scheme: "Basic" }],
   );
-}
+};
 
-/**
- * Returns an {@link AuthFn} that verifies an HMAC-signed bearer JWT via
- * {@link verifyJwtHmac}. Declares a `Bearer` {@link withAuthChallenges}
- * challenge for {@link routeAuth}'s 401.
- */
-export function jwtHmac(config: VerifyJwtHmacConfig): AuthFn<Request> {
-  return withAuthChallenges(
-    async (request) => {
-      const token = extractBearerToken(request.headers.get("authorization"));
-      const result = await verifyJwtHmac(token, config);
-      return result.ok ? result.sessionAuth : null;
+const bearerAuth = (
+  verify: (token: string | null, request: Request) => Promise<VerifyResult>,
+): AuthFn<Request> =>
+  withAuthChallenges(
+    async (req) => {
+      const r = await verify(extractBearerToken(req.headers.get("authorization")), req);
+      return r.ok ? r.sessionAuth : null;
     },
     [{ scheme: "Bearer" }],
   );
-}
 
-/**
- * Returns an {@link AuthFn} that verifies an ECDSA-signed bearer JWT via
- * {@link verifyJwtEcdsa}. Declares a `Bearer` {@link withAuthChallenges}
- * challenge for {@link routeAuth}'s 401.
- */
-export function jwtEcdsa(config: VerifyJwtEcdsaConfig): AuthFn<Request> {
-  return withAuthChallenges(
-    async (request) => {
-      const token = extractBearerToken(request.headers.get("authorization"));
-      const result = await verifyJwtEcdsa(token, config);
-      return result.ok ? result.sessionAuth : null;
-    },
-    [{ scheme: "Bearer" }],
-  );
-}
+/** Returns an {@link AuthFn} that verifies an HMAC-signed bearer JWT. */
+export const jwtHmac = (config: VerifyJwtHmacConfig): AuthFn<Request> =>
+  bearerAuth((token) => verifyJwtHmac(token, config));
 
-/**
- * Returns an {@link AuthFn} that verifies an OIDC bearer token on the inbound
- * request via {@link verifyOidc}. Use {@link vercelOidc} instead for
- * Vercel-issued tokens: it preconfigures the issuer, audience, and runtime
- * principal flag. Declares a `Bearer` {@link withAuthChallenges} challenge
- * for {@link routeAuth}'s 401.
- */
-export function oidc(config: VerifyOidcConfig): AuthFn<Request> {
-  return withAuthChallenges(
-    async (request) => {
-      const token = extractBearerToken(request.headers.get("authorization"));
-      const result = await verifyOidc(token, config);
-      return result.ok ? result.sessionAuth : null;
-    },
-    [{ scheme: "Bearer" }],
-  );
-}
+/** Returns an {@link AuthFn} that verifies an ECDSA-signed bearer JWT. */
+export const jwtEcdsa = (config: VerifyJwtEcdsaConfig): AuthFn<Request> =>
+  bearerAuth((token) => verifyJwtEcdsa(token, config));
 
-function decodeUnverifiedJwtClaims(
-  token: string,
-): { readonly issuer: string; readonly audiences: readonly string[] } | null {
-  let payload: ReturnType<typeof decodeJwt>;
-  try {
-    payload = decodeJwt(token);
-  } catch {
-    return null;
-  }
-
-  if (typeof payload.iss !== "string" || payload.iss.length === 0) {
-    return null;
-  }
-
-  const audiences =
-    typeof payload.aud === "string"
-      ? [payload.aud]
-      : Array.isArray(payload.aud)
-        ? payload.aud.filter((value): value is string => typeof value === "string")
-        : [];
-
-  return { audiences, issuer: payload.iss };
-}
+/** Returns an {@link AuthFn} that verifies an OIDC bearer token. */
+export const oidc = (config: VerifyOidcConfig): AuthFn<Request> =>
+  bearerAuth((token) => verifyOidc(token, config));

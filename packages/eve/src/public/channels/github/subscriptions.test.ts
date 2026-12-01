@@ -14,12 +14,10 @@ import { githubChannel } from "#public/channels/github/githubChannel.js";
 import {
   describeGitHubEvent,
   emitGitHubWebhook,
-  githubEventDefinitions,
-} from "#public/channels/github/subscriptions.js";
-import {
   GITHUB_WEBHOOK_SCOPES,
+  githubEventDefinitions,
   type GitHubWebhookEventName,
-} from "#public/channels/github/webhook-scopes.js";
+} from "#public/channels/github/subscriptions.js";
 import { signGitHubWebhookBody } from "#public/channels/github/verify.js";
 import type {
   ChannelEvent,

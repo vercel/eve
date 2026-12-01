@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { Message, parseMarkdown } from "#compiled/chat/index.js";
-import { messageContentOf } from "#public/channels/chat-sdk/message-content.js";
+import { messageContentOf } from "#public/channels/chat-sdk/index.js";
 
 describe("messageContentOf", () => {
   it("notes an attachment without a download in place, keeping the other parts", () => {

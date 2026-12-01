@@ -186,107 +186,63 @@ export function composeSlackRenderers(
   defaults: SlackRenderChain,
 ): SlackRenderChain {
   for (const renderer of renderers) defineSlackRenderer(renderer);
-  return {
-    events: composeEvents(renderers, defaults.events),
-    received: (message, channel) => composeReceived(renderers, defaults, message, channel, 0),
-    taskCard: (view) => composeTaskCard(renderers, defaults, view, 0),
-  };
-}
-
-function composeEvents(
-  renderers: readonly SlackRenderer[],
-  defaults: SlackChannelInternalEvents,
-): SlackChannelInternalEvents {
   const events: Record<string, AnyHandler> = {};
   for (const type of SLACK_RENDERED_EVENTS) {
-    const fallback = defaults[type] as AnyHandler | undefined;
-    const handlers = renderers.flatMap((renderer) => {
-      const handler = renderer.events?.[type] as AnyHandler | undefined;
-      return handler === undefined ? [] : [handler];
-    });
-    if (handlers.length === 0 && fallback === undefined) continue;
-    events[type] = (event, ctx) =>
-      runChain(
-        handlers,
-        event,
-        (handler, value, next) =>
-          handler(
-            value,
-            userContext(type, ctx as ChannelEventContext<SlackEventContext>, value),
-            next,
-          ),
-        (value) => fallback?.(value, ctx),
-      );
+    const fallback = defaults.events[type] as AnyHandler | undefined;
+    const handlers = renderers.flatMap((r) =>
+      r.events?.[type] ? [r.events[type] as AnyHandler] : [],
+    );
+    if (!handlers.length && !fallback) continue;
+    events[type] = async (event, ctx) => {
+      const run = async (i: number, val: unknown): Promise<void> => {
+        if (i === handlers.length) {
+          await fallback?.(val, ctx);
+          return;
+        }
+        let ran: Promise<void> | undefined;
+        const c = ctx as ChannelEventContext<SlackEventContext>;
+        const userCtx =
+          type === "interaction.opened" &&
+          (val as Partial<ChannelEventOf<"interaction.opened">> | undefined)?.data?.request
+            ?.kind === "sign-in"
+            ? {
+                ...c,
+                channel: {
+                  postDirectMessage: (u, m) => c.channel.thread.postDirectMessage(u, m),
+                  postEphemeral: (u, m) => c.channel.thread.postEphemeral(u, m),
+                  state: c.channel.state,
+                } satisfies SlackAuthorizationEventContext,
+              }
+            : c;
+        await handlers[i]!(
+          val,
+          userCtx,
+          (changed?: unknown) => (ran ??= run(i + 1, changed === undefined ? val : changed)),
+        );
+      };
+      await run(0, event);
+    };
   }
-  return events as SlackChannelInternalEvents;
-}
-
-async function runChain(
-  handlers: readonly AnyHandler[],
-  event: unknown,
-  invoke: (
-    handler: AnyHandler,
-    value: unknown,
-    next: (value?: unknown) => Promise<void>,
-  ) => unknown,
-  last: (value: unknown) => unknown,
-): Promise<void> {
-  const run = async (index: number, value: unknown): Promise<void> => {
-    if (index === handlers.length) {
-      await last(value);
-      return;
-    }
-    let ran: Promise<void> | undefined;
-    const next = (changed?: unknown): Promise<void> =>
-      (ran ??= run(index + 1, changed === undefined ? value : changed));
-    await invoke(handlers[index]!, value, next);
+  const receivedHooks = renderers.flatMap((r) => (r.received ? [r.received] : []));
+  const taskHooks = renderers.flatMap((r) => (r.taskCard ? [r.taskCard] : []));
+  return {
+    events: events as SlackChannelInternalEvents,
+    received: (message, channel) => {
+      const run = async (i: number): Promise<void> => {
+        if (i === receivedHooks.length) return defaults.received(message, channel);
+        let ran: Promise<void> | undefined;
+        await receivedHooks[i]!(message, channel, () => (ran ??= run(i + 1)));
+      };
+      return run(0);
+    },
+    taskCard: (view) => {
+      const run = (i: number, cur: TaskCard): SlackCardMessage | null =>
+        i === taskHooks.length
+          ? defaults.taskCard(cur)
+          : taskHooks[i]!(cur, (next) => run(i + 1, next));
+      return run(0, view);
+    },
   };
-  await run(0, event);
-}
-
-function userContext(
-  type: SlackRenderedEvent,
-  ctx: ChannelEventContext<SlackEventContext>,
-  event: unknown,
-): ChannelEventContext<SlackEventContext | SlackAuthorizationEventContext> {
-  if (type !== "interaction.opened" || !isSignIn(event)) return ctx;
-  const { channel } = ctx;
-  const restricted: SlackAuthorizationEventContext = {
-    postDirectMessage: (userId, message) => channel.thread.postDirectMessage(userId, message),
-    postEphemeral: (userId, message) => channel.thread.postEphemeral(userId, message),
-    state: channel.state,
-  };
-  return { ...ctx, channel: restricted };
-}
-
-function isSignIn(event: unknown): boolean {
-  return (
-    (event as Partial<ChannelEventOf<"interaction.opened">> | undefined)?.data?.request?.kind ===
-    "sign-in"
-  );
-}
-
-async function composeReceived(
-  renderers: readonly SlackRenderer[],
-  defaults: SlackRenderChain,
-  message: SlackMessage,
-  channel: SlackContext,
-  index: number,
-): Promise<void> {
-  if (index === renderers.length) {
-    await defaults.received(message, channel);
-    return;
-  }
-  const received = renderers[index]!.received;
-  if (received === undefined) {
-    await composeReceived(renderers, defaults, message, channel, index + 1);
-    return;
-  }
-  let ran: Promise<void> | undefined;
-  await received(message, channel, () => {
-    ran ??= composeReceived(renderers, defaults, message, channel, index + 1);
-    return ran;
-  });
 }
 
 export type SlackInteractionCardChain = (
@@ -297,22 +253,10 @@ export type SlackInteractionCardChain = (
 export function composeInteractionCards(
   renderers: readonly SlackRenderer[],
 ): SlackInteractionCardChain {
-  const hooks = renderers.flatMap((renderer) => renderer.interactionCard ?? []);
+  const hooks = renderers.flatMap((r) => r.interactionCard ?? []);
   return (card, last) => {
-    const run = (index: number, value: SlackInteractionCard): SlackInteractionCardParts =>
-      index === hooks.length ? last(value) : hooks[index]!(value, (next) => run(index + 1, next));
+    const run = (i: number, v: SlackInteractionCard): SlackInteractionCardParts =>
+      i === hooks.length ? last(v) : hooks[i]!(v, (next) => run(i + 1, next));
     return run(0, card);
   };
-}
-
-function composeTaskCard(
-  renderers: readonly SlackRenderer[],
-  defaults: SlackRenderChain,
-  view: TaskCard,
-  index: number,
-): SlackCardMessage | null {
-  if (index === renderers.length) return defaults.taskCard(view);
-  const taskCard = renderers[index]!.taskCard;
-  if (taskCard === undefined) return composeTaskCard(renderers, defaults, view, index + 1);
-  return taskCard(view, (next) => composeTaskCard(renderers, defaults, next, index + 1));
 }

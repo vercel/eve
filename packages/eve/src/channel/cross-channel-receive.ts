@@ -1,8 +1,8 @@
 import type { MessageContent } from "#shared/message-content.js";
-
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import {
+  channelRouteSignature,
   isCompiledChannel,
   type ChannelReference,
   type CompiledChannel,
@@ -10,17 +10,13 @@ import {
 import type { ChannelDeliverySource } from "#channel/delivery-metadata.js";
 import type { InferReceiveTarget } from "#channel/receive-target.js";
 import { toSessionSendOptions, type SessionSendOptions } from "#channel/session.js";
-import type { GenericReceiveInput } from "#shared/channel-definition.js";
 import type { Delivery } from "#shared/delivery.js";
-import type { Runtime, TurnPolicy } from "#channel/types.js";
+import type { Runtime } from "#channel/types.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 
 /** Message delivery bound to one channel-specific proactive target. */
 export interface CrossChannelTargetHandle {
-  /**
-   * Starts a session at the target, or continues the one that owns it. The
-   * channel's `receive()` hook gets `options` with the message and target.
-   */
+  /** Starts a session at the target, or continues the one that owns it. */
   send(message: MessageContent, options: SessionSendOptions): Promise<Delivery>;
 }
 
@@ -43,16 +39,16 @@ type CrossChannelDeliverySource = Omit<ChannelDeliverySource, "channelKind" | "c
 export function toCrossChannelTargets(
   channels: readonly ResolvedChannelDefinition[],
 ): readonly CrossChannelTarget[] {
-  return channels.flatMap((channel) =>
-    channel.definition === undefined
+  return channels.flatMap((c) =>
+    c.definition === undefined
       ? []
       : [
           {
-            name: channel.name,
-            definition: channel.definition,
-            receive: channel.receive,
-            adapter: channel.adapter,
-            turnPolicy: channel.turnPolicy,
+            name: c.name,
+            definition: c.definition,
+            receive: c.receive,
+            adapter: c.adapter,
+            turnPolicy: c.turnPolicy,
           },
         ],
   );
@@ -64,117 +60,57 @@ export function createCrossChannelToFn(
   source: CrossChannelDeliverySource = {},
 ): CrossChannelToFn {
   return (channel, target) => {
-    const targetChannel = resolveTargetByReference(channel, channels);
+    const targetChannel = resolveTarget(channel, channels);
     return {
       async send(message, sendOptions) {
-        return await invokeChannelReceive({
+        const { name, receive, adapter, turnPolicy } = targetChannel;
+        if (!receive) {
+          throw new Error(
+            `ctx.to(): channel "${name}" does not implement receive(). Declare a receive hook on the channel to accept cross-channel sessions.`,
+          );
+        }
+        if (!adapter) {
+          throw new Error(`ctx.to(): channel "${name}" has no adapter — cannot build ctx.from().`);
+        }
+        const ops = createChannelOperations({
+          adapter,
+          channelName: name,
+          metadata: { ...source, channelKind: `channel:${name}`, channelName: name },
           runtime,
-          source,
-          target: targetChannel,
-          input: {
+          turnPolicy: sendOptions.turnPolicy ?? turnPolicy,
+        });
+        return await receive(
+          {
             ...toSessionSendOptions(sendOptions),
             message,
             target: target as Readonly<Record<string, unknown>>,
           },
-          turnPolicy: sendOptions.turnPolicy,
-        });
+          ops,
+        );
       },
     };
   };
 }
 
-interface InvokeChannelReceiveInput {
-  readonly runtime: Runtime;
-  readonly source: CrossChannelDeliverySource;
-  readonly target: Pick<CrossChannelTarget, "name" | "receive" | "adapter" | "turnPolicy">;
-  readonly input: GenericReceiveInput;
-  readonly turnPolicy?: TurnPolicy;
-}
-
-async function invokeChannelReceive(args: InvokeChannelReceiveInput): Promise<Delivery> {
-  const { name } = args.target;
-  if (!args.target.receive) {
-    throw new Error(
-      `ctx.to(): channel "${name}" does not implement receive(). ` +
-        `Declare a receive hook on the channel to accept cross-channel sessions.`,
-    );
-  }
-  if (!args.target.adapter) {
-    throw new Error(`ctx.to(): channel "${name}" has no adapter — cannot build ctx.from().`);
-  }
-  const channelOperations = createChannelOperations({
-    adapter: args.target.adapter,
-    channelName: name,
-    metadata: { ...args.source, channelKind: `channel:${name}`, channelName: name },
-    runtime: args.runtime,
-    turnPolicy: args.turnPolicy ?? args.target.turnPolicy,
-  });
-  return await args.target.receive(args.input, channelOperations);
-}
-
-function resolveTargetByReference(
-  ref: unknown,
-  channels: readonly CrossChannelTarget[],
-): CrossChannelTarget {
-  for (const channel of channels) {
-    if (channel.definition === ref) {
-      return channel;
+function resolveTarget(ref: unknown, channels: readonly CrossChannelTarget[]): CrossChannelTarget {
+  const exact = channels.find((c) => c.definition === ref);
+  if (exact !== undefined) return exact;
+  if (isCompiledChannel(ref)) {
+    const sig = channelRouteSignature(ref);
+    if (sig !== undefined) {
+      const matches = new Map<string, CrossChannelTarget>();
+      for (const c of channels) {
+        if (channelRouteSignature(c.definition) === sig) matches.set(c.name, c);
+      }
+      if (matches.size === 1) return [...matches.values()][0]!;
+      if (matches.size > 1) {
+        throw new Error(
+          "ctx.to(): the channel passed as the first argument matches multiple registered channels by route shape. Import a channel with a unique route set from agent/channels/<name>.ts before passing it to ctx.to().",
+        );
+      }
     }
-  }
-  const structurallyMatchedTarget = resolveTargetByRouteFingerprint(ref, channels);
-  if (structurallyMatchedTarget !== null) {
-    return structurallyMatchedTarget;
   }
   throw new Error(
-    "ctx.to(): the channel passed as the first argument is not registered " +
-      "in this agent's channels/. Import the channel module's default export from " +
-      "agent/channels/<name>.ts and pass that value.",
+    "ctx.to(): the channel passed as the first argument is not registered in this agent's channels/. Import the channel module's default export from agent/channels/<name>.ts and pass that value.",
   );
-}
-
-function resolveTargetByRouteFingerprint(
-  ref: unknown,
-  channels: readonly CrossChannelTarget[],
-): CrossChannelTarget | null {
-  if (!isCompiledChannel(ref)) {
-    return null;
-  }
-
-  const refFingerprint = createRouteFingerprint(ref);
-  if (refFingerprint === null) {
-    return null;
-  }
-
-  const matches = new Map<string, CrossChannelTarget>();
-
-  for (const channel of channels) {
-    if (createRouteFingerprint(channel.definition) !== refFingerprint) {
-      continue;
-    }
-    matches.set(channel.name, channel);
-  }
-
-  if (matches.size === 1) {
-    return [...matches.values()][0]!;
-  }
-  if (matches.size > 1) {
-    throw new Error(
-      "ctx.to(): the channel passed as the first argument matches multiple " +
-        "registered channels by route shape. Import a channel with a unique route set " +
-        "from agent/channels/<name>.ts before passing it to ctx.to().",
-    );
-  }
-
-  return null;
-}
-
-function createRouteFingerprint(channel: CompiledChannel): string | null {
-  if (channel.routes.length === 0) {
-    return null;
-  }
-
-  const routes = channel.routes
-    .map((route) => `${route.method.toUpperCase()} ${route.path}`)
-    .sort();
-  return routes.join("\n");
 }

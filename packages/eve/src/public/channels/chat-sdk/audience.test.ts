@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { chatSdkInstrumentation } from "#public/channels/chat-sdk/audience.js";
-import type { ChatSdkChannelState } from "#public/channels/chat-sdk/chatSdkChannel.js";
+import {
+  chatSdkInstrumentation,
+  type ChatSdkChannelState,
+} from "#public/channels/chat-sdk/chatSdkChannel.js";
 import type { SerializedThread } from "#compiled/chat/index.js";
 
 function space(

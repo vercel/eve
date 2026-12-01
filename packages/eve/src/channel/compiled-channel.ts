@@ -55,7 +55,7 @@ export function isCompiledChannel(value: unknown): value is CompiledChannel {
   return (
     typeof value === "object" &&
     value !== null &&
-    (value as { __kind?: unknown }).__kind === "eve:channel"
+    (value as { __kind?: unknown }).__kind === CHANNEL_SENTINEL
   );
 }
 
@@ -83,22 +83,14 @@ export function setChannelBuildMetadata(
 }
 
 export function getChannelInstrumentationKind(value: unknown): string | undefined {
-  if (!isCompiledChannel(value)) {
-    return undefined;
+  if (!isCompiledChannel(value)) return undefined;
+  const stamped = Reflect.get(value, CHANNEL_INSTRUMENTATION_KIND);
+  if (typeof stamped === "string" && stamped.length > 0) return stamped;
+  if (typeof value.adapter.kind === "string" && value.adapter.kind.startsWith("channel:")) {
+    return value.adapter.kind;
   }
-
-  const stampedKind = Reflect.get(value, CHANNEL_INSTRUMENTATION_KIND);
-  if (typeof stampedKind === "string" && stampedKind.length > 0) {
-    return stampedKind;
-  }
-
-  const adapterKind = value.adapter.kind;
-  if (typeof adapterKind === "string" && adapterKind.startsWith("channel:")) {
-    return adapterKind;
-  }
-
-  const routeSignature = channelRouteSignature(value);
-  return routeSignature === undefined ? undefined : channelInstrumentationKinds.get(routeSignature);
+  const sig = channelRouteSignature(value);
+  return sig === undefined ? undefined : channelInstrumentationKinds.get(sig);
 }
 
 export function setChannelInstrumentationKind(channel: CompiledChannel, kind: string): void {
@@ -107,13 +99,11 @@ export function setChannelInstrumentationKind(channel: CompiledChannel, kind: st
     enumerable: false,
     value: kind,
   });
-  const routeSignature = channelRouteSignature(channel);
-  if (routeSignature !== undefined) {
-    channelInstrumentationKinds.set(routeSignature, kind);
-  }
+  const sig = channelRouteSignature(channel);
+  if (sig !== undefined) channelInstrumentationKinds.set(sig, kind);
 }
 
-function channelRouteSignature(channel: CompiledChannel): string | undefined {
+export function channelRouteSignature(channel: CompiledChannel): string | undefined {
   if (channel.routes.length === 0) return undefined;
   return channel.routes
     .map((route) => `${route.method.toUpperCase()} ${route.path}`)

@@ -1,9 +1,8 @@
-import type { MessageContent, MessageFilePart, MessageTextPart } from "#shared/message-content.js";
-
 import type { FetchFileResult } from "#channel/adapter.js";
 import { EveAttachmentError } from "#internal/attachments/errors.js";
 import { maxBytesOf, readLimitedBytes } from "#internal/attachments/limited-read.js";
 import { createLogger } from "#internal/logging.js";
+import { buildTurnMessageContent } from "#public/channels/shared/attachments.js";
 import {
   downloadTelegramFile,
   getTelegramFile,
@@ -17,6 +16,7 @@ import {
   isUploadsDisabled,
   type UploadPolicy,
 } from "#public/channels/upload-policy.js";
+import type { MessageContent, MessageFilePart } from "#shared/message-content.js";
 
 const log = createLogger("telegram.attachments");
 
@@ -27,13 +27,32 @@ export function collectTelegramFileParts(
   policy: UploadPolicy,
 ): MessageFilePart[] {
   if (isUploadsDisabled(policy)) return [];
-
   const parts: MessageFilePart[] = [];
   for (const attachment of attachments) {
-    const part = toTelegramFilePart(attachment, parts.length);
-    if (part === null) continue;
-
-    const violation = evaluateTelegramFilePart(part, attachment.size, policy);
+    const mediaType =
+      attachment.mediaType ??
+      (attachment.kind === "photo" ? "image/jpeg" : "application/octet-stream");
+    const filename =
+      attachment.fileName ??
+      (attachment.kind === "photo" ? `photo-${parts.length}.jpg` : `file-${parts.length}`);
+    const part: MessageFilePart = {
+      data: createTelegramFileUrl({ fileId: attachment.fileId, filename, mediaType }),
+      filename,
+      mediaType,
+      type: "file",
+    };
+    const violation =
+      policy === "disabled" || !isMediaTypeAllowed(mediaType, policy)
+        ? evaluateFilePart(part, policy)
+        : attachment.size !== undefined && attachment.size > policy.maxBytes
+          ? {
+              byteLength: attachment.size,
+              filename,
+              kind: "too-large" as const,
+              limit: policy.maxBytes,
+              mediaType,
+            }
+          : null;
     if (violation !== null) {
       log.warn(`dropped attachment — ${formatUploadPolicyViolation(violation)}`, {
         fileId: attachment.fileId,
@@ -50,11 +69,7 @@ export function buildTelegramTurnMessage(
   message: Pick<TelegramMessage, "caption" | "text">,
   fileParts: readonly MessageFilePart[],
 ): MessageContent {
-  const text = message.text || message.caption;
-  if (fileParts.length === 0) return text;
-  if (text.trim().length === 0) return [...fileParts];
-  const textPart: MessageTextPart = { type: "text", text };
-  return [textPart, ...fileParts];
+  return buildTurnMessageContent(message.text || message.caption, fileParts);
 }
 
 export function createTelegramFetchFile(input: {
@@ -63,22 +78,21 @@ export function createTelegramFetchFile(input: {
   readonly policy: UploadPolicy;
 }): (url: string) => Promise<FetchFileResult | null> {
   return async (url) => {
-    const ref = parseTelegramFileUrl(url);
-    if (ref === null) return null;
+    const parsed = URL.parse(url);
+    if (!parsed || parsed.protocol !== TELEGRAM_FILE_URL_PROTOCOL) return null;
+    const fileId = decodeURIComponent(parsed.pathname);
+    if (!fileId) return null;
+    const filename = parsed.searchParams.get("filename") ?? undefined;
+    const refMediaType = parsed.searchParams.get("mediaType") ?? undefined;
 
-    const file = await getTelegramFile({
-      apiBaseUrl: input.api?.apiBaseUrl,
-      credentials: input.credentials,
-      fetch: input.api?.fetch,
-      fileId: ref.fileId,
-    });
-    const response = await downloadTelegramFile({
+    const apiOpts = {
       apiBaseUrl: input.api?.apiBaseUrl,
       credentials: input.credentials,
       fetch: input.api?.fetch,
       fileBaseUrl: input.api?.fileBaseUrl,
-      filePath: file.filePath,
-    });
+    };
+    const file = await getTelegramFile({ ...apiOpts, fileId });
+    const response = await downloadTelegramFile({ ...apiOpts, filePath: file.filePath });
     if (!response.ok) {
       throw new EveAttachmentError({
         adapterKind: "telegram",
@@ -86,23 +100,11 @@ export function createTelegramFetchFile(input: {
         message: `Telegram file fetch returned HTTP ${response.status}.`,
       });
     }
-
     const bytes = await readLimitedBytes(response, maxBytesOf(input.policy), "telegram");
     const mediaType =
-      ref.mediaType ?? response.headers.get("content-type") ?? "application/octet-stream";
-    const result: FetchFileResult = {
-      bytes,
-      filename: ref.filename,
-      mediaType,
-    };
-
+      refMediaType ?? response.headers.get("content-type") ?? "application/octet-stream";
     const violation = evaluateFilePart(
-      {
-        data: result.bytes,
-        filename: result.filename,
-        mediaType,
-        type: "file",
-      },
+      { data: bytes, filename, mediaType, type: "file" },
       input.policy,
     );
     if (violation !== null) {
@@ -112,7 +114,7 @@ export function createTelegramFetchFile(input: {
         message: `Telegram file rejected — ${formatUploadPolicyViolation(violation)}`,
       });
     }
-    return result;
+    return { bytes, filename, mediaType };
   };
 }
 
@@ -126,62 +128,4 @@ export function createTelegramFileUrl(input: {
   if (input.mediaType !== undefined) params.set("mediaType", input.mediaType);
   const suffix = params.size > 0 ? `?${params.toString()}` : "";
   return new URL(`${TELEGRAM_FILE_URL_PROTOCOL}${encodeURIComponent(input.fileId)}${suffix}`);
-}
-
-function toTelegramFilePart(attachment: TelegramAttachment, index: number): MessageFilePart | null {
-  const mediaType =
-    attachment.mediaType ??
-    (attachment.kind === "photo" ? "image/jpeg" : "application/octet-stream");
-  const filename =
-    attachment.fileName ?? (attachment.kind === "photo" ? `photo-${index}.jpg` : `file-${index}`);
-
-  return {
-    data: createTelegramFileUrl({
-      fileId: attachment.fileId,
-      filename,
-      mediaType,
-    }),
-    filename,
-    mediaType,
-    type: "file",
-  };
-}
-
-function parseTelegramFileUrl(
-  url: string,
-): { readonly fileId: string; readonly filename?: string; readonly mediaType?: string } | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== TELEGRAM_FILE_URL_PROTOCOL) return null;
-  const fileId = decodeURIComponent(parsed.pathname);
-  if (!fileId) return null;
-  return {
-    fileId,
-    filename: parsed.searchParams.get("filename") ?? undefined,
-    mediaType: parsed.searchParams.get("mediaType") ?? undefined,
-  };
-}
-
-function evaluateTelegramFilePart(
-  part: MessageFilePart,
-  size: number | undefined,
-  policy: UploadPolicy,
-): ReturnType<typeof evaluateFilePart> {
-  if (policy === "disabled" || !isMediaTypeAllowed(part.mediaType, policy)) {
-    return evaluateFilePart(part, policy);
-  }
-  if (size !== undefined && size > policy.maxBytes) {
-    return {
-      byteLength: size,
-      filename: part.filename,
-      kind: "too-large",
-      limit: policy.maxBytes,
-      mediaType: part.mediaType,
-    };
-  }
-  return null;
 }

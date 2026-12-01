@@ -1,7 +1,5 @@
 import type { MessageContent } from "#shared/message-content.js";
 import type { Delivery } from "#shared/delivery.js";
-import { commandDelivery } from "#channel/delivery.js";
-
 import { type ChannelAdapter, seedChannelState } from "#channel/adapter.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 import {
@@ -15,33 +13,29 @@ import {
   serializeFilePartsInMessage,
 } from "#channel/send-input.js";
 import { attachInputText, readInputText } from "#internal/input-text.js";
-import { createSession, sessionCallbackToTurnCaller, type Session } from "#channel/session.js";
+import {
+  commandDelivery,
+  createSession,
+  sessionCallbackToTurnCaller,
+  type Session,
+} from "#channel/session.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import { describeStrandedSession, SessionStrandedError } from "#channel/session-stranded-error.js";
-import type {
-  RunInput,
-  Runtime,
-  SessionAuthContext,
-  SessionCallback,
-  SessionCommand,
-  TurnPolicy,
+import {
+  controlCommand,
+  DEFAULT_TURN_POLICY,
+  storedTurnPolicy,
+  type RunInput,
+  type Runtime,
+  type SessionAuthContext,
+  type SessionCallback,
+  type SessionCommand,
+  type SessionControlOptions,
+  type TurnPolicy,
 } from "#channel/types.js";
-import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/types.js";
-import type { SessionControlOptions } from "#channel/types.js";
 import { isReservedSessionCommandToken } from "#execution/session-inbox/address.js";
 import { contextStorage } from "#context/container.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
-
-interface BaseChannelAddressCreateOptions {
-  readonly auth: SessionAuthContext | null;
-  readonly history?: SendPayload["history"];
-  readonly initiatorAuth?: SessionAuthContext | null;
-  readonly title?: string;
-}
-
-type ChannelAddressCreateOptions<TState = undefined> = [TState] extends [undefined]
-  ? BaseChannelAddressCreateOptions
-  : BaseChannelAddressCreateOptions & { readonly state?: Partial<TState> };
 
 export const startsNewAddress: unique symbol = Symbol("eve.channel.startsNewAddress");
 
@@ -49,27 +43,37 @@ export interface StartsNewAddressOption {
   readonly [startsNewAddress]?: true;
 }
 
-interface BaseChannelAddressDeliveryOptions {
-  readonly idempotencyKey?: string;
-  readonly auth: SessionAuthContext | null;
-  readonly callback?: SessionCallback;
-  readonly initiatorAuth?: SessionAuthContext | null;
-  readonly title?: string;
-  readonly turnPolicy?: TurnPolicy;
-}
-
-/**
- * Result of `create()`. `created` is `false` when another session already owned the address, or
- * won it concurrently; that session is returned unchanged and any `history` was not added.
- */
+/** Result of `create()`: `created` is `false` when a session already owned the address. */
 export interface ChannelCreateResult {
   readonly created: boolean;
   readonly session: Session;
 }
 
-export type ChannelAddressDeliveryOptions<TState = undefined> = [TState] extends [undefined]
-  ? BaseChannelAddressDeliveryOptions
-  : BaseChannelAddressDeliveryOptions & { readonly state?: Partial<TState> };
+type WithOptionalState<TBase, TState> = [TState] extends [undefined]
+  ? TBase
+  : TBase & { readonly state?: Partial<TState> };
+
+type ChannelAddressCreateOptions<TState = undefined> = WithOptionalState<
+  {
+    readonly auth: SessionAuthContext | null;
+    readonly history?: SendPayload["history"];
+    readonly initiatorAuth?: SessionAuthContext | null;
+    readonly title?: string;
+  },
+  TState
+>;
+
+export type ChannelAddressDeliveryOptions<TState = undefined> = WithOptionalState<
+  {
+    readonly idempotencyKey?: string;
+    readonly auth: SessionAuthContext | null;
+    readonly callback?: SessionCallback;
+    readonly initiatorAuth?: SessionAuthContext | null;
+    readonly title?: string;
+    readonly turnPolicy?: TurnPolicy;
+  },
+  TState
+>;
 
 interface ChannelAddress<TState = undefined> {
   readonly continuationToken: string;
@@ -93,8 +97,6 @@ interface ChannelAddress<TState = undefined> {
   resolveSession(): Promise<Session | undefined>;
 }
 
-type ChannelAddressFn<TState = undefined> = (continuationToken: string) => ChannelAddress<TState>;
-
 export function createChannelAddress<TState = undefined>(input: {
   readonly adapter: ChannelAdapter<any>;
   readonly channelName: string;
@@ -108,6 +110,29 @@ export function createChannelAddress<TState = undefined>(input: {
   if (isReservedSessionCommandToken(namespacedToken)) {
     throw new Error(`Channel address "${namespacedToken}" uses eve's reserved session namespace.`);
   }
+  const toSession = (sessionId: string) =>
+    createSession(sessionId, input.runtime, { ...metadata, turnPolicy: input.turnPolicy });
+  const seededAdapter = (options: unknown) => ({
+    ...input.adapter,
+    state: seedChannelState(
+      input.adapter.state,
+      (options as { readonly state?: Record<string, unknown> }).state,
+    ),
+  });
+  const dispatchControl = async <
+    TCommand extends { readonly kind: "cancel" | "clear" | "compact" | "reset" },
+  >(
+    spec: TCommand,
+    options?: SessionControlOptions,
+    deliveryOpts?: { readonly follow?: boolean },
+  ): Promise<Delivery> => {
+    const command = controlCommand(spec, options);
+    const result = await input.runtime.dispatchContinuation({
+      command,
+      continuationToken: namespacedToken,
+    });
+    return commandDelivery(input.runtime, result, command.deliveryId, deliveryOpts);
+  };
 
   return {
     continuationToken: input.continuationToken,
@@ -118,35 +143,31 @@ export function createChannelAddress<TState = undefined>(input: {
         channelName: input.channelName,
         ...metadata,
       });
-      const payload = withValidatedHistory(normalizeSendInput(sendInput));
+      const { history: rawHistory, ...rest } = normalizeSendInput(sendInput);
+      const validatedHistory = prepareSessionHistory(rawHistory);
+      const payload: SendPayload = validatedHistory ? { ...rest, history: validatedHistory } : rest;
       const caller = sessionCallbackToTurnCaller(options.callback);
       const store = contextStorage.getStore();
-      const schedule = store === undefined ? undefined : readSessionSchedule(store);
-      const commandWithoutCaller = {
+      const schedule = store ? readSessionSchedule(store) : undefined;
+      const serializedMessage = serializeFilePartsInMessage(payload.message);
+      const turnFields =
+        payload.message === undefined
+          ? { turnPolicy: undefined }
+          : storedTurnPolicy(options.turnPolicy ?? input.turnPolicy ?? DEFAULT_TURN_POLICY);
+      const command: Extract<SessionCommand, { readonly kind: "send" }> = {
         ...(schedule !== undefined && { schedule }),
         idempotencyKey: options.idempotencyKey,
         auth: options.auth,
         delivery,
-        kind: "send" as const,
-        payload: {
-          ...payload,
-          message: serializeFilePartsInMessage(payload.message),
-        },
+        kind: "send",
+        payload: { ...payload, message: serializedMessage },
         requestId: metadata.requestId,
-        ...(payload.message === undefined
-          ? { turnPolicy: undefined }
-          : storedTurnPolicy(options.turnPolicy ?? input.turnPolicy ?? DEFAULT_TURN_POLICY)),
-      };
-      const command: Extract<SessionCommand, { readonly kind: "send" }> =
-        caller === undefined ? commandWithoutCaller : { ...commandWithoutCaller, caller };
-      const state = (options as { readonly state?: TState }).state;
-      const adapter = {
-        ...input.adapter,
-        state: seedChannelState(input.adapter.state, state as Record<string, unknown> | undefined),
+        ...turnFields,
+        ...(caller !== undefined && { caller }),
       };
       const runInput: RunInput = {
         idempotencyKey: options.idempotencyKey,
-        adapter,
+        adapter: seededAdapter(options),
         auth: options.auth,
         capabilities: { requestInput: true },
         callback: options.callback,
@@ -159,7 +180,7 @@ export function createChannelAddress<TState = undefined>(input: {
           {
             context: payload.context,
             history: payload.history,
-            message: serializeFilePartsInMessage(payload.message) ?? "",
+            message: serializedMessage ?? "",
             outputSchema: payload.outputSchema,
             state: payload.state,
           },
@@ -168,7 +189,7 @@ export function createChannelAddress<TState = undefined>(input: {
         requestId: metadata.requestId,
         title: options.title,
       };
-      const answering = payload.answers !== undefined && payload.answers.length > 0;
+      const answering = Boolean(payload.answers?.length);
       const result =
         options[startsNewAddress] === true && !answering
           ? undefined
@@ -177,11 +198,10 @@ export function createChannelAddress<TState = undefined>(input: {
               continuationToken: namespacedToken,
               successor: runInput,
             });
-      if (result?.status === "accepted")
+      if (result?.status === "accepted") {
         return commandDelivery(input.runtime, result, delivery.deliveryId);
-      if (answering) {
-        throw new SessionNotActiveError();
       }
+      if (answering) throw new SessionNotActiveError();
       const started = await input.runtime.createSession(runInput);
       return commandDelivery(
         input.runtime,
@@ -191,8 +211,6 @@ export function createChannelAddress<TState = undefined>(input: {
     },
     async create(options) {
       const history = prepareSessionHistory(options.history);
-      const toSession = (sessionId: string) =>
-        createSession(sessionId, input.runtime, { ...metadata, turnPolicy: input.turnPolicy });
       let owner: { readonly sessionId: string } | undefined;
       try {
         owner = await input.runtime.resolveContinuation(namespacedToken, { runnable: true });
@@ -206,22 +224,15 @@ export function createChannelAddress<TState = undefined>(input: {
           ),
         );
       }
-      if (owner !== undefined) return { created: false, session: toSession(owner.sessionId) };
-      const state = (options as { readonly state?: TState }).state;
+      if (owner) return { created: false, session: toSession(owner.sessionId) };
       const started = await input.runtime.createSession({
-        adapter: {
-          ...input.adapter,
-          state: seedChannelState(
-            input.adapter.state,
-            state as Record<string, unknown> | undefined,
-          ),
-        },
+        adapter: seededAdapter(options),
         auth: options.auth,
         capabilities: { requestInput: true },
         channelName: input.channelName,
         continuationToken: namespacedToken,
         initiatorAuth: options.initiatorAuth,
-        input: history === undefined ? {} : { history },
+        input: history ? { history } : {},
         requestId: metadata.requestId,
         title: options.title,
       });
@@ -230,55 +241,21 @@ export function createChannelAddress<TState = undefined>(input: {
         session: toSession(started.sessionId),
       };
     },
-    async send(message, options) {
-      return await this.deliver({ message }, options);
+    send(message, options) {
+      return this.deliver({ message }, options);
     },
     async respond(answers, options) {
-      if (answers === undefined || answers.length === 0) {
-        throw new Error("respond() requires at least one answer.");
-      }
+      if (!answers?.length) throw new Error("respond() requires at least one answer.");
       return await this.deliver({ answers }, options);
     },
-    async cancel(options) {
-      const command = controlCommand({ kind: "cancel" as const, turnId: options?.turnId }, options);
-      const result = await input.runtime.dispatchContinuation({
-        command,
-        continuationToken: namespacedToken,
-      });
-      return commandDelivery(input.runtime, result, command.deliveryId);
-    },
-    async compact(options) {
-      const command = controlCommand({ kind: "compact" as const }, options);
-      const result = await input.runtime.dispatchContinuation({
-        command,
-        continuationToken: namespacedToken,
-      });
-      return commandDelivery(input.runtime, result, command.deliveryId);
-    },
-    async clear(options) {
-      const command = controlCommand({ kind: "clear" as const }, options);
-      const result = await input.runtime.dispatchContinuation({
-        command,
-        continuationToken: namespacedToken,
-      });
-      return commandDelivery(input.runtime, result, command.deliveryId);
-    },
-    async end(options) {
-      const command = controlCommand({ kind: "reset" as const, reason: options?.reason }, options);
-      const result = await input.runtime.dispatchContinuation({
-        command,
-        continuationToken: namespacedToken,
-      });
-      return commandDelivery(input.runtime, result, command.deliveryId, { follow: false });
-    },
+    cancel: (options) => dispatchControl({ kind: "cancel", turnId: options?.turnId }, options),
+    compact: (options) => dispatchControl({ kind: "compact" }, options),
+    clear: (options) => dispatchControl({ kind: "clear" }, options),
+    end: (options) =>
+      dispatchControl({ kind: "reset", reason: options?.reason }, options, { follow: false }),
     async resolveSession() {
       const owner = await input.runtime.resolveContinuation(namespacedToken);
-      return owner === undefined
-        ? undefined
-        : createSession(owner.sessionId, input.runtime, {
-            ...metadata,
-            turnPolicy: input.turnPolicy,
-          });
+      return owner ? toSession(owner.sessionId) : undefined;
     },
   };
 }
@@ -289,12 +266,6 @@ export function createChannelAddressFn<TState = undefined>(input: {
   readonly metadata?: ChannelDeliverySource;
   readonly runtime: Runtime;
   readonly turnPolicy?: TurnPolicy;
-}): ChannelAddressFn<TState> {
+}): (continuationToken: string) => ChannelAddress<TState> {
   return (continuationToken) => createChannelAddress({ ...input, continuationToken });
-}
-
-function withValidatedHistory(payload: SendPayload): SendPayload {
-  const { history, ...rest } = payload;
-  const validated = prepareSessionHistory(history);
-  return validated === undefined ? rest : { ...rest, history: validated };
 }

@@ -1,8 +1,3 @@
-import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
-import type { SandboxSession } from "#shared/sandbox-session.js";
-type NetworkPolicySandboxSession = SandboxSession & {
-  setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void>;
-};
 import {
   getGitHubPullRequest,
   getGitHubRepository,
@@ -14,278 +9,168 @@ import {
   type GitHubChannelCredentials,
 } from "#public/channels/github/auth.js";
 import { gitHubGitBrokerNetworkPolicy, gitHubRemoteUrl, isFullGitSha } from "#shared/git.js";
+import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
+import type { SandboxSession } from "#shared/sandbox-session.js";
 import { shellQuote } from "#shared/shell-quote.js";
 
-const DEFAULT_CHECKOUT_DEPTH = 1;
-const GITHUB_CHECKOUT_NETWORK_HINT =
-  "Verify the GitHub App installation has access to this repository.";
+type NetworkPolicySandboxSession = SandboxSession & {
+  setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void>;
+};
 
-interface GitHubCheckoutOptions {
-  readonly depth?: number;
-  readonly includeBase?: boolean;
-  readonly mode?: "full" | "shallow";
-  readonly path?: string;
-  readonly ref?: string;
-}
-
-interface GitHubCheckout {
-  readonly baseRef: string | null;
-  readonly path: string;
-  readonly ref: string;
-  readonly sha: string;
-}
-
-interface GitHubCheckoutInput extends GitHubCheckoutOptions {
+interface GitHubCheckoutInput {
   readonly api?: GitHubApiOptions;
   readonly baseRef?: string | null;
   readonly baseSha?: string | null;
   readonly credentials?: GitHubChannelCredentials;
   readonly defaultBranch?: string | null;
+  readonly depth?: number;
   readonly headRef?: string | null;
   readonly headSha?: string | null;
+  readonly includeBase?: boolean;
   readonly installationId?: number | null;
+  readonly mode?: "full" | "shallow";
   readonly owner?: string;
+  readonly path?: string;
   readonly pullRequestNumber?: number | null;
+  readonly ref?: string;
   readonly repo?: string;
 }
+
+const nonEmpty = (v: unknown) =>
+  typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
 
 export async function checkoutGitHubRepository(
   sandbox: NetworkPolicySandboxSession,
   input: GitHubCheckoutInput,
-): Promise<GitHubCheckout> {
-  const descriptor = await resolveCheckoutDescriptor(input);
-  const checkoutPath = sandbox.resolvePath(input.path ?? ".");
-  const checkoutRef = resolveCheckoutRef(input.ref, descriptor);
-
-  if (isFullGitSha(checkoutRef)) {
-    const currentHead = await readCheckoutHead(sandbox, checkoutPath);
-    if (currentHead === checkoutRef) {
-      return {
-        baseRef: descriptor.baseRef,
-        path: checkoutPath,
-        ref: checkoutRef,
-        sha: currentHead,
-      };
-    }
-  }
-
-  const depth = normalizeCheckoutDepth(input.depth);
-  const full = input.mode === "full";
-  const fetchDepth = full ? "" : ` --depth ${depth}`;
-  const token = await resolveGitHubInstallationToken({
-    api: input.api,
-    credentials: input.credentials,
-    installationId: descriptor.installationId,
-  });
-  const remote = gitHubRemoteUrl({ owner: descriptor.owner, repo: descriptor.repo });
-  const fetchedRef = isFullGitSha(checkoutRef) ? checkoutRef : "FETCH_HEAD";
-
-  await sandbox.setNetworkPolicy(gitHubGitBrokerNetworkPolicy(token));
-
-  await runCheckoutCommand({
-    command: `mkdir -p ${shellQuote(checkoutPath)}`,
-    label: "create checkout directory",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git init`,
-    label: "initialize git repository",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git remote remove origin >/dev/null 2>&1 || true`,
-    label: "reset git remote",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git remote add origin ${shellQuote(remote)}`,
-    label: "configure git remote",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
-      checkoutRef,
-    )}`,
-    label: "fetch GitHub ref",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git checkout --detach ${shellQuote(fetchedRef)}`,
-    label: "checkout GitHub ref",
-    sandbox,
-  });
-  if (input.includeBase === true && descriptor.baseSha !== null) {
-    await runCheckoutCommand({
-      command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
-        descriptor.baseSha,
-      )}`,
-      label: "fetch GitHub base ref",
-      sandbox,
-    });
-  }
-
-  const head = await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git rev-parse HEAD`,
-    label: "resolve checked out commit",
-    sandbox,
-  });
-  const sha = head.stdout.trim() || descriptor.headSha || checkoutRef;
-  return {
-    baseRef: descriptor.baseRef,
-    path: checkoutPath,
-    ref: checkoutRef,
-    sha,
-  };
-}
-
-interface ResolvedCheckoutDescriptor {
+): Promise<{
   readonly baseRef: string | null;
-  readonly baseSha: string | null;
-  readonly defaultBranch: string | null;
-  readonly headRef: string | null;
-  readonly headSha: string | null;
-  readonly installationId: number;
-  readonly owner: string;
-  readonly pullRequestNumber: number | null;
-  readonly repo: string;
-}
-
-async function resolveCheckoutDescriptor(
-  input: GitHubCheckoutInput,
-): Promise<ResolvedCheckoutDescriptor> {
-  const owner = readNonEmptyString(input.owner);
-  const repo = readNonEmptyString(input.repo);
-  if (owner === undefined || repo === undefined) {
-    throw new Error("GitHub checkout requires a repository owner and name.");
-  }
-  if (input.installationId === undefined || input.installationId === null) {
+  readonly path: string;
+  readonly ref: string;
+  readonly sha: string;
+}> {
+  const owner = nonEmpty(input.owner);
+  const repo = nonEmpty(input.repo);
+  if (!owner || !repo) throw new Error("GitHub checkout requires a repository owner and name.");
+  if (input.installationId == null) {
     throw new Error("GitHub checkout requires a GitHub App installation id.");
   }
 
-  const pullRequestNumber = input.pullRequestNumber ?? null;
-  const explicitRef = readNonEmptyString(input.ref);
-  let pullRequest: GitHubPullRequestDetails | null = null;
+  const prNum = input.pullRequestNumber ?? null;
+  const explicitRef = nonEmpty(input.ref);
+  let pr: GitHubPullRequestDetails | null = null;
   if (
-    pullRequestNumber !== null &&
-    ((explicitRef === undefined &&
-      (((input.headSha === undefined || input.headSha === null) &&
-        (input.headRef === undefined || input.headRef === null)) ||
-        input.defaultBranch === undefined ||
-        input.defaultBranch === null)) ||
-      (input.includeBase === true && (input.baseSha === undefined || input.baseSha === null)) ||
-      (input.includeBase === true && (input.baseRef === undefined || input.baseRef === null)))
+    prNum !== null &&
+    ((!explicitRef && ((!input.headSha && !input.headRef) || !input.defaultBranch)) ||
+      (input.includeBase === true && (!input.baseSha || !input.baseRef)))
   ) {
-    pullRequest = await getGitHubPullRequest({
+    pr = await getGitHubPullRequest({
       api: input.api,
       credentials: input.credentials,
       installationId: input.installationId,
       owner,
-      pullRequestNumber,
+      pullRequestNumber: prNum,
       repo,
     });
   }
 
   const defaultBranch =
-    readNonEmptyString(input.defaultBranch) ??
-    pullRequest?.defaultBranch ??
-    (await resolveRepositoryDefaultBranch(input, {
-      owner,
-      pullRequestNumber,
-      repo,
-    }));
+    nonEmpty(input.defaultBranch) ??
+    pr?.defaultBranch ??
+    (prNum === null && !explicitRef && !nonEmpty(input.headSha) && !nonEmpty(input.headRef)
+      ? ((
+          await getGitHubRepository({
+            api: input.api,
+            credentials: input.credentials,
+            installationId: input.installationId,
+            owner,
+            repo,
+          })
+        ).defaultBranch ?? null)
+      : null);
 
-  return {
-    baseRef: input.baseRef ?? pullRequest?.base.ref ?? null,
-    baseSha: input.baseSha ?? pullRequest?.base.sha ?? null,
-    defaultBranch,
-    headRef: input.headRef ?? pullRequest?.head.ref ?? null,
-    headSha: input.headSha ?? pullRequest?.head.sha ?? null,
-    installationId: input.installationId,
-    owner,
-    pullRequestNumber,
-    repo,
-  };
-}
+  const baseRef = input.baseRef ?? pr?.base.ref ?? null;
+  const baseSha = input.baseSha ?? pr?.base.sha ?? null;
+  const headRef = input.headRef ?? pr?.head.ref ?? null;
+  const headSha = input.headSha ?? pr?.head.sha ?? null;
 
-async function resolveRepositoryDefaultBranch(
-  input: GitHubCheckoutInput,
-  descriptor: {
-    readonly owner: string;
-    readonly pullRequestNumber: number | null;
-    readonly repo: string;
-  },
-): Promise<string | null> {
-  if (descriptor.pullRequestNumber !== null) return null;
-  if (readNonEmptyString(input.ref) !== undefined) return null;
-  if (readNonEmptyString(input.headSha) !== undefined) return null;
-  if (readNonEmptyString(input.headRef) !== undefined) return null;
-  return (
-    (
-      await getGitHubRepository({
-        api: input.api,
-        credentials: input.credentials,
-        installationId: input.installationId ?? undefined,
-        owner: descriptor.owner,
-        repo: descriptor.repo,
-      })
-    ).defaultBranch ?? null
-  );
-}
+  const checkoutPath = sandbox.resolvePath(input.path ?? ".");
+  const checkoutRef =
+    explicitRef ??
+    headSha ??
+    (prNum !== null ? `refs/pull/${prNum}/head` : null) ??
+    headRef ??
+    defaultBranch;
+  if (!checkoutRef) throw new Error("GitHub checkout could not resolve a ref to fetch.");
 
-function resolveCheckoutRef(
-  explicitRef: string | undefined,
-  descriptor: ResolvedCheckoutDescriptor,
-): string {
-  if (explicitRef !== undefined && explicitRef.trim().length > 0) return explicitRef.trim();
-  if (descriptor.headSha !== null) return descriptor.headSha;
-  if (descriptor.pullRequestNumber !== null)
-    return `refs/pull/${descriptor.pullRequestNumber}/head`;
-  if (descriptor.headRef !== null) return descriptor.headRef;
-  if (descriptor.defaultBranch !== null) return descriptor.defaultBranch;
-  throw new Error("GitHub checkout could not resolve a ref to fetch.");
-}
+  const quotedPath = shellQuote(checkoutPath);
+  if (isFullGitSha(checkoutRef)) {
+    const res = await sandbox.run({
+      command: `cd ${quotedPath} && git rev-parse HEAD 2>/dev/null`,
+    });
+    const currentHead = res.exitCode === 0 ? String(res.stdout ?? "").trim() : "";
+    if (isFullGitSha(currentHead) && currentHead === checkoutRef) {
+      return { baseRef, path: checkoutPath, ref: checkoutRef, sha: currentHead };
+    }
+  }
 
-async function readCheckoutHead(
-  sandbox: SandboxSession,
-  checkoutPath: string,
-): Promise<string | null> {
-  const result = await sandbox.run({
-    command: `cd ${shellQuote(checkoutPath)} && git rev-parse HEAD 2>/dev/null`,
-  });
-  if (result.exitCode !== 0) return null;
-  const head = String(result.stdout ?? "").trim();
-  return isFullGitSha(head) ? head : null;
-}
-
-async function runCheckoutCommand(input: {
-  readonly command: string;
-  readonly label: string;
-  readonly sandbox: SandboxSession;
-}): Promise<{ readonly stderr: string; readonly stdout: string }> {
-  const result = await input.sandbox.run({ command: input.command });
-  const stderr = String(result.stderr ?? "");
-  const stdout = String(result.stdout ?? "");
-  if (result.exitCode === 0) return { stderr, stdout };
-  throw new Error(
-    [
-      `GitHub checkout failed during ${input.label} (exit ${result.exitCode}).`,
-      stderr ? `stderr: ${stderr}` : undefined,
-      stdout ? `stdout: ${stdout}` : undefined,
-      GITHUB_CHECKOUT_NETWORK_HINT,
-    ]
-      .filter((part): part is string => part !== undefined)
-      .join(" "),
-  );
-}
-
-function normalizeCheckoutDepth(value: number | undefined): number {
-  if (value === undefined) return DEFAULT_CHECKOUT_DEPTH;
-  if (!Number.isFinite(value) || value < 1) {
+  const depth = input.depth ?? 1;
+  if (!Number.isFinite(depth) || depth < 1) {
     throw new Error("GitHub checkout depth must be a positive number.");
   }
-  return Math.floor(value);
-}
+  const fetchDepth = input.mode === "full" ? "" : ` --depth ${Math.floor(depth)}`;
+  const token = await resolveGitHubInstallationToken({
+    api: input.api,
+    credentials: input.credentials,
+    installationId: input.installationId,
+  });
+  await sandbox.setNetworkPolicy(gitHubGitBrokerNetworkPolicy(token));
 
-function readNonEmptyString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+  const run = async (command: string, label: string) => {
+    const res = await sandbox.run({ command });
+    const stderr = String(res.stderr ?? "");
+    const stdout = String(res.stdout ?? "");
+    if (res.exitCode === 0) return stdout;
+    throw new Error(
+      [
+        `GitHub checkout failed during ${label} (exit ${res.exitCode}).`,
+        stderr ? `stderr: ${stderr}` : undefined,
+        stdout ? `stdout: ${stdout}` : undefined,
+        "Verify the GitHub App installation has access to this repository.",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  };
+
+  const remote = gitHubRemoteUrl({ owner, repo });
+  const steps: [string, string][] = [
+    [`mkdir -p ${quotedPath}`, "create checkout directory"],
+    [`cd ${quotedPath} && git init`, "initialize git repository"],
+    [`cd ${quotedPath} && git remote remove origin >/dev/null 2>&1 || true`, "reset git remote"],
+    [`cd ${quotedPath} && git remote add origin ${shellQuote(remote)}`, "configure git remote"],
+    [
+      `cd ${quotedPath} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(checkoutRef)}`,
+      "fetch GitHub ref",
+    ],
+    [
+      `cd ${quotedPath} && git checkout --detach ${shellQuote(isFullGitSha(checkoutRef) ? checkoutRef : "FETCH_HEAD")}`,
+      "checkout GitHub ref",
+    ],
+    ...(input.includeBase === true && baseSha !== null
+      ? [
+          [
+            `cd ${quotedPath} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(baseSha)}`,
+            "fetch GitHub base ref",
+          ] as [string, string],
+        ]
+      : []),
+  ];
+  for (const [cmd, label] of steps) await run(cmd, label);
+  const head = await run(`cd ${quotedPath} && git rev-parse HEAD`, "resolve checked out commit");
+  return {
+    baseRef,
+    path: checkoutPath,
+    ref: checkoutRef,
+    sha: head.trim() || headSha || checkoutRef,
+  };
 }

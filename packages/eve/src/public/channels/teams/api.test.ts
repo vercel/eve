@@ -10,7 +10,7 @@ import {
   teamsContinuationToken,
   triggerTeamsTypingIndicator,
   updateTeamsActivity,
-} from "#public/channels/teams/api.js";
+} from "#public/channels/teams/protocol.js";
 
 describe("Teams Connector API wrapper", () => {
   it("builds URL-encoded continuation tokens", () => {

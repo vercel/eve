@@ -14,9 +14,11 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { SandboxKey, SessionKey } from "#context/keys.js";
 import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
 import { mockSandbox, type MockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { defaultGitHubAuth } from "#public/channels/github/defaults.js";
-import { githubChannel } from "#public/channels/github/githubChannel.js";
-import { type GitHubChannelState } from "#public/channels/github/state.js";
+import {
+  defaultGitHubAuth,
+  githubChannel,
+  type GitHubChannelState,
+} from "#public/channels/github/githubChannel.js";
 import { signGitHubWebhookBody } from "#public/channels/github/verify.js";
 import { captureLogRecords } from "#internal/testing/log-records.js";
 import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
