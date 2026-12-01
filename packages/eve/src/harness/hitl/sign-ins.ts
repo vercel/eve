@@ -1,7 +1,7 @@
-import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { AlsContext } from "#context/container.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
+import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type {
   InteractionOpenedData,
   SignInChallenge,
@@ -12,29 +12,21 @@ import type { InteractionRow, SessionView } from "#protocol/session-projection/t
 
 export const SIGN_IN_DECLINED = "access_denied";
 
-export function requesterOf(context: AlsContext | undefined): SessionAuthContext | null {
-  return context?.get(AuthKey) ?? context?.get(SessionKey)?.auth.current ?? null;
-}
+export type CallsBack = (row: Pick<InteractionRow, "origin" | "request">) => boolean;
 
 interface SignInIdentity extends Pick<AuthorizationChallenge, "candidateId" | "grant" | "name"> {
   readonly principal?: SignInChallenge["principal"];
 }
 
-export function withSignIns(
-  previous: readonly AuthorizationChallenge[],
-  challenges: readonly AuthorizationChallenge[],
-): readonly AuthorizationChallenge[] {
-  const active = resolveActiveAuthorizationChallenges(challenges);
-  const superseded = supersededChallenges(previous, active);
-  return [...previous.filter((challenge) => !superseded.includes(challenge)), ...active];
+export function requesterOf(context: AlsContext | undefined): SessionAuthContext | null {
+  return context?.get(AuthKey) ?? context?.get(SessionKey)?.auth.current ?? null;
 }
 
 export function resolveActiveAuthorizationChallenges(
   challenges: readonly AuthorizationChallenge[],
 ): readonly AuthorizationChallenge[] {
   return challenges.filter(
-    (candidate, index) =>
-      !challenges.slice(index + 1).some((replacement) => sameSignIn(candidate, replacement)),
+    (candidate, index) => !challenges.slice(index + 1).some((next) => sameSignIn(candidate, next)),
   );
 }
 
@@ -42,35 +34,16 @@ export function supersededChallenges(
   previous: readonly AuthorizationChallenge[],
   replacements: readonly AuthorizationChallenge[],
 ): readonly AuthorizationChallenge[] {
-  return previous.filter((candidate) =>
-    replacements.some((replacement) => sameSignIn(candidate, replacement)),
-  );
+  return previous.filter((candidate) => replacements.some((next) => sameSignIn(candidate, next)));
 }
 
-export function terminalSignInFailure(
-  projection: SessionProjection,
-  challenge: SignInIdentity,
-): InteractionRow | undefined {
-  const turnId = activeTurnIdOf(projection);
-  if (turnId === undefined) return undefined;
-  const view = projection.view;
-  return Object.values(view.interactions).find((row) => {
-    const signIn = row.request.signIn;
-    if (signIn === undefined) return false;
-    return (
-      interactionOwner(view, row).turnId === turnId &&
-      rulesOutReasking(row) &&
-      sameSignIn(
-        {
-          candidateId: "responseId" in row.subject ? row.subject.responseId : undefined,
-          grant: signIn.grant,
-          name: signIn.name,
-          principal: signIn.principal,
-        },
-        challenge,
-      )
-    );
-  });
+export function withSignIns(
+  previous: readonly AuthorizationChallenge[],
+  challenges: readonly AuthorizationChallenge[],
+): readonly AuthorizationChallenge[] {
+  const active = resolveActiveAuthorizationChallenges(challenges);
+  const superseded = new Set(supersededChallenges(previous, active));
+  return [...previous.filter((challenge) => !superseded.has(challenge)), ...active];
 }
 
 const RULES_OUT_REASKING: Readonly<
@@ -87,17 +60,34 @@ const RULES_OUT_REASKING: Readonly<
 };
 
 function rulesOutReasking(row: InteractionRow): boolean {
-  if (row.outcome === undefined) return false;
-  const rule = RULES_OUT_REASKING[row.outcome];
+  const rule = row.outcome === undefined ? false : RULES_OUT_REASKING[row.outcome];
   return rule === "retryable" ? row.response?.retryable === false : rule;
 }
 
-function sameSignIn(left: SignInIdentity, right: SignInIdentity): boolean {
-  const sameGrant =
-    left.grant !== undefined &&
-    left.grant === right.grant &&
-    left.candidateId === right.candidateId;
-  return (left.name === right.name || sameGrant) && samePrincipal(left.principal, right.principal);
+export function terminalSignInFailure(
+  projection: SessionProjection,
+  challenge: SignInIdentity,
+): InteractionRow | undefined {
+  const turnId = activeTurnIdOf(projection);
+  if (turnId === undefined) return undefined;
+  const view = projection.view;
+  return Object.values(view.interactions).find((row) => {
+    const signIn = row.request.signIn;
+    return (
+      signIn !== undefined &&
+      interactionOwner(view, row).turnId === turnId &&
+      rulesOutReasking(row) &&
+      sameSignIn(
+        {
+          candidateId: "responseId" in row.subject ? row.subject.responseId : undefined,
+          grant: signIn.grant,
+          name: signIn.name,
+          principal: signIn.principal,
+        },
+        challenge,
+      )
+    );
+  });
 }
 
 export function sameRelayedSignIn(left: SignInChallenge, right: SignInChallenge): boolean {
@@ -117,14 +107,13 @@ export function waitingSignIn(
   closing: ReadonlySet<string> = new Set(),
 ): InteractionOpenedData {
   const signIn = data.request.signIn;
-  if (
-    signIn === undefined ||
-    signIn.waitsOn !== undefined ||
-    "responseId" in data.subject ||
-    callsBack === undefined ||
-    !callsBack(data)
-  )
-    return data;
+  const waitsOn =
+    signIn !== undefined &&
+    signIn.waitsOn === undefined &&
+    !("responseId" in data.subject) &&
+    callsBack !== undefined &&
+    callsBack(data);
+  if (signIn === undefined || !waitsOn) return data;
   const shown = Object.values(view.interactions).find(
     (row) =>
       row.status === "open" &&
@@ -134,19 +123,24 @@ export function waitingSignIn(
       row.request.signIn.waitsOn === undefined &&
       sameRelayedSignIn(row.request.signIn, signIn),
   );
-  return shown === undefined
-    ? data
-    : {
-        ...data,
-        request: { ...data.request, signIn: { ...signIn, waitsOn: shown.interactionId } },
-      };
+  if (shown === undefined) return data;
+  return {
+    ...data,
+    request: { ...data.request, signIn: { ...signIn, waitsOn: shown.interactionId } },
+  };
 }
-
-export type CallsBack = (row: Pick<InteractionRow, "origin" | "request">) => boolean;
 
 function callbackOrigin(url: string | undefined): string | undefined {
   if (url === undefined || !URL.canParse(url)) return undefined;
   return new URL(url).origin;
+}
+
+function sameSignIn(left: SignInIdentity, right: SignInIdentity): boolean {
+  const sameGrant =
+    left.grant !== undefined &&
+    left.grant === right.grant &&
+    left.candidateId === right.candidateId;
+  return (left.name === right.name || sameGrant) && samePrincipal(left.principal, right.principal);
 }
 
 function samePrincipal(

@@ -65,17 +65,16 @@ export interface TurnPosition {
 export function turnPosition(projection: SessionProjection): TurnPosition {
   const { sequence, stepIndex } = turnCoordinates(projection);
   const turnId = activeTurnIdOf(projection);
-  const position: { -readonly [K in keyof TurnPosition]: TurnPosition[K] } = {
+  const runId = turnId === undefined ? undefined : openRunOf(projection, turnId);
+  return {
     sessionStarted: projection.view.session.status !== "new",
     sequence,
     stepIndex,
     turnId: turnId ?? "",
+    ...(turnId !== undefined &&
+      projection.outputStarted === turnId && { assistantOutputStarted: true }),
+    ...(runId !== undefined && { runId }),
   };
-  if (turnId === undefined) return position;
-  if (projection.outputStarted === turnId) position.assistantOutputStarted = true;
-  const runId = openRunOf(projection, turnId);
-  if (runId !== undefined) position.runId = runId;
-  return position;
 }
 
 export function activeTurnId(position: Pick<TurnPosition, "sequence" | "turnId">): string {
@@ -111,7 +110,7 @@ export function runningTasks(step: SuspendedStep): readonly RuntimeWorkflowTaskR
   return step.tasks.filter((task) => !answered.has(task.callId));
 }
 
-export interface RuntimeWait {
+interface RuntimeWait {
   readonly event: StepCoordinates;
   readonly callIds: readonly string[];
   readonly tasks: readonly RuntimeWorkflowTaskRequest[];

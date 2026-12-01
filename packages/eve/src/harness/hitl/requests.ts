@@ -3,8 +3,8 @@ import { signInInteractionId } from "#harness/interaction-facts.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { isObject } from "#shared/guards.js";
-import type { PendingResponder } from "./responders.js";
 import { parseRelay, type Relay } from "./relays.js";
+import type { PendingResponder } from "./responders.js";
 import { resolveActiveAuthorizationChallenges } from "./sign-ins.js";
 
 const REQUESTS_KEY = "eve.runtime.hitl.requests";
@@ -15,23 +15,25 @@ export interface HitlState {
   readonly relays: ReadonlyMap<string, Relay>;
 }
 
-interface StoredRequests {
-  readonly responders?: unknown;
-  readonly signIns?: unknown;
-  readonly relays?: unknown;
+export interface HitlStateChange {
+  readonly signIns?: readonly AuthorizationChallenge[];
+  readonly relays?: Readonly<Record<string, Relay>>;
+  readonly responders?: Readonly<Record<string, PendingResponder>>;
 }
 
-function readRequests(state: SessionStateMap | undefined): StoredRequests {
-  const requests = state?.[REQUESTS_KEY];
-  return isObject(requests) ? requests : {};
-}
+type Stored = Partial<Record<keyof HitlStateChange, unknown>>;
 
 function record<T>(value: unknown): Readonly<Record<string, T>> {
   return isObject(value) && !Array.isArray(value) ? (value as Record<string, T>) : {};
 }
 
+function storedRequests(state: SessionStateMap | undefined): Stored {
+  const requests = state?.[REQUESTS_KEY];
+  return isObject(requests) ? requests : {};
+}
+
 export function readHitlState(state: SessionStateMap | undefined): HitlState {
-  const raw = readRequests(state);
+  const raw = storedRequests(state);
   let relays: ReadonlyMap<string, Relay> | undefined;
   return {
     signIns: Array.isArray(raw.signIns) ? raw.signIns : [],
@@ -51,17 +53,11 @@ export function holdsHitlRequests(state: SessionStateMap | undefined): boolean {
   const requests = state?.[REQUESTS_KEY];
   if (requests === undefined) return false;
   if (!isObject(requests) || Array.isArray(requests)) return true;
-  const { signIns, relays } = requests as StoredRequests;
+  const { signIns, relays } = requests as Stored;
   return (
     signIns !== undefined ||
     (relays !== undefined && (!isObject(relays) || Object.keys(relays).length > 0))
   );
-}
-
-export interface HitlStateChange {
-  readonly signIns?: readonly AuthorizationChallenge[];
-  readonly relays?: Readonly<Record<string, Relay>>;
-  readonly responders?: Readonly<Record<string, PendingResponder>>;
 }
 
 export function writeHitlState<T extends { readonly state?: SessionStateMap }>(
@@ -70,25 +66,25 @@ export function writeHitlState<T extends { readonly state?: SessionStateMap }>(
   view?: SessionView,
 ): T {
   const stored = session.state?.[REQUESTS_KEY];
-  if (
-    change.signIns === undefined &&
-    change.relays === undefined &&
-    change.responders === undefined &&
-    stored !== undefined &&
-    (!isObject(stored) || Array.isArray(stored))
-  )
+  const touching =
+    change.signIns !== undefined || change.relays !== undefined || change.responders !== undefined;
+  if (!touching && stored !== undefined && (!isObject(stored) || Array.isArray(stored))) {
     return session;
-  const raw = readRequests(session.state);
+  }
+  const raw = storedRequests(session.state);
   const current = readHitlState(session.state);
   const next: Record<string, unknown> = { ...raw };
   const put = (
-    kind: keyof StoredRequests,
+    kind: keyof Stored,
     value: readonly unknown[] | Readonly<Record<string, unknown>>,
   ) => {
     if (Object.keys(value).length > 0) next[kind] = value;
     else delete next[kind];
   };
-  if (change.signIns !== undefined || (view !== undefined && current.signIns.length > 0)) {
+  const kept = <V>(values: Readonly<Record<string, V>>, keep: (id: string) => boolean) =>
+    Object.fromEntries(Object.entries(values).filter(([id]) => keep(id)));
+  const live = (present: boolean) => view !== undefined && present;
+  if (change.signIns !== undefined || live(current.signIns.length > 0)) {
     put(
       "signIns",
       resolveActiveAuthorizationChallenges(change.signIns ?? current.signIns).filter(
@@ -96,10 +92,8 @@ export function writeHitlState<T extends { readonly state?: SessionStateMap }>(
       ),
     );
   }
-  const kept = <V>(values: Readonly<Record<string, V>>, keep: (id: string) => boolean) =>
-    Object.fromEntries(Object.entries(values).filter(([id]) => keep(id)));
-  if (change.relays !== undefined || (view !== undefined && current.relays.size > 0)) {
-    const relays = { ...record(raw.relays), ...change.relays };
+  if (change.relays !== undefined || live(current.relays.size > 0)) {
+    const relays = { ...record<Relay>(raw.relays), ...change.relays };
     put(
       "relays",
       kept(

@@ -62,7 +62,7 @@ export interface ProgramUnfinishedCall {
   readonly input: string;
 }
 
-export interface RecoveredProgramCall {
+interface RecoveredProgramCall {
   readonly name: string;
   readonly started: boolean;
   readonly outcome?: string;
@@ -96,7 +96,7 @@ export interface TurnState {
   readonly programs?: readonly ProgramRun[];
 }
 
-export const EMPTY_TURN_STATE: TurnState = { remembered: {}, suspended: [] };
+const EMPTY_TURN_STATE: TurnState = { remembered: {}, suspended: [] };
 
 export function readTurnState(state: SessionStateMap | undefined): TurnState {
   return (state?.[TURN_STATE_KEY] as TurnState | undefined) ?? EMPTY_TURN_STATE;

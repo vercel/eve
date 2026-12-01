@@ -12,7 +12,13 @@ import {
   type TypedToolCall,
 } from "ai";
 
-import { AuthKey, HistoryStateKey } from "#context/keys.js";
+import {
+  AuthKey,
+  DisabledProviderToolsKey,
+  HistoryStateKey,
+  type HistoryState,
+  ModelMaxOutputTokensKey,
+} from "#context/keys.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { visibleSkillNotice } from "#execution/skills/instructions.js";
 import { workingTaskIds } from "#execution/tasks/model-step.js";
@@ -32,7 +38,6 @@ import {
   resolveAssistantStepText,
 } from "#harness/messages.js";
 import { resolveFrameworkToolFromUpstreamType } from "#harness/provider-tools.js";
-import type { HistoryState } from "#context/keys.js";
 import { applySystemCacheBreakpoint } from "#harness/prompt-cache.js";
 import {
   ContentFilteredModelResponseError,
@@ -49,7 +54,7 @@ import { summarizeKnownError } from "#harness/semantic-errors/index.js";
 import { retryRun } from "#harness/session-machine/runs.js";
 import { discardAttempt } from "#harness/session-machine/transitions.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
-import type { Step } from "#harness/step/context.js";
+import { type Step, stepReference } from "#harness/step/context.js";
 import {
   compactPrompt,
   projectPrompt,
@@ -67,7 +72,6 @@ import { estimateTokens } from "#harness/token-estimate.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import type { StepResult } from "#harness/types.js";
-import { stepReference } from "#harness/step/context.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { getInputTokenCount } from "#harness/compaction/engine.js";
@@ -95,7 +99,6 @@ import {
 import { extractGatewayCostUsd } from "./usage.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
-import { DisabledProviderToolsKey, ModelMaxOutputTokensKey } from "#context/keys.js";
 
 const environment = process.env.NODE_ENV ?? "unknown";
 
@@ -607,27 +610,22 @@ export function modelInstructions(input: {
   readonly extraSystemNote?: string;
 }): SystemModelMessage | SystemModelMessage[] | string | undefined {
   const { anthropicCache, gateway, provider } = input.profile;
-  const [base = "", ...own] =
-    typeof input.instructions === "string" ? [input.instructions] : input.instructions;
+  const parts = typeof input.instructions === "string" ? [input.instructions] : input.instructions;
+  const [base = "", ...own] = parts;
   const note = input.extraSystemNote ?? "";
-  const gatewayAnchorsFirstMessage = gateway && provider === "anthropic";
-
-  if (anthropicCache === undefined && typeof input.instructions === "string" && note === "") {
-    return input.instructions;
-  }
-  if (anthropicCache === undefined && !gatewayAnchorsFirstMessage) {
-    return systemMessage([base, ...own, note]);
+  if (anthropicCache === undefined) {
+    if (typeof input.instructions === "string" && note === "") return input.instructions;
+    if (!(gateway && provider === "anthropic")) return systemMessage([...parts, note]);
   }
   const baseMessage = systemMessage([base]);
   const ownMessage = systemMessage([...own, note]);
-  const messages = [
-    ...(baseMessage === undefined
+  const first =
+    baseMessage === undefined
       ? []
-      : anthropicCache
-        ? applySystemCacheBreakpoint([baseMessage], anthropicCache)
-        : [baseMessage]),
-    ...(ownMessage === undefined ? [] : [ownMessage]),
-  ];
+      : anthropicCache === undefined
+        ? [baseMessage]
+        : applySystemCacheBreakpoint([baseMessage], anthropicCache);
+  const messages = ownMessage === undefined ? first : [...first, ownMessage];
   return messages.length > 1 ? messages : messages[0];
 }
 
@@ -672,7 +670,6 @@ export function recoverModelCall(
       extraSystemNote: buildDisabledToolNote([...allDisabled]),
     };
   };
-
   const withDisabledTools = retryWithDisabledTools();
   if (withDisabledTools !== undefined) return withDisabledTools;
 
@@ -760,9 +757,14 @@ function assertUsableResponse(
       readGatewayGenerationId(stepResult.providerMetadata),
     );
   }
-  if (options.allowEmptyStop && stepResult.finishReason === "stop") return;
-  if (!isEmptyModelResponse(stepResult) || options.hasInlineResults) return;
-  if (extractToolResultCallIds(responseMessages).size > 0) return;
+  if (
+    (options.allowEmptyStop && stepResult.finishReason === "stop") ||
+    !isEmptyModelResponse(stepResult) ||
+    options.hasInlineResults ||
+    extractToolResultCallIds(responseMessages).size > 0
+  ) {
+    return;
+  }
   throw new EmptyModelResponseError({
     finishReason: stepResult.finishReason,
     reasoningTail: extractReasoningTail(stepResult, responseMessages),
@@ -789,12 +791,8 @@ function extractReasoningTail(
 
 function reasoningText(parts: readonly unknown[]): string[] {
   return parts.flatMap((part) => {
-    const candidate = part as { readonly text?: unknown; readonly type?: unknown };
-    return candidate.type === "reasoning" &&
-      typeof candidate.text === "string" &&
-      candidate.text.length > 0
-      ? [candidate.text]
-      : [];
+    const { text, type } = part as { readonly text?: unknown; readonly type?: unknown };
+    return type === "reasoning" && typeof text === "string" && text.length > 0 ? [text] : [];
   });
 }
 

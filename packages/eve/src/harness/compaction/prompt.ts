@@ -30,282 +30,192 @@ const DEGRADE_SLACK_CHARS = 64;
 export const TRANSCRIPT_PAYLOAD_LIMIT = 2_000;
 const COMPACT_PAYLOAD_LIMIT = 280;
 
-interface CompactionTranscriptEntry {
-  readonly content: string;
-  readonly role: ModelMessage["role"];
-}
-
-interface CompactionPrompt {
-  readonly prompt: string;
-  readonly system: string;
-}
-
-type ModelMessageContentPart = Exclude<ModelMessage["content"], string>[number];
+type ContentPart = Exclude<ModelMessage["content"], string>[number];
 type FileLikePart = {
   readonly data?: unknown;
   readonly filename?: unknown;
   readonly mediaType?: unknown;
 };
+type TranscriptEntry = { content: string; role: ModelMessage["role"] };
 
 export const COMPACTION_PROMPT_ENVELOPE = {
-  prompt: formatCompactionPrompt({ previousCheckpoint: "", transcript: "" }),
+  prompt: formatPromptText("", ""),
   system: COMPACTION_SYSTEM_PROMPT,
-} satisfies CompactionPrompt;
+};
 
 export function createCompactionPrompt(input: {
   readonly messages: readonly ModelMessage[];
   readonly previousCheckpoint: string | undefined;
   readonly transcriptBudgetTokens?: number;
-}): CompactionPrompt {
-  const entries = input.messages.map((message) => ({
-    content: renderCompactionMessageContent(message),
+}): { readonly prompt: string; readonly system: string } {
+  const previousCheckpoint = input.previousCheckpoint?.trim() ?? "(none)";
+  const entries: TranscriptEntry[] = input.messages.map((message) => ({
+    content: renderMessage(message),
     role: message.role,
   }));
+  const render = () => renderPrompt(previousCheckpoint, entries);
 
-  degradeOversizedTranscript(input, entries);
-
-  return formattedPrompt(input.previousCheckpoint, entries);
-}
-
-function formattedPrompt(
-  previousCheckpoint: string | undefined,
-  entries: readonly CompactionTranscriptEntry[],
-): CompactionPrompt {
-  return {
-    prompt: formatCompactionPrompt({
-      previousCheckpoint: previousCheckpoint?.trim() ?? "(none)",
-      transcript: formatCompactionTranscript(entries),
-    }),
-    system: COMPACTION_SYSTEM_PROMPT,
-  };
-}
-
-function degradeOversizedTranscript(
-  input: {
-    readonly messages: readonly ModelMessage[];
-    readonly previousCheckpoint: string | undefined;
-    readonly transcriptBudgetTokens?: number;
-  },
-  entries: { content: string; role: ModelMessage["role"] }[],
-): void {
   const budget = input.transcriptBudgetTokens;
-  if (budget === undefined) return;
-
-  let excessTokens =
-    estimateTokens(formattedPrompt(input.previousCheckpoint, entries).prompt) - budget;
-  for (let index = 0; index < entries.length && excessTokens > 0; index += 1) {
-    const entry = entries[index]!;
-    const message = input.messages[index];
-    if (message === undefined) continue;
-
-    const limit = Math.max(
-      DEGRADED_TEXT_LIMIT,
-      entry.content.length - Math.ceil(excessTokens * 4) - DEGRADE_SLACK_CHARS,
-    );
-    const degraded = renderCompactionMessageContent(message, limit);
+  let excessTokens = budget === undefined ? 0 : estimateTokens(render()) - budget;
+  for (const [index, entry] of entries.entries()) {
+    if (excessTokens <= 0) break;
+    const keep = entry.content.length - Math.ceil(excessTokens * 4) - DEGRADE_SLACK_CHARS;
+    const limit = Math.max(DEGRADED_TEXT_LIMIT, keep);
+    const degraded = renderMessage(input.messages[index]!, limit);
     if (degraded.length >= entry.content.length) continue;
-
     excessTokens -= (Buffer.byteLength(entry.content) - Buffer.byteLength(degraded)) / 4;
-    entries[index] = { content: degraded, role: entry.role };
+    entry.content = degraded;
   }
+  return { prompt: render(), system: COMPACTION_SYSTEM_PROMPT };
 }
 
-function formatCompactionPrompt(input: {
-  readonly previousCheckpoint: string;
-  readonly transcript: string;
-}): string {
-  return `<previous-checkpoint>
-${input.previousCheckpoint}
-</previous-checkpoint>
-
-<conversation>
-Conversation transcript:
-${input.transcript}
-</conversation>
-
-${COMPACTION_CHECKPOINT_PROMPT}`;
+function formatPromptText(previousCheckpoint: string, transcript: string): string {
+  return (
+    `<previous-checkpoint>\n${previousCheckpoint}\n</previous-checkpoint>\n\n` +
+    `<conversation>\nConversation transcript:\n${transcript}\n</conversation>\n\n` +
+    COMPACTION_CHECKPOINT_PROMPT
+  );
 }
 
-function formatCompactionTranscript(messages: readonly CompactionTranscriptEntry[]): string {
-  const sections = messages
-    .filter((message) => message.content.trim().length > 0)
-    .map((message) => `### ${message.role}\n${message.content.trim()}`);
-
-  return sections.length === 0 ? "(empty)" : sections.join("\n\n");
+function renderPrompt(previousCheckpoint: string, entries: readonly TranscriptEntry[]): string {
+  const sections = entries.flatMap((entry) => {
+    const content = entry.content.trim();
+    return content.length === 0 ? [] : [`### ${entry.role}\n${content}`];
+  });
+  return formatPromptText(
+    previousCheckpoint,
+    sections.length === 0 ? "(empty)" : sections.join("\n\n"),
+  );
 }
 
-function payloadLimit(conversationTextLimit: number | undefined): number {
-  return conversationTextLimit === undefined ? TRANSCRIPT_PAYLOAD_LIMIT : COMPACT_PAYLOAD_LIMIT;
+function joinParts(parts: readonly string[], separator: string): string {
+  return parts.filter((part) => part.length > 0).join(separator);
 }
 
-function renderCompactionMessageContent(
-  message: ModelMessage,
-  conversationTextLimit?: number,
-): string {
-  if (typeof message.content === "string") {
-    return renderConversationText(message.content, conversationTextLimit);
-  }
-
-  return message.content
-    .map((part) => renderCompactionContentPart(part, conversationTextLimit))
-    .filter((summary) => summary.length > 0)
-    .join("\n")
-    .trim();
+function partType(value: unknown): unknown {
+  return typeof value === "object" && value !== null ? Reflect.get(value, "type") : undefined;
 }
 
-function renderCompactionContentPart(
-  part: ModelMessageContentPart,
-  conversationTextLimit?: number,
-): string {
+function payloadLimit(textLimit: number | undefined): number {
+  return textLimit === undefined ? TRANSCRIPT_PAYLOAD_LIMIT : COMPACT_PAYLOAD_LIMIT;
+}
+
+function renderMessage(message: ModelMessage, textLimit?: number): string {
+  const { content } = message;
+  if (typeof content === "string") return renderConversationText(content, textLimit);
+  const parts = content.map((part) => renderContentPart(part, textLimit));
+  return joinParts(parts, "\n").trim();
+}
+
+function renderContentPart(part: ContentPart, textLimit?: number): string {
   switch (part.type) {
     case "text":
-      return renderConversationText(part.text, conversationTextLimit);
-    case "reasoning":
-      return "";
+      return renderConversationText(part.text, textLimit);
     case "file":
-      return attachedFileStub(part);
-    case "tool-call":
-      return renderTranscriptToolCall(part, conversationTextLimit);
+      return fileStub(part);
+    case "tool-call": {
+      const input = renderPayload(part.input, payloadLimit(textLimit));
+      return input ? `Called ${part.toolName} with ${input}` : `Called ${part.toolName}`;
+    }
     case "tool-result":
-      return renderTranscriptToolResult(part, conversationTextLimit);
+      return renderToolResult(part, textLimit);
     default:
       return "";
   }
 }
 
-function renderTranscriptToolCall(
-  part: { toolName: string; input?: unknown },
-  conversationTextLimit?: number,
-): string {
-  return renderToolCall(part, payloadLimit(conversationTextLimit));
-}
-
-function renderTranscriptToolResult(
+function renderToolResult(
   part: ToolResultPart & { readonly isError?: boolean },
-  conversationTextLimit?: number,
+  textLimit?: number,
 ): string {
-  const outputType =
-    part.output !== null && typeof part.output === "object" ? part.output.type : undefined;
-  const isError =
-    part.isError === true || outputType === "error-text" || outputType === "error-json";
-  const status = isError ? "errored" : "returned";
-  const output = renderToolResultOutput(part.output, payloadLimit(conversationTextLimit));
-  return output ? `Tool ${part.toolName} ${status} ${output}` : `Tool ${part.toolName} ${status}`;
+  const type = partType(part.output);
+  const errored = part.isError === true || type === "error-text" || type === "error-json";
+  const head = `Tool ${part.toolName} ${errored ? "errored" : "returned"}`;
+  const output = renderToolResultOutput(part.output, payloadLimit(textLimit));
+  return output ? `${head} ${output}` : head;
 }
 
 function renderToolResultOutput(value: unknown, limit: number): string {
   const parts = contentToolOutputParts(value);
-  if (parts === undefined) {
-    return capPayload(serializeToolResultOutput(value), limit);
-  }
-  const rendered = parts
-    .map((part) => renderContentToolOutputPart(part, limit))
-    .filter((entry) => entry.length > 0)
-    .join(" ");
+  const rendered =
+    parts === undefined
+      ? serializeToolResultOutput(value)
+      : joinParts(
+          parts.map((part) => renderContentToolOutputPart(part, limit)),
+          " ",
+        );
   return capPayload(rendered, limit);
 }
 
 export function serializeToolResultOutput(output: unknown): string {
-  if (output !== null && typeof output === "object") {
-    const candidate = output as { readonly type?: unknown; readonly value?: unknown };
-    if (
-      (candidate.type === "text" || candidate.type === "error-text") &&
-      typeof candidate.value === "string"
-    ) {
-      return candidate.value;
-    }
-  }
+  const type = partType(output);
+  const value = (output as { readonly value?: unknown } | null)?.value;
+  if ((type === "text" || type === "error-text") && typeof value === "string") return value;
   return JSON.stringify(output) ?? "";
 }
 
 function contentToolOutputParts(value: unknown): readonly unknown[] | undefined {
-  if (value === null || typeof value !== "object") return undefined;
-  const candidate = value as { readonly type?: unknown; readonly value?: unknown };
-  return candidate.type === "content" && Array.isArray(candidate.value)
-    ? candidate.value
-    : undefined;
+  const { value: parts } = Object(value) as { readonly value?: unknown };
+  return partType(value) === "content" && Array.isArray(parts) ? parts : undefined;
 }
 
 function isFileLikePart(part: unknown): part is FileLikePart {
-  if (part === null || typeof part !== "object") return false;
-  const type = (part as { readonly type?: unknown }).type;
+  const type = partType(part);
   return type === "file" || type === "media";
 }
 
 export function stubContentOutputFileParts(output: unknown): unknown {
   const parts = contentToolOutputParts(output);
   if (parts === undefined) return output;
-
-  let changed = false;
-  const value = parts.map((part) => {
-    if (!isFileLikePart(part)) return part;
-    changed = true;
-    return { text: attachedFileStub(part), type: "text" };
-  });
-  return changed ? { type: "content", value } : output;
+  const value = parts.map((part) =>
+    isFileLikePart(part) ? { text: fileStub(part), type: "text" } : part,
+  );
+  return value.some((part, index) => part !== parts[index]) ? { type: "content", value } : output;
 }
 
 function renderContentToolOutputPart(part: unknown, limit: number): string {
-  if (isFileLikePart(part)) return attachedFileStub(part);
+  if (isFileLikePart(part)) return fileStub(part);
   const candidate = part as { readonly text?: unknown; readonly type?: unknown } | null;
   if (candidate?.type === "text" && typeof candidate.text === "string") return candidate.text;
   return renderPayload(part, limit);
 }
 
-function contentFileName(part: FileLikePart): string | undefined {
-  const tagged = part.data as { readonly type?: unknown; readonly url?: unknown } | undefined;
-  if (tagged?.type === "url" && isSandboxRefUrl(tagged.url)) {
-    return decodeSandboxRef(tagged.url).path;
-  }
-  return typeof part.filename === "string" ? part.filename : undefined;
-}
-
-function renderToolCall(part: { toolName: string; input?: unknown }, limit: number): string {
-  const input = renderPayload(part.input, limit);
-  return input ? `Called ${part.toolName} with ${input}` : `Called ${part.toolName}`;
+function fileStub(part: FileLikePart): string {
+  const tagged = part.data as { readonly type?: unknown; readonly url?: unknown } | null;
+  const name =
+    tagged?.type === "url" && isSandboxRefUrl(tagged.url)
+      ? decodeSandboxRef(tagged.url).path
+      : part.filename;
+  const mediaType = typeof part.mediaType === "string" ? part.mediaType : "unknown";
+  return `Attached file ${typeof name === "string" ? name : "attachment"} (${mediaType})`;
 }
 
 function renderPayload(value: unknown, limit: number): string {
-  if (value === undefined) return "";
-  return capPayload(JSON.stringify(value) ?? "", limit);
-}
-
-function attachedFileStub(part: FileLikePart): string {
-  return `Attached file ${contentFileName(part) ?? "attachment"} (${typeof part.mediaType === "string" ? part.mediaType : "unknown"})`;
+  return value === undefined ? "" : capPayload(JSON.stringify(value) ?? "", limit);
 }
 
 function renderConversationText(value: string, limit?: number): string {
-  return limit === undefined ? value.trim() : capText(value, limit);
+  if (limit === undefined) return value.trim();
+  const normalized = value.replace(/\s+/g, " ").trim();
+  const capped = `${sliceUtf16Safe(normalized, limit).trimEnd()}…`;
+  return normalized.length <= limit ? normalized : capped;
 }
 
 export function sliceUtf16Safe(value: string, limit: number): string {
-  if (limit <= 0) {
-    return "";
-  }
-  if (value.length <= limit) {
-    return value;
-  }
-  let end = limit;
-  const last = value.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    end -= 1;
-  }
-  return value.slice(0, end);
+  if (limit <= 0) return "";
+  if (value.length <= limit) return value;
+  const last = value.charCodeAt(limit - 1);
+  return value.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
 }
 
 export function clipMiddleUtf16Safe(value: string, limit: number): string {
-  if (value.length <= limit) {
-    return value;
-  }
+  if (value.length <= limit) return value;
   const kept = limit - elisionMarker(value.length).length;
   const head = sliceUtf16Safe(value, Math.ceil(kept * 0.6));
   let tailStart = value.length - (kept - head.length);
   const first = value.charCodeAt(tailStart);
-  if (first >= 0xdc00 && first <= 0xdfff) {
-    tailStart += 1;
-  }
-  const tail = value.slice(tailStart);
-  return `${head}${elisionMarker(tailStart - head.length)}${tail}`;
+  if (first >= 0xdc00 && first <= 0xdfff) tailStart += 1;
+  return `${head}${elisionMarker(tailStart - head.length)}${value.slice(tailStart)}`;
 }
 
 function elisionMarker(omitted: number): string {
@@ -314,13 +224,4 @@ function elisionMarker(omitted: number): string {
 
 function capPayload(value: string, limit: number): string {
   return clipMiddleUtf16Safe(value.replace(/\s+/g, " ").trim(), limit);
-}
-
-function capText(value: string, limit: number): string {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  if (normalized.length <= limit) {
-    return normalized;
-  }
-
-  return `${sliceUtf16Safe(normalized, limit).trimEnd()}…`;
 }

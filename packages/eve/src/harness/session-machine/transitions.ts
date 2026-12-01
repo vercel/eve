@@ -73,9 +73,12 @@ import {
   stepCallIds,
   suspend,
   withResult,
+  withoutApproved,
   withoutResults,
   type ToolResultPart,
 } from "./suspended-steps.js";
+
+export { withoutApproved };
 
 const unchanged = (view: SessionView, events: readonly SessionEvent[]) =>
   transition({ events, turn: view.turn });
@@ -264,14 +267,6 @@ export function suspendStep(
   step: Pick<SuspendedStep, "endsTurn" | "event" | "messages" | "program" | "tasks">,
 ): Transition {
   return transition({ events: [], turn: suspend(view.turn, { ...step, requests: [] }) });
-}
-
-export function withoutApproved(step: SuspendedStep, callIds: ReadonlySet<string>): SuspendedStep {
-  if (step.approved === undefined) return step;
-  const approved = step.approved.filter((request) => !callIds.has(request.call.callId));
-  if (approved.length === step.approved.length) return step;
-  const { approved: _approved, ...rest } = step;
-  return approved.length === 0 ? rest : { ...rest, approved };
 }
 
 export function runnableCalls(view: SessionView, step: SuspendedStep): readonly ApprovedCall[] {
@@ -887,23 +882,15 @@ export function stopInterruptedSteps(
 }
 
 export function interruptedProgramCall(call: InterruptedCall | undefined): ProgramCallResult {
+  if (call?.outcome === "completed" && call.output !== undefined) {
+    return { output: call.output, status: "completed" };
+  }
+  const error = call?.error ?? interruptedCallResult(call);
   switch (call?.outcome) {
-    case "completed":
-      return call.output === undefined
-        ? {
-            error: interruptedCallResult(call),
-            outcome: "abandoned",
-            status: "failed",
-          }
-        : { output: call.output, status: "completed" };
     case "failed":
-      return { error: call.error ?? interruptedCallResult(call), status: "failed" };
+      return { error, status: "failed" };
     case "rejected":
-      return {
-        error: call.error ?? interruptedCallResult(call),
-        outcome: "rejected",
-        status: "failed",
-      };
+      return { error, outcome: "rejected", status: "failed" };
     default:
       return { error: interruptedCallResult(call), outcome: "abandoned", status: "failed" };
   }

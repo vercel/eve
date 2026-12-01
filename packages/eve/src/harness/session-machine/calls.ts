@@ -6,12 +6,8 @@ import { commitOf } from "./commit.js";
 type Requested = Parameters<typeof callRequested>[0];
 type Settled = Parameters<typeof callSettledFrom>;
 
-export function requestCalls(calls: readonly Requested[]): Commit {
-  return commitOf(calls.map(callRequested));
-}
-
 export function requestCall(call: Requested): Commit {
-  return requestCalls([call]);
+  return commitOf([callRequested(call)]);
 }
 
 export function requestProviderCalls(calls: readonly Requested[]): Commit {

@@ -64,8 +64,6 @@ const log = createLogger("harness.tool-loop");
 const COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 8_192;
 const COMPACTION_SUMMARY_TIMEOUT_MS = 10 * 60_000;
 
-type CompactionSummaryPrompt = Parameters<CompactionSummarizer>[0];
-
 export function assertFixedPartFits(input: {
   readonly protectedTokens: number;
   readonly requestEnvelopeTokens: number;
@@ -88,7 +86,7 @@ export async function compactHistory(step: Step): Promise<StepResult> {
   }
   const messages = validateHarnessModelMessages(step.session.history);
   await step.apply(admitControl(delivery, "compact"), messages);
-  const change = compactionChange(step, {
+  const change = startCompactionChange(step, {
     prompt: messages,
     started: { cause: { deliveryId }, kind: "compaction" },
   });
@@ -116,8 +114,9 @@ export async function compactHistory(step: Step): Promise<StepResult> {
       sessionId: step.session.sessionId,
     });
   }
-  const reason = outcome === "failed" ? "compaction-failed" : undefined;
-  await step.apply(settleDelivery(deliveryId, outcome, reason));
+  await step.apply(
+    settleDelivery(deliveryId, outcome, outcome === "failed" ? "compaction-failed" : undefined),
+  );
   return { next: null, session: step.session };
 }
 
@@ -139,11 +138,54 @@ export async function historyBeforeCall(
     messages: prompt,
     requestEnvelopeTokens: input.requestEnvelopeTokens,
   });
+  const compact = async (against: CompactionConfig) => {
+    const previousEnvelope = against.requestEnvelopeTokens;
+    if (
+      !input.force &&
+      !shouldCompact(prompt, against, input.requestEnvelopeTokens, previousEnvelope)
+    )
+      return undefined;
+    const tokens = getInputTokenCount(
+      prompt,
+      against,
+      input.requestEnvelopeTokens,
+      previousEnvelope,
+    );
+    const force = input.force === true;
+    return await summarizeHistory(step, {
+      change: startCompactionChange(step, {
+        prompt,
+        started: {
+          kind: "compaction",
+          trigger: { inputTokens: tokens },
+          turnId: step.position().turnId,
+        },
+      }),
+      ...(force && { compact: true as const, reactive: true as const }),
+      compaction: force
+        ? {
+            ...against,
+            target: Math.max(1, Math.min(against.target, Math.floor(tokens * 0.5))),
+          }
+        : against,
+      messages: input.messages,
+      promptMessages: prompt,
+      requestEnvelopeTokens: input.requestEnvelopeTokens,
+      telemetryTurnId: activeTurnId(step.position()),
+      turnModel: async () => ({ model: input.model, renew: input.renew }),
+    });
+  };
+  const window = config.contextWindowTokens;
+  const fallback =
+    window !== undefined && window > config.threshold ? againstWindow(config, window) : undefined;
+  const tooSmall = () =>
+    new CompactionOverLimitError(
+      `The agent's system prompt, tools, memory and context leave no room for the conversation in this model's ~${window}-token context window. Shorten the instructions, remove tools or trim memory.`,
+    );
   try {
-    return await compactUnder(step, input, prompt, config);
+    return await compact(config);
   } catch (error) {
     if (!(error instanceof CompactionOverLimitError)) throw error;
-    const window = config.contextWindowTokens;
     const scope = { sessionId: step.session.sessionId, turnId: step.position().turnId };
     if (window === undefined) {
       log.warn(
@@ -152,68 +194,28 @@ export async function historyBeforeCall(
       );
       return undefined;
     }
-    if (window > config.threshold) {
-      log.warn(
-        `${error.message} eve compacts against the model's ~${window}-token context window instead.`,
-        scope,
-      );
-      try {
-        return await compactUnder(step, input, prompt, againstWindow(config, window));
-      } catch (overWindow) {
-        if (!(overWindow instanceof CompactionOverLimitError)) throw overWindow;
-      }
-    }
-    throw new CompactionOverLimitError(
-      `The agent's system prompt, tools, memory and context leave no room for the conversation in this model's ~${window}-token context window. Shorten the instructions, remove tools or trim memory.`,
+    if (fallback === undefined) throw tooSmall();
+    log.warn(
+      `${error.message} eve compacts against the model's ~${window}-token context window instead.`,
+      scope,
     );
+    try {
+      return await compact(fallback);
+    } catch (overWindow) {
+      if (!(overWindow instanceof CompactionOverLimitError)) throw overWindow;
+    }
+    throw tooSmall();
   }
 }
 
-async function compactUnder(
-  step: Step,
-  input: HistoryBeforeCallInput,
-  prompt: HarnessModelMessage[],
-  config: CompactionConfig,
-): Promise<HarnessModelMessage[] | undefined> {
-  const previousEnvelope = config.requestEnvelopeTokens;
-  if (
-    !input.force &&
-    !shouldCompact(prompt, config, input.requestEnvelopeTokens, previousEnvelope)
-  ) {
-    return undefined;
-  }
-  const tokens = getInputTokenCount(prompt, config, input.requestEnvelopeTokens, previousEnvelope);
-  const change = compactionChange(step, {
-    prompt,
-    started: {
-      kind: "compaction",
-      trigger: { inputTokens: tokens },
-      turnId: step.position().turnId,
-    },
-  });
-  return await summarizeHistory(step, {
-    change,
-    ...(input.force === true && { compact: true as const, reactive: true as const }),
-    compaction:
-      input.force === true
-        ? { ...config, target: Math.max(1, Math.min(config.target, Math.floor(tokens * 0.5))) }
-        : config,
-    messages: input.messages,
-    promptMessages: prompt,
-    requestEnvelopeTokens: input.requestEnvelopeTokens,
-    telemetryTurnId: activeTurnId(step.position()),
-    turnModel: async () => ({ model: input.model, renew: input.renew }),
-  });
-}
-
-interface LazyChange {
+type LazyChange = {
   readonly changeId: string;
   readonly runId: string;
-  readonly opened: boolean;
+  opened: boolean;
   open(): Promise<void>;
-}
+};
 
-function compactionChange(
+function startCompactionChange(
   step: Step,
   input: {
     readonly prompt: readonly HarnessModelMessage[];
@@ -221,58 +223,126 @@ function compactionChange(
   },
 ): LazyChange {
   const { projection } = step.view();
-  const changeId = nextChangeId(projection);
-  let opened = false;
-  return {
-    changeId,
+  const change: LazyChange = {
+    changeId: nextChangeId(projection),
+    opened: false,
     runId: nextRunId(projection),
-    get opened() {
-      return opened;
-    },
     async open() {
-      if (opened) return;
-      opened = true;
-      await step.publish(startChange({ changeId, ...input.started }), input.prompt);
-      const captureFailure = takeBlockingFailure(step.ctx);
-      if (captureFailure !== undefined) throw captureFailure;
+      if (change.opened) return;
+      change.opened = true;
+      await step.publish(
+        startChange({ changeId: change.changeId, ...input.started }),
+        input.prompt,
+      );
+      const failure = takeBlockingFailure(step.ctx);
+      if (failure !== undefined) throw failure;
     },
   };
+  return change;
+}
+
+interface SummarizeInput {
+  readonly betweenTurns?: true;
+  readonly change: LazyChange;
+  readonly compact?: true;
+  readonly compaction: CompactionConfig;
+  readonly messages: readonly HarnessModelMessage[];
+  readonly reactive?: true;
+  readonly turnModel: () => Promise<CredentialedModel>;
+  readonly promptMessages: readonly HarnessModelMessage[];
+  readonly requestEnvelopeTokens: number | undefined;
+  readonly telemetryTurnId?: string;
 }
 
 async function summarizeHistory(
   step: Step,
-  input: {
-    readonly betweenTurns?: true;
-    readonly change: LazyChange;
-    readonly compact?: true;
-    readonly compaction: CompactionConfig;
-    readonly messages: readonly HarnessModelMessage[];
-    readonly reactive?: true;
-    readonly turnModel: () => Promise<CredentialedModel>;
-    readonly promptMessages: readonly HarnessModelMessage[];
-    readonly requestEnvelopeTokens: number | undefined;
-    readonly telemetryTurnId?: string;
-  },
+  input: SummarizeInput,
 ): Promise<HarnessModelMessage[] | undefined> {
   const { change, compaction } = input;
   const before = validateHarnessModelMessages(input.messages);
   const summaryUsage: (TokenUsageDelta | undefined)[] = [];
-  let executor: Awaited<ReturnType<typeof summaryExecutor>> | undefined;
+  let execution: SummaryExecution | undefined;
+  let maxOutputTokensOverride: number | null | undefined;
   let runOpen = false;
   const summarize: CompactionSummarizer = async (prompt) => {
     await change.open();
-    executor ??= await summaryExecutor(step, input);
+    if (execution === undefined) {
+      execution = await beginSummary(step, input);
+      maxOutputTokensOverride = step.ctx.get(ModelMaxOutputTokensKey)?.[execution.reference.id];
+    }
     if (!runOpen) {
       runOpen = true;
       await step.publish(
         startSummaryRun({
           changeId: change.changeId,
-          modelId: executor.modelId,
+          modelId: execution.modelId,
           runId: change.runId,
         }),
       );
     }
-    const summary = await executor.summarize(prompt);
+    let summary: { finishReason: string; text: string; usage: TokenUsageDelta | undefined };
+    for (;;) {
+      const maxOutputTokens = resolveMaxOutputTokens(
+        execution.reference.contextWindowTokens,
+        estimateTokens(prompt.system) + estimateTokens(prompt.messages),
+        maxOutputTokensOverride,
+        COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
+      );
+      try {
+        const call = execution;
+        summary = await runModelCallWithRetries(
+          async () => {
+            const result = streamText({
+              ...call.call,
+              ...prompt,
+              onError: () => {},
+              timeout: {
+                chunkMs: COMPACTION_SUMMARY_TIMEOUT_MS,
+                firstChunkMs: COMPACTION_SUMMARY_TIMEOUT_MS,
+              },
+              ...(maxOutputTokens !== undefined && { maxOutputTokens }),
+            });
+            for await (const part of result.fullStream) {
+              if (part.type === "error") throw normalizeModelStreamError(part.error);
+            }
+            const [text, finishReason, usage, providerMetadata] = await Promise.all([
+              result.text,
+              result.finishReason,
+              result.usage,
+              result.providerMetadata,
+            ]);
+            return {
+              finishReason,
+              text,
+              usage: extractTokenUsageDelta({
+                costUsd: extractGatewayCostUsd(providerMetadata),
+                usage,
+              }),
+            };
+          },
+          call.retryScope,
+          step.config.abortSignal,
+        );
+        break;
+      } catch (error) {
+        if (execution.renew !== undefined && rejectsCredential(error)) {
+          await execution.renew(error);
+          continue;
+        }
+        const adjustment = nextMaxOutputTokensOverride(
+          error,
+          maxOutputTokensOverride,
+          maxOutputTokens,
+        );
+        if (adjustment === undefined) throw error;
+        log.warn("compaction model rejected maxOutputTokens; retrying with adjusted cap", {
+          ...execution.retryScope,
+          maxAllowed: adjustment.next,
+        });
+        maxOutputTokensOverride = adjustment.next;
+        rememberModelMaxOutputTokens(step, execution.reference.id, adjustment.next);
+      }
+    }
     summaryUsage.push(summary.usage);
     if (summary.text.trim().length === 0) {
       throw new Error(
@@ -281,23 +351,40 @@ async function summarizeHistory(
     }
     return summary.text;
   };
+  const spentUsage = (): Usage | undefined => {
+    const spent = summaryUsage.filter((delta) => delta !== undefined);
+    if (spent.length === 0) return undefined;
+    const usage = spent.reduce<Usage>(
+      (total, delta) => addTokenUsage(total, usageOf(delta)),
+      NO_USAGE,
+    );
+    if (input.betweenTurns === true) step.session = markUsageReported(step.session, usage);
+    return usage;
+  };
+
+  const requestEnvelopeTokens = input.requestEnvelopeTokens ?? 0;
+  const protectedTokens = Math.max(
+    0,
+    estimateTokens(input.promptMessages) - estimateTokens(input.messages),
+  );
+  assertFixedPartFits({ protectedTokens, requestEnvelopeTokens, threshold: compaction.threshold });
+  const fixedTokens = requestEnvelopeTokens + protectedTokens;
+  const historyCompaction: CompactionConfig = {
+    ...compaction,
+    target: Math.max(1, Math.floor(compaction.target - fixedTokens * estimateRatio(compaction))),
+    threshold: Math.max(1, compaction.threshold - fixedTokens),
+  };
+  const transcriptBudgetTokens =
+    input.reactive === true
+      ? Math.max(
+          1,
+          Math.min(historyCompaction.threshold, Math.floor(estimateTokens(before) * 0.75)),
+        )
+      : undefined;
 
   let messages: HarnessModelMessage[];
   let stage: CompactionStage;
-  const spentUsage = () => {
-    const usage = summaryUsageOf(summaryUsage);
-    countSummaryUsage(step, input.betweenTurns, usage);
-    return usage;
-  };
   try {
-    const historyCompaction = historyConfig(compaction, input);
-    const transcriptBudgetTokens =
-      input.reactive === true
-        ? Math.max(
-            1,
-            Math.min(historyCompaction.threshold, Math.floor(estimateTokens(before) * 0.75)),
-          )
-        : undefined;
     const compacted = await compactMessages(
       before,
       historyCompaction,
@@ -341,53 +428,36 @@ async function summarizeHistory(
   return messages;
 }
 
-function historyConfig(
-  compaction: CompactionConfig,
-  input: {
-    readonly messages: readonly HarnessModelMessage[];
-    readonly promptMessages: readonly HarnessModelMessage[];
-    readonly requestEnvelopeTokens: number | undefined;
-  },
-): CompactionConfig {
-  const requestEnvelopeTokens = input.requestEnvelopeTokens ?? 0;
-  const protectedTokens = Math.max(
-    0,
-    estimateTokens(input.promptMessages) - estimateTokens(input.messages),
-  );
-  const { threshold } = compaction;
-  assertFixedPartFits({ protectedTokens, requestEnvelopeTokens, threshold });
-  const fixedTokens = requestEnvelopeTokens + protectedTokens;
-  return {
-    ...compaction,
-    target: Math.max(1, Math.floor(compaction.target - fixedTokens * estimateRatio(compaction))),
-    threshold: Math.max(1, threshold - fixedTokens),
-  };
+export function compactedTurnInput<Message extends ModelMessage>(
+  messages: readonly Message[],
+): Message | undefined {
+  return messages.findLast((message) => isUserModelMessage(message) && message.kind === "user");
 }
 
-async function compactionModel(
-  step: Step,
-  reference: RuntimeModelReference,
-): Promise<CredentialedModel> {
-  const resolved = await step.config.resolveModel(reference);
-  return await credentialedModel(resolved);
-}
+type SummaryCall = Pick<
+  Parameters<typeof streamText>[0],
+  "abortSignal" | "headers" | "model" | "onLanguageModelCallEnd" | "providerOptions" | "telemetry"
+>;
 
-async function summaryExecutor(
-  step: Step,
-  input: {
-    readonly change: { readonly runId: string };
-    readonly turnModel: () => Promise<CredentialedModel>;
-    readonly telemetryTurnId?: string;
-  },
-): Promise<{
+interface SummaryExecution {
+  readonly call: SummaryCall;
   readonly modelId: string;
-  summarize(prompt: CompactionSummaryPrompt): ReturnType<typeof streamCompactionSummary>;
-}> {
+  readonly reference: RuntimeModelReference;
+  readonly renew?: (rejection: unknown) => Promise<void>;
+  readonly retryScope: { readonly sessionId: string; readonly turnId: string };
+}
+
+async function beginSummary(
+  step: Step,
+  input: Pick<SummarizeInput, "change" | "telemetryTurnId" | "turnModel">,
+): Promise<SummaryExecution> {
   const { config, session } = step;
   const turnReference = stepReference(step);
   const reference = agentSettings(step).compactionModel ?? turnReference;
   const { model, renew } =
-    reference === turnReference ? await input.turnModel() : await compactionModel(step, reference);
+    reference === turnReference
+      ? await input.turnModel()
+      : await credentialedModel(await step.config.resolveModel(reference));
   const profile = resolveModelProfile(model);
   const attempt = step.instrumentation?.prepareAttempt({
     attempt: 0,
@@ -395,132 +465,28 @@ async function summaryExecutor(
     runtimeContext: { "eve.compaction.request": "summary" },
     ...(input.telemetryTurnId !== undefined && { turnId: input.telemetryTurnId }),
   });
-  const retryScope = { sessionId: session.sessionId, turnId: step.position().turnId };
-  const call = {
-    abortSignal: config.abortSignal,
-    headers: buildGatewayAttributionHeaders(profile, config.runtimeIdentity),
-    model: withGatewayTraceContext(
-      model,
-      profile,
-      step.instrumentation?.gatewayTraceContextHeaders,
-    ),
-    onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
-    providerOptions: resolveCallProviderOptions({
-      auth: step.ctx.get(AuthKey) ?? null,
-      profile,
-      promptCache: "none",
-      providerOptions: reference.providerOptions,
-      session,
-    }) as Parameters<typeof streamText>[0]["providerOptions"],
-    telemetry: attempt?.telemetry,
-  };
-  let maxOutputTokensOverride = step.ctx.get(ModelMaxOutputTokensKey)?.[reference.id];
   return {
+    call: {
+      abortSignal: config.abortSignal,
+      headers: buildGatewayAttributionHeaders(profile, config.runtimeIdentity),
+      model: withGatewayTraceContext(
+        model,
+        profile,
+        step.instrumentation?.gatewayTraceContextHeaders,
+      ),
+      onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
+      providerOptions: resolveCallProviderOptions({
+        auth: step.ctx.get(AuthKey) ?? null,
+        profile,
+        promptCache: "none",
+        providerOptions: reference.providerOptions,
+        session,
+      }) as Parameters<typeof streamText>[0]["providerOptions"],
+      telemetry: attempt?.telemetry,
+    },
     modelId: gatewayModelId(model) ?? "unknown",
-    async summarize(prompt) {
-      for (;;) {
-        const estimatedInputTokens =
-          estimateTokens(prompt.system) + estimateTokens(prompt.messages);
-        const maxOutputTokens = resolveMaxOutputTokens(
-          reference.contextWindowTokens,
-          estimatedInputTokens,
-          maxOutputTokensOverride,
-          COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-        );
-        try {
-          return await runModelCallWithRetries(
-            () =>
-              streamCompactionSummary({
-                ...call,
-                ...prompt,
-                ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-              }),
-            retryScope,
-            config.abortSignal,
-          );
-        } catch (error) {
-          if (renew !== undefined && rejectsCredential(error)) {
-            await renew(error);
-            continue;
-          }
-          const adjustment = nextMaxOutputTokensOverride(
-            error,
-            maxOutputTokensOverride,
-            maxOutputTokens,
-          );
-          if (adjustment === undefined) throw error;
-          log.warn("compaction model rejected maxOutputTokens; retrying with adjusted cap", {
-            ...retryScope,
-            maxAllowed: adjustment.next,
-          });
-          maxOutputTokensOverride = adjustment.next;
-          rememberModelMaxOutputTokens(step, reference.id, adjustment.next);
-        }
-      }
-    },
-  };
-}
-
-function countSummaryUsage(
-  step: Step,
-  betweenTurns: true | undefined,
-  usage: Usage | undefined,
-): void {
-  if (usage !== undefined && betweenTurns === true) {
-    step.session = markUsageReported(step.session, usage);
-  }
-}
-
-function summaryUsageOf(deltas: readonly (TokenUsageDelta | undefined)[]): Usage | undefined {
-  const spent = deltas.filter((delta) => delta !== undefined);
-  if (spent.length === 0) return undefined;
-  return spent.reduce<Usage>((total, delta) => addTokenUsage(total, usageOf(delta)), NO_USAGE);
-}
-
-export function compactedTurnInput<Message extends ModelMessage>(
-  messages: readonly Message[],
-): Message | undefined {
-  return messages.findLast((message) => isUserModelMessage(message) && message.kind === "user");
-}
-
-async function streamCompactionSummary(
-  input: CompactionSummaryPrompt &
-    Pick<
-      Parameters<typeof streamText>[0],
-      | "abortSignal"
-      | "headers"
-      | "model"
-      | "onLanguageModelCallEnd"
-      | "providerOptions"
-      | "telemetry"
-    > & { readonly maxOutputTokens?: number },
-): Promise<{
-  readonly finishReason: string;
-  readonly text: string;
-  readonly usage: TokenUsageDelta | undefined;
-}> {
-  const { maxOutputTokens, ...rest } = input;
-  const result = streamText({
-    ...rest,
-    ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-    onError: () => {},
-    timeout: {
-      chunkMs: COMPACTION_SUMMARY_TIMEOUT_MS,
-      firstChunkMs: COMPACTION_SUMMARY_TIMEOUT_MS,
-    },
-  });
-  for await (const part of result.fullStream) {
-    if (part.type === "error") throw normalizeModelStreamError(part.error);
-  }
-  const [text, finishReason, usage, providerMetadata] = await Promise.all([
-    result.text,
-    result.finishReason,
-    result.usage,
-    result.providerMetadata,
-  ]);
-  return {
-    finishReason,
-    text,
-    usage: extractTokenUsageDelta({ costUsd: extractGatewayCostUsd(providerMetadata), usage }),
+    reference,
+    ...(renew !== undefined && { renew }),
+    retryScope: { sessionId: session.sessionId, turnId: step.position().turnId },
   };
 }

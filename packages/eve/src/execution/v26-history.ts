@@ -9,7 +9,7 @@ import {
   type StoredLine,
   type UserPart,
 } from "#protocol/session-events/envelope.js";
-import type { Fact } from "#protocol/session-events/facts.js";
+import type { Fact, FactOf } from "#protocol/session-events/facts.js";
 import type { Capability, CallOutcome } from "#protocol/session-events/families/call.js";
 import type { InteractionOrigin } from "#protocol/session-events/families/interaction.js";
 import { traceContext } from "#protocol/session-events/families/session.js";
@@ -25,36 +25,95 @@ import { createEventReader } from "#protocol/session-lines.js";
 import { isV26Line } from "#protocol/v26-lines.js";
 
 type Data = Readonly<Record<string, unknown>>;
+type Facts = Fact | Fact[];
+type DataOf<T extends Fact["type"]> = FactOf<T>["data"];
 
 export interface V26HistoryReader {
   read(record: unknown, position: number): StoredLine<SessionEvent> | undefined;
 }
 
+interface Context {
+  readonly deliveryIds: readonly string[];
+  readonly id: string;
+}
+
+interface PendingMessage {
+  id?: string;
+  role: "user" | "assistant";
+  text: string;
+}
+
+interface UpcastState {
+  readonly view: SessionView;
+  turnId?: string;
+  follows: string | null;
+  readonly runs: Map<string, string>;
+  readonly partCounts: Map<string, number>;
+  reply?: { readonly runId: string; parts: string[] };
+  readonly taskCalls: Set<string>;
+  readonly approvals: Map<string, string>;
+  readonly interactionCalls: Map<string, string>;
+  readonly children: Map<string, string>;
+  compaction?: string;
+  pendingHistory?: PendingMessage[];
+  startingDelivery?: string;
+  readonly introduced: Set<string>;
+}
+
+type Build = (state: UpcastState, data: Data, context: Context) => Facts | undefined;
+
+function fact<T extends Fact["type"]>(type: T, data: DataOf<T>): Fact {
+  return { data, type } as Fact;
+}
+
+const eventId = (position: number): string => `v26_${String(position)}`;
+
 export function createV26HistoryReader(): V26HistoryReader {
   const view = emptySessionView();
-  const translator = new Translator(view);
+  const state: UpcastState = {
+    approvals: new Map(),
+    children: new Map(),
+    follows: null,
+    interactionCalls: new Map(),
+    introduced: new Set(),
+    partCounts: new Map(),
+    runs: new Map(),
+    taskCalls: new Set(),
+    view,
+  };
   return {
     read(record, position) {
       if (isStoredLine(record)) {
         const line = record as StoredLine<SessionEvent>;
-        if ("facts" in line) translator.noteIntroduced(line.facts);
+        if ("facts" in line) noteIntroduced(state, line.facts);
         foldLine(view, line, position, { retention: "operational" });
         return line;
       }
       if (!isV26Line(record)) return undefined;
-      const event = record as { readonly type: string; readonly data?: unknown; meta?: unknown };
+      const event = record as {
+        readonly type: string;
+        readonly data?: unknown;
+        readonly meta?: unknown;
+      };
+      const build = V26_EVENT_UPCASTS[event.type];
+      if (build === undefined) return undefined;
       const data = isRecord(event.data) ? event.data : {};
       const meta = isRecord(event.meta) ? event.meta : {};
-      const at = typeof meta.at === "string" ? meta.at : new Date(0).toISOString();
-      const deliveryIds = Array.isArray(meta.deliveryIds)
-        ? meta.deliveryIds.filter((id): id is string => typeof id === "string")
-        : [];
-      const built = translator.factsOf(event.type, data, { deliveryIds, position });
-      if (built.length === 0) return undefined;
-      const intents = JSON.parse(JSON.stringify(built)) as Fact[];
-      const facts = cascade(view, intents);
-      const line: CommitLine<SessionEvent> = { at, facts };
-      translator.noteIntroduced(facts);
+      const built = build(state, data, {
+        deliveryIds: Array.isArray(meta.deliveryIds)
+          ? meta.deliveryIds.filter((id): id is string => typeof id === "string")
+          : [],
+        id: eventId(position),
+      });
+      if (built === undefined) return undefined;
+      const line: CommitLine<SessionEvent> = {
+        at: typeof meta.at === "string" ? meta.at : new Date(0).toISOString(),
+        facts: cascade(
+          view,
+          JSON.parse(JSON.stringify(Array.isArray(built) ? built : [built])) as Fact[],
+        ),
+      };
+      noteIntroduced(state, line.facts);
       foldLine(view, line, position, { retention: "operational" });
       return line;
     },
@@ -98,7 +157,8 @@ export function convertLegacyEvents(records: readonly unknown[]): SessionStreamE
           "events separately: split them where each `session.started` begins.",
       );
     }
-    if (!isV26Line(record) || hasStreamPosition(record)) {
+    const meta = (record as { readonly meta?: unknown }).meta;
+    if (!isV26Line(record) || (isRecord(meta) && meta.position !== undefined)) {
       throw new TypeError(
         `Saved event ${String(position)} isn't an event saved before the upgrade to this eve ` +
           "version. Pass only those, as they were saved, one per stored line.",
@@ -113,672 +173,528 @@ export function convertLegacyEvents(records: readonly unknown[]): SessionStreamE
   return events;
 }
 
-function hasStreamPosition(record: unknown): boolean {
-  const meta = (record as { readonly meta?: unknown }).meta;
-  return isRecord(meta) && meta.position !== undefined;
-}
-
 function isSessionStarted(record: unknown): boolean {
   return isV26Line(record) && (record as { readonly type: string }).type === "session.started";
 }
 
-interface Context {
-  readonly deliveryIds: readonly string[];
-  readonly position: number;
+function noteIntroduced(state: UpcastState, facts: readonly SessionEvent[]): void {
+  for (const fact of facts) {
+    const descriptor = FACT_CATALOG[fact.type as Fact["type"]] as
+      | (typeof FACT_CATALOG)[Fact["type"]]
+      | undefined;
+    if (descriptor?.role !== "introduces") continue;
+    const id = (fact.data as Data)[descriptor.idField];
+    if (typeof id === "string") state.introduced.add(`${descriptor.family}:${id}`);
+  }
 }
 
-class Translator {
-  private turnId: string | undefined;
-  private follows: string | null = null;
-  private readonly runs = new Map<string, string>();
-  private readonly partCounts = new Map<string, number>();
-  private reply: { readonly runId: string; readonly parts: string[] } | undefined;
-  private readonly taskCalls = new Set<string>();
-  private readonly approvals = new Map<string, string>();
-  private readonly interactionCalls = new Map<string, string>();
-  private readonly children = new Map<string, string>();
-  private compaction: string | undefined;
-  private pendingHistory: { id?: string; role: "user" | "assistant"; text: string }[] | undefined;
-  private startingDelivery: string | undefined;
+function isIntroduced(state: UpcastState, family: string, id: string): boolean {
+  return state.introduced.has(`${family}:${id}`);
+}
 
-  private readonly introduced = new Set<string>();
+const V26_EVENT_UPCASTS: Readonly<Record<string, Build>> = {
+  "session.started": (_state, data) => ({ data: sessionStarted(data), type: "session.started" }),
+  "turn.started": (state, data, context) => startTurn(state, str(data.turnId), context, data),
+  "history.imported": (state, data) => {
+    state.pendingHistory = importedHistory(data);
+    return undefined;
+  },
+  "message.received": received,
+  "step.started": (state, data, context) => stepStarted(state, data, context.id),
+  "reasoning.completed": (state, data, context) =>
+    content(state, data, "reasoning", "narration", str(data.reasoning), context.id),
+  "message.completed": (state, data, context) =>
+    content(
+      state,
+      data,
+      "text",
+      narrate(data) ? "narration" : "reply",
+      str(data.message),
+      context.id,
+    ),
+  "result.completed": (state, data, context) =>
+    content(state, data, "result", "reply", asJson(data.result), context.id),
+  "step.completed": (state, data) => stepSettled(state, data, "completed"),
+  "step.failed": (state, data) => stepSettled(state, data, "failed"),
+  "actions.requested": actionsRequested,
+  "action.result": actionResult,
+  "task.started": taskStarted,
+  "task.settled": taskSettled,
+  "agent.started": agentStarted,
+  "input.requested": inputRequested,
+  "turn.waiting": turnWaiting,
+  "input.resolved": (state, data, context) => inputResolved(state, data, context),
+  "authorization.required": (state, data, context) =>
+    authorizationRequired(state, data, context.id),
+  "authorization.completed": authorizationCompleted,
+  "turn.completed": (state, data) => endTurn(state, str(data.turnId), { outcome: "completed" }),
+  "turn.cancelled": (state, data) => endTurn(state, str(data.turnId), { outcome: "cancelled" }),
+  "turn.failed": (state, data) =>
+    endTurn(state, str(data.turnId), { error: errorOf(data), outcome: "failed" }),
+  "context.cleared": (state, _data, context) => {
+    state.follows = null;
+    return [
+      fact("context.started", { changeId: context.id, kind: "clear" }),
+      fact("context.settled", {
+        changeId: context.id,
+        kind: "clear",
+        outcome: "completed",
+        selects: null,
+      }),
+    ];
+  },
+  "compaction.requested": (state, data, context) => compactionRequested(state, data, context.id),
+  "compaction.completed": (state) => compactionSettled(state, "completed"),
+  "session.waiting": (state) =>
+    state.compaction === undefined ? undefined : compactionSettled(state, "failed"),
+  "session.completed": () => fact("session.ended", { outcome: "completed" }),
+  "session.failed": (_state, data, context) => sessionFailed(data, context.id),
+};
 
-  private readonly view: SessionView;
+function narrate(data: Data): boolean {
+  return data.finishReason === "tool-calls";
+}
 
-  constructor(view: SessionView) {
-    this.view = view;
-  }
+function startTurn(
+  state: UpcastState,
+  turnId: string | undefined,
+  context: Context,
+  recorded: Data = {},
+): Fact[] | undefined {
+  if (turnId === undefined || isIntroduced(state, "turn", turnId)) return undefined;
+  const deliveryId = unadmitted(state, context);
+  const admitted = admit(state, deliveryId);
+  const follows = state.follows;
+  state.turnId = turnId;
+  state.follows = turnId;
+  state.reply = undefined;
+  state.startingDelivery = deliveryId;
+  return [
+    ...admitted,
+    fact("turn.started", {
+      turnId,
+      cause: { deliveryId },
+      follows,
+      trace: traceContext.safeParse(recorded.trace).data,
+    }),
+  ];
+}
 
-  noteIntroduced(facts: readonly SessionEvent[]): void {
-    for (const fact of facts) {
-      const descriptor = FACT_CATALOG[fact.type as Fact["type"]] as
-        | (typeof FACT_CATALOG)[Fact["type"]]
-        | undefined;
-      if (descriptor?.role !== "introduces") continue;
-      const id = (fact.data as Data)[descriptor.idField];
-      if (typeof id === "string") this.introduced.add(`${descriptor.family}:${id}`);
-    }
-  }
-
-  private isIntroduced(family: string, id: string): boolean {
-    return this.introduced.has(`${family}:${id}`);
-  }
-
-  factsOf(type: string, data: Data, context: Context): Fact[] {
-    const id = `v26_${String(context.position)}`;
-    switch (type) {
-      case "session.started":
-        return [{ data: sessionStarted(data), type: "session.started" }];
-      case "turn.started":
-        return this.startTurn(str(data.turnId), context, data);
-      case "history.imported":
-        this.pendingHistory = Array.isArray(data.messages)
-          ? data.messages.flatMap((message) =>
-              isRecord(message) &&
-              (message.role === "user" || message.role === "assistant") &&
-              typeof message.text === "string"
-                ? [
-                    {
-                      id: str(message.id),
-                      role: message.role,
-                      text: message.text,
-                    },
-                  ]
-                : [],
-            )
-          : undefined;
-        return [];
-      case "message.received":
-        return this.received(data, context, id);
-      case "step.started":
-        return this.stepStarted(data, id);
-      case "reasoning.completed":
-        return this.content(data, "reasoning", "narration", str(data.reasoning), id);
-      case "message.completed":
-        return this.content(
-          data,
-          "text",
-          data.finishReason === "tool-calls" ? "narration" : "reply",
-          str(data.message),
-          id,
-        );
-      case "result.completed":
-        return this.content(data, "result", "reply", json(data.result), id);
-      case "step.completed":
-        return this.stepSettled(data, "completed");
-      case "step.failed":
-        return this.stepSettled(data, "failed");
-      case "actions.requested":
-        return this.actionsRequested(data);
-      case "action.result":
-        return this.actionResult(data);
-      case "task.started":
-        return this.taskStarted(data);
-      case "task.settled":
-        return this.taskSettled(data);
-      case "agent.started":
-        return this.agentStarted(data);
-      case "input.requested":
-        return this.inputRequested(data);
-      case "turn.waiting":
-        return this.turnWaiting(data);
-      case "input.resolved":
-        return this.inputResolved(data, context, id);
-      case "authorization.required":
-        return this.authorizationRequired(data, id);
-      case "authorization.completed":
-        return this.authorizationCompleted(data);
-      case "turn.completed":
-        return this.endTurn(str(data.turnId), { outcome: "completed" });
-      case "turn.cancelled":
-        return this.endTurn(str(data.turnId), { outcome: "cancelled" });
-      case "turn.failed":
-        return this.endTurn(str(data.turnId), { error: errorOf(data), outcome: "failed" });
-      case "context.cleared":
-        this.follows = null;
-        return [
-          { data: { changeId: id, kind: "clear" }, type: "context.started" },
-          {
-            data: { changeId: id, kind: "clear", outcome: "completed", selects: null },
-            type: "context.settled",
-          },
-        ];
-      case "compaction.requested":
-        return this.compactionRequested(data, id);
-      case "compaction.completed":
-        return this.compactionSettled("completed");
-      case "session.waiting":
-        return this.compaction === undefined ? [] : this.compactionSettled("failed");
-      case "session.completed":
-        return [{ data: { outcome: "completed" }, type: "session.ended" }];
-      case "session.failed":
-        return sessionFailed(data, id);
-      default:
-        return [];
-    }
-  }
-
-  private startTurn(turnId: string | undefined, context: Context, recorded: Data = {}): Fact[] {
-    if (turnId === undefined || this.isIntroduced("turn", turnId)) return [];
-    const facts: Fact[] = [];
-    const deliveryId = this.unadmitted(context, `v26_${String(context.position)}`);
-    facts.push(...this.admit(deliveryId));
-    facts.push({
-      data: {
-        cause: { deliveryId },
-        follows: this.follows,
-        trace: traceContext.safeParse(recorded.trace).data,
-        turnId,
-      },
-      type: "turn.started",
-    });
-    this.turnId = turnId;
-    this.follows = turnId;
-    this.reply = undefined;
-    this.startingDelivery = deliveryId;
-    return facts;
-  }
-
-  private received(data: Data, context: Context, id: string): Fact[] {
-    const turnId = str(data.turnId);
-    if (turnId === undefined) return [];
-    const facts = this.isIntroduced("turn", turnId) ? [] : this.startTurn(turnId, context);
-    const deliveryId =
-      this.startingDelivery !== undefined &&
-      this.view.deliveries[this.startingDelivery]?.status === "admitted"
-        ? this.startingDelivery
-        : this.unadmitted(context, id);
-    this.startingDelivery = undefined;
-    if (
-      !facts.some(
-        (fact) => fact.type === "delivery.admitted" && fact.data.deliveryId === deliveryId,
-      )
+function received(state: UpcastState, data: Data, context: Context): Facts | undefined {
+  const turnId = str(data.turnId);
+  if (turnId === undefined) return undefined;
+  const facts = isIntroduced(state, "turn", turnId)
+    ? []
+    : [...(startTurn(state, turnId, context) ?? [])];
+  const starting = state.startingDelivery;
+  const deliveryId =
+    starting !== undefined && state.view.deliveries[starting]?.status === "admitted"
+      ? starting
+      : unadmitted(state, context);
+  state.startingDelivery = undefined;
+  if (
+    !facts.some(
+      (entry) => entry.type === "delivery.admitted" && entry.data.deliveryId === deliveryId,
     )
-      facts.push(...this.admit(deliveryId));
-    const history = this.pendingHistory;
-    this.pendingHistory = undefined;
-    facts.push({
-      data: {
-        deliveryId,
-        history: history !== undefined && history.length > 0 ? history : undefined,
-        parts: userParts(data),
-        turnId,
-      },
-      type: "delivery.consumed",
-    });
-    return facts;
-  }
+  )
+    facts.push(...admit(state, deliveryId));
+  const history = state.pendingHistory;
+  state.pendingHistory = undefined;
+  facts.push(
+    fact("delivery.consumed", {
+      deliveryId,
+      history: history?.length ? history : undefined,
+      parts: userParts(data),
+      turnId,
+    }),
+  );
+  return facts;
+}
 
-  private unadmitted(context: Context, fallback: string): string {
-    return (
-      context.deliveryIds.find(
-        (deliveryId) =>
-          !this.isIntroduced("delivery", deliveryId) ||
-          this.view.deliveries[deliveryId]?.status === "admitted",
-      ) ?? fallback
-    );
-  }
+function unadmitted(state: UpcastState, context: Context): string {
+  return (
+    context.deliveryIds.find(
+      (deliveryId) =>
+        !isIntroduced(state, "delivery", deliveryId) ||
+        state.view.deliveries[deliveryId]?.status === "admitted",
+    ) ?? context.id
+  );
+}
 
-  private admit(deliveryId: string): Fact[] {
-    return this.isIntroduced("delivery", deliveryId)
+function admit(state: UpcastState, deliveryId: string): Fact[] {
+  return isIntroduced(state, "delivery", deliveryId)
+    ? []
+    : [fact("delivery.admitted", { deliveryId: deliveryId })];
+}
+
+function runOf(state: UpcastState, data: Data): string | undefined {
+  const turnId = str(data.turnId);
+  if (turnId === undefined || typeof data.stepIndex !== "number") return undefined;
+  return state.runs.get(`${turnId}:${String(data.stepIndex)}`);
+}
+
+function openRun(state: UpcastState, data: Data): string | undefined {
+  const runId = runOf(state, data);
+  const status = runId === undefined ? undefined : state.view.runs[runId]?.status;
+  return status !== undefined && status !== "settled" ? runId : undefined;
+}
+
+function stepStarted(state: UpcastState, data: Data, id: string): Fact[] | undefined {
+  const turnId = str(data.turnId);
+  if (turnId === undefined || typeof data.stepIndex !== "number") return undefined;
+  if (state.view.turns[turnId]?.status !== "running") return undefined;
+  const key = `${turnId}:${String(data.stepIndex)}`;
+  if (state.runs.has(key)) return undefined;
+  state.runs.set(key, id);
+  return [
+    fact("model.requested", { owner: { turnId }, runId: id }),
+    fact("model.started", { attempt: 0, modelId: str(data.modelId) ?? "unknown", runId: id }),
+  ];
+}
+
+function content(
+  state: UpcastState,
+  data: Data,
+  kind: string,
+  phase: string,
+  value: JsonValue | undefined,
+  id: string,
+): Facts | undefined {
+  if (value === undefined) return undefined;
+  let runId = runOf(state, data);
+  const started = runId === undefined ? (stepStarted(state, data, id) ?? []) : [];
+  runId ??= runOf(state, data);
+  if (runId === undefined || (started.length === 0 && openRun(state, data) === undefined))
+    return undefined;
+  const index = state.partCounts.get(runId) ?? 0;
+  state.partCounts.set(runId, index + 1);
+  const partId = `${runId}.${String(index)}`;
+  if (phase === "reply") {
+    if (state.reply?.runId !== runId) state.reply = { parts: [], runId };
+    state.reply.parts.push(partId);
+  }
+  return [...started, fact("content.completed", { runId, kind, partId, phase, value })];
+}
+
+function stepSettled(
+  state: UpcastState,
+  data: Data,
+  outcome: "completed" | "failed",
+): Facts | undefined {
+  const runId = openRun(state, data);
+  if (runId === undefined) return undefined;
+  const usage = isRecord(data.usage) ? data.usage : undefined;
+  return [
+    fact("model.settled", {
+      runId,
+      error: outcome === "failed" ? errorOf(data) : undefined,
+      finishReason: str(data.finishReason),
+      outcome,
+    }),
+    ...(usage === undefined
       ? []
-      : [{ data: { deliveryId }, type: "delivery.admitted" }];
-  }
+      : [fact("usage.recorded", { kind: "model", owner: { runId }, usage: usageOf(usage) })]),
+  ];
+}
 
-  private runOf(data: Data): string | undefined {
-    const turnId = str(data.turnId);
-    if (turnId === undefined || typeof data.stepIndex !== "number") return undefined;
-    return this.runs.get(`${turnId}:${String(data.stepIndex)}`);
-  }
-
-  private stepStarted(data: Data, id: string): Fact[] {
-    const turnId = str(data.turnId);
-    if (turnId === undefined || this.view.turns[turnId]?.status !== "running") return [];
-    if (typeof data.stepIndex !== "number") return [];
-    const key = `${turnId}:${String(data.stepIndex)}`;
-    if (this.runs.has(key)) return [];
-    const runId = id;
-    this.runs.set(key, runId);
+function actionsRequested(state: UpcastState, data: Data): Facts | undefined {
+  const runId = runOf(state, data);
+  if (runId === undefined || !Array.isArray(data.actions)) return undefined;
+  const shown = isRecord(data.presentation) ? data.presentation : {};
+  return data.actions.flatMap((action): Fact[] => {
+    if (!isRecord(action)) return [];
+    const callId = str(action.callId);
+    if (callId === undefined || isIntroduced(state, "call", callId)) return [];
+    const label = isRecord(shown[callId]) ? str(shown[callId].label) : undefined;
     return [
-      { data: { owner: { turnId }, runId }, type: "model.requested" },
-      {
-        data: { attempt: 0, modelId: str(data.modelId) ?? "unknown", runId },
-        type: "model.started",
-      },
-    ];
-  }
-
-  private content(
-    data: Data,
-    kind: string,
-    phase: string,
-    value: JsonValue | undefined,
-    id: string,
-  ): Fact[] {
-    if (value === undefined) return [];
-    const facts = this.runOf(data) === undefined ? this.stepStarted(data, id) : [];
-    const runId = this.runOf(data);
-    if (runId === undefined || !(this.isOpenRun(runId) || facts.length > 0)) return [];
-    const index = this.partCounts.get(runId) ?? 0;
-    this.partCounts.set(runId, index + 1);
-    const partId = `${runId}.${String(index)}`;
-    if (phase === "reply") {
-      if (this.reply?.runId !== runId) this.reply = { parts: [], runId };
-      this.reply.parts.push(partId);
-    }
-    return [...facts, { data: { kind, partId, phase, runId, value }, type: "content.completed" }];
-  }
-
-  private stepSettled(data: Data, outcome: "completed" | "failed"): Fact[] {
-    const runId = this.runOf(data);
-    if (runId === undefined || !this.isOpenRun(runId)) return [];
-    const facts: Fact[] = [
-      {
-        data: {
-          error: outcome === "failed" ? errorOf(data) : undefined,
-          finishReason: typeof data.finishReason === "string" ? data.finishReason : undefined,
-          outcome,
-          runId,
-        },
-        type: "model.settled",
-      },
-    ];
-    const usage = isRecord(data.usage) ? data.usage : undefined;
-    if (usage !== undefined) {
-      facts.push({
-        data: {
-          kind: "model",
-          owner: { runId },
-          usage: {
-            cacheReadTokens: num(usage.cacheReadTokens),
-            cacheWriteTokens: num(usage.cacheWriteTokens),
-            costUsd: typeof usage.costUsd === "number" ? usage.costUsd : undefined,
-            inputTokens: num(usage.inputTokens),
-            outputTokens: num(usage.outputTokens),
-          },
-        },
-        type: "usage.recorded",
-      });
-    }
-    return facts;
-  }
-
-  private isOpenRun(runId: string): boolean {
-    const status = this.view.runs[runId]?.status;
-    return status !== undefined && status !== "settled";
-  }
-
-  private actionsRequested(data: Data): Fact[] {
-    const runId = this.runOf(data);
-    if (runId === undefined || !Array.isArray(data.actions)) return [];
-    const presentation = isRecord(data.presentation) ? data.presentation : {};
-    return data.actions.flatMap((action): Fact[] => {
-      if (!isRecord(action)) return [];
-      const callId = str(action.callId);
-      if (callId === undefined || this.isIntroduced("call", callId)) return [];
-      const shown = isRecord(presentation[callId]) ? presentation[callId] : {};
-      const capability = capabilityOf(action, str(shown.label));
-      return [
-        {
-          data: {
-            callId,
-            capability,
-            input: action.input === undefined ? undefined : (action.input as JsonValue),
-            owner: { runId },
-          },
-          type: "call.requested",
-        },
-      ];
-    });
-  }
-
-  private startCall(callId: string, taskId?: string): Fact[] {
-    if (this.view.calls[callId]?.status !== "requested") return [];
-    const interactionId = this.approvals.get(callId);
-    return [
-      {
-        data: {
-          callId,
-          clearedBy: interactionId === undefined ? undefined : { interactionId },
-          taskId: taskId,
-        },
-        type: "call.started",
-      },
-    ];
-  }
-
-  private actionResult(data: Data): Fact[] {
-    const result = isRecord(data.result) ? data.result : {};
-    const callId = str(result.callId);
-    const row = callId === undefined ? undefined : this.view.calls[callId];
-    if (callId === undefined || row === undefined || row.status === "settled") return [];
-    if (this.taskCalls.has(callId)) return [];
-    const error = isRecord(data.error) ? errorOf(data.error) : undefined;
-    if (data.status === "rejected") {
-      const interactionId = this.approvals.get(callId);
-      return [
-        {
-          data: {
-            callId,
-            cause: interactionId === undefined ? undefined : { interactionId },
-            error: error,
-            outcome: "rejected",
-            output: result.output === undefined ? undefined : (result.output as JsonValue),
-          },
-          type: "call.settled",
-        },
-      ];
-    }
-    const outcome: CallOutcome = data.status === "failed" ? "failed" : "completed";
-    return [
-      ...this.startCall(callId),
-      {
-        data: {
-          callId,
-          error: outcome === "failed" && error !== undefined ? error : undefined,
-          outcome,
-          output: result.output === undefined ? undefined : (result.output as JsonValue),
-        },
-        type: "call.settled",
-      },
-    ];
-  }
-
-  private taskStarted(data: Data): Fact[] {
-    const taskId = str(data.taskId);
-    const callId = str(data.callId);
-    if (taskId === undefined || callId === undefined || this.view.calls[callId] === undefined)
-      return [];
-    this.taskCalls.add(callId);
-    const facts: Fact[] = [];
-    if (!this.isIntroduced("task", taskId)) {
-      facts.push({
-        data: {
-          kind: str(data.kind) ?? "tool",
-          name: str(data.name) ?? this.view.calls[callId].capability.name,
-          startedBy: { callId },
-          taskId,
-        },
-        type: "task.started",
-      });
-    }
-    facts.push(...this.startCall(callId, taskId));
-    return facts;
-  }
-
-  private taskSettled(data: Data): Fact[] {
-    const callId = str(data.callId);
-    const row = callId === undefined ? undefined : this.view.calls[callId];
-    if (callId === undefined || row === undefined || row.status === "settled") return [];
-    const facts = this.startCall(callId, str(data.taskId));
-    const status = data.status;
-    const outcome: CallOutcome =
-      status === "completed" ? "completed" : status === "failed" ? "failed" : "interrupted";
-    const cancel = isRecord(data.cancel) ? str(data.cancel.reason) : undefined;
-    facts.push({
-      data: {
+      fact("call.requested", {
         callId,
-        error:
-          isRecord(data.error) && typeof data.error.message === "string"
-            ? { code: "task_failed", message: data.error.message }
-            : undefined,
-        outcome,
-        output: data.output === undefined ? undefined : (data.output as JsonValue),
-        reason: cancel === undefined ? undefined : cancel.replaceAll("_", "-"),
-      },
-      type: "call.settled",
-    });
-    return facts;
-  }
+        capability: capabilityOf(action, label),
+        input: asJson(action.input),
+        owner: { runId },
+      }),
+    ];
+  });
+}
 
-  private agentStarted(data: Data): Fact[] {
-    const started = childStarted(data);
-    const call = started === undefined ? undefined : this.view.calls[started.callId];
-    if (started === undefined || call === undefined) return [];
-    const { callId, name, sessionId, stream } = started;
-    this.children.set(`call:${callId}`, sessionId);
-    const taskId = str(data.taskId);
-    if (taskId !== undefined) this.children.set(`task:${taskId}`, sessionId);
-    if (this.isIntroduced("child", sessionId)) return [];
+function startCall(state: UpcastState, callId: string, taskId?: string): Fact[] {
+  if (state.view.calls[callId]?.status !== "requested") return [];
+  return [
+    fact("call.started", { callId, clearedBy: asCause(state.approvals.get(callId)), taskId }),
+  ];
+}
+
+function actionResult(state: UpcastState, data: Data): Facts | undefined {
+  const result = isRecord(data.result) ? data.result : {};
+  const callId = str(result.callId);
+  const row = callId === undefined ? undefined : state.view.calls[callId];
+  if (callId === undefined || row === undefined || row.status === "settled") return undefined;
+  if (state.taskCalls.has(callId)) return undefined;
+  const error = isRecord(data.error) ? errorOf(data.error) : undefined;
+  const output = asJson(result.output);
+  if (data.status === "rejected") {
     return [
-      {
-        data: {
-          name: name ?? call.capability.name,
-          owner: { callId },
-          sessionId,
-          stream,
-        },
-        type: "child.opened",
-      },
+      fact("call.settled", {
+        callId,
+        cause: asCause(state.approvals.get(callId)),
+        error,
+        outcome: "rejected",
+        output,
+      }),
     ];
   }
+  const outcome: CallOutcome = data.status === "failed" ? "failed" : "completed";
+  return [
+    ...startCall(state, callId),
+    fact("call.settled", {
+      callId,
+      error: outcome === "failed" ? error : undefined,
+      outcome,
+      output,
+    }),
+  ];
+}
 
-  private inputRequested(data: Data): Fact[] {
-    if (!Array.isArray(data.requests)) return [];
-    const relayedBy = str(data.callId);
-    const taskId = str(data.taskId);
-    const turnId = str(data.turnId);
-    return data.requests.flatMap((request): Fact[] => {
-      if (!isRecord(request)) return [];
-      const interactionId = str(request.requestId);
-      if (interactionId === undefined || this.isIntroduced("interaction", interactionId)) return [];
-      const action = isRecord(request.action) ? request.action : {};
-      const callId = relayedBy ?? str(action.callId);
-      const subject =
-        callId !== undefined && this.view.calls[callId] !== undefined
-          ? { callId }
-          : taskId !== undefined && this.view.tasks[taskId] !== undefined
-            ? { taskId }
-            : turnId !== undefined
-              ? { turnId }
-              : undefined;
-      if (subject === undefined) return [];
-      const origin = this.originOf(interactionId, action, relayedBy, taskId);
-      if (callId !== undefined && request.kind === "tool-approval" && origin === undefined)
-        this.interactionCalls.set(interactionId, callId);
-      return [
-        {
-          data: {
-            interactionId,
-            origin,
-            request: v26InteractionRequest(request),
-            subject,
-          },
-          type: "interaction.opened",
-        },
-      ];
-    });
-  }
+function taskStarted(state: UpcastState, data: Data): Facts | undefined {
+  const taskId = str(data.taskId);
+  const callId = str(data.callId);
+  const call = callId === undefined ? undefined : state.view.calls[callId];
+  if (taskId === undefined || callId === undefined || call === undefined) return undefined;
+  state.taskCalls.add(callId);
+  const started = startCall(state, callId, taskId);
+  if (isIntroduced(state, "task", taskId)) return started;
+  return [
+    fact("task.started", {
+      taskId,
+      kind: str(data.kind) ?? "tool",
+      name: str(data.name) ?? call.capability.name,
+      startedBy: { callId },
+    }),
+    ...started,
+  ];
+}
 
-  private originOf(
-    interactionId: string,
-    action: Data,
-    relayedBy: string | undefined,
-    taskId: string | undefined,
-  ): InteractionOrigin | undefined {
-    const asked = str(action.callId);
-    const serving =
-      relayedBy ?? (taskId === undefined ? undefined : this.view.tasks[taskId]?.startedBy.callId);
-    if (asked === undefined || serving === undefined || asked === serving) return undefined;
-    const servedTask = taskId ?? this.view.calls[serving]?.taskId;
-    const sessionId =
-      this.children.get(`call:${serving}`) ??
-      (servedTask === undefined ? undefined : this.children.get(`task:${servedTask}`));
-    if (sessionId === undefined) return undefined;
-    return {
-      call: {
-        callId: asked,
-        input: action.input === undefined ? undefined : (action.input as JsonValue),
-        name: str(action.toolName) ?? str(action.name) ?? "tool",
-      },
-      interactionId,
-      sessionId,
-    };
-  }
+function taskSettled(state: UpcastState, data: Data): Facts | undefined {
+  const callId = str(data.callId);
+  const row = callId === undefined ? undefined : state.view.calls[callId];
+  if (callId === undefined || row === undefined || row.status === "settled") return undefined;
+  const status = data.status;
+  const cancel = isRecord(data.cancel) ? str(data.cancel.reason) : undefined;
+  return [
+    ...startCall(state, callId, str(data.taskId)),
+    fact("call.settled", {
+      callId,
+      error:
+        isRecord(data.error) && typeof data.error.message === "string"
+          ? { code: "task_failed", message: data.error.message }
+          : undefined,
+      outcome:
+        status === "completed" ? "completed" : status === "failed" ? "failed" : "interrupted",
+      output: asJson(data.output),
+      reason: cancel?.replaceAll("_", "-"),
+    }),
+  ];
+}
 
-  private turnWaiting(data: Data): Fact[] {
-    const turnId = str(data.turnId);
-    if (data.on !== "input" || turnId === undefined) return [];
-    const awaiting = Object.values(this.view.interactions)
-      .filter((row) => row.status === "open")
-      .map((row) => ({ interactionId: row.interactionId }));
-    if (awaiting.length === 0 || this.view.turns[turnId]?.status !== "running") return [];
-    const facts: Fact[] = [{ data: { awaiting, turnId }, type: "turn.paused" }];
-    for (const row of Object.values(this.view.deliveries)) {
-      if (row.status === "consumed" && row.turnId === turnId)
-        facts.push({
-          data: { deliveryId: row.deliveryId, outcome: "awaiting-input", turnId },
-          type: "delivery.settled",
-        });
-    }
-    return facts;
-  }
+function agentStarted(state: UpcastState, data: Data): Facts | undefined {
+  const started = childStarted(data);
+  const call = started === undefined ? undefined : state.view.calls[started.callId];
+  if (started === undefined || call === undefined) return undefined;
+  state.children.set(`call:${started.callId}`, started.sessionId);
+  const taskId = str(data.taskId);
+  if (taskId !== undefined) state.children.set(`task:${taskId}`, started.sessionId);
+  if (isIntroduced(state, "child", started.sessionId)) return undefined;
+  return fact("child.opened", {
+    sessionId: started.sessionId,
+    name: started.name ?? call.capability.name,
+    owner: { callId: started.callId },
+    stream: started.stream,
+  });
+}
 
-  private inputResolved(data: Data, context: Context, id: string): Fact[] {
-    if (!Array.isArray(data.resolutions)) return [];
-    const turnId = str(data.turnId) ?? this.turnId;
-    const deliveryId = this.unadmitted(context, `${id}_answers`);
-    const facts: Fact[] = [...this.admit(deliveryId)];
-    let answered = false;
-    data.resolutions.forEach((resolution, index) => {
-      if (!isRecord(resolution)) return;
-      const interactionId = str(resolution.requestId);
-      if (interactionId === undefined || this.view.interactions[interactionId]?.status !== "open")
-        return;
-      const answer = isRecord(resolution.response) ? resolution.response : {};
-      const value: { optionId?: string; text?: string } = {};
-      if (typeof answer.optionId === "string") value.optionId = answer.optionId;
-      if (typeof answer.text === "string") value.text = answer.text;
-      const outcome = v26InteractionOutcome(resolution.outcome);
-      const responseId = `response_${deliveryId}_${String(index)}`;
-      answered = true;
-      facts.push(
-        { data: { deliveryId, interactionId, responseId, value }, type: "response.submitted" },
-        { data: { responseId }, type: "response.admitted" },
-        { data: { outcome: "applied", responseId }, type: "response.settled" },
-        {
-          data: {
-            cause: { responseId },
-            interactionId,
-            outcome,
-            response: Object.keys(value).length === 0 ? undefined : value,
-          },
-          type: "interaction.settled",
-        },
-      );
-      const callId = this.interactionCalls.get(interactionId);
-      if (callId !== undefined) this.approvals.set(callId, interactionId);
-    });
-    if (!answered) return [];
-    if (turnId !== undefined && this.view.turns[turnId]?.status === "running")
-      facts.push({ data: { deliveryId, parts: [], turnId }, type: "delivery.consumed" });
-    return facts;
-  }
+function subjectOf(
+  state: UpcastState,
+  callId: string | undefined,
+  taskId: string | undefined,
+  turnId: string | undefined,
+): DataOf<"interaction.opened">["subject"] | undefined {
+  if (callId !== undefined && state.view.calls[callId] !== undefined) return { callId };
+  if (taskId !== undefined && state.view.tasks[taskId] !== undefined) return { taskId };
+  return turnId === undefined ? undefined : { turnId };
+}
 
-  private authorizationRequired(data: Data, id: string): Fact[] {
-    const interactionId = str(data.attemptId) ?? id;
-    if (this.isIntroduced("interaction", interactionId)) return [];
-    const taskId = str(data.taskId);
-    const turnId = str(data.turnId);
-    const subject =
-      taskId !== undefined && this.view.tasks[taskId] !== undefined
-        ? { taskId }
-        : turnId !== undefined
-          ? { turnId }
-          : undefined;
+function inputRequested(state: UpcastState, data: Data): Facts | undefined {
+  if (!Array.isArray(data.requests)) return undefined;
+  const relayedBy = str(data.callId);
+  const taskId = str(data.taskId);
+  const turnId = str(data.turnId);
+  return data.requests.flatMap((request): Fact[] => {
+    if (!isRecord(request)) return [];
+    const interactionId = str(request.requestId);
+    if (interactionId === undefined || isIntroduced(state, "interaction", interactionId)) return [];
+    const action = isRecord(request.action) ? request.action : {};
+    const callId = relayedBy ?? str(action.callId);
+    const subject = subjectOf(state, callId, taskId, turnId);
     if (subject === undefined) return [];
-    const request = v26SignInRequest(data);
-    const principalId = str(data.principalId);
+    const origin = originOf(state, interactionId, action, relayedBy, taskId);
+    if (callId !== undefined && request.kind === "tool-approval" && origin === undefined)
+      state.interactionCalls.set(interactionId, callId);
     return [
-      {
-        data: {
-          audience: principalId === undefined ? undefined : { principalIds: [principalId] },
-          interactionId,
-          request,
-          subject,
-        },
-        type: "interaction.opened",
-      },
+      fact("interaction.opened", {
+        interactionId,
+        origin,
+        request: v26InteractionRequest(request),
+        subject,
+      }),
     ];
-  }
+  });
+}
 
-  private authorizationCompleted(data: Data): Fact[] {
-    const interactionId = str(data.attemptId);
-    if (interactionId === undefined || this.view.interactions[interactionId]?.status !== "open")
+function originOf(
+  state: UpcastState,
+  interactionId: string,
+  action: Data,
+  relayedBy: string | undefined,
+  taskId: string | undefined,
+): InteractionOrigin | undefined {
+  const asked = str(action.callId);
+  const serving =
+    relayedBy ?? (taskId === undefined ? undefined : state.view.tasks[taskId]?.startedBy.callId);
+  if (asked === undefined || serving === undefined || asked === serving) return undefined;
+  const servedTask = taskId ?? state.view.calls[serving]?.taskId;
+  const sessionId =
+    state.children.get(`call:${serving}`) ??
+    (servedTask === undefined ? undefined : state.children.get(`task:${servedTask}`));
+  if (sessionId === undefined) return undefined;
+  return {
+    call: {
+      callId: asked,
+      input: asJson(action.input),
+      name: str(action.toolName) ?? str(action.name) ?? "tool",
+    },
+    interactionId,
+    sessionId,
+  };
+}
+
+function turnWaiting(state: UpcastState, data: Data): Facts | undefined {
+  const turnId = str(data.turnId);
+  if (data.on !== "input" || turnId === undefined) return undefined;
+  const awaiting = Object.values(state.view.interactions)
+    .filter((row) => row.status === "open")
+    .map((row) => ({ interactionId: row.interactionId }));
+  if (awaiting.length === 0 || state.view.turns[turnId]?.status !== "running") return undefined;
+  const settled = Object.values(state.view.deliveries)
+    .filter((row) => row.status === "consumed" && row.turnId === turnId)
+    .map((row) =>
+      fact("delivery.settled", { deliveryId: row.deliveryId, outcome: "awaiting-input", turnId }),
+    );
+  return [fact("turn.paused", { awaiting, turnId }), ...settled];
+}
+
+function inputResolved(state: UpcastState, data: Data, context: Context): Facts | undefined {
+  if (!Array.isArray(data.resolutions)) return undefined;
+  const turnId = str(data.turnId) ?? state.turnId;
+  const deliveryId = unadmitted(state, context);
+  const answered = data.resolutions.flatMap((resolution, index): Fact[] => {
+    if (!isRecord(resolution)) return [];
+    const interactionId = str(resolution.requestId);
+    if (interactionId === undefined || state.view.interactions[interactionId]?.status !== "open")
       return [];
-    const outcome = v26SignInOutcome(data.outcome);
+    const value = answerValue(resolution.response);
+    const responseId = `response_${deliveryId}_${String(index)}`;
+    const callId = state.interactionCalls.get(interactionId);
+    if (callId !== undefined) state.approvals.set(callId, interactionId);
     return [
-      {
-        data: {
-          interactionId,
-          outcome,
-          reason: str(data.reason),
-        },
-        type: "interaction.settled",
-      },
+      fact("response.submitted", { deliveryId, interactionId, responseId, value }),
+      fact("response.admitted", { responseId }),
+      fact("response.settled", { outcome: "applied", responseId }),
+      fact("interaction.settled", {
+        interactionId,
+        cause: { responseId },
+        outcome: v26InteractionOutcome(resolution.outcome),
+        response: Object.keys(value).length === 0 ? undefined : value,
+      }),
     ];
-  }
+  });
+  if (answered.length === 0) return undefined;
+  const consumed =
+    turnId !== undefined && state.view.turns[turnId]?.status === "running"
+      ? [fact("delivery.consumed", { deliveryId, parts: [], turnId })]
+      : [];
+  return [...admit(state, deliveryId), ...answered, ...consumed];
+}
 
-  private endTurn(
-    turnId: string | undefined,
-    end: { readonly outcome: "completed" | "cancelled" | "failed"; readonly error?: ErrorInfo },
-  ): Fact[] {
-    if (turnId === undefined || this.view.turns[turnId]?.status !== "running") return [];
-    const reply = end.outcome === "completed" ? this.reply?.parts : undefined;
-    this.turnId = undefined;
-    this.reply = undefined;
-    return [
-      {
-        data: {
-          error: end.error === undefined ? undefined : end.error,
-          outcome: end.outcome,
-          reply: reply === undefined || reply.length === 0 ? undefined : reply,
-          turnId,
-        },
-        type: "turn.settled",
-      },
-    ];
-  }
+function authorizationRequired(state: UpcastState, data: Data, id: string): Facts | undefined {
+  const interactionId = str(data.attemptId) ?? id;
+  if (isIntroduced(state, "interaction", interactionId)) return undefined;
+  const subject = subjectOf(state, undefined, str(data.taskId), str(data.turnId));
+  if (subject === undefined) return undefined;
+  const principalId = str(data.principalId);
+  return fact("interaction.opened", {
+    interactionId,
+    audience: principalId === undefined ? undefined : { principalIds: [principalId] },
+    request: v26SignInRequest(data),
+    subject,
+  });
+}
 
-  private compactionRequested(data: Data, id: string): Fact[] {
-    if (this.compaction !== undefined) return [];
-    this.compaction = id;
-    const turnId = str(data.turnId);
-    const inTurn = turnId !== undefined && this.view.turns[turnId]?.status === "running";
-    const inputTokens =
-      typeof data.usageInputTokens === "number" ? data.usageInputTokens : undefined;
-    return [
-      {
-        data: {
-          changeId: id,
-          kind: "compaction",
-          trigger: inputTokens === undefined ? undefined : { inputTokens },
-          turnId: inTurn ? turnId : undefined,
-        },
-        type: "context.started",
-      },
-    ];
-  }
+function authorizationCompleted(state: UpcastState, data: Data): Facts | undefined {
+  const interactionId = str(data.attemptId);
+  if (interactionId === undefined || state.view.interactions[interactionId]?.status !== "open")
+    return undefined;
+  return fact("interaction.settled", {
+    interactionId,
+    outcome: v26SignInOutcome(data.outcome),
+    reason: str(data.reason),
+  });
+}
 
-  private compactionSettled(outcome: "completed" | "failed"): Fact[] {
-    const changeId = this.compaction;
-    this.compaction = undefined;
-    if (changeId === undefined || this.view.changes[changeId]?.status !== "running") return [];
-    return [
-      {
-        data: {
-          changeId,
-          error:
-            outcome === "failed"
-              ? { code: "COMPACTION_FAILED", message: "The compaction did not complete." }
-              : undefined,
-          kind: "compaction",
-          outcome,
-        },
-        type: "context.settled",
-      },
-    ];
-  }
+function endTurn(
+  state: UpcastState,
+  turnId: string | undefined,
+  end: { readonly outcome: "completed" | "cancelled" | "failed"; readonly error?: ErrorInfo },
+): Facts | undefined {
+  if (turnId === undefined || state.view.turns[turnId]?.status !== "running") return undefined;
+  const reply = end.outcome === "completed" ? state.reply?.parts : undefined;
+  state.turnId = undefined;
+  state.reply = undefined;
+  return fact("turn.settled", {
+    turnId,
+    error: end.error,
+    outcome: end.outcome,
+    reply: reply?.length ? reply : undefined,
+  });
+}
+
+function compactionRequested(state: UpcastState, data: Data, id: string): Facts | undefined {
+  if (state.compaction !== undefined) return undefined;
+  state.compaction = id;
+  const turnId = str(data.turnId);
+  const inputTokens = typeof data.usageInputTokens === "number" ? data.usageInputTokens : undefined;
+  return fact("context.started", {
+    changeId: id,
+    kind: "compaction",
+    trigger: inputTokens === undefined ? undefined : { inputTokens },
+    turnId:
+      turnId !== undefined && state.view.turns[turnId]?.status === "running" ? turnId : undefined,
+  });
+}
+
+function compactionSettled(state: UpcastState, outcome: "completed" | "failed"): Facts | undefined {
+  const changeId = state.compaction;
+  state.compaction = undefined;
+  if (changeId === undefined || state.view.changes[changeId]?.status !== "running")
+    return undefined;
+  return fact("context.settled", {
+    changeId,
+    error:
+      outcome === "failed"
+        ? { code: "COMPACTION_FAILED", message: "The compaction did not complete." }
+        : undefined,
+    kind: "compaction",
+    outcome,
+  });
 }
 
 export interface V26ChildStarted {
@@ -807,10 +723,21 @@ function childStarted(data: Data): V26ChildStarted | undefined {
   };
 }
 
+function importedHistory(data: Data): PendingMessage[] | undefined {
+  if (!Array.isArray(data.messages)) return undefined;
+  return data.messages.flatMap((message): PendingMessage[] =>
+    isRecord(message) &&
+    (message.role === "user" || message.role === "assistant") &&
+    typeof message.text === "string"
+      ? [{ id: str(message.id), role: message.role, text: message.text }]
+      : [],
+  );
+}
+
 function sessionStarted(data: Data) {
-  const invocation = isRecord(data.invocation) ? data.invocation : undefined;
-  const parentSessionId = str(invocation?.parentSessionId);
-  const parentCallId = str(invocation?.parentCallId);
+  const invocation = isRecord(data.invocation) ? data.invocation : {};
+  const parentSessionId = str(invocation.parentSessionId);
+  const parentCallId = str(invocation.parentCallId);
   const predecessor = isRecord(data.predecessor) ? str(data.predecessor.sessionId) : undefined;
   return {
     parent:
@@ -826,47 +753,40 @@ function sessionStarted(data: Data) {
   };
 }
 
-function sessionFailed(data: Data, id: string): Fact[] {
+function sessionFailed(data: Data, id: string): Facts | undefined {
   const error = errorOf(data);
   const details = isRecord(data.details) ? data.details : {};
-  if (error.code !== "session_stranded" || typeof details.trigger !== "string") {
-    return [{ data: { error, outcome: "failed" }, type: "session.ended" }];
-  }
+  if (error.code !== "session_stranded" || typeof details.trigger !== "string")
+    return fact("session.ended", { error, outcome: "failed" });
   if (details.trigger === "reset") {
     return [
-      { data: { deliveryId: id, source: { control: "reset" } }, type: "delivery.admitted" },
-      { data: { cause: { deliveryId: id }, error, outcome: "failed" }, type: "session.ended" },
+      fact("delivery.admitted", { deliveryId: id, source: { control: "reset" } }),
+      fact("session.ended", { cause: { deliveryId: id }, error, outcome: "failed" }),
     ];
   }
-  return [
-    {
-      data: { cause: { policy: `stranded-${details.trigger}` }, error, outcome: "failed" },
-      type: "session.ended",
-    },
-  ];
+  return fact("session.ended", {
+    cause: { policy: `stranded-${details.trigger}` },
+    error,
+    outcome: "failed",
+  });
 }
 
 function capabilityOf(action: Data, label: string | undefined): Capability {
-  const withLabel = label === undefined ? {} : { label };
+  const named = (fallback: string) => {
+    const capability: { label?: string; name: string } = { name: str(action.name) ?? fallback };
+    if (label !== undefined) capability.label = label;
+    return capability;
+  };
   switch (action.kind) {
     case "subagent-call":
-      return {
-        kind: "agent",
-        name: str(action.name) ?? str(action.subagentName) ?? "agent",
-        ...withLabel,
-      };
+      return { kind: "agent", ...named(str(action.subagentName) ?? "agent") };
     case "remote-agent-call":
-      return {
-        kind: "agent",
-        name: str(action.name) ?? str(action.remoteAgentName) ?? "agent",
-        remote: true,
-        ...withLabel,
-      };
+      return { kind: "agent", remote: true, ...named(str(action.remoteAgentName) ?? "agent") };
     case "load-skill":
-      return { kind: "skill", name: str(action.name) ?? "skill", ...withLabel };
+      return { kind: "skill", ...named("skill") };
     default: {
       const name = str(action.toolName) ?? str(action.name) ?? "tool";
-      return { kind: name.startsWith("eve__task_") ? "control" : "tool", name, ...withLabel };
+      return { kind: name.startsWith("eve__task_") ? "control" : "tool", ...named(name) };
     }
   }
 }
@@ -879,21 +799,41 @@ function userParts(data: Data): UserPart[] {
     if (!isRecord(part)) return [];
     if (part.type === "text" && typeof part.text === "string")
       return [{ kind: "text", text: part.text }];
-    if (part.type === "file" && typeof part.mediaType === "string") {
-      const url = str(part.url);
-      return [
-        {
-          filename: str(part.filename),
-          kind: "file",
-          mediaType: part.mediaType,
-          size: typeof part.size === "number" ? part.size : undefined,
-          unavailable: url === undefined ? true : undefined,
-          url,
-        },
-      ];
-    }
-    return [];
+    if (part.type !== "file" || typeof part.mediaType !== "string") return [];
+    const url = str(part.url);
+    return [
+      {
+        filename: str(part.filename),
+        kind: "file",
+        mediaType: part.mediaType,
+        size: typeof part.size === "number" ? part.size : undefined,
+        unavailable: url === undefined ? true : undefined,
+        url,
+      },
+    ];
   });
+}
+
+function answerValue(response: unknown): { optionId?: string; text?: string } {
+  const answer = isRecord(response) ? response : {};
+  const value: { optionId?: string; text?: string } = {};
+  if (typeof answer.optionId === "string") value.optionId = answer.optionId;
+  if (typeof answer.text === "string") value.text = answer.text;
+  return value;
+}
+
+function usageOf(usage: Data): DataOf<"usage.recorded">["usage"] {
+  return {
+    cacheReadTokens: num(usage.cacheReadTokens),
+    cacheWriteTokens: num(usage.cacheWriteTokens),
+    costUsd: typeof usage.costUsd === "number" ? usage.costUsd : undefined,
+    inputTokens: num(usage.inputTokens),
+    outputTokens: num(usage.outputTokens),
+  };
+}
+
+function asCause(interactionId: string | undefined): { interactionId: string } | undefined {
+  return interactionId === undefined ? undefined : { interactionId };
 }
 
 function errorOf(data: Data): ErrorInfo {
@@ -912,7 +852,7 @@ function num(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-function json(value: unknown): JsonValue | undefined {
+function asJson(value: unknown): JsonValue | undefined {
   return value === undefined ? undefined : (value as JsonValue);
 }
 

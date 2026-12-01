@@ -65,7 +65,7 @@ function programOf(turn: Pick<TurnState, "programs">, callId: string): ProgramRu
   return programsOf(turn).find((program) => program.callId === callId);
 }
 
-export function withProgram(turn: TurnState, program: ProgramRun): TurnState {
+function withProgram(turn: TurnState, program: ProgramRun): TurnState {
   const others = programsOf(turn).filter(({ callId }) => callId !== program.callId);
   return { ...turn, programs: [...others, program] };
 }
