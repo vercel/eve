@@ -1,3 +1,4 @@
+import { platformBuildOutput } from "#platform/build-output.js";
 import { join } from "node:path";
 import { writeFile } from "node:fs/promises";
 import {
@@ -216,7 +217,7 @@ function toNitroConfig(
 
 const EVE_RUNTIME_PLUGIN_PATHS = {
   "connection-drain": "src/internal/nitro/host/connection-drain-plugin.ts",
-  "local-schedules": "src/internal/nitro/host/local-schedules-runtime-plugin.ts",
+  "local-schedules": platformBuildOutput().schedules.localPluginModulePath(),
   "sandbox-shutdown": "src/internal/nitro/host/sandbox-shutdown-plugin.ts",
 } as const;
 

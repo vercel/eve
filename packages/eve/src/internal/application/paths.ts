@@ -30,8 +30,11 @@ function getWorkflowBuildCacheKey(appRoot: string): string {
   return createHash("sha256").update(appRoot).digest("hex").slice(0, 12);
 }
 
+import { usesPlatformOutput } from "#platform/entities.js";
+import { builtInPlatformBuild } from "#platform/selection.js";
+
 function isVercelBuildEnvironment(): boolean {
-  return Boolean(process.env.VERCEL);
+  return usesPlatformOutput(builtInPlatformBuild());
 }
 
 export function resolveWorkflowBuildDirectory(appRoot: string): string {
