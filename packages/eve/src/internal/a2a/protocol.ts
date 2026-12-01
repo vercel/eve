@@ -74,15 +74,18 @@ export class A2aError extends Error {
   }
 }
 
-export type TaskState =
-  | "TASK_STATE_SUBMITTED"
-  | "TASK_STATE_WORKING"
-  | "TASK_STATE_COMPLETED"
-  | "TASK_STATE_FAILED"
-  | "TASK_STATE_CANCELED"
-  | "TASK_STATE_INPUT_REQUIRED"
-  | "TASK_STATE_REJECTED"
-  | "TASK_STATE_AUTH_REQUIRED";
+export const TASK_STATES = [
+  "TASK_STATE_SUBMITTED",
+  "TASK_STATE_WORKING",
+  "TASK_STATE_COMPLETED",
+  "TASK_STATE_FAILED",
+  "TASK_STATE_CANCELED",
+  "TASK_STATE_INPUT_REQUIRED",
+  "TASK_STATE_REJECTED",
+  "TASK_STATE_AUTH_REQUIRED",
+] as const;
+
+export type TaskState = (typeof TASK_STATES)[number];
 
 const TERMINAL_STATES: ReadonlySet<TaskState> = new Set([
   "TASK_STATE_COMPLETED",
@@ -209,17 +212,6 @@ export type StreamResponse =
 const tenantSchema = z.string().max(MAX_ID_CHARS).optional();
 const historyLengthSchema = int32.pipe(z.number().nonnegative()).optional();
 
-export const TASK_STATES = [
-  "TASK_STATE_SUBMITTED",
-  "TASK_STATE_WORKING",
-  "TASK_STATE_COMPLETED",
-  "TASK_STATE_FAILED",
-  "TASK_STATE_CANCELED",
-  "TASK_STATE_INPUT_REQUIRED",
-  "TASK_STATE_REJECTED",
-  "TASK_STATE_AUTH_REQUIRED",
-] as const satisfies readonly TaskState[];
-
 export const sendMessageRequestSchema = z.object({
   tenant: tenantSchema,
   message: messageSchema,
@@ -274,8 +266,6 @@ export const jsonRpcRequestSchema = z.object({
   method: z.string().min(1),
   params: z.unknown().optional(),
 });
-
-export type JsonRpcId = string | number | null;
 
 export function a2aTimestamp(value: Date | string | undefined): string | undefined {
   if (value === undefined) return undefined;

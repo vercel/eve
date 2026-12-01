@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { computeEvalVerdict } from "#evals/runner/verdict.js";
+import { computeEvalVerdict } from "#evals/runner/execute-eval.js";
 import type { AssertionResult } from "#evals/types.js";
 
 function assertion(overrides: Partial<AssertionResult>): AssertionResult {

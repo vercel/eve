@@ -2,8 +2,7 @@
 import { Experimental_DecisionMockModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "#client/client.js";
-import { executeTask } from "#evals/runner/execute-task.js";
-import { computeEvalVerdict } from "#evals/runner/verdict.js";
+import { executeTask, computeEvalVerdict } from "#evals/runner/execute-eval.js";
 import { createEvalTargetHandle } from "#evals/target.js";
 import type { EveEvalContext, EveEvalJudgeConfig } from "#evals/types.js";
 

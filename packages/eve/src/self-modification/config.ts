@@ -1,3 +1,4 @@
+import { isObject } from "#shared/guards.js";
 import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "#public/index.js";
 
 export const DEPLOYED_OPTION_MOVED_MESSAGE =
@@ -28,11 +29,11 @@ export function defineSelfModificationConfig(
 export function resolveSelfModificationConfig(
   config: SelfModificationConfig = {},
 ): ResolvedSelfModificationConfig {
-  if (!isRecord(config)) throw new Error("Self-modification configuration must be an object.");
+  if (!isObject(config)) throw new Error("Self-modification configuration must be an object.");
   if ("deployed" in config) throw new Error(DEPLOYED_OPTION_MOVED_MESSAGE);
 
   const local = config.local;
-  if (local !== undefined && !isRecord(local)) {
+  if (local !== undefined && !isObject(local)) {
     throw new Error("Self-modification local must be an object.");
   }
   const localEnabled = local?.enabled ?? true;
@@ -40,8 +41,4 @@ export function resolveSelfModificationConfig(
     throw new Error("Self-modification local.enabled must be a boolean.");
   }
   return { localEnabled };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

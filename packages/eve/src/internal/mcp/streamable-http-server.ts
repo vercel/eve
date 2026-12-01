@@ -19,6 +19,7 @@ import {
 
 import type { SessionAuthContext } from "#channel/types.js";
 import { readJsonBody } from "#internal/http/json-body.js";
+import { jsonRpcErrorResponse, readJsonRpcId } from "#internal/http/json-rpc.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { isObject } from "#shared/guards.js";
 
@@ -272,25 +273,14 @@ async function preflightModernRequest(
 }
 
 function invalidJsonResponse(): Response {
-  return Response.json(
-    {
-      error: { code: -32_700, message: "Parse error" },
-      id: null,
-      jsonrpc: "2.0",
-    },
-    { status: 400 },
-  );
+  return jsonRpcErrorResponse(null, -32_700, "Parse error", undefined, { status: 400 });
 }
 
 function requestBodyTooLargeResponse(): Response {
-  return Response.json(
-    {
-      error: { code: -32_000, message: "Request body too large" },
-      id: null,
-      jsonrpc: "2.0",
-    },
-    { status: 413, statusText: "Request Entity Too Large" },
-  );
+  return jsonRpcErrorResponse(null, -32_000, "Request body too large", undefined, {
+    status: 413,
+    statusText: "Request Entity Too Large",
+  });
 }
 
 function claimsCurrentProtocolVersion(body: unknown): boolean {
@@ -349,29 +339,13 @@ async function probeEarlierValidationFailure(
 function headerMismatchResponse(body: unknown): Response {
   const mismatchBody =
     "the body carries a modern MCP envelope but the required MCP-Protocol-Version header is absent";
-  return Response.json(
-    {
-      error: {
-        code: -32_020,
-        data: {
-          mismatch: {
-            body: mismatchBody,
-            header: "(missing)",
-          },
-        },
-        message: `Bad Request: the request headers and body disagree: ${mismatchBody}`,
-      },
-      id: readJsonRpcRequestId(body),
-      jsonrpc: "2.0",
-    },
+  return jsonRpcErrorResponse(
+    readJsonRpcId(body),
+    -32_020,
+    `Bad Request: the request headers and body disagree: ${mismatchBody}`,
+    { mismatch: { body: mismatchBody, header: "(missing)" } },
     { status: 400 },
   );
-}
-
-function readJsonRpcRequestId(body: unknown): string | number | null {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
-  const id = Reflect.get(body, "id");
-  return typeof id === "string" || typeof id === "number" ? id : null;
 }
 
 function createServer(

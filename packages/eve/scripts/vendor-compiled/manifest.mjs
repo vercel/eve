@@ -7,11 +7,8 @@ import {
   buildOpaqueTypesStub,
   buildUniqueSymbolStub,
   collectFilesRecursively,
-  createDeclarationCopier,
   createOptionalNativeStubPlugin,
   loadDeclaration,
-  recursiveDeclarationFiles,
-  topLevelDeclarationFiles,
   withEmittedDeclarations,
 } from "./_shared.mjs";
 import {
@@ -36,6 +33,11 @@ const entryFile = (path) => fileURLToPath(new URL(`./entries/${path}`, import.me
 const vendored = (compiledPath) => ({ kind: "vendored", compiledPath });
 const EXTERNAL = { kind: "external" };
 const stub = (stubBaseName, build) => ({ kind: "stub", stubBaseName, build });
+const mod = (packageName, config = {}) => ({ packageName, compiledPath: packageName, ...config });
+const appendIndexReexport = (target) => (copier) => async (context) => {
+  await copier(context);
+  await writeFile(join(context.destinationRoot, "index.d.ts"), target, "utf8");
+};
 
 const MCP_SERVER_DECLARATION = `
 export interface CallToolRequest {
@@ -242,41 +244,21 @@ async function workflowCoreDeclarationFiles({ distDir }) {
 }
 
 export const MODULES = [
-  {
-    packageName: "@agentclientprotocol/sdk",
-    compiledPath: "@agentclientprotocol/sdk",
+  mod("@agentclientprotocol/sdk", {
     bundling: "standalone",
-    copyDeclarations: async (context) => {
-      await createDeclarationCopier({
-        files: [{ source: "v1/stable/acp.d.ts", output: "v1/stable/acp.d.ts" }],
-      })(context);
-      await writeFile(
-        join(context.destinationRoot, "index.d.ts"),
-        'export * from "./v1/stable/acp.js";\n',
-        "utf8",
-      );
+    declarations: {
+      files: [{ source: "v1/stable/acp.d.ts", output: "v1/stable/acp.d.ts" }],
+      wrap: appendIndexReexport('export * from "./v1/stable/acp.js";\n'),
     },
-  },
-  {
-    packageName: "@ai-sdk/anthropic",
-    compiledPath: "@ai-sdk/anthropic",
-    copyDeclarations: createDeclarationCopier({ rewrites: { ...AI_SDK_PROVIDER_REWRITES } }),
-  },
-  {
-    packageName: "@cfworker/json-schema",
-    compiledPath: "@cfworker/json-schema",
+  }),
+  mod("@ai-sdk/anthropic", { declarations: { rewrites: AI_SDK_PROVIDER_REWRITES } }),
+  mod("@cfworker/json-schema", {
     bundling: "standalone",
     platform: "neutral",
     declaration: await loadDeclaration("@cfworker/json-schema.d.ts"),
-  },
-  {
-    packageName: "chat",
-    compiledPath: "chat",
-    declaration: 'export * from "chat";\n',
-  },
-  {
-    packageName: "@chat-adapter/slack",
-    compiledPath: "@chat-adapter/slack",
+  }),
+  mod("chat", { declaration: 'export * from "chat";\n' }),
+  mod("@chat-adapter/slack", {
     entries: [
       { outputPath: "index" },
       { input: "@chat-adapter/slack/blocks", outputPath: "blocks" },
@@ -285,7 +267,7 @@ export const MODULES = [
       { input: "@chat-adapter/slack/api", outputPath: "api" },
     ],
     plugins: [createOptionalNativeStubPlugin(["bufferutil", "utf-8-validate"])],
-    copyDeclarations: createDeclarationCopier({
+    declarations: {
       discoverExtraFiles: (distEntries) =>
         distEntries.filter((entry) => /^types-.*\.d\.ts$/u.test(entry)),
       files: [
@@ -300,16 +282,10 @@ export const MODULES = [
         "@chat-adapter/shared": stub("_chat-adapter-shared", buildChatAdapterSharedStub),
         "@slack/web-api": stub("_slack-web-api", buildSlackWebApiStub),
       },
-    }),
-  },
-  {
-    packageName: "@chat-adapter/state-memory",
-    compiledPath: "@chat-adapter/state-memory",
-    copyDeclarations: createDeclarationCopier({ rewrites: { chat: vendored("chat") } }),
-  },
-  {
-    packageName: "@chat-adapter/twilio",
-    compiledPath: "@chat-adapter/twilio",
+    },
+  }),
+  mod("@chat-adapter/state-memory", { declarations: { rewrites: { chat: vendored("chat") } } }),
+  mod("@chat-adapter/twilio", {
     entries: [
       { outputPath: "index" },
       { input: "@chat-adapter/twilio/api", outputPath: "api" },
@@ -317,7 +293,7 @@ export const MODULES = [
       { input: "@chat-adapter/twilio/voice", outputPath: "voice" },
       { input: "@chat-adapter/twilio/format", outputPath: "format" },
     ],
-    copyDeclarations: createDeclarationCopier({
+    declarations: {
       files: [
         { source: "index.d.ts", output: "index.d.ts" },
         { source: "api.d.ts", output: "api.d.ts" },
@@ -326,49 +302,27 @@ export const MODULES = [
         { source: "format.d.ts", output: "format.d.ts" },
       ],
       rewrites: { chat: vendored("chat") },
-    }),
-  },
-  {
-    packageName: "@clack/core",
-    compiledPath: "@clack/core",
+    },
+  }),
+  mod("@clack/core", {
     bundling: "standalone",
-    copyDeclarations: createDeclarationCopier({
-      files: [{ source: "index.d.mts", output: "index.d.ts" }],
-      rewrites: {},
-    }),
-  },
-  {
-    packageName: "chokidar",
-    compiledPath: "chokidar",
+    declarations: { files: [{ source: "index.d.mts", output: "index.d.ts" }], rewrites: {} },
+  }),
+  mod("chokidar", { bundling: "standalone", declaration: await loadDeclaration("chokidar.d.ts") }),
+  mod("commander", {
     bundling: "standalone",
-    declaration: await loadDeclaration("chokidar.d.ts"),
-  },
-  {
-    packageName: "commander",
-    compiledPath: "commander",
-    bundling: "standalone",
-    copyDeclarations: async ({ destinationRoot, packageInfo }) => {
+    declarations: async ({ destinationRoot, packageInfo }) => {
       const source = await readFile(join(packageInfo.packageRoot, "typings", "index.d.ts"), "utf8");
       await writeFile(join(destinationRoot, "index.d.ts"), source, "utf8");
     },
-  },
-  {
-    packageName: "croner",
-    compiledPath: "croner",
-    bundling: "standalone",
-    declaration: await loadDeclaration("croner.d.ts"),
-  },
-  {
-    packageName: "eventsource-parser",
+  }),
+  mod("croner", { bundling: "standalone", declaration: await loadDeclaration("croner.d.ts") }),
+  mod("eventsource-parser", {
     compiledPath: "eventsource-parser/stream",
     typeOnly: true,
-    copyDeclarations: createDeclarationCopier({
-      files: [{ source: "stream.d.ts", output: "index.d.ts" }],
-    }),
-  },
-  {
-    packageName: "env-runner",
-    compiledPath: "env-runner",
+    declarations: { files: [{ source: "stream.d.ts", output: "index.d.ts" }] },
+  }),
+  mod("env-runner", {
     entries: [
       {
         input: entryFile("env-runner.mjs"),
@@ -381,10 +335,8 @@ export const MODULES = [
         declaration: "export {};\n",
       },
     ],
-  },
-  {
-    packageName: "@eve/catalog",
-    compiledPath: "@eve/catalog",
+  }),
+  mod("@eve/catalog", {
     bundling: "standalone",
     fingerprintFiles: [
       "../../tsconfig.json",
@@ -393,29 +345,13 @@ export const MODULES = [
       "tsconfig.build.json",
       "tsconfig.json",
     ],
-    copyDeclarations: withEmittedDeclarations(
-      createDeclarationCopier({ declarationRoot: "dist/src" }),
-    ),
-  },
-  {
-    packageName: "@ai-sdk/google",
-    compiledPath: "@ai-sdk/google",
-    copyDeclarations: createDeclarationCopier({ rewrites: { ...AI_SDK_PROVIDER_REWRITES } }),
-  },
-  {
-    packageName: "immer",
-    compiledPath: "immer",
+    declarations: { declarationRoot: "dist/src", wrap: withEmittedDeclarations },
+  }),
+  mod("@ai-sdk/google", { declarations: { rewrites: AI_SDK_PROVIDER_REWRITES } }),
+  mod("immer", { bundling: "standalone", declaration: await loadDeclaration("immer.d.ts") }),
+  mod("jose", { declaration: await loadDeclaration("jose.d.ts") }),
+  mod("js-yaml", {
     bundling: "standalone",
-    declaration: await loadDeclaration("immer.d.ts"),
-  },
-  {
-    packageName: "jose",
-    compiledPath: "jose",
-    declaration: await loadDeclaration("jose.d.ts"),
-  },
-  {
-    packageName: "js-yaml",
-    compiledPath: "js-yaml",
     entries: [
       {
         input: entryFile("js-yaml.mjs"),
@@ -423,93 +359,56 @@ export const MODULES = [
         declaration: await loadDeclaration("js-yaml.d.ts"),
       },
     ],
-    bundling: "standalone",
-  },
-  {
-    packageName: "jsonc-parser",
-    compiledPath: "jsonc-parser",
+  }),
+  mod("jsonc-parser", {
     bundling: "standalone",
     declaration: await loadDeclaration("jsonc-parser.d.ts"),
-  },
-  {
-    packageName: "@types/json-schema",
+  }),
+  mod("@types/json-schema", {
     compiledPath: "json-schema",
     typeOnly: true,
-    copyDeclarations: createDeclarationCopier({
-      declarationRoot: ".",
-      files: [{ source: "index.d.ts", output: "index.d.ts" }],
-    }),
-  },
-  {
-    packageName: "just-secrets",
-    compiledPath: "just-secrets",
+    declarations: { declarationRoot: ".", files: [{ source: "index.d.ts", output: "index.d.ts" }] },
+  }),
+  mod("just-secrets", {
     bundling: "standalone",
     fingerprintFiles: ["src/windows.ps1"],
-    copyDeclarations: createDeclarationCopier({
-      declarationRoot: "src",
-      discoverExtraFiles: () => ["windows.ps1"],
-    }),
-  },
-  {
-    packageName: "marked",
-    compiledPath: "marked",
-    bundling: "standalone",
-    declaration: await loadDeclaration("marked.d.ts"),
-  },
-  {
-    packageName: "@ai-sdk/mcp",
-    compiledPath: "@ai-sdk/mcp",
+    declarations: { declarationRoot: "src", discoverExtraFiles: () => ["windows.ps1"] },
+  }),
+  mod("marked", { bundling: "standalone", declaration: await loadDeclaration("marked.d.ts") }),
+  mod("@ai-sdk/mcp", {
     plugins: mcpPlugins,
-    copyDeclarations: createDeclarationCopier({ rewrites: { ...AI_SDK_PROVIDER_REWRITES } }),
-  },
-  {
-    packageName: "@modelcontextprotocol/server",
-    compiledPath: "@modelcontextprotocol/server",
+    declarations: { rewrites: AI_SDK_PROVIDER_REWRITES },
+  }),
+  mod("@modelcontextprotocol/server", {
     chunkGroup: "workflow",
     plugins: [createFailFastValidationPlugin()],
     entries: [
-      {
-        entry: "dist/index.mjs",
-        outputPath: "index",
-        declaration: MCP_SERVER_DECLARATION,
-      },
+      { entry: "dist/index.mjs", outputPath: "index", declaration: MCP_SERVER_DECLARATION },
     ],
     platform: "neutral",
-  },
-  {
-    packageName: "@ai-sdk/openai",
-    compiledPath: "@ai-sdk/openai",
-    copyDeclarations: createDeclarationCopier({ rewrites: { ...AI_SDK_PROVIDER_REWRITES } }),
-  },
-  {
-    packageName: "@opentelemetry/api",
-    compiledPath: "@opentelemetry/api",
+  }),
+  mod("@ai-sdk/openai", { declarations: { rewrites: AI_SDK_PROVIDER_REWRITES } }),
+  mod("@opentelemetry/api", {
     entry: "build/esm/index.js",
     declaration: await loadDeclaration("@opentelemetry/api.d.ts"),
     plugins: [preserveOpenTelemetryApiSingleton],
-  },
-  {
-    packageName: "@opentelemetry/otlp-transformer",
-    compiledPath: "@opentelemetry/otlp-transformer",
+  }),
+  mod("@opentelemetry/otlp-transformer", {
     declaration: await loadDeclaration("@opentelemetry/otlp-transformer.d.ts"),
-  },
-  {
-    packageName: "@ai-sdk/otel",
-    compiledPath: "@ai-sdk/otel",
+  }),
+  mod("@ai-sdk/otel", {
     external: (source) => source === "ai" || source.startsWith("ai/"),
-    copyDeclarations: createDeclarationCopier({
+    declarations: {
       rewrites: {
         ai: EXTERNAL,
         "@ai-sdk/provider": vendored("@ai-sdk/provider"),
         "@ai-sdk/provider-utils": vendored("@ai-sdk/provider-utils"),
         "@opentelemetry/api": vendored("@opentelemetry/api"),
       },
-    }),
-  },
-  {
-    packageName: "@photon-ai/chat-adapter-imessage",
-    compiledPath: "@photon-ai/chat-adapter-imessage",
-    copyDeclarations: createDeclarationCopier({
+    },
+  }),
+  mod("@photon-ai/chat-adapter-imessage", {
+    declarations: {
       rewrites: {
         chat: vendored("chat"),
         "@chat-adapter/shared": stub("_chat-adapter-shared", () => "export {};\n"),
@@ -524,37 +423,27 @@ export const MODULES = [
             "export type CustomizedMiniAppInput = unknown;\nexport type IMessageMessageEffect = string;\n",
         ),
       },
-    }),
-  },
-  {
-    packageName: "@linqapp/chat-sdk-adapter",
-    compiledPath: "@linqapp/chat-sdk-adapter",
-    copyDeclarations: createDeclarationCopier({
+    },
+  }),
+  mod("@linqapp/chat-sdk-adapter", {
+    declarations: {
       rewrites: {
         chat: vendored("chat"),
         "@linqapp/sdk": EXTERNAL,
         standardwebhooks: EXTERNAL,
       },
-    }),
-  },
-  {
-    packageName: "picocolors",
-    compiledPath: "picocolors",
+    },
+  }),
+  mod("picocolors", {
     bundling: "standalone",
     declaration: await loadDeclaration("picocolors.d.ts"),
-  },
-  {
-    packageName: "@ai-sdk/provider",
-    compiledPath: "@ai-sdk/provider",
-    copyDeclarations: createDeclarationCopier({
-      rewrites: { "json-schema": vendored("json-schema") },
-    }),
-  },
-  {
-    packageName: "@ai-sdk/provider-utils",
-    compiledPath: "@ai-sdk/provider-utils",
+  }),
+  mod("@ai-sdk/provider", {
+    declarations: { rewrites: { "json-schema": vendored("json-schema") } },
+  }),
+  mod("@ai-sdk/provider-utils", {
     typeOnly: true,
-    copyDeclarations: createDeclarationCopier({
+    declarations: {
       rewrites: {
         "@ai-sdk/provider": vendored("@ai-sdk/provider"),
         "@standard-schema/spec": vendored("@standard-schema/spec"),
@@ -564,22 +453,11 @@ export const MODULES = [
         "zod/v4": vendored("zod"),
         "zod/v4/core": EXTERNAL,
       },
-    }),
-  },
-  {
-    packageName: "run",
-    compiledPath: "run",
-    bundling: "standalone",
-    copyDeclarations: createDeclarationCopier(),
-  },
-  {
-    packageName: "semver",
-    compiledPath: "semver",
-    bundling: "standalone",
-    declaration: await loadDeclaration("semver.d.ts"),
-  },
-  {
-    packageName: "@shadcn/registry",
+    },
+  }),
+  mod("run", { bundling: "standalone", declarations: true }),
+  mod("semver", { bundling: "standalone", declaration: await loadDeclaration("semver.d.ts") }),
+  mod("@shadcn/registry", {
     compiledPath: "shadcn-registry",
     entries: [
       {
@@ -592,16 +470,9 @@ export const MODULES = [
     privateCopies: ["zod"],
     plugins: [json5ShimPlugin],
     banner: shadcnRegistryBanner,
-  },
-  {
-    packageName: "@standard-schema/spec",
-    compiledPath: "@standard-schema/spec",
-    typeOnly: true,
-    copyDeclarations: createDeclarationCopier(),
-  },
-  {
-    packageName: "@vercel/agent-runs",
-    compiledPath: "@vercel/agent-runs",
+  }),
+  mod("@standard-schema/spec", { typeOnly: true, declarations: true }),
+  mod("@vercel/agent-runs", {
     entries: ["index", "delegation", "otel", "ai-sdk"].map((name) => ({
       entry: `src/${name}.ts`,
       outputPath: name,
@@ -613,39 +484,26 @@ export const MODULES = [
       "tsconfig.json",
       ...agentRunsSources,
     ],
-    copyDeclarations: withEmittedDeclarations(
-      createDeclarationCopier({
-        declarationRoot: "dist/src",
-        files: recursiveDeclarationFiles,
-        rewrites: {
-          "@ai-sdk/otel": vendored("@ai-sdk/otel"),
-          "@opentelemetry/api": vendored("@opentelemetry/api"),
-          ai: EXTERNAL,
-        },
-      }),
-    ),
-  },
-  {
-    packageName: "@vercel/blob",
-    compiledPath: "@vercel/blob",
-    copyDeclarations: createDeclarationCopier({
-      files: recursiveDeclarationFiles,
+    declarations: {
+      declarationRoot: "dist/src",
+      files: "recursive",
       rewrites: {
-        "node:http": EXTERNAL,
-        stream: EXTERNAL,
-        undici: EXTERNAL,
+        "@ai-sdk/otel": vendored("@ai-sdk/otel"),
+        "@opentelemetry/api": vendored("@opentelemetry/api"),
+        ai: EXTERNAL,
       },
-    }),
+      wrap: withEmittedDeclarations,
+    },
+  }),
+  mod("@vercel/blob", {
     entry: "dist/index.js",
-  },
-  {
-    packageName: "@vercel/connect",
-    compiledPath: "@vercel/connect",
-    copyDeclarations: createDeclarationCopier({ files: topLevelDeclarationFiles }),
-  },
-  {
-    packageName: "@vercel/detect-agent",
-    compiledPath: "@vercel/detect-agent",
+    declarations: {
+      files: "recursive",
+      rewrites: { "node:http": EXTERNAL, stream: EXTERNAL, undici: EXTERNAL },
+    },
+  }),
+  mod("@vercel/connect", { declarations: { files: "top-level" } }),
+  mod("@vercel/detect-agent", {
     bundling: "standalone",
     entries: [
       {
@@ -654,10 +512,8 @@ export const MODULES = [
         declaration: await loadDeclaration("@vercel/detect-agent.d.ts"),
       },
     ],
-  },
-  {
-    packageName: "@vercel/oidc",
-    compiledPath: "@vercel/oidc",
+  }),
+  mod("@vercel/oidc", {
     entries: [
       {
         input: entryFile("@vercel/oidc.mjs"),
@@ -665,26 +521,20 @@ export const MODULES = [
         declaration: await loadDeclaration("@vercel/oidc.d.ts"),
       },
     ],
-  },
-  {
-    packageName: "@vercel/otel",
-    compiledPath: "@vercel/otel",
+  }),
+  mod("@vercel/otel", {
     entry: "dist/node/index.js",
     declaration: await loadDeclaration("@vercel/otel.d.ts"),
-  },
-  {
-    packageName: "@vercel/queue",
-    compiledPath: "@vercel/queue",
+  }),
+  mod("@vercel/queue", {
     entry: "dist/index.mjs",
-    copyDeclarations: createDeclarationCopier({ files: topLevelDeclarationFiles }),
-  },
-  {
-    packageName: "@vercel/sandbox",
+    declarations: { files: "top-level" },
+  }),
+  mod("@vercel/sandbox", {
     packageJsonName: "@vercel/sandbox",
-    compiledPath: "@vercel/sandbox",
     plugins: [createOptionalNativeStubPlugin(["fsevents"])],
-    copyDeclarations: createDeclarationCopier({
-      files: recursiveDeclarationFiles,
+    declarations: {
+      files: "recursive",
       rewrites: {
         "@workflow/serde": stub("_workflow-serde", buildUniqueSymbolStub),
         "async-retry": stub("_async-retry", buildOpaqueTypesStub),
@@ -692,11 +542,9 @@ export const MODULES = [
         stream: EXTERNAL,
         zod: vendored("zod"),
       },
-    }),
-  },
-  {
-    packageName: "@vercel/sdk",
-    compiledPath: "@vercel/sdk",
+    },
+  }),
+  mod("@vercel/sdk", {
     bundling: "standalone",
     entries: [
       {
@@ -705,15 +553,9 @@ export const MODULES = [
         declaration: await loadDeclaration("@vercel/sdk.d.ts"),
       },
     ],
-  },
-  {
-    packageName: "@vercel/schedules",
-    compiledPath: "@vercel/schedules",
-    copyDeclarations: createDeclarationCopier({ files: topLevelDeclarationFiles }),
-  },
-  {
-    packageName: "@workflow/core",
-    compiledPath: "@workflow/core",
+  }),
+  mod("@vercel/schedules", { declarations: { files: "top-level" } }),
+  mod("@workflow/core", {
     plugins: [stubCoreWorldFactories(), stubCoreQuickJSEntrypoint()],
     entries: [
       { entry: "dist/serialization.js", outputPath: "serialization" },
@@ -727,71 +569,49 @@ export const MODULES = [
       { input: "@workflow/core/runtime", outputPath: "runtime" },
       { entry: "dist/private.js", outputPath: "private" },
     ],
-    copyDeclarations: rewriteWorkflowCoreDuplex(
-      createDeclarationCopier({
-        files: workflowCoreDeclarationFiles,
-        rewrites: {
-          "@opentelemetry/api": vendored("@opentelemetry/api"),
-          "@standard-schema/spec": vendored("@standard-schema/spec"),
-          "@workflow/errors": vendored("@workflow/errors"),
-          "@workflow/serde": stub("_workflow-serde", buildUniqueSymbolStub),
-          "@workflow/utils": stub("_workflow-utils", buildWorkflowUtilsStub),
-          "@workflow/world": vendored("@workflow/world"),
-          "@workflow/world/attributes-validation": vendored("@workflow/world"),
-          devalue: stub("_devalue", buildOpaqueTypesStub),
-          ms: stub("_ms", msStubBuilder("scripts/vendor-compiled/@workflow/core.mjs")),
-          zod: vendored("zod"),
-          "quickjs-wasi": stub("_quickjs-wasi", buildOpaqueTypesStub),
-        },
-      }),
-    ),
-  },
-  {
-    packageName: "@workflow/errors",
-    compiledPath: "@workflow/errors",
+    declarations: {
+      files: workflowCoreDeclarationFiles,
+      wrap: rewriteWorkflowCoreDuplex,
+      rewrites: {
+        "@opentelemetry/api": vendored("@opentelemetry/api"),
+        "@standard-schema/spec": vendored("@standard-schema/spec"),
+        "@workflow/errors": vendored("@workflow/errors"),
+        "@workflow/serde": stub("_workflow-serde", buildUniqueSymbolStub),
+        "@workflow/utils": stub("_workflow-utils", buildWorkflowUtilsStub),
+        "@workflow/world": vendored("@workflow/world"),
+        "@workflow/world/attributes-validation": vendored("@workflow/world"),
+        devalue: stub("_devalue", buildOpaqueTypesStub),
+        ms: stub("_ms", msStubBuilder("scripts/vendor-compiled/@workflow/core.mjs")),
+        zod: vendored("zod"),
+        "quickjs-wasi": stub("_quickjs-wasi", buildOpaqueTypesStub),
+      },
+    },
+  }),
+  mod("@workflow/errors", {
     chunkGroup: "workflow",
     platform: "neutral",
     entries: [{ outputPath: "index" }, { input: "@workflow/errors/ansi", outputPath: "ansi" }],
     sharedSpecifiers: { "@workflow/errors": "index", "@workflow/errors/ansi": "ansi" },
-    copyDeclarations: createDeclarationCopier({
-      rewrites: {
-        ms: stub("_ms", msStubBuilder("scripts/vendor-compiled/@workflow/errors.mjs")),
-      },
+    declarations: {
+      rewrites: { ms: stub("_ms", msStubBuilder("scripts/vendor-compiled/@workflow/errors.mjs")) },
       discoverExtraFiles: (distEntries) =>
         distEntries.filter((name) => name === "error-codes.d.ts" || name === "ansi.d.ts"),
-    }),
-  },
-  {
-    packageName: "@workflow/serde",
-    compiledPath: "@workflow/serde",
-    typeOnly: true,
-    copyDeclarations: createDeclarationCopier(),
-  },
-  {
-    packageName: "@workflow/world",
-    compiledPath: "@workflow/world",
+    },
+  }),
+  mod("@workflow/serde", { typeOnly: true, declarations: true }),
+  mod("@workflow/world", {
     entries: [{ input: entryFile("workflow-world.mjs"), outputPath: "index" }],
-    copyDeclarations: createDeclarationCopier({
-      files: recursiveDeclarationFiles,
-      rewrites: {
-        zod: vendored("zod"),
-        "zod/v4": vendored("zod"),
-      },
-    }),
-  },
-  {
-    packageName: "@workflow/world-local",
-    compiledPath: "@workflow/world-local",
+    declarations: {
+      files: "recursive",
+      rewrites: { zod: vendored("zod"), "zod/v4": vendored("zod") },
+    },
+  }),
+  mod("@workflow/world-local", {
     declaration: await loadDeclaration("workflow-world-local.d.ts"),
     plugins: [workflowWorldLocalVersionPlugin],
-  },
-  {
-    packageName: "@workflow/world-vercel",
-    compiledPath: "@workflow/world-vercel",
-  },
-  {
-    packageName: "zod",
-    compiledPath: "zod",
+  }),
+  mod("@workflow/world-vercel"),
+  mod("zod", {
     chunkGroup: "client",
     plugins: [createNoEvalPlugin()],
     entries: [
@@ -808,12 +628,10 @@ export const MODULES = [
       "zod/v4/core": "v4/core",
       "zod/v4/locales/en.js": "v4/locales/en",
     },
-  },
-  {
-    packageName: "zod-validation-error",
-    compiledPath: "zod-validation-error",
+  }),
+  mod("zod-validation-error", {
     chunkGroup: "client",
     declaration: await loadDeclaration("zod-validation-error.d.ts"),
     platform: "neutral",
-  },
+  }),
 ];

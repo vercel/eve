@@ -46,40 +46,29 @@ export async function publishGitHubDraftPullRequest(
     workspace: input.workspace,
   });
   const branch = selfModificationBranchName(input.workspace.baseSha, input.operationId);
-  const token = await input.credentialProvider.resolve({
-    capability: "publish",
-    repository: repository(input.workspace),
-  });
+  const repo = input.workspace.repository;
+  const target = input.workspace.targetBranch;
+  const token = await input.credentialProvider.resolve({ capability: "publish", repository: repo });
   if (token.trim().length === 0)
     throw new Error("Self-modification publication credential is empty.");
   const github = new GitHubClient(input.fetch ?? fetch, token.trim());
-  await assertTargetAtBase(
-    github,
-    repository(input.workspace),
-    input.workspace.targetBranch,
-    proposal.baseSha,
-  );
-  const existing = await github.ref(repository(input.workspace), branch);
+  await assertTargetAtBase(github, repo, target, proposal.baseSha);
+  const existing = await github.ref(repo, branch);
   if (existing !== null) return await reconcile(github, input, proposal, branch, existing);
 
   const commitSha = await upload(github, input, proposal);
   try {
-    await github.createRef(repository(input.workspace), branch, commitSha);
+    await github.createRef(repo, branch, commitSha);
   } catch (error) {
-    const raced = await github.ref(repository(input.workspace), branch);
+    const raced = await github.ref(repo, branch);
     if (raced === null) throw error;
     return await reconcile(github, input, proposal, branch, raced);
   }
-  await assertTargetAtBase(
-    github,
-    repository(input.workspace),
-    input.workspace.targetBranch,
-    proposal.baseSha,
-  );
+  await assertTargetAtBase(github, repo, target, proposal.baseSha);
   const pullRequest = await github.createPullRequest(
-    repository(input.workspace),
+    repo,
     branch,
-    input.workspace.targetBranch,
+    target,
     input.title.trim(),
     body(input.description, proposal),
   );
@@ -99,32 +88,25 @@ async function reconcile(
   branch: string,
   commitSha: string,
 ): Promise<PublishedSelfModificationProposal> {
-  const commit = await github.commit(repository(input.workspace), commitSha);
+  const repo = input.workspace.repository;
+  const target = input.workspace.targetBranch;
+  const commit = await github.commit(repo, commitSha);
   if (commit.parent !== proposal.baseSha)
     throw new Error("Self-modification operation conflict: existing branch has a different base.");
   if (commit.tree !== proposal.proposedTreeSha)
     throw new Error("Self-modification operation conflict: existing branch has different edits.");
-  const pr = await github.pullRequest(
-    repository(input.workspace),
-    branch,
-    input.workspace.targetBranch,
-  );
+  const pr = await github.pullRequest(repo, branch, target);
   if (pr === null) {
-    await assertTargetAtBase(
-      github,
-      repository(input.workspace),
-      input.workspace.targetBranch,
-      proposal.baseSha,
-    );
+    await assertTargetAtBase(github, repo, target, proposal.baseSha);
     return receipt(
       input.workspace,
       proposal,
       branch,
       commitSha,
       await github.createPullRequest(
-        repository(input.workspace),
+        repo,
         branch,
-        input.workspace.targetBranch,
+        target,
         input.title.trim(),
         body(input.description, proposal),
       ),
@@ -140,6 +122,7 @@ async function upload(
   input: GitHubDraftPublisherInput,
   proposal: SelfModificationProposal,
 ): Promise<string> {
+  const repo = input.workspace.repository;
   const entries = await Promise.all(
     proposal.changes.map(async (change) => {
       if (change.objectId === null)
@@ -148,18 +131,18 @@ async function upload(
         mode: change.mode!,
         path: change.path,
         sha: await github.blob(
-          repository(input.workspace),
+          repo,
           await readProposalBlob({ change, sandbox: input.sandbox, workspace: input.workspace }),
         ),
         type: "blob" as const,
       };
     }),
   );
-  const tree = await github.tree(repository(input.workspace), proposal.baseTreeSha, entries);
+  const tree = await github.tree(repo, proposal.baseTreeSha, entries);
   if (tree !== proposal.proposedTreeSha)
     throw new Error("GitHub did not reassemble the validated proposal tree.");
   return await github.commitCreate(
-    repository(input.workspace),
+    repo,
     proposal.baseSha,
     tree,
     `eve self-modification proposal\n\nOperation: ${createHash("sha256").update(input.operationId).digest("hex").slice(0, 24)}`,
@@ -182,10 +165,6 @@ async function assertTargetAtBase(
     );
 }
 
-function repository(workspace: PreparedSelfModificationWorkspace): GitHubRepository {
-  return workspace.repository;
-}
-
 function receipt(
   workspace: PreparedSelfModificationWorkspace,
   proposal: SelfModificationProposal,
@@ -194,7 +173,7 @@ function receipt(
   pr: PullRequest,
 ): PublishedSelfModificationProposal {
   if (!pr.draft) throw new Error("GitHub did not create a draft self-modification pull request.");
-  const repo = repository(workspace);
+  const repo = workspace.repository;
   return {
     branch,
     changedPaths: proposal.changes.map((change) => change.path),

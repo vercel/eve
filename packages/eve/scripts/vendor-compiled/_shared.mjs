@@ -327,33 +327,33 @@ export function rewriteImportSource(source, moduleName, replacement) {
     );
 }
 
-export function buildUniqueSymbolStub(names, moduleName) {
-  const lines = [
-    `// Auto-generated stub for \`${moduleName}\` symbols referenced by a vendored .d.ts.`,
-    `// Emitted by createDeclarationCopier > buildUniqueSymbolStub.`,
-    ``,
+export function stubComment(emittedBy, kind = "types") {
+  return (moduleName) => [
+    `// Auto-generated stub for \`${moduleName}\` ${kind} referenced by a vendored .d.ts.`,
+    `// Emitted by ${emittedBy}.`,
   ];
-  for (const name of [...names].sort()) {
-    lines.push(`export declare const ${name}: unique symbol;`);
-  }
-  return `${lines.join("\n")}\n`;
 }
 
-export function buildOpaqueTypesStub(names, moduleName) {
-  const lines = [
-    `// Auto-generated stub for \`${moduleName}\` types referenced by a vendored .d.ts.`,
-    `// Emitted by createDeclarationCopier > buildOpaqueTypesStub.`,
-    `//`,
-    `// Names are aliased to \`unknown\` so consumers don't have to install`,
-    `// upstream @types just to typecheck against eve. If real types are`,
-    `// needed in user code, install the upstream @types and use them directly.`,
-    ``,
-  ];
-  for (const name of [...names].sort()) {
-    lines.push(`export type ${name} = unknown;`);
-  }
-  return `${lines.join("\n")}\n`;
+export function stubBuilder(header, render = (name) => `export type ${name} = unknown;`) {
+  return (names, moduleName) => {
+    const lines = [...header(moduleName), ""];
+    for (const name of [...names].sort()) lines.push(render(name));
+    return `${lines.join("\n")}\n`;
+  };
 }
+
+export const buildUniqueSymbolStub = stubBuilder(
+  stubComment("createDeclarationCopier > buildUniqueSymbolStub", "symbols"),
+  (name) => `export declare const ${name}: unique symbol;`,
+);
+
+export const buildOpaqueTypesStub = stubBuilder((moduleName) => [
+  ...stubComment("createDeclarationCopier > buildOpaqueTypesStub")(moduleName),
+  `//`,
+  `// Names are aliased to \`unknown\` so consumers don't have to install`,
+  `// upstream @types just to typecheck against eve. If real types are`,
+  `// needed in user code, install the upstream @types and use them directly.`,
+]);
 
 export function createOptionalNativeStubPlugin(packageNames) {
   const packageNameSet = new Set(packageNames);
@@ -597,8 +597,14 @@ function getModulePlatform(module) {
   return module.platform ?? "node";
 }
 
-function getDefaultResolve() {
-  return { mainFields: ["module", "main"] };
+const DEFAULT_RESOLVE = { mainFields: ["module", "main"] };
+
+function vendorPlugins(modules, packageRoot, sharedSpecifiers) {
+  return [
+    ...modules.flatMap((module) => module.plugins ?? []),
+    createSharedSpecifierPlugin(sharedSpecifiers, modules),
+    createRuntimeDependencyPlugin(packageRoot),
+  ];
 }
 
 async function bundleStandaloneModule({
@@ -609,8 +615,6 @@ async function bundleStandaloneModule({
   sharedSpecifiers,
 }) {
   const entries = getModuleEntries(module, packageInfo);
-  const platform = getModulePlatform(module);
-
   if (entries.length !== 1 || entries[0]?.outputPath !== "index") {
     throw new Error(
       `Standalone vendored module "${module.packageName}" must emit one index entry.`,
@@ -621,14 +625,10 @@ async function bundleStandaloneModule({
     cwd: packageRoot,
     input: entries[0].input,
     external: module.external ?? [],
-    moduleTypes: module.loader ?? {},
-    platform,
-    plugins: [
-      ...(module.plugins ?? []),
-      createSharedSpecifierPlugin(sharedSpecifiers, [module]),
-      createRuntimeDependencyPlugin(packageRoot),
-    ],
-    resolve: module.resolve ?? getDefaultResolve(),
+    moduleTypes: {},
+    platform: getModulePlatform(module),
+    plugins: vendorPlugins([module], packageRoot, sharedSpecifiers),
+    resolve: DEFAULT_RESOLVE,
     treeshake: true,
     output: {
       banner: module.banner ?? "/* oxlint-disable */",
@@ -667,27 +667,18 @@ async function bundleModuleGroup({
       return false;
     });
 
-  const moduleTypes = Object.assign(
-    {},
-    ...preparedModules.map(({ module }) => module.loader ?? {}),
-  );
-  const plugins = [
-    ...preparedModules.flatMap(({ module }) => module.plugins ?? []),
-    createSharedSpecifierPlugin(
-      sharedSpecifiers,
-      preparedModules.map(({ module }) => module),
-    ),
-    createRuntimeDependencyPlugin(packageRoot),
-  ];
-
   await buildWithRolldown({
     cwd: packageRoot,
     input: entrypoints,
     external,
-    moduleTypes,
+    moduleTypes: {},
     platform,
-    plugins,
-    resolve: getDefaultResolve(platform),
+    plugins: vendorPlugins(
+      preparedModules.map(({ module }) => module),
+      packageRoot,
+      sharedSpecifiers,
+    ),
+    resolve: DEFAULT_RESOLVE,
     treeshake: true,
     output: {
       banner: "/* oxlint-disable */",
@@ -750,9 +741,30 @@ async function bundleModules({ modules, packageRoot, compiledRoot }) {
   );
 
   for (const { destinationRoot, module, packageInfo } of preparedModules) {
-    if (typeof module.copyDeclarations !== "function") continue;
-    await module.copyDeclarations({ destinationRoot, packageInfo });
+    const copyDeclarations = resolveCopyDeclarations(module);
+    if (copyDeclarations === undefined) continue;
+    await copyDeclarations({ destinationRoot, packageInfo });
   }
+}
+
+function resolveCopyDeclarations(module) {
+  const strategy = module.declarations;
+  if (strategy === undefined) return undefined;
+  if (typeof strategy === "function") return strategy;
+  const opts = strategy === true ? {} : strategy;
+  const { files, wrap } = opts;
+  const copier = createDeclarationCopier({
+    rewrites: opts.rewrites,
+    declarationRoot: opts.declarationRoot,
+    discoverExtraFiles: opts.discoverExtraFiles,
+    files:
+      files === "recursive"
+        ? recursiveDeclarationFiles
+        : files === "top-level"
+          ? topLevelDeclarationFiles
+          : files,
+  });
+  return typeof wrap === "function" ? wrap(copier) : copier;
 }
 
 function collectSharedSpecifiers(preparedModules) {
@@ -895,14 +907,15 @@ async function writeTypeOnlyModule({ module, compiledRoot, packageRoot }) {
   });
   await writeFile(join(destinationRoot, "index.js"), "export {};\n", "utf8");
 
-  if (typeof module.copyDeclarations === "function") {
-    await module.copyDeclarations({ destinationRoot, packageInfo });
+  const copyDeclarations = resolveCopyDeclarations(module);
+  if (copyDeclarations !== undefined) {
+    await copyDeclarations({ destinationRoot, packageInfo });
     return;
   }
   if (typeof module.declaration !== "string") {
     throw new Error(
       `Type-only vendored module "${module.packageName}" must define either a ` +
-        `\`declaration\` string or a \`copyDeclarations\` callback.`,
+        `\`declaration\` string or a \`declarations\` strategy.`,
     );
   }
   await writeFile(join(destinationRoot, "index.d.ts"), module.declaration, "utf8");

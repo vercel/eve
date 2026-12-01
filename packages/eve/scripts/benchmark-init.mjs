@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 
-import { availablePort, spawnInTerminal, waitReady } from "./benchmark-shared.mjs";
+import { availablePort, emit, median, spawnInTerminal, waitReady } from "./benchmark-shared.mjs";
 
 const packageRoot = resolve(process.argv[2] ?? "packages/eve");
 const runs = Number(process.argv[3] ?? 3);
@@ -85,16 +85,14 @@ const HOME_ENV = [
 ];
 
 const npmVersion = await output("npm", ["--version"], { env: baseEnv });
-console.log(
-  JSON.stringify({
-    root,
-    packageRoot,
-    node: process.version,
-    npm: npmVersion.trim(),
-    platform: process.platform,
-    arch: process.arch,
-  }),
-);
+emit({
+  root,
+  packageRoot,
+  node: process.version,
+  npm: npmVersion.trim(),
+  platform: process.platform,
+  arch: process.arch,
+});
 await output("pnpm", ["--dir", packageRoot, "pack", "--out", tarball], { env: baseEnv });
 
 const results = [];
@@ -213,7 +211,7 @@ for (let run = 1; run <= runs; run++) {
         `init run ${run}: the terminal UI never showed its prompt; see ${join(logDir, `init-${run}.log`)}.`,
       );
     results.push(result);
-    console.log(JSON.stringify(result));
+    emit(result);
   } catch (error) {
     console.error(`init run ${run} failed: ${error?.message ?? error}`);
   } finally {
@@ -229,17 +227,11 @@ for (let run = 1; run <= runs; run++) {
   }
 }
 
-const median = (values) => {
-  const sorted = values.filter((v) => typeof v === "number").sort((a, b) => a - b);
-  return sorted.length === 0 ? undefined : sorted[Math.floor(sorted.length / 2)];
-};
-console.log(
-  JSON.stringify({
-    mode: "init",
-    createdMedianMs: median(results.map((r) => r.createdMs)),
-    readyMedianMs: median(results.map((r) => r.readyMs)),
-  }),
-);
+emit({
+  mode: "init",
+  createdMedianMs: median(results.map((r) => r.createdMs)),
+  readyMedianMs: median(results.map((r) => r.readyMs)),
+});
 
 function output(command, args, options) {
   return new Promise((resolveOutput, reject) => {

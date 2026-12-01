@@ -1,5 +1,8 @@
 import { defineTool, type ToolContext } from "eve/tools";
 
+import { isObject, readNonEmptyString } from "#shared/guards.js";
+import { compact } from "#shared/objects.js";
+
 const CATEGORIES = ["channel", "connection", "extension", "instrumentation", "memory"] as const;
 
 type Category = (typeof CATEGORIES)[number];
@@ -107,14 +110,6 @@ export interface FoundIntegration {
   readonly installed?: boolean;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
 function isCategory(value: string): value is Category {
   return (CATEGORIES as readonly string[]).includes(value);
 }
@@ -136,9 +131,9 @@ function titleFromAddress(address: string): string {
 
 function eveMetadata(entry: Record<string, unknown>): Record<string, unknown> {
   const meta = entry.meta;
-  if (!isRecord(meta)) return {};
+  if (!isObject(meta)) return {};
   const eve = meta.eve;
-  return isRecord(eve) ? eve : {};
+  return isObject(eve) ? eve : {};
 }
 
 function targetsSelfModificationMount(target: string): boolean {
@@ -151,8 +146,8 @@ function authoredTargetOf(entry: Record<string, unknown>): string | undefined {
   const files = entry.files;
   if (!Array.isArray(files)) return undefined;
   for (const file of files) {
-    if (!isRecord(file)) continue;
-    const target = optionalString(file.target);
+    if (!isObject(file)) continue;
+    const target = readNonEmptyString(file.target);
     if (target?.startsWith(AUTHORED_PREFIX) === true) return target;
   }
   return undefined;
@@ -163,53 +158,42 @@ function targetsSelfModificationMountOf(entry: Record<string, unknown>): boolean
   return (
     Array.isArray(files) &&
     files.some(
-      (file) => isRecord(file) && targetsSelfModificationMount(optionalString(file.target) ?? ""),
+      (file) =>
+        isObject(file) && targetsSelfModificationMount(readNonEmptyString(file.target) ?? ""),
     )
   );
 }
 
 function declaredEnvVars(entry: Record<string, unknown>): readonly string[] {
   const envVars = entry.envVars;
-  return isRecord(envVars) ? Object.keys(envVars) : [];
+  return isObject(envVars) ? Object.keys(envVars) : [];
 }
 
 export function parseRegistryIndex(value: unknown): readonly CatalogEntry[] {
-  if (!isRecord(value) || !Array.isArray(value.items)) return [];
+  if (!isObject(value) || !Array.isArray(value.items)) return [];
   const entries: CatalogEntry[] = [];
 
   for (const item of value.items) {
-    if (!isRecord(item)) continue;
-    const address = optionalString(item.name);
+    if (!isObject(item)) continue;
+    const address = readNonEmptyString(item.name);
     if (address === undefined) continue;
     const eve = eveMetadata(item);
     if (eve.hidden === true) continue;
-    const authoredTarget = authoredTargetOf(item);
-
-    const entry: {
-      address: string;
-      authoredTarget?: string;
-      category?: Category;
-      declaresSetup?: boolean;
-      description?: string;
-      envVars?: readonly string[];
-      requires?: string;
-      selfModificationMount?: boolean;
-      title: string;
-    } = { address, title: optionalString(item.title) ?? titleFromAddress(address) };
-
-    const category = categoryOf(address);
-    if (category !== undefined) entry.category = category;
-    const description = optionalString(item.description);
-    if (description !== undefined) entry.description = description;
-    const requires = optionalString(eve.requires);
-    if (requires !== undefined) entry.requires = requires;
-    if (authoredTarget !== undefined) entry.authoredTarget = authoredTarget;
-    if (eve.setup !== undefined && eve.setup !== null) entry.declaresSetup = true;
-    if (targetsSelfModificationMountOf(item)) entry.selfModificationMount = true;
     const envVars = declaredEnvVars(item);
-    if (envVars.length > 0) entry.envVars = envVars;
 
-    entries.push(entry);
+    entries.push(
+      compact<CatalogEntry>({
+        address,
+        authoredTarget: authoredTargetOf(item),
+        category: categoryOf(address),
+        declaresSetup: eve.setup !== undefined && eve.setup !== null ? true : undefined,
+        description: readNonEmptyString(item.description),
+        envVars: envVars.length > 0 ? envVars : undefined,
+        requires: readNonEmptyString(eve.requires),
+        selfModificationMount: targetsSelfModificationMountOf(item) ? true : undefined,
+        title: readNonEmptyString(item.title) ?? titleFromAddress(address),
+      }),
+    );
   }
 
   return entries;
@@ -279,32 +263,27 @@ export function selectIntegrationPage(input: {
   const minimumScore = (rankedMatches[0]?.score ?? 0) * MIN_RELATIVE_SCORE;
   const matches = rankedMatches.filter(({ score }) => score >= minimumScore);
 
-  const items = matches.slice(offset, offset + limit).map(({ entry }) => {
-    const row: {
-      address: string;
-      category?: Category;
-      description?: string;
-      requires?: string;
-      title: string;
-    } = { address: entry.address, title: entry.title };
-    if (entry.category !== undefined) row.category = entry.category;
-    if (entry.description !== undefined) row.description = entry.description;
-    if (entry.requires !== undefined) row.requires = entry.requires;
-    return row;
-  });
+  const items = matches.slice(offset, offset + limit).map(({ entry }) =>
+    compact<FoundIntegration>({
+      address: entry.address,
+      category: entry.category,
+      description: entry.description,
+      requires: entry.requires,
+      title: entry.title,
+    }),
+  );
   const nextOffset = offset + items.length;
-  const result: {
+  return compact<{
     hasMore: boolean;
     items: readonly FoundIntegration[];
     nextOffset?: number;
     total: number;
-  } = {
+  }>({
     hasMore: nextOffset < matches.length,
     items,
+    nextOffset: nextOffset < matches.length ? nextOffset : undefined,
     total: matches.length,
-  };
-  if (nextOffset < matches.length) result.nextOffset = nextOffset;
-  return result;
+  });
 }
 
 function matchesCategory(entry: CatalogEntry, category: Category): boolean {
@@ -442,33 +421,36 @@ export function createSearchRegistryTool(options: { readonly authoredRoot?: stri
         errors.push({ message: errorMessage(error), registry: url });
       }
 
-      const selection: {
-        category?: Category;
-        entries: readonly CatalogEntry[];
-        limit?: number;
-        offset?: number;
-        query?: string;
-      } = { entries: entries.filter((entry) => entry.selfModificationMount !== true) };
       const category = typeof input.category === "string" ? input.category : undefined;
-      if (category !== undefined && isCategory(category)) selection.category = category;
-      if (typeof input.limit === "number") selection.limit = input.limit;
-      if (typeof input.offset === "number") selection.offset = input.offset;
-      if (typeof input.query === "string") selection.query = input.query;
-      const page = selectIntegrationPage(selection);
+      const page = selectIntegrationPage(
+        compact<{
+          category?: Category;
+          entries: readonly CatalogEntry[];
+          limit?: number;
+          offset?: number;
+          query?: string;
+        }>({
+          category: category !== undefined && isCategory(category) ? category : undefined,
+          entries: entries.filter((entry) => entry.selfModificationMount !== true),
+          limit: typeof input.limit === "number" ? input.limit : undefined,
+          offset: typeof input.offset === "number" ? input.offset : undefined,
+          query: typeof input.query === "string" ? input.query : undefined,
+        }),
+      );
 
-      const result: {
+      const result = compact<{
         errors: { message: string; registry: string }[];
         hasMore: boolean;
         items: readonly FoundIntegration[];
         nextOffset?: number;
         total: number;
-      } = {
+      }>({
         errors,
         hasMore: page.hasMore,
         items: await annotateInstalled({ authoredRoot, ctx, entries, rows: page.items }),
+        nextOffset: page.nextOffset,
         total: page.total,
-      };
-      if (page.nextOffset !== undefined) result.nextOffset = page.nextOffset;
+      });
       return result;
     },
   });

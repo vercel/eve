@@ -4,6 +4,24 @@ import { createServer } from "node:net";
 export const PROBE_TIMEOUT_MS = 5000;
 export const PROBE_INTERVAL_MS = 20;
 
+export function emit(value) {
+  console.log(JSON.stringify(value));
+}
+
+export function median(values) {
+  const sorted = values.filter((value) => typeof value === "number").sort((a, b) => a - b);
+  return sorted.length === 0 ? undefined : sorted[Math.floor(sorted.length / 2)];
+}
+
+export function summarize(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return {
+    medianMs: sorted[Math.floor(sorted.length / 2)],
+    minMs: sorted[0],
+    maxMs: sorted.at(-1),
+  };
+}
+
 export function spawnInTerminal(argv, options) {
   const quote = (value) => `'${String(value).replaceAll("'", `'\\''`)}'`;
   const command = `stty cols 120 rows 40; exec ${argv.map(quote).join(" ")}`;

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { AssertionCollector } from "#evals/assertions/collector.js";
 import { createEmptyDerivedFacts } from "#evals/runner/derive-run-facts.js";
-import { computeEvalVerdict } from "#evals/runner/verdict.js";
+import { computeEvalVerdict } from "#evals/runner/execute-eval.js";
 import type { EveEvalTaskResult } from "#evals/types.js";
 
 function taskResult(): EveEvalTaskResult {

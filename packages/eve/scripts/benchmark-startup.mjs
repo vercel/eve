@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { availablePort, spawnInTerminal, waitReady } from "./benchmark-shared.mjs";
+import { availablePort, emit, spawnInTerminal, summarize, waitReady } from "./benchmark-shared.mjs";
 
 const packageRoot = resolve(process.argv[2] ?? "packages/eve");
 const runs = Number(process.argv[3] ?? 5);
@@ -51,16 +51,14 @@ const { Client } = await import(
   pathToFileURL(createRequire(join(root, "package.json")).resolve("eve/client")).href
 );
 const results = [];
-console.log(
-  JSON.stringify({
-    root,
-    packageRoot,
-    toolCount,
-    node: process.version,
-    platform: process.platform,
-    arch: process.arch,
-  }),
-);
+emit({
+  root,
+  packageRoot,
+  toolCount,
+  node: process.version,
+  platform: process.platform,
+  arch: process.arch,
+});
 
 const ptyAvailable = process.platform === "linux" || process.platform === "darwin";
 const PROMPT_GLYPH = "❯";
@@ -146,7 +144,7 @@ for (let run = 1; run <= runs; run++) {
           profile: JSON.parse(await readFile(profilePath, "utf8")),
         });
       }
-      console.log(JSON.stringify(results.at(-1)));
+      emit(results.at(-1));
     } catch (error) {
       if (mode !== "dev-tui") throw error;
       console.error(`dev-tui run ${run} failed: ${error?.message ?? error}`);
@@ -165,17 +163,7 @@ for (let run = 1; run <= runs; run++) {
 }
 await writeFile(join(root, "results.json"), JSON.stringify(results, null, 2));
 for (const mode of ["dev", "dev-tui", "build", "start"]) {
-  const times = results
-    .filter((result) => result.mode === mode)
-    .map((result) => result.wallMs)
-    .sort((a, b) => a - b);
+  const times = results.filter((result) => result.mode === mode).map((result) => result.wallMs);
   if (times.length === 0) continue;
-  console.log(
-    JSON.stringify({
-      mode,
-      medianMs: times[Math.floor(times.length / 2)],
-      minMs: times[0],
-      maxMs: times.at(-1),
-    }),
-  );
+  emit({ mode, ...summarize(times) });
 }

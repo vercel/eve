@@ -7,11 +7,16 @@ import type {
   AssertionHandle,
   AssertionResult,
   AssertionSeverity,
+  EveEvalAssertions,
+  EveEvalOutputAssertions,
   EveEvalTaskResult,
   ScoreInput,
 } from "#evals/types.js";
 import type { TargetTools } from "#evals/target.js";
+import * as RunAssertions from "#evals/assertions/run.js";
 import type { EveEvalAssertionSubject } from "#evals/assertions/run.js";
+import type { EveEvalEventMatch } from "#evals/match.js";
+import { assertReportedToolName } from "#evals/reported-tool-name.js";
 
 export type AssertionOutcome = AssertionEvaluation;
 
@@ -213,6 +218,81 @@ async function settleEntry(
     entry.message = toErrorMessage(error);
     entry.errored = true;
   }
+}
+
+type AssertionScope =
+  | {
+      readonly timing: "final";
+      select(result: EveEvalTaskResult): EveEvalAssertionSubject;
+    }
+  | {
+      readonly timing: "snapshot";
+      select(): EveEvalAssertionSubject;
+    };
+
+export function createScopedAssertions(
+  collector: AssertionCollector,
+  scope: AssertionScope,
+): EveEvalAssertions {
+  const record = createRecorder(collector, scope);
+  const toolName = (name: string) => {
+    assertReportedToolName(name, collector.tools);
+    return name;
+  };
+
+  return {
+    succeeded: () => record(RunAssertions.succeeded()),
+    awaitingInput: () => record(RunAssertions.awaitingInput()),
+    messageIncludes: (token) => record(RunAssertions.messageIncludes(token)),
+    calledTool: (name, options) => record(RunAssertions.calledTool(toolName(name), options)),
+    calledSkill: (skill, options) => record(RunAssertions.calledSkill(skill, options)),
+    notCalledTool: (name) => record(RunAssertions.notCalledTool(toolName(name))),
+    toolOrder: (names) => record(RunAssertions.toolOrder(names.map(toolName))),
+    usedNoTools: () => record(RunAssertions.usedNoTools()),
+    maxToolCalls: (max) => record(RunAssertions.maxToolCalls(max)),
+    calledAgent: (name, options) => record(RunAssertions.calledAgent(name, options)),
+    noFailedCalls: () => record(RunAssertions.noFailedCalls()),
+    event: (type, options) =>
+      record(RunAssertions.typedEvent({ ...options, type } as EveEvalEventMatch)),
+    notEvent: (type, options) =>
+      record(RunAssertions.notEvent({ ...options, type } as EveEvalEventMatch)),
+    eventOrder: (matchers) => record(RunAssertions.eventOrder(matchers)),
+    eventsSatisfy: (label, predicate) => record(RunAssertions.eventsSatisfy(label, predicate)),
+  };
+}
+
+export function snapshotAssertions(
+  collector: AssertionCollector,
+  select: () => EveEvalAssertionSubject,
+): EveEvalAssertions & EveEvalOutputAssertions {
+  return {
+    ...createScopedAssertions(collector, { timing: "snapshot", select }),
+    ...createOutputAssertions(collector, { timing: "snapshot", select }),
+  };
+}
+
+export function createOutputAssertions(
+  collector: AssertionCollector,
+  scope: Extract<AssertionScope, { timing: "snapshot" }>,
+): EveEvalOutputAssertions {
+  const record = createRecorder(collector, scope);
+  return {
+    outputEquals: (value) => record(RunAssertions.outputEquals(value)),
+    outputMatches: (schema) => record(RunAssertions.outputMatches(schema)),
+  };
+}
+
+function createRecorder(
+  collector: AssertionCollector,
+  scope: AssertionScope,
+): (assertion: RunAssertion) => AssertionHandle {
+  if (scope.timing === "final") {
+    return (assertion) => collector.recordScoped(assertion, scope.select);
+  }
+  return (assertion) => {
+    const subject = scope.select();
+    return collector.recordScoped(assertion, () => subject);
+  };
 }
 
 function makeHandle(entry: MutableEntry): AssertionHandle {

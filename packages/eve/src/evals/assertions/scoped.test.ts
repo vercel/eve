@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { AssertionCollector } from "#evals/assertions/collector.js";
-import { createScopedAssertions } from "#evals/assertions/scoped.js";
+import { AssertionCollector, createScopedAssertions } from "#evals/assertions/collector.js";
 import type { TargetTools } from "#evals/target.js";
 import { outputOf } from "#evals/output.js";
 

@@ -1,5 +1,12 @@
 import type { SessionAuthContext } from "#channel/types.js";
 import { readJsonBody } from "#internal/http/json-body.js";
+import {
+  isJsonMediaType,
+  isJsonRpcBatch,
+  jsonRpcError,
+  jsonRpcErrorResponse,
+  type JsonRpcId,
+} from "#internal/http/json-rpc.js";
 import { createErrorId, createLogger } from "#internal/logging.js";
 
 import type { A2aCallContext, A2aTaskExecution } from "./execution.js";
@@ -15,7 +22,6 @@ import {
   sendMessageRequestSchema,
   subscribeToTaskRequestSchema,
   type A2aErrorDetail,
-  type JsonRpcId,
   type StreamResponse,
 } from "./protocol.js";
 
@@ -76,7 +82,7 @@ export async function handleA2aJsonRpc(
     return rpcError(null, new A2aError(A2A_JSON_RPC_ERRORS.parseError, "Parse error."));
   }
   const body = read.value;
-  if (Array.isArray(body)) {
+  if (isJsonRpcBatch(body)) {
     return rpcError(
       null,
       new A2aError(A2A_JSON_RPC_ERRORS.invalidRequest, "Batch requests are not supported."),
@@ -100,11 +106,11 @@ export async function handleA2aJsonRpc(
     switch (method) {
       case "SendStreamingMessage": {
         const events = await execution.streamMessage(parse(sendMessageRequestSchema, params), call);
-        return sseResponse(id, events, stop, headers);
+        return streamResponse(id, events, stop, headers);
       }
       case "SubscribeToTask": {
         const events = await execution.subscribe(parse(subscribeToTaskRequestSchema, params), call);
-        return sseResponse(id, events, stop, headers);
+        return streamResponse(id, events, stop, headers);
       }
       default: {
         const result = await dispatch(method, params, call, execution);
@@ -160,11 +166,6 @@ function parse<T>(
   throw new A2aError(A2A_JSON_RPC_ERRORS.invalidParams, "Invalid params.", {
     details: [badRequest(result.error.issues as readonly ParamsIssue[])],
   });
-}
-
-function isJsonMediaType(contentType: string): boolean {
-  const essence = contentType.split(";")[0]!.trim().toLowerCase();
-  return essence === "application/json" || /^application\/[\w.+-]+\+json$/u.test(essence);
 }
 
 function protoJsonNames(value: unknown): unknown {
@@ -224,7 +225,7 @@ function responseHeaders(): Headers {
   return new Headers({ "a2a-version": A2A_PROTOCOL_VERSION, "cache-control": "no-store" });
 }
 
-function sseResponse(
+function streamResponse(
   id: JsonRpcId,
   events: AsyncIterable<StreamResponse>,
   stop: AbortController,
@@ -248,7 +249,7 @@ function sseResponse(
         controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
       try {
         const next = await iterator.next();
-        if (next.done) {
+        if (next.done === true) {
           clearInterval(heartbeat);
           controller.close();
           return;
@@ -257,7 +258,7 @@ function sseResponse(
       } catch (error) {
         clearInterval(heartbeat);
         const failure = asA2aError(error, "stream");
-        send({ error: errorObject(failure), id, jsonrpc: "2.0" });
+        send(jsonRpcError(id, failure.code, failure.message, failure.data));
         controller.close();
       }
     },
@@ -272,17 +273,6 @@ function sseResponse(
   return new Response(body, { headers });
 }
 
-function errorObject(error: A2aError) {
-  return {
-    code: error.code,
-    message: error.message,
-    ...(error.data !== undefined && { data: error.data }),
-  };
-}
-
-function rpcError(id: JsonRpcId, error: A2aError, headers?: Headers): Response {
-  return Response.json(
-    { error: errorObject(error), id, jsonrpc: "2.0" },
-    { headers: headers ?? responseHeaders() },
-  );
+function rpcError(id: JsonRpcId, error: A2aError, headers: Headers = responseHeaders()): Response {
+  return jsonRpcErrorResponse(id, error.code, error.message, error.data, { headers });
 }

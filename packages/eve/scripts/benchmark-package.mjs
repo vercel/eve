@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { emit, median } from "./benchmark-shared.mjs";
+
 const execFile = promisify(execFileCallback);
 const packageRoot = resolve(process.argv[2] ?? "packages/eve");
 const runs = Number(process.argv[3] ?? 3);
@@ -15,16 +17,14 @@ const root = await mkdtemp(join(tmpdir(), "eve-package-benchmark-"));
 const tarball = join(root, "eve.tgz");
 const env = { ...process.env, EVE_TELEMETRY_DISABLED: "1" };
 const { stdout: npmVersion } = await execFile("npm", ["--version"], { env });
-console.log(
-  JSON.stringify({
-    root,
-    packageRoot,
-    node: process.version,
-    npm: npmVersion.trim(),
-    platform: process.platform,
-    arch: process.arch,
-  }),
-);
+emit({
+  root,
+  packageRoot,
+  node: process.version,
+  npm: npmVersion.trim(),
+  platform: process.platform,
+  arch: process.arch,
+});
 
 await execFile("pnpm", ["--dir", packageRoot, "pack", "--out", tarball], {
   env,
@@ -75,34 +75,29 @@ for (let run = 1; run <= runs; run++) {
   )
     .sort((a, b) => b.bytes - a.bytes)
     .slice(0, LARGEST);
-  console.log(
-    JSON.stringify({
-      run,
-      mode: "package",
-      packedBytes,
-      unpackedBytes: eve.bytes,
-      unpackedFiles: eve.files,
-      installMs,
-      installBytes: installed.bytes,
-      installFiles: installed.files,
-      installPackages: packages.length,
-      largest,
-      installed: packages.map(({ name, version }) => `${name}@${version}`).sort(),
-    }),
-  );
+  emit({
+    run,
+    mode: "package",
+    packedBytes,
+    unpackedBytes: eve.bytes,
+    unpackedFiles: eve.files,
+    installMs,
+    installBytes: installed.bytes,
+    installFiles: installed.files,
+    installPackages: packages.length,
+    largest,
+    installed: packages.map(({ name, version }) => `${name}@${version}`).sort(),
+  });
   await rm(project, { recursive: true, force: true });
   await rm(join(root, `npm-cache-${run}`), { recursive: true, force: true });
 }
 
-installTimes.sort((a, b) => a - b);
-console.log(
-  JSON.stringify({
-    mode: "package",
-    packedBytes,
-    unpackedBytes: eve.bytes,
-    installMedianMs: installTimes[Math.floor(installTimes.length / 2)],
-  }),
-);
+emit({
+  mode: "package",
+  packedBytes,
+  unpackedBytes: eve.bytes,
+  installMedianMs: median(installTimes),
+});
 
 async function treeSize(dir, ownOnly = false) {
   let bytes = 0;

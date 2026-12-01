@@ -1,3 +1,4 @@
+import { isObject } from "#shared/guards.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "#public/index.js";
@@ -83,7 +84,7 @@ export type ResolvedGitHubCredentials =
 export function resolveDeployedSelfModificationConfig(
   config: DeployedSelfModificationConfig,
 ): ResolvedDeployedSelfModificationConfig {
-  if (!isRecord(config)) {
+  if (!isObject(config)) {
     throw new Error("Deployed self-modification configuration must be an object.");
   }
   const { source, target, authorize, credentials } = config;
@@ -92,11 +93,11 @@ export function resolveDeployedSelfModificationConfig(
       "Deployed self-modification requires source, target, and authorization configuration.",
     );
   }
-  if (!isRecord(source)) throw new Error("Deployed self-modification source must be an object.");
-  if (!isRecord(source.git)) {
+  if (!isObject(source)) throw new Error("Deployed self-modification source must be an object.");
+  if (!isObject(source.git)) {
     throw new Error("Deployed self-modification source.git must be an object.");
   }
-  if (!isRecord(target)) throw new Error("Deployed self-modification target must be an object.");
+  if (!isObject(target)) throw new Error("Deployed self-modification target must be an object.");
   if (typeof authorize !== "function") {
     throw new Error("Deployed self-modification authorize must be a function.");
   }
@@ -120,7 +121,7 @@ export function resolveDeployedSelfModificationConfig(
 }
 
 function parseCredentials(value: unknown): ResolvedGitHubCredentials {
-  if (!isRecord(value)) {
+  if (!isObject(value)) {
     throw new Error(
       "Deployed self-modification credentials must explicitly configure a credential provider or `{ pat: true }`.",
     );
@@ -147,7 +148,7 @@ function parseCredentials(value: unknown): ResolvedGitHubCredentials {
 }
 
 function isGitHubCredentialProvider(value: unknown): value is GitHubCredentialProvider {
-  return isRecord(value) && typeof value.resolve === "function";
+  return isObject(value) && typeof value.resolve === "function";
 }
 
 function parseGitHubRepository(repository: string): GitHubRepository {
@@ -185,8 +186,4 @@ function parseBranch(branch: string): string {
     );
   }
   return branch;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

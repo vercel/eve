@@ -1,11 +1,8 @@
-import { defineAgent, defineDynamic } from "eve";
 import { steered } from "eve/tools/approval";
-
-import { inheritParentModel } from "#runtime/subagents/inherit-parent-model.js";
-import { DEFAULT_AGENT_MODEL_ID, DEFAULT_AGENT_REASONING } from "#shared/default-agent-model.js";
 
 import { hasGitHubCredential } from "../../../credentials.js";
 import { isDeployedRuntime } from "../../../mode.js";
+import { defineModifyAgent } from "../../../modify-agent.js";
 import {
   followUpDelegation,
   namedInstallationDelegation,
@@ -34,27 +31,23 @@ const description = renderDescription([
   effectiveEdits,
 ]);
 
-export default defineDynamic(async (ctx) => {
-  if (!isDeployedRuntime()) return null;
-  const bound = selfModification.config;
-  const config = resolveDeployedSelfModificationConfig(bound);
-  if (config.credentials.kind === "pat" && !hasGitHubCredential()) return null;
-  const principal = ctx.session.auth.current;
-  const authorized = await ctx.memo(["authorize", principal, ctx.turn?.id ?? null], async () => {
-    try {
-      return (await config.authorize({ channel: ctx.channel, principal })) === true;
-    } catch {
-      return false;
-    }
-  });
-  if (!authorized) return null;
-  const configuredModel = bound.model ?? ctx.model.id;
-  const agent = defineAgent({
-    approval: steered(),
-    description,
-    model: configuredModel ?? DEFAULT_AGENT_MODEL_ID,
-    reasoning:
-      bound.reasoning ?? (configuredModel === undefined ? DEFAULT_AGENT_REASONING : undefined),
-  });
-  return bound.model === undefined ? inheritParentModel(agent) : agent;
+export default defineModifyAgent({
+  approval: steered(),
+  description,
+  async activate(ctx) {
+    if (!isDeployedRuntime()) return null;
+    const bound = selfModification.config;
+    const config = resolveDeployedSelfModificationConfig(bound);
+    if (config.credentials.kind === "pat" && !hasGitHubCredential()) return null;
+    const principal = ctx.session.auth.current;
+    const authorized = await ctx.memo(["authorize", principal, ctx.turn?.id ?? null], async () => {
+      try {
+        return (await config.authorize({ channel: ctx.channel, principal })) === true;
+      } catch {
+        return false;
+      }
+    });
+    if (!authorized) return null;
+    return { explicitModel: bound.model, boundReasoning: bound.reasoning };
+  },
 });

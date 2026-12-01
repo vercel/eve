@@ -35,28 +35,26 @@ interface ReporterBinding {
 
 export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSummary> {
   const { config, target, client, appRoot } = options;
-  const maxConcurrency = options.maxConcurrency ?? config.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY;
-
-  if (!Number.isInteger(maxConcurrency) || maxConcurrency < 1) {
-    throw new Error(
-      `Eval maxConcurrency must be a positive integer; got ${String(
-        options.maxConcurrency ?? config.maxConcurrency,
-      )}.`,
-    );
-  }
-
-  const repeat = options.repeat ?? config.repeat ?? 1;
-  if (!Number.isInteger(repeat) || repeat < 1) {
-    throw new Error(
-      `Eval repeat must be a positive integer; got ${String(options.repeat ?? config.repeat)}.`,
-    );
-  }
+  const maxConcurrency = positiveInteger(
+    "maxConcurrency",
+    options.maxConcurrency ?? config.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY,
+    options.maxConcurrency ?? config.maxConcurrency,
+  );
+  const repeat = positiveInteger(
+    "repeat",
+    options.repeat ?? config.repeat ?? 1,
+    options.repeat ?? config.repeat,
+  );
 
   const evaluations = options.evaluations.map((evaluation) =>
     applyConfigDefaults(evaluation, config),
   );
   const startedAt = new Date().toISOString();
   const bindings = buildReporterBindings({ ...options, evaluations });
+  const reportersFor = (evaluation: EveEval): EvalReporter[] =>
+    bindings
+      .filter((binding) => binding.evalIds.has(evaluation.id))
+      .map((binding) => binding.reporter);
 
   for (const binding of bindings) {
     await binding.reporter.onRunStart(
@@ -66,7 +64,6 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
   }
 
   const results: EveEvalResult[] = [];
-
   const pending = evaluations.flatMap((evaluation) =>
     Array.from({ length: repeat }, (_, index) => ({
       evaluation,
@@ -75,89 +72,57 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
   );
   const executing = new Set<Promise<void>>();
   let reporterQueue: Promise<void> = Promise.resolve();
-  const enqueueReporterCallback = (
+  const enqueue = (
     evaluation: EveEval,
     callback: (reporter: EvalReporter) => void | Promise<void>,
   ): void => {
     reporterQueue = reporterQueue.then(async () => {
-      for (const binding of bindings) {
-        if (binding.evalIds.has(evaluation.id)) {
-          await callback(binding.reporter);
-        }
-      }
+      for (const reporter of reportersFor(evaluation)) await callback(reporter);
     });
   };
 
   while (pending.length > 0 || executing.size > 0) {
     while (pending.length > 0 && executing.size < maxConcurrency) {
-      const next = pending.shift();
-      if (next === undefined) break;
-      const { evaluation, attempt } = next;
+      const { evaluation, attempt } = pending.shift()!;
       const logLabel = formatAttemptLabel(evaluation.id, attempt);
       const evalStartedAt = new Date().toISOString();
-
-      enqueueReporterCallback(evaluation, async (reporter) => {
-        await reporter.onEvalStart?.({
-          evaluation,
-          attempt,
-          startedAt: evalStartedAt,
-          target,
-        });
-      });
+      enqueue(evaluation, (reporter) =>
+        reporter.onEvalStart?.({ evaluation, attempt, startedAt: evalStartedAt, target }),
+      );
 
       const task = (async () => {
         const executed = await executeEval({
           client,
           evaluation,
           setupContext: options.setupContext,
-          onLog:
-            options.onEvalLog === undefined
-              ? undefined
-              : (message) => options.onEvalLog?.(logLabel, message),
-          onSessionStart: (event) => {
-            enqueueReporterCallback(evaluation, async (reporter) => {
-              await reporter.onSessionStart?.({
-                evaluation,
-                attempt,
-                primary: event.primary,
-                sessionId: event.sessionId,
-                startedAt: event.startedAt,
-                target,
-                traceContext: event.traceContext,
-              });
-            });
-          },
-          startedAt: evalStartedAt,
           target,
+          startedAt: evalStartedAt,
           timeoutMs: options.timeoutMs,
+          onLog: options.onEvalLog && ((message) => options.onEvalLog?.(logLabel, message)),
+          onSessionStart: (event) =>
+            enqueue(evaluation, (reporter) =>
+              reporter.onSessionStart?.({ evaluation, attempt, target, ...event }),
+            ),
         });
         const result = attempt === undefined ? executed : { ...executed, attempt };
         results.push(result);
-
         for (const session of result.result.sessions ?? []) {
           if (session.sessionId === undefined) continue;
           const role = session.primary ? "primary session" : "secondary session";
           options.onEvalLog?.(logLabel, `workflow run id (${role}): ${session.sessionId}`);
         }
-
-        enqueueReporterCallback(evaluation, async (reporter) => {
-          await reporter.onEvalComplete(result, {
+        enqueue(evaluation, (reporter) =>
+          reporter.onEvalComplete(result, {
             evaluation,
             target,
             traceContexts: result.result.traceContexts,
-          });
-        });
+          }),
+        );
       })();
-
-      const tracked = task.finally(() => {
-        executing.delete(tracked);
-      });
+      const tracked = task.finally(() => executing.delete(tracked));
       executing.add(tracked);
     }
-
-    if (executing.size > 0) {
-      await Promise.race(executing);
-    }
+    if (executing.size > 0) await Promise.race(executing);
   }
 
   await reporterQueue;
@@ -168,38 +133,40 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
       (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0) || (a.attempt ?? 0) - (b.attempt ?? 0),
   );
 
-  const summary = buildSummary(target, results, startedAt);
-
-  const artifactDir = resolveArtifactDirectory(appRoot);
-  await writeArtifacts(artifactDir, summary);
-
+  const summary: EveEvalRunSummary = {
+    target,
+    results,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    ...countResults(results),
+  };
+  await writeArtifacts(resolveArtifactDirectory(appRoot), summary);
   for (const binding of bindings) {
     await binding.reporter.onRunComplete(scopeSummary(summary, binding.evalIds));
   }
-
   return summary;
+}
+
+function positiveInteger(name: string, value: number, raw: number | undefined): number {
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error(`Eval ${name} must be a positive integer; got ${String(raw)}.`);
+  }
+  return value;
 }
 
 function buildReporterBindings(
   options: Omit<RunEvalsOptions, "evaluations"> & { readonly evaluations: readonly EveEval[] },
 ): ReporterBinding[] {
   const allIds = new Set(options.evaluations.map((evaluation) => evaluation.id));
-
   const runLevel = new Set<EvalReporter>(options.reporters);
   if (options.includeEvalReporters !== false) {
-    for (const reporter of options.config.reporters ?? []) {
-      runLevel.add(reporter);
-    }
+    for (const reporter of options.config.reporters ?? []) runLevel.add(reporter);
   }
-
   const bindings: ReporterBinding[] = [...runLevel].map((reporter) => ({
     reporter,
     evalIds: allIds,
   }));
-
-  if (options.includeEvalReporters === false) {
-    return bindings;
-  }
+  if (options.includeEvalReporters === false) return bindings;
 
   const scoped = new Map<EvalReporter, Set<string>>();
   for (const evaluation of options.evaluations) {
@@ -210,48 +177,20 @@ function buildReporterBindings(
       scoped.set(reporter, ids);
     }
   }
-
-  for (const [reporter, evalIds] of scoped) {
-    bindings.push({ reporter, evalIds });
-  }
-
+  for (const [reporter, evalIds] of scoped) bindings.push({ reporter, evalIds });
   return bindings;
 }
 
 function applyConfigDefaults(evaluation: EveEval, config: EveEvalConfig): EveEval {
   const judge = evaluation.judge ?? config.judge;
   const timeoutMs = evaluation.timeoutMs ?? config.timeoutMs;
-
-  if (judge === evaluation.judge && timeoutMs === evaluation.timeoutMs) {
-    return evaluation;
-  }
-
-  return {
-    ...evaluation,
-    judge,
-    timeoutMs,
-  };
-}
-
-function buildSummary(
-  target: RunEvalsOptions["target"],
-  results: readonly EveEvalResult[],
-  startedAt: string,
-): EveEvalRunSummary {
-  return {
-    target,
-    results,
-    startedAt,
-    completedAt: new Date().toISOString(),
-    ...countResults(results),
-  };
+  return judge === evaluation.judge && timeoutMs === evaluation.timeoutMs
+    ? evaluation
+    : { ...evaluation, judge, timeoutMs };
 }
 
 function scopeSummary(summary: EveEvalRunSummary, evalIds: ReadonlySet<string>): EveEvalRunSummary {
-  if (summary.results.every((result) => evalIds.has(result.id))) {
-    return summary;
-  }
-
+  if (summary.results.every((result) => evalIds.has(result.id))) return summary;
   const results = summary.results.filter((result) => evalIds.has(result.id));
   return { ...summary, results, ...countResults(results) };
 }
@@ -259,18 +198,10 @@ function scopeSummary(summary: EveEvalRunSummary, evalIds: ReadonlySet<string>):
 function countResults(
   results: readonly EveEvalResult[],
 ): Pick<EveEvalRunSummary, "passed" | "failed" | "scored" | "skipped" | "errored"> {
-  return {
-    passed: countVerdicts(results, "passed"),
-    failed: countVerdicts(results, "failed"),
-    scored: countVerdicts(results, "scored"),
-    skipped: countVerdicts(results, "skipped"),
-    errored: results.filter((result) => result.error !== undefined).length,
-  };
-}
-
-function countVerdicts(
-  results: readonly EveEvalResult[],
-  verdict: EveEvalResult["verdict"],
-): number {
-  return results.filter((result) => result.verdict === verdict).length;
+  const counts = { passed: 0, failed: 0, scored: 0, skipped: 0, errored: 0 };
+  for (const result of results) {
+    counts[result.verdict] += 1;
+    if (result.error !== undefined) counts.errored += 1;
+  }
+  return counts;
 }

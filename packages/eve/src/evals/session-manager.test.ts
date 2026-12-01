@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Client } from "#client/client.js";
 import { ClientError } from "#client/client-error.js";
-import { EvalSessionManager } from "#evals/session-manager.js";
+import { EvalSessionManager } from "#evals/session.js";
 import { EVE_DEV_SESSION_ROUTE_PATH, EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 

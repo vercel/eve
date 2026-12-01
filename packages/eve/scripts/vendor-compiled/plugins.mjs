@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-import { collectFilesRecursively } from "./_shared.mjs";
+import { collectFilesRecursively, stubBuilder, stubComment } from "./_shared.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -198,52 +198,48 @@ export function createNoEvalPlugin() {
   };
 }
 
-const CORE_WORLD_FACTORY_STUB_ID = "\0eve-core-world-factory-stub";
-
-export function stubCoreWorldFactories() {
+function stubCoreImport(name, matches, stubCode) {
+  const stubId = `\0eve-core-${name}-stub`;
   return {
-    name: "eve:stub-core-world-factories",
+    name: `eve:stub-core-${name}`,
     resolveId(source, importer) {
-      if (source !== "@workflow/world-local" && source !== "@workflow/world-vercel") return null;
+      if (!matches(source)) return null;
       if (typeof importer !== "string") return null;
       if (!importer.replaceAll("\\", "/").includes("/@workflow/core/")) return null;
-      return CORE_WORLD_FACTORY_STUB_ID;
+      return stubId;
     },
     load(id) {
-      if (id !== CORE_WORLD_FACTORY_STUB_ID) return null;
-      return [
-        "export function createWorld() {",
-        '  throw new Error("Unsupported in eve: @workflow/core createWorld(). ' +
-          'eve selects and wires the workflow world explicitly at build time.");',
-        "}",
-        "",
-      ].join("\n");
+      return id === stubId ? stubCode : null;
     },
   };
 }
 
-const CORE_QUICKJS_ENTRYPOINT_STUB_ID = "\0eve-core-quickjs-entrypoint-stub";
+export function stubCoreWorldFactories() {
+  return stubCoreImport(
+    "world-factory",
+    (source) => source === "@workflow/world-local" || source === "@workflow/world-vercel",
+    [
+      "export function createWorld() {",
+      '  throw new Error("Unsupported in eve: @workflow/core createWorld(). ' +
+        'eve selects and wires the workflow world explicitly at build time.");',
+      "}",
+      "",
+    ].join("\n"),
+  );
+}
 
 export function stubCoreQuickJSEntrypoint() {
-  return {
-    name: "eve:stub-core-quickjs-entrypoint",
-    resolveId(source, importer) {
-      if (!/^\.\/(?:runtime\/)?quickjs-entrypoint\.js$/u.test(source)) return null;
-      if (typeof importer !== "string") return null;
-      if (!importer.replaceAll("\\", "/").includes("/@workflow/core/")) return null;
-      return CORE_QUICKJS_ENTRYPOINT_STUB_ID;
-    },
-    load(id) {
-      if (id !== CORE_QUICKJS_ENTRYPOINT_STUB_ID) return null;
-      return [
-        "export async function runWorkflowWithQuickJS() {",
-        '  throw new Error("Unsupported in eve: QuickJS workflow VM. ' +
-          'eve uses the Node.js workflow VM.");',
-        "}",
-        "",
-      ].join("\n");
-    },
-  };
+  return stubCoreImport(
+    "quickjs-entrypoint",
+    (source) => /^\.\/(?:runtime\/)?quickjs-entrypoint\.js$/u.test(source),
+    [
+      "export async function runWorkflowWithQuickJS() {",
+      '  throw new Error("Unsupported in eve: QuickJS workflow VM. ' +
+        'eve uses the Node.js workflow VM.");',
+      "}",
+      "",
+    ].join("\n"),
+  );
 }
 
 export function rewriteWorkflowCoreDuplex(copyDeclarations) {
@@ -258,44 +254,18 @@ export function rewriteWorkflowCoreDuplex(copyDeclarations) {
 }
 
 export function msStubBuilder(emittedBy) {
-  return (names, moduleName) => {
-    const lines = [
-      `// Auto-generated stub for \`${moduleName}\` types referenced by a vendored .d.ts.`,
-      `// Emitted by ${emittedBy}.`,
-      ``,
-    ];
-    for (const name of [...names].sort()) {
-      lines.push(
-        name === "StringValue"
-          ? `export type StringValue = string;`
-          : `export type ${name} = unknown;`,
-      );
-    }
-    return `${lines.join("\n")}\n`;
-  };
+  return stubBuilder(stubComment(emittedBy), (name) =>
+    name === "StringValue" ? `export type StringValue = string;` : `export type ${name} = unknown;`,
+  );
 }
 
-export function buildWorkflowUtilsStub(names, moduleName) {
-  const lines = [
-    `// Auto-generated stub for \`${moduleName}\` types referenced by a vendored .d.ts.`,
-    `// Emitted by scripts/vendor-compiled/@workflow/core.mjs.`,
-    ``,
-  ];
-  for (const name of [...names].sort()) {
-    if (name === "PromiseWithResolvers") {
-      lines.push(
-        `export interface PromiseWithResolvers<T = unknown> {`,
-        `  promise: Promise<T>;`,
-        `  resolve(value: T | PromiseLike<T>): void;`,
-        `  reject(reason?: unknown): void;`,
-        `}`,
-      );
-    } else {
-      lines.push(`export type ${name} = unknown;`);
-    }
-  }
-  return `${lines.join("\n")}\n`;
-}
+export const buildWorkflowUtilsStub = stubBuilder(
+  stubComment("scripts/vendor-compiled/@workflow/core.mjs"),
+  (name) =>
+    name === "PromiseWithResolvers"
+      ? `export interface PromiseWithResolvers<T = unknown> {\n  promise: Promise<T>;\n  resolve(value: T | PromiseLike<T>): void;\n  reject(reason?: unknown): void;\n}`
+      : `export type ${name} = unknown;`,
+);
 
 function resolveWorkflowWorldLocalVersion() {
   let currentPath = dirname(require.resolve("@workflow/world-local"));
@@ -369,45 +339,20 @@ import { dirname as __eveDirname } from "node:path";
 const __filename = __eveFileURLToPath(import.meta.url);
 const __dirname = __eveDirname(__filename);`;
 
-export function buildChatAdapterSharedStub(names, moduleName) {
-  const declarations = {
-    EncryptedTokenData: `export interface EncryptedTokenData {
-  data: string;
-  iv: string;
-  tag: string;
-}`,
-    decodeKey: `export declare function decodeKey(rawKey: string): Buffer;`,
-  };
-  const lines = [
-    `// Auto-generated stub for \`${moduleName}\` types referenced by a vendored .d.ts.`,
-    `// Emitted by scripts/vendor-compiled/@chat-adapter/slack.mjs.`,
-    ``,
-  ];
-  for (const name of [...names].sort()) {
-    if (Object.prototype.hasOwnProperty.call(declarations, name)) {
-      lines.push(declarations[name]);
-    } else {
-      lines.push(`export type ${name} = unknown;`);
-    }
-  }
-  return `${lines.join("\n")}\n`;
-}
+const CHAT_ADAPTER_SHARED_STUBS = {
+  EncryptedTokenData: `export interface EncryptedTokenData {\n  data: string;\n  iv: string;\n  tag: string;\n}`,
+  decodeKey: `export declare function decodeKey(rawKey: string): Buffer;`,
+};
 
-export function buildSlackWebApiStub(names, moduleName) {
-  const lines = [
-    `// Auto-generated stub for \`${moduleName}\` types referenced by a vendored .d.ts.`,
-    `// Emitted by scripts/vendor-compiled/@chat-adapter/slack.mjs.`,
-    ``,
-  ];
-  for (const name of [...names].sort()) {
-    if (name === "WebClient") {
-      lines.push(`export declare class WebClient {
-  constructor(...args: any[]);
-  [key: string]: any;
-}`);
-    } else {
-      lines.push(`export type ${name} = unknown;`);
-    }
-  }
-  return `${lines.join("\n")}\n`;
-}
+export const buildChatAdapterSharedStub = stubBuilder(
+  stubComment("scripts/vendor-compiled/@chat-adapter/slack.mjs"),
+  (name) => CHAT_ADAPTER_SHARED_STUBS[name] ?? `export type ${name} = unknown;`,
+);
+
+export const buildSlackWebApiStub = stubBuilder(
+  stubComment("scripts/vendor-compiled/@chat-adapter/slack.mjs"),
+  (name) =>
+    name === "WebClient"
+      ? `export declare class WebClient {\n  constructor(...args: any[]);\n  [key: string]: any;\n}`
+      : `export type ${name} = unknown;`,
+);

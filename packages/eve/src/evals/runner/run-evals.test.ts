@@ -3,13 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "#client/client.js";
 import { createEmptyDerivedFacts } from "#evals/runner/derive-run-facts.js";
 import { createEvalTargetHandle } from "#evals/target.js";
-import type {
-  AssertionResult,
-  EveEval,
-  EveEvalConfig,
-  EveEvalResult,
-  EveEvalTaskResult,
-} from "#evals/types.js";
+import type { EveEval, EveEvalConfig, EveEvalResult } from "#evals/types.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 import type { RunEvalsOptions } from "#evals/runner/run-evals.js";
 
@@ -19,13 +13,13 @@ type Deferred<T> = {
 };
 
 const mockedRunnerDependencies = vi.hoisted(() => ({
-  executeTask: vi.fn(),
+  executeEval: vi.fn(),
   resolveArtifactDirectory: vi.fn(),
   writeArtifacts: vi.fn(),
 }));
 
-vi.mock("./execute-task.js", () => ({
-  executeTask: mockedRunnerDependencies.executeTask,
+vi.mock("./execute-eval.js", () => ({
+  executeEval: mockedRunnerDependencies.executeEval,
 }));
 
 vi.mock("./artifacts.js", () => ({
@@ -40,8 +34,6 @@ const TEST_CONFIG: EveEvalConfig = {
   judge: { model: "openai/gpt-5.4-mini" },
 };
 
-type TaskOutcome = { result: EveEvalTaskResult; assertions: readonly AssertionResult[] };
-
 function run(options: Omit<RunEvalsOptions, "config"> & { config?: EveEvalConfig }) {
   return runEvals({ config: TEST_CONFIG, ...options });
 }
@@ -55,19 +47,30 @@ function createDeferred<T>(): Deferred<T> {
   return { promise, resolve };
 }
 
-function createTaskResult(label: string): TaskOutcome {
+function createEvalResult(id: string, overrides: Partial<EveEvalResult> = {}): EveEvalResult {
   return {
+    id,
     result: {
       sessionEnded: false,
-      data: label,
-      reply: label,
+      data: id,
+      reply: id,
       status: "completed",
       events: [],
       derived: createEmptyDerivedFacts(),
       traceContexts: [],
     },
     assertions: [],
+    verdict: "passed",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    completedAt: "2026-01-01T00:00:01.000Z",
+    ...overrides,
   };
+}
+
+function resolvePassing(): void {
+  mockedRunnerDependencies.executeEval.mockImplementation(
+    async ({ evaluation }: { evaluation: EveEval }) => createEvalResult(evaluation.id),
+  );
 }
 
 function createEval(id: string, overrides: Partial<EveEval> = {}): EveEval {
@@ -104,19 +107,19 @@ afterEach(() => {
 
 describe("runEvals", () => {
   it("runs up to eight evals in parallel when maxConcurrency is omitted", async () => {
-    const deferreds = new Map<string, Deferred<TaskOutcome>>();
+    const deferreds = new Map<string, Deferred<EveEvalResult>>();
     const started: string[] = [];
     let active = 0;
     let peak = 0;
 
     const evaluations = Array.from({ length: 9 }, (_, index) => {
       const id = `eval-${index + 1}`;
-      deferreds.set(id, createDeferred<TaskOutcome>());
+      deferreds.set(id, createDeferred<EveEvalResult>());
       return createEval(id);
     });
 
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockImplementation(
+    mockedRunnerDependencies.executeEval.mockImplementation(
       async ({ evaluation }: { evaluation: EveEval }) => {
         started.push(evaluation.id);
         active += 1;
@@ -146,7 +149,7 @@ describe("runEvals", () => {
     expect(started).toHaveLength(8);
     expect(peak).toBe(8);
 
-    deferreds.get("eval-1")?.resolve(createTaskResult("eval-1"));
+    deferreds.get("eval-1")?.resolve(createEvalResult("eval-1"));
 
     await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -159,7 +162,7 @@ describe("runEvals", () => {
         throw new Error(`Missing deferred result for ${evaluation.id}`);
       }
 
-      deferred.resolve(createTaskResult(evaluation.id));
+      deferred.resolve(createEvalResult(evaluation.id));
     }
 
     const summary = await runPromise;
@@ -173,7 +176,7 @@ describe("runEvals", () => {
 
   it("rejects a non-positive or non-integer maxConcurrency instead of spinning", async () => {
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+    resolvePassing();
 
     for (const maxConcurrency of [0, -1, Number.NaN, 1.5]) {
       await expect(
@@ -188,7 +191,7 @@ describe("runEvals", () => {
       ).rejects.toThrow(/maxConcurrency must be a positive integer/);
     }
 
-    expect(mockedRunnerDependencies.executeTask).not.toHaveBeenCalled();
+    expect(mockedRunnerDependencies.executeEval).not.toHaveBeenCalled();
   });
 
   it("respects an explicit maxConcurrency", async () => {
@@ -196,12 +199,12 @@ describe("runEvals", () => {
     let peak = 0;
 
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockImplementation(async () => {
+    mockedRunnerDependencies.executeEval.mockImplementation(async () => {
       active += 1;
       peak = Math.max(peak, active);
       await new Promise((resolve) => setTimeout(resolve, 1));
       active -= 1;
-      return createTaskResult("done");
+      return createEvalResult("done");
     });
 
     const evaluations = Array.from({ length: 5 }, (_, index) => createEval(`eval-${index + 1}`));
@@ -219,12 +222,12 @@ describe("runEvals", () => {
   });
 
   it("reports results in discovery order regardless of completion order", async () => {
-    const first = createDeferred<TaskOutcome>();
+    const first = createDeferred<EveEvalResult>();
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockImplementation(
+    mockedRunnerDependencies.executeEval.mockImplementation(
       async ({ evaluation }: { evaluation: EveEval }) => {
         if (evaluation.id === "a-first") return first.promise;
-        return createTaskResult(evaluation.id);
+        return createEvalResult(evaluation.id);
       },
     );
 
@@ -237,7 +240,7 @@ describe("runEvals", () => {
     });
 
     await new Promise((resolve) => setTimeout(resolve, 0));
-    first.resolve(createTaskResult("a-first"));
+    first.resolve(createEvalResult("a-first"));
 
     const summary = await runPromise;
     expect(summary.results.map((result) => result.id)).toEqual(["a-first", "b-second"]);
@@ -245,7 +248,7 @@ describe("runEvals", () => {
 
   it("drives run-level reporters across every eval", async () => {
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+    resolvePassing();
 
     const seen: string[] = [];
     const reporter: EvalReporter = {
@@ -279,15 +282,21 @@ describe("runEvals", () => {
       traceId: "0123456789abcdef0123456789abcdef",
     };
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockImplementation(
-      async ({ onSessionStart }: { onSessionStart?: (event: unknown) => void }) => {
+    mockedRunnerDependencies.executeEval.mockImplementation(
+      async ({
+        evaluation,
+        onSessionStart,
+      }: {
+        evaluation: EveEval;
+        onSessionStart?: (event: unknown) => void;
+      }) => {
         onSessionStart?.({
           primary: true,
           sessionId: "session-1",
           startedAt: "2026-01-01T00:00:00.100Z",
           traceContext,
         });
-        const outcome = createTaskResult("done");
+        const outcome = createEvalResult(evaluation.id);
         return {
           ...outcome,
           result: {
@@ -337,10 +346,10 @@ describe("runEvals", () => {
 
   it("streams every captured workflow run id through verbose output", async () => {
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockResolvedValue({
-      ...createTaskResult("done"),
+    mockedRunnerDependencies.executeEval.mockResolvedValue({
+      ...createEvalResult("done"),
       result: {
-        ...createTaskResult("done").result,
+        ...createEvalResult("done").result,
         sessions: [
           {
             derived: createEmptyDerivedFacts(),
@@ -380,7 +389,7 @@ describe("runEvals", () => {
 
   it("scopes eval-defined reporters to the evals referencing them", async () => {
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+    resolvePassing();
 
     const seen: string[] = [];
     const scopedReporter: EvalReporter = {
@@ -413,7 +422,7 @@ describe("runEvals", () => {
 
   it("ignores eval-defined reporters when includeEvalReporters is false", async () => {
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+    resolvePassing();
 
     const onRunStart = vi.fn();
     const scopedReporter: EvalReporter = {
@@ -437,10 +446,10 @@ describe("runEvals", () => {
   it("falls back to the config judge model for evals without their own", async () => {
     mockArtifacts();
     const seen: Array<string | undefined> = [];
-    mockedRunnerDependencies.executeTask.mockImplementation(
+    mockedRunnerDependencies.executeEval.mockImplementation(
       async ({ evaluation }: { evaluation: EveEval }) => {
         seen.push(evaluation.judge === undefined ? undefined : String(evaluation.judge.model));
-        return createTaskResult(evaluation.id);
+        return createEvalResult(evaluation.id);
       },
     );
 
@@ -464,12 +473,12 @@ describe("runEvals", () => {
     let active = 0;
     let peak = 0;
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockImplementation(async () => {
+    mockedRunnerDependencies.executeEval.mockImplementation(async () => {
       active += 1;
       peak = Math.max(peak, active);
       await new Promise((resolve) => setTimeout(resolve, 1));
       active -= 1;
-      return createTaskResult("done");
+      return createEvalResult("done");
     });
 
     await run({
@@ -486,7 +495,7 @@ describe("runEvals", () => {
 
   it("repeats every eval, reporting each numbered attempt in discovery order", async () => {
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+    resolvePassing();
     const config: EveEvalConfig = { ...TEST_CONFIG, repeat: 2 };
     const started: string[] = [];
     const reported: string[] = [];
@@ -541,7 +550,7 @@ describe("runEvals", () => {
 
   it("applies config timeouts while preserving eval and CLI overrides", async () => {
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+    resolvePassing();
 
     await run({
       evaluations: [createEval("uses-config"), createEval("uses-eval", { timeoutMs: 2_000 })],
@@ -556,20 +565,20 @@ describe("runEvals", () => {
       maxConcurrency: 1,
     });
 
-    expect(mockedRunnerDependencies.executeTask.mock.calls[0]?.[0]).toEqual(
+    expect(mockedRunnerDependencies.executeEval.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
         evaluation: expect.objectContaining({ id: "uses-config", timeoutMs: 1_000 }),
-        timeoutMs: 1_000,
+        timeoutMs: undefined,
       }),
     );
-    expect(mockedRunnerDependencies.executeTask.mock.calls[1]?.[0]).toEqual(
+    expect(mockedRunnerDependencies.executeEval.mock.calls[1]?.[0]).toEqual(
       expect.objectContaining({
         evaluation: expect.objectContaining({ id: "uses-eval", timeoutMs: 2_000 }),
-        timeoutMs: 2_000,
+        timeoutMs: undefined,
       }),
     );
 
-    mockedRunnerDependencies.executeTask.mockClear();
+    mockedRunnerDependencies.executeEval.mockClear();
 
     await run({
       evaluations: [createEval("uses-cli", { timeoutMs: 2_000 })],
@@ -584,14 +593,14 @@ describe("runEvals", () => {
       timeoutMs: 500,
     });
 
-    expect(mockedRunnerDependencies.executeTask).toHaveBeenCalledWith(
+    expect(mockedRunnerDependencies.executeEval).toHaveBeenCalledWith(
       expect.objectContaining({ timeoutMs: 500 }),
     );
   });
 
   it("drives config reporters across every eval and dedupes eval references", async () => {
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+    resolvePassing();
 
     const seen: string[] = [];
     const configReporter: EvalReporter = {
@@ -625,7 +634,7 @@ describe("runEvals", () => {
 
   it("writes run artifacts once with the aggregated summary", async () => {
     mockArtifacts();
-    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+    resolvePassing();
 
     const summary = await run({
       evaluations: [createEval("one")],

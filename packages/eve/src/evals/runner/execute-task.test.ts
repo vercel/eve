@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { deriveRunFacts } from "#evals/runner/derive-run-facts.js";
 import { emptySessionView, foldEvents } from "#protocol/session-projection/public-view.js";
-import { combineDerivedFacts } from "#evals/runner/execute-task.js";
+import { combineDerivedFacts } from "#evals/runner/execute-eval.js";
 import type { EveEvalSessionResult } from "#evals/types.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 

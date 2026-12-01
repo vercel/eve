@@ -1,152 +1,72 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { Client } from "#client/client.js";
-import { createEmptyDerivedFacts } from "#evals/runner/derive-run-facts.js";
-import { createEvalTargetHandle } from "#evals/target.js";
-import type { AssertionResult, EveEval, EveEvalTaskResult } from "#evals/types.js";
-
-const mockedRunnerDependencies = vi.hoisted(() => ({
-  executeTask: vi.fn(),
-}));
-
-vi.mock("./execute-task.js", () => ({
-  executeTask: mockedRunnerDependencies.executeTask,
-}));
-
 import { executeEval } from "#evals/runner/execute-eval.js";
+import { equals, satisfies } from "#evals/expect/index.js";
+import { createEvalTargetHandle } from "#evals/target.js";
+import type { EveEvalContext } from "#evals/types.js";
 
-function createTaskResult(label: string): EveEvalTaskResult {
-  return {
-    sessionEnded: false,
-    data: label,
-    reply: label,
-    status: "completed",
-    events: [],
-    derived: createEmptyDerivedFacts(),
-    traceContexts: [],
-  };
-}
-
-function taskOutcome(assertions: readonly AssertionResult[] = [], error?: string) {
-  return { result: createTaskResult("actual"), assertions, error };
-}
-
-function gate(passed: boolean): AssertionResult {
-  return { name: "gate", score: passed ? 1 : 0, severity: "gate", passed, errored: false };
-}
-
-function softMiss(): AssertionResult {
-  return {
-    name: "soft",
-    score: 0.5,
-    severity: "soft",
-    threshold: 0.9,
-    passed: false,
-    errored: false,
-  };
-}
-
-function createEval(overrides: Partial<EveEval> = {}): EveEval {
-  return {
-    _tag: "EveEval",
-    id: "test-eval",
-    test: async () => {},
-    ...overrides,
-  } as EveEval;
-}
-
-const unusedClient = new Client({ baseUrl: "http://localhost" });
-
-const localTarget = createEvalTargetHandle({
+const client = new Client({ baseUrl: "http://localhost" });
+const target = createEvalTargetHandle({
   capabilities: { devRoutes: true },
-  client: unusedClient,
+  client,
   kind: "local",
   url: "http://localhost",
 });
 
-afterEach(() => {
-  vi.resetAllMocks();
-});
+function run(test: (t: EveEvalContext) => void | Promise<void>, timeoutMs?: number) {
+  return executeEval({
+    client,
+    target,
+    timeoutMs,
+    evaluation: { _tag: "EveEval", id: "eval", test },
+  });
+}
 
 describe("executeEval", () => {
-  it("passes when every assertion passed and forwards the recorded assertions", async () => {
-    const assertions = [gate(true)];
-    mockedRunnerDependencies.executeTask.mockResolvedValue(taskOutcome(assertions));
-
-    const result = await executeEval({
-      evaluation: createEval(),
-      target: localTarget,
-      client: unusedClient,
+  it("passes when every recorded check holds", async () => {
+    const result = await run((t) => {
+      t.check(
+        2,
+        satisfies((value) => value === 2, "is two"),
+      );
     });
 
     expect(result.verdict).toBe("passed");
-    expect(result.assertions).toEqual(assertions);
+    expect(result.error).toBeUndefined();
   });
 
-  it("fails the eval when a gate assertion failed", async () => {
-    mockedRunnerDependencies.executeTask.mockResolvedValue(taskOutcome([gate(false)]));
-
-    const result = await executeEval({
-      evaluation: createEval(),
-      target: localTarget,
-      client: unusedClient,
+  it("fails the eval when a gate check fails", async () => {
+    const result = await run((t) => {
+      t.check("a", equals("b"));
     });
 
     expect(result.verdict).toBe("failed");
-  });
-
-  it("marks below-threshold soft assertions as scored without failing", async () => {
-    mockedRunnerDependencies.executeTask.mockResolvedValue(taskOutcome([gate(true), softMiss()]));
-
-    const result = await executeEval({
-      evaluation: createEval(),
-      target: localTarget,
-      client: unusedClient,
-    });
-
-    expect(result.verdict).toBe("scored");
-  });
-
-  it("fails when the test body threw (executeTask reports an error)", async () => {
-    mockedRunnerDependencies.executeTask.mockResolvedValue(
-      taskOutcome([gate(true)], "expectOk failed"),
-    );
-
-    const result = await executeEval({
-      evaluation: createEval(),
-      target: localTarget,
-      client: unusedClient,
-    });
-
-    expect(result.verdict).toBe("failed");
-    expect(result.error).toContain("expectOk failed");
   });
 
   it("marks execution errors as failed with the error recorded", async () => {
-    mockedRunnerDependencies.executeTask.mockRejectedValue(new Error("connection refused"));
-
-    const result = await executeEval({
-      evaluation: createEval(),
-      target: localTarget,
-      client: unusedClient,
+    const result = await run(() => {
+      throw new Error("connection refused");
     });
 
     expect(result.verdict).toBe("failed");
     expect(result.error).toContain("connection refused");
   });
 
-  it("prefers the CLI timeout override over the eval timeout", async () => {
-    mockedRunnerDependencies.executeTask.mockResolvedValue(taskOutcome());
-
-    await executeEval({
-      evaluation: createEval({ id: "timeouts", timeoutMs: 5_000 }),
-      target: localTarget,
-      client: unusedClient,
-      timeoutMs: 1_000,
+  it("aborts with the CLI timeout override instead of the longer eval timeout", async () => {
+    const result = await executeEval({
+      client,
+      target,
+      timeoutMs: 20,
+      evaluation: {
+        _tag: "EveEval",
+        id: "slow",
+        timeoutMs: 60_000,
+        test: () => new Promise(() => {}),
+      },
     });
 
-    expect(mockedRunnerDependencies.executeTask).toHaveBeenCalledWith(
-      expect.objectContaining({ timeoutMs: 1_000 }),
-    );
+    expect(result.verdict).toBe("failed");
+    expect(result.error).toBeDefined();
   });
 });
