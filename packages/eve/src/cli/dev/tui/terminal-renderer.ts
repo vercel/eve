@@ -702,15 +702,34 @@ export class TerminalRenderer implements AgentTUIRenderer {
         this.#cancelRequested = true;
         finish({ type: "cancel" });
       };
-      const suggestions = () =>
+      const openCommand = () =>
         this.#typeahead !== undefined && isTypeaheadOpen(this.#typeahead)
           ? this.#typeahead
           : undefined;
-      const argumentSuggestions = () =>
-        this.#argumentTypeahead?.suggestions.length ? this.#argumentTypeahead : undefined;
-      const highlighted = () => {
-        const open = suggestions();
+      const selection = () => {
+        const open = this.#argumentTypeahead;
+        if (open === undefined || open.suggestions.length === 0) return undefined;
+        const selected = selectedArgumentSuggestion(open);
+        return selected === undefined ? undefined : { open, selected };
+      };
+      const selectedCommand = () => {
+        const open = openCommand();
         return open === undefined ? undefined : selectedTypeaheadCommand(open);
+      };
+      const moveSuggestion = (delta: 1 | -1): boolean => {
+        const argument = selection();
+        if (argument !== undefined) {
+          this.#argumentTypeahead = moveArgumentTypeaheadSelection(argument.open, delta);
+          this.#paint();
+          return true;
+        }
+        const open = openCommand();
+        if (open !== undefined) {
+          this.#typeahead = moveTypeaheadSelection(open, delta);
+          this.#paint();
+          return true;
+        }
+        return false;
       };
 
       this.#consumeKey = (key) => {
@@ -726,53 +745,29 @@ export class TerminalRenderer implements AgentTUIRenderer {
         const working = this.#view?.working === true;
         switch (key.type) {
           case "up":
-          case "ctrl-p": {
-            const argumentOpen = argumentSuggestions();
-            if (argumentOpen !== undefined) {
-              this.#argumentTypeahead = moveArgumentTypeaheadSelection(argumentOpen, -1);
-              this.#paint();
-              break;
+          case "ctrl-p":
+            if (!moveSuggestion(-1)) {
+              const moved = movePromptLine(editor, "up");
+              if (moved !== undefined) apply(moved);
+              else recall(this.#promptHistory.previous(editor.text));
             }
-            const open = suggestions();
-            if (open !== undefined) {
-              this.#typeahead = moveTypeaheadSelection(open, -1);
-              this.#paint();
-              break;
-            }
-            const moved = movePromptLine(editor, "up");
-            if (moved !== undefined) apply(moved);
-            else recall(this.#promptHistory.previous(editor.text));
             break;
-          }
           case "down":
-          case "ctrl-n": {
-            const argumentOpen = argumentSuggestions();
-            if (argumentOpen !== undefined) {
-              this.#argumentTypeahead = moveArgumentTypeaheadSelection(argumentOpen, 1);
-              this.#paint();
-              break;
+          case "ctrl-n":
+            if (!moveSuggestion(1)) {
+              const moved = movePromptLine(editor, "down");
+              if (moved !== undefined) apply(moved);
+              else recall(this.#promptHistory.next());
             }
-            const open = suggestions();
-            if (open !== undefined) {
-              this.#typeahead = moveTypeaheadSelection(open, 1);
-              this.#paint();
-              break;
-            }
-            const moved = movePromptLine(editor, "down");
-            if (moved !== undefined) apply(moved);
-            else recall(this.#promptHistory.next());
             break;
-          }
           case "tab": {
-            const argumentOpen = argumentSuggestions();
-            const argumentSelected =
-              argumentOpen === undefined ? undefined : selectedArgumentSuggestion(argumentOpen);
-            if (argumentOpen !== undefined && argumentSelected !== undefined) {
-              apply(lineOf(argumentTypeaheadCompletion(argumentOpen, argumentSelected)));
+            const argument = selection();
+            if (argument !== undefined) {
+              apply(lineOf(argumentTypeaheadCompletion(argument.open, argument.selected)));
               break;
             }
-            const selected = highlighted();
-            if (selected !== undefined) apply(lineOf(typeaheadCompletion(selected)));
+            const command = selectedCommand();
+            if (command !== undefined) apply(lineOf(typeaheadCompletion(command)));
             break;
           }
           case "escape": {
@@ -781,7 +776,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
               this.#paint();
               break;
             }
-            const open = suggestions();
+            const open = openCommand();
             if (open !== undefined) {
               this.#typeahead = dismissTypeahead(open);
               this.#paint();
@@ -791,35 +786,29 @@ export class TerminalRenderer implements AgentTUIRenderer {
             break;
           }
           case "enter": {
-            const argumentOpen = argumentSuggestions();
-            const argumentSelected =
-              argumentOpen === undefined ? undefined : selectedArgumentSuggestion(argumentOpen);
-            const selected = highlighted();
+            const argument = selection();
             if (
-              argumentOpen !== undefined &&
-              argumentSelected?.next !== undefined &&
-              argumentOpen.completed.length === 0
+              argument !== undefined &&
+              argument.selected.next !== undefined &&
+              argument.open.completed.length === 0
             ) {
-              apply(lineOf(`${argumentTypeaheadCompletion(argumentOpen, argumentSelected)} `));
+              apply(lineOf(`${argumentTypeaheadCompletion(argument.open, argument.selected)} `));
               break;
             }
+            const command = selectedCommand();
             if (
-              argumentOpen === undefined &&
-              selected !== undefined &&
-              this.#argumentSuggestions !== undefined &&
-              (selected.name === "add" ||
-                selected.name === "login" ||
-                selected.name === "loglevel" ||
-                selected.name === "model")
+              argument === undefined &&
+              command?.typeahead !== undefined &&
+              this.#argumentSuggestions !== undefined
             ) {
-              apply(lineOf(typeaheadCompletion(selected)));
+              apply(lineOf(typeaheadCompletion(command)));
               break;
             }
             const prompt =
-              argumentOpen !== undefined && argumentSelected !== undefined
-                ? argumentTypeaheadCompletion(argumentOpen, argumentSelected)
-                : selected !== undefined && parsePromptCommand(editor.text) === null
-                  ? typeaheadCompletion(selected).trimEnd()
+              argument !== undefined
+                ? argumentTypeaheadCompletion(argument.open, argument.selected)
+                : command !== undefined && parsePromptCommand(editor.text) === null
+                  ? typeaheadCompletion(command).trimEnd()
                   : editor.text;
             if (prompt.trim().length === 0) break;
             if (promptCommandSpec(prompt)?.spec.history !== "omit") this.#promptHistory.add(prompt);
