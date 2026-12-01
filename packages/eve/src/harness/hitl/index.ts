@@ -25,6 +25,7 @@ import {
   openLimit,
   requestLimit,
   requireSignIn,
+  responsePolicyRequestIds,
 } from "./approvals.js";
 import { applyEndingSignIns, stepCallsBack } from "./sign-in-callbacks.js";
 import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "./budget.js";
@@ -116,20 +117,6 @@ export async function enforceBudget(
 
 export function humanInputContext(step: Step): { readonly approvalMemory: ApprovalMemory } {
   return { approvalMemory: approvalMemory(step.view()) };
-}
-
-function responsePolicyRequestIds(
-  tools: HarnessToolLookup,
-  requests: readonly ApprovalAsk[],
-): readonly string[] {
-  return requests
-    .filter((ask) => {
-      const approval = tools.get(ask.call.toolName)?.approval;
-      return (
-        approval !== undefined && typeof approval !== "function" && approval.response !== undefined
-      );
-    })
-    .map((ask) => ask.interactionId);
 }
 
 function currentRequester(step: Step): SessionAuthContext | null {
