@@ -119,8 +119,7 @@ import {
   visibleLine,
   type LineState,
 } from "./line-editor.js";
-import { LiveRegion } from "#cli/ui/live-region.js";
-import { AltScreen } from "#cli/ui/alt-screen.js";
+import { AltScreen, LiveRegion } from "#cli/ui/live-region.js";
 import { copyTextToClipboard } from "./clipboard.js";
 import type { TraceViewerOpenOptions, TraceViewerRenderer } from "./traces/trace-viewer-session.js";
 import { TraceViewerSession } from "./traces/trace-viewer-session.js";
@@ -155,7 +154,7 @@ import {
   isProgressPulseVisible,
   PROGRESS_PULSE_ASCII_GLYPH,
   PROGRESS_PULSE_GLYPH,
-} from "#cli/ui/progress-pulse.js";
+} from "#cli/ui/live-row.js";
 import { eveVersionTag } from "#cli/banner.js";
 import { readGatewayServiceTier } from "#shared/gateway-service-tier.js";
 import {

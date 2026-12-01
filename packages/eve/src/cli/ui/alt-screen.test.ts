@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { AltScreen } from "./alt-screen.js";
+import { AltScreen } from "./live-region.js";
 
 function collectingOutput() {
   const writes: string[] = [];
