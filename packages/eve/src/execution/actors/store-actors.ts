@@ -11,6 +11,7 @@ import {
 const MAX_CLAIM_ATTEMPTS = 32;
 const DEFAULT_POLL_INTERVAL_MS = 25;
 
+/** Options for `store()` and `memory()` actor hosts. */
 export interface StoreActorsOptions {
   readonly pollIntervalMs?: number;
   readonly now?: () => number;
