@@ -550,7 +550,7 @@ export class ModelCaller {
     const eager = createEagerInlineCalls({
       abortSignal: generation.signal,
       approvalMemory: this.input.approvalMemory,
-      beforeExecute: () => generation.protectToolExecution(),
+      beforeExecute: () => generation.check(),
       messages,
       modelCallId: getModelCallId,
       telemetry,
@@ -625,26 +625,36 @@ export class ModelCaller {
   ): Promise<{ readonly calls: InlineCallResults; readonly handledCallIds: ReadonlySet<string> }> {
     const { finishReason } = stepResult;
     const { step } = this;
+    let notifiedInlineUsage = false;
+    const notifyInlineUsage = () => {
+      if (notifiedInlineUsage) return;
+      notifiedInlineUsage = true;
+      this.input.onBeforeInlineCalls?.(
+        runUsageOf({
+          costUsd: extractGatewayCostUsd(stepResult.providerMetadata),
+          usage: stepResult.usage,
+        }),
+      );
+    };
     if (finishReason !== "stop" && finishReason !== "tool-calls") {
+      if (options.eager.hasStarted()) {
+        this.input.generation.protectToolExecution();
+        notifyInlineUsage();
+      }
       const { handledCallIds, results } = await options.eager.drainStartedOnly(step.publish);
       throwIfTurnAborted(step.config.abortSignal);
       return { calls: results, handledCallIds };
     }
-    let notifiedInlineUsage = false;
+    if (options.eager.hasStarted()) {
+      this.input.generation.protectToolExecution();
+      notifyInlineUsage();
+    }
     const results = await executeInlineCalls({
       abortSignal: this.input.generation.signal,
       approvalMemory: this.input.approvalMemory,
       beforeExecute: () => {
         this.input.generation.protectToolExecution();
-        if (!notifiedInlineUsage) {
-          notifiedInlineUsage = true;
-          this.input.onBeforeInlineCalls?.(
-            runUsageOf({
-              costUsd: extractGatewayCostUsd(stepResult.providerMetadata),
-              usage: stepResult.usage,
-            }),
-          );
-        }
+        notifyInlineUsage();
       },
       eager: options.eager,
       excludedCallIds: options.excludedCallIds ?? new Set(),

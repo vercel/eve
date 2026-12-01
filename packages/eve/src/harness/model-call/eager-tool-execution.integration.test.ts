@@ -692,4 +692,182 @@ describe("eager inline tool execution (real AI SDK)", () => {
     expect(doStream).toHaveBeenCalledTimes(1);
     expect(writesAfterDeath).toBe(0);
   });
+
+  it("still allows steering after an eager readOnly call starts without visible output", async () => {
+    const stream = controlledStream();
+    const execStarted = deferred();
+    const steering = new AbortController();
+    let toolAborted = false;
+
+    const readTool: HarnessToolDefinition = {
+      description: "Read-only lookup.",
+      execute: async (_input, options) => {
+        execStarted.resolve();
+        await new Promise<void>((resolve) => {
+          options.abortSignal?.addEventListener(
+            "abort",
+            () => {
+              toolAborted = true;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return "aborted";
+      },
+      inputSchema: jsonSchema({ type: "object" }),
+      label: false,
+      name: "read_note",
+      readOnly: true,
+    };
+
+    const runStep = createTestKernel({
+      agent: { model: { id: "m" } },
+      handleEvent: eachEvent(async () => {}),
+      resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
+      steeringSignal: steering.signal,
+      tools: new Map([[readTool.name, readTool]]),
+    });
+
+    const stepPromise = runStep(session("eager-steered"), { message: "Read note." });
+
+    stream.enqueue({ type: "stream-start", warnings: [] });
+    stream.enqueue({
+      input: "{}",
+      toolCallId: "call_steer",
+      toolName: "read_note",
+      type: "tool-call",
+    });
+    await execStarted.promise;
+
+    steering.abort();
+    const result = await stepPromise;
+    expect(result.steered).toBe(true);
+    expect(toolAborted).toBe(true);
+  });
+
+  it("does not hang cancellation on uncooperative async readOnly or approval checks", async () => {
+    const stream = controlledStream();
+    const policyEntered = deferred();
+    const abortController = new AbortController();
+    const cancellation = new TurnCancelledError("Cancelled during gate");
+    const ctx = new ContextContainer();
+    ctx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "eager-uncooperative-gate",
+      turn: { id: "turn_0", sequence: 0 },
+    });
+
+    const gatedRead: HarnessToolDefinition = {
+      approval: () => {
+        policyEntered.resolve();
+        return new Promise(() => {});
+      },
+      description: "Gated read.",
+      execute: async () => "never",
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "gated_read",
+      readOnly: () => new Promise((resolve) => resolve(true)),
+    };
+
+    const runStep = createTestKernel({
+      abortSignal: abortController.signal,
+      agent: { model: { id: "m" } },
+      handleEvent: eachEvent(async () => {}),
+      resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
+      tools: new Map([[gatedRead.name, gatedRead]]),
+    });
+
+    const stepPromise = contextStorage.run(ctx, () =>
+      runStep(session("eager-uncooperative-gate"), { message: "Check gated read." }),
+    );
+
+    stream.enqueue({ type: "stream-start", warnings: [] });
+    stream.enqueue({
+      input: "{}",
+      toolCallId: "call_gate",
+      toolName: "gated_read",
+      type: "tool-call",
+    });
+    await policyEntered.promise;
+
+    abortController.abort(cancellation);
+    await expect(stepPromise).rejects.toBe(cancellation);
+  });
+
+  it("aborts slow sibling eager calls immediately when post-drain publish throws SessionStreamWriteError", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const stream = controlledStream();
+    const fastGate = deferred();
+    const slowStarted = deferred();
+    let slowAborted = false;
+
+    const readTool: HarnessToolDefinition = {
+      description: "Read-only lookup.",
+      execute: async (input: { readonly id: string }, options) => {
+        if (input.id === "fast") {
+          await fastGate.promise;
+          return "fast-done";
+        }
+        slowStarted.resolve();
+        await new Promise<void>((resolve) => {
+          options.abortSignal?.addEventListener(
+            "abort",
+            () => {
+              slowAborted = true;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return "slow-done";
+      },
+      inputSchema: jsonSchema({
+        properties: { id: { type: "string" } },
+        required: ["id"],
+        type: "object",
+      }),
+      name: "read_note",
+      readOnly: true,
+    };
+
+    const runStep = createTestKernel({
+      agent: { model: { id: "m" } },
+      handleEvent: eachEvent(async (event) => {
+        if (event.type === "call.settled" && event.data.callId === "call_fast") {
+          throw new SessionStreamWriteError(new Error("post-drain HTTP 503"));
+        }
+      }),
+      resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
+      tools: new Map([[readTool.name, readTool]]),
+    });
+
+    const stepPromise = runStep(session("eager-post-drain-dead"), { message: "Read two." });
+
+    stream.enqueue({ type: "stream-start", warnings: [] });
+    stream.enqueue({
+      input: JSON.stringify({ id: "fast" }),
+      toolCallId: "call_fast",
+      toolName: "read_note",
+      type: "tool-call",
+    });
+    stream.enqueue({
+      input: JSON.stringify({ id: "slow" }),
+      toolCallId: "call_slow",
+      toolName: "read_note",
+      type: "tool-call",
+    });
+    await slowStarted.promise;
+
+    stream.enqueue(finish("tool-calls"));
+    stream.close();
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    fastGate.resolve();
+
+    await expect(stepPromise).rejects.toBeInstanceOf(SessionStreamWriteError);
+    expect(slowAborted).toBe(true);
+  });
 });

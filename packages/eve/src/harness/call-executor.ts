@@ -266,7 +266,6 @@ async function runClearedToolCall(
       );
       throwIfSessionStreamDead(error);
       throwIfTurnAborted(input.abortSignal);
-      if (abandon?.aborted === true) throw error;
       logError(log, "tool execution failed", error, { toolName, toolCallId: callId });
       failed = true;
       thrown = toError(error);
@@ -562,6 +561,7 @@ export interface EagerInlineCallEntry {
 export interface EagerInlineCalls {
   observe(toolCall: TypedToolCall<ToolSet>, streamPublish: HandleEventFn): void;
   take(callId: string): EagerInlineCallEntry | undefined;
+  hasStarted(): boolean;
   drainStartedOnly(fallbackPublish: HandleEventFn): Promise<{
     readonly handledCallIds: ReadonlySet<string>;
     readonly results: InlineCallResults;
@@ -620,7 +620,18 @@ export function createEagerInlineCalls(input: {
 
       const guardedPublish: HandleEventFn = async (publication, publishedMessages) => {
         if (abandoned) return;
-        await streamPublish(publication, publishedMessages);
+        try {
+          await streamPublish(publication, publishedMessages);
+        } catch (error) {
+          const dead = findStreamWriteError(error);
+          if (dead !== undefined) {
+            abandoned = true;
+            noNewStarts = true;
+            if (!gateAbort.signal.aborted) gateAbort.abort(dead);
+            if (!attemptAbort.signal.aborted) attemptAbort.abort(dead);
+          }
+          throw error;
+        }
       };
 
       const state = { started: false };
@@ -629,19 +640,24 @@ export function createEagerInlineCalls(input: {
           if (typeof definition.readOnly === "function") {
             let readOnly = false;
             try {
-              readOnly = (await definition.readOnly()) === true;
+              readOnly =
+                (await raceAbort(Promise.resolve(definition.readOnly()), gateSignal)) === true;
             } catch {
+              if (gateSignal.aborted || abandoned || noNewStarts) return { kind: "aborted" };
               return { kind: "ineligible" };
             }
             if (!readOnly) return { kind: "ineligible" };
           }
           if (gateSignal.aborted || abandoned || noNewStarts) return { kind: "aborted" };
-          const decision = await decideApproval(definition, {
-            abortSignal: gateSignal,
-            approvalMemory: input.approvalMemory,
-            callId: toolCall.toolCallId,
-            input: toolCall.input,
-          });
+          const decision = await raceAbort(
+            decideApproval(definition, {
+              abortSignal: gateSignal,
+              approvalMemory: input.approvalMemory,
+              callId: toolCall.toolCallId,
+              input: toolCall.input,
+            }),
+            gateSignal,
+          );
           if (gateSignal.aborted || abandoned || noNewStarts) return { kind: "aborted" };
           if (decision.awaitsPerson === true || decision.denied) {
             return { kind: "decided", decision };
@@ -690,6 +706,13 @@ export function createEagerInlineCalls(input: {
       const entry = entries.get(callId);
       if (entry !== undefined) entries.delete(callId);
       return entry;
+    },
+
+    hasStarted() {
+      for (const entry of entries.values()) {
+        if (entry.started) return true;
+      }
+      return false;
     },
 
     async drainStartedOnly(fallbackPublish) {
