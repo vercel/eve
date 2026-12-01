@@ -785,11 +785,11 @@ export function createEagerInlineCalls(input: {
     async abort(reason) {
       abandoned = true;
       noNewStarts = true;
-      if (!gateAbort.signal.aborted) gateAbort.abort(reason);
-      if (!attemptAbort.signal.aborted) attemptAbort.abort(reason);
       const remaining = [...entries.values()];
       entries.clear();
       if (remaining.length === 0) return undefined;
+      if (!gateAbort.signal.aborted) gateAbort.abort(reason);
+      if (!attemptAbort.signal.aborted) attemptAbort.abort(reason);
       const settled = await Promise.allSettled(remaining.map((entry) => entry.promise));
       for (const result of settled) {
         if (result.status === "rejected") {
