@@ -2,7 +2,6 @@ import type { RunInput, SessionCommand, SessionCommandResult } from "#channel/ty
 import { SessionStrandedError } from "#channel/session-stranded-error.js";
 import type { SessionAuth } from "#context/session-context.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
-import type { RemoteAgentBinding } from "#eve-channel/support.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { createWorkflowCallbackUrl } from "#execution/workflow-callback-url.js";
 import {
@@ -28,7 +27,6 @@ import type { SubagentParentContext } from "#subagents/invocation.js";
 import { buildSubagentRunInput } from "#subagents/tool.js";
 import { resolveConversationId } from "#shared/conversation-identity.js";
 import type { JsonObject } from "#shared/json.js";
-import { parseJsonValue } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import { stubToolPath } from "#tool-stubs/target.js";
@@ -381,24 +379,6 @@ function remoteReplyToken(replyTo: string, name: string): string {
   throw new NonRetryableError(
     `Agent "${name}" is remote, but this call's context doesn't list it as remote, so its reply hook can't take a remote agent's reply. Start the call again.`,
   );
-}
-
-export function remoteBindingOf(
-  address: RemoteAgentSession["address"],
-): RemoteAgentBinding & { readonly sessionId: string } {
-  const {
-    callbackBaseUrl: _baseUrl,
-    dynamicBinding,
-    kind: _kind,
-    nodeId: _nodeId,
-    ...binding
-  } = address;
-  return {
-    ...binding,
-    ...(dynamicBinding !== undefined && {
-      dynamicBinding: parseJsonValue(JSON.parse(JSON.stringify(dynamicBinding))),
-    }),
-  };
 }
 
 async function resolveSessionRemote(

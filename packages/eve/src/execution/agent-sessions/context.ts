@@ -9,8 +9,6 @@ import { readSerializedSessionSchedule, type SessionSchedule } from "#context/se
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
 import type { PreparedCoordinationDispatch } from "#execution/coordination-dispatch-shared.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
-import type { DurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
-import type { SessionAgentReference } from "#runtime/sessions/session-agent.js";
 import type { SandboxState } from "#sandbox/state.js";
 import type { ConversationContext } from "#shared/conversation-context.js";
 import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
@@ -19,15 +17,10 @@ import {
   resolveToolCallAgentTrace,
   type AgentChildTraceDispatch,
 } from "#tracing/eve/agent-trace-context-store.js";
+import { agentSessionOwner, type AgentSessionOwner } from "./owner.js";
 
-export interface AgentSessionBundle {
-  readonly nodeId?: string;
-  readonly source: DurableCompiledArtifactsSource;
-}
-
-export interface AgentSessionOwner {
-  readonly bundle: AgentSessionBundle;
-}
+export { ownerFieldsOf, ownerReference } from "./owner.js";
+export type { AgentSessionBundle, AgentSessionOwner } from "./owner.js";
 
 export interface AgentSessionSandbox {
   readonly sessionId: string;
@@ -70,18 +63,6 @@ type CallerDispatch = Pick<
   | "traceRoot"
   | "workflowAgents"
 >;
-
-export function agentSessionOwner(reference: SessionAgentReference): AgentSessionOwner {
-  return { bundle: { nodeId: reference.nodeId, source: reference.source } };
-}
-
-export function ownerFieldsOf(input: AgentSessionOwner): AgentSessionOwner {
-  return { bundle: input.bundle };
-}
-
-export function ownerReference(owner: AgentSessionOwner): SessionAgentReference {
-  return { kind: "bundle", nodeId: owner.bundle.nodeId, source: owner.bundle.source };
-}
 
 export function captureAgentSessionContext(
   caller: CallerDispatch,

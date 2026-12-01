@@ -12,7 +12,7 @@ import type {
   AgentSessionReceipt,
   OpenedAgentSession,
 } from "#execution/agent-sessions/start.js";
-import { remoteBindingOf } from "#execution/agent-sessions/sessions-over.js";
+import { remoteBindingOf } from "#execution/agent-sessions/binding.js";
 import type { RunUsageTally } from "#execution/agent-sessions/usage.js";
 import type { WorkflowToolRunContext } from "#execution/tools/workflow/ask.js";
 import type { RuntimeSubagentResult } from "#shared/action-types.js";
