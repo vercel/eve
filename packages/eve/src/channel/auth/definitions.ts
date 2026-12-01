@@ -27,9 +27,6 @@ import {
   type RouteStrategyAuthenticationResult,
 } from "#channel/auth/types.js";
 import { isVercelOidcIssuer } from "#shared/vercel-project.js";
-
-const vercelOidcLog = createLogger("auth.vercel-oidc");
-const httpBasicLog = createLogger("auth.http-basic");
 import {
   createRuntimeIpAllowList,
   isRuntimeIpAllowed,
@@ -37,6 +34,9 @@ import {
 } from "#channel/ip-allow-list.js";
 import { HttpError } from "#channel/http-error.js";
 import { isLoopbackHostname } from "#shared/network-address.js";
+
+const vercelOidcLog = createLogger("auth.vercel-oidc");
+const httpBasicLog = createLogger("auth.http-basic");
 
 /**
  * Result returned by the verifier helpers below. On success, `sessionAuth`
@@ -58,8 +58,8 @@ export interface HttpBasicCredentials {
 /**
  * Verifies an HTTP Basic credential against the supplied username and
  * password. Returns `{ ok: true, sessionAuth }` on success or `{ ok: false }`
- * on a missing or mismatched credential, or when the configured username or
- * password is empty or whitespace. Both values are compared with constant-time
+ * on a missing or mismatched credential or invalid configuration. Both values
+ * must be strings with non-whitespace content and are compared with constant-time
  * hash equality after Unicode NFC normalization, matching the
  * `charset="UTF-8"` challenge advertised by {@link httpBasic}.
  */
@@ -67,7 +67,7 @@ export function verifyHttpBasic(
   authorizationHeader: string | null,
   credentials: HttpBasicCredentials,
 ): VerifyResult {
-  if (authorizationHeader === null) {
+  if (authorizationHeader === null || credentials === null || credentials === undefined) {
     return { ok: false };
   }
 
@@ -1099,15 +1099,14 @@ export function httpBasic(
     realm: options?.realm ?? "eve",
     charset: "UTF-8",
   };
-  const configured = isHttpBasicStrategyConfigured(credentials);
   let reportedMisconfiguration = false;
   return withAuthChallenges(
     (request) => {
-      if (!configured) {
+      if (!isHttpBasicStrategyConfigured(credentials)) {
         if (!reportedMisconfiguration) {
           reportedMisconfiguration = true;
           httpBasicLog.error(
-            "httpBasic is misconfigured: username and password must be non-empty. Every Basic credential is rejected until both are set.",
+            "httpBasic is misconfigured: set both username and password to strings with non-whitespace content. HTTP Basic authentication is disabled until both are configured.",
           );
         }
         return null;

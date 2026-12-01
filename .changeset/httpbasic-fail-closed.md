@@ -2,4 +2,4 @@
 "eve": patch
 ---
 
-`httpBasic()` and `verifyHttpBasic()` now reject every credential when the configured username or password is empty or whitespace, such as an unset environment variable, and `httpBasic()` logs a configuration error instead of accepting an empty Basic credential.
+`httpBasic()` and `verifyHttpBasic()` reject requests when the configured username or password is unset, empty, whitespace-only, or not a string. `httpBasic()` logs the configuration error once on requests rather than throwing during app loading.

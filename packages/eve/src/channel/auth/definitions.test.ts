@@ -8,6 +8,7 @@ import {
   oauthResource,
   verifyHttpBasic,
   withAuthChallenges,
+  type HttpBasicCredentials,
 } from "#channel/auth/definitions.js";
 
 function basicHeader(credentials: string): string {
@@ -40,7 +41,11 @@ describe("auth policy metadata", () => {
   });
 });
 
-describe("httpBasic with an empty configured credential", () => {
+describe("HTTP Basic with invalid configured credentials", () => {
+  const unset: unknown = undefined;
+  const nullValue: unknown = null;
+  const numericValue: unknown = 123;
+
   it.each([
     {
       name: "an empty username",
@@ -50,35 +55,55 @@ describe("httpBasic with an empty configured credential", () => {
     { name: "an empty password", config: { username: "ops", password: "" }, header: "ops:" },
     { name: "an empty username and password", config: { username: "", password: "" }, header: ":" },
     {
+      name: "a whitespace username",
+      config: { username: "  ", password: "top-secret" },
+      header: "  :top-secret",
+    },
+    {
       name: "a whitespace password",
       config: { username: "ops", password: "  " },
       header: "ops:  ",
     },
-  ])("rejects the matching credential with $name", ({ config, header }) => {
+    {
+      name: "an undefined username",
+      config: { username: unset as string, password: "top-secret" },
+      header: "ops:top-secret",
+    },
+    {
+      name: "an undefined password",
+      config: { username: "ops", password: unset as string },
+      header: "ops:top-secret",
+    },
+    {
+      name: "a numeric password",
+      config: { username: "ops", password: numericValue as string },
+      header: "ops:123",
+    },
+    {
+      name: "null credentials",
+      config: nullValue as HttpBasicCredentials,
+      header: "ops:top-secret",
+    },
+    {
+      name: "undefined credentials",
+      config: unset as HttpBasicCredentials,
+      header: "ops:top-secret",
+    },
+  ])("fails closed with $name and logs once per authenticator", ({ config, header }) => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
+      const authFn = httpBasic(config);
+      const authorization = basicHeader(header);
       const request = new Request("https://agent.example/eve/v1/session", {
-        headers: { authorization: basicHeader(header) },
-        method: "POST",
+        headers: { authorization },
       });
-      expect(verifyHttpBasic(basicHeader(header), config)).toEqual({ ok: false });
-      expect(httpBasic(config)(request)).toBeNull();
-    } finally {
-      errorSpy.mockRestore();
-    }
-  });
 
-  it("logs the misconfiguration once per authenticator", () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const authFn = httpBasic({ username: "ops", password: "" });
-      const request = new Request("https://agent.example/eve/v1/session", {
-        headers: { authorization: basicHeader("ops:") },
-      });
-      authFn(request);
-      authFn(request);
-      expect(errorSpy.mock.calls.map((args) => String(args[0]))).toEqual([
-        "[eve:auth.http-basic] httpBasic is misconfigured: username and password must be non-empty. Every Basic credential is rejected until both are set.",
+      expect(verifyHttpBasic(authorization, config)).toEqual({ ok: false });
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(authFn(request)).toBeNull();
+      expect(authFn(request)).toBeNull();
+      expect(errorSpy.mock.calls).toEqual([
+        [expect.stringContaining("[eve:auth.http-basic] httpBasic is misconfigured")],
       ]);
     } finally {
       errorSpy.mockRestore();
