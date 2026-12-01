@@ -214,9 +214,21 @@ export function ChatAgent({
         return;
       }
 
-      const limit = await checkClientSendLimit(storageMode, { message });
+      let limit: Awaited<ReturnType<typeof checkClientSendLimit>>;
+      try {
+        limit = await checkClientSendLimit(storageMode, { message });
+      } catch (error) {
+        pendingSendRef.current = false;
+        draftHandlers.restoreDraft(message);
+        onPendingUserMessageSettled();
+        setClientError(errorMessage(error, "Failed to check the send limit."));
+        return;
+      }
 
       if (!limit.allowed) {
+        pendingSendRef.current = false;
+        draftHandlers.restoreDraft(message);
+        onPendingUserMessageSettled();
         setClientError(`${limit.message} Retry in ${limit.retryAfter}s.`);
         return;
       }

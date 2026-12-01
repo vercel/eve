@@ -38,9 +38,15 @@ export function ChatSession({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pendingUserMessage, setPendingUserMessage] = useState<string | null>(null);
   const settledPendingMessagesRef = useRef(new Set<string>());
+  const currentChatIdRef = useRef(chatId);
+  const provisionalCreateStartedRef = useRef(new Set<string>());
   const isProvisionalChat = isProvisionalChatId(chatId);
   const router = useRouter();
   const { dismiss, toastError } = useDismissibleError(loadError);
+
+  useEffect(() => {
+    currentChatIdRef.current = chatId;
+  }, [chatId]);
 
   useEffect(() => {
     setActiveChatId(chatId);
@@ -97,7 +103,12 @@ export function ChatSession({
     }
 
     setPendingUserMessage((current) => current ?? pendingMessage);
-    let cancelled = false;
+
+    if (provisionalCreateStartedRef.current.has(chatId)) {
+      return;
+    }
+
+    provisionalCreateStartedRef.current.add(chatId);
 
     void (async () => {
       try {
@@ -105,7 +116,7 @@ export function ChatSession({
           pendingUserMessage: pendingMessage,
         });
 
-        if (cancelled) return;
+        if (currentChatIdRef.current !== chatId) return;
 
         writePendingChatMessage(created.id, pendingMessage);
         clearPendingChatMessage(chatId);
@@ -113,7 +124,7 @@ export function ChatSession({
         setActiveChatId(created.id);
         router.replace(`/chat/${created.id}`, { scroll: false });
       } catch (error) {
-        if (cancelled) return;
+        if (currentChatIdRef.current !== chatId) return;
 
         clearPendingChatMessage(chatId);
         setPendingUserMessage(null);
@@ -126,10 +137,6 @@ export function ChatSession({
         router.replace("/", { scroll: false });
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
   }, [
     chat,
     chatId,
