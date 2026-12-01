@@ -973,6 +973,8 @@ function activeHeldTaskId(ctx: ToolContext): string | undefined {
   return undefined;
 }
 
+const claimingSessions = new Set<string>();
+
 export function defineBoardClaimTaskTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -1015,44 +1017,62 @@ export function defineBoardClaimTaskTool(settings: Settings) {
           `This session already holds board task #${alreadyHeld}: settle it with \`complete_task\`, \`fail_task\`, \`block_task\`, or \`release_task\` before claiming another.`,
         );
       }
-      const resolved = targetBoard(settings, boardKey, ctx);
-      await assertWatchAuthorized(
-        resolved,
-        "claim_task",
-        ctx,
-        id !== undefined ? { taskId: id } : { claimChannel: channel },
-      );
-      const { deployment, model, watchChannel } = boardClients(resolved);
-      if (channel !== undefined) {
-        checkQueueScope({ channel, from, label }, { can: resolved.can, watchChannel });
+      if (claimingSessions.has(ctx.session.id)) {
+        throw new Error("This session is already claiming a board task: claim one task at a time.");
       }
-      const claimed =
-        id !== undefined
-          ? await model.claim(id, CLAIM_LEASE_SECONDS)
-          : await model.claimReady({
-              channel: channel!,
-              from,
-              label,
-              lease: CLAIM_LEASE_SECONDS,
-            });
-      if (claimed === null) return { claimed: false, task: null };
-      const { task, ...claim } = claimed;
-      if (
-        coversChannel(watchChannel, task.channel) ||
-        !boardAllows(resolved.can, task.channel, "read") ||
-        !boardAllows(resolved.can, task.channel, "label")
-      ) {
-        await deployment
-          .held(claim)
-          .release()
-          .catch(() => {});
-        throw new Error(`This agent may not claim tasks in "${task.channel}" on the board.`);
+      claimingSessions.add(ctx.session.id);
+      try {
+        const resolved = targetBoard(settings, boardKey, ctx);
+        await assertWatchAuthorized(
+          resolved,
+          "claim_task",
+          ctx,
+          id !== undefined ? { taskId: id } : { claimChannel: channel },
+        );
+        const { deployment, model, watchChannel } = boardClients(resolved);
+        if (channel !== undefined) {
+          checkQueueScope({ channel, from, label }, { can: resolved.can, watchChannel });
+        }
+        const claimed =
+          id !== undefined
+            ? await model.claim(id, CLAIM_LEASE_SECONDS)
+            : await model.claimReady({
+                channel: channel!,
+                from,
+                label,
+                lease: CLAIM_LEASE_SECONDS,
+              });
+        if (claimed === null) return { claimed: false, task: null };
+        const { task, ...claim } = claimed;
+        const raced = activeHeldTaskId(ctx);
+        if (raced !== undefined) {
+          await deployment
+            .held(claim)
+            .release()
+            .catch(() => {});
+          throw new Error(
+            `This session already holds board task #${raced}: settle it with \`complete_task\`, \`fail_task\`, \`block_task\`, or \`release_task\` before claiming another.`,
+          );
+        }
+        if (
+          coversChannel(watchChannel, task.channel) ||
+          !boardAllows(resolved.can, task.channel, "read") ||
+          !boardAllows(resolved.can, task.channel, "label")
+        ) {
+          await deployment
+            .held(claim)
+            .release()
+            .catch(() => {});
+          throw new Error(`This agent may not claim tasks in "${task.channel}" on the board.`);
+        }
+        writeSessionClaim({ board: resolved.key, channel: task.channel, claim });
+        const summary = summarize(task);
+        return resolved.shorthand
+          ? { claimed: true, task: summary, until: claim.until }
+          : { board: resolved.key, claimed: true, task: summary, until: claim.until };
+      } finally {
+        claimingSessions.delete(ctx.session.id);
       }
-      writeSessionClaim({ board: resolved.key, channel: task.channel, claim });
-      const summary = summarize(task);
-      return resolved.shorthand
-        ? { claimed: true, task: summary, until: claim.until }
-        : { board: resolved.key, claimed: true, task: summary, until: claim.until };
     },
   });
 }

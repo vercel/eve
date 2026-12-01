@@ -404,6 +404,38 @@ test("claim_task enforces input validation, scope, authorization, and schedule a
   assert.equal(scheduled.claimed, true);
 });
 
+test("parallel claim_task calls in one session acquire at most one task and leave the other ready", async () => {
+  const { as } = await startBoard();
+  const claim = defineBoardClaimTaskTool(settings);
+  const read = defineBoardReadTool(settings);
+  const { task: first } = await as("alice", "/tasks", { channel: "work/a", text: "First." });
+  const { task: second } = await as("alice", "/tasks", { channel: "work/a", text: "Second." });
+
+  const [one, two] = await Promise.allSettled([
+    runTool(claim, { id: String(first.id) }, { callId: "p1", sessionId: "session-race" }),
+    runTool(claim, { id: String(second.id) }, { callId: "p2", sessionId: "session-race" }),
+  ]);
+
+  assert.equal(one.status, "fulfilled");
+  assert.equal(two.status, "rejected");
+  assert.match((two.reason as Error).message, /already claiming a board task/u);
+  assert.equal((await run(read, { id: String(first.id) }, "rd-p1")).message.task.state, "claimed");
+  assert.equal((await run(read, { id: String(second.id) }, "rd-p2")).message.task.state, "ready");
+
+  await runTool(
+    defineBoardReleaseTaskTool(settings),
+    {},
+    { callId: "rel-p1", sessionId: "session-race" },
+  );
+  const next = await runTool(
+    claim,
+    { id: String(second.id) },
+    { callId: "p3", sessionId: "session-race" },
+  );
+  assert.equal(next.claimed, true);
+  assert.equal(next.task.id, String(second.id));
+});
+
 test("read pages a channel by its cursor, and reads only the replies after a message", async () => {
   const { as } = await startBoard();
   const post = defineBoardPostTool(settings);
