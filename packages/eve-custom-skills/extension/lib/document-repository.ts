@@ -25,6 +25,7 @@ import { SKILL_APPLICATION_MODES, type SkillScope } from "./types.ts";
 const LAYOUT = "v1";
 const SCHEMA_VERSION = 1;
 const MAX_CONFLICT_RETRIES = 8;
+const MAX_REMEMBERED_VERSION_KEYS = 4096;
 
 const versionEntrySchema = z.object({
   version: z.number().int().positive(),
@@ -196,6 +197,7 @@ class DocumentSkillRepository implements SkillRepository {
   readonly #now: () => Date;
   readonly #signal = new AbortController().signal;
   readonly #indexed = new Map<string, string>();
+  readonly #versionKeys = new Map<string, string>();
 
   constructor(options: DocumentRepositoryOptions) {
     this.#backend = options.backend;
@@ -268,9 +270,41 @@ class DocumentSkillRepository implements SkillRepository {
 
   async #readCatalog(scope: SkillScope): Promise<{ catalog: Catalog; version: string | null }> {
     const read = await this.#read(this.#catalogKey(scope), catalogSchema);
+    if (read) this.#rememberVersionKeys(scope, read.value);
     return read
       ? { catalog: read.value, version: read.version }
       : { catalog: emptyCatalog(), version: null };
+  }
+
+  #versionKeyOf(scope: SkillScope, { id, version }: SkillVersionRef): string {
+    return JSON.stringify([scope.key, id, version]);
+  }
+
+  #rememberVersionKeys(scope: SkillScope, catalog: Catalog): void {
+    for (const [id, entry] of Object.entries(catalog.skills)) {
+      for (const { version, key } of entry.versions) {
+        const ref = this.#versionKeyOf(scope, { id, version });
+        this.#versionKeys.delete(ref);
+        this.#versionKeys.set(ref, key);
+      }
+    }
+    for (const ref of this.#versionKeys.keys()) {
+      if (this.#versionKeys.size <= MAX_REMEMBERED_VERSION_KEYS) break;
+      this.#versionKeys.delete(ref);
+    }
+  }
+
+  async #versionDocumentKeys(
+    scope: SkillScope,
+    refs: readonly SkillVersionRef[],
+  ): Promise<Array<string | undefined>> {
+    const remembered = refs.map((ref) => this.#versionKeys.get(this.#versionKeyOf(scope, ref)));
+    if (remembered.every((key) => key !== undefined)) return remembered;
+    const { catalog } = await this.#readCatalog(scope);
+    return refs.map(
+      ({ id, version }) =>
+        catalog.skills[id]?.versions.find((entry) => entry.version === version)?.key,
+    );
   }
 
   #updateCatalog<T>(
@@ -390,12 +424,12 @@ class DocumentSkillRepository implements SkillRepository {
     refs: readonly SkillVersionRef[],
   ): Promise<Array<SkillVersionRecord | null>> {
     if (refs.length === 0) return [];
-    const { catalog } = await this.#readCatalog(scope);
+    const keys = await this.#versionDocumentKeys(scope, refs);
     return Promise.all(
-      refs.map(async ({ id, version }) => {
-        const saved = catalog.skills[id]?.versions.find((entry) => entry.version === version);
-        if (!saved) return null;
-        const document = await this.#readVersion(saved.key);
+      refs.map(async ({ version }, index) => {
+        const key = keys[index];
+        if (key === undefined) return null;
+        const document = await this.#readVersion(key);
         return document ? toRecord(version, document) : null;
       }),
     );
@@ -542,6 +576,9 @@ class DocumentSkillRepository implements SkillRepository {
         const entry = catalog.skills[id];
         if (!entry) continue;
         entries.push({ id, keys: entry.versions.map(({ key }) => key) });
+        for (const { version } of entry.versions) {
+          this.#versionKeys.delete(this.#versionKeyOf(scope, { id, version }));
+        }
         delete catalog.skills[id];
       }
       return entries;

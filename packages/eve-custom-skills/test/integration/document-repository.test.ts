@@ -310,7 +310,7 @@ test("a version stays when the write's outcome can't be checked", async () => {
   assert.equal(live?.instructions, "Deploy.");
 });
 
-test("reading a scope's skills re-reads its catalog (pins #7038 until the fix restores one read)", async () => {
+test("reading a scope's skills reads its catalog once", async () => {
   const inner = inMemory();
   let catalogReads = 0;
   const counting: MemoryDocumentBackend = {
@@ -338,6 +338,6 @@ test("reading a scope's skills re-reads its catalog (pins #7038 until the fix re
       listSummaries: await reads(() => skills.listSummaries(alice)),
       liveStates: await reads(() => skills.liveStates(alice, ["deploy"])),
     },
-    { listLive: 2, listSummaries: 3, liveStates: 2 },
+    { listLive: 1, listSummaries: 1, liveStates: 1 },
   );
 });
