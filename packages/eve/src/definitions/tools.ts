@@ -154,6 +154,11 @@ function compiledWorkflow(source: ToolSource, name: string, entry: object): Comp
       `The defineDynamic() in "${source.logicalPath}" returned workflow tool "${name}" with "endsTurn", which applies only to execute().`,
     );
   }
+  if (Reflect.get(entry, "readOnly") !== undefined) {
+    throw new Error(
+      `The defineDynamic() in "${source.logicalPath}" returned workflow tool "${name}" with "readOnly", which defineWorkflowTool() doesn't support.`,
+    );
+  }
   if (entryPoint === "serve") {
     assertNoOwnTaskIdInput(
       serializeInputSchema(Reflect.get(entry, "inputSchema") as ToolSchemaSource),
@@ -229,6 +234,7 @@ function liveTool(
   return {
     ...common,
     ...(isPromotesToTask(entry.execute) && { promotesToTask: true }),
+    readOnly: entry.readOnly,
     execute: createToolExecuteWithAuth({
       execute: (input, context) => entry.execute(input as never, context),
       scope: name,

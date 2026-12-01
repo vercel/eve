@@ -19,6 +19,7 @@ export interface HarnessToolDefinition {
   readonly deferred?: boolean;
   readonly description: string;
   readonly endsTurn?: InternalToolDefinition["endsTurn"];
+  readonly readOnly?: boolean | (() => boolean | Promise<boolean>);
   readonly execute?: (input: any, options: ToolExecuteOptions) => any;
   readonly executeInput?: (input: unknown) => JsonValue;
   readonly frameworkTool?: boolean;

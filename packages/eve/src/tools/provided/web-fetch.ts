@@ -79,6 +79,7 @@ export const webFetch: ToolDefinition<WebFetchToolInput, WebFetchToolOutput> = f
     },
     inputSchema: WEB_FETCH_INPUT_SCHEMA,
     outputSchema: WEB_FETCH_OUTPUT_SCHEMA,
+    readOnly: true,
     toModelOutput: webFetchModelOutput,
   }),
 );

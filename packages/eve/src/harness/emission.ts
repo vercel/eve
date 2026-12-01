@@ -58,6 +58,7 @@ interface StreamActionEmissionOptions {
   readonly sessionCall: (callId: string) => CallRow | undefined;
   readonly tools: HarnessToolLookup;
   readonly interruptSignal?: AbortSignal;
+  readonly onToolCall?: (toolCall: TypedToolCall<ToolSet>, publish: HarnessEmitFn) => void;
 }
 
 export async function emitStreamContent(
@@ -71,19 +72,45 @@ export async function emitStreamContent(
     emitFn: orderedEmitter.emit,
     state,
   });
+  let streamClosed = false;
+  let resolveDrained!: () => void;
+  let rejectDrained!: (error: unknown) => void;
+  const drained = new Promise<void>((resolve, reject) => {
+    resolveDrained = resolve;
+    rejectDrained = reject;
+  });
+  drained.catch(() => {});
+  const coordinatedPublish: HarnessEmitFn = async (publication, messages) => {
+    if (!streamClosed) {
+      return await orderedEmitter.emit(publication, messages);
+    }
+    await drained;
+    return await emitFn(publication, messages);
+  };
+  const closeEmitter = async (): Promise<void> => {
+    streamClosed = true;
+    try {
+      await orderedEmitter.closeAndDrain();
+      resolveDrained();
+    } catch (error) {
+      rejectDrained(error);
+      throw error;
+    }
+  };
   try {
     return await consumeStreamContent(
       orderedEmitter.emit,
       state,
       interruptStreamOnFailure(fullStream, orderedEmitter.failureSignal),
       providerActionBatch,
+      coordinatedPublish,
       options,
     );
   } finally {
     try {
       await providerActionBatch.cancel();
     } finally {
-      await orderedEmitter.closeAndDrain();
+      await closeEmitter();
     }
   }
 }
@@ -103,6 +130,7 @@ async function consumeStreamContent(
   state: TurnPosition,
   fullStream: AsyncIterable<TextStreamPart<ToolSet>>,
   providerActionBatch: ReturnType<typeof createProviderStreamActionBatch>,
+  coordinatedPublish: HarnessEmitFn,
   options?: StreamActionEmissionOptions,
 ): Promise<EmittedStreamContent> {
   const runId = state.runId ?? `${state.turnId}.run`;
@@ -168,10 +196,12 @@ async function consumeStreamContent(
     await emitFn(event);
   };
 
-  const emitActionRequest = async (projection: RuntimeActionRequestProjection): Promise<void> => {
+  const emitActionRequest = async (
+    projection: RuntimeActionRequestProjection,
+  ): Promise<boolean> => {
     const { action } = projection;
     if (emittedActionCallIds.has(action.callId)) {
-      return;
+      return false;
     }
 
     if (currentMessage.trim().length > 0) {
@@ -192,6 +222,7 @@ async function consumeStreamContent(
         hidden: projection.hidden,
       }),
     );
+    return true;
   };
 
   const collectProviderToolCall = async (toolCall: {
@@ -285,12 +316,15 @@ async function consumeStreamContent(
     }
 
     try {
-      await emitActionRequest(
+      const emitted = await emitActionRequest(
         createPresentedRuntimeActionRequestFromToolCall({
           toolCall,
           tools: options.tools,
         }),
       );
+      if (emitted) {
+        options.onToolCall?.(toolCall, coordinatedPublish);
+      }
     } catch (error) {
       if (error instanceof TypeError) {
         const toolError = createInvalidToolCallInputError({ error, toolCall });

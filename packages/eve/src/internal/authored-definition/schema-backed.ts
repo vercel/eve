@@ -117,12 +117,18 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
       `${message} "endsTurn" applies only to execute(); task() calls return a receipt and serve() calls settle later, so they can't end the turn.`,
     );
   }
+  if (workflow !== undefined && record.readOnly !== undefined) {
+    throw new Error(
+      `${message} "readOnly" is not supported on defineWorkflowTool(). Workflow tools dispatch after the model step finishes; use defineTool() for a read-only inline tool.`,
+    );
+  }
   expectOnlyKnownKeys(
     record,
     [
       "availableInSubagents",
       "deferred",
       "endsTurn",
+      "readOnly",
       "label",
       "auth",
       "description",
@@ -160,6 +166,7 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
         : (expectFunction(record.endsTurn, message) as (
             output: unknown,
           ) => boolean | Promise<boolean>),
+    readOnly: record.readOnly === undefined ? undefined : expectBoolean(record.readOnly, message),
     hasApproval: record.approval !== undefined,
     hasExecute,
     hasModelOutputProjection: record.toModelOutput !== undefined,

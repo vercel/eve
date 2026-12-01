@@ -83,6 +83,7 @@ export const glob: ToolDefinition<GlobToolInput, GlobToolOutput> = frameworkTool
     },
     inputSchema: GLOB_INPUT_SCHEMA,
     outputSchema: GLOB_OUTPUT_SCHEMA,
+    readOnly: true,
     toModelOutput: globModelOutput,
   }),
 );

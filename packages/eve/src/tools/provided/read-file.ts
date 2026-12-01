@@ -110,6 +110,7 @@ export const readFile: ToolDefinition<ReadFileToolInput, ReadFileToolOutput> = f
     },
     inputSchema: READ_FILE_INPUT_SCHEMA,
     outputSchema: READ_FILE_OUTPUT_SCHEMA,
+    readOnly: true,
     async toModelOutput(output) {
       if (!isReadFileResult(output)) {
         return typeof output === "string" ? toolOutput.text(output) : toolOutput.json(output);

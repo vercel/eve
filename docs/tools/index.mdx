@@ -69,6 +69,7 @@ export default defineTool({
 | `toModelOutput`        | full return        | [Changes what the model sees](#shape-what-the-model-sees-with-tomodeloutput). |
 | `label`                | readable tool name | [Sets activity text](#label-tool-activity), or `false` to hide calls.         |
 | `endsTurn`             | `false`            | [Ends the turn after success](#end-the-turn-after-a-tool-call).               |
+| `readOnly`             | `false`            | [Starts execution while the model streams](#run-read-only-tools-eagerly).     |
 | `deferred`             | `false`            | [Leaves the tool out of the tool list](#keep-a-tool-out-of-the-tool-list).    |
 | `availableInSubagents` | `true`             | [Offers the tool in delegated sessions](#hide-a-tool-from-delegated-agents).  |
 
@@ -339,6 +340,27 @@ The turn ends when any tool call in the step can end the turn, succeeds, and pas
 eve ignores `endsTurn` in delegated sessions, which must reply to their caller, and on turns that request structured output. There, the model doesn't see the sentence, and eve doesn't call the function.
 
 Dynamic tool entries and `defineWorkflowTool` tools with an [`execute` entry point](/docs/tools/workflows#end-the-turn-after-the-call) accept both forms. `task` and `serve` entry points don't accept it. To end a turn without any other action, add the opt-in [`no_reply`](/docs/concepts/built-in-tools#no_reply) tool.
+
+### Run read-only tools eagerly
+
+Set `readOnly: true` on an inline tool that has no side effects:
+
+```ts title="agent/tools/read_channel.ts"
+export default defineTool({
+  description: "Read recent messages from a channel.",
+  inputSchema: z.object({ channelId: z.string() }),
+  readOnly: true,
+  execute({ channelId }) {
+    return readChannelMessages(channelId);
+  },
+});
+```
+
+When a model streams multiple tool calls in one step, eve starts each eligible `readOnly: true` call as soon as its arguments finish streaming, without waiting for the rest of the model response. Calls that require human approval or are denied by policy still wait for the stream to finish and never execute early.
+
+Only set `readOnly: true` on tools without side effects: if the model stream fails or is interrupted mid-response, a retried attempt can discard the response after the read has already started.
+
+The option works with `defineTool` and dynamic tool entries. `defineWorkflowTool` doesn't accept it. Built-in read tools (`read_file`, `glob`, `grep`, `web_fetch`, `eve__search`, `eve__skill`) and MCP connection tools with `readOnlyHint: true` (and without `destructiveHint: true`) are marked read-only automatically.
 
 ### Keep a tool out of the tool list
 

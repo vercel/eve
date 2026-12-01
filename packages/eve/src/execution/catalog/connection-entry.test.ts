@@ -40,6 +40,18 @@ const tools: readonly ConnectionToolMetadata[] = [
     inputSchema: { type: "object" },
     name: "delete_issue",
   },
+  {
+    annotations: { readOnlyHint: true, title: "Read issue" },
+    description: "Read an issue.",
+    inputSchema: { type: "object" },
+    name: "read_issue",
+  },
+  {
+    annotations: { destructiveHint: true, readOnlyHint: true, title: "Contradictory" },
+    description: "Contradictory hints.",
+    inputSchema: { type: "object" },
+    name: "contradictory_issue",
+  },
   { description: "List issues.", inputSchema: { type: "object" }, name: "list_issues" },
 ];
 
@@ -77,8 +89,9 @@ function setup(
     getConnectionNames: () => ["tracker"],
     getConnections: () => [connection],
   };
+  const entry = (toolName: string) => connectionEntry(registry, connection, toolName);
   const request = (toolName: string) => {
-    const approval = connectionEntry(registry, connection, toolName).approval!;
+    const approval = entry(toolName).approval!;
     const context: ApprovalContext = {
       abortSignal: new AbortController().signal,
       callId: `call-${toolName}`,
@@ -90,7 +103,7 @@ function setup(
       resolveApprovalPolicy(approval)(context),
     );
   };
-  return { connection, request, seen };
+  return { connection, entry, request, seen };
 }
 
 describe("event action approval", () => {
@@ -210,6 +223,24 @@ describe("connection approval context", () => {
     const perTool = once();
     const { request } = setup(undefined, perTool);
     expect(await request("delete_issue")).toBe(await perTool({} as ApprovalContext));
+  });
+
+  it("resolves readOnly from server annotations and fails closed on destructive or missing hints", async () => {
+    const { entry } = setup();
+    const resolveReadOnly = async (toolName: string) => {
+      const readOnly = entry(toolName).readOnly;
+      return typeof readOnly === "function" ? await readOnly() : readOnly === true;
+    };
+    expect(await resolveReadOnly("read_issue")).toBe(true);
+    expect(await resolveReadOnly("delete_issue")).toBe(false);
+    expect(await resolveReadOnly("contradictory_issue")).toBe(false);
+    expect(await resolveReadOnly("list_issues")).toBe(false);
+
+    const unavailable = setup(async () => {
+      throw new Error("tracker is down");
+    });
+    const readOnly = unavailable.entry("read_issue").readOnly;
+    expect(typeof readOnly === "function" ? await readOnly() : readOnly === true).toBe(false);
   });
 });
 

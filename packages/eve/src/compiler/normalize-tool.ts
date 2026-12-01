@@ -103,6 +103,7 @@ export async function compileToolEntry(
       modelInputSchema: entry.definition.modelInputSchema,
       name: toolName,
       outputSchema: entry.definition.outputSchema,
+      readOnly: entry.definition.readOnly,
       requiresApproval: entry.definition.hasApproval,
       sourceId: source.sourceId,
       sourceKind: "module",

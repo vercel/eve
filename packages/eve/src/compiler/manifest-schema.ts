@@ -547,6 +547,7 @@ export const compiledToolDefinitionSchema = z
     modelInputSchema: jsonObjectSchema.optional(),
     name: z.string(),
     outputSchema: jsonObjectSchema.optional(),
+    readOnly: z.boolean().optional(),
     requiresApproval: z.boolean(),
     sourceId: z.string(),
     sourceKind: z.literal("module"),

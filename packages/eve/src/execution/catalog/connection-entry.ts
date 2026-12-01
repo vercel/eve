@@ -107,6 +107,10 @@ export function connectionEntry(
     inputSchema: refineJsonSchema({}, (input) => checkInput(registry, connection, toolName, input)),
     label: { start: () => label },
     name: connectionToolName(connection.connectionName, toolName),
+    readOnly: async () => {
+      const annotations = await toolAnnotations(registry, connection, toolName);
+      return annotations?.readOnlyHint === true && annotations?.destructiveHint !== true;
+    },
     toModelOutput: connectionModelOutput(connection),
   };
 }

@@ -61,6 +61,7 @@ export function createSkillLoader(
     inputSchema: SKILL_INPUT_SCHEMA,
     label: SKILL_LOAD_LABEL,
     name: SKILL_ENTRY_NAME,
+    readOnly: true,
   };
 }
 

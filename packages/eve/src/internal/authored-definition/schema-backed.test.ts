@@ -65,6 +65,33 @@ describe("normalizeToolDefinition", () => {
     );
   });
 
+  it("preserves readOnly on defineTool and rejects non-boolean or workflow values", () => {
+    const tool = defineTool({
+      description: "Reads a Slack conversation.",
+      readOnly: true,
+      inputSchema: z.object({}),
+      execute: () => null,
+    });
+
+    const entry = normalizeToolDefinition(tool, FAILURE_MESSAGE);
+
+    expect(entry.kind === "tool" && entry.definition.readOnly).toBe(true);
+    expect(() => normalizeToolDefinition({ ...tool, readOnly: "yes" }, FAILURE_MESSAGE)).toThrow(
+      FAILURE_MESSAGE,
+    );
+
+    async function workflowExecute() {}
+    Reflect.set(workflowExecute, "workflowId", "workflow//test//read");
+    const workflowTool = defineWorkflowTool({
+      description: "Workflow read.",
+      inputSchema: z.object({}),
+      execute: workflowExecute,
+    });
+    expect(() =>
+      normalizeToolDefinition({ ...workflowTool, readOnly: true }, FAILURE_MESSAGE),
+    ).toThrow('"readOnly" is not supported on defineWorkflowTool()');
+  });
+
   it("normalizes a tool with a Zod 3 input schema", () => {
     const tool = defineTool({
       description: "Gets weather for a city.",

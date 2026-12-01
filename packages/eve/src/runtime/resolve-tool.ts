@@ -35,6 +35,7 @@ export async function resolveToolDefinition(
       name: definition.name,
       outputSchema: toOutputSchema(definition.outputSchema),
       owner,
+      readOnly: definition.readOnly,
       sourceId: definition.sourceId,
       sourceKind: "module",
     };
@@ -92,6 +93,7 @@ export async function resolveToolDefinition(
       name: definition.name,
       owner,
       outputSchema,
+      readOnly: definition.readOnly,
       sourceId: definition.sourceId,
       sourceKind: "module",
       ...(workflowProgram !== undefined && { workflowProgram }),

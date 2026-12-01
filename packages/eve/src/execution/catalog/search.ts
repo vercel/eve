@@ -143,6 +143,7 @@ export function createSearchTool(input: {
     inputSchema: SEARCH_INPUT_SCHEMA,
     label: SEARCH_LABEL,
     name: SEARCH_TOOL_NAME,
+    readOnly: true,
   };
 }
 

@@ -70,6 +70,7 @@ export interface InternalToolLabelDefinition {
 
 export interface InternalToolDefinition extends ToolDefinitionBase {
   readonly endsTurn?: ToolDefinition["endsTurn"];
+  readonly readOnly?: boolean;
   label?: InternalToolLabelDefinition | false;
   name: string;
   inputSchema: JsonObject | null;
@@ -296,6 +297,18 @@ export interface ToolDefinition<TInput = unknown, TOutput = unknown> extends Pub
    */
   endsTurn?: boolean | ((output: TOutput) => boolean | Promise<boolean>);
   /**
+   * Marks this tool as read-only with no side effects. Read-only inline tools
+   * that do not require user approval may begin executing as soon as their
+   * tool call arrives in the model stream, rather than waiting for the rest of
+   * the model response to finish streaming.
+   *
+   * Because execution begins before the stream completes, a retried or
+   * interrupted model attempt can discard the response after this tool has
+   * already run. Only set this to `true` for tools with no side effects.
+   * Defaults to `false`.
+   */
+  readOnly?: boolean;
+  /**
    * Optional per-tool approval gate. The return value determines whether
    * user approval is required before executing this tool.
    *
@@ -359,6 +372,7 @@ export function defineTool<
 >(definition: {
   description: ToolDefinition<unknown, unknown>["description"];
   endsTurn?: ToolDefinition<unknown, StandardJSONSchemaV1.InferOutput<TOutputSchema>>["endsTurn"];
+  readOnly?: ToolDefinition["readOnly"];
   inputSchema: TInputSchema;
   outputSchema: TOutputSchema;
   execute(input: StandardSchemaV1.InferOutput<TInputSchema>, ctx: ToolContext): TReturn;
@@ -379,6 +393,7 @@ export function defineTool<
 >(definition: {
   description: ToolDefinition<unknown, unknown>["description"];
   endsTurn?: ToolDefinition<unknown, ToolOutputFromExecuteReturn<TReturn>>["endsTurn"];
+  readOnly?: ToolDefinition["readOnly"];
   inputSchema: TSchema;
   outputSchema?: JsonObject;
   execute(input: StandardSchemaV1.InferOutput<TSchema>, ctx: ToolContext): TReturn;
@@ -402,6 +417,7 @@ export function defineTool<
 >(definition: {
   description: ToolDefinition<unknown, unknown>["description"];
   endsTurn?: ToolDefinition<unknown, StandardJSONSchemaV1.InferOutput<TOutputSchema>>["endsTurn"];
+  readOnly?: ToolDefinition["readOnly"];
   inputSchema: JsonObject;
   outputSchema: TOutputSchema;
   execute(input: Record<string, unknown>, ctx: ToolContext): TReturn;
@@ -419,6 +435,7 @@ export function defineTool<
 export function defineTool<TReturn>(definition: {
   description: ToolDefinition<unknown, unknown>["description"];
   endsTurn?: ToolDefinition<unknown, ToolOutputFromExecuteReturn<TReturn>>["endsTurn"];
+  readOnly?: ToolDefinition["readOnly"];
   inputSchema: JsonObject;
   outputSchema?: JsonObject;
   execute(input: Record<string, unknown>, ctx: ToolContext): TReturn;

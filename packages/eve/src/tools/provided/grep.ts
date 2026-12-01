@@ -93,6 +93,7 @@ export const grep: ToolDefinition<GrepToolInput, GrepToolOutput> = frameworkTool
     },
     inputSchema: GREP_INPUT_SCHEMA,
     outputSchema: GREP_OUTPUT_SCHEMA,
+    readOnly: true,
     toModelOutput: grepModelOutput,
   }),
 );

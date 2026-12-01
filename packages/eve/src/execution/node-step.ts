@@ -206,6 +206,7 @@ function createRegisteredHarnessToolDefinition(input: {
     deferred: def.deferred,
     description: def.description,
     endsTurn: def.endsTurn,
+    readOnly: def.readOnly,
     executeInput: def.executeInput,
     execute: resolveAuthoredExecute({
       rawExecute,
