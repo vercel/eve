@@ -1,20 +1,27 @@
-import type { Telemetry, TelemetryOptions } from "ai";
+import type { ModelMessage, SystemModelMessage, Telemetry, TelemetryOptions } from "ai";
 import { context as otelContext, trace } from "#compiled/@opentelemetry/api/index.js";
 import { AgentSpanIdGenerator, type AgentRun } from "#compiled/@vercel/agent-runs/index.js";
 import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
-import type { DeliverHookPayload } from "#channel/types.js";
-import { contextStorage, type ContextContainer } from "#context/container.js";
+import type {
+  ChannelInstrumentationProjection,
+  DeliverHookPayload,
+  SessionAuthContext,
+  SessionParent,
+} from "#channel/types.js";
+import { contextStorage, type AlsContext, type ContextContainer } from "#context/container.js";
 import {
   AuthKey,
   ChannelInstrumentationKey,
   ConversationIdKey,
+  InitiatorAuthKey,
   OtelTraceEnabledKey,
   ParentSessionKey,
   ParentTraceContextKey,
   SessionTraceSeedKey,
   type SessionTraceSeed,
 } from "#context/keys.js";
-import type { HandleEventFn } from "#harness/types.js";
+import type { TurnPosition } from "#harness/session-machine/view.js";
+import type { HandleEventFn, HarnessSession } from "#harness/types.js";
 import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
   aiSdkCapture,
@@ -44,11 +51,6 @@ import {
   type CreateInstrumentationHandleEventInput,
 } from "#instrumentation/native-events.js";
 import {
-  buildTelemetryRuntimeContext,
-  snapshotInstrumentationRuntimeContext,
-  type BuildTelemetryRuntimeContextInput,
-} from "#instrumentation/runtime-context.js";
-import {
   getInstrumentationRuntime,
   registerInstrumentationRuntime,
 } from "#instrumentation/runtime-global.js";
@@ -57,11 +59,18 @@ import {
   resolveInstrumentationTraceDecision,
 } from "#instrumentation/session-context.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import {
+  normalizeInstrumentationChannelKind,
+  resolveInstrumentationProjection,
+} from "#internal/instrumentation.js";
 import { createLogger, formatError, recordErrorOnSpan } from "#internal/logging.js";
+import type { InstrumentationChannel } from "#public/channels/index.js";
+import type { InstrumentationModelStartedInput } from "#public/instrumentation/index.js";
 import type { TraceContext } from "#protocol/session-events/families/session.js";
 import {
   ConversationContextKey,
   resolveConversationContext,
+  type ConversationContext,
 } from "#shared/conversation-context.js";
 import { readConversationId } from "#shared/conversation-identity.js";
 import {
@@ -76,6 +85,7 @@ import {
   readInstrumentationDecision,
   type InstrumentationDecision,
 } from "#shared/instrumentation-decision.js";
+import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
 import {
   isSampledTrace,
   resolveTracePolicy,
@@ -92,6 +102,7 @@ export { getInstrumentationRuntime, registerInstrumentationRuntime };
 const TURN_TRACE_STATE_KEY = "eve.harness.turnTrace";
 const prepLog = createLogger("harness.prepare-trace-context");
 const initLog = createLogger("instrumentation.session-init");
+const runtimeContextLog = createLogger("harness.instrumentation-runtime-context");
 
 export interface PrepareTurnTraceContextInput {
   readonly instrumentation?: {
@@ -113,49 +124,74 @@ export interface PrepareTurnTraceContextInput {
   readonly turnId?: string;
 }
 
+const prepareTrace = async <
+  TEvent extends InstrumentationSessionStartedEvent | InstrumentationTurnStartedEvent,
+>(
+  boundary: TEvent["type"],
+  prepare: ((event: TEvent) => Promise<InstrumentationTraceSeed>) | undefined,
+  event: TEvent,
+): Promise<InstrumentationTraceSeed | undefined> => {
+  if (prepare === undefined) return undefined;
+  try {
+    return await prepare(event);
+  } catch (error) {
+    prepLog.warn("instrumentation trace preparation failed", {
+      boundary,
+      error: formatError(error),
+    });
+    return undefined;
+  }
+};
+
 export async function prepareTurnTraceContext(
   input: PrepareTurnTraceContextInput,
 ): Promise<TraceContext | undefined> {
-  let prepared: InstrumentationTraceSeed | undefined;
   const { channelAudience, channelKind, channelType, traceSeed, ...session } = input.session;
-  if (!input.sessionStarted && input.instrumentation?.prepareSessionTrace !== undefined) {
-    try {
-      prepared = await input.instrumentation.prepareSessionTrace({
-        ...session,
-        channelAudience,
-        channelKind,
-        channelType,
-        idempotencyKey: sessionIdempotencyKey(session.sessionId),
-        traceSeed,
-        type: "session.started",
-      });
-    } catch (error) {
-      prepLog.warn("instrumentation trace preparation failed", {
-        boundary: "session.started",
-        error: formatError(error),
-      });
-    }
-  }
-  if (input.turnId !== undefined && input.instrumentation?.prepareTurnTrace !== undefined) {
-    try {
-      prepared = await input.instrumentation.prepareTurnTrace({
-        ...session,
-        ...input.principals,
-        idempotencyKey: turnIdempotencyKey(session.sessionId, input.turnId),
-        sequence: input.sequence,
-        turnId: input.turnId,
-        type: "turn.started",
-      });
-    } catch (error) {
-      prepLog.warn("instrumentation trace preparation failed", {
-        boundary: "turn.started",
-        error: formatError(error),
-      });
-    }
-  }
+  const instrumentation = input.instrumentation;
+  const preparedSession = await prepareTrace(
+    "session.started",
+    input.sessionStarted ? undefined : instrumentation?.prepareSessionTrace,
+    {
+      ...session,
+      channelAudience,
+      channelKind,
+      channelType,
+      idempotencyKey: sessionIdempotencyKey(session.sessionId),
+      traceSeed,
+      type: "session.started",
+    },
+  );
+  const turnId = input.turnId;
+  const preparedTurn = await prepareTrace(
+    "turn.started",
+    turnId === undefined ? undefined : instrumentation?.prepareTurnTrace,
+    {
+      ...session,
+      ...input.principals,
+      idempotencyKey: turnIdempotencyKey(session.sessionId, turnId ?? ""),
+      sequence: input.sequence,
+      turnId: turnId ?? "",
+      type: "turn.started",
+    },
+  );
+  const prepared = preparedTurn ?? preparedSession;
   if (traceSeed === undefined && prepared?.decision !== undefined)
     contextStorage.getStore()?.set(SessionTraceSeedKey, prepared);
   return input.traceContext ?? prepared;
+}
+
+function inheritedParentDecision(
+  parent: SessionTraceSeed,
+  forwarded: ReturnType<typeof readForwardedTraceAssertion>,
+  conversation: ConversationContext,
+): InstrumentationDecision {
+  if (!isSampledTrace(parent)) return { action: "drop" };
+  const ceiling =
+    forwarded === undefined ? undefined : traceContentCeilingToDecision(forwarded.ceiling);
+  const inherited = readInstrumentationDecision(parent.decision);
+  if (ceiling === undefined)
+    return inherited ?? resolveTracePolicyDecision(isSampledTrace(parent), conversation);
+  return inherited === undefined ? ceiling : intersectInstrumentationDecisions(ceiling, inherited);
 }
 
 export function initializeSessionInstrumentation(input: {
@@ -183,28 +219,19 @@ export function initializeSessionInstrumentation(input: {
 
   let traceSeed: SessionTraceSeed | undefined;
   if (parentTraceContext !== undefined) {
-    const fwdCeiling = forwarded ? traceContentCeilingToDecision(forwarded.ceiling) : undefined;
-    const inherited = readInstrumentationDecision(parentTraceContext.decision);
-    const parentDecision = !isSampledTrace(parentTraceContext)
-      ? ({ action: "drop" } as const)
-      : fwdCeiling
-        ? inherited === undefined
-          ? fwdCeiling
-          : intersectInstrumentationDecisions(fwdCeiling, inherited)
-        : (inherited ??
-          resolveTracePolicyDecision(isSampledTrace(parentTraceContext), conversation));
-    const isRemote = "isRemote" in parentTraceContext && parentTraceContext.isRemote === true;
+    const remote = "isRemote" in parentTraceContext && parentTraceContext.isRemote === true;
+    const parentDecision = inheritedParentDecision(parentTraceContext, forwarded, conversation);
     const decision =
-      forwarded || isRemote
+      forwarded !== undefined || remote
         ? intersectInstrumentationDecisions(parentDecision, localDecision())
         : parentDecision;
-    const gen = runtime?.idGenerator ?? new AgentSpanIdGenerator();
+    const generator = runtime?.idGenerator ?? new AgentSpanIdGenerator();
     traceSeed = {
       decision,
       ...(forwarded !== undefined && { forwardedTracePolicy: forwarded }),
-      spanId: gen.allocateSpanId(),
+      spanId: generator.allocateSpanId(),
       traceFlags: decision.action === "drop" ? 0 : parentTraceContext.traceFlags,
-      traceId: isRemote ? gen.generateTraceId() : parentTraceContext.traceId,
+      traceId: remote ? generator.generateTraceId() : parentTraceContext.traceId,
     };
   } else if (runtime?.prepareSessionTrace !== undefined && runtime.idGenerator !== undefined) {
     const decision = localDecision();
@@ -350,11 +377,137 @@ export interface ExecutionInstrumentation {
   readonly preparePreamble: InstrumentationStepScope<never>["preparePreamble"];
 }
 
+export interface BuildTelemetryRuntimeContextInput {
+  readonly attempt: number;
+  readonly capturesContent: boolean;
+  readonly context?: InstrumentationRuntimeContextSnapshot;
+  readonly emissionState: TurnPosition;
+  readonly environment: string;
+  readonly modelInput: {
+    readonly instructions: string | SystemModelMessage | readonly SystemModelMessage[] | undefined;
+    readonly messages: readonly ModelMessage[];
+  };
+  readonly providerResolvers?: readonly RuntimeContextResolver[];
+  readonly session: HarnessSession;
+}
+
+export interface InstrumentationRuntimeContextSnapshot {
+  readonly channel?: ChannelInstrumentationProjection;
+  readonly currentAuth: SessionAuthContext | null;
+  readonly initiatorAuth: SessionAuthContext | null;
+  readonly parent?: SessionParent;
+}
+
+function snap<T>(value: T, source: string): T | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return parseJsonValue(value) as T;
+  } catch (error) {
+    runtimeContextLog.warn("dropping non-serializable instrumentation snapshot", {
+      error: formatError(error),
+      source,
+    });
+    return undefined;
+  }
+}
+
+export function snapshotInstrumentationRuntimeContext(
+  ctx: AlsContext | undefined,
+): InstrumentationRuntimeContextSnapshot {
+  const currentAuth = ctx?.get(AuthKey) ?? null;
+  return {
+    channel: snap(ctx?.get(ChannelInstrumentationKey), "channel.instrumentation"),
+    currentAuth: snap(currentAuth, "session.auth.current") ?? null,
+    initiatorAuth:
+      snap(ctx?.get(InitiatorAuthKey) ?? currentAuth, "session.auth.initiator") ?? null,
+    parent: snap(ctx?.get(ParentSessionKey), "session.parent"),
+  };
+}
+
+const emptyModelInput = () => ({ instructions: undefined, messages: [] as ModelMessage[] });
+
+export function buildTelemetryRuntimeContext(
+  input: BuildTelemetryRuntimeContextInput,
+): Record<string, unknown> | undefined {
+  if (!input.providerResolvers?.length) return undefined;
+  const runId = input.emissionState.runId;
+  if (runId === undefined) {
+    runtimeContextLog.warn("cannot resolve instrumentation context without a model run");
+    return undefined;
+  }
+  const merged: Record<string, JsonValue> = {};
+  for (const resolver of input.providerResolvers) {
+    const source = "provider.runtimeContext";
+    const result = resolveInstrumentationProjection({
+      log: runtimeContextLog,
+      source,
+      invoke: () => {
+        const ctx =
+          input.context ?? snapshotInstrumentationRuntimeContext(contextStorage.getStore());
+        const stepInput: InstrumentationModelStartedInput = {
+          channel: {
+            kind: normalizeInstrumentationChannelKind(ctx.channel?.kind),
+            metadata: snap(ctx.channel?.metadata, "channel.metadata") ?? {},
+          } as InstrumentationChannel,
+          modelInput: input.capturesContent
+            ? (snap(input.modelInput, "modelInput") ?? emptyModelInput())
+            : emptyModelInput(),
+          session: {
+            auth: { current: ctx.currentAuth, initiator: ctx.initiatorAuth },
+            id: input.session.sessionId,
+            parent: ctx.parent,
+          },
+          run: { id: runId, attempt: input.attempt },
+          turn:
+            input.emissionState.turnId === undefined
+              ? undefined
+              : { id: input.emissionState.turnId, sequence: input.emissionState.sequence },
+        };
+        return resolver(stepInput);
+      },
+    });
+    if (result === undefined) continue;
+    for (const [key, entry] of Object.entries(result as JsonObject)) {
+      if (key.startsWith("eve.")) {
+        runtimeContextLog.warn("ignoring reserved instrumentation runtime context key", {
+          key,
+          source,
+        });
+        continue;
+      }
+      merged[key] = entry;
+    }
+  }
+  return { ...merged, "eve.environment": input.environment };
+}
+
 const isValidSpanContext = (sc: { readonly spanId: string; readonly traceId: string }): boolean =>
   /^[0-9a-f]{32}$/u.test(sc.traceId) &&
   !/^0+$/u.test(sc.traceId) &&
   /^[0-9a-f]{16}$/u.test(sc.spanId) &&
   !/^0+$/u.test(sc.spanId);
+
+interface StoredTurnSpan {
+  readonly spanId: string;
+  readonly traceFlags: number;
+  readonly traceId: string;
+}
+
+interface TraceContent {
+  readonly recordInputs: boolean;
+  readonly recordOutputs: boolean;
+}
+
+function resolveTraceContent(
+  decision: InstrumentationDecision | undefined,
+  effective: InstrumentationDecision | undefined,
+  fallback: TraceContent,
+): TraceContent {
+  const drops = decision?.action === "drop";
+  const direction = (key: "recordInputs" | "recordOutputs"): boolean =>
+    !drops && (effective?.action === "record" ? effective[key] : fallback[key]);
+  return { recordInputs: direction("recordInputs"), recordOutputs: direction("recordOutputs") };
+}
 
 export function bindInstrumentationRuntime(
   runtime: InstrumentationRuntime | undefined,
@@ -369,6 +522,12 @@ export function bindInstrumentationRuntime(
     );
   if (runtime === undefined) return undefined;
 
+  const settings = runtime.otelSettings;
+  const ownsAgentSpans = runtime.ownsAgentSpans === true;
+  const runtimeContextResolvers = runtime.runtimeContextResolvers;
+  if (settings !== undefined && !ownsAgentSpans) ensureOtelIntegration();
+  const tracer = settings === undefined ? undefined : trace.getTracer("eve");
+
   let deliveryInput: DeliverHookPayload | undefined;
   const readSessionContext = () => {
     const sc = readInstrumentationSessionContext(contextStorage.getStore() ?? ctx);
@@ -378,41 +537,36 @@ export function bindInstrumentationRuntime(
       traceSessionId,
     };
   };
-  const bindHooks = (sc: ReturnType<typeof readSessionContext>) =>
+  type SessionContext = ReturnType<typeof readSessionContext>;
+
+  const bindHooks = (sc: SessionContext) =>
     runtime.hooks.forTrace?.(
       { agentName: boundInput.agentName, ...sc.conversation },
       { ceiling: sc.forwardedTracePolicy?.ceiling },
     ) ?? runtime.hooks;
-  const captureExec = () => {
-    const ownsAgentSpans = runtime.ownsAgentSpans === true;
-    if (runtime.otelSettings !== undefined && !ownsAgentSpans) ensureOtelIntegration();
-    return {
-      ownsAgentSpans,
-      otelSettings: runtime.otelSettings,
-      runtimeContextResolvers: runtime.runtimeContextResolvers,
-      tracer: runtime.otelSettings === undefined ? undefined : trace.getTracer("eve"),
-    };
-  };
+  const sessionFields = (sc: SessionContext) => ({
+    agentName: boundInput.agentName,
+    channelAudience: sc.conversation.audience,
+    channelKind: sc.conversation.channel.kind,
+    parentLineage: sc.parentLineage,
+    parentTraceContext: sc.parentTraceContext,
+    rootSessionId: sc.rootSessionId,
+    scheduleId: sc.scheduleId,
+    sessionId: boundInput.sessionId,
+    title: sc.title,
+    traceSessionId: sc.traceSessionId,
+  });
   const preparePreamble = (
     input: Parameters<ExecutionInstrumentation["preparePreamble"]>[0],
-    sc: ReturnType<typeof readSessionContext>,
+    sc: SessionContext,
   ) =>
     prepareTurnTraceContext({
       ...input,
       instrumentation: runtime,
       principals: sc.principals,
       session: {
-        agentName: boundInput.agentName,
-        channelAudience: sc.conversation.audience,
-        channelKind: sc.conversation.channel.kind,
+        ...sessionFields(sc),
         channelType: sc.instrumentation?.channelType,
-        parentLineage: sc.parentLineage,
-        parentTraceContext: sc.parentTraceContext,
-        rootSessionId: sc.rootSessionId,
-        traceSessionId: sc.traceSessionId,
-        scheduleId: sc.scheduleId,
-        sessionId: boundInput.sessionId,
-        title: sc.title,
         traceSeed: sc.traceSeed,
       },
     });
@@ -441,46 +595,33 @@ export function bindInstrumentationRuntime(
     createHandleEvent(input) {
       const sc = readSessionContext();
       return createInstrumentationHandleEvent({
-        agentName: boundInput.agentName,
-        channelAudience: sc.conversation.audience,
-        channelKind: sc.conversation.channel.kind,
+        ...sessionFields(sc),
         environment: sc.conversation.environment,
-        functionId: captureExec().otelSettings?.functionId ?? boundInput.agentName,
+        functionId: settings?.functionId ?? boundInput.agentName,
         handleEvent: input.handleEvent,
         deliveryInput,
         hooks: bindHooks(sc),
         relayed: input.relayed,
-        rootSessionId: sc.rootSessionId,
-        traceSessionId: sc.traceSessionId,
-        parentLineage: sc.parentLineage,
-        parentTraceContext: sc.parentTraceContext,
-        scheduleId: sc.scheduleId,
-        sessionId: boundInput.sessionId,
-        title: sc.title,
       });
     },
     prepareExecution(): SessionInstrumentation {
-      const exec = captureExec();
       return {
         installAiSdkWarningLogger: ensureAiSdkWarningLogger,
         async runStep(input, execute) {
-          const policyCtx = readSessionContext();
-          const hooks = bindHooks(policyCtx);
-          const settings = exec.otelSettings;
+          const sc = readSessionContext();
+          const hooks = bindHooks(sc);
+          const { conversation } = sc;
           const decision = resolveInstrumentationTraceDecision(
             settings,
             boundInput.agentName,
-            policyCtx.conversation,
-            policyCtx.traceSeed,
-            readSessionTraceDecision(policyCtx.context, boundInput.sessionId),
+            conversation,
+            sc.traceSeed,
+            readSessionTraceDecision(sc.context, boundInput.sessionId),
           );
           const functionId = settings?.functionId ?? boundInput.agentName;
           let turnSpan =
-            exec.tracer !== undefined &&
-            !exec.ownsAgentSpans &&
-            decision?.action !== "drop" &&
-            input.hasInput
-              ? exec.tracer.startSpan("ai.eve.turn", {
+            tracer !== undefined && !ownsAgentSpans && decision?.action !== "drop" && input.hasInput
+              ? tracer.startSpan("ai.eve.turn", {
                   attributes: {
                     "eve.environment": input.environment,
                     "eve.session.id": input.session.sessionId,
@@ -506,9 +647,9 @@ export function bindInstrumentationRuntime(
                 } as typeof input.session);
           let parentCtx =
             turnSpan === undefined ? undefined : trace.setSpan(otelContext.active(), turnSpan);
-          if (parentCtx === undefined && exec.tracer !== undefined) {
+          if (parentCtx === undefined && tracer !== undefined) {
             const stored = input.session.state?.[TURN_TRACE_STATE_KEY] as
-              | { readonly spanId: string; readonly traceFlags: number; readonly traceId: string }
+              | StoredTurnSpan
               | undefined;
             if (stored !== undefined)
               parentCtx = trace.setSpan(
@@ -517,9 +658,7 @@ export function bindInstrumentationRuntime(
               );
           }
 
-          const sc = readSessionContext();
           const runtimeCtxSnapshot = snapshotInstrumentationRuntimeContext(sc.context);
-          const { conversation } = sc;
           const defaultCap = defaultContentCapture(conversation, sc.forwardedTracePolicy?.ceiling);
           const effective =
             decision &&
@@ -529,55 +668,40 @@ export function bindInstrumentationRuntime(
               sc.forwardedTracePolicy,
               conversation.environment,
             );
-          const drops = decision?.action === "drop";
-          const content = {
-            recordInputs:
-              !drops &&
-              (effective?.action === "record" ? effective.recordInputs : defaultCap.recordInputs),
-            recordOutputs:
-              !drops &&
-              (effective?.action === "record" ? effective.recordOutputs : defaultCap.recordOutputs),
-          };
+          const content = resolveTraceContent(decision, effective, defaultCap);
           const aiSdkContent =
-            settings !== undefined && !exec.ownsAgentSpans ? content : aiSdkCapture(content, hooks);
+            settings !== undefined && !ownsAgentSpans ? content : aiSdkCapture(content, hooks);
 
-          const telemetry = (tInput: {
-            readonly bridgeIntegration?: Telemetry;
-            readonly runtimeContext?: Readonly<Record<string, unknown>>;
-          }): TelemetryOptions | undefined => {
-            if (settings === undefined && tInput.bridgeIntegration === undefined) return undefined;
-            const includeRuntimeContext = Object.fromEntries(
-              Object.keys(tInput.runtimeContext ?? {}).map((k) => [k, true as const]),
-            );
+          const telemetry = (
+            bridgeIntegration?: Telemetry,
+            runtimeContext?: Readonly<Record<string, unknown>>,
+          ): TelemetryOptions | undefined => {
+            if (settings === undefined && bridgeIntegration === undefined) return undefined;
             const sanitizeEveOtelErrors =
               settings !== undefined && !(content.recordInputs && content.recordOutputs);
             const integrations = () =>
               getRegisteredTelemetryIntegrations({
-                ...(exec.ownsAgentSpans && { excludeEveOtelIntegration: true }),
+                ...(ownsAgentSpans && { excludeEveOtelIntegration: true }),
                 sanitizeEveOtelErrors,
               });
             return {
               functionId,
-              includeRuntimeContext,
+              includeRuntimeContext: Object.fromEntries(
+                Object.keys(runtimeContext ?? {}).map((key) => [key, true as const]),
+              ),
               integrations:
-                tInput.bridgeIntegration === undefined
+                bridgeIntegration === undefined
                   ? sanitizeEveOtelErrors
                     ? [...integrations()]
                     : undefined
-                  : [tInput.bridgeIntegration, ...integrations()],
+                  : [bridgeIntegration, ...integrations()],
               isEnabled: true,
               recordInputs: aiSdkContent.recordInputs,
               recordOutputs: aiSdkContent.recordOutputs,
             };
           };
 
-          const attemptSession = {
-            channelAudience: conversation.audience,
-            functionId,
-            rootSessionId: sc.rootSessionId,
-            sessionId: boundInput.sessionId,
-            traceSessionId: sc.traceSessionId,
-          };
+          const attemptSession = { ...sessionFields(sc), functionId };
 
           try {
             return await otelContext.with(
@@ -588,20 +712,15 @@ export function bindInstrumentationRuntime(
                   createHandleEvent: (evInput) =>
                     createInstrumentationHandleEvent({
                       ...evInput,
-                      ...attemptSession,
-                      deliveryInput,
-                      agentName: boundInput.agentName,
-                      channelKind: conversation.channel.kind,
+                      ...sessionFields(sc),
                       environment: conversation.environment,
+                      functionId,
+                      deliveryInput,
                       hooks,
-                      parentLineage: sc.parentLineage,
-                      parentTraceContext: sc.parentTraceContext,
-                      scheduleId: sc.scheduleId,
-                      title: sc.title,
                     }),
                   prepareAttempt(attemptInput) {
                     const scope = attemptScopeOf(attemptSession, attemptInput);
-                    const pm = new Map<string, Readonly<Record<string, unknown>>>();
+                    const providerMetadata = new Map<string, Readonly<Record<string, unknown>>>();
                     const bridgeIntegration = createAiSdkHookBridge(
                       scope,
                       hooks,
@@ -609,26 +728,23 @@ export function bindInstrumentationRuntime(
                       attemptInput.runtimeContext,
                       attemptInput.isFrameworkTool,
                       (callId) => {
-                        const m = pm.get(callId);
-                        pm.delete(callId);
-                        return m;
+                        const metadata = providerMetadata.get(callId);
+                        providerMetadata.delete(callId);
+                        return metadata;
                       },
                     );
                     return {
-                      onLanguageModelCallEnd: (ev) => {
-                        if (ev.providerMetadata !== undefined)
-                          pm.set(ev.callId, ev.providerMetadata);
+                      onLanguageModelCallEnd: (event) => {
+                        if (event.providerMetadata !== undefined)
+                          providerMetadata.set(event.callId, event.providerMetadata);
                       },
                       scope,
-                      telemetry: telemetry({
-                        bridgeIntegration,
-                        runtimeContext: attemptInput.runtimeContext,
-                      }),
+                      telemetry: telemetry(bridgeIntegration, attemptInput.runtimeContext),
                     };
                   },
                   preparePreamble: (pInput) => preparePreamble(pInput, sc),
-                  recordError: (err) => {
-                    if (turnSpan !== undefined) recordErrorOnSpan(turnSpan, err);
+                  recordError: (error) => {
+                    if (turnSpan !== undefined) recordErrorOnSpan(turnSpan, error);
                   },
                   resolveRuntimeContext: (rcInput) =>
                     buildTelemetryRuntimeContext({
@@ -638,11 +754,11 @@ export function bindInstrumentationRuntime(
                           ? defaultCap.recordInputs
                           : effective.action === "record" && effective.recordInputs,
                       context: runtimeCtxSnapshot,
-                      providerResolvers: exec.runtimeContextResolvers,
+                      providerResolvers: runtimeContextResolvers,
                     }),
                   session,
                   setTurnId: (turnId) => turnSpan?.setAttribute("eve.turn.id", turnId),
-                  telemetry: () => telemetry({}),
+                  telemetry: () => telemetry(),
                   traceContext:
                     spanCtx && isValidSpanContext(spanCtx)
                       ? {

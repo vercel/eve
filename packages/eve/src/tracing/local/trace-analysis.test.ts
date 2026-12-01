@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { LocalTraceSpan } from "./trace-reader.js";
-import { analyzeLocalTrace } from "./trace-analysis.js";
-import { summarizeLocalTrace } from "./trace-summary.js";
+import { analyzeLocalTrace, summarizeLocalTrace } from "./trace-report.js";
 
 const traceId = "1".repeat(32);
 

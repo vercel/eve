@@ -61,6 +61,13 @@ export interface InstrumentationModelInput {
   readonly tools?: readonly unknown[];
 }
 
+interface InstrumentationToolPart<TType extends "tool-call" | "tool-result" | "tool-error"> {
+  readonly type: TType;
+  readonly callId: string;
+  readonly input: unknown;
+  readonly toolName: string;
+}
+
 /**
  * The model response parts eve records. A kind outside this union is dropped
  * when the bridge maps a response, so widening the union is what makes a new
@@ -69,58 +76,56 @@ export interface InstrumentationModelInput {
 export type InstrumentationContentPart =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "reasoning"; readonly text: string }
-  | {
-      readonly type: "tool-call";
-      readonly callId: string;
-      readonly input: unknown;
-      readonly toolName: string;
-    }
-  | {
-      readonly type: "tool-result";
-      readonly callId: string;
-      readonly input: unknown;
-      readonly output: unknown;
-      readonly toolName: string;
-    }
-  | {
-      readonly type: "tool-error";
-      readonly callId: string;
-      readonly error: unknown;
-      readonly input: unknown;
-      readonly toolName: string;
-    };
+  | InstrumentationToolPart<"tool-call">
+  | (InstrumentationToolPart<"tool-result"> & { readonly output: unknown })
+  | (InstrumentationToolPart<"tool-error"> & { readonly error: unknown });
 
-export const sessionIdempotencyKey = (sessionId: string): string => `session:${sessionId}`;
+const keyPart = (...parts: readonly (string | number | undefined)[]): string => parts.join(":");
+
+export const sessionIdempotencyKey = (sessionId: string): string => keyPart("session", sessionId);
 export const turnIdempotencyKey = (sessionId: string, turnId: string): string =>
-  `turn:${sessionId}:${turnId}`;
+  keyPart("turn", sessionId, turnId);
 export const attemptIdempotencyKey = (scope: InstrumentationScope): string =>
-  `model-run:${scope.sessionId}:${scope.runId}:${scope.attempt}`;
+  keyPart("model-run", scope.sessionId, scope.runId, scope.attempt);
 export const modelCallIdempotencyKey = (
   scope: InstrumentationScope,
   stepNumber: number,
   callIndex: number,
-): string => `model:${scope.sessionId}:${scope.runId}:${scope.attempt}:${stepNumber}:${callIndex}`;
+): string => keyPart("model", scope.sessionId, scope.runId, scope.attempt, stepNumber, callIndex);
 export const toolCallIdempotencyKey = (
   scope: InstrumentationScope,
   callId: string,
   stepNumber: number,
-): string => `tool:${scope.sessionId}:${scope.runId}:${scope.attempt}:${callId}:${stepNumber}`;
+): string => keyPart("tool", scope.sessionId, scope.runId, scope.attempt, callId, stepNumber);
 export const inputIdempotencyKey = (
   sessionId: string,
   turnId: string | undefined,
   interactionId: string,
-): string => `input:${sessionId}:${turnId}:${interactionId}`;
+): string => keyPart("input", sessionId, turnId, interactionId);
 export const channelDeliveryIdempotencyKey = (sessionId: string, deliveryId: string): string =>
-  `channel-delivery:${sessionId}:${deliveryId}`;
+  keyPart("channel-delivery", sessionId, deliveryId);
 export const actionIdempotencyKey = (
   sessionId: string,
   turnId: string | undefined,
   callId: string,
-): string => `action:${sessionId}:${turnId}:${callId}`;
+): string => keyPart("action", sessionId, turnId, callId);
 
-interface ScopedEvent {
+interface IdentifiedEvent {
   readonly idempotencyKey: string;
+}
+
+interface ScopedEvent extends IdentifiedEvent {
   readonly scope: InstrumentationScope;
+}
+
+interface SessionScopedEvent extends IdentifiedEvent {
+  readonly traceSessionId?: string;
+  readonly rootSessionId: string;
+  readonly sessionId: string;
+}
+
+interface SessionEvent extends IdentifiedEvent {
+  readonly sessionId: string;
 }
 
 export interface InstrumentationChannelDeliveryRef {
@@ -140,25 +145,19 @@ export interface InstrumentationChannelDeliveryInput {
   readonly outputSchema?: unknown;
 }
 
-export interface InstrumentationDeliveryConsumedEvent {
+export interface InstrumentationDeliveryConsumedEvent extends SessionScopedEvent {
   readonly type: "delivery.consumed";
-  readonly traceSessionId?: string;
   readonly agentName?: string;
   readonly delivery?: InstrumentationChannelDeliveryRef;
   readonly deliveryId: string;
-  readonly idempotencyKey: string;
-  readonly rootSessionId: string;
   readonly sequence?: number;
-  readonly sessionId: string;
   readonly traceSeed?: InstrumentationTraceSeed;
   readonly turnId?: string;
   readonly input?: InstrumentationChannelDeliveryInput;
 }
 
-export interface InstrumentationDeliverySettledEvent extends DeliverySettledData {
+export interface InstrumentationDeliverySettledEvent extends DeliverySettledData, SessionEvent {
   readonly type: "delivery.settled";
-  readonly idempotencyKey: string;
-  readonly sessionId: string;
 }
 
 /** What a person is asked for: an approval, a question, the budget prompt, or a sign-in. */
@@ -217,19 +216,15 @@ export interface InstrumentationModelStartedEvent extends ScopedEvent {
   readonly runtimeContext?: Readonly<Record<string, unknown>>;
 }
 
-export interface InstrumentationSessionStartedEvent {
-  readonly traceSessionId?: string;
+export interface InstrumentationSessionStartedEvent extends SessionScopedEvent {
   readonly type: "session.started";
   readonly agentName?: string;
   readonly channelKind?: string;
   readonly channelType?: string;
   readonly channelAudience?: ChannelAudience;
-  readonly idempotencyKey: string;
   readonly parentLineage?: InstrumentationParentLineage;
   readonly parentTraceContext?: InstrumentationTraceContext;
-  readonly rootSessionId: string;
   readonly scheduleId?: string;
-  readonly sessionId: string;
   readonly title?: string;
   readonly traceSeed?: InstrumentationTraceSeed;
 }
@@ -277,29 +272,23 @@ export interface InstrumentationParentLineage {
 export type InstrumentationSessionOutcome = SessionOutcome;
 
 /** The session ended: its `session.ended`. */
-export interface InstrumentationSessionEndedEvent {
+export interface InstrumentationSessionEndedEvent extends SessionEvent {
   readonly type: "session.ended";
   readonly outcome: InstrumentationSessionOutcome;
   /** A failed session's error. Content: absent unless this provider records outputs. */
   readonly error?: unknown;
-  readonly idempotencyKey: string;
-  readonly sessionId: string;
   /** The turn that failed it, when one did; otherwise the session's latest turn. */
   readonly turnId?: string;
 }
 
-export interface InstrumentationTurnStartedEvent {
-  readonly traceSessionId?: string;
+export interface InstrumentationTurnStartedEvent extends SessionScopedEvent {
   readonly type: "turn.started";
   readonly agentName?: string;
   readonly currentPrincipal?: InstrumentationPrincipalSummary;
-  readonly idempotencyKey: string;
   readonly initiatorPrincipal?: InstrumentationPrincipalSummary;
   readonly parentLineage?: InstrumentationParentLineage;
   readonly parentTraceContext?: InstrumentationTraceContext;
-  readonly rootSessionId: string;
   readonly sequence: number;
-  readonly sessionId: string;
   readonly turnId: string;
 }
 
@@ -307,13 +296,11 @@ export interface InstrumentationTurnStartedEvent {
 export type InstrumentationTurnOutcome = TurnOutcome;
 
 /** The turn ended: its `turn.settled`. A cancelled turn is no failure. */
-export interface InstrumentationTurnSettledEvent {
+export interface InstrumentationTurnSettledEvent extends SessionEvent {
   readonly type: "turn.settled";
   readonly outcome: InstrumentationTurnOutcome;
   /** A failed turn's error. Content: absent unless this provider records outputs. */
   readonly error?: unknown;
-  readonly idempotencyKey: string;
-  readonly sessionId: string;
   readonly turnId: string;
 }
 
@@ -487,19 +474,21 @@ export type InstrumentationContextRunner = <T>(
   execute: () => PromiseLike<T>,
 ) => PromiseLike<T>;
 
+type InstrumentationToolCallOperation = {
+  readonly idempotencyKey: string;
+  readonly scope: InstrumentationScope;
+  readonly type: "tool.call";
+  readonly callId?: string;
+  readonly toolName?: string;
+  readonly input?: unknown;
+  readonly frameworkTool?: boolean;
+  readonly startedAtMs?: number;
+  readonly completedAtMs?: number;
+  readonly failed?: boolean;
+};
+
 export type InstrumentationExecutionOperation =
-  | {
-      readonly idempotencyKey: string;
-      readonly scope: InstrumentationScope;
-      readonly type: "tool.call";
-      readonly callId?: string;
-      readonly toolName?: string;
-      readonly input?: unknown;
-      readonly frameworkTool?: boolean;
-      readonly startedAtMs?: number;
-      readonly completedAtMs?: number;
-      readonly failed?: boolean;
-    }
+  | InstrumentationToolCallOperation
   | {
       readonly idempotencyKey: string;
       readonly scope: InstrumentationScope;

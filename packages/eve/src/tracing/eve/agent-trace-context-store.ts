@@ -1,13 +1,19 @@
 import type { SpanContext } from "#compiled/@opentelemetry/api/index.js";
+import type { SessionTraceSeed } from "#channel/types.js";
 import { contextStorage, loadContext } from "#context/container.js";
 import { ContextKey, type ContextAccessor } from "#context/key.js";
-import { SessionTraceSeedKey, type SessionTraceSeed } from "#context/keys.js";
+import { ConversationIdKey, SessionTraceSeedKey } from "#context/keys.js";
 import type { SessionStateMap } from "#harness/types.js";
 import { getBlockingWorkflowToolRuns } from "#harness/workflow-tool-runs.js";
 import { actionIdempotencyKey } from "#instrumentation/lifecycle.js";
 import { createLogger } from "#internal/logging.js";
+import type { ChannelAudience } from "#shared/channel-audience.js";
+import type { ConversationContext } from "#shared/conversation-context.js";
+import { readConversationId } from "#shared/conversation-identity.js";
 import {
+  applyLiveDeliveryAudienceCeiling,
   decisionToTraceContentCeiling,
+  readForwardedTraceAssertion,
   resolveForwardedTraceSeed,
 } from "#shared/forwarded-trace-policy.js";
 import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
@@ -22,44 +28,45 @@ import type {
 
 export const AGENT_TRACE_CONTEXT_KEY = "eve.harness.agentTrace";
 
-type AgentTraceEntry =
+type Entry =
   | { kind: "session"; value: AgentSessionTraceState }
   | { kind: "turn"; value: AgentTurnTraceState }
   | { kind: "checkpoint"; value: AgentTraceValues["checkpoint"] }
   | { kind: "action"; value: AgentActionTraceState; active: boolean; retained: boolean };
 
-interface AgentTraceContextState {
-  readonly entries: Readonly<Record<string, AgentTraceEntry>>;
+interface State {
+  readonly entries: Readonly<Record<string, Entry>>;
 }
 
-const VALID_KINDS = new Set(["session", "turn", "checkpoint", "action"]);
-const traceKey = (kind: AgentTraceEntry["kind"], key: string) => JSON.stringify([kind, key]);
-const entryKind = (kind: keyof AgentTraceValues): AgentTraceEntry["kind"] =>
+const KINDS = new Set(["session", "turn", "checkpoint", "action"]);
+const keyOf = (kind: Entry["kind"], key: string) => JSON.stringify([kind, key]);
+const storedKind = (kind: keyof AgentTraceValues): Entry["kind"] =>
   kind === "anchor" ? "action" : kind;
-const stateValue = <K extends AgentTraceEntry["kind"]>(
-  state: AgentTraceContextState | undefined,
+
+const valueOf = <K extends Entry["kind"]>(
+  state: State | undefined,
   kind: K,
   key: string,
 ): AgentTraceValues[K] | undefined =>
-  state?.entries[traceKey(kind, key)]?.value as AgentTraceValues[K] | undefined;
+  state?.entries[keyOf(kind, key)]?.value as AgentTraceValues[K] | undefined;
 
-function deserialize(data: unknown): AgentTraceContextState {
+function deserialize(data: unknown): State {
   try {
     const state = parseJsonObject(data);
     if (typeof state.entries !== "object" || state.entries === null || Array.isArray(state.entries))
       return { entries: {} };
-    const entries: Record<string, AgentTraceEntry> = {};
-    for (const [k, v] of Object.entries(state.entries)) {
-      if (v === null || typeof v !== "object" || Array.isArray(v)) continue;
-      const r = v as JsonObject;
+    const entries: Record<string, Entry> = {};
+    for (const [key, value] of Object.entries(state.entries)) {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+      const record = value as JsonObject;
       if (
-        typeof r.kind === "string" &&
-        VALID_KINDS.has(r.kind) &&
-        r.value !== null &&
-        typeof r.value === "object" &&
-        !Array.isArray(r.value)
+        typeof record.kind === "string" &&
+        KINDS.has(record.kind) &&
+        record.value !== null &&
+        typeof record.value === "object" &&
+        !Array.isArray(record.value)
       )
-        entries[k] = v as object as AgentTraceEntry;
+        entries[key] = value as object as Entry;
     }
     return { entries };
   } catch {
@@ -67,19 +74,18 @@ function deserialize(data: unknown): AgentTraceContextState {
   }
 }
 
-const AgentTraceContextKey = new ContextKey<AgentTraceContextState>(AGENT_TRACE_CONTEXT_KEY, {
-  codec: { deserialize, serialize: (s) => s },
+const AgentTraceContextKey = new ContextKey<State>(AGENT_TRACE_CONTEXT_KEY, {
+  codec: { deserialize, serialize: (state) => state },
 });
 
 export const currentTraceSessionId = (runId: string): string | undefined =>
-  stateValue(contextStorage.getStore()?.get(AgentTraceContextKey), "session", runId)
-    ?.traceSessionId;
+  valueOf(contextStorage.getStore()?.get(AgentTraceContextKey), "session", runId)?.traceSessionId;
 
 export const readSessionTraceDecision = (
   ctx: ContextAccessor,
   sessionId: string,
 ): InstrumentationDecision | undefined =>
-  stateValue(ctx.get(AgentTraceContextKey), "session", sessionId)?.decision;
+  valueOf(ctx.get(AgentTraceContextKey), "session", sessionId)?.decision;
 
 export function pruneAgentTraceState(
   ctx: ContextAccessor,
@@ -89,14 +95,14 @@ export function pruneAgentTraceState(
   try {
     const state = ctx.get(AgentTraceContextKey);
     if (state === undefined) return;
-    const calls = new Set(getBlockingWorkflowToolRuns(sessionState).map((r) => r.callId));
+    const calls = new Set(getBlockingWorkflowToolRuns(sessionState).map((run) => run.callId));
     const entries = Object.fromEntries(
       Object.entries(state.entries).filter(
-        ([, e]) =>
-          e.kind !== "action" ||
-          e.value.sessionId !== sessionId ||
-          e.active ||
-          calls.has(e.value.callId),
+        ([, entry]) =>
+          entry.kind !== "action" ||
+          entry.value.sessionId !== sessionId ||
+          entry.active ||
+          calls.has(entry.value.callId),
       ),
     );
     ctx.set(AgentTraceContextKey, { ...state, entries });
@@ -120,28 +126,33 @@ export function preserveSerializedAgentTraceState(
 
 function withTraceDecision(
   serializedContext: Readonly<Record<string, unknown>>,
-  ctx: SpanContext,
+  context: SpanContext,
   storedDecision?: InstrumentationDecision,
 ): SessionTraceSeed {
   const seed = serializedContext[SessionTraceSeedKey.name] as SessionTraceSeed | undefined;
-  const ts = resolveForwardedTraceSeed({
+  const traceState = resolveForwardedTraceSeed({
     decision: storedDecision ?? seed?.decision,
     forwardedTracePolicy: seed?.forwardedTracePolicy,
-    traceFlags: ctx.traceFlags,
+    traceFlags: context.traceFlags,
   })!;
-  const ceiling = decisionToTraceContentCeiling(ts.decision);
-  const forwarded =
-    ts.forwardedTracePolicy === undefined
+  const ceiling = decisionToTraceContentCeiling(traceState.decision);
+  const forwardedTracePolicy =
+    traceState.forwardedTracePolicy === undefined
       ? undefined
       : ceiling === undefined
-        ? ts.forwardedTracePolicy
-        : { ...ts.forwardedTracePolicy, ceiling };
+        ? traceState.forwardedTracePolicy
+        : { ...traceState.forwardedTracePolicy, ceiling };
   return {
-    ...ctx,
-    traceFlags: ts.traceFlags,
-    ...(ts.decision !== undefined && { decision: ts.decision }),
-    ...(forwarded !== undefined && { forwardedTracePolicy: forwarded }),
+    ...context,
+    traceFlags: traceState.traceFlags,
+    ...(traceState.decision !== undefined && { decision: traceState.decision }),
+    ...(forwardedTracePolicy !== undefined && { forwardedTracePolicy }),
   };
+}
+
+function stateOf(serializedContext: Readonly<Record<string, unknown>>): State | undefined {
+  const raw = serializedContext[AgentTraceContextKey.name];
+  return raw === undefined ? undefined : deserialize(raw);
 }
 
 export function readTurnTraceContext(
@@ -149,16 +160,14 @@ export function readTurnTraceContext(
   sessionId: string,
   turnId: string,
 ): SessionTraceSeed | undefined {
-  const raw = serializedContext[AgentTraceContextKey.name];
-  if (raw === undefined) return undefined;
-  const state = deserialize(raw);
-  const turn = stateValue(state, "turn", JSON.stringify([sessionId, turnId]));
+  const state = stateOf(serializedContext);
+  const turn = state && valueOf(state, "turn", JSON.stringify([sessionId, turnId]));
   return (
     turn &&
     withTraceDecision(
       serializedContext,
       turn.context,
-      stateValue(state, "session", sessionId)?.decision,
+      valueOf(state, "session", sessionId)?.decision,
     )
   );
 }
@@ -169,27 +178,62 @@ export function readActionTraceContext(
   turnId: string,
   callId: string,
 ): SessionTraceSeed | undefined {
-  const raw = serializedContext[AgentTraceContextKey.name];
-  if (raw === undefined) return undefined;
-  const state = deserialize(raw);
-  const action = stateValue(state, "action", actionIdempotencyKey(sessionId, turnId, callId));
+  const state = stateOf(serializedContext);
+  const action = state && valueOf(state, "action", actionIdempotencyKey(sessionId, turnId, callId));
   return (
     action &&
     withTraceDecision(
       serializedContext,
       { ...action.context, isRemote: false },
-      stateValue(state, "session", action.sessionId)?.decision,
+      valueOf(state, "session", action.sessionId)?.decision,
     )
   );
 }
 
-const updateState = (fn: (s: AgentTraceContextState) => AgentTraceContextState) =>
-  loadContext().set(AgentTraceContextKey, (s) => fn(s ?? { entries: {} }));
+export interface AgentChildTraceDispatch {
+  readonly conversationId?: string;
+  readonly originAudience: ChannelAudience;
+  readonly parentTraceContext?: SessionTraceSeed;
+}
+
+export function resolveToolCallAgentTrace(input: {
+  readonly callId: string;
+  readonly conversation?: ConversationContext;
+  readonly serializedContext: Record<string, unknown>;
+  readonly sessionId: string;
+  readonly turnId: string;
+}): AgentChildTraceDispatch {
+  const stored =
+    readActionTraceContext(input.serializedContext, input.sessionId, input.turnId, input.callId) ??
+    readTurnTraceContext(input.serializedContext, input.sessionId, input.turnId);
+  const liveAudience = input.conversation?.audience ?? "unknown";
+  const forwardedTracePolicy = readForwardedTraceAssertion(stored?.forwardedTracePolicy);
+  return {
+    conversationId: readConversationId(input.serializedContext[ConversationIdKey.name]),
+    originAudience: forwardedTracePolicy?.originAudience ?? liveAudience,
+    parentTraceContext:
+      stored?.decision === undefined
+        ? stored
+        : {
+            ...stored,
+            decision: applyLiveDeliveryAudienceCeiling(
+              stored.decision,
+              liveAudience,
+              forwardedTracePolicy,
+              input.conversation?.environment ?? "production",
+            ),
+          },
+  };
+}
+
+const updateState = (update: (state: State) => State): void => {
+  loadContext().set(AgentTraceContextKey, (state) => update(state ?? { entries: {} }));
+};
 
 export class ContextAgentTraceStateStore implements AgentTraceStateStore {
   get<K extends keyof AgentTraceValues>(kind: K, key: string): AgentTraceValues[K] | undefined {
     const entry = contextStorage.getStore()?.get(AgentTraceContextKey)?.entries[
-      traceKey(entryKind(kind), key)
+      keyOf(storedKind(kind), key)
     ];
     if (
       entry === undefined ||
@@ -200,23 +244,23 @@ export class ContextAgentTraceStateStore implements AgentTraceStateStore {
   }
   set<K extends keyof AgentTraceValues>(kind: K, key: string, value: AgentTraceValues[K]): void {
     updateState((state) => {
-      const id = traceKey(entryKind(kind), key);
-      const prev = state.entries[id];
-      const entry: AgentTraceEntry =
+      const id = keyOf(storedKind(kind), key);
+      const previous = state.entries[id];
+      const entry: Entry =
         kind === "action" || kind === "anchor"
           ? {
               kind: "action",
               value: value as AgentActionTraceState,
-              active: kind === "action" || (prev?.kind === "action" && prev.active),
-              retained: kind === "anchor" || (prev?.kind === "action" && prev.retained),
+              active: kind === "action" || (previous?.kind === "action" && previous.active),
+              retained: kind === "anchor" || (previous?.kind === "action" && previous.retained),
             }
-          : ({ kind, value } as AgentTraceEntry);
+          : ({ kind, value } as Entry);
       return { ...state, entries: { ...state.entries, [id]: entry } };
     });
   }
   delete(kind: keyof AgentTraceValues, key: string): void {
     updateState((state) => {
-      const id = traceKey(entryKind(kind), key);
+      const id = keyOf(storedKind(kind), key);
       const entry = state.entries[id];
       const entries = { ...state.entries };
       if (entry?.kind === "action" && kind === "action" && entry.retained)
@@ -230,23 +274,17 @@ export class ContextAgentTraceStateStore implements AgentTraceStateStore {
   update<K extends keyof AgentTraceValues>(
     kind: K,
     key: string,
-    fn: (value: AgentTraceValues[K]) => AgentTraceValues[K],
+    update: (value: AgentTraceValues[K]) => AgentTraceValues[K],
   ): void {
     const value = this.get(kind, key);
-    if (value !== undefined) this.set(kind, key, fn(value));
+    if (value !== undefined) this.set(kind, key, update(value));
   }
   entries<K extends keyof AgentTraceValues>(kind: K): [string, AgentTraceValues[K]][] {
-    return Object.entries(
-      contextStorage.getStore()?.get(AgentTraceContextKey)?.entries ?? {},
-    ).flatMap(([k, entry]) =>
-      entry.kind === entryKind(kind) &&
+    const entries = contextStorage.getStore()?.get(AgentTraceContextKey)?.entries ?? {};
+    return Object.entries(entries).flatMap(([key, entry]) =>
+      entry.kind === storedKind(kind) &&
       (entry.kind !== "action" || (kind === "anchor" ? entry.retained : entry.active))
-        ? [
-            [JSON.parse(k)[1] as string, entry.value as AgentTraceValues[K]] as [
-              string,
-              AgentTraceValues[K],
-            ],
-          ]
+        ? [[JSON.parse(key)[1] as string, entry.value as AgentTraceValues[K]]]
         : [],
     );
   }

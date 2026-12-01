@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createSpanWriter } from "./writer.js";
+import { createSpanWriter } from "./scopes.js";
 import type { AgentTelemetry, SpanWriter, PreparedSpan } from "./types.js";
 
 describe("trace engine failure and capture boundary", () => {

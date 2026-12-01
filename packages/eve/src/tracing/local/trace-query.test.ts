@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { queryLocalTraceSummaries } from "./trace-query.js";
-import { summarizeLocalTrace, type LocalTraceSummary } from "./trace-summary.js";
+import {
+  queryLocalTraceSummaries,
+  summarizeLocalTrace,
+  type LocalTraceSummary,
+} from "./trace-report.js";
 
 const trace = (input: Partial<LocalTraceSummary>): LocalTraceSummary => ({
   ...summarizeLocalTrace("a".repeat(32), []),

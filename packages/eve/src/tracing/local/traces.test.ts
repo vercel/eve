@@ -10,7 +10,8 @@ import {
 import { resolveTracePolicy } from "#shared/trace-policy.js";
 import { localTraces } from "#public/instrumentation/otel.js";
 
-vi.mock("#tracing/local/trace-span-processor.js", () => ({
+vi.mock("#tracing/local/trace-span-processor.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#tracing/local/trace-span-processor.js")>()),
   LocalTraceSpanProcessor: class {
     async forceFlush(): Promise<void> {}
     onEnd(): void {}

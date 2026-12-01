@@ -27,7 +27,7 @@ import { installLocalInstrumentationRuntime } from "#tracing/local/instrumentati
 import {
   localTraceConversationMarker,
   localTraceIndexedMarker,
-} from "#tracing/local/trace-discovery-index.js";
+} from "#tracing/local/trace-span-processor.js";
 import { LocalTraceSpanProcessor } from "#tracing/local/trace-span-processor.js";
 
 const temporaryDirectories: string[] = [];

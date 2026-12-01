@@ -3,7 +3,7 @@ import { formatAttributeContent } from "#cli/dev/tui/traces/trace-content.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
 import { sanitizeForTerminal } from "#cli/ui/output.js";
 import type { LocalTraceSpan } from "#tracing/local/trace-reader.js";
-import { localTraceSpanCostUsd, type LocalTraceSummary } from "#tracing/local/trace-summary.js";
+import { localTraceSpanCostUsd, type LocalTraceSummary } from "#tracing/local/trace-report.js";
 
 export function spanMetricChips(span: LocalTraceSpan): string[] {
   const chips: string[] = [];

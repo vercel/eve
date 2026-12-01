@@ -21,7 +21,7 @@ import type { ChannelSpaceProjector } from "#channel/space.js";
 import {
   recordChannelDeliveryFailure,
   withChannelDeliverySpan,
-} from "#tracing/eve/channel-delivery-span.js";
+} from "#tracing/eve/connection-events.js";
 
 const log = createLogger("channel.adapter");
 

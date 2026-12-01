@@ -8,7 +8,7 @@ import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-ho
 import { context, ROOT_CONTEXT, createContextKey } from "@opentelemetry/api";
 import { otelTelemetry } from "./otel.js";
 import { AgentSpanIdGenerator } from "./otel-ids.js";
-import { createSpanWriter } from "../core/writer.js";
+import { createSpanWriter } from "../core/scopes.js";
 
 describe("OTel trace output", () => {
   it("preserves explicit host context at span start and activation", async () => {

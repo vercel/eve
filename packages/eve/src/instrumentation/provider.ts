@@ -140,18 +140,15 @@ export function disableInstrumentation(): InstrumentationDisabled {
   return { [DISABLED]: true };
 }
 
+const hasBrand = (value: unknown, brand: symbol): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  (value as Partial<Record<symbol, unknown>>)[brand] === true;
+
 export function isInstrumentationProvider(value: unknown): value is InstrumentationProvider {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    (value as Partial<InstrumentationProvider>)[PROVIDER] === true
-  );
+  return hasBrand(value, PROVIDER);
 }
 
 export function isInstrumentationDisabled(value: unknown): value is InstrumentationDisabled {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    (value as Partial<InstrumentationDisabled>)[DISABLED] === true
-  );
+  return hasBrand(value, DISABLED);
 }

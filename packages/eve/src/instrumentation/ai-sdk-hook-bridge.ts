@@ -35,7 +35,6 @@ export function createAiSdkHookBridge(
     { readonly event: InstrumentationModelCallStartedEvent; readonly stepNumber: number }
   >();
   const modelKeys = new Map<string, string>();
-  const toolKeys = new Map<string, string>();
   const toolCalls = new Map<string, InstrumentationCallRequestedEvent>();
   let operation: InstrumentationOperationRef | undefined;
   let stepNumber: number | undefined;
@@ -61,7 +60,6 @@ export function createAiSdkHookBridge(
     );
     modelKeys.clear();
     modelCallStarts.clear();
-    toolKeys.clear();
     toolCalls.clear();
     await Promise.all(pending);
   }
@@ -163,7 +161,6 @@ export function createAiSdkHookBridge(
     onToolExecutionStart(e) {
       const id = e.toolCall.toolCallId;
       const key = toolCallIdempotencyKey(scope, id, stepNumber ?? 0);
-      toolKeys.set(id, key);
       toolCalls.set(
         id,
         Object.freeze({
@@ -184,9 +181,7 @@ export function createAiSdkHookBridge(
       return req === undefined ? execute() : runInContext({ ...req, type: "tool.call" }, execute);
     },
     onToolExecutionEnd(e) {
-      const id = e.toolCall.toolCallId;
-      toolKeys.delete(id);
-      toolCalls.delete(id);
+      toolCalls.delete(e.toolCall.toolCallId);
     },
     onAbort: (e) => failOpen(e.reason),
     onError: (e) => failOpen((e as { readonly error: unknown }).error),

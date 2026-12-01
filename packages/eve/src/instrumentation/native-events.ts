@@ -243,6 +243,12 @@ const askedByChildSession = (view: SessionView, row: InteractionRow): boolean =>
   (("callId" in row.subject && view.calls[row.subject.callId]?.capability.kind === "agent") ||
     row.origin.sessionId in view.children);
 
+const failureOf = (
+  outcome: string,
+  error: { readonly message: string } | undefined,
+  fallback: string,
+) => (outcome === "failed" ? new Error(error?.message ?? fallback) : undefined);
+
 function derivedEventOf(
   event: SessionEvent,
   line: Line,
@@ -269,10 +275,7 @@ function derivedEventOf(
     case "session.ended": {
       const { cause, outcome } = event.data;
       return {
-        error:
-          outcome === "failed"
-            ? new Error(event.data.error?.message ?? "The session failed.")
-            : undefined,
+        error: failureOf(outcome, event.data.error, "The session failed."),
         idempotencyKey: sessionKey,
         outcome,
         sessionId,
@@ -300,10 +303,7 @@ function derivedEventOf(
     case "turn.settled": {
       const { outcome, turnId } = event.data;
       return {
-        error:
-          outcome === "failed"
-            ? new Error(event.data.error?.message ?? "The turn failed.")
-            : undefined,
+        error: failureOf(outcome, event.data.error, "The turn failed."),
         idempotencyKey: turnIdempotencyKey(sessionId, turnId),
         outcome,
         sessionId,

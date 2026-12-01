@@ -1,4 +1,5 @@
 import type {
+  ApprovalOptions,
   Attributes,
   CaptureDecision,
   ModelOptions,
@@ -44,13 +45,11 @@ export interface WrappedOperation<I, H extends Operation> {
 export type MemoryOpInput = Extract<ScopeData, { type: "memory" }>["options"];
 
 /** Identifies one attempt of a turn's step by step index and attempt number, with optional runtime context, channel, and links. */
-export interface AttemptInput {
+export type AttemptInput = Pick<StepOptions, "runtimeContext" | "channel"> & {
   readonly stepIndex: number;
   readonly attempt: number;
-  readonly runtimeContext?: StepOptions["runtimeContext"];
-  readonly channel?: StepOptions["channel"];
   readonly links?: readonly TraceLink[];
-}
+};
 
 /** A traced agent turn. Start attempts, memory calls, and turn-level approvals under it. */
 export interface TurnOperation extends Operation {
@@ -71,12 +70,7 @@ export interface TurnOperation extends Operation {
 }
 
 /** What a person is asked. `kind` defaults to `tool-approval`. */
-export interface ApprovalInput {
-  readonly requestId: string;
-  readonly request?: unknown;
-  readonly kind?: string;
-  readonly connectionName?: string;
-}
+export type ApprovalInput = Omit<ApprovalOptions, "callId" | "toolName">;
 
 /**
  * One tool call. In a durable turn, calling `tool` again with the same `callId`
@@ -149,10 +143,7 @@ export function wrappedOperation<I, H extends Operation>(
   fallback: Completion = { outcome: "completed" },
   onError?: TraceErrorHandler,
 ): WrappedOperation<I, H> {
-  async function invoke<T>(
-    input: I,
-    execute?: (operation: H) => T | PromiseLike<T>,
-  ): Promise<H | T> {
+  return async <T>(input: I, execute?: (operation: H) => T | PromiseLike<T>): Promise<H | T> => {
     if (execute === undefined) return start(input);
     const handle = await start(input);
     let completion = fallback;
@@ -179,6 +170,5 @@ export function wrappedOperation<I, H extends Operation>(
         reportTracingError(onError, error, "complete");
       }
     }
-  }
-  return invoke as WrappedOperation<I, H>;
+  };
 }

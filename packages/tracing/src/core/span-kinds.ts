@@ -14,7 +14,7 @@ import type {
   ScopeTerminal,
   Usage,
 } from "./types.js";
-import type { TraceOperation } from "./writer.js";
+import type { TraceOperation } from "./scopes.js";
 
 /** Span attribute names that usage cost and token counts are recorded under. */
 export const USAGE_FIELDS = {
@@ -53,6 +53,18 @@ const namingAttributes = (name: string, operation = name): Attributes => ({
 const frameworkAttributes = (framework?: FrameworkIdentity): Attributes => ({
   "agent.framework.name": framework?.name || undefined,
   "agent.framework.version": framework?.version || undefined,
+});
+
+const agentAttributes = (identity: ScopeIdentity): Attributes => ({
+  "agent.name": identity.agentName,
+  "gen_ai.agent.name": identity.agentName,
+});
+
+const channelAttributes = (
+  channel: { readonly kind?: string; readonly origin?: string } | undefined,
+): Attributes => ({
+  "agent.channel.kind": channel?.kind,
+  "agent.session.origin": channel?.origin,
 });
 
 export const usageAttributes = (usage: Usage, genAi = false): Attributes =>
@@ -161,10 +173,8 @@ const kinds: { [K in ScopeData["type"]]: Kind<K> } = {
           ...ctx.attributes,
           ...frameworkAttributes(ctx.identity.framework),
           ...namingAttributes(name, "invoke_agent"),
-          "agent.channel.kind": options.channel?.kind,
-          "agent.session.origin": options.channel?.origin,
-          "agent.name": ctx.identity.agentName,
-          "gen_ai.agent.name": ctx.identity.agentName,
+          ...channelAttributes(options.channel),
+          ...agentAttributes(ctx.identity),
           "gen_ai.operation.name": "invoke_agent",
           "agent.turn.id": ctx.identity.turnId,
           "agent.turn.sequence": options.sequence,
@@ -201,8 +211,7 @@ const kinds: { [K in ScopeData["type"]]: Kind<K> } = {
           ...namingAttributes("agent.step", "workflow"),
           "gen_ai.operation.name": "workflow",
           "agent.name": ctx.identity.agentName,
-          "agent.channel.kind": known ? options.channel?.kind : undefined,
-          "agent.session.origin": known ? options.channel?.origin : undefined,
+          ...channelAttributes(known ? options.channel : undefined),
           ...runtimeContextAttributes(options.runtimeContext),
         },
       };
@@ -312,8 +321,7 @@ const kinds: { [K in ScopeData["type"]]: Kind<K> } = {
             ? { "agent.turn.id": ctx.attempt.turnId }
             : attemptAttrs(ctx)),
           ...namingAttributes("agent.approval", "workflow"),
-          "agent.name": ctx.identity.agentName,
-          "gen_ai.agent.name": ctx.identity.agentName,
+          ...agentAttributes(ctx.identity),
           "gen_ai.operation.name": "workflow",
           "gen_ai.tool.call.id": options.callId,
           "agent.action.name": options.toolName,

@@ -7,7 +7,7 @@ import type { TurnPosition } from "#harness/session-machine/view.js";
 import {
   buildTelemetryRuntimeContext,
   type BuildTelemetryRuntimeContextInput,
-} from "#instrumentation/runtime-context.js";
+} from "#instrumentation/runtime.js";
 import type { RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { InstrumentationModelStartedInput } from "#public/instrumentation/index.js";

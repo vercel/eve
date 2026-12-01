@@ -6,7 +6,7 @@ import {
   renderSpanDetailTree,
   spanMetricChips,
 } from "#cli/commands/trace-detail.js";
-import { summarizeLocalTrace } from "#tracing/local/trace-summary.js";
+import { summarizeLocalTrace } from "#tracing/local/trace-report.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
 import { createCliTheme, renderCliSection, sanitizeForTerminal } from "#cli/ui/output.js";
 import type { LocalTrace, LocalTraceSpan } from "#tracing/local/trace-reader.js";

@@ -1,4 +1,4 @@
-import type { Dirent } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import { readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -26,9 +26,16 @@ interface PruneLocalTraceStoreInput {
   readonly retainCount?: RetentionBound;
 }
 
-const isDisabled = (v: string | undefined): boolean => {
-  const n = v?.trim().toLowerCase();
-  return n === "off" || n === "false" || n === "0";
+interface StoredTrace {
+  readonly byteSize: number;
+  readonly modifiedAtMs: number;
+  readonly path: string;
+  readonly traceId: string;
+}
+
+const isDisabled = (value: string | undefined): boolean => {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "off" || normalized === "false" || normalized === "0";
 };
 
 function readBound(
@@ -38,14 +45,12 @@ function readBound(
 ): RetentionBound {
   const raw = env[name];
   if (raw === undefined) return fallback;
-  const n = raw.trim().toLowerCase();
-  if (n === "off" || n === "false") return false;
-  const parsed = Number(n);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    log.warn("ignoring invalid local trace retention value", { fallback, name, value: raw });
-    return fallback;
-  }
-  return parsed;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "off" || normalized === "false") return false;
+  const parsed = Number(normalized);
+  if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  log.warn("ignoring invalid local trace retention value", { fallback, name, value: raw });
+  return fallback;
 }
 
 export function resolveLocalTraceRetentionSettings(
@@ -62,27 +67,54 @@ export function resolveLocalTraceRetentionSettings(
 async function readDir(path: string): Promise<Dirent<string>[] | undefined> {
   try {
     return await readdir(path, { withFileTypes: true });
-  } catch (e) {
-    if (e instanceof Error && "code" in e && (e.code === "ENOENT" || e.code === "ENOTDIR"))
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    )
       return undefined;
-    throw e;
+    throw error;
   }
 }
 
+const pathStats = (path: string): Promise<Stats | undefined> =>
+  stat(path).then(
+    (stats) => stats,
+    () => undefined,
+  );
+
 async function dirSize(path: string): Promise<number> {
-  const entries = await readDir(path);
-  if (entries === undefined) return 0;
   let total = 0;
-  for (const e of entries) {
-    const child = join(path, e.name);
-    if (e.isDirectory()) total += await dirSize(child);
-    else
-      total += await stat(child).then(
-        (s) => s.size,
-        () => 0,
-      );
+  for (const entry of (await readDir(path)) ?? []) {
+    const child = join(path, entry.name);
+    total += entry.isDirectory() ? await dirSize(child) : ((await pathStats(child))?.size ?? 0);
   }
   return total;
+}
+
+async function reapAbandonedWrites(segments: string, now: number): Promise<void> {
+  for (const entry of (await readDir(segments)) ?? []) {
+    if (!entry.isFile() || !entry.name.includes(".tmp-")) continue;
+    const path = join(segments, entry.name);
+    const lastWrite = (await pathStats(path))?.mtimeMs;
+    if (lastWrite !== undefined && now - lastWrite > QUIESCENCE_MS)
+      await rm(path, { force: true }).catch(() => undefined);
+  }
+}
+
+async function readStoredTrace(
+  appRoot: string,
+  schemaDirectory: string,
+  traceId: string,
+  now: number,
+): Promise<StoredTrace | undefined> {
+  const path = join(schemaDirectory, traceId);
+  const segments = resolveLocalTraceSegmentsDirectory(appRoot, traceId);
+  await reapAbandonedWrites(segments, now);
+  const modifiedAtMs = (await pathStats(segments))?.mtimeMs ?? (await pathStats(path))?.mtimeMs;
+  if (modifiedAtMs === undefined) return undefined;
+  return { byteSize: await dirSize(path), modifiedAtMs, path, traceId };
 }
 
 export async function pruneLocalTraceStore(input: PruneLocalTraceStoreInput) {
@@ -94,59 +126,35 @@ export async function pruneLocalTraceStore(input: PruneLocalTraceStoreInput) {
   const retainCount =
     input.retainCount === false ? 0 : Math.max(0, Math.trunc(input.retainCount ?? RETAIN_COUNT));
 
-  const schemaDir = resolveLocalTraceSchemaDirectory(input.appRoot);
-  const entries = (await readDir(schemaDir)) ?? [];
+  const schemaDirectory = resolveLocalTraceSchemaDirectory(input.appRoot);
   const stored = (
     await Promise.all(
-      entries
-        .filter((e) => e.isDirectory())
-        .map(async (e) => {
-          const path = join(schemaDir, e.name);
-          const segments = resolveLocalTraceSegmentsDirectory(input.appRoot, e.name);
-          for (const f of (await readDir(segments)) ?? []) {
-            if (!f.isFile() || !f.name.includes(".tmp-")) continue;
-            const fp = join(segments, f.name);
-            const mtime = await stat(fp).then(
-              (s) => s.mtimeMs,
-              () => undefined,
-            );
-            if (mtime !== undefined && now - mtime > QUIESCENCE_MS)
-              await rm(fp, { force: true }).catch(() => {});
-          }
-          const modifiedAtMs =
-            (await stat(segments).then(
-              (s) => s.mtimeMs,
-              () => undefined,
-            )) ??
-            (await stat(path).then(
-              (s) => s.mtimeMs,
-              () => undefined,
-            ));
-          return modifiedAtMs === undefined
-            ? undefined
-            : { byteSize: await dirSize(path), modifiedAtMs, path, traceId: e.name };
-        }),
+      ((await readDir(schemaDirectory)) ?? [])
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => readStoredTrace(input.appRoot, schemaDirectory, entry.name, now)),
     )
-  ).filter((t) => t !== undefined);
+  ).filter((trace): trace is StoredTrace => trace !== undefined);
 
-  const newestFirst = [...stored].sort((a, b) => b.modifiedAtMs - a.modifiedAtMs);
-  const floor = new Set(newestFirst.slice(0, retainCount));
+  const newestFirst = [...stored].sort((left, right) => right.modifiedAtMs - left.modifiedAtMs);
+  const retained = new Set(newestFirst.slice(0, retainCount));
+  const overAge = (idleMs: number): boolean => maxAgeMs !== false && idleMs > maxAgeMs;
+  const overBytes = (totalBytes: number): boolean =>
+    maxTotalBytes !== false && totalBytes > maxTotalBytes;
   const reasons = new Set<LocalTracePruneReason>();
-  let totalBytes = stored.reduce((s, t) => s + t.byteSize, 0);
+  let totalBytes = stored.reduce((sum, trace) => sum + trace.byteSize, 0);
   let reclaimedBytes = 0;
   let removedTraces = 0;
   let retainedTraces = 0;
 
   for (const trace of newestFirst.toReversed()) {
-    const idle = now - trace.modifiedAtMs;
-    const reason: LocalTracePruneReason | undefined =
-      input.activeTraceIds.has(trace.traceId) || floor.has(trace) || idle <= QUIESCENCE_MS
-        ? undefined
-        : maxAgeMs !== false && idle > maxAgeMs
-          ? "maxAgeMs"
-          : maxTotalBytes !== false && totalBytes > maxTotalBytes
-            ? "maxTotalBytes"
-            : undefined;
+    const idleMs = now - trace.modifiedAtMs;
+    const protectedTrace =
+      input.activeTraceIds.has(trace.traceId) || retained.has(trace) || idleMs <= QUIESCENCE_MS;
+    const bounds = [
+      ["maxAgeMs", overAge(idleMs)],
+      ["maxTotalBytes", overBytes(totalBytes)],
+    ] as const;
+    const reason = protectedTrace ? undefined : bounds.find(([, exceeded]) => exceeded)?.[0];
     if (reason === undefined) {
       retainedTraces += 1;
       continue;
@@ -171,17 +179,19 @@ function startPruning(): void {
   pruneRequest.running = (async () => {
     while (pruneRequest.requested) {
       pruneRequest.requested = false;
-      const r = await pruneLocalTraceStore(pruneRequest.input);
-      if (r.removedTraces > 0)
+      const result = await pruneLocalTraceStore(pruneRequest.input);
+      if (result.removedTraces > 0)
         log.info("pruned local traces", {
-          reasons: r.reasons.join(","),
-          reclaimedBytes: r.reclaimedBytes,
-          removedTraces: r.removedTraces,
-          retainedTraces: r.retainedTraces,
+          reasons: result.reasons.join(","),
+          reclaimedBytes: result.reclaimedBytes,
+          removedTraces: result.removedTraces,
+          retainedTraces: result.retainedTraces,
         });
     }
   })()
-    .catch((e: unknown) => log.warn("local trace retention failed", { error: formatError(e) }))
+    .catch((error: unknown) =>
+      log.warn("local trace retention failed", { error: formatError(error) }),
+    )
     .finally(() => {
       pruneRequest.running = undefined;
       if (pruneRequest.requested) startPruning();

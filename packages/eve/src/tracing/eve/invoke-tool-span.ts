@@ -32,7 +32,7 @@ import {
 } from "#tracing/eve/conversation-context.js";
 import { MCP_SERIALIZER } from "#tracing/eve/mcp.js";
 import { eveOutputMapping } from "#tracing/eve/profile.js";
-import { DIRECT_TOOL_CALL_ATTRIBUTE, DIRECT_TOOL_CALL_VALUE } from "#tracing/local/inspection.js";
+import { DIRECT_TOOL_CALL_ATTRIBUTE, DIRECT_TOOL_CALL_VALUE } from "#tracing/local/trace-reader.js";
 
 const log = createLogger("invoke-tool");
 

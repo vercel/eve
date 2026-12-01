@@ -183,32 +183,49 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
       ? `turn:${randomUUID()}`
       : ["turn", identity.runId, identity.turnId].map(encodeURIComponent).join(":");
 
+  async function save(key: string, turn: LiveTurn, store: TraceCheckpointer): Promise<void> {
+    try {
+      if (turn.root.settled) {
+        live.delete(key);
+        await store.delete(key);
+      } else {
+        const revision = randomUUID();
+        await store.set(key, traceSnapshot({ ...turn.root.record(), revision }));
+        turn.revision = revision;
+        if (turn.revisions.size < REVISIONS_PER_TURN) turn.revisions.add(revision);
+      }
+    } catch (error) {
+      report(error, { phase: "checkpoint", operation: "activation" });
+    } finally {
+      turn.writes--;
+    }
+  }
+
   function persistence(key: string, entry: () => LiveTurn | undefined) {
     let queue = Promise.resolve();
     return () => {
       const turn = entry();
       if (checkpointer === undefined || turn === undefined || turn.retired) return queue;
       turn.writes++;
-      queue = queue.then(async () => {
-        try {
-          if (turn.root.settled) {
-            live.delete(key);
-            await checkpointer.delete(key);
-          } else {
-            const revision = randomUUID();
-            await checkpointer.set(key, traceSnapshot({ ...turn.root.record(), revision }));
-            turn.revision = revision;
-            if (turn.revisions.size < REVISIONS_PER_TURN) turn.revisions.add(revision);
-          }
-        } catch (error) {
-          report(error, { phase: "checkpoint", operation: "activation" });
-        } finally {
-          turn.writes--;
-        }
-      });
+      queue = queue.then(() => save(key, turn, checkpointer));
       return queue;
     };
   }
+
+  async function readCheckpoint(key: string): Promise<unknown> {
+    if (checkpointer === undefined) return undefined;
+    try {
+      return await checkpointer.get(key);
+    } catch (error) {
+      report(error, { phase: "restore", operation: "activation" });
+      return undefined;
+    }
+  }
+
+  const knownRevision = (turn: LiveTurn, revision: string | undefined): boolean =>
+    turn.writes > 0 ||
+    revision === turn.revision ||
+    (revision !== undefined && turn.revisions.has(revision));
 
   async function hydrate(
     key: string,
@@ -219,21 +236,9 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
   ): Promise<LiveTurn | undefined> {
     const ceiling = currentAgentHandoff()?.capture;
     capture = capture === undefined ? ceiling : intersectCapture(capture, ceiling);
-    let saved: unknown;
-    if (checkpointer !== undefined) {
-      try {
-        saved = await checkpointer.get(key);
-      } catch (error) {
-        report(error, { phase: "restore", operation: "activation" });
-      }
-    }
+    const saved = await readCheckpoint(key);
     const savedRevision = (saved as ScopeRecord | undefined)?.revision;
-    if (
-      cached !== undefined &&
-      (cached.writes > 0 ||
-        savedRevision === cached.revision ||
-        (savedRevision !== undefined && cached.revisions.has(savedRevision)))
-    ) {
+    if (cached !== undefined && knownRevision(cached, savedRevision)) {
       if (context !== undefined) cached.root.useContext(context);
       if (capture !== undefined) cached.root.narrow(capture);
       return cached;
@@ -261,8 +266,7 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
     load: (cached: LiveTurn | undefined) => Promise<LiveTurn | undefined>,
   ): Promise<LiveTurn | undefined> {
     const previous = live.get(key);
-    const loading = (async () =>
-      load(previous === undefined ? undefined : await previous.catch(() => undefined)))();
+    const loading = (async () => load(await previous?.catch(() => undefined)))();
     live.set(key, loading);
     void loading.then(
       (turn) => {
@@ -315,14 +319,20 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
     };
   }
 
+  function loadTurn(
+    key: string,
+    context: ExecutionContext | undefined,
+    open: ((onChange: () => Promise<void>) => Promise<ScopeControl>) | undefined,
+    capture?: CaptureDecision,
+  ): Promise<LiveTurn | undefined> {
+    return checkpointer === undefined
+      ? hydrate(key, undefined, open, context)
+      : cache(key, (cached) => hydrate(key, cached, open, context, capture));
+  }
+
   async function turnOperation(data: TurnInput): Promise<TurnOperation> {
     const key = turnKey(data.identity);
-    const turn =
-      checkpointer === undefined
-        ? await hydrate(key, undefined, startTurn(data, key), data.context)
-        : await cache(key, (cached) =>
-            hydrate(key, cached, startTurn(data, key), data.context, data.capture),
-          );
+    const turn = await loadTurn(key, data.context, startTurn(data, key), data.capture);
     return turn!.root.handle as TurnOperation;
   }
 
@@ -393,9 +403,7 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
     decision: wrappedOperation(decision, undefined, input.onError),
     async resume(data) {
       if (checkpointer === undefined) return undefined;
-      const turn = await cache(turnKey(data.identity), (cached) =>
-        hydrate(turnKey(data.identity), cached, undefined, data.context),
-      );
+      const turn = await loadTurn(turnKey(data.identity), data.context, undefined);
       return turn === undefined ? undefined : (turn.root.handle as TurnOperation);
     },
     memory: {

@@ -103,11 +103,10 @@ export function activeOperation(
 ): ActiveOperation {
   const { mcp } = operation;
   return {
-    type: operation.type,
-    reference: operation.reference,
+    ...operation,
     capture,
-    memory: operation.memory,
     mcp: mcp && {
+      ...mcp,
       update: (input) => mcp.update(input),
       error: (error, type) =>
         mcp.error(

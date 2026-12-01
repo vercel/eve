@@ -245,9 +245,6 @@ export function genAiOutputMessagesAttribute(
   );
 }
 
-export const genAiMemoryRecordsAttribute = (records: readonly unknown[]): string | undefined =>
-  semanticJson(records);
-
 export function toolResultsContentAttribute(
   results: readonly Record<string, unknown>[],
 ): string | undefined {

@@ -49,19 +49,16 @@ export interface CaptureDecision {
 }
 
 /** Where a tracing failure happened: the phase, and the operation type and span when known. */
-export interface TraceErrorContext {
+export type TraceErrorContext = {
   readonly phase: "start" | "serialize" | "complete" | "context" | "restore" | "checkpoint";
   readonly operation?: SpanType;
   readonly reference?: TraceReference;
-}
+};
 /** Receives tracing failures with their context. Tracing errors are reported here instead of being thrown into the traced work. */
 export type TraceErrorHandler = (error: unknown, context: TraceErrorContext) => void;
 
 /** A link from a span to another span, with the relationship it records. */
-export interface TraceLink {
-  readonly context: TraceReference;
-  readonly relationship: string;
-}
+export type TraceLink = { readonly context: TraceReference; readonly relationship: string };
 
 /** A span ready for an {@link AgentTelemetry} backend to start: its name, kind, attributes, parent, links, and start time. */
 export interface PreparedSpan {
@@ -129,10 +126,7 @@ export interface ActiveOperation {
 }
 
 /** The operation an {@link OutputMapping} is mapping attributes for. */
-export interface MappingContext {
-  readonly type: SpanType;
-  readonly operationId: string;
-}
+export type MappingContext = { readonly type: SpanType; readonly operationId: string };
 
 /** Rewrites span attributes and link attributes before they are written, for example to add backend-specific attributes. */
 export interface OutputMapping {
@@ -140,16 +134,12 @@ export interface OutputMapping {
   link(span: MappingContext, link: TraceLink): Attributes;
 }
 
-export interface RunIdentity {
+export type RunIdentity = {
   readonly conversationId: string;
   readonly runId: string;
   readonly turnId: string;
-}
-
-export interface FrameworkIdentity {
-  readonly name: string;
-  readonly version?: string;
-}
+};
+export type FrameworkIdentity = { readonly name: string; readonly version?: string };
 
 /** Cost and token usage of a model call or operation. */
 export interface Usage {
@@ -165,10 +155,7 @@ export interface Usage {
 /** `subagent-call` and `remote-agent-call` delegate to another agent. */
 export type ToolKind = string;
 /** Capped GenAI input messages and how many of the oldest were dropped to fit. */
-export interface InputMessagesContent {
-  readonly json: string;
-  readonly omitted: number;
-}
+export type InputMessagesContent = { readonly json: string; readonly omitted: number };
 /** Serializes captured payloads such as messages, instructions, tool definitions, and tool results into span attribute strings, returning `undefined` to omit one. */
 export interface ContentSerializer {
   json(value: unknown): string | undefined;
@@ -179,18 +166,18 @@ export interface ContentSerializer {
   outputMessages(value: readonly ContentPart[], finishReason: string): string | undefined;
   toolResults(value: readonly Record<string, unknown>[]): string | undefined;
 }
-export interface ModelResult {
+export type ModelResult = {
   readonly usage: Usage;
   readonly responseId?: string;
   readonly responseModelId?: string;
   readonly finishReason: string;
   readonly content?: readonly ContentPart[];
-}
-export interface ScopeIdentity extends RunIdentity {
+};
+export type ScopeIdentity = RunIdentity & {
   readonly agentName?: string;
   readonly framework?: FrameworkIdentity;
-}
-export interface TurnMetadata {
+};
+export type TurnMetadata = {
   readonly attributes?: Attributes;
   readonly sequence: number;
   readonly subagent?: boolean;
@@ -198,14 +185,14 @@ export interface TurnMetadata {
   readonly parentCallId?: string;
   readonly parentRunId?: string;
   readonly channel?: { kind?: string; origin?: string };
-}
-export interface StepOptions {
+};
+export type StepOptions = {
   readonly index: number;
   readonly attempt?: number;
   readonly channel?: { kind?: string; origin?: string };
   readonly runtimeContext?: Readonly<Record<string, unknown>>;
-}
-export interface ModelOptions {
+};
+export type ModelOptions = {
   readonly provider: string;
   readonly modelId: string;
   readonly messages?: readonly unknown[];
@@ -213,24 +200,24 @@ export interface ModelOptions {
   /** Tools offered to the model, recorded as `gen_ai.tool.definitions`. */
   readonly tools?: unknown;
   readonly runtimeContext?: Readonly<Record<string, unknown>>;
-}
-export interface DecisionOptions {
+};
+export type DecisionOptions = {
   readonly provider?: string;
   readonly modelId: string;
   /** What the decision is for, such as `model-selection` or `tool-approval`. */
   readonly purpose?: string;
-}
-export interface ToolOptions {
+};
+export type ToolOptions = {
   readonly callId: string;
   readonly name: string;
   readonly kind?: ToolKind;
   readonly arguments?: unknown;
-}
+};
 /**
  * A wait on a person. Under a tool call it names that call; under a turn it has no call, such
  * as a budget prompt or a sign-in the turn needs before it can run.
  */
-export interface ApprovalOptions {
+export type ApprovalOptions = {
   readonly requestId: string;
   readonly request?: unknown;
   /** What the person is asked, recorded as `agent.approval.kind`. Defaults to `tool-approval`. */
@@ -239,7 +226,7 @@ export interface ApprovalOptions {
   readonly connectionName?: string;
   readonly callId?: string;
   readonly toolName?: string;
-}
+};
 export type ScopeData =
   | { readonly type: "activation"; readonly options: TurnMetadata }
   | { readonly type: "step"; readonly options: StepOptions }
@@ -256,7 +243,7 @@ export type ScopeData =
         storeId: string;
       };
     };
-export interface ScopeTerminal {
+export type ScopeTerminal = {
   readonly outcome?: string;
   /** Ends the operation without recording an outcome, when the host never learned one. */
   readonly outcomeUnknown?: boolean;
@@ -270,8 +257,8 @@ export interface ScopeTerminal {
   readonly recordCount?: number;
   readonly records?: readonly { id?: string; content: string }[];
   readonly endTimeMs?: number;
-}
-export interface ScopeRecord {
+};
+export type ScopeRecord = {
   readonly version?: 1;
   readonly finished?: boolean;
   readonly revision?: string;
@@ -290,7 +277,7 @@ export interface ScopeRecord {
   readonly childSequence?: number;
   readonly children?: readonly ScopeRecord[];
   readonly terminal?: ScopeTerminal;
-}
+};
 
 /** One part of model output: text, reasoning, or a tool call, result, or error. */
 export type ContentPart =

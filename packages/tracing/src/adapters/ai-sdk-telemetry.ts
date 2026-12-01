@@ -31,6 +31,29 @@ import { modelContent, modelUsage } from "./ai-sdk-payload.js";
 import { telemetryTracerProviders } from "./otel.js";
 
 type Event<K extends keyof Telemetry & `on${string}`> = Parameters<NonNullable<Telemetry[K]>>[0];
+type Handler = keyof Telemetry & (`on${string}` | `experimental_on${string}`);
+
+const PASS_THROUGH = [
+  "onObjectStepStart",
+  "onObjectStepEnd",
+  "onEmbedStart",
+  "onEmbedEnd",
+  "onRerankStart",
+  "onRerankEnd",
+  "experimental_onDecideEnd",
+  "experimental_onDecisionModelCallStart",
+  "experimental_onDecisionModelCallEnd",
+  "experimental_onStreamTranscriptionEnd",
+] as const satisfies readonly Handler[];
+type PassThrough = (typeof PASS_THROUGH)[number];
+
+const withoutContent = <T extends { recordInputs?: boolean; recordOutputs?: boolean }>(
+  event: T,
+) => ({
+  ...event,
+  recordInputs: false,
+  recordOutputs: false,
+});
 
 /** Options for `aiSdkTelemetry`. */
 export interface AiSdkTelemetryOptions {
@@ -194,16 +217,16 @@ export function aiSdkTelemetry(run: AgentRun, options: AiSdkTelemetryOptions = {
     const result =
       failure === undefined ? ABANDONED : { outcome: "abandoned", failed: true, error: failure };
     const model = await state.model;
-    if (state.modelFailure === undefined) await model?.complete(result);
-    else await model?.fail(state.modelFailure.error);
+    await (state.modelFailure === undefined
+      ? model?.complete(result)
+      : model?.fail(state.modelFailure.error));
     for (const tool of state.tools.values()) await (await tool).complete(result);
     state.model = undefined;
     state.modelFailure = undefined;
     state.tools.clear();
     const attempt = await state.attempt;
     state.attempt = undefined;
-    if (failure === undefined) await attempt?.complete();
-    else await attempt?.fail(failure);
+    await (failure === undefined ? attempt?.complete() : attempt?.fail(failure));
   }
 
   async function finish(
@@ -219,32 +242,21 @@ export function aiSdkTelemetry(run: AgentRun, options: AiSdkTelemetryOptions = {
   }
 
   const nt = native.telemetry;
+  const passThrough = Object.fromEntries(
+    PASS_THROUGH.map((name) => [name, nt[name]!.bind(nt)]),
+  ) as Required<Pick<Telemetry, PassThrough>>;
   return {
-    onObjectStepStart: nt.onObjectStepStart.bind(nt),
-    onObjectStepEnd: nt.onObjectStepEnd.bind(nt),
-    onEmbedStart: nt.onEmbedStart.bind(nt),
-    onEmbedEnd: nt.onEmbedEnd.bind(nt),
-    onRerankStart: nt.onRerankStart.bind(nt),
-    onRerankEnd: nt.onRerankEnd.bind(nt),
+    ...passThrough,
     experimental_onDecideStart(event) {
       if (emitsNativeSpans(event.callId)) nt.experimental_onDecideStart(event);
     },
-    experimental_onDecideEnd: nt.experimental_onDecideEnd.bind(nt),
-    experimental_onDecisionModelCallStart: nt.experimental_onDecisionModelCallStart.bind(nt),
-    experimental_onDecisionModelCallEnd: nt.experimental_onDecisionModelCallEnd.bind(nt),
     experimental_onStreamTranscriptionStart(event) {
       if (emitsNativeSpans(event.callId))
-        nt.experimental_onStreamTranscriptionStart({
-          ...event,
-          recordInputs: false,
-          recordOutputs: false,
-        });
+        nt.experimental_onStreamTranscriptionStart(withoutContent(event));
     },
-    experimental_onStreamTranscriptionEnd: nt.experimental_onStreamTranscriptionEnd.bind(nt),
     async onStart(event: Event<"onStart">) {
       if (!["ai.generateText", "ai.streamText", "ai.harness"].includes(event.operationId)) {
-        if (emitsNativeSpans(event.callId))
-          nt.onStart({ ...event, recordInputs: false, recordOutputs: false });
+        if (emitsNativeSpans(event.callId)) nt.onStart(withoutContent(event));
         return;
       }
       const inherited = activeGeneration();
@@ -291,9 +303,7 @@ export function aiSdkTelemetry(run: AgentRun, options: AiSdkTelemetryOptions = {
         }),
       };
       generations.set(event.callId, state);
-      native.instrument(await state.turn, () =>
-        nt.onStart({ ...event, recordInputs: false, recordOutputs: false }),
-      );
+      native.instrument(await state.turn, () => nt.onStart(withoutContent(event)));
     },
     async onStepStart(event: Event<"onStepStart">) {
       const state = generations.get(event.callId);

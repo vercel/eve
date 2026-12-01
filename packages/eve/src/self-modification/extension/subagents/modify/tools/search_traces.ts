@@ -5,14 +5,18 @@ import { defineTool } from "eve/tools";
 import { context, trace } from "#compiled/@opentelemetry/api/index.js";
 import { resolveConversationId } from "#shared/conversation-identity.js";
 import { pathExists } from "#shared/path-exists.js";
+import { listLocalTraceIds, readLocalTraceActivityMs } from "#tracing/local/trace-reader.js";
+import {
+  queryLocalTraceSummaries,
+  summarizeLocalTrace,
+  type LocalTraceSortBy,
+  type LocalTraceSummary,
+} from "#tracing/local/trace-report.js";
 import {
   localTraceConversationMarker,
   localTraceIndexedMarker,
-} from "#tracing/local/trace-discovery-index.js";
-import { queryLocalTraceSummaries, type LocalTraceSortBy } from "#tracing/local/trace-query.js";
-import { listLocalTraceIds, readLocalTraceActivityMs } from "#tracing/local/trace-reader.js";
-import { resolveLocalTraceSchemaDirectory } from "#tracing/local/trace-span-processor.js";
-import { summarizeLocalTrace, type LocalTraceSummary } from "#tracing/local/trace-summary.js";
+  resolveLocalTraceSchemaDirectory,
+} from "#tracing/local/trace-span-processor.js";
 
 import { defineLocalOnlyDynamic } from "../../../local-only.js";
 import {

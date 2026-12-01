@@ -103,15 +103,11 @@ export function readInstrumentationPrincipals(
   content: InstrumentationContentContext,
   decision: InstrumentationDecision = resolveTracePolicyDecision(true, content),
 ) {
+  const principal = (auth: SessionAuthContext | null | undefined) =>
+    applyPrincipalTraceDecision(summarizeInstrumentationPrincipal(auth, content), decision);
   return {
-    currentPrincipal: applyPrincipalTraceDecision(
-      summarizeInstrumentationPrincipal(ctx.get(AuthKey), content),
-      decision,
-    ),
-    initiatorPrincipal: applyPrincipalTraceDecision(
-      summarizeInstrumentationPrincipal(ctx.get(InitiatorAuthKey), content),
-      decision,
-    ),
+    currentPrincipal: principal(ctx.get(AuthKey)),
+    initiatorPrincipal: principal(ctx.get(InitiatorAuthKey)),
   };
 }
 

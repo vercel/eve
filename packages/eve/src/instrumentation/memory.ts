@@ -90,19 +90,18 @@ export function createMemoryInstrumentation(input: {
   return {
     async execute(operation, execute) {
       const { hooks, rootSessionId, traceSessionId } = input.resolveContext();
-      const event = { ...operation, rootSessionId, traceSessionId, sessionId: input.sessionId };
+      const event = {
+        ...operation,
+        rootSessionId,
+        sessionId: input.sessionId,
+        traceSessionId,
+      };
       await hooks.publish({ ...event, type: "memory.operation.started" });
       try {
-        const result = await input.runInContext(
-          {
-            ...event,
-            type: "memory.operation",
-          },
-          execute,
-        );
+        const result = await input.runInContext({ ...event, type: "memory.operation" }, execute);
         await hooks.publish({
-          outcome: "completed",
           ...event,
+          outcome: "completed",
           outputRecords: result.outputRecords,
           recordCount: result.recordCount,
           type: "memory.operation.settled",
@@ -110,9 +109,9 @@ export function createMemoryInstrumentation(input: {
         return result.value;
       } catch (error) {
         await hooks.publish({
-          outcome: "failed",
           ...event,
           error,
+          outcome: "failed",
           type: "memory.operation.settled",
         });
         throw error;

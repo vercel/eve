@@ -42,8 +42,7 @@ export function mcpLifecycle(input: {
           "gen_ai.tool.name": isTool ? u.toolName : undefined,
         });
       }
-      if (u.sessionId !== undefined) input.write({ "mcp.session.id": u.sessionId });
-      if (u.statusCode !== undefined) input.write({ "rpc.response.status_code": u.statusCode });
+      input.write({ "mcp.session.id": u.sessionId, "rpc.response.status_code": u.statusCode });
     },
     error: (error, type) =>
       input.error(
