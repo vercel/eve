@@ -327,6 +327,9 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
   if (signals.statusCode === 402) {
     return "recoverable";
   }
+  if (isGatewayPolicyRefusalType(signals.upstreamType ?? signals.gatewayType)) {
+    return "recoverable";
+  }
 
   if (isRetryableGatewayType(signals.upstreamType)) {
     return "retry";
@@ -567,6 +570,10 @@ function isTerminalGatewayType(type: string | undefined): boolean {
     type === "invalid_request_error" ||
     type === "model_not_found"
   );
+}
+
+function isGatewayPolicyRefusalType(type: string | undefined): boolean {
+  return type === "no_providers_available" || type === "access_policy_denied";
 }
 
 function isGatewayErrorSignal(signals: ModelCallErrorSignals): boolean {

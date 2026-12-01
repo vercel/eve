@@ -304,6 +304,26 @@ describe("classifyModelCallError", () => {
     expect(classifyModelCallError(err)).toBe("recoverable");
   });
 
+  it.each(["no_providers_available", "access_policy_denied"])(
+    "returns recoverable with AI Gateway's message for the policy refusal: %s",
+    (upstreamType) => {
+      const upstreamMessage =
+        "Your team (acme-test) has restricted access to this provider. Providers considered: mistral";
+      const err = gatewayModelCallError({
+        gatewayType: "internal_server_error",
+        statusCode: 403,
+        upstreamMessage,
+        upstreamType,
+      });
+
+      expect(classifyModelCallError(err)).toBe("recoverable");
+      expect(modelCallErrorInfo(err)).toEqual({
+        code: "MODEL_CALL_FAILED",
+        message: upstreamMessage,
+      });
+    },
+  );
+
   it("returns terminal for explicit Gateway invalid-request errors", () => {
     const err = gatewayModelCallError({
       gatewayName: "GatewayInvalidRequestError",
