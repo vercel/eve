@@ -154,7 +154,7 @@ test("extracts per-harness metrics, pass^k, overhead, effects, task matrix, and 
       ],
     ),
     [
-      ["eve", "a7b0fb2", 5, 2, 1, 1, 0.5, 1, "2026-09-29T00:00:00.000Z"],
+      ["eve", "1.5.0", 5, 2, 1, 1, 0.5, 1, "2026-09-29T00:00:00.000Z"],
       ["opencode", "1.18.30", 4, 2, 1, 0, 0, 1, "2026-09-30T00:00:00.000Z"],
     ],
   );

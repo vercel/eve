@@ -21,7 +21,7 @@ export interface EveEffectSummary {
 /** Written by `.github/scripts/eve-docs-snapshot.mjs` from eve-bench reports of `main`. */
 export interface EveHarnessScore {
   harness: string;
-  /** Package version for released harnesses; short source commit for eve. */
+  /** Package version for each harness; falls back to short source commit when absent. */
   version: string | null;
   resolved: number;
   attempts: number;

@@ -22,7 +22,7 @@
           "harnesses": [
             {
               "harness": "eve",
-              "version": "87718dc",
+              "version": "1.6.1",
               "resolved": 34,
               "attempts": 36,
               "resolveRate": {
@@ -172,8 +172,8 @@
               "passAllTasks": 7,
               "passAllRate": 0.5833333333333334,
               "pooledRuns": 1,
-              "costUsd": null,
-              "costPerResolvedUsd": null,
+              "costUsd": 31.450104000000003,
+              "costPerResolvedUsd": 1.164818666666667,
               "inputTokens": 100201586,
               "outputTokens": 1542582,
               "cachedShare": 0.9684629143494795,
@@ -209,8 +209,8 @@
                   "verdict": "inconclusive"
                 },
                 "costUsd": {
-                  "better": 0,
-                  "worse": 0,
+                  "better": 3,
+                  "worse": 9,
                   "verdict": "inconclusive"
                 },
                 "inputTokens": {
@@ -243,8 +243,8 @@
               "passAllTasks": 7,
               "passAllRate": 0.5833333333333334,
               "pooledRuns": 1,
-              "costUsd": null,
-              "costPerResolvedUsd": null,
+              "costUsd": 23.833067099999994,
+              "costPerResolvedUsd": 0.7944355699999998,
               "inputTokens": 78926148,
               "outputTokens": 810717,
               "cachedShare": 0.9586354195316867,
@@ -288,9 +288,9 @@
                   "verdict": "inconclusive"
                 },
                 "costUsd": {
-                  "better": 0,
-                  "worse": 0,
-                  "verdict": "inconclusive"
+                  "better": 10,
+                  "worse": 2,
+                  "verdict": "better"
                 },
                 "inputTokens": {
                   "better": 5,
@@ -727,7 +727,7 @@
           "harnesses": [
             {
               "harness": "eve",
-              "version": "87718dc",
+              "version": "1.6.1",
               "resolved": 27,
               "attempts": 36,
               "resolveRate": {
@@ -865,8 +865,8 @@
               "passAllTasks": 5,
               "passAllRate": 0.4166666666666667,
               "pooledRuns": 1,
-              "costUsd": null,
-              "costPerResolvedUsd": null,
+              "costUsd": 16.156217500000004,
+              "costPerResolvedUsd": 0.6731757291666668,
               "inputTokens": 25656417,
               "outputTokens": 904082,
               "cachedShare": 0.9260996966178091,
@@ -894,8 +894,8 @@
                   "verdict": "inconclusive"
                 },
                 "costUsd": {
-                  "better": 0,
-                  "worse": 0,
+                  "better": 5,
+                  "worse": 7,
                   "verdict": "inconclusive"
                 },
                 "inputTokens": {
@@ -928,8 +928,8 @@
               "passAllTasks": 8,
               "passAllRate": 0.6666666666666666,
               "pooledRuns": 1,
-              "costUsd": null,
-              "costPerResolvedUsd": null,
+              "costUsd": 23.542735699999998,
+              "costPerResolvedUsd": 0.8408119892857142,
               "inputTokens": 48055211,
               "outputTokens": 1245005,
               "cachedShare": 0.9454788784508719,
@@ -973,9 +973,9 @@
                   "verdict": "inconclusive"
                 },
                 "costUsd": {
-                  "better": 0,
-                  "worse": 0,
-                  "verdict": "inconclusive"
+                  "better": 1,
+                  "worse": 11,
+                  "verdict": "worse"
                 },
                 "inputTokens": {
                   "better": 0,
