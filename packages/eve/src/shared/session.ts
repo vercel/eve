@@ -1,5 +1,10 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { ReconnectOptions } from "#client/types.js";
+import type { TurnMode } from "#channel/types.js";
+import type { Delivery } from "#shared/delivery.js";
+import type { Answer } from "#shared/input.js";
+import type { JsonObject } from "#shared/json.js";
+import type { MessageContent } from "#shared/message-content.js";
 
 /** Options common to session readers on the client and server. */
 export interface SessionStreamOptions {
@@ -21,4 +26,28 @@ export interface SessionStreamOptions {
 export interface SessionReader {
   readonly id: string;
   stream(options?: SessionStreamOptions): AsyncIterable<SessionStreamEvent>;
+}
+
+export interface SessionSendTurnOptions {
+  readonly turnPolicy?: TurnMode;
+  readonly outputSchema?: JsonObject;
+}
+
+export interface SessionRespondTurnOptions {
+  readonly outputSchema?: JsonObject;
+}
+
+export interface ChildSessionReader extends SessionReader {
+  agent?(target: { readonly data: { readonly sessionId: string } } | string): ChildSessionReader;
+}
+
+export interface SessionHandle extends SessionReader {
+  send(message: MessageContent, options?: SessionSendTurnOptions): Promise<Delivery>;
+  respond(answers: readonly Answer[], options?: SessionRespondTurnOptions): Promise<Delivery>;
+  cancel(): Promise<Delivery>;
+  clear(): Promise<Delivery>;
+  compact(): Promise<Delivery>;
+  end(): Promise<Delivery>;
+  close?(): Promise<void>;
+  agent?(target: { readonly data: { readonly sessionId: string } } | string): ChildSessionReader;
 }
