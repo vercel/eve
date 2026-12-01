@@ -7,7 +7,13 @@ type TokenSource =
   | { kind: "eve-node-engine" }
   | { kind: "catalog"; packageName: string };
 
-const NODE_ENGINE_TOKEN = "__NODE_ENGINE__";
+function versionToken(name: string): string {
+  return `__${name}_VERSION__`;
+}
+
+function bareToken(name: string): string {
+  return `__${name}__`;
+}
 
 export const DEFAULT_CONNECT_PACKAGE_VERSION = "2.7.0";
 export const DEFAULT_AI_PACKAGE_VERSION = "__AI_SDK_VERSION__";
@@ -21,7 +27,7 @@ export interface EvePackageContract {
 
 export const DEFAULT_EVE_PACKAGE_CONTRACT: EvePackageContract = {
   version: "__EVE_PACKAGE_DEPENDENCY_VERSION__",
-  nodeEngine: NODE_ENGINE_TOKEN,
+  nodeEngine: "__NODE_ENGINE__",
 };
 
 export function resolveEvePackageContract(
@@ -48,18 +54,18 @@ export function formatEveDependencySpecifier(versionOrSpecifier: string): string
 }
 
 const TOKEN_SOURCES: Readonly<Record<string, TokenSource>> = {
-  ["__EVE_PACKAGE_VERSION__"]: { kind: "eve-version" },
-  ["__EVE_PACKAGE_DEPENDENCY_VERSION__"]: { kind: "eve-version" },
-  [NODE_ENGINE_TOKEN]: { kind: "eve-node-engine" },
-  ["__AI_SDK_VERSION__"]: { kind: "catalog", packageName: "ai" },
-  ["__NEXT_VERSION__"]: { kind: "catalog", packageName: "next" },
-  ["__REACT_VERSION__"]: { kind: "catalog", packageName: "react" },
-  ["__REACT_DOM_VERSION__"]: { kind: "catalog", packageName: "react-dom" },
-  ["__STREAMDOWN_VERSION__"]: { kind: "catalog", packageName: "streamdown" },
-  ["__ZOD_VERSION__"]: { kind: "catalog", packageName: "zod" },
-  ["__TYPESCRIPT_VERSION__"]: { kind: "catalog", packageName: "typescript" },
-  ["__TYPES_REACT_VERSION__"]: { kind: "catalog", packageName: "@types/react" },
-  ["__TYPES_REACT_DOM_VERSION__"]: { kind: "catalog", packageName: "@types/react-dom" },
+  [versionToken("EVE_PACKAGE")]: { kind: "eve-version" },
+  [versionToken("EVE_PACKAGE_DEPENDENCY")]: { kind: "eve-version" },
+  [bareToken("NODE_ENGINE")]: { kind: "eve-node-engine" },
+  [versionToken("AI_SDK")]: { kind: "catalog", packageName: "ai" },
+  [versionToken("NEXT")]: { kind: "catalog", packageName: "next" },
+  [versionToken("REACT")]: { kind: "catalog", packageName: "react" },
+  [versionToken("REACT_DOM")]: { kind: "catalog", packageName: "react-dom" },
+  [versionToken("STREAMDOWN")]: { kind: "catalog", packageName: "streamdown" },
+  [versionToken("ZOD")]: { kind: "catalog", packageName: "zod" },
+  [versionToken("TYPESCRIPT")]: { kind: "catalog", packageName: "typescript" },
+  [versionToken("TYPES_REACT")]: { kind: "catalog", packageName: "@types/react" },
+  [versionToken("TYPES_REACT_DOM")]: { kind: "catalog", packageName: "@types/react-dom" },
 };
 
 const EVE_PACKAGE_NAME = "eve";
