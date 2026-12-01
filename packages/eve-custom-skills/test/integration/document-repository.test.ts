@@ -309,3 +309,35 @@ test("a version stays when the write's outcome can't be checked", async () => {
   const [live] = await skills.listLive(alice);
   assert.equal(live?.instructions, "Deploy.");
 });
+
+test("reading a scope's skills re-reads its catalog (pins #7038 until the fix restores one read)", async () => {
+  const inner = inMemory();
+  let catalogReads = 0;
+  const counting: MemoryDocumentBackend = {
+    read: (input) => {
+      if (input.key.endsWith("/catalog.json")) catalogReads += 1;
+      return inner.read(input);
+    },
+    write: (input) => inner.write(input),
+  };
+  const { skills } = setup(counting);
+  await skills.save(
+    alice,
+    { name: "deploy", description: ROUTING, markdown: "Deploy." },
+    { savedBy },
+  );
+  const reads = async (read: () => Promise<unknown>) => {
+    catalogReads = 0;
+    await read();
+    return catalogReads;
+  };
+
+  assert.deepEqual(
+    {
+      listLive: await reads(() => skills.listLive(alice)),
+      listSummaries: await reads(() => skills.listSummaries(alice)),
+      liveStates: await reads(() => skills.liveStates(alice, ["deploy"])),
+    },
+    { listLive: 2, listSummaries: 3, liveStates: 2 },
+  );
+});
