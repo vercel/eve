@@ -277,6 +277,12 @@ const devBuildLoadedStatusMs = 4_000;
 const turnStatsMinDurationMs = 10_000;
 const turnStatsMinInputTokens = 20_000;
 
+type HitlReader<T> = {
+  settle(value: T): void;
+  interrupt(): void;
+  paint(): void;
+};
+
 export class TerminalRenderer implements AgentTUIRenderer {
   readonly #input: TerminalInput;
   readonly #output: TerminalOutput;
@@ -961,6 +967,58 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#inputCursor = state.cursor;
   }
 
+  #openHitl<T>(
+    drawer: (width: number) => ReturnType<typeof renderTransientDrawer>,
+    consume: (key: TerminalKey, reader: HitlReader<T>) => void,
+  ): Promise<T> {
+    this.#hitlDrawer = drawer;
+    this.#paint();
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const finish = (value: T): void => {
+        if (settled) return;
+        settled = true;
+        this.#hitlDrawer = undefined;
+        this.#detachInput();
+        this.#paint();
+        resolve(value);
+      };
+      const fail = (error: unknown): void => {
+        if (settled) return;
+        settled = true;
+        this.#hitlDrawer = undefined;
+        this.#stopCaretBlink();
+        this.#stop();
+        reject(error);
+      };
+      this.#rejectActiveReader = fail;
+      const reader: HitlReader<T> = {
+        settle: finish,
+        interrupt: () => fail(interruptedError()),
+        paint: () => this.#paint(),
+      };
+      this.#consumeKey = (key) => consume(key, reader);
+      this.#attachInput();
+    });
+  }
+
+  #renderHitlDrawer(
+    width: number,
+    body: readonly string[],
+    controls: readonly string[],
+    context: AgentTUIInputContext | undefined,
+  ): ReturnType<typeof renderTransientDrawer> {
+    return renderTransientDrawer(
+      body,
+      controls,
+      this.#theme,
+      width,
+      this.#inputContextLabel(context),
+      false,
+      "left",
+    );
+  }
+
   async readToolApproval(
     request: AgentTUIToolApprovalRequest,
     options?: AgentTUISessionOptions,
@@ -968,8 +1026,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#start(options);
     this.#inputActive = false;
     let approvalCursor = 0;
-    this.#hitlDrawer = (width) =>
-      renderTransientDrawer(
+    const drawer = (width: number) =>
+      this.#renderHitlDrawer(
+        width,
         renderQuestionPanel(
           {
             prompt: request.prompt,
@@ -987,65 +1046,43 @@ export class TerminalRenderer implements AgentTUIRenderer {
           width,
         ),
         ["y yes · n no · Ctrl-C cancel"],
-        this.#theme,
-        width,
-        this.#inputContextLabel(request.context),
-        false,
-        "left",
+        request.context,
       );
-    this.#paint();
 
-    return await new Promise((resolve, reject) => {
-      const approve = () => {
-        this.#hitlDrawer = undefined;
-        this.#detachInput();
-        this.#paint();
-        resolve({ approved: true });
-      };
-      const deny = () => {
-        this.#hitlDrawer = undefined;
-        this.#detachInput();
-        this.#paint();
-        resolve({ approved: false, reason: "Denied by user." });
-      };
-      this.#rejectActiveReader = reject;
-      this.#consumeKey = (key) => {
-        switch (key.type) {
-          case "text": {
-            if (key.framing !== "unframed") break;
-            const value = key.value.toLowerCase();
-            if (value === "y") approve();
-            else if (value === "n") deny();
-            break;
-          }
-          case "up":
-          case "ctrl-p":
-            approvalCursor = 0;
-            this.#paint();
-            break;
-          case "down":
-          case "ctrl-n":
-            approvalCursor = 1;
-            this.#paint();
-            break;
-          case "enter":
-            if (approvalCursor === 0) approve();
-            else deny();
-            break;
-          case "ctrl-r":
-            this.#paint();
-            break;
-          case "ctrl-c":
-            this.#hitlDrawer = undefined;
-            this.#stop();
-            reject(interruptedError());
-            break;
-          default:
-            break;
+    return await this.#openHitl<AgentTUIToolApprovalResponse>(drawer, (key, reader) => {
+      const approve = () => reader.settle({ approved: true });
+      const deny = () => reader.settle({ approved: false, reason: "Denied by user." });
+      switch (key.type) {
+        case "text": {
+          if (key.framing !== "unframed") break;
+          const value = key.value.toLowerCase();
+          if (value === "y") approve();
+          else if (value === "n") deny();
+          break;
         }
-      };
-
-      this.#attachInput();
+        case "up":
+        case "ctrl-p":
+          approvalCursor = 0;
+          reader.paint();
+          break;
+        case "down":
+        case "ctrl-n":
+          approvalCursor = 1;
+          reader.paint();
+          break;
+        case "enter":
+          if (approvalCursor === 0) approve();
+          else deny();
+          break;
+        case "ctrl-r":
+          reader.paint();
+          break;
+        case "ctrl-c":
+          reader.interrupt();
+          break;
+        default:
+          break;
+      }
     });
   }
 
@@ -1063,8 +1100,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const hasFreeformRow = allowFreeform && hasOptions;
     const totalRows = optionList.length + (hasFreeformRow ? 1 : 0);
     const sectionKey = questionSectionId(question.requestId);
+    const title = stripTerminalControls(question.prompt);
 
-    let mode: "select" | "text" = hasOptions ? "select" : "text";
     let cursorIndex = Math.max(
       0,
       optionList.findIndex((option) => option.id === question.initialOptionId),
@@ -1074,28 +1111,23 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const isOnFreeformRow = () => hasFreeformRow && cursorIndex === optionList.length;
 
     const selectDrawer = (width: number) =>
-      renderTransientDrawer(
-        [
-          ...renderQuestionPanel(
-            {
-              prompt: stripTerminalControls(question.prompt),
-              options: optionList,
-              cursor: cursorIndex,
-              allowFreeform: hasFreeformRow,
-              editor,
-              caretVisible: this.#caretVisible,
-              maxRows: this.#height() - hitlDrawerChromeRows,
-            },
-            this.#theme,
-            width,
-          ),
-        ],
-        ["↑/↓ move · enter to select · esc to dismiss"],
-        this.#theme,
+      this.#renderHitlDrawer(
         width,
-        this.#inputContextLabel(question.context),
-        false,
-        "left",
+        renderQuestionPanel(
+          {
+            prompt: title,
+            options: optionList,
+            cursor: cursorIndex,
+            allowFreeform: hasFreeformRow,
+            editor,
+            caretVisible: this.#caretVisible,
+            maxRows: this.#height() - hitlDrawerChromeRows,
+          },
+          this.#theme,
+          width,
+        ),
+        ["↑/↓ move · enter to select · esc to dismiss"],
+        question.context,
       );
 
     const textPanel = (width: number) => {
@@ -1109,7 +1141,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
         maxRows: 3,
       });
       if (inputRows.at(-1) === "") inputRows.pop();
-      return renderTransientDrawer(
+      return this.#renderHitlDrawer(
+        width,
         fitQuestionPanel(
           [
             ...renderQuestionPrompt(question.prompt, this.#theme, width),
@@ -1119,11 +1152,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#height() - hitlDrawerChromeRows,
         ),
         ["Enter submit · Esc dismiss"],
-        this.#theme,
-        width,
-        this.#inputContextLabel(question.context),
-        false,
-        "left",
+        question.context,
       );
     };
 
@@ -1136,108 +1165,70 @@ export class TerminalRenderer implements AgentTUIRenderer {
       }
     };
 
-    const enterSelectDrawer = () => {
-      mode = "select";
-      this.#inputActive = false;
+    if (hasOptions) {
       this.#removeBlock(sectionKey);
-      this.#hitlDrawer = selectDrawer;
       syncFreeformCaret();
-      this.#paint();
-    };
-
-    const enterTextMode = () => {
-      mode = "text";
-      this.#hitlDrawer = textPanel;
+    } else {
       this.#inputActive = true;
       this.#syncInput(editor);
       this.#startCaretBlink();
-      this.#paint();
-    };
+    }
 
-    if (mode === "select") enterSelectDrawer();
-    else enterTextMode();
-
-    const finalize = (resolved: {
-      optionId?: string;
-      text?: string;
-      label: string;
-    }): AgentTUIInputQuestionResponse => {
-      this.#hitlDrawer = undefined;
+    const settleQuestion = (body: string) => {
       this.#upsertBlock({
         id: sectionKey,
         kind: "question",
-        title: stripTerminalControls(question.prompt),
-        body: `${this.#theme.colors.dim(this.#theme.glyph.elbow)}  ${stripTerminalControls(resolved.label)}`,
+        title,
+        body: `${this.#theme.colors.dim(this.#theme.glyph.elbow)}  ${body}`,
         preformatted: true,
         live: false,
       });
       this.#inputActive = false;
       this.#stopCaretBlink();
-      this.#detachInput();
-      this.#paint();
-      const response: AgentTUIInputQuestionResponse = {};
-      if (resolved.optionId !== undefined) response.optionId = resolved.optionId;
-      if (resolved.text !== undefined) response.text = resolved.text;
-      return response;
     };
 
-    const dismiss = () => {
-      this.#hitlDrawer = undefined;
-      this.#upsertBlock({
-        id: sectionKey,
-        kind: "question",
-        title: stripTerminalControls(question.prompt),
-        body: `${this.#theme.colors.dim(this.#theme.glyph.elbow)}  ${this.#theme.colors.dim("Skipped. The question stays open.")}`,
-        preformatted: true,
-        live: false,
-      });
-      this.#inputActive = false;
-      this.#stopCaretBlink();
-      this.#detachInput();
-      this.#paint();
-      resolve(undefined);
-    };
+    return await this.#openHitl<AgentTUIInputQuestionResponse | undefined>(
+      (width) => (hasOptions ? selectDrawer(width) : textPanel(width)),
+      (key, reader) => {
+        const setEditor = (next: LineState) => {
+          editor = next;
+          this.#showCaret();
+          if (!hasOptions) this.#syncInput(next);
+          reader.paint();
+        };
+        const settle = (resolution: { optionId?: string; text?: string; label: string }) => {
+          settleQuestion(stripTerminalControls(resolution.label));
+          const response: AgentTUIInputQuestionResponse = {};
+          if (resolution.optionId !== undefined) response.optionId = resolution.optionId;
+          if (resolution.text !== undefined) response.text = resolution.text;
+          reader.settle(response);
+        };
+        const dismiss = () => {
+          settleQuestion(this.#theme.colors.dim("Skipped. The question stays open."));
+          reader.settle(undefined);
+        };
+        const moveCursor = (delta: number) => {
+          if (totalRows === 0) return;
+          cursorIndex = (cursorIndex + delta + totalRows) % totalRows;
+          syncFreeformCaret();
+          reader.paint();
+        };
 
-    const moveCursor = (delta: number) => {
-      if (totalRows === 0) return;
-      cursorIndex = (cursorIndex + delta + totalRows) % totalRows;
-      syncFreeformCaret();
-      this.#paint();
-    };
-
-    const selectOptionAt = (index: number) => {
-      const option = optionList[index];
-      if (option) resolve(finalize({ optionId: option.id, label: option.label }));
-    };
-
-    let resolve!: (value: AgentTUIInputQuestionResponse | undefined) => void;
-
-    return await new Promise<AgentTUIInputQuestionResponse | undefined>((res, reject) => {
-      this.#rejectActiveReader = reject;
-      resolve = res;
-      this.#consumeKey = (key) => {
         if (key.type === "ctrl-c") {
-          const editing = mode === "text" || isOnFreeformRow();
+          const editing = !hasOptions || isOnFreeformRow();
           if (editing && editor.text.length > 0) {
-            editor = EMPTY_LINE;
-            this.#showCaret();
-            if (mode === "text") this.#syncInput(editor);
-            this.#paint();
+            setEditor(EMPTY_LINE);
             return;
           }
-          this.#hitlDrawer = undefined;
-          this.#stopCaretBlink();
-          this.#stop();
-          reject(interruptedError());
+          reader.interrupt();
           return;
         }
-
         if (key.type === "ctrl-r") {
-          this.#paint();
+          reader.paint();
           return;
         }
 
-        if (mode === "select") {
+        if (hasOptions) {
           const textNavigation = setupSelectionIntent(key, {
             textNavigation: !isOnFreeformRow(),
           });
@@ -1245,7 +1236,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
             moveCursor(textNavigation.direction === "up" ? -1 : 1);
             return;
           }
-
           switch (key.type) {
             case "up":
             case "ctrl-p":
@@ -1258,17 +1248,16 @@ export class TerminalRenderer implements AgentTUIRenderer {
             case "enter": {
               if (isOnFreeformRow()) {
                 const resolvedText = resolveQuestionText(editor.text, question);
-                if (resolvedText !== undefined) resolve(finalize(resolvedText));
+                if (resolvedText !== undefined) settle(resolvedText);
                 break;
               }
-              selectOptionAt(cursorIndex);
+              const option = optionList[cursorIndex];
+              if (option) settle({ optionId: option.id, label: option.label });
               break;
             }
             case "escape":
               if (isOnFreeformRow() && editor.text.length > 0) {
-                editor = EMPTY_LINE;
-                this.#showCaret();
-                this.#paint();
+                setEditor(EMPTY_LINE);
                 break;
               }
               dismiss();
@@ -1276,11 +1265,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
             default: {
               if (isOnFreeformRow()) {
                 const edited = this.#killRing.apply(editor, key);
-                if (edited !== undefined) {
-                  editor = edited;
-                  this.#showCaret();
-                  this.#paint();
-                }
+                if (edited !== undefined) setEditor(edited);
               }
               break;
             }
@@ -1290,37 +1275,24 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
         const edited = this.#killRing.apply(editor, key, { multiline: true });
         if (edited !== undefined) {
-          editor = edited;
-          this.#showCaret();
-          this.#syncInput(editor);
-          this.#paint();
+          setEditor(edited);
           return;
         }
-
         switch (key.type) {
           case "up":
           case "down": {
             const moved = movePromptLine(editor, key.type);
-            if (moved !== undefined) {
-              editor = moved;
-              this.#showCaret();
-              this.#syncInput(editor);
-              this.#paint();
-            }
+            if (moved !== undefined) setEditor(moved);
             break;
           }
           case "enter": {
             const resolvedText = resolveQuestionText(editor.text, question);
-            if (resolvedText === undefined) break;
-            resolve(finalize(resolvedText));
+            if (resolvedText !== undefined) settle(resolvedText);
             break;
           }
           case "escape":
             if (editor.text.length > 0) {
-              editor = EMPTY_LINE;
-              this.#showCaret();
-              this.#syncInput(editor);
-              this.#paint();
+              setEditor(EMPTY_LINE);
               break;
             }
             dismiss();
@@ -1328,10 +1300,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
           default:
             break;
         }
-      };
-
-      this.#attachInput();
-    });
+      },
+    );
   }
 
   setVercelStatus(status: VercelStatusSnapshot): void {
