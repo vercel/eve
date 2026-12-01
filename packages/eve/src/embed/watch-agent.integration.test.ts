@@ -125,12 +125,16 @@ export default defineTool({
       onNeedsBuild: (error) => needsBuild.push(error),
     });
     try {
-      await mkdir(join(app.agentRoot, "instructions"), { recursive: true });
-      await writeFile(join(app.agentRoot, "instructions/extra.md"), "Extra instructions.\n");
-      await watched.reload("instructions/extra.md");
+      await mkdir(join(app.agentRoot, "subagents/helper"), { recursive: true });
+      await writeFile(
+        join(app.agentRoot, "subagents/helper/agent.ts"),
+        `import { defineAgent } from "eve";
+export default defineAgent({ model: "anthropic/claude-sonnet-4-5", tool: false });\n`,
+      );
+      await watched.reload("subagents/helper/agent.ts");
       expect(needsBuild).toHaveLength(1);
       expect(needsBuild[0]).toBeInstanceOf(NeedsBuildError);
-      expect(needsBuild[0]!.reason).toBe("multiple-instructions");
+      expect(needsBuild[0]!.reason).toBe("subagent-tool-config");
     } finally {
       await watched.close();
     }

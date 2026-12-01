@@ -198,8 +198,12 @@ export default defineTool({
         "agent/instructions.md": "You are Ada.\n",
       },
     });
-    await mkdir(join(app.agentRoot, "instructions"), { recursive: true });
-    await writeFile(join(app.agentRoot, "instructions/extra.md"), "Extra instructions.\n");
+    await mkdir(join(app.agentRoot, "subagents/helper"), { recursive: true });
+    await writeFile(
+      join(app.agentRoot, "subagents/helper/agent.ts"),
+      `import { defineAgent } from "eve";
+export default defineAgent({ model: "anthropic/claude-sonnet-4-5", tool: false });\n`,
+    );
 
     await expect(startInProcessDev({ appRoot: app.appRoot })).rejects.toBeInstanceOf(
       NeedsBuildError,

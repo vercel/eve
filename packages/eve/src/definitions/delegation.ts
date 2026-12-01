@@ -1,4 +1,6 @@
+import type { DynamicContext } from "#dynamic/definition.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
+import type { AgentDefinition } from "#public/definitions/agent.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
@@ -10,7 +12,7 @@ import {
   SUBAGENT_TOOL_INPUT_SCHEMA,
 } from "#tools/framework/agent-contract.js";
 import { serializeInputSchema } from "#tools/schema.js";
-import type { Definition } from "./definition.js";
+import { authoredEvaluate, type Definition } from "./definition.js";
 import { toolEntries } from "./tools.js";
 
 const CODE_SOURCE_ID = "code:agent";
@@ -48,6 +50,49 @@ export function subagentDefinitionOf(name: string, agent: SessionAgent): Definit
     id,
     label: logicalPath,
     resources: { subagent: { agent, description, name } },
+  };
+}
+
+export function dynamicSubagentDefinitionOf(
+  name: string,
+  agent: SessionAgent,
+  evaluate: (ctx: DynamicContext) => Promise<AgentDefinition | null> | AgentDefinition | null,
+): Definition {
+  const reservation = eveNamespaceReservation(name);
+  if (reservation !== undefined) {
+    throw new Error(`Subagent "${name}" uses a reserved name. ${reservation}; rename it.`);
+  }
+  const logicalPath = `subagents/${name}/agent.ts`;
+  const id = `subagent:${subagentNodeId(name)}`;
+  const evalFn = authoredEvaluate(evaluate);
+  return {
+    contribute: (ctx) => ({
+      tools: async () => {
+        const kept = await ctx.keep(async (evaluation) => {
+          const resolved = (await evalFn(evaluation)) as AgentDefinition | null | undefined;
+          if (resolved == null) return { value: null };
+          const description = resolved.description?.trim() || name;
+          return { value: description };
+        });
+        const description = kept?.value;
+        if (typeof description !== "string") return { entries: new Map() };
+        const tool = createPreparedWorkflowToolHarnessDefinition(
+          createPreparedRuntimeSubagentTool({
+            description,
+            kind: "subagent",
+            logicalPath,
+            name,
+            nodeId: subagentNodeId(name),
+            sourceId: CODE_SOURCE_ID,
+            sourceKind: "module",
+          }),
+        );
+        return { entries: toolEntries([tool], id) };
+      },
+    }),
+    id,
+    label: logicalPath,
+    resources: { subagent: { agent, description: name, name } },
   };
 }
 

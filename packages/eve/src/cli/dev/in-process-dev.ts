@@ -1,5 +1,9 @@
 import { join } from "node:path";
 
+import {
+  defaultDevelopmentExtensions,
+  type DevelopmentExtensionSelection,
+} from "#compiler/development-extensions.js";
 import type { DevelopmentCliOptions } from "#cli/dev/command-options.js";
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import {
@@ -27,6 +31,7 @@ export interface InProcessDevHandle {
 export interface StartInProcessDevOptions {
   readonly appRoot: string;
   readonly agentRoot?: string;
+  readonly developmentExtensions?: DevelopmentExtensionSelection;
   readonly onReload?: (event: WatchAgentReloadEvent) => void;
   readonly onNeedsBuild?: (error: NeedsBuildError, changedPath?: string) => void;
   readonly onError?: (error: unknown, changedPath?: string) => void;
@@ -54,6 +59,7 @@ export async function startInProcessDev(
   });
   const watched = await watchAgent(agentRoot, {
     appRoot: options.appRoot,
+    developmentExtensions: options.developmentExtensions ?? defaultDevelopmentExtensions(),
     onError: options.onError,
     onNeedsBuild: options.onNeedsBuild,
     onReload: options.onReload,
@@ -89,7 +95,10 @@ export function createInProcessDevelopmentServer(
       const skipInProcess = process.env.EVE_DEV_SERVER === "1" || options.resume === true;
       if (!skipInProcess) {
         try {
-          const dev = await startInProcessDev({ appRoot });
+          const dev = await startInProcessDev({
+            appRoot,
+            developmentExtensions: options.developmentExtensions,
+          });
           watched = dev.watched;
           httpServer = await startInProcessHttpServer({
             agent: dev.watched.agent,

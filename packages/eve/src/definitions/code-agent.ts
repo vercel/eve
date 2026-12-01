@@ -45,6 +45,7 @@ export interface CodeAgentDefinition {
   readonly instructions?:
     | string
     | ((ctx: DynamicContext) => Promise<string | null> | string | null);
+  readonly staticInstructions?: readonly StaticInstruction[];
   readonly tools?: Readonly<Record<string, Dynamic<AnyTool | null>>>;
   readonly skills?: Readonly<Record<string, Dynamic<SkillDefinition | null>>>;
   readonly connections?: Readonly<Record<string, Dynamic<unknown>>>;
@@ -131,7 +132,11 @@ function contentsOf(definition: CodeAgentDefinition): AgentContents {
       );
     }),
     staticInstructions:
-      typeof instructions === "string" ? [staticInstructionOf(instructions)] : undefined,
+      definition.staticInstructions !== undefined
+        ? definition.staticInstructions
+        : typeof instructions === "string"
+          ? [staticInstructionOf(instructions)]
+          : undefined,
     subagents: named(definition.subagents).map(([subName, subagent]) =>
       subagentDefinitionOf(subName, withSubagentNodeId(subName, subagent)),
     ),

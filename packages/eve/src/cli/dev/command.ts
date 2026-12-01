@@ -341,7 +341,12 @@ export function registerDevelopmentCommand(input: {
         ]);
         let inProcess: Awaited<ReturnType<typeof startInProcessDev>> | undefined;
         try {
-          inProcess = await startInProcessDev({ appRoot: applicationContext.root });
+          inProcess = await startInProcessDev({
+            appRoot: applicationContext.root,
+            ...(options.defaultExtensions === false
+              ? { developmentExtensions: noDevelopmentExtensions() }
+              : {}),
+          });
         } catch (error) {
           if (!(error instanceof NeedsBuildError)) throw error;
         }

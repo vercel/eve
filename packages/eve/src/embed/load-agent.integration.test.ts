@@ -216,13 +216,58 @@ export default defineHook({
       files: {
         "agent/agent.ts": dynamicModelSource(),
         "agent/instructions.md": "You are Ada.\n",
-        "agent/instructions/extra.md": "Extra instructions.\n",
+        "agent/sandbox.ts": `export default () => { throw new Error("custom"); };\n`,
       },
     });
+    await expect(loadAgent(app.agentRoot)).rejects.toThrow("needs the agent's build");
     await expect(loadAgent(app.agentRoot)).rejects.toBeInstanceOf(NeedsBuildError);
-    await expect(loadAgent(app.agentRoot)).rejects.toThrow(
-      "more than one instructions file needs the agent's build",
+  });
+
+  it("loads multiple instructions, skill packages, and default development extensions", async () => {
+    const app = await createAppRoot("eve-load-agent-multi-", {
+      files: {
+        "agent/agent.ts": dynamicModelSource(),
+        "agent/instructions.md": "Primary system prompt.\n",
+        "agent/instructions/extra.md": "Secondary guidance.\n",
+        "agent/skills/deploy/SKILL.md": `---
+name: deploy
+description: Deploy instructions
+---
+Run deploy carefully.
+`,
+      },
+    });
+    const seen: LanguageModelV4CallOptions[] = [];
+    const { defaultDevelopmentExtensions } = await import("#compiler/development-extensions.js");
+    const agent = await loadAgent(app.agentRoot, {
+      appRoot: app.appRoot,
+      developmentExtensions: defaultDevelopmentExtensions(),
+    });
+    const prev = (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
+    (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async (options) => {
+          seen.push(options);
+          return textStreamResult("ok");
+        },
+      }),
     );
+    const embedded = await createSession(agent);
+    try {
+      await (await embedded.send("Hi")).result();
+      expect(seen).toHaveLength(1);
+      const system = seen[0]!.prompt
+        .filter((m) => m.role === "system")
+        .map((m) => m.content)
+        .join("\n");
+      expect(system).toContain("Primary system prompt.");
+      expect(system).toContain("Secondary guidance.");
+      expect(JSON.stringify(seen[0]!.prompt)).toContain("deploy");
+    } finally {
+      await embedded.close();
+      if (prev === undefined) delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
+      else (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = prev;
+    }
   });
 
   it("refuses a workflow tool when a session first asks for it", async () => {
