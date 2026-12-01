@@ -22,7 +22,7 @@
           "harnesses": [
             {
               "harness": "eve",
-              "version": "1.6.1",
+              "version": "87718dc",
               "resolved": 34,
               "attempts": 36,
               "resolveRate": {
@@ -727,7 +727,7 @@
           "harnesses": [
             {
               "harness": "eve",
-              "version": "1.6.1",
+              "version": "87718dc",
               "resolved": 27,
               "attempts": 36,
               "resolveRate": {

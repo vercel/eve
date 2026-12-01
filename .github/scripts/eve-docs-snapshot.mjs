@@ -206,13 +206,11 @@ function extractOverhead(raw) {
   };
 }
 
-/** Reports each harness's package version, falling back to eve's short source commit. */
+/** A released harness reports its package version; eve is identified by its source commit. */
 function harnessVersion(harness, provenance) {
   const settings = provenance.harness ?? {};
   const harnessSettings = provenance.harnessSettings ?? {};
   if (harness === "eve") {
-    const eveVersion = settings.eve?.version;
-    if (typeof eveVersion === "string" && eveVersion.length > 0) return eveVersion;
     const sha = settings.source?.gitSha ?? provenance.source?.revision;
     if (typeof sha === "string") return sha.slice(0, 7);
   }
