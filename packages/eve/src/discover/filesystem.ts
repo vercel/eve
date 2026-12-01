@@ -38,6 +38,7 @@ type AgentRootEntryKind =
   | "lib-directory"
   | "memory-directory"
   | "memory-module"
+  | "platform-module"
   | "sandbox-directory"
   | "schedules-directory"
   | "skills-directory"
@@ -129,6 +130,8 @@ export function classifyAgentRootEntry(
     }
 
     if (matchesSupportedModuleBaseName(name, "memory")) return "memory-module";
+
+    if (matchesSupportedModuleBaseName(name, "platform")) return "platform-module";
 
     if (name.toLowerCase() === "system.md") {
       return "system-markdown";

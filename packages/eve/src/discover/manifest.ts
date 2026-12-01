@@ -126,6 +126,7 @@ export interface AgentSourceManifest {
   agentRoot: string;
   appRoot: string;
   configModule?: ModuleSourceRef;
+  platformModule?: ModuleSourceRef;
   diagnosticsSummary: DiscoverDiagnosticsSummary;
   extensions: ExtensionSourceRef[];
   resolvedExtensions: ResolvedExtensionMount[];
@@ -142,6 +143,7 @@ export interface CreateAgentSourceManifestInput {
   agentRoot: string;
   appRoot: string;
   configModule?: ModuleSourceRef;
+  platformModule?: ModuleSourceRef;
   diagnostics?: readonly DiscoverDiagnostic[];
   extensions?: readonly ExtensionSourceRef[];
   resolvedExtensions?: readonly ResolvedExtensionMount[];
@@ -206,6 +208,9 @@ export function createAgentSourceManifest(
 
   if (input.configModule !== undefined) {
     manifest.configModule = input.configModule;
+  }
+  if (input.platformModule !== undefined) {
+    manifest.platformModule = input.platformModule;
   }
   return manifest;
 }

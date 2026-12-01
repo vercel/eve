@@ -4,7 +4,12 @@ import {
   type SessionStorage,
 } from "#execution/actors/session-storage.js";
 import { storeActors, type StoreActorsOptions } from "#execution/actors/store-actors.js";
+import {
+  createStoreDurableHost,
+  type StoreDurableHostOptions,
+} from "#execution/actors/store-durable.js";
 import type { Actors } from "#execution/actors/types.js";
+import type { DurableHost } from "#execution/hosts.js";
 import type { HistoryChunkStore } from "#execution/session/record.js";
 import {
   definePlatform as definePlatformInternal,
@@ -31,6 +36,8 @@ export interface StorePlatformHost {
   readonly actors: Actors;
   /** Content-addressed history chunk store over `storage`. */
   readonly chunks: HistoryChunkStore;
+  /** Builds a `DurableHost` backed by this store's fenced actors. */
+  createDurableHost(options: Omit<StoreDurableHostOptions, "actors">): DurableHost;
 }
 
 /** Declares a custom hosting platform for `agent/platform.ts`. */
@@ -38,10 +45,14 @@ export const definePlatform: typeof definePlatformInternal = definePlatformInter
 
 /** Builds a durable host over any key-value `SessionStorage` implementation. */
 export function store(storage: SessionStorage, options?: StoreActorsOptions): StorePlatformHost {
+  const actors = storeActors(storage, options);
   return {
     storage,
-    actors: storeActors(storage, options),
+    actors,
     chunks: historyChunkStoreFromStorage(storage),
+    createDurableHost(hostOptions) {
+      return createStoreDurableHost({ ...hostOptions, actors });
+    },
   };
 }
 
