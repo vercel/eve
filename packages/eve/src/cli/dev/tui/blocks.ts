@@ -119,50 +119,47 @@ function nestingPrefix(depth: number, theme: Theme): string {
   return `${TOOL_COLUMN_LEAD}${rule.repeat(depth)}`;
 }
 
+type BlockFormatter = (
+  block: DisplayBlock,
+  width: number,
+  theme: Theme,
+  context: RenderBlockContext,
+) => string[];
+
+const BLOCK_FORMATTERS: Record<BlockKind, BlockFormatter> = {
+  user: renderUser,
+  assistant: renderProse,
+  "subagent-step": renderProse,
+  reasoning: renderReasoning,
+  tool: renderTool,
+  "subagent-tool": renderTool,
+  error: renderError,
+  notice: renderNotice,
+  warning: renderWarning,
+  result: renderResult,
+  flow: renderFlow,
+  command: (block, _width, theme, context) => renderCommand(block, theme, context),
+  question: renderPreformatted,
+  "connection-auth": renderPreformatted,
+  sandbox: renderSandbox,
+  log: renderLog,
+  task: renderTask,
+  "turn-stats": renderTurnStats,
+  "session-boundary": renderBodyRaw,
+  "agent-header": renderBodyRaw,
+};
+
+function renderBodyRaw(block: DisplayBlock): string[] {
+  return (block.body ?? "").split("\n");
+}
+
 function renderBody(
   block: DisplayBlock,
   width: number,
   theme: Theme,
   context: RenderBlockContext,
 ): string[] {
-  switch (block.kind) {
-    case "user":
-      return renderUser(block, width, theme);
-    case "assistant":
-    case "subagent-step":
-      return renderProse(block, width, theme, context);
-    case "reasoning":
-      return renderReasoning(block, width, theme);
-    case "tool":
-    case "subagent-tool":
-      return renderTool(block, width, theme, context);
-    case "error":
-      return renderError(block, width, theme);
-    case "notice":
-      return renderNotice(block, width, theme);
-    case "warning":
-      return renderWarning(block, width, theme);
-    case "result":
-      return renderResult(block, width, theme);
-    case "flow":
-      return renderFlow(block, width, theme);
-    case "command":
-      return renderCommand(block, theme, context);
-    case "question":
-    case "connection-auth":
-      return renderPreformatted(block, width, theme);
-    case "sandbox":
-      return renderSandbox(block, width, theme, context);
-    case "log":
-      return renderLog(block, width, theme);
-    case "task":
-      return renderTask(block, width, theme);
-    case "turn-stats":
-      return renderTurnStats(block, width, theme);
-    case "session-boundary":
-    case "agent-header":
-      return (block.body ?? "").split("\n");
-  }
+  return BLOCK_FORMATTERS[block.kind](block, width, theme, context);
 }
 
 function renderUser(block: Block, width: number, theme: Theme): string[] {
