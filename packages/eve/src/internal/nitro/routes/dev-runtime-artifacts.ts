@@ -1,15 +1,12 @@
 import { readDevelopmentRuntimeArtifactsRevision } from "#internal/nitro/dev-runtime-artifacts.js";
+import { noStoreJsonResponse } from "#internal/nitro/routes/route-response.js";
 
 export function handleDevRuntimeArtifactsRequest(input: {
   appRoot: string;
   serverId: string;
 }): Response {
-  return Response.json(
-    { ...readDevelopmentRuntimeArtifactsRevision(input.appRoot), serverId: input.serverId },
-    {
-      headers: {
-        "cache-control": "no-store",
-      },
-    },
-  );
+  return noStoreJsonResponse({
+    ...readDevelopmentRuntimeArtifactsRevision(input.appRoot),
+    serverId: input.serverId,
+  });
 }

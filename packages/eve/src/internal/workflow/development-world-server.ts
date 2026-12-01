@@ -177,33 +177,20 @@ class LocalParentDevelopmentWorkflowWorld implements ParentDevelopmentWorkflowWo
 
   async #collectExpiredRunIds(): Promise<readonly string[]> {
     const runIds: string[] = [];
-    for (const status of ["pending", "running"] as const) {
-      let cursor: string | undefined;
-      do {
-        let page: Awaited<ReturnType<World["runs"]["list"]>>;
-        try {
-          page = await this.#world.runs.list({
-            pagination: { cursor, limit: 1_000 },
-            resolveData: "none",
-            status,
-          });
-        } catch (error) {
-          throw new Error(
-            `Failed to read the app's active local Workflow runs. ` +
-              `Remove "${displayLocalWorkflowWorldDataDirectory(this.#appRoot)}" to discard them.`,
-            { cause: error },
-          );
-        }
-        for (const run of page.data) {
+    await forEachActiveLocalRun(
+      this.#world,
+      this.#appRoot,
+      async (runs) => {
+        for (const run of runs) {
           const availability = await readDevelopmentGenerationAvailability(
             this.#appRoot,
             run.deploymentId,
           );
           if (availability.kind === "missing") runIds.push(run.runId);
         }
-        cursor = page.hasMore ? (page.cursor ?? undefined) : undefined;
-      } while (cursor !== undefined);
-    }
+      },
+      1_000,
+    );
     return runIds;
   }
 
@@ -336,37 +323,50 @@ async function reenqueueActiveDevelopmentRuns(input: {
   readonly prefix: string;
   readonly world: LocalWorld;
 }): Promise<void> {
+  await forEachActiveLocalRun(input.world, input.appRoot, async (runs) => {
+    const recoverable = [];
+    for (const run of runs) {
+      if (await input.canRecover(run.deploymentId)) recoverable.push(run);
+    }
+    await releaseOrphanedLocalSteps(
+      input.world,
+      recoverable.map((run) => run.runId),
+    );
+    for (const run of recoverable) {
+      await input.enqueue(
+        `${input.prefix}${run.workflowName}` as ValidQueueName,
+        localRecoveryMessage(run),
+      );
+    }
+  });
+}
+
+type ActiveLocalWorldRun = Awaited<ReturnType<World["runs"]["list"]>>["data"][number];
+
+async function forEachActiveLocalRun(
+  world: LocalWorld,
+  appRoot: string,
+  visit: (runs: readonly ActiveLocalWorldRun[]) => Promise<void>,
+  pageSize?: number,
+): Promise<void> {
   for (const status of ["pending", "running"] as const) {
     let cursor: string | undefined;
     do {
       let page: Awaited<ReturnType<World["runs"]["list"]>>;
       try {
-        page = await input.world.runs.list({
-          pagination: { cursor },
+        page = await world.runs.list({
+          pagination: pageSize === undefined ? { cursor } : { cursor, limit: pageSize },
           resolveData: "none",
           status,
         });
       } catch (error) {
         throw new Error(
           `Failed to read the app's active local Workflow runs. ` +
-            `Remove "${displayLocalWorkflowWorldDataDirectory(input.appRoot)}" to discard them.`,
+            `Remove "${displayLocalWorkflowWorldDataDirectory(appRoot)}" to discard them.`,
           { cause: error },
         );
       }
-      const recoverable = [];
-      for (const run of page.data) {
-        if (await input.canRecover(run.deploymentId)) recoverable.push(run);
-      }
-      await releaseOrphanedLocalSteps(
-        input.world,
-        recoverable.map((run) => run.runId),
-      );
-      for (const run of recoverable) {
-        await input.enqueue(
-          `${input.prefix}${run.workflowName}` as ValidQueueName,
-          localRecoveryMessage(run),
-        );
-      }
+      await visit(page.data);
       cursor = page.hasMore ? (page.cursor ?? undefined) : undefined;
     } while (cursor !== undefined);
   }

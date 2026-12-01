@@ -1,9 +1,9 @@
-import { access, cp, mkdir, readFile } from "node:fs/promises";
+import { cp, mkdir } from "node:fs/promises";
 import { dirname, join, posix, resolve, sep } from "node:path";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+import { isObject } from "#shared/guards.js";
+import { pathExists } from "#shared/path-exists.js";
+import { readOptionalFile } from "#shared/read-optional-file.js";
 
 const NEXT_MIDDLEWARE_PATH = "/_middleware";
 
@@ -38,28 +38,20 @@ export async function copyHostMiddlewareFunctions(input: {
   readonly hostOutputDirectory: string;
   readonly serviceOutputDirectory: string;
 }): Promise<void> {
-  let configContents: string;
-  try {
-    configContents = await readFile(join(input.hostOutputDirectory, "config.json"), "utf8");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return;
-    }
-
-    throw error;
+  const configContents = await readOptionalFile(join(input.hostOutputDirectory, "config.json"));
+  if (configContents === undefined) {
+    return;
   }
 
   const config: unknown = JSON.parse(configContents);
-
-  if (!isRecord(config)) {
+  if (!isObject(config)) {
     return;
   }
 
   const middlewarePaths = new Set<string>();
-
   if (Array.isArray(config.routes)) {
     for (const route of config.routes) {
-      if (isRecord(route) && typeof route.middlewarePath === "string") {
+      if (isObject(route) && typeof route.middlewarePath === "string") {
         middlewarePaths.add(route.middlewarePath);
       }
     }
@@ -69,13 +61,8 @@ export async function copyHostMiddlewareFunctions(input: {
     input.hostOutputDirectory,
     NEXT_MIDDLEWARE_PATH,
   );
-  try {
-    await access(nextMiddlewareDirectory);
+  if (await pathExists(nextMiddlewareDirectory)) {
     middlewarePaths.add(NEXT_MIDDLEWARE_PATH);
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-      throw error;
-    }
   }
 
   for (const middlewarePath of middlewarePaths) {

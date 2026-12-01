@@ -26,6 +26,7 @@ import {
 import { withExtensionBuildLock } from "#internal/nitro/host/extension-build-lock.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseExtensionPackageRoots } from "#shared/extension-package-contract.js";
+import { isErrnoCode } from "#shared/guards.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 export interface WorkspaceExtension {
@@ -52,10 +53,10 @@ export async function prepareDevelopmentWorkspaceExtensions(input: {
   await buildInDependencyOrder(extensions, async (extension) => {
     const previous = previousByPackageRoot.get(extension.packageRoot);
     if (
-      force === true ||
+      force ||
       previous === undefined ||
-      !sameBuildInputs(previous, extension) ||
-      changedPaths?.some((path) => affectsExtensionBuild(path, extension)) === true
+      buildInputsKey(previous) !== buildInputsKey(extension) ||
+      changedPaths?.some((path) => affectsExtensionBuild(path, extension))
     ) {
       await withExtensionBuildLock(extension.packageRoot, async () => {
         await buildExtensionPackage(extension.packageRoot, extension.config);
@@ -169,15 +170,19 @@ async function isExtensionDistributionCurrent(extension: WorkspaceExtension): Pr
   }
 
   const sourceEntries = await readdir(extension.config.sourceRoot, { recursive: true });
-  const inputPaths = [
+  const latestInput = await latestModifiedAt([
     extension.config.sourceRoot,
     ...sourceEntries.map((entry) => join(extension.config.sourceRoot, entry)),
     ...extension.buildConfigPaths,
-  ];
-  const inputTimes = await Promise.all(
-    inputPaths.map(async (path) => (await stat(path).catch(() => undefined))?.mtimeMs ?? 0),
+  ]);
+  return latestInput <= builtAt;
+}
+
+async function latestModifiedAt(paths: readonly string[]): Promise<number> {
+  const times = await Promise.all(
+    paths.map(async (path) => (await stat(path).catch(() => undefined))?.mtimeMs ?? 0),
   );
-  return inputTimes.every((modifiedAt) => modifiedAt <= builtAt);
+  return Math.max(0, ...times);
 }
 
 async function discoverExtensionMountGraph(input: {
@@ -239,11 +244,7 @@ async function resolveWorkspaceExtensionDependency(input: {
     const packageRoot = join(current, "node_modules", input.packageName);
     const manifest = await readFile(join(packageRoot, "package.json"), "utf8").catch(
       (error: unknown) => {
-        if (
-          error instanceof Error &&
-          "code" in error &&
-          (error.code === "ENOENT" || error.code === "ENOTDIR")
-        ) {
+        if (isErrnoCode(error, "ENOENT") || isErrnoCode(error, "ENOTDIR")) {
           return undefined;
         }
         throw error;
@@ -311,26 +312,17 @@ function affectsExtensionBuild(changedPath: string, extension: WorkspaceExtensio
   );
 }
 
-function sameBuildConfig(left: ExtensionBuildConfig, right: ExtensionBuildConfig): boolean {
-  return (
-    left.sourceRoot === right.sourceRoot &&
-    left.distRoot === right.distRoot &&
-    left.outDir === right.outDir &&
-    left.packageName === right.packageName &&
-    left.shortName === right.shortName &&
-    left.runtimeDependencies.length === right.runtimeDependencies.length &&
-    left.runtimeDependencies.every(
-      (dependency, index) => dependency === right.runtimeDependencies[index],
-    )
-  );
-}
-
-function sameBuildInputs(left: WorkspaceExtension, right: WorkspaceExtension): boolean {
-  return (
-    sameBuildConfig(left.config, right.config) &&
-    left.buildConfigPaths.length === right.buildConfigPaths.length &&
-    left.buildConfigPaths.every((path, index) => path === right.buildConfigPaths[index])
-  );
+function buildInputsKey(extension: WorkspaceExtension): string {
+  const { config } = extension;
+  return JSON.stringify([
+    config.sourceRoot,
+    config.distRoot,
+    config.outDir,
+    config.packageName,
+    config.shortName,
+    config.runtimeDependencies,
+    extension.buildConfigPaths,
+  ]);
 }
 
 async function toCanonicalPath(path: string): Promise<string> {

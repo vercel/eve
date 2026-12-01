@@ -9,36 +9,18 @@ import {
   type WorkflowExtensionMount,
 } from "#internal/bundler/extension-mount-plugin.js";
 import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
-import { AGENT_TOOL_SERVE_WORKFLOW_NAME } from "#runtime/subagents/workflow-reference.js";
 import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-bundle/authored-workflow-directives.js";
 import {
   findWorkflowDirectiveFunctions,
   stripJavaScriptExtension,
   transformWorkflowDirectives,
 } from "#internal/workflow-bundle/workflow-transformer.js";
+import { AGENT_TOOL_SERVE_WORKFLOW_NAME } from "#runtime/subagents/workflow-reference.js";
 
 export type WorkflowManifest = {
-  steps?: {
-    [relativeFileName: string]: {
-      [functionName: string]: {
-        stepId: string;
-      };
-    };
-  };
-  workflows?: {
-    [relativeFileName: string]: {
-      [functionName: string]: {
-        workflowId: string;
-      };
-    };
-  };
-  classes?: {
-    [relativeFileName: string]: {
-      [className: string]: {
-        classId: string;
-      };
-    };
-  };
+  steps?: Record<string, Record<string, { stepId: string }>>;
+  workflows?: Record<string, Record<string, { workflowId: string }>>;
+  classes?: Record<string, Record<string, { classId: string }>>;
 };
 
 type PackageInfo = {
@@ -50,8 +32,27 @@ type PackageInfo = {
   version: string;
 };
 
+type PackageContext = {
+  readonly inNodeModules: boolean;
+  readonly inWorkspace: boolean;
+  readonly pkg: PackageInfo | null;
+};
+
+type ModuleSpecifier = {
+  readonly moduleSpecifier: string | undefined;
+  readonly stableModuleSpecifier: string | undefined;
+};
+
+const DEFAULT_STABLE_WORKFLOW_NAMES: ReadonlySet<string> = new Set([
+  ...STABLE_WORKFLOW_NAMES,
+  AGENT_TOOL_SERVE_WORKFLOW_NAME,
+  BASH_JOB_TASK_WORKFLOW_NAME,
+  PROGRAM_AGENT_CALL_WORKFLOW_NAME,
+]);
+
 const packageJsonCache = new Map<string, PackageInfo | null>();
 const projectDepsCache = new Map<string, Set<string>>();
+const packageRootCache = new Map<string, string | null>();
 
 export async function applyWorkflowTransform(
   filename: string,
@@ -59,12 +60,7 @@ export async function applyWorkflowTransform(
   mode: "workflow" | "step" | "client" | "metadata" | false,
   absolutePath?: string,
   projectRoot?: string,
-  stableWorkflowNames: ReadonlySet<string> = new Set([
-    ...STABLE_WORKFLOW_NAMES,
-    AGENT_TOOL_SERVE_WORKFLOW_NAME,
-    BASH_JOB_TASK_WORKFLOW_NAME,
-    PROGRAM_AGENT_CALL_WORKFLOW_NAME,
-  ]),
+  stableWorkflowNames: ReadonlySet<string> = DEFAULT_STABLE_WORKFLOW_NAMES,
   extensionMount?: WorkflowExtensionMount,
 ): Promise<{
   code: string;
@@ -77,42 +73,38 @@ export async function applyWorkflowTransform(
         ? filename
         : join(resolvedProjectRoot, filename)
       : absolutePath;
-  const { moduleSpecifier, stableModuleSpecifier } = resolveModuleSpecifier(
-    absoluteFilename,
-    resolvedProjectRoot,
-    mode === "metadata",
-  );
 
-  const authoredTarget =
-    absolutePath === undefined
-      ? undefined
-      : resolveAuthoredWorkflowTarget(absolutePath, resolvedProjectRoot, extensionMount);
-
-  if (authoredTarget !== undefined) {
-    const prepared =
-      mode === false
-        ? undefined
-        : await prepareAuthoredWorkflowDirectives({ filePath: absolutePath!, source });
-    return transformWorkflowDirectives({
-      authored: true,
-      authorizeSteps: true,
-      filename: authoredTarget.filename,
-      mode: prepared?.hasDirectives === true ? mode : false,
-      moduleSpecifier: authoredTarget.moduleSpecifier,
-      source: prepared?.source ?? source,
-      stableModuleSpecifier: undefined,
-      stableWorkflowNames,
-    });
+  if (absolutePath !== undefined) {
+    const authoredTarget = resolveAuthoredWorkflowTarget(
+      absolutePath,
+      resolvedProjectRoot,
+      extensionMount,
+    );
+    if (authoredTarget !== undefined) {
+      const prepared =
+        mode === false
+          ? undefined
+          : await prepareAuthoredWorkflowDirectives({ filePath: absolutePath, source });
+      return await transformWorkflowDirectives({
+        authored: true,
+        authorizeSteps: true,
+        filename: authoredTarget.filename,
+        mode: prepared?.hasDirectives === true ? mode : false,
+        moduleSpecifier: authoredTarget.moduleSpecifier,
+        source: prepared?.source ?? source,
+        stableModuleSpecifier: undefined,
+        stableWorkflowNames,
+      });
+    }
   }
 
-  return transformWorkflowDirectives({
+  return await transformWorkflowDirectives({
     authorizeSteps: isPackageTestFixtureModule(absoluteFilename),
     filename,
     mode,
-    moduleSpecifier,
     source,
-    stableModuleSpecifier,
     stableWorkflowNames,
+    ...resolveModuleSpecifier(absoluteFilename, resolvedProjectRoot, mode === "metadata"),
   });
 }
 
@@ -176,8 +168,6 @@ function authoredModuleIdBase(absolutePath: string, appRoot: string): string {
   return idBase.startsWith("../") ? idBase : `./${idBase}`;
 }
 
-const packageRootCache = new Map<string, string | null>();
-
 function findPackageRoot(directory: string): string | null {
   const cached = packageRootCache.get(directory);
   if (cached !== undefined) return cached;
@@ -219,58 +209,28 @@ export async function findWorkflowPatterns(
   };
 }
 
-export function getImportPath(
+export function resolvePackageImportSpecifier(
   filePath: string,
   projectRoot: string,
-): { importPath: string; isPackage: boolean } {
-  const inNodeModules = isInNodeModules(filePath);
-  const inWorkspace = !inNodeModules && isWorkspacePackage(filePath, projectRoot);
+): string | undefined {
+  const { inNodeModules, inWorkspace, pkg } = readPackageContext(filePath, projectRoot);
+  if (pkg === null || (!inNodeModules && !inWorkspace)) return undefined;
+  if (!inWorkspace && !getProjectDependencies(projectRoot).has(pkg.name)) return undefined;
 
-  if (inNodeModules || inWorkspace) {
-    const pkg = findPackageJson(filePath);
-
-    if (pkg !== null) {
-      const isDirectProjectDependency = getProjectDependencies(projectRoot).has(pkg.name);
-      const canUsePackageSpecifier = inWorkspace || isDirectProjectDependency;
-
-      if (!canUsePackageSpecifier) {
-        return { importPath: toRelativeImportPath(filePath, projectRoot), isPackage: false };
-      }
-
-      const subpath = resolveExportSubpath(filePath, pkg);
-
-      if (subpath) {
-        return { importPath: `${pkg.name}${subpath}`, isPackage: true };
-      }
-
-      if (!isRootEntrypointFile(filePath, pkg)) {
-        return { importPath: toRelativeImportPath(filePath, projectRoot), isPackage: false };
-      }
-
-      return { importPath: pkg.name, isPackage: true };
-    }
-  }
-
-  return { importPath: toRelativeImportPath(filePath, projectRoot), isPackage: false };
+  const subpath = resolveExportSubpath(filePath, pkg);
+  if (subpath !== undefined) return `${pkg.name}${subpath}`;
+  return isRootEntrypointFile(filePath, pkg) ? pkg.name : undefined;
 }
 
 function resolveModuleSpecifier(
   filePath: string,
   projectRoot: string,
-  packageBuild: boolean = false,
-): {
-  moduleSpecifier: string | undefined;
-  stableModuleSpecifier: string | undefined;
-} {
-  const inNodeModules = isInNodeModules(filePath);
-  const inWorkspace = !inNodeModules && isWorkspacePackage(filePath, projectRoot);
-  const pkg = findPackageJson(filePath);
+  packageBuild: boolean,
+): ModuleSpecifier {
+  const { inNodeModules, inWorkspace, pkg } = readPackageContext(filePath, projectRoot);
 
   if (packageBuild && pkg !== null) {
-    return {
-      moduleSpecifier: `${pkg.name}@${pkg.version}`,
-      stableModuleSpecifier: pkg.name,
-    };
+    return { moduleSpecifier: `${pkg.name}@${pkg.version}`, stableModuleSpecifier: pkg.name };
   }
 
   if (!inNodeModules && !inWorkspace) {
@@ -280,16 +240,19 @@ function resolveModuleSpecifier(
     };
   }
 
-  if (pkg === null) {
-    return { moduleSpecifier: undefined, stableModuleSpecifier: undefined };
-  }
+  if (pkg === null) return { moduleSpecifier: undefined, stableModuleSpecifier: undefined };
 
   const subpath = resolveExportSubpath(filePath, pkg);
-  const base = subpath ? `${pkg.name}${subpath}` : pkg.name;
+  const specifier = subpath === undefined ? pkg.name : `${pkg.name}${subpath}`;
+  return { moduleSpecifier: `${specifier}@${pkg.version}`, stableModuleSpecifier: specifier };
+}
 
+function readPackageContext(filePath: string, projectRoot: string): PackageContext {
+  const inNodeModules = isInNodeModules(filePath);
   return {
-    moduleSpecifier: `${base}@${pkg.version}`,
-    stableModuleSpecifier: base,
+    inNodeModules,
+    inWorkspace: !inNodeModules && isWorkspacePackage(filePath, projectRoot),
+    pkg: findPackageJson(filePath),
   };
 }
 
@@ -299,17 +262,13 @@ function findPackageJson(filePath: string): PackageInfo | null {
 
   while (dir !== dirname(dir)) {
     const cached = packageJsonCache.get(dir);
-
     if (cached !== undefined) {
-      for (const visitedDir of visitedDirs) {
-        packageJsonCache.set(visitedDir, cached);
-      }
+      for (const visitedDir of visitedDirs) packageJsonCache.set(visitedDir, cached);
       return cached;
     }
 
     visitedDirs.push(dir);
     const packageJsonPath = join(dir, "package.json");
-
     if (existsSync(packageJsonPath)) {
       try {
         const parsed = JSON.parse(readFileSync(packageJsonPath, "utf8")) as {
@@ -319,7 +278,6 @@ function findPackageJson(filePath: string): PackageInfo | null {
           name?: unknown;
           version?: unknown;
         };
-
         if (typeof parsed.name === "string" && typeof parsed.version === "string") {
           const result: PackageInfo = {
             dir,
@@ -330,9 +288,7 @@ function findPackageJson(filePath: string): PackageInfo | null {
             version: parsed.version,
           };
           packageJsonCache.set(dir, result);
-          for (const visitedDir of visitedDirs) {
-            packageJsonCache.set(visitedDir, result);
-          }
+          for (const visitedDir of visitedDirs) packageJsonCache.set(visitedDir, result);
           return result;
         }
       } catch {}
@@ -341,65 +297,45 @@ function findPackageJson(filePath: string): PackageInfo | null {
     dir = dirname(dir);
   }
 
-  for (const visitedDir of visitedDirs) {
-    packageJsonCache.set(visitedDir, null);
-  }
+  for (const visitedDir of visitedDirs) packageJsonCache.set(visitedDir, null);
   return null;
 }
 
-function resolveExportSubpath(filePath: string, pkg: PackageInfo): string {
+function resolveExportSubpath(filePath: string, pkg: PackageInfo): string | undefined {
   if (pkg.exports === null || typeof pkg.exports !== "object" || Array.isArray(pkg.exports)) {
-    return "";
+    return undefined;
   }
 
   const normalizedFilePath = filePath.replace(/\\/g, "/");
   const normalizedPkgDir = pkg.dir.replace(/\\/g, "/");
-  const relativePath = normalizedFilePath.startsWith(`${normalizedPkgDir}/`)
-    ? `./${normalizedFilePath.substring(normalizedPkgDir.length + 1)}`
-    : null;
-
-  if (relativePath === null) {
-    return "";
-  }
+  if (!normalizedFilePath.startsWith(`${normalizedPkgDir}/`)) return undefined;
+  const relativePath = `./${normalizedFilePath.substring(normalizedPkgDir.length + 1)}`;
 
   for (const [subpath, target] of Object.entries(pkg.exports)) {
     const resolvedTarget = resolveExportTarget(target);
-
     if (resolvedTarget !== null && normalizeExportPath(resolvedTarget) === relativePath) {
-      return subpath === "." ? "" : subpath.substring(1);
+      return subpath === "." ? undefined : subpath.substring(1);
     }
   }
 
-  return "";
+  return undefined;
 }
 
 function resolveExportTarget(target: unknown): string | null {
-  if (typeof target === "string") {
-    return target;
-  }
-
+  if (typeof target === "string") return target;
   if (Array.isArray(target)) {
     for (const item of target) {
       const resolved = resolveExportTarget(item);
-
-      if (resolved !== null) {
-        return resolved;
-      }
+      if (resolved !== null) return resolved;
     }
     return null;
   }
-
   if (target !== null && typeof target === "object") {
     for (const condition of ["workflow", "default", "require", "import", "node"]) {
-      const value = (target as Record<string, unknown>)[condition];
-      const resolved = resolveExportTarget(value);
-
-      if (resolved !== null) {
-        return resolved;
-      }
+      const resolved = resolveExportTarget((target as Record<string, unknown>)[condition]);
+      if (resolved !== null) return resolved;
     }
   }
-
   return null;
 }
 
@@ -413,18 +349,13 @@ function isInNodeModules(filePath: string): boolean {
 
 function getProjectDependencies(projectRoot: string): Set<string> {
   const cached = projectDepsCache.get(projectRoot);
-
-  if (cached !== undefined) {
-    return cached;
-  }
+  if (cached !== undefined) return cached;
 
   const deps = new Set<string>();
   const pkgPath = join(projectRoot, "package.json");
-
   if (existsSync(pkgPath)) {
     try {
       const parsed = JSON.parse(readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
-
       for (const depType of [
         "dependencies",
         "devDependencies",
@@ -432,11 +363,8 @@ function getProjectDependencies(projectRoot: string): Set<string> {
         "optionalDependencies",
       ]) {
         const depObj = parsed[depType];
-
         if (depObj !== null && typeof depObj === "object" && !Array.isArray(depObj)) {
-          for (const name of Object.keys(depObj)) {
-            deps.add(name);
-          }
+          for (const name of Object.keys(depObj)) deps.add(name);
         }
       }
     } catch {}
@@ -447,20 +375,10 @@ function getProjectDependencies(projectRoot: string): Set<string> {
 }
 
 function isWorkspacePackage(filePath: string, projectRoot: string): boolean {
-  if (isInNodeModules(filePath)) {
-    return false;
-  }
-
+  if (isInNodeModules(filePath)) return false;
   const pkg = findPackageJson(filePath);
-
-  if (pkg === null) {
-    return false;
-  }
-
-  if (resolve(pkg.dir) === resolve(projectRoot)) {
-    return false;
-  }
-
+  if (pkg === null) return false;
+  if (resolve(pkg.dir) === resolve(projectRoot)) return false;
   return getProjectDependencies(projectRoot).has(pkg.name);
 }
 
@@ -471,68 +389,40 @@ function toRelativeImportPath(filePath: string, projectRoot: string): string {
     ? normalizedFilePath.substring(normalizedProjectRoot.length + 1)
     : relative(projectRoot, filePath).replace(/\\/g, "/");
 
-  if (!relativePath.startsWith(".")) {
-    relativePath = `./${relativePath}`;
-  }
-
+  if (!relativePath.startsWith(".")) relativePath = `./${relativePath}`;
   return relativePath;
 }
 
 function hasRootExport(exportsField: unknown): boolean {
-  if (typeof exportsField === "string" || Array.isArray(exportsField)) {
-    return true;
-  }
-
-  if (exportsField === null || typeof exportsField !== "object") {
-    return false;
-  }
-
+  if (typeof exportsField === "string" || Array.isArray(exportsField)) return true;
+  if (exportsField === null || typeof exportsField !== "object") return false;
   const keys = Object.keys(exportsField);
-
-  if (keys.length > 0 && keys.every((key) => !key.startsWith("."))) {
-    return true;
-  }
-
+  if (keys.length > 0 && keys.every((key) => !key.startsWith("."))) return true;
   return "." in exportsField;
 }
 
 function normalizePackageTargetPath(path: string): string {
   const normalized = path.replace(/\\/g, "/");
-
-  if (normalized.startsWith("./")) {
-    return normalized.substring(2);
-  }
-
-  if (normalized.startsWith("/")) {
-    return normalized.substring(1);
-  }
-
+  if (normalized.startsWith("./")) return normalized.substring(2);
+  if (normalized.startsWith("/")) return normalized.substring(1);
   return normalized;
 }
 
 function isRootEntrypointFile(filePath: string, pkg: PackageInfo): boolean {
   const normalizedFilePath = filePath.replace(/\\/g, "/");
   const normalizedPkgDir = pkg.dir.replace(/\\/g, "/");
-
-  if (!normalizedFilePath.startsWith(`${normalizedPkgDir}/`)) {
-    return false;
-  }
-
+  if (!normalizedFilePath.startsWith(`${normalizedPkgDir}/`)) return false;
   const relativeFilePath = normalizedFilePath.substring(normalizedPkgDir.length + 1);
 
   if (pkg.exports !== undefined) {
-    let rootTarget: unknown;
-
-    if (pkg.exports !== null && typeof pkg.exports === "object" && "." in pkg.exports) {
-      rootTarget = (pkg.exports as Record<string, unknown>)["."];
-    } else if (hasRootExport(pkg.exports)) {
-      rootTarget = pkg.exports;
-    } else {
-      return false;
-    }
-
+    const rootTarget =
+      pkg.exports !== null && typeof pkg.exports === "object" && "." in pkg.exports
+        ? (pkg.exports as Record<string, unknown>)["."]
+        : hasRootExport(pkg.exports)
+          ? pkg.exports
+          : undefined;
+    if (rootTarget === undefined) return false;
     const resolvedTarget = resolveExportTarget(rootTarget);
-
     return (
       resolvedTarget !== null && normalizePackageTargetPath(resolvedTarget) === relativeFilePath
     );

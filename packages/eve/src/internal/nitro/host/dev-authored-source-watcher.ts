@@ -71,7 +71,14 @@ export async function startAuthoredSourceWatcher(input: {
     ignoreInitial: true,
     ignored: (path) => shouldIgnoreWatcherPath(path, currentHost.workspaceExtensions),
   });
-  const watcherReady = waitForWatcherReady(watcher);
+  const watcherReady = new Promise<void>((resolvePromise, rejectPromise) => {
+    watcher.on("ready", () => {
+      resolvePromise();
+    });
+    watcher.on("error", (error) => {
+      rejectPromise(error);
+    });
+  });
 
   const rebuild = async (force: boolean, silent = false) => {
     if (closed || suspensionLeases.size > 0) {
@@ -124,18 +131,18 @@ export async function startAuthoredSourceWatcher(input: {
       });
     await queue;
   };
-  const flush = async () => {
+  const clearDebounce = () => {
     if (debounceTimer !== undefined) {
       clearTimeout(debounceTimer);
       debounceTimer = undefined;
     }
+  };
+  const flush = async () => {
+    clearDebounce();
     await rebuild(false);
   };
   const forceRebuild = async (silent = false) => {
-    if (debounceTimer !== undefined) {
-      clearTimeout(debounceTimer);
-      debounceTimer = undefined;
-    }
+    clearDebounce();
     await rebuild(true, silent);
   };
   watcher.on("all", (event, changedPath) => {
@@ -146,9 +153,7 @@ export async function startAuthoredSourceWatcher(input: {
     pendingEvents.set(`${event}:${changedPath}`, { event, path: changedPath });
     pendingChangedPaths.add(changedPath);
 
-    if (debounceTimer !== undefined) {
-      clearTimeout(debounceTimer);
-    }
+    clearDebounce();
     debounceTimer = setTimeout(() => {
       debounceTimer = undefined;
       void flush();
@@ -160,12 +165,7 @@ export async function startAuthoredSourceWatcher(input: {
   return {
     async close() {
       closed = true;
-
-      if (debounceTimer !== undefined) {
-        clearTimeout(debounceTimer);
-        debounceTimer = undefined;
-      }
-
+      clearDebounce();
       await watcher.close();
       await queue;
     },
@@ -174,10 +174,7 @@ export async function startAuthoredSourceWatcher(input: {
     async suspend(leaseId) {
       if (suspensionLeases.has(leaseId)) return;
       suspensionLeases.add(leaseId);
-      if (debounceTimer !== undefined) {
-        clearTimeout(debounceTimer);
-        debounceTimer = undefined;
-      }
+      clearDebounce();
       await queue;
     },
     async resume(leaseId, options) {
@@ -185,20 +182,6 @@ export async function startAuthoredSourceWatcher(input: {
       if (suspensionLeases.size === 0) await forceRebuild(options?.silent);
     },
   };
-}
-
-async function waitForWatcherReady(input: {
-  on(event: "error", listener: (error: unknown) => void): unknown;
-  on(event: "ready", listener: () => void): unknown;
-}): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    input.on("ready", () => {
-      resolve();
-    });
-    input.on("error", (error) => {
-      reject(error);
-    });
-  });
 }
 
 async function resolveAuthoredWatchPaths(
@@ -211,7 +194,6 @@ async function resolveAuthoredWatchPaths(
     join(host.appRoot, "tsconfig.json"),
     join(host.appRoot, TS_CONFIG_GLOB_NAME),
   ]);
-  const tsconfigPaths = await resolveTsConfigWatchPaths(host.appRoot);
   const sourceSnapshotWatchPaths =
     host.generation.sourceWatchPaths ??
     (await resolveDevelopmentSourceSnapshotWatchPaths(host.appRoot));
@@ -231,7 +213,7 @@ async function resolveAuthoredWatchPaths(
     watchPaths.add(path);
   }
 
-  for (const path of tsconfigPaths) {
+  for (const path of await resolveTsConfigDependencyPaths(host.appRoot)) {
     watchPaths.add(path);
   }
 
@@ -316,10 +298,6 @@ function resolveLockfileSearchDirectories(appRoot: string): string[] {
 
 function hasWatchRootMarker(directoryPath: string): boolean {
   return WATCH_ROOT_MARKER_NAMES.some((markerName) => existsSync(join(directoryPath, markerName)));
-}
-
-async function resolveTsConfigWatchPaths(appRoot: string): Promise<string[]> {
-  return await resolveTsConfigDependencyPaths(appRoot);
 }
 
 function shouldIgnoreWatcherPath(

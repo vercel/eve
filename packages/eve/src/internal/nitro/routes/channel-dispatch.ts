@@ -14,19 +14,26 @@ import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import { createAgentDescriptionRouteArgs } from "#channel/agent-description.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { readTrustedDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
-import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
+import {
+  readVercelRequestId,
+  resolveAcceptedDeploymentId,
+  resolveRequestIp,
+  withDevelopmentVercelOidcContext,
+} from "#internal/nitro/routes/request-context.js";
 import {
   type NitroArtifactsConfig,
   resolveNitroCompiledArtifactsSource,
 } from "#internal/nitro/routes/runtime-artifacts.js";
-import { traceChannelRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
-import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
+import {
+  traceChannelRequest,
+  type ChannelRequestTrace,
+} from "#internal/nitro/routes/channel-request-instrumentation.js";
+import {
+  resolveNitroChannelRuntimeBundle,
+  type NitroChannelRuntimeBundle,
+} from "#internal/nitro/routes/runtime-stack.js";
 import { createRouteInvokeTool } from "#internal/nitro/routes/route-invoke-tool.js";
-import { readVercelProjectLink } from "#internal/vercel/project-link.js";
-import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
-import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { routeErrorResponse } from "#internal/nitro/routes/route-response.js";
 
 const log = createLogger("channel.dispatch");
 
@@ -35,63 +42,44 @@ export async function dispatchChannelRequest(
   routeKey: string,
   config: NitroArtifactsConfig,
 ): Promise<Response> {
-  const params = getRouterParams(event, { decode: true });
   return await traceChannelRequest({ request: event.req, routeKey }, async (span) => {
     const requestTraceContext =
       span?.reference ?? otelTrace.getSpan(otelContext.active())?.spanContext();
-    const bundle = await resolveNitroChannelRuntimeBundle(config);
-    const matchedChannel = channelsByRouteKey(bundle.channels).get(routeKey);
-
-    if (matchedChannel === undefined) {
-      return Response.json(
-        { error: "No matching channel for this request.", ok: false },
-        { status: 404 },
-      );
-    }
-
-    span?.channel({ channelName: matchedChannel.name });
-    const channelKind =
-      getChannelInstrumentationKind(matchedChannel.definition) ?? matchedChannel.adapter?.kind;
-    if (channelKind !== undefined) {
-      span?.channel({ channelKind });
-    }
-
-    const args = await buildRouteArgs({
-      bundle,
-      channel: matchedChannel,
-      channelKind: channelKind ?? "channel",
+    const route = await prepareChannelRoute({
       config,
       event,
-      params,
       requestTraceContext,
       routeKey,
+      span,
+      websocket: false,
     });
+
+    if (route === undefined) {
+      return routeErrorResponse(404, "No matching channel for this request.");
+    }
 
     try {
       return await withDevelopmentVercelOidcContext(config, event.req, async () => {
-        if (matchedChannel.handler) {
-          return await matchedChannel.handler(event.req, args);
+        if (route.channel.handler) {
+          return await route.channel.handler(event.req, route.args);
         }
 
         const ctx: RouteContext = {
-          waitUntil: args.waitUntil,
-          params: args.params,
-          requestIp: args.requestIp,
+          waitUntil: route.args.waitUntil,
+          params: route.args.params,
+          requestIp: route.args.requestIp,
         };
 
-        return await matchedChannel.fetch(event.req, ctx);
+        return await route.channel.fetch(event.req, ctx);
       });
     } catch (error) {
       const commandError = sessionCommandErrorResponse(error);
       if (commandError !== undefined) return commandError;
       const errorId = logError(log, "channel handler threw", error, {
         routeKey,
-        channel: matchedChannel.name,
+        channel: route.channel.name,
       });
-      return Response.json(
-        { error: "Channel handler failed.", errorId, ok: false },
-        { status: 500 },
-      );
+      return routeErrorResponse(500, "Channel handler failed.", { errorId });
     }
   });
 }
@@ -101,43 +89,33 @@ export async function dispatchChannelWebSocketRequest(
   routeKey: string,
   config: NitroArtifactsConfig,
 ): Promise<WebSocketRouteHooks> {
-  const params = getRouterParams(event, { decode: true });
-  const bundle = await resolveNitroChannelRuntimeBundle(config);
-  const matchedChannel = channelsByRouteKey(bundle.channels).get(routeKey);
+  const route = await prepareChannelRoute({
+    config,
+    event,
+    requestTraceContext: undefined,
+    routeKey,
+    span: undefined,
+    websocket: true,
+  });
 
-  if (matchedChannel === undefined || matchedChannel.websocket === undefined) {
+  const websocket = route?.websocket;
+  if (route === undefined || websocket === undefined) {
     return rejectWebSocketUpgrade(
       { error: "No matching websocket channel for this request.", ok: false },
       404,
     );
   }
 
-  const websocket = matchedChannel.websocket;
-  const channelKind =
-    getChannelInstrumentationKind(matchedChannel.definition) ??
-    matchedChannel.adapter?.kind ??
-    "channel";
-  const args = await buildRouteArgs({
-    bundle,
-    channel: matchedChannel,
-    channelKind,
-    config,
-    event,
-    params,
-    requestTraceContext: undefined,
-    routeKey,
-  });
-
   try {
     return await withDevelopmentVercelOidcContext(
       config,
       event.req,
-      async () => await websocket(event.req, args),
+      async () => await websocket(event.req, route.args),
     );
   } catch (error) {
     const errorId = logError(log, "channel websocket handler threw", error, {
       routeKey,
-      channel: matchedChannel.name,
+      channel: route.channel.name,
     });
     return rejectWebSocketUpgrade(
       { error: "Channel websocket handler failed.", errorId, ok: false },
@@ -146,35 +124,45 @@ export async function dispatchChannelWebSocketRequest(
   }
 }
 
-export async function withDevelopmentVercelOidcContext<T>(
-  config: NitroArtifactsConfig,
-  request: Request,
-  callback: () => Promise<T>,
-): Promise<T> {
-  if (config.kind !== "development") {
-    return await callback();
-  }
+interface PreparedChannelRoute {
+  readonly args: RouteHandlerArgs;
+  readonly channel: ResolvedChannelDefinition;
+  readonly websocket?: ResolvedChannelDefinition["websocket"];
+}
 
-  return await withLocalDevRequestScope(
-    request,
-    async () =>
-      await withVercelOidcProjectResolver(
-        {
-          request,
-          resolveCurrentProject: async () => {
-            const link = await readVercelProjectLink(config.appRoot);
-            return link === undefined
-              ? undefined
-              : { environment: "development", projectId: link.projectId };
-          },
-        },
-        callback,
-      ),
-  );
+async function prepareChannelRoute(input: {
+  readonly config: NitroArtifactsConfig;
+  readonly event: H3Event;
+  readonly requestTraceContext: SpanContext | undefined;
+  readonly routeKey: string;
+  readonly span: ChannelRequestTrace | undefined;
+  readonly websocket: boolean;
+}): Promise<PreparedChannelRoute | undefined> {
+  const bundle = await resolveNitroChannelRuntimeBundle(input.config);
+  const channel = channelsByRouteKey(bundle.channels).get(input.routeKey);
+  if (channel === undefined) return undefined;
+  if (input.websocket && channel.websocket === undefined) return undefined;
+
+  const channelKind = getChannelInstrumentationKind(channel.definition) ?? channel.adapter?.kind;
+  input.span?.channel({ channelName: channel.name });
+  input.span?.channel({ channelKind });
+
+  const args = await buildRouteArgs({
+    bundle,
+    channel,
+    channelKind: channelKind ?? "channel",
+    config: input.config,
+    event: input.event,
+    params: getRouterParams(input.event, { decode: true }),
+    requestTraceContext: input.requestTraceContext,
+    routeKey: input.routeKey,
+  });
+
+  return { args, channel, websocket: channel.websocket };
 }
 
 async function buildRouteArgs(input: {
-  readonly bundle: Awaited<ReturnType<typeof resolveNitroChannelRuntimeBundle>>;
+  readonly bundle: NitroChannelRuntimeBundle;
   readonly channel: ResolvedChannelDefinition;
   readonly channelKind: string;
   readonly config: NitroArtifactsConfig;
@@ -186,7 +174,7 @@ async function buildRouteArgs(input: {
   const { bundle, channel, channelKind, config, event, params, requestTraceContext } = input;
   const channelName = channel.name;
   const requestId = readVercelRequestId(event.req.headers);
-  const requestIp = extractRequestIp(event, config);
+  const requestIp = resolveRequestIp(event, config);
   const waitUntil = (task: Promise<unknown>) => {
     event.waitUntil(
       Promise.resolve(task).catch((error: unknown) => {
@@ -198,9 +186,8 @@ async function buildRouteArgs(input: {
     );
   };
   const adapter = channel.adapter ?? { kind: "channel" };
-  const acceptedDeploymentId = await resolveAcceptedDeploymentId(config);
   const deliverySource = {
-    acceptedDeploymentId,
+    acceptedDeploymentId: await resolveAcceptedDeploymentId(config),
     channelKind,
     channelName,
     requestId,
@@ -250,30 +237,6 @@ async function buildRouteArgs(input: {
   });
 }
 
-export async function resolveAcceptedDeploymentId(
-  config: NitroArtifactsConfig,
-): Promise<string | undefined> {
-  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-  if (hosted !== undefined && hosted.length > 0) return validateDeploymentId(hosted);
-
-  if (config.kind === "development" && process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] === undefined) {
-    return undefined;
-  }
-  return validateDeploymentId(await (await getWorld()).getDeploymentId());
-}
-
-function validateDeploymentId(deploymentId: string): string {
-  if (deploymentId.length === 0 || deploymentId === "latest") {
-    throw new Error("Channel ingress could not resolve an exact deployment id.");
-  }
-  return deploymentId;
-}
-
-export function readVercelRequestId(headers: Headers): string | undefined {
-  const requestId = headers.get("x-vercel-id")?.trim();
-  return requestId === "" ? undefined : requestId;
-}
-
 function rejectWebSocketUpgrade(
   body: Record<string, unknown>,
   status: number,
@@ -304,22 +267,4 @@ function channelsByRouteKey(
     routeKeyIndexes.set(channels, index);
   }
   return index;
-}
-
-function extractRequestIp(event: H3Event, config: NitroArtifactsConfig): string | null {
-  if (config.kind === "development") {
-    const trusted = readTrustedDevelopmentClientAddress(
-      event.req.headers,
-      process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],
-    );
-    if (trusted !== undefined) {
-      return trusted;
-    }
-  }
-  return extractSocketIp(event);
-}
-
-function extractSocketIp(event: H3Event): string | null {
-  const ip = event.req.ip;
-  return typeof ip === "string" && ip.length > 0 ? ip : null;
 }

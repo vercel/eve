@@ -13,20 +13,17 @@ export async function handleDevScheduleDispatchRequest(
   input: DevelopmentNitroArtifactsConfig,
   request: Request,
 ): Promise<Response> {
-  const url = new URL(request.url);
-  const match = url.pathname.match(DEV_DISPATCH_SCHEDULE_PATH_PATTERN);
-  const encodedScheduleId = match?.[1];
-  if (typeof encodedScheduleId !== "string" || encodedScheduleId.length === 0) {
-    return Response.json({ error: "Missing schedule id." }, { status: 400 });
+  const encodedScheduleId = new URL(request.url).pathname.match(
+    DEV_DISPATCH_SCHEDULE_PATH_PATTERN,
+  )?.[1];
+  let scheduleId = "";
+  if (encodedScheduleId !== undefined) {
+    try {
+      scheduleId = decodeURIComponent(encodedScheduleId);
+    } catch {
+      return Response.json({ error: "Schedule id is not a valid URI component." }, { status: 400 });
+    }
   }
-
-  let scheduleId: string;
-  try {
-    scheduleId = decodeURIComponent(encodedScheduleId);
-  } catch {
-    return Response.json({ error: "Schedule id is not a valid URI component." }, { status: 400 });
-  }
-
   if (scheduleId.length === 0) {
     return Response.json({ error: "Missing schedule id." }, { status: 400 });
   }

@@ -4,9 +4,11 @@ import type { SkillFileSource } from "#channel/skill-files.js";
 import type { RunHandle, RunInput } from "#channel/types.js";
 
 type AgentInfoRouteResponse = () => Promise<Response>;
+
 interface HomeRouteMetadata {
   readonly agentName: string;
 }
+
 export type RouteSessionCreator = (
   input: Omit<RunInput, "adapter" | "channelName" | "requestId"> & {
     readonly deliveryId?: string;
@@ -20,106 +22,58 @@ export type RemoteAgentStreamHeadersResolver = (input: {
   readonly url: string;
 }) => Promise<Record<string, string>>;
 
-const agentInfoRouteResponseKey = "__eveAgentInfoRouteResponse";
-const homeRouteMetadataKey = "__eveHomeRouteMetadata";
-const routeChannelNameKey = "__eveRouteChannelName";
-const remoteAgentStreamHeadersResolverKey = "__eveRemoteAgentStreamHeadersResolver";
-const routeSessionCreatorKey = "__eveRouteSessionCreator";
-const skillFileSourceKey = "__eveSkillFileSource";
-
-type InternalRouteArgs = RouteHandlerArgs & {
-  [agentInfoRouteResponseKey]?: AgentInfoRouteResponse;
-  [homeRouteMetadataKey]?: HomeRouteMetadata;
-  [routeChannelNameKey]?: string;
-  [remoteAgentStreamHeadersResolverKey]?: RemoteAgentStreamHeadersResolver;
-  [routeSessionCreatorKey]?: RouteSessionCreator;
-  [skillFileSourceKey]?: SkillFileSource;
-};
-
-export function attachRouteChannelName<TArgs extends RouteHandlerArgs>(
-  args: TArgs,
-  channelName: string,
-): TArgs {
-  const routeArgs: InternalRouteArgs = args;
-  routeArgs[routeChannelNameKey] = channelName;
-  return args;
+interface RouteMetadata {
+  agentInfo?: AgentInfoRouteResponse;
+  channelName?: string;
+  home?: HomeRouteMetadata;
+  remoteAgentStreamHeaders?: RemoteAgentStreamHeadersResolver;
+  sessionCreator?: RouteSessionCreator;
+  skillFiles?: SkillFileSource;
 }
 
-export function readRouteChannelName(args: RouteHandlerArgs): string | undefined {
-  const routeArgs: InternalRouteArgs = args;
-  return routeArgs[routeChannelNameKey];
+const routeMetadataKey = "__eveRouteMetadata";
+
+type RouteArgsWithMetadata = RouteHandlerArgs & { [routeMetadataKey]?: RouteMetadata };
+
+function routeMetadata(args: RouteHandlerArgs): RouteMetadata {
+  const routeArgs: RouteArgsWithMetadata = args;
+  return (routeArgs[routeMetadataKey] ??= {});
 }
 
-export function attachAgentInfoRouteResponse<TArgs extends RouteHandlerArgs>(
-  args: TArgs,
-  respond: AgentInfoRouteResponse,
-): TArgs {
-  const routeArgs: InternalRouteArgs = args;
-  routeArgs[agentInfoRouteResponseKey] = respond;
-  return args;
+function routeMetadataValue<TKey extends keyof RouteMetadata>(key: TKey) {
+  return {
+    attach: <TArgs extends RouteHandlerArgs>(
+      args: TArgs,
+      value: NonNullable<RouteMetadata[TKey]>,
+    ): TArgs => {
+      Object.assign(routeMetadata(args), { [key]: value });
+      return args;
+    },
+    read: (args: RouteHandlerArgs): RouteMetadata[TKey] | undefined =>
+      (args as RouteArgsWithMetadata)[routeMetadataKey]?.[key],
+  };
 }
 
-export function readAgentInfoRouteResponse(
-  args: RouteHandlerArgs,
-): AgentInfoRouteResponse | undefined {
-  const routeArgs: InternalRouteArgs = args;
-  return routeArgs[agentInfoRouteResponseKey];
-}
+const agentInfo = routeMetadataValue("agentInfo");
+export const attachAgentInfoRouteResponse = agentInfo.attach;
+export const readAgentInfoRouteResponse = agentInfo.read;
 
-export function attachHomeRouteMetadata<TArgs extends RouteHandlerArgs>(
-  args: TArgs,
-  metadata: HomeRouteMetadata,
-): TArgs {
-  const routeArgs: InternalRouteArgs = args;
-  routeArgs[homeRouteMetadataKey] = metadata;
-  return args;
-}
+const channelName = routeMetadataValue("channelName");
+export const attachRouteChannelName = channelName.attach;
+export const readRouteChannelName = channelName.read;
 
-export function readHomeRouteMetadata(args: RouteHandlerArgs): HomeRouteMetadata | undefined {
-  const routeArgs: InternalRouteArgs = args;
-  return routeArgs[homeRouteMetadataKey];
-}
+const home = routeMetadataValue("home");
+export const attachHomeRouteMetadata = home.attach;
+export const readHomeRouteMetadata = home.read;
 
-export function attachRouteSessionCreator<TArgs extends RouteHandlerArgs>(
-  args: TArgs,
-  createSession: RouteSessionCreator,
-): TArgs {
-  const routeArgs: InternalRouteArgs = args;
-  routeArgs[routeSessionCreatorKey] = createSession;
-  return args;
-}
+const remoteAgentStreamHeaders = routeMetadataValue("remoteAgentStreamHeaders");
+export const attachRemoteAgentStreamHeadersResolver = remoteAgentStreamHeaders.attach;
+export const readRemoteAgentStreamHeadersResolver = remoteAgentStreamHeaders.read;
 
-export function readRouteSessionCreator(args: RouteHandlerArgs): RouteSessionCreator | undefined {
-  const routeArgs: InternalRouteArgs = args;
-  return routeArgs[routeSessionCreatorKey];
-}
+const sessionCreator = routeMetadataValue("sessionCreator");
+export const attachRouteSessionCreator = sessionCreator.attach;
+export const readRouteSessionCreator = sessionCreator.read;
 
-export function attachRemoteAgentStreamHeadersResolver<TArgs extends RouteHandlerArgs>(
-  args: TArgs,
-  resolve: RemoteAgentStreamHeadersResolver,
-): TArgs {
-  const routeArgs: InternalRouteArgs = args;
-  routeArgs[remoteAgentStreamHeadersResolverKey] = resolve;
-  return args;
-}
-
-export function readRemoteAgentStreamHeadersResolver(
-  args: RouteHandlerArgs,
-): RemoteAgentStreamHeadersResolver | undefined {
-  const routeArgs: InternalRouteArgs = args;
-  return routeArgs[remoteAgentStreamHeadersResolverKey];
-}
-
-export function attachSkillFileSource<TArgs extends RouteHandlerArgs>(
-  args: TArgs,
-  files: SkillFileSource,
-): TArgs {
-  const routeArgs: InternalRouteArgs = args;
-  routeArgs[skillFileSourceKey] = files;
-  return args;
-}
-
-export function readSkillFileSource(args: RouteHandlerArgs): SkillFileSource | undefined {
-  const routeArgs: InternalRouteArgs = args;
-  return routeArgs[skillFileSourceKey];
-}
+const skillFiles = routeMetadataValue("skillFiles");
+export const attachSkillFileSource = skillFiles.attach;
+export const readSkillFileSource = skillFiles.read;

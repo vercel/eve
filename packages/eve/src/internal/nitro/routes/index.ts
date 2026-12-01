@@ -1,9 +1,5 @@
 const EVE_DOCS_URL = "https://eve.dev/docs";
 
-const AGENT_NAME_PLACEHOLDER = "{{AGENT_NAME}}";
-const STATUS_DETAIL_PLACEHOLDER = "{{STATUS_DETAIL}}";
-const TERMINAL_PLACEHOLDER = "{{TERMINAL}}";
-
 const EVE_LOGO_SVG = `<svg aria-hidden="true" class="logo" fill="none" viewBox="0 0 169 53" xmlns="http://www.w3.org/2000/svg">
     <path d="M169 8.47h-51.39L81.73 53H70.36L113 0H169zM169 44.51v8.47h-45.87V44.5zM45.87 52.98H0V44.5h45.87zM38.66 30.55H0v-8.47h38.66z" fill="currentColor"></path>
     <path d="M169 30.55h-38.66v-8.47H169zM75.52 8.47H0V0h75.52z" fill="currentColor"></path>
@@ -44,7 +40,22 @@ const COPY_SCRIPT = `<script>
 })();
 </script>`;
 
-const HOME_PAGE_HTML_TEMPLATE = `<!doctype html>
+export function buildHomePageHtml(input: {
+  readonly name: string;
+  readonly statusDetail: string;
+  readonly terminalCommand?: string;
+}): string {
+  const terminal =
+    input.terminalCommand === undefined
+      ? ""
+      : `<div class="terminal mono" role="group" aria-label="Send a message from your terminal">
+      <span class="terminal-prompt" aria-hidden="true">$</span>
+      <span class="terminal-cmd">${escapeHtml(input.terminalCommand)}</span>
+      <button type="button" class="terminal-copy" aria-label="Copy command">${COPY_ICON_SVG}${CHECK_ICON_SVG}</button>
+    </div>
+    ${COPY_SCRIPT}`;
+
+  return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -252,15 +263,16 @@ const HOME_PAGE_HTML_TEMPLATE = `<!doctype html>
   <div class="brand" aria-label="eve">${EVE_LOGO_SVG}</div>
   <section class="panel" aria-label="Agent status">
     <div class="agent-row">
-      <strong class="agent-name">${AGENT_NAME_PLACEHOLDER}</strong>
+      <strong class="agent-name">${escapeHtml(input.name)}</strong>
     </div>
-    <p class="lede"><span class="status"><span class="status-dot" aria-hidden="true"></span>Ready</span><span class="lede-divider" aria-hidden="true">／</span><span>${STATUS_DETAIL_PLACEHOLDER}</span> <a href="${EVE_DOCS_URL}">Docs<span class="lede-arrow" aria-hidden="true">&nbsp;&rarr;</span></a></p>
-    ${TERMINAL_PLACEHOLDER}
+    <p class="lede"><span class="status"><span class="status-dot" aria-hidden="true"></span>Ready</span><span class="lede-divider" aria-hidden="true">／</span><span>${escapeHtml(input.statusDetail)}</span> <a href="${EVE_DOCS_URL}">Docs<span class="lede-arrow" aria-hidden="true">&nbsp;&rarr;</span></a></p>
+    ${terminal}
   </section>
 </main>
 </body>
 </html>
 `;
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -290,26 +302,6 @@ function resolveDeploymentUrl(request: Request): string {
   const host = forwardedHost ?? headers.get("host") ?? requestUrl.host;
   const proto = forwardedProto ?? requestUrl.protocol.replace(/:$/, "");
   return `${proto}://${host}`;
-}
-
-export function buildHomePageHtml(input: {
-  readonly name: string;
-  readonly statusDetail: string;
-  readonly terminalCommand?: string;
-}): string {
-  const terminal =
-    input.terminalCommand === undefined
-      ? ""
-      : `<div class="terminal mono" role="group" aria-label="Send a message from your terminal">
-      <span class="terminal-prompt" aria-hidden="true">$</span>
-      <span class="terminal-cmd">${escapeHtml(input.terminalCommand)}</span>
-      <button type="button" class="terminal-copy" aria-label="Copy command">${COPY_ICON_SVG}${CHECK_ICON_SVG}</button>
-    </div>
-    ${COPY_SCRIPT}`;
-
-  return HOME_PAGE_HTML_TEMPLATE.replace(AGENT_NAME_PLACEHOLDER, () => escapeHtml(input.name))
-    .replace(STATUS_DETAIL_PLACEHOLDER, () => escapeHtml(input.statusDetail))
-    .replace(TERMINAL_PLACEHOLDER, () => terminal);
 }
 
 export function buildHomePageResponse(

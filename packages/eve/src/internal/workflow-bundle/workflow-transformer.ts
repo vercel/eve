@@ -1,12 +1,16 @@
 import { WORKFLOW_REGISTRY_GLOBAL } from "#execution/workflow-registry.js";
 import {
-  readWorkflowDirective,
-  mayContainWorkflowDirective,
-  type WorkflowDirective,
-} from "#internal/workflow-bundle/workflow-directive-ast.js";
-import {
   collectAstReferencedIdentifiers,
+  isWorkflowAstNode,
+  mayContainWorkflowDirective,
   parseWorkflowSourceAst,
+  readWorkflowBlockStatements,
+  readWorkflowDeclaration,
+  readWorkflowDirective,
+  unwrapWorkflowAstExpression,
+  type WorkflowAstNode,
+  type WorkflowAstProgram,
+  type WorkflowDirective,
 } from "#internal/workflow-bundle/workflow-source-ast.js";
 
 import type { WorkflowManifest } from "./workflow-builders.js";
@@ -18,49 +22,36 @@ const BUILTIN_STEP_NAMES = new Set([
   "__builtin_set_attributes",
 ]);
 
+const AUTHORIZATION_STEP_SUFFIX = ":eve-authorization";
+const WORKFLOW_STEP_IMPORT = "#execution/tools/workflow/step.js";
+const STEP_EXECUTION_IMPORT = "#execution/tools/workflow/step-execution.js";
+const AUTHORED_STEP_EXECUTION_IMPORT = "eve/internal/workflow-step-execution";
+const STEP_REGISTRATION_IMPORT = "workflow/internal/private";
+const NON_DEFINER_EVE_SPECIFIERS = new Set([
+  "eve/experimental/workflow",
+  "eve/extension",
+  "eve/workflow",
+  "eve/workflow/api",
+]);
+const LITERAL_DECLARATION_KINDS = new Set(["const", "var", "let"]);
+
 type WorkflowDirectiveMode = "workflow" | "step" | "client" | "metadata" | false;
 
+type SourceReplacement = {
+  readonly end: number;
+  readonly start: number;
+  readonly text: string;
+};
+
 type DirectiveFunction = {
-  directive: WorkflowDirective;
-  directiveEnd: number;
-  directiveStart: number;
-  exportPrefix: string;
-  exported: boolean;
-  name: string;
-  rangeEnd: number;
-  rangeStart: number;
-};
-
-type AstProgram = {
-  readonly body?: readonly AstNode[];
-};
-
-type AstNode = {
-  readonly argument?: AstNode | null;
-  readonly async?: boolean;
-  readonly body?: readonly AstNode[] | { readonly body?: readonly AstNode[] };
-  readonly callee?: AstNode | null;
-  readonly computed?: boolean;
-  readonly declaration?: AstNode | null;
-  readonly declarations?: readonly AstNode[];
-  readonly directive?: string;
-  readonly end?: number;
-  readonly exportKind?: string;
-  readonly exported?: { readonly name?: string; readonly value?: unknown } | null;
-  readonly expression?: AstNode | null;
-  readonly expressions?: readonly AstNode[];
-  readonly id?: { readonly name?: string } | null;
-  readonly importKind?: string;
-  readonly init?: AstNode | null;
-  readonly kind?: string;
-  readonly local?: { readonly name?: string } | null;
-  readonly name?: string;
-  readonly object?: AstNode | null;
-  readonly source?: AstNode | null;
-  readonly start?: number;
-  readonly specifiers?: readonly AstNode[];
-  readonly type?: string;
-  readonly value?: unknown;
+  readonly directive: WorkflowDirective;
+  readonly directiveEnd: number;
+  readonly directiveStart: number;
+  readonly exported: boolean;
+  readonly exportPrefix: string;
+  readonly name: string;
+  readonly rangeEnd: number;
+  readonly rangeStart: number;
 };
 
 export async function findWorkflowDirectiveFunctions(
@@ -68,8 +59,8 @@ export async function findWorkflowDirectiveFunctions(
   source: string,
 ): Promise<readonly { readonly directive: WorkflowDirective; readonly name: string }[]> {
   if (!mayContainWorkflowDirective(source)) return [];
-  const ast = await parseWorkflowSource(filename, source);
-  return findDirectiveFunctions(ast).map((fn) => ({ directive: fn.directive, name: fn.name }));
+  const program = await parseWorkflowSourceAst(filename, source);
+  return findDirectiveFunctions(program).map((fn) => ({ directive: fn.directive, name: fn.name }));
 }
 
 export async function transformWorkflowDirectives(input: {
@@ -89,27 +80,23 @@ export async function transformWorkflowDirectives(input: {
     return { code: input.source, workflowManifest: {} };
   }
 
-  const ast = await parseWorkflowSource(input.filename, input.source);
-  const functions = findDirectiveFunctions(ast);
-  const authorizeSteps = input.authorizeSteps === true;
-  const hasAuthorizationSteps =
-    authorizeSteps &&
-    functions.some((fn) => fn.directive === "use step" && !BUILTIN_STEP_NAMES.has(fn.name));
-
+  const program = await parseWorkflowSourceAst(input.filename, input.source);
+  const functions = findDirectiveFunctions(program);
   if (functions.length === 0) {
     return { code: input.source, workflowManifest: {} };
   }
 
+  const authorizeSteps = input.authorizeSteps === true;
+  const hasAuthorizationSteps =
+    authorizeSteps &&
+    functions.some((fn) => fn.directive === "use step" && !BUILTIN_STEP_NAMES.has(fn.name));
   const defaultIdBase = input.moduleSpecifier ?? `./${stripJavaScriptExtension(input.filename)}`;
   const stableIdBase = input.stableModuleSpecifier ?? defaultIdBase;
   const manifest: WorkflowManifest = {};
-  const replacements: { end: number; start: number; text: string }[] = [];
+  const replacements: SourceReplacement[] = [];
   const suffixes: string[] = [];
+  const replacedStepStarts = new Set<number>();
   let hasStepRegistration = false;
-  const workflowStepImport = "#execution/tools/workflow/step.js";
-  const stepExecutionImport = input.authored
-    ? "eve/internal/workflow-step-execution"
-    : "#execution/tools/workflow/step-execution.js";
 
   for (const fn of functions) {
     if (fn.directive === "use step") {
@@ -118,15 +105,16 @@ export async function transformWorkflowDirectives(input: {
       const stepsForFile = (manifest.steps[input.filename] ??= {});
       stepsForFile[fn.name] = { stepId };
       const authorizationStepId = authorizationTwinId(defaultIdBase, fn.name, authorizeSteps);
-      if (authorizationStepId !== undefined)
+      if (authorizationStepId !== undefined) {
         stepsForFile[`${fn.name}${AUTHORIZATION_STEP_SUFFIX}`] = { stepId: authorizationStepId };
+      }
 
       if (input.mode === "workflow") {
-        const exportPrefix = fn.exportPrefix.length > 0 ? "export " : "";
+        replacedStepStarts.add(fn.rangeStart);
         replacements.push({
           end: fn.rangeEnd,
           start: fn.rangeStart,
-          text: `${exportPrefix}var ${fn.name} = ${createStepProxy(defaultIdBase, fn.name, authorizeSteps)};`,
+          text: `${fn.exportPrefix}var ${fn.name} = ${createStepProxy(defaultIdBase, fn.name, authorizeSteps)};`,
         });
       } else if (input.mode === "metadata") {
         continue;
@@ -176,69 +164,142 @@ export async function transformWorkflowDirectives(input: {
       suffixes.push(`${fn.name}.workflowId = ${JSON.stringify(workflowId)};`);
     }
   }
-  const manifestComment = `/**__internal_workflows${JSON.stringify(manifest)}*/;`;
+
+  const hasWorkflowDirective = functions.some((fn) => fn.directive === "use workflow");
   const imports: string[] = [];
   if (hasStepRegistration) {
-    imports.push('import { registerStepFunction } from "workflow/internal/private";');
+    imports.push(
+      `import { registerStepFunction } from ${JSON.stringify(STEP_REGISTRATION_IMPORT)};`,
+    );
   }
   if (hasAuthorizationSteps && input.mode === "workflow") {
-    imports.push(`import { workflowToolStep } from ${JSON.stringify(workflowStepImport)};`);
+    imports.push(`import { workflowToolStep } from ${JSON.stringify(WORKFLOW_STEP_IMPORT)};`);
   } else if (hasAuthorizationSteps && hasStepRegistration) {
+    const stepExecutionImport = input.authored
+      ? AUTHORED_STEP_EXECUTION_IMPORT
+      : STEP_EXECUTION_IMPORT;
     imports.push(
       `import { withWorkflowStepAuthorization, withWorkflowStepScope } from ${JSON.stringify(stepExecutionImport)};`,
     );
   }
-  const prefix = [...imports, manifestComment].join("\n");
-  const hasWorkflowDirective = functions.some((fn) => fn.directive === "use workflow");
+  const prefix = [...imports, `/**__internal_workflows${JSON.stringify(manifest)}*/;`].join("\n");
+
   if (input.mode === "workflow" && !hasWorkflowDirective && input.authored !== true) {
     const proxies = createWorkflowStepProxySource(
       input.source,
-      ast,
+      program,
       functions,
       defaultIdBase,
       authorizeSteps,
     );
     return { code: `${prefix}\n${proxies}`, workflowManifest: manifest };
   }
-  if (input.mode === "workflow" && input.authored === true) {
-    const replacedStepStarts = new Set(
-      functions.filter((fn) => fn.directive === "use step").map((fn) => fn.rangeStart),
-    );
-    replacements.push(...removeEveDefinerExports(ast, replacedStepStarts));
-  }
-  const replacedSource = applySourceReplacements(input.source, replacements);
-  const transformedSource =
+
+  const removals =
     input.mode === "workflow"
-      ? await stripUnusedValueImports(input.filename, replacedSource)
-      : replacedSource;
+      ? findModulePrunings({
+          authored: input.authored === true,
+          program,
+          replacedStepStarts,
+          source: input.source,
+        })
+      : [];
+  const transformedSource = applySourceReplacements(input.source, [...replacements, ...removals]);
   const suffix = suffixes.length > 0 ? `\n${suffixes.join("\n")}\n` : "";
   return { code: `${prefix}\n${transformedSource}${suffix}`, workflowManifest: manifest };
 }
 
-async function parseWorkflowSource(filename: string, source: string): Promise<AstProgram> {
-  return (await parseWorkflowSourceAst(filename, source)) as AstProgram;
+function findDirectiveFunctions(program: WorkflowAstProgram): DirectiveFunction[] {
+  const body = program.body ?? [];
+  const reExportedNames = collectLocalNamesReExportedAtModuleLevel(body);
+
+  const functions: DirectiveFunction[] = [];
+  for (const statement of body) {
+    const declaration = readWorkflowDeclaration(statement);
+    if (declaration?.type !== "FunctionDeclaration") continue;
+
+    const name = declaration.id?.name;
+    const bodyStatements = readWorkflowBlockStatements(declaration.body);
+    if (name === undefined || bodyStatements === undefined || declaration.async !== true) {
+      continue;
+    }
+
+    const directiveStatement = bodyStatements[0];
+    const directive = readWorkflowDirective(directiveStatement);
+    if (
+      directive === undefined ||
+      directiveStatement?.start === undefined ||
+      directiveStatement.end === undefined
+    ) {
+      continue;
+    }
+    if (
+      statement.start === undefined ||
+      statement.end === undefined ||
+      declaration.start === undefined ||
+      declaration.end === undefined
+    ) {
+      continue;
+    }
+
+    const exportedByDeclaration = statement.type === "ExportNamedDeclaration";
+    functions.push({
+      directive,
+      directiveEnd: directiveStatement.end,
+      directiveStart: directiveStatement.start,
+      exported: exportedByDeclaration || reExportedNames.has(name),
+      exportPrefix: exportedByDeclaration ? "export " : "",
+      name,
+      rangeEnd: statement.end,
+      rangeStart: statement.start,
+    });
+  }
+
+  return functions;
+}
+
+function collectLocalNamesReExportedAtModuleLevel(
+  body: readonly WorkflowAstNode[],
+): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const statement of body) {
+    if (!isLocalReExportDeclaration(statement)) continue;
+    for (const specifier of statement.specifiers ?? []) {
+      const localName = specifier.local?.name;
+      if (localName !== undefined) names.add(localName);
+    }
+  }
+  return names;
+}
+
+function isLocalReExportDeclaration(node: WorkflowAstNode): boolean {
+  return (
+    node.type === "ExportNamedDeclaration" &&
+    node.exportKind !== "type" &&
+    (node.declaration === undefined || node.declaration === null) &&
+    (node.source === undefined || node.source === null)
+  );
 }
 
 function createWorkflowStepProxySource(
   source: string,
-  ast: AstProgram,
+  program: WorkflowAstProgram,
   functions: readonly DirectiveFunction[],
   idBase: string,
   authorizeSteps: boolean,
 ): string {
-  const literalExports = findExportedLiteralValueDeclarations(source, ast);
-  const proxies = functions
-    .filter((fn) => fn.directive === "use step")
-    .map((fn) => {
-      const exportPrefix = fn.exported ? "export " : "";
-      return `${exportPrefix}var ${fn.name} = ${createStepProxy(idBase, fn.name, authorizeSteps)};`;
-    });
-  const lines = [...literalExports, ...proxies];
+  const lines = [
+    ...findExportedLiteralValueDeclarations(source, program),
+    ...functions
+      .filter((fn) => fn.directive === "use step")
+      .map(
+        (fn) =>
+          `${fn.exported ? "export " : ""}var ${fn.name} = ${createStepProxy(idBase, fn.name, authorizeSteps)};`,
+      ),
+  ];
 
   return lines.length > 0 ? `${lines.join("\n")}\n` : "";
 }
-
-const AUTHORIZATION_STEP_SUFFIX = ":eve-authorization";
 
 function authorizationTwinId(idBase: string, name: string, enabled: boolean): string | undefined {
   if (!enabled || BUILTIN_STEP_NAMES.has(name)) return undefined;
@@ -253,216 +314,57 @@ function createStepProxy(idBase: string, name: string, authorizeSteps: boolean):
   return twinId === undefined ? proxy : `workflowToolStep(${proxy}, ${useStep(twinId)})`;
 }
 
-function findDirectiveFunctions(ast: AstProgram): DirectiveFunction[] {
-  const functions: DirectiveFunction[] = [];
-  const namesReExportedAtModuleLevel = collectLocalNamesReExportedAtModuleLevel(ast);
-
-  for (const node of ast.body ?? []) {
-    const topLevelFunction = readTopLevelFunctionDeclaration(node);
-
-    if (topLevelFunction === null) {
-      continue;
-    }
-
-    const fn = topLevelFunction.fn;
-    const name = fn.id?.name;
-    const bodyStatements = readBlockStatements(fn.body);
-
-    if (fn.async !== true || name === undefined || bodyStatements === undefined) {
-      continue;
-    }
-
-    const directive = readFunctionDirective(bodyStatements[0]);
-
-    if (directive === null) {
-      continue;
-    }
-
-    functions.push({
-      directive: directive.value,
-      directiveEnd: directive.end,
-      directiveStart: directive.start,
-      exportPrefix: topLevelFunction.exported ? "export " : "",
-      exported: topLevelFunction.exported || namesReExportedAtModuleLevel.has(name),
-      name,
-      rangeEnd: topLevelFunction.end,
-      rangeStart: topLevelFunction.start,
-    });
-  }
-
-  return functions;
-}
-
-function collectLocalNamesReExportedAtModuleLevel(ast: AstProgram): Set<string> {
-  const result = new Set<string>();
-
-  for (const node of ast.body ?? []) {
-    if (!isLocalReExportDeclaration(node)) continue;
-
-    for (const specifier of node.specifiers ?? []) {
-      const localName = specifier.local?.name;
-
-      if (localName !== undefined) {
-        result.add(localName);
-      }
-    }
-  }
-
-  return result;
-}
-
-function readTopLevelFunctionDeclaration(node: AstNode): {
-  end: number;
-  exported: boolean;
-  fn: AstNode;
-  start: number;
-} | null {
-  if (node.type === "FunctionDeclaration") {
-    return readFunctionDeclarationRange(node, false, node);
-  }
-
-  if (node.type !== "ExportNamedDeclaration" || node.declaration?.type !== "FunctionDeclaration") {
-    return null;
-  }
-
-  return readFunctionDeclarationRange(node.declaration, true, node);
-}
-
-function readFunctionDeclarationRange(
-  fn: AstNode,
-  exported: boolean,
-  rangeNode: AstNode,
-): { end: number; exported: boolean; fn: AstNode; start: number } | null {
-  if (
-    fn.start === undefined ||
-    fn.end === undefined ||
-    rangeNode.start === undefined ||
-    rangeNode.end === undefined
-  ) {
-    return null;
-  }
-
-  return {
-    end: rangeNode.end,
-    exported,
-    fn,
-    start: rangeNode.start,
-  };
-}
-
-function readBlockStatements(block: AstNode["body"]): readonly AstNode[] | undefined {
-  if (block === undefined || isAstNodeList(block)) {
-    return block;
-  }
-
-  return block.body;
-}
-
-function isAstNodeList(block: AstNode["body"]): block is readonly AstNode[] {
-  return Array.isArray(block);
-}
-
-function readFunctionDirective(
-  statement: AstNode | undefined,
-): { end: number; start: number; value: WorkflowDirective } | null {
-  const value = readWorkflowDirective(statement);
-  if (value === undefined || statement?.start === undefined || statement.end === undefined) {
-    return null;
-  }
-  return { end: statement.end, start: statement.start, value };
-}
-
-function applySourceReplacements(
-  source: string,
-  replacements: readonly { end: number; start: number; text: string }[],
-): string {
-  let result = "";
-  let cursor = 0;
-
-  for (const replacement of [...replacements].sort((a, b) => a.start - b.start)) {
-    result += source.slice(cursor, replacement.start);
-    result += replacement.text;
-    cursor = replacement.end;
-  }
-
-  return result + source.slice(cursor);
-}
-
-const NON_DEFINER_EVE_SPECIFIERS = new Set([
-  "eve/experimental/workflow",
-  "eve/extension",
-  "eve/workflow",
-  "eve/workflow/api",
-]);
-
-function unwrapTypeExpression(node: AstNode | null | undefined): AstNode | null | undefined {
-  let current = node;
-  while (
-    current !== null &&
-    current !== undefined &&
-    (current.type === "TSAsExpression" ||
-      current.type === "TSSatisfiesExpression" ||
-      current.type === "TSNonNullExpression" ||
-      current.type === "TSTypeAssertion" ||
-      current.type === "ParenthesizedExpression")
-  ) {
-    current = current.expression;
-  }
-  return current;
-}
-
-function isEveDefinerCall(
-  expr: AstNode | null | undefined,
-  eveBindings: ReadonlySet<string>,
-): boolean {
-  const call = unwrapTypeExpression(expr);
+function isEveDefinerCall(expression: unknown, eveBindings: ReadonlySet<string>): boolean {
+  const call = unwrapWorkflowAstExpression(expression);
   if (call?.type !== "CallExpression") return false;
   const callee = call.callee;
   const binding = callee?.type === "MemberExpression" ? callee.object : callee;
   return binding?.type === "Identifier" && eveBindings.has(binding.name ?? "");
 }
 
-function isLocalReExportDeclaration(node: AstNode): boolean {
-  return (
-    node.type === "ExportNamedDeclaration" &&
-    node.exportKind !== "type" &&
-    (node.declaration === undefined || node.declaration === null) &&
-    (node.source === undefined || node.source === null)
-  );
+function readValueImportBindings(node: WorkflowAstNode): string[] {
+  if (node.importKind === "type") return [];
+  return (node.specifiers ?? [])
+    .filter((specifier) => specifier.importKind !== "type")
+    .map((specifier) => specifier.local?.name)
+    .filter((name): name is string => name !== undefined);
 }
 
-function removeEveDefinerExports(
-  ast: AstProgram,
+function findModulePrunings(input: {
+  readonly authored: boolean;
+  readonly program: WorkflowAstProgram;
+  readonly replacedStepStarts: ReadonlySet<number>;
+  readonly source: string;
+}): SourceReplacement[] {
+  const removed = input.authored
+    ? findUnusedEveDefinerDeclarations(input.program, input.replacedStepStarts)
+    : undefined;
+  const prunedStarts = new Set([...input.replacedStepStarts, ...(removed?.starts ?? [])]);
+  return [...(removed?.replacements ?? []), ...findUnusedImportRemovals(input, prunedStarts)];
+}
+
+function findUnusedEveDefinerDeclarations(
+  program: WorkflowAstProgram,
   replacedStepStarts: ReadonlySet<number>,
-): { end: number; start: number; text: string }[] {
-  const eveBindings = new Set<string>();
+): { readonly replacements: SourceReplacement[]; readonly starts: ReadonlySet<number> } {
+  const body = program.body ?? [];
+  const eveBindings = collectEveDefinerBindings(body);
+  if (eveBindings.size === 0) return { replacements: [], starts: new Set() };
 
-  for (const node of ast.body ?? []) {
-    if (node.type !== "ImportDeclaration") continue;
-    const source = node.source?.value;
-    if (
-      typeof source !== "string" ||
-      !/^eve(?:\/|$)/.test(source) ||
-      NON_DEFINER_EVE_SPECIFIERS.has(source)
-    ) {
-      continue;
-    }
-    for (const name of readValueImportBindings(node)) eveBindings.add(name);
-  }
-
-  if (eveBindings.size === 0) return [];
-
-  const removedNodes = new Set<AstNode>();
+  const removedNodes = new Set<WorkflowAstNode>();
   const removedNames = new Set<string>();
-  const candidates = new Map<AstNode, { readonly init: AstNode; readonly name: string }>();
+  const candidates = new Map<
+    WorkflowAstNode,
+    { readonly init: WorkflowAstNode; readonly name: string }
+  >();
 
-  for (const node of ast.body ?? []) {
-    if (node.start === undefined || node.end === undefined) continue;
-    if (node.type === "ExportDefaultDeclaration") {
-      if (isEveDefinerCall(node.declaration, eveBindings)) removedNodes.add(node);
+  for (const statement of body) {
+    if (statement.start === undefined || statement.end === undefined) continue;
+    if (statement.type === "ExportDefaultDeclaration") {
+      if (isEveDefinerCall(statement.declaration, eveBindings)) removedNodes.add(statement);
       continue;
     }
-    const declaration = node.type === "ExportNamedDeclaration" ? node.declaration : node;
+    const declaration = readWorkflowDeclaration(statement);
     if (declaration?.type !== "VariableDeclaration" || declaration.declarations?.length !== 1) {
       continue;
     }
@@ -473,7 +375,7 @@ function removeEveDefinerExports(
       declarator.init != null &&
       isEveDefinerCall(declarator.init, eveBindings)
     ) {
-      candidates.set(node, { init: declarator.init, name });
+      candidates.set(statement, { init: declarator.init, name });
     }
   }
 
@@ -481,220 +383,235 @@ function removeEveDefinerExports(
   while (changed) {
     changed = false;
     const referenced = new Set<string>();
-    for (const node of ast.body ?? []) {
+    for (const statement of body) {
       if (
-        removedNodes.has(node) ||
-        isLocalReExportDeclaration(node) ||
-        (node.start !== undefined && replacedStepStarts.has(node.start))
+        removedNodes.has(statement) ||
+        isLocalReExportDeclaration(statement) ||
+        (statement.start !== undefined && replacedStepStarts.has(statement.start))
       ) {
         continue;
       }
-      const candidate = candidates.get(node);
+      const candidate = candidates.get(statement);
       if (candidate === undefined) {
-        collectAstReferencedIdentifiers(node, referenced);
-      } else {
-        const ownRefs = collectAstReferencedIdentifiers(candidate.init);
-        ownRefs.delete(candidate.name);
-        for (const name of ownRefs) referenced.add(name);
+        collectAstReferencedIdentifiers(statement, referenced);
+        continue;
       }
+      const ownReferences = collectAstReferencedIdentifiers(candidate.init);
+      ownReferences.delete(candidate.name);
+      for (const name of ownReferences) referenced.add(name);
     }
-    for (const [node, candidate] of candidates) {
+    for (const [statement, candidate] of candidates) {
       if (referenced.has(candidate.name)) continue;
-      removedNodes.add(node);
+      removedNodes.add(statement);
       removedNames.add(candidate.name);
-      candidates.delete(node);
+      candidates.delete(statement);
       changed = true;
     }
   }
 
-  const removals: { end: number; start: number; text: string }[] = [];
+  const replacements: SourceReplacement[] = [];
   for (const node of removedNodes) {
-    removals.push({ end: node.end!, start: node.start!, text: "" });
+    replacements.push({ end: node.end!, start: node.start!, text: "" });
   }
   if (removedNames.size > 0) {
-    for (const node of ast.body ?? []) {
-      if (!isLocalReExportDeclaration(node) || node.start === undefined || node.end === undefined) {
-        continue;
-      }
-      const specifiers = node.specifiers ?? [];
-      const kept = specifiers.filter(
-        (specifier) =>
-          specifier.exportKind === "type" || !removedNames.has(specifier.local?.name ?? ""),
-      );
-      if (kept.length === specifiers.length) continue;
-      if (kept.length === 0) {
-        removals.push({ end: node.end, start: node.start, text: "" });
-      } else {
-        const rendered = kept.map((specifier) => {
-          const typePrefix = specifier.exportKind === "type" ? "type " : "";
-          const local = specifier.local?.name ?? "";
-          const exported =
-            typeof specifier.exported?.value === "string"
-              ? JSON.stringify(specifier.exported.value)
-              : (specifier.exported?.name ?? local);
-          return `${typePrefix}${local === exported ? local : `${local} as ${exported}`}`;
-        });
-        removals.push({
-          end: node.end,
-          start: node.start,
-          text: `export { ${rendered.join(", ")} };`,
-        });
-      }
+    for (const statement of body) {
+      if (!isLocalReExportDeclaration(statement)) continue;
+      if (statement.start === undefined || statement.end === undefined) continue;
+      replacements.push(...rewriteLocalReExport(statement, removedNames));
     }
   }
 
+  return {
+    replacements,
+    starts: new Set([...removedNodes].map((node) => node.start!)),
+  };
+}
+
+function rewriteLocalReExport(
+  statement: WorkflowAstNode,
+  removedNames: ReadonlySet<string>,
+): SourceReplacement[] {
+  const specifiers = statement.specifiers ?? [];
+  const kept = specifiers.filter(
+    (specifier) =>
+      specifier.exportKind === "type" || !removedNames.has(specifier.local?.name ?? ""),
+  );
+  if (kept.length === specifiers.length) return [];
+  if (kept.length === 0) {
+    return [{ end: statement.end!, start: statement.start!, text: "" }];
+  }
+  const rendered = kept.map((specifier) => {
+    const typePrefix = specifier.exportKind === "type" ? "type " : "";
+    const local = specifier.local?.name ?? "";
+    const exported =
+      typeof specifier.exported?.value === "string"
+        ? JSON.stringify(specifier.exported.value)
+        : (specifier.exported?.name ?? local);
+    return `${typePrefix}${local === exported ? local : `${local} as ${exported}`}`;
+  });
+  return [
+    {
+      end: statement.end!,
+      start: statement.start!,
+      text: `export { ${rendered.join(", ")} };`,
+    },
+  ];
+}
+
+function collectEveDefinerBindings(body: readonly WorkflowAstNode[]): Set<string> {
+  const bindings = new Set<string>();
+  for (const statement of body) {
+    if (statement.type !== "ImportDeclaration") continue;
+    const source = statement.source?.value;
+    if (
+      typeof source !== "string" ||
+      !/^eve(?:\/|$)/.test(source) ||
+      NON_DEFINER_EVE_SPECIFIERS.has(source)
+    ) {
+      continue;
+    }
+    for (const name of readValueImportBindings(statement)) bindings.add(name);
+  }
+  return bindings;
+}
+
+function findUnusedImportRemovals(
+  input: { readonly program: WorkflowAstProgram; readonly source: string },
+  excludedStarts: ReadonlySet<number>,
+): SourceReplacement[] {
+  const body = input.program.body ?? [];
+  const referenced = new Set<string>();
+  for (const statement of body) {
+    if (statement.start !== undefined && excludedStarts.has(statement.start)) continue;
+    collectAstReferencedIdentifiers(statement, referenced);
+  }
+
+  const removals: SourceReplacement[] = [];
+  for (const statement of body) {
+    if (
+      statement.type !== "ImportDeclaration" ||
+      statement.start === undefined ||
+      statement.end === undefined
+    ) {
+      continue;
+    }
+    const bindings = readValueImportBindings(statement);
+    if (bindings.length > 0 && bindings.every((binding) => !referenced.has(binding))) {
+      removals.push({
+        end: extendRemovalEnd(input.source, statement.end),
+        start: statement.start,
+        text: "",
+      });
+    }
+  }
   return removals;
 }
 
-async function stripUnusedValueImports(filename: string, source: string): Promise<string> {
-  const ast = await parseWorkflowSource(filename, source);
-  const referencedIdentifiers = collectReferencedIdentifiers(ast);
-  const removals: { end: number; start: number; text: string }[] = [];
-
-  for (const node of ast.body ?? []) {
-    if (node.type !== "ImportDeclaration" || node.start === undefined || node.end === undefined) {
-      continue;
-    }
-
-    const bindings = readValueImportBindings(node);
-
-    if (bindings.length > 0 && bindings.every((binding) => !referencedIdentifiers.has(binding))) {
-      removals.push({ end: extendRemovalEnd(source, node.end), start: node.start, text: "" });
-    }
+function applySourceReplacements(
+  source: string,
+  replacements: readonly SourceReplacement[],
+): string {
+  let result = "";
+  let cursor = 0;
+  for (const replacement of [...replacements].sort((left, right) => left.start - right.start)) {
+    result += source.slice(cursor, replacement.start);
+    result += replacement.text;
+    cursor = replacement.end;
   }
-
-  return removals.length > 0 ? applySourceReplacements(source, removals) : source;
+  return result + source.slice(cursor);
 }
 
-function findExportedLiteralValueDeclarations(source: string, ast: AstProgram): string[] {
+function findExportedLiteralValueDeclarations(
+  source: string,
+  program: WorkflowAstProgram,
+): string[] {
+  const reExportAliases = collectLocalReExportAliases(program);
   const declarations: string[] = [];
-  const reExportAliasesByLocalName = collectLocalReExportAliases(ast);
 
-  for (const node of ast.body ?? []) {
-    if (
-      node.type === "ExportNamedDeclaration" &&
-      node.declaration?.type === "VariableDeclaration" &&
-      node.declaration.kind === "const" &&
-      node.start !== undefined &&
-      node.end !== undefined &&
-      (node.declaration.declarations ?? []).every(isLiteralValueDeclarator)
-    ) {
-      declarations.push(source.slice(node.start, node.end).trim());
+  for (const statement of program.body ?? []) {
+    if (statement.start === undefined || statement.end === undefined) continue;
+
+    if (statement.type === "ExportNamedDeclaration") {
+      const declaration = statement.declaration;
+      if (
+        declaration?.type === "VariableDeclaration" &&
+        declaration.kind === "const" &&
+        (declaration.declarations ?? []).every(isLiteralValueDeclarator)
+      ) {
+        declarations.push(source.slice(statement.start, statement.end).trim());
+      }
       continue;
     }
 
-    if (
-      node.type === "VariableDeclaration" &&
-      (node.kind === "const" || node.kind === "var" || node.kind === "let")
-    ) {
-      for (const declarator of node.declarations ?? []) {
-        if (!isLiteralValueDeclarator(declarator)) continue;
-        if (declarator.start === undefined || declarator.end === undefined) {
-          continue;
-        }
+    if (statement.type !== "VariableDeclaration") continue;
+    if (!LITERAL_DECLARATION_KINDS.has(statement.kind ?? "")) continue;
 
-        const declaratorName = declarator.id?.name;
-        if (declaratorName === undefined) continue;
+    for (const declarator of statement.declarations ?? []) {
+      if (!isLiteralValueDeclarator(declarator)) continue;
+      if (declarator.start === undefined || declarator.end === undefined) continue;
+      const name = declarator.id?.name;
+      const aliases = name === undefined ? undefined : reExportAliases.get(name);
+      if (name === undefined || aliases === undefined || aliases.length === 0) continue;
 
-        const aliases = reExportAliasesByLocalName.get(declaratorName);
-        if (aliases === undefined || aliases.length === 0) continue;
-
-        const declaratorText = source.slice(declarator.start, declarator.end).trim();
-        const aliasClauses = aliases.map((exportedName) =>
-          exportedName === declaratorName ? declaratorName : `${declaratorName} as ${exportedName}`,
-        );
-
-        declarations.push(
-          `${node.kind} ${declaratorText};\nexport { ${aliasClauses.join(", ")} };`,
-        );
-      }
+      const clauses = aliases.map((exportedName) =>
+        exportedName === name ? name : `${name} as ${exportedName}`,
+      );
+      declarations.push(
+        `${statement.kind} ${source.slice(declarator.start, declarator.end).trim()};\nexport { ${clauses.join(", ")} };`,
+      );
     }
   }
 
   return declarations;
 }
 
-function collectLocalReExportAliases(ast: AstProgram): Map<string, string[]> {
-  const result = new Map<string, string[]>();
-
-  for (const node of ast.body ?? []) {
-    if (!isLocalReExportDeclaration(node)) continue;
-
-    for (const specifier of node.specifiers ?? []) {
+function collectLocalReExportAliases(program: WorkflowAstProgram): Map<string, string[]> {
+  const aliases = new Map<string, string[]>();
+  for (const statement of program.body ?? []) {
+    if (!isLocalReExportDeclaration(statement)) continue;
+    for (const specifier of statement.specifiers ?? []) {
       const localName = specifier.local?.name;
+      if (localName === undefined) continue;
       const exportedName = specifier.exported?.name ?? localName;
-
-      if (localName !== undefined && exportedName !== undefined) {
-        const list = result.get(localName) ?? [];
-        list.push(exportedName);
-        result.set(localName, list);
-      }
+      if (exportedName === undefined) continue;
+      aliases.set(localName, [...(aliases.get(localName) ?? []), exportedName]);
     }
   }
-
-  return result;
+  return aliases;
 }
 
-function isLiteralValueDeclarator(declarator: AstNode): boolean {
+function isLiteralValueDeclarator(declarator: WorkflowAstNode): boolean {
   return isLiteralValueExpression(declarator.init);
 }
 
-function isLiteralValueExpression(node: AstNode | null | undefined): boolean {
-  const unwrapped = unwrapTypeExpression(node);
-  if (unwrapped === null || unwrapped === undefined) {
-    return false;
-  }
+function isLiteralValueExpression(expression: unknown): boolean {
+  const node = unwrapWorkflowAstExpression(expression);
+  if (node === undefined) return false;
 
-  if (unwrapped.type === "Literal") {
+  if (node.type === "Literal") {
     return (
-      unwrapped.value === null ||
-      typeof unwrapped.value === "boolean" ||
-      typeof unwrapped.value === "number" ||
-      typeof unwrapped.value === "string"
+      node.value === null ||
+      typeof node.value === "boolean" ||
+      typeof node.value === "number" ||
+      typeof node.value === "string"
     );
   }
-
-  if (unwrapped.type === "TemplateLiteral" && (unwrapped.expressions ?? []).length === 0) {
-    return true;
-  }
-
-  if (unwrapped.type === "UnaryExpression" && unwrapped.argument?.type === "Literal") {
-    return typeof unwrapped.argument.value === "number";
-  }
-
-  return false;
-}
-
-function readValueImportBindings(node: AstNode): string[] {
-  if (node.importKind === "type") {
-    return [];
-  }
-
-  return (node.specifiers ?? [])
-    .filter((specifier) => specifier.importKind !== "type")
-    .map((specifier) => specifier.local?.name)
-    .filter((name): name is string => name !== undefined);
-}
-
-function collectReferencedIdentifiers(ast: AstProgram): Set<string> {
-  return collectAstReferencedIdentifiers(ast);
+  if (node.type === "TemplateLiteral" && (node.expressions ?? []).length === 0) return true;
+  return (
+    node.type === "UnaryExpression" &&
+    isWorkflowAstNode(node.argument) &&
+    node.argument.type === "Literal" &&
+    typeof node.argument.value === "number"
+  );
 }
 
 function extendRemovalEnd(source: string, end: number): number {
   let cursor = end;
-
   while (cursor < source.length && (source[cursor] === " " || source[cursor] === "\t")) {
     cursor += 1;
   }
-
-  if (source[cursor] === "\r" && source[cursor + 1] === "\n") {
-    return cursor + 2;
-  }
-
-  if (source[cursor] === "\n") {
-    return cursor + 1;
-  }
-
+  if (source[cursor] === "\r" && source[cursor + 1] === "\n") return cursor + 2;
+  if (source[cursor] === "\n") return cursor + 1;
   return cursor;
 }
 
@@ -707,9 +624,6 @@ export function createWorkflowId(idBase: string, functionName: string): string {
 }
 
 function createStepId(idBase: string, functionName: string): string {
-  if (BUILTIN_STEP_NAMES.has(functionName)) {
-    return functionName;
-  }
-
+  if (BUILTIN_STEP_NAMES.has(functionName)) return functionName;
   return `step//${idBase}//${functionName}`;
 }

@@ -10,16 +10,22 @@ import type {
 import { usesParentDevelopmentWorkflowWorld } from "#internal/workflow/development-world-protocol.js";
 import type { AgentWorkflowWorldDefinition } from "#shared/agent-definition.js";
 
+const MODULE_MAP_LOADER_SOURCE_PATH = "src/internal/authored-module-map-loader.ts";
+
+function developmentDurableReference(
+  configuredWorld: AgentWorkflowWorldDefinition | undefined,
+): "development-generation" | undefined {
+  return usesParentDevelopmentWorkflowWorld(configuredWorld) ? "development-generation" : undefined;
+}
+
 export function createDevelopmentGenerationArtifactsSource(input: {
   readonly appRoot: string;
   readonly configuredWorld?: AgentWorkflowWorldDefinition;
   readonly runtimeAppRoot: string;
 }) {
   return createDiskRuntimeCompiledArtifactsSource(input.runtimeAppRoot, {
-    durableReference: usesParentDevelopmentWorkflowWorld(input.configuredWorld)
-      ? "development-generation"
-      : undefined,
-    moduleMapLoaderPath: resolvePackageSourceFilePath("src/internal/authored-module-map-loader.ts"),
+    durableReference: developmentDurableReference(input.configuredWorld),
+    moduleMapLoaderPath: resolvePackageSourceFilePath(MODULE_MAP_LOADER_SOURCE_PATH),
     sandboxAppRoot: input.appRoot,
   });
 }
@@ -31,11 +37,9 @@ export function createDevelopmentNitroArtifactsConfig(input: {
   return {
     appRoot: input.appRoot,
     devRuntimeArtifactsPointerPath: resolveDevelopmentRuntimeArtifactsPointerPath(input.appRoot),
-    durableArtifactsReference: usesParentDevelopmentWorkflowWorld(input.configuredWorld)
-      ? "development-generation"
-      : undefined,
+    durableArtifactsReference: developmentDurableReference(input.configuredWorld),
     kind: "development",
-    moduleMapLoaderPath: resolvePackageSourceFilePath("src/internal/authored-module-map-loader.ts"),
+    moduleMapLoaderPath: resolvePackageSourceFilePath(MODULE_MAP_LOADER_SOURCE_PATH),
   };
 }
 

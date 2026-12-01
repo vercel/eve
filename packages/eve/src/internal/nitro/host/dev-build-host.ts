@@ -1,4 +1,5 @@
 import { type ChildProcess, fork } from "node:child_process";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
@@ -11,6 +12,9 @@ import {
 import type { PreparedDevelopmentApplicationHost } from "#internal/nitro/host/types.js";
 import type { WorkspaceExtension } from "#internal/nitro/host/workspace-extensions.js";
 import { toError } from "#shared/errors.js";
+
+const DEVELOPMENT_BUILD_TIMEOUT_MS = 120_000;
+const MAX_SERIALIZED_CAUSE_DEPTH = 8;
 
 export interface DevelopmentPrepareInput {
   readonly appRoot: string;
@@ -76,8 +80,6 @@ interface SerializedError {
   stack?: string;
 }
 
-const MAX_SERIALIZED_CAUSE_DEPTH = 8;
-
 let prewarmedProcess: DevelopmentBuildProcess | undefined;
 let nextRequestId = 0;
 
@@ -138,17 +140,144 @@ export function createDevelopmentBuilds(): DevelopmentBuilds {
   };
 }
 
+export async function prepareDevelopmentBuild(
+  input: DevelopmentPrepareInput,
+): Promise<PreparedDevelopmentApplicationHost> {
+  const { prepareDevelopmentApplicationHost } =
+    await import("#internal/nitro/host/prepare-application-host.js");
+
+  return await prepareDevelopmentApplicationHost(input.appRoot, {
+    changedPaths: input.changedPaths,
+    developmentExtensions: input.developmentExtensions,
+    previousExtensions: input.previousExtensions,
+    workspace: input.workspace,
+  });
+}
+
+export async function buildDevelopmentHost(
+  host: PreparedDevelopmentApplicationHost,
+): Promise<DevelopmentHostBuild> {
+  const [{ createHostNitro }, { createHostSpec }, nitroBuilder] = await Promise.all([
+    import("#internal/nitro/host/create-host-nitro.js"),
+    import("#internal/nitro/host/host-spec.js"),
+    import("nitro/builder"),
+  ]);
+  const nitro = await createHostNitro(
+    createHostSpec(
+      host,
+      { kind: "development" },
+      { buildDir: host.workspace.nitroBuildDir, outputDir: host.workspace.nitroOutputDir },
+    ),
+  );
+
+  return await buildDevelopmentWorkerEntry({ nitro, nitroBuilder });
+}
+
+export function serializeError(error: unknown, depth = 0): SerializedError {
+  const value = toError(error);
+  const cause = (value as { cause?: unknown }).cause;
+  const serialized: SerializedError = { message: value.message, name: value.name };
+
+  if (value.stack !== undefined) {
+    serialized.stack = value.stack;
+  }
+
+  if (cause !== undefined && depth < MAX_SERIALIZED_CAUSE_DEPTH) {
+    serialized.cause = serializeError(cause, depth + 1);
+  }
+
+  return serialized;
+}
+
+function deserializeError(serialized: SerializedError): Error {
+  const error = toError(serialized);
+
+  if (serialized.cause !== undefined) {
+    (error as Error & { cause?: unknown }).cause = deserializeError(serialized.cause);
+  }
+
+  return error;
+}
+
 function isSourceCheckout(): boolean {
   return import.meta.url.endsWith(".ts");
 }
 
 function createInProcessSession(): DevelopmentBuildSession {
-  const operations = import("#internal/nitro/host/dev-build-operations.js");
-  return {
-    prepare: async (input) => await (await operations).prepareDevelopmentBuild(input),
-    buildHost: async (host) => await (await operations).buildDevelopmentHost(host),
-    close() {},
-  };
+  return { buildHost: buildDevelopmentHost, close() {}, prepare: prepareDevelopmentBuild };
+}
+
+async function buildDevelopmentWorkerEntry(input: {
+  readonly nitro: import("nitro/types").Nitro;
+  readonly nitroBuilder: typeof import("nitro/builder");
+}): Promise<DevelopmentHostBuild> {
+  const { nitro } = input;
+  let settled = false;
+  let payload: DevelopmentHostBuild | undefined;
+  let buildError: unknown;
+  let signalled: (() => void) | undefined;
+  const built = new Promise<void>((resolvePromise) => {
+    signalled = resolvePromise;
+  });
+
+  const removeReloadHook = nitro.hooks.hook("dev:reload", (reload) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    payload = {
+      entry:
+        reload?.entry ??
+        resolve(nitro.options.output.dir, nitro.options.output.serverDir, "index.mjs"),
+      workerData: reload?.workerData ?? {},
+    };
+    signalled?.();
+  });
+  const removeErrorHook = nitro.hooks.hook("dev:error", (cause) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    buildError = cause;
+    signalled?.();
+  });
+
+  try {
+    await input.nitroBuilder.prepare(nitro);
+    await input.nitroBuilder.build(nitro);
+    await waitForDevelopmentBuild(built);
+
+    if (buildError !== undefined) {
+      throw buildError instanceof Error ? buildError : new Error(String(buildError));
+    }
+    if (payload === undefined || payload.entry.length === 0) {
+      throw new Error("Nitro did not emit a development worker entry.");
+    }
+
+    return payload;
+  } finally {
+    removeReloadHook();
+    removeErrorHook();
+    await nitro.close().catch(() => undefined);
+  }
+}
+
+async function waitForDevelopmentBuild(built: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+
+  try {
+    await Promise.race([
+      built,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Timed out waiting for the Nitro dev build to emit a worker.")),
+          DEVELOPMENT_BUILD_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 class DevelopmentBuildProcess {
@@ -252,30 +381,4 @@ function createExitError(code: number | null, signal: NodeJS.Signals | null): Er
   return new Error(
     `The agent build process exited (${signal ?? `code ${String(code)}`}) before finishing.`,
   );
-}
-
-export function serializeError(error: unknown, depth = 0): SerializedError {
-  const value = toError(error);
-  const cause = (value as { cause?: unknown }).cause;
-  const serialized: SerializedError = { message: value.message, name: value.name };
-
-  if (value.stack !== undefined) {
-    serialized.stack = value.stack;
-  }
-
-  if (cause !== undefined && depth < MAX_SERIALIZED_CAUSE_DEPTH) {
-    serialized.cause = serializeError(cause, depth + 1);
-  }
-
-  return serialized;
-}
-
-function deserializeError(serialized: SerializedError): Error {
-  const error = toError(serialized);
-
-  if (serialized.cause !== undefined) {
-    (error as Error & { cause?: unknown }).cause = deserializeError(serialized.cause);
-  }
-
-  return error;
 }

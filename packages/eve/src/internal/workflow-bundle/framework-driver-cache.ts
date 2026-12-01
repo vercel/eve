@@ -26,11 +26,18 @@ const BUILD_CODE_FILES = [
   "tools/workflow-entry-point.js",
 ];
 
-const buildCodeHashes = new Map<string, Promise<Record<string, string>>>();
-
 export interface DriverChunk {
   readonly code: string;
   readonly manifest: WorkflowManifest;
+}
+
+interface FrameworkDriverBuild {
+  readonly eveRoot: string;
+  readonly inlineSourcemap: boolean;
+  readonly inputFiles: readonly string[];
+  readonly packageRoot: string;
+  readonly projectRoot: string;
+  readonly workingDir: string;
 }
 
 interface CacheEntry extends DriverChunk {
@@ -38,20 +45,15 @@ interface CacheEntry extends DriverChunk {
   readonly modules: Readonly<Record<string, string>>;
 }
 
+const buildCodeHashes = new Map<string, Promise<Record<string, string>>>();
+
 export function resolveInstalledEveRoot(): string | undefined {
   const root = realpathSync.native(resolvePackageRoot());
   return root.split(sep).includes("node_modules") ? root : undefined;
 }
 
 export async function reuseFrameworkDriverChunk(
-  input: {
-    readonly eveRoot: string;
-    readonly inlineSourcemap: boolean;
-    readonly inputFiles: readonly string[];
-    readonly packageRoot: string;
-    readonly projectRoot: string;
-    readonly workingDir: string;
-  },
+  input: FrameworkDriverBuild,
   build: (graphPlugin: Plugin) => Promise<DriverChunk>,
 ): Promise<DriverChunk> {
   const app = createHash("sha256")
@@ -74,22 +76,16 @@ export async function reuseFrameworkDriverChunk(
       modules = await hashModules([...this.getModuleIds()]).catch(() => undefined);
     },
   });
-  if (key !== undefined && modules !== undefined) {
-    const entry: CacheEntry = { code: chunk.code, key, manifest: chunk.manifest, modules };
-    await mkdir(dirname(path), { recursive: true })
-      .then(() => atomicWriteFile(path, JSON.stringify(entry)))
-      .catch(() => undefined);
-  }
+  if (key === undefined || modules === undefined) return chunk;
+
+  const entry: CacheEntry = { code: chunk.code, key, manifest: chunk.manifest, modules };
+  await mkdir(dirname(path), { recursive: true })
+    .then(() => atomicWriteFile(path, JSON.stringify(entry)))
+    .catch(() => undefined);
   return chunk;
 }
 
-async function createKey(input: {
-  readonly eveRoot: string;
-  readonly inlineSourcemap: boolean;
-  readonly inputFiles: readonly string[];
-  readonly projectRoot: string;
-  readonly workingDir: string;
-}): Promise<string> {
+async function createKey(input: FrameworkDriverBuild): Promise<string> {
   const [evePackageJson, rolldownPackageJson, buildCode] = await Promise.all([
     readFile(join(input.eveRoot, "package.json"), "utf8"),
     readFile(join(resolveRolldownPackageDir(), "package.json"), "utf8"),

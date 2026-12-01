@@ -258,26 +258,20 @@ function sourceProjection(
   owner: AgentSourceOwner,
   binding?: CompiledModuleBinding,
 ): AgentInfoSource {
-  const projected = {
+  return {
     logicalPath: source.logicalPath,
     owner,
     sourceId: source.sourceId,
     sourceKind: toAgentInfoSourceKind(source.sourceKind),
+    ...(binding !== undefined && {
+      binding: {
+        backing: binding.backing,
+        logicalPath: binding.logicalPath,
+        owner: binding.owner,
+      },
+    }),
+    ...(source.exportName !== undefined && { exportName: source.exportName }),
   };
-  const publicBinding =
-    binding === undefined
-      ? undefined
-      : {
-          backing: binding.backing,
-          logicalPath: binding.logicalPath,
-          owner: binding.owner,
-        };
-  if (binding !== undefined && source.exportName !== undefined) {
-    return { ...projected, binding: publicBinding!, exportName: source.exportName };
-  }
-  if (binding !== undefined) return { ...projected, binding: publicBinding! };
-  if (source.exportName !== undefined) return { ...projected, exportName: source.exportName };
-  return projected;
 }
 
 function toAgentInfoSourceKind(sourceKind: string): AgentInfoSource["sourceKind"] {
@@ -320,8 +314,12 @@ function summarizeNode(node: CompiledAgentNodeManifest | CompiledAgentResources)
   };
 }
 
+function agentNodes(manifest: CompiledAgentManifest) {
+  return [manifest, ...manifest.subagents.map((subagent) => subagent.agent)];
+}
+
 function collectRemoteAgents(manifest: CompiledAgentManifest) {
-  return [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].flatMap((node) =>
+  return agentNodes(manifest).flatMap((node) =>
     node.remoteAgents.map((remote) => ({
       ...sourceProjection(remote, remote.owner, remote.binding),
       description: remote.description,
@@ -334,9 +332,7 @@ function collectRemoteAgents(manifest: CompiledAgentManifest) {
 }
 
 function collectCompositionDiagnostics(manifest: CompiledAgentManifest) {
-  const entries = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)].flatMap(
-    (node) => node.sourceComposition.entries,
-  );
+  const entries = agentNodes(manifest).flatMap((node) => node.sourceComposition.entries);
   const projected = entries.map((entry) => {
     const diagnostic = {
       kind: entry.kind,

@@ -12,29 +12,46 @@ const WORKFLOW_RATE_LIMIT = Symbol.for("WORKFLOW_RATE_LIMIT");
 const WORKFLOW_SLEEP = Symbol.for("WORKFLOW_SLEEP");
 const WORKFLOW_USE_STEP = Symbol.for("WORKFLOW_USE_STEP");
 const STREAM_NAME_SYMBOL = Symbol.for("WORKFLOW_STREAM_NAME");
-const workflowGlobal = globalThis as typeof globalThis & Record<symbol, unknown>;
-
-export const FatalError = (workflowGlobal[Symbol.for("@workflow/errors//FatalError")] ??
-  SdkFatalError) as typeof SdkFatalError;
-export const RetryableError = (workflowGlobal[Symbol.for("@workflow/errors//RetryableError")] ??
-  SdkRetryableError) as typeof SdkRetryableError;
-export const RateLimitMaxWaitError = (workflowGlobal[
-  Symbol.for("@workflow/errors//RateLimitMaxWaitError")
-] ?? SdkRateLimitMaxWaitError) as typeof SdkRateLimitMaxWaitError;
 
 interface WorkflowHook<T> extends AsyncIterable<T> {
   readonly token: string;
   getConflict(): Promise<{ readonly runId: string } | null>;
 }
 
-export function createHook<T = unknown>(options?: unknown): WorkflowHook<T> {
-  const createHookFn = workflowGlobal[WORKFLOW_CREATE_HOOK] as
-    | ((hookOptions?: unknown) => WorkflowHook<T>)
-    | undefined;
+type SetAttributesStep = (
+  changes: ReadonlyArray<{ key: string; value: string | null }>,
+  options: SetAttributesOptions,
+) => Promise<void>;
 
-  if (createHookFn === undefined) {
-    throw new Error("`createHook()` can only be called inside a workflow function");
-  }
+function readWorkflowGlobal<T>(symbol: symbol): T | undefined {
+  return (globalThis as Record<symbol, unknown>)[symbol] as T | undefined;
+}
+
+function requireWorkflowGlobal<T>(symbol: symbol, message: string): T {
+  const value = readWorkflowGlobal<T>(symbol);
+  if (value === undefined) throw new Error(message);
+  return value;
+}
+
+function workflowErrorExport<T>(name: string, fallback: T): T {
+  return readWorkflowGlobal<T>(Symbol.for(`@workflow/errors//${name}`)) ?? fallback;
+}
+
+export const FatalError = workflowErrorExport("FatalError", SdkFatalError) as typeof SdkFatalError;
+export const RetryableError = workflowErrorExport(
+  "RetryableError",
+  SdkRetryableError,
+) as typeof SdkRetryableError;
+export const RateLimitMaxWaitError = workflowErrorExport(
+  "RateLimitMaxWaitError",
+  SdkRateLimitMaxWaitError,
+) as typeof SdkRateLimitMaxWaitError;
+
+export function createHook<T = unknown>(options?: unknown): WorkflowHook<T> {
+  const createHookFn = requireWorkflowGlobal<(hookOptions?: unknown) => WorkflowHook<T>>(
+    WORKFLOW_CREATE_HOOK,
+    "`createHook()` can only be called inside a workflow function",
+  );
 
   const hook = createHookFn(options);
   const getConflict = hook.getConflict.bind(hook);
@@ -52,31 +69,21 @@ export function createHook<T = unknown>(options?: unknown): WorkflowHook<T> {
 }
 
 export function getWorkflowMetadata(): Record<string, unknown> {
-  const ctx = workflowGlobal[WORKFLOW_CONTEXT_SYMBOL] as Record<string, unknown> | undefined;
-
-  if (ctx === undefined) {
-    throw new Error(
-      "`getWorkflowMetadata()` can only be called inside a workflow or step function",
-    );
-  }
-
-  return ctx;
+  return requireWorkflowGlobal<Record<string, unknown>>(
+    WORKFLOW_CONTEXT_SYMBOL,
+    "`getWorkflowMetadata()` can only be called inside a workflow or step function",
+  );
 }
 
 export function getWritable<T = unknown>(options: { namespace?: string } = {}): WritableStream<T> {
-  const getStreamId = workflowGlobal[WORKFLOW_GET_STREAM_ID] as
-    | ((namespace?: string) => string)
-    | undefined;
-
-  if (getStreamId === undefined) {
-    throw new Error("`getWritable()` can only be called inside a workflow function");
-  }
-
-  const name = getStreamId(options.namespace);
+  const getStreamId = requireWorkflowGlobal<(namespace?: string) => string>(
+    WORKFLOW_GET_STREAM_ID,
+    "`getWritable()` can only be called inside a workflow function",
+  );
 
   return Object.create(globalThis.WritableStream.prototype, {
     [STREAM_NAME_SYMBOL]: {
-      value: name,
+      value: getStreamId(options.namespace),
       writable: false,
     },
   }) as WritableStream<T>;
@@ -114,27 +121,17 @@ export function defineHook<T = unknown>(): {
 }
 
 export function sleep(duration: string | number | Date): Promise<void> {
-  const sleepFn = workflowGlobal[WORKFLOW_SLEEP] as
-    | ((sleepDuration: string | number | Date) => Promise<void>)
-    | undefined;
-
-  if (sleepFn === undefined) {
-    throw new Error("`sleep()` can only be called inside a workflow function");
-  }
-
-  return sleepFn(duration);
+  return requireWorkflowGlobal<(sleepDuration: string | number | Date) => Promise<void>>(
+    WORKFLOW_SLEEP,
+    "`sleep()` can only be called inside a workflow function",
+  )(duration);
 }
 
 export function rateLimit(options: unknown): Promise<void> {
-  const rateLimitFn = workflowGlobal[WORKFLOW_RATE_LIMIT] as
-    | ((rateLimitOptions: unknown) => Promise<void>)
-    | undefined;
-
-  if (rateLimitFn === undefined) {
-    throw new Error("`rateLimit()` can only be called inside a workflow function");
-  }
-
-  return rateLimitFn(options);
+  return requireWorkflowGlobal<(rateLimitOptions: unknown) => Promise<void>>(
+    WORKFLOW_RATE_LIMIT,
+    "`rateLimit()` can only be called inside a workflow function",
+  )(options);
 }
 
 export const experimental_rateLimit = rateLimit;
@@ -156,22 +153,12 @@ export async function setAttributes(
   options: SetAttributesOptions = {},
 ): Promise<void> {
   const entries = Object.entries(attrs);
-  if (entries.length === 0) {
-    return;
-  }
-  const useStep = workflowGlobal[WORKFLOW_USE_STEP] as
-    | ((
-        stepId: string,
-      ) => (
-        changes: ReadonlyArray<{ key: string; value: string | null }>,
-        options: { allowReservedAttributes?: boolean },
-      ) => Promise<void>)
-    | undefined;
+  if (entries.length === 0) return;
 
-  if (useStep === undefined) {
-    throw new Error("`setAttributes()` can only be called inside a workflow runtime context");
-  }
-
+  const useStep = requireWorkflowGlobal<(stepId: string) => SetAttributesStep>(
+    WORKFLOW_USE_STEP,
+    "`setAttributes()` can only be called inside a workflow runtime context",
+  );
   const changes = entries.map(([key, value]) => ({
     key,
     value: value === undefined ? null : value,

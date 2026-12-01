@@ -1,5 +1,8 @@
-import { cp, mkdir, readdir, rename, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { cp, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
+import { promisify } from "node:util";
 
 import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#compiler/extension-compatibility.js";
 import {
@@ -11,7 +14,7 @@ import {
   bundleExtensionDistributionGraph,
   type ExtensionDistributionGraphEntry,
 } from "#internal/authored-module-loader.js";
-import { emitExtensionDeclarations } from "#internal/nitro/host/extension-declarations.js";
+import { isErrnoCode } from "#shared/guards.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 
 export async function emitExtensionDistribution(input: {
@@ -30,10 +33,9 @@ export async function emitExtensionDistribution(input: {
     relative(input.sourceRoot, root).replaceAll("\\", "/"),
   );
   const sourceFiles = await collectExtensionSourceFiles(input.sourceRoot, resourceRoots);
-  const moduleFiles = sourceFiles.filter(
-    (file) =>
-      isAuthoredModule(file.logicalPath) &&
-      !resourceRoots.some((root) => file.logicalPath.startsWith(`${root}/`)),
+  const authoredModules = sourceFiles.filter((file) => isAuthoredModule(file.logicalPath));
+  const moduleFiles = authoredModules.filter(
+    (file) => !resourceRoots.some((root) => file.logicalPath.startsWith(`${root}/`)),
   );
   await copyDistributionDataFiles({
     files: sourceFiles,
@@ -50,6 +52,7 @@ export async function emitExtensionDistribution(input: {
     emitExtensionDeclarations({
       appRoot: input.appRoot,
       declarationsRoot: input.declarationsRoot,
+      inputs: authoredModules.map((file) => file.absolutePath),
       moduleLogicalPaths: moduleFiles.map((file) => file.logicalPath),
       sourceRoot: input.sourceRoot,
     }),
@@ -63,16 +66,11 @@ export async function emitExtensionDistribution(input: {
     await writeFile(outputPath, code, "utf8");
   }
 
-  const sourceRelativePath = relative(input.appRoot, input.sourceRoot);
-  try {
-    await cp(join(input.declarationsRoot, sourceRelativePath), input.stagedDistRoot, {
-      recursive: true,
-    });
-  } catch (error) {
-    if (!isFileSystemError(error, "ENOENT")) throw error;
-    throw new Error(
-      `TypeScript emitted no declarations for "${sourceRelativePath}". Ensure the package tsconfig.json \`include\` covers every module under \`eve.extension.source\`.`,
-      { cause: error },
+  if (moduleFiles.length > 0) {
+    await cp(
+      join(input.declarationsRoot, relative(input.appRoot, input.sourceRoot)),
+      input.stagedDistRoot,
+      { recursive: true },
     );
   }
   await emitDeclarationBarrels(input);
@@ -114,7 +112,7 @@ export async function replaceExtensionBuildOutput(input: {
     await rename(input.outDir, previousOutDir);
     hadPreviousOutput = true;
   } catch (error) {
-    if (!isFileSystemError(error, "ENOENT")) throw error;
+    if (!isErrnoCode(error, "ENOENT")) throw error;
   }
   try {
     await rename(input.stagedOutDir, input.outDir);
@@ -135,6 +133,11 @@ interface ExtensionSourceFile {
   readonly logicalPath: string;
 }
 
+interface BarrelReexport {
+  readonly name: string;
+  readonly specifier: string;
+}
+
 async function collectExtensionSourceFiles(
   sourceRoot: string,
   resourceRoots: readonly string[],
@@ -147,8 +150,9 @@ async function collectExtensionSourceFiles(
     if (
       isAuthoredTestPath(logicalPath) &&
       !resourceRoots.some((root) => logicalPath.startsWith(`${root}/`))
-    )
+    ) {
       continue;
+    }
     if (entry.isDirectory()) {
       files.push(...(await collectExtensionSourceFiles(sourceRoot, resourceRoots, absolutePath)));
     } else if (entry.isFile()) {
@@ -214,41 +218,42 @@ async function createDistributionEntries(input: {
   }
 
   const barrelRoot = join(input.transactionRoot, "barrels");
+  const declarationSpecifier = join(input.sourceRoot, input.declarationModule.logicalPath);
   entries.push(
-    await stageRuntimeBarrel({
-      barrelPath: join(barrelRoot, "index.mjs"),
+    await stageBarrel({
+      path: join(barrelRoot, "index.mjs"),
       name: "index",
       reexports: [
-        { name: "default", path: join(input.sourceRoot, input.declarationModule.logicalPath) },
-        {
-          name: input.shortName,
-          path: join(input.sourceRoot, input.declarationModule.logicalPath),
-        },
+        { name: "default", specifier: declarationSpecifier },
+        { name: input.shortName, specifier: declarationSpecifier },
       ],
     }),
-    await stageRuntimeBarrel({
-      barrelPath: join(barrelRoot, "tools.mjs"),
+    await stageBarrel({
+      path: join(barrelRoot, "tools.mjs"),
       name: "tools/index",
       reexports: sourcesOf(input.manifest, "tool").map((tool) => ({
         name: toolExportName(tool.logicalPath),
-        path: join(input.sourceRoot, tool.logicalPath),
+        specifier: join(input.sourceRoot, tool.logicalPath),
       })),
     }),
   );
   return entries;
 }
 
-async function stageRuntimeBarrel(input: {
-  readonly barrelPath: string;
+async function stageBarrel(input: {
+  readonly path: string;
   readonly name: string;
-  readonly reexports: readonly { readonly name: string; readonly path: string }[];
+  readonly reexports: readonly BarrelReexport[];
 }): Promise<ExtensionDistributionGraphEntry> {
-  await mkdir(dirname(input.barrelPath), { recursive: true });
-  const lines = input.reexports.map((reexport) =>
-    reexportLine(reexport.name, relativeImport(dirname(input.barrelPath), reexport.path)),
-  );
-  await writeFile(input.barrelPath, `${lines.join("\n")}\n`, "utf8");
-  return { name: input.name, path: input.barrelPath };
+  const fromDirectory = dirname(input.path);
+  await writeBarrelModule({
+    path: input.path,
+    reexports: input.reexports.map((reexport) => ({
+      name: reexport.name,
+      specifier: relativeImport(fromDirectory, reexport.specifier),
+    })),
+  });
+  return { name: input.name, path: input.path };
 }
 
 async function emitDeclarationBarrels(input: {
@@ -258,42 +263,50 @@ async function emitDeclarationBarrels(input: {
   readonly stagedDistRoot: string;
   readonly stagedOutDir: string;
 }): Promise<void> {
-  await mkdir(join(input.stagedOutDir, "tools"), { recursive: true });
-  const declarationSpecifier = relativeImport(
-    input.stagedOutDir,
-    join(input.stagedDistRoot, input.declarationModule.logicalPath),
+  const declarationSpecifier = toDeclarationSpecifier(
+    relativeImport(
+      input.stagedOutDir,
+      join(input.stagedDistRoot, input.declarationModule.logicalPath),
+    ),
   );
-  await writeDeclarationBarrel({
+  const toolsOutDir = join(input.stagedOutDir, "tools");
+  await writeBarrelModule({
     path: join(input.stagedOutDir, "index.d.ts"),
     reexports: [
       { name: "default", specifier: declarationSpecifier },
       { name: input.shortName, specifier: declarationSpecifier },
     ],
   });
-  await writeDeclarationBarrel({
-    path: join(input.stagedOutDir, "tools", "index.d.ts"),
+  await writeBarrelModule({
+    path: join(toolsOutDir, "index.d.ts"),
     reexports: sourcesOf(input.manifest, "tool").map((tool) => ({
       name: toolExportName(tool.logicalPath),
-      specifier: relativeImport(
-        join(input.stagedOutDir, "tools"),
-        join(input.stagedDistRoot, tool.logicalPath),
+      specifier: toDeclarationSpecifier(
+        relativeImport(toolsOutDir, join(input.stagedDistRoot, tool.logicalPath)),
       ),
     })),
   });
 }
 
-async function writeDeclarationBarrel(input: {
+async function writeBarrelModule(input: {
   readonly path: string;
-  readonly reexports: readonly { readonly name: string; readonly specifier: string }[];
+  readonly reexports: readonly BarrelReexport[];
 }): Promise<void> {
-  const lines = input.reexports.map((reexport) =>
-    reexportLine(reexport.name, toDeclarationSpecifier(reexport.specifier)),
+  await mkdir(dirname(input.path), { recursive: true });
+  const lines = input.reexports.map(({ name, specifier }) =>
+    name === "default"
+      ? `export { default } from ${JSON.stringify(specifier)};`
+      : `export { default as ${name} } from ${JSON.stringify(specifier)};`,
   );
-  await writeFile(
-    input.path,
-    ["// Generated by eve. Do not edit by hand.", "", ...lines, ""].join("\n"),
-    "utf8",
-  );
+  const header = input.path.endsWith(".d.ts")
+    ? ["// Generated by eve. Do not edit by hand.", ""]
+    : [];
+  await writeFile(input.path, [...header, ...lines, ""].join("\n"), "utf8");
+}
+
+export function toJsIdentifier(name: string): string {
+  const sanitized = name.replace(/[^A-Za-z0-9_$]/g, "_");
+  return /^[A-Za-z_$]/.test(sanitized) ? sanitized : `_${sanitized}`;
 }
 
 function stripAuthoredModuleExtension(logicalPath: string): string {
@@ -306,20 +319,12 @@ function stripAuthoredModuleExtension(logicalPath: string): string {
 }
 
 function toolExportName(logicalPath: string): string {
-  const name = stripAuthoredModuleExtension(logicalPath).replace(/^tools\//, "");
-  const sanitized = name.replace(/[^A-Za-z0-9_$]/g, "_");
-  return /^[A-Za-z_$]/.test(sanitized) ? sanitized : `_${sanitized}`;
+  return toJsIdentifier(stripAuthoredModuleExtension(logicalPath).replace(/^tools\//, ""));
 }
 
 function relativeImport(fromDir: string, targetPath: string): string {
   const rel = relative(fromDir, targetPath).replaceAll("\\", "/");
   return rel.startsWith(".") ? rel : `./${rel}`;
-}
-
-function reexportLine(name: string, specifier: string): string {
-  return name === "default"
-    ? `export { default } from ${JSON.stringify(specifier)};`
-    : `export { default as ${name} } from ${JSON.stringify(specifier)};`;
 }
 
 function toDeclarationSpecifier(specifier: string): string {
@@ -329,6 +334,143 @@ function toDeclarationSpecifier(specifier: string): string {
     .replace(/\.tsx?$/, ".js");
 }
 
-function isFileSystemError(error: unknown, code: string): error is NodeJS.ErrnoException {
-  return error instanceof Error && "code" in error && error.code === code;
+async function emitExtensionDeclarations(input: {
+  readonly appRoot: string;
+  readonly declarationsRoot: string;
+  readonly inputs: readonly string[];
+  readonly moduleLogicalPaths: readonly string[];
+  readonly sourceRoot: string;
+}): Promise<void> {
+  const tsconfigPath = join(input.appRoot, "tsconfig.json");
+  const hasTsConfig = await stat(tsconfigPath)
+    .then((entry) => entry.isFile())
+    .catch(() => false);
+  const sharedArguments = [
+    "--declaration",
+    "--emitDeclarationOnly",
+    "--noEmit",
+    "false",
+    "--noEmitOnError",
+    "true",
+    "--rootDir",
+    input.appRoot,
+    "--outDir",
+    input.declarationsRoot,
+    "--pretty",
+    "false",
+  ];
+  const arguments_ = hasTsConfig
+    ? ["--project", tsconfigPath, ...sharedArguments]
+    : [
+        ...sharedArguments,
+        "--allowJs",
+        "--checkJs",
+        "false",
+        "--module",
+        "esnext",
+        "--moduleResolution",
+        "bundler",
+        "--target",
+        "ES2022",
+        "--skipLibCheck",
+        "true",
+        ...input.inputs,
+      ];
+
+  try {
+    await promisify(execFile)(
+      process.execPath,
+      [await resolveTypeScriptBinary(input.appRoot), ...arguments_],
+      { cwd: input.appRoot, maxBuffer: 10 * 1024 * 1024 },
+    );
+  } catch (error) {
+    const output = declarationEmitOutput(error);
+    throw new Error(
+      `Cannot emit extension declarations${output.length > 0 ? `:\n${output}` : "."}`,
+      { cause: error },
+    );
+  }
+
+  await assertModuleDeclarationsEmitted(input);
+}
+
+async function assertModuleDeclarationsEmitted(input: {
+  readonly appRoot: string;
+  readonly declarationsRoot: string;
+  readonly moduleLogicalPaths: readonly string[];
+  readonly sourceRoot: string;
+}): Promise<void> {
+  const sourceRelativePath = relative(input.appRoot, input.sourceRoot);
+  const missing = (
+    await Promise.all(
+      input.moduleLogicalPaths.map(async (logicalPath) => {
+        const declarationPath = join(
+          input.declarationsRoot,
+          sourceRelativePath,
+          declarationLogicalPath(logicalPath),
+        );
+        const emitted = await stat(declarationPath)
+          .then((entry) => entry.isFile())
+          .catch(() => false);
+        return emitted ? undefined : logicalPath;
+      }),
+    )
+  ).filter((logicalPath): logicalPath is string => logicalPath !== undefined);
+
+  if (missing.length === 0) return;
+  if (missing.length === input.moduleLogicalPaths.length) {
+    throw new Error(
+      `TypeScript emitted no declarations for "${sourceRelativePath}". Ensure the package tsconfig.json \`include\` covers every module under \`eve.extension.source\`.`,
+    );
+  }
+
+  const label = missing.length === 1 ? "module" : "modules";
+  throw new Error(
+    `TypeScript emitted no declaration for extension ${label} ${missing.map((logicalPath) => JSON.stringify(logicalPath)).join(", ")}. Include ${missing.length === 1 ? "it" : "them"} in the package tsconfig.json before publishing the extension.`,
+  );
+}
+
+function declarationLogicalPath(logicalPath: string): string {
+  if (logicalPath.endsWith(".mts") || logicalPath.endsWith(".mjs")) {
+    return `${logicalPath.slice(0, -4)}.d.mts`;
+  }
+  if (logicalPath.endsWith(".cts") || logicalPath.endsWith(".cjs")) {
+    return `${logicalPath.slice(0, -4)}.d.cts`;
+  }
+  if (logicalPath.endsWith(".ts") || logicalPath.endsWith(".js")) {
+    return `${logicalPath.slice(0, -3)}.d.ts`;
+  }
+  throw new Error(`Unsupported extension module path "${logicalPath}".`);
+}
+
+function declarationEmitOutput(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
+  const processError = error as Error & { stdout?: string; stderr?: string };
+  return [processError.stdout, processError.stderr, processError.message]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .join("\n")
+    .trim();
+}
+
+async function resolveTypeScriptBinary(appRoot: string): Promise<string> {
+  for (const from of [join(appRoot, "package.json"), import.meta.url]) {
+    let manifestPath: string;
+    try {
+      manifestPath = createRequire(from).resolve("typescript/package.json");
+    } catch {
+      continue;
+    }
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as {
+      bin?: string | Record<string, string>;
+    };
+    const binField = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.tsc;
+    if (binField !== undefined) {
+      return join(dirname(manifestPath), binField);
+    }
+  }
+  throw new Error(
+    "Cannot build an eve extension without TypeScript. Add `typescript` to the package's devDependencies.",
+  );
 }

@@ -1,19 +1,26 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
+import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 
-import { RunnerManager } from "#compiled/env-runner/index.js";
+import { NodeWorkerEnvRunner, RunnerManager } from "#compiled/env-runner/index.js";
+import { resolvePackageCompiledFilePath } from "#internal/application/package.js";
 import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
-import { EveDevRunner } from "#internal/nitro/host/dev-runner.js";
-import {
-  closeServer,
-  createPublicRequest,
-  writeRequestError,
-  writeResponse,
-} from "#internal/nitro/host/dev-server-http.js";
 import { toErrorMessage } from "#shared/errors.js";
 
 const RUNNER_READY_TIMEOUT_MS = 60_000;
 const SHUTDOWN_TIMEOUT_MS = 15_000;
+const WORKER_SHUTDOWN_TIMEOUT_MS = 15_000;
+
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
 
 export interface DevHost {
   readonly dispose?: () => Promise<void>;
@@ -29,7 +36,6 @@ export interface DevHostSwitch {
 
 export interface DevServerListener {
   close(): Promise<void>;
-  readonly node: { readonly server: Server };
   ready(): Promise<void>;
   readonly url: string | undefined;
 }
@@ -53,6 +59,42 @@ interface Spare {
 
 interface DevServerLogger {
   error(message: unknown, ...details: unknown[]): unknown;
+}
+
+export class EveDevRunner extends NodeWorkerEnvRunner {
+  readonly #terminated = Promise.withResolvers<void>();
+  readonly terminated = this.#terminated.promise;
+
+  #shuttingDown = false;
+
+  constructor(input: {
+    readonly entry: string;
+    readonly name: string;
+    readonly workerData: Readonly<Record<string, unknown>>;
+  }) {
+    super({
+      data: { entry: input.entry, ...input.workerData },
+      name: input.name,
+      workerEntry: import.meta.url.endsWith(".ts")
+        ? resolvePackageCompiledFilePath("src/compiled/env-runner/node-worker.js")
+        : fileURLToPath(new URL("./dev-worker-entry.js", import.meta.url)),
+    });
+  }
+
+  override async close(cause?: unknown): Promise<void> {
+    if (cause === undefined && !this.closed && !this.#shuttingDown) {
+      await this.shutdown();
+      return;
+    }
+    const closing = !this.closed;
+    await super.close(cause);
+    if (closing) this.#terminated.resolve();
+  }
+
+  override async shutdown(timeout = WORKER_SHUTDOWN_TIMEOUT_MS): Promise<void> {
+    this.#shuttingDown = true;
+    await super.shutdown(timeout);
+  }
 }
 
 export class DevHostSupervisor implements DevHostSwitch {
@@ -183,7 +225,6 @@ export class DevHostSupervisor implements DevHostSwitch {
         listener.destroySockets();
         await closed;
       },
-      node: { server },
       ready: async () => await ready,
       get url() {
         return url;
@@ -417,4 +458,127 @@ export class DevHostSupervisor implements DevHostSwitch {
       if (!socket.destroyed) socket.destroy();
     }
   }
+}
+
+function createPublicRequest(request: IncomingMessage, signal: AbortSignal): Request {
+  const authority = request.headers.host ?? "localhost";
+  const url = new URL(request.url ?? "/", `http://${authority}`);
+  const hopByHop = new Set(HOP_BY_HOP_HEADERS);
+  for (const token of request.headers.connection?.split(",") ?? []) {
+    hopByHop.add(token.trim().toLowerCase());
+  }
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (hopByHop.has(name)) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        headers.append(name, item);
+      }
+    } else if (value !== undefined) {
+      headers.set(name, value);
+    }
+  }
+
+  const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  return new Request(url, {
+    body: hasBody ? (Readable.toWeb(request) as ReadableStream<Uint8Array>) : undefined,
+    duplex: hasBody ? "half" : undefined,
+    headers,
+    method: request.method,
+    signal,
+  } as RequestInit & { duplex?: "half" });
+}
+
+async function writeResponse(
+  response: ServerResponse,
+  webResponse: Response,
+  signal: AbortSignal,
+): Promise<void> {
+  if (response.destroyed) {
+    await webResponse.body?.cancel();
+    return;
+  }
+
+  response.statusCode = webResponse.status;
+  response.statusMessage = webResponse.statusText;
+  const getSetCookie = (
+    webResponse.headers as Headers & {
+      getSetCookie?: () => readonly string[];
+    }
+  ).getSetCookie;
+  const setCookies = getSetCookie?.call(webResponse.headers) ?? [];
+  webResponse.headers.forEach((value, name) => {
+    if (name.toLowerCase() !== "set-cookie") {
+      response.setHeader(name, value);
+    }
+  });
+  if (setCookies.length > 0) {
+    response.setHeader("set-cookie", [...setCookies]);
+  }
+
+  if (webResponse.body === null) {
+    await endResponse(response);
+    return;
+  }
+
+  response.flushHeaders();
+  const body = Readable.fromWeb(webResponse.body as import("node:stream/web").ReadableStream);
+  const cancelBody = () => body.destroy(signal.reason as Error | undefined);
+  signal.addEventListener("abort", cancelBody, { once: true });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onClose = () => {
+        if (!response.writableEnded) {
+          reject(new Error("Development client disconnected."));
+        }
+      };
+      body.once("error", reject);
+      response.once("error", reject);
+      response.once("close", onClose);
+      response.once("finish", resolve);
+      body.pipe(response);
+    });
+  } finally {
+    signal.removeEventListener("abort", cancelBody);
+    if (!body.destroyed && (signal.aborted || response.destroyed)) {
+      body.destroy();
+    }
+  }
+}
+
+function writeRequestError(response: ServerResponse, error: unknown): void {
+  if (response.headersSent) {
+    response.destroy();
+    return;
+  }
+  response.statusCode = 503;
+  response.setHeader("content-type", "application/json; charset=utf-8");
+  if (!response.writableEnded && !response.destroyed) {
+    response.end(JSON.stringify({ error: toErrorMessage(error) }));
+  }
+}
+
+function closeServer(server: Server): Promise<void> {
+  if (!server.listening) {
+    return Promise.resolve();
+  }
+
+  const closed = new Promise<void>((resolve, reject) => {
+    server.close((error) => {
+      if (error === undefined) {
+        resolve();
+      } else {
+        reject(error);
+      }
+    });
+  });
+  server.closeIdleConnections?.();
+  return closed;
+}
+
+async function endResponse(response: ServerResponse): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    response.once("error", reject);
+    response.end(resolve);
+  });
 }

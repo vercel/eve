@@ -18,6 +18,11 @@ export interface DevelopmentGeneration extends DevelopmentRuntimeArtifactsSnapsh
   readonly workflowSourceFingerprint?: string;
 }
 
+export interface DevelopmentGenerationPruner {
+  request(): void;
+  close(): Promise<void>;
+}
+
 export async function stageDevelopmentGeneration(
   compileResult: CompileAgentResult,
 ): Promise<DevelopmentGeneration> {
@@ -29,6 +34,7 @@ export async function stageDevelopmentGeneration(
     }),
     stageDevelopmentRuntimeArtifactsSnapshot(compileResult),
   ]);
+
   if (staging.status === "rejected") {
     if (preparation.status === "rejected") {
       throw new AggregateError(
@@ -38,33 +44,20 @@ export async function stageDevelopmentGeneration(
     }
     throw staging.reason;
   }
+
   const snapshot = staging.value;
 
   try {
     if (preparation.status === "rejected") throw preparation.reason;
-    const prepared = preparation.value;
-    const materialized = await writeMaterializedAuthoredModules({
-      prepared,
-      runtimeAppRoot: snapshot.runtimeAppRoot,
-    });
 
-    const generation = {
-      ...snapshot,
-      authoredWorkflowModules: prepared.authoredWorkflowModules,
-      fingerprint: materialized.fingerprint,
-      sourceWatchPaths: [
-        ...(snapshot.sourceWatchPaths ?? []),
-        ...prepared.sourceModules.filter(
-          (path) => !isPathInsideOrEqual(path, compileResult.manifest.agentRoot),
-        ),
-      ],
-    };
-    return prepared.workflowSourceFingerprint === undefined
-      ? generation
-      : { ...generation, workflowSourceFingerprint: prepared.workflowSourceFingerprint };
+    return await materializeDevelopmentGeneration({
+      compileResult,
+      prepared: preparation.value,
+      snapshot,
+    });
   } catch (error) {
     try {
-      await rm(snapshot.snapshotRoot, { force: true, recursive: true });
+      await discardDevelopmentGeneration(snapshot);
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],
@@ -86,7 +79,7 @@ export async function activateDevelopmentGeneration(input: {
 }
 
 export async function discardDevelopmentGeneration(
-  generation: DevelopmentGeneration,
+  generation: DevelopmentRuntimeArtifactsSnapshot,
 ): Promise<void> {
   await rm(generation.snapshotRoot, { force: true, recursive: true });
 }
@@ -102,16 +95,23 @@ export function createDevelopmentGenerationPruner(input: {
 
   const runPass = async (): Promise<void> => {
     while (!closed) {
-      let pruned = false;
+      let passSucceeded = false;
+
       try {
         const removed = await pruneDevelopmentRuntimeArtifactsSnapshots({ appRoot: input.appRoot });
-        pruned = true;
+        passSucceeded = true;
         reconciliationPending = reconciliationPending || removed;
       } catch (error) {
         reconciliationPending = true;
         console.warn(`[eve:dev] failed to prune runtime generations: ${String(error)}`);
       }
-      if (pruned && reconciliationPending && input.onRuntimePruned !== undefined && !closed) {
+
+      if (
+        passSucceeded &&
+        reconciliationPending &&
+        input.onRuntimePruned !== undefined &&
+        !closed
+      ) {
         try {
           await input.onRuntimePruned();
           reconciliationPending = false;
@@ -119,9 +119,11 @@ export function createDevelopmentGenerationPruner(input: {
           console.warn(`[eve:dev] failed to reconcile expired Workflow runs: ${String(error)}`);
         }
       }
+
       if (!queued || closed) {
         return;
       }
+
       queued = false;
     }
   };
@@ -144,7 +146,30 @@ export function createDevelopmentGenerationPruner(input: {
   };
 }
 
-export interface DevelopmentGenerationPruner {
-  request(): void;
-  close(): Promise<void>;
+async function materializeDevelopmentGeneration(input: {
+  readonly compileResult: CompileAgentResult;
+  readonly prepared: Awaited<ReturnType<typeof prepareAuthoredRuntimeModules>>;
+  readonly snapshot: DevelopmentRuntimeArtifactsSnapshot;
+}): Promise<DevelopmentGeneration> {
+  const { prepared, snapshot } = input;
+  const materialized = await writeMaterializedAuthoredModules({
+    prepared,
+    runtimeAppRoot: snapshot.runtimeAppRoot,
+  });
+  const sourceWatchPaths = [
+    ...(snapshot.sourceWatchPaths ?? []),
+    ...prepared.sourceModules.filter(
+      (path) => !isPathInsideOrEqual(path, input.compileResult.manifest.agentRoot),
+    ),
+  ];
+
+  return {
+    ...snapshot,
+    authoredWorkflowModules: prepared.authoredWorkflowModules,
+    fingerprint: materialized.fingerprint,
+    sourceWatchPaths,
+    ...(prepared.workflowSourceFingerprint === undefined
+      ? {}
+      : { workflowSourceFingerprint: prepared.workflowSourceFingerprint }),
+  };
 }

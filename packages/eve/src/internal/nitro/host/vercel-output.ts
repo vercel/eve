@@ -10,11 +10,19 @@ import {
   writeFile,
 } from "node:fs/promises";
 import type { Dirent } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { HostRouteTable } from "#internal/nitro/host/host-routes.js";
 import { VERCEL_SCHEDULES_FUNCTION_ROUTE } from "#internal/nitro/host/vercel-build-output-config.js";
+import { resolveEveServicePrefixByRoot } from "#internal/vercel/vercel-service-config-operations.js";
+import {
+  parseVercelServicesConfig,
+  type VercelServicesConfig,
+} from "#internal/vercel/vercel-services-config.js";
+import { isObject } from "#shared/guards.js";
+import { readOptionalFile } from "#shared/read-optional-file.js";
+import { findClosestVercelOutputDirectory } from "#shared/vercel-output-directory.js";
 
 const SHARED_SERVER_FUNCTION = "eve/__server";
 
@@ -23,6 +31,59 @@ const SERVICE_NAMESPACES = [`${EVE_ROUTE_PREFIX.slice(1)}/`, ".well-known/workfl
 export function isForwardedVercelServiceRoute(urlPath: string): boolean {
   const stripped = urlPath.replace(/^\/+/, "");
   return SERVICE_NAMESPACES.some((namespace) => stripped.startsWith(namespace));
+}
+
+export async function resolveVercelServicePrefix(input: {
+  readonly appRoot: string;
+  readonly agentRoot: string;
+}): Promise<string | undefined> {
+  const appRoots = [...new Set([resolve(input.appRoot), resolve(input.agentRoot)])];
+  for (const configPath of await findVercelServiceConfigPaths(input.appRoot)) {
+    const config = await readVercelServicesConfig(configPath);
+    if (config === undefined) continue;
+    const servicePrefix = resolveEveServicePrefixByRoot({
+      appRoots,
+      configRoot: configPath.endsWith("vercel.json")
+        ? dirname(configPath)
+        : await resolveVercelOutputConfigRoot(dirname(configPath)),
+      config,
+    });
+    if (servicePrefix !== undefined) return servicePrefix;
+  }
+  return undefined;
+}
+
+async function findVercelServiceConfigPaths(appRoot: string): Promise<readonly string[]> {
+  const paths: string[] = [];
+  const outputDirectory = await findClosestVercelOutputDirectory(appRoot);
+  if (outputDirectory !== undefined) paths.push(join(outputDirectory, "config.json"));
+  let current = resolve(appRoot);
+  while (true) {
+    paths.push(join(current, "vercel.json"), join(current, ".vercel", "output", "config.json"));
+    const parent = dirname(current);
+    if (parent === current) return [...new Set(paths)];
+    current = parent;
+  }
+}
+
+async function readVercelServicesConfig(path: string): Promise<VercelServicesConfig | undefined> {
+  const contents = await readOptionalFile(path);
+  return contents === undefined ? undefined : parseVercelServicesConfig(JSON.parse(contents), path);
+}
+
+async function resolveVercelOutputConfigRoot(outputDirectory: string): Promise<string> {
+  const projectRoot = dirname(dirname(outputDirectory));
+  const contents = await readOptionalFile(join(projectRoot, ".vercel", "project.json"));
+  if (contents !== undefined) {
+    const projectConfig: unknown = JSON.parse(contents);
+    if (isObject(projectConfig) && isObject(projectConfig.settings)) {
+      const rootDirectory = projectConfig.settings.rootDirectory;
+      if (typeof rootDirectory === "string" && rootDirectory.trim().length > 0) {
+        return resolve(projectRoot, rootDirectory);
+      }
+    }
+  }
+  return projectRoot;
 }
 
 export async function normalizeVercelServiceOutput(

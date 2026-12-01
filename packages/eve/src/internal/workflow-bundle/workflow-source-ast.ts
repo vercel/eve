@@ -1,20 +1,71 @@
 import { inferRolldownParserLanguage, parseWithRolldownAst } from "#internal/bundler/rolldown.js";
 
+export type WorkflowDirective = "use step" | "use workflow";
+
+export interface WorkflowAstNode {
+  readonly [key: string]: unknown;
+  readonly argument?: WorkflowAstNode | null;
+  readonly arguments?: readonly WorkflowAstNode[];
+  readonly async?: boolean;
+  readonly body?:
+    | readonly WorkflowAstNode[]
+    | { readonly body?: readonly WorkflowAstNode[] }
+    | null;
+  readonly callee?: WorkflowAstNode | null;
+  readonly computed?: boolean;
+  readonly declaration?: WorkflowAstNode | null;
+  readonly declarations?: readonly WorkflowAstNode[];
+  readonly directive?: string;
+  readonly end?: number;
+  readonly exportKind?: string;
+  readonly exported?: { readonly name?: string; readonly value?: unknown } | null;
+  readonly expression?: WorkflowAstNode | boolean | null;
+  readonly expressions?: readonly WorkflowAstNode[];
+  readonly generator?: boolean;
+  readonly id?: WorkflowAstNode | null;
+  readonly importKind?: string;
+  readonly imported?: WorkflowAstNode | null;
+  readonly init?: WorkflowAstNode | null;
+  readonly key?: WorkflowAstNode | null;
+  readonly kind?: string;
+  readonly local?: WorkflowAstNode | null;
+  readonly method?: boolean;
+  readonly name?: string;
+  readonly object?: WorkflowAstNode | null;
+  readonly params?: readonly WorkflowAstNode[];
+  readonly properties?: readonly WorkflowAstNode[];
+  readonly property?: WorkflowAstNode | null;
+  readonly returnType?: WorkflowAstNode | null;
+  readonly source?: { readonly value?: unknown } | null;
+  readonly specifiers?: readonly WorkflowAstNode[];
+  readonly start?: number;
+  readonly type: string;
+  readonly typeParameters?: WorkflowAstNode | null;
+  readonly value?: unknown;
+}
+
+export interface WorkflowAstProgram {
+  readonly body?: readonly WorkflowAstNode[];
+}
+
 const MAX_CACHED_SOURCE_LENGTH = 1024 * 1024;
 
-const cache = new Map<string, unknown>();
+const cache = new Map<string, WorkflowAstProgram>();
 let cachedSourceLength = 0;
 
-export async function parseWorkflowSourceAst(filename: string, source: string): Promise<unknown> {
+export async function parseWorkflowSourceAst(
+  filename: string,
+  source: string,
+): Promise<WorkflowAstProgram> {
   const key = `${inferRolldownParserLanguage(filename)}\0${source}`;
-  if (cache.has(key)) {
-    const ast = cache.get(key);
+  const cached = cache.get(key);
+  if (cached !== undefined) {
     cache.delete(key);
-    cache.set(key, ast);
-    return ast;
+    cache.set(key, cached);
+    return cached;
   }
-  const ast = await parseWithRolldownAst(filename, source);
-  if (key.length > MAX_CACHED_SOURCE_LENGTH || cache.has(key)) return ast;
+  const ast = (await parseWithRolldownAst(filename, source)) as WorkflowAstProgram;
+  if (key.length > MAX_CACHED_SOURCE_LENGTH) return ast;
   cache.set(key, ast);
   cachedSourceLength += key.length;
   for (const cachedKey of cache.keys()) {
@@ -25,22 +76,94 @@ export async function parseWorkflowSourceAst(filename: string, source: string): 
   return ast;
 }
 
-type WalkableAstNode = {
-  readonly computed?: boolean;
-  readonly exportKind?: string;
-  readonly local?: unknown;
-  readonly name?: unknown;
-  readonly source?: unknown;
-  readonly type: string;
-  readonly [key: string]: unknown;
-};
-
-function isWalkableAstNode(value: unknown): value is WalkableAstNode {
+export function isWorkflowAstNode(value: unknown): value is WorkflowAstNode {
   return (
     value !== null &&
     typeof value === "object" &&
     typeof (value as { readonly type?: unknown }).type === "string"
   );
+}
+
+export function visitWorkflowAst(node: unknown, visitor: (node: WorkflowAstNode) => void): void {
+  if (!isWorkflowAstNode(node) || node.type.startsWith("TS")) return;
+  visitor(node);
+  for (const value of Object.values(node)) {
+    if (Array.isArray(value)) {
+      for (const item of value) visitWorkflowAst(item, visitor);
+    } else {
+      visitWorkflowAst(value, visitor);
+    }
+  }
+}
+
+export function mayContainWorkflowDirective(source: string): boolean {
+  return source.includes("use step") || source.includes("use workflow") || source.includes("\\");
+}
+
+export function readWorkflowDirective(
+  statement: WorkflowAstNode | undefined,
+): WorkflowDirective | undefined {
+  const expression = statement?.expression;
+  const value =
+    statement?.directive ??
+    (statement?.type === "ExpressionStatement" &&
+    isWorkflowAstNode(expression) &&
+    expression.type === "Literal"
+      ? expression.value
+      : undefined);
+  return value === "use step" || value === "use workflow" ? value : undefined;
+}
+
+export function readWorkflowLeadingDirective(fn: WorkflowAstNode): WorkflowDirective | undefined {
+  const body = fn.body;
+  if (!isWorkflowAstNode(body) || body.type !== "BlockStatement") return undefined;
+  const statements = body.body;
+  if (!Array.isArray(statements)) return undefined;
+  return readWorkflowDirective(statements[0]);
+}
+
+export function isWorkflowFunctionLike(node: WorkflowAstNode): boolean {
+  return (
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression"
+  );
+}
+
+export function readWorkflowDeclaration(statement: WorkflowAstNode): WorkflowAstNode | undefined {
+  return statement.type === "ExportNamedDeclaration"
+    ? (statement.declaration ?? undefined)
+    : statement;
+}
+
+export function readWorkflowBlockStatements(
+  block: WorkflowAstNode["body"],
+): readonly WorkflowAstNode[] | undefined {
+  if (block === undefined || block === null) return undefined;
+  return isWorkflowAstNodeList(block) ? block : block.body;
+}
+
+function isWorkflowAstNodeList(value: unknown): value is readonly WorkflowAstNode[] {
+  return Array.isArray(value);
+}
+
+export function readWorkflowPropertyName(
+  key: WorkflowAstNode | null | undefined,
+): string | undefined {
+  if (key === null || key === undefined) return undefined;
+  if (key.type === "Identifier") return key.name;
+  if (key.type === "Literal" && typeof key.value === "string") return key.value;
+  return undefined;
+}
+
+export function sliceWorkflowAstSource(
+  source: string,
+  node: WorkflowAstNode | null | undefined,
+): string {
+  if (node === null || node === undefined || node.start === undefined || node.end === undefined) {
+    return "";
+  }
+  return source.slice(node.start, node.end);
 }
 
 const VALUE_BEARING_TS_EXPRESSIONS = new Set([
@@ -51,8 +174,21 @@ const VALUE_BEARING_TS_EXPRESSIONS = new Set([
   "TSTypeAssertion",
 ]);
 
+const UNWRAPPABLE_EXPRESSIONS = new Set([
+  ...VALUE_BEARING_TS_EXPRESSIONS,
+  "ParenthesizedExpression",
+]);
+
+export function unwrapWorkflowAstExpression(node: unknown): WorkflowAstNode | undefined {
+  let current = node;
+  while (isWorkflowAstNode(current) && UNWRAPPABLE_EXPRESSIONS.has(current.type)) {
+    current = current.expression;
+  }
+  return isWorkflowAstNode(current) ? current : undefined;
+}
+
 function collectBindingPatternReferences(node: unknown, identifiers: Set<string>): void {
-  if (!isWalkableAstNode(node)) return;
+  if (!isWorkflowAstNode(node)) return;
   if (node.type === "Identifier") return;
   if (node.type === "AssignmentPattern") {
     collectBindingPatternReferences(node.left, identifiers);
@@ -69,7 +205,7 @@ function collectBindingPatternReferences(node: unknown, identifiers: Set<string>
   }
   if (node.type === "ObjectPattern" && Array.isArray(node.properties)) {
     for (const property of node.properties) {
-      if (!isWalkableAstNode(property)) continue;
+      if (!isWorkflowAstNode(property)) continue;
       if (property.type === "RestElement") {
         collectBindingPatternReferences(property.argument, identifiers);
         continue;
@@ -84,7 +220,7 @@ export function collectAstReferencedIdentifiers(
   node: unknown,
   identifiers: Set<string> = new Set(),
 ): Set<string> {
-  if (!isWalkableAstNode(node)) return identifiers;
+  if (!isWorkflowAstNode(node)) return identifiers;
   if (node.type === "ImportDeclaration") return identifiers;
   if (node.type.startsWith("TS")) {
     if (VALUE_BEARING_TS_EXPRESSIONS.has(node.type)) {
@@ -133,7 +269,7 @@ export function collectAstReferencedIdentifiers(
     }
     if (Array.isArray(value)) {
       for (const item of value) collectAstReferencedIdentifiers(item, identifiers);
-    } else if (isWalkableAstNode(value)) {
+    } else if (isWorkflowAstNode(value)) {
       collectAstReferencedIdentifiers(value, identifiers);
     }
   }

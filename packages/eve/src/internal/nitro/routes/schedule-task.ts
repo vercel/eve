@@ -50,20 +50,11 @@ export async function dispatchScheduleTaskFromArtifacts(
     channels: bundle.graph.root.channels,
   });
 
-  const dispatchInput: {
-    scheduleId: string;
-    run?: Awaited<ReturnType<typeof loadScheduleRun>>;
-    markdown?: string;
-  } = { scheduleId: schedule.name };
-  if (schedule.hasRun) {
-    dispatchInput.run = await loadScheduleRun(schedule, bundle.moduleMap);
-  }
-  if (schedule.markdown !== undefined) {
-    dispatchInput.markdown = schedule.markdown;
-  }
-
-  const result = await dispatcher.trigger(dispatchInput);
-
+  const result = await dispatcher.trigger({
+    scheduleId: schedule.name,
+    ...(schedule.hasRun && { run: await loadScheduleRun(schedule, bundle.moduleMap) }),
+    ...(schedule.markdown !== undefined && { markdown: schedule.markdown }),
+  });
   if (result.waitUntilTasks.length > 0) {
     await Promise.allSettled(result.waitUntilTasks);
   }

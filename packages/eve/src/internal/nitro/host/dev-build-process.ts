@@ -1,16 +1,14 @@
 import { peekLinuxDockerDaemonAvailability } from "#execution/sandbox/bindings/docker-cli.js";
 import {
+  buildDevelopmentHost,
   DEVELOPMENT_BUILD_MESSAGE_KIND,
   type DevelopmentBuildOutcome,
   type DevelopmentBuildRequest,
   type DevelopmentBuildResponse,
   type DevelopmentPrepareInput,
+  prepareDevelopmentBuild,
   serializeError,
 } from "#internal/nitro/host/dev-build-host.js";
-import {
-  buildDevelopmentHost,
-  prepareDevelopmentBuild,
-} from "#internal/nitro/host/dev-build-operations.js";
 import type { PreparedDevelopmentApplicationHost } from "#internal/nitro/host/types.js";
 
 process.once("disconnect", () => process.exit(0));

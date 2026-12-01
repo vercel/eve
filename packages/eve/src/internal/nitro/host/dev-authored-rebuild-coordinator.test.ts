@@ -6,23 +6,22 @@ import {
   DevelopmentWorkflowWorldChangeRequiresRestartError,
   PostCommitDevelopmentRebuildError,
 } from "#internal/nitro/host/dev-authored-rebuild-coordinator.js";
-import { createDevelopmentBuilds } from "#internal/nitro/host/dev-build-host.js";
+import type { DevelopmentBuilds } from "#internal/nitro/host/dev-build-host.js";
 import type { DevHostSwitch } from "#internal/nitro/host/dev-host-supervisor.js";
 import type { PreparedDevelopmentApplicationHost } from "#internal/nitro/host/types.js";
 
 const mocks = vi.hoisted(() => ({
   activateDevelopmentGeneration: vi.fn(async () => undefined),
-  buildDevelopmentHostCandidate: vi.fn(async () => ({
+  buildHost: vi.fn(async () => ({
     entry: "/tmp/eve-test/entry.mjs",
     workerData: {},
   })),
   computeDevelopmentHostFingerprint: vi.fn(async () => "host-1"),
   createDevelopmentGenerationPruner: vi.fn(),
-  createHostNitro: vi.fn(async () => ({})),
   discardDevelopmentGeneration: vi.fn(async () => undefined),
   environmentCommit: vi.fn(),
   environmentRollback: vi.fn(),
-  prepareDevelopmentApplicationHost: vi.fn(),
+  prepareHost: vi.fn(),
   removeDevelopmentHostWorkspace: vi.fn(async () => undefined),
   requestPrune: vi.fn(),
 }));
@@ -33,18 +32,8 @@ vi.mock("#cli/dev/environment.js", () => ({
     rollback: mocks.environmentRollback,
   }),
 }));
-vi.mock("#internal/nitro/host/prepare-application-host.js", () => ({
-  prepareDevelopmentApplicationHost: mocks.prepareDevelopmentApplicationHost,
-}));
 vi.mock("#internal/nitro/host/dev-host-fingerprint.js", () => ({
   computeDevelopmentHostFingerprint: mocks.computeDevelopmentHostFingerprint,
-}));
-vi.mock("#internal/nitro/host/create-host-nitro.js", () => ({
-  createHostNitro: mocks.createHostNitro,
-}));
-vi.mock("#internal/nitro/host/host-spec.js", () => ({ createHostSpec: () => ({}) }));
-vi.mock("#internal/nitro/host/dev-host-candidate.js", () => ({
-  buildDevelopmentHostCandidate: mocks.buildDevelopmentHostCandidate,
 }));
 vi.mock("#internal/nitro/host/dev-host-workspace.js", () => ({
   removeDevelopmentHostWorkspace: mocks.removeDevelopmentHostWorkspace,
@@ -109,10 +98,17 @@ function createHostSwitch(swapTo: DevHostSwitch["swapTo"] = async () => undefine
   };
 }
 
+function createBuilds(): DevelopmentBuilds {
+  return {
+    begin: () => ({ buildHost: mocks.buildHost, close() {}, prepare: mocks.prepareHost }),
+    close() {},
+  };
+}
+
 async function createCoordinator(devServer: DevHostSwitch = createHostSwitch()) {
   mocks.computeDevelopmentHostFingerprint.mockResolvedValueOnce("host-1");
   return await createDevelopmentAuthoredRebuildCoordinator({
-    builds: createDevelopmentBuilds(),
+    builds: createBuilds(),
     devServer,
     initialHost: createHost("initial", "run-1"),
   });
@@ -132,7 +128,7 @@ describe("transactional authored rebuild coordinator", () => {
     async (fingerprint) => {
       const coordinator = await createCoordinator();
       const candidate = createHost("candidate", "run-2");
-      mocks.prepareDevelopmentApplicationHost.mockResolvedValueOnce(candidate);
+      mocks.prepareHost.mockResolvedValueOnce(candidate);
       mocks.computeDevelopmentHostFingerprint.mockResolvedValueOnce(fingerprint);
       await coordinator.rebuild({ changedPaths: [] });
       expect(mocks.activateDevelopmentGeneration).toHaveBeenCalledWith({
@@ -159,13 +155,15 @@ describe("transactional authored rebuild coordinator", () => {
       },
     } as const;
     candidate.workspaceExtensions = [extension];
-    mocks.prepareDevelopmentApplicationHost.mockResolvedValueOnce(candidate);
+    mocks.prepareHost.mockResolvedValueOnce(candidate);
     const changedPaths = ["/tmp/eve-test/packages/crm/extension/tools/search.ts"];
 
     const result = await coordinator.rebuild({ changedPaths });
 
-    expect(mocks.prepareDevelopmentApplicationHost).toHaveBeenCalledWith("/tmp/eve-test", {
+    expect(mocks.prepareHost).toHaveBeenCalledWith({
+      appRoot: "/tmp/eve-test",
       changedPaths,
+      developmentExtensions: undefined,
       previousExtensions: [],
     });
     expect(result.kind).toBe("unchanged");
@@ -175,7 +173,7 @@ describe("transactional authored rebuild coordinator", () => {
   it("keeps the live worker when activation fails after the swap and retries on the next rebuild", async () => {
     const coordinator = await createCoordinator();
     const structuralHost = createHost("structural", "run-2");
-    mocks.prepareDevelopmentApplicationHost.mockResolvedValueOnce(structuralHost);
+    mocks.prepareHost.mockResolvedValueOnce(structuralHost);
     mocks.computeDevelopmentHostFingerprint.mockResolvedValueOnce("host-2");
     mocks.activateDevelopmentGeneration.mockRejectedValueOnce(new Error("pointer write failed"));
 
@@ -190,7 +188,7 @@ describe("transactional authored rebuild coordinator", () => {
     expect(mocks.requestPrune).toHaveBeenCalledOnce();
 
     const retryHost = createHost("retry", "run-2");
-    mocks.prepareDevelopmentApplicationHost.mockResolvedValueOnce(retryHost);
+    mocks.prepareHost.mockResolvedValueOnce(retryHost);
     mocks.computeDevelopmentHostFingerprint.mockResolvedValueOnce("host-2");
 
     const retried = await coordinator.rebuild({ changedPaths: [] });
@@ -206,9 +204,7 @@ describe("transactional authored rebuild coordinator", () => {
     const coordinator = await createCoordinator(devServer);
 
     for (const [index, id] of ["second", "third"].entries()) {
-      mocks.prepareDevelopmentApplicationHost.mockResolvedValueOnce(
-        createHost(id, `run-${String(index + 2)}`),
-      );
+      mocks.prepareHost.mockResolvedValueOnce(createHost(id, `run-${String(index + 2)}`));
       mocks.computeDevelopmentHostFingerprint.mockResolvedValueOnce("host-1");
       await expect(coordinator.rebuild({ changedPaths: [] })).resolves.toMatchObject({
         kind: "runtime",
@@ -231,7 +227,7 @@ describe("transactional authored rebuild coordinator", () => {
     );
 
     const structuralHost = createHost("structural", "run-2");
-    mocks.prepareDevelopmentApplicationHost.mockResolvedValueOnce(structuralHost);
+    mocks.prepareHost.mockResolvedValueOnce(structuralHost);
     mocks.computeDevelopmentHostFingerprint.mockResolvedValueOnce("host-2");
 
     await expect(coordinator.rebuild({ changedPaths: [] })).rejects.toThrow(
@@ -253,21 +249,19 @@ describe("transactional authored rebuild coordinator", () => {
     async ({ initialWorld, nextWorld }) => {
       mocks.computeDevelopmentHostFingerprint.mockResolvedValueOnce("host-1");
       const coordinator = await createDevelopmentAuthoredRebuildCoordinator({
-        builds: createDevelopmentBuilds(),
+        builds: createBuilds(),
         devServer: createHostSwitch(),
         initialHost: createHost("initial", "run-1", initialWorld),
       });
       const candidate = createHost("candidate", "run-2", nextWorld);
-      mocks.prepareDevelopmentApplicationHost.mockResolvedValueOnce(candidate);
+      mocks.prepareHost.mockResolvedValueOnce(candidate);
 
       await expect(coordinator.rebuild({ changedPaths: [] })).rejects.toBeInstanceOf(
         DevelopmentWorkflowWorldChangeRequiresRestartError,
       );
 
       expect(mocks.computeDevelopmentHostFingerprint).toHaveBeenCalledOnce();
-      expect(mocks.createHostNitro).not.toHaveBeenCalled();
-      expect(mocks.buildDevelopmentHostCandidate).not.toHaveBeenCalled();
-      expect(mocks.removeDevelopmentHostWorkspace).toHaveBeenCalledWith(candidate.workspace);
+      expect(mocks.buildHost).not.toHaveBeenCalled();
       expect(mocks.discardDevelopmentGeneration).toHaveBeenCalledWith(candidate.generation);
       expect(mocks.environmentRollback).toHaveBeenCalledOnce();
       expect(mocks.environmentCommit).not.toHaveBeenCalled();

@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { EveDevRunner } from "#internal/nitro/host/dev-runner.js";
+import { EveDevRunner } from "#internal/nitro/host/dev-host-supervisor.js";
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();

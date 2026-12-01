@@ -1,4 +1,4 @@
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { resolveDevelopmentStateDirectory } from "#internal/application/dev-environment.js";
 
@@ -10,6 +10,13 @@ const GENERATION_METADATA = "generation.json";
 
 export function resolveDevelopmentRuntimeArtifactsSnapshotsDirectory(appRoot: string): string {
   return join(resolveDevelopmentStateDirectory(appRoot), "dev-runtime", "snapshots");
+}
+
+export async function writeDevelopmentGenerationMetadata(
+  snapshotRoot: string,
+  metadata: DevelopmentGenerationMetadata,
+): Promise<void> {
+  await writeFile(join(snapshotRoot, GENERATION_METADATA), `${JSON.stringify(metadata)}\n`);
 }
 
 export async function listDevelopmentGenerationIds(appRoot: string): Promise<string[]> {

@@ -1,26 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import type {
-  CompiledAgentManifest,
-  CompiledChannelDefinition,
-  CompiledConnectionDefinition,
-  CompiledInstructionsDefinition,
-  CompiledScheduleDefinition,
-  CompiledSkillDefinition,
-  CompiledSubagentNode,
-  CompiledToolDefinition,
-} from "#compiler/manifest.js";
+import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   type VercelEveAgentSummary,
-  type VercelEveChannelEntry,
-  type VercelEveConnectionEntry,
-  type VercelEveInstructionsEntry,
-  type VercelEveScheduleEntry,
-  type VercelEveSkillEntry,
-  type VercelEveSubagentEntry,
-  type VercelEveToolEntry,
   VERCEL_EVE_AGENT_SUMMARY_KIND,
   VERCEL_EVE_AGENT_SUMMARY_VERSION,
   normalizeChannelKindForDisplay,
@@ -48,19 +32,58 @@ export function buildVercelAgentSummary(input: {
             description: manifest.config.description,
             modelRouting: { kind: "dynamic" },
           },
-    instructions: manifest.instructions.map(toInstructionsEntry),
-    schedules: manifest.schedules.map(toScheduleEntry),
-    tools: manifest.tools.map(toToolEntry),
-    skills: manifest.skills.map(toSkillEntry),
-    connections: manifest.connections.map(toConnectionEntry),
-    channels: manifest.channelRoutes.effective.map(toChannelEntry),
+    instructions: manifest.instructions.map(({ content, logicalPath, role, sourceKind }) => ({
+      content,
+      logicalPath,
+      role,
+      sourceKind,
+    })),
+    schedules: manifest.schedules.map(({ name, cron, timezone, logicalPath }) => ({
+      name,
+      cron,
+      ...(timezone !== undefined && { timezone }),
+      logicalPath,
+    })),
+    tools: manifest.tools.map(({ name, description, logicalPath }) => ({
+      name,
+      description,
+      logicalPath,
+    })),
+    skills: manifest.skills.map(({ name, description, logicalPath, sourceKind }) => ({
+      name,
+      description,
+      logicalPath,
+      sourceKind,
+    })),
+    connections: manifest.connections.map((connection) => ({
+      name: connection.connectionName,
+      description: connection.description,
+      url: connection.url,
+      logicalPath: connection.logicalPath,
+      type: connection.protocol,
+      ...(connection.vercelConnect !== undefined && {
+        vercelConnect: { connector: connection.vercelConnect.connector },
+      }),
+    })),
+    channels: manifest.channelRoutes.effective.map((channel) => ({
+      name: channel.name,
+      method: channel.method,
+      urlPath: channel.urlPath,
+      type: normalizeChannelKindForDisplay(channel.adapterKind),
+      logicalPath: channel.logicalPath,
+      ...(channel.adapterKind !== undefined && { adapterKind: channel.adapterKind }),
+    })),
     sandbox:
       manifest.sandbox === null
         ? null
         : {
             logicalPath: manifest.sandbox.logicalPath,
           },
-    subagents: manifest.subagents.map(toSubagentEntry),
+    subagents: manifest.subagents.map(({ name, description, logicalPath }) => ({
+      name,
+      description,
+      logicalPath,
+    })),
     diagnostics: {
       errors: manifest.diagnosticsSummary.errors,
       warnings: manifest.diagnosticsSummary.warnings,
@@ -81,84 +104,4 @@ export async function emitVercelAgentSummary(input: {
   await writeFile(input.outputPath, `${JSON.stringify(summary, null, 2)}\n`);
 
   return input.outputPath;
-}
-
-function toInstructionsEntry(
-  instructions: CompiledInstructionsDefinition,
-): VercelEveInstructionsEntry {
-  return {
-    content: instructions.content,
-    logicalPath: instructions.logicalPath,
-    role: instructions.role,
-    sourceKind: instructions.sourceKind,
-  };
-}
-
-function toScheduleEntry(schedule: CompiledScheduleDefinition): VercelEveScheduleEntry {
-  return {
-    name: schedule.name,
-    cron: schedule.cron,
-    ...(schedule.timezone !== undefined && { timezone: schedule.timezone }),
-    logicalPath: schedule.logicalPath,
-  };
-}
-
-function toToolEntry(tool: CompiledToolDefinition): VercelEveToolEntry {
-  return {
-    name: tool.name,
-    description: tool.description,
-    logicalPath: tool.logicalPath,
-  };
-}
-
-function toSkillEntry(skill: CompiledSkillDefinition): VercelEveSkillEntry {
-  return {
-    name: skill.name,
-    description: skill.description,
-    logicalPath: skill.logicalPath,
-    sourceKind: skill.sourceKind,
-  };
-}
-
-function toConnectionEntry(connection: CompiledConnectionDefinition): VercelEveConnectionEntry {
-  const entry: VercelEveConnectionEntry = {
-    name: connection.connectionName,
-    description: connection.description,
-    url: connection.url,
-    logicalPath: connection.logicalPath,
-    type: connection.protocol,
-  };
-
-  if (connection.vercelConnect !== undefined) {
-    return {
-      ...entry,
-      vercelConnect: { connector: connection.vercelConnect.connector },
-    };
-  }
-
-  return entry;
-}
-
-function toChannelEntry(channel: CompiledChannelDefinition): VercelEveChannelEntry {
-  const entry: VercelEveChannelEntry = {
-    name: channel.name,
-    method: channel.method,
-    urlPath: channel.urlPath,
-    type: normalizeChannelKindForDisplay(channel.adapterKind),
-    logicalPath: channel.logicalPath,
-  };
-
-  if (channel.adapterKind !== undefined) {
-    return { ...entry, adapterKind: channel.adapterKind };
-  }
-
-  return entry;
-}
-
-function toSubagentEntry(subagent: CompiledSubagentNode): VercelEveSubagentEntry {
-  return {
-    name: subagent.name,
-    description: subagent.description,
-    logicalPath: subagent.logicalPath,
-  };
 }

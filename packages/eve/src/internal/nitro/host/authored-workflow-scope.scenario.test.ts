@@ -15,7 +15,7 @@ import { useScenarioApp } from "#internal/testing/scenario-app.js";
 import { WorkflowBundleBuilder } from "#internal/workflow-bundle/builder.js";
 import { buildApplication } from "./build-application.js";
 import { buildExtensionPackage, tryReadExtensionBuildConfig } from "./build-extension.js";
-import { buildDevelopmentHost } from "./dev-build-operations.js";
+import { buildDevelopmentHost } from "./dev-build-host.js";
 import { computeDevelopmentHostFingerprint } from "./dev-host-fingerprint.js";
 import { removeDevelopmentHostWorkspace } from "./dev-host-workspace.js";
 import { startProductionServer } from "./start-production-server.js";

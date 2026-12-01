@@ -1,3 +1,5 @@
+import { join } from "node:path";
+
 import { compileAgentInWorkspace, type CompileAgentResult } from "#compiler/compile-agent.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
@@ -5,9 +7,7 @@ import { createScheduleRegistrations } from "#runtime/schedules/register.js";
 import { resolveSchedules } from "#runtime/schedules/resolve-schedule.js";
 import type { ResolvedScheduleDefinition } from "#runtime/types.js";
 import type { ApplicationBuildWorkspace } from "#internal/application/build-workspace.js";
-import { join } from "node:path";
 import {
-  type BuiltInWorkflowWorldTarget,
   writeCompiledArtifactsData,
   writeCompiledArtifactsFiles,
   writeDevelopmentCompiledArtifactsFiles,
@@ -44,13 +44,13 @@ export async function prepareDevelopmentApplicationHost(
     appRoot: string;
     changedPaths?: readonly string[];
     previousExtensions?: readonly WorkspaceExtension[];
-  } = { appRoot };
-  if (options.changedPaths !== undefined) {
-    extensionPreparation.changedPaths = options.changedPaths;
-  }
-  if (options.previousExtensions !== undefined) {
-    extensionPreparation.previousExtensions = options.previousExtensions;
-  }
+  } = {
+    appRoot,
+    ...(options.changedPaths !== undefined && { changedPaths: options.changedPaths }),
+    ...(options.previousExtensions !== undefined && {
+      previousExtensions: options.previousExtensions,
+    }),
+  };
   const workspaceExtensions = await prepareDevelopmentWorkspaceExtensions(extensionPreparation);
   const workspace = options.workspace ?? (await createDevelopmentHostWorkspace(appRoot));
   let generation: Awaited<ReturnType<typeof stageDevelopmentGeneration>> | undefined;
@@ -118,7 +118,7 @@ export async function prepareProductionApplicationHost(
 
   const compiledArtifacts = await writeCompiledArtifactsFiles({
     compileResult,
-    defaultWorkflowWorld: resolveProductionWorkflowWorldTarget(),
+    defaultWorkflowWorld: process.env.VERCEL ? "vercel" : "local",
     outDir: workspace.host.artifactsDir,
   });
 
@@ -154,12 +154,4 @@ function createPreparedApplicationHost(input: {
     schedules: input.schedules,
     workflowBuildDir: input.workflowBuildDir,
   };
-}
-
-function resolveProductionWorkflowWorldTarget(): BuiltInWorkflowWorldTarget {
-  if (process.env.VERCEL) {
-    return "vercel";
-  }
-
-  return "local";
 }

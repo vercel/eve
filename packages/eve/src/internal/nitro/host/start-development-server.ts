@@ -1,28 +1,12 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { basename } from "node:path";
+
 import { handleDevelopmentModelCredentialRequest } from "#internal/model-auth/development-broker-server.js";
 import { EVE_DEV_ENV_FLAG } from "#internal/application/optional-package-install.js";
 import { defaultDevelopmentExtensions } from "#compiler/development-extensions.js";
-
-import { createDevelopmentBuilds } from "#internal/nitro/host/dev-build-host.js";
-import { DevHostSupervisor } from "#internal/nitro/host/dev-host-supervisor.js";
-import type { AuthoredSourceWatcherHandle } from "#internal/nitro/host/dev-authored-source-watcher.js";
-import { removeDevelopmentHostWorkspace } from "#internal/nitro/host/dev-host-workspace.js";
-import { createDevelopmentAuthoredRebuildCoordinator } from "#internal/nitro/host/dev-authored-rebuild-coordinator.js";
-import {
-  EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH,
-  EVE_HEALTH_ROUTE_PATH,
-  EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH,
-  EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
-  EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH,
-} from "#protocol/routes.js";
+import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
-import {
-  DevelopmentServerState,
-  type DevelopmentServerRecord,
-} from "#internal/nitro/host/dev-server-state.js";
-import { toErrorMessage } from "#shared/errors.js";
-import { isLoopbackServerUrl } from "#shared/network-address.js";
-import { readDevelopmentServerId } from "#services/dev-client/runtime-artifacts.js";
-import { handleDevRuntimeArtifactsRequest } from "#internal/nitro/routes/dev-runtime-artifacts.js";
+import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
 import {
   pruneLocalSandboxTemplatesInBackground,
   stopDevelopmentSandboxResources,
@@ -31,40 +15,66 @@ import {
   createDevelopmentSandboxRunId,
   EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV,
 } from "#execution/sandbox/development-run.js";
-import type {
-  DevelopmentServer,
-  DevelopmentServerHandle,
-  DevelopmentServerOptions,
-  StartedDevelopmentServer,
-} from "#internal/nitro/host/types.js";
-import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
+import { detectPackageManager, type PackageManagerKind } from "#setup/package-manager.js";
+import { eveDevArguments } from "#setup/primitives/index.js";
+import { devBootPhase } from "#internal/dev-boot-progress.js";
+import { toErrorMessage } from "#shared/errors.js";
+import { isLoopbackServerUrl } from "#shared/network-address.js";
+import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
+import {
+  DEVELOPMENT_WORKER_APP_ROOT_ENV,
+  usesParentDevelopmentWorkflowWorld,
+} from "#internal/workflow/development-world-protocol.js";
+import {
+  createParentDevelopmentWorkflowWorld,
+  type ParentDevelopmentWorkflowWorld,
+} from "#internal/workflow/development-world-server.js";
+
+import { createDevelopmentBuilds } from "#internal/nitro/host/dev-build-host.js";
+import { DevHostSupervisor } from "#internal/nitro/host/dev-host-supervisor.js";
+import type { AuthoredSourceWatcherHandle } from "#internal/nitro/host/dev-authored-source-watcher.js";
+import { removeDevelopmentHostWorkspace } from "#internal/nitro/host/dev-host-workspace.js";
+import { createDevelopmentAuthoredRebuildCoordinator } from "#internal/nitro/host/dev-authored-rebuild-coordinator.js";
+import {
+  EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH,
+  EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH,
+  EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
+  EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH,
+  EVE_HEALTH_ROUTE_PATH,
+} from "#protocol/routes.js";
+import {
+  DEFAULT_DEVELOPMENT_SERVER_HOST,
+  DevelopmentServerState,
+  normalizeDevelopmentServerClientUrl,
+  type DevelopmentServerRecord,
+} from "#internal/nitro/host/dev-server-state.js";
 import {
   readDevelopmentServerEnvironmentPort,
   resolveDevelopmentServerPorts,
 } from "#internal/nitro/host/ports.js";
-import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
-import { detectPackageManager, type PackageManagerKind } from "#setup/package-manager.js";
-import { eveDevArguments } from "#setup/primitives/index.js";
-import { devBootPhase } from "#internal/dev-boot-progress.js";
+import { handleDevRuntimeArtifactsRequest } from "#internal/nitro/routes/dev-runtime-artifacts.js";
+import { readDevelopmentServerId } from "#services/dev-client/runtime-artifacts.js";
+import { readActiveDevelopmentRuntimeArtifactsSnapshot } from "#internal/nitro/dev-runtime-artifacts.js";
 import {
   activateDevelopmentGeneration,
   discardDevelopmentGeneration,
 } from "#internal/nitro/development-generation.js";
-import { randomBytes, randomUUID } from "node:crypto";
-import {
-  createDevelopmentWorkflowWorld,
-  installWorkflowLocalQueueEnvironment,
-  installWorkflowTransportEnvironment,
-} from "#internal/nitro/host/dev-workflow-world-setup.js";
-import type { ParentDevelopmentWorkflowWorld } from "#internal/workflow/development-world-server.js";
-import {
-  DEFAULT_DEVELOPMENT_SERVER_HOST,
-  normalizeDevelopmentServerClientUrl,
-} from "#internal/nitro/host/dev-server-url.js";
+import type {
+  DevelopmentServer,
+  DevelopmentServerHandle,
+  DevelopmentServerOptions,
+  PreparedDevelopmentApplicationHost,
+  StartedDevelopmentServer,
+} from "#internal/nitro/host/types.js";
 
 const DEVELOPMENT_SERVER_READINESS_TIMEOUT_MS = 1_000;
+const WORKFLOW_LOCAL_BASE_URL_ENV = "WORKFLOW_LOCAL_BASE_URL";
+const PORT_ENV = "PORT";
 
-export { normalizeDevelopmentServerClientUrl };
+interface DevelopmentServerStartResult {
+  readonly handle: DevelopmentServerHandle;
+  readonly close: (() => Promise<void>) | undefined;
+}
 
 async function isRecordedServerRunning(record: DevelopmentServerRecord): Promise<boolean> {
   return (
@@ -174,22 +184,95 @@ function addDevelopmentControlHandler(input: {
   });
 }
 
+function createDevelopmentWorkflowWorld(input: {
+  readonly appRoot: string;
+  readonly resume?: boolean;
+  readonly preparedHost: PreparedDevelopmentApplicationHost;
+  readonly transportSecret: string;
+}): ParentDevelopmentWorkflowWorld | undefined {
+  if (
+    !usesParentDevelopmentWorkflowWorld(
+      input.preparedHost.compileResult.manifest.config.experimental?.workflow?.world,
+    )
+  ) {
+    if (input.resume) {
+      throw new Error("--resume is supported only with the built-in local Workflow World.");
+    }
+    return undefined;
+  }
+  return createParentDevelopmentWorkflowWorld({
+    agentName: input.preparedHost.compileResult.manifest.config.name,
+    resume: input.resume,
+    appRoot: input.appRoot,
+    resolveActiveGenerationId: () => {
+      const snapshot = readActiveDevelopmentRuntimeArtifactsSnapshot(input.appRoot);
+      if (snapshot === undefined) {
+        throw new Error("Development runtime generation is unavailable.");
+      }
+      return basename(snapshot.snapshotRoot);
+    },
+    transportSecret: input.transportSecret,
+  });
+}
+
+function installWorkflowTransportEnvironment(appRoot: string, secret: string): () => void {
+  return installEnvironmentVariables({
+    [DEVELOPMENT_WORKFLOW_SECRET_ENV]: secret,
+    [DEVELOPMENT_WORKER_APP_ROOT_ENV]: appRoot,
+  });
+}
+
+function installWorkflowLocalQueueEnvironment(serverUrl: string): () => void {
+  const url = new URL(normalizeDevelopmentServerClientUrl(serverUrl));
+  const values: Record<string, string> = { [WORKFLOW_LOCAL_BASE_URL_ENV]: url.origin };
+  if (url.port) {
+    values[PORT_ENV] = url.port;
+  }
+  return installEnvironmentVariables(values);
+}
+
+function installEnvironmentVariables(values: Readonly<Record<string, string>>): () => void {
+  const previousValues = Object.fromEntries(
+    Object.keys(values).map((name) => [name, process.env[name]]),
+  );
+
+  Object.assign(process.env, values);
+
+  return () => {
+    for (const [name, previousValue] of Object.entries(previousValues)) {
+      if (previousValue === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = previousValue;
+      }
+    }
+  };
+}
+
+function restoreDevelopmentSandboxRunId(previous: string | undefined): void {
+  if (previous === undefined) {
+    delete process.env[EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV];
+    return;
+  }
+  process.env[EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV] = previous;
+}
+
 async function disposeCollectingErrors(cleanup: AsyncDisposableStack): Promise<unknown[]> {
   try {
     await cleanup.disposeAsync();
     return [];
   } catch (error) {
-    return collectDisposalErrors(error);
+    return collectSuppressedErrors(error);
   }
 }
 
-function collectDisposalErrors(error: unknown): unknown[] {
+function collectSuppressedErrors(error: unknown): unknown[] {
   return error instanceof SuppressedError
-    ? [...collectDisposalErrors(error.suppressed), error.error]
+    ? [...collectSuppressedErrors(error.suppressed), error.error]
     : [error];
 }
 
-function createDevelopmentServerCleanupError(errors: readonly unknown[]): Error | undefined {
+function createCleanupError(errors: readonly unknown[]): Error | undefined {
   if (errors.length === 0) {
     return undefined;
   }
@@ -204,17 +287,6 @@ function createDevelopmentServerCleanupError(errors: readonly unknown[]): Error 
   }
 
   return new AggregateError(errors, "Multiple development-server resources failed to close.");
-}
-
-function createDevelopmentServerStartupCleanupError(
-  startupError: unknown,
-  cleanupErrors: readonly unknown[],
-): AggregateError {
-  return new AggregateError(
-    [startupError, ...cleanupErrors],
-    `${toErrorMessage(startupError)} Cleanup also failed.`,
-    { cause: startupError },
-  );
 }
 
 async function listenForDevelopmentServer(input: {
@@ -242,11 +314,7 @@ async function listenForDevelopmentServer(input: {
       lastError = error;
       await server.close().catch(() => {});
 
-      if (!isAddressInUseError(error)) {
-        throw error;
-      }
-
-      if (!input.retryOnAddressInUse) {
+      if (!isAddressInUseError(error) || !input.retryOnAddressInUse) {
         throw error;
       }
     }
@@ -258,11 +326,6 @@ async function listenForDevelopmentServer(input: {
       cause: lastError,
     },
   );
-}
-
-interface DevelopmentServerStartResult {
-  readonly handle: DevelopmentServerHandle;
-  readonly close: (() => Promise<void>) | undefined;
 }
 
 async function startNitroDevelopmentServer(
@@ -384,7 +447,7 @@ async function startNitroDevelopmentServer(
       workflowWorld === undefined ? undefined : () => workflowWorld.reconcileExpiredRuns();
     addDevelopmentControlHandler({
       appRoot: project.appRoot,
-      devServer: devServer,
+      devServer,
       getWatcher: () => authoredSourceWatcher,
       workflowWorld,
       transportSecret: workflowTransportSecret,
@@ -396,7 +459,7 @@ async function startNitroDevelopmentServer(
       "binding port",
       () =>
         listenForDevelopmentServer({
-          devServer: devServer,
+          devServer,
           host: hostname,
           port: requestedPort,
           retryOnAddressInUse,
@@ -443,7 +506,7 @@ async function startNitroDevelopmentServer(
     const rebuildCoordinator = await createDevelopmentAuthoredRebuildCoordinator({
       builds,
       developmentExtensions,
-      devServer: devServer,
+      devServer,
       initialHost: preparedHost,
       onRuntimePruned,
     });
@@ -468,29 +531,38 @@ async function startNitroDevelopmentServer(
     });
     await state.write({ url: serverUrl, pid: process.pid, id: serverId });
     const owned = cleanup.move();
-    let closePromise: Promise<void> | undefined;
-    const close = (): Promise<void> => {
-      closePromise ??= (async () => {
-        const cleanupError = createDevelopmentServerCleanupError(
-          await disposeCollectingErrors(owned),
-        );
-        if (cleanupError !== undefined) {
-          throw cleanupError;
-        }
-      })();
-      return closePromise;
-    };
+    const close = createServerClose(owned);
     return {
       handle: { kind: "started", appRoot: project.appRoot, url: serverUrl },
       close,
     };
   } catch (error) {
     const cleanupErrors = await disposeCollectingErrors(cleanup);
+
     if (cleanupErrors.length > 0) {
-      throw createDevelopmentServerStartupCleanupError(error, cleanupErrors);
+      throw new AggregateError(
+        [error, ...cleanupErrors],
+        `${toErrorMessage(error)} Cleanup also failed.`,
+        { cause: error },
+      );
     }
+
     throw error;
   }
+}
+
+function createServerClose(owned: AsyncDisposableStack): () => Promise<void> {
+  let closePromise: Promise<void> | undefined;
+
+  return (): Promise<void> => {
+    closePromise ??= (async () => {
+      const cleanupError = createCleanupError(await disposeCollectingErrors(owned));
+      if (cleanupError !== undefined) {
+        throw cleanupError;
+      }
+    })();
+    return closePromise;
+  };
 }
 
 export function createDevelopmentServer(
@@ -529,12 +601,4 @@ export function createDevelopmentServer(
       await closeStartedServer?.();
     },
   };
-}
-
-function restoreDevelopmentSandboxRunId(previous: string | undefined): void {
-  if (previous === undefined) {
-    delete process.env[EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV];
-    return;
-  }
-  process.env[EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV] = previous;
 }

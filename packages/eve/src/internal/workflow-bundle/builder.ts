@@ -20,9 +20,6 @@ import {
   collectWorkflowInputFiles,
   composeWorkflowDriverCode,
   mergeWorkflowManifest,
-  convertClassesManifest,
-  convertStepsManifest,
-  convertWorkflowsManifest,
   createEvePackageImportsPlugin,
   createWorkflowImport,
   createWorkflowNodeBuiltinGuardPlugin,
@@ -31,6 +28,7 @@ import {
   createWorkflowVirtualEntryPlugin,
   WORKFLOW_SOURCE_EXTENSIONS,
   WORKFLOW_VIRTUAL_ENTRY_ID,
+  workflowManifestJson,
   type WorkflowBundleBuilderConfig,
   type WorkflowBundleBuilderOptions,
   type WorkflowBundleCreateWorkflowsBundleOptions,
@@ -100,7 +98,7 @@ export class WorkflowBundleBuilder {
   }
 
   async build(): Promise<WorkflowArtifacts> {
-    const frameworkInputFiles = await this.#getBuildInputFiles();
+    const frameworkInputFiles = await this.getInputFiles();
 
     if (frameworkInputFiles.length === 0) {
       throw new Error(
@@ -113,7 +111,7 @@ export class WorkflowBundleBuilder {
     const appEntries = this.#authoredWorkflowModules;
     const stepsPath = join(this.#outDir, "steps.mjs");
     const workflowsPath = join(this.#outDir, "workflows.mjs");
-    const { manifest: stepsManifest, stepTargets } = await writeNitroStepEntrypoint({
+    const { manifest, stepTargets } = await writeNitroStepEntrypoint({
       builtinsPath: resolveWorkflowModulePath("workflow/internal/builtins"),
       discoveredEntries: mergeStepEntries(frameworkEntries, appEntries),
       extensionMounts: this.#extensionMounts,
@@ -122,31 +120,23 @@ export class WorkflowBundleBuilder {
       sideEffectFiles: [this.#compiledArtifactsBootstrapPath],
       workingDir: this.config.workingDir,
     });
-    const { manifest: workflowsManifest } = await this.createWorkflowsBundle({
-      appWorkflowFiles: appEntries.workflowModules,
-      frameworkSerdeFiles: frameworkEntries.discoveredSerdeFiles,
-      frameworkWorkflowFiles: frameworkEntries.discoveredWorkflows,
-      outfile: workflowsPath,
-      stepRegistrationsPath: stepsPath,
-    });
+    mergeWorkflowManifest(
+      manifest,
+      (
+        await this.createWorkflowsBundle({
+          appWorkflowFiles: appEntries.workflowModules,
+          frameworkSerdeFiles: frameworkEntries.discoveredSerdeFiles,
+          frameworkWorkflowFiles: frameworkEntries.discoveredWorkflows,
+          outfile: workflowsPath,
+          stepRegistrationsPath: stepsPath,
+        })
+      ).manifest,
+    );
 
     await this.createManifest({
       workflowBundlePath: workflowsPath,
       manifestDir: this.#outDir,
-      manifest: {
-        steps: {
-          ...stepsManifest.steps,
-          ...workflowsManifest.steps,
-        },
-        workflows: {
-          ...stepsManifest.workflows,
-          ...workflowsManifest.workflows,
-        },
-        classes: {
-          ...stepsManifest.classes,
-          ...workflowsManifest.classes,
-        },
-      },
+      manifest,
     });
 
     return { stepTargets, stepsPath, workflowsPath };
@@ -318,21 +308,10 @@ export class WorkflowBundleBuilder {
     manifestDir: string;
     workflowBundlePath: string;
   }): Promise<string | undefined> {
-    const output = {
-      version: "1.0.0",
-      steps: convertStepsManifest(manifest.steps),
-      workflows: convertWorkflowsManifest(manifest.workflows),
-      classes: convertClassesManifest(manifest.classes),
-    };
-    const manifestJson = JSON.stringify(output, null, 2);
-
+    const manifestJson = workflowManifestJson(manifest);
     await mkdir(manifestDir, { recursive: true });
     await writeFile(join(manifestDir, "manifest.json"), manifestJson);
     return manifestJson;
-  }
-
-  async #getBuildInputFiles(): Promise<string[]> {
-    return await this.getInputFiles();
   }
 }
 

@@ -1,5 +1,4 @@
-import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import { build as buildNitro, copyPublicAssets, prepare, prerender } from "nitro/builder";
 import type { Nitro } from "nitro/types";
@@ -24,12 +23,13 @@ import {
   RecoverablePublicationError,
 } from "#internal/application/output-publication.js";
 import { stageProductionCompilerArtifacts } from "#internal/application/production-compiler-artifacts.js";
-import { stageBuildDeploymentId } from "#internal/nitro/host/stage-build-deployment-id.js";
+import { stageBuildDeploymentId } from "#internal/nitro/host/build-deployment-id.js";
 import { createHostNitro } from "#internal/nitro/host/create-host-nitro.js";
 import { createHostSpec } from "#internal/nitro/host/host-spec.js";
 import {
   isForwardedVercelServiceRoute,
   normalizeVercelServiceOutput,
+  resolveVercelServicePrefix,
 } from "#internal/nitro/host/vercel-output.js";
 import { emitVercelAgentSummary } from "#internal/nitro/host/build-vercel-agent-summary.js";
 import { emitConnectManifest } from "#internal/external-resources.js";
@@ -46,20 +46,12 @@ import type {
   ApplicationBuildOptions,
   PreparedApplicationHost,
 } from "#internal/nitro/host/types.js";
-import { findClosestVercelOutputDirectory } from "#shared/vercel-output-directory.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
-import { resolveEveServicePrefixByRoot } from "#internal/vercel/vercel-service-config-operations.js";
-import { parseVercelServicesConfig } from "#internal/vercel/vercel-services-config.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { isObject } from "#shared/guards.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
-
-function trimTrailingSlash(path: string): string {
-  return path.replace(/[\\/]+$/, "");
-}
 
 async function measureBuildPhase<T>(
   profiler: ApplicationBuildProfiler | undefined,
@@ -70,10 +62,10 @@ async function measureBuildPhase<T>(
 }
 
 function assertProfileOutputOutsideBuildOutput(
-  profileOutputPath: string | undefined,
+  profileOutputPath: string,
   outputDirectory: string,
 ): void {
-  if (profileOutputPath !== undefined && isPathInsideOrEqual(profileOutputPath, outputDirectory)) {
+  if (isPathInsideOrEqual(profileOutputPath, outputDirectory)) {
     throw new Error(
       `Build profile path ${profileOutputPath} must be outside the published output directory ${outputDirectory}.`,
     );
@@ -106,113 +98,15 @@ async function writeOptionalApplicationBuildProfile(input: {
   }
 }
 
-async function resolveEveServicePrefixForVercelFunctionOutput(
-  appRoot: string,
-  agentRoot: string,
-): Promise<string | undefined> {
-  const appRoots = Array.from(new Set([resolve(appRoot), resolve(agentRoot)]));
-  const outputDirectory = await findClosestVercelOutputDirectory(appRoot);
-
-  if (outputDirectory !== undefined) {
-    try {
-      const configPath = join(outputDirectory, "config.json");
-      const config = parseVercelServicesConfig(
-        JSON.parse(await readFile(configPath, "utf8")) as unknown,
-        configPath,
-      );
-      const servicePrefix = resolveEveServicePrefixByRoot({
-        appRoots,
-        configRoot: await resolveVercelOutputConfigRoot(outputDirectory),
-        config,
-      });
-
-      if (servicePrefix !== undefined) {
-        return servicePrefix;
-      }
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-        throw error;
-      }
-    }
-  }
-
-  let currentDir = appRoot;
-
-  while (true) {
-    for (const configPath of [
-      join(currentDir, "vercel.json"),
-      join(currentDir, ".vercel", "output", "config.json"),
-    ]) {
-      try {
-        const config = parseVercelServicesConfig(
-          JSON.parse(await readFile(configPath, "utf8")) as unknown,
-          configPath,
-        );
-        const configRoot = configPath.endsWith("vercel.json")
-          ? currentDir
-          : await resolveVercelOutputConfigRoot(dirname(configPath));
-
-        const servicePrefix = resolveEveServicePrefixByRoot({
-          appRoots,
-          configRoot,
-          config,
-        });
-
-        if (servicePrefix !== undefined) {
-          return servicePrefix;
-        }
-      } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-          throw error;
-        }
-      }
-    }
-
-    const parentDir = dirname(currentDir);
-    if (parentDir === currentDir) {
-      return undefined;
-    }
-
-    currentDir = parentDir;
-  }
-}
-
-async function resolveVercelOutputConfigRoot(outputDirectory: string): Promise<string> {
-  const projectRoot = dirname(dirname(outputDirectory));
-
-  try {
-    const projectConfig = JSON.parse(
-      await readFile(join(projectRoot, ".vercel", "project.json"), "utf8"),
-    ) as unknown;
-
-    if (isObject(projectConfig) && isObject(projectConfig.settings)) {
-      const rootDirectory = projectConfig.settings.rootDirectory;
-      if (typeof rootDirectory === "string" && rootDirectory.trim().length > 0) {
-        return resolve(projectRoot, rootDirectory);
-      }
-    }
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-      throw error;
-    }
-  }
-
-  return projectRoot;
-}
-
 async function buildNitroOutput(
   nitro: Nitro,
   profiler: ApplicationBuildProfiler | undefined,
   phasePrefix: string,
-): Promise<string> {
-  const outputDirectory = trimTrailingSlash(nitro.options.output.dir);
-
+): Promise<void> {
   await measureBuildPhase(profiler, `${phasePrefix}.prepare`, () => prepare(nitro));
   await measureBuildPhase(profiler, `${phasePrefix}.public-assets`, () => copyPublicAssets(nitro));
   await measureBuildPhase(profiler, `${phasePrefix}.prerender`, () => prerender(nitro));
   await measureBuildPhase(profiler, `${phasePrefix}.bundle`, () => buildNitro(nitro));
-
-  return outputDirectory;
 }
 
 export async function buildApplication(
@@ -286,10 +180,10 @@ async function buildApplicationInWorkspace(
 
   const servicePrefix = isVercelBuild
     ? await measureBuildPhase(profiler, "vercel.service-prefix.resolve", () =>
-        resolveEveServicePrefixForVercelFunctionOutput(
-          preparedHost.appRoot,
-          preparedHost.compileResult.project.agentRoot,
-        ),
+        resolveVercelServicePrefix({
+          appRoot: preparedHost.appRoot,
+          agentRoot: preparedHost.compileResult.project.agentRoot,
+        }),
       )
     : undefined;
   const normalizedServicePrefix = normalizePublicRoutePrefix(servicePrefix);
@@ -337,9 +231,7 @@ async function buildApplicationInWorkspace(
             sandboxScope,
           },
         ),
-        log(message: string) {
-          console.log(message);
-        },
+        log: (message: string) => console.log(message),
         moduleGraph: preparedHost.moduleGraph,
       };
       await measureBuildPhase(profiler, "sandbox.prewarm", async () => {
@@ -401,22 +293,16 @@ async function buildApplicationInWorkspace(
       : undefined;
 
   await measureBuildPhase(profiler, "output.publish", () =>
-    publishCompletedApplicationBuild(workspace),
+    publishApplicationBuildArtifacts({
+      appRoot: workspace.appRoot,
+      finalOutputDir: workspace.publication.output.finalDir,
+      finalSummaryPath: workspace.publication.summary.finalPath,
+      scratchDir: workspace.rootDir,
+      stagedOutputDir: workspace.publication.output.stagedDir,
+      stagedSummaryPath: workspace.publication.summary.stagedPath,
+    }),
   );
   return { deploymentId, outputDirectory: workspace.publication.output.finalDir };
-}
-
-async function publishCompletedApplicationBuild(
-  workspace: ApplicationBuildWorkspace,
-): Promise<void> {
-  await publishApplicationBuildArtifacts({
-    appRoot: workspace.appRoot,
-    finalOutputDir: workspace.publication.output.finalDir,
-    finalSummaryPath: workspace.publication.summary.finalPath,
-    scratchDir: workspace.rootDir,
-    stagedOutputDir: workspace.publication.output.stagedDir,
-    stagedSummaryPath: workspace.publication.summary.stagedPath,
-  });
 }
 
 function warnUnreachableVercelServiceChannelRoutes(
@@ -427,14 +313,10 @@ function warnUnreachableVercelServiceChannelRoutes(
     effective.map((route) => `${route.sourceId}\0${route.method}\0${route.urlPath}`),
   );
   const unreachable = effective.filter((route) => {
-    const binding = manifest.bindings[route.sourceId];
-    if (binding?.owner.kind === "framework") return false;
+    if (manifest.bindings[route.sourceId]?.owner.kind === "framework") return false;
     if (isForwardedVercelServiceRoute(route.urlPath)) return false;
     const prefixed = `${EVE_ROUTE_PREFIX}${route.urlPath.startsWith("/") ? route.urlPath : `/${route.urlPath}`}`;
-    if (effectiveBySourceAndMethod.has(`${route.sourceId}\0${route.method}\0${prefixed}`)) {
-      return false;
-    }
-    return true;
+    return !effectiveBySourceAndMethod.has(`${route.sourceId}\0${route.method}\0${prefixed}`);
   });
   for (const route of unreachable) {
     console.warn(

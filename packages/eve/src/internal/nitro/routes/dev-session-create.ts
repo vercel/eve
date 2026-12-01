@@ -9,7 +9,8 @@ import {
   readVercelRequestId,
   resolveAcceptedDeploymentId,
   withDevelopmentVercelOidcContext,
-} from "#internal/nitro/routes/channel-dispatch.js";
+} from "#internal/nitro/routes/request-context.js";
+import { routeErrorResponse } from "#internal/nitro/routes/route-response.js";
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
@@ -43,14 +44,14 @@ export async function handleDevSessionCreateRequest(
   request: Request,
 ): Promise<Response> {
   if (config.kind !== "development") {
-    return Response.json({ error: "Not found.", ok: false }, { status: 404 });
+    return routeErrorResponse(404, "Not found.");
   }
 
   const localCaller = await localDevelopmentCaller(request);
   if (!localCaller) {
-    return Response.json(
-      { error: "Dev session creation is only available to local development callers.", ok: false },
-      { status: 403 },
+    return routeErrorResponse(
+      403,
+      "Dev session creation is only available to local development callers.",
     );
   }
 
@@ -74,10 +75,7 @@ export async function handleDevSessionCreateRequest(
       );
     } catch (error) {
       const errorId = logError(log, "dev session-create auth failed", error);
-      return Response.json(
-        { error: "Authentication failed.", errorId, ok: false },
-        { status: 500 },
-      );
+      return routeErrorResponse(500, "Authentication failed.", { errorId });
     }
   }
   if (authResult instanceof Response) return authResult;
@@ -86,10 +84,7 @@ export async function handleDevSessionCreateRequest(
   const payload = await parseOptionalJsonRequest(request);
   if (payload instanceof Response) return payload;
   if (payload.stubs !== undefined && authResult.allowToolStubs !== true) {
-    return Response.json(
-      { error: "Tool stubbing is not permitted for this caller.", ok: false },
-      { status: 403 },
-    );
+    return routeErrorResponse(403, "Tool stubbing is not permitted for this caller.");
   }
 
   const body = parseDevSessionBody(payload);
@@ -135,18 +130,11 @@ export async function handleDevSessionCreateRequest(
     );
   } catch (error) {
     if (error instanceof InvalidToolStubTargetError) {
-      return Response.json({ error: error.message, ok: false }, { status: 400 });
+      return routeErrorResponse(400, error.message);
     }
     const errorId = logError(log, "dev session-create request failed", error);
-    return Response.json(
-      { error: "Failed to create the session.", errorId, ok: false },
-      { status: 500 },
-    );
+    return routeErrorResponse(500, "Failed to create the session.", { errorId });
   }
-}
-
-function badRequest(error: string): Response {
-  return Response.json({ error, ok: false }, { status: 400 });
 }
 
 function parseDevSessionBody(payload: Record<string, unknown>): ParsedDevSessionBody | Response {
@@ -154,10 +142,11 @@ function parseDevSessionBody(payload: Record<string, unknown>): ParsedDevSession
   if (unknown !== undefined) return unknown;
 
   if (!Array.isArray(payload.history)) {
-    return badRequest("history must be an array of messages.");
+    return routeErrorResponse(400, "history must be an array of messages.");
   }
   if (payload.history.length > MAX_DEV_SESSION_HISTORY_MESSAGES) {
-    return badRequest(
+    return routeErrorResponse(
+      400,
       `history exceeds the maximum of ${String(MAX_DEV_SESSION_HISTORY_MESSAGES)} messages.`,
     );
   }
@@ -166,12 +155,15 @@ function parseDevSessionBody(payload: Record<string, unknown>): ParsedDevSession
     maxDepth: MAX_DEV_SESSION_HISTORY_DEPTH,
     maxNodes: MAX_DEV_SESSION_HISTORY_NODES,
   });
-  if (violation === "prototype") return badRequest("history cannot contain prototype keys.");
+  if (violation === "prototype") {
+    return routeErrorResponse(400, "history cannot contain prototype keys.");
+  }
   if (violation === "complexity") {
-    return badRequest("history exceeds the nesting or complexity limit.");
+    return routeErrorResponse(400, "history exceeds the nesting or complexity limit.");
   }
   if (violation === "size") {
-    return badRequest(
+    return routeErrorResponse(
+      400,
       `history exceeds the maximum size of ${String(MAX_DEV_SESSION_HISTORY_BYTES / 1024)} KiB.`,
     );
   }
@@ -181,10 +173,11 @@ function parseDevSessionBody(payload: Record<string, unknown>): ParsedDevSession
     history = validateSessionHistory(payload.history)!;
   } catch (error) {
     if (!(error instanceof InvalidSessionHistoryError)) throw error;
-    return badRequest(error.message);
+    return routeErrorResponse(400, error.message);
   }
   if (Buffer.byteLength(JSON.stringify(history), "utf8") > MAX_DEV_SESSION_HISTORY_BYTES) {
-    return badRequest(
+    return routeErrorResponse(
+      400,
       `history exceeds the maximum size of ${String(MAX_DEV_SESSION_HISTORY_BYTES / 1024)} KiB.`,
     );
   }
@@ -194,7 +187,10 @@ function parseDevSessionBody(payload: Record<string, unknown>): ParsedDevSession
     try {
       stubs = parseToolStubs(payload.stubs);
     } catch (error) {
-      return badRequest(error instanceof Error ? error.message : "Invalid tool stubs.");
+      return routeErrorResponse(
+        400,
+        error instanceof Error ? error.message : "Invalid tool stubs.",
+      );
     }
   }
 
