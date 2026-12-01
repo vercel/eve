@@ -70,7 +70,7 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @eve-internal/eve-bench...
       # Authoring tasks build their reference against this checkout's eve.
       - name: Build eve for authoring tasks
-        if: matrix.dataset == 'authoring'
+        if: startsWith(matrix.dataset, 'authoring')
         run: |
           pnpm install --frozen-lockfile --filter eve...
           pnpm --filter eve build

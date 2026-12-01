@@ -12,11 +12,7 @@
       "category": "projects",
       "kind": "path",
       "dir": "datasets/authoring",
-      "tasks": [
-        "author-002-new-project",
-        "author-003-deploy-new-project",
-        "author-016-company-brain-init"
-      ]
+      "tasks": ["author-002-new-project", "author-003-deploy-new-project"]
     },
     {
       "category": "features/connections",
