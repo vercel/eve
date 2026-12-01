@@ -423,6 +423,7 @@ async function summaryExecutor(
     providerOptions: resolveCallProviderOptions({
       auth: step.ctx.get(AuthKey) ?? null,
       profile,
+      promptCache: "none",
       providerOptions: reference.providerOptions,
       session,
     }) as Parameters<typeof streamText>[0]["providerOptions"],

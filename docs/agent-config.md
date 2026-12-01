@@ -48,14 +48,14 @@ For a local ChatGPT subscription, use `chatgpt()` from `eve/models/openai` and s
 
 Model use is subject to the terms, data-processing commitments, retention behavior, and available controls of the selected provider and routing path. Review the [AI Gateway model catalog](https://vercel.com/ai-gateway/models) for gateway-routed models, and review the provider's terms when you configure a direct model instance.
 
-eve fills some provider options by default. A value you set at the same path
-wins and is sent unchanged.
+eve fills some provider options by default. On model turns, a value you set at
+the same path wins unchanged; standalone compaction strips inherited caching options and forces `gateway.sessionAffinity: false`.
 
 | Option                                                                                 | Calls                                           | Default value                                                                                                                                                                                         |
 | -------------------------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `providerOptions.openai.safetyIdentifier`, `providerOptions.anthropic.metadata.userId` | OpenAI and Anthropic model and compaction calls | SHA-256 fingerprint of the turn's [`auth.current`](./guides/auth-and-route-protection#what-reaches-ctxsessionauth) authenticator, issuer, type, id, and subject. Unset when `auth.current` is `null`. |
 | `providerOptions.gateway.sessionId`                                                    | AI Gateway calls                                | The Agent Runs `gen_ai.conversation.id`, shared by every turn, delegated subagent, and compaction call in the conversation.                                                                           |
-| `providerOptions.openai.promptCacheKey`                                                | Direct OpenAI and `chatgpt()` calls             | SHA-256 hash of the session ID, unique per subagent session.                                                                                                                                          |
+| `providerOptions.openai.promptCacheKey`                                                | Direct OpenAI and `chatgpt()` turn calls        | SHA-256 hash of the session ID, unique per subagent session. Omitted on compaction calls.                                                                                                             |
 
 The safety identifier never contains the caller's raw identity fields or attributes. It
 follows the current caller when a later turn changes users. AI Gateway hashes
@@ -63,11 +63,11 @@ session IDs longer than 256 characters.
 
 The Gateway session ID groups the conversation's generations into one session in
 the AI Gateway logs Sessions view. It also drives
-[session affinity](https://vercel.com/docs/ai-gateway/models-and-providers/session-affinity).
-With affinity, AI Gateway first tries the provider that served the previous
-call, so that provider can read the prompt from its cache. Affinity chooses only among the
-providers your routing allows, but it can move one ahead of your `order`. To keep
-`order` exactly, set `sessionAffinity: false`:
+[session affinity](https://vercel.com/docs/ai-gateway/models-and-providers/session-affinity):
+AI Gateway tries the provider that served the previous call first so it can read
+its cache, which can move a provider ahead of your `order`. Compaction summaries
+always set `sessionAffinity: false` while keeping `sessionId`. To keep `order`
+on turns too, set `sessionAffinity: false`:
 
 ```ts title="agent/agent.ts"
 import { defineAgent } from "eve";
