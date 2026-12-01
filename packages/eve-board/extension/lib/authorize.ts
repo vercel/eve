@@ -17,7 +17,7 @@ export interface BoardAuthorizeRequest {
   readonly team?: string;
   /** For `"watch"`, the channel selector being watched. */
   readonly channel?: string;
-  /** For `"watch"` with `claim`, or `"claim_task"` from a queue, the task queue channel selector being claimed from. */
+  /** For `"watch"` with `claim`, or `"claim_task"`, the task's channel or queue channel selector. */
   readonly claimChannel?: string;
   /** For `"unwatch"`, the watch ID being removed. */
   readonly watchId?: string;

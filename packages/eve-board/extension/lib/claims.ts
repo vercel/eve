@@ -9,12 +9,13 @@ import { boardClients } from "./watches.ts";
 const log = createLogger("board.claims");
 
 export const CLAIM_LEASE_SECONDS = 3600;
+export const CLAIM_WATCH_LABEL = "eve-claim-watch";
 const RENEW_EVERY_MS = 30_000;
 const RECENT_RENEWAL_MS = 60_000;
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 500;
-const SETTLEMENTS = new Set(["completed", "failed", "blocked", "released"]);
-const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block|release)_task$/u;
+const SETTLEMENTS = new Set(["completed", "failed", "blocked"]);
+const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block)_task$/u;
 
 export interface SessionBoardClaim {
   readonly board: string;
@@ -116,7 +117,18 @@ export function renewClaimDuringCall(
     if (renewal.renewing || renewal.claim === null || !claimDue(renewal.claim)) return;
     renewal.renewing = true;
     try {
-      renewal.claim = await renewClaim(client(), renewal.claim);
+      let resolved: BoardClient;
+      try {
+        resolved = client();
+      } catch (error) {
+        log.warn("board task claim's board is no longer configured; dropping renewal", {
+          error,
+          task: renewal.claim.taskId,
+        });
+        renewal.claim = null;
+        return;
+      }
+      renewal.claim = await renewClaim(resolved, renewal.claim);
     } finally {
       renewal.renewing = false;
     }
@@ -164,7 +176,7 @@ export async function settleClaim(
   client: BoardClient,
   claim: BoardClaim,
   settlement: BoardSettlement,
-): Promise<{ readonly claimLost?: boolean; readonly problem?: string }> {
+): Promise<{ readonly claimLost?: boolean; readonly errorId?: string; readonly problem?: string }> {
   const held = client.held(claim);
   const verb =
     settlement.settled === "released"
@@ -190,6 +202,7 @@ export async function settleClaim(
         continue;
       }
       return {
+        errorId: id,
         problem: `eve couldn't ${verb} on the board (error id ${id}). Its claim runs out within the hour, and the task goes back to the queue.`,
       };
     }
@@ -208,33 +221,55 @@ function sessionSlot(): ClaimSlot {
 }
 
 export function createBoardClaimsHook(settings: () => BoardSettings): HookDefinition {
-  const deploymentFor = (boardKey: string) =>
-    boardClients(resolveSessionBoard(settings(), boardKey)).deployment;
+  const resolveClient = (boardKey: string): BoardClient | null => {
+    try {
+      return boardClients(resolveSessionBoard(settings(), boardKey)).deployment;
+    } catch (error) {
+      log.warn("board task claim's board is no longer configured; clearing the session claim", {
+        board: boardKey,
+        error,
+      });
+      clearSessionClaim();
+      return null;
+    }
+  };
 
   return {
     events: {
       async "turn.started"() {
         const held = readSessionClaim();
-        if (held !== null) await keepClaimInSlot(deploymentFor(held.board), sessionSlot());
+        if (held === null) return;
+        const client = resolveClient(held.board);
+        if (client !== null) await keepClaimInSlot(client, sessionSlot());
       },
       async "call.requested"() {
         const held = readSessionClaim();
-        if (held !== null) await keepClaimInSlot(deploymentFor(held.board), sessionSlot());
+        if (held === null) return;
+        const client = resolveClient(held.board);
+        if (client !== null) await keepClaimInSlot(client, sessionSlot());
       },
       async "call.started"(event) {
         const held = readSessionClaim();
         if (held === null) return;
         const boardKey = held.board;
         if (event.data.taskId === undefined) {
-          renewClaimDuringCall(() => deploymentFor(boardKey), held.claim, event.data.callId);
+          if (resolveClient(boardKey) === null) return;
+          renewClaimDuringCall(
+            () => boardClients(resolveSessionBoard(settings(), boardKey)).deployment,
+            held.claim,
+            event.data.callId,
+          );
         } else {
-          await renewClaimBeforeTask(deploymentFor(boardKey), sessionSlot());
+          const client = resolveClient(boardKey);
+          if (client !== null) await renewClaimBeforeTask(client, sessionSlot());
         }
       },
       async "call.settled"(event) {
         endClaimRenewal(sessionSlot(), event.data.callId);
         const held = readSessionClaim();
-        if (held !== null) await keepClaimInSlot(deploymentFor(held.board), sessionSlot());
+        if (held === null) return;
+        const client = resolveClient(held.board);
+        if (client !== null) await keepClaimInSlot(client, sessionSlot());
       },
       "turn.settled"() {
         endClaimRenewal(sessionSlot());

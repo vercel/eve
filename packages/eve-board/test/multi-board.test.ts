@@ -644,6 +644,14 @@ test("multi-board claim_task targets the chosen board, defaults replies to it, s
   assert.equal(posted.re, String(taskB.id));
   await assert.rejects(
     runTool(
+      defineBoardReadTool(settings),
+      { channel: "work" },
+      { callId: "rd-ambig", channelKind: "channel:slack" },
+    ),
+    /Pass `board`.*Configured boards: a, b/u,
+  );
+  await assert.rejects(
+    runTool(
       reply,
       { board: "a", text: "Wrong board." },
       { callId: "r2", channelKind: "channel:slack" },

@@ -59,6 +59,7 @@ import {
 } from "./route.ts";
 import {
   CLAIM_LEASE_SECONDS,
+  CLAIM_WATCH_LABEL,
   endClaimRenewal,
   keepClaimInSlot,
   renewClaimBeforeTask,
@@ -85,7 +86,6 @@ const log = createLogger("board.channel");
 const MAX_PULLS_PER_WAKE = 20;
 const MATCHES_PER_PULL = 10;
 const DEFAULT_MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
-const CLAIM_WATCH_LABEL = "eve-claim-watch";
 const CLAIM_EVENTS = new Set([
   "task.assigned",
   "task.created",

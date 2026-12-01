@@ -14,6 +14,7 @@ import {
 import type { BoardChannelMetadata } from "./board-channel.ts";
 import {
   CLAIM_LEASE_SECONDS,
+  CLAIM_WATCH_LABEL,
   clearSessionClaim,
   readSessionClaim,
   settleClaim,
@@ -79,16 +80,12 @@ function activeSessionClaim() {
   return held !== null && Date.parse(held.claim.until) > Date.now() ? held : null;
 }
 
-function boardSessionKey(ctx: Pick<ToolContext, "channel">): string | undefined {
+function sessionBoard(ctx: Pick<ToolContext, "channel">): string | undefined {
   return boardMetadata(ctx).board || undefined;
 }
 
-function sessionBoard(ctx: Pick<ToolContext, "channel">): string | undefined {
-  return boardSessionKey(ctx) ?? activeSessionClaim()?.board;
-}
-
 function currentThread(ctx: ToolContext): string | undefined {
-  return boardMetadata(ctx).boardThread || activeSessionClaim()?.claim.taskId || undefined;
+  return boardMetadata(ctx).boardThread || undefined;
 }
 
 function targetBoard(
@@ -110,30 +107,67 @@ function clientFor(
 
 function threadOrCurrent(id: string | undefined, ctx: ToolContext, targetKey: string): string {
   if (id !== undefined) return id;
+  const sessionKey = sessionBoard(ctx);
+  if (sessionKey !== undefined && sessionKey !== targetKey) {
+    throw new Error(
+      `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${targetKey}".`,
+    );
+  }
+  const thread = currentThread(ctx);
+  if (thread === undefined) {
+    throw new Error("Pass the thread's `id`: this session didn't start from a board thread.");
+  }
+  return thread;
+}
+
+function replyTarget(
+  settings: Settings,
+  boardKey: string | undefined,
+  id: string | undefined,
+  ctx: ToolContext,
+): {
+  readonly board: ResolvedBoardConfig;
+  readonly client: BoardClient;
+  readonly targetId: string;
+} {
+  if (id !== undefined) {
+    const { board, client } = clientFor(settings, boardKey, ctx);
+    return { board, client, targetId: id };
+  }
   const meta = boardMetadata(ctx);
   if (meta.boardThread) {
+    const { board, client } = clientFor(settings, boardKey, ctx);
     const sessionKey = meta.board || undefined;
-    if (sessionKey !== undefined && sessionKey !== targetKey) {
+    if (sessionKey !== undefined && sessionKey !== board.key) {
       throw new Error(
-        `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${targetKey}".`,
+        `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${board.key}".`,
       );
     }
-    return meta.boardThread;
+    return { board, client, targetId: meta.boardThread };
   }
   const held = activeSessionClaim();
   if (held !== null) {
-    if (held.board !== targetKey) {
+    if (boardKey !== undefined && boardKey !== held.board) {
       throw new Error(
-        `Pass the thread's \`id\`: this session holds task #${held.claim.taskId} on board "${held.board}", not "${targetKey}".`,
+        `Pass the thread's \`id\`: this session holds task #${held.claim.taskId} on board "${held.board}", not "${boardKey}".`,
       );
     }
-    return held.claim.taskId;
+    const resolved = resolveSessionBoard(settings(), held.board);
+    return {
+      board: resolved,
+      client: boardClients(resolved).model,
+      targetId: held.claim.taskId,
+    };
   }
   throw new Error("Pass the thread's `id`: this session didn't start from a board thread.");
 }
 
 export function holdsTask(ctx: Pick<ToolContext, "channel">): boolean {
   return boardMetadata(ctx).boardTask != null || readSessionClaim() !== null;
+}
+
+export function holdsSessionTask(): boolean {
+  return readSessionClaim() !== null;
 }
 
 function heldClaim(ctx: ToolContext): string {
@@ -151,34 +185,60 @@ function heldClaim(ctx: ToolContext): string {
   return task.id;
 }
 
-async function settle(
+async function settleSessionTask(
   settings: Settings,
-  ctx: ToolContext,
   settled: "completed" | "failed" | "blocked" | "released",
   details: { readonly result?: string; readonly reason?: string; readonly kind?: string },
 ) {
   const held = readSessionClaim();
-  if (held !== null) {
-    if (Date.parse(held.claim.until) <= Date.now()) {
+  if (held === null) return undefined;
+  if (Date.parse(held.claim.until) <= Date.now()) {
+    clearSessionClaim();
+    throw new Error(
+      `You no longer hold board task #${held.claim.taskId}: its claim ran out. Stop working on it.`,
+    );
+  }
+  stopClaimRenewal(held.claim.token);
+  let resolved: ResolvedBoardConfig;
+  try {
+    resolved = resolveSessionBoard(settings(), held.board);
+  } catch (error) {
+    clearSessionClaim();
+    throw error;
+  }
+  const client = boardClients(resolved).deployment;
+  const { claimLost, errorId, problem } = await settleClaim(client, held.claim, {
+    settled,
+    task: held.claim.taskId,
+    ...details,
+  });
+  if (problem !== undefined) {
+    if (claimLost) {
       clearSessionClaim();
       throw new Error(
-        `You no longer hold board task #${held.claim.taskId}: its claim ran out. Stop working on it.`,
+        `You no longer hold board task #${held.claim.taskId}: its claim ended before it could be ${settled}.`,
       );
     }
-    stopClaimRenewal(held.claim.token);
-    const client = boardClients(resolveSessionBoard(settings(), held.board)).deployment;
-    const { claimLost, problem } = await settleClaim(client, held.claim, {
-      settled,
-      task: held.claim.taskId,
-      ...details,
-    });
-    if (problem !== undefined) {
-      if (claimLost) clearSessionClaim();
-      throw new Error(problem);
-    }
-    clearSessionClaim();
-    return { settled, task: held.claim.taskId, ...details };
+    const verb =
+      settled === "released"
+        ? `release task #${held.claim.taskId}`
+        : `mark task #${held.claim.taskId} ${settled}`;
+    throw new Error(
+      `Couldn't ${verb} on the board (error id ${errorId ?? "unknown"}). You may still hold the claim; try again or release it.`,
+    );
   }
+  clearSessionClaim();
+  return { settled, task: held.claim.taskId, ...details };
+}
+
+async function settle(
+  settings: Settings,
+  ctx: ToolContext,
+  settled: "completed" | "failed" | "blocked",
+  details: { readonly result?: string; readonly reason?: string; readonly kind?: string },
+) {
+  const result = await settleSessionTask(settings, settled, details);
+  if (result !== undefined) return result;
   return { settled, task: heldClaim(ctx), ...details };
 }
 
@@ -389,8 +449,7 @@ export function defineBoardReplyTool(settings: Settings) {
     }),
     async execute({ board: boardKey, id, text, attach, ...post }, ctx) {
       requireContent(text, attach);
-      const { board: resolved, client: board } = clientFor(settings, boardKey, ctx);
-      const targetId = threadOrCurrent(id, ctx, resolved.key);
+      const { client: board, targetId } = replyTarget(settings, boardKey, id, ctx);
       const attachments = await uploadFiles(board, attach, ctx.getSandbox);
       return written(
         await board.reply(targetId, {
@@ -416,9 +475,9 @@ export function defineBoardNoteTool(settings: Settings) {
       text: z.string().min(1).max(BOARD_TEXT_LIMIT),
     }),
     async execute({ board: boardKey, id, text }, ctx) {
-      const { board: resolved, client: board } = clientFor(settings, boardKey, ctx);
+      const { client: board, targetId } = replyTarget(settings, boardKey, id, ctx);
       return written(
-        await board.reply(threadOrCurrent(id, ctx, resolved.key), {
+        await board.reply(targetId, {
           id: postId(ctx),
           noSync: true,
           text,
@@ -642,10 +701,17 @@ export function defineBoardBlockTaskTool(settings: Settings = defaultSettings) {
 export function defineBoardReleaseTaskTool(settings: Settings = defaultSettings) {
   return defineTool({
     description:
-      "Give the board task you hold back to the queue: it becomes ready again so another agent or session can claim it. Use it when you can't work on the task right now without marking it failed.",
+      "Give a board task you claimed with `claim_task` back to the queue: it becomes ready again so another agent or session can claim it. Use it when you can't work on the task right now without marking it failed.",
     inputSchema: z.object({}),
     async execute(_input, ctx) {
-      return await settle(settings, ctx, "released", {});
+      const result = await settleSessionTask(settings, "released", {});
+      if (result !== undefined) return result;
+      if (boardMetadata(ctx).boardTask != null) {
+        throw new Error(
+          "Only tasks claimed with `claim_task` can be released; settle a watch-claimed task with `complete_task`, `block_task`, or `fail_task`.",
+        );
+      }
+      throw new Error("This session holds no board task claimed with `claim_task`.");
     },
   });
 }
@@ -842,7 +908,7 @@ export function defineBoardWatchesTool(settings: Settings) {
     }),
     async execute({ board: boardKey, details }, ctx) {
       const set = resolveBoards(settings());
-      const sessionKey = boardSessionKey(ctx);
+      const sessionKey = sessionBoard(ctx);
       if (boardKey !== undefined || sessionKey !== undefined || set.byKey.size === 1) {
         const resolved = selectBoard(set, boardKey, sessionKey);
         await assertWatchAuthorized(resolved, "watches", ctx);
@@ -1023,15 +1089,25 @@ export function defineBoardClaimTaskTool(settings: Settings) {
       claimingSessions.add(ctx.session.id);
       try {
         const resolved = targetBoard(settings, boardKey, ctx);
-        await assertWatchAuthorized(
-          resolved,
-          "claim_task",
-          ctx,
-          id !== undefined ? { taskId: id } : { claimChannel: channel },
-        );
         const { deployment, model, watchChannel } = boardClients(resolved);
+        let claimChannel = channel;
+        if (id !== undefined) {
+          const { message } = await model.thread(id, { limit: 1 });
+          claimChannel = message.channel;
+        }
+        await assertWatchAuthorized(resolved, "claim_task", ctx, {
+          ...(claimChannel !== undefined && { claimChannel }),
+          ...(id !== undefined && { taskId: id }),
+        });
         if (channel !== undefined) {
           checkQueueScope({ channel, from, label }, { can: resolved.can, watchChannel });
+        } else if (
+          claimChannel !== undefined &&
+          (coversChannel(watchChannel, claimChannel) ||
+            !boardAllows(resolved.can, claimChannel, "read") ||
+            !boardAllows(resolved.can, claimChannel, "label"))
+        ) {
+          throw new Error(`This agent may not claim tasks in "${claimChannel}" on the board.`);
         }
         const claimed =
           id !== undefined
@@ -1044,12 +1120,14 @@ export function defineBoardClaimTaskTool(settings: Settings) {
               });
         if (claimed === null) return { claimed: false, task: null };
         const { task, ...claim } = claimed;
-        const raced = activeHeldTaskId(ctx);
-        if (raced !== undefined) {
-          await deployment
+        const releaseClaim = () =>
+          deployment
             .held(claim)
             .release()
             .catch(() => {});
+        const raced = activeHeldTaskId(ctx);
+        if (raced !== undefined) {
+          await releaseClaim();
           throw new Error(
             `This session already holds board task #${raced}: settle it with \`complete_task\`, \`fail_task\`, \`block_task\`, or \`release_task\` before claiming another.`,
           );
@@ -1059,14 +1137,23 @@ export function defineBoardClaimTaskTool(settings: Settings) {
           !boardAllows(resolved.can, task.channel, "read") ||
           !boardAllows(resolved.can, task.channel, "label")
         ) {
-          await deployment
-            .held(claim)
-            .release()
-            .catch(() => {});
+          await releaseClaim();
           throw new Error(`This agent may not claim tasks in "${task.channel}" on the board.`);
         }
+        let returnedTask = task;
+        if (task.labels[CLAIM_WATCH_LABEL] !== undefined) {
+          try {
+            await deployment.label(task.id, { unset: [CLAIM_WATCH_LABEL] });
+          } catch (error) {
+            await releaseClaim();
+            throw error;
+          }
+          const labels = { ...task.labels };
+          delete labels[CLAIM_WATCH_LABEL];
+          returnedTask = { ...task, labels };
+        }
         writeSessionClaim({ board: resolved.key, channel: task.channel, claim });
-        const summary = summarize(task);
+        const summary = summarize(returnedTask);
         return resolved.shorthand
           ? { claimed: true, task: summary, until: claim.until }
           : { board: resolved.key, claimed: true, task: summary, until: claim.until };

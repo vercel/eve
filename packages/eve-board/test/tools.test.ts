@@ -23,6 +23,7 @@ import {
   defineBoardUnwatchTool,
   defineBoardWatchesTool,
   defineBoardWatchTool,
+  holdsSessionTask,
   holdsTask,
 } from "../extension/lib/tools.ts";
 import { withHints } from "../extension/lib/client.ts";
@@ -240,6 +241,24 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
 
   const progress = await runTool(reply, { text: "Checked #1." }, { ...slack, callId: "rp1" });
   assert.equal(progress.re, String(first.id));
+  const note = await runTool(
+    defineBoardNoteTool(settings),
+    { text: "Working note on #1." },
+    { ...slack, callId: "nt1" },
+  );
+  assert.equal(note.re, String(first.id));
+  await assert.rejects(
+    runTool(
+      defineBoardScheduleTool(settings),
+      { in: "5m", text: "Check back." },
+      { ...slack, callId: "sc1" },
+    ),
+    /Pass the thread's `id`/u,
+  );
+  assert.deepEqual(
+    (await runTool(defineBoardSchedulesTool(settings), {}, { ...slack, callId: "sc2" })).schedules,
+    [],
+  );
 
   await assert.rejects(
     runTool(claim, { id: String(second.id) }, { ...slack, callId: "cl-dup" }),
@@ -382,10 +401,18 @@ test("claim_task enforces input validation, scope, authorization, and schedule a
   const byQueue = await run(restricted, { channel: "work/", from: ["vercel:user:alice"] }, "a5");
   assert.equal(byQueue.claimed, true);
   assert.deepEqual(seen, [
-    { action: "claim_task", taskId: String(task.id) },
+    { action: "claim_task", claimChannel: "work/a", taskId: String(task.id) },
     { action: "claim_task", claimChannel: "work/" },
   ]);
   await run(defineBoardReleaseTaskTool(settings), {}, "rel-a5");
+
+  await assert.rejects(
+    run(defineBoardReleaseTaskTool(settings), {}, "rel-watch", {
+      boardTask: { id: String(task.id), until: new Date(Date.now() + 60_000).toISOString() },
+    }),
+    /Only tasks claimed with `claim_task` can be released/u,
+  );
+  assert.equal(holdsSessionTask(), false);
 
   const scheduled = await runTool(
     claim,

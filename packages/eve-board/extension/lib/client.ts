@@ -270,7 +270,10 @@ export interface BoardClient {
     },
   ): Promise<void>;
   typing(id: string, status?: string): Promise<void>;
-  thread(id: string, range?: { readonly after?: string }): Promise<BoardThread>;
+  thread(
+    id: string,
+    range?: { readonly after?: string; readonly limit?: number },
+  ): Promise<BoardThread>;
   posted(id: string): Promise<BoardMessage>;
   linked(url: string): Promise<BoardThread>;
   threads(query?: BoardThreadsQuery): Promise<readonly BoardThreadSummary[]>;
@@ -473,7 +476,12 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
       await handle.typing(id, status === undefined ? undefined : status.slice(0, 50));
     },
     thread: async (id, range = {}) =>
-      threadOf(await handle.thread(id, range.after === undefined ? {} : { after: range.after })),
+      threadOf(
+        await handle.thread(id, {
+          ...(range.after !== undefined && { after: range.after }),
+          ...(range.limit !== undefined && { limit: range.limit }),
+        }),
+      ),
     posted: async (id) => messageOf(await handle.posted(id)),
     linked: async (url) => threadOf(await handle.linked(url)),
     async threads(query = {}) {
