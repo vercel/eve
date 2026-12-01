@@ -23,6 +23,7 @@ import type {
 } from "#runtime/types.js";
 import type { AgentToolExposure, SessionUsageLimit } from "#shared/agent-definition.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Harness } from "#shared/harness-definition.js";
 
 interface ResolveAgentInput {
   manifest: CompiledAgentNodeManifest | CompiledAgentResources;
@@ -111,6 +112,7 @@ export async function resolveAgent(input: ResolveAgentInput): Promise<ResolvedAg
 
 interface AgentConfigFunctions {
   readonly approval?: ApprovalPolicy;
+  readonly harness?: Harness;
   readonly sessionUsage?: SessionUsageLimit | false;
 }
 
@@ -121,13 +123,19 @@ async function loadAgentConfigFunctions(
 ): Promise<AgentConfigFunctions> {
   const sessionUsage = manifest.config.limits?.sessionUsage;
   const approval = manifest.config.approval === true;
+  const harness = manifest.config.experimental?.harness === true;
   const source = manifest.config.source;
   if (approval && source === undefined) {
     throw new Error(
       'The compiled agent marks an "approval" policy but has no agent config module.',
     );
   }
-  if ((sessionUsage !== true && !approval) || source === undefined) {
+  if (harness && source === undefined) {
+    throw new Error(
+      'The compiled agent marks an "experimental.harness" but has no agent config module.',
+    );
+  }
+  if ((sessionUsage !== true && !approval && !harness) || source === undefined) {
     return sessionUsage === false ? { sessionUsage: false } : {};
   }
   const definition = await loadResolvedModuleExport({
@@ -145,8 +153,14 @@ async function loadAgentConfigFunctions(
       `The compiled agent marks an "approval" policy, but "${source.logicalPath}" no longer exports one. Rebuild the agent.`,
     );
   }
+  if (harness && authored.experimental?.harness === undefined) {
+    throw new Error(
+      `The compiled agent marks an "experimental.harness", but "${source.logicalPath}" no longer exports one. Rebuild the agent.`,
+    );
+  }
   return {
     ...(approval && { approval: authored.approval }),
+    ...(harness && { harness: authored.experimental?.harness }),
     sessionUsage: sessionUsage === false ? false : authored.limits?.sessionUsage,
   };
 }
@@ -191,7 +205,7 @@ function requireCompiledSourceOwner(
 
 function createResolvedAgentConfig(
   manifest: CompiledAgentNodeManifest,
-  { approval, sessionUsage }: AgentConfigFunctions,
+  { approval, harness, sessionUsage }: AgentConfigFunctions,
 ): NonNullable<ResolvedAgent["config"]> {
   const config: {
     approval?: ApprovalPolicy;
@@ -255,6 +269,7 @@ function createResolvedAgentConfig(
 
   if (manifest.config.experimental !== undefined) {
     config.experimental = {
+      ...(harness !== undefined && { harness }),
       workflow:
         manifest.config.experimental.workflow === undefined
           ? undefined

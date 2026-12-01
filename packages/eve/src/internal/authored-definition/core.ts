@@ -29,6 +29,7 @@ import {
 } from "#shared/agent-definition.js";
 import { assertDynamicSentinelKeys, isDynamicSentinel } from "#dynamic/definition.js";
 import { isDefinedModel } from "#models/definition.js";
+import { isHarness } from "#shared/harness-definition.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -259,8 +260,17 @@ function normalizeAgentExperimentalDefinition(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["workflow"], message);
+  expectOnlyKnownKeys(record, ["harness", "workflow"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
+
+  if (record.harness !== undefined) {
+    if (!isHarness(record.harness)) {
+      throw new Error(
+        `${message} "experimental.harness" must be a harness returned by defineHarness().`,
+      );
+    }
+    normalizedDefinition.harness = record.harness;
+  }
 
   if (record.workflow !== undefined) {
     normalizedDefinition.workflow = normalizeAgentWorkflowDefinition(record.workflow, message);

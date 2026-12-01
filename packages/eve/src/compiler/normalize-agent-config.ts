@@ -15,6 +15,7 @@ import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import {
   isDynamicModelDefinition,
+  type AgentExperimentalDefinition,
   type AgentPromptCacheDefinition,
   type AgentToolExposure,
   type ModelRouting,
@@ -187,13 +188,17 @@ export async function compileAgentConfig(
 }
 
 function normalizeExperimentalDefinition(
-  experimental: CompiledAgentDefinition["experimental"] | undefined,
+  experimental: AgentExperimentalDefinition | undefined,
 ): CompiledAgentDefinition["experimental"] | undefined {
   if (experimental === undefined) {
     return undefined;
   }
 
   const compiledExperimental: Mutable<NonNullable<CompiledAgentDefinition["experimental"]>> = {};
+
+  if (experimental.harness !== undefined) {
+    compiledExperimental.harness = true;
+  }
 
   if (experimental.workflow !== undefined) {
     compiledExperimental.workflow = {

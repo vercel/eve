@@ -9,6 +9,7 @@ import type { SessionAgent, SessionAgentSettings } from "#runtime/sessions/sessi
 import { declared, type ResolvedScheduleCollection } from "#runtime/types.js";
 import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
 import { type AgentContents, settingsOf } from "./agent-definitions.js";
+import { stackOf } from "./harness/stack.js";
 import { createSessionAgent } from "./session-agent.js";
 import { connectionDefinition } from "./connections.js";
 import type { Definition } from "./definition.js";
@@ -77,8 +78,19 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentCont
   const agent = bundle.resolvedAgent;
   const model = await loadModelDefinition(bundle);
   const staticModel = agentModel(bundle);
+  const agentHarness = agent.config?.experimental?.harness;
+  const harness =
+    agentHarness === undefined
+      ? undefined
+      : stackOf([
+          {
+            harness: agentHarness,
+            label: agent.config?.source?.logicalPath ?? "agent.ts",
+          },
+        ]);
   return {
     connections: declared(agent, "connection").map(connectionDefinition),
+    ...(harness !== undefined && { harness }),
     files: {
       dynamicSubagents: bundle.subagentRegistry.dynamicResolvers.map(subagentDefinition),
       hooks: declared(agent, "hook").map(hookDefinition),
