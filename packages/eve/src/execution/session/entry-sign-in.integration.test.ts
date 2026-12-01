@@ -1,6 +1,7 @@
 // @linux-only: sign-in flow
 import { describe, expect, it } from "vitest";
 
+import type { Approval } from "#approval/definition.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import {
@@ -171,10 +172,95 @@ describe("workflowEntry sign-ins", () => {
       }
     });
   });
+
+  it("asks for approval before running a signed-in call whose policy asks on the recheck", async () => {
+    let signedIn = false;
+    const requesters: (string | undefined)[] = [];
+    const { executions, runtime } = await createWeatherAuthRuntime(
+      "workflow-entry-auth-recheck-asks",
+      {
+        approval: {
+          request: () => (signedIn ? "user-approval" : undefined),
+          response: ({ request }) => {
+            requesters.push(request.principal?.principalId);
+            return { status: "allowed" };
+          },
+        },
+      },
+    );
+
+    await runtime.run(async () => {
+      const run = await startWeatherRun("http:workflow-entry-auth-recheck-asks", undefined, {
+        "eve.capabilities": { requestInput: true },
+      });
+      const stream = captureEvents(run);
+
+      try {
+        const beforeSignIn = await stream.nextUntil("sign-in", isSignInOpened);
+        await stream.nextUntil("sign-in hold", (event) => event.type === "turn.paused");
+        signedIn = true;
+        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
+          kind: "authorization-callback",
+          payloads: [weatherCallback(signInId(beforeSignIn))],
+        });
+        const afterSignIn = await stream.nextUntil(
+          "turn after sign-in",
+          (event) => event.type === "turn.paused" || isTurnSettled(event),
+        );
+
+        expect(executions()).toEqual([]);
+        expect(afterSignIn.filter(isApprovalOpened)).toHaveLength(1);
+        expect(filterEventsByType(afterSignIn, "call.started")).toHaveLength(0);
+        expect(
+          filterEventsByType(afterSignIn, "interaction.settled").map(({ data }) => data),
+        ).toMatchObject([{ interactionId: signInId(beforeSignIn), outcome: "accepted" }]);
+        const approval = filterEventsByType(afterSignIn, "interaction.opened").find(
+          (event) => event.data.request.kind === "approval",
+        );
+        expect(approval?.data.subject).toMatchObject({
+          callId: filterEventsByType(beforeSignIn, "call.requested")[0]?.data.callId,
+        });
+
+        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
+          auth: userAuth("user-1"),
+          kind: "send",
+          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+          payload: {
+            answers: [{ interactionId: approval!.data.interactionId, optionId: "approve" }],
+          },
+        });
+        const afterApproval = await stream.nextUntil("second sign-in", isSignInOpened);
+        await stream.nextUntil("second sign-in hold", (event) => event.type === "turn.paused");
+        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
+          kind: "authorization-callback",
+          payloads: [weatherCallback(signInId(afterApproval))],
+        });
+        const approved = await stream.nextUntil("approved turn", isTurnSettled);
+
+        expect(requesters).toEqual(["user-1"]);
+        expect(executions()).toEqual([{ city: "Lisbon" }]);
+        expect(
+          filterEventsByType([...afterApproval, ...approved], "call.started").map(
+            ({ data }) => data.clearedBy,
+          ),
+        ).toEqual([
+          { interactionId: approval!.data.interactionId },
+          { interactionId: approval!.data.interactionId },
+        ]);
+      } finally {
+        stream.dispose();
+        await run.cancel();
+      }
+    });
+  });
 });
 
 function isSignInOpened(event: SessionStreamEvent): boolean {
   return event.type === "interaction.opened" && event.data.request.kind === "sign-in";
+}
+
+function isApprovalOpened(event: SessionStreamEvent): boolean {
+  return event.type === "interaction.opened" && event.data.request.kind === "approval";
 }
 
 function isTurnSettled(event: SessionStreamEvent): boolean {
@@ -195,7 +281,10 @@ interface WeatherAuthRuntime {
   readonly runtime: Awaited<ReturnType<typeof createTestRuntime>>;
 }
 
-async function createWeatherAuthRuntime(agentName: string): Promise<WeatherAuthRuntime> {
+async function createWeatherAuthRuntime(
+  agentName: string,
+  options: { readonly approval?: Approval } = {},
+): Promise<WeatherAuthRuntime> {
   let completeCalls = 0;
   const executions: { city: string }[] = [];
   const weatherAuth: AuthorizationDefinition<{ nonce: string }> = {
@@ -259,6 +348,7 @@ async function createWeatherAuthRuntime(agentName: string): Promise<WeatherAuthR
     }),
     logicalPath: `tools/${name}.ts`,
     name,
+    ...(options.approval !== undefined && { approval: options.approval }),
     owner: { kind: "application" },
     sourceId: `tools/${name}.ts`,
     sourceKind: "module",
@@ -271,7 +361,7 @@ async function createWeatherAuthRuntime(agentName: string): Promise<WeatherAuthR
       throw new Error(`Expected ${tool.name} to be present in the test manifest.`);
     }
     runtime.moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules[manifestTool.sourceId] = {
-      default: { execute: tool.execute },
+      default: { approval: tool.approval, execute: tool.execute },
     };
   }
   return {
@@ -294,16 +384,20 @@ function userAuth(principalId: string) {
 async function startWeatherRun(
   continuationToken: string,
   message = "Use the get_weather tool to check the weather in Lisbon.",
+  serializedContext: Record<string, unknown> = {},
 ) {
   return await startTestSession("in-process", {
     kind: "initial",
     ownerDeploymentId: "dpl_inline",
     input: { message },
-    serializedContext: buildSerializedContext({
-      auth: userAuth("user-1"),
-      channelKind: "http",
-      continuationToken,
-    }),
+    serializedContext: {
+      ...buildSerializedContext({
+        auth: userAuth("user-1"),
+        channelKind: "http",
+        continuationToken,
+      }),
+      ...serializedContext,
+    },
   });
 }
 

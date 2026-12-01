@@ -25,6 +25,7 @@ import {
   openLimit,
   requestLimit,
   requireSignIn,
+  responsePolicyRequestIds,
 } from "./approvals.js";
 import { applyEndingSignIns, stepCallsBack } from "./sign-in-callbacks.js";
 import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "./budget.js";
@@ -78,6 +79,7 @@ export async function stopForSignIn(
       calls: signIn.calls,
       challenges: signIn.challenges,
       callsBack: stepCallsBack(step),
+      requester: currentRequester(step),
     }),
     step.session.history,
   );
@@ -118,22 +120,9 @@ export function humanInputContext(step: Step): { readonly approvalMemory: Approv
   return { approvalMemory: approvalMemory(step.view()) };
 }
 
-function responsePolicyRequestIds(
-  tools: HarnessToolLookup,
-  requests: readonly ApprovalAsk[],
-): readonly string[] {
-  return requests
-    .filter((ask) => {
-      const approval = tools.get(ask.call.toolName)?.approval;
-      return (
-        approval !== undefined && typeof approval !== "function" && approval.response !== undefined
-      );
-    })
-    .map((ask) => ask.interactionId);
-}
-
 function currentRequester(step: Step): SessionAuthContext | null {
-  return step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
+  const auth = step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
+  return auth?.principalType === "anonymous" ? null : auth;
 }
 
 export function takeDeferredMessage<T extends HarnessSessionBase>(
