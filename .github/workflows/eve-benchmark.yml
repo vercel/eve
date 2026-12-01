@@ -34,7 +34,7 @@ on:
       model:
         description: Model family to benchmark
         type: choice
-        options: [all, anthropic, openai]
+        options: [all, anthropic, openai, google]
         default: all
 
 permissions:
@@ -71,17 +71,21 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           # Sonnet keeps Anthropic's prompt-cache behavior (tools first, cache writes)
-          # visible at half Opus's price. GPT checks that results hold on a second
-          # model family. Avoid Gemini: opencode drops its tool-call thought
-          # signatures, so it stops reasoning after the first steps there.
+          # visible at half Opus's price. GPT and Gemini check that results hold across
+          # additional model families.
           ANTHROPIC_MODEL: ${{ vars.EVE_BENCH_MODEL || vars.EVE_CODE_BENCH_MODEL || 'anthropic/claude-sonnet-5.5' }}
           OPENAI_MODEL: ${{ vars.EVE_BENCH_OPENAI_MODEL || vars.EVE_CODE_BENCH_OPENAI_MODEL || 'openai/gpt-6.2-sol' }}
+          GOOGLE_MODEL: ${{ vars.EVE_BENCH_GOOGLE_MODEL || 'google/gemini-4-neon' }}
         with:
           script: |
             const { pathToFileURL } = await import('node:url');
             const { resolveBenchmarkRequest } = await import(pathToFileURL(
               `${process.env.GITHUB_WORKSPACE}/.github/scripts/resolve-benchmark-request.mjs`).href);
-            const models = { anthropic: process.env.ANTHROPIC_MODEL, openai: process.env.OPENAI_MODEL };
+            const models = {
+              anthropic: process.env.ANTHROPIC_MODEL,
+              openai: process.env.OPENAI_MODEL,
+              google: process.env.GOOGLE_MODEL,
+            };
             const request = await resolveBenchmarkRequest({ github, context, models });
             core.setOutput('run', Boolean(request));
             if (request) for (const [key, value] of Object.entries(request)) core.setOutput(key, value);

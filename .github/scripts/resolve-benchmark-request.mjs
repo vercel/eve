@@ -39,7 +39,7 @@ export const SCHEDULED_DATASET = "deepswe-lean";
  * limits how fast vCPUs can be allocated. A PR comment runs one family, because
  * eve-bench keys its PR comment by harness and dataset only.
  */
-export const BENCHMARK_MODEL_FAMILIES = ["anthropic", "openai"];
+export const BENCHMARK_MODEL_FAMILIES = ["anthropic", "openai", "google"];
 
 export const DEFAULT_MODEL_FAMILY = BENCHMARK_MODEL_FAMILIES[0];
 

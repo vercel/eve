@@ -11,7 +11,7 @@ import { BenchmarksHub, type HubView } from "./benchmarks-hub";
 
 const title = "Benchmarks";
 const description =
-  "Compare stock eve against peer coding agent harnesses across OpenAI and Anthropic models on DeepSWE-lean, plus eve project authoring benchmarks.";
+  "Compare stock eve against peer coding agent harnesses across OpenAI, Anthropic, and Google models on DeepSWE-lean, plus eve project authoring benchmarks.";
 const titleMetadata = pageTitleMetadata(title);
 
 export const metadata: Metadata = {
