@@ -79,6 +79,7 @@ export async function stopForSignIn(
       calls: signIn.calls,
       challenges: signIn.challenges,
       callsBack: stepCallsBack(step),
+      requester: currentRequester(step),
     }),
     step.session.history,
   );
@@ -120,7 +121,8 @@ export function humanInputContext(step: Step): { readonly approvalMemory: Approv
 }
 
 function currentRequester(step: Step): SessionAuthContext | null {
-  return step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
+  const auth = step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
+  return auth?.principalType === "anonymous" ? null : auth;
 }
 
 export function takeDeferredMessage<T extends HarnessSessionBase>(

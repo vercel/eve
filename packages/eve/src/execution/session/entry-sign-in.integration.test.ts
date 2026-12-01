@@ -175,9 +175,18 @@ describe("workflowEntry sign-ins", () => {
 
   it("asks for approval before running a signed-in call whose policy asks on the recheck", async () => {
     let signedIn = false;
+    const requesters: (string | undefined)[] = [];
     const { executions, runtime } = await createWeatherAuthRuntime(
       "workflow-entry-auth-recheck-asks",
-      { approval: () => (signedIn ? "user-approval" : undefined) },
+      {
+        approval: {
+          request: () => (signedIn ? "user-approval" : undefined),
+          response: ({ request }) => {
+            requesters.push(request.principal?.principalId);
+            return { status: "allowed" };
+          },
+        },
+      },
     );
 
     await runtime.run(async () => {
@@ -228,6 +237,7 @@ describe("workflowEntry sign-ins", () => {
         });
         const approved = await stream.nextUntil("approved turn", isTurnSettled);
 
+        expect(requesters).toEqual(["user-1"]);
         expect(executions()).toEqual([{ city: "Lisbon" }]);
         expect(
           filterEventsByType([...afterApproval, ...approved], "call.started").map(
