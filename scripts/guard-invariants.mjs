@@ -256,13 +256,17 @@
  *   rule 72 — Code receives the app from its caller; only a Workflow step
  *             function or an explicit single owner module (`PROCESS_APP_OWNERS`)
  *             reaches `processApp()`, `startedApp()`, or `Symbol.for("eve.app")`.
+ *   rule 73 — Each web twin in `src/runtime-env/` (`x.web.ts`) loads without
+ *             Node, and callers reach `src/runtime-env/*` through `#runtime-env/*`.
+ *   rule 74 — The host-neutral session core (`HOST_NEUTRAL_FILES`) loads
+ *             without Node when `#runtime-env/*` resolves to its web twins.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
  * may only shrink (as offenders are removed) — they may never grow.
- * Rules 67, 68, 69, 70, and 71 have no baseline.
- * Rules 67, 68, 69, 70, and 72 have no baseline.
+ * Rules 67, 68, 69, 70, 71, 72, 73, and 74 have no baseline.
  */
+import { existsSync } from "node:fs";
 import { glob, readFile, readdir, lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
@@ -1119,6 +1123,105 @@ async function checkRule65() {
   return violations;
 }
 
+// ---------- Rules 73 and 74: host-neutral code reaches no Node-only import ----------
+
+const RUNTIME_ENV_DIR = "packages/eve/src/runtime-env/";
+const NODE_ONLY_PACKAGES = ["undici", "nitro", "rolldown"];
+const NODE_ONLY_COMPILED = [
+  "#compiled/chokidar/",
+  "#compiled/commander/",
+  "#compiled/@clack/",
+  "#compiled/env-runner/",
+];
+
+function nodeOnlySpecifier(specifier) {
+  if (NODE_BUILTINS.has(specifier) || specifier.startsWith("node:")) return true;
+  if (NODE_ONLY_COMPILED.some((prefix) => specifier.startsWith(prefix))) return true;
+  return NODE_ONLY_PACKAGES.some((name) => specifier === name || specifier.startsWith(`${name}/`));
+}
+
+function resolveWithoutNode(specifier, from) {
+  const file = resolveEveSource(specifier, from);
+  if (file === undefined) return undefined;
+  if (specifier.startsWith("#runtime-env/")) {
+    const web = file.replace(/\.ts$/, ".web.ts");
+    if (existsSync(join(REPO_ROOT, web))) return web;
+  }
+  return existsSync(join(REPO_ROOT, file)) ? file : undefined;
+}
+
+async function nodeOnlyReach(entries) {
+  /** @type {{ file: string; specifier: string; chain: string[] }[]} */
+  const found = [];
+  /** @type {Map<string, string | undefined>} */
+  const parents = new Map(entries.map((entry) => [entry, undefined]));
+  const queue = [...entries];
+  while (queue.length > 0) {
+    const file = /** @type {string} */ (queue.shift());
+    const content = await readFile(join(REPO_ROOT, file), "utf8");
+    const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true);
+    for (const specifier of valueImportSpecifiers(source)) {
+      if (nodeOnlySpecifier(specifier)) {
+        const chain = [file];
+        for (let at = parents.get(file); at !== undefined; at = parents.get(at)) chain.push(at);
+        found.push({ file, specifier, chain: chain.reverse() });
+        continue;
+      }
+      const next = resolveWithoutNode(specifier, file);
+      if (next === undefined || parents.has(next)) continue;
+      parents.set(next, file);
+      queue.push(next);
+    }
+  }
+  return found;
+}
+
+async function checkRule73() {
+  /** @type {Violation[]} */
+  const violations = [];
+  const twins = [];
+  for await (const file of glob(`${RUNTIME_ENV_DIR}*.web.ts`, { cwd: REPO_ROOT })) {
+    twins.push(toPosix(file));
+  }
+  twins.sort();
+  for (const { file, specifier, chain } of await nodeOnlyReach(twins)) {
+    violations.push({
+      rule: 73,
+      file,
+      message: `imports "${specifier}", which only loads in Node, so the web twin ${chain[0]} doesn't load without Node. Import chain: ${chain.join(" -> ")}.`,
+    });
+  }
+  for await (const path of glob("packages/eve/src/**/*.ts", { cwd: REPO_ROOT })) {
+    const file = toPosix(path);
+    if (file.startsWith(RUNTIME_ENV_DIR)) continue;
+    const content = await readFile(join(REPO_ROOT, file), "utf8");
+    if (!content.includes("runtime-env/")) continue;
+    const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true);
+    for (const specifier of valueImportSpecifiers(source)) {
+      if (!specifier.startsWith(".") || !specifier.includes("runtime-env/")) continue;
+      violations.push({
+        rule: 73,
+        file,
+        message: `imports "${specifier}" by a relative path, which always loads the Node twin. Import \`#runtime-env/*\` so the build chooses the Node or the web version.`,
+      });
+    }
+  }
+  return violations;
+}
+
+async function checkRule74() {
+  /** @type {Violation[]} */
+  const violations = [];
+  for (const { file, specifier, chain } of await nodeOnlyReach([...HOST_NEUTRAL_FILES].sort())) {
+    violations.push({
+      rule: 74,
+      file,
+      message: `imports "${specifier}", which only loads in Node, and the session program reaches it. Import chain: ${chain.join(" -> ")}.`,
+    });
+  }
+  return violations;
+}
+
 /**
  * @param {string} posix
  * @param {string[]} lines
@@ -1336,6 +1439,7 @@ const VERCEL_PLATFORM_ACCESS_FILES = new Set([
   "packages/eve/src/public/schedules/vercel.ts",
   "packages/eve/src/public/memory/file/vercel.ts",
   "packages/eve/src/public/sandbox/vercel.ts",
+  "packages/eve/src/runtime-env/default-platform.ts",
   "packages/eve/src/self-modification/setup.ts",
 ]);
 const VERCEL_ENV_READ_RE = /\benv\.VERCEL\w*|["']VERCEL(?:_[A-Z0-9]+)*["']/g;
@@ -2712,7 +2816,10 @@ async function main() {
   violations.push(...(await checkRule65()));
   violations.push(...state.rule66);
   violations.push(...state.rule71);
+  violations.push(...state.rule71);
   violations.push(...state.rule72);
+  violations.push(...(await checkRule73()));
+  violations.push(...(await checkRule74()));
   for (const [file, count] of state.rule70) {
     violations.push({
       rule: 70,

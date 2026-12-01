@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "#shared/digest.js";
 
 import { principalIdentity } from "#channel/principal-identity.js";
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
@@ -13,7 +13,7 @@ type ExternalInvocationMetadata = NonNullable<RunInput["externalInvocation"]>;
 
 export function invocationOwnerKey(auth: SessionAuthContext | null): string {
   const identity = auth === null ? ["anonymous"] : principalIdentity(auth);
-  return createHash("sha256").update(JSON.stringify(identity), "utf8").digest("hex");
+  return sha256Hex(JSON.stringify(identity));
 }
 
 export function buildInvocationAttributes(

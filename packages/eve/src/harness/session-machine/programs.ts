@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { toBase64Url } from "#shared/bytes.js";
 
 import type { ModelMessage, ToolCallPart } from "ai";
 
@@ -49,7 +49,7 @@ export function newProgram(
     resolutions: [],
     security: {
       maxAgeMs: CONTINUATION_MAX_AGE_MS,
-      signingKey: randomBytes(32).toString("base64url"),
+      signingKey: toBase64Url(crypto.getRandomValues(new Uint8Array(32))),
     },
     toolName,
     unfinished: [],

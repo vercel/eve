@@ -1,7 +1,10 @@
-import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
-
-import { ensureDevelopmentSandboxesPrepared } from "#execution/sandbox/development-lazy-prewarm.js";
+import { ensureDevelopmentSandboxesPrepared } from "#runtime-env/development-sandboxes.js";
+import { hostWorkingDirectory, resolve } from "#runtime-env/host-path.js";
+import {
+  loadSandboxPreparedArtifact,
+  resolveSandboxCacheDirectory,
+} from "#runtime-env/sandbox-cache.js";
+import { randomUUID } from "#runtime-env/uuid.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { createLogger } from "#internal/logging.js";
 import { contextStorage } from "#context/container.js";
@@ -17,13 +20,11 @@ import { sandboxConnectionDisposal } from "#execution/sandbox/connection-disposa
 import { createConnectionSession } from "#execution/sandbox/session.js";
 import { evictCachedRefs } from "#internal/attachments/sandbox-ref-cache.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
-import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { snapshotValue } from "#shared/value-delta.js";
 import {
   getRuntimeCompiledArtifactsSandboxAppRoot,
   type RuntimeCompiledArtifactsSource,
 } from "#runtime/compiled-artifacts-source.js";
-import { loadSandboxPreparedArtifact } from "#runtime/sandbox/prepared-artifacts.js";
 import { owningSandboxDefinition, type RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import type {
   SandboxConnection,
@@ -124,7 +125,8 @@ export async function ensureSandboxAccess(
   let requiring: Promise<OpenedSandbox> | undefined;
   const tracking = input.shutdownTracking ?? "session";
   const appRoot =
-    getRuntimeCompiledArtifactsSandboxAppRoot(input.compiledArtifactsSource) ?? process.cwd();
+    getRuntimeCompiledArtifactsSandboxAppRoot(input.compiledArtifactsSource) ??
+    hostWorkingDirectory();
   const idle = input.ownsSandbox === false ? undefined : idleStop(input.registry, input.sessionId);
   const idleTimeoutMs = idle?.idleTimeoutMs;
   let running = input.state?.running !== undefined;

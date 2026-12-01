@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Base64Url } from "#shared/digest.js";
 
 import type { ContextReader } from "#context/key.js";
 import { ContextKey } from "#context/key.js";
@@ -104,7 +104,7 @@ export function slotValueOf<T>(value: JsonValue | null | undefined): T {
 }
 
 export function digestOf(value: JsonValue): string {
-  return createHash("sha256").update(canonicalJson(value)).digest("base64url").slice(0, 22);
+  return sha256Base64Url(canonicalJson(value)).slice(0, 22);
 }
 
 export function canonicalJson(value: JsonValue): string {

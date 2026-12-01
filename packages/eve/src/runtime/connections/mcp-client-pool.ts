@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import { resolveAsyncLocalStorage } from "#runtime-env/async-storage.js";
 
 import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
@@ -49,7 +49,10 @@ export class McpClientPool {
         idleTimer.unref?.();
         return {
           idleTimer,
-          releaseContext: AsyncLocalStorage.snapshot(),
+          releaseContext:
+            (
+              resolveAsyncLocalStorage() as { snapshot?: () => <R>(fn: () => R) => R } | undefined
+            )?.snapshot?.() ?? ((fn) => fn()),
         };
       },
     });

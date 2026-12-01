@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "#shared/digest.js";
 import { canonicalJson } from "#definitions/state.js";
 import type { JsonObject } from "#shared/json.js";
 
 function digest(value: Parameters<typeof canonicalJson>[0]): string {
-  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+  return sha256Hex(canonicalJson(value));
 }
 
 export function channelSubscriptionId(input: {
