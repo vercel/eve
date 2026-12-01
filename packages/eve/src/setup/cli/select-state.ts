@@ -231,3 +231,160 @@ export function orderedSelection(
 ): string[] {
   return options.filter((option) => selected.has(option.value)).map((option) => option.value);
 }
+
+export interface SelectKey {
+  readonly type: string;
+  readonly value?: string;
+  readonly framing?: string;
+}
+
+export type SelectKeyIntent =
+  | { kind: "cancel" }
+  | { kind: "move"; direction: "up" | "down" }
+  | { kind: "repaint" }
+  | { kind: "submit" };
+
+export function selectIntentForKey(
+  key: SelectKey,
+  options: { textNavigation?: boolean } = {},
+): SelectKeyIntent | undefined {
+  if (options.textNavigation && key.type === "text" && key.framing === "unframed") {
+    if (key.value === "k") return { kind: "move", direction: "up" };
+    if (key.value === "j") return { kind: "move", direction: "down" };
+  }
+
+  switch (key.type) {
+    case "ctrl-c":
+    case "escape":
+      return { kind: "cancel" };
+    case "up":
+    case "ctrl-p":
+      return { kind: "move", direction: "up" };
+    case "down":
+    case "ctrl-n":
+      return { kind: "move", direction: "down" };
+    case "ctrl-r":
+      return { kind: "repaint" };
+    case "enter":
+      return { kind: "submit" };
+    default:
+      return undefined;
+  }
+}
+
+export type SelectKeyResult =
+  | { kind: "cancel" }
+  | { kind: "repaint" }
+  | { kind: "update"; select: SelectState }
+  | { kind: "submit"; values: readonly string[] }
+  | { kind: "error"; message: string }
+  | { kind: "ignore" };
+
+export interface SelectKeyInput {
+  key: SelectKey;
+  options: readonly PromptOption<string>[];
+  searchAction?: SearchActionOption;
+  select: SelectState;
+  kind: "single" | "stacked" | "task-list" | "search" | "multi" | "searchable-multi";
+  required?: boolean;
+  plannerNavigation?: true;
+}
+
+function isMultiKeyInput(input: SelectKeyInput): boolean {
+  return input.kind === "multi" || input.kind === "searchable-multi";
+}
+
+function isSearchableKeyInput(input: SelectKeyInput): boolean {
+  return input.kind === "search" || input.kind === "searchable-multi";
+}
+
+function updatedKeySelect(input: SelectKeyInput, event: SelectEvent): SelectKeyResult {
+  return {
+    kind: "update",
+    select: reduceSelect(input.select, event, {
+      options: input.options,
+      searchAction: input.searchAction,
+      submitRow: isMultiKeyInput(input) && input.plannerNavigation !== true,
+    }),
+  };
+}
+
+function submitKeySelect(input: SelectKeyInput): SelectKeyResult {
+  const visible = isSearchableKeyInput(input)
+    ? filterOptions(input.options, input.select.filter, input.searchAction)
+    : [...input.options];
+  if (isMultiKeyInput(input)) {
+    if (input.plannerNavigation === true) return updatedKeySelect(input, { type: "toggle" });
+    if (input.select.cursor !== submitRowIndex(visible)) {
+      return updatedKeySelect(input, { type: "toggle" });
+    }
+    if (input.required === true && input.select.selected.size === 0) {
+      return { kind: "error", message: "Select at least one option, then submit." };
+    }
+    return { kind: "submit", values: orderedSelection(input.options, input.select.selected) };
+  }
+
+  const value = selectValueAtCursor(visible, input.select.cursor);
+  if (value !== undefined) return { kind: "submit", values: [value] };
+  if (visible[input.select.cursor]?.completed) return { kind: "ignore" };
+  return { kind: "error", message: "Type to match an option, then press enter." };
+}
+
+function editKeySelect(input: SelectKeyInput): SelectKeyResult {
+  switch (input.key.type) {
+    case "backspace":
+      return isSearchableKeyInput(input)
+        ? updatedKeySelect(input, { type: "backspace" })
+        : { kind: "ignore" };
+    case "alt-backspace":
+      return isSearchableKeyInput(input)
+        ? updatedKeySelect(input, { type: "delete-word-backward" })
+        : { kind: "ignore" };
+    case "text": {
+      if (input.key.framing === "unframed" && isMultiKeyInput(input) && input.key.value === " ") {
+        return updatedKeySelect(input, { type: "toggle" });
+      }
+      if (!isSearchableKeyInput(input)) return { kind: "ignore" };
+
+      let select = input.select;
+      const context = {
+        options: input.options,
+        searchAction: input.searchAction,
+        submitRow: isMultiKeyInput(input) && input.plannerNavigation !== true,
+      };
+      for (const char of (input.key.value ?? "").replaceAll("\n", " ")) {
+        if (char >= " " && char !== "\u007f") {
+          select = reduceSelect(select, { type: "char", char }, context);
+        }
+      }
+      return { kind: "update", select };
+    }
+    default:
+      return { kind: "ignore" };
+  }
+}
+
+export function reduceSelectForKey(input: SelectKeyInput): SelectKeyResult {
+  const intent = selectIntentForKey(input.key, {
+    textNavigation: !isSearchableKeyInput(input),
+  });
+  switch (intent?.kind) {
+    case "cancel":
+      if (
+        input.key.type === "escape" &&
+        isSearchableKeyInput(input) &&
+        input.select.filter.length > 0
+      ) {
+        return updatedKeySelect(input, { type: "clear" });
+      }
+      return { kind: "cancel" };
+    case "repaint":
+      return { kind: "repaint" };
+    case "move":
+      return updatedKeySelect(input, { type: intent.direction });
+    case "submit":
+      return submitKeySelect(input);
+    case undefined:
+      return editKeySelect(input);
+  }
+}

@@ -144,7 +144,7 @@ import {
 import { TurnClock } from "./turn-clock.js";
 import { MessageQueue, renderMessageQueueRows } from "./message-queue.js";
 import { formatStoredDiagnostic, presentDiagnostic } from "./diagnostic-presentation.js";
-import { reduceSetupSelectInput, setupSelectionIntent } from "./setup-selection-input.js";
+import { reduceSelectForKey, selectIntentForKey } from "#setup/cli/select-state.js";
 import {
   isProgressPulseVisible,
   PROGRESS_PULSE_ASCII_GLYPH,
@@ -1218,7 +1218,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
         }
 
         if (hasOptions) {
-          const textNavigation = setupSelectionIntent(key, {
+          const textNavigation = selectIntentForKey(key, {
             textNavigation: !isOnFreeformRow(),
           });
           if (textNavigation?.kind === "move") {
@@ -1734,13 +1734,13 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
         const base = { key, options: selectOptions, searchAction, select };
         const result = multiple
-          ? reduceSetupSelectInput({
+          ? reduceSelectForKey({
               ...base,
               kind: opts.kind,
               required: opts.required,
               plannerNavigation: plannerNavigation || undefined,
             })
-          : reduceSetupSelectInput({ ...base, kind: opts.kind });
+          : reduceSelectForKey({ ...base, kind: opts.kind });
         switch (result.kind) {
           case "cancel":
             close(undefined);
@@ -1803,7 +1803,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     const question = this.#captureSetupQuestion<string | undefined>(
       (key, settle) => {
-        const intent = setupSelectionIntent(key, { textNavigation: true });
+        const intent = selectIntentForKey(key, { textNavigation: true });
         switch (intent?.kind) {
           case "cancel":
             settle(undefined);
@@ -1918,7 +1918,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
           );
         };
 
-        const intent = setupSelectionIntent(key, { textNavigation: !onEditableRow() });
+        const intent = selectIntentForKey(key, { textNavigation: !onEditableRow() });
         switch (intent?.kind) {
           case "cancel":
             settle(undefined);
@@ -2044,7 +2044,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
           }
         };
 
-        const intent = setupSelectionIntent(key, {
+        const intent = selectIntentForKey(key, {
           textNavigation: interaction.phase.kind === "inactive",
         });
         switch (intent?.kind) {
