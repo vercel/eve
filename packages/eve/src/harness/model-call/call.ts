@@ -77,6 +77,11 @@ import {
   rethrowNoOutputAsEmptyResponse,
 } from "./recovery.js";
 import { stepDraft, stepMessages, stepSystem } from "#definitions/step.js";
+import { harnessContext } from "#definitions/harness/context.js";
+import { hasStage, runStage, sessionHarness } from "#definitions/harness/stack.js";
+import { applyLastToolCacheBreakpoint } from "#harness/prompt-cache.js";
+import type { HarnessRequest, HarnessTool } from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
 import { modelInstructions, type RequestMessages, withTrailingUserNote } from "./request.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
 import { ALLOW_RETRY, runModelCallWithRetries, STOP_RETRY } from "./retry.js";
@@ -339,7 +344,9 @@ export class ModelCaller {
   }
 
   private async prepare(options: ModelCallOptions): Promise<ToolSet> {
+    const stack = await sessionHarness(this.step.ctx);
     const tools = await prepareModelTools(this.step, {
+      applyCacheBreakpoint: !hasStage(stack, "request"),
       catalog: this.input.catalog,
       disabledProviderTools: options.disabledProviderTools,
       profile: this.profile,
@@ -425,13 +432,53 @@ export class ModelCaller {
     if (this.profile.filesOutsideToolResults) {
       this.modelMessages = moveToolResultFilesToUserMessages(this.modelMessages);
     }
-    const { instructions, messages: callMessages } = this.framing(options, this.modelMessages);
+    const { instructions: framedInstructions, messages: framedMessages } = this.framing(
+      options,
+      this.modelMessages,
+    );
+    const stack = await sessionHarness(step.ctx);
+    let instructions = framedInstructions;
+    let callMessages: ModelMessage[] = framedMessages;
+    let effectiveTools: ToolSet = tools;
+    let requestProviderOptions: Record<string, JsonObject> | undefined;
+    if (hasStage(stack, "request")) {
+      const draft = await stepDraft(step);
+      const shaped = await runStage<ReturnType<typeof harnessContext>, HarnessRequest>(
+        stack,
+        "request",
+        () =>
+          harnessContext(step.ctx, {
+            history: this.request.history,
+            system: draft.system,
+            tools: draft.tools,
+            view: step.view().projection.view,
+          }),
+        async () => ({
+          instructions: instructionPartsOf(framedInstructions),
+          messages: framedMessages,
+          ...(stepReference(step).providerOptions !== undefined && {
+            providerOptions: stepReference(step).providerOptions,
+          }),
+          tools: publicRequestToolsOf(tools),
+        }),
+      );
+      instructions = modelInstructions({
+        instructions: instructionsFromParts(shaped.instructions),
+        profile: this.profile,
+      });
+      callMessages = [...shaped.messages];
+      effectiveTools = narrowRequestTools(tools, shaped.tools);
+      if (this.profile.anthropicCache) {
+        effectiveTools = applyLastToolCacheBreakpoint(effectiveTools, this.profile.anthropicCache);
+      }
+      requestProviderOptions = shaped.providerOptions;
+    }
     const runtimeContext =
       step.instrumentation?.resolveRuntimeContext({
         attempt: attemptIndex,
         emissionState: step.position(),
         environment,
-        modelInput: { instructions, messages: this.modelMessages },
+        modelInput: { instructions, messages: callMessages },
         session: step.session,
       }) ?? {};
     if (options.retryReason) runtimeContext["eve.retry.reason"] = options.retryReason;
@@ -450,6 +497,7 @@ export class ModelCaller {
       auth: step.ctx.get(AuthKey) ?? null,
       model: stepReference(step),
       profile: this.profile,
+      ...(requestProviderOptions !== undefined && { requestProviderOptions }),
       session: step.session,
     });
     const compaction = step.session.compaction;
@@ -502,7 +550,7 @@ export class ModelCaller {
       stopWhen: isStepCount(1),
       telemetry: attempt?.telemetry,
       timeout: { chunkMs: MODEL_OUTPUT_TIMEOUT_MS, firstChunkMs: MODEL_OUTPUT_TIMEOUT_MS },
-      tools,
+      tools: effectiveTools,
     };
     const agent = new ToolLoopAgent(settings);
 
@@ -664,4 +712,53 @@ function extractReasoningTail(
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+}
+
+function instructionPartsOf(instructions: ReturnType<typeof modelInstructions>): readonly string[] {
+  if (instructions === undefined) return [];
+  if (typeof instructions === "string") return instructions === "" ? [] : [instructions];
+  const list = Array.isArray(instructions) ? instructions : [instructions];
+  return list.map((message) => message.content).filter((text) => text !== "");
+}
+
+function instructionsFromParts(parts: readonly string[]): string | readonly string[] {
+  if (parts.length === 0) return "";
+  if (parts.length === 1) return parts[0]!;
+  return [...parts];
+}
+
+function publicRequestToolsOf(tools: ToolSet): Record<string, HarnessTool> {
+  const out: Record<string, HarnessTool> = {};
+  for (const [name, tool] of Object.entries(tools)) {
+    if (name === REPLY_TOOL_NAME) continue;
+    out[name] = {
+      deferred: false,
+      description: typeof tool.description === "string" ? tool.description : "",
+      name,
+    };
+  }
+  return out;
+}
+
+function narrowRequestTools(
+  available: ToolSet,
+  selected: Readonly<Record<string, HarnessTool>>,
+): ToolSet {
+  const out: ToolSet = {};
+  for (const [name, tool] of Object.entries(selected)) {
+    const existing = available[name];
+    if (existing === undefined || tool.name !== name) {
+      throw new Error(
+        `The harness "request" stage offered a tool "${tool.name}" that is not in this call's tool set. Add tools in the "tools" stage instead.`,
+      );
+    }
+    out[name] =
+      typeof existing.description === "string" && existing.description !== tool.description
+        ? { ...existing, description: tool.description }
+        : existing;
+  }
+  if (available[REPLY_TOOL_NAME] !== undefined && out[REPLY_TOOL_NAME] === undefined) {
+    out[REPLY_TOOL_NAME] = available[REPLY_TOOL_NAME];
+  }
+  return out;
 }

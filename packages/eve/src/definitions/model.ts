@@ -100,7 +100,7 @@ function modelDefinition(
   };
 }
 
-async function keptModel(
+export async function keptModel(
   result: unknown,
   modelMetadata: () => Promise<ModelMetadata>,
 ): Promise<Kept> {

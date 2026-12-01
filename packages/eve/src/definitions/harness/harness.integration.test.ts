@@ -73,7 +73,7 @@ function captureModel(
 }
 
 describe("defineHarness stages end-to-end", () => {
-  it("shapes instructions, tools (filter + add + defer), context, and on handlers", async () => {
+  it("shapes instructions, tools (filter + add + defer), context, request, and on handlers", async () => {
     const calls: LanguageModelV4CallOptions[] = [];
     const seenEvents: string[] = [];
     let contextRuns = 0;
@@ -107,6 +107,20 @@ describe("defineHarness stages end-to-end", () => {
       context: async (_ctx, below) => {
         contextRuns += 1;
         return [...(await below()), { content: "Anchored turn note.", role: "user" }];
+      },
+      request: async (_ctx, below) => {
+        const req = await below();
+        const { ephemeral_drop: _dropped, ...tools } = req.tools;
+        return {
+          ...req,
+          instructions: [...req.instructions, "Ephemeral request note."],
+          messages: [...req.messages, { content: "Ephemeral tail.", role: "user" }],
+          providerOptions: {
+            ...req.providerOptions,
+            custom: { trace: "yes" },
+          },
+          tools,
+        };
       },
       on: {
         "turn.settled": (event) => {
@@ -145,6 +159,16 @@ describe("defineHarness stages end-to-end", () => {
             }),
           }),
         },
+        {
+          logicalPath: "tools/ephemeral_drop.ts",
+          loadNamespace: async () => ({
+            default: defineTool({
+              description: "Dropped only in request.",
+              execute: async () => "dropped",
+              inputSchema: {},
+            }),
+          }),
+        },
       ],
     });
 
@@ -162,10 +186,60 @@ describe("defineHarness stages end-to-end", () => {
     expect(toolNames).toContain("ping");
     expect(toolNames).not.toContain("blocked_tool");
     expect(toolNames).not.toContain("deferred_tool");
+    expect(toolNames).not.toContain("ephemeral_drop");
     expect(toolNames).toContain("eve__search");
+
+    const lastTool = first.tools?.at(-1);
+    expect(lastTool?.type).toBe("function");
+    expect(lastTool?.type === "function" ? lastTool.providerOptions?.anthropic : undefined).toEqual(
+      { cacheControl: { type: "ephemeral" } },
+    );
+
+    expect(first.providerOptions?.custom).toEqual({ trace: "yes" });
 
     const serialized = JSON.stringify(first.prompt);
     expect(serialized).toContain("Harness rule: stay brief.");
+    expect(serialized).toContain("Ephemeral request note.");
     expect(serialized).toContain("Anchored turn note.");
+    expect(serialized).toContain("Ephemeral tail.");
+
+    const secondSerialized = JSON.stringify(calls[1]!.prompt);
+    expect(secondSerialized.match(/Ephemeral tail\./g)).toHaveLength(1);
+  });
+
+  it("overrides the model and provider options via the model stage", async () => {
+    const primaryCalls: LanguageModelV4CallOptions[] = [];
+    const overrideCalls: LanguageModelV4CallOptions[] = [];
+    const primary = captureModel(primaryCalls, () => textStreamResult("from primary"));
+    const override = captureModel(overrideCalls, () => textStreamResult("from override"));
+
+    const runtime = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          experimental: {
+            harness: defineHarness({
+              model: () => ({
+                model: override,
+                modelContextWindowTokens: 100_000,
+                modelOptions: { providerOptions: { custom: { routed: "override" } } },
+                reasoning: "high",
+              }),
+            }),
+          },
+          model: primary,
+        }),
+        name: "harness-model",
+      },
+    });
+
+    await runtime.run(async () => {
+      const reply = await runSingleTurn("route me", "http:harness-model");
+      expect(reply).toBe("from override");
+    });
+
+    expect(primaryCalls).toHaveLength(0);
+    expect(overrideCalls).toHaveLength(1);
+    expect(overrideCalls[0]?.providerOptions?.custom).toEqual({ routed: "override" });
   });
 });

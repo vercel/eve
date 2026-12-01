@@ -40,7 +40,7 @@ export async function sessionHarness(ctx: Pick<ContextReader, "get">): Promise<H
   return { layers, naked: layers.some((layer) => layer.definition.extends === false) };
 }
 
-export type StageName = "tools" | "instructions" | "context";
+export type StageName = "model" | "tools" | "instructions" | "context" | "request";
 
 export function hasStage(stack: HarnessStack, stage: StageName): boolean {
   return stack.layers.some((layer) => typeof layer.definition[stage] === "function");
