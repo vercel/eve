@@ -5,6 +5,7 @@ import type {
   SessionCommandResult,
 } from "#channel/types.js";
 import { mcpClientPool } from "#runtime/connections/mcp-client-pool.js";
+import { mcpToolCatalogCache } from "#runtime/connections/mcp-tool-catalog-cache.js";
 import { agentSessionsOver } from "#execution/agent-sessions/sessions-over.js";
 import { dispatchCoordinationOn } from "#execution/coordination-dispatch-step.js";
 import {
@@ -259,6 +260,7 @@ export function createInProcessHost(
       inboxes.closeAll();
       await Promise.all(running.values());
       await mcpClientPool.closeIdle();
+      mcpToolCatalogCache.clear();
       timers.dispose();
       for (const release of releases.splice(0)) release();
     },

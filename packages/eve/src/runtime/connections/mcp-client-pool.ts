@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
+import type { McpToolCatalogCache } from "#runtime/connections/mcp-tool-catalog-cache.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 
 export class McpClientPool {
@@ -20,12 +21,16 @@ export class McpClientPool {
     return this.#entries.size;
   }
 
-  acquire(scope: string, connection: ResolvedConnectionDefinition): McpConnectionClient {
+  acquire(
+    scope: string,
+    connection: ResolvedConnectionDefinition,
+    options?: { readonly catalogCache?: McpToolCatalogCache },
+  ): McpConnectionClient {
     const key = `${this.#connectionId(connection)}:${scope}`;
     let entry = this.#entries.get(key);
     if (entry === undefined) {
       entry = {
-        client: new McpConnectionClient(connection),
+        client: new McpConnectionClient(connection, { catalogCache: options?.catalogCache }),
         key,
         state: { status: "leased", leases: 1 },
       };

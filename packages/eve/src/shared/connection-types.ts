@@ -425,6 +425,7 @@ export interface ConnectionToolExecuteOptions {
 
 export interface ConnectionClient {
   readonly eventActions?: ConnectionEventActionHandler;
+  readonly toolMetadataFromCache?: boolean;
   close(): Promise<void>;
   connect(): Promise<unknown>;
   executeTool(
@@ -433,6 +434,8 @@ export interface ConnectionClient {
     options: ConnectionToolExecuteOptions,
   ): Promise<unknown>;
   getToolMetadata(): Promise<readonly ConnectionToolMetadata[]>;
+  invalidateToolMetadata?(): Promise<void>;
+  refreshToolMetadata?(): Promise<readonly ConnectionToolMetadata[]>;
 }
 
 export interface ConnectionEventActionHandler {

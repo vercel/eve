@@ -37,7 +37,11 @@ export async function completeConnectionSignIn(
   const auth = createAuthorizationExecution();
   if (scoped !== undefined) {
     await auth.complete(scoped, {
-      afterComplete: () => registry.getClient(connection.connectionName).close(),
+      afterComplete: async () => {
+        const client = registry.getClient(connection.connectionName);
+        await client.invalidateToolMetadata?.();
+        await client.close();
+      },
     });
   }
   return { auth, client: registry.getClient(connection.connectionName), scoped };
@@ -51,10 +55,11 @@ export type ConnectionListing =
 export async function listConnectionTools(
   connection: ResolvedConnectionDefinition,
   session: ConnectionSession,
+  options?: { readonly refresh?: boolean },
 ): Promise<ConnectionListing> {
   const name = connection.connectionName;
   try {
-    return { tools: await listToolMetadata(connection, session.client) };
+    return { tools: await listToolMetadata(connection, session.client, options) };
   } catch (error) {
     if (!isConnectionAuthorizationRequiredError(error)) {
       log.warn("failed to load connection tools", { connection: name, error });
@@ -112,9 +117,12 @@ export async function withListingDeadline<T>(
 export async function listToolMetadata(
   connection: Pick<ResolvedConnectionDefinition, "connectionName" | "tools">,
   client: ConnectionClient,
+  options?: { readonly refresh?: boolean },
 ): Promise<readonly ConnectionToolMetadata[]> {
   const tools = await withListingDeadline(connection.connectionName, "tools", () =>
-    client.getToolMetadata(),
+    options?.refresh === true && client.refreshToolMetadata !== undefined
+      ? client.refreshToolMetadata()
+      : client.getToolMetadata(),
   );
   return tools.filter((tool) =>
     passesToolFilter(

@@ -188,7 +188,7 @@ async function connect(
   connection: ResolvedConnectionDefinition,
 ): Promise<string | AuthorizationSignal> {
   const session = await completeConnectionSignIn(registry, connection);
-  const listing = await listConnectionTools(connection, session);
+  const listing = await listConnectionTools(connection, session, { refresh: true });
   if ("failure" in listing) throw new Error(listing.failure);
   if ("authorization" in listing) {
     return await session.auth.handleError(listing.error, listing.authorization);
@@ -225,7 +225,7 @@ async function runConnectionTool(
 ): Promise<unknown> {
   const session = await completeConnectionSignIn(registry, connection);
   const { auth, client, scoped } = session;
-  const listing = await listConnectionTools(connection, session);
+  let listing = await listConnectionTools(connection, session);
   if ("failure" in listing) {
     if (isConnectionAuthorizationFailedError(listing.error)) throw listing.error;
     throw new Error(listing.failure);
@@ -234,7 +234,18 @@ async function runConnectionTool(
     return await auth.handleError(listing.error, listing.authorization);
   }
   const modelInput = withoutProvidedArguments(connection, rawInput);
-  const checked = await checkCall(connection, listing.tools, toolName, modelInput);
+  let checked = await checkCall(connection, listing.tools, toolName, modelInput);
+  if ("issues" in checked && client.toolMetadataFromCache === true) {
+    listing = await listConnectionTools(connection, session, { refresh: true });
+    if ("failure" in listing) {
+      if (isConnectionAuthorizationFailedError(listing.error)) throw listing.error;
+      throw new Error(listing.failure);
+    }
+    if ("authorization" in listing) {
+      return await auth.handleError(listing.error, listing.authorization);
+    }
+    checked = await checkCall(connection, listing.tools, toolName, modelInput);
+  }
   if ("issues" in checked) throw new Error(issuesMessage(checked.issues));
   const { input, tool } = checked;
 
@@ -298,7 +309,16 @@ async function checkInput(
     return { issues: [{ message: listingFailureMessage(connection.connectionName, error) }] };
   }
   const modelInput = withoutProvidedArguments(connection, input);
-  const checked = await checkCall(connection, tools, toolName, modelInput);
+  let checked = await checkCall(connection, tools, toolName, modelInput);
+  if ("issues" in checked && client.toolMetadataFromCache === true) {
+    try {
+      tools = await listToolMetadata(connection, client, { refresh: true });
+    } catch (error) {
+      if (isConnectionAuthorizationRequiredError(error)) return { value: input };
+      return { issues: [{ message: listingFailureMessage(connection.connectionName, error) }] };
+    }
+    checked = await checkCall(connection, tools, toolName, modelInput);
+  }
   return "issues" in checked ? { issues: checked.issues } : { value: modelInput };
 }
 
