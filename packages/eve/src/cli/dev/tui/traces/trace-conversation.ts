@@ -12,7 +12,7 @@ import { localTraceSpanCostUsd } from "#tracing/local/trace-report.js";
 
 import { formatCompactTokenCount } from "../stream-format.js";
 import type { Theme } from "../theme.js";
-import { formatPayloadContent, wrapPlainText } from "./trace-content.js";
+import { formatPayloadContent, isRecord, wrapPlainText } from "./trace-content.js";
 import type { TraceViewerSurfaces } from "./trace-surfaces.js";
 import { SURFACE_CLOSE } from "./trace-surfaces.js";
 
@@ -555,8 +555,4 @@ function numberAttribute(span: LocalTraceSpan, key: string): number | undefined 
 
 function spanDurationMs(span: LocalTraceSpan): number {
   return Math.max(0, Number(span.endTimeNs - span.startTimeNs) / 1_000_000);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -209,11 +209,10 @@ export class TraceViewerSession {
       }
       if (this.#disposed) return;
       if (prefer !== undefined) this.#preferTraceId = prefer;
-      const state0 = applyTraceList(this.#state, entries, { preferTraceId: prefer });
-      const traceId = entries[state0.traceIndex]?.traceId;
+      let state = applyTraceList(this.#state, entries, { preferTraceId: prefer });
+      const traceId = entries[state.traceIndex]?.traceId;
       const trace = traceId === undefined ? undefined : await this.#store.read(traceId);
       if (this.#disposed) return;
-      let state = applyTraceList(this.#state, entries, { preferTraceId: this.#preferTraceId });
       if (
         this.#preferTraceId !== undefined &&
         entries[state.traceIndex]?.traceId === this.#preferTraceId
