@@ -77,7 +77,7 @@ function buildResultLine(result: EveEvalResult): Record<string, unknown> {
 
 function buildEvalArtifact(result: EveEvalResult): Record<string, unknown> {
   return {
-    ...resultEnvelope(result),
+    ...evalArtifactEnvelope(result),
     result: {
       outcome: result.result.outcome,
       error: result.result.error,
@@ -93,6 +93,18 @@ function buildEvalArtifact(result: EveEvalResult): Record<string, unknown> {
       traceContexts: result.result.traceContexts,
     },
     assertions: result.assertions,
+  };
+}
+
+function evalArtifactEnvelope(result: EveEvalResult): Record<string, unknown> {
+  return {
+    id: result.id,
+    attempt: result.attempt,
+    verdict: result.verdict,
+    error: result.error,
+    skipReason: result.skipReason,
+    startedAt: result.startedAt,
+    completedAt: result.completedAt,
   };
 }
 

@@ -672,6 +672,7 @@ class EvalTurn implements EveEvalLiveTurn, EveEvalTurn {
         earlier: this.#earlierReceivedAt,
         events: this.#receivedAt,
       });
+      this.#publishSettled(this.#settled);
       return this;
     } catch (error) {
       const normalized = error instanceof Error ? error : new Error(String(error));
@@ -686,6 +687,23 @@ class EvalTurn implements EveEvalLiveTurn, EveEvalTurn {
       if (value === undefined) continue;
       this.#waiters.delete(waiter);
       waiter.resolve(value);
+    }
+  }
+
+  #publishSettled(settled: SettledTurn): void {
+    const fields: Record<string, unknown> = {
+      data: settled.data,
+      reply: settled.reply,
+      outcome: settled.outcome,
+      error: settled.error,
+      sessionEnded: settled.sessionEnded,
+      status: settled.status,
+      interactions: settled.interactions,
+      toolCalls: settled.toolCalls,
+      view: foldEvents(this.#initialView, [...this.#earlier, ...this.#events]),
+    };
+    for (const [key, value] of Object.entries(fields)) {
+      Object.defineProperty(this, key, { enumerable: true, value });
     }
   }
 

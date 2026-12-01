@@ -39,6 +39,21 @@ describe("eval artifacts", () => {
     });
   });
 
+  it("keeps the per-eval detail envelope to its own keys", async () => {
+    await writeArtifacts("/tmp/eve-evals", judgedSummary());
+
+    const detail = writtenJson("/tmp/eve-evals/evals/quality/source.json");
+    expect(detail).not.toHaveProperty("status");
+    expect(detail).not.toHaveProperty("outcome");
+    expect(detail).not.toHaveProperty("traceContexts");
+    expect(detail).toMatchObject({ id: "quality/source", result: { status: "completed" } });
+
+    expect(writtenJson("/tmp/eve-evals/summary.json")).toMatchObject({
+      evals: [{ status: "completed" }],
+    });
+    expect(writtenJson("/tmp/eve-evals/results.jsonl")).toMatchObject({ status: "completed" });
+  });
+
   it("persists skipped counts and reasons in every JSON artifact", async () => {
     await writeArtifacts("/tmp/eve-evals", skippedSummary());
 

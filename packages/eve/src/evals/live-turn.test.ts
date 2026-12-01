@@ -215,6 +215,31 @@ describe("EveEvalLiveTurn", () => {
     turn.event("call.settled", { count: 2, scope: { turnId } });
   });
 
+  it("publishes settled fields as own enumerable turn properties", async () => {
+    const live = watch(lookupTurn());
+    const turn = await live.result();
+
+    expect(Object.keys(turn)).toEqual(
+      expect.arrayContaining([
+        "data",
+        "reply",
+        "status",
+        "error",
+        "outcome",
+        "sessionEnded",
+        "interactions",
+        "toolCalls",
+        "view",
+      ]),
+    );
+    expect(Object.getOwnPropertyDescriptor(turn, "view")?.enumerable).toBe(true);
+
+    const serialized = JSON.parse(JSON.stringify(turn)) as Record<string, unknown>;
+    expect(serialized).toMatchObject({ reply: "Done.", status: "completed" });
+    expect(serialized).toHaveProperty("sessionEnded");
+    expect(serialized).toHaveProperty("view");
+  });
+
   it("rejects a wait the turn ends before", async () => {
     const live = watch(lookupTurn());
 
