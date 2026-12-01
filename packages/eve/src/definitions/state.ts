@@ -156,11 +156,11 @@ export function readLive(
   ctx: Pick<ContextReader, "get">,
   id: string,
   slot: Slot,
+  options: { readonly anyAuth?: boolean } = {},
 ): { readonly live: unknown } | undefined {
   const entry = sessionLive(ctx).get(id);
-  if (entry === undefined || entry.digest !== slot.digest || entry.auth !== authDigest(ctx)) {
-    return undefined;
-  }
+  if (entry === undefined || entry.digest !== slot.digest) return undefined;
+  if (options.anyAuth !== true && entry.auth !== authDigest(ctx)) return undefined;
   return { live: entry.live };
 }
 

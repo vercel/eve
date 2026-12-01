@@ -494,8 +494,8 @@ async function runSessionStepBody(
     const ignoredActiveDelivery =
       delivery !== undefined && resolved === undefined && !startedBetweenTurns;
     let turnAuth = ctx.get(AuthKey);
-    if (answers !== undefined || ignoredActiveDelivery)
-      turnAuth = refreshedTurnAuth(previousAuth, delivery?.auth);
+    if (answers !== undefined) turnAuth = refreshedTurnAuth(previousAuth, delivery?.auth);
+    else if (ignoredActiveDelivery) turnAuth = previousAuth;
     else if (delivery !== undefined && !startedBetweenTurns) {
       turnAuth =
         resolved?.message === undefined

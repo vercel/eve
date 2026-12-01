@@ -350,6 +350,33 @@ describe("evaluateValues", () => {
     expect(executed).toEqual(["ref-2"]);
   });
 
+  it("keeps the tools a step offered for its approved calls when the caller's attributes changed", async () => {
+    const executed: string[] = [];
+    const ctx = session((ctx) =>
+      ctx.session.auth.current?.attributes.flag === "retire"
+        ? null
+        : defineTool({
+            description: "Retire.",
+            execute: async () => executed.push("ran"),
+            inputSchema: {},
+          }),
+    );
+    const caller = (flag: string) => ({
+      attributes: { flag },
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+    });
+    ctx.set(AuthKey, caller("none"));
+    await beforeCall(ctx);
+
+    ctx.set(AuthKey, caller("retire"));
+    const [asked] = await dynamicTools(ctx, { asked: true });
+    await contextStorage.run(ctx, () => asked!.execute!({}, {} as never));
+    expect(executed).toEqual(["ran"]);
+    expect(await dynamicTools(ctx)).toEqual([]);
+  });
+
   it("discards memos on a move to another deployment, and keeps them otherwise", async () => {
     process.env.EVE_LOG_LEVEL = "debug";
     const logs = captureLogRecords();

@@ -39,9 +39,24 @@ function stepInfo(step: StepSource): StepInfo {
   };
 }
 
-export async function stepDraft(step: StepSource, call?: CallInput): Promise<Draft> {
+export interface Reading {
+  readonly asked?: boolean;
+}
+
+export async function stepDraft(
+  step: StepSource,
+  call?: CallInput,
+  reading: Reading = {},
+): Promise<Draft> {
   const definitions = await sessionDefinitions(step.ctx);
-  return draftOf(contributionsOf(definitions, step.ctx, { call, step: stepInfo(step) }));
+  return draftOf(
+    contributionsOf(
+      definitions,
+      step.ctx,
+      { call, step: stepInfo(step) },
+      reading.asked === true ? "asked" : "read",
+    ),
+  );
 }
 
 export interface ValueRun {
@@ -109,8 +124,8 @@ export async function evaluateValues(ctx: ContextContainer, run: ValueRun): Prom
   );
 }
 
-export async function stepCatalog(step: StepSource): Promise<StepCatalog> {
-  const draft = await stepDraft(step);
+export async function stepCatalog(step: StepSource, reading: Reading = {}): Promise<StepCatalog> {
+  const draft = await stepDraft(step, undefined, reading);
   return buildStepCatalog({
     ctx: step.ctx,
     endsTurn: step.endsTurn ?? false,

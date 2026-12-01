@@ -181,6 +181,21 @@ describe("the auth attributes a model and its tools read", () => {
     );
   });
 
+  it("stay the caller's when the same principal's answer matches no open request", async () => {
+    await withGatewaySession(
+      "auth-refresh-ignored-answer",
+      async (session) => {
+        const asked = await session.nextUntil("approval", isApprovalOpened);
+        const interaction = filterEventsByType(asked, "interaction.opened").at(-1)!;
+        await session.answer(callerWith("ref-ignored"), "no-such-interaction");
+        await session.answer(callerWith("ref-2"), interaction.data.interactionId);
+        await session.nextUntil("settled turn", isTurnSettled);
+        expect(session.refsSeen).toEqual(["ref-1", "ref-2"]);
+      },
+      "first gated",
+    );
+  });
+
   it("stay the caller's when another principal answers the approval", async () => {
     await withGatewaySession(
       "auth-refresh-other-principal",

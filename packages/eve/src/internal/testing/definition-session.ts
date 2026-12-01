@@ -206,14 +206,21 @@ export async function callSkills(
   });
 }
 
-export async function dynamicTools(ctx: ContextContainer): Promise<HarnessToolDefinition[]> {
+export async function dynamicTools(
+  ctx: ContextContainer,
+  options: { readonly asked?: boolean } = {},
+): Promise<HarnessToolDefinition[]> {
   const tools = await contextStorage.run(ctx, async () => {
-    const draft = await stepDraft({
-      config: { tools: new Map() },
-      ctx,
-      finalReplyOnly: false,
-      session: { rootSessionId: "" },
-    });
+    const draft = await stepDraft(
+      {
+        config: { tools: new Map() },
+        ctx,
+        finalReplyOnly: false,
+        session: { rootSessionId: "" },
+      },
+      undefined,
+      options,
+    );
     return await draft.tools();
   });
   return [...tools.entries.values()]

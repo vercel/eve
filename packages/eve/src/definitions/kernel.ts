@@ -57,7 +57,7 @@ export function contributionsOf(
   definitions: readonly Definition[],
   container: ContextReader,
   where: Where,
-  mode: "evaluate" | "read" = "read",
+  mode: "evaluate" | "read" | "asked" = "read",
 ): Contribution[] {
   const kept = new Map<string, Promise<Kept | undefined>>();
   const signal = where.signal ?? neverAborted;
@@ -70,9 +70,10 @@ export function contributionsOf(
         let value = kept.get(definition.id);
         if (value === undefined) {
           value = keepOne(container, definition, evaluate, {
+            asked: mode === "asked",
             choosesModel: options?.choosesModel === true,
             history: where.history,
-            mode: mode === "read" ? "restore" : "evaluate",
+            mode: mode === "evaluate" ? "evaluate" : "restore",
             signal,
           });
           kept.set(definition.id, value);
@@ -96,7 +97,7 @@ async function keepOne(
     const slot = readSlot(ctx, definition.id);
     if (slot === undefined) return undefined;
     if (slot.live !== true) return { value: slot.value };
-    const live = readLive(ctx, definition.id, slot);
+    const live = readLive(ctx, definition.id, slot, { anyAuth: run.asked });
     if (live !== undefined) return { live: live.live, value: slot.value };
   }
   const started = Date.now();
@@ -283,6 +284,7 @@ export async function installDefinitions(ctx: ContextContainer): Promise<void> {
 }
 
 interface Run {
+  readonly asked: boolean;
   readonly signal: AbortSignal;
   readonly history?: readonly ModelMessage[];
   readonly mode: "evaluate" | "restore";
