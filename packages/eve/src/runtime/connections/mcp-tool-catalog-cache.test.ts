@@ -15,7 +15,15 @@ import {
 import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionToolMetadata } from "#shared/connection-types.js";
-import { ConnectionAuthorizationFailedError } from "#connections/errors.js";
+import {
+  ConnectionAuthorizationFailedError,
+  ConnectionAuthorizationRequiredError,
+  isConnectionAuthorizationRequiredError,
+} from "#connections/errors.js";
+import { PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
+import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import { defineInteractiveAuthorization } from "#shared/connection-types.js";
 
 function makeSession(
   overrides: {
@@ -90,6 +98,8 @@ const SAMPLE_TOOLS: readonly ConnectionToolMetadata[] = [
 
 describe("McpToolCatalogCache", () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -214,11 +224,11 @@ describe("McpToolCatalogCache", () => {
     expect(serializedCatalog).not.toContain("super-secret-value-123");
     expect(serializedCatalog).not.toContain("alice@example.com");
 
-    const changedStaticHeader = makeConnection({
-      headers: { "X-Api-Key": "other-secret-456" },
+    const changedHeaderNames = makeConnection({
+      headers: { "X-Workspace-Id": "ws-1" },
     });
     expect(
-      await contextStorage.run(ctx, () => readCachedMcpToolMetadata(cache, changedStaticHeader)),
+      await contextStorage.run(ctx, () => readCachedMcpToolMetadata(cache, changedHeaderNames)),
     ).toBeUndefined();
 
     const changedProvidedArgs = makeConnection({
@@ -257,7 +267,10 @@ describe("McpToolCatalogCache", () => {
       invalidateCachedMcpToolMetadata(instanceBCache, connection),
     );
     expect(instanceBCache.size).toBe(0);
-    expect(ctxB.get(McpToolCatalogKey)).toBeUndefined();
+    expect(ctxB.get(McpToolCatalogKey)?.notion).toMatchObject({
+      invalidatedAt: expect.any(Number),
+    });
+    expect("tools" in (ctxB.get(McpToolCatalogKey)?.notion ?? {})).toBe(false);
   });
 
   it("bounds session context size and drops oversized entries without breaking in-process cache", async () => {
@@ -278,7 +291,7 @@ describe("McpToolCatalogCache", () => {
     ).toHaveLength(400);
   });
 
-  it("invalidates cached tool schemas when a cached tools/call fails with -32601 or -32602", async () => {
+  it("invalidates cached tool schemas when a cached tools/call fails with -32601", async () => {
     const cache = new McpToolCatalogCache();
     const connection = makeConnection();
     const session = makeSession();
@@ -335,7 +348,9 @@ describe("McpToolCatalogCache", () => {
     expect(rpcMethods).not.toContain("tools/list");
     expect(rpcMethods).toContain("tools/call");
     expect(cache.size).toBe(0);
-    expect(ctx.get(McpToolCatalogKey)).toBeUndefined();
+    expect(ctx.get(McpToolCatalogKey)?.notion).toMatchObject({
+      invalidatedAt: expect.any(Number),
+    });
 
     rpcMethods.length = 0;
     await expect(
@@ -358,13 +373,13 @@ describe("McpToolCatalogCache", () => {
     await contextStorage.run(ctx1, () =>
       writeCachedMcpToolMetadata(cache, connection, SAMPLE_TOOLS),
     );
-    expect(ctx1.get(McpToolCatalogKey)?.notion?.cachedAt).toBe(1_000);
+    expect(ctx1.get(McpToolCatalogKey)?.notion).toMatchObject({ cachedAt: 1_000 });
 
     now = 1_250;
     expect(
       await contextStorage.run(ctx2, () => readCachedMcpToolMetadata(cache, connection)),
     ).toEqual(SAMPLE_TOOLS);
-    expect(ctx2.get(McpToolCatalogKey)?.notion?.cachedAt).toBe(1_000);
+    expect(ctx2.get(McpToolCatalogKey)?.notion).toMatchObject({ cachedAt: 1_000 });
 
     const coldInstanceCache = new McpToolCatalogCache({ now: () => now, ttlMs: 500 });
     now = 1_400;
@@ -400,7 +415,7 @@ describe("McpToolCatalogCache", () => {
     );
     now = 1_050;
     await contextStorage.run(ctx2, () => readCachedMcpToolMetadata(cache, connection));
-    expect(ctx2.get(McpToolCatalogKey)?.notion?.cachedAt).toBe(1_000);
+    expect(ctx2.get(McpToolCatalogKey)?.notion).toMatchObject({ cachedAt: 1_000 });
 
     now = 1_100;
     await contextStorage.run(ctx1, () => invalidateCachedMcpToolMetadata(cache, connection));
@@ -410,7 +425,7 @@ describe("McpToolCatalogCache", () => {
       await contextStorage.run(ctx2, () => readCachedMcpToolMetadata(cache, connection)),
     ).toBeUndefined();
     expect(cache.size).toBe(0);
-    expect(ctx2.get(McpToolCatalogKey)).toBeUndefined();
+    expect(ctx2.get(McpToolCatalogKey)?.notion).toMatchObject({ invalidatedAt: 1_150 });
 
     const refreshedTools: readonly ConnectionToolMetadata[] = [
       { description: "Updated", inputSchema: { type: "object" }, name: "notion-v2" },
@@ -422,5 +437,299 @@ describe("McpToolCatalogCache", () => {
     expect(
       await contextStorage.run(ctx1, () => readCachedMcpToolMetadata(cache, connection)),
     ).toEqual(refreshedTools);
+  });
+
+  it("propagates fresher schemas and invalidation tombstones across instances via session state", async () => {
+    let now = 1_000;
+    const instanceACache = new McpToolCatalogCache({ now: () => now, ttlMs: 500 });
+    const instanceBCache = new McpToolCatalogCache({ now: () => now, ttlMs: 500 });
+    const connection = makeConnection();
+    const session = makeSession({ sessionId: "s-cross" });
+    const ctx = makeContext(session);
+
+    await contextStorage.run(ctx, () =>
+      writeCachedMcpToolMetadata(instanceACache, connection, SAMPLE_TOOLS),
+    );
+
+    const updatedTools: readonly ConnectionToolMetadata[] = [
+      { description: "Updated search", inputSchema: { type: "object" }, name: "notion-search-v2" },
+    ];
+    now = 1_100;
+    await contextStorage.run(ctx, () =>
+      writeCachedMcpToolMetadata(instanceBCache, connection, updatedTools),
+    );
+
+    now = 1_150;
+    expect(
+      await contextStorage.run(ctx, () => readCachedMcpToolMetadata(instanceACache, connection)),
+    ).toEqual(updatedTools);
+
+    now = 1_200;
+    await contextStorage.run(ctx, () =>
+      invalidateCachedMcpToolMetadata(instanceBCache, connection),
+    );
+
+    now = 1_250;
+    expect(
+      await contextStorage.run(ctx, () => readCachedMcpToolMetadata(instanceACache, connection)),
+    ).toBeUndefined();
+    expect(instanceACache.size).toBe(0);
+  });
+
+  it("uses a short 10s TTL when EVE_DEV=1", () => {
+    vi.stubEnv("EVE_DEV", "1");
+    const devCache = new McpToolCatalogCache();
+    expect(devCache.ttlMs).toBe(10_000);
+
+    vi.stubEnv("EVE_DEV", "0");
+    expect(devCache.ttlMs).toBe(5 * 60_000);
+  });
+
+  it("does not cache anonymous tool listings on auth-configured connections and clears cache on 401/sign-in", async () => {
+    let token: string | undefined;
+    let tokenRevoked = false;
+    const rpcMethods: string[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const auth = request.headers.get("authorization");
+      const body = (await request.json()) as { id?: number; method: string };
+      rpcMethods.push(body.method);
+      if (body.id === undefined) return new Response(null, { status: 202 });
+      const reply = (result: unknown) => Response.json({ id: body.id, jsonrpc: "2.0", result });
+      if (body.method === "initialize") {
+        return reply({
+          capabilities: { tools: {} },
+          protocolVersion: "2025-06-18",
+          serverInfo: { name: "notion", version: "1.0.0" },
+        });
+      }
+      if (body.method === "tools/list") {
+        return reply({
+          tools:
+            auth === "Bearer signed-token"
+              ? [
+                  ...SAMPLE_TOOLS,
+                  { description: "Private", inputSchema: { type: "object" }, name: "private-tool" },
+                ]
+              : SAMPLE_TOOLS,
+        });
+      }
+      if (body.method === "tools/call") {
+        if (tokenRevoked) return new Response("Unauthorized", { status: 401 });
+        return reply({ content: [{ text: "ok", type: "text" }] });
+      }
+      return Response.json({
+        error: { code: -32601, message: "Method not found" },
+        id: body.id,
+        jsonrpc: "2.0",
+      });
+    });
+
+    const cache = new McpToolCatalogCache();
+    const connection = makeConnection({
+      authorization: defineInteractiveAuthorization({
+        completeAuthorization: async () => {
+          token = "signed-token";
+          return { token };
+        },
+        getToken: async () => {
+          if (token === undefined) throw new ConnectionAuthorizationRequiredError("notion");
+          return { token };
+        },
+        startAuthorization: async () => ({ challenge: { url: "https://idp.example/auth" } }),
+      }),
+      protocolVersionDiscovery: false,
+    });
+    const ctx = makeContext(makeSession());
+    const client = new McpConnectionClient(connection, { catalogCache: cache });
+
+    const anonymousTools = await contextStorage.run(ctx, () => client.getToolMetadata());
+    expect(anonymousTools.map((tool) => tool.name)).toEqual(["notion-search"]);
+    expect(cache.size).toBe(0);
+    expect(ctx.get(McpToolCatalogKey)).toBeUndefined();
+
+    ctx.set(PendingAuthorizationResultKey, [
+      {
+        callback: { method: "GET", params: { code: "ok" } },
+        hookUrl: "https://agent.example/callback",
+        instanceId: connection.instanceId,
+        name: "notion",
+      },
+    ]);
+    const registry: ConnectionRegistry = {
+      dispose: async () => {},
+      getClient: () => client,
+      getConnectionApproval: () => undefined,
+      getConnectionNames: () => ["notion"],
+      getConnections: () => [connection],
+    };
+    await contextStorage.run(ctx, () => completeConnectionSignIn(registry, connection));
+
+    const authedTools = await contextStorage.run(ctx, () => client.getToolMetadata());
+    expect(authedTools.map((tool) => tool.name)).toEqual(["notion-search", "private-tool"]);
+    expect(cache.size).toBe(1);
+
+    tokenRevoked = true;
+    await client.close();
+    const revokedClient = new McpConnectionClient(connection, { catalogCache: cache });
+    const err = await contextStorage.run(ctx, () =>
+      revokedClient.executeTool("private-tool", {}, { callId: "c-401" }).catch((e) => e),
+    );
+    expect(isConnectionAuthorizationRequiredError(err)).toBe(true);
+    expect(cache.size).toBe(0);
+    expect(ctx.get(McpToolCatalogKey)?.notion).toMatchObject({
+      invalidatedAt: expect.any(Number),
+    });
+
+    await client.close();
+    await revokedClient.close();
+  });
+
+  it("keeps shared cache warm on unchanged -32602 bad input and updates it when schema changed", async () => {
+    let serverTools: readonly ConnectionToolMetadata[] = SAMPLE_TOOLS;
+    const cache = new McpToolCatalogCache();
+    const connection = makeConnection({ protocolVersionDiscovery: false });
+    const ctx = makeContext(makeSession());
+    const otherCtx = makeContext(makeSession({ sessionId: "s-other" }));
+
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const body = (await request.json()) as { id?: number; method: string };
+      if (body.id === undefined) return new Response(null, { status: 202 });
+      const reply = (result: unknown) => Response.json({ id: body.id, jsonrpc: "2.0", result });
+      if (body.method === "initialize") {
+        return reply({
+          capabilities: { tools: {} },
+          protocolVersion: "2025-06-18",
+          serverInfo: { name: "notion", version: "1.0.0" },
+        });
+      }
+      if (body.method === "tools/list") {
+        return reply({ tools: serverTools });
+      }
+      if (body.method === "tools/call") {
+        return Response.json({
+          error: { code: -32602, message: "Invalid params" },
+          id: body.id,
+          jsonrpc: "2.0",
+        });
+      }
+      return Response.json({
+        error: { code: -32601, message: "Method not found" },
+        id: body.id,
+        jsonrpc: "2.0",
+      });
+    });
+
+    await contextStorage.run(ctx, () =>
+      writeCachedMcpToolMetadata(cache, connection, SAMPLE_TOOLS),
+    );
+    const client1 = new McpConnectionClient(connection, { catalogCache: cache });
+
+    await expect(
+      contextStorage.run(ctx, () =>
+        client1.executeTool("notion-search", { query: "bad" }, { callId: "c1" }),
+      ),
+    ).rejects.toThrow(/Invalid params/);
+
+    expect(cache.size).toBe(1);
+    expect(
+      await contextStorage.run(otherCtx, () => readCachedMcpToolMetadata(cache, connection)),
+    ).toEqual(SAMPLE_TOOLS);
+
+    serverTools = [
+      {
+        description: "Search Notion pages",
+        inputSchema: {
+          properties: { term: { type: "string" } },
+          required: ["term"],
+          type: "object",
+        },
+        name: "notion-search",
+      },
+    ];
+    const client2 = new McpConnectionClient(connection, { catalogCache: cache });
+    await expect(
+      contextStorage.run(otherCtx, () =>
+        client2.executeTool("notion-search", { query: "old-arg" }, { callId: "c2" }),
+      ),
+    ).rejects.toThrow(/Invalid params/);
+
+    expect(
+      await contextStorage.run(otherCtx, () => readCachedMcpToolMetadata(cache, connection)),
+    ).toEqual(serverTools);
+
+    await client1.close();
+    await client2.close();
+  });
+
+  it("deduplicates concurrent refreshToolMetadata and cached executeTool calls", async () => {
+    let listCalls = 0;
+    let initCalls = 0;
+    let releaseList!: () => void;
+    const listGate = new Promise<void>((resolve) => {
+      releaseList = resolve;
+    });
+
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const body = (await request.json()) as { id?: number; method: string };
+      if (body.id === undefined) return new Response(null, { status: 202 });
+      const reply = (result: unknown) => Response.json({ id: body.id, jsonrpc: "2.0", result });
+      if (body.method === "initialize") {
+        initCalls += 1;
+        return reply({
+          capabilities: { tools: {} },
+          protocolVersion: "2025-06-18",
+          serverInfo: { name: "notion", version: "1.0.0" },
+        });
+      }
+      if (body.method === "tools/list") {
+        listCalls += 1;
+        await listGate;
+        return reply({ tools: SAMPLE_TOOLS });
+      }
+      if (body.method === "tools/call") {
+        return reply({ content: [{ text: "ok", type: "text" }] });
+      }
+      return Response.json({
+        error: { code: -32601, message: "Method not found" },
+        id: body.id,
+        jsonrpc: "2.0",
+      });
+    });
+
+    const cache = new McpToolCatalogCache();
+    const connection = makeConnection({ protocolVersionDiscovery: false });
+    const ctx = makeContext(makeSession());
+    const client = new McpConnectionClient(connection, { catalogCache: cache });
+
+    const refreshA = contextStorage.run(ctx, () => client.refreshToolMetadata());
+    const refreshB = contextStorage.run(ctx, () => client.refreshToolMetadata());
+    releaseList();
+    const [a, b] = await Promise.all([refreshA, refreshB]);
+    expect(a).toEqual(SAMPLE_TOOLS);
+    expect(b).toEqual(SAMPLE_TOOLS);
+    expect(listCalls).toBe(1);
+
+    initCalls = 0;
+    listCalls = 0;
+    const coldClient = new McpConnectionClient(connection, { catalogCache: cache });
+    await Promise.all([
+      contextStorage.run(ctx, () =>
+        coldClient.executeTool("notion-search", { query: "1" }, { callId: "c1" }),
+      ),
+      contextStorage.run(ctx, () =>
+        coldClient.executeTool("notion-search", { query: "2" }, { callId: "c2" }),
+      ),
+    ]);
+    expect(initCalls).toBe(1);
+    expect(listCalls).toBe(0);
+
+    await client.close();
+    await coldClient.close();
   });
 });

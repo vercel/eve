@@ -82,6 +82,7 @@ export class McpConnectionClient implements ConnectionClient {
   #tools: McpToolCache | undefined;
   #cachedMetadata: readonly ConnectionToolMetadata[] | undefined;
   #metadataFromCache = false;
+  #connectedAnonymous = false;
   readonly #catalogCache: McpToolCatalogCache | undefined;
   #connection: ResolvedConnectionDefinition;
   #failed = false;
@@ -145,9 +146,10 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async #createClient(): Promise<MCPClient> {
-    const { headers } = await resolveConnectionHeaders(this.#connection, {
+    const { anonymous, headers } = await resolveConnectionHeaders(this.#connection, {
       anonymousWhenAuthorizationRequired: true,
     });
+    this.#connectedAnonymous = anonymous;
     const url = this.#connection.url;
     const fetch = createMcpTraceFetch({
       connectionName: this.#connection.connectionName,
@@ -242,10 +244,26 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async refreshToolMetadata(): Promise<readonly ConnectionToolMetadata[]> {
-    await this.invalidateToolMetadata();
-    this.#tools = undefined;
-    this.#toolsPromise = undefined;
-    return (await this.#ensureLiveTools()).metadata;
+    if (this.#toolsPromise !== undefined) {
+      return (await this.#toolsPromise).metadata;
+    }
+    const refresh = (async () => {
+      await this.invalidateToolMetadata();
+      this.#tools = undefined;
+      return await this.#fetchTools();
+    })();
+    this.#toolsPromise = refresh;
+    try {
+      const loaded = await refresh;
+      this.#tools = loaded;
+      this.#cachedMetadata = loaded.metadata;
+      this.#metadataFromCache = false;
+      return loaded.metadata;
+    } finally {
+      if (this.#toolsPromise === refresh) {
+        this.#toolsPromise = undefined;
+      }
+    }
   }
 
   async invalidateToolMetadata(): Promise<void> {
@@ -290,9 +308,14 @@ export class McpConnectionClient implements ConnectionClient {
         });
       });
     } catch (error) {
-      if (this.#tools?.fromCache === true && isStaleToolCallError(error)) {
-        await this.invalidateToolMetadata();
-        this.#tools = undefined;
+      if (this.#tools?.fromCache === true) {
+        const rpcCode = readJsonRpcErrorCode(error);
+        if (rpcCode === -32601) {
+          await this.invalidateToolMetadata();
+          this.#tools = undefined;
+        } else if (rpcCode === -32602) {
+          await this.#reconcileCachedSchemaOnInvalidParams(this.#tools.metadata);
+        }
       }
       return await this.#rethrowClassified(error, options.abortSignal?.aborted === true);
     }
@@ -401,27 +424,48 @@ export class McpConnectionClient implements ConnectionClient {
       return this.#toolsPromise;
     }
 
-    this.#toolsPromise = this.#fetchTools();
+    const pending = this.#fetchTools();
+    this.#toolsPromise = pending;
     try {
-      this.#tools = await this.#toolsPromise;
-      this.#cachedMetadata = this.#tools.metadata;
+      const loaded = await pending;
+      this.#tools = loaded;
+      this.#cachedMetadata = loaded.metadata;
       this.#metadataFromCache = false;
-      return this.#tools;
-    } catch (error) {
-      this.#toolsPromise = undefined;
-      throw error;
+      return loaded;
+    } finally {
+      if (this.#toolsPromise === pending) {
+        this.#toolsPromise = undefined;
+      }
     }
   }
 
   async #fetchTools(): Promise<McpToolCache> {
     try {
-      return await this.#retryExpiredSession(() => this.#fetchToolsInner());
+      return await this.#retryExpiredSession(() => this.#fetchToolsInner({ writeCache: true }));
     } catch (error) {
       return await this.#rethrowClassified(error);
     }
   }
 
-  async #fetchToolsInner(): Promise<McpToolCache> {
+  async #reconcileCachedSchemaOnInvalidParams(
+    previousMetadata: readonly ConnectionToolMetadata[],
+  ): Promise<void> {
+    try {
+      const fresh = await this.#fetchToolsInner({ writeCache: false });
+      this.#tools = fresh;
+      this.#cachedMetadata = fresh.metadata;
+      this.#metadataFromCache = false;
+      if (
+        this.#catalogCache !== undefined &&
+        !this.#connectedAnonymous &&
+        JSON.stringify(fresh.metadata) !== JSON.stringify(previousMetadata)
+      ) {
+        await writeCachedMcpToolMetadata(this.#catalogCache, this.#connection, fresh.metadata);
+      }
+    } catch {}
+  }
+
+  async #fetchToolsInner(options: { readonly writeCache: boolean }): Promise<McpToolCache> {
     const client = await this.connect();
     const listedTools = await this.#listAllTools(client);
 
@@ -444,7 +488,7 @@ export class McpConnectionClient implements ConnectionClient {
           : undefined,
     }));
 
-    if (this.#catalogCache !== undefined) {
+    if (options.writeCache && this.#catalogCache !== undefined && !this.#connectedAnonymous) {
       await writeCachedMcpToolMetadata(this.#catalogCache, this.#connection, metadata);
     }
 
@@ -493,6 +537,7 @@ export class McpConnectionClient implements ConnectionClient {
       this.#tools = undefined;
       this.#cachedMetadata = undefined;
       this.#metadataFromCache = false;
+      this.#connectedAnonymous = false;
       this.#failed = false;
       this.#sessionExpired = false;
     }
@@ -593,12 +638,12 @@ function isTransportFailure(error: unknown): boolean {
   return isObject(error) && error.name === "MCPClientError" && error.code === undefined;
 }
 
-function isStaleToolCallError(error: unknown): boolean {
+function readJsonRpcErrorCode(error: unknown): number | undefined {
   for (const candidate of walkErrorChain(error)) {
     if (!isObject(candidate)) continue;
-    if (candidate.code === -32601 || candidate.code === -32602) return true;
+    if (typeof candidate.code === "number") return candidate.code;
   }
-  return false;
+  return undefined;
 }
 
 function isMcpHttpFallbackRetryableError(error: unknown): boolean {
