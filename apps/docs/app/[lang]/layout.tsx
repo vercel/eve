@@ -3,6 +3,7 @@ import { Footer } from "@vercel/geistdocs/footer";
 import { Navbar } from "@vercel/geistdocs/navbar";
 import type { Metadata } from "next";
 import { GeistdocsProvider } from "@/components/geistdocs/provider";
+import { siteAlternateTypes } from "@/lib/geistdocs/canonical";
 import { config } from "@/lib/geistdocs/config";
 import { mono, sans } from "@/lib/geistdocs/fonts";
 import { staticOgImageObject } from "@/lib/geistdocs/og";
@@ -23,9 +24,7 @@ export const metadata: Metadata = {
     apple: "/apple-touch-icon.png",
   },
   alternates: {
-    types: {
-      "application/rss+xml": "/rss.xml",
-    },
+    types: siteAlternateTypes,
   },
   openGraph: {
     siteName,
