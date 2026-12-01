@@ -137,6 +137,41 @@
         "!$TURBO_ROOT$/**/node_modules/**",
         "!$TURBO_ROOT$/**/.turbo/**"
       ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"]
+    },
+    "test:build:1": {
+      "cache": false,
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "test:build:2": {
+      "cache": false,
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "test:build:3": {
+      "cache": false,
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
       "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
       "tags": ["ci", "ci:cpus:8"]
     },

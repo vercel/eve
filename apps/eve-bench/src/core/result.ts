@@ -85,6 +85,11 @@ export interface PooledRunReference {
   readonly attempts: number;
 }
 
+export interface SubjectEveProvenance {
+  readonly spec: string;
+  readonly sha256?: string;
+}
+
 export interface JobProvenance {
   readonly runner?: {
     readonly repository: string;
@@ -125,6 +130,8 @@ export interface JobProvenance {
   readonly modelVersion?: ModelVersion;
   /** Declared harness settings; the only harness-side baseline compatibility control. */
   readonly harnessSettings?: Readonly<Record<string, string | number | boolean | null>>;
+  /** Resolved subject `eve` package under test for tasks declaring `environment.subject_eve = true`. */
+  readonly subjectEve?: SubjectEveProvenance;
   readonly verifiers: Readonly<Record<string, string>>;
 }
 

@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import {
   messageRunSpecVersion,
@@ -41,9 +40,10 @@ export interface TestWorld {
 }
 
 const CURRENT = Symbol.for("eve.testing.workflow-test-world");
+const store = globalThis as { [CURRENT]?: TestWorld };
 
 export function currentTestWorld(): TestWorld {
-  const world = (globalThis as { [CURRENT]?: TestWorld })[CURRENT];
+  const world = store[CURRENT];
   if (world === undefined) throw new Error("No Workflow test World is open in this file.");
   return world;
 }
@@ -82,10 +82,10 @@ export async function openTestWorld(options: TestWorldOptions): Promise<TestWorl
       await world.close?.();
       fenceClosedWorld(world);
       setWorld(undefined);
-      delete (globalThis as { [CURRENT]?: TestWorld })[CURRENT];
+      delete store[CURRENT];
     },
   };
-  (globalThis as { [CURRENT]?: TestWorld })[CURRENT] = testWorld;
+  store[CURRENT] = testWorld;
   return testWorld;
 }
 
@@ -379,7 +379,7 @@ function lazyHandler(options: TestWorldOptions): Handler {
 }
 
 async function loadFlowRoute({ namespace, outDir }: TestWorldOptions): Promise<Handler> {
-  await import(/* @vite-ignore */ pathToFileURL(join(outDir, "steps.mjs")).href);
+  await import(/* @vite-ignore */ join(outDir, "steps.mjs"));
   const { installWorkflowHost } = await import("#execution/workflow-host/host.js");
   installWorkflowHost();
   const code = await readFile(workflowDriverCodePath(join(outDir, "workflows.mjs")), "utf8");

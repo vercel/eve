@@ -216,4 +216,34 @@ describe("development generation pruner", () => {
       warning.mockRestore();
     }
   });
+
+  it("ignores requests after closing while idle and shares concurrent close waits", async () => {
+    const idlePruner = createDevelopmentGenerationPruner({ appRoot: "/tmp/app-idle-close" });
+    await idlePruner.close();
+    idlePruner.request();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.prune).not.toHaveBeenCalled();
+
+    const pruning = Promise.withResolvers<boolean>();
+    mocks.prune.mockReturnValueOnce(pruning.promise);
+    const runningPruner = createDevelopmentGenerationPruner({
+      appRoot: "/tmp/app-concurrent-close",
+    });
+    runningPruner.request();
+
+    let resolved = 0;
+    const firstClose = runningPruner.close().then(() => {
+      resolved += 1;
+    });
+    const secondClose = runningPruner.close().then(() => {
+      resolved += 1;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(resolved).toBe(0);
+
+    pruning.resolve(false);
+    await Promise.all([firstClose, secondClose]);
+    expect(resolved).toBe(2);
+    expect(mocks.prune).toHaveBeenCalledOnce();
+  });
 });

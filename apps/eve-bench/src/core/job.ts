@@ -1,15 +1,16 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, readFile, readdir, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { mkdir, open, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { dirname, join, relative, sep } from "node:path";
 
 import type { DatasetLock } from "./dataset.ts";
 import { assertDockerAvailable, listRunnerContainers, removeRunnerContainers } from "./docker.ts";
 import type { Harness, HarnessBundle } from "./harness.ts";
-import { summarize, type JobResult, type TrialResult } from "./result.ts";
+import { summarize, type JobProvenance, type JobResult, type TrialResult } from "./result.ts";
 import { scheduleTrials } from "./schedule.ts";
+import { subjectEveProvenance, type ResolvedSubjectEve } from "./subject-eve.ts";
 import type { Task } from "./task.ts";
-import { runTrial } from "./trial.ts";
+import { runTrial, SHARED_GRADERS_DIR } from "./trial.ts";
 
 export interface JobInput {
   readonly name: string;
@@ -19,6 +20,7 @@ export interface JobInput {
   readonly tasks: readonly Task[];
   readonly harness: Harness;
   readonly model: string;
+  readonly subjectEve?: ResolvedSubjectEve;
   readonly attempts: number;
   readonly concurrency: number;
   readonly nativeBuild: boolean;
@@ -64,27 +66,23 @@ async function executeJob(
   bundle: HarnessBundle,
   verifiers: Record<string, string>,
 ): Promise<JobResult> {
-  await writeFile(
-    join(input.dir, "job.json"),
-    `${JSON.stringify(
-      {
-        job: input.name,
-        dataset: {
-          name: input.dataset.name,
-          version: input.dataset.version,
-          commit: datasetRevision(input.dataset),
-        },
-        harness: input.harness.name,
-        model: input.model,
-        attempts: input.attempts,
-        tasks: input.tasks.map((task) => task.name),
-        bundle: bundle.provenance ?? {},
-        startedAt: new Date().toISOString(),
-      },
-      null,
-      2,
-    )}\n`,
-  );
+  const recordedSubjectEve = subjectEveProvenance(input.subjectEve);
+  const jobMeta: Record<string, unknown> = {
+    job: input.name,
+    dataset: {
+      name: input.dataset.name,
+      version: input.dataset.version,
+      commit: datasetRevision(input.dataset),
+    },
+    harness: input.harness.name,
+    model: input.model,
+    attempts: input.attempts,
+    tasks: input.tasks.map((task) => task.name),
+    bundle: bundle.provenance ?? {},
+    startedAt: new Date().toISOString(),
+  };
+  if (recordedSubjectEve) jobMeta.subjectEve = recordedSubjectEve;
+  await writeFile(join(input.dir, "job.json"), `${JSON.stringify(jobMeta, null, 2)}\n`);
 
   const queue = scheduleTrials(input.tasks, input.attempts, input.dataset.name);
   const trials: TrialResult[] = [];
@@ -99,7 +97,9 @@ async function executeJob(
         input.onTrial?.(existing, true);
         continue;
       }
-      const trial = await runTrial({
+      const trialInput: {
+        -readonly [K in keyof Parameters<typeof runTrial>[0]]: Parameters<typeof runTrial>[0][K];
+      } = {
         task: next.task,
         attempt: next.attempt,
         harness: input.harness,
@@ -109,7 +109,9 @@ async function executeJob(
         job: input.name,
         dir,
         signal: input.signal,
-      });
+      };
+      if (input.subjectEve) trialInput.subjectEve = input.subjectEve;
+      const trial = await runTrial(trialInput);
       trials.push(trial);
       input.onTrial?.(trial, false);
     }
@@ -121,6 +123,17 @@ async function executeJob(
   }
 
   trials.sort((a, b) => a.task.localeCompare(b.task) || a.attempt - b.attempt);
+  const provenance: { -readonly [K in keyof JobProvenance]: JobProvenance[K] } = {
+    execution: {
+      attempts: input.attempts,
+      concurrency: input.concurrency,
+      nativeBuild: input.nativeBuild,
+    },
+    harness: bundle.provenance ?? {},
+    harnessSettings: bundle.settings ?? {},
+    verifiers,
+  };
+  if (recordedSubjectEve) provenance.subjectEve = recordedSubjectEve;
   const result: {
     job: string;
     dataset: JobResult["dataset"];
@@ -129,7 +142,7 @@ async function executeJob(
     model: string;
     trials: TrialResult[];
     summary: JobResult["summary"];
-    provenance: NonNullable<JobResult["provenance"]>;
+    provenance: JobProvenance;
   } = {
     job: input.name,
     dataset: {
@@ -141,16 +154,7 @@ async function executeJob(
     model: input.model,
     trials,
     summary: summarize(trials),
-    provenance: {
-      execution: {
-        attempts: input.attempts,
-        concurrency: input.concurrency,
-        nativeBuild: input.nativeBuild,
-      },
-      harness: bundle.provenance ?? {},
-      harnessSettings: bundle.settings ?? {},
-      verifiers,
-    },
+    provenance,
   };
   if (input.harness.contender) result.contender = input.harness.contender;
   await writeFile(join(input.dir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
@@ -196,19 +200,54 @@ function datasetRevision(dataset: DatasetLock): string {
 }
 
 export async function verifierIdentities(
-  tasks: readonly Pick<Task, "name" | "dir">[],
+  tasks: readonly (Pick<Task, "name" | "dir"> & {
+    readonly environment?: Partial<Pick<Task["environment"], "setupScript" | "dockerfileDir">>;
+    readonly verifier?: Partial<Pick<Task["verifier"], "sharedGraders">>;
+  })[],
+  options: { readonly sharedGradersDir?: string } = {},
 ): Promise<Record<string, string>> {
+  const sharedGradersDir = options.sharedGradersDir ?? SHARED_GRADERS_DIR;
+  let sharedGradersHash: string | undefined;
   return Object.fromEntries(
     await Promise.all(
       tasks.map(async (task) => {
         const testsHash = await hashVerifierTree(join(task.dir, "tests"));
+        const hasSharedGraders = task.verifier?.sharedGraders === true;
+        const hasSetupScript = task.environment?.setupScript !== undefined;
+        if (!hasSharedGraders && !hasSetupScript) {
+          const hash = createHash("sha256")
+            .update("eve-bench-verifier-v3\0")
+            .update(testsHash)
+            .digest("hex");
+          return [task.name, `sha256:${hash}`] as const;
+        }
         const hash = createHash("sha256")
-          .update("eve-bench-verifier-v3\0")
-          .update(testsHash)
-          .digest("hex");
-        return [task.name, `sha256:${hash}`] as const;
+          .update("eve-bench-verifier-v4\0")
+          .update(`tests\0${testsHash}\0`);
+        if (hasSharedGraders) {
+          sharedGradersHash ??= await hashVerifierTree(sharedGradersDir);
+          hash.update(`graders\0${sharedGradersHash}\0`);
+        }
+        if (hasSetupScript) {
+          const envDir = task.environment?.dockerfileDir ?? join(task.dir, "environment");
+          const envHash = await hashVerifierTree(envDir);
+          hash.update(`setup\0${envHash}\0`);
+          const sharedDir = join(dirname(task.dir), "_shared");
+          if (await directoryExists(sharedDir)) {
+            const sharedHash = await hashVerifierTree(sharedDir);
+            hash.update(`shared\0${sharedHash}\0`);
+          }
+        }
+        return [task.name, `sha256:${hash.digest("hex")}`] as const;
       }),
     ),
+  );
+}
+
+async function directoryExists(path: string): Promise<boolean> {
+  return stat(path).then(
+    (entry) => entry.isDirectory(),
+    () => false,
   );
 }
 

@@ -16,6 +16,7 @@ import {
 import type {
   DispatchContinuationInput,
   DispatchSessionInput,
+  LineStreamOptions,
   SessionStreamOptions,
   RunHandle,
   RunInput,
@@ -54,6 +55,7 @@ import {
   readSessionRecordHistory,
   readSessionRecords,
   readSessionStreamTailIndex,
+  readSessionStreamTailInfo,
   readSessionStreamVersion,
 } from "#execution/session-event-stream.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
@@ -276,9 +278,10 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
 
     async getLineStream(
       sessionId: string,
-      options?: SessionStreamOptions,
+      options?: LineStreamOptions,
     ): Promise<ReadableStream<unknown>> {
-      if (options?.follow === false) return readSessionRecordHistory(sessionId, options.startIndex);
+      if (options?.follow === false)
+        return readSessionRecordHistory(sessionId, options.startIndex, options.tailIndex);
       const records = readSessionRecords(sessionId, options?.startIndex);
       try {
         await assertFollowableSession(sessionId);
@@ -291,6 +294,10 @@ export function createWorkflowRuntime(config: SessionRuntimeConfig): Runtime {
 
     async getStreamTailIndex(sessionId: string): Promise<number> {
       return await readSessionStreamTailIndex(sessionId);
+    },
+
+    async getStreamTailInfo(sessionId: string) {
+      return await readSessionStreamTailInfo(sessionId);
     },
 
     async getStreamVersion(sessionId: string): Promise<string | undefined> {

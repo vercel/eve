@@ -16,6 +16,7 @@ function makeResult(
     rewards = [1, 0],
     vcpus = 4,
     settings = { version: "2.4.2", reasoning: "low" },
+    subjectEve,
   }: {
     job?: string;
     runId?: string;
@@ -23,6 +24,7 @@ function makeResult(
     rewards?: readonly number[];
     vcpus?: number;
     settings?: Record<string, string>;
+    subjectEve?: { readonly spec: string; readonly sha256?: string };
   } = {},
 ): JobResult {
   const trials = rewards.map((reward, index) => ({
@@ -37,6 +39,32 @@ function makeResult(
     startedAt: "2026-01-01T00:00:00.000Z",
     finishedAt: "2026-01-01T00:00:10.000Z",
   }));
+  const provenance: {
+    -readonly [K in keyof NonNullable<JobResult["provenance"]>]: NonNullable<
+      JobResult["provenance"]
+    >[K];
+  } = {
+    source: { repository: "vercel/eve", revision, path: "apps/bench-agent" },
+    run: {
+      repository: "vercel/eve",
+      id: runId,
+      attempt: 1,
+      url: `https://github.com/vercel/eve/actions/runs/${runId}`,
+    },
+    execution: {
+      attempts: trials.length,
+      concurrency: 16,
+      nativeBuild: false,
+      topology: "sandbox-per-trial",
+      snapshot: true,
+      vcpus,
+    },
+    modelVersion: { id: "anthropic/claude-sonnet-5.5", released: "2026-09-28" },
+    harness: settings,
+    harnessSettings: settings,
+    verifiers: { t1: "sha256:v1" },
+  };
+  if (subjectEve) provenance.subjectEve = subjectEve;
   return {
     job,
     dataset: { name: "swe-lean", version: "v3", commit: "c".repeat(40) },
@@ -50,27 +78,7 @@ function makeResult(
       gaps: 0,
       meanReward: rewards.reduce((a, b) => a + b, 0) / rewards.length,
     },
-    provenance: {
-      source: { repository: "vercel/eve", revision, path: "apps/bench-agent" },
-      run: {
-        repository: "vercel/eve",
-        id: runId,
-        attempt: 1,
-        url: `https://github.com/vercel/eve/actions/runs/${runId}`,
-      },
-      execution: {
-        attempts: trials.length,
-        concurrency: 16,
-        nativeBuild: false,
-        topology: "sandbox-per-trial",
-        snapshot: true,
-        vcpus,
-      },
-      modelVersion: { id: "anthropic/claude-sonnet-5.5", released: "2026-09-28" },
-      harness: settings,
-      harnessSettings: settings,
-      verifiers: { t1: "sha256:v1" },
-    },
+    provenance,
   };
 }
 
@@ -142,4 +150,39 @@ test("canPoolResults rejects runs with different execution attempt counts", () =
   const threeAttempts = makeResult("opencode", { job: "run-3", rewards: [1, 0, 1] });
   const fiveAttempts = makeResult("opencode", { job: "run-5", rewards: [1, 0, 1, 0, 1] });
   assert.equal(canPoolResults(threeAttempts, fiveAttempts), false);
+});
+
+test("canPoolResults requires matching subjectEve spec and sha256 even for peer harnesses", () => {
+  const urlA = makeResult("claude-code", {
+    job: "auth-1",
+    runId: "1",
+    subjectEve: { spec: "https://pkg.eve.dev/aaa/eve.tgz" },
+  });
+  const urlASame = makeResult("claude-code", {
+    job: "auth-2",
+    runId: "2",
+    revision: revB,
+    subjectEve: { spec: "https://pkg.eve.dev/aaa/eve.tgz" },
+  });
+  const urlB = makeResult("claude-code", {
+    job: "auth-3",
+    runId: "3",
+    subjectEve: { spec: "https://pkg.eve.dev/bbb/eve.tgz" },
+  });
+  const tgzA = makeResult("claude-code", {
+    job: "auth-4",
+    runId: "4",
+    subjectEve: { spec: "file:/tmp/eve-subject/eve.tgz", sha256: "111" },
+  });
+  const tgzB = makeResult("claude-code", {
+    job: "auth-5",
+    runId: "5",
+    subjectEve: { spec: "file:/tmp/eve-subject/eve.tgz", sha256: "222" },
+  });
+  const none = makeResult("claude-code", { job: "auth-6", runId: "6" });
+
+  assert.equal(canPoolResults(urlA, urlASame), true);
+  assert.equal(canPoolResults(urlA, urlB), false);
+  assert.equal(canPoolResults(tgzA, tgzB), false);
+  assert.equal(canPoolResults(urlA, none), false);
 });

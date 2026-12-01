@@ -111,10 +111,12 @@ describe("resolveCallProviderOptions", () => {
     profile: ModelProfile,
     providerOptions?: Record<string, unknown>,
     sessionId = "session-1",
+    options?: { readonly auth?: SessionAuthContext | null; readonly promptCache?: "none" },
   ) =>
     resolveCallProviderOptions({
-      auth: null,
+      auth: options?.auth ?? null,
       profile,
+      ...(options?.promptCache !== undefined && { promptCache: options.promptCache }),
       providerOptions,
       session: { rootSessionId: "conversation-1", sessionId },
     });
@@ -141,5 +143,82 @@ describe("resolveCallProviderOptions", () => {
       gateway: { sessionId: "conversation-1" },
     });
     expect(resolve({ ...openai, provider: "anthropic" })).toBeUndefined();
+  });
+
+  it("omits OpenAI cache keys and inherited retention options when promptCache is none", () => {
+    expect(resolve(openai, undefined, "session-1", { promptCache: "none" })).toBeUndefined();
+    expect(
+      resolve({ ...openai, provider: "codex" }, undefined, "session-1", { promptCache: "none" }),
+    ).toBeUndefined();
+    expect(
+      resolve(
+        openai,
+        {
+          openai: {
+            promptCacheKey: "authored",
+            promptCacheOptions: { mode: "explicit", ttl: "30m" },
+            promptCacheRetention: "24h",
+            store: false,
+          },
+        },
+        "session-1",
+        { auth, promptCache: "none" },
+      ),
+    ).toEqual({
+      openai: {
+        safetyIdentifier: invocationOwnerKey(auth),
+        store: false,
+      },
+    });
+  });
+
+  it("keeps Gateway sessionId while disabling sessionAffinity and inherited caching when promptCache is none", () => {
+    expect(
+      resolve({ ...openai, gateway: true, provider: "anthropic" }, undefined, "session-1", {
+        promptCache: "none",
+      }),
+    ).toEqual({
+      gateway: { sessionAffinity: false, sessionId: "conversation-1" },
+    });
+
+    expect(
+      resolve(
+        { ...openai, gateway: true, provider: "anthropic" },
+        {
+          anthropic: {
+            cacheControl: { type: "ephemeral", ttl: "1h" },
+            thinking: { type: "adaptive" },
+          },
+          gateway: {
+            cacheAnchorMessageIndex: 0,
+            caching: "auto",
+            order: ["anthropic"],
+            sessionAffinity: true,
+            sessionId: "authored-session",
+          },
+        },
+        "session-1",
+        { auth, promptCache: "none" },
+      ),
+    ).toEqual({
+      anthropic: {
+        metadata: { userId: invocationOwnerKey(auth) },
+        thinking: { type: "adaptive" },
+      },
+      gateway: {
+        order: ["anthropic"],
+        sessionAffinity: false,
+        sessionId: "authored-session",
+      },
+    });
+
+    const alreadyDisabled = {
+      gateway: { caching: false, sessionAffinity: false, sessionId: "authored-session" },
+    };
+    expect(
+      resolve({ ...openai, gateway: true, provider: "anthropic" }, alreadyDisabled, "session-1", {
+        promptCache: "none",
+      }),
+    ).toBe(alreadyDisabled);
   });
 });

@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { access, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -13,7 +12,12 @@ const FORCE_KILL_GRACE_MS = 2_000;
 const TERMINATE_GRACE_MS = 5_000;
 const PROC_ROOT = "/proc";
 
-const BUILD_STATE_DIR = process.env.EVE_TUI_BUILD_STATE_DIR;
+const PREBUILT_APPS = new Set(
+  (process.env.EVE_TUI_PREBUILT_APPS ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0),
+);
 
 export type AgentServerMode = "built" | "dev";
 
@@ -44,12 +48,11 @@ export async function startAgentServer(input: {
   const baseUrl = `http://localhost:${port}`;
 
   if (plan.build !== undefined) {
-    if (await builtInThisRun(input.appName)) {
+    if (PREBUILT_APPS.has(input.appName)) {
       console.log(theme.muted(`[tui] reusing the "${input.appName}" build from this run ...`));
     } else {
       console.log(theme.muted(`[tui] building "${input.appName}" before smoke run ...`));
       await runPnpmCommand({ ...plan.build, env: process.env });
-      await recordBuild(input.appName);
     }
   }
 
@@ -149,24 +152,6 @@ function spawnServerProcess(input: {
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });
-}
-
-async function builtInThisRun(appName: string): Promise<boolean> {
-  if (BUILD_STATE_DIR === undefined) return false;
-
-  try {
-    await access(join(BUILD_STATE_DIR, appName));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function recordBuild(appName: string): Promise<void> {
-  if (BUILD_STATE_DIR === undefined) return;
-
-  await mkdir(BUILD_STATE_DIR, { recursive: true });
-  await writeFile(join(BUILD_STATE_DIR, appName), "");
 }
 
 async function runPnpmCommand(input: {

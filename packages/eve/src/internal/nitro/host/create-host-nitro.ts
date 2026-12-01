@@ -155,7 +155,7 @@ function toNitroConfig(
     buildPlugins: createHostPlugins({
       appRoot: locations.appRoot,
       authoredPackageRoot: spec.authored.packageRoot,
-      loadVendoredDependenciesNatively: spec.development && !import.meta.url.endsWith(".ts"),
+      loadPackageModulesNatively: spec.development && !import.meta.url.endsWith(".ts"),
       externals: spec.externals,
       extensionMounts: spec.extensionMounts,
       extensionOverridePaths: spec.extensionOverridePaths,

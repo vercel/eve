@@ -1,3 +1,4 @@
+// @linux-only: compaction model calls
 import { APICallError, jsonSchema } from "ai";
 import { MockLanguageModelV3, MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -231,6 +232,51 @@ describe("compaction summary call", () => {
     expect(events.filter((event) => event.type === "usage.recorded")).toMatchObject([
       { data: { usage: { inputTokens: 120, outputTokens: 8 } } },
     ]);
+  });
+
+  it("disables prompt caching and cache routing on standalone compaction calls", async () => {
+    const gatewayCalls: Array<Record<string, unknown> | undefined> = [];
+    const gatewayModel = new MockLanguageModelV3({
+      doStream: async ({ providerOptions }) => {
+        gatewayCalls.push(providerOptions as Record<string, unknown> | undefined);
+        return summaryStream();
+      },
+      modelId: "anthropic/claude-sonnet-5",
+      provider: "gateway",
+    });
+    const gatewayOptions = {
+      anthropic: { cacheControl: { type: "ephemeral", ttl: "1h" }, thinking: { type: "adaptive" } },
+      gateway: { cacheAnchorMessageIndex: 0, caching: "auto", order: ["anthropic"] },
+    };
+    const session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:compaction-cache-hygiene",
+      history: [
+        { content: "Please prepare the quarterly report.", kind: "user", role: "user" },
+        { content: "I started the report.", role: "assistant" },
+      ],
+      rootSessionId: "conv-compaction-hygiene",
+      sessionId: "compaction-cache-hygiene",
+    };
+
+    await createTestKernel({
+      agent: { model: { id: "anthropic/claude-sonnet-5", providerOptions: gatewayOptions } },
+      compactOnly: true,
+      resolveModel: async () => gatewayModel,
+      tools: new Map(),
+    })(session, {});
+
+    expect(gatewayCalls).toEqual([
+      {
+        anthropic: { thinking: { type: "adaptive" } },
+        gateway: {
+          order: ["anthropic"],
+          sessionAffinity: false,
+          sessionId: "conv-compaction-hygiene",
+        },
+      },
+    ]);
+    expect(gatewayOptions.gateway.caching).toBe("auto");
   });
 
   it("compacts against the model's window when the agent alone is over the threshold", async () => {

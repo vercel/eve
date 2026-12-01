@@ -1,3 +1,4 @@
+// @linux-only: Connect event watches (subscription logic)
 import { createHash } from "node:crypto";
 import * as workflowRuntime from "#execution/workflow-runtime.js";
 import { installWorkflowHost } from "#execution/workflow-host/host.js";

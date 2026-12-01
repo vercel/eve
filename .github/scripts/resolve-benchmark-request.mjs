@@ -23,6 +23,7 @@ export const DEFAULT_HARNESSES = ["eve", "opencode", "pi", "fx"];
 export const BENCHMARK_DATASETS = {
   "swe-lean": { reasoning: "low", attempts: "3" },
   "deepswe-lean": { reasoning: "high", attempts: "3" },
+  authoring: { reasoning: "high", attempts: "3" },
 };
 
 /** The dataset of every automatic run and of a request that names none. */
@@ -38,7 +39,7 @@ export const SCHEDULED_DATASET = "deepswe-lean";
  * limits how fast vCPUs can be allocated. A PR comment runs one family, because
  * eve-bench keys its PR comment by harness and dataset only.
  */
-export const BENCHMARK_MODEL_FAMILIES = ["anthropic", "openai"];
+export const BENCHMARK_MODEL_FAMILIES = ["anthropic", "openai", "google"];
 
 export const DEFAULT_MODEL_FAMILY = BENCHMARK_MODEL_FAMILIES[0];
 
@@ -95,13 +96,18 @@ function parseSelection(value) {
 }
 
 function request({ dataset, harnesses, families }, models, sha, pr) {
+  const agentSource = harnesses.includes("eve");
   return {
     harness: harnesses.join(","),
     slug: harnesses.join("+"),
     // eve-bench builds the agent checkout only for eve and rejects agent
     // inputs without it. Such a run is measured but never published or compared
     // with stored results, which are keyed by the agent repository.
-    agentSource: harnesses.includes("eve"),
+    agentSource,
+    // Authoring tasks with eve pack packages/eve from the tested commit's checkout;
+    // standalone peer-harness runs pin the commit's immutable pkg.eve.dev tarball
+    // (the workflow falls back to main's resolved commit SHA when eve-pkg skipped it).
+    eve: dataset === "authoring" && !agentSource ? `https://pkg.eve.dev/${sha}/eve.tgz` : "",
     dataset,
     ...BENCHMARK_DATASETS[dataset],
     models: families.map((family) => {

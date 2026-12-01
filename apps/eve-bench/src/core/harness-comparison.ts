@@ -92,6 +92,18 @@ export function compareHarnesses(results: readonly JobResult[]): HarnessComparis
     if (!record(provenance?.harness) || Object.keys(provenance.harness).length === 0) {
       issue("missing harness bundle provenance.");
     }
+    const subjectEve = provenance?.subjectEve;
+    if (
+      subjectEve !== undefined &&
+      (!record(subjectEve) ||
+        !text(subjectEve.spec) ||
+        (subjectEve.sha256 !== undefined && !text(subjectEve.sha256)))
+    ) {
+      issue("invalid subjectEve provenance.");
+    }
+    if (base && subjectEveIdentity(result) !== subjectEveIdentity(base)) {
+      issue(`subjectEve mismatch with ${base.job}.`);
+    }
     const execution = provenance?.execution;
     if (!positiveInteger(execution?.attempts)) issue("missing or invalid execution.attempts.");
     if (!positiveInteger(execution?.concurrency))
@@ -524,6 +536,11 @@ function runUrl(value: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+function subjectEveIdentity(result: JobResult): string {
+  const subjectEve = result.provenance?.subjectEve;
+  return JSON.stringify(subjectEve ? [subjectEve.spec, subjectEve.sha256 ?? null] : null);
 }
 
 function verifierIdentity(result: JobResult): string {

@@ -1013,3 +1013,19 @@ test("a harness's explicit reachedModel signal makes a failed trial without usag
   assert.deepEqual(reached.issues, []);
   assert.equal(reached.complete, true);
 });
+
+test("cross-harness comparisons require matching subjectEve provenance when recorded", () => {
+  const a = provenance(job("claude-code"), {
+    subjectEve: { spec: "https://pkg.eve.dev/aaa/eve.tgz" },
+  });
+  const bSame = provenance(job("codex"), {
+    subjectEve: { spec: "https://pkg.eve.dev/aaa/eve.tgz" },
+  });
+  const bDiffSpec = provenance(job("codex"), {
+    subjectEve: { spec: "https://pkg.eve.dev/bbb/eve.tgz" },
+  });
+  const bMissing = job("codex");
+  assert.deepEqual(compareHarnesses([a, bSame]).issues, []);
+  assert.match(compareHarnesses([a, bDiffSpec]).issues.join("\n"), /subjectEve mismatch/u);
+  assert.match(compareHarnesses([a, bMissing]).issues.join("\n"), /subjectEve mismatch/u);
+});

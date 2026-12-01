@@ -807,3 +807,32 @@ test("correctness pairs live peers on shared attempts and own baselines by task 
   );
   assert.deepEqual(taskLosses(worse, [better]), [{ task: "t", reason: "lost to pi" }]);
 });
+
+test("fractional rewards rank by mean reward while keeping exact full-pass counts and pass metrics", () => {
+  const strong = column("codex", [
+    { task: "t1", attempt: 1, reward: 1, ms: 10_000 },
+    { task: "t1", attempt: 2, reward: 0.8, ms: 10_000 },
+    { task: "t2", attempt: 1, reward: 0.6, ms: 10_000 },
+    { task: "t2", attempt: 2, reward: 0.6, ms: 10_000 },
+  ]);
+  const weaker = column("opencode", [
+    { task: "t1", attempt: 1, reward: 0.5, ms: 10_000 },
+    { task: "t1", attempt: 2, reward: 0.5, ms: 10_000 },
+    { task: "t2", attempt: 1, reward: 0.25, ms: 10_000 },
+    { task: "t2", attempt: 2, reward: 0.25, ms: 10_000 },
+  ]);
+  const [correctness] = rankDimensions([strong, weaker]);
+  assert.deepEqual(
+    correctness!.rows.map((r) => [r.column.label, r.position, r.score, r.delta]),
+    [
+      ["codex", 1, "75% (1/4 full)", "±0"],
+      ["opencode", 2, "38% (0/4 full)", "-37%"],
+    ],
+  );
+  assert.equal(correctness!.passK, 2);
+  assert.equal(correctness!.rows[0]!.passAt, 0.5);
+  assert.equal(correctness!.rows[0]!.passHat, 0);
+  const tables = renderDimensionTables([strong, weaker]);
+  assert.match(tables.resolved, /\*\*90% \(1\/2\)\*\*/u);
+  assert.match(tables.resolved, /\*\*75% \(1\/4\)\*\*/u);
+});

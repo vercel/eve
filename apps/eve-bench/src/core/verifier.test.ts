@@ -103,3 +103,44 @@ test("verifier trees reject symbolic links rather than silently omitting grading
   );
   await assert.rejects(verifierIdentities(f.tasks), /unsupported entry/u);
 });
+
+test("shared graders, setup scripts, and _shared helpers contribute to verifier identity only when opted in", async (t) => {
+  const f = await fixture(t);
+  const gradersDir = join(f.root, "graders");
+  const sharedDir = join(f.root, "tasks", "_shared");
+  const envDir = join(f.tasks[0]!.dir, "environment");
+  await mkdir(gradersDir, { recursive: true });
+  await mkdir(sharedDir, { recursive: true });
+  await mkdir(envDir, { recursive: true });
+  await writeFile(join(gradersDir, "authoring-vitest.mjs"), "export const v = 1;\n");
+  await writeFile(join(sharedDir, "bootstrap.mjs"), "export const b = 1;\n");
+  await writeFile(join(envDir, "setup.sh"), "#!/bin/bash\nexit 0\n");
+
+  const plain = await verifierIdentities(f.tasks, { sharedGradersDir: gradersDir });
+  const optedInTasks = [
+    {
+      ...f.tasks[0]!,
+      environment: { dockerfileDir: envDir, setupScript: join(envDir, "setup.sh") },
+      verifier: { sharedGraders: true },
+    },
+    f.tasks[1]!,
+  ];
+  const initial = await verifierIdentities(optedInTasks, { sharedGradersDir: gradersDir });
+  assert.notEqual(initial.first, plain.first);
+  assert.equal(initial.second, plain.second);
+
+  await writeFile(join(gradersDir, "authoring-vitest.mjs"), "export const v = 2;\n");
+  const afterGrader = await verifierIdentities(optedInTasks, { sharedGradersDir: gradersDir });
+  assert.notEqual(afterGrader.first, initial.first);
+  assert.equal(afterGrader.second, plain.second);
+
+  await writeFile(join(sharedDir, "bootstrap.mjs"), "export const b = 2;\n");
+  const afterShared = await verifierIdentities(optedInTasks, { sharedGradersDir: gradersDir });
+  assert.notEqual(afterShared.first, afterGrader.first);
+  assert.equal(afterShared.second, plain.second);
+
+  await writeFile(join(envDir, "setup.sh"), "#!/bin/bash\necho changed\n");
+  const afterSetup = await verifierIdentities(optedInTasks, { sharedGradersDir: gradersDir });
+  assert.notEqual(afterSetup.first, afterShared.first);
+  assert.equal(afterSetup.second, plain.second);
+});
