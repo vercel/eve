@@ -6,7 +6,7 @@ import type { Announcement } from "#harness/announcements.js";
 import { digestOf } from "#definitions/state.js";
 import { agentInstructionsOf, renderInstructionsBlock } from "#runtime/prompt/compose.js";
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
-import type { ResolvedDynamicDefinition } from "#runtime/types.js";
+import type { ResolvedDynamicDefinition, ResolvedInstructionsDefinition } from "#runtime/types.js";
 import { createWorkspacePromptSection } from "#runtime/workspace/spec.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
 import { isBrandedInstructionsEntry } from "#shared/instructions-definition.js";
@@ -32,27 +32,40 @@ const SANDBOX_TOOL_NAMES = new Set([
 
 const STATIC_WORKSPACE_ROOT_PROVIDERS = new Set(["default", "docker", "just-bash", "vercel"]);
 
-export const instructions: Definition = {
-  contribute: ({ container }) => ({
-    announcements: () =>
-      Object.fromEntries(
-        staticUserInstructions(container).map(({ content, key }) => [
-          key,
-          userInstruction(content, digestOf(content)),
-        ]),
-      ),
-    system: () => {
-      const block = agentInstructionsOf(compiledBundleOf(container)?.resolvedAgent.instructions);
-      return [
-        section("eve.instructions", block === undefined ? "" : renderInstructionsBlock(block), {
-          order: SECTION_ORDER.instructions,
-        }),
-      ];
-    },
-  }),
-  id: "eve.instructions",
-  label: "the agent's instructions",
-};
+export type StaticInstruction = Pick<
+  ResolvedInstructionsDefinition,
+  "content" | "name" | "owner" | "role"
+>;
+
+export function staticInstructionsDefinition(
+  read: (container: Pick<AlsContext, "get">) => readonly StaticInstruction[] | undefined,
+): Definition {
+  return {
+    contribute: ({ container }) => ({
+      announcements: () =>
+        Object.fromEntries(
+          userInstructionsOf(read(container)).map(({ content, key }) => [
+            key,
+            userInstruction(content, digestOf(content)),
+          ]),
+        ),
+      system: () => {
+        const block = agentInstructionsOf(read(container));
+        return [
+          section("eve.instructions", block === undefined ? "" : renderInstructionsBlock(block), {
+            order: SECTION_ORDER.instructions,
+          }),
+        ];
+      },
+    }),
+    id: "eve.instructions",
+    label: "the agent's instructions",
+  };
+}
+
+export const instructions: Definition = staticInstructionsDefinition(
+  (container) => compiledBundleOf(container)?.resolvedAgent.instructions,
+);
 
 export const workspace: Definition = {
   contribute: (ctx) => ({
@@ -171,7 +184,13 @@ function userInstruction(content: string | undefined, digest: string): Announcem
 export function staticUserInstructions(
   container: Pick<AlsContext, "get">,
 ): readonly { readonly key: string; readonly content: string }[] {
-  return (compiledBundleOf(container)?.resolvedAgent.instructions ?? []).flatMap((entry) => {
+  return userInstructionsOf(compiledBundleOf(container)?.resolvedAgent.instructions);
+}
+
+function userInstructionsOf(
+  entries: readonly StaticInstruction[] | undefined,
+): readonly { readonly key: string; readonly content: string }[] {
+  return (entries ?? []).flatMap((entry) => {
     const content = entry.content.trim();
     return entry.role === "user" && content.length > 0
       ? [{ content, key: `eve.instructions:${entry.name}` }]

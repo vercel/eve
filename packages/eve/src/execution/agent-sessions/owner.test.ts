@@ -18,9 +18,15 @@ describe("a workflow tool call's owner in its step inputs", () => {
     );
   });
 
-  it("reads a recorded input as its compiled agent", () => {
+  it("reads an input recorded before held agents as its compiled agent", () => {
     const recorded = JSON.parse('{"bundle":{"source":{"kind":"bundled"}}}') as never;
     expect(ownerReference(recorded)).toEqual({ kind: "bundle", nodeId: undefined, source });
+  });
+
+  it("stores a held agent under agent, by its id", () => {
+    const owner = agentSessionOwner({ id: "release", kind: "runtime" });
+    expect(owner).toEqual({ agent: { id: "release", kind: "runtime" } });
+    expect(ownerReference(owner)).toEqual({ id: "release", kind: "runtime" });
   });
 
   it("passes the recorded owner fields on as they are", () => {

@@ -24,8 +24,10 @@ import {
   type Definition,
   type InternalContext,
   type Kept,
+  publicContext,
 } from "./definition.js";
-import type { ModelMetadata } from "#internal/model-catalog.js";
+import type { DynamicContext } from "#dynamic/definition.js";
+import { createModelMetadata, type ModelMetadata } from "#internal/model-catalog.js";
 
 const MODEL_REACTION_ID = "model:agent";
 const DYNAMIC_MODEL_SELECTION_ERROR_CODE = "EVE_DYNAMIC_MODEL_SELECTION_FAILED";
@@ -67,6 +69,20 @@ export async function loadModelDefinition(bundle: CompiledBundle): Promise<Defin
     label: `${dynamicModel.logicalPath}#model`,
   });
 }
+
+export function codeModelDefinition(input: {
+  readonly choose: (ctx: DynamicContext) => unknown;
+  readonly label: string;
+  readonly modelMetadata?: () => Promise<ModelMetadata>;
+}): Definition {
+  return modelDefinition(input.modelMetadata ?? noModelMetadata, {
+    choose: (ctx) => input.choose(publicContext(ctx)),
+    id: MODEL_REACTION_ID,
+    label: input.label,
+  });
+}
+
+const noModelMetadata = async (): Promise<ModelMetadata> => createModelMetadata(null);
 
 function modelDefinition(
   modelMetadata: () => Promise<ModelMetadata>,

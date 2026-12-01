@@ -15,12 +15,23 @@ import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
 import { validateToolStubTargets } from "#tool-stubs/validate-targets.js";
 
-export interface SessionRuntimeConfig {
+export interface CompiledSessionRuntimeConfig {
+  readonly agent?: never;
   readonly agentSessionRuntimeOverrides?: AgentSessionRuntimeOverrides;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly dynamicSubagentAgentConfig?: DynamicSubagentAgentConfig;
   readonly nodeId?: string;
 }
+
+export interface AgentSessionRuntimeConfig {
+  readonly agent: SessionAgent;
+  readonly agentSessionRuntimeOverrides?: never;
+  readonly compiledArtifactsSource?: never;
+  readonly dynamicSubagentAgentConfig?: never;
+  readonly nodeId?: never;
+}
+
+export type SessionRuntimeConfig = CompiledSessionRuntimeConfig | AgentSessionRuntimeConfig;
 
 export interface PreparedInitialEntry {
   readonly input: RunInput;
@@ -52,10 +63,12 @@ export async function prepareInitialEntry(
       continuationConflictCommand: { ...conflictCommand, delivery: input.delivery },
     };
   }
-  const agent = await loadCompiledSessionAgent({
-    compiledArtifactsSource: config.compiledArtifactsSource,
-    nodeId: config.nodeId,
-  });
+  const agent =
+    config.agent ??
+    (await loadCompiledSessionAgent({
+      compiledArtifactsSource: config.compiledArtifactsSource,
+      nodeId: config.nodeId,
+    }));
   const graph = agent.compiled?.graph;
   if (
     graph !== undefined &&

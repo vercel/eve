@@ -46,6 +46,22 @@ const FRAMEWORK_BODIES = new Map(
   FRAMEWORK_WORKFLOW_BODIES.map(({ body, workflowId }) => [workflowId, body]),
 );
 
+const CODE_WORKFLOWS_KEY = Symbol.for("eve.in-process.code-workflows");
+
+function codeWorkflows(): Map<string, WorkflowFunction> {
+  const host = globalThis as Record<symbol, unknown>;
+  let map = host[CODE_WORKFLOWS_KEY] as Map<string, WorkflowFunction> | undefined;
+  if (map === undefined) {
+    map = new Map();
+    host[CODE_WORKFLOWS_KEY] = map;
+  }
+  return map;
+}
+
+export function registerCodeWorkflow(workflowId: string, body: WorkflowFunction): void {
+  codeWorkflows().set(workflowId, body);
+}
+
 interface Run {
   readonly runId: string;
   readonly hookToken: string;
@@ -88,7 +104,10 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
       sleep: (ms) => host.timers.until(Date.now() + ms),
       resumeHook: async (token, payload, options) =>
         await resumeHookWherever(token, payload, options),
-      resolveWorkflow: (workflowId) => bodies.get(workflowId) ?? FRAMEWORK_BODIES.get(workflowId),
+      resolveWorkflow: (workflowId) =>
+        bodies.get(workflowId) ??
+        FRAMEWORK_BODIES.get(workflowId) ??
+        codeWorkflows().get(workflowId),
       toolStubs: host.toolStubs,
       agentSessions: agentSessionsOver({
         deliveryId: (kind, sessionId) =>

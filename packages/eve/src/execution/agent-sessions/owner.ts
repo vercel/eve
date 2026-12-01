@@ -1,23 +1,30 @@
 import type { DurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
-import type { SessionAgentReference } from "#runtime/sessions/session-agent.js";
+import type { HeldReference, SessionAgentReference } from "#runtime/sessions/session-agent.js";
 
 export interface AgentSessionBundle {
   readonly nodeId?: string;
   readonly source: DurableCompiledArtifactsSource;
 }
 
-export interface AgentSessionOwner {
-  readonly bundle: AgentSessionBundle;
-}
+export type AgentSessionOwner =
+  | { readonly bundle: AgentSessionBundle; readonly agent?: never }
+  | { readonly agent: HeldReference; readonly bundle?: never };
 
 export function agentSessionOwner(reference: SessionAgentReference): AgentSessionOwner {
-  return { bundle: { nodeId: reference.nodeId, source: reference.source } };
+  switch (reference.kind) {
+    case "bundle":
+      return { bundle: { nodeId: reference.nodeId, source: reference.source } };
+    case "runtime":
+      return { agent: reference };
+  }
 }
 
 export function ownerFieldsOf(input: AgentSessionOwner): AgentSessionOwner {
-  return { bundle: input.bundle };
+  return input.bundle === undefined ? { agent: input.agent } : { bundle: input.bundle };
 }
 
 export function ownerReference(owner: AgentSessionOwner): SessionAgentReference {
-  return { kind: "bundle", nodeId: owner.bundle.nodeId, source: owner.bundle.source };
+  return owner.bundle === undefined
+    ? owner.agent
+    : { kind: "bundle", nodeId: owner.bundle.nodeId, source: owner.bundle.source };
 }

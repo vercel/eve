@@ -123,14 +123,13 @@ export async function bootInitialOwner<Hook extends InboxHook>(
   const inbox = createSessionInbox(ports.inboxTransport);
   const sessionTimeoutMs = input.sessionTimeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS;
   const continuationToken = (serializedContext["eve.continuationToken"] as string) || "";
-  const serializedBundle = serializedContext["eve.bundle"] as {
-    source: DurableCompiledArtifactsSource;
-    nodeId?: string;
-  };
+  const serializedBundle = serializedContext["eve.bundle"] as
+    | { source: DurableCompiledArtifactsSource; nodeId?: string }
+    | undefined;
   try {
     const history = input.input.message === undefined ? input.input.history : undefined;
     const sessionCreationPromise =
-      serializedBundle.nodeId === undefined
+      serializedBundle?.nodeId === undefined
         ? Promise.resolve(
             createInitialSessionValues({
               continuationToken,
