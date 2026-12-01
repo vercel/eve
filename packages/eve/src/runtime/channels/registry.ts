@@ -11,11 +11,9 @@ export interface RuntimeAdapterRegistry {
   readonly adaptersByKind: ReadonlyMap<string, ChannelAdapter>;
 }
 
-const FRAMEWORK_ADAPTERS: readonly ChannelAdapter[] = [
-  HTTP_ADAPTER,
-  SUBAGENT_ADAPTER,
-  SCHEDULE_ADAPTER,
-];
+let frameworkAdapters: readonly ChannelAdapter[] | undefined;
+const frameworkAdapterList = (): readonly ChannelAdapter[] =>
+  (frameworkAdapters ??= [HTTP_ADAPTER, SUBAGENT_ADAPTER, SCHEDULE_ADAPTER]);
 
 const ADAPTER_NON_EVENT_FIELDS: ReadonlySet<string> = new Set([
   "kind",
@@ -33,7 +31,7 @@ export function createRuntimeAdapterRegistry(input: {
   const adaptersByKind = new Map<string, ChannelAdapter>();
   const frameworkKinds = new Set<string>();
 
-  for (const adapter of FRAMEWORK_ADAPTERS) {
+  for (const adapter of frameworkAdapterList()) {
     const kind = requireAdapterKind(adapter);
     frameworkKinds.add(kind);
     adaptersByKind.set(kind, adapter);
