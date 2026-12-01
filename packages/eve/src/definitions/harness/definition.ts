@@ -10,19 +10,32 @@ import {
   section,
   SECTION_ORDER,
 } from "#definitions/definition.js";
+import { type ModelChoice, keptModel } from "#definitions/model.js";
 import { readDefinitionsState } from "#definitions/state.js";
 import {
   createFrameworkUserMessage,
   type HarnessModelMessage,
   isUserModelMessage,
 } from "#harness/messages.js";
+import type { ModelMetadata } from "#internal/model-catalog.js";
+import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import type {
+  PublicAgentDynamicModelResult,
+  PublicAgentModelSelectionDefinition,
+  PublicAgentTurnModelDefinition,
+} from "#shared/agent-definition.js";
 import type { HarnessContext } from "#shared/harness-definition.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import { fromPublicTools, harnessContext, partsOf, sectionsOf, toPublicTools } from "./context.js";
 import type { HarnessLayer, HarnessStack } from "./stack.js";
 
 export function harnessDefinitions(stack: HarnessStack): readonly Definition[] {
-  return [...stack.layers].reverse().map((layer, index) => layerDefinition(layer, index));
+  return [...stack.layers]
+    .reverse()
+    .flatMap((layer, index) => [
+      layerDefinition(layer, index),
+      ...(typeof layer.definition.model === "function" ? [modelLayerDefinition(layer, index)] : []),
+    ]);
 }
 
 function layerDefinition(layer: HarnessLayer, index: number): Definition {
@@ -85,6 +98,26 @@ function layerDefinition(layer: HarnessLayer, index: number): Definition {
   };
 }
 
+function modelLayerDefinition(layer: HarnessLayer, index: number): Definition {
+  const model = layer.definition.model!;
+  return {
+    contribute: (dctx) => {
+      const ctx = (): HarnessContext =>
+        harnessContext(dctx.container, {
+          history: dctx.history ?? dctx.call?.record ?? [],
+          ...(dctx.step?.view !== undefined && { view: dctx.step.view().projection.view }),
+          system: async () => [],
+          tools: async () => EMPTY_TOOLS,
+        });
+      return {
+        arrangeModel: (below) => layerModel(dctx, ctx(), model, below),
+      };
+    },
+    id: `harness:${layer.namespace ?? ""}:${layer.label}:${index}:model`,
+    label: `${layer.label}#model`,
+  };
+}
+
 interface KeptContext {
   readonly cleared: number | null;
   readonly turns: readonly { readonly turnId: string; readonly messages: readonly JsonValue[] }[];
@@ -129,6 +162,103 @@ function asContextMessage(value: JsonValue): HarnessModelMessage {
   const message = value as ModelMessage;
   if (message.role !== "user" || isUserModelMessage(message)) return message as HarnessModelMessage;
   return createFrameworkUserMessage("context.instruction", message.content);
+}
+
+function modelResultOf(choice: ModelChoice | undefined): PublicAgentDynamicModelResult | undefined {
+  if (choice === undefined) return undefined;
+  const model = choice.model ?? choice.reference.id;
+  const hasOptions =
+    choice.reference.reasoning !== undefined ||
+    choice.reference.contextWindowTokens !== undefined ||
+    choice.reference.providerOptions !== undefined ||
+    choice.reference.promptCache !== undefined;
+  if (!hasOptions) return model as PublicAgentDynamicModelResult;
+  return {
+    model: model as PublicAgentTurnModelDefinition,
+    ...(choice.reference.reasoning !== undefined && { reasoning: choice.reference.reasoning }),
+    ...(choice.reference.contextWindowTokens !== undefined && {
+      modelContextWindowTokens: choice.reference.contextWindowTokens,
+    }),
+    ...((choice.reference.providerOptions !== undefined ||
+      choice.reference.promptCache !== undefined) && {
+      modelOptions: {
+        ...(choice.reference.providerOptions !== undefined && {
+          providerOptions: choice.reference.providerOptions,
+        }),
+        ...(choice.reference.promptCache !== undefined && {
+          promptCache: choice.reference.promptCache,
+        }),
+      },
+    }),
+  };
+}
+
+function isSelectionObject(
+  value: PublicAgentDynamicModelResult,
+): value is PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition> {
+  return typeof value === "object" && value !== null && "model" in value;
+}
+
+function withOverriddenOptions(
+  under: ModelChoice,
+  chosen: PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition>,
+): ModelChoice {
+  const reference = {
+    ...under.reference,
+    ...(chosen.reasoning !== undefined && { reasoning: chosen.reasoning }),
+    ...(chosen.modelContextWindowTokens !== undefined && {
+      contextWindowTokens: chosen.modelContextWindowTokens,
+    }),
+    ...(chosen.modelOptions?.providerOptions !== undefined && {
+      providerOptions: chosen.modelOptions.providerOptions,
+    }),
+    ...(chosen.modelOptions?.promptCache !== undefined && {
+      promptCache: chosen.modelOptions.promptCache,
+    }),
+  };
+  return under.model === undefined ? { reference } : { model: under.model, reference };
+}
+
+async function layerModel(
+  dctx: DefinitionContext,
+  ctx: HarnessContext,
+  model: NonNullable<HarnessLayer["definition"]["model"]>,
+  below: () => Promise<ModelChoice | undefined>,
+): Promise<ModelChoice | undefined> {
+  const kept = await dctx.keep(
+    async () => {
+      const under = await below();
+      const underResult = modelResultOf(under);
+      const chosen = await model(ctx, async () => underResult);
+      if (chosen === undefined || chosen === underResult) return null;
+      if (
+        under !== undefined &&
+        isSelectionObject(chosen) &&
+        chosen.model === (under.model ?? under.reference.id)
+      ) {
+        const merged = withOverriddenOptions(under, chosen);
+        return { live: merged, value: parseJsonValue({ reference: merged.reference }) };
+      }
+      return await keptModel(chosen, modelMetadataOf(dctx));
+    },
+    { choosesModel: true },
+  );
+  const value = kept?.value as { readonly reference: ModelChoice["reference"] } | null | undefined;
+  if (value === null || value === undefined) return await below();
+  return (kept?.live as ModelChoice | undefined) ?? { reference: value.reference };
+}
+
+function modelMetadataOf(dctx: DefinitionContext): () => Promise<ModelMetadata> {
+  return (
+    compiledBundleOf(dctx.container)?.modelMetadata ??
+    (async () => ({
+      fetchedAt: null,
+      kind: "eve-model-metadata",
+      models: [],
+      providerAliases: {},
+      version: 1 as const,
+    }))
+  );
 }
 
 function onEffects(layer: HarnessLayer, dctx: DefinitionContext) {

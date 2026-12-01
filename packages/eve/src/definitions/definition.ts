@@ -48,6 +48,9 @@ export type Contribution = {
   readonly [F in keyof ContributionValues]?: Lazy<ContributionValues[F]>;
 } & {
   readonly arrange?: (draft: Draft) => Partial<Draft>;
+  readonly arrangeModel?: (
+    below: () => Promise<ContributionValues["model"] | undefined>,
+  ) => Promise<ContributionValues["model"] | undefined>;
 };
 
 export interface Route {

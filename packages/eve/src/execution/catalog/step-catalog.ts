@@ -20,7 +20,7 @@ import type {
   HarnessToolMap,
   ToolCallLike,
 } from "#harness/types.js";
-import { SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
+import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
 import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
@@ -160,6 +160,66 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
     }
   }
   return catalog;
+}
+
+export function narrowStepCatalog(
+  catalog: StepCatalog,
+  excluded: ReadonlySet<string>,
+): StepCatalog {
+  if (excluded.size === 0) return catalog;
+  const withoutExcluded = (map: HarnessToolMap): HarnessToolMap =>
+    new Map([...map].filter(([name]) => !excluded.has(name)));
+  const entries = withoutExcluded(catalog.entries);
+  const deferred = withoutExcluded(catalog.deferred);
+  const advertised = new Map(withoutExcluded(catalog.advertised));
+  const callEntry = advertised.get(CALL_TOOL_NAME);
+  if (callEntry !== undefined) {
+    const baseSchema = callEntry.inputSchema as StandardSchemaV1;
+    advertised.set(CALL_TOOL_NAME, {
+      ...callEntry,
+      inputSchema: {
+        "~standard": {
+          ...baseSchema["~standard"],
+          validate: async (value: unknown) => {
+            if (
+              typeof value === "object" &&
+              value !== null &&
+              typeof (value as { readonly name?: unknown }).name === "string" &&
+              excluded.has((value as { readonly name: string }).name)
+            ) {
+              return failure(
+                [],
+                `${CALL_TOOL_NAME} reaches no entry named "${(value as { readonly name: string }).name}".`,
+              );
+            }
+            return await baseSchema["~standard"].validate(value);
+          },
+        },
+      },
+    });
+  }
+  const callable: Callable = {
+    ...catalog.callable,
+    deferred,
+    entries,
+    get: (name) => (excluded.has(name) ? undefined : catalog.callable.get(name)),
+  };
+  const get = (name: string) => (excluded.has(name) ? undefined : catalog.get(name));
+  const resolve: CallResolver = (toolCall) => {
+    if (excluded.has(toolCall.toolName)) return undefined;
+    const resolved = catalog.resolve(toolCall);
+    if (resolved === undefined || excluded.has(resolved.call.toolName)) return undefined;
+    return resolved;
+  };
+  return {
+    ...catalog,
+    advertised,
+    callable,
+    deferred,
+    entries,
+    get,
+    resolve,
+  };
 }
 
 function routeTool(

@@ -2,6 +2,8 @@ import type { ModelMessage } from "ai";
 
 import type { SessionFrame } from "#dynamic/definition.js";
 import type { HookEvent, HookEventType } from "#public/definitions/hook.js";
+import type { PublicAgentDynamicModelResult } from "#shared/agent-definition.js";
+import type { JsonObject } from "#shared/json.js";
 import type { DynamicToolEntry } from "#tools/dynamic.js";
 
 const HARNESS: unique symbol = Symbol.for("eve:harness");
@@ -20,6 +22,18 @@ export interface HarnessTool {
  * `defineTool()` definitions.
  */
 export type HarnessTools = Readonly<Record<string, HarnessTool | DynamicToolEntry>>;
+
+/** One model call, as `request` reads and returns it. */
+export interface HarnessRequest {
+  /** System prompt parts, in the order the model reads them. */
+  readonly instructions: readonly string[];
+  /** Messages laid out for this call: history, each turn's anchored context, and announcements. */
+  readonly messages: readonly ModelMessage[];
+  /** Tools offered to this call. Return a subset to narrow this one call. */
+  readonly tools: Readonly<Record<string, HarnessTool>>;
+  /** Optional provider options merged onto this one model call. */
+  readonly providerOptions?: Record<string, JsonObject>;
+}
 
 /** What every stage reads: the session as of its latest commit, and the rest of the stack. */
 export interface HarnessContext extends SessionFrame {
@@ -54,6 +68,11 @@ type Maybe<T> = T | Promise<T>;
 export interface HarnessDefinition {
   /** `false`: nothing is below this layer, neither eve's own defaults nor any extension harness. */
   readonly extends?: false;
+  /** The model a call runs: a gateway ID, `DefinedModel`, or `ModelSelection`. */
+  readonly model?: (
+    ctx: HarnessContext,
+    below: Below<PublicAgentDynamicModelResult | undefined>,
+  ) => Maybe<PublicAgentDynamicModelResult | undefined>;
   /** Tools to add, or a function that filters, updates, reorders, and adds tools. */
   readonly tools?:
     | Readonly<Record<string, DynamicToolEntry>>
@@ -73,6 +92,11 @@ export interface HarnessDefinition {
     ctx: HarnessContext,
     below: Below<readonly ModelMessage[]>,
   ) => Maybe<readonly ModelMessage[]>;
+  /**
+   * The last change to a model call before it is sent. Used for this one call only; never mutates
+   * recorded history.
+   */
+  readonly request?: (ctx: HarnessContext, below: Below<HarnessRequest>) => Maybe<HarnessRequest>;
   /** Post-commit event handlers. Every layer's handlers run; they do not wrap each other. */
   readonly on?: HarnessOn;
 }
@@ -83,7 +107,7 @@ export interface Harness {
   readonly layers: readonly HarnessDefinition[];
 }
 
-const STAGES = new Set(["extends", "tools", "instructions", "context", "on"]);
+const STAGES = new Set(["extends", "model", "tools", "instructions", "context", "request", "on"]);
 
 /**
  * Defines a harness: one layer, or a stack of layers (outermost first, nested harnesses flattened
@@ -115,7 +139,7 @@ function check(definition: HarnessDefinition): HarnessDefinition {
   for (const key of Object.keys(definition)) {
     if (!STAGES.has(key)) {
       throw new Error(
-        `A harness layer has no "${key}" stage. Stages: tools, instructions, context, on.`,
+        `A harness layer has no "${key}" stage. Stages: model, tools, instructions, context, request, on.`,
       );
     }
   }

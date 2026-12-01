@@ -38,11 +38,19 @@ export function draftOf(contributions: readonly Contribution[]): Draft {
 export async function decideModel(
   contributions: readonly Contribution[],
 ): Promise<ContributionValues["model"] | undefined> {
-  for (let index = contributions.length - 1; index >= 0; index -= 1) {
-    const answer = await force(contributions[index]!.model);
-    if (answer !== undefined) return answer;
+  let choose: () => Promise<ContributionValues["model"] | undefined> = once(async () => {
+    for (let index = contributions.length - 1; index >= 0; index -= 1) {
+      const answer = await force(contributions[index]!.model);
+      if (answer !== undefined) return answer;
+    }
+    return undefined;
+  });
+  for (const { arrangeModel } of contributions) {
+    if (arrangeModel === undefined) continue;
+    const below = choose;
+    choose = once(() => arrangeModel(below));
   }
-  return undefined;
+  return await choose();
 }
 
 async function collect<F extends "announcements" | "context" | "effects" | "system" | "tools">(
