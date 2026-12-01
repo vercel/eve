@@ -9,6 +9,7 @@ import type { ConnectionToolCallDefinition } from "#public/definitions/connectio
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import { defineOpenAPIConnection } from "#public/definitions/connections/openapi.js";
 import { toolResultFrom } from "#public/tools/result.js";
+import { createConnectionInstanceId } from "#runtime/connections/instance-identity.js";
 import { resolveConnectionDefinition } from "#runtime/resolve-connection.js";
 import type { ConnectionAuthResolver, HeadersDefinition } from "#shared/connection-types.js";
 
@@ -88,6 +89,222 @@ describe("resolveConnectionDefinition", () => {
     const resolved = await resolveConnectionDefinition(definition, moduleMap, undefined);
 
     expect(resolved.approval).toEqual(approval);
+  });
+
+  it("uses the runtime OpenAPI baseUrl when absent at build time", async () => {
+    const runtimeBaseUrl = "http://127.0.0.1:45678";
+    const defineNorthstar = () =>
+      defineOpenAPIConnection({
+        baseUrl: runtimeBaseUrl,
+        description: "Northstar API",
+        spec: { openapi: "3.0.0" },
+      });
+    const definition: CompiledConnectionDefinition = {
+      connectionName: "northstar",
+      description: "Northstar API",
+      logicalPath: "connections/northstar.ts",
+      protocol: "openapi",
+      sourceId: "connections/northstar",
+      sourceKind: "module",
+      url: "",
+    };
+    const moduleMap: CompiledModuleMap = {
+      nodes: {
+        [ROOT_COMPILED_AGENT_NODE_ID]: {
+          modules: {
+            [definition.sourceId]: {
+              default: defineNorthstar(),
+            },
+          },
+        },
+      },
+    };
+
+    const resolved = await resolveConnectionDefinition(definition, moduleMap, undefined);
+
+    expect(resolved.url).toBe(runtimeBaseUrl);
+    expect(resolved.instanceId).toBe(
+      createConnectionInstanceId({
+        connectionName: definition.connectionName,
+        protocol: "openapi",
+        sourceId: definition.sourceId,
+        url: runtimeBaseUrl,
+      }),
+    );
+    expect(
+      toolResultFrom(
+        {
+          callId: "call_1",
+          kind: "tool",
+          name: "northstar__listOrders",
+          state: "completed",
+          output: {},
+        },
+        defineNorthstar(),
+      )?.connectionToolName,
+    ).toBe("listOrders");
+  });
+
+  it("clears a build-time OpenAPI baseUrl when omitted at runtime", async () => {
+    const definition: CompiledConnectionDefinition = {
+      connectionName: "billing",
+      description: "Billing API",
+      logicalPath: "connections/billing.ts",
+      protocol: "openapi",
+      sourceId: "connections/billing",
+      sourceKind: "module",
+      url: "https://build.billing.example",
+    };
+    const moduleMap: CompiledModuleMap = {
+      nodes: {
+        [ROOT_COMPILED_AGENT_NODE_ID]: {
+          modules: {
+            [definition.sourceId]: {
+              default: defineOpenAPIConnection({
+                baseUrl: undefined,
+                description: "Billing API",
+                spec: { openapi: "3.0.0" },
+              }),
+            },
+          },
+        },
+      },
+    };
+
+    const resolved = await resolveConnectionDefinition(definition, moduleMap, undefined);
+
+    expect(resolved.url).toBe("");
+    expect(resolved.instanceId).toBe(
+      createConnectionInstanceId({
+        connectionName: definition.connectionName,
+        protocol: "openapi",
+        sourceId: definition.sourceId,
+        url: "",
+      }),
+    );
+  });
+
+  it("uses the runtime MCP url instead of the compiled manifest url", async () => {
+    const runtimeUrl = "https://runtime.mcp.example/mcp";
+    const definition: CompiledConnectionDefinition = {
+      connectionName: "tracker",
+      description: "Issue tracker",
+      logicalPath: "connections/tracker.ts",
+      protocol: "mcp",
+      sourceId: "connections/tracker",
+      sourceKind: "module",
+      url: "http://localhost:4000/mcp",
+    };
+    const moduleMap: CompiledModuleMap = {
+      nodes: {
+        [ROOT_COMPILED_AGENT_NODE_ID]: {
+          modules: {
+            [definition.sourceId]: {
+              default: defineMcpClientConnection({
+                description: "Issue tracker",
+                url: runtimeUrl,
+              }),
+            },
+          },
+        },
+      },
+    };
+
+    const resolved = await resolveConnectionDefinition(definition, moduleMap, undefined);
+
+    expect(resolved.url).toBe(runtimeUrl);
+    expect(resolved.instanceId).toBe(
+      createConnectionInstanceId({
+        connectionName: definition.connectionName,
+        protocol: "mcp",
+        sourceId: definition.sourceId,
+        url: runtimeUrl,
+      }),
+    );
+  });
+
+  it("rejects invalid runtime connection URLs and OpenAPI spec URLs", async () => {
+    const openapiDefinition: CompiledConnectionDefinition = {
+      connectionName: "northstar",
+      description: "Northstar API",
+      logicalPath: "connections/northstar.ts",
+      protocol: "openapi",
+      sourceId: "connections/northstar",
+      sourceKind: "module",
+      url: "",
+    };
+    await expect(
+      resolveConnectionDefinition(
+        openapiDefinition,
+        {
+          nodes: {
+            [ROOT_COMPILED_AGENT_NODE_ID]: {
+              modules: {
+                [openapiDefinition.sourceId]: {
+                  default: defineOpenAPIConnection({
+                    baseUrl: "not-a-url",
+                    description: "Northstar API",
+                    spec: { openapi: "3.0.0" },
+                  }),
+                },
+              },
+            },
+          },
+        },
+        undefined,
+      ),
+    ).rejects.toThrow(/baseUrl/);
+
+    await expect(
+      resolveConnectionDefinition(
+        openapiDefinition,
+        {
+          nodes: {
+            [ROOT_COMPILED_AGENT_NODE_ID]: {
+              modules: {
+                [openapiDefinition.sourceId]: {
+                  default: defineOpenAPIConnection({
+                    description: "Northstar API",
+                    spec: "not-a-url",
+                  }),
+                },
+              },
+            },
+          },
+        },
+        undefined,
+      ),
+    ).rejects.toThrow(/spec/);
+
+    const mcpDefinition: CompiledConnectionDefinition = {
+      connectionName: "tracker",
+      description: "Issue tracker",
+      logicalPath: "connections/tracker.ts",
+      protocol: "mcp",
+      sourceId: "connections/tracker",
+      sourceKind: "module",
+      url: "http://localhost:4000/mcp",
+    };
+    await expect(
+      resolveConnectionDefinition(
+        mcpDefinition,
+        {
+          nodes: {
+            [ROOT_COMPILED_AGENT_NODE_ID]: {
+              modules: {
+                [mcpDefinition.sourceId]: {
+                  default: defineMcpClientConnection({
+                    description: "Issue tracker",
+                    url: "ftp://invalid.example/mcp",
+                  }),
+                },
+              },
+            },
+          },
+        },
+        undefined,
+      ),
+    ).rejects.toThrow(/url/);
   });
 });
 

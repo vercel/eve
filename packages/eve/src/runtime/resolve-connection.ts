@@ -6,6 +6,9 @@ import type { ConnectionToolCallDefinition } from "#public/definitions/connectio
 import {
   normalizeMcpClientConnectionDefinition,
   normalizeOpenApiConnectionDefinition,
+  validateMcpConnectionUrl,
+  validateOpenApiBaseUrl,
+  validateOpenApiSpec,
 } from "#internal/authored-definition/connection.js";
 import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
 import {
@@ -41,10 +44,17 @@ export async function resolveConnectionDefinition(
       `Expected the connection export "${definition.exportName ?? "default"}" from "${definition.logicalPath}" to return an object.`,
     );
 
+    const validationMessage = `Connection "${definition.connectionName}" at "${definition.logicalPath}":`;
+    const resolvedUrl = resolveRuntimeConnectionUrl(definition, resolvedRecord, validationMessage);
+    const resolvedDescription =
+      typeof resolvedRecord.description === "string" && resolvedRecord.description.length > 0
+        ? resolvedRecord.description
+        : definition.description;
+
     registerDefinitionSource(
       resolvedRecord,
       { kind: "connection", logicalPath: definition.logicalPath, name: definition.connectionName },
-      connectionDefinitionKey(definition.url, definition.description),
+      connectionDefinitionKey(resolvedUrl, resolvedDescription),
     );
 
     const hasAuth = resolvedRecord.auth !== undefined;
@@ -73,7 +83,7 @@ export async function resolveConnectionDefinition(
       url: string;
     } = {
       connectionName: definition.connectionName,
-      description: definition.description,
+      description: resolvedDescription,
       exportName: definition.exportName,
       logicalPath: definition.logicalPath,
       instanceId: createConnectionInstanceId({
@@ -82,12 +92,12 @@ export async function resolveConnectionDefinition(
           typeof resolvedRecord.instanceKey === "string" ? resolvedRecord.instanceKey : undefined,
         protocol: definition.protocol,
         sourceId: definition.sourceId,
-        url: definition.url,
+        url: resolvedUrl,
       }),
       protocol: definition.protocol,
       sourceId: definition.sourceId,
       sourceKind: "module",
-      url: definition.url,
+      url: resolvedUrl,
     };
 
     if (hasAuth) {
@@ -95,10 +105,7 @@ export async function resolveConnectionDefinition(
         result.authorization = resolvedRecord.auth as ConnectionAuthResolver;
       } else {
         try {
-          result.authorization = normalizeAuthorizationSpec(
-            resolvedRecord.auth,
-            `Connection "${definition.connectionName}" at "${definition.logicalPath}":`,
-          );
+          result.authorization = normalizeAuthorizationSpec(resolvedRecord.auth, validationMessage);
         } catch (error) {
           throw new ResolveAgentError(toErrorMessage(error), {
             logicalPath: definition.logicalPath,
@@ -158,6 +165,9 @@ export async function resolveConnectionDefinition(
     }
 
     if (definition.protocol === "openapi" && resolvedRecord.spec !== undefined) {
+      validateRuntimeConnectionField(definition, () =>
+        validateOpenApiSpec(resolvedRecord, validationMessage),
+      );
       result.spec = resolvedRecord.spec as ResolvedConnectionDefinition["spec"];
     }
 
@@ -260,6 +270,37 @@ export function resolveDynamicConnectionValue(
     tools: normalized.tools,
     url: normalized.url,
   });
+}
+
+function resolveRuntimeConnectionUrl(
+  definition: CompiledConnectionDefinition,
+  resolvedRecord: Record<string, unknown>,
+  message: string,
+): string {
+  if (definition.protocol === "openapi") {
+    validateRuntimeConnectionField(definition, () =>
+      validateOpenApiBaseUrl(resolvedRecord, message),
+    );
+    return typeof resolvedRecord.baseUrl === "string" ? resolvedRecord.baseUrl : "";
+  }
+  validateRuntimeConnectionField(definition, () =>
+    validateMcpConnectionUrl(resolvedRecord, message),
+  );
+  return resolvedRecord.url as string;
+}
+
+function validateRuntimeConnectionField(
+  definition: CompiledConnectionDefinition,
+  validate: () => void,
+): void {
+  try {
+    validate();
+  } catch (error) {
+    throw new ResolveAgentError(toErrorMessage(error), {
+      logicalPath: definition.logicalPath,
+      sourceId: definition.sourceId,
+    });
+  }
 }
 
 function assertAuthenticatedDynamicInstanceKey(
