@@ -70,3 +70,22 @@ it("reports Ctrl-C as a flow interrupt instead of quitting the renderer", async 
   expect(onExitRequest).toHaveLength(1);
   expect(renderer.exitRequested()).toBe(true);
 });
+
+it("closes an open prompter prompt when the runtime requests an interrupt", () => {
+  const keypresses: string[] = [];
+  input.on("keypress", (char: string) => keypresses.push(char));
+
+  renderer.setupFlow.prompterStreams().onPromptStateChange?.(true);
+  renderer.requestInterrupt();
+
+  expect(keypresses).toEqual(["\u0003"]);
+});
+
+it("leaves the terminal alone when an interrupt arrives with no prompt open", () => {
+  const keypresses: string[] = [];
+  input.on("keypress", (char: string) => keypresses.push(char));
+
+  renderer.requestInterrupt();
+
+  expect(keypresses).toEqual([]);
+});

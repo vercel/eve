@@ -143,6 +143,11 @@ export type TerminalInput = {
   resume(): TerminalInput;
   pause(): TerminalInput;
   setRawMode?: (mode: boolean) => TerminalInput;
+  emit?(
+    event: "keypress",
+    char: string,
+    key: { name: string; ctrl?: boolean; sequence?: string },
+  ): boolean;
 };
 
 export type TerminalOutput = {
@@ -1641,6 +1646,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   requestInterrupt(): void {
+    if (this.#prompterActive) {
+      this.#input.emit?.("keypress", "\u0003", { name: "c", ctrl: true, sequence: "\u0003" });
+    }
     this.#stop();
   }
 

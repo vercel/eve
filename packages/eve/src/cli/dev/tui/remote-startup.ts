@@ -1,4 +1,5 @@
 import { createPrompter } from "#setup/prompter.js";
+import { WizardCancelledError } from "#setup/step.js";
 
 import type { RemoteAuthFlow } from "./remote-auth.js";
 import type { RemoteAuthCompletion, RemoteConnectionController } from "./remote-connection.js";
@@ -20,23 +21,36 @@ export async function prepareRemoteTuiAccess(input: {
     return;
   }
 
+  const controller = new AbortController();
+  const signal = input.signal
+    ? AbortSignal.any([input.signal, controller.signal])
+    : controller.signal;
   renderer.begin("Deployment access");
+  const interrupt = renderer.waitForInterrupt();
   try {
-    return await renderer.withInheritedStdio(async () =>
-      connection.authenticate(async (signal) => {
+    return await renderer.withInheritedStdio(async () => {
+      const execution = connection.authenticate(async (runSignal) => {
         const runAuthFlow =
           input.runAuthFlow ?? (await import("./remote-auth.js")).runRemoteAuthFlow;
-        if (signal.aborted) return { kind: "cancelled", completedMutations: [] };
+        if (runSignal.aborted) return { kind: "cancelled", completedMutations: [] };
         return runAuthFlow({
           workspaceRoot: target.workspaceRoot,
           serverUrl: target.serverUrl,
           configureTrustedSources: true,
           prompter: createPrompter({ ...renderer.prompterStreams(), escapeCancels: true }),
-          signal,
+          signal: runSignal,
         });
-      }, input.signal),
-    );
+      }, signal);
+      const outcome = await Promise.race([
+        execution.then((result) => ({ kind: "settled" as const, result })),
+        interrupt.promise.then(() => ({ kind: "interrupted" as const })),
+      ]);
+      if (outcome.kind === "settled") return outcome.result;
+      controller.abort(new WizardCancelledError());
+      return await execution;
+    });
   } finally {
+    interrupt.dispose();
     renderer.setStatus(undefined);
     renderer.end({ preserveDiagnostics: false });
   }
