@@ -120,9 +120,7 @@ export async function listToolMetadata(
   options?: { readonly refresh?: boolean },
 ): Promise<readonly ConnectionToolMetadata[]> {
   const tools = await withListingDeadline(connection.connectionName, "tools", () =>
-    options?.refresh === true && client.refreshToolMetadata !== undefined
-      ? client.refreshToolMetadata()
-      : client.getToolMetadata(),
+    client.getToolMetadata(options),
   );
   return tools.filter((tool) =>
     passesToolFilter(

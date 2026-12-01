@@ -433,9 +433,10 @@ export interface ConnectionClient {
     args: unknown,
     options: ConnectionToolExecuteOptions,
   ): Promise<unknown>;
-  getToolMetadata(): Promise<readonly ConnectionToolMetadata[]>;
+  getToolMetadata(options?: {
+    readonly refresh?: boolean;
+  }): Promise<readonly ConnectionToolMetadata[]>;
   invalidateToolMetadata?(): Promise<void>;
-  refreshToolMetadata?(): Promise<readonly ConnectionToolMetadata[]>;
 }
 
 export interface ConnectionEventActionHandler {

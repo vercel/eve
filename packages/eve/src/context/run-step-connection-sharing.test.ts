@@ -162,31 +162,35 @@ describe("MCP clients shared across the steps of a turn", () => {
     expect(server.requests.filter((request) => request.method === "DELETE")).toHaveLength(2);
   });
 
+  const runInScope = async (
+    current: Session,
+    fn: (registry: ConnectionRegistryImpl) => Promise<void>,
+    ctx = new ContextContainer(),
+  ) => {
+    testSession.current = current;
+    ctx.set(SessionAgentKey, agent);
+    await withContextScope(ctx, {} as HarnessSessionBase, async (harnessSession) => {
+      await fn(ctx.require(ConnectionRegistryKey) as ConnectionRegistryImpl);
+      return { result: undefined, session: harnessSession };
+    });
+    return ctx;
+  };
+
   it("serves tool metadata from cache on a new turn and skips tools/list on executeTool", async () => {
     await step(session(1));
     expect(rpcMethods.filter((method) => method === "tools/list")).toHaveLength(1);
 
     rpcMethods.length = 0;
-    testSession.current = session(2);
-    const searchCtx = new ContextContainer();
-    searchCtx.set(SessionAgentKey, agent);
-    await withContextScope(searchCtx, {} as HarnessSessionBase, async (harnessSession) => {
-      const tools = await searchCtx
-        .require(ConnectionRegistryKey)
-        .getClient("fixture")
-        .getToolMetadata();
+    await runInScope(session(2), async (registry) => {
+      const tools = await registry.getClient("fixture").getToolMetadata();
       expect(tools.map((tool) => tool.name)).toEqual(["ping"]);
-      return { result: undefined, session: harnessSession };
     });
     expect(rpcMethods).toEqual([]);
 
-    const callCtx = new ContextContainer();
-    callCtx.set(SessionAgentKey, agent);
-    await withContextScope(callCtx, {} as HarnessSessionBase, async (harnessSession) => {
-      const client = callCtx.require(ConnectionRegistryKey).getClient("fixture");
+    await runInScope(session(2), async (registry) => {
+      const client = registry.getClient("fixture");
       await client.getToolMetadata();
       await client.executeTool("ping", {}, { callId: "call-2" });
-      return { result: undefined, session: harnessSession };
     });
     expect(rpcMethods).not.toContain("tools/list");
     expect(rpcMethods).toContain("initialize");
@@ -195,17 +199,9 @@ describe("MCP clients shared across the steps of a turn", () => {
 
   it("skips tools/list on a cold instance using durable session context schemas", async () => {
     const current = session(1);
-    testSession.current = current;
-    const step1Ctx = new ContextContainer();
-    step1Ctx.set(SessionAgentKey, agent);
-
-    await withContextScope(step1Ctx, {} as HarnessSessionBase, async (harnessSession) => {
-      const tools = await step1Ctx
-        .require(ConnectionRegistryKey)
-        .getClient("fixture")
-        .getToolMetadata();
+    const step1Ctx = await runInScope(current, async (registry) => {
+      const tools = await registry.getClient("fixture").getToolMetadata();
       expect(tools.map((tool) => tool.name)).toEqual(["ping"]);
-      return { result: undefined, session: harnessSession };
     });
 
     step1Ctx.delete(SessionAgentKey);
@@ -217,16 +213,17 @@ describe("MCP clients shared across the steps of a turn", () => {
     rpcMethods.length = 0;
 
     const step2Ctx = await deserializeContext(serialized);
-    step2Ctx.set(SessionAgentKey, agent);
-
-    await withContextScope(step2Ctx, {} as HarnessSessionBase, async (harnessSession) => {
-      const client = step2Ctx.require(ConnectionRegistryKey).getClient("fixture");
-      const tools = await client.getToolMetadata();
-      expect(tools.map((tool) => tool.name)).toEqual(["ping"]);
-      const result = await client.executeTool("ping", {}, { callId: "call-cold" });
-      expect(result).toMatchObject({ content: [{ text: "pong", type: "text" }] });
-      return { result: undefined, session: harnessSession };
-    });
+    await runInScope(
+      current,
+      async (registry) => {
+        const client = registry.getClient("fixture");
+        const tools = await client.getToolMetadata();
+        expect(tools.map((tool) => tool.name)).toEqual(["ping"]);
+        const result = await client.executeTool("ping", {}, { callId: "call-cold" });
+        expect(result).toMatchObject({ content: [{ text: "pong", type: "text" }] });
+      },
+      step2Ctx,
+    );
 
     expect(rpcMethods).not.toContain("tools/list");
     expect(rpcMethods).toContain("initialize");
@@ -234,29 +231,20 @@ describe("MCP clients shared across the steps of a turn", () => {
   });
 
   it("caches tool schemas for dynamic connections across steps without pooling their live client", async () => {
-    const current = session(1);
-    testSession.current = current;
     const dynamicConnection: ResolvedConnectionDefinition = {
       ...connection,
       connectionName: "dyn",
       instanceId: "connection:dyn-1",
     };
 
-    const runDynamicStep = async (callTool: boolean) => {
-      const ctx = new ContextContainer();
-      ctx.set(SessionAgentKey, agent);
-      await withContextScope(ctx, {} as HarnessSessionBase, async (harnessSession) => {
-        const registry = ctx.require(ConnectionRegistryKey) as ConnectionRegistryImpl;
+    const runDynamicStep = (callTool: boolean) =>
+      runInScope(session(1), async (registry) => {
         await registry.replaceDynamicConnections(new Map([["resolver", [dynamicConnection]]]));
         const client = registry.getClient("dyn");
         const tools = await client.getToolMetadata();
         expect(tools.map((tool) => tool.name)).toEqual(["ping"]);
-        if (callTool) {
-          await client.executeTool("ping", {}, { callId: "call-dyn" });
-        }
-        return { result: undefined, session: harnessSession };
+        if (callTool) await client.executeTool("ping", {}, { callId: "call-dyn" });
       });
-    };
 
     await runDynamicStep(false);
     expect(rpcMethods).toContain("tools/list");

@@ -8,12 +8,7 @@ import {
 } from "#connections/errors.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
-import {
-  invalidateCachedMcpToolMetadata,
-  type McpToolCatalogCache,
-  readCachedMcpToolMetadata,
-  writeCachedMcpToolMetadata,
-} from "#runtime/connections/mcp-tool-catalog-cache.js";
+import type { McpToolCatalogCache } from "#runtime/connections/mcp-tool-catalog-cache.js";
 import { evictScopedToken, resolveScopedToken } from "#runtime/connections/scoped-authorization.js";
 import { resolveConnectionAuthorization } from "#runtime/connections/resolve-authorization.js";
 import { buildConnectionCallbackContext } from "#runtime/connections/approval-scope.js";
@@ -44,14 +39,10 @@ import type {
 
 const MAX_TOOL_LIST_PAGES = 100;
 
-interface McpToolCache {
+interface McpToolCatalog {
   readonly fromCache: boolean;
   readonly metadata: readonly ConnectionToolMetadata[];
-  readonly tools: ToolSet;
-}
-
-export interface McpConnectionClientOptions {
-  readonly catalogCache?: McpToolCatalogCache;
+  tools?: ToolSet;
 }
 
 class McpUnauthorizedError extends Error {
@@ -78,10 +69,9 @@ async function checkAuthorizationResponse(
 export class McpConnectionClient implements ConnectionClient {
   #clientPromise: Promise<MCPClient> | undefined;
   #client: MCPClient | undefined;
-  #toolsPromise: Promise<McpToolCache> | undefined;
-  #tools: McpToolCache | undefined;
-  #cachedMetadata: readonly ConnectionToolMetadata[] | undefined;
-  #metadataFromCache = false;
+  #toolsPromise: Promise<McpToolCatalog> | undefined;
+  #catalog: McpToolCatalog | undefined;
+  #catalogEpoch = 0;
   #connectedAnonymous = false;
   readonly #catalogCache: McpToolCatalogCache | undefined;
   #connection: ResolvedConnectionDefinition;
@@ -89,7 +79,10 @@ export class McpConnectionClient implements ConnectionClient {
   #sessionExpired = false;
   readonly eventActions: ConnectionClient["eventActions"];
 
-  constructor(connection: ResolvedConnectionDefinition, options?: McpConnectionClientOptions) {
+  constructor(
+    connection: ResolvedConnectionDefinition,
+    options?: { readonly catalogCache?: McpToolCatalogCache },
+  ) {
     this.#connection = connection;
     this.#catalogCache = options?.catalogCache;
     if (connection.experimental_events !== undefined) {
@@ -123,7 +116,7 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   get toolMetadataFromCache(): boolean {
-    return this.#metadataFromCache;
+    return this.#catalog?.fromCache === true;
   }
 
   async connect(): Promise<MCPClient> {
@@ -187,6 +180,7 @@ export class McpConnectionClient implements ConnectionClient {
       const resolve = () =>
         resolveConnectionHeaders(this.#connection, { anonymousWhenAuthorizationRequired: true });
       const send = async (resolved: ResolvedConnectionHeaders) => {
+        this.#connectedAnonymous = resolved.anonymous;
         const headers = new Headers(init?.headers);
         for (const name of connectionHeaderNames) headers.delete(name);
         for (const [name, value] of Object.entries(resolved.headers)) headers.set(name, value);
@@ -232,49 +226,18 @@ export class McpConnectionClient implements ConnectionClient {
     };
   }
 
-  async getToolMetadata(): Promise<readonly ConnectionToolMetadata[]> {
-    if (this.#tools !== undefined) {
-      return this.#tools.metadata;
-    }
-    const cached = await this.#readCachedMetadata();
-    if (cached !== undefined) {
-      return cached;
-    }
-    return (await this.#ensureLiveTools()).metadata;
-  }
-
-  async refreshToolMetadata(): Promise<readonly ConnectionToolMetadata[]> {
-    if (this.#toolsPromise !== undefined) {
-      return (await this.#toolsPromise).metadata;
-    }
-    const refresh = (async () => {
-      await this.invalidateToolMetadata();
-      this.#tools = undefined;
-      return await this.#fetchTools();
-    })();
-    this.#toolsPromise = refresh;
-    try {
-      const loaded = await refresh;
-      this.#tools = loaded;
-      this.#cachedMetadata = loaded.metadata;
-      this.#metadataFromCache = false;
-      return loaded.metadata;
-    } finally {
-      if (this.#toolsPromise === refresh) {
-        this.#toolsPromise = undefined;
-      }
-    }
+  async getToolMetadata(options?: {
+    readonly refresh?: boolean;
+  }): Promise<readonly ConnectionToolMetadata[]> {
+    const catalog =
+      options?.refresh === true ? await this.#loadLiveTools(true) : await this.#getCatalog();
+    return catalog.metadata;
   }
 
   async invalidateToolMetadata(): Promise<void> {
-    this.#cachedMetadata = undefined;
-    this.#metadataFromCache = false;
-    if (this.#tools?.fromCache === true) {
-      this.#tools = undefined;
-    }
-    if (this.#catalogCache !== undefined) {
-      await invalidateCachedMcpToolMetadata(this.#catalogCache, this.#connection);
-    }
+    this.#catalogEpoch += 1;
+    this.#catalog = undefined;
+    await this.#catalogCache?.invalidate(this.#connection);
   }
 
   async executeTool(
@@ -287,7 +250,7 @@ export class McpConnectionClient implements ConnectionClient {
     }
     let result: unknown;
     try {
-      await this.#ensureToolKnown(toolName);
+      await this.#ensureToolCatalog(toolName);
 
       const resolvedArgs = await resolveProvidedArguments({
         args,
@@ -297,7 +260,7 @@ export class McpConnectionClient implements ConnectionClient {
       });
 
       result = await this.#retryExpiredSession(async () => {
-        const execute = await this.#ensureExecutableTool(toolName);
+        const execute = await this.#sdkTool(toolName);
         return await withMcpToolCallSpan({
           arguments: args,
           connectionName: this.#connection.connectionName,
@@ -308,13 +271,12 @@ export class McpConnectionClient implements ConnectionClient {
         });
       });
     } catch (error) {
-      if (this.#tools?.fromCache === true) {
+      if (this.#catalog?.fromCache === true) {
         const rpcCode = readJsonRpcErrorCode(error);
         if (rpcCode === -32601) {
           await this.invalidateToolMetadata();
-          this.#tools = undefined;
         } else if (rpcCode === -32602) {
-          await this.#reconcileCachedSchemaOnInvalidParams(this.#tools.metadata);
+          await this.#reconcileCachedSchemaOnInvalidParams(this.#catalog.metadata);
         }
       }
       return await this.#rethrowClassified(error, options.abortSignal?.aborted === true);
@@ -325,78 +287,46 @@ export class McpConnectionClient implements ConnectionClient {
     return result;
   }
 
-  async #readCachedMetadata(): Promise<readonly ConnectionToolMetadata[] | undefined> {
-    if (this.#cachedMetadata !== undefined) {
-      return this.#cachedMetadata;
-    }
-    if (this.#catalogCache === undefined) {
-      return undefined;
-    }
-    const cached = await readCachedMcpToolMetadata(this.#catalogCache, this.#connection);
+  async #getCatalog(): Promise<McpToolCatalog> {
+    if (this.#catalog !== undefined) return this.#catalog;
+    if (this.#toolsPromise !== undefined) return await this.#toolsPromise;
+    const epoch = this.#catalogEpoch;
+    const cached = await this.#catalogCache?.read(this.#connection);
+    if (this.#toolsPromise !== undefined) return await this.#toolsPromise;
     if (cached !== undefined) {
-      this.#cachedMetadata = cached;
-      this.#metadataFromCache = true;
+      const entry: McpToolCatalog = { fromCache: true, metadata: cached };
+      if (this.#catalogEpoch === epoch) return (this.#catalog ??= entry);
+      return this.#catalog ?? entry;
     }
-    return cached;
+    return await this.#loadLiveTools();
   }
 
-  async #ensureToolKnown(toolName: string): Promise<void> {
-    if (this.#tools !== undefined) {
-      if (this.#tools.tools[toolName]?.execute !== undefined) return;
-      if (!this.#tools.fromCache) {
-        throw new Error(
-          `Tool "${toolName}" not found in connection "${this.#connection.connectionName}".`,
-        );
-      }
-      await this.refreshToolMetadata();
-    } else {
-      const cached = await this.#readCachedMetadata();
-      if (cached !== undefined && cached.some((tool) => tool.name === toolName)) {
-        return;
-      }
-      if (cached !== undefined) {
-        await this.invalidateToolMetadata();
-      }
-      await this.#ensureLiveTools();
+  async #ensureToolCatalog(toolName: string): Promise<McpToolCatalog> {
+    let catalog = await this.#getCatalog();
+    if (!catalog.metadata.some((tool) => tool.name === toolName) && catalog.fromCache) {
+      catalog = await this.#loadLiveTools(true);
     }
-
-    if (this.#tools?.tools[toolName]?.execute === undefined) {
+    if (!catalog.metadata.some((tool) => tool.name === toolName)) {
       throw new Error(
         `Tool "${toolName}" not found in connection "${this.#connection.connectionName}".`,
       );
     }
+    return catalog;
   }
 
-  async #ensureExecutableTool(toolName: string) {
-    const existing = this.#tools?.tools[toolName]?.execute;
-    if (existing !== undefined) {
-      return existing;
-    }
-    if (this.#tools !== undefined && !this.#tools.fromCache) {
-      throw new Error(
-        `Tool "${toolName}" not found in connection "${this.#connection.connectionName}".`,
-      );
-    }
-
-    const cached = await this.#readCachedMetadata();
-    if (cached !== undefined && cached.some((tool) => tool.name === toolName)) {
+  async #sdkTool(toolName: string) {
+    let catalog = await this.#ensureToolCatalog(toolName);
+    while (catalog.tools === undefined) {
       const client = await this.connect();
-      const hydrated = this.#tools?.tools[toolName]?.execute;
-      if (hydrated !== undefined) {
-        return hydrated;
-      }
-      const tools = client.toolsFromDefinitions({
-        tools: cached as ListToolsResult["tools"],
-      }) as ToolSet;
-      this.#tools = { fromCache: true, metadata: cached, tools };
-      const execute = tools[toolName]?.execute;
-      if (execute !== undefined) {
-        return execute;
+      if (this.#catalog === catalog) {
+        catalog.tools ??= client.toolsFromDefinitions({
+          tools: catalog.metadata as ListToolsResult["tools"],
+        }) as ToolSet;
+      } else {
+        catalog = await this.#ensureToolCatalog(toolName);
       }
     }
-
-    const live = await this.#ensureLiveTools();
-    const execute = live.tools[toolName]?.execute;
+    const execute = catalog.tools[toolName]?.execute;
     if (execute === undefined) {
       throw new Error(
         `Tool "${toolName}" not found in connection "${this.#connection.connectionName}".`,
@@ -405,32 +335,46 @@ export class McpConnectionClient implements ConnectionClient {
     return execute;
   }
 
-  async #retryExpiredSession<T>(operation: () => Promise<T>): Promise<T> {
+  async #retryExpiredSession<T>(
+    operation: () => Promise<T>,
+    options?: { readonly preserveToolsPromise?: boolean },
+  ): Promise<T> {
     try {
       return await operation();
     } catch (error) {
       if (!this.#sessionExpired) throw error;
-      await this.close();
+      if (options?.preserveToolsPromise === true) {
+        await this.#resetTransport();
+      } else {
+        await this.close();
+      }
       return await operation();
     }
   }
 
-  async #ensureLiveTools(): Promise<McpToolCache> {
-    if (this.#tools !== undefined && !this.#tools.fromCache) {
-      return this.#tools;
+  async #loadLiveTools(invalidate = false): Promise<McpToolCatalog> {
+    if (!invalidate && this.#catalog !== undefined && !this.#catalog.fromCache) {
+      return this.#catalog;
     }
-
     if (this.#toolsPromise !== undefined) {
-      return this.#toolsPromise;
+      return await this.#toolsPromise;
     }
 
-    const pending = this.#fetchTools();
+    if (invalidate) {
+      this.#catalogEpoch += 1;
+      this.#catalog = undefined;
+    }
+    const epoch = this.#catalogEpoch;
+    const pending = (async () => {
+      if (invalidate) {
+        await this.#catalogCache?.invalidate(this.#connection);
+      }
+      return await this.#fetchTools();
+    })();
     this.#toolsPromise = pending;
     try {
       const loaded = await pending;
-      this.#tools = loaded;
-      this.#cachedMetadata = loaded.metadata;
-      this.#metadataFromCache = false;
+      if (this.#catalogEpoch === epoch) this.#catalog = loaded;
       return loaded;
     } finally {
       if (this.#toolsPromise === pending) {
@@ -439,9 +383,11 @@ export class McpConnectionClient implements ConnectionClient {
     }
   }
 
-  async #fetchTools(): Promise<McpToolCache> {
+  async #fetchTools(): Promise<McpToolCatalog> {
     try {
-      return await this.#retryExpiredSession(() => this.#fetchToolsInner({ writeCache: true }));
+      return await this.#retryExpiredSession(() => this.#fetchToolsInner({ writeCache: true }), {
+        preserveToolsPromise: true,
+      });
     } catch (error) {
       return await this.#rethrowClassified(error);
     }
@@ -450,22 +396,21 @@ export class McpConnectionClient implements ConnectionClient {
   async #reconcileCachedSchemaOnInvalidParams(
     previousMetadata: readonly ConnectionToolMetadata[],
   ): Promise<void> {
+    const epoch = this.#catalogEpoch;
     try {
       const fresh = await this.#fetchToolsInner({ writeCache: false });
-      this.#tools = fresh;
-      this.#cachedMetadata = fresh.metadata;
-      this.#metadataFromCache = false;
+      if (this.#catalogEpoch !== epoch) return;
+      this.#catalog = fresh;
       if (
-        this.#catalogCache !== undefined &&
         !this.#connectedAnonymous &&
         JSON.stringify(fresh.metadata) !== JSON.stringify(previousMetadata)
       ) {
-        await writeCachedMcpToolMetadata(this.#catalogCache, this.#connection, fresh.metadata);
+        await this.#catalogCache?.write(this.#connection, fresh.metadata);
       }
     } catch {}
   }
 
-  async #fetchToolsInner(options: { readonly writeCache: boolean }): Promise<McpToolCache> {
+  async #fetchToolsInner(options: { readonly writeCache: boolean }): Promise<McpToolCatalog> {
     const client = await this.connect();
     const listedTools = await this.#listAllTools(client);
 
@@ -478,18 +423,18 @@ export class McpConnectionClient implements ConnectionClient {
     const tools = client.toolsFromDefinitions({ tools: projectedTools }) as ToolSet;
 
     const metadata: ConnectionToolMetadata[] = projectedTools.map((t) => ({
-      annotations: t.annotations as Record<string, unknown> | undefined,
+      ...(t.annotations !== undefined && { annotations: t.annotations as Record<string, unknown> }),
       description: t.description ?? "",
       inputSchema: (t.inputSchema ?? {}) as Record<string, unknown>,
       name: t.name,
-      outputSchema:
-        "outputSchema" in t && t.outputSchema !== undefined
-          ? (t.outputSchema as Record<string, unknown>)
-          : undefined,
+      ...("outputSchema" in t &&
+        t.outputSchema !== undefined && {
+          outputSchema: t.outputSchema as Record<string, unknown>,
+        }),
     }));
 
-    if (options.writeCache && this.#catalogCache !== undefined && !this.#connectedAnonymous) {
-      await writeCachedMcpToolMetadata(this.#catalogCache, this.#connection, metadata);
+    if (options.writeCache && !this.#connectedAnonymous) {
+      await this.#catalogCache?.write(this.#connection, metadata);
     }
 
     return { fromCache: false, metadata, tools };
@@ -527,20 +472,23 @@ export class McpConnectionClient implements ConnectionClient {
     );
   }
 
-  async close(): Promise<void> {
+  async #resetTransport(): Promise<void> {
     try {
       await this.#client?.close();
     } finally {
       this.#client = undefined;
       this.#clientPromise = undefined;
-      this.#toolsPromise = undefined;
-      this.#tools = undefined;
-      this.#cachedMetadata = undefined;
-      this.#metadataFromCache = false;
       this.#connectedAnonymous = false;
       this.#failed = false;
       this.#sessionExpired = false;
     }
+  }
+
+  async close(): Promise<void> {
+    this.#catalogEpoch += 1;
+    this.#toolsPromise = undefined;
+    this.#catalog = undefined;
+    await this.#resetTransport();
   }
 
   async #rethrowClassified(error: unknown, aborted = false): Promise<never> {

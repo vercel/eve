@@ -456,10 +456,12 @@ describe("cached tool metadata refresh on schema or tool mismatch", () => {
       name: "new_tool",
     };
     let fromCache = true;
-    const getToolMetadata = vi.fn(async () => tools);
-    const refreshToolMetadata = vi.fn(async () => {
-      fromCache = false;
-      return [...tools, freshTool];
+    const getToolMetadata = vi.fn(async (options?: { readonly refresh?: boolean }) => {
+      if (options?.refresh === true) {
+        fromCache = false;
+        return [...tools, freshTool];
+      }
+      return tools;
     });
     const executeTool = vi.fn(async () => ({ content: [{ text: "found", type: "text" }] }));
     const client: ConnectionClient = {
@@ -467,7 +469,6 @@ describe("cached tool metadata refresh on schema or tool mismatch", () => {
       connect: async () => {},
       executeTool,
       getToolMetadata,
-      refreshToolMetadata,
       get toolMetadataFromCache() {
         return fromCache;
       },
@@ -491,14 +492,14 @@ describe("cached tool metadata refresh on schema or tool mismatch", () => {
       q: "hello",
     });
     expect(validated).toEqual({ value: { q: "hello" } });
-    expect(refreshToolMetadata).toHaveBeenCalledOnce();
+    expect(getToolMetadata).toHaveBeenLastCalledWith({ refresh: true });
 
     fromCache = true;
     const result = await contextStorage.run(new ContextContainer(), () =>
       entry.execute!({ q: "hello" }, { messages: [], toolCallId: "call-1" }),
     );
     expect(result).toBe("found");
-    expect(refreshToolMetadata).toHaveBeenCalledTimes(2);
+    expect(getToolMetadata).toHaveBeenLastCalledWith({ refresh: true });
     expect(executeTool).toHaveBeenCalledWith("new_tool", { q: "hello" }, expect.any(Object));
   });
 });

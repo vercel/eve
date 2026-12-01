@@ -17,30 +17,21 @@ const MAX_SESSION_CATALOG_ENTRIES = 16;
 const MAX_SESSION_CATALOG_BYTES = 256 * 1024;
 const MAX_SESSION_CATALOG_ENTRY_BYTES = 128 * 1024;
 
-export type SessionMcpToolCatalogEntry =
-  | {
-      readonly cachedAt: number;
-      readonly key: string;
-      readonly tools: readonly ConnectionToolMetadata[];
-    }
-  | {
-      readonly invalidatedAt: number;
-      readonly key: string;
-    };
-
-export const McpToolCatalogKey = new ContextKey<
-  Readonly<Record<string, SessionMcpToolCatalogEntry>>
->("eve.mcpToolCatalog");
-
-interface CacheEntry {
-  readonly cachedAt: number;
-  readonly expiresAt: number;
-  readonly metadata: readonly ConnectionToolMetadata[];
+interface CatalogRecord {
+  readonly at: number;
+  readonly tools?: readonly ConnectionToolMetadata[];
 }
 
+interface SessionCatalogEntry extends CatalogRecord {
+  readonly key: string;
+}
+
+export const McpToolCatalogKey = new ContextKey<Readonly<Record<string, SessionCatalogEntry>>>(
+  "eve.mcpToolCatalog",
+);
+
 export class McpToolCatalogCache {
-  readonly #entries = new Map<string, CacheEntry>();
-  readonly #invalidatedAt = new Map<string, number>();
+  readonly #records = new Map<string, CatalogRecord>();
   readonly #explicitTtlMs: number | undefined;
   readonly #maxEntries: number;
   readonly #now: () => number;
@@ -57,196 +48,123 @@ export class McpToolCatalogCache {
     this.#now = options.now ?? (() => Date.now());
   }
 
-  get size(): number {
-    return this.#entries.size;
-  }
+  async read(
+    connection: ResolvedConnectionDefinition,
+  ): Promise<readonly ConnectionToolMetadata[] | undefined> {
+    const ctx = contextStorage.getStore();
+    if (ctx === undefined) return undefined;
+    const key = await resolveCatalogKey(connection, ctx);
+    if (key === undefined) return undefined;
 
-  get ttlMs(): number {
-    return this.#explicitTtlMs ?? (process.env.EVE_DEV === "1" ? DEV_TTL_MS : DEFAULT_TTL_MS);
-  }
-
-  now(): number {
-    return this.#now();
-  }
-
-  get(key: string): readonly ConnectionToolMetadata[] | undefined {
-    return this.getEntry(key)?.metadata;
-  }
-
-  getEntry(
-    key: string,
-  ):
-    | { readonly cachedAt: number; readonly metadata: readonly ConnectionToolMetadata[] }
-    | undefined {
-    const entry = this.#entries.get(key);
-    if (entry === undefined) return undefined;
-    if (entry.expiresAt <= this.#now()) {
-      this.#entries.delete(key);
-      return undefined;
-    }
-    this.#entries.delete(key);
-    this.#entries.set(key, entry);
-    return { cachedAt: entry.cachedAt, metadata: entry.metadata };
-  }
-
-  set(key: string, metadata: readonly ConnectionToolMetadata[], cachedAt = this.#now()): void {
-    const expiresAt = cachedAt + this.ttlMs;
-    if (expiresAt <= this.#now()) {
-      this.#entries.delete(key);
-      return;
-    }
-    this.#invalidatedAt.delete(key);
-    this.#entries.delete(key);
-    this.#entries.set(key, { cachedAt, expiresAt, metadata });
-    while (this.#entries.size > this.#maxEntries) {
-      const oldest = this.#entries.keys().next().value;
-      if (oldest === undefined) break;
-      this.#entries.delete(oldest);
-    }
-  }
-
-  delete(key: string): void {
-    this.#entries.delete(key);
     const now = this.#now();
-    this.#invalidatedAt.delete(key);
-    this.#invalidatedAt.set(key, now);
-    while (this.#invalidatedAt.size > this.#maxEntries) {
-      const oldest = this.#invalidatedAt.keys().next().value;
-      if (oldest === undefined) break;
-      this.#invalidatedAt.delete(oldest);
+    const ttlMs = this.#ttlMs();
+    const mem = this.#getRecord(key, now, ttlMs);
+    const sess = readSessionEntry(ctx, connection.connectionName, key, ttlMs, now);
+
+    if (sess !== undefined && isFresher(sess, mem)) {
+      this.#putRecord(
+        key,
+        { at: sess.at, ...(sess.tools !== undefined && { tools: sess.tools }) },
+        now,
+        ttlMs,
+      );
+      return sess.tools;
     }
+
+    if (mem !== undefined) {
+      if (isFresher(mem, sess)) {
+        updateSessionCatalog(
+          ctx,
+          connection.connectionName,
+          { at: mem.at, key, ...(mem.tools !== undefined && { tools: mem.tools }) },
+          ttlMs,
+          now,
+        );
+      }
+      return mem.tools;
+    }
+
+    return undefined;
   }
 
-  isInvalidated(key: string, cachedAt: number): boolean {
-    const invalidatedAt = this.#invalidatedAt.get(key);
-    if (invalidatedAt === undefined) return false;
-    if (invalidatedAt + this.ttlMs <= this.#now()) {
-      this.#invalidatedAt.delete(key);
-      return false;
-    }
-    return cachedAt <= invalidatedAt;
+  async write(
+    connection: ResolvedConnectionDefinition,
+    metadata: readonly ConnectionToolMetadata[],
+  ): Promise<void> {
+    const ctx = contextStorage.getStore();
+    if (ctx === undefined) return;
+    const key = await resolveCatalogKey(connection, ctx);
+    if (key === undefined) return;
+
+    const now = this.#now();
+    const ttlMs = this.#ttlMs();
+    this.#putRecord(key, { at: now, tools: metadata }, now, ttlMs);
+    updateSessionCatalog(
+      ctx,
+      connection.connectionName,
+      { at: now, key, tools: metadata },
+      ttlMs,
+      now,
+    );
+  }
+
+  async invalidate(connection: ResolvedConnectionDefinition): Promise<void> {
+    const ctx = contextStorage.getStore();
+    if (ctx === undefined) return;
+    const ttlMs = this.#ttlMs();
+    try {
+      const key = await resolveCatalogKey(connection, ctx);
+      if (key !== undefined) {
+        const now = this.#now();
+        this.#putRecord(key, { at: now }, now, ttlMs);
+        updateSessionCatalog(ctx, connection.connectionName, { at: now, key }, ttlMs, now);
+        return;
+      }
+    } catch {}
+    updateSessionCatalog(ctx, connection.connectionName, undefined, ttlMs, this.#now());
   }
 
   clear(): void {
-    this.#entries.clear();
-    this.#invalidatedAt.clear();
+    this.#records.clear();
+  }
+
+  #ttlMs(): number {
+    return this.#explicitTtlMs ?? (process.env.EVE_DEV === "1" ? DEV_TTL_MS : DEFAULT_TTL_MS);
+  }
+
+  #getRecord(key: string, now: number, ttlMs: number): CatalogRecord | undefined {
+    const record = this.#records.get(key);
+    if (record === undefined) return undefined;
+    if (record.at + ttlMs <= now) {
+      this.#records.delete(key);
+      return undefined;
+    }
+    this.#records.delete(key);
+    this.#records.set(key, record);
+    return record;
+  }
+
+  #putRecord(key: string, record: CatalogRecord, now: number, ttlMs: number): void {
+    this.#records.delete(key);
+    if (record.at + ttlMs <= now) return;
+    this.#records.set(key, record);
+    while (this.#records.size > this.#maxEntries) {
+      const oldest = this.#records.keys().next().value;
+      if (oldest === undefined) break;
+      this.#records.delete(oldest);
+    }
   }
 }
 
 export const mcpToolCatalogCache = new McpToolCatalogCache();
 
-export async function readCachedMcpToolMetadata(
-  cache: McpToolCatalogCache,
-  connection: ResolvedConnectionDefinition,
-): Promise<readonly ConnectionToolMetadata[] | undefined> {
-  const ctx = contextStorage.getStore();
-  if (ctx === undefined) return undefined;
-  const key = await resolveMcpToolCatalogKey(connection, ctx);
-  if (key === undefined) return undefined;
-
-  const now = cache.now();
-  const ttlMs = cache.ttlMs;
-  const inProcess = cache.getEntry(key);
-  const sessionEntry = readSessionCatalog(ctx, connection.connectionName, key, ttlMs, now);
-
-  if (sessionEntry !== undefined && "invalidatedAt" in sessionEntry) {
-    if (inProcess === undefined) return undefined;
-    if (inProcess.cachedAt <= sessionEntry.invalidatedAt) {
-      cache.delete(key);
-      return undefined;
-    }
-    writeSessionCatalogEntry(
-      ctx,
-      connection.connectionName,
-      { cachedAt: inProcess.cachedAt, key, tools: inProcess.metadata },
-      ttlMs,
-      now,
-    );
-    return inProcess.metadata;
-  }
-
-  if (
-    sessionEntry !== undefined &&
-    (inProcess === undefined || sessionEntry.cachedAt > inProcess.cachedAt)
-  ) {
-    if (cache.isInvalidated(key, sessionEntry.cachedAt)) {
-      writeSessionCatalogEntry(
-        ctx,
-        connection.connectionName,
-        { invalidatedAt: now, key },
-        ttlMs,
-        now,
-      );
-      return undefined;
-    }
-    cache.set(key, sessionEntry.tools, sessionEntry.cachedAt);
-    return sessionEntry.tools;
-  }
-
-  if (inProcess !== undefined) {
-    if (sessionEntry === undefined || sessionEntry.cachedAt < inProcess.cachedAt) {
-      writeSessionCatalogEntry(
-        ctx,
-        connection.connectionName,
-        { cachedAt: inProcess.cachedAt, key, tools: inProcess.metadata },
-        ttlMs,
-        now,
-      );
-    }
-    return inProcess.metadata;
-  }
-
-  return undefined;
+function isFresher(candidate: CatalogRecord, current: CatalogRecord | undefined): boolean {
+  if (current === undefined) return true;
+  if (candidate.at !== current.at) return candidate.at > current.at;
+  return candidate.tools === undefined && current.tools !== undefined;
 }
 
-export async function writeCachedMcpToolMetadata(
-  cache: McpToolCatalogCache,
-  connection: ResolvedConnectionDefinition,
-  metadata: readonly ConnectionToolMetadata[],
-): Promise<void> {
-  const ctx = contextStorage.getStore();
-  if (ctx === undefined) return;
-  const key = await resolveMcpToolCatalogKey(connection, ctx);
-  if (key === undefined) return;
-
-  const compact = metadata.map(compactToolMetadata);
-  const now = cache.now();
-  const ttlMs = cache.ttlMs;
-  cache.set(key, compact, now);
-  writeSessionCatalogEntry(
-    ctx,
-    connection.connectionName,
-    { cachedAt: now, key, tools: compact },
-    ttlMs,
-    now,
-  );
-}
-
-export async function invalidateCachedMcpToolMetadata(
-  cache: McpToolCatalogCache,
-  connection: ResolvedConnectionDefinition,
-): Promise<void> {
-  const ctx = contextStorage.getStore();
-  if (ctx === undefined) return;
-  try {
-    const key = await resolveMcpToolCatalogKey(connection, ctx);
-    if (key !== undefined) {
-      const now = cache.now();
-      cache.delete(key);
-      writeSessionCatalogEntry(
-        ctx,
-        connection.connectionName,
-        { invalidatedAt: now, key },
-        cache.ttlMs,
-        now,
-      );
-      return;
-    }
-  } catch {}
-  deleteSessionCatalog(ctx, connection.connectionName);
-}
-
-export async function resolveMcpToolCatalogKey(
+async function resolveCatalogKey(
   connection: ResolvedConnectionDefinition,
   ctx: AlsContext,
 ): Promise<string | undefined> {
@@ -262,10 +180,11 @@ export async function resolveMcpToolCatalogKey(
       ? undefined
       : resolveConnectionPrincipal(connection.connectionName, authorization, ctx);
 
-  const dynamicHeaders = hasDynamicHeaders(connection.headers);
-  const staticHeaderNames = dynamicHeaders
-    ? undefined
-    : sortedStaticHeaderNames(connection.headers);
+  const dynamicVersion = dynamicConnectionVersion(ctx, connection.connectionName);
+  const staticHeaderNames = staticHeaderNamesOf(connection.headers);
+  const dynamicHeaders =
+    connection.headers !== undefined &&
+    (staticHeaderNames === undefined || dynamicVersion !== undefined);
   const callerScope = resolveCallerScope({
     authorization,
     connection,
@@ -277,7 +196,7 @@ export async function resolveMcpToolCatalogKey(
     connection.instanceId ??
     JSON.stringify([connection.sourceId, connection.connectionName, connection.url]);
   const revision =
-    dynamicConnectionVersion(ctx, connection.connectionName) ??
+    dynamicVersion ??
     readDefinitionsState(ctx).revision ??
     process.env.VERCEL_DEPLOYMENT_ID?.trim() ??
     "";
@@ -305,7 +224,7 @@ function resolveCallerScope(input: {
   readonly session: Session;
 }): unknown {
   const connector = input.authorization?.vercelConnect?.connector ?? null;
-  if (input.dynamicHeaders) {
+  if (input.dynamicHeaders || typeof input.connection.authorization === "function") {
     return [
       "session",
       input.session.sessionId,
@@ -317,35 +236,21 @@ function resolveCallerScope(input: {
   if (input.connection.forwardPrincipal === true) {
     return ["forwarded", input.session.auth, input.principalKeyValue ?? null, connector];
   }
-  if (typeof input.connection.authorization === "function") {
-    return [
-      "dynamic-auth",
-      input.session.sessionId,
-      input.session.auth,
-      input.principalKeyValue ?? null,
-      connector,
-    ];
-  }
   if (input.authorization === undefined || input.authorization.principalType === "app") {
     return ["shared", connector];
   }
   return ["user", input.principalKeyValue ?? null, connector];
 }
 
-function hasDynamicHeaders(headers: Readonly<HeadersDefinition> | undefined): boolean {
-  if (headers === undefined) return false;
-  if (typeof headers === "function") return true;
-  return Object.values(headers).some((value) => typeof value !== "string");
-}
-
-function sortedStaticHeaderNames(
+function staticHeaderNamesOf(
   headers: Readonly<HeadersDefinition> | undefined,
 ): readonly string[] | undefined {
   if (headers === undefined || typeof headers === "function") return undefined;
+  if (Object.values(headers).some((value) => typeof value !== "string")) return undefined;
   const names = Object.keys(headers)
     .map((name) => name.toLowerCase())
     .sort((a, b) => a.localeCompare(b));
-  return names.length === 0 ? undefined : names;
+  return names;
 }
 
 function dynamicConnectionVersion(ctx: AlsContext, connectionName: string): string | undefined {
@@ -359,58 +264,43 @@ function dynamicConnectionVersion(ctx: AlsContext, connectionName: string): stri
   return undefined;
 }
 
-function compactToolMetadata(tool: ConnectionToolMetadata): ConnectionToolMetadata {
-  return {
-    ...(tool.annotations !== undefined && { annotations: tool.annotations }),
-    description: tool.description,
-    inputSchema: tool.inputSchema,
-    name: tool.name,
-    ...(tool.operationId !== undefined && { operationId: tool.operationId }),
-    ...(tool.outputSchema !== undefined && { outputSchema: tool.outputSchema }),
-  };
-}
-
-function sessionEntryTimestamp(entry: SessionMcpToolCatalogEntry): number {
-  return "invalidatedAt" in entry ? entry.invalidatedAt : entry.cachedAt;
-}
-
-function readSessionCatalog(
+function readSessionEntry(
   ctx: AlsContext,
   connectionName: string,
   key: string,
   ttlMs: number,
   now: number,
-): SessionMcpToolCatalogEntry | undefined {
+): SessionCatalogEntry | undefined {
   const entry = ctx.get(McpToolCatalogKey)?.[connectionName];
   if (entry === undefined || entry.key !== key) return undefined;
-  if (sessionEntryTimestamp(entry) + ttlMs <= now) return undefined;
-  return entry;
+  return entry.at + ttlMs > now ? entry : undefined;
 }
 
-function writeSessionCatalogEntry(
+function updateSessionCatalog(
   ctx: AlsContext,
   connectionName: string,
-  entry: SessionMcpToolCatalogEntry,
+  entry: SessionCatalogEntry | undefined,
   ttlMs: number,
   now: number,
 ): void {
-  if (sessionEntryTimestamp(entry) + ttlMs <= now) return;
-  if (Buffer.byteLength(JSON.stringify(entry)) > MAX_SESSION_CATALOG_ENTRY_BYTES) {
-    deleteSessionCatalog(ctx, connectionName);
+  const keepEntry =
+    entry !== undefined &&
+    entry.at + ttlMs > now &&
+    Buffer.byteLength(JSON.stringify(entry)) <= MAX_SESSION_CATALOG_ENTRY_BYTES;
+
+  const existing = ctx.get(McpToolCatalogKey);
+  if (!keepEntry && (existing === undefined || !Object.hasOwn(existing, connectionName))) return;
+
+  const retained: [string, SessionCatalogEntry][] = [];
+  for (const [name, candidate] of Object.entries(existing ?? {})) {
+    if (name !== connectionName && candidate.at + ttlMs > now) retained.push([name, candidate]);
+  }
+  if (keepEntry) retained.push([connectionName, entry]);
+
+  while (retained.length > MAX_SESSION_CATALOG_ENTRIES) retained.shift();
+  if (retained.length === 0) {
+    ctx.delete(McpToolCatalogKey);
     return;
-  }
-
-  const existing = ctx.get(McpToolCatalogKey) ?? {};
-  const retained: [string, SessionMcpToolCatalogEntry][] = [];
-  for (const [name, candidate] of Object.entries(existing)) {
-    if (name === connectionName) continue;
-    if (sessionEntryTimestamp(candidate) + ttlMs <= now) continue;
-    retained.push([name, candidate]);
-  }
-  retained.push([connectionName, entry]);
-
-  while (retained.length > MAX_SESSION_CATALOG_ENTRIES) {
-    retained.shift();
   }
 
   let next = Object.fromEntries(retained);
@@ -421,22 +311,5 @@ function writeSessionCatalogEntry(
     retained.shift();
     next = Object.fromEntries(retained);
   }
-
-  if (Buffer.byteLength(JSON.stringify(next)) > MAX_SESSION_CATALOG_BYTES) {
-    ctx.delete(McpToolCatalogKey);
-    return;
-  }
-
   ctx.set(McpToolCatalogKey, next);
-}
-
-function deleteSessionCatalog(ctx: AlsContext, connectionName: string): void {
-  const existing = ctx.get(McpToolCatalogKey);
-  if (existing === undefined || !Object.hasOwn(existing, connectionName)) return;
-  const { [connectionName]: _removed, ...rest } = existing;
-  if (Object.keys(rest).length === 0) {
-    ctx.delete(McpToolCatalogKey);
-  } else {
-    ctx.set(McpToolCatalogKey, rest);
-  }
 }
