@@ -14,8 +14,11 @@ import {
   workspacePatternForProject,
   workspacePatternsClaimProject,
 } from "./workspace-glob.js";
-import { patchPackageJson } from "./update/package-json.js";
-import type { PackageJsonPatchResult } from "./update/package-json.js";
+import {
+  isJsonObject,
+  patchPackageJson,
+  type PackageJsonPatchResult,
+} from "./update/package-json.js";
 
 interface PackageJsonWorkspaceShape {
   workspaces?: unknown;
@@ -29,10 +32,6 @@ export interface WorkspaceRootMutation {
 
 interface WorkspaceRootPackageJsonPatchResult extends PackageJsonPatchResult {
   path?: string;
-}
-
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function packageJsonWorkspacePatterns(packageJson: PackageJsonWorkspaceShape): string[] {
@@ -70,16 +69,15 @@ function findAncestorPackageJsonWorkspaceRoot(projectRoot: string): string | und
 function findClaimingPackageJsonWorkspaceRoot(projectRoot: string): string | undefined {
   const workspaceRoot = findAncestorPackageJsonWorkspaceRoot(projectRoot);
   if (workspaceRoot === undefined) return undefined;
-  let patterns: string[] | undefined;
   try {
-    patterns = readPackageJsonWorkspacePatterns(join(workspaceRoot, "package.json"));
+    const patterns = readPackageJsonWorkspacePatterns(join(workspaceRoot, "package.json"));
+    return patterns !== undefined &&
+      workspacePatternsClaimProject(patterns, workspaceRoot, projectRoot)
+      ? workspaceRoot
+      : undefined;
   } catch {
     return undefined;
   }
-  return patterns !== undefined &&
-    workspacePatternsClaimProject(patterns, workspaceRoot, projectRoot)
-    ? workspaceRoot
-    : undefined;
 }
 
 function findPackageManagerWorkspaceRoot(
@@ -96,20 +94,22 @@ function findPackageManagerWorkspaceRoot(
   }
 }
 
-export function isPackageManagerWorkspaceMember(
-  packageManager: PackageManagerKind,
-  projectRoot: string,
-): boolean {
-  const workspaceRoot = findPackageManagerWorkspaceRoot(packageManager, projectRoot);
-  return workspaceRoot !== undefined && resolve(workspaceRoot) !== resolve(projectRoot);
-}
-
 function workspaceRootPackageJsonPath(
   packageManager: PackageManagerKind,
   projectRoot: string,
 ): string | undefined {
   const workspaceRoot = findPackageManagerWorkspaceRoot(packageManager, projectRoot);
-  return workspaceRoot === undefined ? undefined : join(workspaceRoot, "package.json");
+  if (workspaceRoot === undefined || resolve(workspaceRoot) === resolve(projectRoot)) {
+    return undefined;
+  }
+  return join(workspaceRoot, "package.json");
+}
+
+export function isPackageManagerWorkspaceMember(
+  packageManager: PackageManagerKind,
+  projectRoot: string,
+): boolean {
+  return workspaceRootPackageJsonPath(packageManager, projectRoot) !== undefined;
 }
 
 async function ensurePackageJsonWorkspaceIncludesProject(
@@ -166,10 +166,6 @@ export async function patchWorkspaceRootPackageJson(
     readonly onWorkspaceRootMutation?: (mutation: WorkspaceRootMutation) => void | Promise<void>;
   },
 ): Promise<WorkspaceRootPackageJsonPatchResult> {
-  if (!isPackageManagerWorkspaceMember(packageManager, projectRoot)) {
-    return { changed: false };
-  }
-
   const path = workspaceRootPackageJsonPath(packageManager, projectRoot);
   if (path === undefined || !existsSync(path)) {
     return { changed: false };

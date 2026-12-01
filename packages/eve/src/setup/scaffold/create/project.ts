@@ -1,62 +1,32 @@
-import { mkdir, readdir, stat } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
 
-import type { PackageManagerKind } from "../../package-manager.js";
-import { pinnedNodeEngineMajor } from "../../node-engine.js";
 import type { AgentReasoningDefinition } from "../../../shared/agent-definition.js";
 import { parseChatGptModelSelection } from "../../../shared/chatgpt-model.js";
 import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "../update/module-files.js";
-import { pathExists, writeTextFile } from "../files.js";
-import { blockingCreateInPlaceEntries } from "../create-in-place.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION, resolveVersionToken } from "../version-tokens.js";
+import type { WorkspaceRootMutation } from "../workspace-root.js";
 import {
-  applyPackageManagerWorkspaceConfiguration,
-  isPackageManagerWorkspaceMember,
-  patchWorkspaceRootPackageJson,
-  type WorkspaceRootMutation,
-} from "../workspace-root.js";
+  agentPackageVersions,
+  prepareScaffoldTarget,
+  runScaffoldRecipe,
+  scaffoldTemplateContext,
+  tsconfigTemplate,
+  type ScaffoldTargetOptions,
+} from "./recipe.js";
 import { WEB_CHANNEL_TEMPLATES } from "./web-template.js";
 import { AGENT_INSTRUCTIONS_TEMPLATE } from "./instructions-template.js";
 import { SCAFFOLDED_AGENT_PATHS } from "./agent-paths.js";
 
-export const CURRENT_DIRECTORY_PROJECT_NAME = ".";
-
-export const DEFAULT_AI_PACKAGE_VERSION = "__AI_SDK_VERSION__";
-export { DEFAULT_CONNECT_PACKAGE_VERSION } from "../version-tokens.js";
-export const DEFAULT_ZOD_PACKAGE_VERSION = "__ZOD_VERSION__";
-const DEFAULT_TYPESCRIPT_PACKAGE_VERSION = "__TYPESCRIPT_VERSION__";
-
-export interface EvePackageContract {
-  version: string;
-  nodeEngine: string;
-}
-
-export const DEFAULT_EVE_PACKAGE_CONTRACT: EvePackageContract = {
-  version: "__EVE_PACKAGE_DEPENDENCY_VERSION__",
-  nodeEngine: "__NODE_ENGINE__",
-};
-
-export function resolveEvePackageContract(
-  contract: EvePackageContract = DEFAULT_EVE_PACKAGE_CONTRACT,
-): EvePackageContract {
-  return {
-    version: resolveVersionToken("evePackage.version", contract.version),
-    nodeEngine: resolveVersionToken("evePackage.nodeEngine", contract.nodeEngine),
-  };
-}
-
-interface TemplateContext {
-  appName: string;
-  model: string;
-  reasoning?: AgentReasoningDefinition;
-  eveVersion: string;
-  aiPackageVersion: string;
-  connectPackageVersion: string;
-  zodPackageVersion: string;
-  typescriptPackageVersion: string;
-  nodeTypesVersion: string;
-  nodeEngine: string;
-}
+export { CURRENT_DIRECTORY_PROJECT_NAME } from "./recipe.js";
+export {
+  DEFAULT_AI_PACKAGE_VERSION,
+  DEFAULT_CONNECT_PACKAGE_VERSION,
+  DEFAULT_EVE_PACKAGE_CONTRACT,
+  DEFAULT_ZOD_PACKAGE_VERSION,
+  formatEveDependencySpecifier,
+  resolveEvePackageContract,
+  type EvePackageContract,
+} from "../version-tokens.js";
 
 export function modelProviderSlug(modelId: string): string {
   const provider = (modelId.split("/")[0] ?? "").replaceAll(/[^A-Za-z0-9._-]/gu, "");
@@ -75,7 +45,7 @@ export function agentTemplateFiles(
   reasoning?: AgentReasoningDefinition,
 ): Record<string, string> {
   return {
-    [SCAFFOLDED_AGENT_PATHS.config]: renderAgentTemplate(model, reasoning),
+    [SCAFFOLDED_AGENT_PATHS.config]: renderAgentTemplate(model, reasoning, false),
     [SCAFFOLDED_AGENT_PATHS.channel]: WEB_CHANNEL_TEMPLATES.default,
     [SCAFFOLDED_AGENT_PATHS.instructions]: AGENT_INSTRUCTIONS_TEMPLATE,
   };
@@ -84,46 +54,23 @@ export function agentTemplateFiles(
 function renderAgentTemplate(
   model: string,
   reasoning: AgentReasoningDefinition | undefined,
+  byokProvider: boolean,
 ): string {
   const chatGptModelId = parseChatGptModelSelection(model);
-  if (chatGptModelId !== undefined) {
+  if (!byokProvider && chatGptModelId !== undefined) {
     return `import { defineAgent } from "eve";\nimport { chatgpt } from "eve/models/openai";\n\nexport default defineAgent({\n  model: chatgpt(${JSON.stringify(chatGptModelId)}),\n${reasoningTemplateLine(reasoning)}});\n`;
   }
-  return BASE_AGENT_TEMPLATE.replaceAll("__EVE_INIT_MODEL__", model).replaceAll(
-    "__EVE_INIT_REASONING__",
-    reasoningTemplateLine(reasoning),
-  );
+  return (byokProvider ? BYOK_AGENT_TEMPLATE : BASE_AGENT_TEMPLATE)
+    .replaceAll("__EVE_INIT_MODEL__", model)
+    .replaceAll("__EVE_INIT_REASONING__", reasoningTemplateLine(reasoning))
+    .replaceAll("__EVE_INIT_BYOK_PROVIDER__", modelProviderSlug(model))
+    .replaceAll("__EVE_INIT_BYOK_ENV_VAR__", byokProviderEnvVar(model));
 }
 
 function reasoningTemplateLine(reasoning: AgentReasoningDefinition | undefined): string {
   return reasoning === undefined || reasoning === "provider-default"
     ? ""
     : `  reasoning: "${reasoning}",\n`;
-}
-
-function renderTemplate(content: string, ctx: TemplateContext): string {
-  if (content === BASE_AGENT_TEMPLATE && parseChatGptModelSelection(ctx.model) !== undefined) {
-    return renderAgentTemplate(ctx.model, ctx.reasoning);
-  }
-  return content
-    .replaceAll("__EVE_INIT_APP_NAME__", ctx.appName)
-    .replaceAll("__EVE_INIT_MODEL__", ctx.model)
-    .replaceAll("__EVE_INIT_REASONING__", reasoningTemplateLine(ctx.reasoning))
-    .replaceAll("__EVE_INIT_BYOK_PROVIDER__", modelProviderSlug(ctx.model))
-    .replaceAll("__EVE_INIT_BYOK_ENV_VAR__", byokProviderEnvVar(ctx.model))
-    .replaceAll("__EVE_INIT_PACKAGE_VERSION__", formatEveDependencySpecifier(ctx.eveVersion))
-    .replaceAll("__EVE_INIT_AI_SDK_VERSION__", ctx.aiPackageVersion)
-    .replaceAll("__EVE_INIT_CONNECT_VERSION__", ctx.connectPackageVersion)
-    .replaceAll("__EVE_INIT_ZOD_VERSION__", ctx.zodPackageVersion)
-    .replaceAll("__EVE_INIT_TYPESCRIPT_VERSION__", ctx.typescriptPackageVersion)
-    .replaceAll("__EVE_INIT_TYPES_NODE_VERSION__", ctx.nodeTypesVersion)
-    .replaceAll("__EVE_INIT_NODE_ENGINE__", ctx.nodeEngine);
-}
-
-export function formatEveDependencySpecifier(versionOrSpecifier: string): string {
-  return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z-.]+)?$/.test(versionOrSpecifier)
-    ? `^${versionOrSpecifier}`
-    : versionOrSpecifier;
 }
 
 const BASE_AGENT_TEMPLATE = `import { defineAgent } from "eve";
@@ -225,20 +172,7 @@ eve deploy
 `,
   [SCAFFOLDED_AGENT_PATHS.channel]: WEB_CHANNEL_TEMPLATES.default,
   [SCAFFOLDED_AGENT_PATHS.instructions]: AGENT_INSTRUCTIONS_TEMPLATE,
-  "tsconfig.json": `{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "esnext",
-    "moduleResolution": "bundler",
-    "types": ["node"],
-    "strict": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "noEmit": true
-  },
-  "include": ["agent/**/*.ts", "evals/**/*.ts"]
-}
-`,
+  "tsconfig.json": tsconfigTemplate(["agent/**/*.ts", "evals/**/*.ts"]),
   ".gitignore": `node_modules
 .env*
 !.env.example
@@ -322,126 +256,60 @@ Run the validation the task requests. When it does not establish the behavior yo
 };
 
 function templateFiles(input: {
+  model: string;
+  reasoning?: AgentReasoningDefinition;
   byokProvider: boolean;
   includeRootOnlyPackageJsonFields: boolean;
 }): Record<string, string> {
   return {
-    [SCAFFOLDED_AGENT_PATHS.config]: input.byokProvider ? BYOK_AGENT_TEMPLATE : BASE_AGENT_TEMPLATE,
+    [SCAFFOLDED_AGENT_PATHS.config]: renderAgentTemplate(
+      input.model,
+      input.reasoning,
+      input.byokProvider,
+    ),
     ...SHARED_TEMPLATE_FILES,
     "package.json": packageJsonTemplate(input.includeRootOnlyPackageJsonFields),
   };
 }
 
-async function assertCanCreateInPlace(
-  targetRoot: string,
-  overwriteExisting: boolean,
-): Promise<void> {
-  if (!(await pathExists(targetRoot))) {
-    return;
-  }
-
-  const entries = await readdir(targetRoot);
-  const blocking = blockingCreateInPlaceEntries(entries);
-  if (blocking.length > 0 && !overwriteExisting) {
-    const visible = blocking.slice(0, 5).join(", ");
-    const suffix = blocking.length > 5 ? `, and ${blocking.length - 5} more` : "";
-    throw new Error(
-      `Cannot create project in current directory because it is not empty. Found: ${visible}${suffix}. Use an empty directory.`,
-    );
-  }
-}
-
-export interface ScaffoldBaseProjectOptions {
-  projectName: string;
+export interface ScaffoldBaseProjectOptions extends ScaffoldTargetOptions {
   model: string;
   reasoning?: AgentReasoningDefinition;
-  packageManager?: PackageManagerKind;
-  targetDirectory?: string;
   overwriteExisting?: boolean;
   onOverwriteFile?: (filePath: string) => void | Promise<void>;
-  evePackage?: EvePackageContract;
   aiPackageVersion?: string;
   connectPackageVersion?: string;
   zodPackageVersion?: string;
   typescriptPackageVersion?: string;
-  workspaceProbeDirectory?: string;
   onWorkspaceRootMutation?: (mutation: WorkspaceRootMutation) => void | Promise<void>;
   byokProvider?: boolean;
 }
 
 export async function scaffoldBaseProject(options: ScaffoldBaseProjectOptions): Promise<string> {
-  const targetRoot = resolve(options.targetDirectory ?? process.cwd(), options.projectName);
-  const createInPlace = options.projectName === CURRENT_DIRECTORY_PROJECT_NAME;
-  const overwriteExisting = options.overwriteExisting ?? false;
-  const byokProvider = options.byokProvider ?? false;
-  const packageManager = options.packageManager ?? "pnpm";
-  const evePackage = resolveEvePackageContract(options.evePackage);
-  const nodeEngine = pinnedNodeEngineMajor(evePackage.nodeEngine);
-  const workspaceProbeRoot = resolve(options.workspaceProbeDirectory ?? targetRoot);
-  const workspaceMember = isPackageManagerWorkspaceMember(packageManager, workspaceProbeRoot);
+  const target = await prepareScaffoldTarget(options);
+  const { dependencies } = agentPackageVersions(options);
+  const context = scaffoldTemplateContext(target, {
+    packageVersion: dependencies.eve,
+    aiPackageVersion: dependencies.ai,
+    connectPackageVersion: dependencies["@vercel/connect"],
+    zodPackageVersion: dependencies.zod,
+    typescriptPackageVersion: options.typescriptPackageVersion,
+  });
 
-  if (createInPlace) {
-    await assertCanCreateInPlace(targetRoot, overwriteExisting);
-  } else if (await pathExists(targetRoot)) {
-    throw new Error(`Cannot create project because "${targetRoot}" already exists.`);
-  }
-
-  const ctx: TemplateContext = {
-    appName: basename(targetRoot),
-    model: options.model,
-    reasoning: options.reasoning,
-    eveVersion: evePackage.version,
-    aiPackageVersion: resolveVersionToken(
-      "aiPackageVersion",
-      options.aiPackageVersion ?? DEFAULT_AI_PACKAGE_VERSION,
-    ),
-    connectPackageVersion: resolveVersionToken(
-      "connectPackageVersion",
-      options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-    ),
-    zodPackageVersion: resolveVersionToken(
-      "zodPackageVersion",
-      options.zodPackageVersion ?? DEFAULT_ZOD_PACKAGE_VERSION,
-    ),
-    typescriptPackageVersion: resolveVersionToken(
-      "typescriptPackageVersion",
-      options.typescriptPackageVersion ?? DEFAULT_TYPESCRIPT_PACKAGE_VERSION,
-    ),
-    nodeTypesVersion: nodeEngine,
-    nodeEngine,
-  };
-
-  await mkdir(targetRoot, { recursive: true });
-
-  for (const [relPath, content] of Object.entries(
-    templateFiles({
-      byokProvider,
-      includeRootOnlyPackageJsonFields: !workspaceMember,
+  await runScaffoldRecipe({
+    target,
+    context,
+    files: templateFiles({
+      model: options.model,
+      reasoning: options.reasoning,
+      byokProvider: options.byokProvider ?? false,
+      includeRootOnlyPackageJsonFields: !target.workspaceMember,
     }),
-  )) {
-    const filePath = `${targetRoot}/${relPath}`;
-    const existed = await pathExists(filePath);
-    await writeTextFile(filePath, renderTemplate(content, ctx), {
-      force: createInPlace && overwriteExisting,
-    });
-    if (existed) {
-      await options.onOverwriteFile?.(filePath);
-    }
-  }
-
-  await applyPackageManagerWorkspaceConfiguration({
-    packageManager,
-    projectRoot: targetRoot,
-    workspaceProbeRoot,
+    onOverwriteFile: options.onOverwriteFile,
     onWorkspaceRootMutation: options.onWorkspaceRootMutation,
   });
 
-  await patchWorkspaceRootPackageJson(packageManager, workspaceProbeRoot, {
-    nodeEngineRequirement: evePackage.nodeEngine,
-    onWorkspaceRootMutation: options.onWorkspaceRootMutation,
-  });
-
-  return targetRoot;
+  return target.targetRoot;
 }
 
 export async function isEveProject(projectRoot: string): Promise<boolean> {

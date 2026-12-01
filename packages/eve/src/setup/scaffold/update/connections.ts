@@ -1,4 +1,4 @@
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -11,10 +11,9 @@ import {
   type OpenApiEndpoint,
 } from "../connections/catalog.js";
 import { pathExists, writeTextFile } from "../files.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION, resolveVersionToken } from "../version-tokens.js";
-import { getSupportedModuleBaseName, matchesSupportedModuleBaseName } from "./module-files.js";
-import { patchPackageJson } from "./package-json.js";
-import type { PackageJsonMutation } from "./channels.js";
+import { DEFAULT_CONNECT_PACKAGE_VERSION, resolvePackageVersion } from "../version-tokens.js";
+import { listAuthoredModuleNames } from "./module-files.js";
+import { ensurePackageJsonDependencies, type PackageJsonMutation } from "./package-json.js";
 
 const CONNECT_PACKAGE_NAME = "@vercel/connect";
 const USER_AUTHORED_CONNECTION_DIR = "agent/connections";
@@ -84,12 +83,14 @@ function authBlock(auth: ConnectionAuthSpec): string {
   }
 }
 
+function connectionImports(connectionFactory: string, auth: ConnectionAuthSpec): string {
+  const connectImport =
+    auth.kind === "connect" ? `import { connect } from "@vercel/connect/eve";\n` : "";
+  return `${connectImport}import { ${connectionFactory} } from "eve/connections";\n`;
+}
+
 function renderMcpTemplate(endpoint: McpEndpoint, description: string, auth: ConnectionAuthSpec) {
-  const imports =
-    auth.kind === "connect"
-      ? `import { connect } from "@vercel/connect/eve";\nimport { defineMcpClientConnection } from "eve/connections";\n`
-      : `import { defineMcpClientConnection } from "eve/connections";\n`;
-  return `${imports}
+  return `${connectionImports("defineMcpClientConnection", auth)}
 export default defineMcpClientConnection({
   url: "${endpoint.url}",
   description: "${description}",
@@ -102,12 +103,8 @@ function renderOpenApiTemplate(
   description: string,
   auth: ConnectionAuthSpec,
 ) {
-  const imports =
-    auth.kind === "connect"
-      ? `import { connect } from "@vercel/connect/eve";\nimport { defineOpenAPIConnection } from "eve/connections";\n`
-      : `import { defineOpenAPIConnection } from "eve/connections";\n`;
   const baseUrlLine = endpoint.baseUrl ? `  baseUrl: "${endpoint.baseUrl}",\n` : "";
-  return `${imports}
+  return `${connectionImports("defineOpenAPIConnection", auth)}
 export default defineOpenAPIConnection({
   spec: "${endpoint.spec}",
 ${baseUrlLine}  description: "${description}",
@@ -121,49 +118,21 @@ function renderTemplate(
   description: string,
   auth: ConnectionAuthSpec,
 ): string {
-  if (protocol === "mcp") {
-    return renderMcpTemplate(endpoint as McpEndpoint, description, auth);
-  }
-  return renderOpenApiTemplate(endpoint as OpenApiEndpoint, description, auth);
-}
-
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-async function ensureConnectDependency(
-  packageJsonPath: string,
-  dependencyVersion: string,
-): Promise<PackageJsonMutation[]> {
-  if (!(await pathExists(packageJsonPath))) return [];
-  const parsed: unknown = JSON.parse(await readFile(packageJsonPath, "utf8"));
-  const current =
-    isJsonObject(parsed) && isJsonObject(parsed.dependencies)
-      ? parsed.dependencies[CONNECT_PACKAGE_NAME]
-      : undefined;
-  if (current === dependencyVersion) return [];
-
-  await patchPackageJson(packageJsonPath, {
-    dependencies: { [CONNECT_PACKAGE_NAME]: dependencyVersion },
-  });
-  return [
-    {
-      path: packageJsonPath,
-      dependencies: [CONNECT_PACKAGE_NAME],
-      devDependencies: [],
-      scripts: [],
-    },
-  ];
+  return protocol === "mcp"
+    ? renderMcpTemplate(endpoint as McpEndpoint, description, auth)
+    : renderOpenApiTemplate(endpoint as OpenApiEndpoint, description, auth);
 }
 
 export async function ensureConnectionDependencies(
   options: EnsureConnectionDependenciesOptions,
 ): Promise<PackageJsonMutation[]> {
-  const version = resolveVersionToken(
-    "connectPackageVersion",
-    options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-  );
-  return ensureConnectDependency(join(options.projectRoot, "package.json"), version);
+  return ensurePackageJsonDependencies(join(options.projectRoot, "package.json"), {
+    [CONNECT_PACKAGE_NAME]: resolvePackageVersion(
+      "connectPackageVersion",
+      options.connectPackageVersion,
+      DEFAULT_CONNECT_PACKAGE_VERSION,
+    ),
+  });
 }
 
 function envKeyPresent(source: string, key: string): boolean {
@@ -220,15 +189,11 @@ export async function ensureConnection(
 
   const packageJsonUpdated: PackageJsonMutation[] = [];
   if (auth.kind === "connect") {
-    const connectPackageVersion = resolveVersionToken(
-      "connectPackageVersion",
-      options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-    );
     packageJsonUpdated.push(
-      ...(await ensureConnectDependency(
-        join(options.projectRoot, "package.json"),
-        connectPackageVersion,
-      )),
+      ...(await ensureConnectionDependencies({
+        projectRoot: options.projectRoot,
+        connectPackageVersion: options.connectPackageVersion,
+      })),
     );
   }
 
@@ -262,32 +227,6 @@ export async function ensureConnection(
   return result;
 }
 
-export async function listAuthoredConnections(projectRoot: string): Promise<string[]> {
-  const connectionsDir = join(projectRoot, USER_AUTHORED_CONNECTION_DIR);
-  let entries;
-  try {
-    entries = await readdir(connectionsDir, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-
-  const connections: string[] = [];
-  for (const entry of entries) {
-    if (entry.isFile()) {
-      const baseName = getSupportedModuleBaseName(entry.name);
-      if (baseName !== null) connections.push(baseName);
-      continue;
-    }
-    if (entry.isDirectory()) {
-      try {
-        const inner = await readdir(join(connectionsDir, entry.name));
-        if (inner.some((fileName) => matchesSupportedModuleBaseName(fileName, "connection"))) {
-          connections.push(entry.name);
-        }
-      } catch {}
-    }
-  }
-
-  return connections.sort();
+export function listAuthoredConnections(projectRoot: string): Promise<string[]> {
+  return listAuthoredModuleNames(projectRoot, USER_AUTHORED_CONNECTION_DIR, "connection");
 }

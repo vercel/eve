@@ -1,4 +1,4 @@
-import { readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
 import { appendEnv } from "../../append-env.js";
@@ -6,15 +6,27 @@ import { appendEnv } from "../../append-env.js";
 import type { PackageManagerKind } from "../../package-manager.js";
 import { pinnedNodeEngineMajor, type NodeEngineOverride } from "../../node-engine.js";
 import { pathExists, writeTextFile } from "../files.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION, resolveVersionToken } from "../version-tokens.js";
+import {
+  DEFAULT_CONNECT_PACKAGE_VERSION,
+  formatEveDependencySpecifier,
+  resolvePackageVersion,
+  resolveVersionToken,
+} from "../version-tokens.js";
 import {
   applyPackageManagerWorkspaceConfiguration,
   isPackageManagerWorkspaceMember,
   patchWorkspaceRootPackageJson,
   type WorkspaceRootMutation,
 } from "../workspace-root.js";
-import { getSupportedModuleBaseName, matchesSupportedModuleBaseName } from "./module-files.js";
-import { patchPackageJson, type PackageJsonPatch } from "./package-json.js";
+import { listAuthoredModuleNames } from "./module-files.js";
+import {
+  declaresDependency,
+  ensurePackageJsonDependencies,
+  isJsonObject,
+  patchPackageJson,
+  type PackageJsonMutation,
+  type PackageJsonPatch,
+} from "./package-json.js";
 import { CURRENT_DIRECTORY_PROJECT_NAME, resolveEvePackageContract } from "../create/project.js";
 import {
   WEB_APP_SIGN_IN_WITH_VERCEL_TEMPLATE_FILES,
@@ -29,6 +41,7 @@ import {
 } from "./web-options.js";
 
 export type { WebAuthentication, WebPackageVersions } from "./web-options.js";
+export type { PackageJsonMutation } from "./package-json.js";
 
 export const SLACK_CHANNEL_DEFAULT_ROUTE = "/eve/v1/slack";
 export const DEFAULT_SLACK_CONNECTOR_SLUG = "my-agent";
@@ -38,30 +51,18 @@ const CONNECT_PACKAGE_NAME = "@vercel/connect";
 const NEXT_PACKAGE_NAME = "next";
 const PACKAGE_DEPENDENCY_FIELDS = ["dependencies", "devDependencies"] as const;
 const WEB_CHANNEL_PATH = "agent/channels/eve.ts";
-const WEB_NEXT_CONFIG_PATH = "next.config.ts";
 const WEB_VERCEL_JSON_PATH = "vercel.json";
 const WEB_VERCEL_JSON_SCHEMA = "https://openapi.vercel.sh/vercel.json";
-const SUPPORTED_NEXT_CONFIG_PATHS = [
+const WEB_COMPETING_NEXT_CONFIG_PATHS = [
   "next.config.js",
   "next.config.mjs",
-  WEB_NEXT_CONFIG_PATH,
   "next.config.mts",
 ] as const;
-const WEB_COMPETING_NEXT_CONFIG_PATHS = SUPPORTED_NEXT_CONFIG_PATHS.filter(
-  (path) => path !== WEB_NEXT_CONFIG_PATH,
-);
 
 declare const slackConnectorSlugBrand: unique symbol;
 
 export type ChannelKind = "slack" | "web";
 export type SlackConnectorSlug = string & { readonly [slackConnectorSlugBrand]: true };
-
-export interface PackageJsonMutation {
-  path: string;
-  dependencies: string[];
-  devDependencies: string[];
-  scripts: string[];
-}
 
 export type ChannelMutationResult = SlackChannelMutationResult | WebChannelMutationResult;
 
@@ -113,10 +114,6 @@ function toSlackConnectorSlug(value: string): SlackConnectorSlug {
   return value as SlackConnectorSlug;
 }
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 async function readPackageJsonObject(
   packageJsonPath: string,
 ): Promise<Record<string, unknown> | undefined> {
@@ -126,28 +123,11 @@ async function readPackageJsonObject(
   return isJsonObject(parsed) ? parsed : undefined;
 }
 
-async function readDependencyVersion(
-  packageJsonPath: string,
-  dependencyName: string,
-): Promise<string | undefined> {
-  const parsed = await readPackageJsonObject(packageJsonPath);
-  if (parsed === undefined || !isJsonObject(parsed.dependencies)) return undefined;
-
-  const version = parsed.dependencies[dependencyName];
-  return typeof version === "string" ? version : undefined;
-}
-
 function packageJsonHasDependency(
   parsed: Record<string, unknown>,
   dependencyName: string,
 ): boolean {
-  for (const field of PACKAGE_DEPENDENCY_FIELDS) {
-    const dependencies = parsed[field];
-    if (isJsonObject(dependencies) && typeof dependencies[dependencyName] === "string") {
-      return true;
-    }
-  }
-  return false;
+  return declaresDependency(parsed, dependencyName, PACKAGE_DEPENDENCY_FIELDS);
 }
 
 async function hasPackageDependency(
@@ -191,34 +171,6 @@ export async function isNextJsProject(projectRoot: string): Promise<boolean> {
   return hasPackageDependency(join(projectRoot, "package.json"), NEXT_PACKAGE_NAME);
 }
 
-async function ensurePackageDependency(
-  packageJsonPath: string,
-  dependencyName: string,
-  dependencyVersion: string,
-): Promise<PackageJsonMutation[]> {
-  if (!(await pathExists(packageJsonPath))) return [];
-  const currentVersion = await readDependencyVersion(packageJsonPath, dependencyName);
-  if (currentVersion === dependencyVersion) return [];
-
-  await patchPackageJson(packageJsonPath, {
-    dependencies: { [dependencyName]: dependencyVersion },
-  });
-  return [
-    {
-      path: packageJsonPath,
-      dependencies: [dependencyName],
-      devDependencies: [],
-      scripts: [],
-    },
-  ];
-}
-
-function formatEveDependencySpecifier(versionOrSpecifier: string): string {
-  return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z-.]+)?$/.test(versionOrSpecifier)
-    ? `^${versionOrSpecifier}`
-    : versionOrSpecifier;
-}
-
 async function patchWebPackageJson(
   projectRoot: string,
   packageManager: PackageManagerKind,
@@ -236,7 +188,7 @@ async function patchWebPackageJson(
 
   const evePackage = resolveEvePackageContract(options.evePackage);
   const nodeEngine = pinnedNodeEngineMajor(evePackage.nodeEngine);
-  const dependencies = {
+  const dependencies: Record<string, string> = {
     ...WEB_APP_TEMPLATE_PACKAGE_JSON.dependencies,
     ai: resolveVersionToken("aiPackageVersion", options.aiPackageVersion),
     eve: formatEveDependencySpecifier(evePackage.version),
@@ -245,17 +197,15 @@ async function patchWebPackageJson(
     "react-dom": resolveVersionToken("reactDomPackageVersion", options.reactDomPackageVersion),
     streamdown: resolveVersionToken("streamdownPackageVersion", options.streamdownPackageVersion),
     zod: resolveVersionToken("zodPackageVersion", options.zodPackageVersion),
-    ...(authentication === "sign-in-with-vercel"
-      ? {
-          "@opentelemetry/api": "1.9.0",
-          "better-auth": resolveVersionToken(
-            "betterAuthPackageVersion",
-            options.betterAuthPackageVersion,
-          ),
-        }
-      : {}),
-  } satisfies Record<string, string>;
-  const devDependencies = {
+  };
+  if (authentication === "sign-in-with-vercel") {
+    dependencies["@opentelemetry/api"] = "1.9.0";
+    dependencies["better-auth"] = resolveVersionToken(
+      "betterAuthPackageVersion",
+      options.betterAuthPackageVersion,
+    );
+  }
+  const devDependencies: Record<string, string> = {
     ...WEB_APP_TEMPLATE_PACKAGE_JSON.devDependencies,
     "@types/node": nodeEngine,
     "@types/react": resolveVersionToken(
@@ -267,7 +217,7 @@ async function patchWebPackageJson(
       options.typesReactDomPackageVersion,
     ),
     typescript: NEXT_TYPESCRIPT_PACKAGE_VERSION,
-  } satisfies Record<string, string>;
+  };
   const scripts = WEB_APP_TEMPLATE_PACKAGE_JSON.scripts;
 
   const workspaceMember = isPackageManagerWorkspaceMember(packageManager, workspaceProbeRoot);
@@ -369,28 +319,24 @@ function renderWebAppTemplate(content: string, appName: string): string {
 }
 
 async function ensureWebVercelJson(filePath: string): Promise<"skipped" | "written"> {
-  if (await pathExists(filePath)) {
-    return "skipped";
-  }
+  if (await pathExists(filePath)) return "skipped";
 
   await writeTextFile(
     filePath,
     `${JSON.stringify({ $schema: WEB_VERCEL_JSON_SCHEMA }, null, 2)}\n`,
-    {
-      force: true,
-    },
+    { force: true },
   );
   return "written";
 }
 
 async function findCompetingNextConfigFiles(projectRoot: string): Promise<string[]> {
-  const filePaths: string[] = [];
-  for (const relativePath of WEB_COMPETING_NEXT_CONFIG_PATHS) {
-    const filePath = join(projectRoot, relativePath);
-    if (!(await pathExists(filePath))) continue;
-    filePaths.push(filePath);
-  }
-  return filePaths;
+  const filePaths = WEB_COMPETING_NEXT_CONFIG_PATHS.map((relativePath) =>
+    join(projectRoot, relativePath),
+  );
+  const existing = await Promise.all(
+    filePaths.map(async (filePath) => ((await pathExists(filePath)) ? filePath : undefined)),
+  );
+  return existing.filter((filePath): filePath is string => filePath !== undefined);
 }
 
 export interface EnsureChannelOptions {
@@ -411,18 +357,18 @@ export interface EnsureChannelOptions {
   skipDependencyMutation?: boolean;
 }
 
+const CHANNEL_SCAFFOLDERS: Readonly<
+  Record<ChannelKind, (options: EnsureChannelOptions) => Promise<ChannelMutationResult>>
+> = {
+  slack: ensureSlackChannel,
+  web: ensureWebChannel,
+};
+
 export async function ensureChannel(options: EnsureChannelOptions): Promise<ChannelMutationResult> {
-  switch (options.kind) {
-    case "slack":
-      return ensureSlackChannel({ ...options, kind: "slack" });
-    case "web":
-      return ensureWebChannel({ ...options, kind: "web" });
-  }
+  return CHANNEL_SCAFFOLDERS[options.kind](options);
 }
 
-async function ensureWebChannel(
-  options: Omit<EnsureChannelOptions, "kind"> & { kind: "web" },
-): Promise<WebChannelMutationResult> {
+async function ensureWebChannel(options: EnsureChannelOptions): Promise<WebChannelMutationResult> {
   const packageJsonPath = join(options.projectRoot, "package.json");
   const webEntryPath = join(options.projectRoot, "app/page.tsx");
   const webEntryAlreadyExists = await pathExists(webEntryPath);
@@ -483,14 +429,11 @@ async function ensureWebChannel(
   filesSkipped.push(...packageManagerConfiguration.filesSkipped);
 
   if (!options.skipDependencyMutation) {
-    const channelTemplate = WEB_CHANNEL_TEMPLATES[options.webAuthentication ?? "default"];
-    const templateFiles = {
-      ...WEB_APP_TEMPLATE_FILES,
-      ...(options.webAuthentication === "sign-in-with-vercel"
-        ? WEB_APP_SIGN_IN_WITH_VERCEL_TEMPLATE_FILES
-        : {}),
-      [WEB_CHANNEL_PATH]: channelTemplate,
-    };
+    const templateFiles: Record<string, string> = { ...WEB_APP_TEMPLATE_FILES };
+    if (options.webAuthentication === "sign-in-with-vercel") {
+      Object.assign(templateFiles, WEB_APP_SIGN_IN_WITH_VERCEL_TEMPLATE_FILES);
+    }
+    templateFiles[WEB_CHANNEL_PATH] = WEB_CHANNEL_TEMPLATES[options.webAuthentication ?? "default"];
     for (const [relPath, content] of Object.entries(templateFiles)) {
       const filePath = join(options.projectRoot, relPath);
       if (relPath === WEB_CHANNEL_PATH && !options.force && (await pathExists(filePath))) {
@@ -535,7 +478,7 @@ async function ensureWebChannel(
 }
 
 async function ensureSlackChannel(
-  options: Omit<EnsureChannelOptions, "kind"> & { kind: "slack" },
+  options: EnsureChannelOptions,
 ): Promise<SlackChannelMutationResult> {
   const filePath = join(options.projectRoot, "agent/channels/slack.ts");
   const fileAlreadyExists = await pathExists(filePath);
@@ -559,14 +502,15 @@ async function ensureSlackChannel(
 
   if (credentials === "vercel-connect") {
     if (!options.skipDependencyMutation) {
-      const connectPackageVersion = resolveVersionToken(
-        "connectPackageVersion",
-        options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-      );
-      packageJsonUpdated = await ensurePackageDependency(
+      packageJsonUpdated = await ensurePackageJsonDependencies(
         join(options.projectRoot, "package.json"),
-        CONNECT_PACKAGE_NAME,
-        connectPackageVersion,
+        {
+          [CONNECT_PACKAGE_NAME]: resolvePackageVersion(
+            "connectPackageVersion",
+            options.connectPackageVersion,
+            DEFAULT_CONNECT_PACKAGE_VERSION,
+          ),
+        },
       );
     }
     const connectorUid = options.slackConnectorUid ?? `slack/${slug}`;
@@ -575,10 +519,10 @@ async function ensureSlackChannel(
     template = SLACK_ENV_TEMPLATE;
     const envExamplePath = join(options.environmentRoot ?? options.projectRoot, ".env.example");
     const envExampleExisted = await pathExists(envExamplePath);
-    envExampleRollback = {
-      path: envExamplePath,
-      ...(envExampleExisted ? { content: await readFile(envExamplePath, "utf8") } : {}),
-    };
+    envExampleRollback = { path: envExamplePath };
+    if (envExampleExisted) {
+      envExampleRollback.content = await readFile(envExamplePath, "utf8");
+    }
     const envExample = await appendEnv(envExamplePath, SLACK_ENV_EXAMPLE_VALUES);
     if (envExample.written.length > 0) filesWritten.push(envExamplePath);
     else filesSkipped.push(envExamplePath);
@@ -607,32 +551,6 @@ async function ensureSlackChannel(
   return result;
 }
 
-export async function listAuthoredChannels(agentRoot: string): Promise<string[]> {
-  const channelsDir = join(agentRoot, "channels");
-  let entries;
-  try {
-    entries = await readdir(channelsDir, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-
-  const channels: string[] = [];
-  for (const entry of entries) {
-    if (entry.isFile()) {
-      const baseName = getSupportedModuleBaseName(entry.name);
-      if (baseName !== null) channels.push(baseName);
-      continue;
-    }
-    if (entry.isDirectory()) {
-      try {
-        const inner = await readdir(join(channelsDir, entry.name));
-        if (inner.some((fileName) => matchesSupportedModuleBaseName(fileName, "connection"))) {
-          channels.push(entry.name);
-        }
-      } catch {}
-    }
-  }
-
-  return channels.sort();
+export function listAuthoredChannels(agentRoot: string): Promise<string[]> {
+  return listAuthoredModuleNames(agentRoot, "channels", "connection");
 }

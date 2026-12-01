@@ -1,6 +1,14 @@
 import { readFile, writeFile } from "node:fs/promises";
 
 import { reconcileNodeEngine, type NodeEngineOverride } from "../../node-engine.js";
+import { pathExists } from "../files.js";
+
+export interface PackageJsonMutation {
+  path: string;
+  dependencies: string[];
+  devDependencies: string[];
+  scripts: string[];
+}
 
 export interface PackageJsonPatch {
   dependencies?: Record<string, string>;
@@ -22,9 +30,49 @@ interface PackageJsonShape {
   [key: string]: unknown;
 }
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+export const PACKAGE_DEPENDENCY_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+] as const;
+
+export function declaresDependency(
+  packageJson: unknown,
+  dependencyName: string,
+  fields: readonly (typeof PACKAGE_DEPENDENCY_FIELDS)[number][] = PACKAGE_DEPENDENCY_FIELDS,
+): boolean {
+  if (!isJsonObject(packageJson)) return false;
+  for (const field of fields) {
+    const block = packageJson[field];
+    if (isJsonObject(block) && typeof block[dependencyName] === "string") return true;
+  }
+  return false;
+}
+
+export async function ensurePackageJsonDependencies(
+  packageJsonPath: string,
+  wanted: Readonly<Record<string, string>>,
+): Promise<PackageJsonMutation[]> {
+  if (!(await pathExists(packageJsonPath))) return [];
+  const parsed: unknown = JSON.parse(await readFile(packageJsonPath, "utf8"));
+  const current =
+    isJsonObject(parsed) && isJsonObject(parsed.dependencies) ? parsed.dependencies : {};
+  const missing = Object.fromEntries(
+    Object.entries(wanted).filter(([name, version]) => current[name] !== version),
+  );
+  const names = Object.keys(missing);
+  if (names.length === 0) return [];
+
+  await patchPackageJson(packageJsonPath, { dependencies: missing });
+  return [{ path: packageJsonPath, dependencies: names, devDependencies: [], scripts: [] }];
+}
+
+const PATCHABLE_BLOCKS = ["dependencies", "devDependencies", "scripts"] as const;
 
 export async function patchPackageJson(
   path: string,
@@ -35,19 +83,10 @@ export async function patchPackageJson(
   let changed = false;
   let nodeEngineOverride: NodeEngineOverride | undefined;
 
-  if (patch.dependencies !== undefined) {
-    parsed.dependencies = { ...parsed.dependencies, ...patch.dependencies };
-    changed = true;
-  }
-  if (patch.devDependencies !== undefined) {
-    parsed.devDependencies = {
-      ...parsed.devDependencies,
-      ...patch.devDependencies,
-    };
-    changed = true;
-  }
-  if (patch.scripts !== undefined) {
-    parsed.scripts = { ...parsed.scripts, ...patch.scripts };
+  for (const field of PATCHABLE_BLOCKS) {
+    const block = patch[field];
+    if (block === undefined) continue;
+    parsed[field] = { ...parsed[field], ...block };
     changed = true;
   }
   if (patch.nodeEngineRequirement !== undefined) {

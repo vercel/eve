@@ -5,22 +5,18 @@ import type { PackageManagerKind } from "../../package-manager.js";
 import type { NodeEngineOverride } from "../../node-engine.js";
 import type { AgentReasoningDefinition } from "../../../shared/agent-definition.js";
 import { pathExists, writeTextFile } from "../files.js";
-import { patchPackageJson, type PackageJsonPatch } from "../update/package-json.js";
-import { resolveVersionToken } from "../version-tokens.js";
+import {
+  declaresDependency,
+  patchPackageJson,
+  type PackageJsonPatch,
+} from "../update/package-json.js";
 import {
   applyPackageManagerWorkspaceConfiguration,
   isPackageManagerWorkspaceMember,
   patchWorkspaceRootPackageJson,
 } from "../workspace-root.js";
-import {
-  agentTemplateFiles,
-  DEFAULT_AI_PACKAGE_VERSION,
-  DEFAULT_CONNECT_PACKAGE_VERSION,
-  DEFAULT_ZOD_PACKAGE_VERSION,
-  formatEveDependencySpecifier,
-  resolveEvePackageContract,
-  type EvePackageContract,
-} from "./project.js";
+import { agentTemplateFiles, type EvePackageContract } from "./project.js";
+import { agentPackageVersions } from "./recipe.js";
 
 export interface AddAgentToProjectOptions {
   projectRoot: string;
@@ -38,28 +34,6 @@ interface AddAgentToProjectResult {
   configurationFilesChanged: string[];
   dependenciesAdded: string[];
   nodeEngineOverride?: NodeEngineOverride;
-}
-
-const DEPENDENCY_FIELDS = [
-  "dependencies",
-  "devDependencies",
-  "optionalDependencies",
-  "peerDependencies",
-] as const;
-
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function hasDeclaredDependency(packageJson: unknown, dependencyName: string): boolean {
-  if (!isJsonObject(packageJson)) return false;
-  for (const field of DEPENDENCY_FIELDS) {
-    const block = packageJson[field];
-    if (isJsonObject(block) && typeof block[dependencyName] === "string") {
-      return true;
-    }
-  }
-  return false;
 }
 
 export async function addAgentToProject(
@@ -101,19 +75,7 @@ export async function addAgentToProject(
     );
   }
 
-  const evePackage = resolveEvePackageContract(options.evePackage);
-  const aiVersion = resolveVersionToken(
-    "aiPackageVersion",
-    options.aiPackageVersion ?? DEFAULT_AI_PACKAGE_VERSION,
-  );
-  const connectVersion = resolveVersionToken(
-    "connectPackageVersion",
-    options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-  );
-  const zodVersion = resolveVersionToken(
-    "zodPackageVersion",
-    options.zodPackageVersion ?? DEFAULT_ZOD_PACKAGE_VERSION,
-  );
+  const { evePackage, dependencies } = agentPackageVersions(options);
 
   const filesWritten: string[] = [];
   for (const [relativePath, content] of Object.entries(files)) {
@@ -122,15 +84,9 @@ export async function addAgentToProject(
     filesWritten.push(filePath);
   }
 
-  const wanted: Record<string, string> = {
-    "@vercel/connect": connectVersion,
-    ai: aiVersion,
-    eve: formatEveDependencySpecifier(evePackage.version),
-    zod: zodVersion,
-  };
   const additions: Record<string, string> = {};
-  for (const [name, version] of Object.entries(wanted)) {
-    if (!hasDeclaredDependency(packageJson, name)) {
+  for (const [name, version] of Object.entries(dependencies)) {
+    if (!declaresDependency(packageJson, name)) {
       additions[name] = version;
     }
   }

@@ -18,6 +18,42 @@ function bareToken(name: string): string {
 const NODE_ENGINE_TOKEN = bareToken("NODE_ENGINE");
 
 export const DEFAULT_CONNECT_PACKAGE_VERSION = "2.7.0";
+export const DEFAULT_AI_PACKAGE_VERSION = versionToken("AI_SDK");
+export const DEFAULT_ZOD_PACKAGE_VERSION = versionToken("ZOD");
+export const DEFAULT_TYPESCRIPT_PACKAGE_VERSION = versionToken("TYPESCRIPT");
+
+export interface EvePackageContract {
+  version: string;
+  nodeEngine: string;
+}
+
+export const DEFAULT_EVE_PACKAGE_CONTRACT: EvePackageContract = {
+  version: versionToken("EVE_PACKAGE_DEPENDENCY"),
+  nodeEngine: NODE_ENGINE_TOKEN,
+};
+
+export function resolveEvePackageContract(
+  contract: EvePackageContract = DEFAULT_EVE_PACKAGE_CONTRACT,
+): EvePackageContract {
+  return {
+    version: resolveVersionToken("evePackage.version", contract.version),
+    nodeEngine: resolveVersionToken("evePackage.nodeEngine", contract.nodeEngine),
+  };
+}
+
+export function resolvePackageVersion(
+  field: string,
+  value: string | undefined,
+  fallback: string,
+): string {
+  return resolveVersionToken(field, value ?? fallback);
+}
+
+export function formatEveDependencySpecifier(versionOrSpecifier: string): string {
+  return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z-.]+)?$/.test(versionOrSpecifier)
+    ? `^${versionOrSpecifier}`
+    : versionOrSpecifier;
+}
 
 const TOKEN_SOURCES: Readonly<Record<string, TokenSource>> = {
   [versionToken("EVE_PACKAGE")]: { kind: "eve-version" },

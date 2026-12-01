@@ -1,7 +1,7 @@
 import { channelEntries } from "#compiled/@eve/catalog/index.js";
 import type { ChannelKind } from "./update/channels.js";
 
-interface ChannelScaffold {
+export interface ScaffoldableChannel {
   slug: string;
   kind: ChannelKind;
   registryItem: `channel/${ChannelKind}`;
@@ -9,7 +9,7 @@ interface ChannelScaffold {
   hint?: string;
 }
 
-const CHANNEL_SCAFFOLDS: readonly ChannelScaffold[] = [
+const CHANNEL_SCAFFOLDS: readonly ScaffoldableChannel[] = [
   {
     slug: "eve",
     kind: "web",
@@ -25,14 +25,6 @@ const CHANNEL_SCAFFOLDS: readonly ChannelScaffold[] = [
     hint: "Slack app mentions and DMs",
   },
 ];
-
-export interface ScaffoldableChannel {
-  slug: string;
-  kind: ChannelKind;
-  registryItem: `channel/${ChannelKind}`;
-  label: string;
-  hint?: string;
-}
 
 function buildScaffoldableChannels(): ScaffoldableChannel[] {
   const scaffoldableSlugs = new Set(

@@ -1,46 +1,13 @@
-import { mkdir, readdir } from "node:fs/promises";
-import { basename, resolve } from "node:path";
-
-import type { PackageManagerKind } from "../../package-manager.js";
-import { pinnedNodeEngineMajor } from "../../node-engine.js";
-import { pathExists, writeTextFile } from "../files.js";
-import { blockingCreateInPlaceEntries } from "../create-in-place.js";
-import { resolveVersionToken } from "../version-tokens.js";
+import { DEFAULT_ZOD_PACKAGE_VERSION, resolvePackageVersion } from "../version-tokens.js";
+import type { WorkspaceRootMutation } from "../workspace-root.js";
 import {
-  applyPackageManagerWorkspaceConfiguration,
-  isPackageManagerWorkspaceMember,
-  patchWorkspaceRootPackageJson,
-  type WorkspaceRootMutation,
-} from "../workspace-root.js";
-import {
-  CURRENT_DIRECTORY_PROJECT_NAME,
-  DEFAULT_EVE_PACKAGE_CONTRACT,
-  DEFAULT_ZOD_PACKAGE_VERSION,
-  resolveEvePackageContract,
-  ROOT_ONLY_PACKAGE_JSON_TEMPLATE_SUFFIX,
-  type EvePackageContract,
-} from "./project.js";
-
-const DEFAULT_TYPESCRIPT_PACKAGE_VERSION = "__TYPESCRIPT_VERSION__";
-
-interface ExtensionTemplateContext {
-  appName: string;
-  eveVersion: string;
-  zodPackageVersion: string;
-  typescriptPackageVersion: string;
-  nodeTypesVersion: string;
-  nodeEngine: string;
-}
-
-function renderTemplate(content: string, ctx: ExtensionTemplateContext): string {
-  return content
-    .replaceAll("__EVE_INIT_APP_NAME__", ctx.appName)
-    .replaceAll("__EVE_INIT_PACKAGE_VERSION__", ctx.eveVersion)
-    .replaceAll("__EVE_INIT_ZOD_VERSION__", ctx.zodPackageVersion)
-    .replaceAll("__EVE_INIT_TYPESCRIPT_VERSION__", ctx.typescriptPackageVersion)
-    .replaceAll("__EVE_INIT_TYPES_NODE_VERSION__", ctx.nodeTypesVersion)
-    .replaceAll("__EVE_INIT_NODE_ENGINE__", ctx.nodeEngine);
-}
+  prepareScaffoldTarget,
+  runScaffoldRecipe,
+  scaffoldTemplateContext,
+  tsconfigTemplate,
+  type ScaffoldTargetOptions,
+} from "./recipe.js";
+import { ROOT_ONLY_PACKAGE_JSON_TEMPLATE_SUFFIX } from "./project.js";
 
 function packageJsonTemplate(includeRootOnlyFields: boolean): string {
   const packageJson = {
@@ -98,21 +65,6 @@ export default defineExtension({
 });
 `;
 
-const TSCONFIG_TEMPLATE = `{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "esnext",
-    "moduleResolution": "bundler",
-    "types": ["node"],
-    "strict": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "noEmit": true
-  },
-  "include": ["extension/**/*.ts"]
-}
-`;
-
 const GITIGNORE_TEMPLATE = `node_modules
 .env*
 .eve
@@ -166,7 +118,7 @@ const CLAUDE_MD_TEMPLATE = `@AGENTS.md
 function templateFiles(includeRootOnlyPackageJsonFields: boolean): Record<string, string> {
   return {
     "extension/extension.ts": EXTENSION_DECLARATION_TEMPLATE,
-    "tsconfig.json": TSCONFIG_TEMPLATE,
+    "tsconfig.json": tsconfigTemplate(["extension/**/*.ts"]),
     ".gitignore": GITIGNORE_TEMPLATE,
     "AGENTS.md": AGENTS_MD_TEMPLATE,
     "CLAUDE.md": CLAUDE_MD_TEMPLATE,
@@ -174,95 +126,33 @@ function templateFiles(includeRootOnlyPackageJsonFields: boolean): Record<string
   };
 }
 
-async function assertCanCreateInPlace(
-  targetRoot: string,
-  overwriteExisting: boolean,
-): Promise<void> {
-  if (!(await pathExists(targetRoot))) {
-    return;
-  }
-
-  const entries = await readdir(targetRoot);
-  const blocking = blockingCreateInPlaceEntries(entries);
-  if (blocking.length > 0 && !overwriteExisting) {
-    const visible = blocking.slice(0, 5).join(", ");
-    const suffix = blocking.length > 5 ? `, and ${blocking.length - 5} more` : "";
-    throw new Error(
-      `Cannot create project in current directory because it is not empty. Found: ${visible}${suffix}. Use an empty directory.`,
-    );
-  }
-}
-
-export interface ScaffoldExtensionProjectOptions {
-  projectName: string;
-  packageManager?: PackageManagerKind;
-  targetDirectory?: string;
-  overwriteExisting?: boolean;
+export interface ScaffoldExtensionProjectOptions extends ScaffoldTargetOptions {
   onOverwriteFile?: (filePath: string) => void | Promise<void>;
-  evePackage?: EvePackageContract;
   zodPackageVersion?: string;
   typescriptPackageVersion?: string;
-  workspaceProbeDirectory?: string;
   onWorkspaceRootMutation?: (mutation: WorkspaceRootMutation) => void | Promise<void>;
 }
 
 export async function scaffoldExtensionProject(
   options: ScaffoldExtensionProjectOptions,
 ): Promise<string> {
-  const targetRoot = resolve(options.targetDirectory ?? process.cwd(), options.projectName);
-  const createInPlace = options.projectName === CURRENT_DIRECTORY_PROJECT_NAME;
-  const overwriteExisting = options.overwriteExisting ?? false;
-  const packageManager = options.packageManager ?? "pnpm";
-  const evePackage = resolveEvePackageContract(options.evePackage ?? DEFAULT_EVE_PACKAGE_CONTRACT);
-  const nodeEngine = pinnedNodeEngineMajor(evePackage.nodeEngine);
-  const workspaceProbeRoot = resolve(options.workspaceProbeDirectory ?? targetRoot);
-  const workspaceMember = isPackageManagerWorkspaceMember(packageManager, workspaceProbeRoot);
-
-  if (createInPlace) {
-    await assertCanCreateInPlace(targetRoot, overwriteExisting);
-  } else if (await pathExists(targetRoot)) {
-    throw new Error(`Cannot create project because "${targetRoot}" already exists.`);
-  }
-
-  const ctx: ExtensionTemplateContext = {
-    appName: basename(targetRoot),
-    eveVersion: evePackage.version,
-    zodPackageVersion: resolveVersionToken(
+  const target = await prepareScaffoldTarget(options);
+  const context = scaffoldTemplateContext(target, {
+    zodPackageVersion: resolvePackageVersion(
       "zodPackageVersion",
-      options.zodPackageVersion ?? DEFAULT_ZOD_PACKAGE_VERSION,
+      options.zodPackageVersion,
+      DEFAULT_ZOD_PACKAGE_VERSION,
     ),
-    typescriptPackageVersion: resolveVersionToken(
-      "typescriptPackageVersion",
-      options.typescriptPackageVersion ?? DEFAULT_TYPESCRIPT_PACKAGE_VERSION,
-    ),
-    nodeTypesVersion: nodeEngine,
-    nodeEngine,
-  };
+    typescriptPackageVersion: options.typescriptPackageVersion,
+  });
 
-  await mkdir(targetRoot, { recursive: true });
-
-  for (const [relPath, content] of Object.entries(templateFiles(!workspaceMember))) {
-    const filePath = `${targetRoot}/${relPath}`;
-    const existed = await pathExists(filePath);
-    await writeTextFile(filePath, renderTemplate(content, ctx), {
-      force: createInPlace && overwriteExisting,
-    });
-    if (existed) {
-      await options.onOverwriteFile?.(filePath);
-    }
-  }
-
-  await applyPackageManagerWorkspaceConfiguration({
-    packageManager,
-    projectRoot: targetRoot,
-    workspaceProbeRoot,
+  await runScaffoldRecipe({
+    target,
+    context,
+    files: templateFiles(!target.workspaceMember),
+    onOverwriteFile: options.onOverwriteFile,
     onWorkspaceRootMutation: options.onWorkspaceRootMutation,
   });
 
-  await patchWorkspaceRootPackageJson(packageManager, workspaceProbeRoot, {
-    nodeEngineRequirement: evePackage.nodeEngine,
-    onWorkspaceRootMutation: options.onWorkspaceRootMutation,
-  });
-
-  return targetRoot;
+  return target.targetRoot;
 }
