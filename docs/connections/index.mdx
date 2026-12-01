@@ -417,9 +417,10 @@ Tools from a dynamic connection can require approval, including an `approval.res
 
 ## Troubleshooting
 
-| What you see                                    | What to do                                                                                                                                                                                                                                                    |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The build fails with a connection name conflict | Rename one side; the error names both. Dynamic tools, subagents, and connections follow the same rule, but a dynamic connection with exactly a static connection's name replaces it. See [Naming and conflicts](/docs/guides/dynamic-capabilities#conflicts). |
+| What you see                                          | What to do                                                                                                                                                                                                                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every call returns 401 or 403 though the token is set | Check that `getToken` returns `{ token }`, not the token string. See [Static-token auth](#static-token-auth).                                                                                                                                                 |
+| The build fails with a connection name conflict       | Rename one side; the error names both. Dynamic tools, subagents, and connections follow the same rule, but a dynamic connection with exactly a static connection's name replaces it. See [Naming and conflicts](/docs/guides/dynamic-capabilities#conflicts). |
 
 ### Troubleshooting Vercel Connect auth
 
