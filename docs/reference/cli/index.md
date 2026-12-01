@@ -1,6 +1,6 @@
 ---
 title: "CLI"
-description: "Reference for every eve CLI command."
+description: "Complete reference for eve CLI commands to initialize, run, inspect, test, evaluate, and deploy durable AI agents."
 ---
 
 The `eve` CLI scaffolds, runs, inspects, and deploys agents. Run it from the application root or any directory beneath it. Running `eve` with no command runs `eve init` outside an eve project and `eve dev` inside one.

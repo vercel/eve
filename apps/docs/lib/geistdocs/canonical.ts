@@ -3,6 +3,9 @@ import type { Metadata } from "next";
 export const canonicalRoutes = {
   home: "/",
   benchmarks: "/benchmarks",
+  challenge: "/challenge",
+  changelog: "/changelog",
+  eves: "/eves",
   integrations: "/integrations",
 } as const;
 

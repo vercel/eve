@@ -11,6 +11,9 @@ describe("canonical routes", () => {
     expect(canonicalRoutes).toEqual({
       home: "/",
       benchmarks: "/benchmarks",
+      challenge: "/challenge",
+      changelog: "/changelog",
+      eves: "/eves",
       integrations: "/integrations",
     });
     expect(integrationPath("slack")).toBe("/integrations/slack");
