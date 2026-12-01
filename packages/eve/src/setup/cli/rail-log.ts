@@ -3,7 +3,7 @@ import type { Writable } from "node:stream";
 import { LiveRegion } from "#cli/ui/live-region.js";
 import { clipVisible, visibleLength } from "#cli/ui/terminal-text.js";
 
-import type { ChannelSetupLog } from "./channel-setup-prompter.js";
+import type { ChannelSetupLog } from "./index.js";
 import { formatPromptHeader, formatRailLine, RAIL, type PromptColors } from "./prompt-ui.js";
 
 interface PromptOutput extends Writable {

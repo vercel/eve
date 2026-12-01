@@ -56,11 +56,12 @@ export function resolveOptionRowState(
   },
   checked: boolean,
 ): OptionRowState {
-  const semanticStateCount =
+  if (
     Number(option.disabled === true) +
-    Number(option.completed === true) +
-    Number(option.locked === true);
-  if (semanticStateCount > 1) {
+      Number(option.completed === true) +
+      Number(option.locked === true) >
+    1
+  ) {
     throw new Error("An option row cannot combine disabled, completed, or locked states.");
   }
   if (option.disabled === true) {
@@ -78,69 +79,6 @@ export function resolveOptionRowState(
   return { kind: "available", checked };
 }
 
-interface OptionRowPresentation {
-  glyph: string;
-  label: string;
-}
-
-function parenthetical(reason: string | undefined): string {
-  return reason === undefined ? "" : ` (${reason})`;
-}
-
-function unfocusedGlyph(input: OptionRowInput): string {
-  return input.placeholder ? input.colors.dim(input.glyphs.placeholder) : " ";
-}
-
-function disabledLabel(
-  label: string,
-  state: Extract<OptionRowState, { kind: "disabled" }>,
-  colors: RowColors,
-  glyphs: RowGlyphs,
-): string {
-  if (state.reasonTone === "warning") {
-    const warning = state.reason === undefined ? "" : ` ${glyphs.warning} ${state.reason}`;
-    return `${colors.dim(label)}${colors.yellow(warning)}`;
-  }
-  const reason = parenthetical(state.reason);
-  return colors.dim(`${label}${reason}`);
-}
-
-function optionRowPresentation(input: OptionRowInput): OptionRowPresentation {
-  const { colors: c, glyphs, state } = input;
-
-  switch (state.kind) {
-    case "available":
-      if (input.isCursor) {
-        return {
-          glyph: state.checked ? glyphs.success : glyphs.selectedPointer,
-          label: input.label,
-        };
-      }
-      return {
-        glyph: state.checked ? c.green(glyphs.success) : unfocusedGlyph(input),
-        label: input.accent === "warning" ? c.yellow(input.label) : input.label,
-      };
-    case "completed":
-      return {
-        glyph: input.isCursor ? c.dim(glyphs.pointer) : c.green(glyphs.success),
-        label: c.dim(input.label),
-      };
-    case "disabled":
-      return {
-        glyph: input.isCursor ? c.dim(glyphs.pointer) : unfocusedGlyph(input),
-        label: disabledLabel(input.label, state, c, glyphs),
-      };
-    case "locked":
-      return {
-        glyph: c.dim(c.green(glyphs.success)),
-        label: c.dim(`${input.label}${parenthetical(state.reason)}`),
-      };
-  }
-
-  const exhaustive: never = state;
-  return exhaustive;
-}
-
 export function renderCursorRow(
   text: string,
   selected: boolean,
@@ -148,8 +86,7 @@ export function renderCursorRow(
   accent?: "warning",
 ): string {
   if (!selected) return ` ${text}`;
-  const color = accent === "warning" ? colors.yellow : colors.bold;
-  return color(` ${text}`);
+  return (accent === "warning" ? colors.yellow : colors.bold)(` ${text}`);
 }
 
 export function renderOptionRowContinuation(text: string): string {
@@ -157,28 +94,51 @@ export function renderOptionRowContinuation(text: string): string {
 }
 
 export function renderOptionRow(input: OptionRowInput): string {
-  const { colors: c, glyphs } = input;
-  const { glyph, label } = optionRowPresentation(input);
-  const selected = input.isCursor && input.state.kind === "available";
+  const { colors: c, glyphs, state } = input;
+  const unfocused = input.placeholder ? c.dim(glyphs.placeholder) : " ";
+  const paren = (r?: string) => (r === undefined ? "" : ` (${r})`);
 
-  let hintText = input.hint;
-  if (input.isCursor && input.focusHint !== undefined) hintText = input.focusHint;
-  let hint = "";
-  if (hintText !== undefined) {
-    const separatorWidth = Math.max(0, (input.hintPadding ?? 0) + 1);
-    hint = c.dim(`${" ".repeat(separatorWidth)}${glyphs.dot} ${hintText}`);
+  let glyph: string;
+  let label: string;
+  if (state.kind === "available") {
+    glyph = input.isCursor
+      ? state.checked
+        ? glyphs.success
+        : glyphs.selectedPointer
+      : state.checked
+        ? c.green(glyphs.success)
+        : unfocused;
+    label = !input.isCursor && input.accent === "warning" ? c.yellow(input.label) : input.label;
+  } else if (state.kind === "completed") {
+    glyph = input.isCursor ? c.dim(glyphs.pointer) : c.green(glyphs.success);
+    label = c.dim(input.label);
+  } else if (state.kind === "disabled") {
+    glyph = input.isCursor ? c.dim(glyphs.pointer) : unfocused;
+    label =
+      state.reasonTone === "warning"
+        ? `${c.dim(input.label)}${c.yellow(state.reason === undefined ? "" : ` ${glyphs.warning} ${state.reason}`)}`
+        : c.dim(`${input.label}${paren(state.reason)}`);
+  } else {
+    glyph = c.dim(c.green(glyphs.success));
+    label = c.dim(`${input.label}${paren(state.reason)}`);
   }
+
+  const selected = input.isCursor && state.kind === "available";
+  const hintText = input.isCursor && input.focusHint !== undefined ? input.focusHint : input.hint;
+  const hint =
+    hintText === undefined
+      ? ""
+      : c.dim(`${" ".repeat(Math.max(0, (input.hintPadding ?? 0) + 1))}${glyphs.dot} ${hintText}`);
+
   if (input.presentation === "minimal") {
     const styledLabel =
-      input.state.kind === "available" ? (selected ? c.bold(label) : c.dim(label)) : label;
+      state.kind === "available" ? (selected ? c.bold(label) : c.dim(label)) : label;
     const marker =
-      (input.state.kind === "available" && !input.state.checked) ||
-      (input.state.kind === "disabled" && !input.isCursor)
+      (state.kind === "available" && !state.checked) ||
+      (state.kind === "disabled" && !input.isCursor)
         ? " "
         : glyph;
     return ` ${marker} ${styledLabel}${hint}`;
   }
-  const content = `${glyph} ${label}`;
-  const row = renderCursorRow(content, selected, c, input.accent);
-  return `${row}${hint}`;
+  return `${renderCursorRow(`${glyph} ${label}`, selected, c, input.accent)}${hint}`;
 }

@@ -2,19 +2,17 @@ export {
   eveDevArguments,
   packageManagerInstallFailureMessage,
   packageManagerInstallSucceeded,
+  resultSucceeded,
   runPackageManagerInstall,
   runPnpmInstall,
   spawnPackageManager,
   spawnPnpm,
   type PackageManagerInstallResult,
+  type PackageManagerProcessResult,
+  type PackageManagerProcessTermination,
   type RunInstallOptions,
   type RunPackageManagerOptions,
 } from "./pm/run.js";
-export {
-  resultSucceeded,
-  type PackageManagerProcessResult,
-  type PackageManagerProcessTermination,
-} from "./pm/process-result.js";
 export {
   getPackageManagerStrategy,
   type PackageManagerConfigurationResult,

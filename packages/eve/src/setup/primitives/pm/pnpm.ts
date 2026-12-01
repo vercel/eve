@@ -8,7 +8,7 @@ import {
   workspacePatternsClaimProject,
 } from "../../scaffold/workspace-glob.js";
 
-import type { PackageManagerStrategy } from "./types.js";
+import type { PackageManagerStrategy } from "./index.js";
 
 export const PNPM_WORKSPACE_PATH = "pnpm-workspace.yaml";
 export const PNPM_WORKSPACE_MEMBERSHIP_ARGUMENTS = ["list", "--depth", "-1", "--json"] as const;

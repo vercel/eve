@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 
 import type { PackageManagerKind } from "../../package-manager.js";
 import { armProcessAbort } from "../process-abort.js";
@@ -7,19 +8,59 @@ import {
   type ProcessOutputHandler,
   type ProcessOutputLine,
 } from "../process-output.js";
-import { getPackageManagerStrategy } from "./index.js";
-import {
-  createPackageProcessStdoutCollector,
-  type PackageManagerProcessResult,
-  type PackageManagerProcessTermination,
-  resultSucceeded,
-} from "./process-result.js";
+import { getPackageManagerStrategy, type PackageManagerInstallOptions } from "./index.js";
 import {
   hasAncestorPnpmWorkspace,
   PNPM_WORKSPACE_MEMBERSHIP_ARGUMENTS,
   pnpmWorkspaceClaimsProject,
 } from "./pnpm.js";
-import type { PackageManagerInstallOptions } from "./types.js";
+
+const MAX_CAPTURED_STDOUT_BYTES = 64 * 1024;
+const PNPM_AUTO_APPROVE_REJECTION = /Unknown option:\s*['"]yes['"]/iu;
+const PNPM_INSTALL_HELP = /^\s*For help, run:\s*pnpm help install\s*$/iu;
+
+export type PackageManagerProcessTermination =
+  | { kind: "exit"; code: number }
+  | { kind: "signal"; signal: string }
+  | { kind: "aborted"; reason?: string }
+  | { kind: "spawn-error"; code?: string; message: string };
+
+export interface PackageManagerProcessResult {
+  command: { executable: string; args: readonly string[]; cwd: string };
+  termination: PackageManagerProcessTermination;
+  stdout: string;
+}
+
+export function resultSucceeded(result: PackageManagerProcessResult): boolean {
+  return result.termination.kind === "exit" && result.termination.code === 0;
+}
+
+export function createPackageProcessStdoutCollector(input: {
+  command: PackageManagerProcessResult["command"];
+  maxCapturedBytes?: number;
+}) {
+  const maxBytes = input.maxCapturedBytes ?? MAX_CAPTURED_STDOUT_BYTES;
+  const decoder = new StringDecoder("utf8");
+  let stdout = "";
+  let capturedBytes = 0;
+  const capture = (text: string) => {
+    for (const ch of text) {
+      const bytes = Buffer.byteLength(ch);
+      if (capturedBytes + bytes > maxBytes) return;
+      stdout += ch;
+      capturedBytes += bytes;
+    }
+  };
+  return {
+    write: (chunk: Buffer) => capture(decoder.write(chunk)),
+    end: () => capture(decoder.end()),
+    result: (termination: PackageManagerProcessTermination): PackageManagerProcessResult => ({
+      command: input.command,
+      termination,
+      stdout,
+    }),
+  };
+}
 
 export interface RunPackageManagerOptions {
   onOutput?: ProcessOutputHandler;
@@ -27,6 +68,13 @@ export interface RunPackageManagerOptions {
   captureStdout?: boolean;
   nonInteractive?: boolean;
 }
+
+export interface RunInstallOptions extends RunPackageManagerOptions, PackageManagerInstallOptions {}
+
+export type PackageManagerInstallResult =
+  | { kind: "installed"; result: PackageManagerProcessResult }
+  | { kind: "workspace-probe-failed"; result: PackageManagerProcessResult }
+  | { kind: "workspace-probe-unrecognized"; result: PackageManagerProcessResult };
 
 function abortedTermination(signal: AbortSignal | undefined): PackageManagerProcessTermination {
   const reason = signal?.reason;
@@ -42,13 +90,8 @@ export function spawnPackageManager(
   options: RunPackageManagerOptions = {},
 ): Promise<PackageManagerProcessResult> {
   const strategy = getPackageManagerStrategy(kind);
-  const managerArgs = strategy.prepareArguments(projectRoot, args);
-  const invocation = strategy.resolveInvocation(managerArgs);
-  const command = {
-    executable: invocation.command,
-    args: [...invocation.args],
-    cwd: projectRoot,
-  };
+  const invocation = strategy.resolveInvocation(strategy.prepareArguments(projectRoot, args));
+  const command = { executable: invocation.command, args: [...invocation.args], cwd: projectRoot };
   if (options.signal?.aborted === true) {
     return Promise.resolve({
       command,
@@ -62,6 +105,7 @@ export function spawnPackageManager(
     const lineBuffer = options.onOutput && createProcessOutputBuffer(options.onOutput);
     const stdoutCollector =
       options.captureStdout === true ? createPackageProcessStdoutCollector({ command }) : undefined;
+
     let child;
     try {
       child = spawn(invocation.command, [...invocation.args], {
@@ -82,6 +126,7 @@ export function spawnPackageManager(
       });
       return;
     }
+
     const disarmAbort = armProcessAbort(child, options.signal);
     child.stdout?.on("data", (chunk: Buffer) => {
       stdoutCollector?.write(chunk);
@@ -90,14 +135,14 @@ export function spawnPackageManager(
     child.stderr?.on("data", (chunk: Buffer) => lineBuffer?.write("stderr", chunk));
 
     let settled = false;
-    function settle(termination: PackageManagerProcessTermination): void {
+    const settle = (termination: PackageManagerProcessTermination) => {
       if (settled) return;
       settled = true;
       disarmAbort();
       stdoutCollector?.end();
       lineBuffer?.flush();
       resolvePromise(stdoutCollector?.result(termination) ?? { command, termination, stdout: "" });
-    }
+    };
 
     child.on("error", (error: NodeJS.ErrnoException) => {
       if (options.signal?.aborted === true || error.name === "AbortError") {
@@ -112,28 +157,6 @@ export function spawnPackageManager(
       else settle({ kind: "exit", code: code ?? 1 });
     });
   });
-}
-
-export interface RunInstallOptions extends RunPackageManagerOptions, PackageManagerInstallOptions {}
-
-export type PackageManagerInstallResult =
-  | { kind: "installed"; result: PackageManagerProcessResult }
-  | { kind: "workspace-probe-failed"; result: PackageManagerProcessResult }
-  | { kind: "workspace-probe-unrecognized"; result: PackageManagerProcessResult };
-
-const PNPM_AUTO_APPROVE_REJECTION = /Unknown option:\s*['"]yes['"]/iu;
-const PNPM_INSTALL_HELP = /^\s*For help, run:\s*pnpm help install\s*$/iu;
-
-function forwardProcessOutput(
-  line: ProcessOutputLine,
-  onOutput: ProcessOutputHandler | undefined,
-): void {
-  if (onOutput !== undefined) {
-    onOutput(line);
-    return;
-  }
-  const stream = line.stream === "stdout" ? process.stdout : process.stderr;
-  stream.write(`${line.text}\n`);
 }
 
 export function packageManagerInstallSucceeded(result: PackageManagerInstallResult): boolean {
@@ -178,20 +201,22 @@ export async function runPackageManagerInstall(
     if (!claimed) installOptions = { ...options, ignoreWorkspace: true };
   }
   let autoApproveRejected = false;
-  const canRetryWithoutAutoApprove = kind === "pnpm" && installOptions.autoApprove === true;
-  const firstAttemptOptions = canRetryWithoutAutoApprove
-    ? {
-        ...options,
-        onOutput: (line: ProcessOutputLine) => {
-          if (PNPM_AUTO_APPROVE_REJECTION.test(line.text)) {
-            autoApproveRejected = true;
-            return;
-          }
-          if (autoApproveRejected && PNPM_INSTALL_HELP.test(line.text)) return;
-          forwardProcessOutput(line, options.onOutput);
-        },
-      }
-    : options;
+  const firstAttemptOptions =
+    kind === "pnpm" && installOptions.autoApprove === true
+      ? {
+          ...options,
+          onOutput: (line: ProcessOutputLine) => {
+            if (PNPM_AUTO_APPROVE_REJECTION.test(line.text)) {
+              autoApproveRejected = true;
+              return;
+            }
+            if (autoApproveRejected && PNPM_INSTALL_HELP.test(line.text)) return;
+            if (options.onOutput !== undefined) options.onOutput(line);
+            else
+              (line.stream === "stdout" ? process.stdout : process.stderr).write(`${line.text}\n`);
+          },
+        }
+      : options;
   let result = await spawnPackageManager(
     kind,
     projectRoot,

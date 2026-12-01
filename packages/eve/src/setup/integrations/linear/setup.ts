@@ -1,11 +1,10 @@
-import { join } from "node:path";
-
 import { select, text } from "#setup/ask.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { deriveSlackConnectorSlug, normalizeSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { writeTextFile } from "#setup/scaffold/files.js";
+import { deriveSlackConnectorSlug, normalizeSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { WizardCancelledError } from "#setup/step.js";
 
+import { applyChannelScaffold, askConnectorSlug, renderConnectChannel } from "../shared/recipe.js";
 import {
   defineSetupIntegration,
   type SetupApplyContext,
@@ -35,26 +34,13 @@ const defaultDeps: LinearSetupDeps = {
 };
 
 export function linearSafeConnectorSlug(slug: string): string {
-  const withoutLinear = slug.replaceAll(/linear/gi, "").replace(/[-_]{2,}/g, "-");
-  return normalizeSlackConnectorSlug(withoutLinear || "agent");
+  return normalizeSlackConnectorSlug(
+    slug.replaceAll(/linear/gi, "").replace(/[-_]{2,}/g, "-") || "agent",
+  );
 }
-
-function connectTemplate(uid: string): string {
-  return `import { connectLinearCredentials } from "@vercel/connect/eve";
-import { linearChannel } from "eve/channels/linear";
-
-export default linearChannel({
-  credentials: connectLinearCredentials(${JSON.stringify(uid)}),
-});
-`;
-}
-
-type ConnectorPlan =
-  | { kind: "reuse"; connector: LinearConnectorRef }
-  | { kind: "create"; slug: string };
 
 interface LinearSetupPlan {
-  connector: ConnectorPlan;
+  connector: { kind: "reuse"; connector: LinearConnectorRef } | { kind: "create"; slug: string };
   project: VercelProjectReference;
 }
 
@@ -63,18 +49,13 @@ export async function prepareLinearSetup(
   deps: LinearSetupDeps = defaultDeps,
 ): Promise<LinearSetupPlan> {
   const project = await context.resolveVercelProject("Linear");
-  const defaultSlug = linearSafeConnectorSlug(await deps.deriveConnectorSlug(context.appRoot));
-  const slug = linearSafeConnectorSlug(
-    await context.asker.ask(
-      text({
-        key: "linear.connector-name",
-        message: "Name your Linear agent",
-        recommended: defaultSlug,
-        validate: (value) =>
-          value.trim().length === 0 ? "A Linear agent name is required." : null,
-      }),
-    ),
-  );
+  const slug = await askConnectorSlug(context, {
+    key: "linear.connector-name",
+    message: "Name your Linear agent",
+    transform: linearSafeConnectorSlug,
+    deriveSlug: deps.deriveConnectorSlug,
+    validate: (v) => (v.trim().length === 0 ? "A Linear agent name is required." : null),
+  });
   const existing = await deps.findConnector({
     project,
     projectRoot: context.projectRoot,
@@ -102,8 +83,7 @@ export async function prepareLinearSetup(
         key: "linear.new-connector-name",
         message: "Name the new Linear agent",
         recommended: `${slug}-2`,
-        validate: (value) =>
-          value.trim().length === 0 ? "A Linear agent name is required." : null,
+        validate: (v) => (v.trim().length === 0 ? "A Linear agent name is required." : null),
       }),
     ),
   );
@@ -115,33 +95,31 @@ export async function applyLinearSetup(
   context: SetupApplyContext,
   deps: LinearSetupDeps = defaultDeps,
 ) {
+  const base = {
+    log: context.presenter.log,
+    project: plan.project,
+    projectRoot: context.projectRoot,
+    signal: context.signal,
+  };
   const connector =
     plan.connector.kind === "reuse"
-      ? (await deps.attachConnector({
-          connector: plan.connector.connector,
-          log: context.presenter.log,
-          project: plan.project,
-          projectRoot: context.projectRoot,
-          signal: context.signal,
-        }),
+      ? (await deps.attachConnector({ ...base, connector: plan.connector.connector }),
         plan.connector.connector)
-      : await deps.provisionConnector({
-          log: context.presenter.log,
-          project: plan.project,
-          projectRoot: context.projectRoot,
-          slug: plan.connector.slug,
-          signal: context.signal,
-        });
-  await deps.writeTextFile(
-    join(context.appRoot, "agent/channels/linear.ts"),
-    connectTemplate(connector.uid),
-    { force: context.force },
-  );
-  context.presenter.nextSteps([
-    "Deploy the agent, then open the Linear app in Vercel Connect and install it in the workspace where you want to delegate issues and comments.",
-    "Delegate an issue or mention the agent in an Agent Session to start a conversation.",
-  ]);
-  return { facts: [], deploymentRequired: true as const };
+      : await deps.provisionConnector({ ...base, slug: plan.connector.slug });
+  return applyChannelScaffold(context, {
+    channelFile: "agent/channels/linear.ts",
+    content: renderConnectChannel({
+      channelName: "linearChannel",
+      channelModule: "linear",
+      credentialsFn: "connectLinearCredentials",
+      uid: connector.uid,
+    }),
+    nextSteps: [
+      "Deploy the agent, then open the Linear app in Vercel Connect and install it in the workspace where you want to delegate issues and comments.",
+      "Delegate an issue or mention the agent in an Agent Session to start a conversation.",
+    ],
+    writeFile: deps.writeTextFile,
+  });
 }
 
 export const LINEAR_SETUP = defineSetupIntegration({

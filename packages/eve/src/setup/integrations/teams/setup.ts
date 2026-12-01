@@ -1,16 +1,15 @@
-import { join } from "node:path";
-
 import { text } from "#setup/ask.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import { runVercel, runVercelCaptureStdout } from "#setup/primitives/run-vercel.js";
 import { writeTextFile } from "#setup/scaffold/files.js";
 
-import { provisionTeamsConnector } from "./connect.js";
+import { applyChannelScaffold, renderConnectChannel } from "../shared/recipe.js";
 import {
   defineSetupIntegration,
   type SetupApplyContext,
   type SetupPrepareContext,
 } from "../types.js";
+import { provisionTeamsConnector } from "./connect.js";
 
 export interface TeamsSetupDeps {
   provisionConnector: typeof provisionTeamsConnector;
@@ -25,16 +24,6 @@ const defaultDeps: TeamsSetupDeps = {
   runVercelCaptureStdout,
   writeTextFile,
 };
-
-function connectTemplate(uid: string): string {
-  return `import { connectTeamsCredentials } from "@vercel/connect/eve";
-import { teamsChannel } from "eve/channels/teams";
-
-export default teamsChannel({
-  credentials: connectTeamsCredentials(${JSON.stringify(uid)}),
-});
-`;
-}
 
 interface TeamsSetupPlan {
   name: string;
@@ -51,8 +40,7 @@ export async function prepareTeamsSetup(context: SetupPrepareContext): Promise<T
       validate: (value) => (value.trim().length === 0 ? "A bot name is required." : null),
     }),
   );
-  const project = await context.resolveVercelProject("Microsoft Teams");
-  return { name: name.trim(), project };
+  return { name: name.trim(), project: await context.resolveVercelProject("Microsoft Teams") };
 }
 
 export async function applyTeamsSetup(
@@ -67,17 +55,21 @@ export async function applyTeamsSetup(
     signal: context.signal,
     deps,
   });
-  await deps.writeTextFile(
-    join(context.appRoot, "agent/channels/teams.ts"),
-    connectTemplate(connector.uid),
-    { force: context.force },
-  );
-  context.presenter.log.success("Scaffolded channel: teams");
-  context.presenter.nextSteps([
-    "Deploy the agent.",
-    "Mention the bot in a channel, or send it a message in a personal chat.",
-  ]);
-  return { facts: [], deploymentRequired: true as const };
+  return applyChannelScaffold(context, {
+    channelFile: "agent/channels/teams.ts",
+    content: renderConnectChannel({
+      channelName: "teamsChannel",
+      channelModule: "teams",
+      credentialsFn: "connectTeamsCredentials",
+      uid: connector.uid,
+    }),
+    successMessage: "Scaffolded channel: teams",
+    nextSteps: [
+      "Deploy the agent.",
+      "Mention the bot in a channel, or send it a message in a personal chat.",
+    ],
+    writeFile: deps.writeTextFile,
+  });
 }
 
 export const TEAMS_SETUP = defineSetupIntegration({

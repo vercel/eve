@@ -1,10 +1,9 @@
-import { join } from "node:path";
-
 import type { MultiSelectQuestion } from "#setup/ask.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { writeTextFile } from "#setup/scaffold/files.js";
+import { deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
 
+import { applyChannelScaffold, renderConnectChannel } from "../shared/recipe.js";
 import {
   defineSetupIntegration,
   type SetupApplyContext,
@@ -48,49 +47,40 @@ const GITHUB_EVENT_OPTIONS = [
 
 type GitHubWebhookEvent = (typeof GITHUB_EVENT_OPTIONS)[number]["value"];
 
-const DEFAULT_GITHUB_EVENTS: readonly GitHubWebhookEvent[] = [
-  "issue_comment",
-  "pull_request_review_comment",
-];
-
 const githubEventsQuestion: MultiSelectQuestion<GitHubWebhookEvent> = {
   key: "github-events",
   message: "What should this GitHub App respond to?",
   options: GITHUB_EVENT_OPTIONS,
-  recommended: DEFAULT_GITHUB_EVENTS,
+  recommended: ["issue_comment", "pull_request_review_comment"],
   required: true,
   requireSelection: true,
 };
 
-function connectTemplate(
+function githubChannelContent(
   uid: string,
   appSlug: string,
   events: readonly GitHubWebhookEvent[],
 ): string {
-  const handlers = [
-    events.includes("issues")
-      ? `  onIssue(ctx, issue) {
-    if (issue.action !== "opened") return null;
-    return { auth: defaultGitHubAuth(ctx) };
-  },`
-      : undefined,
-    events.includes("pull_request")
-      ? `  onPullRequest(ctx, pullRequest) {
-    if (pullRequest.action !== "opened") return null;
-    return { auth: defaultGitHubAuth(ctx) };
-  },`
-      : undefined,
-  ].filter((handler): handler is string => handler !== undefined);
-  const defaultAuthImport = handlers.length > 0 ? ", defaultGitHubAuth" : "";
-  const handlerBlock = handlers.length > 0 ? `\n${handlers.join("\n")}` : "";
-  return `import { connectGitHubCredentials } from "@vercel/connect/eve";
-import { githubChannel${defaultAuthImport} } from "eve/channels/github";
-
-export default githubChannel({
-  botName: ${JSON.stringify(appSlug)},
-  credentials: connectGitHubCredentials(${JSON.stringify(uid)}),${handlerBlock}
-});
-`;
+  const handlers: string[] = [];
+  if (events.includes("issues")) {
+    handlers.push(
+      `  onIssue(ctx, issue) {\n    if (issue.action !== "opened") return null;\n    return { auth: defaultGitHubAuth(ctx) };\n  },`,
+    );
+  }
+  if (events.includes("pull_request")) {
+    handlers.push(
+      `  onPullRequest(ctx, pullRequest) {\n    if (pullRequest.action !== "opened") return null;\n    return { auth: defaultGitHubAuth(ctx) };\n  },`,
+    );
+  }
+  const base = renderConnectChannel({
+    channelName: "githubChannel",
+    channelModule: "github",
+    credentialsFn: "connectGitHubCredentials",
+    uid,
+    extraImports: handlers.length > 0 ? "defaultGitHubAuth" : undefined,
+    extraFields: [`  botName: ${JSON.stringify(appSlug)},`],
+  });
+  return handlers.length > 0 ? base.replace("\n});\n", `\n${handlers.join("\n")}\n});\n`) : base;
 }
 
 interface GitHubSetupPlan {
@@ -125,16 +115,15 @@ export async function applyGitHubSetup(
     slug: plan.slug,
     signal: context.signal,
   });
-  await deps.writeTextFile(
-    join(context.appRoot, "agent/channels/github.ts"),
-    connectTemplate(connector.uid, connector.appSlug, plan.events),
-    { force: context.force },
-  );
-  context.presenter.nextSteps([
-    "Deploy the agent, then open the GitHub App in Vercel Connect and install it in the organization or account where you want to use it.",
-    `Add @${connector.appSlug} to a new issue, pull request, or review comment to invoke the agent. GitHub may not autocomplete or render the token as a linked mention.`,
-  ]);
-  return { facts: [], deploymentRequired: true as const };
+  return applyChannelScaffold(context, {
+    channelFile: "agent/channels/github.ts",
+    content: githubChannelContent(connector.uid, connector.appSlug, plan.events),
+    nextSteps: [
+      "Deploy the agent, then open the GitHub App in Vercel Connect and install it in the organization or account where you want to use it.",
+      `Add @${connector.appSlug} to a new issue, pull request, or review comment to invoke the agent. GitHub may not autocomplete or render the token as a linked mention.`,
+    ],
+    writeFile: deps.writeTextFile,
+  });
 }
 
 export const GITHUB_SETUP = defineSetupIntegration({

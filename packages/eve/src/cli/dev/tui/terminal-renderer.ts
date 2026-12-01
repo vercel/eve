@@ -1448,25 +1448,44 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#paint();
   }
 
-  async choosePromptCommand(commands: readonly PromptCommandSpec[]): Promise<string | undefined> {
+  async #runTransientPanel<T>(
+    render: (width: number) => ReturnType<typeof renderTransientDrawer>,
+    onKey: (key: TerminalKey, close: (value: T) => void) => void,
+    fallback: T,
+  ): Promise<T> {
     this.#start();
     this.#inputActive = false;
-    let state = typeaheadFor(commands, "/");
-    this.#transientPanel = (width) => {
-      const rows = renderCommandSuggestions(state, this.#theme, width);
-      const visible = Math.max(1, this.#height() - 7);
-      const start = Math.max(0, Math.min(state.selectedIndex - visible + 1, rows.length - visible));
-      return renderTransientDrawer(
-        rows.slice(start, start + visible),
-        ["↑/↓ move · Enter select · Esc close"],
-        this.#theme,
-        width,
-      );
-    };
+    this.#transientPanel = render;
     this.#paint();
-    return await new Promise((resolve) => {
-      this.#transientPanelClose = () => resolve(undefined);
-      this.#consumeKey = (key) => {
+    return await new Promise<T>((resolve) => {
+      const close = (value: T) => {
+        this.#closeTransientPanel();
+        resolve(value);
+      };
+      this.#transientPanelClose = () => resolve(fallback);
+      this.#consumeKey = (key) => onKey(key, close);
+      this.#attachInput();
+    });
+  }
+
+  async choosePromptCommand(commands: readonly PromptCommandSpec[]): Promise<string | undefined> {
+    let state = typeaheadFor(commands, "/");
+    return this.#runTransientPanel<string | undefined>(
+      (width) => {
+        const rows = renderCommandSuggestions(state, this.#theme, width);
+        const visible = Math.max(1, this.#height() - 7);
+        const start = Math.max(
+          0,
+          Math.min(state.selectedIndex - visible + 1, rows.length - visible),
+        );
+        return renderTransientDrawer(
+          rows.slice(start, start + visible),
+          ["↑/↓ move · Enter select · Esc close"],
+          this.#theme,
+          width,
+        );
+      },
+      (key, close) => {
         if (key.type === "up" || key.type === "ctrl-p") {
           state = moveTypeaheadSelection(state, -1);
           this.#paint();
@@ -1475,20 +1494,16 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#paint();
         } else if (key.type === "enter") {
           const command = selectedTypeaheadCommand(state);
-          this.#closeTransientPanel();
-          resolve(command === undefined ? undefined : typeaheadCompletion(command));
+          close(command === undefined ? undefined : typeaheadCompletion(command));
         } else if (key.type === "escape" || key.type === "ctrl-c") {
-          this.#closeTransientPanel();
-          resolve(undefined);
+          close(undefined);
         }
-      };
-      this.#attachInput();
-    });
+      },
+      undefined,
+    );
   }
 
   async showInfoPanel(text: string): Promise<void> {
-    this.#start();
-    this.#inputActive = false;
     const plainText = stripAnsi(text);
     let scroll = 0;
     const infoRows = (width: number) =>
@@ -1497,21 +1512,19 @@ export class TerminalRenderer implements AgentTUIRenderer {
         .flatMap((line) =>
           wrapVisibleLine(line, Math.max(1, width - 4)).map((part) => `  ${part}`),
         );
-    this.#transientPanel = (width) => {
-      const rows = infoRows(width);
-      const visible = Math.max(1, this.#height() - 7);
-      scroll = Math.min(scroll, Math.max(0, rows.length - visible));
-      return renderTransientDrawer(
-        rows.slice(scroll, scroll + visible),
-        [rows.length > visible ? "↑/↓ scroll · Esc close" : "Esc to close"],
-        this.#theme,
-        width,
-      );
-    };
-    this.#paint();
-    await new Promise<void>((resolve) => {
-      this.#transientPanelClose = resolve;
-      this.#consumeKey = (key) => {
+    await this.#runTransientPanel<void>(
+      (width) => {
+        const rows = infoRows(width);
+        const visible = Math.max(1, this.#height() - 7);
+        scroll = Math.min(scroll, Math.max(0, rows.length - visible));
+        return renderTransientDrawer(
+          rows.slice(scroll, scroll + visible),
+          [rows.length > visible ? "↑/↓ scroll · Esc close" : "Esc to close"],
+          this.#theme,
+          width,
+        );
+      },
+      (key, close) => {
         if (key.type === "up" || key.type === "ctrl-p") {
           scroll = Math.max(0, scroll - 1);
           this.#paint();
@@ -1520,12 +1533,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
           scroll = Math.min(scroll + 1, Math.max(0, infoRows(this.#width()).length - visible));
           this.#paint();
         } else if (key.type === "escape" || key.type === "ctrl-c" || key.type === "enter") {
-          this.#closeTransientPanel();
-          resolve();
+          close(undefined);
         }
-      };
-      this.#attachInput();
-    });
+      },
+      undefined,
+    );
   }
 
   #closeTransientPanel(): void {
@@ -2917,9 +2929,23 @@ export class TerminalRenderer implements AgentTUIRenderer {
     }
   }
 
+  #renderBlockRows(
+    groups: readonly { readonly display: DisplayBlock }[],
+    width: number,
+    initialPrevious: PreviousBlock | undefined,
+  ): { rows: string[]; previous: PreviousBlock | undefined } {
+    const rows: string[] = [];
+    let previous = initialPrevious;
+    for (const { display: block } of groups) {
+      if (this.#isHiddenLog(block)) continue;
+      rows.push(...this.#renderBlock(block, width, previous));
+      previous = previousBlockOf(block);
+    }
+    return { rows, previous };
+  }
+
   #paintNow() {
     if (!this.#isInteractive) return;
-
     if (this.#traceView !== undefined) {
       this.#traceView.repaint();
       return;
@@ -2936,17 +2962,13 @@ export class TerminalRenderer implements AgentTUIRenderer {
           ];
     const maxBlockRows = Math.max(0, this.#height() - startupHeader.length - footer.length);
     const committed: string[] = this.#pendingCommittedRows.splice(0);
-    let previous = this.#lastCommitted;
-
     const groups = groupToolBlocksForDisplay(this.#blocks);
     let settled = 0;
     while (settled < groups.length && groups[settled]!.display.live === false) settled += 1;
 
     if (settled > 0) {
       const committedMembers = new Set(groups.slice(0, settled).flatMap((group) => group.members));
-      for (let i = this.#blocks.length - 1; i >= 0; i -= 1) {
-        if (committedMembers.has(this.#blocks[i]!)) this.#blocks.splice(i, 1);
-      }
+      this.#blocks = this.#blocks.filter((block) => !committedMembers.has(block));
     }
     for (const group of groups.slice(0, settled)) {
       for (const block of group.members) {
@@ -2956,39 +2978,24 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#blockById.delete(block.id);
         }
       }
-      if (this.#isHiddenLog(group.display)) continue;
-      const rows = this.#renderBlock(group.display, width, previous);
-      previous = previousBlockOf(group.display);
-      this.#lastCommitted = previous;
-      committed.push(...rows);
-      this.#committedTranscriptRows.push(...rows);
     }
+    const settledResult = this.#renderBlockRows(
+      groups.slice(0, settled),
+      width,
+      this.#lastCommitted,
+    );
+    this.#lastCommitted = settledResult.previous;
+    committed.push(...settledResult.rows);
+    this.#committedTranscriptRows.push(...settledResult.rows);
 
-    const flat: Array<{ block: Block; row: string }> = [];
-    for (const { display: block } of groups.slice(settled)) {
-      if (this.#isHiddenLog(block)) continue;
-      const rows = this.#renderBlock(block, width, previous);
-      previous = previousBlockOf(block);
-      for (let i = 0; i < rows.length; i += 1) {
-        flat.push({ block, row: rows[i]! });
-      }
-    }
-
+    const liveResult = this.#renderBlockRows(groups.slice(settled), width, this.#lastCommitted);
     const liveRows = [
       ...startupHeader,
-      ...clipLiveRows(
-        flat.map((entry) => entry.row),
-        maxBlockRows,
-        width,
-        this.#theme,
-      ),
+      ...clipLiveRows(liveResult.rows, maxBlockRows, width, this.#theme),
       ...footer,
     ];
-    if (committed.length > 0) {
-      this.#live.flush(committed, liveRows);
-    } else {
-      this.#live.update(liveRows);
-    }
+    if (committed.length > 0) this.#live.flush(committed, liveRows);
+    else this.#live.update(liveRows);
   }
 
   #replayTranscript(): void {
@@ -2996,21 +3003,15 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const width = this.#width();
     const footer = this.#footerRows(width);
     const maxBlockRows = Math.max(0, this.#height() - footer.length);
-    let previous = this.#lastCommitted;
-    const flat: string[] = [];
-
-    for (const { display: block } of groupToolBlocksForDisplay(this.#blocks)) {
-      if (this.#isHiddenLog(block)) continue;
-      const rows = this.#renderBlock(block, width, previous);
-      previous = previousBlockOf(block);
-      flat.push(...rows);
-    }
-
-    const liveRows = [...clipLiveRows(flat, maxBlockRows, width, this.#theme), ...footer];
+    const { rows } = this.#renderBlockRows(
+      groupToolBlocksForDisplay(this.#blocks),
+      width,
+      this.#lastCommitted,
+    );
     this.#live.clearAll();
     this.#live.flush(
       [...this.#renderAgentHeaderRows(), ...this.#committedTranscriptRows],
-      liveRows,
+      [...clipLiveRows(rows, maxBlockRows, width, this.#theme), ...footer],
     );
   }
 
@@ -3047,18 +3048,14 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #rebuildCommittedTranscript(): void {
-    const width = this.#width();
+    const result = this.#renderBlockRows(
+      groupToolBlocksForDisplay(this.#transcriptBlocks, { logCoalescing: "runs" }),
+      this.#width(),
+      undefined,
+    );
     this.#committedTranscriptRows.length = 0;
-    let previous: PreviousBlock | undefined;
-    for (const { display: block } of groupToolBlocksForDisplay(this.#transcriptBlocks, {
-      logCoalescing: "runs",
-    })) {
-      if (this.#isHiddenLog(block)) continue;
-      const rows = this.#renderBlock(block, width, previous);
-      previous = previousBlockOf(block);
-      this.#committedTranscriptRows.push(...rows);
-    }
-    this.#lastCommitted = previous;
+    this.#committedTranscriptRows.push(...result.rows);
+    this.#lastCommitted = result.previous;
   }
 
   #renderAgentHeaderRows(): string[] {

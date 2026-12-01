@@ -3,9 +3,14 @@ import { existsSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { eveDevArguments, runPackageManagerInstall, runPnpmInstall, spawnPnpm } from "./pm/run.js";
-import { packageManagerInstallSucceeded } from "./pm/run.js";
-import { resultSucceeded } from "./pm/process-result.js";
+import {
+  eveDevArguments,
+  packageManagerInstallSucceeded,
+  resultSucceeded,
+  runPackageManagerInstall,
+  runPnpmInstall,
+  spawnPnpm,
+} from "./pm/run.js";
 import { pnpmPackageManager } from "./pm/pnpm.js";
 
 vi.mock("node:child_process", async (importOriginal) => ({

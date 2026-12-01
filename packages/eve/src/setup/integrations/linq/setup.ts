@@ -1,18 +1,20 @@
-import { join } from "node:path";
-
 import { select, text } from "#setup/ask.js";
-import { appendEnv } from "#setup/append-env.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
-import { writeTextFile } from "#setup/scaffold/files.js";
 
-import { provisionLinqConnector, type LinqExistingAccountCredentials } from "./connect.js";
-import { listLinqPhoneNumbers } from "./management.js";
+import {
+  applyChannelScaffold,
+  askConnectorSlug,
+  askCredentialMode,
+  renderConnectChannel,
+  requireVercelConnect,
+} from "../shared/recipe.js";
 import {
   defineSetupIntegration,
   type SetupApplyContext,
   type SetupPrepareContext,
 } from "../types.js";
+import { provisionLinqConnector, type LinqExistingAccountCredentials } from "./connect.js";
+import { listLinqPhoneNumbers } from "./management.js";
 
 export interface LinqSetupDeps {
   listPhoneNumbers: typeof listLinqPhoneNumbers;
@@ -39,60 +41,24 @@ export default linqChannel({
 });
 `;
 
-function connectTemplate(uid: string): string {
-  return `import { connectLinqCredentials } from "@vercel/connect/eve";
-import { linqChannel } from "eve/channels/linq";
-
-export default linqChannel({
-  credentials: connectLinqCredentials(${JSON.stringify(uid)}),
-});
-`;
-}
-
 export async function prepareLinqSetup(
   context: SetupPrepareContext,
   deps: LinqSetupDeps = defaultDeps,
 ): Promise<LinqSetupPlan> {
-  const credentials = await context.asker.ask(
-    select({
-      key: "linq-credentials",
-      message: "How would you like to configure Linq?",
-      options: [
-        {
-          id: "connect",
-          value: "connect" as const,
-          label: "Set up Vercel Connect",
-          hint: "Provision a managed Linq line",
-        },
-        {
-          id: "portable",
-          value: "portable" as const,
-          label: "Use portable credentials",
-          hint: "Register the webhook in Linq",
-        },
-      ],
-      recommended:
-        context.environment.vercel.kind === "available"
-          ? ("connect" as const)
-          : ("portable" as const),
-      required: true,
-    }),
-  );
+  const credentials = await askCredentialMode(context, {
+    key: "linq-credentials",
+    integration: "Linq",
+    connectHint: "Provision a managed Linq line",
+    portableHint: "Register the webhook in Linq",
+  });
   if (credentials === "connect") {
-    if (context.environment.vercel.kind === "unavailable") {
-      throw new Error(
-        "Vercel Connect requires an authenticated Vercel CLI. Run `vercel login`, then retry Linq setup.",
-      );
-    }
+    requireVercelConnect(context, "Linq");
     const project = await context.resolveVercelProject("Linq");
-    const connectorSlug = await context.asker.ask(
-      text({
-        key: "linq-connector-name",
-        message: "Name your Linq agent",
-        recommended: await deriveSlackConnectorSlug(context.appRoot),
-        required: true,
-      }),
-    );
+    const connectorSlug = await askConnectorSlug(context, {
+      key: "linq-connector-name",
+      message: "Name your Linq agent",
+      required: true,
+    });
     const account = await context.asker.ask(
       select({
         key: "linq-account",
@@ -115,62 +81,55 @@ export async function prepareLinqSetup(
         required: true,
       }),
     );
-    if (account === "new") return { credentials, connectorSlug: connectorSlug.trim(), project };
-    const apiToken = await context.asker.ask(
-      text({
-        key: "linq-existing-api-token",
-        message: "Linq partner API token",
-        required: true,
-        sensitive: true,
-        environment: "LINQ_API_KEY",
-      }),
-    );
-    const agentPhoneNumbers = await deps.listPhoneNumbers(apiToken.trim(), context.signal);
+    if (account === "new") return { credentials, connectorSlug, project };
+    const apiToken = (
+      await context.asker.ask(
+        text({
+          key: "linq-existing-api-token",
+          message: "Linq partner API token",
+          required: true,
+          sensitive: true,
+          environment: "LINQ_API_KEY",
+        }),
+      )
+    ).trim();
+    const agentPhoneNumbers = await deps.listPhoneNumbers(apiToken, context.signal);
     const phoneNumbers = await context.asker.askMany({
       key: "linq-existing-phone-numbers",
       message: "Choose your agent's phone numbers",
-      options: agentPhoneNumbers.map((phoneNumber) => ({
-        id: phoneNumber,
-        value: phoneNumber,
-        label: phoneNumber,
-      })),
+      options: agentPhoneNumbers.map((p) => ({ id: p, value: p, label: p })),
       detected: agentPhoneNumbers,
       requireSelection: true,
       required: true,
     });
-    return {
-      credentials,
-      connectorSlug: connectorSlug.trim(),
-      existingAccount: {
-        apiToken: apiToken.trim(),
-        phoneNumbers,
-      },
-      project,
-    };
+    return { credentials, connectorSlug, existingAccount: { apiToken, phoneNumbers }, project };
   }
-  const apiKey = await context.asker.ask(
-    text({
-      key: "linq-api-key",
-      message: "Linq API key",
-      required: true,
-      sensitive: true,
-      environment: "LINQ_API_KEY",
-    }),
-  );
-  const signingSecret = await context.asker.ask(
-    text({
-      key: "linq-signing-secret",
-      message: "Linq webhook signing secret",
-      required: true,
-      sensitive: true,
-      environment: "LINQ_WEBHOOK_SECRET",
-    }),
-  );
-  return { credentials, apiKey: apiKey.trim(), signingSecret: signingSecret.trim() };
+  const apiKey = (
+    await context.asker.ask(
+      text({
+        key: "linq-api-key",
+        message: "Linq API key",
+        required: true,
+        sensitive: true,
+        environment: "LINQ_API_KEY",
+      }),
+    )
+  ).trim();
+  const signingSecret = (
+    await context.asker.ask(
+      text({
+        key: "linq-signing-secret",
+        message: "Linq webhook signing secret",
+        required: true,
+        sensitive: true,
+        environment: "LINQ_WEBHOOK_SECRET",
+      }),
+    )
+  ).trim();
+  return { credentials, apiKey, signingSecret };
 }
 
 async function applyLinqSetup(plan: LinqSetupPlan, context: SetupApplyContext) {
-  const path = join(context.appRoot, "agent/channels/linq.ts");
   let phoneNumber: string | undefined;
   if (plan.credentials === "connect") {
     const connectorInput: Parameters<typeof provisionLinqConnector>[0] = {
@@ -180,24 +139,30 @@ async function applyLinqSetup(plan: LinqSetupPlan, context: SetupApplyContext) {
       slug: plan.connectorSlug!,
       signal: context.signal,
     };
-    if (plan.existingAccount !== undefined) {
-      connectorInput.existingAccount = plan.existingAccount;
-    }
+    if (plan.existingAccount !== undefined) connectorInput.existingAccount = plan.existingAccount;
     const connector = await provisionLinqConnector(connectorInput);
     phoneNumber = connector.phoneNumber;
-    await writeTextFile(path, connectTemplate(connector.uid), { force: context.force });
+    await applyChannelScaffold(context, {
+      channelFile: "agent/channels/linq.ts",
+      content: renderConnectChannel({
+        channelName: "linqChannel",
+        channelModule: "linq",
+        credentialsFn: "connectLinqCredentials",
+        uid: connector.uid,
+      }),
+    });
     if (phoneNumber !== undefined) {
       context.presenter.note(phoneNumber, "Text your agent", { tone: "success" });
     }
   } else {
-    await appendEnv(join(context.projectRoot, ".env.local"), {
-      LINQ_API_KEY: plan.apiKey!,
-      LINQ_WEBHOOK_SECRET: plan.signingSecret!,
+    await applyChannelScaffold(context, {
+      channelFile: "agent/channels/linq.ts",
+      content: portableTemplate,
+      env: { LINQ_API_KEY: plan.apiKey!, LINQ_WEBHOOK_SECRET: plan.signingSecret! },
+      nextSteps: [
+        "Deploy the agent, then create a Linq webhook subscription for https://<your-host>/eve/v1/linq with message.received, reaction.added, and reaction.removed events.",
+      ],
     });
-    await writeTextFile(path, portableTemplate, { force: context.force });
-    context.presenter.nextSteps([
-      "Deploy the agent, then create a Linq webhook subscription for https://<your-host>/eve/v1/linq with message.received, reaction.added, and reaction.removed events.",
-    ]);
   }
   context.presenter.log.success("Scaffolded channel: linq");
   return {

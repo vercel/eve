@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createPackageProcessStdoutCollector, resultSucceeded } from "./process-result.js";
+import { createPackageProcessStdoutCollector, resultSucceeded } from "./run.js";
 
 const command = { executable: "npm", args: ["install"], cwd: "/app" };
 
