@@ -67,6 +67,15 @@ describe("summarizeLocalTrace", () => {
     expect(summary.costUsd).toBeCloseTo(0.01);
   });
 
+  it("sums equal step costs instead of collapsing them", () => {
+    const summary = summarizeLocalTrace(traceId, [
+      span({ spanId: "a".repeat(16), attributes: { "gen_ai.usage.cost": 0.01 } }),
+      span({ spanId: "b".repeat(16), attributes: { "gen_ai.usage.cost": 0.01 } }),
+    ]);
+
+    expect(summary.costUsd).toBeCloseTo(0.02);
+  });
+
   it("collapses tool operations but counts every error span and excludes non-tool actions", () => {
     const spans = [
       span({ statusCode: 2 }),

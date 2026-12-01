@@ -162,7 +162,9 @@ export function summarizeLocalTrace(traceId: string, spans: readonly LocalTraceS
   const steps = unique.filter((span) => span.name === "agent.step");
   const total = (pick: (span: LocalTraceSpan) => number | undefined): number =>
     steps.reduce((sum, span) => sum + (pick(span) ?? 0), 0);
-  const costs = definedValues(steps.map(localTraceSpanCostUsd));
+  const costs = steps
+    .map(localTraceSpanCostUsd)
+    .filter((cost): cost is number => cost !== undefined);
   const operations = localTraceOperations(unique);
   const tools = operations.filter((operation) => operation.category === "tool");
   const start = unique.reduce(

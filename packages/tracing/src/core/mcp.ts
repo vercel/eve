@@ -42,7 +42,10 @@ export function mcpLifecycle(input: {
           "gen_ai.tool.name": isTool ? u.toolName : undefined,
         });
       }
-      input.write({ "mcp.session.id": u.sessionId, "rpc.response.status_code": u.statusCode });
+      input.write({
+        ...(u.sessionId !== undefined && { "mcp.session.id": u.sessionId }),
+        "rpc.response.status_code": u.statusCode,
+      });
     },
     error: (error, type) =>
       input.error(
