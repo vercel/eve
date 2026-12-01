@@ -82,7 +82,8 @@ test("path-backed datasets without solution/solve.sh are skipped only for explic
     },
   );
   const trials = JSON.parse(output.replace(/^trials=/u, ""));
-  assert.deepEqual(trials, []);
+  // Only author-016, which grades the agent's process, ships a reference solution.
+  assert.deepEqual(trials, [{ dataset: "authoring", task: "author-016-company-brain-init" }]);
   assert.deepEqual(
     planOracleTrials(locks, ["datasets/local/gamma/tests/test.sh"], { root: "/nonexistent" }),
     [{ dataset: "local", task: "gamma" }],

@@ -68,6 +68,12 @@ jobs:
           node-version: "24"
       - name: Install eve-bench dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @eve-internal/eve-bench...
+      # Authoring tasks build their reference against this checkout's eve.
+      - name: Build eve for authoring tasks
+        if: matrix.dataset == 'authoring'
+        run: |
+          pnpm install --frozen-lockfile --filter eve...
+          pnpm --filter eve build
       - name: Run the reference solution
         env:
           DATASET: ${{ matrix.dataset }}
