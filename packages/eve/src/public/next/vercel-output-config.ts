@@ -1,3 +1,5 @@
+import { usesPlatformOutput } from "#platform/entities.js";
+import { builtInPlatformBuild } from "#platform/selection.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -62,7 +64,8 @@ async function resolveVercelOutputConfigLocation(nextRoot: string): Promise<{
   }
 
   return {
-    canWriteGeneratedOutput: vercelDirectory !== undefined || Boolean(process.env.VERCEL),
+    canWriteGeneratedOutput:
+      vercelDirectory !== undefined || usesPlatformOutput(builtInPlatformBuild()),
     outputConfigPath: join(nextRoot, VERCEL_OUTPUT_CONFIG_FILE_NAME),
     projectRoot,
   };

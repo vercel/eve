@@ -1,3 +1,4 @@
+import { processPlatformNow } from "#platform/process.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import {
   EVE_PUBLIC_ROUTE_PREFIX_ENV,
@@ -8,11 +9,10 @@ const PRODUCTION_ENVIRONMENT = "production";
 const WORKFLOW_LOCAL_BASE_URL_ENV = "WORKFLOW_LOCAL_BASE_URL";
 
 export function resolveVercelProductionCallbackBaseUrl(): string | null {
-  if (
-    process.env.VERCEL_ENV === PRODUCTION_ENVIRONMENT &&
-    process.env.VERCEL_PROJECT_PRODUCTION_URL
-  ) {
-    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+  const { deployment } = processPlatformNow();
+  const host = deployment.host();
+  if (deployment.environment() === PRODUCTION_ENVIRONMENT && host !== undefined) {
+    return `https://${host}`;
   }
   return null;
 }

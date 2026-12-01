@@ -1,3 +1,5 @@
+import { usesPlatformOutput } from "#platform/entities.js";
+import { builtInPlatformBuild } from "#platform/selection.js";
 import type { ChildProcess } from "node:child_process";
 import { cp, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -89,7 +91,7 @@ export function createEveVitePlugin(input: {
 }): Plugin & { readonly nitro: EveNitroModule } {
   const { adapterWritesVercelOutput, host, nitroOnly, options } = input;
   const devServerTimeoutMs = resolveDevServerTimeout(options.devServerTimeoutMs, host);
-  const isVercel = Boolean(process.env.VERCEL);
+  const isVercel = usesPlatformOutput(builtInPlatformBuild());
   let viteRoot: string;
   let projectRoot: string;
   let agents: readonly EveFrameworkAgent[];

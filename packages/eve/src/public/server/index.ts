@@ -1,3 +1,4 @@
+import { processPlatformNow } from "#platform/process.js";
 import { StreamDelivery } from "#client/delivery.js";
 import { deliveryEvents } from "#client/delivery-events.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
@@ -22,7 +23,7 @@ export interface SessionEndOptions extends SessionControlOptions {
 }
 
 async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> {
-  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+  const hosted = processPlatformNow().deployment.deploymentId();
   if (hosted !== undefined && hosted.length > 0) return hosted;
   const world = await getWorld();
   if (world.capabilities?.deploymentAffinity !== true) return undefined;

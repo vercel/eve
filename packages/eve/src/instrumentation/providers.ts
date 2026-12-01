@@ -1,3 +1,5 @@
+import { exportsAgentRuns } from "#platform/runtime-spans.js";
+import { processPlatformNow } from "#platform/process.js";
 import type { InstrumentationProviderDefinition } from "#instrumentation/lifecycle.js";
 import {
   getInstrumentationRuntime,
@@ -30,7 +32,9 @@ function providerRegistry(): Map<string, InstrumentationProvider> {
 
 export function seedInstrumentationProviders(): void {
   const registry = providerRegistry();
-  if (process.env.VERCEL_ENV === "preview" || process.env.VERCEL_ENV === "production") {
+  const platform = processPlatformNow();
+  const env = platform.deployment.environment();
+  if (exportsAgentRuns(platform) && (env === "preview" || env === "production")) {
     registry.set("agent-runs", agentRuns());
   }
   if (process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV] !== undefined) {

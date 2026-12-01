@@ -12,8 +12,8 @@ import {
 import { createHostRouteTable, type HostRouteTable } from "#internal/nitro/host/host-routes.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import type { HostRuntime } from "#internal/nitro/host/runtime-plugin.js";
-import { createEveVercelOptions } from "#internal/nitro/host/vercel-build-output-config.js";
-import { usesLocalVercelSchedules } from "#internal/schedules/consumer-route.js";
+import { platformBuildOutput } from "#platform/build-output.js";
+import type { PlatformNitroOptions } from "#platform/types.js";
 import type { AgentWorkflowWorldDefinition } from "#shared/agent-definition.js";
 
 export type HostMode =
@@ -52,7 +52,7 @@ export interface HostSpec {
   readonly runtime: HostRuntime;
   readonly runtimePlugins: readonly HostRuntimePlugin[];
   readonly skills: readonly string[];
-  readonly vercel: ReturnType<typeof createEveVercelOptions>;
+  readonly vercel: PlatformNitroOptions;
   readonly websocket: boolean;
   readonly world: AgentWorkflowWorldDefinition | undefined;
   readonly locations: HostLocations;
@@ -94,7 +94,9 @@ export function createHostSpec(
   const runtimePlugins: HostRuntimePlugin[] = [
     ...(development ? [] : (["skill-files"] as const)),
     ...(instrumented ? (["instrumentation"] as const) : []),
-    ...(development && usesLocalVercelSchedules(manifest) ? (["local-schedules"] as const) : []),
+    ...(development && platformBuildOutput().schedules.usesLocal(manifest)
+      ? (["local-schedules"] as const)
+      : []),
     ...(!development &&
     preset !== "vercel" &&
     routes.scheduleTasks.some((task) => task.timezone !== undefined)
@@ -132,7 +134,7 @@ export function createHostSpec(
     },
     runtimePlugins,
     skills: development ? [] : manifest.skills.map((skill) => skill.name),
-    vercel: createEveVercelOptions({
+    vercel: platformBuildOutput().nitroOptions({
       agentName: manifest.config.name,
       enabled: preset === "vercel",
       publicRoutePrefix: mode.kind === "production" ? mode.publicRoutePrefix : undefined,

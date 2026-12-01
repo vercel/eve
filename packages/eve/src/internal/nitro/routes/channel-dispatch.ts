@@ -23,8 +23,8 @@ import {
 import { traceChannelRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 import { createRouteInvokeTool } from "#internal/nitro/routes/route-invoke-tool.js";
-import { readVercelProjectLink } from "#internal/vercel/project-link.js";
-import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
+import { developmentIdentity } from "#platform/entities.js";
+import { processPlatformNow } from "#platform/process.js";
 import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
 import { getWorld } from "#internal/workflow/runtime.js";
 
@@ -172,21 +172,11 @@ export async function withDevelopmentVercelOidcContext<T>(
     return await callback();
   }
 
-  return await withLocalDevRequestScope(
-    request,
-    async () =>
-      await withVercelOidcProjectResolver(
-        {
-          request,
-          resolveCurrentProject: async () => {
-            const link = await readVercelProjectLink(config.appRoot);
-            return link === undefined
-              ? undefined
-              : { environment: "development", projectId: link.projectId };
-          },
-        },
-        callback,
-      ),
+  const devIdentity = developmentIdentity(processPlatformNow().identity);
+  return await withLocalDevRequestScope(request, async () =>
+    devIdentity === undefined
+      ? await callback()
+      : await devIdentity.scope({ appRoot: config.appRoot, request }, callback),
   );
 }
 
@@ -270,7 +260,7 @@ async function buildRouteArgs(input: {
 export async function resolveAcceptedDeploymentId(
   config: NitroArtifactsConfig,
 ): Promise<string | undefined> {
-  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+  const hosted = processPlatformNow().deployment.deploymentId();
   if (hosted !== undefined && hosted.length > 0) return validateDeploymentId(hosted);
 
   if (

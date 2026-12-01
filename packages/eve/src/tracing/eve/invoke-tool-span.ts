@@ -1,3 +1,4 @@
+import { processPlatformNow } from "#platform/process.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { context as otelContext, type Context } from "#compiled/@opentelemetry/api/index.js";
 
@@ -151,7 +152,8 @@ async function traced(
     "agent.trace.schema.version": 4,
     "gen_ai.conversation.id": operationConversationId({ sessionId: input.sessionId }),
   };
-  if (process.env.VERCEL_ENV !== undefined) attributes["vercel.session_id"] = input.sessionId;
+  const sessionAttribute = processPlatformNow().telemetry.sessionAttribute;
+  if (sessionAttribute !== undefined) attributes[sessionAttribute] = input.sessionId;
   if (input.origin !== undefined) {
     attributes["eve.channel.kind"] = conversation.channel.kind;
     attributes["eve.channel.name"] = input.origin.channelName;
