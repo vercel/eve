@@ -21,12 +21,8 @@ export function isProgramTool(definition: HarnessToolDefinition | undefined): bo
 export function programCallKind(definition: HarnessToolDefinition): ProgramCallKind {
   if (definition.execute !== undefined) return "inline";
   if (isAgentTool(definition) || isAgentModelsTool(definition)) return "agent";
-  if (isWorkflowProgramTool(definition)) return "program";
+  if (definition.workflowProgram !== undefined) return "program";
   return entryPointOf(definition) === "serve" ? "serve" : "workflow";
-}
-
-function isWorkflowProgramTool(definition: HarnessToolDefinition): boolean {
-  return definition.workflowProgram !== undefined;
 }
 
 function isAgentModelsTool(definition: HarnessToolDefinition): boolean {

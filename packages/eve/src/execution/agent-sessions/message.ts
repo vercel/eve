@@ -1,9 +1,15 @@
+import type { SubagentInteractionHookPayload } from "#channel/types.js";
+import type { RemoteAgentBinding } from "#eve-channel/support.js";
+import type { WorkflowToolRunRef } from "#execution/tools/workflow/messages.js";
+import type { WorkflowToolRunInbox } from "#execution/tools/workflow/owner.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import {
   MAX_MESSAGE_PARTS,
   type MessageContent,
   type MessagePart,
 } from "#shared/message-content.js";
+
+export type AgentSessionRequest = SubagentInteractionHookPayload;
 
 export function normalizeAgentMessage(
   message: MessageContent<string | URL>,
@@ -44,4 +50,63 @@ export function normalizeAgentMessage(
     throw new TypeError("ctx.agent().send() requires a non-empty message.");
   }
   return parts;
+}
+
+export async function forwardAgentSessionRequest(input: {
+  readonly from: WorkflowToolRunRef;
+  readonly owner: WorkflowToolRunInbox;
+  readonly replyTo: string;
+  readonly request: AgentSessionRequest;
+  readonly remote?: RemoteAgentBinding & { readonly sessionId: string };
+  readonly sessionKey: string;
+}): Promise<void> {
+  const { from, remote } = input;
+  const request =
+    remote === undefined ? input.request : remoteRequest(input.request, input.sessionKey);
+  const route =
+    request.route === undefined
+      ? undefined
+      : {
+          ...request.route,
+          ...(request.route.childSessionInbox?.sessionId !== request.childSessionId && {
+            childSessionInbox: undefined,
+          }),
+          ...(remote !== undefined && { remote }),
+        };
+  await input.owner.send({
+    from,
+    kind: "request",
+    replyTo: input.replyTo,
+    request: { event: route === undefined ? request : { ...request, route }, kind: "relay" },
+  });
+}
+
+function remoteRequest(request: AgentSessionRequest, sessionKey: string): AgentSessionRequest {
+  return {
+    ...request,
+    events: request.events.map((event): AgentSessionRequest["events"][number] => {
+      const interactionId = `${sessionKey}/${event.data.interactionId}`;
+      switch (event.type) {
+        case "interaction.opened": {
+          const origin = {
+            sessionId: request.childSessionId,
+            ...event.data.origin,
+            interactionId: event.data.interactionId,
+          };
+          const signIn = event.data.request.signIn;
+          if (signIn === undefined)
+            return { ...event, data: { ...event.data, interactionId, origin } };
+          const { grant: _grant, waitsOn: _waitsOn, ...claimed } = signIn;
+          const asked = { ...event.data.request, signIn: claimed };
+          return { ...event, data: { ...event.data, interactionId, origin, request: asked } };
+        }
+        case "interaction.settled":
+          return { ...event, data: { ...event.data, interactionId } };
+        case "response.admitted":
+          return { ...event, data: { ...event.data, interactionId } };
+        case "response.settled":
+          return { ...event, data: { ...event.data, interactionId } };
+      }
+    }),
+  };
 }

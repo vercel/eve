@@ -29,12 +29,7 @@ import {
   projectToolLabel,
 } from "#harness/action-presentation.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
-import {
-  approvalRequest,
-  executeToolCall,
-  publishDenial,
-  type ToolSignIn,
-} from "#harness/call-executor.js";
+import { runCall, type ToolSignIn } from "#harness/call-executor.js";
 import { toJsonValue } from "#harness/call-facts.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -104,7 +99,9 @@ export async function runProgramStep(step: Step, program: ProgramRun): Promise<S
   const inline = createLimiter(PROGRAM_MAX_INLINE_CALLS);
   const telemetry = attemptTelemetry(step, program.callId);
   const steering = step.config.steeringSignal;
-  const stopped = () => steering?.aborted === true;
+  const stopIfSteered = () => {
+    if (steering?.aborted === true) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
+  };
   const settled = async (
     call: { readonly toolName: string; readonly input: unknown },
     result: ProgramCallResult,
@@ -112,110 +109,50 @@ export async function runProgramStep(step: Step, program: ProgramRun): Promise<S
     current = withSettledCall(current, call, result);
     return await programOutput(catalog, call.toolName, result);
   };
-
-  const call = async (
+  const reserve = (request: ProgramRequest, name: string) => {
+    stopIfSteered();
+    if (request.index > PROGRAM_MAX_CALLS) throw new ProgramCallError(callLimitMessage(name));
+  };
+  const resume = async (
     request: ProgramRequest,
-    { input, name }: { readonly name: string; readonly input: unknown },
-  ): Promise<JsonValue> => {
+    name: string,
+    input: unknown,
+  ): Promise<JsonValue | undefined> => {
     if (request.resumed !== undefined) {
       return await programOutput(catalog, name, request.resumed.resolution as ProgramCallResult);
     }
-    const callId = programCallId(program.callId, request.index);
-    const recovered = program.recovered?.[callId];
-    if (recovered !== undefined && (recovered.started || recovered.outcome !== undefined)) {
-      if (recovered.name !== "" && recovered.name !== name) {
-        throw new ProgramCallError(replayDivergedMessage(name));
-      }
-      return await settled(
-        { input, toolName: name },
-        interruptedProgramCall(asInterruptedCall(recovered)),
-      );
+    const recovered = program.recovered?.[programCallId(program.callId, request.index)];
+    if (recovered === undefined || (!recovered.started && recovered.outcome === undefined)) {
+      return undefined;
     }
-    if (stopped()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
-    if (request.index > PROGRAM_MAX_CALLS) throw new ProgramCallError(callLimitMessage(name));
-
-    const resolved = programEntry(catalog.callable, name);
-    if ("issue" in resolved) throw new ProgramCallError(resolved.issue);
-    const { entry } = resolved;
-    const kind = programCallKind(entry);
-    const split = kind === "agent" ? splitProgramAgentInput(name, input) : { input };
-    if ("issue" in split) throw new ProgramCallError(split.issue);
-    const checked = await checkProgramInput(catalog, entry, split.input, callId);
-    const toolInput: JsonObject =
-      "outputSchema" in split && split.outputSchema !== undefined
-        ? { ...checked, outputSchema: split.outputSchema }
-        : checked;
-    if (kind === "agent") {
-      if (current.agentCalls >= program.maxSubagents) {
-        throw new ProgramCallError(agentLimitMessage(program.maxSubagents, name));
-      }
-      current = { ...current, agentCalls: current.agentCalls + 1 };
+    if (recovered.name !== "" && recovered.name !== name) {
+      throw new ProgramCallError(replayDivergedMessage(name));
     }
-
-    const toolCall = batchCall(callId, name, toolInput);
-    await requestProgramCall(step, program, catalog, toolCall);
-    const action = { callId, input: toolInput, toolName: name };
-
-    if (!isRunnableTool(entry)) {
-      const decision = await decideApproval(entry, {
+    return await settled(
+      { input, toolName: name },
+      interruptedProgramCall(asInterruptedCall(recovered)),
+    );
+  };
+  const run = async (
+    request: ProgramRequest,
+    toolCall: ToolCallPart,
+    entry: HarnessToolDefinition,
+  ): Promise<JsonValue> => {
+    const action = actionOf(toolCall);
+    const runnable = isRunnableTool(entry);
+    const invoke = async () => {
+      if (runnable) stopIfSteered();
+      return await runCall(action, withoutModelOutput(entry), {
         abortSignal: step.config.abortSignal,
         approvalMemory: humanInputContext(step).approvalMemory,
-        callId,
-        input: toolInput,
+        messages: step.session.history,
+        publish: step.publish,
+        telemetry,
       });
-      if (decision.denied) {
-        const denial = await publishDenial(action, {
-          publish: step.publish,
-          reason: decision.reason,
-        });
-        return await settled(action, resultOf(denial.settled[0]?.part, undefined));
-      }
-      parked.set(
-        request.index,
-        decision.awaitsPerson === true
-          ? {
-              ask: {
-                ...approvalRequest(toolCall, entry),
-                ...(decision.callerOnly === true && { callerOnly: true as const }),
-                remember: decision.remember,
-              },
-              call: toolCall,
-              kind: "approval",
-            }
-          : {
-              call: toolCall,
-              clearance: requireDecisionClearance(decision.clearance, callId),
-              kind: "dispatch",
-            },
-      );
-      return request.interrupt();
-    }
-
-    const outcome = await inline(async () => {
-      if (stopped()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
-      return await executeToolCall(
-        action,
-        {
-          abortSignal: step.config.abortSignal,
-          approvalMemory: humanInputContext(step).approvalMemory,
-          definition: withoutModelOutput(entry),
-          messages: step.session.history,
-          publish: step.publish,
-          telemetry,
-        },
-        "evaluate",
-      );
-    });
-    if (outcome.awaitsApproval === true) {
-      parked.set(request.index, {
-        ask: {
-          ...approvalRequest(toolCall, entry),
-          ...(outcome.callerOnly === true && { callerOnly: true as const }),
-          remember: outcome.remember,
-        },
-        call: toolCall,
-        kind: "approval",
-      });
+    };
+    const { approval, outcome } = await (runnable ? inline(invoke) : invoke());
+    if (approval !== undefined) {
+      parked.set(request.index, { ask: approval, call: toolCall, kind: "approval" });
       return request.interrupt();
     }
     if (outcome.signIn !== undefined) {
@@ -228,75 +165,51 @@ export async function runProgramStep(step: Step, program: ProgramRun): Promise<S
     );
   };
 
-  const search = async (request: ProgramRequest, input: unknown): Promise<JsonValue> => {
-    if (request.resumed !== undefined) {
-      return await programOutput(
-        catalog,
-        SEARCH_TOOL_NAME,
-        request.resumed.resolution as ProgramCallResult,
-      );
-    }
+  const call = async (
+    request: ProgramRequest,
+    { input, name }: { readonly name: string; readonly input: unknown },
+  ): Promise<JsonValue> => {
+    const resumed = await resume(request, name, input);
+    if (resumed !== undefined) return resumed;
+    reserve(request, name);
+    const resolved = programEntry(catalog.callable, name);
+    if ("issue" in resolved) throw new ProgramCallError(resolved.issue);
+    const { entry } = resolved;
+    const kind = programCallKind(entry);
+    const split = kind === "agent" ? splitProgramAgentInput(name, input) : { input };
+    if ("issue" in split) throw new ProgramCallError(split.issue);
     const callId = programCallId(program.callId, request.index);
-    const recovered = program.recovered?.[callId];
-    if (recovered !== undefined && (recovered.started || recovered.outcome !== undefined)) {
-      if (recovered.name !== "" && recovered.name !== SEARCH_TOOL_NAME) {
-        throw new ProgramCallError(replayDivergedMessage(SEARCH_TOOL_NAME));
+    const checked = await checkProgramInput(catalog, entry, split.input, callId);
+    const toolInput: JsonObject =
+      "outputSchema" in split && split.outputSchema !== undefined
+        ? { ...checked, outputSchema: split.outputSchema }
+        : checked;
+    if (kind === "agent") {
+      if (current.agentCalls >= program.maxSubagents) {
+        throw new ProgramCallError(agentLimitMessage(program.maxSubagents, name));
       }
-      return await settled(
-        { input: input ?? {}, toolName: SEARCH_TOOL_NAME },
-        interruptedProgramCall(asInterruptedCall(recovered)),
-      );
+      current = { ...current, agentCalls: current.agentCalls + 1 };
     }
-    if (stopped()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
-    if (request.index > PROGRAM_MAX_CALLS) throw new ProgramCallError(callLimitMessage("search"));
+    const toolCall = batchCall(callId, name, toolInput);
+    await requestProgramCall(step, program, catalog, toolCall);
+    return await run(request, toolCall, entry);
+  };
 
-    const searchEntry = catalog.get(SEARCH_TOOL_NAME);
-    if (
-      searchEntry !== undefined &&
-      searchEntry.approval !== undefined &&
-      isRunnableTool(searchEntry)
-    ) {
-      const toolInput = await checkProgramInput(catalog, searchEntry, input ?? {}, callId);
-      const toolCall = batchCall(callId, SEARCH_TOOL_NAME, toolInput);
+  const search = async (request: ProgramRequest, input: unknown): Promise<JsonValue> => {
+    const resumed = await resume(request, SEARCH_TOOL_NAME, input ?? {});
+    if (resumed !== undefined) return resumed;
+    reserve(request, SEARCH_TOOL_NAME);
+    const entry = catalog.get(SEARCH_TOOL_NAME);
+    if (entry?.approval !== undefined && isRunnableTool(entry)) {
+      const callId = programCallId(program.callId, request.index);
+      const toolCall = batchCall(
+        callId,
+        SEARCH_TOOL_NAME,
+        await checkProgramInput(catalog, entry, input ?? {}, callId),
+      );
       await requestProgramCall(step, program, catalog, toolCall);
-      const action = { callId, input: toolInput, toolName: SEARCH_TOOL_NAME };
-      const outcome = await inline(async () => {
-        if (stopped()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
-        return await executeToolCall(
-          action,
-          {
-            abortSignal: step.config.abortSignal,
-            approvalMemory: humanInputContext(step).approvalMemory,
-            definition: withoutModelOutput(searchEntry),
-            messages: step.session.history,
-            publish: step.publish,
-            telemetry,
-          },
-          "evaluate",
-        );
-      });
-      if (outcome.awaitsApproval === true) {
-        parked.set(request.index, {
-          ask: {
-            ...approvalRequest(toolCall, searchEntry),
-            ...(outcome.callerOnly === true && { callerOnly: true as const }),
-            remember: outcome.remember,
-          },
-          call: toolCall,
-          kind: "approval",
-        });
-        return request.interrupt();
-      }
-      if (outcome.signIn !== undefined) {
-        parked.set(request.index, { call: toolCall, kind: "sign-in", signIn: outcome.signIn });
-        return request.interrupt();
-      }
-      return await settled(
-        action,
-        resultOf(outcome.settled[0]?.part, outcome.toolResults[0]?.output),
-      );
+      return await run(request, toolCall, entry);
     }
-
     try {
       return toJsonValue(await programSearch(catalog.callable, input));
     } catch (error) {
@@ -341,7 +254,9 @@ export async function runProgramStep(step: Step, program: ProgramRun): Promise<S
   throwIfTurnAborted(step.config.abortSignal);
 
   if (outcome.status !== "interrupted") return finishProgram(step, catalog, current, outcome);
-  if (stopped()) return finishProgram(step, catalog, current, { error: PROGRAM_STEERED_MESSAGE });
+  if (steering?.aborted === true) {
+    return finishProgram(step, catalog, current, { error: PROGRAM_STEERED_MESSAGE });
+  }
   return parkProgram(step, catalog, current, outcome, parked);
 }
 
@@ -409,7 +324,7 @@ async function parkProgram(
   outcome: Extract<ProgramSandboxOutcome, { readonly status: "interrupted" }>,
   parked: ReadonlyMap<number, ParkedCall>,
 ): Promise<StepResult> {
-  const pending = outcome.pending.map(({ index, interruptionId }) => {
+  const calls = outcome.pending.map(({ index, interruptionId }) => {
     const call = parked.get(index);
     if (call === undefined) {
       throw new Error(`Program call ${String(index)} stopped the program without a reason.`);
@@ -417,23 +332,26 @@ async function parkProgram(
     return { call, interruptionId };
   });
   const { recovered: _recovered, ...kept } = program;
-  const next: ProgramRun = {
-    ...kept,
-    continuation: outcome.continuation,
-    pending: pending.map(({ call, interruptionId }) => ({
-      callId: call.call.toolCallId,
-      interruptionId,
-    })),
-    resolutions: [],
-  };
-  await step.apply(savePrograms(step.view(), [next]));
+  await step.apply(
+    savePrograms(step.view(), [
+      {
+        ...kept,
+        continuation: outcome.continuation,
+        pending: calls.map(({ call, interruptionId }) => ({
+          callId: call.call.toolCallId,
+          interruptionId,
+        })),
+        resolutions: [],
+      },
+    ]),
+  );
 
-  const calls = pending.map(({ call }) => call);
-  const requests = calls.flatMap((call) => (call.kind === "approval" ? [call.ask] : []));
+  const parts = calls.map(({ call }) => call);
+  const requests = parts.flatMap((call) => (call.kind === "approval" ? [call.ask] : []));
   const signIn = resolveInlineAuthorizationInterrupt({
-    signIns: calls.flatMap((call) => (call.kind === "sign-in" ? [call.signIn] : [])),
+    signIns: parts.flatMap((call) => (call.kind === "sign-in" ? [call.signIn] : [])),
   });
-  const dispatchCalls = calls.flatMap((call) =>
+  const dispatchCalls = parts.flatMap((call) =>
     call.kind === "dispatch"
       ? [
           {
@@ -447,7 +365,7 @@ async function parkProgram(
   );
   const batch = {
     event: program.event,
-    messages: batchMessages(calls.map(({ call }) => call)),
+    messages: batchMessages(parts.map(({ call }) => call)),
     program: { callId: program.callId },
     tasks: signIn === undefined ? collectProgramWorkflowCalls(dispatchCalls, catalog) : [],
   };
@@ -494,6 +412,9 @@ async function finishProgram(
   };
   await step.apply(endProgram(step.view(), program.callId));
   if (step.view().projection.view.calls[program.callId]?.status !== "settled") {
+    const label = failed
+      ? undefined
+      : projectToolLabel(catalog.get(program.toolName), "complete", { js: program.code }, output);
     await step.publish(
       settleCall(
         createRuntimeToolResultFromValue({
@@ -502,16 +423,7 @@ async function finishProgram(
           output,
           toolName: program.toolName,
         }),
-        {
-          label: failed
-            ? undefined
-            : projectToolLabel(
-                catalog.get(program.toolName),
-                "complete",
-                { js: program.code },
-                output,
-              ),
-        },
+        { label },
       ),
     );
   }
@@ -615,9 +527,12 @@ function asInterruptedCall(call: NonNullable<ProgramRun["recovered"]>[string]) {
   return { ...call, outcome: call.outcome as never };
 }
 
-function requireDecisionClearance(clearance: Clearance | undefined, callId: string): Clearance {
-  if (clearance === undefined) throw new Error(`Call "${callId}" has no clearance to dispatch.`);
-  return clearance;
+function actionOf(toolCall: ToolCallPart): {
+  readonly callId: string;
+  readonly input: unknown;
+  readonly toolName: string;
+} {
+  return { callId: toolCall.toolCallId, input: toolCall.input, toolName: toolCall.toolName };
 }
 
 function callLimitMessage(name: string): string {

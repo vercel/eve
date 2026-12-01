@@ -75,7 +75,8 @@ export async function settleRuntimeWork(
     message.role === "tool" ? message.content.filter((part) => part.type === "tool-result") : [],
   );
   const usage = input?.delegatedUsage ?? {};
-  await recordLateSpend(step, usage, new Set(results.map(({ part }) => part.toolCallId)));
+  const settledIds = new Set(results.map(({ part }) => part.toolCallId));
+  await recordLateSpend(step, usage, settledIds);
   const suspended = step.view().turn.suspended;
   await step.apply(
     settle(step.view(), {
@@ -86,7 +87,6 @@ export async function settleRuntimeWork(
       })),
     }),
   );
-  const settledIds = new Set(results.map(({ part }) => part.toolCallId));
   const endsTurn =
     suspended.length > 0 &&
     parkedCallsAnswered(suspended, settledIds) &&
@@ -193,11 +193,4 @@ function isContinuation(step: Step, input: HarnessStepInput | undefined): boolea
       return source !== undefined && "hook" in source && source.hook !== undefined;
     })
   );
-}
-
-export function followingToolResults(turn: TurnInput): HarnessModelMessage[] {
-  return [
-    ...(turn.hasUserMessage ? [{ content: TOOL_RESULT_BOUNDARY, role: "assistant" } as const] : []),
-    ...turn.messages,
-  ];
 }

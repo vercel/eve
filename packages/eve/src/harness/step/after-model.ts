@@ -41,35 +41,18 @@ import { createLogger } from "#internal/logging.js";
 
 const log = createLogger("harness.tool-loop");
 
-function getInvalidToolCallInputErrors(input: {
-  readonly toolCalls: readonly TypedToolCall<ToolSet>[];
-}): readonly TypedToolError<ToolSet>[] {
-  const errors: TypedToolError<ToolSet>[] = [];
-
-  for (const toolCall of input.toolCalls) {
-    if (toolCall.toolName === REPLY_TOOL_NAME) {
-      continue;
-    }
-
-    const toolError = getInvalidToolCallInputError({ toolCall });
-    if (toolError !== undefined) {
-      errors.push(toolError);
-    }
-  }
-
-  return errors;
-}
-
 export async function handleStepResult(step: Step, input: ModelResponse): Promise<StepResult> {
   const { promptMessages, result } = input;
 
   const stepOutput = resolveAssistantStepText(result.response.messages, result.text);
-  const invalidInputToolErrors = getInvalidToolCallInputErrors({
-    toolCalls: result.toolCalls as TypedToolCall<ToolSet>[],
-  });
+  const toolCalls = (result.toolCalls ?? []) as TypedToolCall<ToolSet>[];
+  const invalidInputToolErrors = toolCalls
+    .filter((toolCall) => toolCall.toolName !== REPLY_TOOL_NAME)
+    .map((toolCall) => getInvalidToolCallInputError({ toolCall }))
+    .filter((toolError): toolError is TypedToolError<ToolSet> => toolError !== undefined);
   const invalidInputToolCallIds = new Set([
     ...(result.invalidInputToolCallIds ?? []),
-    ...result.toolCalls.filter(isInvalidToolCall).map((toolCall) => toolCall.toolCallId),
+    ...toolCalls.filter(isInvalidToolCall).map((toolCall) => toolCall.toolCallId),
     ...invalidInputToolErrors.map((toolError) => toolError.toolCallId),
   ]);
   const rawResponseMessages = appendMissingToolResultMessages({
@@ -79,15 +62,13 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
     responseMessages: result.response.messages,
   });
 
-  const providerExecutedOutcomeIds = new Set<string>();
-  for (const part of [...(result.content ?? []), ...(result.toolResults ?? [])]) {
-    if (
-      (part.type === "tool-result" || part.type === "tool-error") &&
-      part.providerExecuted === true
-    ) {
-      providerExecutedOutcomeIds.add(part.toolCallId);
-    }
-  }
+  const providerExecutedOutcomeIds = new Set(
+    [...(result.content ?? []), ...(result.toolResults ?? [])].flatMap((part) =>
+      (part.type === "tool-result" || part.type === "tool-error") && part.providerExecuted === true
+        ? [part.toolCallId]
+        : [],
+    ),
+  );
   const normalizedProviderHistory = normalizeProviderToolHistory({
     messages: rawResponseMessages,
     providerExecutedOutcomeIds,
@@ -112,17 +93,22 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
     ...promotedTasks.map((promoted) => promoted.callId),
     ...extractToolResultCallIds(responseMessages),
   ]);
-  const workflowToolCalls = ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[])
-    .filter((toolCall) => !invalidInputToolCallIds.has(toolCall.toolCallId))
-    .filter((toolCall) => !blockedCallIds.has(toolCall.toolCallId))
-    .filter((toolCall) => {
-      const definition = input.catalog.get(toolCall.toolName);
-      return isWorkflowTool(definition) && !isProgramTool(definition);
-    });
-  const programCalls = ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[])
-    .filter((toolCall) => !invalidInputToolCallIds.has(toolCall.toolCallId))
-    .filter((toolCall) => !blockedCallIds.has(toolCall.toolCallId))
-    .filter((toolCall) => isProgramTool(input.catalog.get(toolCall.toolName)));
+  const workflowToolCalls: TypedToolCall<ToolSet>[] = [];
+  const programCalls: TypedToolCall<ToolSet>[] = [];
+  for (const toolCall of toolCalls) {
+    if (
+      invalidInputToolCallIds.has(toolCall.toolCallId) ||
+      blockedCallIds.has(toolCall.toolCallId)
+    ) {
+      continue;
+    }
+    const definition = input.catalog.get(toolCall.toolName);
+    if (isProgramTool(definition)) {
+      programCalls.push(toolCall);
+    } else if (isWorkflowTool(definition)) {
+      workflowToolCalls.push(toolCall);
+    }
+  }
 
   const authorizationInterrupt = resolveInlineAuthorizationInterrupt({
     signIns: result.signIns ?? [],
@@ -182,19 +168,17 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
 
   const finalOutput =
     step.session.outputSchema === undefined ? undefined : extractFinalOutput(result);
-  const calledFinalOutput = finalOutput !== undefined;
   const workingTasks = workingTaskIds(step.session);
-  const finalOutputRejected = calledFinalOutput && workingTasks.length > 0;
-  const responseTail: readonly ModelMessage[] = finalOutputRejected
+  const rejected = finalOutput !== undefined && workingTasks.length > 0;
+  const responseTail: readonly ModelMessage[] = rejected
     ? rejectFinalOutput(responseMessages, result, workingTasks)
     : responseMessages;
-  const historyTail: readonly ModelMessage[] =
-    calledFinalOutput && !finalOutputRejected
-      ? [{ content: JSON.stringify(finalOutput), role: "assistant" }]
-      : responseTail;
+  const delivered = finalOutput !== undefined && !rejected;
+  const historyTail: readonly ModelMessage[] = delivered
+    ? [{ content: JSON.stringify(finalOutput), role: "assistant" }]
+    : responseTail;
   step.session = changeHistory(step.session, { extend: [...promptMessages, ...historyTail] });
 
-  const delivered = calledFinalOutput && !finalOutputRejected;
   const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
   const continueLoop =
     !delivered &&
@@ -246,18 +230,20 @@ function answerCallsThatWontRun(
   result: HarnessStepResult,
 ): ModelMessage[] {
   const answered = extractToolResultCallIds(messages);
-  const finalOutputs = ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[]).filter(
-    (call) => call.toolName === REPLY_TOOL_NAME,
-  );
-  const answers: ToolResultPart[] = finalOutputs.map((call) => ({
-    output: { type: "error-text" as const, value: FINAL_OUTPUT_BESIDE_PENDING_CALLS },
-    toolCallId: call.toolCallId,
-    toolName: call.toolName,
-    type: "tool-result" as const,
-  }));
-  return answers
+  return ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[])
+    .filter((call) => call.toolName === REPLY_TOOL_NAME)
+    .map((call) => errorTextPart(call.toolCallId, call.toolName, FINAL_OUTPUT_BESIDE_PENDING_CALLS))
     .filter((part) => !answered.has(part.toolCallId))
     .reduce<ModelMessage[]>((next, part) => withResult(next, part), [...messages]);
+}
+
+function errorTextPart(toolCallId: string, toolName: string, value: string): ToolResultPart {
+  return {
+    output: { type: "error-text", value },
+    toolCallId,
+    toolName,
+    type: "tool-result",
+  };
 }
 
 async function stepEndsTurn(
@@ -265,7 +251,7 @@ async function stepEndsTurn(
   responseMessages: readonly ModelMessage[],
   endsTurnTools: EndsTurnTools,
 ): Promise<boolean> {
-  const toolCalls = result.toolCalls ?? [];
+  const toolCalls = (result.toolCalls ?? []) as TypedToolCall<ToolSet>[];
   if (toolCalls.length === 0) return false;
   const outputs = new Map<string, ToolResultPart["output"]>();
   for (const message of responseMessages) {
@@ -274,17 +260,17 @@ async function stepEndsTurn(
       if (part.type === "tool-result") outputs.set(part.toolCallId, part.output);
     }
   }
-  const executeOutputs = new Map(
+  const executed = new Map(
     (result.toolResults ?? []).map((toolResult) => [toolResult.toolCallId, toolResult.output]),
   );
   return await callsEndTurn(
-    toolCalls.map((toolCall) => {
-      const output = outputs.get(toolCall.toolCallId);
+    toolCalls.map(({ toolCallId, toolName }) => {
+      const output = outputs.get(toolCallId);
       return {
         failed: output === undefined || isToolResultError(output),
-        output: executeOutputs.get(toolCall.toolCallId),
-        toolCallId: toolCall.toolCallId,
-        toolName: toolCall.toolName,
+        output: executed.get(toolCallId),
+        toolCallId,
+        toolName,
       };
     }),
     endsTurnTools,
@@ -306,28 +292,21 @@ export async function callsEndTurn(
   for (const call of calls) {
     const endsTurn = endsTurnTools.get(call.toolName);
     if (endsTurn === undefined || call.failed) continue;
-    if (typeof endsTurn !== "function" || (await callEndsTurn(endsTurn, call.output, call))) {
+    if (typeof endsTurn !== "function") {
       ends = true;
+      continue;
+    }
+    try {
+      if ((await endsTurn(call.output)) === true) ends = true;
+    } catch (error) {
+      log.warn("endsTurn threw; continuing the turn", {
+        callId: call.toolCallId,
+        error,
+        toolName: call.toolName,
+      });
     }
   }
   return ends;
-}
-
-async function callEndsTurn(
-  endsTurn: (output: unknown) => boolean | Promise<boolean>,
-  output: unknown,
-  toolCall: { readonly toolCallId: string; readonly toolName: string },
-): Promise<boolean> {
-  try {
-    return (await endsTurn(output)) === true;
-  } catch (error) {
-    log.warn("endsTurn threw; continuing the turn", {
-      callId: toolCall.toolCallId,
-      error,
-      toolName: toolCall.toolName,
-    });
-    return false;
-  }
 }
 
 function rejectFinalOutput(
@@ -335,14 +314,15 @@ function rejectFinalOutput(
   result: HarnessStepResult,
   workingTasks: readonly string[],
 ): ModelMessage[] {
-  const call = (result.toolCalls ?? []).find((toolCall) => toolCall.toolName === REPLY_TOOL_NAME);
+  const call = ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[]).find(
+    (toolCall) => toolCall.toolName === REPLY_TOOL_NAME,
+  );
   if (call === undefined) return [...responseMessages];
-  const rejection: ToolResultPart = {
-    output: { type: "error-text", value: renderFinalOutputWhileWorkingError(workingTasks) },
-    toolCallId: call.toolCallId,
-    toolName: REPLY_TOOL_NAME,
-    type: "tool-result",
-  };
+  const rejection = errorTextPart(
+    call.toolCallId,
+    REPLY_TOOL_NAME,
+    renderFinalOutputWhileWorkingError(workingTasks),
+  );
   return [...responseMessages, { content: [rejection], role: "tool" }];
 }
 

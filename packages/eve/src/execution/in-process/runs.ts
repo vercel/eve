@@ -19,14 +19,13 @@ import { createLogger, logError } from "#internal/logging.js";
 import { createUlid } from "#shared/ulid.js";
 import type { Keep, MemoryInboxRegistry } from "./inbox-transport.js";
 import { acrossStepBoundary, type StepBoundary } from "./step-boundary.js";
-import type { InProcessTimers } from "./timers.js";
 
 const log = createLogger("execution.in-process.runs");
 
 export interface InProcessRunsHost {
   readonly inboxes: MemoryInboxRegistry;
   readonly stepBoundary: StepBoundary;
-  readonly timers: InProcessTimers;
+  readonly timers: { until(deadline: number): Promise<void> };
   readonly toolStubs: ToolStubHost;
   runtimeFor(config: SessionRuntimeConfig): Runtime;
   readonly dispatchSession: Runtime["dispatchSession"];
@@ -99,6 +98,10 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
     };
   };
 
+  const end = (run: Run, reason: string): void => {
+    void host.inboxes.deliver(run.hookToken, { kind: "end", reason });
+  };
+
   return {
     async startRun(input) {
       const hookToken = workflowToolRunHookToken(input);
@@ -128,7 +131,7 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
       const run = runs.get(runId);
       if (run === undefined) return undefined;
       if (run.ended) return false;
-      void host.inboxes.deliver(run.hookToken, { kind: "end", reason });
+      end(run, reason);
       return true;
     },
     registerWorkflow(workflowId, body) {
@@ -136,7 +139,7 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
     },
     async stopAll(reason) {
       const live = [...runs.values()].filter((run) => !run.ended);
-      for (const run of live) void host.inboxes.deliver(run.hookToken, { kind: "end", reason });
+      for (const run of live) end(run, reason);
       await Promise.all(live.map((run) => run.finished));
     },
   };

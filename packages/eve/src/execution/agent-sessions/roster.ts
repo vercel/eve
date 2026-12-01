@@ -1,19 +1,24 @@
-import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
-import { ownerReference } from "#execution/agent-sessions/owner.js";
+import { ParentSessionKey } from "#context/keys.js";
+import type { ContextReader } from "#context/key.js";
+import { readDynamicSubagentSelections } from "#definitions/subagents.js";
+import { type AgentSessionContext, ownerReference } from "#execution/agent-sessions/context.js";
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 import {
+  type AgentActionInput,
   type DynamicSubagentSelections,
   remoteAgentNames,
   resolveAgentAction,
   resolveAgentStartTarget,
-  type AgentActionInput,
   type SubagentStartTarget,
 } from "#execution/agent-sessions/target.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
+import { selectionModel } from "#models/options.js";
+import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import {
   InvalidRuntimeModelSelectionError,
   resolveRuntimeModelSelection,
 } from "#runtime/agent/resolve-model.js";
+import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
 import {
   type CompiledBundle,
   resolveSessionAgent,
@@ -22,11 +27,12 @@ import type { RuntimeAgentDispatchRequest } from "#shared/action-types.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import type { SubagentSandboxGraph } from "#subagents/tool.js";
-import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
-import { selectionModel } from "#models/options.js";
-import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
+import type {
+  AgentSessionModelSelection,
+  WorkflowAgentMetadata,
+} from "#tools/workflow-definition.js";
 
 export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
 
@@ -45,6 +51,32 @@ export interface AgentRoster {
   ): Promise<AgentSessionRuntimeOverrides>;
   readonly graph?: SubagentSandboxGraph;
   readonly remote?: CompiledBundle["subagentRegistry"];
+}
+
+export function compiledDelegates(
+  bundle: CompiledBundle,
+  ctx: ContextReader,
+): Readonly<Record<string, WorkflowAgentMetadata>> {
+  const agents = new Map<string, WorkflowAgentMetadata>();
+
+  if (bundle.nodeId === undefined && ctx.get(ParentSessionKey) === undefined) {
+    agents.set(AGENT_TOOL_NAME, {
+      description: bundle.resolvedAgent.config?.description ?? "",
+    });
+  }
+  for (const [name, registered] of bundle.subagentRegistry.subagentsByName ?? []) {
+    const description = registered.definition.description;
+    if (description !== undefined) agents.set(name, { description });
+  }
+  for (const selection of Object.values(readDynamicSubagentSelections(ctx))) {
+    agents.set(selection.prepared.name, {
+      description:
+        selection.kind === "subagent"
+          ? selection.agentConfig.description
+          : selection.remoteAgent.description,
+    });
+  }
+  return Object.fromEntries(agents);
 }
 
 export async function loadAgentRoster(context: AgentSessionContext): Promise<AgentRoster> {
@@ -72,21 +104,15 @@ export function compiledAgentRoster(
       if (tool !== undefined) {
         return { model: await resolveAgentToolModel(bundle, tool, model) };
       }
-      try {
-        const selection = await resolveRuntimeModelSelection({
-          durability: "durable",
-          modelMetadata: bundle.modelMetadata,
-          selection: model,
-        });
-        return { model: selection.reference };
-      } catch (error) {
-        if (error instanceof InvalidRuntimeModelSelectionError) {
-          throw new NonRetryableError(
-            `ctx.agent("${name}", { model }) could not resolve the model selection: ${toErrorMessage(error)}`,
-          );
-        }
-        throw error;
-      }
+      return {
+        model: await resolveModelReference(
+          bundle,
+          "durable",
+          model,
+          (reason) =>
+            `ctx.agent("${name}", { model }) could not resolve the model selection: ${reason}`,
+        ),
+      };
     },
     startTarget: (action, isRootSession) =>
       resolveAgentStartTarget({ action, bundle, dynamicSelections, isRootSession }),
@@ -118,6 +144,27 @@ async function loadAgentModelsTool(
   return models === undefined ? undefined : { definition, models };
 }
 
+async function resolveModelReference(
+  bundle: CompiledBundle,
+  durability: "durable" | "live",
+  selection: Parameters<typeof resolveRuntimeModelSelection>[0]["selection"],
+  refusal: (reason: string) => string,
+): Promise<RuntimeModelReference> {
+  try {
+    const resolved = await resolveRuntimeModelSelection({
+      durability,
+      modelMetadata: bundle.modelMetadata,
+      selection,
+    });
+    return resolved.reference;
+  } catch (error) {
+    if (error instanceof InvalidRuntimeModelSelectionError) {
+      throw new NonRetryableError(refusal(toErrorMessage(error)));
+    }
+    throw error;
+  }
+}
+
 async function resolveAgentToolModel(
   bundle: CompiledBundle,
   { definition, models }: AgentModelsTool,
@@ -129,21 +176,13 @@ async function resolveAgentToolModel(
       `The "${definition.name}" tool has no model ${JSON.stringify(model)}. Use one of its agent({ models }) keys, or omit model to use the current model.`,
     );
   }
-  let reference: RuntimeModelReference;
-  try {
-    ({ reference } = await resolveRuntimeModelSelection({
-      durability: "live",
-      modelMetadata: bundle.modelMetadata,
-      selection: option.selection,
-    }));
-  } catch (error) {
-    if (error instanceof InvalidRuntimeModelSelectionError) {
-      throw new NonRetryableError(
-        `The "${definition.name}" tool could not resolve its model "${option.key}": ${toErrorMessage(error)}`,
-      );
-    }
-    throw error;
-  }
+  const reference = await resolveModelReference(
+    bundle,
+    "live",
+    option.selection,
+    (reason) =>
+      `The "${definition.name}" tool could not resolve its model "${option.key}": ${reason}`,
+  );
   if (typeof selectionModel(option.selection) === "string") return reference;
   return {
     ...reference,

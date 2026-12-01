@@ -1,10 +1,11 @@
 import type { World } from "#compiled/@workflow/world/index.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import {
+  cancelInactiveRun,
   findRetiredOwnerRun,
   routesToOwnerDeployment,
   type OwnerRun,
-} from "#execution/session-inbox/runnable-owner.js";
+} from "#execution/session-inbox/owner.js";
 import {
   SESSION_TIMEOUT_WORKFLOW_NAME,
   SUBSCRIPTION_DELIVERY_WORKFLOW_NAME,
@@ -17,8 +18,7 @@ import {
 } from "#execution/stable-workflow-names.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#internal/logging.js";
-import { isRunInactive, isRunMissing } from "#shared/run-errors.js";
-import { cancelRun } from "#internal/workflow/runtime.js";
+import { isRunMissing } from "#shared/run-errors.js";
 
 const log = createLogger("execution.session-inbox.stranded-replay-guard");
 
@@ -71,13 +71,21 @@ async function skipRetiredRun(
     case "replay":
       return false;
     case "retire":
-      await retireRun(world, run);
+      await cancelInactiveRun(world, run.runId, RETIRED_RUN_REASON);
+      log.warn("Retired stranded run", {
+        runId: run.runId,
+        workflowName: run.workflowName,
+        previousEveVersion: run.attributes[EVE_VERSION_ATTRIBUTE] ?? "unknown",
+        currentEveVersion: resolveInstalledPackageInfo().version,
+      });
       return true;
     case "park":
       logParkedSession(run);
       return true;
   }
 }
+
+const RETIRED_RUN_REASON = "Run retired: its eve deployment is no longer available";
 
 function strandedReplayAction(
   run: OwnerRun,
@@ -96,22 +104,6 @@ async function readRetiredRun(world: World, runId: string): Promise<OwnerRun | u
     if (isRunMissing(error)) return undefined;
     throw error;
   }
-}
-
-async function retireRun(world: World, run: OwnerRun): Promise<void> {
-  try {
-    await cancelRun(world, run.runId, {
-      cancelReason: "Run retired: its eve deployment is no longer available",
-    });
-  } catch (error) {
-    if (!isRunInactive(error)) throw error;
-  }
-  log.warn("Retired stranded run", {
-    runId: run.runId,
-    workflowName: run.workflowName,
-    previousEveVersion: run.attributes[EVE_VERSION_ATTRIBUTE] ?? "unknown",
-    currentEveVersion: resolveInstalledPackageInfo().version,
-  });
 }
 
 function logParkedSession(run: OwnerRun): void {

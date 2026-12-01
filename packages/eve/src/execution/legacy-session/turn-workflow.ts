@@ -1,15 +1,15 @@
-import { workflowInboxTransport } from "#execution/session-inbox/workflow-transport.js";
 import { isHookConflictError } from "#execution/hook-ownership.js";
-import { sessionHookTokens } from "#execution/session/hook-tokens.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
 import { createSessionInbox } from "#execution/session-inbox/inbox.js";
-import { failSession, runPreparedSession, type SessionBoot } from "#execution/session/program.js";
-import { workflowSessionHost } from "#execution/session/workflow-host.js";
-import { createSessionTimeoutControl } from "#execution/session/timeout-control.js";
+import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { workflowInboxTransport } from "#execution/session-inbox/workflow-transport.js";
 import { recordSessionOwnerStep } from "#execution/session/handoff-steps.js";
+import { sessionHookTokens } from "#execution/session/hook-tokens.js";
+import { failSession, runPreparedSession, type SessionBoot } from "#execution/session/program.js";
+import { createSessionTimeoutControl } from "#execution/session/timeout-control.js";
+import { workflowSessionHost } from "#execution/session/workflow-host.js";
+import { prepareLegacySessionStep } from "./prepare-step.js";
 import { completeLegacyDriverStep } from "./completion-step.js";
 import { interruptLegacySessionStep } from "./interrupt-step.js";
-import { prepareLegacySessionStep } from "./prepare-step.js";
 
 export async function turnWorkflow(rawInput: unknown): Promise<void> {
   "use workflow";

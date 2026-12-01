@@ -1,4 +1,7 @@
 import type { AuthorizationChallenge } from "#harness/authorization.js";
+import type { SessionAuthContext } from "#channel/types.js";
+import type { AlsContext } from "#context/container.js";
+import { AuthKey, SessionKey } from "#context/keys.js";
 import type {
   InteractionOpenedData,
   SignInChallenge,
@@ -8,6 +11,10 @@ import { interactionOwner } from "#protocol/session-projection/selectors.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 
 export const SIGN_IN_DECLINED = "access_denied";
+
+export function requesterOf(context: AlsContext | undefined): SessionAuthContext | null {
+  return context?.get(AuthKey) ?? context?.get(SessionKey)?.auth.current ?? null;
+}
 
 interface SignInIdentity extends Pick<AuthorizationChallenge, "candidateId" | "grant" | "name"> {
   readonly principal?: SignInChallenge["principal"];
@@ -66,26 +73,23 @@ export function terminalSignInFailure(
   });
 }
 
+const RULES_OUT_REASKING: Readonly<
+  Record<NonNullable<InteractionRow["outcome"]>, boolean | "retryable">
+> = {
+  accepted: false,
+  invalid: false,
+  failed: "retryable",
+  declined: true,
+  withdrawn: true,
+  interrupted: true,
+  abandoned: true,
+  expired: true,
+};
+
 function rulesOutReasking(row: InteractionRow): boolean {
-  const { outcome } = row;
-  switch (outcome) {
-    case undefined:
-    case "accepted":
-    case "invalid":
-      return false;
-    case "failed":
-      return row.response?.retryable === false;
-    case "declined":
-    case "withdrawn":
-    case "interrupted":
-    case "abandoned":
-    case "expired":
-      return true;
-    default: {
-      const _exhaustive: never = outcome;
-      return _exhaustive;
-    }
-  }
+  if (row.outcome === undefined) return false;
+  const rule = RULES_OUT_REASKING[row.outcome];
+  return rule === "retryable" ? row.response?.retryable === false : rule;
 }
 
 function sameSignIn(left: SignInIdentity, right: SignInIdentity): boolean {

@@ -113,64 +113,64 @@ export async function runApprovedCalls(input: {
   readonly signIns: readonly ToolSignIn[];
 }> {
   const reportSignIns = (input.signIns ?? signInReports(input)).report;
+  const settledFailure = async (approval: ApprovedCall, message: string) => {
+    const { callId, toolName } = approval.call;
+    const failed = failedCall({ callId, message, toolName });
+    await reportSignIns(approval);
+    await input.publish(settleCall(failed.result));
+    return { settled: [{ part: failed.part }], toolResults: [] };
+  };
   const executed = await withTaskPromotionAllowed(input.allowTaskPromotion === true, () =>
     Promise.allSettled(
       input.approvals.map(async (approval): Promise<CallOutcome & { ask?: ApprovalAsk }> => {
         const { call } = approval;
         const { callId, toolName } = call;
         const definition = input.tools.get(toolName);
-        if (changedSinceOffered(call, definition)) {
-          const message = changedToolMessage(toolName);
-          const failed = failedCall({ callId, message, toolName });
-          await reportSignIns(approval);
-          await input.publish(settleCall(failed.result));
-          return { settled: [{ part: failed.part }], toolResults: [] };
-        }
-        if (isRunnableTool(definition)) {
-          const responder = input.responderOf?.(approval);
-          const outcome = await executeToolCall(
-            call,
-            {
-              ...input,
-              definition,
-              ...(responder !== undefined && { responder }),
-              beforeResult: ({ failure, invoked }) =>
-                reportSignIns(approval, invoked ? failure : undefined),
-            },
-            "recheck",
+        if (changedSinceOffered(call, definition))
+          return settledFailure(approval, changedToolMessage(toolName));
+        if (!isRunnableTool(definition))
+          return settledFailure(
+            approval,
+            unavailableToolMessage(toolName, input.tools.get(SEARCH_TOOL_NAME) !== undefined),
           );
-          if (outcome.awaitsApproval !== true) return outcome;
-          const ask = approvalAsk(
+        const responder = input.responderOf?.(approval);
+        const outcome = await executeToolCall(
+          call,
+          {
+            ...input,
+            definition,
+            ...(responder !== undefined && { responder }),
+            beforeResult: ({ failure, invoked }) =>
+              reportSignIns(approval, invoked ? failure : undefined),
+          },
+          "recheck",
+        );
+        if (outcome.awaitsApproval !== true) return outcome;
+        return {
+          ...outcome,
+          ask: approvalAsk(
             { input: call.input, toolCallId: callId, toolName },
             definition,
             outcome,
-          );
-          return { ...outcome, ask };
-        }
-        const searchable = input.tools.get(SEARCH_TOOL_NAME) !== undefined;
-        const message = unavailableToolMessage(toolName, searchable);
-        const failed = failedCall({ callId, message, toolName });
-        await reportSignIns(approval);
-        await input.publish(settleCall(failed.result));
-        return { settled: [{ part: failed.part }], toolResults: [] };
+          ),
+        };
       }),
     ),
   );
+  const pluck = <T>(value: T | undefined): T[] => (value === undefined ? [] : [value]);
   const completed = executed.flatMap((call) => (call.status === "fulfilled" ? [call.value] : []));
-  const promotedTasks = completed.flatMap((call) =>
-    call.promoted === undefined ? [] : [call.promoted],
-  );
-  const failed = executed.find((call) => call.status === "rejected");
-  if (failed?.status === "rejected" && input.abortSignal?.aborted !== true) {
-    await cancelPromotedTasks(promotedTasks);
-    throw failed.reason;
-  }
+  const promotedTasks = completed.flatMap((call) => pluck(call.promoted));
+  const rejected = executed.find((call) => call.status === "rejected");
   const aborted = input.abortSignal?.aborted === true;
+  if (rejected?.status === "rejected" && !aborted) {
+    await cancelPromotedTasks(promotedTasks);
+    throw rejected.reason;
+  }
   if (aborted) await cancelPromotedTasks(promotedTasks);
   return {
-    approvals: completed.flatMap((call) => (call.ask === undefined ? [] : [call.ask])),
+    approvals: completed.flatMap((call) => pluck(call.ask)),
     promotedTasks: aborted ? [] : promotedTasks,
     settled: completed.flatMap((call) => call.settled),
-    signIns: completed.flatMap((call) => (call.signIn === undefined ? [] : [call.signIn])),
+    signIns: completed.flatMap((call) => pluck(call.signIn)),
   };
 }

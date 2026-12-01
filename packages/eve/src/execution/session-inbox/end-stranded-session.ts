@@ -1,43 +1,43 @@
 import type { SessionControlIdentity } from "#channel/types.js";
+import { createLineCommitter } from "#harness/session-machine/lines.js";
+import { endSession } from "#harness/session-machine/deliveries.js";
+import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
 import { principalOf } from "#execution/session/delivery-facts.js";
-import { EVE_SESSION_ATTRIBUTE, EVE_TYPE_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
+import { streamSessionEvents } from "#execution/session-event-stream.js";
 import {
   logicalSessionInboxToken,
+  logicalSessionToken,
   sessionCommandHookToken,
   sessionInboxHookToken,
   type SessionInboxAddress,
 } from "#execution/session-inbox/address.js";
-import { waitForSessionHooksRelease } from "#execution/session-inbox/hook-release.js";
 import {
+  cancelInactiveRun,
   findSessionHookHolder,
-  type StrandedSessionOwnerError,
+  requireSessionId,
+  StrandedSessionOwnerError,
+  waitForSessionHooksRelease,
 } from "#execution/session-inbox/owner.js";
-import { logicalSessionToken } from "#execution/session-inbox/address.js";
-import { requireSessionId } from "#execution/session-inbox/resume.js";
+import { EVE_SESSION_ATTRIBUTE, EVE_TYPE_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#internal/logging.js";
-import { streamSessionEvents } from "#execution/session-event-stream.js";
-import { createLineCommitter } from "#harness/session-machine/lines.js";
-import { isRunInactive } from "#shared/run-errors.js";
-import { cancelRun, getRun, getWorld } from "#internal/workflow/runtime.js";
-import { endSession } from "#harness/session-machine/deliveries.js";
-import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
-import type { SessionView } from "#protocol/session-projection/tables.js";
-
-type World = Awaited<ReturnType<typeof getWorld>>;
-
-const HOOK_PAGE_LIMIT = 100;
-const MAX_HOOK_PAGES = 10;
-const TERMINAL_EVENT_TIMEOUT_MS = 5_000;
-const HISTORY_READ_TIMEOUT_MS = 30_000;
+import { getRun, getWorld } from "#internal/workflow/runtime.js";
 
 const log = createLogger("execution.session-inbox");
+
+type World = Awaited<ReturnType<typeof getWorld>>;
 
 export type StrandedSessionEndTrigger = "message" | "reset" | "timeout";
 
 export function strandedEndPolicy(trigger: StrandedSessionEndTrigger): string {
   return `stranded-${trigger}`;
 }
+
+const HOOK_PAGE_LIMIT = 100;
+const MAX_HOOK_PAGES = 10;
+const TERMINAL_EVENT_TIMEOUT_MS = 5_000;
+const HISTORY_READ_TIMEOUT_MS = 30_000;
 
 export async function endStrandedSession(
   stranded: StrandedSessionOwnerError,
@@ -54,7 +54,9 @@ export async function endStrandedSession(
   await assertStillServesSession(sessionId, ownerRunId);
   const ownedTokens = await listOwnedSessionTokens(world, ownerRunId);
   await publishTerminalEvent(sessionId, trigger, control);
-  await cancelRuns(world, [ownerRunId, sessionId], "Session ended: its deployment was retired");
+  for (const runId of new Set([ownerRunId, sessionId])) {
+    await cancelInactiveRun(world, runId, "Session ended: its deployment was retired");
+  }
   await waitForSessionHooksRelease(
     [sessionCommandHookToken(sessionId), logicalSessionToken(address), ...ownedTokens],
     { ownerRunId, sessionId },
@@ -68,16 +70,31 @@ export async function endStrandedSession(
   return sessionId;
 }
 
+export async function resolveStrandedSessionId(
+  stranded: StrandedSessionOwnerError,
+): Promise<string> {
+  const { attributes, runId } = stranded.ownerRun;
+  const recorded = attributes[EVE_SESSION_ATTRIBUTE];
+  if (recorded !== undefined) return recorded;
+  if (stranded.hook !== undefined) {
+    try {
+      return requireSessionId(await stranded.hook.metadata);
+    } catch {}
+  }
+  if (attributes[EVE_TYPE_ATTRIBUTE] !== undefined) return runId;
+  throw new Error(
+    `Cannot reset stranded session owner run "${runId}": it does not record which session it serves. Cancel the run directly.`,
+  );
+}
+
 async function assertStillServesSession(sessionId: string, ownerRunId: string): Promise<void> {
   const holder = await findSessionHookHolder(
     sessionInboxHookToken(sessionCommandHookToken(sessionId)),
   );
-  if (holder === undefined) return;
-  if (holder.runId !== ownerRunId) {
-    throw new Error(
-      `Session "${sessionId}" changed owners while it was being reset. Nothing was ended; retry the request.`,
-    );
-  }
+  if (holder === undefined || holder.runId === ownerRunId) return;
+  throw new Error(
+    `Session "${sessionId}" changed owners while it was being reset. Nothing was ended; retry the request.`,
+  );
 }
 
 async function publishTerminalEvent(
@@ -107,18 +124,13 @@ async function publishTerminalEvent(
     return true;
   })();
   publication.catch(() => {});
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), TERMINAL_EVENT_TIMEOUT_MS);
-  });
   try {
-    if (!(await Promise.race([publication, timeout]))) {
+    if (!(await settlesWithin(publication, TERMINAL_EVENT_TIMEOUT_MS))) {
       log.warn("Timed out finishing the stranded session stream", { sessionId });
     }
   } catch (error) {
     log.warn("Could not finish the stranded session stream", { error, sessionId });
   } finally {
-    clearTimeout(timer);
     writer.releaseLock();
   }
 }
@@ -133,59 +145,33 @@ async function readRecordedView(sessionId: string): Promise<SessionView | undefi
     })) {
       foldReceivedEvent(view, event);
     }
+    return true;
   })();
   read.catch(() => {});
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), HISTORY_READ_TIMEOUT_MS);
-  });
-  let timedOut: boolean;
   try {
-    timedOut = !(await Promise.race([read.then(() => true), timeout]));
+    if (await settlesWithin(read, HISTORY_READ_TIMEOUT_MS)) return view;
   } catch (error) {
     log.warn("Could not read the stranded session history", { error, sessionId });
     return undefined;
+  }
+  controller.abort();
+  throw new Error(
+    `Timed out reading the history of stranded session "${sessionId}". Nothing was ended; retry the request.`,
+  );
+}
+
+async function settlesWithin(work: Promise<boolean>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms);
+      }),
+    ]);
   } finally {
     clearTimeout(timer);
   }
-  if (timedOut) {
-    controller.abort();
-    throw new Error(
-      `Timed out reading the history of stranded session "${sessionId}". Nothing was ended; retry the request.`,
-    );
-  }
-  return view;
-}
-
-async function cancelRuns(
-  world: World,
-  runIds: readonly string[],
-  cancelReason: string,
-): Promise<void> {
-  for (const runId of new Set(runIds)) {
-    try {
-      await cancelRun(world, runId, { cancelReason });
-    } catch (error) {
-      if (!isRunInactive(error)) throw error;
-    }
-  }
-}
-
-export async function resolveStrandedSessionId(
-  stranded: StrandedSessionOwnerError,
-): Promise<string> {
-  const { attributes, runId } = stranded.ownerRun;
-  const recorded = attributes[EVE_SESSION_ATTRIBUTE];
-  if (recorded !== undefined) return recorded;
-  if (stranded.hook !== undefined) {
-    try {
-      return requireSessionId(await stranded.hook.metadata);
-    } catch {}
-  }
-  if (attributes[EVE_TYPE_ATTRIBUTE] !== undefined) return runId;
-  throw new Error(
-    `Cannot reset stranded session owner run "${runId}": it does not record which session it serves. Cancel the run directly.`,
-  );
 }
 
 async function listOwnedSessionTokens(world: World, ownerRunId: string): Promise<string[]> {

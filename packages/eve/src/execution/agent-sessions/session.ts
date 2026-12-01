@@ -12,11 +12,11 @@ import type {
   AgentSessionReceipt,
   OpenedAgentSession,
 } from "#execution/agent-sessions/start.js";
+import { remoteBindingOf } from "#execution/agent-sessions/sessions-over.js";
 import type { RunUsageTally } from "#execution/agent-sessions/usage.js";
 import type { WorkflowToolRunContext } from "#execution/tools/workflow/ask.js";
 import type { RuntimeSubagentResult } from "#shared/action-types.js";
 import { toErrorMessage } from "#shared/errors.js";
-import { parseJsonValue } from "#shared/json.js";
 import { normalizeRequestedOutputSchema } from "#subagents/invocation.js";
 import { serializeOutputSchema } from "#tools/schema-emission.js";
 import type {
@@ -133,10 +133,7 @@ class RunAgentSession implements AgentSession {
   }
 
   #awaitReply(hook: RunHook<AgentTurnReply>, expectsData: boolean): AwaitedReply {
-    let settle: (end: AgentTurnEnd) => void = () => {};
-    const ended = new Promise<AgentTurnEnd>((resolve) => {
-      settle = resolve;
-    });
+    const { promise: ended, resolve: settle } = Promise.withResolvers<AgentTurnEnd>();
     const reply: AwaitedReply = { ended, hook, settle };
     this.#awaited.push(reply);
     void this.#readTurn(hook, expectsData).then((end) => this.#settleThrough(reply, end));
@@ -157,23 +154,7 @@ class RunAgentSession implements AgentSession {
               this.#opened === undefined
                 ? undefined
                 : await this.#opened.then(({ address }) =>
-                    address.kind === "remote"
-                      ? {
-                          forwardPrincipal: address.forwardPrincipal,
-                          name: address.name,
-                          resolverId: address.resolverId,
-                          url: address.url,
-                          sessionId: address.sessionId,
-                          ...(address.earlierProtocol !== undefined && {
-                            earlierProtocol: address.earlierProtocol,
-                          }),
-                          ...(address.dynamicBinding !== undefined && {
-                            dynamicBinding: parseJsonValue(
-                              JSON.parse(JSON.stringify(address.dynamicBinding)),
-                            ),
-                          }),
-                        }
-                      : undefined,
+                    address.kind === "remote" ? remoteBindingOf(address) : undefined,
                   ),
           });
           continue;

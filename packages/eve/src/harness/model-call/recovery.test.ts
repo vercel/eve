@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { EmptyModelResponseError } from "#harness/model-call/errors.js";
-import { recoverModelCall, resolveMaxOutputTokens } from "#harness/model-call/recovery.js";
+import { recoverModelCall } from "#harness/model-call/call.js";
+import { resolveMaxOutputTokens } from "#harness/model-call/model.js";
 
 function includeRejection(): Error {
   const body = {

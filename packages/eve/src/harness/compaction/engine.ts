@@ -26,16 +26,24 @@ const KEPT_TAIL_TOKENS = 20_000;
 
 const DEFAULT_ESTIMATE_RATIO = 1.6;
 
+const MIN_CLIP_CHARS = 40;
+
 export function estimateRatio(config: CompactionState): number {
   return config.estimateRatio ?? DEFAULT_ESTIMATE_RATIO;
 }
 
 type ModelMessageContentPart = Exclude<ModelMessage["content"], string>[number];
+type MessagePart = ModelMessageContentPart;
 
 const COMPACTION_PROMPT_OVERHEAD_TOKENS = estimateTokens([
   { content: COMPACTION_PROMPT_ENVELOPE.system, role: "system" },
   createFrameworkUserMessage("context.compaction", COMPACTION_PROMPT_ENVELOPE.prompt),
 ] satisfies ModelMessage[]);
+
+function estimateScale(ratio: number | undefined): number {
+  if (ratio === undefined || !Number.isFinite(ratio) || ratio <= 1) return 1;
+  return Math.min(DEFAULT_ESTIMATE_RATIO, ratio);
+}
 
 export function getInputTokenCount(
   messages: readonly ModelMessage[],
@@ -45,12 +53,7 @@ export function getInputTokenCount(
 ): number {
   const prior = config.lastKnownInputTokens;
   const priorCount = config.lastKnownPromptMessageCount;
-  const scale =
-    config.estimateRatio !== undefined &&
-    Number.isFinite(config.estimateRatio) &&
-    config.estimateRatio > 1
-      ? Math.min(DEFAULT_ESTIMATE_RATIO, config.estimateRatio)
-      : 1;
+  const scale = estimateScale(config.estimateRatio);
 
   if (
     prior === undefined ||
@@ -91,21 +94,21 @@ export function withPromptMeasurement(
   },
 ): CompactionState {
   const { lastStage, requestEnvelopeTokens: _envelope, ...next } = withoutPromptMeasurement(config);
-  const { measurementsByModel } = config;
-  if (measured.inputTokens === undefined || measured.promptMessageCount === undefined) {
-    return measurementsByModel === undefined ? next : { ...next, measurementsByModel };
+  const { inputTokens, promptMessageCount, requestEnvelopeTokens, promptMessages, modelId } =
+    measured;
+  if (inputTokens === undefined || promptMessageCount === undefined) {
+    return config.measurementsByModel === undefined
+      ? next
+      : { ...next, measurementsByModel: config.measurementsByModel };
   }
-  const { inputTokens } = measured;
   const estimatedTokens =
-    measured.promptMessages === undefined
+    promptMessages === undefined
       ? undefined
-      : estimateTokens(measured.promptMessages) + (measured.requestEnvelopeTokens ?? 0);
+      : estimateTokens(promptMessages) + (requestEnvelopeTokens ?? 0);
   const measurement: PromptMeasurement = {
-    inputTokens: measured.inputTokens,
-    promptMessageCount: measured.promptMessageCount,
-    ...(measured.requestEnvelopeTokens !== undefined && {
-      requestEnvelopeTokens: measured.requestEnvelopeTokens,
-    }),
+    inputTokens,
+    promptMessageCount,
+    ...(requestEnvelopeTokens !== undefined && { requestEnvelopeTokens }),
   };
   return {
     ...next,
@@ -118,7 +121,7 @@ export function withPromptMeasurement(
     ...(measurement.requestEnvelopeTokens !== undefined && {
       requestEnvelopeTokens: measurement.requestEnvelopeTokens,
     }),
-    measurementsByModel: { ...measurementsByModel, [measured.modelId]: measurement },
+    measurementsByModel: { ...config.measurementsByModel, [modelId]: measurement },
   };
 }
 
@@ -133,7 +136,7 @@ export function withModelPromptMeasurement(
   const own = config.measurementsByModel?.[modelId];
   if (own === undefined) return config;
   const { requestEnvelopeTokens: _envelope, ...rest } = config;
-  const selected = {
+  const selected: CompactionState = {
     ...rest,
     lastKnownInputTokens: own.inputTokens,
     lastKnownPromptMessageCount: own.promptMessageCount,
@@ -141,22 +144,20 @@ export function withModelPromptMeasurement(
       requestEnvelopeTokens: own.requestEnvelopeTokens,
     }),
   };
-  if (prompt !== undefined) {
-    const ownTokens = getInputTokenCount(
-      prompt.messages,
-      selected,
-      prompt.requestEnvelopeTokens,
-      own.requestEnvelopeTokens,
-    );
-    const latestTokens = getInputTokenCount(
-      prompt.messages,
-      config,
-      prompt.requestEnvelopeTokens,
-      config.requestEnvelopeTokens,
-    );
-    if (latestTokens > ownTokens) return config;
-  }
-  return selected;
+  if (prompt === undefined) return selected;
+  const ownTokens = getInputTokenCount(
+    prompt.messages,
+    selected,
+    prompt.requestEnvelopeTokens,
+    own.requestEnvelopeTokens,
+  );
+  const latestTokens = getInputTokenCount(
+    prompt.messages,
+    config,
+    prompt.requestEnvelopeTokens,
+    config.requestEnvelopeTokens,
+  );
+  return latestTokens > ownTokens ? config : selected;
 }
 
 export function shouldCompact(
@@ -178,23 +179,27 @@ export type CompactionSummarizer = (prompt: {
   readonly system: string;
 }) => Promise<string>;
 
-function evaluateThreshold(
-  messages: readonly ModelMessage[],
+export async function compactMessages(
+  messages: ModelMessage[],
   config: CompactionConfig,
-): { readonly estimatedTokens: number; readonly type: "over-limit" | "within-limit" } {
-  const estimatedTokens = estimateTokens(messages);
-  return {
-    estimatedTokens,
-    type: estimatedTokens <= config.threshold ? "within-limit" : "over-limit",
-  };
+  summarize: CompactionSummarizer,
+  forceSummary = false,
+  resume = true,
+  transcriptBudgetTokens?: number,
+): Promise<{ readonly messages: ModelMessage[]; readonly stage: CompactionStage }> {
+  const { conversation, previousCheckpoint } = splitCheckpoint(messages);
+  return await summarizeWithinLimit({
+    config,
+    conversation,
+    forceSummary,
+    previousCheckpoint,
+    resume,
+    summarize,
+    transcriptBudgetTokens,
+  });
 }
 
-function startStage(lastStage: CompactionStage | undefined): CompactionStage {
-  if (lastStage === undefined) return "tail";
-  return lastStage === "tail" ? "text-tail" : "summary-only";
-}
-
-interface CompactionHeuristicInput {
+interface CompactionInput {
   readonly config: CompactionConfig;
   readonly conversation: readonly ModelMessage[];
   readonly forceSummary: boolean;
@@ -204,81 +209,37 @@ interface CompactionHeuristicInput {
   readonly transcriptBudgetTokens?: number;
 }
 
-type CompactionHeuristicOutcome =
-  | {
-      readonly messages: ModelMessage[];
-      readonly stage: CompactionStage;
-      readonly type: "compacted";
-    }
-  | { readonly type: "insufficient" };
-
-type CompactionHeuristic = (input: CompactionHeuristicInput) => Promise<CompactionHeuristicOutcome>;
-
-const COMPACTION_HEURISTICS: readonly CompactionHeuristic[] = [fixedTailHeuristic];
-
-export async function compactMessages(
-  messages: ModelMessage[],
-  config: CompactionConfig,
-  summarize: CompactionSummarizer,
-  forceSummary = false,
-  resume = true,
-  transcriptBudgetTokens?: number,
+async function summarizeWithinLimit(
+  input: CompactionInput,
 ): Promise<{ readonly messages: ModelMessage[]; readonly stage: CompactionStage }> {
-  const { conversation, previousCheckpoint } = extractPreviousCheckpoint(messages);
-  for (const heuristic of COMPACTION_HEURISTICS) {
-    const outcome = await heuristic({
-      config,
-      conversation,
-      forceSummary,
-      previousCheckpoint,
-      resume,
-      summarize,
-      transcriptBudgetTokens,
-    });
-    if (outcome.type === "compacted") {
-      return { messages: outcome.messages, stage: outcome.stage };
-    }
-  }
-  throw overLimitError(config);
-}
+  const { config, forceSummary, previousCheckpoint, resume, summarize, transcriptBudgetTokens } =
+    input;
+  const fits = (candidate: readonly ModelMessage[]) =>
+    estimateTokens(candidate) <= config.threshold;
+  const reachesTarget = (candidate: readonly ModelMessage[]) =>
+    Math.ceil(estimateTokens(candidate) * estimateRatio(config)) <= config.target;
 
-async function fixedTailHeuristic({
-  config,
-  conversation,
-  forceSummary,
-  previousCheckpoint,
-  resume,
-  summarize,
-  transcriptBudgetTokens,
-}: CompactionHeuristicInput): Promise<CompactionHeuristicOutcome> {
-  const withResumptionGuard: typeof resumeAfter = (kept, replay, threshold) =>
-    resume ? resumeAfter(kept, replay, threshold) : kept;
-  const budget = keptTailBudget(config);
+  const conversation = capToolResults(input.conversation);
+  const budget = Math.min(KEPT_TAIL_TOKENS, Math.floor(config.threshold / 2));
   const recentConfig = forceSummary ? { ...config, recentWindowSize: 1 } : config;
+  const keepWithin = (allowance: number) =>
+    selectRecentWindowSize(conversation, recentConfig, allowance);
 
-  const planTail = (history: readonly ModelMessage[]) => {
-    const index = resume ? findLastRealUserIndex(history) : -1;
-    const current = history[index];
-    const fit = current === undefined ? undefined : fitCurrentMessage(current, budget);
-    const replay = fit?.replay ?? current;
-    let keep = selectRecentWindowSize(history, recentConfig, budget);
-    if (replay !== undefined && index < history.length - keep) {
-      keep = selectRecentWindowSize(
-        history,
-        recentConfig,
-        Math.max(0, budget - estimateTokens([replay])),
-      );
-    }
-    return { currentIndex: index, fit, keep, replay };
-  };
+  const currentIndex = resume ? findLastRealUserIndex(conversation) : -1;
+  const current = conversation[currentIndex];
+  const fit = current === undefined ? undefined : fitCurrentMessage(current, budget);
+  const replay = fit?.replay ?? current;
+  let keep = keepWithin(budget);
+  if (replay !== undefined && currentIndex < conversation.length - keep) {
+    keep = keepWithin(Math.max(0, budget - estimateTokens([replay])));
+  }
 
-  const start = startStage(config.lastStage);
+  const guarded = (
+    kept: ModelMessage[],
+    request: ModelMessage | undefined = replay,
+    threshold = config.threshold,
+  ) => (resume ? resumeAfter(kept, request, threshold) : kept);
 
-  const cappedConversation = capToolResults(conversation);
-  const summaryPlan = planTail(cappedConversation);
-  const { currentIndex, fit, keep, replay } = summaryPlan;
-
-  const current = currentIndex < 0 ? undefined : cappedConversation[currentIndex];
   const noFiles = current === undefined ? undefined : omitFiles(current);
   const floorCut = noFiles === undefined ? undefined : fitCurrentMessage(noFiles, 1)?.replay;
   const floorRequest =
@@ -287,102 +248,69 @@ async function fixedTailHeuristic({
     estimateTokens([floorCut]) < estimateTokens([noFiles])
       ? floorCut
       : noFiles;
-  const floor = withResumptionGuard(checkpointHead(""), floorRequest, Number.POSITIVE_INFINITY);
-  if (evaluateThreshold(floor, config).type === "over-limit") {
-    throw overLimitError(config);
-  }
+  const floor = guarded(checkpointHead(""), floorRequest, Number.POSITIVE_INFINITY);
+  if (!fits(floor)) throw overLimitError(config);
 
-  const { recent } = splitMessagesForCompaction(cappedConversation, keep);
-
+  const recent = recentWindow(conversation, keep);
   const summaryPrompt = createCompactionPrompt({
     messages:
       fit === undefined
-        ? cappedConversation
-        : cappedConversation.map((message, index) => (index === currentIndex ? fit.cut : message)),
+        ? conversation
+        : conversation.map((message, index) => (index === currentIndex ? fit.cut : message)),
     previousCheckpoint,
     transcriptBudgetTokens: transcriptBudgetTokens ?? config.threshold,
   });
-
   const summary = await summarize({
     messages: [createFrameworkUserMessage("context.compaction", summaryPrompt.prompt)],
     system: summaryPrompt.system,
   });
 
-  const fits = (candidate: readonly ModelMessage[]) =>
-    evaluateThreshold(candidate, config).type === "within-limit";
-  const ratio = estimateRatio(config);
-  const reachesTarget = (candidate: readonly ModelMessage[]) =>
-    Math.ceil(estimateTokens(candidate) * ratio) <= config.target;
-
+  const start = nextStage(config.lastStage);
   if (start === "tail") {
-    const verbatim = withResumptionGuard(
-      [...checkpointHead(summary), ...recent],
-      replay,
-      config.threshold,
-    );
-    if (reachesTarget(verbatim)) {
-      return { messages: verbatim, stage: "tail", type: "compacted" };
-    }
+    const verbatim = guarded([...checkpointHead(summary), ...recent]);
+    if (reachesTarget(verbatim)) return { messages: verbatim, stage: "tail" };
   }
-
   if (start !== "summary-only") {
-    const textTail = keepNonToolResultMessages(recent);
-    const stripped = withResumptionGuard(
-      [...checkpointHead(summary), ...textTail],
-      replay,
-      config.threshold,
+    const stripped = guarded([...checkpointHead(summary), ...keepNonToolResultMessages(recent)]);
+    if (reachesTarget(stripped)) return { messages: stripped, stage: "text-tail" };
+  }
+  const noTail = guarded(checkpointHead(summary));
+  if (fits(noTail)) return { messages: noTail, stage: "summary-only" };
+
+  const headWith = (chars: number, request: ModelMessage | undefined) =>
+    guarded(
+      checkpointHead(
+        chars < MIN_CLIP_CHARS
+          ? sliceUtf16Safe(summary, chars)
+          : clipMiddleUtf16Safe(summary, chars),
+      ),
+      request,
     );
-    if (reachesTarget(stripped)) {
-      return { messages: stripped, stage: "text-tail", type: "compacted" };
-    }
-  }
-
-  const noTail = withResumptionGuard(checkpointHead(summary), replay, config.threshold);
-  if (fits(noTail)) {
-    return { messages: noTail, stage: "summary-only", type: "compacted" };
-  }
-
-  const withClippedSummary = (request: ModelMessage | undefined): ModelMessage[] | undefined => {
-    const build = (chars: number) =>
-      withResumptionGuard(
-        checkpointHead(
-          chars < MIN_CLIP_CHARS
-            ? sliceUtf16Safe(summary, chars)
-            : clipMiddleUtf16Safe(summary, chars),
-        ),
-        request,
-        config.threshold,
-      );
-    if (!fits(build(0))) {
-      return undefined;
-    }
+  const clippedSummaryFor = (request: ModelMessage | undefined): ModelMessage[] | undefined => {
+    if (!fits(headWith(0, request))) return undefined;
     let low = 0;
     let high = summary.length;
     while (low < high) {
       const mid = Math.ceil((low + high) / 2);
-      if (fits(build(mid))) {
-        low = mid;
-      } else {
-        high = mid - 1;
-      }
+      if (fits(headWith(mid, request))) low = mid;
+      else high = mid - 1;
     }
-    return build(low);
+    return headWith(low, request);
   };
 
-  const clipped = withClippedSummary(replay);
-  if (clipped !== undefined) {
-    return { messages: clipped, stage: "summary-only", type: "compacted" };
-  }
+  const clipped = clippedSummaryFor(replay);
+  if (clipped !== undefined) return { messages: clipped, stage: "summary-only" };
 
   const requestBudget =
-    config.threshold -
-    estimateTokens(withResumptionGuard(checkpointHead(""), undefined, config.threshold));
+    config.threshold - estimateTokens(guarded(checkpointHead(""), undefined, config.threshold));
   const request =
     noFiles === undefined
       ? undefined
       : (fitCurrentMessage(noFiles, requestBudget)?.replay ?? noFiles);
-  const cutRequest = withClippedSummary(request) ?? withClippedSummary(floorRequest) ?? floor;
-  return { messages: cutRequest, stage: "summary-only", type: "compacted" };
+  return {
+    messages: clippedSummaryFor(request) ?? clippedSummaryFor(floorRequest) ?? floor,
+    stage: "summary-only",
+  };
 }
 
 function overLimitError(config: CompactionConfig): CompactionOverLimitError {
@@ -408,22 +336,21 @@ function capToolResults(messages: readonly ModelMessage[]): ModelMessage[] {
       }
       const output = stubContentOutputFileParts(part.output) as typeof part.output;
       const serialized = serializeToolResultOutput(output);
-      if (serialized.length <= TRANSCRIPT_PAYLOAD_LIMIT) {
-        if (output === part.output) {
-          return part;
-        }
+      if (serialized.length > TRANSCRIPT_PAYLOAD_LIMIT) {
         changed = true;
-        return { ...part, output };
+        return {
+          ...part,
+          output: {
+            type: output.type === "error-text" ? ("error-text" as const) : ("text" as const),
+            value: `${CAPPED_RESULT_PREFIX}${clipMiddleUtf16Safe(serialized, TRANSCRIPT_PAYLOAD_LIMIT - CAPPED_RESULT_PREFIX.length)}`,
+          },
+        };
       }
-
+      if (output === part.output) {
+        return part;
+      }
       changed = true;
-      return {
-        ...part,
-        output: {
-          type: output.type === "error-text" ? ("error-text" as const) : ("text" as const),
-          value: `${CAPPED_RESULT_PREFIX}${clipMiddleUtf16Safe(serialized, TRANSCRIPT_PAYLOAD_LIMIT - CAPPED_RESULT_PREFIX.length)}`,
-        },
-      };
+      return { ...part, output };
     });
 
     return changed ? { ...message, content } : message;
@@ -495,8 +422,6 @@ function fitCurrentMessage(
   return split(0, text.length);
 }
 
-const MIN_CLIP_CHARS = 40;
-
 const OMITTED_FILE_NOTE =
   "[eve: a file in this message was omitted during context compaction: it is too large for the context window.]";
 
@@ -532,31 +457,24 @@ function messageText(message: ModelMessage): string | undefined {
   return texts.length === 0 ? undefined : texts.join("");
 }
 
-type MessagePart = Exclude<ModelMessage["content"], string>[number];
-
 function splitMessageText(
   message: ModelMessage,
   start: number,
   end: number,
   note: string,
 ): { readonly cut: ModelMessage; readonly replay: ModelMessage } {
-  if (typeof message.content === "string") {
-    return {
-      cut: { ...message, content: message.content.slice(start, end) } as ModelMessage,
-      replay: {
-        ...message,
-        content: `${message.content.slice(0, start)}${note}${message.content.slice(end)}`,
-      } as ModelMessage,
-    };
-  }
+  const parts =
+    typeof message.content === "string"
+      ? [{ type: "text" as const, text: message.content }]
+      : message.content;
   let offset = 0;
   let noted = false;
   const cutParts: MessagePart[] = [];
-  const replay: MessagePart[] = [];
-  for (const part of message.content) {
+  const replayParts: MessagePart[] = [];
+  for (const part of parts) {
     if (part.type !== "text") {
       cutParts.push(part);
-      replay.push(part);
+      replayParts.push(part);
       continue;
     }
     const from = Math.max(0, Math.min(part.text.length, start - offset));
@@ -565,43 +483,38 @@ function splitMessageText(
     if (to > from) {
       cutParts.push({ ...part, text: part.text.slice(from, to) });
     }
-    const before = part.text.slice(0, from);
-    const after = part.text.slice(to);
     const cutHere: boolean = to > from && !noted;
-    if (cutHere) {
-      noted = true;
-    }
-    const text = `${before}${cutHere ? note : ""}${after}`;
+    noted ||= cutHere;
+    const text = `${part.text.slice(0, from)}${cutHere ? note : ""}${part.text.slice(to)}`;
     if (text.length > 0) {
-      replay.push({ ...part, text });
+      replayParts.push({ ...part, text });
     }
   }
   if (!noted) {
-    replay.push({ type: "text", text: note });
+    replayParts.push({ type: "text", text: note });
   }
-  return {
-    cut: { ...message, content: cutParts } as ModelMessage,
-    replay: { ...message, content: replay } as ModelMessage,
-  };
+  const withParts = (kept: readonly MessagePart[]) =>
+    ({
+      ...message,
+      content:
+        typeof message.content === "string"
+          ? kept.map((part) => (part.type === "text" ? part.text : "")).join("")
+          : kept,
+    }) as ModelMessage;
+  return { cut: withParts(cutParts), replay: withParts(replayParts) };
 }
 
 function findLastRealUserIndex(conversation: readonly ModelMessage[]): number {
-  for (let index = conversation.length - 1; index >= 0; index -= 1) {
-    const message = conversation[index];
-    if (message?.role === "user" && !isFrameworkUserMessage(message)) {
-      return index;
-    }
-  }
-
-  return -1;
+  return conversation.findLastIndex(
+    (message) => message.role === "user" && !isFrameworkUserMessage(message),
+  );
 }
 
-function extractPreviousCheckpoint(messages: readonly ModelMessage[]): {
+function splitCheckpoint(messages: readonly ModelMessage[]): {
   readonly conversation: ModelMessage[];
   readonly previousCheckpoint: string | undefined;
 } {
-  const marker = messages[0];
-  const checkpoint = messages[1];
+  const [marker, checkpoint] = messages;
   if (
     marker?.role !== "user" ||
     marker.content !== COMPACTION_CHECKPOINT_MARKER ||
@@ -609,7 +522,6 @@ function extractPreviousCheckpoint(messages: readonly ModelMessage[]): {
   ) {
     return { conversation: [...messages], previousCheckpoint: undefined };
   }
-
   return {
     conversation: messages.slice(2),
     previousCheckpoint: assistantMessageText(checkpoint),
@@ -617,43 +529,21 @@ function extractPreviousCheckpoint(messages: readonly ModelMessage[]): {
 }
 
 function keepNonToolResultMessages(messages: readonly ModelMessage[]): ModelMessage[] {
-  const kept: ModelMessage[] = [];
-
-  for (const message of messages) {
-    if (message.role === "tool") {
-      continue;
-    }
-
-    if (message.role === "assistant") {
-      const text = assistantMessageText(message);
-      if (text.length > 0) {
-        kept.push({ content: text, role: "assistant" });
-      }
-      continue;
-    }
-
-    kept.push(message);
-  }
-
-  return kept;
+  return messages.flatMap((message): ModelMessage[] => {
+    if (message.role === "tool") return [];
+    if (message.role !== "assistant") return [message];
+    const text = assistantMessageText(message);
+    return text.length > 0 ? [{ content: text, role: "assistant" as const }] : [];
+  });
 }
 
 function assistantMessageText(message: ModelMessage): string {
-  if (typeof message.content === "string") {
-    return message.content.trim();
-  }
-
-  return message.content
-    .filter(
-      (part): part is Extract<ModelMessageContentPart, { type: "text" }> => part.type === "text",
-    )
-    .map((part) => part.text)
-    .join("")
-    .trim();
+  return messageText(message)?.trim() ?? "";
 }
 
-function keptTailBudget(config: CompactionConfig): number {
-  return Math.min(KEPT_TAIL_TOKENS, Math.floor(config.threshold / 2));
+function nextStage(lastStage: CompactionStage | undefined): CompactionStage {
+  if (lastStage === undefined) return "tail";
+  return lastStage === "tail" ? "text-tail" : "summary-only";
 }
 
 function selectRecentWindowSize(
@@ -683,29 +573,13 @@ function selectRecentWindowSize(
   return keep;
 }
 
-function splitMessagesForCompaction(
-  messages: readonly ModelMessage[],
-  keep: number,
-): {
-  readonly older: ModelMessage[];
-  readonly recent: ModelMessage[];
-} {
-  if (keep <= 0) {
-    return {
-      older: [...messages],
-      recent: [],
-    };
-  }
-
+function recentWindow(messages: readonly ModelMessage[], keep: number): ModelMessage[] {
+  if (keep <= 0) return [];
   let split = messages.length - keep;
   while (split < messages.length && opensWithEarlierResult(messages[split]!)) {
     split += 1;
   }
-
-  return {
-    older: messages.slice(0, split),
-    recent: messages.slice(split),
-  };
+  return messages.slice(split);
 }
 
 function opensWithEarlierResult(message: ModelMessage): boolean {

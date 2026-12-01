@@ -27,6 +27,9 @@ Large tool outputs are the main thing to compress: reduce each to the findings t
 const DEGRADED_TEXT_LIMIT = 2_000;
 const DEGRADE_SLACK_CHARS = 64;
 
+export const TRANSCRIPT_PAYLOAD_LIMIT = 2_000;
+const COMPACT_PAYLOAD_LIMIT = 280;
+
 interface CompactionTranscriptEntry {
   readonly content: string;
   readonly role: ModelMessage["role"];
@@ -36,6 +39,13 @@ interface CompactionPrompt {
   readonly prompt: string;
   readonly system: string;
 }
+
+type ModelMessageContentPart = Exclude<ModelMessage["content"], string>[number];
+type FileLikePart = {
+  readonly data?: unknown;
+  readonly filename?: unknown;
+  readonly mediaType?: unknown;
+};
 
 export const COMPACTION_PROMPT_ENVELOPE = {
   prompt: formatCompactionPrompt({ previousCheckpoint: "", transcript: "" }),
@@ -54,9 +64,16 @@ export function createCompactionPrompt(input: {
 
   degradeOversizedTranscript(input, entries);
 
+  return formattedPrompt(input.previousCheckpoint, entries);
+}
+
+function formattedPrompt(
+  previousCheckpoint: string | undefined,
+  entries: readonly CompactionTranscriptEntry[],
+): CompactionPrompt {
   return {
     prompt: formatCompactionPrompt({
-      previousCheckpoint: input.previousCheckpoint?.trim() ?? "(none)",
+      previousCheckpoint: previousCheckpoint?.trim() ?? "(none)",
       transcript: formatCompactionTranscript(entries),
     }),
     system: COMPACTION_SYSTEM_PROMPT,
@@ -72,31 +89,21 @@ function degradeOversizedTranscript(
   entries: { content: string; role: ModelMessage["role"] }[],
 ): void {
   const budget = input.transcriptBudgetTokens;
-  if (budget === undefined) {
-    return;
-  }
+  if (budget === undefined) return;
 
-  const fullPrompt = formatCompactionPrompt({
-    previousCheckpoint: input.previousCheckpoint?.trim() ?? "(none)",
-    transcript: formatCompactionTranscript(entries),
-  });
-  let excessTokens = estimateTokens(fullPrompt) - budget;
-
+  let excessTokens =
+    estimateTokens(formattedPrompt(input.previousCheckpoint, entries).prompt) - budget;
   for (let index = 0; index < entries.length && excessTokens > 0; index += 1) {
-    const entry = entries[index];
+    const entry = entries[index]!;
     const message = input.messages[index];
-    if (entry === undefined || message === undefined) {
-      continue;
-    }
+    if (message === undefined) continue;
 
     const limit = Math.max(
       DEGRADED_TEXT_LIMIT,
       entry.content.length - Math.ceil(excessTokens * 4) - DEGRADE_SLACK_CHARS,
     );
     const degraded = renderCompactionMessageContent(message, limit);
-    if (degraded.length >= entry.content.length) {
-      continue;
-    }
+    if (degraded.length >= entry.content.length) continue;
 
     excessTokens -= (Buffer.byteLength(entry.content) - Buffer.byteLength(degraded)) / 4;
     entries[index] = { content: degraded, role: entry.role };
@@ -127,6 +134,10 @@ function formatCompactionTranscript(messages: readonly CompactionTranscriptEntry
   return sections.length === 0 ? "(empty)" : sections.join("\n\n");
 }
 
+function payloadLimit(conversationTextLimit: number | undefined): number {
+  return conversationTextLimit === undefined ? TRANSCRIPT_PAYLOAD_LIMIT : COMPACT_PAYLOAD_LIMIT;
+}
+
 function renderCompactionMessageContent(
   message: ModelMessage,
   conversationTextLimit?: number,
@@ -142,8 +153,6 @@ function renderCompactionMessageContent(
     .trim();
 }
 
-type ModelMessageContentPart = Exclude<ModelMessage["content"], string>[number];
-
 function renderCompactionContentPart(
   part: ModelMessageContentPart,
   conversationTextLimit?: number,
@@ -154,7 +163,7 @@ function renderCompactionContentPart(
     case "reasoning":
       return "";
     case "file":
-      return renderAttachedFileStub(part.filename, part.mediaType);
+      return attachedFileStub(part);
     case "tool-call":
       return renderTranscriptToolCall(part, conversationTextLimit);
     case "tool-result":
@@ -164,30 +173,23 @@ function renderCompactionContentPart(
   }
 }
 
-export const TRANSCRIPT_PAYLOAD_LIMIT = 2_000;
-const COMPACT_PAYLOAD_LIMIT = 280;
-
 function renderTranscriptToolCall(
   part: { toolName: string; input?: unknown },
   conversationTextLimit?: number,
 ): string {
-  const limit =
-    conversationTextLimit === undefined ? TRANSCRIPT_PAYLOAD_LIMIT : COMPACT_PAYLOAD_LIMIT;
-  return renderToolCall(part, limit);
+  return renderToolCall(part, payloadLimit(conversationTextLimit));
 }
 
 function renderTranscriptToolResult(
   part: ToolResultPart & { readonly isError?: boolean },
   conversationTextLimit?: number,
 ): string {
-  const limit =
-    conversationTextLimit === undefined ? TRANSCRIPT_PAYLOAD_LIMIT : COMPACT_PAYLOAD_LIMIT;
   const outputType =
     part.output !== null && typeof part.output === "object" ? part.output.type : undefined;
   const isError =
     part.isError === true || outputType === "error-text" || outputType === "error-json";
   const status = isError ? "errored" : "returned";
-  const output = renderToolResultOutput(part.output, limit);
+  const output = renderToolResultOutput(part.output, payloadLimit(conversationTextLimit));
   return output ? `Tool ${part.toolName} ${status} ${output}` : `Tool ${part.toolName} ${status}`;
 }
 
@@ -224,57 +226,38 @@ function contentToolOutputParts(value: unknown): readonly unknown[] | undefined 
     : undefined;
 }
 
+function isFileLikePart(part: unknown): part is FileLikePart {
+  if (part === null || typeof part !== "object") return false;
+  const type = (part as { readonly type?: unknown }).type;
+  return type === "file" || type === "media";
+}
+
 export function stubContentOutputFileParts(output: unknown): unknown {
   const parts = contentToolOutputParts(output);
   if (parts === undefined) return output;
 
   let changed = false;
   const value = parts.map((part) => {
-    if (part === null || typeof part !== "object") return part;
-    const candidate = part as {
-      readonly type?: unknown;
-      readonly mediaType?: unknown;
-    };
-    if (candidate.type !== "file" && candidate.type !== "media") return part;
+    if (!isFileLikePart(part)) return part;
     changed = true;
-    return {
-      text: renderAttachedFileStub(
-        contentFileName(part),
-        typeof candidate.mediaType === "string" ? candidate.mediaType : "unknown",
-      ),
-      type: "text",
-    };
+    return { text: attachedFileStub(part), type: "text" };
   });
   return changed ? { type: "content", value } : output;
 }
 
 function renderContentToolOutputPart(part: unknown, limit: number): string {
-  if (part === null || typeof part !== "object") return renderPayload(part, limit);
-  const candidate = part as {
-    readonly type?: unknown;
-    readonly text?: unknown;
-    readonly filename?: unknown;
-    readonly mediaType?: unknown;
-  };
-  if (candidate.type === "text" && typeof candidate.text === "string") {
-    return candidate.text;
-  }
-  if (candidate.type === "file" || candidate.type === "media") {
-    return renderAttachedFileStub(
-      contentFileName(part),
-      typeof candidate.mediaType === "string" ? candidate.mediaType : "unknown",
-    );
-  }
+  if (isFileLikePart(part)) return attachedFileStub(part);
+  const candidate = part as { readonly text?: unknown; readonly type?: unknown } | null;
+  if (candidate?.type === "text" && typeof candidate.text === "string") return candidate.text;
   return renderPayload(part, limit);
 }
 
-function contentFileName(part: object): string | undefined {
-  const { data, filename } = part as { readonly data?: unknown; readonly filename?: unknown };
-  const tagged = data as { readonly type?: unknown; readonly url?: unknown } | undefined;
+function contentFileName(part: FileLikePart): string | undefined {
+  const tagged = part.data as { readonly type?: unknown; readonly url?: unknown } | undefined;
   if (tagged?.type === "url" && isSandboxRefUrl(tagged.url)) {
     return decodeSandboxRef(tagged.url).path;
   }
-  return typeof filename === "string" ? filename : undefined;
+  return typeof part.filename === "string" ? part.filename : undefined;
 }
 
 function renderToolCall(part: { toolName: string; input?: unknown }, limit: number): string {
@@ -287,8 +270,8 @@ function renderPayload(value: unknown, limit: number): string {
   return capPayload(JSON.stringify(value) ?? "", limit);
 }
 
-function renderAttachedFileStub(filename: string | undefined, mediaType: string): string {
-  return `Attached file ${filename ?? "attachment"} (${mediaType})`;
+function attachedFileStub(part: FileLikePart): string {
+  return `Attached file ${contentFileName(part) ?? "attachment"} (${typeof part.mediaType === "string" ? part.mediaType : "unknown"})`;
 }
 
 function renderConversationText(value: string, limit?: number): string {

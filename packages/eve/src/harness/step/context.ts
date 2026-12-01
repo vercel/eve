@@ -118,7 +118,6 @@ export async function openTurn(
   },
 ): Promise<StepResult | undefined> {
   const { config, ctx } = step;
-  let failure: { readonly error: unknown } | undefined;
   try {
     const position = step.position();
     const trace = await step.instrumentation?.preparePreamble({
@@ -137,9 +136,8 @@ export async function openTurn(
       [...step.session.history, ...opened.input],
     );
   } catch (error) {
-    failure = { error };
+    return failBoundaryEvent(step, error);
   }
-  if (failure !== undefined) return failBoundaryEvent(step, failure.error);
   step.instrumentation?.setTurnId(step.position().turnId);
   return undefined;
 }

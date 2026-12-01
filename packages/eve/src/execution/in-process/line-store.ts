@@ -8,7 +8,6 @@ interface MemoryStream {
 
 export interface MemoryLineStore extends SessionLineStore {
   open(sessionId: string): WritableStream<Uint8Array>;
-  sessions(): readonly string[];
 }
 
 export function createMemoryLineStore(): MemoryLineStore {
@@ -24,7 +23,6 @@ export function createMemoryLineStore(): MemoryLineStore {
   };
 
   return {
-    sessions: () => [...streams.keys()],
     async assertReadable(sessionId) {
       streamOf(sessionId);
     },

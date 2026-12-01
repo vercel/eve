@@ -59,6 +59,14 @@ export function withoutResults(
   });
 }
 
+export function withoutApproved(step: SuspendedStep, callIds: ReadonlySet<string>): SuspendedStep {
+  if (step.approved === undefined) return step;
+  const approved = step.approved.filter((request) => !callIds.has(request.call.callId));
+  if (approved.length === step.approved.length) return step;
+  const { approved: _approved, ...rest } = step;
+  return approved.length === 0 ? rest : { ...rest, approved };
+}
+
 function findCall(
   messages: readonly ModelMessage[],
   callId: string,

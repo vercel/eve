@@ -1,4 +1,3 @@
-import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import type {
   ChannelInstrumentationProjection,
   SessionCapabilities,
@@ -6,20 +5,34 @@ import type {
   SessionTraceRoot,
 } from "#channel/types.js";
 import { ContinuationTokenKey, type LocalDevRequestProvenance } from "#context/keys.js";
-import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
 import { readSerializedSessionSchedule, type SessionSchedule } from "#context/session-schedule.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
 import type { PreparedCoordinationDispatch } from "#execution/coordination-dispatch-shared.js";
-import { agentSessionOwner, type AgentSessionOwner } from "#execution/agent-sessions/owner.js";
+import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
+import type { DurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
+import type { SessionAgentReference } from "#runtime/sessions/session-agent.js";
 import type { SandboxState } from "#sandbox/state.js";
 import type { ConversationContext } from "#shared/conversation-context.js";
+import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 import {
   resolveToolCallAgentTrace,
   type AgentChildTraceDispatch,
 } from "#tracing/eve/agent-trace-context-store.js";
 
-export type AgentSessionContext = AgentSessionLineage & AgentSessionOwner;
+export interface AgentSessionBundle {
+  readonly nodeId?: string;
+  readonly source: DurableCompiledArtifactsSource;
+}
+
+export interface AgentSessionOwner {
+  readonly bundle: AgentSessionBundle;
+}
+
+export interface AgentSessionSandbox {
+  readonly sessionId: string;
+  readonly state?: SandboxState;
+}
 
 export interface AgentSessionLineage {
   readonly toolStubs?: StubScope;
@@ -39,10 +52,7 @@ export interface AgentSessionLineage {
   readonly trace: AgentChildTraceDispatch;
 }
 
-export interface AgentSessionSandbox {
-  readonly sessionId: string;
-  readonly state?: SandboxState;
-}
+export type AgentSessionContext = AgentSessionLineage & AgentSessionOwner;
 
 type CallerDispatch = Pick<
   PreparedCoordinationDispatch<unknown>,
@@ -60,6 +70,18 @@ type CallerDispatch = Pick<
   | "traceRoot"
   | "workflowAgents"
 >;
+
+export function agentSessionOwner(reference: SessionAgentReference): AgentSessionOwner {
+  return { bundle: { nodeId: reference.nodeId, source: reference.source } };
+}
+
+export function ownerFieldsOf(input: AgentSessionOwner): AgentSessionOwner {
+  return { bundle: input.bundle };
+}
+
+export function ownerReference(owner: AgentSessionOwner): SessionAgentReference {
+  return { kind: "bundle", nodeId: owner.bundle.nodeId, source: owner.bundle.source };
+}
 
 export function captureAgentSessionContext(
   caller: CallerDispatch,

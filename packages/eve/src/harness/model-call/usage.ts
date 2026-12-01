@@ -38,23 +38,13 @@ export function extractTokenUsageDelta(input: {
 export function extractGatewayCostUsd(
   providerMetadata: ProviderMetadata | undefined,
 ): number | undefined {
-  const gateway = readGatewayMetadata(providerMetadata);
-  const cost = gateway?.cost;
-  if (typeof cost === "number" && Number.isFinite(cost)) {
-    return cost;
-  }
-  if (typeof cost === "string") {
-    const parsed = Number(cost);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-  return undefined;
-}
-
-function readGatewayMetadata(
-  providerMetadata: ProviderMetadata | undefined,
-): ProviderMetadata[string] | undefined {
   const gateway = providerMetadata?.gateway;
-  return gateway && typeof gateway === "object" && !Array.isArray(gateway) ? gateway : undefined;
+  const cost =
+    gateway !== null && typeof gateway === "object" && !Array.isArray(gateway)
+      ? gateway.cost
+      : undefined;
+  const parsed = typeof cost === "string" ? Number(cost) : cost;
+  return typeof parsed === "number" && Number.isFinite(parsed) ? parsed : undefined;
 }
 
 export async function recordModelUsage(

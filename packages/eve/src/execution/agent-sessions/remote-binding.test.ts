@@ -59,7 +59,7 @@ vi.mock("#runtime/durable-compiled-artifacts-source.js", () => ({
 }));
 
 const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
-const { remoteAgentCredentials } = await import("#execution/agent-sessions/remote-credentials.js");
+const { remoteAgentCredentials } = await import("#execution/agent-sessions/remote.js");
 
 const bindingFor = (tenant: string): DynamicRemoteBinding => ({
   at: "2026-01-01T00:00:00.000Z",

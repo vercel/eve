@@ -1,11 +1,3 @@
-import {
-  forgetInboxOwner,
-  issueInboxHandle,
-  recallInboxOwner,
-  rememberInboxOwner,
-  type InboxHook,
-  type RememberedInboxOwner,
-} from "#execution/session-inbox/handle.js";
 import type { SessionPrewarmPayload } from "#execution/session-prewarm.js";
 import type { SessionFailurePayload } from "#execution/session-inbox/inbox.js";
 import { HookNotFoundError, WorkflowWorldError } from "#compiled/@workflow/errors/index.js";
@@ -23,21 +15,28 @@ import {
 import {
   logicalSessionInboxToken,
   logicalSessionToken,
-  SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionInboxHookToken,
   type SessionInboxAddress,
 } from "#execution/session-inbox/address.js";
 import {
   assertRunnableSessionOwner,
   findSessionHookHolder,
+  forgetInboxOwner,
+  issueInboxHandle,
+  recallInboxOwner,
+  rememberInboxOwner,
+  requireSessionId,
   resumeRunnableHook,
   StrandedSessionOwnerError,
   strandedIfDeploymentDeleted,
+  type InboxHook,
 } from "#execution/session-inbox/owner.js";
-import { withPreV27Answers } from "#execution/session-inbox/pre-v27.js";
+import { withPreV27Answers } from "#execution/session-inbox/inbox.js";
 import { isOwnerDeploymentDeletedError } from "#internal/workflow/owner-deployment-deleted.js";
 import { getHookByToken, getWorld, resumeHook, type Hook } from "#internal/workflow/runtime.js";
 import { isObject } from "#shared/guards.js";
+
+export { requireSessionId };
 
 export interface ResumedSessionInboxHook {
   readonly ownerRunId: string;
@@ -97,23 +96,29 @@ export async function resumeSessionInbox(
           if (knownSessionId !== undefined) {
             if (command.kind === "reset") await assertLiveResetOwner(hook);
             sessionId = knownSessionId;
-          } else {
-            sessionId =
-              remembered !== undefined && remembered.hook.hookId === hook.hookId
-                ? await liveSessionId(remembered)
-                : requireSessionId(await hook.metadata);
-          }
+          } else if (remembered !== undefined && remembered.hook.hookId === hook.hookId) {
+            const world = await getWorld();
+            await world.getEncryptionKeyForRun?.(hook.runId, {
+              deploymentId: hook.resumeContext?.deploymentId,
+            });
+            sessionId = remembered.sessionId;
+          } else sessionId = requireSessionId(await hook.metadata);
           rememberInboxOwner(hook, sessionId);
           return sessionId;
         } catch (cause) {
           forgetInboxOwner(physicalToken);
           if (cause instanceof StrandedSessionOwnerError) throw cause;
-          const stranded = await strandedIfDeploymentDeleted(cause, hook);
-          throw stranded === cause ? new AcceptedSessionIdentityError(cause) : stranded;
+          await throwIfStranded(cause, hook);
+          throw new AcceptedSessionIdentityError(cause);
         }
       })());
     },
   };
+}
+
+async function throwIfStranded(error: unknown, runIdOrHook: Hook | string): Promise<void> {
+  const stranded = await strandedIfDeploymentDeleted(error, runIdOrHook);
+  if (stranded !== error) throw stranded;
 }
 
 async function assertLiveResetOwner(hook: Hook): Promise<void> {
@@ -125,17 +130,8 @@ async function assertLiveResetOwner(hook: Hook): Promise<void> {
       (await world.runs.get(hook.runId, { resolveData: "none" })).deploymentId;
     await world.getEncryptionKeyForRun(hook.runId, { deploymentId });
   } catch (cause) {
-    const stranded = await strandedIfDeploymentDeleted(cause, hook);
-    if (stranded !== cause) throw stranded;
+    await throwIfStranded(cause, hook);
   }
-}
-
-async function liveSessionId({ hook, sessionId }: RememberedInboxOwner): Promise<string> {
-  const world = await getWorld();
-  await world.getEncryptionKeyForRun?.(hook.runId, {
-    deploymentId: hook.resumeContext?.deploymentId,
-  });
-  return sessionId;
 }
 
 async function resumeCurrentOwner(
@@ -155,8 +151,8 @@ async function resumeCurrentOwner(
       (cause: unknown) => cause ?? error,
     );
     if (readFailure === undefined) return await resumeRunnableHook(token, command);
-    const stranded = await strandedIfDeploymentDeleted(readFailure, holder.hook);
-    throw stranded === readFailure ? error : stranded;
+    await throwIfStranded(readFailure, holder.hook);
+    throw error;
   }
 }
 
@@ -165,13 +161,6 @@ export class AcceptedSessionIdentityError extends Error {
     super("Session command accepted, but its session identity could not be resolved.", { cause });
     this.name = "AcceptedSessionIdentityError";
   }
-}
-
-export function requireSessionId(metadata: unknown): string {
-  const value = isObject(metadata) ? metadata[SESSION_INBOX_SESSION_ID_METADATA_KEY] : undefined;
-  if (typeof value !== "string" || value.length === 0)
-    throw new Error("Session hook metadata is missing its session ID.");
-  return value;
 }
 
 export async function resolveSessionInbox(token: string): Promise<{ sessionId: string }> {
@@ -183,10 +172,7 @@ export async function resolveSessionInbox(token: string): Promise<{ sessionId: s
     rememberInboxOwner(hook, sessionId);
     return { sessionId };
   } catch (error) {
-    if (hook !== undefined) {
-      const stranded = await strandedIfDeploymentDeleted(error, hook);
-      if (stranded !== error) throw stranded;
-    }
+    if (hook !== undefined) await throwIfStranded(error, hook);
     if (!HookNotFoundError.is(error)) throw error;
     forgetInboxOwner(physicalToken);
     const target = await resolveLegacyInbox(token);
@@ -203,7 +189,8 @@ export async function resumeSessionStartHook(
   try {
     hook = await (await getWorld()).hooks.get(startHookId(sessionId), { resolveData: "none" });
   } catch (error) {
-    if (isMissingHook(error)) return undefined;
+    if (HookNotFoundError.is(error) || (WorkflowWorldError.is(error) && error.status === 404))
+      return undefined;
     throw error;
   }
   const address = logicalSessionInboxToken(hook.token);
@@ -219,18 +206,13 @@ export async function resumeSessionStartHook(
     if (HookNotFoundError.is(error)) return undefined;
     if (isReset) {
       if (error instanceof StrandedSessionOwnerError) throw error;
-      const stranded = await strandedIfDeploymentDeleted(error, hook.runId);
-      if (stranded !== error) throw stranded;
+      await throwIfStranded(error, hook.runId);
     }
     throw error;
   }
 }
 
 type WorldHooks = Awaited<ReturnType<typeof getWorld>>["hooks"];
-
-function isMissingHook(error: unknown): boolean {
-  return HookNotFoundError.is(error) || (WorkflowWorldError.is(error) && error.status === 404);
-}
 
 function rethrowUnsupportedAsNotFound(error: unknown): never {
   if (error instanceof UnsupportedLegacySessionError) throw new HookNotFoundError(error.message);

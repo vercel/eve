@@ -16,15 +16,11 @@ export function renderPendingApprovalsInstruction(
   return [
     NOTICE_LEAD,
     "The following earlier tool calls are awaiting approval and have not executed:",
-    ...approvalIdentities(requests),
+    ...requests.map((ask) =>
+      JSON.stringify({ requestId: ask.interactionId, toolName: ask.call.toolName }),
+    ),
     "Interpret the latest user message normally. It may revise or supersede these earlier calls; do not treat it as part of the pending-approval projection in user history.",
   ].join("\n");
-}
-
-function approvalIdentities(requests: readonly ApprovalAsk[]): string[] {
-  return requests.map((ask) =>
-    JSON.stringify({ requestId: ask.interactionId, toolName: ask.call.toolName }),
-  );
 }
 
 export function pendingApprovals(view: SessionView, step: SuspendedStep): readonly ApprovalAsk[] {

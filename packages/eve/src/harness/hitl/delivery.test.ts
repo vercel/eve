@@ -2,6 +2,8 @@ import { expect, it } from "vitest";
 
 import { deliver, resolveTextInput } from "#harness/hitl/delivery.js";
 import type { SessionView } from "#harness/session-machine/view.js";
+import { tablesOf } from "#internal/testing/session-machine.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
 
@@ -154,3 +156,174 @@ it.each([
     ).toEqual(answers);
   },
 );
+
+const approvalCall = {
+  data: {
+    callId: "call-1",
+    capability: { kind: "tool", name: "bash" },
+    input: { command: "deploy --force" },
+    owner: { runId: "run_0" },
+  },
+  scope: { turnId: "turn_0" },
+  type: "call.requested",
+} as const;
+const approvalOpened = {
+  data: {
+    interactionId: "approval-1",
+    request: {
+      kind: "approval",
+      options: [
+        { id: "approve", label: "Approve" },
+        { id: "cancel", label: "Cancel" },
+      ],
+      prompt: "Approve tool call: bash",
+    },
+    subject: { callId: "call-1" },
+  },
+  scope: { turnId: "turn_0" },
+  type: "interaction.opened",
+} as const;
+const approvalSettled = {
+  data: { interactionId: "approval-1", outcome: "withdrawn" },
+  scope: { turnId: "turn_0" },
+  type: "interaction.settled",
+} as const;
+
+function viewWith(facts: readonly unknown[]): SessionView {
+  return {
+    projection: { ...initialSessionProjection(), view: tablesOf(facts as SessionEvent[]) },
+    relayedRequestIds: new Set<string>(),
+    responders: {},
+    signIns: [],
+    turn: { remembered: {}, suspended: [] },
+  };
+}
+
+function submitted(interactionId: string, optionId: string) {
+  return {
+    deliveryId: "delivery-1",
+    interactionId,
+    optionId,
+    responseId: `response-${interactionId}`,
+  };
+}
+
+it("converts a stale approval into a non-authorizing user message", () => {
+  const { displayMessage, input } = deliver(
+    viewWith([approvalCall, approvalOpened, approvalSettled]),
+    { answers: [submitted("approval-1", "approve")] },
+    { takeQueued: false },
+  );
+
+  expect(displayMessage).toBe("Approve");
+  expect(input?.answers).toBeUndefined();
+  expect(input?.message).toEqual(expect.stringContaining('"prompt": "Approve tool call: bash"'));
+  expect(input?.message).toEqual(expect.stringContaining('"toolName": "bash"'));
+  expect(input?.message).toEqual(expect.stringContaining('"label": "Approve"'));
+  expect(input?.message).toEqual(
+    expect.stringContaining("This does not authorize an earlier action"),
+  );
+});
+
+it("converts an attributed stale approval using its option label", () => {
+  const { displayMessage, input } = deliver(
+    viewWith([approvalCall, approvalOpened, approvalSettled]),
+    {
+      answers: [
+        {
+          ...submitted("approval-1", "approve"),
+          responder: {
+            attributes: {},
+            authenticator: "test",
+            principalId: "user-1",
+            principalType: "user" as const,
+          },
+        },
+      ],
+    },
+    { takeQueued: false },
+  );
+
+  expect(displayMessage).toBe("Approve");
+  expect(input?.answers).toBeUndefined();
+  expect(input?.message).toEqual(expect.stringContaining('"requestType": "approval"'));
+});
+
+it("keeps responses for pending requests structured while converting stale ones", () => {
+  const { input } = deliver(
+    viewWith([approvalCall, approvalOpened]),
+    {
+      answers: [submitted("approval-1", "approve"), submitted("question-1", "candidate")],
+    },
+    { takeQueued: false },
+  );
+
+  expect(input?.answers).toEqual([submitted("approval-1", "approve")]);
+  expect(input?.message).toEqual(expect.stringContaining("question-1"));
+  expect(input?.message).not.toEqual(expect.stringContaining("approval-1"));
+});
+
+it("keeps the non-authorization notice when request metadata is missing", () => {
+  const { displayMessage, input } = deliver(
+    viewWith([]),
+    { answers: [submitted("approval-gone", "approve")] },
+    { takeQueued: false },
+  );
+
+  expect(displayMessage).toBe("approve");
+  expect(input?.message).toEqual(expect.stringContaining("approval-gone"));
+  expect(input?.message).toEqual(
+    expect.stringContaining("This does not authorize an earlier action"),
+  );
+});
+
+it("returns the input unchanged when every response belongs to a pending request", () => {
+  const stepInput = { answers: [submitted("approval-1", "approve")] };
+  const { displayMessage, input } = deliver(viewWith([approvalCall, approvalOpened]), stepInput, {
+    takeQueued: false,
+  });
+
+  expect(input).toBe(stepInput);
+  expect(displayMessage).toBeUndefined();
+});
+
+it("drops a stale session-limit continuation answer and keeps the rest of the input", () => {
+  const { displayMessage, input } = deliver(
+    viewWith([]),
+    { answers: [submitted("sess-1:0:limit:input:12", "deny")], message: "also do this" },
+    { takeQueued: false },
+  );
+
+  expect(input?.answers).toBeUndefined();
+  expect(input?.message).toBe("also do this");
+  expect(displayMessage).toBeUndefined();
+});
+
+it("keeps pending and non-continuation responses while dropping stale continuation answers", () => {
+  const { input } = deliver(
+    viewWith([approvalCall, approvalOpened]),
+    {
+      answers: [
+        submitted("approval-1", "approve"),
+        submitted("sess-1:0:limit:input:12", "approve"),
+      ],
+    },
+    { takeQueued: false },
+  );
+
+  expect(input?.answers).toEqual([submitted("approval-1", "approve")]);
+});
+
+it("never turns a session-limit continuation answer into a user message", () => {
+  const { input } = deliver(
+    viewWith([]),
+    {
+      answers: [submitted("question-1", "candidate"), submitted("sess-1:0:limit:input:12", "deny")],
+    },
+    { takeQueued: false },
+  );
+
+  expect(input?.answers).toBeUndefined();
+  expect(input?.message).toEqual(expect.stringContaining("question-1"));
+  expect(input?.message).not.toEqual(expect.stringContaining("limit:input"));
+});

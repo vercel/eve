@@ -16,6 +16,7 @@ import type {
   TurnState,
 } from "./state.js";
 import type { ToolResultPart } from "./suspended-steps.js";
+import { withoutApproved } from "./suspended-steps.js";
 import type { SessionView } from "./view.js";
 
 export type { ProgramCallResult, ProgramRun, ProgramUnfinishedCall } from "./state.js";
@@ -60,10 +61,7 @@ export function programsOf(turn: Pick<TurnState, "programs">): readonly ProgramR
   return turn.programs ?? [];
 }
 
-export function programOf(
-  turn: Pick<TurnState, "programs">,
-  callId: string,
-): ProgramRun | undefined {
+function programOf(turn: Pick<TurnState, "programs">, callId: string): ProgramRun | undefined {
   return programsOf(turn).find((program) => program.callId === callId);
 }
 
@@ -71,7 +69,6 @@ export function withProgram(turn: TurnState, program: ProgramRun): TurnState {
   const others = programsOf(turn).filter(({ callId }) => callId !== program.callId);
   return { ...turn, programs: [...others, program] };
 }
-
 export function withoutPrograms(turn: TurnState, callIds: ReadonlySet<string>): TurnState {
   if (callIds.size === 0 || programsOf(turn).every(({ callId }) => !callIds.has(callId)))
     return turn;
@@ -86,7 +83,7 @@ export function withoutPrograms(turn: TurnState, callIds: ReadonlySet<string>): 
   };
 }
 
-export function programBatch(
+function programBatch(
   turn: Pick<TurnState, "suspended">,
   program: Pick<ProgramRun, "callId">,
 ): SuspendedStep | undefined {
@@ -206,17 +203,9 @@ export function savePrograms(view: SessionView, programs: readonly ProgramRun[])
     events: [],
     turn: {
       ...turn,
-      suspended: turn.suspended.map((step) => stripApprovedProgramCalls(step, ids)),
+      suspended: turn.suspended.map((step) => withoutApproved(step, ids)),
     },
   });
-}
-
-function stripApprovedProgramCalls(step: SuspendedStep, ids: ReadonlySet<string>): SuspendedStep {
-  if (step.approved === undefined || step.approved.length === 0) return step;
-  const approved = step.approved.filter((entry) => !ids.has(entry.call.callId));
-  if (approved.length === step.approved.length) return step;
-  const { approved: _approved, ...rest } = step;
-  return approved.length === 0 ? rest : { ...rest, approved };
 }
 
 export function endProgram(view: SessionView, callId: string): Transition {

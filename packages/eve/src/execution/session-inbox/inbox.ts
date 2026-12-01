@@ -1,5 +1,12 @@
+import type {
+  DeliverHookPayload,
+  DeliverPayload,
+  HookPayload,
+  SessionCommand,
+  SessionTimeoutHookPayload,
+} from "#channel/types.js";
+import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 import type { SessionPrewarmPayload } from "#execution/session-prewarm.js";
-import type { DeliverPayload, HookPayload, SessionCommand } from "#channel/types.js";
 import type {
   WorkflowToolRunMessage,
   WorkflowToolRunMessageBatch,
@@ -106,6 +113,126 @@ export interface SessionInboxHandle extends SessionInbox {
   dispose(): Promise<void>;
 }
 
+type DecodedSessionInbox =
+  | SessionPrewarmPayload
+  | DeliverHookPayload
+  | SessionTimeoutHookPayload
+  | Extract<SessionCommand, { readonly kind: "cancel" | "clear" | "compact" | "reset" }>;
+
+export class SessionInboxPayloadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SessionInboxPayloadError";
+  }
+}
+
+export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
+  if (value === null || typeof value !== "object" || !("kind" in value)) {
+    throw new SessionInboxPayloadError("Session inbox payload must be an object with a kind.");
+  }
+  const payload = value as Record<string, unknown>;
+  if (payload.kind === "send" || payload.kind === "deliver") {
+    try {
+      validateDeliveryIdempotencyKey(payload.idempotencyKey);
+    } catch (error) {
+      throw new SessionInboxPayloadError((error as Error).message);
+    }
+  }
+  switch (payload.kind) {
+    case "send": {
+      if (payload.payload === null || typeof payload.payload !== "object") {
+        throw new SessionInboxPayloadError("Session send payload must be an object.");
+      }
+      const command = value as Extract<SessionCommand, { readonly kind: "send" }>;
+      return {
+        idempotencyKey: command.idempotencyKey,
+        auth: command.auth,
+        schedule: command.schedule,
+        title: command.title,
+        caller: command.caller,
+        deliveryMetadata:
+          command.delivery === undefined ? undefined : [{ ...command.delivery, payloadIndex: 0 }],
+        kind: "deliver",
+        payloads: [withoutPreV27Answers(command.payload)],
+        requestId: command.requestId,
+        turnPolicy: command.turnPolicy,
+        ...(command.principalPolicy !== undefined && {
+          principalPolicy: command.principalPolicy,
+        }),
+        ...(command.steeredBy !== undefined && { steeredBy: command.steeredBy }),
+      };
+    }
+    case "deliver": {
+      if (!Array.isArray(payload.payloads)) {
+        throw new SessionInboxPayloadError("Session delivery payloads must be an array.");
+      }
+      const delivery = value as DeliverHookPayload;
+      return { ...delivery, payloads: delivery.payloads.map(withoutPreV27Answers) };
+    }
+    case "session-prewarm":
+      if (
+        typeof payload.expectedOwnerRunId !== "string" ||
+        typeof payload.targetDeploymentId !== "string" ||
+        payload.targetDeploymentId.length === 0 ||
+        payload.targetDeploymentId === "latest"
+      )
+        throw new SessionInboxPayloadError("Invalid session prewarm hint.");
+      return value as SessionPrewarmPayload;
+    case "cancel":
+    case "clear":
+    case "compact":
+    case "reset":
+      if (typeof payload.deliveryId !== "string" || payload.deliveryId.length === 0) {
+        throw new SessionInboxPayloadError("Session controls require a nonempty deliveryId.");
+      }
+      return value as DecodedSessionInbox;
+    case "session-timeout":
+      return value as DecodedSessionInbox;
+    default:
+      throw new SessionInboxPayloadError(
+        `This session does not support the ${JSON.stringify(payload.kind)} command.`,
+      );
+  }
+}
+
+const PRE_V27_ANSWERS_KEY = "inputResponses";
+
+export function withPreV27Answers<T>(command: T): T {
+  const value = command as { readonly kind?: unknown; payload?: unknown; payloads?: unknown };
+  if (value.kind === "send" && isPayload(value.payload)) {
+    return { ...command, payload: withAnswersAlias(value.payload) };
+  }
+  if (value.kind === "deliver" && Array.isArray(value.payloads)) {
+    return { ...command, payloads: value.payloads.map(withAnswersAlias) };
+  }
+  return command;
+}
+
+export function withoutPreV27Answers(payload: DeliverPayload): DeliverPayload {
+  if (!(PRE_V27_ANSWERS_KEY in payload)) return payload;
+  const { [PRE_V27_ANSWERS_KEY]: _alias, ...rest } = payload;
+  return rest;
+}
+
+function withAnswersAlias(payload: DeliverPayload): DeliverPayload {
+  if (payload.answers === undefined || payload.answers.length === 0) return payload;
+  return {
+    ...payload,
+    [PRE_V27_ANSWERS_KEY]: payload.answers.map((answer) => {
+      const legacy: { requestId: string; optionId?: string; text?: string } = {
+        requestId: answer.interactionId,
+      };
+      if (answer.optionId !== undefined) legacy.optionId = answer.optionId;
+      if (answer.text !== undefined) legacy.text = answer.text;
+      return legacy;
+    }),
+  };
+}
+
+function isPayload(value: unknown): value is DeliverPayload {
+  return value !== null && typeof value === "object";
+}
+
 export function isInterrupt(value: SessionInboxPayload): boolean {
   return (
     value.kind === "cancel" ||
@@ -120,6 +247,8 @@ function isDelivery(value: SessionInboxPayload): boolean {
   return value.kind === "send" || value.kind === "deliver";
 }
 
+const MAX_SOURCES = 256;
+
 export function createSessionInbox<Hook extends InboxHook>(
   transport: SessionInboxTransport<Hook>,
 ): SessionInboxHandle {
@@ -128,6 +257,9 @@ export function createSessionInbox<Hook extends InboxHook>(
   const waiters = new Set<() => void>();
   const interruptHandlers = new Set<(payload: SessionInboxPayload) => void>();
   const deliveryHandlers = new Set<(payload: SessionInboxPayload) => void>();
+  const blockedWaiters = new Set<() => void>();
+  const arrivalWaiters = new Set<() => void>();
+  const lateParts = new Map<string, Set<number>>();
   let failure: { error: unknown } | undefined;
   let handover:
     | {
@@ -138,17 +270,15 @@ export function createSessionInbox<Hook extends InboxHook>(
       }
     | undefined;
   let handoverObservation: SessionHandoverObservation | undefined;
-  const lateParts = new Map<string, Set<number>>();
-  const blockedWaiters = new Set<() => void>();
-  const arrivalWaiters = new Set<() => void>();
   let takenOver = false;
   let stopped = false;
 
-  const notify = (): void => {
-    for (const resolve of waiters) resolve();
-    waiters.clear();
+  const wake = (set: Set<() => void>): void => {
+    for (const resolve of set) resolve();
+    set.clear();
   };
-  const wait = (): Promise<void> => new Promise((resolve) => waiters.add(resolve));
+  const wait = (set: Set<() => void>): Promise<void> => new Promise((resolve) => set.add(resolve));
+  const notify = (): void => wake(waiters);
   const closed = (): boolean => sources.every((source) => source.closed || source.stopping);
   const gated = (): boolean => handover !== undefined && sources.length > 0;
   const hasReadable = (): boolean => !gated() && queue.length > 0;
@@ -163,6 +293,9 @@ export function createSessionInbox<Hook extends InboxHook>(
     for (const payload of payloads)
       if (accepts(payload)) for (const handler of handlers) handler(payload);
   };
+  const insert = (index: number, payloads: readonly SessionInboxPayload[]): void => {
+    queue.splice(index, 0, ...payloads);
+  };
 
   const openHandover = (): void => {
     handover = undefined;
@@ -170,9 +303,7 @@ export function createSessionInbox<Hook extends InboxHook>(
     notify();
   };
   const blockedOnHandover = (): void => {
-    if (!gated()) return;
-    for (const resolve of blockedWaiters) resolve();
-    blockedWaiters.clear();
+    if (gated()) wake(blockedWaiters);
   };
 
   const acceptHandover = (part: SessionHandoverPayload): void => {
@@ -200,7 +331,7 @@ export function createSessionInbox<Hook extends InboxHook>(
       }
       current.parts.delete(current.nextPart);
       current.nextPart += 1;
-      queue.splice(current.index, 0, ...next.payloads);
+      insert(current.index, next.payloads);
       current.index += next.payloads.length;
       restored.push(...next.payloads);
     }
@@ -230,8 +361,7 @@ export function createSessionInbox<Hook extends InboxHook>(
         const result = await iterator.next();
         if (result.done) break;
         const payload = result.value;
-        for (const resolve of arrivalWaiters) resolve();
-        arrivalWaiters.clear();
+        wake(arrivalWaiters);
         if (payload.kind === "workflow-batch") {
           queue.push(...payload.messages);
           notify();
@@ -281,8 +411,8 @@ export function createSessionInbox<Hook extends InboxHook>(
     const force = options.force === true;
     const existing = sources.find((source) => source.token === token);
     if (existing !== undefined && !force) return await existing.registered;
-    if (existing === undefined && sources.length >= 256)
-      throw new Error("A session may claim at most 256 addresses.");
+    if (existing === undefined && sources.length >= MAX_SOURCES)
+      throw new Error(`A session may claim at most ${String(MAX_SOURCES)} addresses.`);
     const source: Source<Hook> = {
       token,
       hook: transport.open(token, { force, claimedAtStart: options.claimedAtStart === true }),
@@ -326,7 +456,7 @@ export function createSessionInbox<Hook extends InboxHook>(
       return handover !== undefined;
     },
     async whenHandoverSettled() {
-      while (handover !== undefined) await wait();
+      while (handover !== undefined) await wait(waiters);
     },
     abandonHandover(attemptKey) {
       const current = handover;
@@ -335,16 +465,16 @@ export function createSessionInbox<Hook extends InboxHook>(
       const held = [...current.parts.values()].sort((a, b) => a.index - b.index);
       const restored = held.flatMap((part) => (part.final === true ? [] : part.payloads));
       for (const part of held) seen.add(part.index);
-      queue.splice(current.index, 0, ...restored);
+      insert(current.index, restored);
       lateParts.set(attemptKey, seen);
       observe(interruptHandlers, restored, isInterrupt);
       openHandover();
     },
     whenBlockedOnHandover() {
-      return new Promise((resolve) => blockedWaiters.add(resolve));
+      return wait(blockedWaiters);
     },
     whenArrival() {
-      return new Promise((resolve) => arrivalWaiters.add(resolve));
+      return wait(arrivalWaiters);
     },
     get takenOver() {
       return takenOver && sources.length === 0;
@@ -369,7 +499,7 @@ export function createSessionInbox<Hook extends InboxHook>(
         throwIfFailed();
         if (stopped) throw new Error("The session inbox was disposed before a takeover.");
         if (signal?.aborted === true) throw signal.reason;
-        await wait();
+        await wait(waiters);
       }
     },
     async next() {
@@ -378,7 +508,7 @@ export function createSessionInbox<Hook extends InboxHook>(
         if (hasReadable()) return queue.shift();
         if (closed()) return undefined;
         blockedOnHandover();
-        await wait();
+        await wait(waiters);
       }
     },
     drain() {
@@ -404,7 +534,7 @@ export function createSessionInbox<Hook extends InboxHook>(
     async whenPending() {
       while (failure === undefined && !hasReadable() && !closed()) {
         blockedOnHandover();
-        await wait();
+        await wait(waiters);
       }
     },
     onInterrupt(handler) {

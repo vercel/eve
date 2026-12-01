@@ -1,59 +1,69 @@
-import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
-import type { MessageContent } from "#shared/message-content.js";
-import { NonRetryableError } from "#shared/run-errors.js";
 import { z } from "#compiled/zod/index.js";
-import { CancelTurnResponseSchema } from "#protocol/cancel-turn.js";
-import { ResetResponseSchema, type ResetResponse } from "#protocol/reset-session.js";
-import {
-  REMOTE_AGENT_PROTOCOL_MISMATCH,
-  REMOTE_AGENT_PROTOCOL_VERSION,
-  formatRemoteAgentProtocolMismatch,
-  readRemoteAgentProtocolVersion,
-  callbackUrlForProtocol,
-  servesRemoteAgentCaller,
-  V26_INPUT_REMOTE_AGENT_PROTOCOL,
-} from "#protocol/remote-agent-protocol.js";
-import {
-  createEveCallbackRoutePath,
-  createEveSessionCancelRoutePath,
-  createEveSessionResetRoutePath,
-  createEveSessionRoutePath,
-} from "#protocol/routes.js";
 import type {
   CancelTurnResult,
   SessionAuthContext,
   SessionCapabilities,
   SessionTraceSeed,
 } from "#channel/types.js";
-import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { ForwardedPrincipal } from "#channel/forwarded-principal.js";
-import type { HeadersValue } from "#client/types.js";
+import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
 import { createWorkflowCallbackUrl } from "#execution/workflow-callback-url.js";
-import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
-import { formatTraceparent, writeAgentDispatchTracestate } from "#protocol/traceparent.js";
-import { formatSubagentInput, type SubagentParentContext } from "#subagents/invocation.js";
-import type { HarnessSession } from "#harness/types.js";
-import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
-import type { RuntimeSubagentRegistry } from "#runtime/subagents/registry.js";
-import type {
-  DynamicRemoteAgentConfig,
-  RemoteAgentCredentials,
-} from "#runtime/subagents/dynamic-remote-agent-config.js";
-import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
-import type { JsonValue } from "#shared/json.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { openMemos } from "#definitions/memos.js";
+import { latestTurn } from "#definitions/turn.js";
+import type { DynamicContext, SessionFrame } from "#dynamic/definition.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
-import type { Answer } from "#shared/input.js";
-import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
-import type { JsonObject } from "#shared/json.js";
+import { streamSessionLines } from "#execution/session-event-stream.js";
+import type { HarnessSession } from "#harness/types.js";
 import {
   writeForwardedAudienceBaggage,
   writeForwardedParentSessionBaggage,
 } from "#protocol/baggage.js";
+import { CancelTurnResponseSchema } from "#protocol/cancel-turn.js";
+import {
+  callbackUrlForProtocol,
+  formatRemoteAgentProtocolMismatch,
+  REMOTE_AGENT_PROTOCOL_MISMATCH,
+  REMOTE_AGENT_PROTOCOL_VERSION,
+  readRemoteAgentProtocolVersion,
+  servesRemoteAgentCaller,
+  V26_INPUT_REMOTE_AGENT_PROTOCOL,
+} from "#protocol/remote-agent-protocol.js";
+import { ResetResponseSchema, type ResetResponse } from "#protocol/reset-session.js";
+import {
+  createEveCallbackRoutePath,
+  createEveSessionCancelRoutePath,
+  createEveSessionResetRoutePath,
+  createEveSessionRoutePath,
+} from "#protocol/routes.js";
+import { formatTraceparent, writeAgentDispatchTracestate } from "#protocol/traceparent.js";
+import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
+import { snapshotOf } from "#protocol/session-projection/session-view.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
+import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import {
+  normalizeDynamicRemoteAgent,
+  type DynamicRemoteAgentConfig,
+  type RemoteAgentCredentials,
+} from "#runtime/subagents/dynamic-remote-agent-config.js";
+import type {
+  ResolvedDynamicSubagentResolver,
+  RuntimeSubagentRegistry,
+} from "#runtime/subagents/registry.js";
+import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
+import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
+import type { ChannelAudience } from "#shared/channel-audience.js";
 import { decisionToTraceContentCeiling } from "#shared/forwarded-trace-policy.js";
+import type { Answer } from "#shared/input.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { MessageContent } from "#shared/message-content.js";
+import { NonRetryableError } from "#shared/run-errors.js";
+import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
+import { formatSubagentInput, type SubagentParentContext } from "#subagents/invocation.js";
 import { writeConversationBaggage } from "#tracing/eve/conversation-context.js";
 import { agentDelegation } from "#tracing/eve/delegation.js";
+
+type RemoteCredentialsSource = Pick<ResolvedRuntimeRemoteAgentNode, "auth" | "headers">;
 
 const DeliveryReceiptResponseSchema = z.object({
   ok: z.literal(true),
@@ -105,11 +115,62 @@ const CreateSessionResponseSchema = z
 const UNKNOWN_REMOTE_OUTCOME =
   "The request may have completed on the remote agent. Do not retry automatically; check the remote outcome before sending the request again.";
 
-type RemoteAgentSessionCoordinates = {
+interface RemoteAgentSessionCoordinates {
   readonly sessionId: string;
   readonly deliveryId?: string;
   readonly earlierProtocol?: number;
-};
+}
+
+interface CreateAgentSessionRequest {
+  capabilities: SessionCapabilities;
+  callback: { callId: string; subagentName: string; token: string; url: string };
+  forwardedPrincipal?: ForwardedPrincipal;
+  message: MessageContent<string | URL>;
+  operationId?: string;
+  outputSchema?: JsonObject;
+  protocolVersion: number;
+}
+
+async function remotePost(input: {
+  readonly failed: string;
+  readonly body?: unknown;
+  readonly failure?: (status: number) => string;
+  readonly headers?: Record<string, string>;
+  readonly name: string;
+  readonly redirect?: "error";
+  readonly remote?: RemoteCredentialsSource;
+  readonly url: string;
+}): Promise<Response> {
+  const headers = {
+    ...(input.body !== undefined && { "content-type": "application/json" }),
+    ...(input.remote === undefined ? {} : await resolveRemoteAgentRequestHeaders(input.remote)),
+    ...input.headers,
+  };
+  const response = await fetch(input.url, {
+    ...(input.body !== undefined && { body: JSON.stringify(input.body) }),
+    headers,
+    method: "POST",
+    ...(input.redirect !== undefined && { redirect: input.redirect }),
+  });
+  if (!response.ok) {
+    throw new Error(
+      `Remote agent "${input.name}" ${input.failed} failed with HTTP ${response.status}.${input.failure?.(response.status) ?? ""}`,
+    );
+  }
+  return response;
+}
+
+function invalidResponse(name: string, action: string): Error {
+  return new Error(`Remote agent "${name}" ${action} response was invalid.`);
+}
+
+async function remoteJson(response: Response, name: string, action: string): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    throw new Error(`Remote agent "${name}" ${action} response was not valid JSON.`);
+  }
+}
 
 export async function startRemoteAgentSession(input: {
   readonly action: RuntimeRemoteAgentDispatchRequest;
@@ -134,20 +195,7 @@ export async function startRemoteAgentSession(input: {
   }
 
   const forwardedPrincipal = buildForwardedPrincipalField(input);
-  const requestBody: {
-    capabilities: SessionCapabilities;
-    callback: {
-      callId: string;
-      subagentName: string;
-      token: string;
-      url: string;
-    };
-    forwardedPrincipal?: ForwardedPrincipal;
-    message: MessageContent<string | URL>;
-    operationId?: string;
-    outputSchema?: object;
-    protocolVersion: number;
-  } = {
+  const requestBody: CreateAgentSessionRequest = {
     capabilities: input.capabilities ?? {},
     callback: {
       callId: input.action.callId,
@@ -162,15 +210,13 @@ export async function startRemoteAgentSession(input: {
       action: input.action,
       remote: input.remote,
     }),
-    outputSchema: input.action.input.outputSchema as JsonObject | undefined,
     protocolVersion: REMOTE_AGENT_PROTOCOL_VERSION,
+    ...(input.action.input.outputSchema !== undefined && {
+      outputSchema: input.action.input.outputSchema as JsonObject,
+    }),
+    ...(forwardedPrincipal !== undefined && { forwardedPrincipal }),
+    ...(input.operationId !== undefined && { operationId: input.operationId }),
   };
-  if (forwardedPrincipal !== undefined) {
-    requestBody.forwardedPrincipal = forwardedPrincipal;
-  }
-  if (input.operationId !== undefined) {
-    requestBody.operationId = input.operationId;
-  }
 
   const post = async (): Promise<Response> => {
     const headers = await resolveRemoteAgentRequestHeaders(input.remote);
@@ -190,18 +236,17 @@ export async function startRemoteAgentSession(input: {
         traceparent,
       }),
     );
-    const conversationBaggage = writeConversationBaggage(baggage, input.parent?.conversationId);
     setHeader(
       headers,
       "baggage",
-      writeForwardedParentSessionBaggage(conversationBaggage, input.parent?.lineage),
+      writeForwardedParentSessionBaggage(
+        writeConversationBaggage(baggage, input.parent?.conversationId),
+        input.parent?.lineage,
+      ),
     );
-    return agentDelegation.fetch(createRemoteAgentSessionUrl(input.remote), {
+    return agentDelegation.fetch(createRemoteAgentRouteUrl(input.remote.url, input.remote.path), {
       body: JSON.stringify(requestBody),
-      headers: {
-        "content-type": "application/json",
-        ...headers,
-      },
+      headers: { "content-type": "application/json", ...headers },
       method: "POST",
     });
   };
@@ -219,16 +264,15 @@ export async function startRemoteAgentSession(input: {
     rejected = response.ok ? undefined : await readProtocolRejection(response);
   }
 
+  const name = input.action.remoteAgentName;
   if (!response.ok) {
-    if (rejected)
+    if (rejected) {
       throw new NonRetryableError(
-        formatRemoteAgentProtocolMismatch({
-          name: input.action.remoteAgentName,
-          receiverVersion: rejected.version,
-        }),
+        formatRemoteAgentProtocolMismatch({ name, receiverVersion: rejected.version }),
       );
+    }
     throw new Error(
-      `Remote agent "${input.action.remoteAgentName}" create-session request failed with HTTP ${response.status}.`,
+      `Remote agent "${name}" create-session request failed with HTTP ${response.status}.`,
     );
   }
 
@@ -237,25 +281,24 @@ export async function startRemoteAgentSession(input: {
     body = await response.json();
   } catch {
     throw new NonRetryableError(
-      `Remote agent "${input.action.remoteAgentName}" create-session response was not valid JSON. ${UNKNOWN_REMOTE_OUTCOME}`,
+      `Remote agent "${name}" create-session response was not valid JSON. ${UNKNOWN_REMOTE_OUTCOME}`,
     );
   }
-
   const parsed = CreateSessionResponseSchema.safeParse(body);
   if (!parsed.success) {
     throw new NonRetryableError(
-      `Remote agent "${input.action.remoteAgentName}" create-session response was invalid. ${UNKNOWN_REMOTE_OUTCOME}`,
+      `Remote agent "${name}" create-session response was invalid. ${UNKNOWN_REMOTE_OUTCOME}`,
     );
   }
   const receiverVersion = readRemoteAgentProtocolVersion(parsed.data.protocolVersion);
   if (!servesRemoteAgentCaller(receiverVersion)) {
     throw new NonRetryableError(
-      `${formatRemoteAgentProtocolMismatch({ name: input.action.remoteAgentName, receiverVersion })} ${UNKNOWN_REMOTE_OUTCOME} Remote session: ${parsed.data.sessionId}.`,
+      `${formatRemoteAgentProtocolMismatch({ name, receiverVersion })} ${UNKNOWN_REMOTE_OUTCOME} Remote session: ${parsed.data.sessionId}.`,
     );
   }
-
-  if (receiverVersion !== REMOTE_AGENT_PROTOCOL_VERSION)
+  if (receiverVersion !== REMOTE_AGENT_PROTOCOL_VERSION) {
     return { earlierProtocol: receiverVersion, sessionId: parsed.data.sessionId };
+  }
   return "deliveryId" in parsed.data
     ? { deliveryId: parsed.data.deliveryId, sessionId: parsed.data.sessionId }
     : { sessionId: parsed.data.sessionId };
@@ -302,35 +345,33 @@ export async function respondToRemoteAgentSession(input: {
   readonly idempotencyKey?: string;
   readonly responses: readonly Answer[];
 }): Promise<string | undefined> {
-  const response = await fetch(
-    createRemoteAgentRouteUrl(input.remote.url, createEveSessionRoutePath(input.remote.sessionId)),
-    {
-      body: JSON.stringify({
-        ...(input.remote.earlierProtocol === V26_INPUT_REMOTE_AGENT_PROTOCOL
-          ? {
-              inputResponses: input.responses.map(({ interactionId, optionId, text }) => ({
-                requestId: interactionId,
-                ...(optionId !== undefined && { optionId }),
-                ...(text !== undefined && { text }),
-              })),
-            }
-          : { answers: input.responses }),
-        ...(input.remote.earlierProtocol === undefined &&
-          input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
-        ...(input.remote.forwardPrincipal === true &&
-          input.auth != null && {
-            forwardedPrincipal: { current: input.auth },
-          }),
-      }),
-      headers: { "content-type": "application/json", ...input.headers },
-      method: "POST",
-      redirect: "error",
+  const response = await remotePost({
+    failed: "input answer",
+    body: {
+      ...(input.remote.earlierProtocol === V26_INPUT_REMOTE_AGENT_PROTOCOL
+        ? {
+            inputResponses: input.responses.map(({ interactionId, optionId, text }) => ({
+              requestId: interactionId,
+              ...(optionId !== undefined && { optionId }),
+              ...(text !== undefined && { text }),
+            })),
+          }
+        : { answers: input.responses }),
+      ...(input.remote.earlierProtocol === undefined &&
+        input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+      ...(input.remote.forwardPrincipal === true &&
+        input.auth != null && {
+          forwardedPrincipal: { current: input.auth },
+        }),
     },
-  );
-  if (!response.ok)
-    throw new Error(
-      `Remote agent "${input.remote.name}" input answer failed with HTTP ${response.status}.`,
-    );
+    headers: input.headers,
+    name: input.remote.name,
+    redirect: "error",
+    url: createRemoteAgentRouteUrl(
+      input.remote.url,
+      createEveSessionRoutePath(input.remote.sessionId),
+    ),
+  });
   if (input.remote.earlierProtocol !== undefined) return undefined;
   const receipt = AnswerReceiptResponseSchema.safeParse(await response.json().catch(() => null));
   return receipt.success && receipt.data.sessionId === input.remote.sessionId
@@ -354,47 +395,30 @@ export async function continueRemoteAgentSession(input: {
   readonly sessionId: string;
 }): Promise<{ readonly sessionId: string; readonly deliveryId?: string }> {
   const forwardedPrincipal = buildForwardedPrincipalField(input);
-  const requestBody: {
-    callback: typeof input.callback;
-    forwardedPrincipal?: ForwardedPrincipal;
-    idempotencyKey?: string;
-    message: MessageContent<string | URL>;
-    outputSchema?: JsonObject;
-  } = {
-    callback: {
-      ...input.callback,
-      url: callbackUrlForProtocol(
-        input.callback.url,
-        input.earlierProtocol ?? REMOTE_AGENT_PROTOCOL_VERSION,
-      ),
+  const response = await remotePost({
+    failed: "continue-session request",
+    body: {
+      callback: {
+        ...input.callback,
+        url: callbackUrlForProtocol(
+          input.callback.url,
+          input.earlierProtocol ?? REMOTE_AGENT_PROTOCOL_VERSION,
+        ),
+      },
+      message: input.message,
+      outputSchema: input.outputSchema,
+      ...(input.earlierProtocol === undefined &&
+        input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+      ...(forwardedPrincipal !== undefined && { forwardedPrincipal }),
     },
-    message: input.message,
-    outputSchema: input.outputSchema,
-  };
-  if (input.earlierProtocol === undefined && input.idempotencyKey !== undefined) {
-    requestBody.idempotencyKey = input.idempotencyKey;
-  }
-  if (forwardedPrincipal !== undefined) {
-    requestBody.forwardedPrincipal = forwardedPrincipal;
-  }
-  const response = await fetch(createRemoteAgentContinueUrl(input.remote, input.sessionId), {
-    body: JSON.stringify(requestBody),
-    headers: {
-      "content-type": "application/json",
-      ...(await resolveRemoteAgentRequestHeaders(input.remote)),
-    },
-    method: "POST",
-  });
-
-  if (!response.ok) {
-    const compatibilityHint =
-      response.status === 400 && forwardedPrincipal !== undefined
+    failure: (status) =>
+      status === 400 && forwardedPrincipal !== undefined
         ? " The receiver may support forwarded principals only on session creation; upgrade it before retrying."
-        : "";
-    throw new Error(
-      `Remote agent "${input.remote.name}" continue-session request failed with HTTP ${response.status}.${compatibilityHint}`,
-    );
-  }
+        : "",
+    name: input.remote.name,
+    remote: input.remote,
+    url: createRemoteAgentRouteUrl(input.remote.url, createEveSessionRoutePath(input.sessionId)),
+  });
   if (input.earlierProtocol !== undefined) return { sessionId: input.sessionId };
   const receipt = DeliveryReceiptResponseSchema.safeParse(await response.json().catch(() => null));
   if (!receipt.success) {
@@ -429,32 +453,24 @@ export async function cancelRemoteAgentTurn(input: {
   readonly remote: Pick<ResolvedRuntimeRemoteAgentNode, "auth" | "headers" | "name" | "url">;
   readonly sessionId: string;
 }): Promise<CancelTurnResult> {
-  const response = await fetch(createRemoteAgentCancelTurnUrl(input.remote, input.sessionId), {
-    headers: await resolveRemoteAgentRequestHeaders(input.remote),
-    method: "POST",
+  const response = await remotePost({
+    failed: "cancel-turn request",
+    name: input.remote.name,
+    remote: input.remote,
+    url: createRemoteAgentRouteUrl(
+      input.remote.url,
+      createEveSessionCancelRoutePath(input.sessionId),
+    ),
   });
-
-  if (!response.ok) {
-    throw new Error(
-      `Remote agent "${input.remote.name}" cancel-turn request failed with HTTP ${response.status}.`,
-    );
-  }
-
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    throw new Error(`Remote agent "${input.remote.name}" cancel-turn response was not valid JSON.`);
-  }
-
-  const result = RemoteCancelResponseSchema.safeParse(body);
+  const result = RemoteCancelResponseSchema.safeParse(
+    await remoteJson(response, input.remote.name, "cancel-turn"),
+  );
   if (
     !result.success ||
     (result.data.status === "accepted" && result.data.sessionId !== input.sessionId)
   ) {
-    throw new Error(`Remote agent "${input.remote.name}" cancel-turn response was invalid.`);
+    throw invalidResponse(input.remote.name, "cancel-turn");
   }
-
   return result.data.status === "accepted"
     ? { sessionId: result.data.sessionId, status: "accepted" }
     : { status: "no_active_turn" };
@@ -477,26 +493,22 @@ export async function resetRemoteAgentSession(input: {
   readonly remote: Pick<ResolvedRuntimeRemoteAgentNode, "auth" | "headers" | "name" | "url">;
   readonly sessionId: string;
 }): Promise<ResetResponse> {
-  const headers = await resolveRemoteAgentRequestHeaders(input.remote);
-  const response = await fetch(
-    createRemoteAgentRouteUrl(input.remote.url, createEveSessionResetRoutePath(input.sessionId)),
-    {
-      body: JSON.stringify({ reason: input.reason }),
-      headers: { "content-type": "application/json", ...headers },
-      method: "POST",
-    },
-  );
-  if (!response.ok) {
-    throw new Error(
-      `Remote agent "${input.remote.name}" reset-session request failed with HTTP ${response.status}.`,
-    );
-  }
+  const response = await remotePost({
+    failed: "reset-session request",
+    body: { reason: input.reason },
+    name: input.remote.name,
+    remote: input.remote,
+    url: createRemoteAgentRouteUrl(
+      input.remote.url,
+      createEveSessionResetRoutePath(input.sessionId),
+    ),
+  });
   const result = RemoteResetResponseSchema.safeParse(await response.json());
   if (
     !result.success ||
     (result.data.status === "reset" && result.data.previousSessionId !== input.sessionId)
   ) {
-    throw new Error(`Remote agent "${input.remote.name}" reset-session response was invalid.`);
+    throw invalidResponse(input.remote.name, "reset-session");
   }
   return result.data;
 }
@@ -508,8 +520,7 @@ export function resolveRemoteAgentForAction(input: {
   readonly registry: RuntimeSubagentRegistry["subagentsByNodeId"];
   readonly remoteAgentName: string;
 }): ResolvedRuntimeRemoteAgentNode {
-  const registered = input.registry.get(input.nodeId);
-  const definition = registered?.definition;
+  const definition = input.registry.get(input.nodeId)?.definition;
   if (input.dynamicRemoteAgent !== undefined) {
     if (definition === undefined) {
       throw new NonRetryableError(
@@ -517,20 +528,7 @@ export function resolveRemoteAgentForAction(input: {
       );
     }
     const config = input.dynamicRemoteAgent;
-    const remote: {
-      auth?: ResolvedRuntimeRemoteAgentNode["auth"];
-      description: string;
-      forwardPrincipal?: boolean;
-      headers?: HeadersValue;
-      kind: "remote";
-      logicalPath: string;
-      name: string;
-      nodeId: string;
-      path: string;
-      sourceId: string;
-      sourceKind: "module";
-      url: string;
-    } = {
+    return {
       description: config.description,
       kind: "remote",
       logicalPath: definition.logicalPath,
@@ -540,13 +538,10 @@ export function resolveRemoteAgentForAction(input: {
       sourceId: definition.sourceId,
       sourceKind: "module",
       url: config.url,
+      ...(config.forwardPrincipal !== undefined && { forwardPrincipal: config.forwardPrincipal }),
+      ...(input.credentials?.auth !== undefined && { auth: input.credentials.auth }),
+      ...(input.credentials?.headers !== undefined && { headers: input.credentials.headers }),
     };
-    if (config.forwardPrincipal !== undefined) {
-      remote.forwardPrincipal = config.forwardPrincipal;
-    }
-    if (input.credentials?.auth !== undefined) remote.auth = input.credentials.auth;
-    if (input.credentials?.headers !== undefined) remote.headers = input.credentials.headers;
-    return remote;
   }
   if (definition?.kind !== "remote") {
     throw new NonRetryableError(
@@ -566,7 +561,6 @@ export async function resolveRemoteAgentStreamHeaders(input: {
   if (input.resolverId === undefined) {
     return {};
   }
-
   const nodes = new Set([input.bundle.graph.root, ...input.bundle.graph.nodesByNodeId.values()]);
   for (const node of nodes) {
     const { dynamicNodeIds, dynamicResolvers } = node.subagentRegistry;
@@ -592,30 +586,11 @@ export async function resolveRemoteAgentStreamHeaders(input: {
     }
     return await resolveRemoteAgentRequestHeaders(definition);
   }
-
   throw new Error("This remote child's stream doesn't match an authored remote agent.");
 }
 
-function createRemoteAgentSessionUrl(remote: ResolvedRuntimeRemoteAgentNode): string {
-  return createRemoteAgentRouteUrl(remote.url, remote.path);
-}
-
-function createRemoteAgentCancelTurnUrl(
-  remote: Pick<ResolvedRuntimeRemoteAgentNode, "url">,
-  sessionId: string,
-): string {
-  return createRemoteAgentRouteUrl(remote.url, createEveSessionCancelRoutePath(sessionId));
-}
-
-function createRemoteAgentContinueUrl(
-  remote: ResolvedRuntimeRemoteAgentNode,
-  sessionId: string,
-): string {
-  return createRemoteAgentRouteUrl(remote.url, createEveSessionRoutePath(sessionId));
-}
-
 async function resolveRemoteAgentRequestHeaders(
-  remote: Pick<ResolvedRuntimeRemoteAgentNode, "auth" | "headers">,
+  remote: RemoteCredentialsSource,
 ): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
   if (remote.headers !== undefined) {
@@ -641,4 +616,83 @@ function formatRemoteAgentCallInputMessage(input: {
     name: input.action.remoteAgentName,
     type: "remote",
   }).message;
+}
+
+export async function remoteAgentCredentials(input: {
+  readonly resolvers: readonly ResolvedDynamicSubagentResolver[];
+  readonly nodeId: string;
+  readonly binding: DynamicRemoteBinding | undefined;
+  readonly destination: { readonly name: string; readonly url: string };
+  readonly abortSignal?: AbortSignal;
+}): Promise<RemoteAgentCredentials> {
+  const resolver = input.resolvers.find(({ nodeId }) => nodeId === input.nodeId);
+  const { binding } = input;
+  if (resolver === undefined || binding === undefined) {
+    throw new Error(
+      `Remote agent "${input.destination.name}" carries credentials, but this deployment can't build them from what the session kept for its child.`,
+    );
+  }
+  const label = resolver.logicalPath;
+  const view = await foldSessionViewTo(binding.session.id, binding.position);
+  const memos = openMemos({
+    abortSignal: input.abortSignal ?? new AbortController().signal,
+    kept: binding.memos,
+    label,
+    restoring:
+      "a remote agent's credentials are built from the memos its child was opened with, and this memo isn't one of them. Key the memo on what the child was opened with",
+    scope: `subagent:${input.nodeId}`,
+    sessionId: binding.session.id,
+  });
+  const frame: SessionFrame = {
+    channel: binding.channel,
+    ...(binding.conversation !== undefined && { conversation: binding.conversation }),
+    now: new Date(binding.at),
+    session: binding.session,
+    turn: latestTurn(view),
+    view: snapshotOf(view),
+  };
+  const context: DynamicContext = {
+    ...frame,
+    memo: memos.memo,
+    messages: async () => {
+      throw new Error(
+        `"${label}" read ctx.messages() while eve rebuilt a remote agent's credentials for its child, where the conversation as it was isn't available. Decide from the conversation inside a memo, so the child keeps the decision.`,
+      );
+    },
+    getSandbox: () => {
+      throw new Error(
+        `"${label}" called ctx.getSandbox() while eve rebuilt a remote agent's credentials for its child, where the parent's sandbox isn't available. Read the sandbox inside a memo, so the child keeps what it read.`,
+      );
+    },
+    model: { id: binding.model ?? "" },
+  };
+  let value: unknown;
+  try {
+    value = await (resolver.evaluate as (ctx: DynamicContext) => unknown)(context);
+  } finally {
+    memos.close();
+  }
+  if (value === null || value === undefined || (value as { kind?: unknown }).kind !== "remote") {
+    throw destinationChanged(input.destination.name);
+  }
+  const built = await normalizeDynamicRemoteAgent({ name: resolver.name, value });
+  if (resolver.name !== input.destination.name || built.config.url !== input.destination.url) {
+    throw destinationChanged(input.destination.name);
+  }
+  return built.credentials ?? {};
+}
+
+function destinationChanged(name: string): Error {
+  return new Error(
+    `Remote agent "${name}" now resolves to another destination than the one its child was opened at, so eve doesn't send its credentials. Open a new child.`,
+  );
+}
+
+async function foldSessionViewTo(sessionId: string, position: number): Promise<SessionView> {
+  const view = emptySessionView();
+  for await (const { line, position: at } of streamSessionLines(sessionId, { follow: false })) {
+    if (at > position) break;
+    if (line !== undefined) foldLine(view, line, at);
+  }
+  return view;
 }

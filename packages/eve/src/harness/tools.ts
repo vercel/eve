@@ -28,12 +28,8 @@ export function buildToolSet(input: {
   readonly tools: HarnessToolMap;
 }): ToolSet {
   const tools: Record<string, ToolSet[string]> = {};
-  const disabled = input.disabledProviderTools;
-
   for (const definition of input.tools.values()) {
-    if (disabled?.has(definition.name)) {
-      continue;
-    }
+    if (input.disabledProviderTools?.has(definition.name) === true) continue;
     tools[definition.name] = tool({
       description: input.describe(definition),
       inputSchema: toModelSchema(definition.inputSchema, "input"),
@@ -41,7 +37,6 @@ export function buildToolSet(input: {
       outputSchema: toModelSchema(definition.outputSchema, "output"),
     });
   }
-
   return tools as ToolSet;
 }
 
@@ -62,6 +57,7 @@ export function invokeTool(
   clearance: Clearance,
 ): Promise<unknown> | AsyncIterable<unknown> {
   const { execute } = definition;
+  const normalize = (value: unknown) => normalizeToolExecuteOutput(value, definition.name, options);
   let output: unknown;
   try {
     requireClearance(clearance, options.toolCallId);
@@ -69,24 +65,10 @@ export function invokeTool(
   } catch (error) {
     return Promise.reject(error);
   }
-
-  if (isAsyncIterable(output)) {
-    return normalizeToolExecuteIterable(output, definition.name, options);
-  }
-
-  return Promise.resolve(output).then((value) =>
-    normalizeToolExecuteOutput(value, definition.name, options),
-  );
-}
-
-async function* normalizeToolExecuteIterable(
-  output: AsyncIterable<unknown>,
-  toolName: string,
-  options: ToolExecuteOptions,
-): AsyncIterable<unknown> {
-  for await (const value of output) {
-    yield await normalizeToolExecuteOutput(value, toolName, options);
-  }
+  if (!isAsyncIterable(output)) return Promise.resolve(output).then(normalize);
+  return (async function* () {
+    for await (const value of output) yield await normalize(value);
+  })();
 }
 
 async function normalizeToolExecuteOutput(
@@ -123,28 +105,28 @@ export async function buildToolSetWithProviderTools(input: {
   readonly profile: ModelProfile;
   readonly tools: HarnessToolMap;
 }): Promise<ToolSet> {
-  const disabled = input.disabledProviderTools;
   const tools: ToolSet = { ...buildToolSet(input) };
 
   for (const definition of input.tools.values()) {
     const handling = definition.behavior?.handling;
     if (
-      handling?.kind === "provider-tool" &&
-      definition.execute === undefined &&
-      !disabled?.has(definition.name)
+      handling?.kind !== "provider-tool" ||
+      definition.execute !== undefined ||
+      input.disabledProviderTools?.has(definition.name) === true
     ) {
-      const backend = resolveWebSearchBackend(input.profile, handling);
-      if (backend === null) {
-        log.debug("model has no web search backend; leaving the tool out", {
-          gateway: input.profile.gateway,
-          modelProvider: input.profile.provider,
-          searchProvider: handling.provider,
-          tool: definition.name,
-        });
-        delete tools[definition.name];
-      } else {
-        tools[definition.name] = await resolveWebSearchProviderTool(backend);
-      }
+      continue;
+    }
+    const backend = resolveWebSearchBackend(input.profile, handling);
+    if (backend === null) {
+      log.debug("model has no web search backend; leaving the tool out", {
+        gateway: input.profile.gateway,
+        modelProvider: input.profile.provider,
+        searchProvider: handling.provider,
+        tool: definition.name,
+      });
+      delete tools[definition.name];
+    } else {
+      tools[definition.name] = await resolveWebSearchProviderTool(backend);
     }
   }
 

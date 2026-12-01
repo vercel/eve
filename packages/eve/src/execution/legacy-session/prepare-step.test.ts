@@ -1,6 +1,6 @@
 import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prepareLegacySessionStep } from "./prepare-step.js";
+import { prepareLegacySessionStep, readLegacyTurnInput } from "./prepare-step.js";
 const mocks = vi.hoisted(() => ({ run: vi.fn(), hydrate: vi.fn(), encryption: vi.fn() }));
 vi.mock("#internal/workflow/runtime.js", () => ({
   getWorld: async () => ({ runs: { get: mocks.run }, getDeploymentId: async () => "new" }),
@@ -102,4 +102,50 @@ describe("legacy session preparation", () => {
       expect(result.input.serializedContext).toEqual(input.stepInput.serializedContext);
     },
   );
+});
+
+describe("legacy turn input", () => {
+  const step = {
+    parentWritable: {},
+    sessionState: { sessionId: "old" },
+    serializedContext: {},
+    input: { kind: "deliver", payloads: [{ message: "Alice asks to continue." }] },
+  };
+  it.each([1, 2])("imports version %s", (version) => {
+    expect(
+      readLegacyTurnInput({
+        version,
+        stepInput: step,
+        completionToken: "old:turn:0",
+      }).delivery,
+    ).toEqual(step.input);
+  });
+  it("rejects an unversioned driver input", () => {
+    expect(() =>
+      readLegacyTurnInput({
+        ...step,
+        delivery: step.input,
+        completionToken: "old:turn:0",
+      }),
+    ).toThrow("Unsupported legacy turn input version.");
+  });
+  it("adopts a committed inline step without appending its input again", () => {
+    const committed = {
+      sessionState: { sessionId: "old", snapshot: "committed" },
+      serializedContext: { committed: true },
+    };
+    const input = readLegacyTurnInput({
+      version: 2,
+      stepInput: step,
+      completionToken: "old:turn:0",
+      initialStep: { beforeStep: step, result: committed },
+    });
+    expect(input.sessionState).toEqual(committed.sessionState);
+    expect(input.serializedContext).toEqual(committed.serializedContext);
+    expect(input.delivery).toBeUndefined();
+  });
+  it("rejects unknown formats before publishing an owner", () => {
+    expect(() => readLegacyTurnInput({ version: 3 })).toThrow("Unsupported");
+    expect(() => readLegacyTurnInput({ version: 2 })).toThrow("Invalid");
+  });
 });

@@ -1,11 +1,11 @@
 import { createHookConflictError } from "#execution/hook-ownership.js";
+import type { RunHook } from "#execution/run-host.js";
 import type {
   InboxHook,
   SessionInboxPayload,
   SessionInboxTransport,
 } from "#execution/session-inbox/inbox.js";
 import type { WorkflowToolRunMessageBatch } from "#execution/tools/workflow/messages.js";
-import type { RunHook } from "#execution/run-host.js";
 import { received, type Crossing, type StepBoundary } from "./step-boundary.js";
 
 export type DeliveryTiming = "immediate" | "batched";
@@ -20,6 +20,7 @@ export type Delivery =
   | undefined;
 
 interface Address<T> {
+  readonly token: string;
   readonly owner: string;
   readonly queue: T[];
   readonly pending: T[];
@@ -65,19 +66,40 @@ export function createMemoryInboxRegistry(
   options: { readonly deliveries?: DeliveryTiming } = {},
 ): MemoryInboxRegistry {
   const held = new Map<string, Address<unknown>>();
-  const sessionAddresses = new Map<string, Address<Arrival>>();
   const opened = new Set<Address<unknown>>();
   const everHeld = new Set<string>();
   const reservations = new Set<Reservation>();
-  let closed = false;
   const lanes = new Map<string, Promise<unknown>>();
+  const arrivals: Address<unknown>[] = [];
+  let flushing: Promise<void> | undefined;
+  let closed = false;
 
   const wake = (address: Address<unknown>): void => {
     for (const resolve of address.waiters) resolve();
     address.waiters.clear();
   };
-  const arrivals: Address<unknown>[] = [];
-  let flushing: Promise<void> | undefined;
+  const hold = (token: string, address: Address<unknown>): void => {
+    held.set(token, address);
+    everHeld.add(token);
+  };
+  const close = (token: string, address: Address<unknown>): void => {
+    address.queue.push(...address.pending.splice(0));
+    address.disposed = true;
+    opened.delete(address);
+    wake(address);
+    if (held.get(token) === address) held.delete(token);
+  };
+  const reservationFor = (token: string): Reservation | undefined =>
+    [...reservations].find((reservation) => reservation.matches(token));
+  const arrived = (address: Address<unknown>, payload: unknown): void => {
+    if (options.deliveries !== "batched") {
+      address.queue.push(payload);
+      return wake(address);
+    }
+    address.pending.push(payload);
+    arrivals.push(address);
+    flushing ??= flush();
+  };
   const flush = async (): Promise<void> => {
     await nextMacrotask();
     while (arrivals.length > 0) {
@@ -93,29 +115,6 @@ export function createMemoryInboxRegistry(
     }
     flushing = undefined;
   };
-  const arrived = (address: Address<unknown>, payload: unknown): void => {
-    if (options.deliveries !== "batched") {
-      address.queue.push(payload);
-      return wake(address);
-    }
-    address.pending.push(payload);
-    arrivals.push(address);
-    flushing ??= flush();
-  };
-  const close = (token: string, address: Address<unknown>): void => {
-    address.queue.push(...address.pending.splice(0));
-    address.disposed = true;
-    opened.delete(address);
-    wake(address);
-    if (held.get(token) === address) held.delete(token);
-    if (sessionAddresses.get(token) === address) sessionAddresses.delete(token);
-  };
-  const hold = (token: string, address: Address<unknown>): void => {
-    held.set(token, address);
-    everHeld.add(token);
-  };
-  const reservationFor = (token: string) =>
-    [...reservations].find((reservation) => reservation.matches(token));
   const inLane = async <T>(token: string, run: () => Promise<T>): Promise<T> => {
     const before = lanes.get(token) ?? Promise.resolve();
     const next = before.then(run, run);
@@ -128,7 +127,7 @@ export function createMemoryInboxRegistry(
     }
   };
 
-  const address = <T>(
+  const createAddress = <T>(
     owner: string,
     token: string,
     keep: Keep<T> | undefined,
@@ -138,8 +137,9 @@ export function createMemoryInboxRegistry(
       owner,
       queue: [],
       pending: [],
-      waiters: new Set(),
       pulled: undefined,
+      token,
+      waiters: new Set(),
       async accept(crossing, options) {
         const payload = await received<T>(boundary, crossing);
         if (options.keep) await keep?.(token, payload);
@@ -207,7 +207,7 @@ export function createMemoryInboxRegistry(
 
     openHook<T>(owner: string, token: string, options: { readonly keep: Keep<unknown> }) {
       const claimed = !held.has(token);
-      const hook = address<T>(owner, token, options.keep);
+      const hook = createAddress<T>(owner, token, options.keep);
       if (claimed) hold(token, hook);
       const reservation = reservationFor(token);
       const early = reservation?.early.get(token) ?? [];
@@ -231,20 +231,15 @@ export function createMemoryInboxRegistry(
 
     closeAll() {
       closed = true;
-      for (const open of opened) {
-        open.queue.push(...open.pending.splice(0));
-        open.disposed = true;
-        wake(open);
-      }
+      for (const open of [...opened]) close(open.token, open);
       opened.clear();
       held.clear();
-      sessionAddresses.clear();
     },
 
     transportFor(sessionId, options = {}) {
       return {
         open(token) {
-          const opening = address<Arrival>(sessionId, token, options.keep);
+          const opening = createAddress<Arrival>(sessionId, token, options.keep);
           return {
             address: opening,
             token,
@@ -256,7 +251,6 @@ export function createMemoryInboxRegistry(
           if (current !== undefined && current.owner !== sessionId)
             throw createHookConflictError(hook.token, current.owner);
           hold(hook.token, hook.address);
-          sessionAddresses.set(hook.token, hook.address);
         },
         async dispose(hook) {
           close(hook.token, hook.address);

@@ -8,7 +8,6 @@ import { transition } from "#harness/session-machine/commit.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { contextStorage } from "#context/container.js";
-import { AuthKey, SessionKey } from "#context/keys.js";
 import {
   buildApprovalResponseAuth,
   handleApprovalResponsePolicyError,
@@ -26,10 +25,10 @@ import {
   type SessionView,
   type SuspendedStep,
 } from "#harness/session-machine/view.js";
+import { requesterOf } from "./sign-ins.js";
 import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
 import { createLogger, logError } from "#internal/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { Answer } from "#shared/input.js";
 
 const UNAUTHENTICATED_FEEDBACK = "Authentication is required to respond to this approval.";
 const INVALID_FEEDBACK = "Respond to this approval with Approve or Cancel.";
@@ -56,6 +55,12 @@ export interface ResponderCheck {
   readonly weigh: Readonly<Record<string, PendingResponder>>;
 }
 
+function requestOf(view: SessionView, interactionId: string) {
+  const step = stepForRequest(view, interactionId);
+  const request = step?.requests.find((asked) => asked.interactionId === interactionId);
+  return step === undefined || request === undefined ? undefined : { request, step };
+}
+
 export function checkResponders(
   view: SessionView,
   delivery: HarnessStepInput | undefined,
@@ -70,20 +75,18 @@ export function checkResponders(
     if (seen.has(responseId)) continue;
     seen.add(responseId);
     if (view.projection.view.responses[responseId] !== undefined) continue;
-    const step = stepForRequest(view, response.interactionId);
-    const request = step?.requests.find((asked) => asked.interactionId === response.interactionId);
-    if (step === undefined || request === undefined) {
+    const parked = requestOf(view, response.interactionId);
+    if (parked === undefined) {
       if (responseId !== undefined) admit.push(responseId);
       continue;
     }
-    const decision = decisionOf(response);
-    if (decision === undefined) {
+    if (response.optionId !== "approve" && response.optionId !== "deny") {
       refused.push({ reason: INVALID_FEEDBACK, responseId });
       continue;
     }
-    const gated = step.responseAuthRequiredRequestIds?.includes(request.interactionId) === true;
-    if (!gated) {
-      const responder = auth !== undefined ? auth : currentResponder();
+    const { request, step } = parked;
+    if (step.responseAuthRequiredRequestIds?.includes(request.interactionId) !== true) {
+      const responder = auth !== undefined ? auth : requesterOf(contextStorage.getStore());
       const requester = step.requester ?? null;
       if (requester !== null && responder === null) {
         refused.push({ reason: UNAUTHENTICATED_FEEDBACK, responseId });
@@ -120,13 +123,12 @@ export async function weighResponders(
   },
 ): Promise<WeighedResponders> {
   const tables = view.projection.view;
-  const recorded = view.responders;
   const events: SessionEvent[] = [];
   const challenges: AuthorizationChallenge[] = [];
   const unavailable: string[] = [];
   const upsert: Record<string, PendingResponder> = {};
   const revised = revisedAnswers(view, input.now);
-  for (const [responseId, pending] of Object.entries(recorded)) {
+  for (const [responseId, pending] of Object.entries(view.responders)) {
     const row = tables.responses[responseId];
     if (row?.status !== "submitted") continue;
     if (pending.expiresAt <= input.now) {
@@ -142,16 +144,14 @@ export async function weighResponders(
       !pending.challenges!.some((challenge) => getAuthorizationResult(challenge.name) !== undefined)
     )
       continue;
-    const step = stepForRequest(view, row.interactionId);
-    const request = step?.requests.find((asked) => asked.interactionId === row.interactionId);
-    const decision = row.value?.optionId === "approve" ? "approve" : "deny";
-    if (step === undefined || request === undefined) continue;
+    const parked = requestOf(view, row.interactionId);
+    if (parked === undefined) continue;
     const weighed = await weigh({
-      decision,
+      decision: row.value?.optionId === "approve" ? "approve" : "deny",
       pending,
-      request,
+      request: parked.request,
       responseId,
-      step,
+      step: parked.step,
       tools: input.tools,
     });
     switch (weighed.kind) {
@@ -166,7 +166,7 @@ export async function weighResponders(
         break;
       case "unavailable":
         events.push(responseSettled(responseId, "failed", UNAVAILABLE_REASON));
-        unavailable.push(request.interactionId);
+        unavailable.push(parked.request.interactionId);
         break;
       case "sign-in": {
         const asked = weighed.challenges.map((challenge) => ({
@@ -174,13 +174,16 @@ export async function weighResponders(
           candidateId: responseId,
         }));
         challenges.push(...asked);
-        const expiresAt = Math.min(
-          pending.expiresAt,
-          ...asked
-            .map((challenge) => Date.parse(challenge.challenge.expiresAt ?? ""))
-            .filter(Number.isFinite),
-        );
-        upsert[responseId] = { ...pending, challenges: asked, expiresAt };
+        upsert[responseId] = {
+          ...pending,
+          challenges: asked,
+          expiresAt: Math.min(
+            pending.expiresAt,
+            ...asked
+              .map((challenge) => Date.parse(challenge.challenge.expiresAt ?? ""))
+              .filter(Number.isFinite),
+          ),
+        };
         break;
       }
     }
@@ -261,8 +264,7 @@ async function weigh(input: {
     const responseContext = { decision: input.decision, principal: input.pending.responder };
     if (
       input.request.callerOnly === true ||
-      (approval !== undefined &&
-        typeof approval !== "function" &&
+      (typeof approval === "object" &&
         isSteeredApprovalPolicy(approval.request) &&
         (context.session.auth.steeredBy ?? []).length > 0)
     ) {
@@ -299,17 +301,6 @@ async function weigh(input: {
       return { challenges: authorization.challenges, kind: "sign-in" };
     return { kind: "failed", reason: FAILED_REASON };
   }
-}
-
-function currentResponder(): SessionAuthContext | null {
-  const context = contextStorage.getStore();
-  return context?.get(AuthKey) ?? context?.get(SessionKey)?.auth.current ?? null;
-}
-
-function decisionOf(response: Answer): "approve" | "deny" | undefined {
-  if (response.optionId === "approve") return "approve";
-  if (response.optionId === "deny") return "deny";
-  return undefined;
 }
 
 async function withTimeout<T>(promise: Promise<T> | T): Promise<T> {

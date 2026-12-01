@@ -258,24 +258,15 @@ export function frameworkMessageKindForStepInput(
 type TurnInput = Omit<HarnessStepInput, "answers"> & { readonly answers?: readonly Answer[] };
 
 export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
-  const answers = coalesceAnswers({
-    a: a.answers,
-    b: b.answers,
-  });
+  const answers = concatDefined(a.answers, b.answers);
   const message = coalesceMessage({
     a: a.message,
     b: b.message,
   });
-  const context = coalesceContext({
-    a: a.context,
-    b: b.context,
-  });
+  const context = concatDefined(a.context, b.context);
   const history = [...(a.history ?? []), ...(b.history ?? [])];
   const frameworkMessageKind = coalesceFrameworkMessageKind({ a, b });
-  const ephemeralContext = coalesceContext({
-    a: readClientContext(a),
-    b: readClientContext(b),
-  });
+  const ephemeralContext = concatDefined(readClientContext(a), readClientContext(b));
   const outputSchema = b.outputSchema ?? a.outputSchema;
 
   const result: {
@@ -408,32 +399,12 @@ function extractMessageText(message: ModelMessage): string {
     .join("");
 }
 
-function coalesceAnswers(input: {
-  readonly a?: readonly Answer[];
-  readonly b?: readonly Answer[];
-}): readonly Answer[] | undefined {
-  const a = input.a ?? [];
-  const b = input.b ?? [];
-
-  if (a.length === 0 && b.length === 0) {
-    return undefined;
-  }
-
-  return [...a, ...b];
-}
-
-function coalesceContext(input: {
-  readonly a?: readonly string[];
-  readonly b?: readonly string[];
-}): readonly string[] | undefined {
-  const a = input.a ?? [];
-  const b = input.b ?? [];
-
-  if (a.length === 0 && b.length === 0) {
-    return undefined;
-  }
-
-  return [...a, ...b];
+function concatDefined<T>(
+  a: readonly T[] | undefined,
+  b: readonly T[] | undefined,
+): T[] | undefined {
+  const combined = [...(a ?? []), ...(b ?? [])];
+  return combined.length === 0 ? undefined : combined;
 }
 
 function coalesceFrameworkMessageKind(input: {

@@ -1,6 +1,5 @@
 import { transition } from "#harness/session-machine/commit.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { ModelMessage } from "ai";
 import {
   type ApprovalMemory,
   type RememberedApproval,
@@ -24,8 +23,7 @@ import {
   TOOL_EXECUTION_DENIED_MESSAGE,
   unavailableToolMessage,
 } from "#harness/approval-outcome.js";
-import { coalesceTurnInputs } from "#harness/messages.js";
-import { limitDecision, type LimitAsk } from "#harness/hitl/budget-request.js";
+import { limitDecision, type LimitAsk } from "#harness/hitl/budget.js";
 import type { HarnessStepInput, HarnessToolLookup, SubmittedAnswer } from "#harness/types.js";
 import { callSettledFrom } from "#harness/call-facts.js";
 import {
@@ -38,7 +36,6 @@ import {
   signInInteractionId,
   signInOpened,
 } from "#harness/interaction-facts.js";
-import { interactionOwner } from "#protocol/session-projection/selectors.js";
 import { openRequests, SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import type { InteractionOutcome } from "#protocol/session-events/families/interaction.js";
 import type { ResponseOutcome } from "#protocol/session-events/families/response.js";
@@ -50,14 +47,8 @@ import type {
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import type { Answer } from "#shared/input.js";
 import type { Transition } from "#harness/session-machine/commit.js";
-import { isEmptyInput, type ResolvedStepInput } from "./delivery.js";
-import type {
-  ApprovalAsk,
-  ApprovedCall,
-  StepCoordinates,
-  SuspendedStep,
-  TurnState,
-} from "#harness/session-machine/view.js";
+import { withQueued, type ResolvedStepInput } from "./delivery.js";
+import type { ApprovalAsk, ApprovedCall, SuspendedStep } from "#harness/session-machine/view.js";
 import {
   awaitSignIns,
   runnableCalls,
@@ -74,34 +65,23 @@ import {
 
 export function askApprovals(
   view: SessionView,
-  input: {
-    readonly event: StepCoordinates;
-    readonly messages: readonly ModelMessage[];
-    readonly requests: readonly ApprovalAsk[];
-    readonly tasks: readonly RuntimeWorkflowTaskRequest[];
-    readonly endsTurn?: SuspendedStep["endsTurn"];
-    readonly program?: SuspendedStep["program"];
-    readonly responseAuthRequiredRequestIds?: readonly string[];
-    readonly requester?: SuspendedStep["requester"];
-  },
+  input: Omit<SuspendedStep, "approved">,
 ): Transition {
-  const requester = input.requester?.principalType === "anonymous" ? null : input.requester;
   const pendingStart = input.messages.findIndex((message) => message.role !== "tool");
   const committed = pendingStart === -1 ? input.messages : input.messages.slice(0, pendingStart);
-  const turn = suspend(view.turn, {
-    ...(input.endsTurn === true && { endsTurn: true }),
-    ...(input.program !== undefined && { program: input.program }),
-    event: input.event,
-    messages: input.messages.slice(committed.length),
-    requester,
-    requests: input.requests,
-    responseAuthRequiredRequestIds: input.responseAuthRequiredRequestIds,
-    tasks: input.tasks,
-  });
   return transition({
-    history: { append: committed },
     events: input.tasks.length > 0 ? [] : input.requests.map((ask) => approvalOpened(ask)),
-    turn,
+    history: { append: committed },
+    turn: suspend(view.turn, {
+      event: input.event,
+      messages: input.messages.slice(committed.length),
+      requests: input.requests,
+      tasks: input.tasks,
+      ...(input.endsTurn === true && { endsTurn: true }),
+      ...(input.program !== undefined && { program: input.program }),
+      requester: input.requester?.principalType === "anonymous" ? null : input.requester,
+      responseAuthRequiredRequestIds: input.responseAuthRequiredRequestIds,
+    }),
   });
 }
 
@@ -154,14 +134,16 @@ export function responsePolicyRequestIds(
 
 export function openDeferredApprovals(view: SessionView): Transition {
   const tables = view.projection.view;
-  const events = view.turn.suspended.flatMap((step) =>
-    runningTasks(step).length > 0
-      ? []
-      : step.requests
-          .filter((request) => tables.interactions[request.interactionId] === undefined)
-          .map(approvalOpened),
-  );
-  return transition({ events, turn: view.turn });
+  return transition({
+    events: view.turn.suspended.flatMap((step) =>
+      runningTasks(step).length > 0
+        ? []
+        : step.requests
+            .filter((request) => tables.interactions[request.interactionId] === undefined)
+            .map(approvalOpened),
+    ),
+    turn: view.turn,
+  });
 }
 
 export function dispatch(
@@ -182,14 +164,6 @@ export function queueInput(view: SessionView, input: HarnessStepInput | undefine
   return transition({ events: [], turn: withQueued(view.turn, input) });
 }
 
-function withQueued(turn: TurnState, queued: HarnessStepInput | undefined): TurnState {
-  if (queued === undefined || isEmptyInput(queued)) return turn;
-  return {
-    ...turn,
-    queued: turn.queued === undefined ? queued : coalesceTurnInputs(turn.queued, queued),
-  };
-}
-
 export function admitAnswers(
   view: SessionView,
   input: {
@@ -200,25 +174,26 @@ export function admitAnswers(
   const { check, delivery } = input;
   const tables = view.projection.view;
   const responses = responseLedger(tables);
-  responses.submit(delivery?.answers ?? []);
+  const answers = delivery?.answers ?? [];
+  responses.submit(answers);
   for (const { reason, responseId } of check.refused) {
     if (responseId !== undefined) responses.settle(responseId, "refused", reason);
   }
   for (const responseId of check.admit) responses.admit(responseId);
-  const refusal = check.refused.map(({ reason }) => reason).join("\n");
   const refusedIds = new Set(check.refused.map(({ responseId }) => responseId));
-  const carriers = (delivery?.answers ?? [])
+  const carriers = answers
     .filter(({ responseId }) => refusedIds.has(responseId))
     .map(({ deliveryId }) => deliveryId);
   const traced =
     carriers.length === check.refused.length && carriers.every((id) => id !== undefined);
-  const refusedDeliveries = new Set(
+  const settling = new Set(
     traced ? carriers : (delivery?.deliveries ?? []).map(({ deliveryId }) => deliveryId),
   );
-  const refused: SessionEvent[] = [...refusedDeliveries]
+  const reason = check.refused.map(({ reason }) => reason).join("\n");
+  const refused: SessionEvent[] = [...settling]
     .filter((deliveryId) => tables.deliveries[deliveryId]?.status !== "settled")
     .map((deliveryId) => ({
-      data: { deliveryId, outcome: "refused", reason: refusal },
+      data: { deliveryId, outcome: "refused", reason },
       type: "delivery.settled",
     }));
   return transition({
@@ -237,12 +212,19 @@ function standingAnswers(tables: PublicView): ReadonlyMap<string, ResponseRow> {
   return standing;
 }
 
+function responseValue(
+  value: { readonly optionId?: string; readonly text?: string } | undefined,
+): { optionId?: string; text?: string } | undefined {
+  if (value === undefined) return undefined;
+  return {
+    ...(value.optionId !== undefined && { optionId: value.optionId }),
+    ...(value.text !== undefined && { text: value.text }),
+  };
+}
+
 function responseOf(interactionId: string, row: ResponseRow | undefined): Answer | undefined {
-  if (row?.value === undefined) return undefined;
-  const response: { interactionId: string; optionId?: string; text?: string } = { interactionId };
-  if (row.value.optionId !== undefined) response.optionId = row.value.optionId;
-  if (row.value.text !== undefined) response.text = row.value.text;
-  return response;
+  const value = responseValue(row?.value);
+  return value === undefined ? undefined : { interactionId, ...value };
 }
 
 export interface RunnableCall {
@@ -294,7 +276,8 @@ export function settleApprovals(
     let messages = step.messages;
     for (const request of pending) {
       const { callId, toolName } = request.call;
-      const { approved: approves, reason, status } = resolveApprovalOutcome(answerOf(request));
+      const answer = answerOf(request);
+      const { approved: approves, reason, status } = resolveApprovalOutcome(answer);
       if (approves) {
         const responder = view.responders[standing.get(request.interactionId)?.responseId ?? ""];
         approved.push({
@@ -338,12 +321,12 @@ export function settleApprovals(
     }
     return { ...step, messages };
   });
-  const declinedLast = (decision: (typeof decisions)[number]) =>
-    decision.outcome === "declined" ? 1 : 0;
   const remembered = decisions
-    .sort((a, b) => a.at - b.at || declinedLast(a) - declinedLast(b))
+    .sort(
+      (a, b) => a.at - b.at || Number(a.outcome === "declined") - Number(b.outcome === "declined"),
+    )
     .reduce(
-      (memory, decision) => rememberDecision(memory, decision.request, decision.outcome),
+      (memory, { outcome, request }) => rememberDecision(memory, request, outcome),
       view.turn.remembered,
     );
   return transition({
@@ -400,15 +383,11 @@ export function approvalMemory(view: SessionView): ApprovalMemory {
 
 const INVALID_BUDGET_ANSWER = "The budget prompt takes Continue or Stop.";
 
-export function openLimit(
-  view: SessionView,
-): { readonly row: InteractionRow; readonly turnId?: string } | undefined {
+export function openLimit(view: SessionView): InteractionRow | undefined {
   const own = ownOpenRequestIds(view);
-  const tables = view.projection.view;
-  const row = openRequests(tables).find(
+  return openRequests(view.projection.view).find(
     (open) => open.request.kind === "budget" && own.has(open.interactionId),
   );
-  return row === undefined ? undefined : { row, turnId: interactionOwner(tables, row).turnId };
 }
 
 export function requestLimit(view: SessionView, ask: LimitAsk): Transition {
@@ -424,16 +403,9 @@ export function settleLimit(view: SessionView): Transition & {
 } {
   const open = openLimit(view);
   const tables = view.projection.view;
-  const interactionId = open?.row.interactionId;
-  const answer =
-    interactionId === undefined ? undefined : standingAnswers(tables).get(interactionId);
-  const response = interactionId === undefined ? undefined : responseOf(interactionId, answer);
-  if (
-    open === undefined ||
-    interactionId === undefined ||
-    answer === undefined ||
-    response === undefined
-  )
+  const answer = open === undefined ? undefined : standingAnswers(tables).get(open.interactionId);
+  const response = open === undefined ? undefined : responseOf(open.interactionId, answer);
+  if (open === undefined || answer === undefined || response === undefined)
     return transition({ events: [], turn: view.turn });
   const responses = responseLedger(tables);
   const granted = limitDecision(response);
@@ -442,11 +414,11 @@ export function settleLimit(view: SessionView): Transition & {
     return transition({ events: responses.facts(), turn: view.turn });
   }
   responses.settle(answer.responseId, "applied");
-  responses.closeOthers(interactionId, answer.responseId);
+  responses.closeOthers(open.interactionId, answer.responseId);
   return transition({
     events: [
       ...responses.facts(),
-      interactionSettled(interactionId, granted.granted ? "accepted" : "declined", {
+      interactionSettled(open.interactionId, granted.granted ? "accepted" : "declined", {
         cause: { responseId: answer.responseId },
         response,
       }),
@@ -512,7 +484,9 @@ export function requireSignIn(
             ? { responseId: challenge.candidateId }
             : { turnId },
       });
-      return { ...opened, data: waitingSignIn(tables, opened.data, input.callsBack, superseded) };
+      return input.callsBack === undefined
+        ? opened
+        : { ...opened, data: waitingSignIn(tables, opened.data, input.callsBack, superseded) };
     }),
   ];
   const turn = withQueued(view.turn, input.queued);
@@ -541,24 +515,12 @@ interface ResponseLedger {
 
 function responseLedger(tables: PublicView): ResponseLedger {
   const facts: SessionEvent[] = [];
-  const fresh = new Map<string, SubmittedAnswer>();
-  const status = new Map<string, "submitted" | "admitted" | "settled">();
-  for (const row of Object.values(tables.responses)) status.set(row.responseId, row.status);
-  const submit = (answers: readonly SubmittedAnswer[]) => {
-    for (const answer of answers) {
-      const { deliveryId, interactionId, optionId, responseId, text } = answer;
-      if (status.has(responseId)) continue;
-      if (tables.interactions[interactionId]?.status !== "open") continue;
-      fresh.set(responseId, answer);
-      status.set(responseId, "submitted");
-      const value: { optionId?: string; text?: string } = {};
-      if (optionId !== undefined) value.optionId = optionId;
-      if (text !== undefined) value.text = text;
-      facts.push(responseSubmitted({ deliveryId, interactionId, responseId, value }));
-    }
-  };
+  const submitted = new Map<string, SubmittedAnswer>();
+  const status = new Map<string, ResponseRow["status"]>(
+    Object.values(tables.responses).map((row) => [row.responseId, row.status] as const),
+  );
   const interactionOf = (responseId: string) =>
-    fresh.get(responseId)?.interactionId ?? tables.responses[responseId]?.interactionId;
+    submitted.get(responseId)?.interactionId ?? tables.responses[responseId]?.interactionId;
   const order = (responseId: string) =>
     tables.responses[responseId]?.introducedAt ?? Number.MAX_SAFE_INTEGER;
   const openFor = (interactionId: string) =>
@@ -592,7 +554,23 @@ function responseLedger(tables: PublicView): ResponseLedger {
       }
     },
     facts: () => facts,
-    submit,
     settle,
+    submit(answers) {
+      for (const answer of answers) {
+        const { deliveryId, interactionId, responseId } = answer;
+        if (status.has(responseId)) continue;
+        if (tables.interactions[interactionId]?.status !== "open") continue;
+        submitted.set(responseId, answer);
+        status.set(responseId, "submitted");
+        facts.push(
+          responseSubmitted({
+            deliveryId,
+            interactionId,
+            responseId,
+            value: responseValue(answer) ?? {},
+          }),
+        );
+      }
+    },
   };
 }

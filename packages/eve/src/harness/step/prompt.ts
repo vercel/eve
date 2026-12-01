@@ -10,6 +10,7 @@ import {
   normalizeModelMessages,
   turnAnchorOf,
   validateHarnessModelMessages,
+  TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
 import { hasUnansweredToolCall } from "#harness/model-call/response.js";
 import { repairToolHistory } from "#harness/tool-history-repair.js";
@@ -18,7 +19,7 @@ import {
   setTurnClientContextState,
 } from "#harness/turn-client-context.js";
 import type { Step } from "./context.js";
-import { followingToolResults, type TurnInput } from "./intake.js";
+import type { TurnInput } from "./intake.js";
 
 type ClientContext = NonNullable<ReturnType<typeof getTurnClientContextState>>;
 
@@ -27,30 +28,19 @@ export interface Prompt {
   clientContext: ClientContext | undefined;
 }
 
-export async function buildPrompt(step: Step, turn: TurnInput): Promise<Prompt> {
-  const built = await settleHistory(step, turn);
-  step.session = built.session;
-  return {
-    clientContext: getTurnClientContextState(step.session.state, turn.turnId),
-    messages: built.messages,
-  };
-}
-
-async function settleHistory(
-  step: Step,
-  turn: TurnInput,
-): Promise<{
-  readonly messages: HarnessModelMessage[];
+interface PreparedPrompt extends Prompt {
   readonly session: Step["session"];
   readonly turn: TurnInput;
-}> {
+}
+
+export async function previewPrompt(step: Step, turn: TurnInput): Promise<PreparedPrompt> {
   const repaired = repairToolHistory({
     endsRequest: turn.messages.length === 0,
     messages: step.session.history,
     insertionIndex: turn.storedClientContext?.insertionIndex,
   });
   let session = changeHistory(step.session, { repaired: repaired.messages });
-  const messages = [...session.history];
+  const history = [...session.history];
   if (turn.storedClientContext !== undefined && repaired.insertionIndex !== undefined) {
     const storedClientContext = {
       ...turn.storedClientContext,
@@ -59,21 +49,29 @@ async function settleHistory(
     turn = { ...turn, storedClientContext };
     session = setTurnClientContextState(session, storedClientContext);
   }
-  if (!hasUnansweredToolCall(messages)) {
+  let messages = history;
+  if (!hasUnansweredToolCall(history)) {
     const taskContext = await appendTaskContext({
-      messages,
+      messages: history,
       outputContext: toolModelOutputContext,
       session,
       tools: await stepCatalog(step),
     });
     session = taskContext.session;
-    messages.push(
+    messages = [
+      ...history,
       ...taskContext.messages.map((message) =>
         message.role === "user" ? anchorToTurn(message, turn.turnId) : message,
       ),
-    );
+    ];
   }
-  return { messages, session, turn };
+  const settled = validateHarnessModelMessages(messages);
+  return {
+    clientContext: turnClientContext(settled, turn),
+    messages: [...settled, ...turnMessages(settled, turn)],
+    session,
+    turn,
+  };
 }
 
 export function commitTurnInput(step: Step, prepared: PreparedPrompt): Prompt {
@@ -88,21 +86,6 @@ export function commitTurnInput(step: Step, prepared: PreparedPrompt): Prompt {
   };
 }
 
-export async function previewPrompt(step: Step, turn: TurnInput): Promise<PreparedPrompt> {
-  const settled = await settleHistory(step, turn);
-  const messages = validateHarnessModelMessages(settled.messages);
-  return {
-    ...settled,
-    clientContext: turnClientContext(messages, settled.turn),
-    messages: withTurnInput(messages, settled.turn),
-  };
-}
-
-interface PreparedPrompt extends Prompt {
-  readonly session: Step["session"];
-  readonly turn: TurnInput;
-}
-
 function turnClientContext(
   messages: readonly HarnessModelMessage[],
   turn: TurnInput,
@@ -115,13 +98,14 @@ function turnClientContext(
   };
 }
 
-function withTurnInput(
+function turnMessages(
   messages: readonly HarnessModelMessage[],
   turn: TurnInput,
-): HarnessModelMessage[] {
+): readonly HarnessModelMessage[] {
+  if (!followsToolResults(messages)) return turn.messages;
   return [
-    ...messages,
-    ...(followsToolResults(messages) ? followingToolResults(turn) : turn.messages),
+    ...(turn.hasUserMessage ? [{ content: TOOL_RESULT_BOUNDARY, role: "assistant" } as const] : []),
+    ...turn.messages,
   ];
 }
 

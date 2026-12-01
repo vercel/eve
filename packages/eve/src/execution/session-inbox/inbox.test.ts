@@ -6,6 +6,9 @@ import { takeLeadingAppliedRunMessages } from "#execution/session-workflow-tool-
 
 import {
   createSessionInbox,
+  decodeSessionInboxPayload,
+  SessionInboxPayloadError,
+  withPreV27Answers,
   type SessionInboxHandle,
   type SessionInboxPayload,
 } from "#execution/session-inbox/inbox.js";
@@ -760,6 +763,82 @@ describe("createSessionInbox", () => {
 
     expect(auth.dispose).toHaveBeenCalledOnce();
     expect(auth.return).not.toHaveBeenCalled();
+  });
+});
+
+describe("session inbox payloads", () => {
+  it("normalizes send into the current delivery shape", () => {
+    expect(
+      decodeSessionInboxPayload({
+        delivery: { deliveryId: "delivery-1" },
+        kind: "send",
+        payload: { message: "hello" },
+      }),
+    ).toEqual({
+      auth: undefined,
+      caller: undefined,
+      deliveryMetadata: [{ deliveryId: "delivery-1", payloadIndex: 0 }],
+      kind: "deliver",
+      payloads: [{ message: "hello" }],
+      requestId: undefined,
+      title: undefined,
+      turnPolicy: undefined,
+    });
+  });
+
+  it("accepts only current delivery and control kinds", () => {
+    expect(decodeSessionInboxPayload({ kind: "deliver", payloads: [] })).toEqual({
+      kind: "deliver",
+      payloads: [],
+    });
+    expect(() => decodeSessionInboxPayload({ kind: "legacy-send" })).toThrowError(
+      SessionInboxPayloadError,
+    );
+    for (const idempotencyKey of ["", "x".repeat(257), 1]) {
+      expect(() =>
+        decodeSessionInboxPayload({ kind: "send", idempotencyKey, payload: { message: "hello" } }),
+      ).toThrowError(SessionInboxPayloadError);
+    }
+  });
+});
+
+describe("answers for pre-v27 owners", () => {
+  const answers = [
+    { interactionId: "req_1", optionId: "approve" },
+    { interactionId: "req_2", text: "ship it" },
+  ];
+
+  it("carries each delivery's answers under the name a pre-v27 owner reads", () => {
+    expect(
+      withPreV27Answers({ kind: "deliver", payloads: [{ answers }, { message: "hi" }] }),
+    ).toEqual({
+      kind: "deliver",
+      payloads: [
+        {
+          answers,
+          inputResponses: [
+            { requestId: "req_1", optionId: "approve" },
+            { requestId: "req_2", text: "ship it" },
+          ],
+        },
+        { message: "hi" },
+      ],
+    });
+    expect(withPreV27Answers({ kind: "send", payload: { answers } })).toMatchObject({
+      payload: { inputResponses: [{ requestId: "req_1" }, { requestId: "req_2" }] },
+    });
+    const cancel = { kind: "cancel" };
+    expect(withPreV27Answers(cancel)).toBe(cancel);
+  });
+
+  it("keeps the alias from v27 owners", () => {
+    const deliver = withPreV27Answers({ kind: "deliver", payloads: [{ answers }] });
+    expect(decodeSessionInboxPayload(deliver)).toEqual({
+      kind: "deliver",
+      payloads: [{ answers }],
+    });
+    const send = withPreV27Answers({ kind: "send", payload: { answers } });
+    expect(decodeSessionInboxPayload(send)).toMatchObject({ payloads: [{ answers }] });
   });
 });
 

@@ -1,7 +1,7 @@
 import type { SystemModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
 
-import { modelInstructions } from "./request.js";
+import { modelInstructions } from "./call.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
 const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthropic" } as const;

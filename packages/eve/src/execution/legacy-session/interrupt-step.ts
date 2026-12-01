@@ -1,17 +1,12 @@
 import { readDurableSession } from "#execution/durable-session-store.js";
 import { enterSessionStep } from "#execution/publish-session-events.js";
-import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
-import {
-  EntityConflictError,
-  RunExpiredError,
-  WorkflowRunNotFoundError,
-} from "#compiled/@workflow/errors/index.js";
-import { isObject } from "#shared/guards.js";
-import { createLogger, logError } from "#internal/logging.js";
-import { walkCauseChain } from "#shared/errors.js";
-import { cancelRun, getWorld } from "#internal/workflow/runtime.js";
-import { terminateChildSessionsStep } from "#execution/terminate-child-sessions-step.js";
 import { settleCancelledTurn } from "#execution/settle-cancelled-turn-step.js";
+import { terminateChildSessionsStep } from "#execution/terminate-child-sessions-step.js";
+import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
+import { createLogger, logError } from "#internal/logging.js";
+import { cancelRun, getWorld } from "#internal/workflow/runtime.js";
+import { isObject } from "#shared/guards.js";
+import { isRunInactive } from "#shared/run-errors.js";
 import type { PreparedLegacySession } from "./prepare-step.js";
 
 export async function interruptLegacySessionStep(prepared: PreparedLegacySession) {
@@ -27,7 +22,6 @@ export async function interruptLegacySessionStep(prepared: PreparedLegacySession
       error,
     );
   }
-  const world = await getWorld();
   const state = prepared.originalSession.state;
   const runIds = new Set<string>();
   const waitingRuns = state?.["eve.runtime.workflowToolRuns"];
@@ -54,20 +48,13 @@ export async function interruptLegacySessionStep(prepared: PreparedLegacySession
       if (isObject(task) && typeof task.taskRunId === "string") runIds.add(task.taskRunId);
     }
   }
+  const world = await getWorld();
   for (const runId of runIds) {
     if (!runId || runId === prepared.sessionState.sessionId) continue;
     try {
       await cancelRun(world, runId, { cancelReason: "Session upgraded" });
     } catch (error) {
-      if (
-        ![...walkCauseChain(error)].some(
-          (cause) =>
-            EntityConflictError.is(cause) ||
-            RunExpiredError.is(cause) ||
-            WorkflowRunNotFoundError.is(cause),
-        )
-      )
-        throw error;
+      if (!isRunInactive(error)) throw error;
     }
   }
   if (
@@ -79,12 +66,13 @@ export async function interruptLegacySessionStep(prepared: PreparedLegacySession
       sessionState: prepared.sessionState,
       serializedContext: prepared.serializedContext,
     };
-  const settle = {
-    history: prepared.history,
-    reportUsage: false,
-    sessionWritable: prepared.input.sessionWritable,
-    serializedContext: prepared.serializedContext,
-    sessionState: prepared.sessionState,
-  };
-  return await settleCancelledTurn(enterSessionStep(settle));
+  return await settleCancelledTurn(
+    enterSessionStep({
+      history: prepared.history,
+      reportUsage: false,
+      sessionWritable: prepared.input.sessionWritable,
+      serializedContext: prepared.serializedContext,
+      sessionState: prepared.sessionState,
+    }),
+  );
 }

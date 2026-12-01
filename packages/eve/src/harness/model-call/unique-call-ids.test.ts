@@ -2,7 +2,7 @@ import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV3, MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { withUniqueCallIds } from "./unique-call-ids.js";
+import { withUniqueCallIds } from "./model.js";
 
 const finish: LanguageModelV4StreamPart = {
   finishReason: { raw: "tool-calls", unified: "tool-calls" },

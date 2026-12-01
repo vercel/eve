@@ -1,19 +1,16 @@
 import type { MessageContent } from "#shared/message-content.js";
-import { openRequests, promptQueueHead } from "#protocol/session-projection/reader.js";
+import { askedCall, openRequests, promptQueueHead } from "#protocol/session-projection/reader.js";
 
 import { answerFromText } from "#channel/resolve-text.js";
-import { coalesceTurnInputs } from "#harness/messages.js";
-import {
-  convertStaleResponsesToUserMessage,
-  dropStaleSessionLimitContinuationResponses,
-} from "#harness/hitl/stale-responses.js";
+import { isSessionLimitContinuationRequestId } from "#harness/hitl/budget.js";
+import { appendMessage, coalesceTurnInputs, normalizeMessage } from "#harness/messages.js";
+import { ownOpenRequestIds } from "#harness/session-machine/view.js";
+import type { SessionView, TurnState } from "#harness/session-machine/view.js";
 import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
 import { attachClientContext, readClientContext } from "#internal/client-context.js";
 import { readAnswerText } from "#internal/input-text.js";
 import type { Answer } from "#shared/input.js";
 import type { SessionView as SessionTables } from "#protocol/session-projection/tables.js";
-import { ownOpenRequestIds } from "#harness/session-machine/view.js";
-import type { SessionView } from "#harness/session-machine/view.js";
 
 export function deliver(
   view: SessionView,
@@ -24,11 +21,12 @@ export function deliver(
   readonly displayMessage?: MessageContent;
   readonly takeQueued: boolean;
 } {
+  const tables = view.projection.view;
   const queued = options.takeQueued ? view.turn.queued : undefined;
-  const limit = openRequests(view.projection.view).find((row) => row.request.kind === "budget");
+  const limit = openRequests(tables).find((row) => row.request.kind === "budget");
   const incoming =
     queued !== undefined && limit !== undefined && options.typedAnswers !== false
-      ? resolveTextInput(view.projection.view, input)
+      ? resolveTextInput(tables, input)
       : input;
   const merged =
     queued === undefined
@@ -36,7 +34,6 @@ export function deliver(
       : incoming === undefined
         ? queued
         : coalesceTurnInputs(queued, incoming);
-  const tables = view.projection.view;
   const pendingRequestIds = new Set([
     ...ownOpenRequestIds(view),
     ...view.turn.suspended.flatMap((step) =>
@@ -45,18 +42,12 @@ export function deliver(
         .map((ask) => ask.interactionId),
     ),
   ]);
-  const converted = convertStaleResponsesToUserMessage({
-    pendingRequestIds,
-    view: tables,
-    stepInput: dropStaleSessionLimitContinuationResponses({ pendingRequestIds, stepInput: merged }),
-  });
-  return converted.kind === "converted"
-    ? {
-        displayMessage: converted.displayMessage,
-        input: converted.stepInput,
-        takeQueued: options.takeQueued,
-      }
-    : { input: converted.stepInput, takeQueued: options.takeQueued };
+  const resolved = resolveStaleAnswers(merged, tables, pendingRequestIds);
+  return {
+    input: resolved.stepInput,
+    takeQueued: options.takeQueued,
+    ...(resolved.displayMessage !== undefined && { displayMessage: resolved.displayMessage }),
+  };
 }
 
 export type ResolvedStepInput = HarnessStepInput & { readonly messageConsumed?: boolean };
@@ -65,25 +56,19 @@ export function resolveTextInput(
   view: SessionTables,
   stepInput: HarnessStepInput | undefined,
 ): ResolvedStepInput | undefined {
-  const text = readAnswerText(stepInput);
-  if (stepInput === undefined || text === undefined) return stepInput;
+  if (stepInput === undefined) return stepInput;
   const batchRequestIds = new Set(openRequests(view).map((row) => row.interactionId));
   if (stepInput.answers?.some((answer) => batchRequestIds.has(answer.interactionId))) {
     return stepInput;
   }
-  const first = promptQueueHead(view);
-  const response = first === undefined ? undefined : answerFromText(text, first);
-  const answers = typedAnswers(stepInput, response === undefined ? [] : [response]);
-  if (answers === undefined) return stepInput;
-  return compactInput(consumeTypedMessage(stepInput, answers));
+  return answerTyped(stepInput, promptQueueHead(view), true);
 }
 
 export function resolveTypedApproval(
   view: Pick<SessionView, "projection" | "turn">,
   stepInput: HarnessStepInput | undefined,
 ): ResolvedStepInput | undefined {
-  const text = readAnswerText(stepInput);
-  if (stepInput === undefined || text === undefined) return stepInput;
+  if (stepInput === undefined) return stepInput;
   const answered = new Set((stepInput.answers ?? []).map(({ interactionId }) => interactionId));
   const first = promptQueueHead(view.projection.view, (interactionId) =>
     answered.has(interactionId),
@@ -92,10 +77,26 @@ export function resolveTypedApproval(
     step.requests.some((ask) => ask.interactionId === first?.interactionId),
   );
   if (first === undefined || !parked || first.request.kind !== "approval") return stepInput;
-  const response = answerFromText(text, first);
-  const answers = typedAnswers(stepInput, response === undefined ? [] : [response]);
-  if (answers === undefined) return stepInput;
-  return consumeTypedMessage(stepInput, answers);
+  return answerTyped(stepInput, first, false);
+}
+
+function answerTyped(
+  input: HarnessStepInput,
+  prompt: Parameters<typeof answerFromText>[1] | undefined,
+  compact: boolean,
+): ResolvedStepInput {
+  const text = readAnswerText(input);
+  if (text === undefined || prompt === undefined) return input;
+  const deliveryId = input.deliveries?.at(-1)?.deliveryId;
+  const response = answerFromText(text, prompt);
+  if (deliveryId === undefined || response === undefined) return input;
+  const answer: SubmittedAnswer = {
+    ...response,
+    deliveryId,
+    responseId: typedResponseId(deliveryId, 0),
+  };
+  const consumed = consumeTypedMessage(input, [answer]);
+  return compact ? compactInput(consumed) : consumed;
 }
 
 function consumeTypedMessage(
@@ -106,33 +107,14 @@ function consumeTypedMessage(
     ...input,
     answers: [...(input.answers ?? []), ...answers],
     context: undefined,
-    deliveries: withoutHistory(input.deliveries),
+    deliveries: input.deliveries?.map(({ history: _history, ...delivery }) => delivery),
     history: undefined,
     message: undefined,
     messageConsumed: true,
   };
 }
 
-function withoutHistory(
-  deliveries: HarnessStepInput["deliveries"],
-): HarnessStepInput["deliveries"] {
-  return deliveries?.map(({ history: _history, ...delivery }) => delivery);
-}
-
-function typedAnswers(
-  input: HarnessStepInput,
-  answers: readonly Answer[],
-): readonly SubmittedAnswer[] | undefined {
-  const deliveryId = input.deliveries?.at(-1)?.deliveryId;
-  if (deliveryId === undefined || answers.length === 0) return undefined;
-  return answers.map((answer, index) => ({
-    ...answer,
-    deliveryId,
-    responseId: typedResponseId(deliveryId, index),
-  }));
-}
-
-export function typedResponseId(deliveryId: string, index: number): string {
+function typedResponseId(deliveryId: string, index: number): string {
   return `response_${deliveryId}_typed_${String(index)}`;
 }
 
@@ -148,49 +130,140 @@ export function withoutResponses(
   return rest;
 }
 
+const INPUT_FIELDS = [
+  "deliveries",
+  "context",
+  "history",
+  "answers",
+  "message",
+  "messageConsumed",
+  "outputSchema",
+] as const;
+
+type InputField = (typeof INPUT_FIELDS)[number];
+
+function pick(
+  input: ResolvedStepInput | undefined,
+  fields: readonly InputField[],
+): ResolvedStepInput {
+  const picked: Record<string, unknown> = {};
+  for (const field of fields) {
+    const value = input?.[field];
+    if (value === undefined || value === false || (Array.isArray(value) && value.length === 0)) {
+      continue;
+    }
+    picked[field] = value;
+  }
+  return picked as ResolvedStepInput;
+}
+
 export function turnInputOnly(input: ResolvedStepInput | undefined): HarnessStepInput | undefined {
   if (input === undefined) return undefined;
-  const result: {
-    context?: HarnessStepInput["context"];
-    history?: HarnessStepInput["history"];
-    message?: HarnessStepInput["message"];
-  } = {};
-  if ((input.context?.length ?? 0) > 0) result.context = input.context;
-  if ((input.history?.length ?? 0) > 0) result.history = input.history;
-  if (input.message !== undefined && input.messageConsumed !== true) result.message = input.message;
-  const turnInput = attachClientContext(result, readClientContext(input));
+  const fields: readonly InputField[] =
+    input.messageConsumed === true ? ["context", "history"] : ["context", "history", "message"];
+  const turnInput = attachClientContext(pick(input, fields), readClientContext(input));
   return isEmptyInput(turnInput) ? undefined : turnInput;
 }
 
 export function withoutTurnInput(input: ResolvedStepInput | undefined): ResolvedStepInput {
-  const result: {
-    answers?: HarnessStepInput["answers"];
-    outputSchema?: HarnessStepInput["outputSchema"];
-    deliveries?: HarnessStepInput["deliveries"];
-  } = {};
-  if ((input?.answers?.length ?? 0) > 0) result.answers = input!.answers;
-  if ((input?.deliveries?.length ?? 0) > 0) result.deliveries = input!.deliveries;
-  if (input?.outputSchema !== undefined) result.outputSchema = input.outputSchema;
-  return result;
+  return pick(input, ["answers", "deliveries", "outputSchema"]);
 }
 
 export function compactInput(input: ResolvedStepInput | undefined): ResolvedStepInput {
+  return attachClientContext(pick(input, INPUT_FIELDS), readClientContext(input));
+}
+
+export function withQueued(turn: TurnState, queued: HarnessStepInput | undefined): TurnState {
+  if (queued === undefined || isEmptyInput(queued)) return turn;
+  return {
+    ...turn,
+    queued: turn.queued === undefined ? queued : coalesceTurnInputs(turn.queued, queued),
+  };
+}
+
+function resolveStaleAnswers(
+  input: HarnessStepInput | undefined,
+  tables: SessionTables,
+  pendingRequestIds: ReadonlySet<string>,
+): { readonly displayMessage?: string; readonly stepInput?: HarnessStepInput } {
   if (input === undefined) return {};
-  const result: {
-    context?: HarnessStepInput["context"];
-    history?: HarnessStepInput["history"];
-    answers?: HarnessStepInput["answers"];
-    message?: HarnessStepInput["message"];
-    messageConsumed?: boolean;
-    outputSchema?: HarnessStepInput["outputSchema"];
-    deliveries?: HarnessStepInput["deliveries"];
-  } = {};
-  if ((input.deliveries?.length ?? 0) > 0) result.deliveries = input.deliveries;
-  if ((input.context?.length ?? 0) > 0) result.context = input.context;
-  if ((input.history?.length ?? 0) > 0) result.history = input.history;
-  if ((input.answers?.length ?? 0) > 0) result.answers = input.answers;
-  if (input.message !== undefined) result.message = input.message;
-  if (input.messageConsumed === true) result.messageConsumed = true;
-  if (input.outputSchema !== undefined) result.outputSchema = input.outputSchema;
-  return attachClientContext(result, readClientContext(input));
+  const answers = input.answers ?? [];
+  const live = answers.filter(({ interactionId }) => pendingRequestIds.has(interactionId));
+  const stale = answers.filter(
+    ({ interactionId }) =>
+      !pendingRequestIds.has(interactionId) &&
+      !isSessionLimitContinuationRequestId(interactionId) &&
+      tables.interactions[interactionId]?.request.kind !== "budget",
+  );
+  let stepInput: HarnessStepInput = input;
+  if (live.length !== answers.length) {
+    const { answers: _answers, ...rest } = input;
+    stepInput = live.length === 0 ? rest : { ...rest, answers: live };
+  }
+  if (stale.length === 0) return { stepInput };
+  return {
+    displayMessage: formatDisplayMessage(stale, tables),
+    stepInput: {
+      ...stepInput,
+      message: appendOptionalUserContent(input.message, formatModelMessage(stale, tables)),
+    },
+  };
+}
+
+function formatModelMessage(responses: readonly Answer[], view: SessionTables): string {
+  const resolvedResponses = responses.map((response) => {
+    const row = view.interactions[response.interactionId];
+    const request = row?.request;
+    const option = request?.options?.find((candidate) => candidate.id === response.optionId);
+
+    return {
+      requestId: response.interactionId,
+      response: {
+        optionId: response.optionId,
+        selectedOption:
+          option === undefined
+            ? undefined
+            : { id: option.id, label: option.label, description: option.description },
+        text: response.text,
+      },
+      ...(request?.kind === "approval" && {
+        prompt: request.prompt,
+        requestType: "approval",
+        toolName: askedCall(view, row!)?.name,
+      }),
+    };
+  });
+
+  return [
+    "The user submitted the following response to an earlier interactive prompt.",
+    "Treat it as new input at the current point in the conversation and decide whether it is still relevant. This does not authorize an earlier action; request approval again if that action is still needed.",
+    JSON.stringify(resolvedResponses, null, 2),
+  ].join("\n");
+}
+
+function formatDisplayMessage(responses: readonly Answer[], view: SessionTables): string {
+  return responses
+    .map((response) => {
+      if (response.text !== undefined && response.text.length > 0) {
+        return response.text;
+      }
+
+      const option = view.interactions[response.interactionId]?.request.options?.find(
+        (candidate) => candidate.id === response.optionId,
+      );
+      return option?.label ?? response.optionId ?? "Response to an earlier interactive prompt";
+    })
+    .join("\n");
+}
+
+function appendOptionalUserContent(
+  existing: MessageContent | undefined,
+  appended: string,
+): MessageContent {
+  const normalizedExisting = normalizeMessage(existing);
+  if (normalizedExisting === undefined) {
+    return appended;
+  }
+
+  return appendMessage({ appended, existing: normalizedExisting });
 }

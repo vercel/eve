@@ -1,4 +1,8 @@
 import { authHookToken, CallbackBaseUrlKey } from "#harness/authorization.js";
+import type { StoppedCall } from "#harness/inline-tool-authorization.js";
+import type { SuspendedStep } from "#harness/session-machine/state.js";
+import type { HarnessStepInput, StepResult } from "#harness/types.js";
+import { park } from "#harness/step/park.js";
 import type { Step } from "#harness/step/context.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
@@ -9,7 +13,29 @@ import type { ModelMessage } from "ai";
 import type { Transition } from "#harness/session-machine/commit.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { SignInChallenge } from "#protocol/session-events/families/interaction.js";
+import type { AuthorizationChallenge } from "#harness/authorization.js";
+import { requireSignIn } from "./approvals.js";
 import { SIGN_IN_DECLINED, sameRelayedSignIn, type CallsBack } from "./sign-ins.js";
+
+export interface SignInStop {
+  readonly challenges: readonly AuthorizationChallenge[];
+  readonly calls?: readonly StoppedCall[];
+  readonly queued?: HarnessStepInput;
+  readonly requester?: SuspendedStep["requester"];
+}
+
+export async function commitSignIn(
+  step: Step,
+  stop: SignInStop,
+  messages?: readonly ModelMessage[],
+): Promise<StepResult> {
+  await applyEndingSignIns(
+    step,
+    requireSignIn(step.view(), { ...stop, callsBack: stepCallsBack(step) }),
+    messages,
+  );
+  return park(step);
+}
 
 export interface OwnCallbacks {
   readonly origin: string;

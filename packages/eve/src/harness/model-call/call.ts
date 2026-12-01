@@ -5,18 +5,14 @@ import {
   type LanguageModel,
   type LanguageModelCallEndEvent,
   type ModelMessage,
+  type SystemModelMessage,
   type TelemetryOptions,
   ToolLoopAgent,
   type ToolSet,
   type TypedToolCall,
 } from "ai";
 
-import {
-  AuthKey,
-  DisabledProviderToolsKey,
-  HistoryStateKey,
-  ModelMaxOutputTokensKey,
-} from "#context/keys.js";
+import { AuthKey, HistoryStateKey } from "#context/keys.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { visibleSkillNotice } from "#execution/skills/instructions.js";
 import { workingTaskIds } from "#execution/tasks/model-step.js";
@@ -30,10 +26,19 @@ import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import { interruptStreamOnFailure } from "#harness/interruptible-stream.js";
-import type { HarnessModelMessage } from "#harness/messages.js";
+import {
+  createFrameworkUserMessage,
+  type HarnessModelMessage,
+  resolveAssistantStepText,
+} from "#harness/messages.js";
+import { resolveFrameworkToolFromUpstreamType } from "#harness/provider-tools.js";
+import type { HistoryState } from "#context/keys.js";
+import { applySystemCacheBreakpoint } from "#harness/prompt-cache.js";
 import {
   ContentFilteredModelResponseError,
   EmptyModelResponseError,
+  extractUnsupportedProviderToolTypes,
+  isNoOutputGeneratedError,
   ModelStreamStalledError,
   rejectsCredential,
 } from "#harness/model-call/errors.js";
@@ -68,20 +73,19 @@ import { createLogger, logError } from "#internal/logging.js";
 import { getInputTokenCount } from "#harness/compaction/engine.js";
 import { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
 import { compactedTurnInput, historyBeforeCall } from "#harness/compaction/step.js";
-import { reportCompactionFailure, reportModelCallFailure } from "./failure.js";
-import { buildGatewayAttributionHeaders, withGatewayTraceContext } from "./model.js";
+import { modelCallErrorInfo, reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import {
-  isEmptyModelResponse,
-  recoverModelCall,
+  buildGatewayAttributionHeaders,
+  rememberDisabledProviderTools,
+  nextMaxOutputTokensOverride,
+  rememberModelMaxOutputTokens,
   resolveMaxOutputTokens,
-  rethrowNoOutputAsEmptyResponse,
-} from "./recovery.js";
+  withGatewayTraceContext,
+  withUniqueCallIds,
+} from "./model.js";
 import { stepDraft, stepMessages, stepSystem } from "#definitions/step.js";
-import { modelInstructions, type RequestMessages, withTrailingUserNote } from "./request.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
 import { ALLOW_RETRY, runModelCallWithRetries, STOP_RETRY } from "./retry.js";
-import { withUniqueCallIds } from "./unique-call-ids.js";
-import { modelCallErrorInfo } from "./failure.js";
 import { prepareModelTools } from "./tools.js";
 import {
   executeInlineCalls,
@@ -91,6 +95,7 @@ import {
 import { extractGatewayCostUsd } from "./usage.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
+import { DisabledProviderToolsKey, ModelMaxOutputTokensKey } from "#context/keys.js";
 
 const environment = process.env.NODE_ENV ?? "unknown";
 
@@ -197,14 +202,12 @@ export class ModelCaller {
         }
         if (
           !options.compactedAfterOverflow &&
-          summarizeKnownError(error)?.id === "model-context-overflow"
+          summarizeKnownError(error)?.id === "model-context-overflow" &&
+          (await this.compactOverflow())
         ) {
-          const compacted = await this.compactOnOverflow();
-          if (compacted) {
-            await this.prepareRetry(error);
-            options = { ...options, compactedAfterOverflow: true };
-            continue;
-          }
+          await this.prepareRetry(error);
+          options = { ...options, compactedAfterOverflow: true };
+          continue;
         }
         const recovery = recoverModelCall(error, options, {
           ...diagnostics,
@@ -216,21 +219,13 @@ export class ModelCaller {
           recovery.disabledProviderTools.size > 0 &&
           recovery.disabledProviderTools !== options.disabledProviderTools
         ) {
-          const previous = this.step.ctx.get(DisabledProviderToolsKey) ?? {};
-          const merged = [
-            ...new Set([...(previous[modelId] ?? []), ...recovery.disabledProviderTools]),
-          ];
-          this.step.ctx.set(DisabledProviderToolsKey, { ...previous, [modelId]: merged });
+          rememberDisabledProviderTools(this.step, modelId, [...recovery.disabledProviderTools]);
         }
         if (
           recovery.maxOutputTokensOverride !== undefined &&
           recovery.maxOutputTokensOverride !== options.maxOutputTokensOverride
         ) {
-          const previous = this.step.ctx.get(ModelMaxOutputTokensKey) ?? {};
-          this.step.ctx.set(ModelMaxOutputTokensKey, {
-            ...previous,
-            [modelId]: recovery.maxOutputTokensOverride,
-          });
+          rememberModelMaxOutputTokens(this.step, modelId, recovery.maxOutputTokensOverride);
         }
         await this.prepareRetry(error);
         options = recovery;
@@ -353,65 +348,52 @@ export class ModelCaller {
     return tools;
   }
 
-  private async compact(options: ModelCallOptions, tools: ToolSet): Promise<ToolSet> {
+  private async compactHistory(
+    force: boolean,
+  ): Promise<readonly HarnessModelMessage[] | undefined> {
     const { step, prompt } = this;
-    let compacted: HarnessModelMessage[] | undefined;
     try {
-      compacted = await historyBeforeCall(step, {
+      const compacted = await historyBeforeCall(step, {
+        ...(force && { force: true }),
         messages: prompt.messages,
         model: this.input.model,
         renew: this.input.renewCredential,
         promptMessages: withClientContext(prompt),
         requestEnvelopeTokens: this.requestEnvelopeTokens,
       });
+      if (compacted !== undefined) {
+        compactPrompt(step, prompt, compacted);
+        const turnInput = compactedTurnInput(prompt.messages);
+        this.turnMessages =
+          turnInput === undefined
+            ? this.input.turnMessages
+            : [...this.input.turnMessages, turnInput];
+        this.projectedMessages = projectPrompt(prompt);
+      }
+      return compacted;
     } catch (error) {
+      if (force && error instanceof CompactionOverLimitError) return undefined;
       this.compactionFailure = { error };
       throw error;
     }
-    if (compacted === undefined) return tools;
-    compactPrompt(step, prompt, compacted);
-    const turnInput = compactedTurnInput(prompt.messages);
-    this.turnMessages =
-      turnInput === undefined ? this.input.turnMessages : [...this.input.turnMessages, turnInput];
-    this.projectedMessages = projectPrompt(prompt);
-    return await this.prepare(options);
   }
 
-  private async compactOnOverflow(): Promise<boolean> {
+  private async compactOverflow(): Promise<boolean> {
     const { step, prompt } = this;
     if (prompt.messages.length <= 1) return false;
     log.warn("model call overflowed context window; running reactive compaction", {
       sessionId: step.session.sessionId,
       turnId: step.position().turnId,
     });
-    let compacted: HarnessModelMessage[] | undefined;
-    try {
-      compacted = await historyBeforeCall(step, {
-        force: true,
-        messages: prompt.messages,
-        model: this.input.model,
-        renew: this.input.renewCredential,
-        promptMessages: withClientContext(prompt),
-        requestEnvelopeTokens: this.requestEnvelopeTokens,
-      });
-    } catch (error) {
-      if (error instanceof CompactionOverLimitError) return false;
-      this.compactionFailure = { error };
-      throw error;
-    }
-    if (compacted === undefined) return false;
-    compactPrompt(step, prompt, compacted);
-    const turnInput = compactedTurnInput(prompt.messages);
-    this.turnMessages =
-      turnInput === undefined ? this.input.turnMessages : [...this.input.turnMessages, turnInput];
-    this.projectedMessages = projectPrompt(prompt);
-    return true;
+    return (await this.compactHistory(true)) !== undefined;
   }
 
   private async attempt(options: ModelCallOptions): Promise<HarnessStepResult> {
     const { step } = this;
     const { generation, model } = this.input;
-    const tools = await this.compact(options, await this.prepare(options));
+    const prepared = await this.prepare(options);
+    const tools =
+      (await this.compactHistory(false)) === undefined ? prepared : await this.prepare(options);
     const attemptIndex = this.attemptIndex++;
     await this.input.startRun(attemptIndex);
     this.started = attemptIndex;
@@ -473,7 +455,7 @@ export class ModelCaller {
         withGatewayTraceContext(
           model,
           this.profile,
-          this.step.instrumentation?.gatewayTraceContextHeaders,
+          step.instrumentation?.gatewayTraceContextHeaders,
         ),
         [
           ...Object.keys(step.view().projection.view.calls),
@@ -526,7 +508,6 @@ export class ModelCaller {
   ): Promise<HarnessStepResult> {
     const { step } = this;
     const { catalog, generation } = this.input;
-    const excludedActionToolNames = new Set([REPLY_TOOL_NAME]);
     const streamResult = await agent.stream({ abortSignal: generation.signal, messages });
     const publish: typeof step.publish = async (publication, published) => {
       this.acceptedOutput = true;
@@ -540,7 +521,7 @@ export class ModelCaller {
         catalog.resolve,
       ),
       {
-        excludedActionToolNames,
+        excludedActionToolNames: new Set([REPLY_TOOL_NAME]),
         held: step.finalReplyOnly && workingTaskIds(step.session).length > 0,
         finalReplyOnly: step.finalReplyOnly,
         sessionCall: (callId) => step.view().projection.view.calls[callId],
@@ -614,6 +595,161 @@ export class ModelCaller {
   }
 }
 
+export interface RequestMessages {
+  readonly history: readonly HarnessModelMessage[];
+  readonly historyState: HistoryState;
+  readonly nonSystemMessages: readonly HarnessModelMessage[];
+}
+
+export function modelInstructions(input: {
+  readonly instructions: string | readonly string[];
+  readonly profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">;
+  readonly extraSystemNote?: string;
+}): SystemModelMessage | SystemModelMessage[] | string | undefined {
+  const { anthropicCache, gateway, provider } = input.profile;
+  const [base = "", ...own] =
+    typeof input.instructions === "string" ? [input.instructions] : input.instructions;
+  const note = input.extraSystemNote ?? "";
+  const gatewayAnchorsFirstMessage = gateway && provider === "anthropic";
+
+  if (anthropicCache === undefined && typeof input.instructions === "string" && note === "") {
+    return input.instructions;
+  }
+  if (anthropicCache === undefined && !gatewayAnchorsFirstMessage) {
+    return systemMessage([base, ...own, note]);
+  }
+  const baseMessage = systemMessage([base]);
+  const ownMessage = systemMessage([...own, note]);
+  const messages = [
+    ...(baseMessage === undefined
+      ? []
+      : anthropicCache
+        ? applySystemCacheBreakpoint([baseMessage], anthropicCache)
+        : [baseMessage]),
+    ...(ownMessage === undefined ? [] : [ownMessage]),
+  ];
+  return messages.length > 1 ? messages : messages[0];
+}
+
+function systemMessage(parts: readonly string[]): SystemModelMessage | undefined {
+  const content = parts.filter((part) => part !== "").join("\n\n");
+  return content === "" ? undefined : { role: "system", content };
+}
+
+function withTrailingUserNote(messages: readonly ModelMessage[], note?: string): ModelMessage[] {
+  return note ? [...messages, createFrameworkUserMessage("execution.retry", note)] : [...messages];
+}
+
+const MAX_EMPTY_RESPONSE_RETRIES = 3;
+
+export function recoverModelCall(
+  error: unknown,
+  options: ModelCallOptions,
+  diagnostics: {
+    readonly attemptedMaxOutputTokens?: number;
+    readonly sessionId: string;
+    readonly turnId: string;
+  },
+): ModelCallOptions | undefined {
+  const retryWithDisabledTools = (): ModelCallOptions | undefined => {
+    if (options.retryReason !== undefined) return undefined;
+    const unsupportedTypes = extractUnsupportedProviderToolTypes(error);
+    const disabled = [
+      ...new Set(
+        unsupportedTypes.flatMap((type) => resolveFrameworkToolFromUpstreamType(type) ?? []),
+      ),
+    ].filter((name) => !options.disabledProviderTools?.has(name));
+    if (disabled.length === 0) return undefined;
+    const allDisabled = new Set([...(options.disabledProviderTools ?? []), ...disabled]);
+    log.warn("disabling unsupported provider tool(s); retrying step once", {
+      ...diagnostics,
+      disabled: [...allDisabled],
+      upstreamTypes: unsupportedTypes,
+    });
+    return {
+      ...options,
+      disabledProviderTools: allDisabled,
+      extraSystemNote: buildDisabledToolNote([...allDisabled]),
+    };
+  };
+
+  const withDisabledTools = retryWithDisabledTools();
+  if (withDisabledTools !== undefined) return withDisabledTools;
+
+  const adjusted = nextMaxOutputTokensOverride(
+    error,
+    options.maxOutputTokensOverride,
+    diagnostics.attemptedMaxOutputTokens,
+  );
+  if (adjusted !== undefined) {
+    log.warn("provider rejected maxOutputTokens; retrying step with adjusted cap", {
+      ...diagnostics,
+      maxAllowed: adjusted.next,
+    });
+    return { ...options, maxOutputTokensOverride: adjusted.next };
+  }
+
+  if (!(error instanceof EmptyModelResponseError)) return undefined;
+  const attempts = options.emptyResponseAttempts ?? 0;
+  if (attempts >= MAX_EMPTY_RESPONSE_RETRIES) return undefined;
+  log.warn("empty model response; reissuing the model call", {
+    ...diagnostics,
+    attempt: attempts + 1,
+    finishReason: error.finishReason,
+  });
+  return {
+    ...options,
+    emptyResponseAttempts: attempts + 1,
+    ...(error.finishReason === "length" && { reasoningOverride: "low" as const }),
+    retryReason: "empty-response",
+    trailingUserNote: buildEmptyResponseNudge(error),
+  };
+}
+
+function buildDisabledToolNote(toolNames: readonly string[]): string {
+  const list = toolNames.join(", ");
+  const noun = toolNames.length === 1 ? "tool is" : "tools are";
+  return (
+    `The following ${noun} not available with the current model and ` +
+    `has been removed: ${list}. Proceed using the remaining tools or your ` +
+    `training knowledge.`
+  );
+}
+
+function buildEmptyResponseNudge(error: EmptyModelResponseError): string {
+  const tail = error.reasoningTail?.trim();
+  if (tail === undefined || tail.length === 0) return EMPTY_RESPONSE_NUDGE;
+  const [intro, next] =
+    error.finishReason === "length"
+      ? [
+          "Your previous step hit the output length limit while reasoning before emitting a tool call or reply.",
+          "Take your next concrete tool call or give your final answer immediately without repeating your earlier analysis.",
+        ]
+      : [
+          "Your previous reply had reasoning but no message and no tool call, so nothing was delivered.",
+          "Act on it now with a tool call or final answer.",
+        ];
+  return `${intro} Where your reasoning left off:\n${tail}\n${next} Do not repeat writes or other side effects that already completed. Do not mention this notice.`;
+}
+
+const EMPTY_RESPONSE_NUDGE =
+  "Your previous reply was empty and was not delivered. Continue the current user request. Reuse completed results when they satisfy the request. If existing results are stale or insufficient, use the appropriate read tools to get fresh results. Do not repeat writes or other side effects that already completed. Do not mention this notice.";
+
+function isEmptyModelResponse(result: HarnessStepResult): boolean {
+  return (
+    result.toolCalls.length === 0 &&
+    result.toolResults.length === 0 &&
+    resolveAssistantStepText(result.response.messages, result.text) === null
+  );
+}
+
+function rethrowNoOutputAsEmptyResponse(error: unknown): never {
+  if (isNoOutputGeneratedError(error)) {
+    throw new EmptyModelResponseError({ cause: error });
+  }
+  throw error;
+}
+
 function assertUsableResponse(
   stepResult: HarnessStepResult,
   responseMessages: Parameters<typeof extractToolResultCallIds>[0],
@@ -625,41 +761,41 @@ function assertUsableResponse(
     );
   }
   if (options.allowEmptyStop && stepResult.finishReason === "stop") return;
-  if (
-    isEmptyModelResponse(stepResult) &&
-    extractToolResultCallIds(responseMessages).size === 0 &&
-    !options.hasInlineResults
-  ) {
-    throw new EmptyModelResponseError({
-      finishReason: stepResult.finishReason,
-      reasoningTail: extractReasoningTail(stepResult, responseMessages),
-    });
-  }
+  if (!isEmptyModelResponse(stepResult) || options.hasInlineResults) return;
+  if (extractToolResultCallIds(responseMessages).size > 0) return;
+  throw new EmptyModelResponseError({
+    finishReason: stepResult.finishReason,
+    reasoningTail: extractReasoningTail(stepResult, responseMessages),
+  });
 }
 
 function extractReasoningTail(
   stepResult: HarnessStepResult,
   responseMessages: Parameters<typeof extractToolResultCallIds>[0],
 ): string | undefined {
-  const chunks: string[] = [];
-  for (const part of stepResult.content ?? []) {
-    if (part.type === "reasoning" && typeof part.text === "string" && part.text.length > 0) {
-      chunks.push(part.text);
-    }
-  }
-  if (chunks.length === 0) {
-    for (const message of responseMessages) {
-      if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
-      for (const part of message.content) {
-        if (part.type === "reasoning" && typeof part.text === "string" && part.text.length > 0) {
-          chunks.push(part.text);
-        }
-      }
-    }
-  }
+  const own = reasoningText(stepResult.content ?? []);
+  const chunks =
+    own.length > 0
+      ? own
+      : responseMessages.flatMap((message) =>
+          message.role === "assistant" && Array.isArray(message.content)
+            ? reasoningText(message.content)
+            : [],
+        );
   const combined = chunks.join("\n").trim();
   if (combined.length === 0) return undefined;
   return combined.length <= REASONING_TAIL_CHARS ? combined : combined.slice(-REASONING_TAIL_CHARS);
+}
+
+function reasoningText(parts: readonly unknown[]): string[] {
+  return parts.flatMap((part) => {
+    const candidate = part as { readonly text?: unknown; readonly type?: unknown };
+    return candidate.type === "reasoning" &&
+      typeof candidate.text === "string" &&
+      candidate.text.length > 0
+      ? [candidate.text]
+      : [];
+  });
 }
 
 function isAbortError(error: unknown): boolean {
