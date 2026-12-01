@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import type { ContextReader } from "#context/key.js";
 import { ContextKey } from "#context/key.js";
 import type { AlsContext, ContextContainer } from "#context/container.js";
-import { SessionIdKey } from "#context/keys.js";
-import type { JsonValue } from "#shared/json.js";
+import { AuthKey, SessionIdKey } from "#context/keys.js";
+import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import { isNonEmptyString } from "#shared/guards.js";
 import { REACTIONS_STATE_KEY, type Continuation, type SessionEndRequest } from "./continuation.js";
 
@@ -118,6 +118,7 @@ export function canonicalJson(value: JsonValue): string {
 }
 
 interface LiveEntry {
+  readonly auth: string;
   readonly digest: string;
   readonly live: unknown;
 }
@@ -147,13 +148,19 @@ function sessionLive(ctx: Pick<ContextReader, "get">): Map<string, LiveEntry> {
   return entries;
 }
 
+function authDigest(ctx: Pick<ContextReader, "get">): string {
+  return digestOf(parseJsonValue(ctx.get(AuthKey) ?? null));
+}
+
 export function readLive(
   ctx: Pick<ContextReader, "get">,
   id: string,
   slot: Slot,
 ): { readonly live: unknown } | undefined {
   const entry = sessionLive(ctx).get(id);
-  if (entry === undefined || entry.digest !== slot.digest) return undefined;
+  if (entry === undefined || entry.digest !== slot.digest || entry.auth !== authDigest(ctx)) {
+    return undefined;
+  }
   return { live: entry.live };
 }
 
@@ -163,7 +170,7 @@ export function writeLive(
   slot: Slot,
   live: unknown,
 ): void {
-  sessionLive(ctx).set(id, { digest: slot.digest, live });
+  sessionLive(ctx).set(id, { auth: authDigest(ctx), digest: slot.digest, live });
 }
 
 export function clearLive(ctx: Pick<ContextReader, "get">, id: string): void {

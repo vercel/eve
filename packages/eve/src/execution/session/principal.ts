@@ -40,6 +40,16 @@ export function continueTurnAuth<T extends SessionAuthContext | null | undefined
   return auth;
 }
 
+export function refreshedTurnAuth<T extends SessionAuthContext | null | undefined>(
+  turnAuth: T,
+  auth: SessionAuthContext | null | undefined,
+): T | SessionAuthContext {
+  if (turnAuth == null || auth == null || principalOf(auth) !== principalOf(turnAuth)) {
+    return turnAuth;
+  }
+  return auth;
+}
+
 export function steeredByAfter(
   steeredBy: readonly SessionAuthContext[],
   caller: SessionAuthContext | null | undefined,

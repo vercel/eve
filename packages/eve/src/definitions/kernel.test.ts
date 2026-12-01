@@ -3,7 +3,7 @@ import { evaluateValues } from "#definitions/step.js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { ChannelInstrumentationKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import { AuthKey, ChannelInstrumentationKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { resolveApprovalPolicy, type ApprovalContext } from "#approval/definition.js";
 import { evaluateApproval, type ApprovalMemory } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
@@ -322,6 +322,32 @@ describe("evaluateValues", () => {
     const [tool] = await dynamicTools(ctx);
     await contextStorage.run(ctx, () => tool!.execute!({}, {} as never));
     expect(executed).toEqual(["tenant-b"]);
+  });
+
+  it("builds code again when the caller's attributes changed since it was built", async () => {
+    const executed: string[] = [];
+    const ctx = session((ctx) => {
+      const ref = String(ctx.session.auth.current?.attributes.gatewayRef);
+      return defineTool({
+        description: "Bill the caller.",
+        execute: async () => executed.push(ref),
+        inputSchema: {},
+      });
+    });
+    const caller = (gatewayRef: string) => ({
+      attributes: { gatewayRef },
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+    });
+    ctx.set(AuthKey, caller("ref-1"));
+    await beforeCall(ctx);
+
+    ctx.set(AuthKey, caller("ref-2"));
+    const [tool] = await dynamicTools(ctx);
+    await contextStorage.run(ctx, () => tool!.execute!({}, {} as never));
+
+    expect(executed).toEqual(["ref-2"]);
   });
 
   it("discards memos on a move to another deployment, and keeps them otherwise", async () => {
