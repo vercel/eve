@@ -54,6 +54,7 @@ export class TraceViewerSession {
   #toastTimer?: ReturnType<typeof setTimeout>;
   #disposed = false;
   #refreshing = false;
+  #generation = 0;
   #refreshAgain = false;
   #surfaces?: TraceViewerSurfaces;
   #metrics: TraceViewerKeyEnvironment = {
@@ -90,6 +91,7 @@ export class TraceViewerSession {
 
   handleKey(key: TerminalKey): "close" | undefined {
     if (this.#disposed) return "close";
+    this.#generation += 1;
     if (key.type === "text" && (key.value === "[" || key.value === "]")) {
       this.#preferTraceId = undefined;
       this.#preferSessionId = undefined;
@@ -197,6 +199,7 @@ export class TraceViewerSession {
   }
 
   async #refreshOnce(): Promise<void> {
+    const generation = this.#generation;
     try {
       const entries = await this.#store.list();
       let prefer = this.#preferTraceId;
@@ -207,12 +210,12 @@ export class TraceViewerSession {
       if (prefer === undefined && this.#preferSessionId !== undefined) {
         prefer = await this.#resolveSessionTrace(entries, this.#preferSessionId);
       }
-      if (this.#disposed) return;
+      if (this.#disposed || this.#generation !== generation) return;
       if (prefer !== undefined) this.#preferTraceId = prefer;
       let state = applyTraceList(this.#state, entries, { preferTraceId: prefer });
       const traceId = entries[state.traceIndex]?.traceId;
       const trace = traceId === undefined ? undefined : await this.#store.read(traceId);
-      if (this.#disposed) return;
+      if (this.#disposed || this.#generation !== generation) return;
       if (
         this.#preferTraceId !== undefined &&
         entries[state.traceIndex]?.traceId === this.#preferTraceId

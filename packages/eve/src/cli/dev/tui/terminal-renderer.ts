@@ -306,6 +306,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #keyFlushTimer?: ReturnType<typeof setTimeout>;
   #onResize?: () => void;
   #painting = false;
+  #stdioInherited = false;
   #paintAgain = false;
   #contextSize?: number;
 
@@ -1517,6 +1518,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   async #withInheritedStdio<T>(task: () => Promise<T>): Promise<T> {
+    this.#stdioInherited = true;
     this.#keyBuffer = "";
     this.#clearKeyFlush();
     this.#detachInput();
@@ -1529,6 +1531,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     try {
       return await task();
     } finally {
+      this.#stdioInherited = false;
       this.#altScreen.exit();
       if (this.#input.isTTY) this.#input.setRawMode?.(true);
       this.#input.resume();
@@ -1829,6 +1832,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #startTicker() {
+    if (this.#stdioInherited) return;
     this.#clearTicker();
     this.#tickTimer = setInterval(() => {
       this.#spinnerIndex += 1;
@@ -1969,6 +1973,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #paint() {
+    if (this.#stdioInherited) return;
     if (!this.#isInteractive || this.#frameKept) return;
     if (this.#composerPending) {
       this.#paintDeferred = true;
@@ -2007,6 +2012,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #paintNow() {
+    if (this.#stdioInherited) return;
     if (!this.#isInteractive) return;
     if (this.#traceView !== undefined) {
       this.#traceView.repaint();
