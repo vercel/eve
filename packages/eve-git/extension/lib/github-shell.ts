@@ -121,7 +121,18 @@ export interface GitHubLeaseRule {
 interface GitHubShellDependencies {
   readonly context?: ToolContext;
   readonly auth?: SessionAuthContext | null;
-  readonly getConnectToken?: typeof getToken;
+  readonly getConnectToken?: (
+    connector: string,
+    params: {
+      authorizationDetails: {
+        type: "github_app_installation";
+        org: string;
+        repositories?: string[];
+        permissions?: string[];
+      }[];
+      subject: { type: "app" };
+    },
+  ) => Promise<string>;
   readonly getToken?: ToolContext["getToken"];
   readonly requireAuth?: ToolContext["requireAuth"];
   readonly getSandbox: () => Promise<SandboxSession>;
