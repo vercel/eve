@@ -75,13 +75,13 @@ export const ACTION_EVENTS = {
   workflow_run: "completed in_progress requested",
 } as const;
 
-export const ACCOUNT_ONLY = [
+export const ACCOUNT_ONLY: readonly string[] = [
   "custom_property",
   "personal_access_token_request",
   "projects_v2",
   "projects_v2_item",
   "projects_v2_status_update",
-] as const;
+];
 
 export const NUMBER_PATHS: Readonly<Record<string, readonly string[]>> = {
   check_run: ["check_run.pull_requests"],

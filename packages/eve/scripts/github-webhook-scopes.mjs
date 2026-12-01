@@ -112,9 +112,9 @@ export function renderWebhookScopes(scopes) {
       .map(([prefix, actions]) => `  ${prefix}: ${quote([...actions].sort().join(" "))},`),
     "} as const;",
     "",
-    "export const ACCOUNT_ONLY = [",
+    "export const ACCOUNT_ONLY: readonly string[] = [",
     ...[...accountOnly].sort().map((prefix) => `  ${quote(prefix)},`),
-    "] as const;",
+    "];",
     "",
     "export const NUMBER_PATHS: Readonly<Record<string, readonly string[]>> = {",
     ...[...numberPaths.entries()]
