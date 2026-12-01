@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 
 import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
 import type { Sandbox } from "#compiled/@vercel/sandbox/index.js";
@@ -68,17 +68,20 @@ const VERCEL_SANDBOX_TAG_LIMIT = 5;
 const VERCEL_TOOL_SESSION_SNAPSHOT_EXPIRATION_MS = 24 * 60 * 60 * 1000;
 const boundedStream = (): {
   readonly readable: ReadableStream<Uint8Array>;
-  readonly sink: { write(chunk: string): boolean };
+  readonly sink: Writable;
   close(): void;
 } => {
-  const encoder = new TextEncoder();
-  const pending: Uint8Array[] = [];
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
   let closed = false;
   const readable = new ReadableStream<Uint8Array>({
     start(next) {
       controller = next;
-      for (const chunk of pending.splice(0)) next.enqueue(chunk);
+    },
+  });
+  const sink = new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      if (!closed) controller?.enqueue(new Uint8Array(chunk));
+      callback();
     },
   });
   return {
@@ -88,16 +91,7 @@ const boundedStream = (): {
       controller?.close();
     },
     readable,
-    sink: {
-      write(chunk: string) {
-        if (!closed) {
-          const bytes = encoder.encode(chunk);
-          if (controller === undefined) pending.push(bytes);
-          else controller.enqueue(bytes);
-        }
-        return true;
-      },
-    },
+    sink,
   };
 };
 
@@ -596,7 +590,7 @@ function createVercelConnection(
               stdout.close();
               stderr.close();
               release();
-              return { exitCode: command.exitCode };
+              return { exitCode: command.exitCode ?? 1 };
             },
             (error: unknown) => {
               stdout.close();

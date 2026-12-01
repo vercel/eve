@@ -37,11 +37,18 @@ export interface SessionFastPaths {
 
 type InternalSandbox = {
   readonly run: (options: SandboxRunOptions) => PromiseLike<SandboxCommandResult>;
-  readonly spawn: (options: SandboxSpawnOptions) => PromiseLike<SandboxProcess>;
+  readonly spawn?: (options: SandboxSpawnOptions) => PromiseLike<SandboxProcess>;
   readonly resolvePath?: (path: string) => string;
 };
 
 const DEFAULT_INTERNAL_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+
+const boundText = (text: string, maxBytes: number): string => {
+  const bytes = new TextEncoder().encode(text);
+  return bytes.byteLength <= maxBytes
+    ? text
+    : new TextDecoder().decode(bytes.subarray(0, maxBytes));
+};
 
 const sessionFastPaths = new WeakMap<object, SessionFastPaths>();
 const sessionTransports = new WeakMap<object, SandboxTransport<object>>();
@@ -107,8 +114,24 @@ export async function runInternalCommand(
   );
   const transport = sessionTransports.get(sandbox);
   if (transport === undefined) {
+    const spawn = sandbox.spawn;
+    if (spawn === undefined) {
+      const result = await sandbox.run({
+        command: options.command,
+        ...(options.env !== undefined && { env: options.env }),
+        ...(options.workingDirectory !== undefined && {
+          workingDirectory: options.workingDirectory,
+        }),
+        ...(options.signal !== undefined && { signal: options.signal }),
+      });
+      return {
+        ...result,
+        stderr: boundText(result.stderr, maxOutputBytes),
+        stdout: boundText(result.stdout, maxOutputBytes),
+      };
+    }
     return await collectProcess(
-      await sandbox.spawn({
+      await spawn({
         command: options.command,
         ...(options.env !== undefined && { env: options.env }),
         ...(options.workingDirectory !== undefined && {
