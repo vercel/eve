@@ -269,7 +269,7 @@ overrides:
   turndown@<7.2.5: 7.2.5
   zod@>=4.0.0 <4.6.6: 4.6.7
   '@vercel/cli-config>zod': 4.6.7
-  '@vercel/connect>eve': workspace:*
+  eve: workspace:*
 
 patchedDependencies:
   '@vercel/geistdocs@3.0.2': 21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4
@@ -633,7 +633,7 @@ importers:
         version: 4.0.0
       capable-kit:
         specifier: 0.0.1-alpha.8
-        version: 0.0.1-alpha.8(a49c05146c169db25aa1cb050f4e8d3e)
+        version: 0.0.1-alpha.8(@electric-sql/pglite@0.5.16)(@upstash/redis@1.41.0)(@vercel/blob@2.9.0)(@vercel/functions@3.11.1(@aws-sdk/credential-provider-web-identity@3.972.88)(ws@8.22.2(bufferutil@4.1.0)))(ai@7.0.177(zod@4.6.7))(aws4fetch@1.0.20)(chokidar@5.0.0)(dotenv@17.4.2)(drizzle-orm@0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.0)(kysely@0.29.8)(pg@8.23.1)(sql.js@1.14.2))(giget@3.3.1)(ioredis@5.11.1(supports-color@10.2.2))(jiti@2.7.0)(lru-cache@11.5.3)(rollup@4.68.2)(swr@2.5.1(react@19.3.1))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
       log-update:
         specifier: 6.1.0
         version: 6.1.0
@@ -2888,7 +2888,7 @@ packages:
     resolution: {integrity: sha512-mgw/0YpDb+Skc0jyH41+EiUxHwKRD/46OkarfQyC85TmeoQm7h+PXQftjVTIo5i5eImVNFAcQBAxuMq3eRjsXQ==}
     engines: {node: '>=24'}
     peerDependencies:
-      eve: '*'
+      eve: workspace:*
 
   '@blitzreels/sdk@0.2.18':
     resolution: {integrity: sha512-dGJS/yW390pBzVuy8YaHvx6NEq5HzebvX95u9fS9QvpNCBLkXvXtZ7gCsAk+T55E/JdC3OJgUkwiWB8vJ1KXWA==}
@@ -2904,7 +2904,7 @@ packages:
     resolution: {integrity: sha512-XKF60mcy89RyLoAruyAslPRkuSzHJjM0dPyo+xD9wLRu+TASeEgehdi0UQv1u9aNnODoltdj+lDIAl6dFPExGQ==}
     engines: {node: '>=24'}
     peerDependencies:
-      eve: ^0.71.2
+      eve: workspace:*
 
   '@browserbasehq/sdk@2.16.0':
     resolution: {integrity: sha512-mPAuLRU9jWR7o0KJi9+gQnOBDUSIkoKbbFv4HjrA+80qWVcFacrNPlZmf4mguQnfZ0oP2t5c3ws6yuFyAX9vpA==}
@@ -3704,7 +3704,7 @@ packages:
     engines: {node: '>=24'}
     peerDependencies:
       '@vercel/connect': '>=2.7.0'
-      eve: '*'
+      eve: workspace:*
     peerDependenciesMeta:
       '@vercel/connect':
         optional: true
@@ -3717,7 +3717,7 @@ packages:
       '@tanstack/ai-vercel-gateway': ~0.3.2
       '@vercel/connect': '>=0.3.2'
       ai: ^6.0.97 || ^7.0.0
-      eve: '>=0.84.0 || >=1.0.0-0'
+      eve: workspace:*
       workflow: ^4.5.0 || ^5.0.0
       zod: 4.6.7
     peerDependenciesMeta:
@@ -3996,7 +3996,7 @@ packages:
     resolution: {integrity: sha512-7qEvGnhrp7o8TsNMQyE3suSOwd2TxT4eJh95K3uNXi1ZNiis01FypriKHPwijWWo9uvOlDw7JoA8eZMl7udUfA==}
     engines: {node: '>=24'}
     peerDependencies:
-      eve: '*'
+      eve: workspace:*
 
   '@jetty/sdk@0.4.0':
     resolution: {integrity: sha512-RE3u49DoDXCPsI9kQeuyjRozgvREqWzY0syX0aM+JsEFmWus/n7GD8//jzK0k/HwECpKo3A66YP1v6hYuMlbSg==}
@@ -4058,7 +4058,7 @@ packages:
     resolution: {integrity: sha512-HagEdxk6tNLh+qMnRGD7c455MFmq0Syal5XC28C/gHQ/9QYnUJ/x/uJR4dkbZyCpMMKquqbV6pHTvlq2edVP/g==}
     engines: {node: 24.x}
     peerDependencies:
-      eve: '>=0.81.1 <0.82.0'
+      eve: workspace:*
 
   '@langchain/core@1.2.11':
     resolution: {integrity: sha512-8yuWLLloTSYA453akm2JSadOVa8kGDY8v+kTzQ6kTY6aIETTEIxgysjZWyKrWQLo3UazctsSoGJ8JrdCGFL4/w==}
@@ -4154,7 +4154,7 @@ packages:
     resolution: {integrity: sha512-MxDK4CG7yEwKgw23mTlKQxp1+eO7klKRrJaxvxZn6EJ3ZzCTFFhX04FnSVV+kWwnkHnYdGc4VCoibrUncy/YBw==}
     engines: {node: '>=24'}
     peerDependencies:
-      eve: '>=1.0.0-rc.10 <2'
+      eve: workspace:*
 
   '@memco/memcoai@0.4.0':
     resolution: {integrity: sha512-z84+uUz3eojY2GQJSZqZJUsQL2EMdXma/DQNb3RAb2tC0ZWwGwEh5Vcke4mEAzrOFJOpgRiuIiA+WkaBYisTlw==}
@@ -4205,7 +4205,7 @@ packages:
     peerDependencies:
       '@mastra/core': '>=1.0.0'
       ai: '>=5.0.0'
-      eve: '>=0.60.0'
+      eve: workspace:*
       openai: '>=4.55.0'
       zod: 4.6.7
     peerDependenciesMeta:
@@ -4320,7 +4320,7 @@ packages:
     resolution: {integrity: sha512-ZdUZ2OQ9tb8kkWMo8ljxh7PYUKG5wcLPyEVP+2e3hu1S5p9MtquKrFrPHIPCpn9gt/TxjMUdsDJLm/XliQs9yw==}
     engines: {node: '>=24'}
     peerDependencies:
-      eve: '*'
+      eve: workspace:*
 
   '@nimble-way/nimble-js@1.5.0':
     resolution: {integrity: sha512-qpiBt3cziPxPSrSJpTrv8jDYFQt3h6Y6vTjZC4EMXgZPZkS+JLJJbp5332k4euHRduRkoN6ZXR65l2eDhQhbcQ==}
@@ -4625,7 +4625,7 @@ packages:
     resolution: {integrity: sha512-aZ4+ETq9AsEFXKVrroFum5iQXxV5QkFj1XRGmw/4uD133qDXW3RqtNhM2rLvbrJKBLbsEJV6IUK3fqLIlD1nzw==}
     engines: {node: '>=24'}
     peerDependencies:
-      eve: '>=0.25'
+      eve: workspace:*
 
   '@oozcitak/dom@2.0.2':
     resolution: {integrity: sha512-GjpKhkSYC3Mj4+lfwEyI1dqnsKTgwGy48ytZEhm4A/xnH/8z9M3ZVXKr/YGQi3uCLs1AEBS+x5T2JPiueEDW8w==}
@@ -6928,7 +6928,7 @@ packages:
     resolution: {integrity: sha512-pkz6vPMsaEjZcUQzIy9chTFRknjBEziyluzncElJJb47MFfpgs2sulz8Gimrkn4Orliz3E2cSp+/ncPrvaWK6g==}
     engines: {node: '>=24'}
     peerDependencies:
-      eve: '*'
+      eve: workspace:*
 
   '@sec-ant/readable-stream@0.4.1':
     resolution: {integrity: sha512-831qok9r2t8AlxLko40y2ebgSDhenenCatLVeW/uBtnHPyhHOvG0C7TvfgecV+wHzIm5KUICgzmVpWS+IMEAeg==}
@@ -7182,7 +7182,7 @@ packages:
     resolution: {integrity: sha512-bjJvM5/3Tun9I1PhY+UAckCxWSLK/B4K4FFYMKIZtqMBBXbL5kLHwW2m6VaNl0/NHt/FcQwd1lyrGDvVXwnbDw==}
     engines: {node: '>=24'}
     peerDependencies:
-      eve: ^1.0.0-rc.5
+      eve: workspace:*
 
   '@stripe/link-sdk@3.1.0':
     resolution: {integrity: sha512-QozzUrsTiLs22g+khOUFrJyRshbCTf15ISKkia++3CM/CWYeIXg0TiHwt6Homxhl8MyMj1oeR2GdPyssNBvuOg==}
@@ -7192,7 +7192,7 @@ packages:
     resolution: {integrity: sha512-Bm2tAjiLzcTNjRjogjPrK5HPVVporqR3L0ADtwKd665Af6MoLmWVRIsncEmEfuvQL4RVjGqedEwcTXc3U3WUtA==}
     engines: {node: '>=24'}
     peerDependencies:
-      eve: '>=0.47.3 <1'
+      eve: workspace:*
 
   '@sveltejs/acorn-typescript@1.0.13':
     resolution: {integrity: sha512-wgKggnhZVL9Bfx1OaKKTrYY9BFRk6C8UAkQNUcIv1+llzYrIqy+RZm5HPKzn0NpEBvTVhTqB4kQyllZywsRBRQ==}
@@ -8164,7 +8164,7 @@ packages:
     peerDependencies:
       '@upstash/box': '>=0.7.1'
       '@upstash/redis': '>=1.38.4'
-      eve: '>=0.87.0 || >=1.0.0-0'
+      eve: workspace:*
     peerDependenciesMeta:
       '@upstash/box':
         optional: true
@@ -8190,7 +8190,7 @@ packages:
     resolution: {integrity: sha512-Qi8CTDKB3ZFmepyBVsc5BPCZptKL/OLwrs+K4re8LaQlHyxZw2WtRRo0mkNuEJWJu5wdks/KF0Gp2+BfBFsINw==}
     engines: {node: '>=24'}
     peerDependencies:
-      eve: '>=0.45.1'
+      eve: workspace:*
 
   '@veltdev/chat-sdk-adapter@0.2.4':
     resolution: {integrity: sha512-Amzn9rMKpkDjpC1uxpn9ztsIdFSF6sC+6KOUhyIPkQhinKCS5AUI1XCO8aLZTlolyDObPt4Gmib8XSmSg9Uclg==}
@@ -9271,7 +9271,7 @@ packages:
     peerDependencies:
       '@tanstack/react-query': '>=5.80.2 <6'
       ai: ^7.0.0
-      eve: '>=0.27.1'
+      eve: workspace:*
       swr: '>=2.3.0 <3'
     peerDependenciesMeta:
       '@tanstack/react-query':
@@ -9417,7 +9417,7 @@ packages:
     engines: {bun: '>=1.1.31', node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
-      eve: '>=0.84.0 || >=1.0.0-rc.9'
+      eve: workspace:*
       zod: 4.6.7
     peerDependenciesMeta:
       eve:
@@ -10569,57 +10569,7 @@ packages:
     engines: {node: '>=20'}
     peerDependencies:
       ai: '>=7.0.0'
-      eve: '>=0.43.0'
-
-  eve@1.6.0:
-    resolution: {integrity: sha512-3qb128oUVEEgKLQQR4hci1PMhxYJToYdrsfMfdCrbd+IIcyofwn7MUj3NjvJ95xWdONdagSwNmtm6k2H0QaKlg==}
-    engines: {node: '>=24'}
-    hasBin: true
-    peerDependencies:
-      '@linqapp/sdk': ^0.47.1
-      '@nuxt/kit': ^4.0.0
-      '@nuxt/schema': ^4.0.0
-      '@opentelemetry/api': ^1.0.0
-      ai: ^7.0.172
-      braintrust: ^3.0.0
-      chat: ^4.42.0
-      dd-trace: ^6.20.1
-      just-bash: ^3.6.0
-      next: ^16.0.0
-      react: ^19.0.0
-      solid-js: ^2.0.0
-      svelte: ^5.0.0
-      vite: ^8.3.3
-      vue: ^3.5.0
-    peerDependenciesMeta:
-      '@linqapp/sdk':
-        optional: true
-      '@nuxt/kit':
-        optional: true
-      '@nuxt/schema':
-        optional: true
-      '@opentelemetry/api':
-        optional: true
-      braintrust:
-        optional: true
-      chat:
-        optional: true
-      dd-trace:
-        optional: true
-      just-bash:
-        optional: true
-      next:
-        optional: true
-      react:
-        optional: true
-      solid-js:
-        optional: true
-      svelte:
-        optional: true
-      vite:
-        optional: true
-      vue:
-        optional: true
+      eve: workspace:*
 
   event-target-shim@5.0.1:
     resolution: {integrity: sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ==}
@@ -10667,7 +10617,7 @@ packages:
       ai: '>=6.0.168 <8.0.0'
       effect: ^4.1.1
       elysia: '>=1.4.30'
-      eve: '>=0.30.0'
+      eve: workspace:*
       express: '>=5.3.0'
       fastify: '>=5.12.7'
       h3: ^1.15.11
@@ -11062,7 +11012,7 @@ packages:
   gadget-extension@file:e2e/fixtures/gadget-extension:
     resolution: {directory: e2e/fixtures/gadget-extension, type: directory}
     peerDependencies:
-      eve: '*'
+      eve: workspace:*
 
   gaxios@7.1.3:
     resolution: {integrity: sha512-YGGyuEdVIjqxkxVH1pUTMY/XtmmsApXrCVv5EU25iX6inEPbV+VakJfLealkBtJN69AQmh1eGOdCl9Sm1UP6XQ==}
@@ -11156,7 +11106,7 @@ packages:
   gizmo-extension@file:e2e/fixtures/gizmo-extension:
     resolution: {directory: e2e/fixtures/gizmo-extension, type: directory}
     peerDependencies:
-      eve: '*'
+      eve: workspace:*
 
   glob-parent@5.1.2:
     resolution: {integrity: sha512-AOIgSQCepiJYwP3ARnGx+5VnTu2HBYdzbGP45eLw1vr3zB3vZLeyed1sC9hnbcOc9/SrMyM5RPQrkGz4aS9Zow==}
@@ -23298,7 +23248,7 @@ snapshots:
 
   caniuse-lite@1.0.30001826: {}
 
-  capable-kit@0.0.1-alpha.8(a49c05146c169db25aa1cb050f4e8d3e):
+  capable-kit@0.0.1-alpha.8(@electric-sql/pglite@0.5.16)(@upstash/redis@1.41.0)(@vercel/blob@2.9.0)(@vercel/functions@3.11.1(@aws-sdk/credential-provider-web-identity@3.972.88)(ws@8.22.2(bufferutil@4.1.0)))(ai@7.0.177(zod@4.6.7))(aws4fetch@1.0.20)(chokidar@5.0.0)(dotenv@17.4.2)(drizzle-orm@0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.0)(kysely@0.29.8)(pg@8.23.1)(sql.js@1.14.2))(giget@3.3.1)(ioredis@5.11.1(supports-color@10.2.2))(jiti@2.7.0)(lru-cache@11.5.3)(rollup@4.68.2)(swr@2.5.1(react@19.3.1))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
       '@modelcontextprotocol/server': 2.4.0
       '@standard-schema/spec': 1.1.0
@@ -23307,7 +23257,6 @@ snapshots:
       superjson: 2.2.6
     optionalDependencies:
       ai: 7.0.177(zod@4.6.7)
-      eve: 1.6.0(@linqapp/sdk@0.47.1)(@nuxt/kit@4.6.4(@nuxt/schema@4.6.4)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.3.2)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.3.2)(rollup@4.68.2)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))))(@nuxt/schema@4.6.4)(@opentelemetry/api@1.9.1)(ai@7.0.177(zod@4.6.7))(braintrust@3.44.0(@aws-sdk/credential-provider-web-identity@3.972.88)(@types/react@19.3.0)(supports-color@10.2.2)(zod@4.6.7))(chat@4.44.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(dd-trace@6.24.0)(just-bash@3.6.0(supports-color@10.2.2))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))(vue@3.5.45(typescript@7.0.2))
       swr: 2.5.1(react@19.3.1)
     transitivePeerDependencies:
       - '@azure/app-configuration'
@@ -24780,29 +24729,6 @@ snapshots:
       ai: 7.0.177(zod@4.6.7)
       eve: link:packages/eve
 
-  eve@1.6.0(@linqapp/sdk@0.47.1)(@nuxt/kit@4.6.4(@nuxt/schema@4.6.4)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.3.2)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.3.2)(rollup@4.68.2)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))))(@nuxt/schema@4.6.4)(@opentelemetry/api@1.9.1)(ai@7.0.177(zod@4.6.7))(braintrust@3.44.0(@aws-sdk/credential-provider-web-identity@3.972.88)(@types/react@19.3.0)(supports-color@10.2.2)(zod@4.6.7))(chat@4.44.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(dd-trace@6.24.0)(just-bash@3.6.0(supports-color@10.2.2))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(solid-js@2.0.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))(vue@3.5.45(typescript@7.0.2)):
-    dependencies:
-      ai: 7.0.177(zod@4.6.7)
-      nitro: 3.0.261103-rc
-      rolldown: 1.3.2
-      undici: 8.12.4
-    optionalDependencies:
-      '@linqapp/sdk': 0.47.1
-      '@nuxt/kit': 4.6.4(@nuxt/schema@4.6.4)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.3.2)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.3.2)(rollup@4.68.2)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))
-      '@nuxt/schema': 4.6.4
-      '@opentelemetry/api': 1.9.1
-      braintrust: 3.44.0(@aws-sdk/credential-provider-web-identity@3.972.88)(@types/react@19.3.0)(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.44.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      dd-trace: 6.24.0
-      just-bash: 3.6.0(supports-color@10.2.2)
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      react: 19.3.1
-      solid-js: 2.0.1
-      svelte: 5.57.3(@typescript-eslint/types@8.70.0)
-      vite: 8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
-      vue: 3.5.45(typescript@7.0.2)
-    optional: true
-
   event-target-shim@5.0.1: {}
 
   eventemitter3@4.0.7: {}
@@ -25549,14 +25475,6 @@ snapshots:
       srvx: 0.11.22
     optionalDependencies:
       crossws: 0.4.17(srvx@0.11.22)
-
-  h3@2.0.8(crossws@0.4.17(srvx@0.11.22))(ocache@0.3.1):
-    dependencies:
-      rou3: 1.0.0
-      srvx: 1.0.8
-    optionalDependencies:
-      crossws: 0.4.17(srvx@0.11.22)
-      ocache: 0.3.1
 
   h3@2.0.8(crossws@0.4.17(srvx@1.0.8))(ocache@0.3.1):
     dependencies:
@@ -27655,7 +27573,7 @@ snapshots:
     dependencies:
       crossws: 0.4.17(srvx@1.0.8)
       env-runner: 0.3.11
-      h3: 2.0.8(crossws@0.4.17(srvx@0.11.22))(ocache@0.3.1)
+      h3: 2.0.8(crossws@0.4.17(srvx@1.0.8))(ocache@0.3.1)
       ocache: 0.3.1
       rou3: 1.0.0
       srvx: 1.0.8
