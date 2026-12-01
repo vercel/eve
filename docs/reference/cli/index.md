@@ -206,7 +206,7 @@ eve build [--profile <path>] [--skip-sandbox-prewarm]
 
 Compiles and bundles the agent, prepares sandbox artifacts, writes the host output, and prints its path. When discovery fails, it prints the full diagnostics report (severity, message, source path) and the diagnostics artifact path.
 
-`eve build` doesn't type-check TypeScript. Code with a type error can build and then fail at run time, for example a connection's `getToken` that returns a string instead of `{ token }`, or a custom memory backend that returns a numeric `version`. Run `tsc` before you deploy. Projects created with `eve init` include it as the `typecheck` script:
+`eve build` doesn't type-check TypeScript, so code with a type error can build and then fail at run time. Run `tsc` before you deploy. Projects created with `eve init` include it as the `typecheck` script:
 
 ```bash
 npm run typecheck && eve build

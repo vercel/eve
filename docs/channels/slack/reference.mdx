@@ -361,14 +361,7 @@ Post sensitive requests in conversations limited to the intended approvers. Re-c
 | `principalType` | `"user"`, or `"service"` for a bot                                                                                                              |
 | `attributes`    | `user_id`, `channel_id`, and `author_type` (`"user"` or `"bot"`), plus `team_id`, `thread_ts`, `user_name`, `full_name`, and `email` when known |
 
-To let only people in Slack approve a call, check both identity fields in the approval's `response` policy:
-
-```ts
-response: ({ response }) =>
-  response.principal.authenticator === "slack-webhook" && response.principal.principalType === "user"
-    ? { status: "allowed" }
-    : { status: "rejected", reason: "Approve this in Slack." },
-```
+Match `principalId` against an allowlist to authorize specific people, and check `authenticator` and `principalType` to accept only people in Slack.
 
 #### Use Slack's action token
 

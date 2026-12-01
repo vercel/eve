@@ -20,7 +20,7 @@ import { defineChannel, POST } from "eve/channels";
 
 export default defineChannel({
   routes: [
-    // required: one or more routes; prefer paths under /eve/v1/<namespace>/*
+    // required: one or more routes; put custom routes under /eve/v1/<namespace>/*
     POST("/eve/v1/support/threads/:threadId/messages", async (request, { from, params }) => {
       const body = await request.json();
       // from(address) names the conversation; the same address reaches the same session
@@ -31,9 +31,7 @@ export default defineChannel({
 });
 ```
 
-A route's `path` is its app URL, without an automatic channel-name prefix. When you choose the path, put it under `/eve/v1/<your-channel>/...` so eve forwards it everywhere—standalone deployments, `eve/next`, Vercel services, and named workspace mounts (`/eve/<name>/v1/<your-channel>/...`). eve reserves its own `/eve/v1/` namespaces (`session`, `health`, `info`, `callback`, `connections`, `hooks`, `dev`) and rejects collisions at compile time. When you register a webhook or callback path with a third party, pass its route to `publicRoutePath("/eve/v1/support")` from `eve/channels` so named mounts and custom prefixes are applied automatically.
-
-When the path is fixed by someone else, such as a webhook URL that another system already calls, declare it as is. A standalone eve server, including `eve start` and an eve project deployed on its own, serves routes outside `/eve/v1/*`, such as `POST("/webhooks/low-stock", ...)`. Behind `eve/next` or as a Vercel service, eve forwards only its own prefix, so [route such a path to the eve service](/docs/guides/deployment/vercel#compose-agents-with-other-vercel-services) yourself. When `eve build` builds eve as a Vercel service, it warns about each such route.
+A route's `path` is its app URL, without an automatic channel-name prefix. Put custom channel routes under `/eve/v1/<your-channel>/...` so eve forwards them everywhere—standalone deployments, `eve/next`, Vercel services, and named workspace mounts (`/eve/<name>/v1/<your-channel>/...`). eve reserves its own `/eve/v1/` namespaces (`session`, `health`, `info`, `callback`, `connections`, `hooks`, `dev`) and rejects collisions at compile time. A standalone eve server also serves routes outside `/eve/v1/*`; behind `eve/next` or as a Vercel service, [route them to the eve service](/docs/guides/deployment/vercel#compose-agents-with-other-vercel-services) yourself. When a channel registers its own webhook or callback path with a third party, pass its route to `publicRoutePath("/eve/v1/support")` from `eve/channels` so named mounts and custom prefixes are applied automatically.
 
 A request with a method that its path doesn't declare gets `405 Method Not Allowed`, with an `Allow` header that lists the methods the path declares. `HEAD` works differently: a path answers it only through a route you declare with `HEAD()`. A `HEAD` request to a path that declares `GET` but not `HEAD` gets `405`, and the `GET` handler doesn't run. A `HEAD` request to a path with neither route gets `404`.
 

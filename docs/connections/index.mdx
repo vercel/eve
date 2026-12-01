@@ -81,15 +81,6 @@ On a connection, `principalType` says whose credential it is, for both `getToken
 
 `getToken` returns a `TokenResult` (`{ token, expiresAt? }`), as in the example at the top of this page. eve calls it on each connection attempt, so it can read the token from an env var, a secrets manager, or your own OAuth exchange.
 
-Return the object, not the token string. eve doesn't check the shape at run time, so `getToken: async () => process.env.API_TOKEN` sends `Authorization: Bearer undefined` and the service rejects every call. TypeScript catches the mistake, but `eve build` doesn't type-check, so run your typecheck too:
-
-```ts
-auth: {
-  principalType: "app",
-  getToken: async () => ({ token: process.env.API_TOKEN! }),
-},
-```
-
 Set `expiresAt` (milliseconds since epoch) when the token has a known TTL. After that time, eve calls `getToken` again before the next request, including on an MCP client that is already open.
 
 ## No auth

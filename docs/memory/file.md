@@ -158,7 +158,8 @@ Vercel so the token refreshes automatically.
 ### Custom backend
 
 Implement `MemoryDocumentBackend` from `eve/memory/file` to keep the document in
-another store:
+another store, such as a database or, on a self-hosted server, a persistent
+disk:
 
 ```ts
 import { MemoryDocumentConflictError, type MemoryDocumentBackend } from "eve/memory/file";
@@ -187,97 +188,24 @@ export function kvBackend(store: KvStore): MemoryDocumentBackend {
 `expectedVersion`. An `expectedVersion` of `null` means the document must not
 exist yet.
 
-`read()` and `write()` return `{ content, version }`. `version` must be a
-non-empty string that changes on every write, such as a UUID or a
-stringified counter. eve checks the document each time it recalls memory, at
-the start of a turn. A numeric or missing `version` fails that turn with
-`Memory backend returned an invalid document.`, and an empty one with
-`Memory backend returned an empty document version.` Every later turn in the
-same scope fails the same way until the backend returns a valid document.
+`read()` and `write()` return `{ content, version }`, where `version` is a
+non-empty string that changes on every write, such as a UUID. eve checks the
+document when it recalls memory at the start of each turn, and fails the turn
+if `version` isn't a non-empty string.
 
 Both methods receive a `signal: AbortSignal`. Check it before starting work, and
 pass it to storage calls that support cancellation. Memory and tool contexts
 expose the same signal as `ctx.abortSignal`.
 
-### Files on a self-hosted server
-
-Outside Vercel, the only built-in backend that survives a restart is
-`vercelBlob()` with explicit credentials. To keep documents on a single
-self-hosted server with a persistent disk instead, store each scope's document
-as a file:
-
-```ts title="agent/lib/disk-memory-backend.ts"
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import {
-  MemoryDocumentConflictError,
-  type MemoryDocument,
-  type MemoryDocumentBackend,
-} from "eve/memory/file";
-
-// One process only: the queue serializes this process's writes, and files have
-// no compare-and-set across processes.
-export function diskBackend(dir: string): MemoryDocumentBackend {
-  const fileFor = (key: string) =>
-    join(dir, `${createHash("sha256").update(key).digest("hex")}.json`);
-
-  async function load(key: string, signal: AbortSignal): Promise<MemoryDocument | null> {
-    try {
-      return JSON.parse(await readFile(fileFor(key), { encoding: "utf8", signal }));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
-    }
-  }
-
-  let queue: Promise<unknown> = Promise.resolve();
-  return {
-    read: ({ key, signal }) => load(key, signal),
-    write({ key, content, expectedVersion, signal }) {
-      const next = queue.then(async () => {
-        const current = await load(key, signal);
-        if ((current?.version ?? null) !== expectedVersion) {
-          throw new MemoryDocumentConflictError(key);
-        }
-        const document: MemoryDocument = { content, version: randomUUID() };
-        await mkdir(dir, { recursive: true });
-        const temporary = `${fileFor(key)}.${document.version}.tmp`;
-        await writeFile(temporary, JSON.stringify(document), { signal });
-        await rename(temporary, fileFor(key));
-        return document;
-      });
-      queue = next.catch(() => {});
-      return next;
-    },
-  };
-}
-```
-
-```ts title="agent/memory/team.ts"
-import { defineMemory } from "eve/memory";
-import { fileMemory } from "eve/memory/file";
-import { diskBackend } from "../lib/disk-memory-backend";
-
-export default defineMemory({
-  description: "Facts the team shares across every conversation.",
-  provider: fileMemory({ backend: diskBackend(process.env.MEMORY_DIR ?? ".data/memory") }),
-  scope: "team",
-});
-```
-
-With several server processes or replicas, use a shared store with an atomic
-compare-and-set instead, as in the custom backend above.
-
 ## Troubleshooting
 
-| What you see                                                            | What to do                                                                                                                                                                                 |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `fileMemory() requires Vercel Blob storage.`                            | Run `eve integration setup file-memory`, then redeploy. Or pass `fileMemory({ backend })`.                                                                                                 |
-| `fileMemory() requires an explicit backend outside Vercel and eve dev.` | Pass `fileMemory({ backend })`, because only Vercel and `eve dev` have a default backend. For one self-hosted server, see [Files on a self-hosted server](#files-on-a-self-hosted-server). |
-| `Memory backend returned an invalid document.`                          | Return `{ content, version }` from your backend, with `version` as a non-empty string. See [Custom backend](#custom-backend).                                                              |
-| `Memory would exceed the configured 4,000-character limit.`             | Have the model remove outdated entries, or raise `maxCharacters`.                                                                                                                          |
-| Setup reports that a store has an incompatible eve file-memory prefix   | Reconnect the store in Vercel with the `EVE_MEMORY_BLOB` prefix and OIDC, then redeploy. Keeping the store keeps its documents.                                                            |
+| What you see                                                            | What to do                                                                                                                      |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `fileMemory() requires Vercel Blob storage.`                            | Run `eve integration setup file-memory`, then redeploy. Or pass `fileMemory({ backend })`.                                      |
+| `fileMemory() requires an explicit backend outside Vercel and eve dev.` | Pass `fileMemory({ backend })`, because only Vercel and `eve dev` have a default backend.                                       |
+| `Memory backend returned an invalid document.`                          | Return `{ content, version }` from your backend, with `version` as a non-empty string. See [Custom backend](#custom-backend).   |
+| `Memory would exceed the configured 4,000-character limit.`             | Have the model remove outdated entries, or raise `maxCharacters`.                                                               |
+| Setup reports that a store has an incompatible eve file-memory prefix   | Reconnect the store in Vercel with the `EVE_MEMORY_BLOB` prefix and OIDC, then redeploy. Keeping the store keeps its documents. |
 
 ## Choose another provider
 
