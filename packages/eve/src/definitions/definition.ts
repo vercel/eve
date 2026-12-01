@@ -13,6 +13,7 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { HarnessLayer } from "./harness/stack.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 
 export type Lazy<T> = T | (() => T | Promise<T>);
@@ -31,6 +32,7 @@ export interface Definition {
   readonly label: string;
   readonly contribute: (ctx: DefinitionContext) => Contribution;
   readonly install?: (ctx: ContextContainer) => Promise<void>;
+  readonly layer?: HarnessLayer;
 }
 
 export interface ContributionValues {
@@ -170,17 +172,25 @@ export interface AnchoredEntry {
   readonly message: HarnessModelMessage;
 }
 
-export function renderSystem(sections: readonly Section[]): string | readonly string[] {
+export function orderedSections(sections: readonly Section[]): readonly Section[] {
   const sorted = sections
     .map((section, index) => ({ index, section }))
     .sort((a, b) => a.section.order - b.section.order || a.index - b.index)
     .map(({ section }) => section);
-  const base = sorted.filter((section) => section.part === "base");
-  const own = sorted.filter((section) => section.part === "own").map((section) => section.text);
-  const joined = base
+  return [
+    ...sorted.filter((section) => section.part === "base"),
+    ...sorted.filter((section) => section.part === "own"),
+  ];
+}
+
+export function renderSystem(sections: readonly Section[]): string | readonly string[] {
+  const ordered = orderedSections(sections);
+  const joined = ordered
+    .filter((section) => section.part === "base")
     .map((section) => section.text)
     .filter((text) => text !== "")
     .join("\n\n");
+  const own = ordered.filter((section) => section.part === "own").map((section) => section.text);
   return own.length === 0 ? joined : [joined, ...own];
 }
 

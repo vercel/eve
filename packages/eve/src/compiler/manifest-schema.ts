@@ -317,6 +317,7 @@ export const compiledAgentConfigBaseFields = {
   experimental: z
     .object({
       compaction: z.literal(true).optional(),
+      harness: z.literal(true).optional(),
       workflow: compiledAgentWorkflowDefinitionSchema.optional(),
     })
     .strict()
