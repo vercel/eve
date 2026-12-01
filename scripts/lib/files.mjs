@@ -64,3 +64,11 @@ export async function walkRegularFiles(root) {
 
   return files;
 }
+
+export function readJsonSync(path) {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+export function writeJsonSync(path, value) {
+  writeFileSync(path, prettyJson(value));
+}

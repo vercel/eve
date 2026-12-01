@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { hashInputs } from "../bundle.ts";
+import { hashInputs, NODE_VERSION } from "../bundle.ts";
 import { agentTimeoutFailure } from "../runtime.ts";
 import { exited } from "../test-processes.ts";
 
@@ -370,7 +370,7 @@ test("generated OpenCode bundle runs the pinned CLI through AI Gateway and write
   const cacheDir = join(root, "cache");
   for (const arch of ["x64", "arm64"]) {
     const nodeDir = join(cacheDir, "node-v24.19.0", arch);
-    const cliDir = join(cacheDir, "opencode-v2.4.2", arch);
+    const cliDir = join(cacheDir, `opencode-v2.4.2-node-v${NODE_VERSION}`, arch);
     await mkdir(nodeDir, { recursive: true });
     await mkdir(cliDir, { recursive: true });
     await writeFile(

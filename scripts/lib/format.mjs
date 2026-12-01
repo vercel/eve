@@ -56,6 +56,15 @@ export function renderDetails(summary, lines) {
   return ["<details>", `<summary>${summary}</summary>`, "", ...lines, "</details>", ""];
 }
 
-export function renderMarkdownTable(headers, rows) {
-  return [headers, headers.map(() => "---"), ...rows].map((cells) => `| ${cells.join(" | ")} |`);
+export function renderMarkdownTable(headers, rows, numericColumnsFrom = headers.length) {
+  const row = (cells) => `| ${cells.join(" | ")} |`;
+  return [
+    row(headers),
+    row(headers.map((_, index) => (index >= numericColumnsFrom ? "---:" : "---"))),
+    ...rows.map(row),
+  ];
+}
+
+export function prettyJson(value) {
+  return `${JSON.stringify(value, null, 2)}\n`;
 }

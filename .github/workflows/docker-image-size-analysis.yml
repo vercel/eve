@@ -8,6 +8,7 @@ on:
       - reopened
       - synchronize
     paths:
+      - "scripts/lib/**"
       - packages/eve/Dockerfile
       - packages/eve/Dockerfile.git
       - packages/eve/.dockerignore

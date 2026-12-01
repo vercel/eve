@@ -87,21 +87,25 @@ export function createOpenCodeHarness(options: OpenCodeHarnessOptions): Harness 
           instruction: "stdin",
         },
         arch: () =>
-          nodeArchBundles(ctx.cacheDir, `opencode-v${version}`, async (dir, arch) => {
-            const cached = join(ctx.cacheDir, `opencode-v${version}`, arch);
-            const filename = `cli-linux-${arch}-${version}.tgz`;
-            const url = `https://registry.npmjs.org/@opencode/cli-linux-${arch}/-/${filename}`;
-            await ensureTool(cached, "opencode", async (building) => {
-              const download = { url, sha256: RELEASES[arch].sha256, name: filename };
-              await extractVerified(building, download, "-xzf", ["package/bin/opencode"]);
-              const binary = join(building, "package", "bin", "opencode");
-              if (!(await exists(binary)))
-                throw new Error(`${filename} did not contain package/bin/opencode`);
-              await rename(binary, join(building, "opencode"));
-              await rm(join(building, "package"), { recursive: true, force: true });
-            });
-            await copyFile(join(cached, "opencode"), join(dir, "opencode"));
-          }),
+          nodeArchBundles(
+            ctx.cacheDir,
+            `opencode-v${version}-node-v${NODE_VERSION}`,
+            async (dir, arch) => {
+              const cached = join(ctx.cacheDir, `opencode-v${version}-node-v${NODE_VERSION}`, arch);
+              const filename = `cli-linux-${arch}-${version}.tgz`;
+              const url = `https://registry.npmjs.org/@opencode/cli-linux-${arch}/-/${filename}`;
+              await ensureTool(cached, "opencode", async (building) => {
+                const download = { url, sha256: RELEASES[arch].sha256, name: filename };
+                await extractVerified(building, download, "-xzf", ["package/bin/opencode"]);
+                const binary = join(building, "package", "bin", "opencode");
+                if (!(await exists(binary)))
+                  throw new Error(`${filename} did not contain package/bin/opencode`);
+                await rename(binary, join(building, "opencode"));
+                await rm(join(building, "package"), { recursive: true, force: true });
+              });
+              await copyFile(join(cached, "opencode"), join(dir, "opencode"));
+            },
+          ),
       }),
   });
 }

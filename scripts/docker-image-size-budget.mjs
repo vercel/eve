@@ -2,10 +2,10 @@ import { resolve } from "node:path";
 import { isMainModule } from "./lib/cli.mjs";
 import { readJson } from "./lib/files.mjs";
 import { formatBytes, formatRatioPercent } from "./lib/format.mjs";
-import { parseReportArgs } from "./lib/reports.mjs";
+import { parseFlags } from "./lib/cli.mjs";
 
 if (isMainModule(import.meta.url)) {
-  const args = parseReportArgs(
+  const args = parseFlags(
     "docker-image-size-budget.mjs --report-json <path>",
     [["--report-json <path>", "Docker image size report JSON"]],
     ["--report-json"],

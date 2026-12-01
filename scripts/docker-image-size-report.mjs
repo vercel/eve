@@ -5,7 +5,8 @@ import {
   formatRatioPercent,
   renderMarkdownTable as markdownTable,
 } from "./lib/format.mjs";
-import { emitReport, parseReportArgs } from "./lib/reports.mjs";
+import { parseFlags } from "./lib/cli.mjs";
+import { emitReport } from "./lib/reports.mjs";
 
 const SIZE_BUDGET_THRESHOLD = 0.1;
 
@@ -87,7 +88,7 @@ export function renderDockerImageSizeReportMarkdown(report) {
 }
 
 if (isMainModule(import.meta.url)) {
-  const args = parseReportArgs(
+  const args = parseFlags(
     "docker-image-size-report.mjs --baseline-size-bytes <bytes> --current-size-bytes <bytes> [options]",
     [
       ["--baseline-size-bytes <bytes>", "Docker image size for the baseline image", parseSizeBytes],

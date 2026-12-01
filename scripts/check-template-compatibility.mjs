@@ -17,7 +17,8 @@ import { basename, delimiter, join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { readJson, repoRoot, writeJson } from "./lib/maintenance.mjs";
+import { readJsonSync as readJson, writeJsonSync as writeJson } from "./lib/files.mjs";
+import { repoRoot } from "./lib/maintenance.mjs";
 import { resolveSandboxImage } from "./resolve-sandbox-image.mjs";
 
 const templatesDirectory = join(repoRoot, "apps", "templates");

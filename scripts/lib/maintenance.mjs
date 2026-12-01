@@ -1,19 +1,14 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
+
+import { readJsonSync, writeJsonSync } from "./files.mjs";
 
 /** The repository root, independent of the working directory. */
 export const repoRoot = resolve(import.meta.dirname, "../..");
 
 /** The published docs content. */
 export const docsRoot = join(repoRoot, "docs");
-
-/** Reads and parses a JSON file. */
-export const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
-
-/** Writes a value as two-space-indented JSON with a trailing newline. */
-export const writeJson = (path, value) =>
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 
 /** Loads the TypeScript compiler the repository pins through API Extractor. */
 export function loadTypeScript() {

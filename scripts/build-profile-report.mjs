@@ -1,7 +1,9 @@
 import { resolve } from "node:path";
 import { isMainModule } from "./lib/cli.mjs";
 import { readJson, writeOutputFile } from "./lib/files.mjs";
-import { emitReport, enumValue, markdownTable, parseReportArgs } from "./lib/reports.mjs";
+import { renderMarkdownTable as markdownTable } from "./lib/format.mjs";
+import { parseFlags } from "./lib/cli.mjs";
+import { emitReport, enumValue } from "./lib/reports.mjs";
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -168,7 +170,7 @@ export function renderBuildProfileTimingLog(report) {
 }
 
 if (isMainModule(import.meta.url)) {
-  const args = parseReportArgs(
+  const args = parseFlags(
     "build-profile-report.mjs --profile <path> [options]",
     [
       ["--profile <path>", "Current eve build profile JSON"],

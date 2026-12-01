@@ -9,6 +9,7 @@ on:
       - synchronize
       - labeled
     paths:
+      - "scripts/lib/**"
       - ".github/actions/sandbox-image/**"
       - ".github/workflows/bundle-analysis.yml"
       - ".nvmrc"

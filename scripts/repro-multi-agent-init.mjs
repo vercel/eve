@@ -8,7 +8,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { readJson, repoRoot } from "./lib/maintenance.mjs";
+import { readJsonSync as readJson } from "./lib/files.mjs";
+import { repoRoot } from "./lib/maintenance.mjs";
 
 const evePackageRoot = join(repoRoot, "packages", "eve");
 const projectName = process.argv[2] ?? "my-project";
