@@ -78,6 +78,7 @@ export function ChatAgent({
   const titleRef = useRef(chat.title);
   const resumeStartedRef = useRef(chat.session === undefined);
   const pendingSendRef = useRef(false);
+  const sendInFlightRef = useRef(false);
   const persistenceRef = useRef(Promise.resolve());
   const storageMode = setupStatus.storageMode;
 
@@ -214,60 +215,66 @@ export function ChatAgent({
         return;
       }
 
-      let limit: Awaited<ReturnType<typeof checkClientSendLimit>>;
+      if (sendInFlightRef.current) return;
+      sendInFlightRef.current = true;
       try {
-        limit = await checkClientSendLimit(storageMode, { message });
-      } catch (error) {
-        pendingSendRef.current = false;
-        draftHandlers.restoreDraft(message);
-        onPendingUserMessageSettled();
-        setClientError(errorMessage(error, "Failed to check the send limit."));
-        return;
-      }
+        let limit: Awaited<ReturnType<typeof checkClientSendLimit>>;
+        try {
+          limit = await checkClientSendLimit(storageMode, { message });
+        } catch (error) {
+          pendingSendRef.current = false;
+          draftHandlers.restoreDraft(message);
+          onPendingUserMessageSettled();
+          setClientError(errorMessage(error, "Failed to check the send limit."));
+          return;
+        }
 
-      if (!limit.allowed) {
-        pendingSendRef.current = false;
-        draftHandlers.restoreDraft(message);
-        onPendingUserMessageSettled();
-        setClientError(`${limit.message} Retry in ${limit.retryAfter}s.`);
-        return;
-      }
+        if (!limit.allowed) {
+          pendingSendRef.current = false;
+          draftHandlers.restoreDraft(message);
+          onPendingUserMessageSettled();
+          setClientError(`${limit.message} Retry in ${limit.retryAfter}s.`);
+          return;
+        }
 
-      localPendingUserMessageRef.current = message;
-      setLocalPendingUserMessage(message);
-      draftHandlers.clearDraft();
-      onPendingUserMessageSettled(message);
+        localPendingUserMessageRef.current = message;
+        setLocalPendingUserMessage(message);
+        draftHandlers.clearDraft();
+        onPendingUserMessageSettled(message);
 
-      try {
-        await persist(async () => {
-          const updated = await markClientChatPendingMessage(storageMode, { chatId, message });
-          titleRef.current = updated.title;
-          touchChat(updated);
-        });
-      } catch (error) {
-        localPendingUserMessageRef.current = null;
-        setLocalPendingUserMessage(null);
-        draftHandlers.restoreDraft(message);
-        setClientError(errorMessage(error, "Failed to save pending message."));
-        return;
-      }
+        try {
+          await persist(async () => {
+            const updated = await markClientChatPendingMessage(storageMode, { chatId, message });
+            titleRef.current = updated.title;
+            touchChat(updated);
+          });
+        } catch (error) {
+          localPendingUserMessageRef.current = null;
+          setLocalPendingUserMessage(null);
+          draftHandlers.restoreDraft(message);
+          setClientError(errorMessage(error, "Failed to save pending message."));
+          return;
+        }
 
-      try {
-        await agent.send(message, {
-          turnPolicy: activeTurn(agent.view) !== undefined ? "steer" : undefined,
-          clientContext: createConnectionClientContext(
-            enabledConnections,
-            setupStatus.connectionsAvailable,
-          ),
-        });
-      } catch (error) {
-        if (isAbortError(error)) return;
+        try {
+          await agent.send(message, {
+            turnPolicy: activeTurn(agent.view) !== undefined ? "steer" : undefined,
+            clientContext: createConnectionClientContext(
+              enabledConnections,
+              setupStatus.connectionsAvailable,
+            ),
+          });
+        } catch (error) {
+          if (isAbortError(error)) return;
 
-        void persist(() => clearClientChatPendingMessage(storageMode, chatId)).catch(() => {});
-        localPendingUserMessageRef.current = null;
-        setLocalPendingUserMessage(null);
-        draftHandlers.restoreDraft(message);
-        setClientError(errorMessage(error, "Failed to send message."));
+          void persist(() => clearClientChatPendingMessage(storageMode, chatId)).catch(() => {});
+          localPendingUserMessageRef.current = null;
+          setLocalPendingUserMessage(null);
+          draftHandlers.restoreDraft(message);
+          setClientError(errorMessage(error, "Failed to send message."));
+        }
+      } finally {
+        sendInFlightRef.current = false;
       }
     },
     [
