@@ -14,8 +14,7 @@ import {
 import { DEFAULT_UPLOAD_POLICY } from "#public/channels/upload-policy.js";
 
 const LINEAR_UPLOAD_ORIGIN = "https://uploads.linear.app";
-const MARKDOWN_UPLOAD_PATTERN =
-  /(!?)\[([^\]\r\n]*)\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^)\r\n]*\)))?\s*\)/gu;
+const WHITESPACE = /\s/y;
 
 interface LinearUploadReference {
   readonly end: number;
@@ -27,19 +26,27 @@ interface LinearUploadReference {
 
 export function extractLinearUploadReferences(markdown: string): readonly LinearUploadReference[] {
   const references: LinearUploadReference[] = [];
-  for (const match of markdown.matchAll(MARKDOWN_UPLOAD_PATTERN)) {
-    const href = match[3] ?? match[4];
-    const start = match.index;
-    if (href === undefined || start === undefined) continue;
+  const next = createNextIndex(markdown);
+  let index = 0;
+  for (let open = markdown.indexOf("[", index); open !== -1; open = markdown.indexOf("[", index)) {
+    const labelEnd = next(open + 1, isLabelStop);
+    const link =
+      markdown[labelEnd] === "]" ? matchLinkDestination(markdown, next, labelEnd + 1) : null;
+    if (link === null) {
+      index = labelEnd;
+      continue;
+    }
 
-    const url = parseLinearUploadUrl(href);
+    const image = markdown[open - 1] === "!";
+    index = link.end;
+    const url = parseLinearUploadUrl(link.href);
     if (url === null) continue;
 
     references.push({
-      end: start + match[0].length,
-      image: match[1] === "!",
-      label: match[2] ?? "",
-      start,
+      end: link.end,
+      image,
+      label: markdown.slice(open + 1, labelEnd),
+      start: image ? open - 1 : open,
       url,
     });
   }
@@ -154,4 +161,84 @@ function buildLinearUploadContent(
   if (text.trim().length === 0) return attached;
   const textPart: MessageTextPart = { text, type: "text" };
   return [textPart, ...attached];
+}
+
+type CharClass = (text: string, index: number) => boolean;
+type NextIndex = (from: number, stop: CharClass) => number;
+
+function createNextIndex(text: string): NextIndex {
+  const tables = new Map<CharClass, Int32Array>();
+  return (from, stop) => {
+    let table = tables.get(stop);
+    if (table === undefined) {
+      table = new Int32Array(text.length + 1);
+      table[text.length] = text.length;
+      for (let index = text.length - 1; index >= 0; index--) {
+        table[index] = stop(text, index) ? index : table[index + 1]!;
+      }
+      tables.set(stop, table);
+    }
+    return table[Math.min(from, text.length)]!;
+  };
+}
+
+function matchLinkDestination(
+  text: string,
+  next: NextIndex,
+  open: number,
+): { readonly end: number; readonly href: string } | null {
+  if (text[open] !== "(") return null;
+  const start = next(open + 1, isNonWhitespace);
+
+  if (text[start] === "<") {
+    const close = next(start + 1, isAngleStop);
+    const end =
+      text[close] === ">" && close > start + 1 ? matchLinkTail(text, next, close + 1) : -1;
+    if (end !== -1) return { end, href: text.slice(start + 1, close) };
+  }
+
+  const hrefEnd = next(start, isBareHrefStop);
+  const end = hrefEnd > start ? matchLinkTail(text, next, hrefEnd) : -1;
+  return end === -1 ? null : { end, href: text.slice(start, hrefEnd) };
+}
+
+function matchLinkTail(text: string, next: NextIndex, from: number): number {
+  const start = next(from, isNonWhitespace);
+  const title = start > from ? LINK_TITLES.get(text[start] ?? "") : undefined;
+  if (title !== undefined) {
+    const close = next(start + 1, title.stop);
+    if (text[close] === title.closer) {
+      const end = next(close + 1, isNonWhitespace);
+      if (text[end] === ")") return end + 1;
+    }
+  }
+  return text[start] === ")" ? start + 1 : -1;
+}
+
+function isWhitespace(text: string, index: number): boolean {
+  WHITESPACE.lastIndex = index;
+  return WHITESPACE.test(text);
+}
+
+function isLineBreak(text: string, index: number): boolean {
+  return text[index] === "\r" || text[index] === "\n";
+}
+
+const isNonWhitespace: CharClass = (text, index) => !isWhitespace(text, index);
+const isLabelStop: CharClass = (text, index) => text[index] === "]" || isLineBreak(text, index);
+const isAngleStop: CharClass = (text, index) => text[index] === ">" || isLineBreak(text, index);
+const isBareHrefStop: CharClass = (text, index) => text[index] === ")" || isWhitespace(text, index);
+const LINK_TITLES = new Map<string, LinkTitle>([
+  ['"', linkTitle('"')],
+  ["'", linkTitle("'")],
+  ["(", linkTitle(")")],
+]);
+
+interface LinkTitle {
+  readonly closer: string;
+  readonly stop: CharClass;
+}
+
+function linkTitle(closer: string): LinkTitle {
+  return { closer, stop: (text, index) => text[index] === closer || isLineBreak(text, index) };
 }

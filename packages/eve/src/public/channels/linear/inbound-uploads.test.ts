@@ -6,6 +6,8 @@ import {
   extractLinearUploadReferences,
 } from "#public/channels/linear/inbound-uploads.js";
 
+const UPLOAD = "https://uploads.linear.app/acme/file.png";
+
 describe("extractLinearUploadReferences", () => {
   it("extracts trusted Linear markdown images and file links and ignores other hosts", () => {
     const markdown = [
@@ -38,6 +40,75 @@ describe("extractLinearUploadReferences", () => {
         url: "https://uploads.linear.app/acme/three/report.pdf",
       },
     ]);
+  });
+  it("finds exactly the links the previous regular expression matched", () => {
+    const pattern =
+      /(!?)\[([^\]\r\n]*)\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^)\r\n]*\)))?\s*\)/gu;
+    const slots = [
+      ["", "x", "!", "[", "]", " ", "\n"],
+      ["", "!"],
+      ["[", "[", "[", "x"],
+      ["", "x", "[", "a b", "\r", "]"],
+      ["]", "]", "]", ")"],
+      ["(", "(", "(", " ("],
+      ["", " ", "\n", "\u00a0"],
+      [UPLOAD, UPLOAD, `<${UPLOAD}>`, `<${UPLOAD}`, `<${UPLOAD}>x`, "<>", "<", ""],
+      ["", "", " ", ' "t"', " 't'", " (t)", ' "t', "\n(t)", '"t"', " (t", ' "a\nb"'],
+      ["", " ", "\n"],
+      [")", ")", ")", "", "x", "))"],
+    ];
+    let seed = 17;
+    const random = (limit: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed % limit;
+    };
+
+    const samples = [
+      `[a](<${UPLOAD}>"t") [b](<${UPLOAD}> "t") [c](<${UPLOAD}>x)`,
+      `x![a](${UPLOAD}) [[b]](${UPLOAD}) [c] (${UPLOAD}) [d](\n${UPLOAD}\n)`,
+      ...Array.from({ length: 5_000 }, () =>
+        Array.from({ length: 1 + random(3) }, () =>
+          slots.map((options) => options[random(options.length)]).join(""),
+        ).join(""),
+      ),
+    ];
+    let found = 0;
+    for (const markdown of samples) {
+      const expected = [...markdown.matchAll(pattern)].flatMap((match) => {
+        const href = match[3] ?? match[4] ?? "";
+        if (!URL.canParse(href) || new URL(href).origin !== "https://uploads.linear.app") return [];
+        return [
+          {
+            end: match.index + match[0].length,
+            image: match[1] === "!",
+            label: match[2],
+            start: match.index,
+            url: new URL(href).href,
+          },
+        ];
+      });
+
+      found += expected.length;
+      expect(
+        extractLinearUploadReferences(markdown).map((reference) => ({
+          ...reference,
+          url: reference.url.href,
+        })),
+        markdown,
+      ).toEqual(expected);
+    }
+    expect(found).toBeGreaterThan(1_000);
+  });
+
+  it.each([
+    ["unclosed labels", "[".repeat(100_000)],
+    ["unclosed destinations", "[](".repeat(100_000)],
+    ["unclosed angle destinations", "[](<".repeat(100_000)],
+    ["unclosed titles", `[](${UPLOAD} "`.repeat(20_000)],
+  ])("scans %s in linear time", (_name, markdown) => {
+    const started = performance.now();
+    expect(extractLinearUploadReferences(markdown)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });
 
