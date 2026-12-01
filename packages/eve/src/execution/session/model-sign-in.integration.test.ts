@@ -182,79 +182,55 @@ describe("a model that needs the caller's credential", () => {
     );
   });
 
-  it("fails only the turn when the provider refuses the person's credential", async () => {
-    const refusing = defineModel({
-      auth: { displayName: "Billing", getToken: async () => ({ token: "bob-token" }) },
-      authKey: "refusing",
-      create: () =>
-        markMockModel(
-          new MockLanguageModelV4({
-            doStream: async () => {
-              throw Object.assign(new Error("Forbidden"), { statusCode: 403 });
-            },
-          }),
-        ),
-      id: "refusing/model",
-    });
-    await withAgent(
-      "model-sign-in-forbidden",
-      defineAgent({ model: refusing, modelContextWindowTokens: 200_000 }),
-      async (session) => {
-        const settled = await session.stream.nextUntil(
-          "refused turn",
-          (event) => isTurnSettled(event) || event.type === "session.ended",
-        );
-        expect(filterEventsByType(settled, "session.ended")).toEqual([]);
-        expect(turnSettled(settled)).toMatchObject(
-          authorizationFailed("Billing rejected the credential."),
-        );
-      },
-    );
-  });
-
-  it("fails only the turn with AI Gateway's message when a team policy refuses the model", async () => {
-    const message =
-      "Your team (acme-test) has restricted access to this provider. Providers considered: mistral";
-    const body = { error: { message, type: "no_providers_available" } };
-    const restricted = defineModel({
-      auth: { displayName: "Billing", getToken: async () => ({ token: "bob-token" }) },
-      authKey: "restricted",
-      create: () =>
-        markMockModel(
-          new MockLanguageModelV4({
-            doStream: async () => {
-              throw Object.assign(new Error(message), {
-                cause: Object.assign(new Error("[object Object]"), {
-                  data: body,
-                  name: "AI_APICallError",
-                  responseBody: JSON.stringify(body),
-                  statusCode: 403,
-                }),
-                name: "GatewayInternalServerError",
-                statusCode: 403,
-                type: "internal_server_error",
-              });
-            },
-          }),
-        ),
-      id: "restricted/model",
-    });
-    await withAgent(
+  it.each([
+    ["a status alone", "model-sign-in-forbidden", undefined, "Forbidden"],
+    [
+      "a team policy",
       "model-sign-in-policy-refusal",
-      defineAgent({ model: restricted, modelContextWindowTokens: 200_000 }),
-      async (session) => {
-        const settled = await session.stream.nextUntil(
-          "refused turn",
-          (event) => isTurnSettled(event) || event.type === "session.ended",
-        );
-        expect(filterEventsByType(settled, "session.ended")).toEqual([]);
-        expect(turnSettled(settled)).toMatchObject({
-          error: { code: "MODEL_CALL_FAILED", message },
-          outcome: "failed",
-        });
-      },
-    );
-  });
+      "no_providers_available",
+      "Your team (acme-test) has restricted access to this provider. Providers considered: mistral",
+    ],
+    [
+      "a region restriction",
+      "model-sign-in-region-refusal",
+      "model_unavailable_in_region",
+      "This model is not available in your region.",
+    ],
+  ])(
+    "fails only the turn with the provider's message when it refuses the request with %s",
+    async (_, name, type, message) => {
+      const refusing = defineModel({
+        auth: { displayName: "Billing", getToken: async () => ({ token: "bob-token" }) },
+        authKey: "refusing",
+        create: () =>
+          markMockModel(
+            new MockLanguageModelV4({
+              doStream: async () => {
+                throw type === undefined
+                  ? Object.assign(new Error(message), { statusCode: 403 })
+                  : gatewayRefusal(type, message);
+              },
+            }),
+          ),
+        id: "refusing/model",
+      });
+      await withAgent(
+        name,
+        defineAgent({ model: refusing, modelContextWindowTokens: 200_000 }),
+        async (session) => {
+          const settled = await session.stream.nextUntil(
+            "refused turn",
+            (event) => isTurnSettled(event) || event.type === "session.ended",
+          );
+          expect(filterEventsByType(settled, "session.ended")).toEqual([]);
+          expect(turnSettled(settled)).toMatchObject({
+            error: { code: "MODEL_CALL_FAILED", message },
+            outcome: "failed",
+          });
+        },
+      );
+    },
+  );
 
   describe("after the process drops the dynamic model's value", () => {
     it("fails the turn on the sign-in callback when the dynamic model throws", async () => {
@@ -954,6 +930,21 @@ function refusedIn(ctx: DynamicModelContext): boolean {
       asked.status === "settled" &&
       asked.outcome !== "accepted",
   );
+}
+
+function gatewayRefusal(type: string, message: string): Error {
+  const body = { error: { message, type } };
+  return Object.assign(new Error(message), {
+    cause: Object.assign(new Error("[object Object]"), {
+      data: body,
+      name: "AI_APICallError",
+      responseBody: JSON.stringify(body),
+      statusCode: 403,
+    }),
+    name: "GatewayInternalServerError",
+    statusCode: 403,
+    type: "internal_server_error",
+  });
 }
 
 function authorizationFailed(message: string) {

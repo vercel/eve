@@ -285,14 +285,9 @@ export function rejectsCredential(error: unknown): boolean {
   return readModelCallErrorSignals(error).statusCode === 401;
 }
 
-export function refusesCredential(error: unknown): boolean {
+export function refusesRequest(error: unknown): boolean {
   const status = readModelCallErrorSignals(error).statusCode;
-  return (
-    status !== undefined &&
-    status >= 400 &&
-    status < 500 &&
-    classifyModelCallError(error) === "terminal"
-  );
+  return status !== undefined && status >= 400 && status < 500;
 }
 
 export function classifyModelCallError(error: unknown): "retry" | "recoverable" | "terminal" {
@@ -325,9 +320,6 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
 
   const signals = readModelCallErrorSignals(error);
   if (signals.statusCode === 402) {
-    return "recoverable";
-  }
-  if (isGatewayPolicyRefusalType(signals.upstreamType ?? signals.gatewayType)) {
     return "recoverable";
   }
 
@@ -569,12 +561,6 @@ function isTerminalGatewayType(type: string | undefined): boolean {
     type === "authentication_error" ||
     type === "invalid_request_error" ||
     type === "model_not_found"
-  );
-}
-
-function isGatewayPolicyRefusalType(type: string | undefined): boolean {
-  return (
-    type === "no_providers_available" || type === "access_policy_denied" || type === "forbidden"
   );
 }
 
