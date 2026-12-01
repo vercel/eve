@@ -2262,6 +2262,57 @@ describe("createVercelSandbox", () => {
     );
   });
 
+  it("kills a bounded command that was cancelled before it started", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    vi.mocked(sessionSandbox.runCommand).mockClear();
+    const kill = vi.fn(async () => {});
+    const startedAt = Promise.withResolvers<void>();
+    vi.mocked(sessionSandbox.runCommand).mockImplementationOnce((async (options: {
+      readonly onStart?: (command: { kill(): Promise<void> }) => void;
+    }) => {
+      await startedAt.promise;
+      options.onStart?.({ kill });
+      return { exitCode: 0 };
+    }) as never);
+
+    const bounded = await spawnBoundedCommand(handle.sandbox, { command: "sleep 30" });
+    await bounded.kill();
+    startedAt.resolve();
+
+    await expect(bounded.wait()).resolves.toEqual({ exitCode: 0 });
+    expect(kill).toHaveBeenCalledOnce();
+  });
+
+  it("kills the remote bounded command when the session signal aborts", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    vi.mocked(sessionSandbox.runCommand).mockClear();
+    const kill = vi.fn(async () => {});
+    const controller = new AbortController();
+    let started = false;
+    vi.mocked(sessionSandbox.runCommand).mockImplementationOnce((async (options: {
+      readonly onStart?: (command: { kill(): Promise<void> }) => void;
+      readonly signal?: AbortSignal;
+    }) => {
+      options.onStart?.({ kill });
+      started = true;
+      await new Promise<never>((_resolve, reject) => {
+        options.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
+          once: true,
+        });
+      });
+    }) as never);
+
+    const bounded = await spawnBoundedCommand(handle.sandbox, {
+      command: "sleep 30",
+      signal: controller.signal,
+    });
+    expect(started).toBe(true);
+    controller.abort();
+
+    await expect(bounded.wait()).rejects.toBeDefined();
+    expect(kill).toHaveBeenCalledOnce();
+  });
+
   it("runs internal commands through a single non-login bash request and ignores kill failures on abort", async () => {
     const { handle, sessionSandbox } = await createTestVercelSession();
     vi.mocked(sessionSandbox.runCommand).mockClear();

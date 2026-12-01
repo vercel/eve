@@ -570,6 +570,23 @@ function createVercelConnection(
           const stdout = boundedStream();
           const stderr = boundedStream();
           let started: { kill?(): PromiseLike<void> } | undefined;
+          let killRequested = false;
+          let released = false;
+          const finish = () => {
+            if (released) return;
+            released = true;
+            release();
+          };
+          const requestKill = () => {
+            if (killRequested) return;
+            killRequested = true;
+            void Promise.resolve(started?.kill?.()).catch(() => undefined);
+            stdout.close();
+            stderr.close();
+            finish();
+          };
+          options.signal?.addEventListener("abort", requestKill, { once: true });
+          if (options.signal?.aborted) requestKill();
           const finished = Promise.resolve(
             sandbox.runCommand({
               args: ["-lc", options.command],
@@ -579,6 +596,9 @@ function createVercelConnection(
               env: options.env,
               onStart(command) {
                 started = command;
+                if (killRequested) {
+                  void Promise.resolve(command.kill?.()).catch(() => undefined);
+                }
               },
               signal: options.signal,
               stderr: stderr.sink,
@@ -587,24 +607,23 @@ function createVercelConnection(
           );
           const settled = finished.then(
             (command) => {
+              options.signal?.removeEventListener("abort", requestKill);
               stdout.close();
               stderr.close();
-              release();
+              finish();
               return { exitCode: command.exitCode ?? 1 };
             },
             (error: unknown) => {
+              options.signal?.removeEventListener("abort", requestKill);
               stdout.close();
               stderr.close();
-              release();
+              finish();
               throw error;
             },
           );
           return {
             kill: async () => {
-              await started?.kill?.();
-              stdout.close();
-              stderr.close();
-              release();
+              requestKill();
             },
             stderr: stderr.readable,
             stdout: stdout.readable,
