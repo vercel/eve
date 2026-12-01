@@ -239,6 +239,8 @@ export type ToolContext = SessionContext & {
   sleep?(ms: number): Promise<void>;
   /** Suspends the tool durably until a callback arrives for `token`. */
   hook?<T = unknown>(token: string): Promise<T>;
+  /** Suspends the tool durably to ask the user a question on the active channel. */
+  ask?(request: ToolQuestion, options?: ToolAskOptions): PromiseLike<ToolAnswer>;
   /** Restarts a long-running durable tool with fresh journal state and `nextInput`. */
   continueAsNew?(nextInput: unknown): never;
 };

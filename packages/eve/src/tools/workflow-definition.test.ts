@@ -150,8 +150,6 @@ describe("defineWorkflowTool", () => {
         void ctx.agent;
         // @ts-expect-error agents is available only on WorkflowToolContext.
         void ctx.agents;
-        // @ts-expect-error ask is available only on WorkflowToolContext.
-        void ctx.ask;
         return 1;
       },
     });
