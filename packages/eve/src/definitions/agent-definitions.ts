@@ -11,6 +11,8 @@ import { builtins } from "./builtins.js";
 import { catalog } from "./catalog.js";
 import { connections as eveConnections } from "./connections.js";
 import type { Definition } from "./definition.js";
+import { harnessDefinitions } from "./harness/definition.js";
+import { EMPTY_STACK, type HarnessStack } from "./harness/stack.js";
 import { instructions as eveInstructions, workspace } from "./instructions.js";
 import { parentModel } from "./model.js";
 import { skills as eveSkills } from "./skills.js";
@@ -22,6 +24,7 @@ export interface AgentContents {
   readonly connections: readonly Definition[];
   readonly tools: readonly Definition[];
   readonly skills: readonly Definition[];
+  readonly harness?: HarnessStack;
   readonly files: {
     readonly hooks: readonly Definition[];
     readonly dynamicSubagents: readonly Definition[];
@@ -32,6 +35,11 @@ export interface AgentContents {
 
 export function agentDefinitionsOf(contents: AgentContents): readonly Definition[] {
   const { files } = contents;
+  const harness = contents.harness ?? EMPTY_STACK;
+  const layers = harnessDefinitions(harness);
+  if (harness.naked) {
+    return [...contents.model, approvals, ...layers, parentModel];
+  }
   return [
     ...files.hooks,
     ...contents.model,
@@ -49,6 +57,7 @@ export function agentDefinitionsOf(contents: AgentContents): readonly Definition
     eveSkills,
     approvals,
     builtins,
+    ...layers,
     catalog,
     parentModel,
   ];

@@ -13,6 +13,7 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { HarnessLayer } from "./harness/stack.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 
 export type Lazy<T> = T | (() => T | Promise<T>);
@@ -31,6 +32,7 @@ export interface Definition {
   readonly label: string;
   readonly contribute: (ctx: DefinitionContext) => Contribution;
   readonly install?: (ctx: ContextContainer) => Promise<void>;
+  readonly layer?: HarnessLayer;
 }
 
 export interface ContributionValues {

@@ -25,7 +25,9 @@ export interface StepSource {
   readonly ctx: ContextReader;
   readonly finalReplyOnly: boolean;
   readonly endsTurn?: boolean;
-  readonly session: Pick<HarnessSession, "rootSessionId">;
+  readonly session: Pick<HarnessSession, "rootSessionId"> & {
+    readonly history?: readonly HarnessModelMessage[];
+  };
   readonly view?: () => SessionView;
 }
 
@@ -41,7 +43,14 @@ function stepInfo(step: StepSource): StepInfo {
 
 export async function stepDraft(step: StepSource, call?: CallInput): Promise<Draft> {
   const definitions = await sessionDefinitions(step.ctx);
-  return draftOf(contributionsOf(definitions, step.ctx, { call, step: stepInfo(step) }));
+  const history = call?.record ?? step.session.history;
+  return draftOf(
+    contributionsOf(definitions, step.ctx, {
+      call,
+      ...(history !== undefined && { history }),
+      step: stepInfo(step),
+    }),
+  );
 }
 
 export interface ValueRun {
