@@ -34,7 +34,7 @@ export async function captureFiles(
   if (!paths.length || paths.length > c.policy.maxFiles || new Set(paths).size !== paths.length)
     throw new Error("Candidate file count is empty, duplicated or exceeds policy");
   paths.forEach((path) => checkPath(c, path));
-  const tree = await git.tree(expectedHead);
+  const tree = await git.tree(expectedHead, paths);
   const sandbox = await ctx.getSandbox();
   const additions: { path: string; contents: string }[] = [],
     deletions: { path: string }[] = [];

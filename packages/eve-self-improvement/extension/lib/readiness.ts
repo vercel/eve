@@ -54,8 +54,11 @@ export async function checkReadiness(
     const git = new GitHub(c),
       repo = await git.api(`/repos/${git.repo}`);
     await git.manifest(await git.main());
-    if (repo.permissions?.push !== true) throw new Error("Write permission not observed");
-    return "Repository read and reported push authority verified; an actual signed PR remains a separate execution check";
+    if (repo.permissions != null) {
+      if (repo.permissions.push !== true) throw new Error("Write permission not observed");
+      return "Repository read and reported push authority verified; an actual signed PR remains a separate execution check";
+    }
+    return "Repository read and manifest verified; GitHub omitted permissions (expected for GitHub App installation tokens), and push authority remains verified by an actual signed PR";
   });
   if (options.sandbox)
     await probe("Vercel-hosted checkout", async () => {
