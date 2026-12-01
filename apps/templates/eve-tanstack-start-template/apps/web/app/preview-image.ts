@@ -1,5 +1,4 @@
 import type { IncomingMessage } from "node:http";
-import { Readable } from "node:stream";
 
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -70,50 +69,29 @@ function findImageMeta(html: string): string | undefined {
 }
 
 /**
- * Reads chunks from a stream until the page's head has arrived or the byte
- * limit is reached.
- *
- * @param reader - The response body reader.
- * @param decoder - Decodes the bytes as text.
- * @param html - The text read so far.
- * @param bytes - The bytes read so far.
- * @returns The text read.
- */
-async function readChunks(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  decoder: TextDecoder,
-  html: string,
-  bytes: number
-): Promise<string> {
-  if (bytes >= MAX_BYTES || html.includes("</head>")) {
-    return html;
-  }
-  const { done, value } = await reader.read();
-  if (done) {
-    return html;
-  }
-  return await readChunks(
-    reader,
-    decoder,
-    html +
-      decoder.decode(value.subarray(0, MAX_BYTES - bytes), { stream: true }),
-    bytes + value.byteLength
-  );
-}
-
-/**
- * Reads the start of a response body, up to {@link MAX_BYTES}.
+ * Reads the start of a response body, until the page's head has arrived or
+ * {@link MAX_BYTES} have been read.
  *
  * @param response - The page response.
  * @returns The decoded text.
  */
 async function readHead(response: IncomingMessage): Promise<string> {
-  const reader = Readable.toWeb(response).getReader();
+  const decoder = new TextDecoder();
+  let html = "";
+  let bytes = 0;
   try {
-    return await readChunks(reader, new TextDecoder(), "", 0);
+    // SAFETY: IncomingMessage is an async iterable of Buffer chunks, which are Uint8Arrays.
+    for await (const chunk of response as AsyncIterable<Uint8Array>) {
+      html += decoder.decode(chunk, { stream: true });
+      bytes += chunk.byteLength;
+      if (bytes >= MAX_BYTES || html.includes("</head>")) {
+        break;
+      }
+    }
   } finally {
-    await reader.cancel();
+    response.destroy();
   }
+  return html;
 }
 
 /**

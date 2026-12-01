@@ -2,13 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   addInvestigationEvidence,
-  appendInvestigationEvidenceToAnswer,
   type InvestigationEvidence,
   type InvestigationEvidenceState,
   isHttpUrl,
   removeInvestigationEvidenceFromState,
   renderCompactInvestigationEvidence,
-  renderInvestigationEvidence,
 } from "./evidence.ts";
 
 const initialState: InvestigationEvidenceState = {
@@ -163,27 +161,6 @@ test("addInvestigationEvidence resets items when the turn changes", () => {
   );
 });
 
-test("renderInvestigationEvidence renders every item with an escaped Markdown link", () => {
-  const rendered = renderInvestigationEvidence([
-    evidence({ sourceLabel: "API [errors]" }),
-    evidence({
-      finding: "The implicated change touched authentication middleware.",
-      sourceLabel: "PR #456",
-      sourceType: "github",
-      sourceUrl: "https://github.com/example/shop-api/pull/456",
-    }),
-  ]);
-
-  assert.equal(
-    rendered,
-    [
-      "## Evidence",
-      "- [API \\[errors\\]](https://app.datadoghq.com/metric/explorer?query=api.errors) — 5xx errors rose from 1% to 12%.",
-      "- [PR #456](https://github.com/example/shop-api/pull/456) — The implicated change touched authentication middleware.",
-    ].join("\n")
-  );
-});
-
 test("renderCompactInvestigationEvidence renders each shortlink with its finding", () => {
   const rendered = renderCompactInvestigationEvidence([
     evidence({ sourceLabel: "API [errors]" }),
@@ -206,26 +183,5 @@ test("renderCompactInvestigationEvidence makes missing sources visibly unverifie
   assert.equal(
     renderCompactInvestigationEvidence([]),
     "Evidence\nNo source links were recorded; treat this conclusion as unverified."
-  );
-});
-
-test("appendInvestigationEvidenceToAnswer leaves unrelated unsourced answers unchanged", () => {
-  assert.equal(
-    appendInvestigationEvidenceToAnswer("Hello there.", []),
-    "Hello there."
-  );
-});
-
-test("appendInvestigationEvidenceToAnswer appends recorded evidence", () => {
-  assert.equal(
-    appendInvestigationEvidenceToAnswer("Likely root cause: overload.", [
-      evidence(),
-    ]),
-    [
-      "Likely root cause: overload.",
-      "",
-      "## Evidence",
-      "- [API error-rate graph](https://app.datadoghq.com/metric/explorer?query=api.errors) — 5xx errors rose from 1% to 12%.",
-    ].join("\n")
   );
 });

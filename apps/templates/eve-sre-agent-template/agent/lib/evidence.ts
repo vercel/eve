@@ -1,10 +1,5 @@
 import { defineState } from "eve/context";
 
-function markdownLink(label: string, url: string): string {
-  const escapedLabel = label.replace(/([\\[\]])/gu, "\\$1");
-  return `[${escapedLabel}](${url})`;
-}
-
 function slackMrkdwnLink(label: string, url: string): string {
   const escapedLabel = label.replace(/[<>|]/gu, "");
   return `<${url}|${escapedLabel}>`;
@@ -173,27 +168,6 @@ export function getInvestigationEvidence(
   return state.turnId === turnId ? state.items : [];
 }
 
-function evidenceLines(
-  items: readonly InvestigationEvidence[],
-  bullet: string,
-  link: (label: string, url: string) => string
-): string[] {
-  return items.map(
-    (item) =>
-      `${bullet} ${link(item.sourceLabel, item.sourceUrl)} — ${item.finding}`
-  );
-}
-
-export function renderInvestigationEvidence(
-  items: readonly InvestigationEvidence[]
-): string | null {
-  if (items.length === 0) {
-    return null;
-  }
-
-  return ["## Evidence", ...evidenceLines(items, "-", markdownLink)].join("\n");
-}
-
 export function renderCompactInvestigationEvidence(
   items: readonly InvestigationEvidence[]
 ): string {
@@ -201,17 +175,11 @@ export function renderCompactInvestigationEvidence(
     return "Evidence\nNo source links were recorded; treat this conclusion as unverified.";
   }
 
-  return ["Evidence", ...evidenceLines(items, "•", slackMrkdwnLink)].join("\n");
-}
-
-export function appendInvestigationEvidenceToAnswer(
-  answer: string,
-  items: readonly InvestigationEvidence[]
-): string {
-  const evidence = renderInvestigationEvidence(items);
-  if (evidence) {
-    return `${answer.trim()}\n\n${evidence}`;
-  }
-
-  return answer;
+  return [
+    "Evidence",
+    ...items.map(
+      (item) =>
+        `• ${slackMrkdwnLink(item.sourceLabel, item.sourceUrl)} — ${item.finding}`
+    ),
+  ].join("\n");
 }

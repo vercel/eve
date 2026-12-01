@@ -82,11 +82,8 @@ export function contactNumberFromPayload(payload: SendblueMessagePayload) {
   return payload.is_outbound ? payload.to_number : payload.from_number;
 }
 
-export function profileSettingsUrl() {
-  const origin = process.env.BETTER_AUTH_URL?.trim().replace(/\/$/, "");
-  if (origin) {
-    return `${origin}/settings/profile`;
-  }
+import { appSettingsUrl } from "./internal-api.js";
 
-  return "Settings → Profile in the web app";
+export function profileSettingsUrl() {
+  return appSettingsUrl("/settings/profile", "Settings → Profile in the web app");
 }

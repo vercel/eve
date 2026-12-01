@@ -3,7 +3,6 @@ import type { KnipConfig } from "knip";
 export default {
   entry: [
     "agent/channels/**/*.ts",
-    "agent/extensions/**/*.ts",
     "agent/hooks/**/*.ts",
     "agent/instructions/**/*.ts",
     "agent/instrumentation/**/*.ts",
@@ -24,10 +23,6 @@ export default {
     // Imported through the owning Tailwind stylesheet rather than TypeScript.
     "shadcn",
     "tailwindcss",
-    // Loaded as jsPlugins from .oxlintrc.jsonc rather than TypeScript.
-    "eslint-plugin-react-hooks",
-    "eslint-plugin-turbo",
-    "oxlint-tailwindcss",
     // Invoked as a CLI.
     "vercel",
   ],

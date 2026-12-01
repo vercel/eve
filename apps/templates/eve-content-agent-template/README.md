@@ -93,7 +93,7 @@ agent/
     detect_surface.ts       # decision model picks the surface, or says to ask the writer
     bash.ts, write_file.ts, edit_file.ts  # disable built-in tools the agent doesn't need
   lib/
-    reserved-paths.ts       # Blob prefixes the asset tools refuse (writer memory)
+    blob.ts                 # Blob guards: reserved prefixes and bounded reads
     mock-model.ts           # mock models for the offline evals (EVE_MOCK_MODEL=1)
     surfaces.generated.ts   # generated SURFACES enum (skill folders are the source of truth)
     banned-words.generated.ts # generated banned-words lists for check_style

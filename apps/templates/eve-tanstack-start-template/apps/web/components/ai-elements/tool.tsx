@@ -60,7 +60,7 @@ const statusLabels: Record<ToolPart["state"], string> = {
 /**
  *
  */
-export const getStatusIndicator = (status: ToolPart["state"]) =>
+const getStatusIndicator = (status: ToolPart["state"]) =>
   status === "output-available" ? null : (
     <span
       className={cn("text-sm", status === "output-error" && "text-destructive")}

@@ -243,19 +243,6 @@ export default defineTool({
             pageUrl: z.url().parse(input.pageUrl),
             expectedOrigin: origin,
             fields: input.fields.map((binding) => {
-              if (binding.field === "postal_code") {
-                const value = card.billing_address.postal_code;
-                if (!value)
-                  throw new Error(
-                    "Link has not supplied this card's billing ZIP."
-                  );
-                return {
-                  selector: binding.selector,
-                  frameUrl: binding.frameUrl,
-                  value,
-                  token: "postal-code",
-                };
-              }
               const values = {
                 name: card.billing_address.name,
                 number: card.number,
@@ -263,13 +250,24 @@ export default defineTool({
                 exp_year: String(card.exp_year),
                 expiration: `${String(card.exp_month).padStart(2, "0")}/${binding.format === "MM/YY" ? String(card.exp_year).slice(-2) : String(card.exp_year)}`,
                 cvc: card.cvc,
+                postal_code: card.billing_address.postal_code,
               };
+              const value = values[binding.field];
+              if (!value) {
+                throw new Error(
+                  "Link has not supplied this card's billing ZIP."
+                );
+              }
               return {
                 selector: binding.selector,
                 frameUrl: binding.frameUrl,
-                value: values[binding.field],
+                value,
                 token:
-                  binding.field === "exp_month" ? "cc-exp-month" : undefined,
+                  binding.field === "exp_month"
+                    ? "cc-exp-month"
+                    : binding.field === "postal_code"
+                      ? "postal-code"
+                      : undefined,
               };
             }),
             signal: context.abortSignal,

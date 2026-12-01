@@ -18,19 +18,6 @@ export const addReactionToMessageOutputSchema = reactToMessageOutputSchema.exten
   operation: z.literal("add").default("add"),
 });
 
-const reactionText = {
-  exclamation: "‼️",
-  heart: "❤️",
-  laugh: "😂",
-  question: "❓",
-  thumbs_down: "👎",
-  thumbs_up: "👍",
-} as const satisfies Record<z.infer<typeof reactionTypeSchema>, string>;
-
-export function reactionTextFor(type: z.infer<typeof reactionTypeSchema>) {
-  return reactionText[type];
-}
-
 export const reactToMessageToolResultSchema = z.object({
   kind: z.literal("tool-result"),
   output: reactToMessageOutputSchema,

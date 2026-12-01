@@ -20,7 +20,7 @@ export default async function TasksPage() {
       <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="max-w-2xl">
           <h1 className="type-page-title">Browser traces</h1>
-          <p className="type-supporting-body mt-2 text-muted-foreground">
+          <p className="mt-2 type-supporting-body text-muted-foreground">
             Every browser assignment the agent has run: the task, its verified
             outcome, how long it took, and the domains it touched.
           </p>

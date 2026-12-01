@@ -11,12 +11,11 @@ const SOURCE_SCHEMA = z.object({
 });
 
 /**
- * Structured result the `researcher` subagent must return: cited findings plus the gaps it
- * couldn't verify.
+ * Structured result the `researcher` subagent must return, used as both the subagent turn's
+ * `outputSchema` and this tool's, so eve makes the child deliver exactly this shape and the
+ * root receives it typed.
  *
  * @remarks
- * Passed to the subagent turn as its `outputSchema`, so eve makes the child deliver exactly this
- * shape, and declared as this tool's `outputSchema`, so the root receives it typed and validated.
  * The contract mirrors the researcher's `instructions.md`.
  */
 const RESEARCH_SCHEMA = z.object({
@@ -83,8 +82,7 @@ const MAX_MESSAGE_LENGTH = 15_000;
  * claim in a fetched source. The researcher's model is chosen per call by a decision model that
  * reads this message, so an optional `depth` is prefixed to it as an explicit routing signal:
  * `deep` steers toward the stronger research model, `quick` and `standard` toward the routine
- * one. Without `depth` the router judges from the question alone. The call blocks the root's
- * turn until the findings arrive. A failed child turn fails the call with the child's error.
+ * one. A failed child turn fails the call with the child's error.
  *
  * @see The researcher's methodology and output contract in
  * `agent/subagents/researcher/instructions.md`.

@@ -4,11 +4,23 @@ import { getOnePassword, type OnePasswordOAuth } from "./oauth";
 import { personalConnectionsEnabled } from "./config";
 
 export const COOKIE = "__Secure-bell-op-browser";
-const headers = {
+export const noStoreHeaders = {
   "Cache-Control": "no-store",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
+
+/** A one-page response whose only script runs inline under a fresh nonce. */
+export function htmlPage(render: (nonce: string) => string): Response {
+  const nonce = randomBytes(18).toString("base64");
+  return new Response(render(nonce), {
+    headers: {
+      ...noStoreHeaders,
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+    },
+  });
+}
 const callbackInput = z
   .object({
     state: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
@@ -29,7 +41,7 @@ const browserNonce = (request: Request) =>
 function invalid() {
   return new Response(
     "1Password could not connect. Return to Bell to reconnect or disconnect and try again.",
-    { status: 400, headers },
+    { status: 400, headers: noStoreHeaders },
   );
 }
 export async function onePasswordGet(
@@ -38,11 +50,11 @@ export async function onePasswordGet(
   service: () => OnePasswordOAuth = getOnePassword,
 ): Promise<Response> {
   if (action === "callback") return callbackPage();
-  if (action !== "start") return new Response(null, { status: 404, headers });
+  if (action !== "start") return new Response(null, { status: 404, headers: noStoreHeaders });
   if (!personalConnectionsEnabled())
     return new Response("Personal 1Password connections are not available yet.", {
       status: 503,
-      headers,
+      headers: noStoreHeaders,
     });
   try {
     const params = new URL(request.url).searchParams;
@@ -51,7 +63,7 @@ export async function onePasswordGet(
     return new Response(null, {
       status: 303,
       headers: {
-        ...headers,
+        ...noStoreHeaders,
         Location: await service().open(params.get("state")!, nonce),
         "Set-Cookie": cookie(nonce),
       },
@@ -65,7 +77,7 @@ export async function onePasswordPost(
   action: string,
   service: () => OnePasswordOAuth = getOnePassword,
 ): Promise<Response> {
-  if (action !== "complete") return new Response(null, { status: 404, headers });
+  if (action !== "complete") return new Response(null, { status: 404, headers: noStoreHeaders });
   try {
     const provider = service();
     if (
@@ -77,15 +89,16 @@ export async function onePasswordPost(
     if (raw.length > 10_000) return invalid();
     const input = callbackInput.parse(JSON.parse(raw));
     const location = await provider.capture(input, browserNonce(request));
-    return Response.json({ location }, { headers });
+    return Response.json({ location }, { headers: noStoreHeaders });
   } catch {
     return invalid();
   }
 }
 export function callbackPage(): Response {
-  const nonce = randomBytes(18).toString("base64");
-  return new Response(
-    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect 1Password to Bell</title><body><p id="status">Connecting your 1Password account…</p><script nonce="${nonce}">
+  return htmlPage(
+    (
+      nonce,
+    ) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect 1Password to Bell</title><body><p id="status">Connecting your 1Password account…</p><script nonce="${nonce}">
 (async () => {
   const query = new URLSearchParams(location.search), fragment = new URLSearchParams(location.hash.slice(1));
   const status = document.getElementById("status");
@@ -105,12 +118,5 @@ export function callbackPage(): Response {
   } catch { history.replaceState(null, "", "/api/onepassword/callback"); status.textContent = "Connection could not finish. Return to Bell to reconnect. If Bell reports a missing integration key, disconnect first."; }
 })();
 </script></body></html>`,
-    {
-      headers: {
-        ...headers,
-        "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
-      },
-    },
   );
 }

@@ -7,7 +7,7 @@ import { flushSync } from "react-dom";
 import { DEVICES, type DeviceName } from "../../../agent/lib/devices";
 import { addressBarUrl } from "../../../agent/lib/live-config";
 import type { Screen } from "../../../agent/lib/screen";
-import type { ToolActivity } from "./activity";
+import { displayUrl, type ToolActivity } from "./activity";
 import { ApprovalBanner } from "./approval";
 import {
   AgentIndicator,
@@ -461,20 +461,7 @@ export function LiveView({
                 After this step
               </div>
             ) : mode !== "idle" && (streaming || shown || starting) ? (
-              <div className={`mode mode-${mode}`}>
-                {mode === "agent" ? (
-                  <AgentIndicator active size={14} />
-                ) : mode === "waiting" ? (
-                  <Shield size={13} />
-                ) : (
-                  <Pointer size={13} />
-                )}
-                {mode === "user"
-                  ? "You're driving"
-                  : mode === "waiting"
-                    ? "Waiting for you"
-                    : "Agent working"}
-              </div>
+              <ModeBadge mode={mode} />
             ) : null}
 
             {/* Between steps the agent is deciding what to do next, so the card stays up. */}
@@ -496,6 +483,22 @@ export function LiveView({
         />
       ) : null}
     </>
+  );
+}
+
+const MODES = {
+  user: { icon: <Pointer size={13} />, label: "You're driving" },
+  waiting: { icon: <Shield size={13} />, label: "Waiting for you" },
+  agent: { icon: <AgentIndicator active size={14} />, label: "Agent working" },
+} as const;
+
+/** The badge over the screen while the agent, or the person, controls it. */
+function ModeBadge({ mode }: { readonly mode: keyof typeof MODES }) {
+  return (
+    <div className={`mode mode-${mode}`}>
+      {MODES[mode].icon}
+      {MODES[mode].label}
+    </div>
   );
 }
 
@@ -563,10 +566,6 @@ function AddressBar({ url, onOpen }: { url: string | null; onOpen: (url: string)
       />
     </form>
   );
-}
-
-function displayUrl(url: string): string {
-  return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 }
 
 /** The screenshot's own pixel size, which sets the view's shape. */

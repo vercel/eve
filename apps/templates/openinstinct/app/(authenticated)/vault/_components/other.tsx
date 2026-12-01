@@ -1,7 +1,7 @@
 "use client";
 
 import type { VaultItem } from "@shared/vault/schema";
-import { VaultItemList } from "./section";
+import { VaultItemList } from "./items";
 
 export function VaultOtherItems({
   items,

@@ -128,13 +128,17 @@ function unexpectedRouteContext() {
     params: {},
     readSkill: unexpectedRouteRequest,
     requestIp: null,
-    // Spread so the fixture typechecks against the pinned release, which has no `experimental`, and the packed eve, which requires it.
-    ...{ experimental: { subscriptions: { emit: async () => false } } },
+    ...experimentalSubscriptions,
     resolveSession: unexpectedRouteRequest,
     to: unexpectedRouteRequest,
     waitUntil: unexpectedRouteRequest,
   } satisfies RouteHandlerArgs;
 }
+
+// The pinned eve release has no `experimental`; the packed release requires it.
+const experimentalSubscriptions = {
+  experimental: { subscriptions: { emit: async () => false } },
+};
 
 function unexpectedRouteRequest(): never {
   throw new Error("The request should stop at authentication.");

@@ -140,9 +140,16 @@ export function VoiceCall() {
 
   function handleEvent(event: RealtimeServerEvent) {
     switch (event.type) {
-      case "transcript-fragment":
-        appendTranscript(event.speaker, event.delta);
+      case "transcript-fragment": {
+        const current = turnsRef.current;
+        const last = current.at(-1);
+        turnsRef.current =
+          last?.speaker === event.speaker
+            ? [...current.slice(0, -1), { speaker: event.speaker, text: last.text + event.delta }]
+            : [...current, { speaker: event.speaker, text: event.delta.trimStart() }];
+        setTurns(turnsRef.current);
         return;
+      }
       case "delegation-created":
         setTimeout(() => {
           const request = takeUserRequest();
@@ -156,16 +163,6 @@ export function VoiceCall() {
         void endCall();
         return;
     }
-  }
-
-  function appendTranscript(speaker: Turn["speaker"], delta: string) {
-    const current = turnsRef.current;
-    const last = current.at(-1);
-    turnsRef.current =
-      last?.speaker === speaker
-        ? [...current.slice(0, -1), { speaker, text: last.text + delta }]
-        : [...current, { speaker, text: delta.trimStart() }];
-    setTurns(turnsRef.current);
   }
 
   /** Everything the user said since the previous delegation. */
@@ -196,6 +193,7 @@ export function VoiceCall() {
         parts: message.parts.filter((part) => part.type === "tool" || part.type === "interaction"),
       });
   }
+
   const activityAt = (index: number) =>
     activity
       .flatMap((messages, request) => (anchors[request] === index ? messages : []))

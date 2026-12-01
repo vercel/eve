@@ -88,6 +88,7 @@ export default defineTool({
       {
         bytes: captured.bytes,
         filename: safeBrowserImageFilename(input.label, mediaType),
+        mediaType,
         sourceKind: captured.sourceKind,
       },
       context.abortSignal
@@ -103,14 +104,15 @@ async function captureBrowserImage(
   input: CaptureInput,
   signal?: AbortSignal
 ): Promise<{ bytes: Uint8Array; sourceKind: CaptureInput["source"] }> {
+  const sessionId = input.session_id;
   switch (input.source) {
     case "viewport": {
       const response = await withVaultScreenshotMask(
-        input.session_id,
+        sessionId,
         signal,
         async () =>
           kernel.browsers.computer.captureScreenshot(
-            input.session_id,
+            sessionId,
             input.region ? { region: input.region } : undefined,
             { signal }
           )
@@ -122,18 +124,14 @@ async function captureBrowserImage(
     }
     case "full_page":
       return {
-        bytes: await capturePlaywrightScreenshot(
-          input.session_id,
-          { kind: "full_page" },
-          signal
-        ),
+        bytes: await capturePlaywrightScreenshot(sessionId, undefined, signal),
         sourceKind: input.source,
       };
     case "element":
       return {
         bytes: await capturePlaywrightScreenshot(
-          input.session_id,
-          { kind: "element", selector: input.selector },
+          sessionId,
+          input.selector,
           signal
         ),
         sourceKind: input.source,
@@ -141,19 +139,15 @@ async function captureBrowserImage(
     case "image_resource":
       try {
         return {
-          bytes: await captureImageResource(
-            input.session_id,
-            input.selector,
-            signal
-          ),
+          bytes: await captureImageResource(sessionId, input.selector, signal),
           sourceKind: input.source,
         };
       } catch (error) {
         if (signal?.aborted) throw error;
         return {
           bytes: await capturePlaywrightScreenshot(
-            input.session_id,
-            { kind: "element", selector: input.selector },
+            sessionId,
+            input.selector,
             signal
           ),
           sourceKind: "element",
@@ -220,21 +214,18 @@ return await image.evaluate((element) => {
 
 async function capturePlaywrightScreenshot(
   sessionId: string,
-  target:
-    | { readonly kind: "full_page" }
-    | { readonly kind: "element"; readonly selector: string },
+  elementSelector: string | undefined,
   signal?: AbortSignal
 ) {
-  const operationKey = randomUUID();
-  const remotePath = `/tmp/openinstinct-browser-image-${operationKey}.png`;
+  const remotePath = `/tmp/openinstinct-browser-image-${randomUUID()}.png`;
 
   return withVaultScreenshotMask(sessionId, signal, async () => {
     try {
       const screenshotCode =
-        target.kind === "full_page"
+        elementSelector === undefined
           ? `await page.screenshot({ animations: "disabled", caret: "hide", fullPage: true, path: ${JSON.stringify(remotePath)}, type: "png" });`
           : `
-const target = page.locator(${JSON.stringify(target.selector)}).first();
+const target = page.locator(${JSON.stringify(elementSelector)}).first();
 await target.waitFor({ state: "visible", timeout: 5_000 });
 await target.screenshot({ animations: "disabled", caret: "hide", path: ${JSON.stringify(remotePath)}, type: "png" });`;
       const result = await kernel.browsers.playwright.execute(
@@ -289,13 +280,13 @@ async function persistCapturedImage(
   input: {
     readonly bytes: Uint8Array;
     readonly filename: string;
+    readonly mediaType: NonNullable<
+      ReturnType<typeof sniffBrowserImageMediaType>
+    >;
     readonly sourceKind: string;
   },
   signal?: AbortSignal
 ) {
-  const mediaType = sniffBrowserImageMediaType(input.bytes);
-  if (!mediaType)
-    throw new Error("The captured resource is not a supported browser image.");
   const contentHash = createHash("sha256").update(input.bytes).digest("hex");
   const storagePathname = `${reservation.storagePathname}/${contentHash}`;
   if (!env.BLOB_STORE_ID && !env.BLOB_READ_WRITE_TOKEN) {
@@ -308,7 +299,7 @@ async function persistCapturedImage(
     addRandomSuffix: false,
     allowOverwrite: true,
     cacheControlMaxAge: 30 * 24 * 60 * 60,
-    contentType: mediaType,
+    contentType: input.mediaType,
     maximumSizeInBytes: maximumBrowserImageBytes,
   });
   try {
@@ -316,7 +307,7 @@ async function persistCapturedImage(
       byteSize: input.bytes.byteLength,
       contentHash,
       filename: input.filename,
-      mediaType,
+      mediaType: input.mediaType,
       sourceKind: input.sourceKind,
       storagePathname,
     });
@@ -358,11 +349,5 @@ async function readBoundedResponse(response: Response) {
   } finally {
     reader.releaseLock();
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
+  return new Uint8Array(Buffer.concat(chunks, total));
 }

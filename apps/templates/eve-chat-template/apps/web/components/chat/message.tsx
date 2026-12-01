@@ -1,7 +1,7 @@
 "use client";
 
 import type { EveToolPart, EveMessage, EveMessagePart } from "eve/react";
-import { ChevronDownIcon, ChevronRightIcon, CheckIcon, Loader2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, Loader2Icon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Markdown } from "@/components/chat/markdown";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,22 @@ import { cn } from "@/lib/utils";
 const STREAM_TEXT_TICK_MS = 60;
 const STREAM_TEXT_CACHE_LIMIT = 40;
 const streamingTextCache = new Map<string, string>();
+
+// Characters revealed per tick, by how far the visible text trails the target.
+const STREAM_STEPS = [
+  [160, 6],
+  [80, 5],
+  [32, 3],
+  [12, 2],
+] as const;
+const CATCH_UP_STEPS = [
+  [160, 18],
+  [80, 12],
+  [32, 7],
+  [12, 4],
+] as const;
+
+const FINISHED_TOOL_STATES = ["completed", "failed", "rejected", "cancelled"];
 
 export type AgentAnswer = {
   readonly optionId?: string;
@@ -46,53 +62,38 @@ export function AgentMessage({
             : "w-full max-w-none text-sm leading-relaxed text-foreground",
         )}
       >
-        <AgentMessageParts
-          canRespond={canRespond}
-          isUser={isUser}
-          messageId={message.id}
-          onAnswers={onAnswers}
-          parts={message.parts}
-        />
+        {renderMessageParts(message, canRespond, onAnswers)}
       </div>
     </article>
   );
 }
 
-function AgentMessageParts({
-  canRespond,
-  isUser,
-  messageId,
-  onAnswers,
-  parts,
-}: {
-  readonly canRespond: boolean;
-  readonly isUser: boolean;
-  readonly messageId: string;
-  readonly onAnswers: (responses: readonly AgentAnswer[]) => void | Promise<void>;
-  readonly parts: readonly EveMessagePart[];
-}) {
+/** Renders message parts in order, grouping consecutive tool calls into one row. */
+function renderMessageParts(
+  message: EveMessage,
+  canRespond: boolean,
+  onAnswers: (responses: readonly AgentAnswer[]) => void | Promise<void>,
+) {
+  const isUser = message.role === "user";
   const elements: ReactNode[] = [];
   let pendingTools: EveToolPart[] = [];
 
   const flushTools = () => {
-    if (pendingTools.length === 0) {
-      return;
-    }
+    if (pendingTools.length === 0) return;
 
-    const partsForGroup = pendingTools;
-
+    const parts = pendingTools;
     elements.push(
       <ToolGroup
         canRespond={canRespond}
-        key={`tools:${partsForGroup.map((part) => part.callId).join(":")}`}
+        key={`tools:${parts.map((part) => part.callId).join(":")}`}
         onAnswers={onAnswers}
-        parts={partsForGroup}
+        parts={parts}
       />,
     );
     pendingTools = [];
   };
 
-  parts.forEach((part, index) => {
+  message.parts.forEach((part, index) => {
     if (part.type === "tool") {
       pendingTools.push(part);
       return;
@@ -102,7 +103,7 @@ function AgentMessageParts({
     const key = partKey(part, index);
 
     elements.push(
-      <AgentMessagePart isUser={isUser} key={key} part={part} streamKey={`${messageId}:${key}`} />,
+      <MessagePart isUser={isUser} key={key} part={part} streamKey={`${message.id}:${key}`} />,
     );
   });
 
@@ -111,7 +112,7 @@ function AgentMessageParts({
   return elements;
 }
 
-function AgentMessagePart({
+function MessagePart({
   isUser,
   part,
   streamKey,
@@ -123,7 +124,7 @@ function AgentMessagePart({
   switch (part.type) {
     case "text":
       return isUser ? (
-        <UserTextPart text={part.text} />
+        <div className="whitespace-pre-wrap break-words">{part.text}</div>
       ) : (
         <AssistantTextPart
           showCaret={part.state === "streaming"}
@@ -138,10 +139,6 @@ function AgentMessagePart({
   }
 }
 
-function UserTextPart({ text }: { readonly text: string }) {
-  return <div className="whitespace-pre-wrap break-words">{text}</div>;
-}
-
 function AssistantTextPart({
   showCaret,
   streamKey,
@@ -153,12 +150,11 @@ function AssistantTextPart({
 }) {
   const smoothedText = useStreamingText(text, showCaret, streamKey);
   const isRevealActive = smoothedText.length > 0 && (showCaret || smoothedText !== text);
-  const showVisibleCaret = showCaret && smoothedText.length > 0;
 
   return (
     <Markdown
       animated={isRevealActive ? { duration: 0, stagger: 0 } : undefined}
-      caret={showVisibleCaret ? "block" : undefined}
+      caret={showCaret && smoothedText.length > 0 ? "block" : undefined}
       isAnimating={isRevealActive}
     >
       {smoothedText}
@@ -166,10 +162,16 @@ function AssistantTextPart({
   );
 }
 
+/**
+ * Reveals streamed text a few characters at a time so chunks do not pop in,
+ * caching the visible prefix per part across remounts.
+ */
 function useStreamingText(text: string, isStreaming: boolean, streamKey: string) {
-  const [visibleText, setVisibleText] = useState(() =>
-    getInitialStreamingText(text, isStreaming, streamKey),
-  );
+  const [visibleText, setVisibleText] = useState(() => {
+    const cached = streamingTextCache.get(streamKey);
+
+    return cached && text.startsWith(cached) ? cached : isStreaming ? "" : text;
+  });
   const visibleTextRef = useRef(visibleText);
 
   useEffect(() => {
@@ -231,64 +233,29 @@ function useStreamingText(text: string, isStreaming: boolean, streamKey: string)
   return visibleText;
 }
 
-function getInitialStreamingText(text: string, isStreaming: boolean, streamKey: string) {
-  const cachedText = streamingTextCache.get(streamKey);
-
-  if (cachedText && text.startsWith(cachedText)) {
-    return cachedText;
-  }
-
-  return isStreaming ? "" : text;
-}
-
 function rememberStreamingText(streamKey: string, text: string) {
-  if (!text) {
-    return;
-  }
+  if (!text) return;
 
   streamingTextCache.delete(streamKey);
   streamingTextCache.set(streamKey, text);
 
-  if (streamingTextCache.size <= STREAM_TEXT_CACHE_LIMIT) {
-    return;
-  }
+  if (streamingTextCache.size > STREAM_TEXT_CACHE_LIMIT) {
+    const oldestKey = streamingTextCache.keys().next().value;
 
-  const oldestKey = streamingTextCache.keys().next().value;
-
-  if (oldestKey) {
-    streamingTextCache.delete(oldestKey);
+    if (oldestKey) {
+      streamingTextCache.delete(oldestKey);
+    }
   }
 }
 
 function nextStreamingText(current: string, target: string, catchUp = false) {
-  if (current === target) {
-    return current;
-  }
+  if (current === target) return current;
 
-  if (!target.startsWith(current)) {
-    return target;
-  }
+  if (!target.startsWith(current)) return target;
 
   const remaining = target.length - current.length;
-  const step = catchUp
-    ? remaining > 160
-      ? 18
-      : remaining > 80
-        ? 12
-        : remaining > 32
-          ? 7
-          : remaining > 12
-            ? 4
-            : 2
-    : remaining > 160
-      ? 6
-      : remaining > 80
-        ? 5
-        : remaining > 32
-          ? 3
-          : remaining > 12
-            ? 2
-            : 1;
+  const steps = catchUp ? CATCH_UP_STEPS : STREAM_STEPS;
+  const step = steps.find(([threshold]) => remaining > threshold)?.[1] ?? (catchUp ? 2 : 1);
 
   return target.slice(0, current.length + Math.min(remaining, step));
 }
@@ -335,7 +302,6 @@ function ToolGroup({
   const shouldOpen = parts.some(needsAnswer);
   const [open, setOpen] = useState(shouldOpen);
   const status = getToolGroupStatus(parts);
-  const label = summarizeToolGroup(parts);
   const canExpand = parts.length > 1 ? parts.some(hasToolDetails) : hasToolDetails(parts[0]!);
 
   useEffect(() => {
@@ -358,7 +324,7 @@ function ToolGroup({
         disabled={!canExpand}
       >
         <ToolStatusIcon status={status} />
-        <span className="truncate">{label}</span>
+        <span className="truncate">{summarizeToolGroup(parts)}</span>
         <span className="sr-only">{toolStatusLabel(status)}</span>
         {canExpand ? (
           <ChevronRightIcon
@@ -375,7 +341,7 @@ function ToolGroup({
             <ToolDetails canRespond={canRespond} onAnswers={onAnswers} part={parts[0]!} />
           ) : (
             parts.map((part) => (
-              <ToolCallItem
+              <ToolCallRow
                 canRespond={canRespond}
                 key={part.callId}
                 onAnswers={onAnswers}
@@ -389,7 +355,7 @@ function ToolGroup({
   );
 }
 
-function ToolCallItem({
+function ToolCallRow({
   canRespond,
   onAnswers,
   part,
@@ -400,7 +366,6 @@ function ToolCallItem({
 }) {
   const shouldOpen = needsAnswer(part);
   const [open, setOpen] = useState(shouldOpen);
-  const status = getToolStatus(part);
   const canExpand = hasToolDetails(part);
 
   useEffect(() => {
@@ -417,7 +382,7 @@ function ToolCallItem({
       )}
       type="button"
     >
-      <ToolStatusIcon status={status} />
+      <ToolStatusIcon status={getToolStatus(part)} />
       <ToolNameLabel part={part} />
       <span className="truncate text-foreground/80">{part.label}</span>
       {canExpand ? (
@@ -454,15 +419,14 @@ function ToolDetails({
   readonly onAnswers: (responses: readonly AgentAnswer[]) => void | Promise<void>;
   readonly part: EveToolPart;
 }) {
-  const failed =
-    ["completed", "failed", "rejected", "cancelled"].includes(part.state) &&
-    part.state !== "completed";
+  const finished = FINISHED_TOOL_STATES.includes(part.state);
+  const failed = finished && part.state !== "completed";
 
   return (
     <div className="space-y-1.5">
       <InteractionActions canRespond={canRespond} onAnswers={onAnswers} part={part} />
       <ToolPayload label="input" value={part.input} />
-      {["completed", "failed", "rejected", "cancelled"].includes(part.state) ? (
+      {finished ? (
         <ToolPayload
           label={failed ? "error" : "result"}
           tone={failed ? "destructive" : "default"}
@@ -474,27 +438,18 @@ function ToolDetails({
 }
 
 function ToolStatusIcon({ status }: { readonly status: ToolStatus }) {
-  const className = "size-3 shrink-0";
-
-  if (status === "running") {
-    return (
-      <span className="flex size-4 shrink-0 items-center justify-center self-center">
-        <Loader2Icon className={cn(className, "animate-spin")} />
-      </span>
-    );
-  }
-
-  if (status === "error" || status === "denied") {
-    return (
-      <span className="flex size-4 shrink-0 items-center justify-center self-center">
-        <XIcon className={cn(className, "text-destructive")} />
-      </span>
-    );
-  }
+  const Icon = status === "running" ? Loader2Icon : status === "completed" ? CheckIcon : XIcon;
 
   return (
     <span className="flex size-4 shrink-0 items-center justify-center self-center">
-      <CheckIcon className={cn(className, "text-emerald-500")} />
+      <Icon
+        className={cn(
+          "size-3 shrink-0",
+          status === "running" && "animate-spin",
+          status === "denied" || status === "error" ? "text-destructive" : undefined,
+          status === "completed" && "text-emerald-500",
+        )}
+      />
     </span>
   );
 }
@@ -502,7 +457,7 @@ function ToolStatusIcon({ status }: { readonly status: ToolStatus }) {
 function ToolNameLabel({ part }: { readonly part: EveToolPart }) {
   return (
     <span className="shrink-0 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-      {formatToolName(part.name)}
+      {normalizeToolName(part.name)}
     </span>
   );
 }
@@ -567,9 +522,9 @@ function InteractionActions({
 
   const sendTextResponse = () => {
     const text = freeformText.trim();
-    if (!text) {
-      return;
-    }
+
+    if (!text) return;
+
     void onAnswers([{ interactionId: interaction.interactionId, text }]);
     setFreeformText("");
   };
@@ -584,12 +539,7 @@ function InteractionActions({
               disabled={!canRespond}
               key={option.id}
               onClick={() => {
-                void onAnswers([
-                  {
-                    optionId: option.id,
-                    interactionId: interaction.interactionId,
-                  },
-                ]);
+                void onAnswers([{ optionId: option.id, interactionId: interaction.interactionId }]);
               }}
               size="sm"
               type="button"
@@ -629,6 +579,21 @@ function InteractionActions({
 
 type ToolStatus = "completed" | "denied" | "error" | "running";
 
+const TOOL_STATUS_LABELS: Record<ToolStatus, string> = {
+  completed: "Complete",
+  denied: "Denied",
+  error: "Error",
+  running: "Running",
+};
+
+// Tool groups summarize by verb so "searched, read" reads like a sentence.
+const TOOL_CATEGORIES = [
+  { category: "searched", verb: "Searched", noun: "thing" },
+  { category: "read", verb: "Read", noun: "item" },
+  { category: "wrote", verb: "Wrote", noun: "item" },
+  { category: "ran", verb: "Ran", noun: "action" },
+] as const;
+
 function needsAnswer(part: EveToolPart) {
   return part.interaction?.status === "open";
 }
@@ -658,32 +623,15 @@ function getToolStatus(part: EveToolPart): ToolStatus {
 function getToolGroupStatus(parts: readonly EveToolPart[]): ToolStatus {
   const statuses = parts.map(getToolStatus);
 
-  if (statuses.includes("error")) {
-    return "error";
-  }
-
-  if (statuses.includes("denied")) {
-    return "denied";
-  }
-
-  if (statuses.includes("running")) {
-    return "running";
+  for (const status of ["error", "denied", "running"] as const) {
+    if (statuses.includes(status)) return status;
   }
 
   return "completed";
 }
 
 function toolStatusLabel(status: ToolStatus) {
-  switch (status) {
-    case "completed":
-      return "Complete";
-    case "denied":
-      return "Denied";
-    case "error":
-      return "Error";
-    case "running":
-      return "Running";
-  }
+  return TOOL_STATUS_LABELS[status];
 }
 
 function summarizeToolGroup(parts: readonly EveToolPart[]) {
@@ -698,21 +646,11 @@ function summarizeToolGroup(parts: readonly EveToolPart[]) {
     counts.set(category, (counts.get(category) ?? 0) + 1);
   }
 
-  const labels: string[] = [];
-  const order: [string, string, string, string][] = [
-    ["searched", "Searched", "thing", "things"],
-    ["read", "Read", "item", "items"],
-    ["wrote", "Wrote", "item", "items"],
-    ["ran", "Ran", "action", "actions"],
-  ];
+  const labels = TOOL_CATEGORIES.flatMap(({ category, noun, verb }) => {
+    const count = counts.get(category);
 
-  for (const [key, verb, singular, plural] of order) {
-    const count = counts.get(key);
-
-    if (count) {
-      labels.push(`${verb} ${count} ${count === 1 ? singular : plural}`);
-    }
-  }
+    return count ? [`${verb} ${count} ${noun}${count === 1 ? "" : "s"}`] : [];
+  });
 
   return labels.join(", ") || `Used ${parts.length} tools`;
 }
@@ -735,12 +673,8 @@ function toolCategory(name: string) {
   return "ran";
 }
 
-function formatToolName(name: string) {
-  return normalizeToolName(name).replace(/\s+/g, " ").trim();
-}
-
 function normalizeToolName(name: string) {
-  return name.replace(/__/g, " ").replace(/[_-]/g, " ").trim().toLowerCase();
+  return name.replace(/__/g, " ").replace(/[_-]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 function formatPayload(value: unknown): string {
@@ -756,11 +690,7 @@ function formatPayload(value: unknown): string {
 }
 
 function truncateText(text: string, maxLength: number) {
-  if (text.length <= maxLength) {
-    return text;
-  }
-
-  return `${text.slice(0, maxLength)}\n...`;
+  return text.length <= maxLength ? text : `${text.slice(0, maxLength)}\n...`;
 }
 
 function partKey(part: EveMessagePart, index: number): string {

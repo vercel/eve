@@ -4,7 +4,6 @@ import { InputGroup, InputGroupButton, InputGroupTextarea } from "@/components/u
 import { cn } from "@/lib/utils";
 import type { FileUIPart } from "ai";
 import { ArrowUpIcon } from "lucide-react";
-import { nanoid } from "nanoid";
 import type {
   ChangeEventHandler,
   ClipboardEventHandler,
@@ -25,38 +24,20 @@ import {
   useState,
 } from "react";
 
-const convertBlobUrlToDataUrl = async (url: string): Promise<string | null> => {
-  try {
-    const response = await fetch(url);
-    const blob = await response.blob();
-    // oxlint-disable-next-line eslint-plugin-promise(avoid-new)
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      // oxlint-disable-next-line eslint-plugin-unicorn(prefer-add-event-listener)
-      reader.onloadend = () => resolve(reader.result as string);
-      // oxlint-disable-next-line eslint-plugin-unicorn(prefer-add-event-listener)
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return null;
-  }
-};
+type Attachment = FileUIPart & { id: string };
 
 interface AttachmentsContext {
-  files: (FileUIPart & { id: string })[];
+  files: Attachment[];
   add: (files: File[] | FileList) => void;
   remove: (id: string) => void;
   clear: () => void;
 }
 
-const LocalAttachmentsContext = createContext<AttachmentsContext | null>(null);
+const AttachmentsContext = createContext<AttachmentsContext | null>(null);
 
 export const usePromptInputAttachments = () => {
-  const context = useContext(LocalAttachmentsContext);
-  if (!context) {
-    throw new Error("usePromptInputAttachments must be used within a PromptInput");
-  }
+  const context = useContext(AttachmentsContext);
+  if (!context) throw new Error("usePromptInputAttachments must be used within a PromptInput");
   return context;
 };
 
@@ -66,105 +47,71 @@ export interface PromptInputMessage {
 }
 
 type PromptInputProps = Omit<HTMLAttributes<HTMLFormElement>, "onSubmit" | "onError"> & {
-  accept?: string;
-  multiple?: boolean;
-  maxFiles?: number;
-  maxFileSize?: number;
-  onError?: (err: { code: "max_files" | "max_file_size" | "accept"; message: string }) => void;
   onSubmit: (
     message: PromptInputMessage,
     event: FormEvent<HTMLFormElement>,
   ) => void | Promise<void>;
 };
 
-export const PromptInput = ({
-  className,
-  accept,
-  multiple,
-  maxFiles,
-  maxFileSize,
-  onError,
-  onSubmit,
-  children,
-  ...props
-}: PromptInputProps) => {
+const toDataUrl = async (url: string): Promise<string | null> => {
+  try {
+    const blob = await (await fetch(url)).blob();
+    // oxlint-disable-next-line eslint-plugin-promise(avoid-new)
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result as string);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+};
+
+const attachmentId = () =>
+  typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : Math.random().toString(36).slice(2);
+
+/** The composer form: text, pasted or dropped files, and Enter to submit. */
+export const PromptInput = ({ className, onSubmit, children, ...props }: PromptInputProps) => {
   const formRef = useRef<HTMLFormElement | null>(null);
-  const [files, setFiles] = useState<(FileUIPart & { id: string })[]>([]);
-  const filesRef = useRef(files);
+  const [files, setFiles] = useState<Attachment[]>([]);
 
-  useEffect(() => {
-    filesRef.current = files;
-  }, [files]);
-
-  const matchesAccept = useCallback(
-    (file: File) => {
-      if (!accept || accept.trim() === "") return true;
-      const patterns = accept
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      return patterns.some((pattern) =>
-        pattern.endsWith("/*") ? file.type.startsWith(pattern.slice(0, -1)) : file.type === pattern,
-      );
-    },
-    [accept],
-  );
-
-  const add = useCallback(
-    (fileList: File[] | FileList) => {
-      const incoming = [...fileList];
-      const accepted = incoming.filter(matchesAccept);
-      if (incoming.length && accepted.length === 0) {
-        onError?.({ code: "accept", message: "No files match the accepted types." });
-        return;
-      }
-      const sized = accepted.filter((file) => (maxFileSize ? file.size <= maxFileSize : true));
-      if (accepted.length > 0 && sized.length === 0) {
-        onError?.({ code: "max_file_size", message: "All files exceed the maximum size." });
-        return;
-      }
-      setFiles((prev) => {
-        const capacity =
-          typeof maxFiles === "number" ? Math.max(0, maxFiles - prev.length) : undefined;
-        const capped = typeof capacity === "number" ? sized.slice(0, capacity) : sized;
-        if (typeof capacity === "number" && sized.length > capacity) {
-          onError?.({ code: "max_files", message: "Too many files. Some were not added." });
-        }
-        return [
-          ...prev,
-          ...capped.map((file) => ({
-            filename: file.name,
-            id: nanoid(),
-            mediaType: file.type,
-            type: "file" as const,
-            url: URL.createObjectURL(file),
-          })),
-        ];
-      });
-    },
-    [matchesAccept, maxFiles, maxFileSize, onError],
-  );
+  const add = useCallback((incoming: File[] | FileList) => {
+    const added = [...incoming].map((file) => ({
+      filename: file.name,
+      id: attachmentId(),
+      mediaType: file.type,
+      type: "file" as const,
+      url: URL.createObjectURL(file),
+    }));
+    setFiles((previous) => [...previous, ...added]);
+  }, []);
 
   const remove = useCallback(
     (id: string) =>
-      setFiles((prev) => {
-        const found = prev.find((file) => file.id === id);
+      setFiles((previous) => {
+        const found = previous.find((file) => file.id === id);
         if (found?.url) URL.revokeObjectURL(found.url);
-        return prev.filter((file) => file.id !== id);
+        return previous.filter((file) => file.id !== id);
       }),
     [],
   );
 
   const clear = useCallback(
     () =>
-      setFiles((prev) => {
-        for (const file of prev) {
-          if (file.url) URL.revokeObjectURL(file.url);
-        }
+      setFiles((previous) => {
+        for (const file of previous) if (file.url) URL.revokeObjectURL(file.url);
         return [];
       }),
     [],
   );
+
+  const filesRef = useRef(files);
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
 
   useEffect(() => {
     const form = formRef.current;
@@ -174,8 +121,7 @@ export const PromptInput = ({
     };
     const onDrop = (event: DragEvent) => {
       if (event.dataTransfer?.types?.includes("Files")) event.preventDefault();
-      if (event.dataTransfer?.files && event.dataTransfer.files.length > 0)
-        add(event.dataTransfer.files);
+      if (event.dataTransfer?.files.length) add(event.dataTransfer.files);
     };
     form.addEventListener("dragover", onDragOver);
     form.addEventListener("drop", onDrop);
@@ -187,9 +133,7 @@ export const PromptInput = ({
 
   useEffect(
     () => () => {
-      for (const file of filesRef.current) {
-        if (file.url) URL.revokeObjectURL(file.url);
-      }
+      for (const file of filesRef.current) if (file.url) URL.revokeObjectURL(file.url);
     },
     [],
   );
@@ -213,16 +157,13 @@ export const PromptInput = ({
       // Capture and reset before conversion so text typed while it runs isn't lost.
       form.reset();
       try {
-        const convertedFiles: FileUIPart[] = await Promise.all(
-          files.map(async ({ id: _id, ...item }) => {
-            if (item.url?.startsWith("blob:")) {
-              const dataUrl = await convertBlobUrlToDataUrl(item.url);
-              return { ...item, url: dataUrl ?? item.url };
-            }
-            return item;
+        const converted = await Promise.all(
+          files.map(async ({ id: _id, ...file }) => {
+            if (!file.url?.startsWith("blob:")) return file;
+            return { ...file, url: (await toDataUrl(file.url)) ?? file.url };
           }),
         );
-        await onSubmit({ files: convertedFiles, text }, event);
+        await onSubmit({ files: converted, text }, event);
         clear();
       } catch {
         // Keep attachments available for a retry.
@@ -232,12 +173,11 @@ export const PromptInput = ({
   );
 
   return (
-    <LocalAttachmentsContext.Provider value={attachments}>
+    <AttachmentsContext.Provider value={attachments}>
       <input
-        accept={accept}
         aria-label="Upload files"
         className="hidden"
-        multiple={multiple}
+        multiple
         onChange={handleChange}
         title="Upload files"
         type="file"
@@ -253,7 +193,7 @@ export const PromptInput = ({
           {children}
         </InputGroup>
       </form>
-    </LocalAttachmentsContext.Provider>
+    </AttachmentsContext.Provider>
   );
 };
 
@@ -274,12 +214,9 @@ export const PromptInputTextarea = ({
       if (event.key === "Enter") {
         if (isComposing || event.nativeEvent.isComposing || event.shiftKey) return;
         event.preventDefault();
-        const { form } = event.currentTarget;
-        const submitButton = form?.querySelector(
-          'button[type="submit"]',
-        ) as HTMLButtonElement | null;
-        if (submitButton?.disabled) return;
-        form?.requestSubmit();
+        const submit = event.currentTarget.form?.querySelector('button[type="submit"]');
+        if (submit instanceof HTMLButtonElement && submit.disabled) return;
+        event.currentTarget.form?.requestSubmit();
       }
       if (
         event.key === "Backspace" &&
@@ -287,8 +224,8 @@ export const PromptInputTextarea = ({
         attachments.files.length > 0
       ) {
         event.preventDefault();
-        const lastAttachment = attachments.files.at(-1);
-        if (lastAttachment) attachments.remove(lastAttachment.id);
+        const last = attachments.files.at(-1);
+        if (last) attachments.remove(last.id);
       }
     },
     [onKeyDown, isComposing, attachments],
@@ -296,32 +233,24 @@ export const PromptInputTextarea = ({
 
   const handlePaste: ClipboardEventHandler<HTMLTextAreaElement> = useCallback(
     (event) => {
-      const items = event.clipboardData?.items;
-      if (!items) return;
-      const files: File[] = [];
-      for (const item of items) {
-        if (item.kind === "file") {
-          const file = item.getAsFile();
-          if (file) files.push(file);
-        }
-      }
-      if (files.length > 0) {
+      const pasted = [...(event.clipboardData?.items ?? [])].flatMap((item) => {
+        const file = item.kind === "file" ? item.getAsFile() : null;
+        return file ? [file] : [];
+      });
+      if (pasted.length > 0) {
         event.preventDefault();
-        attachments.add(files);
+        attachments.add(pasted);
       }
     },
     [attachments],
   );
 
-  const handleCompositionEnd = useCallback(() => setIsComposing(false), []);
-  const handleCompositionStart = useCallback(() => setIsComposing(true), []);
-
   return (
     <InputGroupTextarea
       className={cn("field-sizing-content max-h-48 min-h-18 text-base md:text-sm", className)}
       name="message"
-      onCompositionEnd={handleCompositionEnd}
-      onCompositionStart={handleCompositionStart}
+      onCompositionEnd={() => setIsComposing(false)}
+      onCompositionStart={() => setIsComposing(true)}
       onKeyDown={handleKeyDown}
       onPaste={handlePaste}
       placeholder={placeholder}

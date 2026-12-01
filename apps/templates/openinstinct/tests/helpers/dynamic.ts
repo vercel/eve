@@ -60,7 +60,7 @@ export async function evaluateDynamic<TResult, TContext>(
     );
   }
   // SAFETY: The mocked defineDynamic returns the authored resolver unchanged.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion, anti-slop/no-widen-then-assert -- eve keeps the sentinel opaque and exports no evaluator.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- eve keeps the sentinel opaque and exports no evaluator.
   const evaluate = resolver as (ctx: TContext) => TResult | Promise<TResult>;
   return evaluate(ctx);
 }

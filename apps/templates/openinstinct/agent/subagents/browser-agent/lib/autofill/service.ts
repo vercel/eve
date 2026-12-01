@@ -1,9 +1,26 @@
 import type { AccessScope } from "@shared/identity/access-scope";
-import type {
-  AutofillClaim,
-  AutofillSuggestion,
-  DetectedAutofillSurface,
-} from "./protocol";
+
+export interface AutofillClaim {
+  readonly id: string;
+  readonly token: string;
+  readonly value: string;
+}
+
+export interface AutofillSuggestion {
+  readonly candidateId: string;
+  readonly label: string;
+  readonly matchReason: string;
+  readonly summary: string;
+}
+
+export interface DetectedAutofillSurface {
+  readonly fields: readonly {
+    readonly score: number;
+    readonly token: string;
+  }[];
+  readonly id: string;
+  readonly kind: string;
+}
 
 export interface AutofillFillTarget {
   readonly availableTokens: ReadonlySet<string>;

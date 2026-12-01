@@ -38,27 +38,20 @@ export async function searchGmail(
       { maxResults, q: query, userId: "me" },
       { signal: ctx.abortSignal }
     );
+    const ids = (listed.data.messages ?? []).flatMap(({ id }) =>
+      id ? [id] : []
+    );
     const messages = await Promise.all(
-      (listed.data.messages ?? []).flatMap(({ id }) =>
-        id
-          ? [
-              client.users.messages.get(
-                {
-                  format: "metadata",
-                  id,
-                  metadataHeaders: [
-                    "From",
-                    "To",
-                    "Subject",
-                    "Date",
-                    "Message-ID",
-                  ],
-                  userId: "me",
-                },
-                { signal: ctx.abortSignal }
-              ),
-            ]
-          : []
+      ids.map((id) =>
+        client.users.messages.get(
+          {
+            format: "metadata",
+            id,
+            metadataHeaders: ["From", "To", "Subject", "Date", "Message-ID"],
+            userId: "me",
+          },
+          { signal: ctx.abortSignal }
+        )
       )
     );
     return messages.map(({ data }) => minimizeMessage(data));
@@ -148,22 +141,17 @@ export async function sendGmail(
   });
 }
 
+const gmailLabelChanges = {
+  archive: { addLabelIds: [], removeLabelIds: ["INBOX"] },
+  mark_read: { addLabelIds: [], removeLabelIds: ["UNREAD"] },
+  mark_unread: { addLabelIds: ["UNREAD"], removeLabelIds: [] },
+  move_to_inbox: { addLabelIds: ["INBOX"], removeLabelIds: [] },
+  star: { addLabelIds: ["STARRED"], removeLabelIds: [] },
+  unstar: { addLabelIds: [], removeLabelIds: ["STARRED"] },
+} satisfies Record<GmailUpdateAction, unknown>;
+
 export function gmailUpdateLabels(action: GmailUpdateAction) {
-  switch (action) {
-    case "archive":
-      return { addLabelIds: [], removeLabelIds: ["INBOX"] };
-    case "move_to_inbox":
-      return { addLabelIds: ["INBOX"], removeLabelIds: [] };
-    case "mark_read":
-      return { addLabelIds: [], removeLabelIds: ["UNREAD"] };
-    case "mark_unread":
-      return { addLabelIds: ["UNREAD"], removeLabelIds: [] };
-    case "star":
-      return { addLabelIds: ["STARRED"], removeLabelIds: [] };
-    case "unstar":
-      return { addLabelIds: [], removeLabelIds: ["STARRED"] };
-  }
-  throw new Error("Unsupported Gmail update action.");
+  return gmailLabelChanges[action];
 }
 
 function header(part: GmailPart | undefined, name: string) {

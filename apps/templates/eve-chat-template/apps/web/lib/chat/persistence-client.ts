@@ -22,14 +22,20 @@ import {
   saveLocalChatSession,
   saveLocalChatSnapshot,
 } from "./local-store";
-import type { StorageMode } from "./types";
+import type { ActiveChat, StorageMode } from "./types";
+
+/** Chat persistence picks browser storage or the database once, for every call. */
+const inBrowser = (storageMode: StorageMode) => storageMode === "browser";
 
 export function listClientChats(storageMode: StorageMode) {
-  return storageMode === "browser" ? listLocalChats() : [];
+  return inBrowser(storageMode) ? listLocalChats() : [];
 }
 
-export async function getClientChat(storageMode: StorageMode, chatId: string) {
-  if (storageMode === "browser") {
+export async function getClientChat(
+  storageMode: StorageMode,
+  chatId: string,
+): Promise<ActiveChat | null> {
+  if (inBrowser(storageMode)) {
     return getLocalChat(chatId);
   }
 
@@ -39,9 +45,7 @@ export async function getClientChat(storageMode: StorageMode, chatId: string) {
     throw new Error(response.status === 404 ? "Chat not found." : "Failed to load chat history.");
   }
 
-  const data = (await response.json()) as {
-    readonly chat: ReturnType<typeof getLocalChat>;
-  };
+  const data = (await response.json()) as { readonly chat: ActiveChat | null };
 
   return data.chat;
 }
@@ -50,43 +54,43 @@ export async function createClientChat(
   storageMode: StorageMode,
   input?: { readonly pendingUserMessage?: string },
 ) {
-  return storageMode === "browser"
+  return inBrowser(storageMode)
     ? createLocalChat(input?.pendingUserMessage)
     : createChatAction(input);
 }
 
 export async function deleteClientChat(storageMode: StorageMode, chatId: string) {
-  if (storageMode === "browser") {
-    deleteLocalChat(chatId);
+  if (!inBrowser(storageMode)) {
+    await deleteChatAction(chatId);
     return;
   }
 
-  await deleteChatAction(chatId);
+  deleteLocalChat(chatId);
 }
 
 export async function checkClientSendLimit(
   storageMode: StorageMode,
   input?: { readonly message?: string },
 ) {
-  return storageMode === "browser" ? ({ allowed: true } as const) : checkSendLimitAction(input);
+  return inBrowser(storageMode) ? ({ allowed: true } as const) : checkSendLimitAction(input);
 }
 
 export async function markClientChatPendingMessage(
   storageMode: StorageMode,
   input: { readonly chatId: string; readonly message: string },
 ) {
-  return storageMode === "browser"
+  return inBrowser(storageMode)
     ? markLocalChatPendingMessage(input.chatId, input.message)
     : markChatPendingMessageAction(input);
 }
 
 export async function clearClientChatPendingMessage(storageMode: StorageMode, chatId: string) {
-  if (storageMode === "browser") {
-    clearLocalChatPendingMessage(chatId);
+  if (!inBrowser(storageMode)) {
+    await clearChatPendingMessageAction(chatId);
     return;
   }
 
-  await clearChatPendingMessageAction(chatId);
+  clearLocalChatPendingMessage(chatId);
 }
 
 export async function appendClientChatEvent(
@@ -97,24 +101,24 @@ export async function appendClientChatEvent(
     readonly eventIndex: number;
   },
 ) {
-  if (storageMode === "browser") {
-    appendLocalChatEvent(input);
+  if (!inBrowser(storageMode)) {
+    await appendChatEventAction(input);
     return;
   }
 
-  await appendChatEventAction(input);
+  appendLocalChatEvent(input);
 }
 
 export async function saveClientChatSession(
   storageMode: StorageMode,
   input: { readonly chatId: string; readonly session: ClientSessionState },
 ) {
-  if (storageMode === "browser") {
-    saveLocalChatSession(input.chatId, input.session);
+  if (!inBrowser(storageMode)) {
+    await saveChatSessionStateAction(input);
     return;
   }
 
-  await saveChatSessionStateAction(input);
+  saveLocalChatSession(input.chatId, input.session);
 }
 
 export async function saveClientChatSnapshot(
@@ -125,10 +129,10 @@ export async function saveClientChatSnapshot(
     readonly session: ClientSessionState | undefined;
   },
 ) {
-  if (storageMode === "browser") {
-    saveLocalChatSnapshot(input);
+  if (!inBrowser(storageMode)) {
+    await saveChatSnapshotAction(input);
     return;
   }
 
-  await saveChatSnapshotAction(input);
+  saveLocalChatSnapshot(input);
 }

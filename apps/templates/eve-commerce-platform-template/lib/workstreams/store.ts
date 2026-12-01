@@ -1,14 +1,22 @@
 import { and, count, desc, eq, ilike, isNotNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { db } from "@/lib/db";
-import { shoppers, workstreams } from "@/lib/db/schema";
+import { workstreams } from "@/lib/db/schema";
 import type { AccessScope } from "@/lib/auth/scope";
 import {
   findWorkstreamsSchema,
   forgetWorkstreamSchema,
   saveWorkstreamSchema,
 } from "@/lib/workstreams/schema";
-import { ensureShopper } from "@/lib/shoppers/store";
+import { ensureShopper, lockShopper } from "@/lib/shoppers/store";
+
+function workstreamIdentity(scope: AccessScope, scopeKey: string, id?: string) {
+  return and(
+    eq(workstreams.shopperId, scope.userId),
+    eq(workstreams.scopeKey, scopeKey),
+    id ? eq(workstreams.id, id) : undefined,
+  );
+}
 
 export async function findWorkstreams(
   scope: AccessScope,
@@ -22,8 +30,7 @@ export async function findWorkstreams(
     .from(workstreams)
     .where(
       and(
-        eq(workstreams.shopperId, scope.userId),
-        eq(workstreams.scopeKey, scopeKey),
+        workstreamIdentity(scope, scopeKey),
         isNotNull(workstreams.content),
         status ? sql`${workstreams.content}->>'status' = ${status}` : undefined,
         query
@@ -46,8 +53,7 @@ export async function recallWorkstreams(scope: AccessScope, scopeKey: string) {
     .from(workstreams)
     .where(
       and(
-        eq(workstreams.shopperId, scope.userId),
-        eq(workstreams.scopeKey, scopeKey),
+        workstreamIdentity(scope, scopeKey),
         isNotNull(workstreams.content),
         sql`${workstreams.content}->>'status' IN ('active', 'waiting')`,
       ),
@@ -64,14 +70,7 @@ export async function readWorkstream(scope: AccessScope, scopeKey: string, id: s
   const [row] = await db
     .select()
     .from(workstreams)
-    .where(
-      and(
-        eq(workstreams.shopperId, scope.userId),
-        eq(workstreams.scopeKey, scopeKey),
-        eq(workstreams.id, id),
-        isNotNull(workstreams.content),
-      ),
-    )
+    .where(and(workstreamIdentity(scope, scopeKey, id), isNotNull(workstreams.content)))
     .limit(1);
   return row ? workstreamResult(row) : null;
 }
@@ -86,17 +85,8 @@ export async function saveWorkstream(
   const { id, expectedRevision, content } = saveWorkstreamSchema.parse(input);
   await ensureShopper(scope);
   return db.transaction(async (transaction) => {
-    // Serialize capacity checks and writes for this shopper, including new IDs.
-    await transaction
-      .select({ id: shoppers.id })
-      .from(shoppers)
-      .where(eq(shoppers.id, scope.userId))
-      .for("update");
-    const identity = and(
-      eq(workstreams.shopperId, scope.userId),
-      eq(workstreams.scopeKey, scopeKey),
-      eq(workstreams.id, id),
-    );
+    await lockShopper(transaction, scope);
+    const identity = workstreamIdentity(scope, scopeKey, id);
     const [current] = await transaction.select().from(workstreams).where(identity).limit(1);
     if (current?.lastOperationId === operationId) return workstreamResult(current);
     if ((current?.revision ?? 0) !== expectedRevision || current?.content === null) {
@@ -108,13 +98,7 @@ export async function saveWorkstream(
       const [total] = await transaction
         .select({ value: count() })
         .from(workstreams)
-        .where(
-          and(
-            eq(workstreams.shopperId, scope.userId),
-            eq(workstreams.scopeKey, scopeKey),
-            isNotNull(workstreams.content),
-          ),
-        );
+        .where(and(workstreamIdentity(scope, scopeKey), isNotNull(workstreams.content)));
       if ((total?.value ?? 0) >= 100)
         throw new Error(
           "Workstream memory is full (100 records). Ask which obsolete workstream to forget before adding another.",
@@ -157,17 +141,9 @@ export async function forgetWorkstream(
   const { id, expectedRevision } = forgetWorkstreamSchema.parse(input);
   await ensureShopper(scope);
   return db.transaction(async (transaction) => {
-    // Use the same lock as saves so forgetting also fences a delayed initial create.
-    await transaction
-      .select({ id: shoppers.id })
-      .from(shoppers)
-      .where(eq(shoppers.id, scope.userId))
-      .for("update");
-    const identity = and(
-      eq(workstreams.shopperId, scope.userId),
-      eq(workstreams.scopeKey, scopeKey),
-      eq(workstreams.id, id),
-    );
+    // The same lock as saves, so forgetting also fences a delayed initial create.
+    await lockShopper(transaction, scope);
+    const identity = workstreamIdentity(scope, scopeKey, id);
     const [current] = await transaction.select().from(workstreams).where(identity).limit(1);
     if (current?.content === null) return { forgotten: true };
     if (current && current.revision !== expectedRevision) {

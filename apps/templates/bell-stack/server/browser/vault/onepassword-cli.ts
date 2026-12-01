@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 
 import { z } from "zod";
 
+import { autofillHosts } from "./hosts";
 import type { OnePasswordLogin, SafeLoginItem } from "./onepassword";
 
 const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/);
@@ -118,20 +119,9 @@ function fieldValue(item: CliItem, name: "username" | "password") {
 }
 
 function allowedHosts(item: CliItem): string[] {
-  // CLI versions may omit autofill policies. This explicit compatibility mode uses saved
-  // website hosts; use the default SDK mode to enforce 1Password's Never autofill policy.
-  return [
-    ...new Set(
-      item.urls.flatMap((site) => {
-        if (site.autofillBehavior?.toLowerCase() === "never") return [];
-        try {
-          return [new URL(site.href).hostname.toLowerCase()].filter(Boolean);
-        } catch {
-          return [];
-        }
-      }),
-    ),
-  ];
+  return autofillHosts(
+    item.urls.map((site) => ({ url: site.href, autofillBehavior: site.autofillBehavior })),
+  );
 }
 
 function configuredCli() {

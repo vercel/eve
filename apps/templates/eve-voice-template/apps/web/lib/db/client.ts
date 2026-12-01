@@ -8,7 +8,7 @@ export function isDatabaseConfigured() {
   return Boolean(process.env.DATABASE_URL?.trim());
 }
 
-export function getDb() {
+function getDb() {
   if (!database) {
     const url = process.env.DATABASE_URL?.trim();
 
@@ -22,9 +22,7 @@ export function getDb() {
   return database;
 }
 
-const databaseProxyTarget = {} as NeonHttpDatabase<typeof schema>;
-
-export const db = new Proxy(databaseProxyTarget, {
+export const db = new Proxy({} as NeonHttpDatabase<typeof schema>, {
   get(_target, prop, receiver) {
     return Reflect.get(getDb(), prop, receiver);
   },
@@ -39,14 +37,13 @@ export async function isDatabaseSchemaReady() {
 
   try {
     const sql = neon(url);
-    const rows = await sql`
+    const [result] = await sql`
       select
         to_regclass('public.account') is not null as account_ready,
         to_regclass('public.session') is not null as session_ready,
         to_regclass('public."user"') is not null as user_ready,
         to_regclass('public.verification') is not null as verification_ready
     `;
-    const result = rows[0];
 
     return (
       result?.account_ready === true &&

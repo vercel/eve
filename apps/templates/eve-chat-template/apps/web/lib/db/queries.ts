@@ -9,30 +9,31 @@ import { db } from "./client";
 
 const CHAT_HISTORY_PAGE_SIZE = 20;
 
+const CHAT_LIST_COLUMNS = {
+  id: chat.id,
+  title: chat.title,
+  updatedAt: chat.updatedAt,
+};
+
+type ChatRow = { readonly id: string; readonly title: string; readonly updatedAt: Date };
+
+function toChatListItem(row: ChatRow): ChatListItem {
+  return { id: row.id, title: row.title, updatedAt: row.updatedAt.toISOString() };
+}
+
 function encodeChatCursor(updatedAt: Date, id: string) {
   return `${updatedAt.toISOString()}::${id}`;
 }
 
 function decodeChatCursor(cursor: string) {
   const [updatedAtRaw, id] = cursor.split("::");
+  const updatedAt = updatedAtRaw ? new Date(updatedAtRaw) : null;
 
-  if (!updatedAtRaw || !id) {
-    return null;
-  }
-
-  const updatedAt = new Date(updatedAtRaw);
-
-  if (Number.isNaN(updatedAt.getTime())) {
+  if (!id || !updatedAt || Number.isNaN(updatedAt.getTime())) {
     return null;
   }
 
   return { id, updatedAt };
-}
-
-export async function listChatsByUser(userId: string): Promise<ChatListItem[]> {
-  const page = await listChatsPageByUser(userId);
-
-  return [...page.items];
 }
 
 export async function listChatsPageByUser(
@@ -42,11 +43,7 @@ export async function listChatsPageByUser(
   const cursorValue = cursor?.trim();
   const parsedCursor = cursorValue ? decodeChatCursor(cursorValue) : null;
   const rows = await db
-    .select({
-      id: chat.id,
-      title: chat.title,
-      updatedAt: chat.updatedAt,
-    })
+    .select(CHAT_LIST_COLUMNS)
     .from(chat)
     .where(
       and(
@@ -67,11 +64,7 @@ export async function listChatsPageByUser(
   const last = pageRows[pageRows.length - 1];
 
   return {
-    items: pageRows.map((row) => ({
-      id: row.id,
-      title: row.title,
-      updatedAt: row.updatedAt.toISOString(),
-    })),
+    items: pageRows.map(toChatListItem),
     nextCursor: hasMore && last ? encodeChatCursor(last.updatedAt, last.id) : null,
   };
 }
@@ -85,31 +78,22 @@ export async function createChat(
   } = {},
 ) {
   const pendingMessage = pendingUserMessage?.trim();
-  const pendingMessageCreatedAt = pendingMessage ? new Date() : null;
   const [row] = await db
     .insert(chat)
     .values({
       id: randomUUID(),
       pendingUserMessage: pendingMessage || null,
-      pendingUserMessageCreatedAt: pendingMessageCreatedAt,
+      pendingUserMessageCreatedAt: pendingMessage ? new Date() : null,
       title: pendingMessage ? createFallbackTitle(pendingMessage) : DEFAULT_CHAT_TITLE,
       userId,
     })
-    .returning({
-      id: chat.id,
-      title: chat.title,
-      updatedAt: chat.updatedAt,
-    });
+    .returning(CHAT_LIST_COLUMNS);
 
   if (!row) {
     throw new Error("Failed to create chat.");
   }
 
-  return {
-    id: row.id,
-    title: row.title,
-    updatedAt: row.updatedAt.toISOString(),
-  };
+  return toChatListItem(row);
 }
 
 export async function getChatForUser(chatId: string, userId: string): Promise<ActiveChat | null> {
@@ -130,15 +114,11 @@ export async function getChatForUser(chatId: string, userId: string): Promise<Ac
   }
 
   const events = await db
-    .select({
-      createdAt: chatEvent.createdAt,
-      event: chatEvent.event,
-    })
+    .select({ createdAt: chatEvent.createdAt, event: chatEvent.event })
     .from(chatEvent)
     .where(eq(chatEvent.chatId, chatId))
     .orderBy(asc(chatEvent.eventIndex));
 
-  const eventValues = events.map((eventRow) => eventRow.event);
   const pendingMessageCreatedAt = row.pendingUserMessageCreatedAt;
   const hasCurrentTurnCompleted = Boolean(
     pendingMessageCreatedAt &&
@@ -149,7 +129,7 @@ export async function getChatForUser(chatId: string, userId: string): Promise<Ac
   );
 
   return {
-    events: eventValues,
+    events: events.map((eventRow) => eventRow.event),
     id: row.id,
     pendingUserMessage: hasCurrentTurnCompleted ? null : row.pendingUserMessage,
     session: row.eveSession ?? undefined,
@@ -187,21 +167,13 @@ export async function markChatPendingMessage({
       updatedAt: new Date(),
     })
     .where(and(eq(chat.id, chatId), eq(chat.userId, userId)))
-    .returning({
-      id: chat.id,
-      title: chat.title,
-      updatedAt: chat.updatedAt,
-    });
+    .returning(CHAT_LIST_COLUMNS);
 
   if (!row) {
     throw new Error("Chat not found.");
   }
 
-  return {
-    id: row.id,
-    title: row.title,
-    updatedAt: row.updatedAt.toISOString(),
-  };
+  return toChatListItem(row);
 }
 
 export async function clearChatPendingMessage({
@@ -213,10 +185,7 @@ export async function clearChatPendingMessage({
 }) {
   await db
     .update(chat)
-    .set({
-      pendingUserMessage: null,
-      pendingUserMessageCreatedAt: null,
-    })
+    .set({ pendingUserMessage: null, pendingUserMessageCreatedAt: null })
     .where(and(eq(chat.id, chatId), eq(chat.userId, userId)));
 }
 
@@ -231,9 +200,7 @@ export async function saveChatSessionState({
 }) {
   await db
     .update(chat)
-    .set({
-      eveSession: session,
-    })
+    .set({ eveSession: session })
     .where(and(eq(chat.id, chatId), eq(chat.userId, userId)));
 }
 
@@ -248,28 +215,8 @@ export async function appendChatEvent({
   readonly eventIndex: number;
   readonly userId: string;
 }) {
-  const [ownedChat] = await db
-    .select({ id: chat.id })
-    .from(chat)
-    .where(and(eq(chat.id, chatId), eq(chat.userId, userId)))
-    .limit(1);
-
-  if (!ownedChat) {
-    throw new Error("Chat not found.");
-  }
-
-  await db
-    .insert(chatEvent)
-    .values({
-      chatId,
-      event,
-      eventIndex,
-      id: randomUUID(),
-    })
-    .onConflictDoUpdate({
-      set: { event },
-      target: [chatEvent.chatId, chatEvent.eventIndex],
-    });
+  await assertOwnedChat(chatId, userId);
+  await writeChatEvents([{ chatId, event, eventIndex }]);
 }
 
 export async function saveChatSnapshot({
@@ -283,31 +230,10 @@ export async function saveChatSnapshot({
   readonly session: ClientSessionState | undefined;
   readonly userId: string;
 }) {
-  const [ownedChat] = await db
-    .select({ id: chat.id })
-    .from(chat)
-    .where(and(eq(chat.id, chatId), eq(chat.userId, userId)))
-    .limit(1);
-
-  if (!ownedChat) {
-    throw new Error("Chat not found.");
-  }
+  await assertOwnedChat(chatId, userId);
 
   if (events.length > 0) {
-    await db
-      .insert(chatEvent)
-      .values(
-        events.map((event, eventIndex) => ({
-          chatId,
-          event,
-          eventIndex,
-          id: randomUUID(),
-        })),
-      )
-      .onConflictDoUpdate({
-        set: { event: sql`excluded.event` },
-        target: [chatEvent.chatId, chatEvent.eventIndex],
-      });
+    await writeChatEvents(events.map((event, eventIndex) => ({ chatId, event, eventIndex })));
   }
 
   await db
@@ -323,4 +249,32 @@ export async function saveChatSnapshot({
 
 export async function deleteChatForUser(chatId: string, userId: string) {
   await db.delete(chat).where(and(eq(chat.id, chatId), eq(chat.userId, userId)));
+}
+
+async function assertOwnedChat(chatId: string, userId: string) {
+  const [owned] = await db
+    .select({ id: chat.id })
+    .from(chat)
+    .where(and(eq(chat.id, chatId), eq(chat.userId, userId)))
+    .limit(1);
+
+  if (!owned) {
+    throw new Error("Chat not found.");
+  }
+}
+
+async function writeChatEvents(
+  rows: readonly {
+    readonly chatId: string;
+    readonly event: SessionStreamEvent;
+    readonly eventIndex: number;
+  }[],
+) {
+  await db
+    .insert(chatEvent)
+    .values(rows.map((row) => ({ ...row, id: randomUUID() })))
+    .onConflictDoUpdate({
+      set: { event: sql`excluded.event` },
+      target: [chatEvent.chatId, chatEvent.eventIndex],
+    });
 }

@@ -18,23 +18,8 @@ import {
 } from "@db/services/browser-traces";
 import { requireRequestScope } from "@web/auth/request-scope";
 import { browserTraceActivityDurations } from "@web/browser/activity";
+import { traceStatusLabels } from "../_lib/trace-status";
 import { RefreshButton } from "./_components/refresh-button";
-import { z } from "zod";
-
-const statusText = {
-  cancelled: { label: "Cancelled", variant: "secondary" },
-  error: { label: "Error", variant: "destructive" },
-  failure: { label: "Failed", variant: "warning" },
-  running: { label: "Running", variant: "information" },
-  success: { label: "Succeeded", variant: "success" },
-} as const;
-const traceStatusSchema = z.enum([
-  "cancelled",
-  "error",
-  "failure",
-  "running",
-  "success",
-]);
 
 export default async function TraceDetailPage({
   params,
@@ -43,10 +28,7 @@ export default async function TraceDetailPage({
   const { sessionId } = await params;
   const trace = await readBrowserTrace(scope, sessionId);
   if (!trace) notFound();
-  const traceStatus = traceStatusSchema.safeParse(trace.status);
-  const status = traceStatus.success
-    ? statusText[traceStatus.data]
-    : { label: trace.status, variant: "secondary" as const };
+  const status = traceStatusLabels[trace.status];
   const events = await listBrowserTraceEvents(scope, trace.sessionId);
   const activityEnd = trace.completedAt ?? events.at(-1)?.at ?? trace.startedAt;
   const activityDurations = browserTraceActivityDurations(
@@ -75,7 +57,7 @@ export default async function TraceDetailPage({
             </h1>
             <Badge variant={status.variant}>{status.label}</Badge>
           </div>
-          <p className="type-supporting-body mt-2 truncate text-muted-foreground">
+          <p className="mt-2 truncate type-supporting-body text-muted-foreground">
             {trace.durationMs === null
               ? "Duration unavailable"
               : `${String(Math.round(trace.durationMs / 1000))}s`}
@@ -84,7 +66,7 @@ export default async function TraceDetailPage({
           </p>
           {trace.resultMessage ? (
             <p
-              className="type-supporting-body mt-1 truncate"
+              className="mt-1 truncate type-supporting-body"
               title={trace.resultMessage}
             >
               {trace.resultMessage}

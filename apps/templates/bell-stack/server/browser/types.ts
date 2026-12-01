@@ -32,6 +32,15 @@ export interface BrowserProxyLocation {
   city?: string;
 }
 
+export type CaptchaStatus = "idle" | "solving" | "solved" | "errored" | "timed_out";
+
+export interface CaptchaTransition {
+  id: string;
+  type: "started" | "finished" | "errored" | "timed_out";
+  at: string;
+  page?: { origin: string; path: string };
+}
+
 export type RunAction =
   | { action: "goto"; url: string }
   | { action: "click"; target: string }

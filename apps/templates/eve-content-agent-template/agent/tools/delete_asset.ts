@@ -2,15 +2,14 @@ import { del } from "@vercel/blob";
 import { defineTool } from "eve/tools";
 import { always } from "eve/tools/approval";
 import { z } from "zod";
-import { isReservedUrl, RESERVED_PATH_ERROR } from "#lib/reserved-paths.js";
+import { isReservedUrl, RESERVED_PATH_ERROR } from "#lib/blob.js";
 
 /**
  * Tool that permanently deletes an asset from Vercel Blob storage.
  *
  * @remarks
- * Authorization resolves from the ambient Vercel OIDC credentials; no `BLOB_READ_WRITE_TOKEN`
- * is required. Deletion is irreversible, so this tool is gated on human approval — in Slack
- * it renders as an approve/deny button.
+ * Authorization resolves from the ambient Vercel OIDC credentials. Deletion is irreversible, so
+ * this tool is gated on human approval — in Slack it renders as an approve/deny button.
  */
 export default defineTool({
   approval: always(),

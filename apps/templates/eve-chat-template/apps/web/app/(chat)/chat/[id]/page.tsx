@@ -1,7 +1,5 @@
-import { Suspense } from "react";
 import { notFound } from "next/navigation";
-import { AgentChatRouteSync } from "@/app/_components/agent-chat-route-sync";
-import { SessionChatPage } from "@/app/_components/session-chat-page";
+import { ChatSession } from "@/app/_components/chat-session";
 import { isProvisionalChatId } from "@/lib/chat/provisional-chat";
 import { getChatForUser } from "@/lib/db/queries";
 import { getServerViewer } from "@/lib/session";
@@ -14,30 +12,20 @@ export default async function ChatPage({
 }) {
   const { id: chatId } = await params;
 
-  return (
-    <SessionChatPage chatId={chatId} key={chatId}>
-      <Suspense fallback={null}>
-        <ExistingChat chatId={chatId} />
-      </Suspense>
-    </SessionChatPage>
-  );
-}
-
-async function ExistingChat({ chatId }: { readonly chatId: string }) {
   if (isProvisionalChatId(chatId)) {
-    return <AgentChatRouteSync activeChat={null} chatId={chatId} />;
+    return <ChatSession chatId={chatId} initialChat={null} key={chatId} />;
   }
 
   const setupStatus = await getSetupStatus();
   const viewer = await getServerViewer(setupStatus);
-  const appReady = setupStatus.appReady;
-  const usesDatabase = setupStatus.storageMode === "database";
-  const activeChat =
-    viewer && appReady && usesDatabase ? await getChatForUser(chatId, viewer.id) : null;
+  const usesDatabase = Boolean(
+    viewer && setupStatus.appReady && setupStatus.storageMode === "database",
+  );
+  const initialChat = usesDatabase && viewer ? await getChatForUser(chatId, viewer.id) : null;
 
-  if (viewer && appReady && usesDatabase && !activeChat) {
+  if (usesDatabase && !initialChat) {
     notFound();
   }
 
-  return <AgentChatRouteSync activeChat={activeChat} chatId={chatId} />;
+  return <ChatSession chatId={chatId} initialChat={initialChat} key={chatId} />;
 }

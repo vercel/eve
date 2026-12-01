@@ -1,5 +1,6 @@
 import { patchThreadBodySchema, threadIdParamsSchema } from "~~/server/schemas/threads";
 import { updateThreadForUser } from "~~/server/utils/threads";
+import { notFound } from "~~/server/utils/errors";
 import { requireSessionUserId } from "~~/server/utils/session";
 
 export default defineEventHandler(async (event) => {
@@ -8,12 +9,7 @@ export default defineEventHandler(async (event) => {
   const body = await readValidatedBody(event, patchThreadBodySchema.parse);
 
   const thread = await updateThreadForUser(userId, id, body);
-  if (!thread) {
-    throw createError({
-      statusCode: 404,
-      statusMessage: "Thread not found",
-    });
-  }
+  if (!thread) notFound("Thread not found");
 
   return { thread };
 });

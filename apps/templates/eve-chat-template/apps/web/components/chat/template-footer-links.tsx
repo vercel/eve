@@ -1,7 +1,7 @@
 "use client";
 
 import { CheckIcon, CopyIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 const EVE_URL = "https://vercel.com/eve";
@@ -84,29 +84,16 @@ async function copyTextToClipboard(text: string) {
 
 export function TemplateFooterLinks() {
   const [copied, setCopied] = useState(false);
-  const resetTimerRef = useRef<number | null>(null);
+  const [copyCount, setCopyCount] = useState(0);
 
-  const clearResetTimer = useCallback(() => {
-    if (resetTimerRef.current === null) {
-      return;
-    }
+  useEffect(() => {
+    if (copyCount === 0) return;
 
-    window.clearTimeout(resetTimerRef.current);
-    resetTimerRef.current = null;
-  }, []);
-
-  const handleCopyPrompt = useCallback(async () => {
-    clearResetTimer();
     setCopied(true);
-    resetTimerRef.current = window.setTimeout(() => {
-      resetTimerRef.current = null;
-      setCopied(false);
-    }, 1600);
+    const timer = window.setTimeout(() => setCopied(false), 1600);
 
-    await copyTextToClipboard(COPY_PROMPT);
-  }, [clearResetTimer]);
-
-  useEffect(() => clearResetTimer, [clearResetTimer]);
+    return () => window.clearTimeout(timer);
+  }, [copyCount]);
 
   return (
     <footer className="flex shrink-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 px-2 text-center text-[11px] leading-4 text-muted-foreground/50 sm:text-xs">
@@ -125,7 +112,10 @@ export function TemplateFooterLinks() {
           "inline-grid cursor-pointer appearance-none grid-cols-[0.75rem_auto] items-center gap-1 rounded-sm border border-border/40 bg-transparent px-1.5 py-0.5 text-[inherit] leading-[inherit] font-[inherit] text-muted-foreground/60 transition-colors hover:border-border/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
           copied && "border-foreground/25 text-foreground",
         )}
-        onClick={handleCopyPrompt}
+        onClick={() => {
+          setCopyCount((count) => count + 1);
+          void copyTextToClipboard(COPY_PROMPT);
+        }}
         title={copied ? "Copied" : "Copy setup prompt"}
         type="button"
       >

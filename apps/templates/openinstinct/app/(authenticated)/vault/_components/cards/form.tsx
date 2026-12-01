@@ -1,24 +1,12 @@
 "use client";
 
-import { type SubmitEvent, useState } from "react";
-import { useRouter } from "next/navigation";
 import { z } from "zod";
-import { Badge } from "@web/components/ui/badge";
-import { Button } from "@web/components/ui/button";
-import { DialogFooter } from "@web/components/ui/dialog";
-import {
-  Field,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from "@web/components/ui/field";
-import { Input } from "@web/components/ui/input";
 import {
   paymentCardBrand,
   paymentCardType,
   serializePaymentCard,
 } from "@shared/vault/schema";
-import { api } from "@web/trpc/client";
+import { FormField, useVaultForm, VaultForm } from "../form";
 
 const paymentCardFormSchema = z.object({
   billingPostalCode: z.string().trim().min(1, "Enter the billing postal code."),
@@ -46,198 +34,104 @@ export function CardForm({
   readonly initialLabel?: string;
   readonly onSaved: () => void;
 }) {
-  const router = useRouter();
-  const create = api.vault.create.useMutation({
-    onSuccess: () => {
-      router.refresh();
-      onSaved();
+  const form = useVaultForm({
+    initial: {
+      billingPostalCode: "",
+      cardNumber: "",
+      cardholderName: "",
+      cvc: "",
+      expiration: "",
+      nickname: initialLabel,
+    },
+    onSaved,
+    schema: paymentCardFormSchema,
+    toItem: (card) => {
+      const brand = paymentCardBrand(card.cardNumber);
+      const lastFour = card.cardNumber.slice(-4);
+      return {
+        account: `${brand} · •••• ${lastFour}`,
+        kind: "payment",
+        label: card.nickname || `${brand} ${lastFour}`,
+        secret: serializePaymentCard({
+          billingPostalCode: card.billingPostalCode,
+          cardholderName: card.cardholderName,
+          expirationMonth: Number(card.expiration.slice(0, 2)),
+          expirationYear: 2000 + Number(card.expiration.slice(5)),
+          kind: "payment-card",
+          number: card.cardNumber,
+          securityCode: card.cvc,
+          version: 1,
+        }),
+      };
     },
   });
-  const [attempted, setAttempted] = useState(false);
-  const [form, setForm] = useState({
-    billingPostalCode: "",
-    cardNumber: "",
-    cardholderName: "",
-    cvc: "",
-    expiration: "",
-    nickname: initialLabel,
-  });
-  const cardType = paymentCardType(form.cardNumber);
-  const result = paymentCardFormSchema.safeParse(form);
-  const errors =
-    attempted && !result.success
-      ? z.flattenError(result.error).fieldErrors
-      : {};
-
-  const submit = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setAttempted(true);
-    if (!result.success) return;
-
-    const [month, shortYear] = result.data.expiration.split(" / ");
-    if (month === undefined || shortYear === undefined) return;
-
-    const brand = paymentCardBrand(result.data.cardNumber);
-    const lastFour = result.data.cardNumber.slice(-4);
-    create.mutate({
-      account: `${brand} · •••• ${lastFour}`,
-      kind: "payment",
-      label: result.data.nickname || `${brand} ${lastFour}`,
-      secret: serializePaymentCard({
-        billingPostalCode: result.data.billingPostalCode,
-        cardholderName: result.data.cardholderName,
-        expirationMonth: Number(month),
-        expirationYear: 2000 + Number(shortYear),
-        kind: "payment-card",
-        number: result.data.cardNumber,
-        securityCode: result.data.cvc,
-        version: 1,
-      }),
-    });
-  };
 
   return (
-    <form noValidate onSubmit={submit}>
-      <FieldGroup>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <CardField
-            autoComplete="cc-name"
-            error={errors.cardholderName?.[0]}
-            id="vault-payment-cardholder"
-            label="Name on card"
-            name="cc-name"
-            onChange={(cardholderName) => {
-              setForm((current) => ({ ...current, cardholderName }));
-            }}
-            value={form.cardholderName}
-          />
-          <CardField
-            autoComplete="off"
-            error={errors.nickname?.[0]}
-            id="vault-payment-nickname"
-            label="Nickname (optional)"
-            name="card-nickname"
-            onChange={(nickname) => {
-              setForm((current) => ({ ...current, nickname }));
-            }}
-            placeholder="Personal"
-            value={form.nickname}
-          />
-        </div>
-
-        <CardField
-          autoComplete="cc-number"
-          error={errors.cardNumber?.[0]}
-          id="vault-payment-number"
-          inputMode="numeric"
-          label="Card number"
-          maxLength={23}
-          name="cc-number"
-          onChange={(value) => {
-            setForm((current) => ({
-              ...current,
-              cardNumber: formatCardNumber(value),
-            }));
-          }}
-          placeholder="1234 5678 9012 3456"
-          trailingLabel={cardType?.niceType}
-          value={form.cardNumber}
+    <VaultForm form={form} submitLabel="Save card">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <FormField
+          {...form.field("cardholderName")}
+          autoComplete="cc-name"
+          id="vault-payment-cardholder"
+          label="Name on card"
+          name="cc-name"
         />
-
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-[1fr_1fr_1.4fr]">
-          <CardField
-            autoComplete="cc-exp"
-            error={errors.expiration?.[0]}
-            id="vault-payment-expiration"
-            inputMode="numeric"
-            label="Expiration"
-            maxLength={7}
-            name="cc-exp"
-            onChange={(value) => {
-              setForm((current) => ({
-                ...current,
-                expiration: formatExpiration(value),
-              }));
-            }}
-            placeholder="MM / YY"
-            value={form.expiration}
-          />
-          <CardField
-            autoComplete="cc-csc"
-            error={errors.cvc?.[0]}
-            id="vault-payment-cvc"
-            inputMode="numeric"
-            label="CVC"
-            maxLength={4}
-            name="cc-csc"
-            onChange={(value) => {
-              setForm((current) => ({
-                ...current,
-                cvc: value.replaceAll(/\D/gu, "").slice(0, 4),
-              }));
-            }}
-            placeholder="123"
-            value={form.cvc}
-          />
-          <CardField
-            autoComplete="postal-code"
-            className="col-span-2 sm:col-span-1"
-            error={errors.billingPostalCode?.[0]}
-            id="vault-payment-postal-code"
-            label="Billing ZIP / postal"
-            maxLength={20}
-            name="postal-code"
-            onChange={(billingPostalCode) => {
-              setForm((current) => ({ ...current, billingPostalCode }));
-            }}
-            value={form.billingPostalCode}
-          />
-        </div>
-      </FieldGroup>
-
-      <DialogFooter>
-        <Button disabled={create.isPending} type="submit">
-          Save card
-        </Button>
-      </DialogFooter>
-    </form>
-  );
-}
-
-function CardField({
-  className,
-  error,
-  id,
-  label,
-  onChange,
-  trailingLabel,
-  ...inputProps
-}: Omit<React.ComponentProps<typeof Input>, "onChange"> & {
-  readonly error?: string;
-  readonly label: string;
-  readonly onChange: (value: string) => void;
-  readonly trailingLabel?: string;
-}) {
-  return (
-    <Field className={className} data-invalid={error ? true : undefined}>
-      <div className="flex items-center justify-between gap-2">
-        <FieldLabel htmlFor={id}>{label}</FieldLabel>
-        {trailingLabel ? (
-          <Badge aria-live="polite" variant="outline">
-            {trailingLabel}
-          </Badge>
-        ) : null}
+        <FormField
+          {...form.field("nickname")}
+          autoComplete="off"
+          id="vault-payment-nickname"
+          label="Nickname (optional)"
+          name="card-nickname"
+          placeholder="Personal"
+        />
       </div>
-      <Input
-        {...inputProps}
-        aria-invalid={error ? true : undefined}
-        id={id}
-        onChange={(event) => {
-          onChange(event.target.value);
-        }}
+
+      <FormField
+        {...form.field("cardNumber", formatCardNumber)}
+        autoComplete="cc-number"
+        badge={paymentCardType(form.values.cardNumber)?.niceType}
+        id="vault-payment-number"
+        inputMode="numeric"
+        label="Card number"
+        maxLength={23}
+        name="cc-number"
+        placeholder="1234 5678 9012 3456"
       />
-      <FieldError errors={error ? [{ message: error }] : undefined} />
-    </Field>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-[1fr_1fr_1.4fr]">
+        <FormField
+          {...form.field("expiration", formatExpiration)}
+          autoComplete="cc-exp"
+          id="vault-payment-expiration"
+          inputMode="numeric"
+          label="Expiration"
+          maxLength={7}
+          name="cc-exp"
+          placeholder="MM / YY"
+        />
+        <FormField
+          {...form.field("cvc", (value) =>
+            value.replaceAll(/\D/gu, "").slice(0, 4)
+          )}
+          autoComplete="cc-csc"
+          id="vault-payment-cvc"
+          inputMode="numeric"
+          label="CVC"
+          maxLength={4}
+          name="cc-csc"
+          placeholder="123"
+        />
+        <FormField
+          {...form.field("billingPostalCode")}
+          autoComplete="postal-code"
+          className="col-span-2 sm:col-span-1"
+          id="vault-payment-postal-code"
+          label="Billing ZIP / postal"
+          maxLength={20}
+          name="postal-code"
+        />
+      </div>
+    </VaultForm>
   );
 }
 

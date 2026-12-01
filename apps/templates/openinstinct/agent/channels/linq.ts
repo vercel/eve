@@ -1,6 +1,7 @@
 import type { LinqAPIV3 } from "@linqapp/sdk";
 import { createLinqAdapter } from "@linqapp/chat-sdk-adapter";
 import type { AdapterPostableMessage } from "chat";
+import type { SessionContext } from "eve/context";
 import {
   defaultLinqAuth,
   linqChannel,
@@ -28,8 +29,8 @@ import {
 } from "@agent/lib/linq/transport";
 import {
   finalizeScheduledReportDelivery,
-  releaseScheduledReportDelivery,
   scheduledReportFromSession,
+  scheduledReportSettlementEvents,
 } from "@agent/lib/schedules/report-lifecycle";
 
 const verifiedPhoneUserSchema = z.object({
@@ -43,6 +44,7 @@ const unavailableReplyTargetSchema = z.object({
 type LinqMessageContent = Parameters<
   LinqAPIV3["chats"]["messages"]["send"]
 >[1]["message"];
+type OutgoingMessage = Extract<AdapterPostableMessage, { raw: string }>;
 
 // The Linq adapter only rejects a webhook when the verifier returns `false`,
 // while eve's OIDC verifier reports failure as `null`. Translate explicitly so
@@ -84,20 +86,19 @@ export default linqChannel({
         throw new Error(
           "Authorization delivery requires an existing Linq conversation."
         );
-      const parts: NonNullable<LinqMessageContent["parts"]> = [
-        {
-          type: "text",
-          value: [
-            signIn?.instructions ?? `Connect ${displayName} to continue.`,
-            signIn?.userCode ? `Code: ${signIn.userCode}` : undefined,
-          ]
-            .filter(Boolean)
-            .join("\n\n"),
-        },
-      ];
       const idempotencyKey = `authorization:${ctx.session.id}:${event.data.interactionId}`;
       await sendNativeLinqMessage(chatId, {
-        parts,
+        parts: [
+          {
+            type: "text",
+            value: [
+              signIn?.instructions ?? `Connect ${displayName} to continue.`,
+              signIn?.userCode ? `Code: ${signIn.userCode}` : undefined,
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
+          },
+        ],
         idempotency_key: `${idempotencyKey}:prompt`,
       });
       // Linq requires a native link to be the message's only part.
@@ -108,234 +109,106 @@ export default linqChannel({
         });
     },
     async "call.settled"(event, ctx) {
-      const context = ctx.channel;
-      const session = ctx;
+      const { bot, thread } = ctx.channel;
       const result = settledToolResult(event, ctx.view);
       const reaction = reactToMessageToolResultSchema.safeParse(result);
       if (reaction.success) {
-        if (!context.thread) {
+        if (!thread) {
           throw new Error(
             "react_to_message requires an active Linq conversation thread."
           );
         }
         // The thread is a persisted snapshot; auth identifies this incoming message.
-        const target = resolveLinqReplyTarget(
-          { kind: "current" },
-          session.session.auth
+        const messageId = replyMessageIdInThread(
+          resolveLinqReplyTarget({ kind: "current" }, ctx.session.auth),
+          thread.id
         );
-        const messageId =
-          target?.conversationId === context.thread.id
-            ? target.messageId
-            : undefined;
         if (!messageId) {
           throw new Error("react_to_message requires a current Linq message.");
         }
-        const adapter = context.bot.getAdapter("linq");
-        if (reaction.data.output.operation === "remove") {
-          await adapter.removeReaction(
-            context.thread.id,
-            messageId,
-            reaction.data.output.type
-          );
-        } else {
-          await adapter.addReaction(
-            context.thread.id,
-            messageId,
-            reaction.data.output.type
-          );
-        }
-        await finalizeScheduledReportDelivery(session);
+        const { operation, type } = reaction.data.output;
+        const method =
+          operation === "remove" ? "removeReaction" : "addReaction";
+        await bot.getAdapter("linq")[method](thread.id, messageId, type);
+        await finalizeScheduledReportDelivery(ctx);
         return;
       }
 
       const message = sendMessageToolResultSchema.safeParse(result);
-      if (message.success && message.data.toolName === "send_message") {
-        const { thread } = context;
-        if (!thread) {
-          throw new Error(
-            "send_message requires an active Linq conversation thread."
-          );
-        }
-        const report = scheduledReportFromSession(session);
-        const replyTarget = resolveLinqReplyTarget(
-          message.data.output.replyTo,
-          session.session.auth
+      if (!message.success || message.data.toolName !== "send_message") return;
+      if (!thread) {
+        throw new Error(
+          "send_message requires an active Linq conversation thread."
         );
-        const requestedReplyMessageId =
-          replyTarget?.conversationId === thread.id
-            ? replyTarget.messageId
-            : undefined;
-        const idempotencyKey = report
-          ? `scheduled-report:${report.runId}:${String(report.sequence)}`
-          : undefined;
-        const adapter = context.bot.getAdapter("linq");
-        const post = idempotencyKey
-          ? (content: AdapterPostableMessage) =>
-              adapter.postMessage(thread.id, content, { idempotencyKey })
-          : (content: AdapterPostableMessage) => thread.post(content);
-        // The separately installed adapter carries the native-reply patch;
-        // eve's bundled adapter is intentionally left unmodified.
-        const replyAdapter = createLinqAdapter({
-          credentials: async () => ({ apiKey: await linqCredentials.apiKey() }),
-          webhookVerifier: () => false,
-        });
-        const postReply = (
-          content: AdapterPostableMessage,
-          replyToMessageId: string
-        ) =>
-          replyAdapter.postMessage(thread.id, content, {
-            idempotencyKey,
-            replyToMessageId,
-          });
-        const resolveExistingChatId = () => {
-          const { chatId, pendingHandle } = adapter.decodeThreadId(thread.id);
-          if (pendingHandle || !chatId) {
-            throw new Error("A Linq reply requires an existing conversation.");
-          }
-          return chatId;
-        };
-
-        if (message.data.output.kind === "link") {
-          const { url } = message.data.output;
-          const chatId = resolveExistingChatId();
-          const sendLink = (replyToMessageId?: string) => {
-            const nativeMessage: LinqMessageContent = {
-              parts: [{ type: "link", value: url }],
-            };
-            if (idempotencyKey) {
-              nativeMessage.idempotency_key = idempotencyKey;
-            }
-            if (replyToMessageId) {
-              nativeMessage.reply_to = { message_id: replyToMessageId };
-            }
-            return sendNativeLinqMessage(chatId, nativeMessage);
-          };
-          try {
-            await sendLink(requestedReplyMessageId);
-          } catch (error) {
-            if (
-              !requestedReplyMessageId ||
-              !unavailableReplyTargetSchema.safeParse(error).success
-            ) {
-              throw error;
-            }
-            console.warn("[linq] reply target is unavailable", {
-              sessionId: session.session.id,
-            });
-            await sendLink();
-          }
-          await finalizeScheduledReportDelivery(session);
-          return;
-        }
-
-        const attachments = message.data.output.attachments?.map(
-          ({ kind, ...attachment }) => ({ ...attachment, type: kind })
-        );
-        const { text: requestedText } = message.data.output;
-        if (!requestedText) {
-          if (attachments?.length) {
-            await sendLinqMessage({
-              outgoing: { attachments, raw: "" },
-              post,
-              postReply,
-              replyToMessageId: requestedReplyMessageId,
-            });
-            await finalizeScheduledReportDelivery(session);
-            return;
-          }
-          await finalizeScheduledReportDelivery(session);
-          return;
-        }
-
-        const caller =
-          session.session.auth.current ?? session.session.auth.initiator;
-        if (!caller) {
-          const references =
-            extractImageArtifactMarkdownReferences(requestedText);
-          const text =
-            references.length === 0
-              ? requestedText
-              : [
-                  stripImageArtifactMarkdownReferences(requestedText),
-                  "I couldn't attach the image.",
-                ]
-                  .filter(Boolean)
-                  .join("\n\n");
-          const outgoing: Extract<
-            Parameters<typeof thread.post>[0],
-            { raw: string }
-          > = { raw: text };
-          if (attachments?.length) outgoing.attachments = attachments;
-          await sendLinqMessage({
-            outgoing,
-            post,
-            postReply,
-            replyToMessageId: requestedReplyMessageId,
-          });
-          await finalizeScheduledReportDelivery(session);
-          return;
-        }
-
-        const delivery = await prepareLinqImageArtifactDelivery(requestedText, {
-          rootSessionId: report?.workerSessionId ?? session.session.id,
-          scope: scopeFromPrincipal(caller),
-        });
-        if (delivery.failedArtifactIds.length > 0) {
-          console.warn("[linq] browser image delivery failed", {
-            artifactIds: delivery.failedArtifactIds,
-            sessionId: session.session.id,
-          });
-        }
-        const failureMessage =
-          delivery.failedArtifactIds.length === 0
-            ? ""
-            : delivery.failedArtifactIds.length === 1
-              ? "I couldn't attach one image."
-              : `I couldn't attach ${String(delivery.failedArtifactIds.length)} images.`;
-        const text = [delivery.text, failureMessage]
-          .filter(Boolean)
-          .join("\n\n");
-        const outgoing: Extract<
-          Parameters<typeof thread.post>[0],
-          { raw: string }
-        > = { raw: text };
-        if (attachments?.length) outgoing.attachments = attachments;
-        if (delivery.files.length > 0) outgoing.files = delivery.files;
-        await sendLinqMessage({
-          outgoing,
-          post,
-          postReply,
-          replyToMessageId: requestedReplyMessageId,
-        });
-        await finalizeScheduledReportDelivery(session);
       }
+      const { output } = message.data;
+      const report = scheduledReportFromSession(ctx);
+      const replyToMessageId = replyMessageIdInThread(
+        resolveLinqReplyTarget(output.replyTo, ctx.session.auth),
+        thread.id
+      );
+      const idempotencyKey = report
+        ? `scheduled-report:${report.runId}:${String(report.sequence)}`
+        : undefined;
+      const adapter = bot.getAdapter("linq");
+
+      if (output.kind === "link") {
+        const { chatId, pendingHandle } = adapter.decodeThreadId(thread.id);
+        if (pendingHandle || !chatId) {
+          throw new Error("A Linq reply requires an existing conversation.");
+        }
+        const link: LinqMessageContent = {
+          idempotency_key: idempotencyKey,
+          parts: [{ type: "link", value: output.url }],
+        };
+        await sendWithReplyFallback(
+          replyToMessageId,
+          (messageId) =>
+            sendNativeLinqMessage(chatId, {
+              ...link,
+              reply_to: { message_id: messageId },
+            }),
+          () => sendNativeLinqMessage(chatId, link)
+        );
+        await finalizeScheduledReportDelivery(ctx);
+        return;
+      }
+
+      const attachments = output.attachments?.map(
+        ({ kind, ...attachment }) => ({
+          ...attachment,
+          type: kind,
+        })
+      );
+      const outgoing: OutgoingMessage = { raw: "" };
+      if (output.text) {
+        Object.assign(
+          outgoing,
+          await prepareOutgoingText(output.text, ctx, report?.workerSessionId)
+        );
+      }
+      if (attachments?.length) outgoing.attachments = attachments;
+      if (output.text || attachments?.length) {
+        await sendWithReplyFallback(
+          replyToMessageId,
+          (messageId) =>
+            replyAdapter.postMessage(thread.id, outgoing, {
+              idempotencyKey,
+              replyToMessageId: messageId,
+            }),
+          () =>
+            idempotencyKey
+              ? adapter.postMessage(thread.id, outgoing, { idempotencyKey })
+              : thread.post(outgoing)
+        );
+      }
+      await finalizeScheduledReportDelivery(ctx);
     },
     // Linq output is delivered only through send_message, so the default
     // reply posting is replaced with a no-op.
     // oxlint-disable-next-line eslint/no-empty-function -- Overriding the built-in handler suppresses automatic reply posting.
     async "content.completed"() {},
-    async "session.ended"(_event, ctx) {
-      if (scheduledReportFromSession(ctx)) {
-        await finalizeScheduledReportDelivery(ctx, "suppressed");
-      }
-    },
-    async "turn.settled"(event, ctx) {
-      if (event.data.outcome === "completed") {
-        if (scheduledReportFromSession(ctx)) {
-          await finalizeScheduledReportDelivery(ctx, "suppressed");
-        }
-      } else if (event.data.outcome === "cancelled") {
-        await releaseScheduledReportDelivery(
-          ctx,
-          "Scheduled result reporting was cancelled."
-        );
-      } else {
-        await releaseScheduledReportDelivery(
-          ctx,
-          event.data.error?.message ?? "The scheduled report turn failed."
-        );
-      }
-    },
+    ...scheduledReportSettlementEvents,
   },
   async onMessage(context, message) {
     // A shared thread would retain one person's private tool results for others.
@@ -378,36 +251,76 @@ export default linqChannel({
   },
 });
 
-async function sendLinqMessage({
-  outgoing,
-  post,
-  postReply,
-  replyToMessageId,
-}: {
-  readonly outgoing: Extract<AdapterPostableMessage, { raw: string }>;
-  readonly post: (
-    content: AdapterPostableMessage
-  ) => Promise<{ readonly id: string }>;
-  readonly postReply: (
-    content: AdapterPostableMessage,
-    replyToMessageId: string
-  ) => Promise<{ readonly id: string }>;
-  readonly replyToMessageId?: string;
-}) {
+const replyAdapter = createLinqAdapter({
+  credentials: async () => ({ apiKey: await linqCredentials.apiKey() }),
+  webhookVerifier: () => false,
+});
+
+function replyMessageIdInThread(
+  target: ReturnType<typeof resolveLinqReplyTarget>,
+  threadId: string
+) {
+  return target?.conversationId === threadId ? target.messageId : undefined;
+}
+
+async function sendWithReplyFallback(
+  replyToMessageId: string | undefined,
+  sendReply: (replyToMessageId: string) => Promise<unknown>,
+  send: () => Promise<unknown>
+) {
   if (!replyToMessageId) {
-    await post(outgoing);
+    await send();
     return;
   }
   try {
-    await postReply(outgoing, replyToMessageId);
-    return;
+    await sendReply(replyToMessageId);
   } catch (error) {
     if (!unavailableReplyTargetSchema.safeParse(error).success) throw error;
-    console.warn("[linq] reply target is unavailable", {
-      replyToMessageId,
-    });
-    await post(outgoing);
+    console.warn("[linq] reply target is unavailable", { replyToMessageId });
+    await send();
   }
+}
+
+async function prepareOutgoingText(
+  requestedText: string,
+  ctx: SessionContext,
+  workerSessionId: string | undefined
+): Promise<Pick<OutgoingMessage, "files" | "raw">> {
+  const caller = ctx.session.auth.current ?? ctx.session.auth.initiator;
+  if (!caller) {
+    return {
+      raw:
+        extractImageArtifactMarkdownReferences(requestedText).length === 0
+          ? requestedText
+          : [
+              stripImageArtifactMarkdownReferences(requestedText),
+              "I couldn't attach the image.",
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
+    };
+  }
+  const delivery = await prepareLinqImageArtifactDelivery(requestedText, {
+    rootSessionId: workerSessionId ?? ctx.session.id,
+    scope: scopeFromPrincipal(caller),
+  });
+  const failed = delivery.failedArtifactIds.length;
+  if (failed > 0) {
+    console.warn("[linq] browser image delivery failed", {
+      artifactIds: delivery.failedArtifactIds,
+      sessionId: ctx.session.id,
+    });
+  }
+  const failureMessage =
+    failed === 0
+      ? ""
+      : failed === 1
+        ? "I couldn't attach one image."
+        : `I couldn't attach ${String(failed)} images.`;
+  return {
+    files: delivery.files.length > 0 ? delivery.files : undefined,
+    raw: [delivery.text, failureMessage].filter(Boolean).join("\n\n"),
+  };
 }
 
 async function findVerifiedAuthUserIdByPhoneNumber(phoneNumber: string) {

@@ -24,7 +24,7 @@ const benchmarkTaskSchema = z.object({
   verdict: z.enum(["passed", "failed", "scored", "skipped"]),
 });
 
-export const browserBenchmarkSchema = z.object({
+const browserBenchmarkSchema = z.object({
   completedAt: z.iso.datetime(),
   gitSha: z.string().nullable(),
   label: z.string(),

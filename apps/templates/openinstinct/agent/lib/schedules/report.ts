@@ -131,26 +131,20 @@ function scheduledReportAttributes(
   claimed: ClaimedScheduledReport,
   leaseToken: string
 ) {
-  const attributes = new Map<string, string>([
-    ["conversationChannel", claimed.job.conversationChannel],
-    ["conversationId", claimed.job.conversationId],
-    ["scheduleId", claimed.job.id],
-    ["scheduledReportLeaseToken", leaseToken],
-    ["scheduledReportSequence", String(claimed.run.reportSequence)],
-    ["scheduledRunId", claimed.run.id],
-    ["workspaceId", claimed.job.workspaceId],
-  ]);
-  if (
-    claimed.job.conversationChannel === "linq" &&
-    claimed.job.replyAnchorMessageId
-  ) {
-    attributes.set(
-      "linqReplyAnchorMessageId",
-      claimed.job.replyAnchorMessageId
-    );
-  }
-  if (claimed.run.workerSessionId) {
-    attributes.set("scheduledRunSessionId", claimed.run.workerSessionId);
-  }
-  return Object.fromEntries(attributes);
+  const { job, run } = claimed;
+  return {
+    conversationChannel: job.conversationChannel,
+    conversationId: job.conversationId,
+    scheduleId: job.id,
+    scheduledReportLeaseToken: leaseToken,
+    scheduledReportSequence: String(run.reportSequence),
+    scheduledRunId: run.id,
+    workspaceId: job.workspaceId,
+    ...(job.conversationChannel === "linq" && job.replyAnchorMessageId
+      ? { linqReplyAnchorMessageId: job.replyAnchorMessageId }
+      : {}),
+    ...(run.workerSessionId
+      ? { scheduledRunSessionId: run.workerSessionId }
+      : {}),
+  };
 }

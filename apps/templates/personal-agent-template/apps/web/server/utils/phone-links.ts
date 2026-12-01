@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { db, schema } from "@nuxthub/db";
 import type { PhoneLinkRecord } from "#eve/types/phone-link";
+import { firstRow } from "~~/server/utils/rows";
 
 const E164_PATTERN = /^\+[1-9]\d{7,14}$/;
 
@@ -29,45 +30,35 @@ function rowToRecord(row: typeof schema.phoneLinks.$inferSelect): PhoneLinkRecor
   };
 }
 
-export async function getPhoneLinkForAppUser(appUserId: string) {
-  const [row] = await db
-    .select()
-    .from(schema.phoneLinks)
-    .where(eq(schema.phoneLinks.appUserId, appUserId))
-    .limit(1);
-
+async function findLink(where: ReturnType<typeof eq>) {
+  const row = await firstRow(db.select().from(schema.phoneLinks).where(where).limit(1));
   return row ? rowToRecord(row) : undefined;
 }
 
-export async function getPhoneLinkByPhoneNumber(phoneNumber: string) {
-  const normalized = normalizePhoneNumber(phoneNumber);
+export function getPhoneLinkForAppUser(appUserId: string) {
+  return findLink(eq(schema.phoneLinks.appUserId, appUserId));
+}
 
-  const [row] = await db
-    .select()
-    .from(schema.phoneLinks)
-    .where(eq(schema.phoneLinks.phoneNumber, normalized))
-    .limit(1);
-
-  return row ? rowToRecord(row) : undefined;
+export function getPhoneLinkByPhoneNumber(phoneNumber: string) {
+  return findLink(eq(schema.phoneLinks.phoneNumber, normalizePhoneNumber(phoneNumber)));
 }
 
 export async function upsertPhoneLinkForAppUser(appUserId: string, phoneNumber: string) {
-  const normalized = normalizePhoneNumber(phoneNumber);
-
   await db.delete(schema.phoneLinks).where(eq(schema.phoneLinks.appUserId, appUserId));
 
-  await db.insert(schema.phoneLinks).values({
-    appUserId,
-    phoneNumber: normalized,
-  });
+  const [row] = await db
+    .insert(schema.phoneLinks)
+    .values({ appUserId, phoneNumber: normalizePhoneNumber(phoneNumber) })
+    .returning();
 
-  return (await getPhoneLinkForAppUser(appUserId))!;
+  return rowToRecord(row!);
 }
 
 export async function deletePhoneLinkForAppUser(appUserId: string) {
-  const before = await getPhoneLinkForAppUser(appUserId);
+  const deleted = await db
+    .delete(schema.phoneLinks)
+    .where(eq(schema.phoneLinks.appUserId, appUserId))
+    .returning({ appUserId: schema.phoneLinks.appUserId });
 
-  await db.delete(schema.phoneLinks).where(eq(schema.phoneLinks.appUserId, appUserId));
-
-  return Boolean(before);
+  return deleted.length > 0;
 }

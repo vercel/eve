@@ -10,31 +10,71 @@ const SIGN_IN_WITH_VERCEL_URL =
 const SIGN_IN_WITH_VERCEL_SCOPES_URL =
   "https://vercel.com/docs/sign-in-with-vercel/scopes-and-permissions";
 
-export default async function AuthErrorPage({
-  searchParams,
-}: {
-  readonly searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
+type AuthErrorMessage = { readonly body: string; readonly title: string };
+
+const MIGRATIONS_BODY =
+  "Run production migrations with vercel env run -e production -- pnpm db:migrate, then try signing in again. This creates the Better Auth and chat tables.";
+
+const KEYED_MESSAGES: Record<string, AuthErrorMessage> = {
+  email_not_found: {
+    title: "Vercel email scope is missing",
+    body: "Enable the email scope in your Vercel App, save the app, and try signing in again. Better Auth needs Vercel to return an email address for the signed-in user.",
+  },
+  invalid_scope: {
+    title: "Vercel OAuth scopes need attention",
+    body: "The requested Vercel OAuth scope is not enabled for this app. Enable openid, email, and profile in the Vercel App settings, then try again.",
+  },
+  database_not_configured: {
+    title: "Neon is not connected",
+    body: "Connect Neon Postgres to this Vercel project so DATABASE_URL is available, then run database migrations and try signing in again.",
+  },
+  database_migrations_missing: {
+    title: "Database migrations are missing",
+    body: MIGRATIONS_BODY,
+  },
+  auth_env_missing: {
+    title: "Auth environment variables are missing",
+    body: "Set BETTER_AUTH_SECRET, NEXT_PUBLIC_VERCEL_APP_CLIENT_ID, and VERCEL_APP_CLIENT_SECRET, then redeploy or restart the dev server.",
+  },
+};
+
+const CALLBACK_MESSAGE: AuthErrorMessage = {
+  title: "Callback URL is not allowed",
+  body: "Add the exact callback URL you are using to the Vercel App: /api/auth/callback/vercel, including the protocol, domain, and local port.",
+};
+
+const MIGRATIONS_MESSAGE: AuthErrorMessage = {
+  title: "Database migrations may be missing",
+  body: "Run production migrations with vercel env run -e production -- pnpm db:migrate, then retry sign-in. This creates the Better Auth and chat tables.",
+};
+
+const DEFAULT_MESSAGE: AuthErrorMessage = {
+  title: "Sign-in could not finish",
+  body: "Check the Vercel App callback URL, required scopes, Better Auth secret, and database migrations. The setup guide has the exact values to verify.",
+};
+
+type SearchParams = Promise<Record<string, string | string[] | undefined>>;
+
+export default function AuthErrorPage({ searchParams }: { readonly searchParams: SearchParams }) {
   return (
     <main className="flex min-h-dvh items-center justify-center bg-background px-4 py-10 text-foreground">
-      <Suspense fallback={<AuthErrorCard message={getAuthErrorMessage()} />}>
+      <Suspense fallback={<AuthErrorCard message={DEFAULT_MESSAGE} />}>
         <AuthErrorContent searchParams={searchParams} />
       </Suspense>
     </main>
   );
 }
 
-async function AuthErrorContent({
-  searchParams,
-}: {
-  readonly searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
+async function AuthErrorContent({ searchParams }: { readonly searchParams: SearchParams }) {
   const params = await searchParams;
   const error = getParam(params.error);
-  const errorDescription = getParam(params.error_description);
-  const message = getAuthErrorMessage(error, errorDescription);
 
-  return <AuthErrorCard error={error} message={message} />;
+  return (
+    <AuthErrorCard
+      error={error}
+      message={getAuthErrorMessage(error, getParam(params.error_description))}
+    />
+  );
 }
 
 function AuthErrorCard({
@@ -42,7 +82,7 @@ function AuthErrorCard({
   message,
 }: {
   readonly error?: string;
-  readonly message: ReturnType<typeof getAuthErrorMessage>;
+  readonly message: AuthErrorMessage;
 }) {
   return (
     <div className="w-full max-w-xl rounded-lg border border-border bg-card p-6 shadow-sm">
@@ -96,62 +136,22 @@ function getParam(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
 }
 
-function getAuthErrorMessage(error?: string, description?: string) {
-  if (error === "email_not_found") {
-    return {
-      title: "Vercel email scope is missing",
-      body: "Enable the email scope in your Vercel App, save the app, and try signing in again. Better Auth needs Vercel to return an email address for the signed-in user.",
-    };
+function getAuthErrorMessage(error?: string, description?: string): AuthErrorMessage {
+  const keyed = error ? KEYED_MESSAGES[error] : undefined;
+
+  if (keyed) {
+    return keyed;
   }
 
-  if (error === "invalid_scope") {
-    return {
-      title: "Vercel OAuth scopes need attention",
-      body: "The requested Vercel OAuth scope is not enabled for this app. Enable openid, email, and profile in the Vercel App settings, then try again.",
-    };
+  const lowerDescription = description?.toLowerCase() ?? "";
+
+  if (lowerDescription.includes("callback")) {
+    return CALLBACK_MESSAGE;
   }
 
-  if (error === "database_not_configured") {
-    return {
-      title: "Neon is not connected",
-      body: "Connect Neon Postgres to this Vercel project so DATABASE_URL is available, then run database migrations and try signing in again.",
-    };
+  if (["relation", "table", "database"].some((word) => lowerDescription.includes(word))) {
+    return MIGRATIONS_MESSAGE;
   }
 
-  if (error === "database_migrations_missing") {
-    return {
-      title: "Database migrations are missing",
-      body: "Run production migrations with vercel env run -e production -- pnpm db:migrate, then try signing in again. This creates the Better Auth and chat tables.",
-    };
-  }
-
-  if (error === "auth_env_missing") {
-    return {
-      title: "Auth environment variables are missing",
-      body: "Set BETTER_AUTH_SECRET, NEXT_PUBLIC_VERCEL_APP_CLIENT_ID, and VERCEL_APP_CLIENT_SECRET, then redeploy or restart the dev server.",
-    };
-  }
-
-  if (description?.toLowerCase().includes("callback")) {
-    return {
-      title: "Callback URL is not allowed",
-      body: "Add the exact callback URL you are using to the Vercel App: /api/auth/callback/vercel, including the protocol, domain, and local port.",
-    };
-  }
-
-  if (
-    description?.toLowerCase().includes("relation") ||
-    description?.toLowerCase().includes("table") ||
-    description?.toLowerCase().includes("database")
-  ) {
-    return {
-      title: "Database migrations may be missing",
-      body: "Run production migrations with vercel env run -e production -- pnpm db:migrate, then retry sign-in. This creates the Better Auth and chat tables.",
-    };
-  }
-
-  return {
-    title: "Sign-in could not finish",
-    body: "Check the Vercel App callback URL, required scopes, Better Auth secret, and database migrations. The setup guide has the exact values to verify.",
-  };
+  return DEFAULT_MESSAGE;
 }

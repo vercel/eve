@@ -108,12 +108,7 @@ async function readLinqImageArtifact(
   } finally {
     reader.releaseLock();
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
+  const bytes = Buffer.concat(chunks, total);
   if (createHash("sha256").update(bytes).digest("hex") !== artifact.contentHash)
     return undefined;
   return {

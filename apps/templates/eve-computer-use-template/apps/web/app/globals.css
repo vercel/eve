@@ -16,11 +16,9 @@
   --line: rgb(255 255 255 / 0.18);
   --line-strong: rgb(255 255 255 / 0.6);
   --accent: hsl(217 66% 50%);
-  --accent-hover: hsl(217 66% 58%);
 
   --gray-100: hsl(0 0% 10%);
   --gray-200: hsl(0 0% 12%);
-  --gray-300: hsl(0 0% 16%);
   --gray-400: hsl(0 0% 18%);
   --gray-500: hsl(0 0% 27%);
   --gray-600: hsl(0 0% 53%);
@@ -31,61 +29,27 @@
 
   --gray-alpha-100: rgb(255 255 255 / 0.06);
   --gray-alpha-200: rgb(255 255 255 / 0.09);
-  --gray-alpha-300: rgb(255 255 255 / 0.13);
   --gray-alpha-400: rgb(255 255 255 / 0.14);
-  --gray-alpha-500: rgb(255 255 255 / 0.24);
   --gray-alpha-600: rgb(255 255 255 / 0.51);
 
-  --blue-100: hsl(216 50% 12%);
-  --blue-200: hsl(214 59% 15%);
-  --blue-300: hsl(213 71% 20%);
-  --blue-400: hsl(212 78% 23%);
   --blue-700: hsl(212 100% 48%);
   --blue-900: hsl(210 100% 66%);
 
   --red-100: hsl(357 37% 12%);
-  --red-200: hsl(357 46% 16%);
-  --red-300: hsl(356 54% 22%);
-  --red-400: hsl(357 55% 26%);
-  --red-500: hsl(357 60% 32%);
-  --red-700: hsl(358 75% 59%);
   --red-800: hsl(358 69% 52%);
   --red-900: hsl(358 100% 69%);
 
-  --amber-100: hsl(35 100% 8%);
   --amber-200: hsl(32 100% 10%);
-  --amber-300: hsl(33 100% 15%);
   --amber-400: hsl(35 100% 17%);
-  --amber-500: hsl(35 91% 22%);
   --amber-600: hsl(39 85% 49%);
   --amber-700: hsl(39 100% 57%);
   --amber-800: hsl(35 100% 52%);
-  --amber-900: hsl(39 90% 50%);
-
-  --green-100: hsl(136 50% 9%);
-  --green-200: hsl(137 50% 12%);
-  --green-300: hsl(136 50% 14%);
-  --green-400: hsl(135 70% 16%);
-  --green-500: hsl(135 70% 23%);
-  --green-600: hsl(135 70% 34%);
-  --green-700: hsl(131 41% 46%);
-  --green-900: hsl(131 43% 57%);
-
-  --purple-100: hsl(283 30% 12%);
-  --purple-200: hsl(281 38% 16%);
-  --purple-300: hsl(279 44% 23%);
-  --purple-700: hsl(272 51% 54%);
-  --purple-900: hsl(275 80% 71%);
-
-  --teal-900: hsl(174 90% 41%);
 
   /* Every surface is drawn with a hairline, never a blurred shadow. A floating card adds a hard
      offset block, so it still separates from the live page under it. */
   --shadow-border-base: 0 0 0 1px var(--line);
   --shadow-border: var(--shadow-border-base);
-  --shadow-small: var(--shadow-border-base);
   --shadow-medium: var(--shadow-border-base);
-  --shadow-menu: var(--shadow-border-base);
   --shadow-float: var(--shadow-border-base), 6px 6px 0 0 rgb(0 0 0 / 0.85);
   --shadow-modal: var(--shadow-border-base), 8px 8px 0 0 rgb(0 0 0 / 0.85);
 
@@ -173,17 +137,8 @@ kbd {
   scrollbar-color: var(--gray-400) transparent;
 }
 
-.tone-gray {
-  color: var(--gray-900);
-}
-.tone-amber {
-  color: var(--amber-700);
-}
 .tone-red {
   color: var(--red-900);
-}
-.tone-green {
-  color: var(--green-900);
 }
 
 /* ---------------------------------------------------------------- Controls */
@@ -276,121 +231,6 @@ kbd {
 .icon-button-tertiary:hover {
   background: var(--gray-alpha-200);
   color: var(--gray-1000);
-}
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 0;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  background: var(--gray-200);
-  color: var(--gray-1000);
-}
-.badge-sm {
-  height: 18px;
-  padding: 0 6px;
-}
-.badge-gray {
-  background: var(--gray-200);
-  color: var(--gray-900);
-}
-.badge-blue {
-  background: var(--blue-200);
-  color: var(--blue-900);
-}
-.badge-green,
-.badge.tone-high {
-  background: var(--green-200);
-  color: var(--green-900);
-}
-.badge-amber,
-.badge.tone-medium {
-  background: var(--amber-200);
-  color: var(--amber-700);
-}
-.badge-red,
-.badge.tone-low {
-  background: var(--red-200);
-  color: var(--red-900);
-}
-
-.select {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 30px 0 10px;
-  border-radius: 0;
-  background: var(--bg-100);
-  box-shadow: 0 0 0 1px var(--gray-alpha-400);
-  color: var(--gray-900);
-  transition:
-    box-shadow 200ms,
-    color 200ms;
-}
-.select:hover {
-  box-shadow: 0 0 0 1px var(--gray-alpha-500);
-  color: var(--gray-1000);
-}
-.select:focus-within {
-  box-shadow: var(--input-focus);
-}
-.select select {
-  appearance: none;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--gray-1000);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.select select:disabled {
-  cursor: not-allowed;
-  color: var(--gray-700);
-}
-.select select option {
-  background: var(--bg-100);
-}
-.select-chevron {
-  position: absolute;
-  right: 10px;
-  pointer-events: none;
-}
-
-/* Geist spinner: 12 bars fading in turn. */
-.spinner {
-  position: relative;
-  display: inline-block;
-  flex: none;
-  color: var(--gray-700);
-}
-.spinner > span {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 25%;
-  height: 8%;
-  margin: -4% 0 0 -12.5%;
-  border-radius: 9999px;
-  background: currentColor;
-  animation: spinner-opacity 1.2s linear infinite;
-}
-@keyframes spinner-opacity {
-  from {
-    opacity: 1;
-  }
-  to {
-    opacity: 0.15;
-  }
 }
 
 /* Vercel agent indicator: dots ripple outward while working. */
@@ -655,35 +495,6 @@ kbd {
   display: block;
   width: 100%;
   height: 100%;
-}
-
-.veil {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  display: grid;
-  place-items: center;
-  background: rgb(0 0 0 / 0.72);
-  backdrop-filter: blur(6px);
-}
-.veil-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  max-width: 420px;
-  padding: 20px 24px;
-  border-radius: 0;
-  background: var(--bg-100);
-  box-shadow: var(--shadow-modal);
-  text-align: center;
-  font-size: 14px;
-}
-.veil-card strong {
-  font-weight: 600;
-}
-.veil-card .spinner {
-  color: var(--gray-900);
 }
 
 .mode {
@@ -1296,10 +1107,6 @@ kbd {
     background-position: 3px 0;
   }
 }
-.tbar-skipped {
-  border: 1px dashed var(--gray-1000);
-}
-.tbar-warning,
 .tbar-waiting {
   border: 1px dashed var(--amber-700);
 }
@@ -1541,10 +1348,6 @@ kbd {
   right: 8px;
   bottom: 8px;
 }
-.browser-docked .veil-card {
-  padding: 12px;
-  font-size: 12px;
-}
 .dock-hint {
   position: absolute;
   inset: auto 8px 8px auto;
@@ -1663,7 +1466,6 @@ kbd {
 
 /* Small uppercase mono labels, as ui-sdk.dev marks its sections and diagrams. */
 .composer-hint,
-.badge,
 .mode,
 .screen-label,
 .suggestion-chip,

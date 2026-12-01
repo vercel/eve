@@ -35,8 +35,13 @@ const report = (status: Status, message: string) => {
   console.log(`${{ fail: "✗", pass: "✓", warn: "!" }[status]} ${message}`);
 };
 
+/* An error's message, with any non-Error value stringified. */
 const failure = (error: Error | string): string =>
   error instanceof Error ? error.message : error;
+
+/* The base role, which setup creates even in allowlist mode. */
+const baseRole = (config: AnalystConfig) =>
+  config.ANALYST_DEFAULT_ROLE || "analyst_readonly";
 
 const loginSchema = z.object({
   can_create: z.boolean(),
@@ -51,13 +56,12 @@ const loginSchema = z.object({
   timezone_known: z.boolean(),
 });
 
-/* Restricted schemas where the base role still has a USAGE grant, can read tables, or will get new ones, for example from when the schema was shared. */
+/* Finds restricted schemas where the base role still has access. */
 const checkRestrictedSchemas = async (
   client: Client,
   config: AnalystConfig
 ) => {
-  // Setup still creates the base role in allowlist mode, and team roles inherit it.
-  const baseRole = config.ANALYST_DEFAULT_ROLE || "analyst_readonly";
+  const role = baseRole(config);
   const restricted = config.ANALYST_SCHEMAS.filter(
     (schema) => !config.ANALYST_SHARED_SCHEMAS.includes(schema)
   );
@@ -82,7 +86,7 @@ const checkRestrictedSchemas = async (
         AND EXISTS (SELECT 1 FROM aclexplode(d.defaclacl) a
                      WHERE a.grantee = r.oid AND a.privilege_type = 'SELECT')
      UNION
-     -- The base role's own USAGE grant, which REVOKE removes. USAGE that PUBLIC holds, as on the public schema, isn't counted.
+     -- The base role's own USAGE grant, which REVOKE removes. USAGE that PUBLIC holds isn't counted.
      SELECT n.nspname
        FROM pg_namespace n
        JOIN pg_roles r ON r.rolname = $2
@@ -90,21 +94,21 @@ const checkRestrictedSchemas = async (
         AND EXISTS (SELECT 1 FROM aclexplode(n.nspacl) a
                      WHERE a.grantee = r.oid AND a.privilege_type = 'USAGE')
      ORDER BY 1`,
-    [restricted, baseRole]
+    [restricted, role]
   );
   const open = z
     .array(z.object({ schema: z.string() }))
     .parse(result.rows)
     .map((row) => row.schema);
-  if (open.length > 0) {
-    const list = open.join(", ");
-    report(
-      "warn",
-      `${baseRole} still has access to ${list}, though ANALYST_SHARED_SCHEMAS leaves them out, so every role can read their tables or call their functions. As the database owner, run: REVOKE SELECT ON ALL TABLES IN SCHEMA ${list} FROM ${baseRole}; REVOKE USAGE ON SCHEMA ${list} FROM ${baseRole}; ALTER DEFAULT PRIVILEGES IN SCHEMA ${list} REVOKE SELECT ON TABLES FROM ${baseRole};`
-    );
-  } else {
+  if (open.length === 0) {
     report("pass", `Only roles you grant can read ${restricted.join(", ")}`);
+    return;
   }
+  const list = open.join(", ");
+  report(
+    "warn",
+    `${role} still has access to ${list}, though ANALYST_SHARED_SCHEMAS leaves them out, so every role can read their tables or call their functions. As the database owner, run: REVOKE SELECT ON ALL TABLES IN SCHEMA ${list} FROM ${role}; REVOKE USAGE ON SCHEMA ${list} FROM ${role}; ALTER DEFAULT PRIVILEGES IN SCHEMA ${list} REVOKE SELECT ON TABLES FROM ${role};`
+  );
 };
 
 const checkLogin = async (config: AnalystConfig, roles: readonly string[]) => {
@@ -151,17 +155,12 @@ const checkLogin = async (config: AnalystConfig, roles: readonly string[]) => {
         `${login.login} can create schemas or databases. Consider revoking CREATE.`
       );
     }
-    if (login.timezone_known) {
-      report(
-        "pass",
-        `Reporting time zone ${config.ANALYST_TIMEZONE} is known to Postgres`
-      );
-    } else {
-      report(
-        "fail",
-        `Postgres doesn't recognize ANALYST_TIMEZONE=${config.ANALYST_TIMEZONE}.`
-      );
-    }
+    report(
+      login.timezone_known ? "pass" : "fail",
+      login.timezone_known
+        ? `Reporting time zone ${config.ANALYST_TIMEZONE} is known to Postgres`
+        : `Postgres doesn't recognize ANALYST_TIMEZONE=${config.ANALYST_TIMEZONE}.`
+    );
     if (roles.length > 1 && login.set_config_public) {
       report(
         "warn",
@@ -238,46 +237,40 @@ const checkRole = async (config: AnalystConfig, role: string) => {
 };
 
 const checkDemoData = async (config: AnalystConfig) => {
-  const ageMs = await withReadOnly(
-    config.ANALYST_DEFAULT_ROLE || "analyst_readonly",
-    async (client) => {
-      const marker = await client.query({
-        text: "SELECT n.nspname AS schema FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = $2 AND n.nspname = ANY($1) LIMIT 1",
-        values: [config.ANALYST_SCHEMAS, DEMO_MARKER_TABLE],
-      });
-      const [row] = z
-        .array(z.object({ schema: z.string() }))
-        .parse(marker.rows);
-      if (!row) {
-        return;
-      }
-      // Same rule as the deploy step: the age of the marker's anchor time, computed in SQL.
-      const latest = await client.query({
-        text: `SELECT (extract(epoch FROM now() - max(anchor_at)) * 1000)::bigint AS age_ms FROM ${row.schema}.${DEMO_MARKER_TABLE}`,
-      });
-      return (
-        z
-          .array(z.object({ age_ms: z.coerce.number().nullable() }))
-          .parse(latest.rows)[0]?.age_ms ?? null
-      );
+  const ageMs = await withReadOnly(baseRole(config), async (client) => {
+    const marker = await client.query({
+      text: "SELECT n.nspname AS schema FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = $2 AND n.nspname = ANY($1) LIMIT 1",
+      values: [config.ANALYST_SCHEMAS, DEMO_MARKER_TABLE],
+    });
+    const [row] = z.array(z.object({ schema: z.string() })).parse(marker.rows);
+    if (!row) {
+      return;
     }
-  );
+    // Same rule as the deploy step: the age of the marker's anchor time, computed in SQL.
+    const latest = await client.query({
+      text: `SELECT (extract(epoch FROM now() - max(anchor_at)) * 1000)::bigint AS age_ms FROM ${row.schema}.${DEMO_MARKER_TABLE}`,
+    });
+    return (
+      z
+        .array(z.object({ age_ms: z.coerce.number().nullable() }))
+        .parse(latest.rows)[0]?.age_ms ?? null
+    );
+  });
   if (ageMs === undefined) {
     return;
   }
-  // The exact opposite of needsDemoReload, which reloads when the age is above the limit.
   if (ageMs !== null && ageMs <= DEMO_DATA_MAX_AGE_MS) {
     const days = Math.floor(ageMs / 86_400_000);
     report(
       "pass",
       `Demo data is current (generated ${days === 0 ? "today" : `${days} day(s) ago`})`
     );
-  } else {
-    report(
-      "warn",
-      "The demo data is more than a week old, so questions about recent periods will come back empty. Redeploy, or run `pnpm db:seed`."
-    );
+    return;
   }
+  report(
+    "warn",
+    "The demo data is more than a week old, so questions about recent periods will come back empty. Redeploy, or run `pnpm db:seed`."
+  );
 };
 
 const suggestThreshold = async (
@@ -302,12 +295,12 @@ const suggestThreshold = async (
       "warn",
       `A full scan of ${largest.name} (about ${(largest.approxRows ?? 0).toLocaleString()} rows) costs ${Math.round(totalCost).toLocaleString()}, below ANALYST_APPROVAL_COST (${config.ANALYST_APPROVAL_COST.toLocaleString()}), so only very expensive queries such as large joins will ask for approval. Set it to about ${suggested.toLocaleString()} to also gate queries that read the whole table.`
     );
-  } else {
-    report(
-      "pass",
-      `A full scan of ${largest.name} costs ${Math.round(totalCost).toLocaleString()}; queries above ${config.ANALYST_APPROVAL_COST.toLocaleString()} ask for approval`
-    );
+    return;
   }
+  report(
+    "pass",
+    `A full scan of ${largest.name} costs ${Math.round(totalCost).toLocaleString()}; queries above ${config.ANALYST_APPROVAL_COST.toLocaleString()} ask for approval`
+  );
 };
 
 const main = async () => {

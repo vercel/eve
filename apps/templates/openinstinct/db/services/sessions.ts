@@ -1,6 +1,7 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { AccessScope } from "@shared/identity/access-scope";
 import { agentSessions, db } from "@db";
+import { inWorkspace } from "./scope";
 
 export async function claimSession(scope: AccessScope, sessionId: string) {
   await db
@@ -34,10 +35,7 @@ export async function isSessionOwned(scope: AccessScope, sessionId: string) {
     .select({ sessionId: agentSessions.sessionId })
     .from(agentSessions)
     .where(
-      and(
-        eq(agentSessions.workspaceId, scope.workspaceId),
-        eq(agentSessions.sessionId, sessionId)
-      )
+      inWorkspace(agentSessions, scope, eq(agentSessions.sessionId, sessionId))
     )
     .limit(1);
   return rows.length > 0;

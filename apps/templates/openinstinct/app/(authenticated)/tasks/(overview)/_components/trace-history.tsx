@@ -3,7 +3,6 @@
 import { RefreshCwIcon } from "lucide-react";
 import Link from "next/link";
 import { useMemo } from "react";
-import { z } from "zod";
 import { Alert, AlertDescription } from "@web/components/ui/alert";
 import { Badge } from "@web/components/ui/badge";
 import { Button } from "@web/components/ui/button";
@@ -17,28 +16,7 @@ import {
 } from "@web/components/ui/table";
 import type { BrowserTracePage } from "@db/services/browser-traces";
 import { api } from "@web/trpc/client";
-
-const statusLabels = {
-  cancelled: { label: "Cancelled", variant: "secondary" },
-  error: { label: "Error", variant: "destructive" },
-  failure: { label: "Failed", variant: "warning" },
-  running: { label: "Running", variant: "information" },
-  success: { label: "Succeeded", variant: "success" },
-} as const;
-const traceStatusSchema = z.enum([
-  "cancelled",
-  "error",
-  "failure",
-  "running",
-  "success",
-]);
-
-function statusLabel(status: string) {
-  const parsed = traceStatusSchema.safeParse(status);
-  return parsed.success
-    ? statusLabels[parsed.data]
-    : { label: status, variant: "secondary" as const };
-}
+import { traceStatusLabels } from "../../_lib/trace-status";
 
 function formatDuration(durationMs: number | null) {
   if (durationMs === null) return "—";
@@ -57,22 +35,20 @@ export function TraceHistory({
   readonly initialError?: string;
   readonly initialPage?: BrowserTracePage;
 }) {
-  const queryOptions = {
-    getNextPageParam: (page: BrowserTracePage) => page.nextCursor ?? undefined,
-    initialCursor: null,
-    staleTime: 30 * 1000,
-  };
-  if (initialPage) {
-    Object.assign(queryOptions, {
-      initialData: { pageParams: [null], pages: [initialPage] },
-    });
-  }
-  const history = api.traces.list.useInfiniteQuery({}, queryOptions);
-  const pages = history.data?.pages;
+  const history = api.traces.list.useInfiniteQuery(
+    {},
+    {
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+      initialCursor: null,
+      initialData: initialPage && { pageParams: [null], pages: [initialPage] },
+      staleTime: 30 * 1000,
+    }
+  );
+  const pages = history.data.pages;
   const traces = useMemo(
     () => [
       ...new Map(
-        (pages ?? [])
+        pages
           .flatMap((page) => page.traces)
           .map((trace) => [trace.sessionId, trace])
       ).values(),
@@ -83,7 +59,7 @@ export function TraceHistory({
     ? history.error instanceof Error
       ? history.error.message
       : "Unable to load browser traces"
-    : history.data
+    : initialPage
       ? undefined
       : initialError;
   const succeeded = traces.filter((trace) => trace.status === "success").length;
@@ -139,7 +115,7 @@ export function TraceHistory({
             </TableRow>
           ) : (
             traces.map((trace) => {
-              const status = statusLabel(trace.status);
+              const status = traceStatusLabels[trace.status];
               return (
                 <TableRow key={trace.sessionId}>
                   <TableCell className="truncate" title={trace.task}>

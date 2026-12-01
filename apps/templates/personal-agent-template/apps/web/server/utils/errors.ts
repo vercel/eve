@@ -44,3 +44,8 @@ export function throwConnectError(error: unknown): never {
     message: error instanceof Error ? error.message : "Unknown error",
   });
 }
+
+/** Throws the 404 a resource route reports when nothing matched. */
+export function notFound(statusMessage: string): never {
+  throw createError({ statusCode: 404, statusMessage });
+}

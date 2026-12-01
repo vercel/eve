@@ -24,39 +24,38 @@ const CONTENT_ATTRIBUTE_PATTERN = /\scontent\s*=\s*(?:"(?<double>[^"]*)"|'(?<sin
 
 const cache = new Map<string, Promise<string | null>>();
 
-/** Addresses the server must never connect to: private, loopback, link-local, and reserved ranges. */
+/**
+ * Addresses the server must never connect to: private, loopback, link-local, and
+ * reserved ranges. There is no `::ffff:0:0/96` entry, because BlockList already
+ * checks IPv4-mapped addresses against the IPv4 rules and that subnet would
+ * match every IPv4 address.
+ */
 const BLOCKED_ADDRESSES = new BlockList();
-for (const [network, prefix] of [
-  ["0.0.0.0", 8],
-  ["10.0.0.0", 8],
-  ["100.64.0.0", 10],
-  ["127.0.0.0", 8],
-  ["169.254.0.0", 16],
-  ["172.16.0.0", 12],
-  ["192.0.0.0", 24],
-  ["192.0.2.0", 24],
-  ["192.168.0.0", 16],
-  ["198.18.0.0", 15],
-  ["198.51.100.0", 24],
-  ["203.0.113.0", 24],
-  ["224.0.0.0", 3],
+for (const [family, network, prefix] of [
+  ["ipv4", "0.0.0.0", 8],
+  ["ipv4", "10.0.0.0", 8],
+  ["ipv4", "100.64.0.0", 10],
+  ["ipv4", "127.0.0.0", 8],
+  ["ipv4", "169.254.0.0", 16],
+  ["ipv4", "172.16.0.0", 12],
+  ["ipv4", "192.0.0.0", 24],
+  ["ipv4", "192.0.2.0", 24],
+  ["ipv4", "192.168.0.0", 16],
+  ["ipv4", "198.18.0.0", 15],
+  ["ipv4", "198.51.100.0", 24],
+  ["ipv4", "203.0.113.0", 24],
+  ["ipv4", "224.0.0.0", 3],
+  ["ipv6", "::", 127],
+  ["ipv6", "64:ff9b::", 96],
+  ["ipv6", "100::", 64],
+  ["ipv6", "2001::", 23],
+  ["ipv6", "2001:db8::", 32],
+  ["ipv6", "2002::", 16],
+  ["ipv6", "fc00::", 7],
+  ["ipv6", "fe80::", 10],
+  ["ipv6", "ff00::", 8],
 ] as const) {
-  BLOCKED_ADDRESSES.addSubnet(network, prefix, "ipv4");
-}
-// No `::ffff:0:0/96`: BlockList already checks IPv4-mapped addresses against the
-// IPv4 rules above, and that subnet would match every IPv4 address.
-for (const [network, prefix] of [
-  ["::", 127],
-  ["64:ff9b::", 96],
-  ["100::", 64],
-  ["2001::", 23],
-  ["2001:db8::", 32],
-  ["2002::", 16],
-  ["fc00::", 7],
-  ["fe80::", 10],
-  ["ff00::", 8],
-] as const) {
-  BLOCKED_ADDRESSES.addSubnet(network, prefix, "ipv6");
+  BLOCKED_ADDRESSES.addSubnet(network, prefix, family);
 }
 
 function isPublicAddress({ address, family }: LookupAddress): boolean {
@@ -261,22 +260,6 @@ async function findPreviewImage(pageUrl: string): Promise<string | null> {
   return image.protocol === "https:" ? image.href : null;
 }
 
-/**
- * Runs {@link findPreviewImage} and removes the cached lookup when it fails, so
- * a transient failure is retried on the next request.
- *
- * @param pageUrl - The page to read.
- * @returns The image URL, or `null` when there is none or the lookup failed.
- */
-async function lookupPreviewImage(pageUrl: string): Promise<string | null> {
-  try {
-    return await findPreviewImage(pageUrl);
-  } catch {
-    cache.delete(pageUrl);
-    return null;
-  }
-}
-
 const inputSchema = z.object({ data: z.object({ url: z.url() }) });
 
 /**
@@ -306,7 +289,11 @@ export async function getPreviewImage(input: {
       cache.delete(oldest);
     }
   }
-  const lookup = lookupPreviewImage(url);
+  // A failed lookup leaves the cache, so a transient failure is retried.
+  const lookup = findPreviewImage(url).catch(() => {
+    cache.delete(url);
+    return null;
+  });
   cache.set(url, lookup);
   return await lookup;
 }

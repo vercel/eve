@@ -18,15 +18,13 @@ import {
 } from "@web/components/ui/dialog";
 import { cn } from "@web/components/class-names";
 
-export function ModelSelector(props: ComponentProps<typeof Dialog>) {
-  return <Dialog {...props} />;
-}
-
-export function ModelSelectorTrigger(
-  props: ComponentProps<typeof DialogTrigger>
-) {
-  return <DialogTrigger {...props} />;
-}
+export const ModelSelector = Dialog;
+export const ModelSelectorTrigger = DialogTrigger;
+export const ModelSelectorList = CommandList;
+export const ModelSelectorEmpty = CommandEmpty;
+export const ModelSelectorGroup = CommandGroup;
+export const ModelSelectorItem = CommandItem;
+export const ModelSelectorShortcut = CommandShortcut;
 
 export function ModelSelectorContent({
   children,
@@ -55,28 +53,6 @@ export function ModelSelectorInput({
   return <CommandInput className={cn("h-auto py-3.5", className)} {...props} />;
 }
 
-export function ModelSelectorList(props: ComponentProps<typeof CommandList>) {
-  return <CommandList {...props} />;
-}
-
-export function ModelSelectorEmpty(props: ComponentProps<typeof CommandEmpty>) {
-  return <CommandEmpty {...props} />;
-}
-
-export function ModelSelectorGroup(props: ComponentProps<typeof CommandGroup>) {
-  return <CommandGroup {...props} />;
-}
-
-export function ModelSelectorItem(props: ComponentProps<typeof CommandItem>) {
-  return <CommandItem {...props} />;
-}
-
-export function ModelSelectorShortcut(
-  props: ComponentProps<typeof CommandShortcut>
-) {
-  return <CommandShortcut {...props} />;
-}
-
 export function ModelSelectorLogo({
   className,
   provider,
@@ -94,18 +70,6 @@ export function ModelSelectorLogo({
       height={16}
       src={`https://models.dev/logos/${provider}.svg`}
       width={16}
-    />
-  );
-}
-
-export function ModelSelectorName({
-  className,
-  ...props
-}: ComponentProps<"span">) {
-  return (
-    <span
-      className={cn("min-w-0 flex-1 truncate text-left", className)}
-      {...props}
     />
   );
 }

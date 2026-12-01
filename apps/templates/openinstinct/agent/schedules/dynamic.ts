@@ -61,7 +61,7 @@ async function executeScheduledRun(
       restart: claim.run.workerSessionId !== null,
       runId: claim.run.id,
     }).send(scheduledRunPrompt(claim), {
-      auth: scheduledWorkerAuth(claim),
+      auth: scheduledWorkerAuth(claim, leaseToken),
     });
     const persisted = await setScheduledRunSession(
       claim.run.id,
@@ -116,10 +116,9 @@ function scheduledRunPrompt(
 }
 
 function scheduledWorkerAuth(
-  claim: Awaited<ReturnType<typeof claimReadyScheduledAgentRuns>>[number]
+  claim: Awaited<ReturnType<typeof claimReadyScheduledAgentRuns>>[number],
+  leaseToken: string
 ) {
-  const leaseToken = claim.run.leaseToken;
-  if (!leaseToken) throw new Error("A scheduled run claim requires a lease.");
   return {
     attributes: {
       conversationChannel: claim.job.conversationChannel,

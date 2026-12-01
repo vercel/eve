@@ -19,20 +19,28 @@ const challengesByName = shallowRef<Map<string, AuthorizationChallengeState>>(ne
 /** The exact card each open sign-in interaction owns. */
 const connectionsByInteraction = new Map<string, AuthorizationChallengeState>();
 
+function updateChallenges(mutate: (next: Map<string, AuthorizationChallengeState>) => void) {
+  const next = new Map(challengesByName.value);
+  mutate(next);
+  challengesByName.value = next;
+}
+
 /** Records a sign-in interaction opening or settling, from the session's events. */
 export function recordAuthorizationEvent(event: SessionStreamEvent) {
   if (event.type === "turn.started") {
-    challengesByName.value = new Map(
-      [...challengesByName.value].filter(([, challenge]) => !challenge.outcome),
-    );
+    updateChallenges((next) => {
+      for (const [name, challenge] of next) {
+        if (challenge.outcome) next.delete(name);
+      }
+    });
     return;
   }
+
   if (event.type === "interaction.opened") {
     const { interactionId, request } = event.data;
     const signIn = request.kind === "sign-in" ? request.signIn : undefined;
     if (!signIn || signIn.waitsOn) return;
 
-    const next = new Map(challengesByName.value);
     const challenge: AuthorizationChallengeState = {
       name: signIn.name,
       displayName: signIn.displayName,
@@ -44,8 +52,7 @@ export function recordAuthorizationEvent(event: SessionStreamEvent) {
       webhookUrl: signIn.callbackUrl,
     };
     connectionsByInteraction.set(interactionId, challenge);
-    next.set(signIn.name, challenge);
-    challengesByName.value = next;
+    updateChallenges((next) => next.set(signIn.name, challenge));
     return;
   }
 
@@ -56,27 +63,20 @@ export function recordAuthorizationEvent(event: SessionStreamEvent) {
     }
     connectionsByInteraction.delete(event.data.interactionId);
 
-    const name = challenge.name;
-    const existing = challengesByName.value.get(name);
-    if (existing !== challenge) {
+    if (challengesByName.value.get(challenge.name) !== challenge) {
       return;
     }
 
-    const next = new Map(challengesByName.value);
     const outcome = signInOutcome(event.data.outcome);
 
-    // Steering or cancelling a turn withdraws its sign-ins; nothing failed.
-    if (!outcome || outcome === "authorized") {
-      next.delete(name);
-    } else {
-      next.set(name, {
-        ...existing,
-        outcome,
-        reason: event.data.reason,
-      });
-    }
-
-    challengesByName.value = next;
+    updateChallenges((next) => {
+      // Steering or cancelling a turn withdraws its sign-ins; nothing failed.
+      if (!outcome || outcome === "authorized") {
+        next.delete(challenge.name);
+      } else {
+        next.set(challenge.name, { ...challenge, outcome, reason: event.data.reason });
+      }
+    });
   }
 }
 
@@ -111,13 +111,10 @@ export async function resumeEveAuthorization(webhookUrl: string) {
   });
 }
 
+/** Resolves the open card for a connector, or returns false when there is none. */
 export async function resolveAuthorizationChallenge(connector: ConnectorRef) {
   const challenge = getPendingChallenge(connector);
-  if (!challenge) {
-    return false;
-  }
-
-  return await resolveChallenge(challenge);
+  return challenge ? await resolveChallenge(challenge) : false;
 }
 
 async function resolveChallenge(challenge: AuthorizationChallengeState) {
@@ -127,9 +124,7 @@ async function resolveChallenge(challenge: AuthorizationChallengeState) {
   }
   if (challengesByName.value.get(challenge.name) !== challenge) return false;
 
-  const next = new Map(challengesByName.value);
-  next.delete(challenge.name);
-  challengesByName.value = next;
+  updateChallenges((next) => next.delete(challenge.name));
   return true;
 }
 
@@ -139,14 +134,12 @@ export function clearAuthorizationChallenges() {
 }
 
 export function useAuthorizationChallenges() {
-  const pendingChallenges = computed(() =>
-    [...challengesByName.value.values()].filter((challenge) => !challenge.outcome),
-  );
+  const byOutcome = (matches: (challenge: AuthorizationChallengeState) => boolean) =>
+    computed(() => [...challengesByName.value.values()].filter(matches));
 
-  const failedChallenges = computed(() =>
-    [...challengesByName.value.values()].filter(
-      (challenge) => !!challenge.outcome && challenge.outcome !== "authorized",
-    ),
+  const pendingChallenges = byOutcome((challenge) => !challenge.outcome);
+  const failedChallenges = byOutcome(
+    (challenge) => !!challenge.outcome && challenge.outcome !== "authorized",
   );
 
   async function tryResumeConnectedChallenges(options?: { skipIfBusy?: boolean }) {

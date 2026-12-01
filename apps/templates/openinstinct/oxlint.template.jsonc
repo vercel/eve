@@ -22,11 +22,7 @@
     "suspicious": "error",
     "perf": "error"
   },
-  "ignorePatterns": ["tools/oxlint/anti-slop/**"],
   "jsPlugins": [
-    "./tools/oxlint/architecture/index.ts",
-    "./tools/oxlint/anti-slop/index.ts",
-    "./tools/oxlint/next/index.ts",
     "eslint-plugin-turbo",
     {
       "name": "hooks",
@@ -40,26 +36,6 @@
     }
   },
   "rules": {
-    "local-architecture/no-forbidden-layer-imports": "error",
-    "anti-slop/no-chained-type-assertions": "error",
-    "anti-slop/no-conditional-empty-object-spread": "error",
-    "anti-slop/no-known-value-widening": "error",
-    "anti-slop/no-module-mocking": "error",
-    "anti-slop/no-object-parameters": "error",
-    "anti-slop/no-reflect-apply": "error",
-    "anti-slop/no-reflect-get": "error",
-    "anti-slop/no-runtime-typeof": "error",
-    "anti-slop/no-shape-in-symbol-names": "error",
-    "anti-slop/no-unknown-parameters": "error",
-    "anti-slop/no-unknown-returns": "error",
-    "anti-slop/no-unknown-type-aliases": "error",
-    "anti-slop/no-unsafe-dictionary-type": "error",
-    "anti-slop/no-widen-then-assert": "error",
-    "anti-slop/require-safety-comment-for-type-assertion": "error",
-    "local-next/no-route-private-imports": "error",
-    "local-next/prefer-nearest-route-private-owner": "error",
-    "local-next/require-generated-route-props": "error",
-    "local-next/require-page-route-group": "error",
     "hooks/config": "error",
     "hooks/error-boundaries": "error",
     "hooks/gating": "error",
@@ -389,7 +365,6 @@
     {
       "files": ["**/tests/**/*.{ts,tsx,mts,cts}", "**/*.test.{ts,tsx,mts,cts}"],
       "rules": {
-        "anti-slop/no-module-mocking": "off",
         "vitest/consistent-test-filename": [
           "error",
           {

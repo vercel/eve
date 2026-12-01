@@ -18,26 +18,26 @@ const privateHeaders = {
   "referrer-policy": "no-referrer",
 };
 
+function reject(message: string, status: number) {
+  return new Response(message, { status, headers: privateHeaders });
+}
+
+async function authorize(request: Request) {
+  const session = await getAuthSession(request.headers);
+  if (!session) return { rejection: reject("Sign in to continue.", 401) };
+  if (!linkConfigured()) {
+    return { rejection: reject("Link is not configured.", 503) };
+  }
+  return { session };
+}
+
 export async function GET(request: Request) {
   const attempt = z
     .uuid()
     .safeParse(new URL(request.url).searchParams.get("attempt"));
-  if (!attempt.success)
-    return new Response("Invalid wallet request.", {
-      status: 400,
-      headers: privateHeaders,
-    });
-  const session = await getAuthSession(request.headers);
-  if (!session)
-    return new Response("Sign in to continue.", {
-      status: 401,
-      headers: privateHeaders,
-    });
-  if (!linkConfigured())
-    return new Response("Link is not configured.", {
-      status: 503,
-      headers: privateHeaders,
-    });
+  if (!attempt.success) return reject("Invalid wallet request.", 400);
+  const { rejection, session } = await authorize(request);
+  if (rejection) return rejection;
 
   // Only the signed-in owner of a live agent challenge can start this redirect.
   // Linking and granting wallet access still require consent on Link.
@@ -46,30 +46,14 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   if (request.headers.get("origin") !== applicationOrigin()) {
-    return new Response("Invalid request origin.", {
-      status: 403,
-      headers: privateHeaders,
-    });
+    return reject("Invalid request origin.", 403);
   }
-  const session = await getAuthSession(request.headers);
-  if (!session)
-    return new Response("Sign in to continue.", {
-      status: 401,
-      headers: privateHeaders,
-    });
-  if (!linkConfigured())
-    return new Response("Link is not configured.", {
-      status: 503,
-      headers: privateHeaders,
-    });
+  const { rejection, session } = await authorize(request);
+  if (rejection) return rejection;
   const input = inputSchema.safeParse(
     Object.fromEntries(await request.formData())
   );
-  if (!input.success)
-    return new Response("Invalid wallet request.", {
-      status: 400,
-      headers: privateHeaders,
-    });
+  if (!input.success) return reject("Invalid wallet request.", 400);
 
   if (input.data.operation === "disconnect") {
     try {

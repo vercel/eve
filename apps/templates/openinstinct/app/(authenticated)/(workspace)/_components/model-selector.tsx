@@ -2,7 +2,7 @@
 
 import { ChevronsUpDownIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   ModelSelector as ModelSelectorRoot,
   ModelSelectorContent,
@@ -41,21 +41,9 @@ export function ModelSelector({ modelId }: { readonly modelId: string }) {
       router.refresh();
     },
   });
-  const groupedModels = useMemo(() => {
-    const groups = new Map<string, ModelCatalogItem[]>();
-    for (const model of catalog.data ?? []) {
-      const providerModels = groups.get(model.ownedBy) ?? [];
-      providerModels.push(model);
-      groups.set(model.ownedBy, providerModels);
-    }
-    return [...groups.entries()].toSorted(([left], [right]) =>
-      left.localeCompare(right)
-    );
-  }, [catalog.data]);
-
-  const select = (selectedModelId: string) => {
-    selectModel.mutate({ modelId: selectedModelId });
-  };
+  const groupedModels = [
+    ...Map.groupBy(catalog.data ?? [], (model) => model.ownedBy),
+  ].toSorted(([left], [right]) => left.localeCompare(right));
 
   const catalogError =
     catalog.error instanceof Error
@@ -101,7 +89,7 @@ export function ModelSelector({ modelId }: { readonly modelId: string }) {
                   data-checked={model.id === modelId}
                   key={model.id}
                   onSelect={() => {
-                    select(model.id);
+                    selectModel.mutate({ modelId: model.id });
                   }}
                   value={`${model.name} ${model.id} ${model.ownedBy}`}
                 >

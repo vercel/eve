@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { eq, type SQL } from "drizzle-orm";
 import type { AccessScope } from "@shared/identity/access-scope";
 import {
   browserImageArtifactReferenceSchema,
@@ -9,6 +9,7 @@ import {
   type BrowserImageArtifactReference,
 } from "@shared/browser/artifact";
 import { browserImageArtifacts, db } from "@db";
+import { inWorkspace } from "./scope";
 
 type ArtifactRow = typeof browserImageArtifacts.$inferSelect;
 
@@ -17,7 +18,7 @@ export type BrowserImageArtifactReservation = Pick<
   "id" | "storagePathname"
 >;
 
-export type ReservedBrowserImageArtifact =
+type ReservedBrowserImageArtifact =
   | {
       readonly image: BrowserImageArtifactReference;
       readonly status: "ready";
@@ -26,6 +27,15 @@ export type ReservedBrowserImageArtifact =
       readonly reservation: BrowserImageArtifactReservation;
       readonly status: "pending";
     };
+
+function ownedArtifacts(scope: AccessScope, ...conditions: SQL[]) {
+  return inWorkspace(
+    browserImageArtifacts,
+    scope,
+    eq(browserImageArtifacts.createdByUserId, scope.userId),
+    ...conditions
+  );
+}
 
 export async function reserveBrowserImageArtifact(
   scope: AccessScope,
@@ -99,10 +109,9 @@ export async function finalizeBrowserImageArtifact(
       storagePathname: input.storagePathname,
     })
     .where(
-      and(
+      ownedArtifacts(
+        scope,
         eq(browserImageArtifacts.id, reservation.id),
-        eq(browserImageArtifacts.workspaceId, scope.workspaceId),
-        eq(browserImageArtifacts.createdByUserId, scope.userId),
         eq(browserImageArtifacts.status, "pending")
       )
     )
@@ -133,8 +142,6 @@ async function readReadyBrowserImageArtifactRow(
 ) {
   const conditions = [
     eq(browserImageArtifacts.id, artifactId),
-    eq(browserImageArtifacts.workspaceId, scope.workspaceId),
-    eq(browserImageArtifacts.createdByUserId, scope.userId),
     eq(browserImageArtifacts.status, "ready"),
   ];
   if (options.rootSessionId) {
@@ -145,7 +152,7 @@ async function readReadyBrowserImageArtifactRow(
   const rows = await db
     .select()
     .from(browserImageArtifacts)
-    .where(and(...conditions))
+    .where(ownedArtifacts(scope, ...conditions))
     .limit(1);
   return rows[0];
 }
@@ -193,9 +200,8 @@ async function readByIdempotencyKey(
     .select()
     .from(browserImageArtifacts)
     .where(
-      and(
-        eq(browserImageArtifacts.workspaceId, scope.workspaceId),
-        eq(browserImageArtifacts.createdByUserId, scope.userId),
+      ownedArtifacts(
+        scope,
         eq(browserImageArtifacts.idempotencyKey, idempotencyKey)
       )
     )

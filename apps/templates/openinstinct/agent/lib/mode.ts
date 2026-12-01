@@ -10,20 +10,18 @@ interface AgentModeContext {
   };
 }
 
-function agentMode(authenticator: string | undefined) {
-  if (authenticator === "scheduled-worker") return "scheduled-worker" as const;
-  if (authenticator === "scheduled-result") return "scheduled-report" as const;
-  return "interactive" as const;
-}
+type AgentMode = "interactive" | "scheduled-report" | "scheduled-worker";
 
-type AgentMode = ReturnType<typeof agentMode>;
-
-function sessionAgentMode(auth: AgentModeContext["session"]["auth"]) {
+function sessionAgentMode(
+  auth: AgentModeContext["session"]["auth"]
+): AgentMode {
   if (auth.initiator?.authenticator === "scheduled-worker") {
-    return "scheduled-worker" as const;
+    return "scheduled-worker";
   }
-  const caller = auth.current ?? auth.initiator;
-  return agentMode(caller?.authenticator);
+  const authenticator = (auth.current ?? auth.initiator)?.authenticator;
+  if (authenticator === "scheduled-worker") return "scheduled-worker";
+  if (authenticator === "scheduled-result") return "scheduled-report";
+  return "interactive";
 }
 
 export function resolveModeValue<

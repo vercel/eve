@@ -48,7 +48,7 @@ export default async function Page({ searchParams }: PageProps<"/link">) {
             OpenInstinct works without Link. To enable wallet connections, the
             person managing this deployment needs to complete these steps.
           </p>
-          <ol className="type-supporting-body list-decimal space-y-4 pl-5">
+          <ol className="list-decimal space-y-4 pl-5 type-supporting-body">
             <li className="space-y-2">
               <p>
                 <a
@@ -61,7 +61,7 @@ export default async function Page({ searchParams }: PageProps<"/link">) {
                 </a>
                 . Include this exact callback URL in the registration:
               </p>
-              <code className="type-code block rounded-md border border-border bg-muted/50 p-3 break-all">
+              <code className="block rounded-md border border-border bg-muted/50 p-3 type-code break-all">
                 {callbackUrl}
               </code>
               <p className="text-muted-foreground">

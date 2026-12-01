@@ -1222,7 +1222,6 @@ function authorizationEvent(
   };
 }
 
-// oxlint-disable-next-line anti-slop/no-unknown-parameters -- This test adapter deliberately accepts a focused structural fixture.
 function handlerEventContext(value: unknown): LinqEventChannel {
   // SAFETY: Callers provide every Linq context field exercised by these focused handlers.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A complete Chat SDK bot mock would add 97 unrelated methods.

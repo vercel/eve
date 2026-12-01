@@ -9,12 +9,19 @@ import { CodeBlock } from "./code-block";
 const compactCodeBlockClassName =
   "rounded-none border-0 bg-transparent [&_pre]:!bg-transparent [&_pre]:px-3 [&_pre]:pt-2 [&_pre]:pb-3 [&_pre]:text-xs [&_code]:text-xs";
 
+const recordValue = (value: unknown, key: string): string | number | undefined => {
+  if (typeof value !== "object" || value === null || !(key in value)) return undefined;
+  const property = value[key as keyof typeof value];
+  return typeof property === "string" || typeof property === "number" ? property : undefined;
+};
+
 export type BashToolContentProps = ComponentProps<"div"> & {
   input: unknown;
   output: unknown;
   errorText: string | undefined;
 };
 
+/** A shell command and its output, without JSON framing. */
 export const BashToolContent = ({
   className,
   input,
@@ -22,10 +29,10 @@ export const BashToolContent = ({
   errorText,
   ...props
 }: BashToolContentProps) => {
-  const command = getRecordValue(input, "command");
-  const stdout = getRecordValue(output, "stdout") ?? (typeof output === "string" ? output : "");
-  const stderr = getRecordValue(output, "stderr") ?? errorText ?? "";
-  const exitCode = getRecordValue(output, "exitCode");
+  const command = recordValue(input, "command");
+  const stdout = recordValue(output, "stdout") ?? (typeof output === "string" ? output : "");
+  const stderr = recordValue(output, "stderr") ?? errorText ?? "";
+  const exitCode = recordValue(output, "exitCode");
   const hasResult = Boolean(stdout || stderr || (typeof exitCode === "number" && exitCode !== 0));
 
   return (
@@ -56,31 +63,32 @@ export const BashToolContent = ({
   );
 };
 
-const getRecordValue = (value: unknown, key: string): string | number | undefined => {
-  if (typeof value !== "object" || value === null || !(key in value)) {
-    return undefined;
-  }
+const ToolSection = ({
+  children,
+  label,
+}: {
+  readonly children: ReactNode;
+  readonly label: string;
+}) => (
+  <>
+    <span className="block px-3 pt-3 font-sans text-[10px] text-muted-foreground uppercase tracking-wide">
+      {label}
+    </span>
+    {children}
+  </>
+);
 
-  const property = value[key as keyof typeof value];
-  return typeof property === "string" || typeof property === "number" ? property : undefined;
-};
-
-export type ToolInputProps = ComponentProps<"div"> & {
-  input: unknown;
-};
+export type ToolInputProps = ComponentProps<"div"> & { input: unknown };
 
 export const ToolInput = ({ className, input, ...props }: ToolInputProps) => (
   <div className={cn("overflow-hidden rounded-md bg-muted/50", className)} {...props}>
-    <span className="block px-3 pt-3 font-sans text-[10px] text-muted-foreground uppercase tracking-wide">
-      Parameters
-    </span>
-    <div>
+    <ToolSection label="Parameters">
       <CodeBlock
         className={compactCodeBlockClassName}
         code={JSON.stringify(input, null, 2)}
         language="json"
       />
-    </div>
+    </ToolSection>
   </div>
 );
 
@@ -90,14 +98,11 @@ export type ToolOutputProps = ComponentProps<"div"> & {
 };
 
 export const ToolOutput = ({ className, output, errorText, ...props }: ToolOutputProps) => {
-  if (!(output || errorText)) {
-    return null;
-  }
+  if (!(output || errorText)) return null;
 
-  let Output = <div>{output as ReactNode}</div>;
-
+  let body = <div>{output as ReactNode}</div>;
   if (typeof output === "object" && !isValidElement(output)) {
-    Output = (
+    body = (
       <CodeBlock
         className={compactCodeBlockClassName}
         code={JSON.stringify(output, null, 2)}
@@ -105,7 +110,7 @@ export const ToolOutput = ({ className, output, errorText, ...props }: ToolOutpu
       />
     );
   } else if (typeof output === "string") {
-    Output = <CodeBlock className={compactCodeBlockClassName} code={output} language="json" />;
+    body = <CodeBlock className={compactCodeBlockClassName} code={output} language="json" />;
   }
 
   return (
@@ -121,7 +126,7 @@ export const ToolOutput = ({ className, output, errorText, ...props }: ToolOutpu
         {errorText ? "Error" : "Result"}
       </span>
       {errorText && <div className="px-3 pt-2 pb-3">{errorText}</div>}
-      {Output}
+      {body}
     </div>
   );
 };

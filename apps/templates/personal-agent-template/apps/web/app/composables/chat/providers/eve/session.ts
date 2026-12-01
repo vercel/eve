@@ -2,10 +2,9 @@ import type { ConversationState } from "eve/vue";
 import type { MaybeRefOrGetter } from "vue";
 import { computed, toValue } from "vue";
 import type { AgentInputResponse } from "~/components/AgentInputRequest.vue";
-import type { ChatSession, ChatSessionOptions } from "~/composables/chat/types";
+import type { ChatSession, ChatSessionOptions, ChatStatus } from "~/composables/chat/types";
 import { toUIMessages } from "./adapter";
 import { getOrCreateEveAgent } from "./init";
-
 function lastUserMessageText(data: Pick<ConversationState, "messages">) {
   for (let index = data.messages.length - 1; index >= 0; index -= 1) {
     const message = data.messages[index];
@@ -34,59 +33,62 @@ export function createEveChatSession(
   const resolvedOptions = computed(() => toValue(options));
   const binding = computed(() => getOrCreateEveAgent(id.value, resolvedOptions.value));
   const agent = computed(() => binding.value.agent);
-  const historyMessages = computed(() => binding.value.historyMessages.value);
   const messages = computed(() => [
-    ...historyMessages.value,
+    ...binding.value.historyMessages.value,
     ...toUIMessages(agent.value.messages.value),
   ]);
 
-  const status = computed(() =>
-    binding.value.busy.value
-      ? "streaming"
-      : agent.value.error.value !== undefined
-        ? "error"
-        : agent.value.status.value === "idle"
-          ? "ready"
-          : "streaming",
-  );
+  const status = computed<ChatStatus>(() => {
+    if (binding.value.busy.value) return "streaming";
+    if (agent.value.error.value !== undefined) return "error";
+    return agent.value.status.value === "idle" ? "ready" : "streaming";
+  });
   const error = computed(() => agent.value.error.value);
-
   const isBusy = computed(() => status.value === "streaming");
 
-  async function sendMessage(text: string) {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    await deliver(trimmed);
+  /** Sends once, then restarts the session and retries only on a definitive rejection. */
+  async function sendWithRecovery(current: ReturnType<typeof getOrCreateEveAgent>, text: string) {
+    let generation = current.generation;
+
+    try {
+      await current.agent.send(text);
+      return;
+    } catch (error) {
+      if (generation !== current.generation) return;
+      // Only definitive rejection is safe to resend; a network failure may have been accepted.
+      if (!isSessionGone(error)) {
+        current.indeterminate = true;
+        throw error;
+      }
+    }
+
+    if (!(await current.restart())) return;
+    generation = current.generation;
+
+    try {
+      await current.agent.send(text);
+    } catch (replacementError) {
+      if (generation === current.generation && !isSessionGone(replacementError))
+        current.indeterminate = true;
+      throw replacementError;
+    }
   }
 
   async function deliver(text: string) {
     const current = binding.value;
     if (current.busy.value) return;
     current.busy.value = true;
-    let generation = current.generation;
     try {
-      try {
-        await current.agent.send(text);
-      } catch (error) {
-        if (generation !== current.generation) return;
-        // Only definitive rejection is safe to resend; a network failure may have been accepted.
-        if (!isSessionGone(error)) {
-          current.indeterminate = true;
-          throw error;
-        }
-        if (!(await current.restart())) return;
-        generation = current.generation;
-        try {
-          await current.agent.send(text);
-        } catch (replacementError) {
-          if (generation === current.generation && !isSessionGone(replacementError))
-            current.indeterminate = true;
-          throw replacementError;
-        }
-      }
+      await sendWithRecovery(current, text);
     } finally {
       current.busy.value = false;
     }
+  }
+
+  async function sendMessage(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    await deliver(trimmed);
   }
 
   async function sendInputResponses(responses: AgentInputResponse[]) {
@@ -107,10 +109,11 @@ export function createEveChatSession(
     const current = binding.value;
     // Idle only describes the observed stream. A failed POST can still have been accepted.
     // Catch-up cannot prove non-delivery, so repeated retries remain reconnect-only.
-    if (
+    const reconnectOnly =
       current.indeterminate ||
-      (current.agent.status.value === "busy" && !isSessionGone(current.agent.error.value))
-    ) {
+      (current.agent.status.value === "busy" && !isSessionGone(current.agent.error.value));
+
+    if (reconnectOnly) {
       current.busy.value = true;
       try {
         await current.agent.resume();
@@ -137,4 +140,11 @@ export function createEveChatSession(
     reset,
     retry,
   };
+}
+
+export function useChatSession(
+  chatId: MaybeRefOrGetter<string> = "default",
+  options?: MaybeRefOrGetter<ChatSessionOptions | undefined>,
+): ChatSession {
+  return createEveChatSession(chatId, options);
 }

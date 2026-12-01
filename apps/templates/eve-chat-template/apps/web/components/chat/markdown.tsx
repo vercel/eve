@@ -10,78 +10,58 @@ import { cn } from "@/lib/utils";
 
 const streamdownPlugins = { cjk, code, math, mermaid };
 
-export type MarkdownProps = ComponentProps<typeof Streamdown>;
-
-const markdownComponents: MarkdownProps["components"] = {
-  h1: ({ className, ...props }) => (
-    <h1
-      className={cn("mt-7 mb-4 px-3 text-xl leading-7 font-medium tracking-normal", className)}
+export const Markdown = memo(function Markdown({
+  className,
+  ...props
+}: ComponentProps<typeof Streamdown>) {
+  return (
+    <Streamdown
+      className={cn(
+        "min-w-0 text-[15px] leading-6 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+        className,
+      )}
+      components={markdownComponents}
+      plugins={streamdownPlugins}
       {...props}
     />
+  );
+});
+
+const text = "text-[15px] leading-6 text-foreground";
+const heading = "px-3 font-medium tracking-normal";
+const list = "flex flex-col gap-1.5 px-3 pl-8 text-[15px] leading-6 text-foreground";
+
+const markdownComponents: ComponentProps<typeof Streamdown>["components"] = {
+  h1: ({ className, ...props }) => (
+    <h1 className={cn("mt-7 mb-4 text-xl leading-7", heading, className)} {...props} />
   ),
   h2: ({ className, ...props }) => (
-    <h2
-      className={cn("mt-6 mb-3 px-3 text-base leading-6 font-medium tracking-normal", className)}
-      {...props}
-    />
+    <h2 className={cn("mt-6 mb-3 text-base leading-6", heading, className)} {...props} />
   ),
   h3: ({ className, ...props }) => (
-    <h3
-      className={cn("mt-5 mb-2 px-3 text-sm leading-6 font-medium tracking-normal", className)}
-      {...props}
-    />
+    <h3 className={cn("mt-5 mb-2 text-sm leading-6", heading, className)} {...props} />
   ),
   h4: ({ className, ...props }) => (
-    <h4
-      className={cn("mt-4 mb-2 px-3 text-sm leading-6 font-medium tracking-normal", className)}
-      {...props}
-    />
+    <h4 className={cn("mt-4 mb-2 text-sm leading-6", heading, className)} {...props} />
   ),
   h5: ({ className, ...props }) => (
-    <h5
-      className={cn("mt-4 mb-2 px-3 text-xs leading-5 font-medium tracking-normal", className)}
-      {...props}
-    />
+    <h5 className={cn("mt-4 mb-2 text-xs leading-5", heading, className)} {...props} />
   ),
   h6: ({ className, ...props }) => (
     <h6
-      className={cn(
-        "mt-4 mb-2 px-3 text-xs leading-5 font-medium tracking-normal text-muted-foreground",
-        className,
-      )}
+      className={cn("mt-4 mb-2 text-xs leading-5 text-muted-foreground", heading, className)}
       {...props}
     />
   ),
-  p: ({ className, ...props }) => (
-    <p className={cn("px-3 text-[15px] leading-6 text-foreground", className)} {...props} />
-  ),
-  ul: ({ className, ...props }) => (
-    <ul
-      className={cn(
-        "flex list-disc flex-col gap-1.5 px-3 pl-8 text-[15px] leading-6 text-foreground",
-        className,
-      )}
-      {...props}
-    />
-  ),
+  p: ({ className, ...props }) => <p className={cn("px-3", text, className)} {...props} />,
+  ul: ({ className, ...props }) => <ul className={cn("list-disc", list, className)} {...props} />,
   ol: ({ className, ...props }) => (
-    <ol
-      className={cn(
-        "flex list-decimal flex-col gap-1.5 px-3 pl-8 text-[15px] leading-6 text-foreground",
-        className,
-      )}
-      {...props}
-    />
+    <ol className={cn("list-decimal", list, className)} {...props} />
   ),
-  li: ({ className, ...props }) => (
-    <li className={cn("pl-1 text-[15px] leading-6 text-foreground", className)} {...props} />
-  ),
+  li: ({ className, ...props }) => <li className={cn("pl-1", text, className)} {...props} />,
   blockquote: ({ className, ...props }) => (
     <blockquote
-      className={cn(
-        "mx-3 border-l-2 border-border pl-3 text-[15px] leading-6 text-muted-foreground",
-        className,
-      )}
+      className={cn("mx-3 border-l-2 border-border pl-3", text, "text-muted-foreground", className)}
       {...props}
     />
   ),
@@ -112,17 +92,3 @@ const markdownComponents: MarkdownProps["components"] = {
     />
   ),
 };
-
-export const Markdown = memo(function Markdown({ className, ...props }: MarkdownProps) {
-  return (
-    <Streamdown
-      className={cn(
-        "min-w-0 text-[15px] leading-6 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
-        className,
-      )}
-      components={markdownComponents}
-      plugins={streamdownPlugins}
-      {...props}
-    />
-  );
-});

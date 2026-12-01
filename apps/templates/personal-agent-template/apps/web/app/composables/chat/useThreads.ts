@@ -22,10 +22,3 @@ export function useThreadList() {
     deleteThread,
   };
 }
-
-export function formatThreadTime(timestamp: number) {
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-  }).format(new Date(timestamp));
-}

@@ -1,4 +1,4 @@
-import type { AutofillClaim } from "./protocol";
+import type { AutofillClaim } from "./service";
 
 export const nativeLoginAutofillTokens = [
   "username",

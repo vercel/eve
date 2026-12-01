@@ -1,15 +1,13 @@
 import { put } from "@vercel/blob";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { isReservedPath, RESERVED_PATH_ERROR } from "#lib/reserved-paths.js";
+import { isReservedPath, RESERVED_PATH_ERROR } from "#lib/blob.js";
 
 /**
  * Tool that uploads text or binary content to Vercel Blob storage.
  *
  * @remarks
- * Authorization resolves from the ambient Vercel credentials — the project's OIDC token
- * (`VERCEL_OIDC_TOKEN`, or the `x-vercel-oidc-token` request header on Vercel) — so no
- * `BLOB_READ_WRITE_TOKEN` is required and no token is passed in code. Binary content (images,
+ * Authorization resolves from the ambient Vercel OIDC credentials. Binary content (images,
  * PDFs) is supplied base64-encoded with `isBase64: true`. The project's Blob store is private,
  * so every asset is written with private access.
  */

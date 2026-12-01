@@ -22,8 +22,6 @@ import {
 } from "./provider";
 import { type Job, type Watch, MonitorStore, monitorStore, watchFilter } from "./store";
 
-const callbackTimestamp = monitorTimestamp;
-class InvalidMonitorEvent extends Error {}
 const callbackData = z.object({
   monitor_id: z.string(),
   metadata: z.record(z.string(), z.string()).nullish(),
@@ -31,30 +29,45 @@ const callbackData = z.object({
 const callbackSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("monitor.event.detected"),
-    timestamp: callbackTimestamp,
+    timestamp: monitorTimestamp,
     data: callbackData.extend({ event: z.object({ event_group_id: z.string() }) }),
   }),
   z.object({
     type: z.literal("monitor.execution.completed"),
-    timestamp: callbackTimestamp,
+    timestamp: monitorTimestamp,
     data: callbackData.extend({
       event: z.object({ type: z.literal("completion"), monitor_ts: z.string() }),
     }),
   }),
   z.object({
     type: z.literal("monitor.execution.failed"),
-    timestamp: callbackTimestamp,
+    timestamp: monitorTimestamp,
     data: callbackData.extend({
       event: z.object({
         type: z.literal("error"),
         error: z.string(),
         id: z.string(),
-        date: callbackTimestamp,
+        date: monitorTimestamp,
       }),
     }),
   }),
 ]);
+type StreamEvent = Extract<z.infer<typeof eventSchema>, { event_type: "event_stream" }>;
+
+function outputText(event: StreamEvent): string {
+  const { content } = event.output;
+  return typeof content === "string" ? content : JSON.stringify(content);
+}
+
+function citationUrls(event: StreamEvent): string[] {
+  const urls = event.output.basis.flatMap((basis) =>
+    basis.citations.flatMap((citation) => (citation.url ? [citation.url] : [])),
+  );
+  return [...new Set(urls)];
+}
+
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+class InvalidMonitorEvent extends Error {}
 // Saved place of a recovery scan, so a run stopped by the work budget resumes instead of refetching from the newest page.
 const syncProgress = z.object({
   group: z.string().optional(),
@@ -133,18 +146,11 @@ export class MonitorService {
         if (remaining <= 0) break;
         const event = eventSchema.parse(raw);
         if (event.event_type !== "event_stream") continue;
-        const text =
-          typeof event.output.content === "string"
-            ? event.output.content
-            : JSON.stringify(event.output.content);
+        const text = outputText(event);
         const content = text.slice(0, Math.min(600, remaining));
         remaining -= content.length;
         const citations: string[] = [];
-        for (const url of [
-          ...new Set(
-            event.output.basis.flatMap((b) => b.citations.flatMap((c) => (c.url ? [c.url] : []))),
-          ),
-        ].slice(0, 3)) {
+        for (const url of citationUrls(event).slice(0, 3)) {
           if (url.length <= remaining) {
             citations.push(url);
             remaining -= url.length;
@@ -441,18 +447,8 @@ export class MonitorService {
       );
       return;
     }
-    const content =
-      typeof event.output.content === "string"
-        ? event.output.content
-        : JSON.stringify(event.output.content);
-    const urls = [
-      ...new Set(
-        event.output.basis.flatMap((b) =>
-          b.citations.map((c) => c.url).filter((u): u is string => !!u),
-        ),
-      ),
-    ].slice(0, 3);
-    const text = `Watch update: ${watch.query.slice(0, 120)}\n${content.slice(0, 1200)}${content.length > 1200 ? "…" : ""}\n${urls.join("\n")}`;
+    const content = outputText(event);
+    const text = `Watch update: ${watch.query.slice(0, 120)}\n${content.slice(0, 1200)}${content.length > 1200 ? "…" : ""}\n${citationUrls(event).slice(0, 3).join("\n")}`;
     const key = `bell-watch-${hash(`${watch.id}:${event.event_id}`)}`;
     await this.store.transaction(async (client) => {
       const inserted = await client.query(

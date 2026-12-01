@@ -13,6 +13,25 @@ export interface AgentContextRecord {
 
 const DEFAULT_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 
+function contextRecord(
+  id: string,
+  name: string,
+  selected: boolean,
+  status: "draft" | "saved",
+): AgentContextRecord {
+  return { id, name, selected, writerActive: false, status };
+}
+
+/** A Browserbase Context in this project, for a draft or a saved record. */
+async function createContext(name: string) {
+  return browserbase().contexts.create({
+    name,
+    ...(process.env.BROWSERBASE_PROJECT_ID
+      ? { projectId: process.env.BROWSERBASE_PROJECT_ID }
+      : {}),
+  });
+}
+
 export async function listAgentContexts(): Promise<AgentContextRecord[]> {
   requireReusableContexts();
   const sdk = browserbase();
@@ -28,13 +47,12 @@ export async function listAgentContexts(): Promise<AgentContextRecord[]> {
       if (item.status === "draft") return undefined;
       try {
         const remote = await sdk.contexts.retrieve(id);
-        return {
+        return contextRecord(
           id,
-          name: item.name || remote.name || "Saved Context",
-          selected: local.selectedContextId === id,
-          writerActive: false,
-          status: "saved",
-        } satisfies AgentContextRecord;
+          item.name || remote.name || "Saved Context",
+          local.selectedContextId === id,
+          "saved",
+        );
       } catch {
         return undefined;
       }
@@ -46,22 +64,11 @@ export async function listAgentContexts(): Promise<AgentContextRecord[]> {
 export async function createAgentContext(name: string): Promise<AgentContextRecord> {
   requireReusableContexts();
   const cleanName = validateName(name);
-  const remote = await browserbase().contexts.create({
-    name: cleanName,
-    ...(process.env.BROWSERBASE_PROJECT_ID
-      ? { projectId: process.env.BROWSERBASE_PROJECT_ID }
-      : {}),
-  });
+  const remote = await createContext(cleanName);
   const metadata = getContextMetadataStore();
   await metadata.add(remote.id, cleanName);
   await metadata.select(remote.id);
-  return {
-    id: remote.id,
-    name: cleanName,
-    selected: true,
-    writerActive: false,
-    status: "saved",
-  };
+  return contextRecord(remote.id, cleanName, true, "saved");
 }
 
 export async function ensureAgentContext(
@@ -88,13 +95,12 @@ export async function ensureAgentContext(
         const remote = await sdk.contexts.retrieve(currentContextId);
         if (current?.status === "draft")
           await metadata.touchDraft(currentContextId, expiresAt, now);
-        return {
-          id: currentContextId,
-          name: current?.name || remote.name || "Saved Context",
-          selected: local.selectedContextId === currentContextId,
-          writerActive: false,
-          status: current?.status === "draft" ? "draft" : "saved",
-        };
+        return contextRecord(
+          currentContextId,
+          current?.name || remote.name || "Saved Context",
+          local.selectedContextId === currentContextId,
+          current?.status === "draft" ? "draft" : "saved",
+        );
       } catch (error) {
         if (
           current?.status !== "draft" ||
@@ -109,20 +115,9 @@ export async function ensureAgentContext(
 
   await deleteExpiredDraftContexts(now);
   const name = `Bell draft ${shortSessionId(ownerSessionId)}`;
-  const remote = await sdk.contexts.create({
-    name,
-    ...(process.env.BROWSERBASE_PROJECT_ID
-      ? { projectId: process.env.BROWSERBASE_PROJECT_ID }
-      : {}),
-  });
+  const remote = await createContext(name);
   await metadata.addDraft(remote.id, name, ownerSessionId, expiresAt, now);
-  return {
-    id: remote.id,
-    name,
-    selected: false,
-    writerActive: false,
-    status: "draft",
-  };
+  return contextRecord(remote.id, name, false, "draft");
 }
 
 export async function promoteAgentContext(id: string, name?: string): Promise<AgentContextRecord> {
@@ -137,13 +132,7 @@ export async function promoteAgentContext(id: string, name?: string): Promise<Ag
   );
   if (!local.contexts[id]) await metadata.add(id, cleanName);
   await metadata.promote(id, cleanName);
-  return {
-    id,
-    name: cleanName,
-    selected: true,
-    writerActive: false,
-    status: "saved",
-  };
+  return contextRecord(id, cleanName, true, "saved");
 }
 
 export async function isDraftAgentContext(id: string, ownerSessionId?: string): Promise<boolean> {
@@ -163,12 +152,12 @@ export async function selectAgentContext(id: string): Promise<void> {
 async function deleteExpiredDraftContexts(now: Date): Promise<void> {
   const metadata = getContextMetadataStore();
   const local = await metadata.read();
-  const expired = Object.entries(local.contexts).filter(([, item]) => {
-    const expiresAt = item.expiresAt;
-    return (
-      item.status === "draft" && Boolean(expiresAt) && Date.parse(expiresAt ?? "") <= now.getTime()
-    );
-  });
+  const expired = Object.entries(local.contexts).filter(
+    ([, item]) =>
+      item.status === "draft" &&
+      item.expiresAt !== undefined &&
+      Date.parse(item.expiresAt) <= now.getTime(),
+  );
   for (const [id] of expired) {
     try {
       await deleteContext(id);

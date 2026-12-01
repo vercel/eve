@@ -3,11 +3,11 @@ import { callSlackApi } from "eve/channels/slack";
 import { defineTool } from "eve/tools";
 import { always } from "eve/tools/approval";
 import { z } from "zod";
-import { resolveSlackUser } from "#lib/auth.ts";
+import { getChannelWatchStore } from "#lib/channel-watch/store.ts";
 import {
-  ChannelWatchStoreError,
-  getChannelWatchStore,
-} from "#lib/channel-watch/store.ts";
+  channelWatchCaller,
+  channelWatchFailure,
+} from "#lib/channel-watch/tool.ts";
 import { SLACK_CONNECTOR } from "#lib/constants.ts";
 import { normalizeSlackChannelId } from "#lib/slack/parse.ts";
 
@@ -35,12 +35,9 @@ export default defineTool({
   description:
     "Watch a Slack channel. Each eligible top-level message starts an investigation in its thread.",
   async execute(input, ctx) {
-    const user = resolveSlackUser(ctx.session.auth.current);
-    if (!user) {
-      return {
-        error: "Authorization denied: not in a Slack context",
-        success: false,
-      };
+    const caller = channelWatchCaller(ctx.session.auth.current);
+    if ("error" in caller) {
+      return caller;
     }
 
     try {
@@ -74,7 +71,7 @@ export default defineTool({
 
       await getChannelWatchStore().watch(ctx.session.auth.current, {
         channelId: channel.id,
-        teamId: user.teamId,
+        teamId: caller.user.teamId,
       });
       return {
         channelId: channel.id,
@@ -83,17 +80,7 @@ export default defineTool({
         success: true,
       };
     } catch (error) {
-      if (error instanceof ChannelWatchStoreError) {
-        return { error: error.message, success: false };
-      }
-      console.error("[sre/channel-watch] failed to watch Slack channel", error);
-      return {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Failed to watch the Slack channel.",
-        success: false,
-      };
+      return channelWatchFailure(error, "watch");
     }
   },
   inputSchema: watchSlackChannelInputSchema,

@@ -38,6 +38,24 @@ function isMissingGrantError(error: unknown) {
   return error instanceof UserAuthorizationRequiredError || error instanceof NoValidTokenError;
 }
 
+/** Retries each user subject in turn; only a missing grant is safe to retry. */
+async function withSubject<T>(userId: string, run: (subject: ConnectTokenSubject) => Promise<T>) {
+  let lastError: unknown;
+
+  for (const subject of userSubjects(userId)) {
+    try {
+      return await run(subject);
+    } catch (error) {
+      lastError = error;
+      if (!isMissingGrantError(error)) {
+        throw error;
+      }
+    }
+  }
+
+  throw lastError;
+}
+
 function connectCreateCommand(def: ConnectorDef) {
   if (def.id === "github") {
     return "vercel connect create github --name personal-agent";
@@ -108,26 +126,15 @@ function mapConnectError(error: unknown, def: ConnectorDef): ConnectorStatus {
   return { state: "error", message: "Unknown Connect error" };
 }
 
-async function withUserTokenResponse(def: ConnectorDef, userId: string, installationId?: string) {
-  let lastError: unknown;
-
-  for (const subject of userSubjects(userId)) {
-    try {
-      return await getTokenResponse(def.connector, tokenParams(def, subject, installationId));
-    } catch (error) {
-      lastError = error;
-      if (!isMissingGrantError(error)) {
-        throw error;
-      }
-    }
-  }
-
-  throw lastError;
+function userTokenResponse(def: ConnectorDef, userId: string, installationId?: string) {
+  return withSubject(userId, (subject) =>
+    getTokenResponse(def.connector, tokenParams(def, subject, installationId)),
+  );
 }
 
 export async function probeStatus(def: ConnectorDef, userId: string): Promise<ConnectorStatus> {
   try {
-    const response = await withUserTokenResponse(def, userId);
+    const response = await userTokenResponse(def, userId);
 
     return {
       state: "connected",
@@ -144,12 +151,12 @@ export async function mintUserToken(
   userId: string,
   installationId?: string,
 ): Promise<string> {
-  const response = await withUserTokenResponse(def, userId, installationId);
+  const response = await userTokenResponse(def, userId, installationId);
   return response.token;
 }
 
 export async function startConnectFlow(def: ConnectorDef, userId: string, callbackUrl: string) {
-  return startAuthorization(def.connector, tokenParams(def, userSubjects(userId)[0]!, undefined), {
+  return startAuthorization(def.connector, tokenParams(def, userSubjects(userId)[0]!), {
     callbackUrl,
   });
 }
@@ -157,9 +164,8 @@ export async function startConnectFlow(def: ConnectorDef, userId: string, callba
 export function isValidEveResumeUrl(url: string, origin: string) {
   try {
     const parsed = new URL(url);
-    const expected = new URL(origin);
 
-    if (parsed.origin !== expected.origin) {
+    if (parsed.origin !== new URL(origin).origin) {
       return false;
     }
 
@@ -174,23 +180,9 @@ export async function revokeConnection(
   userId: string,
   installationId?: string,
 ): Promise<void> {
-  let lastError: unknown;
-
-  for (const subject of userSubjects(userId)) {
-    try {
-      const params: { subject: ConnectTokenSubject; installationId?: string } = { subject };
-      if (installationId) params.installationId = installationId;
-      await revokeToken(def.connector, params);
-      return;
-    } catch (error) {
-      lastError = error;
-      if (!isMissingGrantError(error)) {
-        throw error;
-      }
-    }
-  }
-
-  if (lastError) {
-    throw lastError;
-  }
+  await withSubject(userId, (subject) => {
+    const params: { subject: ConnectTokenSubject; installationId?: string } = { subject };
+    if (installationId) params.installationId = installationId;
+    return revokeToken(def.connector, params);
+  });
 }

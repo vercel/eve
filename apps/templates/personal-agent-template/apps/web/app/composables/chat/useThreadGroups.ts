@@ -6,6 +6,14 @@ interface ThreadGroup {
   items: ThreadSummary[];
 }
 
+/** Buckets by calendar day, newest first; anything older groups by month. */
+const RECENT_BUCKETS = [
+  { id: "today", label: "Today", maxAgeDays: 0 },
+  { id: "yesterday", label: "Yesterday", maxAgeDays: 1 },
+  { id: "last-week", label: "Last week", maxAgeDays: 7 },
+  { id: "last-month", label: "Last month", maxAgeDays: 30 },
+] as const;
+
 function dayStart(timestamp: number) {
   const date = new Date(timestamp);
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
@@ -14,49 +22,32 @@ function dayStart(timestamp: number) {
 export function useThreadGroups(threads: Ref<ThreadSummary[]> | ComputedRef<ThreadSummary[]>) {
   const groups = computed<ThreadGroup[]>(() => {
     const todayStart = dayStart(Date.now());
-    const yesterdayStart = todayStart - 86_400_000;
-    const weekStart = todayStart - 7 * 86_400_000;
-    const monthStart = todayStart - 30 * 86_400_000;
-
-    const today: ThreadSummary[] = [];
-    const yesterday: ThreadSummary[] = [];
-    const lastWeek: ThreadSummary[] = [];
-    const lastMonth: ThreadSummary[] = [];
-    const older: Record<string, ThreadSummary[]> = {};
+    const buckets = RECENT_BUCKETS.map((bucket) => ({ ...bucket, items: [] as ThreadSummary[] }));
+    const older = new Map<string, ThreadSummary[]>();
 
     for (const thread of threads.value) {
-      const at = dayStart(thread.updatedAt);
+      const ageDays = (todayStart - dayStart(thread.updatedAt)) / 86_400_000;
+      const bucket = buckets.find((candidate) => ageDays <= candidate.maxAgeDays);
 
-      if (at >= todayStart) {
-        today.push(thread);
-      } else if (at >= yesterdayStart) {
-        yesterday.push(thread);
-      } else if (at >= weekStart) {
-        lastWeek.push(thread);
-      } else if (at >= monthStart) {
-        lastMonth.push(thread);
-      } else {
-        const label = new Intl.DateTimeFormat(undefined, {
-          month: "long",
-          year: "numeric",
-        }).format(new Date(thread.updatedAt));
-
-        (older[label] ??= []).push(thread);
+      if (bucket) {
+        bucket.items.push(thread);
+        continue;
       }
+
+      const label = new Intl.DateTimeFormat(undefined, {
+        month: "long",
+        year: "numeric",
+      }).format(new Date(thread.updatedAt));
+
+      older.set(label, [...(older.get(label) ?? []), thread]);
     }
 
-    const result: ThreadGroup[] = [];
+    const result: ThreadGroup[] = buckets
+      .filter((bucket) => bucket.items.length > 0)
+      .map(({ id, label, items }) => ({ id, label, items }));
 
-    if (today.length) result.push({ id: "today", label: "Today", items: today });
-    if (yesterday.length) result.push({ id: "yesterday", label: "Yesterday", items: yesterday });
-    if (lastWeek.length) result.push({ id: "last-week", label: "Last week", items: lastWeek });
-    if (lastMonth.length) result.push({ id: "last-month", label: "Last month", items: lastMonth });
-
-    for (const label of Object.keys(older).sort((a, b) => b.localeCompare(a))) {
-      const items = older[label];
-      if (items?.length) {
-        result.push({ id: label, label, items });
-      }
+    for (const label of [...older.keys()].sort((a, b) => b.localeCompare(a))) {
+      result.push({ id: label, label, items: older.get(label) ?? [] });
     }
 
     return result;

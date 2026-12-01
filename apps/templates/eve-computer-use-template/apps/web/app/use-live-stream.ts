@@ -59,6 +59,19 @@ export function useLiveStream(
       if (!disposed) setState((current) => ({ ...current, ...patch }));
     };
 
+    // Frames arrive on both transports; only a size change re-renders.
+    const setFrame = (frame: Size, viewport: Size) => {
+      if (disposed) return;
+      setState((current) =>
+        current.frame?.width === frame.width &&
+        current.frame.height === frame.height &&
+        current.viewport?.width === viewport.width &&
+        current.viewport.height === viewport.height
+          ? current
+          : { ...current, frame, viewport },
+      );
+    };
+
     const desktop = new URL(url).searchParams.get("device") === "desktop";
     // Without WebCodecs the desktop shows its latest screenshot instead.
     if (desktop && !canDecodeDesktop()) {
@@ -90,13 +103,8 @@ export function useLiveStream(
             ws,
             () => canvas.current,
             (frame) => {
-              if (disposed) return;
               // The desktop's input is measured in its own pixels, the frame's size.
-              setState((current) =>
-                current.frame?.width === frame.width && current.frame.height === frame.height
-                  ? current
-                  : { ...current, frame, viewport: frame },
-              );
+              setFrame(frame, frame);
             },
             (cursor) => update({ cursor }),
           )
@@ -132,14 +140,7 @@ export function useLiveStream(
               width: metadata.deviceWidth,
               height: Math.round((frame.height * metadata.deviceWidth) / frame.width),
             };
-            setState((current) =>
-              current.frame?.width === frame.width &&
-              current.frame.height === frame.height &&
-              current.viewport?.width === viewport.width &&
-              current.viewport.height === viewport.height
-                ? current
-                : { ...current, frame, viewport },
-            );
+            setFrame(frame, viewport);
           });
         } else if (message.type === "url") {
           update({ url: (message as { url: string }).url });

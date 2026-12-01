@@ -110,6 +110,11 @@ export function formatDuration(ms: number | undefined): string {
   return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`;
 }
 
+/** A URL as the browser chrome shows it: no scheme and no trailing slash. */
+export function displayUrl(url: string): string {
+  return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+}
+
 /** Turn agent-browser's error text into something a person can read at a glance. */
 export function explainError(raw: string): string {
   const message = raw.replace(/^Error:\s*/, "").replace(/^agent-browser \w+ failed:\s*/, "");

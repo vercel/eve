@@ -1,23 +1,16 @@
 import type { MemoryByCategory } from "../../lib/types/memory.js";
 import type { UserProfile } from "../../lib/types/profile.js";
-import { appOrigin, internalHeaders } from "./internal-api.js";
+import { appOrigin, internalGet, internalHeaders } from "./internal-api.js";
 
 export interface UserContextPayload {
   profile: UserProfile;
   memory: MemoryByCategory;
 }
 
-export async function fetchUserContext(userId: string): Promise<UserContextPayload | undefined> {
-  const response = await fetch(
-    `${appOrigin()}/api/internal/memory?userId=${encodeURIComponent(userId)}`,
-    { headers: internalHeaders() },
+export function fetchUserContext(userId: string) {
+  return internalGet<UserContextPayload>(
+    `/api/internal/memory?userId=${encodeURIComponent(userId)}`,
   );
-
-  if (!response.ok) {
-    return undefined;
-  }
-
-  return response.json() as Promise<UserContextPayload>;
 }
 
 export async function saveMemoryRemote(input: {

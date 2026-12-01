@@ -3,7 +3,7 @@ import type { ThreadRecord } from "#eve/types/thread";
 import { resumeOptionsFromThread } from "~/composables/chat/providers/eve/thread-state";
 import { useChatNavigation, refreshThreadList } from "~/composables/chat/navigation";
 import { useAuthorizationChallenges } from "~/composables/chat/useAuthorizationChallenges";
-import { useChatSession } from "~/composables/chat/useChatSession";
+import { useChatSession } from "~/composables/chat/providers/eve/session";
 
 const route = useRoute();
 const chatId = computed(() => route.params.id as string);

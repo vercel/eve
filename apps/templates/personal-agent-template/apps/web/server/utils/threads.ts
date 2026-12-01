@@ -2,8 +2,11 @@ import { and, desc, eq } from "drizzle-orm";
 import { db, schema } from "@nuxthub/db";
 import type { EveSessionCursor, ThreadRecord, ThreadState, ThreadSummary } from "#eve/types/thread";
 import { truncateThreadTitle } from "#eve/types/thread";
+import { firstRow } from "~~/server/utils/rows";
 
 const LIST_LIMIT = 50;
+
+type ThreadRow = typeof schema.threads.$inferSelect;
 
 function parseThreadState(value: string | null): ThreadState | null {
   if (!value) return null;
@@ -18,10 +21,6 @@ function parseThreadState(value: string | null): ThreadState | null {
   }
 }
 
-function serializeThreadState(state: ThreadState | undefined) {
-  return state ? JSON.stringify(state) : null;
-}
-
 function mergeThreadState(incoming: ThreadState): ThreadState {
   const { inbox, sessionId, streamIndex } = incoming.session;
   const session: EveSessionCursor = { sessionId, streamIndex };
@@ -30,7 +29,7 @@ function mergeThreadState(incoming: ThreadState): ThreadState {
   return { session, events: incoming.events, history: incoming.history };
 }
 
-function rowToSummary(row: typeof schema.threads.$inferSelect): ThreadSummary {
+function rowToSummary(row: ThreadRow): ThreadSummary {
   return {
     id: row.id,
     title: row.title,
@@ -39,11 +38,8 @@ function rowToSummary(row: typeof schema.threads.$inferSelect): ThreadSummary {
   };
 }
 
-function rowToRecord(row: typeof schema.threads.$inferSelect): ThreadRecord {
-  return {
-    ...rowToSummary(row),
-    state: parseThreadState(row.state),
-  };
+function rowToRecord(row: ThreadRow): ThreadRecord {
+  return { ...rowToSummary(row), state: parseThreadState(row.state) };
 }
 
 export async function listThreadsForUser(userId: string): Promise<ThreadSummary[]> {
@@ -58,72 +54,56 @@ export async function listThreadsForUser(userId: string): Promise<ThreadSummary[
 }
 
 export async function getThreadForUser(userId: string, id: string) {
-  const [row] = await db
-    .select()
-    .from(schema.threads)
-    .where(and(eq(schema.threads.id, id), eq(schema.threads.userId, userId)))
-    .limit(1);
+  const row = await firstRow(
+    db
+      .select()
+      .from(schema.threads)
+      .where(and(eq(schema.threads.id, id), eq(schema.threads.userId, userId)))
+      .limit(1),
+  );
 
   return row ? rowToRecord(row) : undefined;
 }
 
 export async function createThreadForUser(userId: string, input: { id?: string; title?: string }) {
   const id = input.id ?? crypto.randomUUID();
-  const title = input.title?.trim() || "New chat";
+  const title = truncateThreadTitle(input.title?.trim() || "New chat");
 
-  await db.insert(schema.threads).values({
-    id,
-    userId,
-    title: truncateThreadTitle(title),
-  });
+  const [row] = await db.insert(schema.threads).values({ id, userId, title }).returning();
 
-  const created = await getThreadForUser(userId, id);
-  if (!created) {
+  if (!row) {
     throw createError({
       statusCode: 500,
       statusMessage: "Failed to create thread",
     });
   }
 
-  return created;
+  return rowToRecord(row);
 }
 
 export async function updateThreadForUser(
   userId: string,
   id: string,
-  patch: {
-    title?: string;
-    state?: ThreadState;
-  },
+  patch: { title?: string; state?: ThreadState },
 ) {
-  const existing = await getThreadForUser(userId, id);
-  if (!existing) {
-    return undefined;
-  }
+  const values: { title?: string; state?: string; updatedAt: Date } = { updatedAt: new Date() };
+  if (patch.title !== undefined) values.title = truncateThreadTitle(patch.title);
+  if (patch.state !== undefined) values.state = JSON.stringify(mergeThreadState(patch.state));
 
-  await db
+  const [row] = await db
     .update(schema.threads)
-    .set({
-      updatedAt: new Date(),
-      ...(patch.title !== undefined ? { title: truncateThreadTitle(patch.title) } : {}),
-      ...(patch.state !== undefined
-        ? { state: serializeThreadState(mergeThreadState(patch.state)) }
-        : {}),
-    })
-    .where(and(eq(schema.threads.id, id), eq(schema.threads.userId, userId)));
+    .set(values)
+    .where(and(eq(schema.threads.id, id), eq(schema.threads.userId, userId)))
+    .returning();
 
-  return getThreadForUser(userId, id);
+  return row ? rowToRecord(row) : undefined;
 }
 
 export async function deleteThreadForUser(userId: string, id: string) {
-  const existing = await getThreadForUser(userId, id);
-  if (!existing) {
-    return false;
-  }
-
-  await db
+  const deleted = await db
     .delete(schema.threads)
-    .where(and(eq(schema.threads.id, id), eq(schema.threads.userId, userId)));
+    .where(and(eq(schema.threads.id, id), eq(schema.threads.userId, userId)))
+    .returning({ id: schema.threads.id });
 
-  return true;
+  return deleted.length > 0;
 }

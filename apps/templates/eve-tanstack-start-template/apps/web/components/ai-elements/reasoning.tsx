@@ -4,7 +4,7 @@ import { code } from "@streamdown/code";
 import { math } from "@streamdown/math";
 import { mermaid } from "@streamdown/mermaid";
 import { BrainIcon, ChevronDownIcon } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
 import {
   createContext,
   memo,
@@ -29,16 +29,12 @@ import { Shimmer } from "./shimmer";
 interface ReasoningContextValue {
   isStreaming: boolean;
   isOpen: boolean;
-  setIsOpen: (open: boolean) => void;
   duration: number | undefined;
 }
 
 const ReasoningContext = createContext<ReasoningContextValue | null>(null);
 
-/**
- *
- */
-export const useReasoning = () => {
+const useReasoning = () => {
   const context = useContext(ReasoningContext);
   if (!context) {
     throw new Error("Reasoning components must be used within Reasoning");
@@ -47,7 +43,7 @@ export const useReasoning = () => {
 };
 
 /**
- *
+ * Props of the reasoning panel.
  */
 export type ReasoningProps = ComponentProps<typeof Collapsible> & {
   isStreaming?: boolean;
@@ -60,7 +56,11 @@ export type ReasoningProps = ComponentProps<typeof Collapsible> & {
 const MS_IN_S = 1000;
 
 /**
+ * A collapsible "thinking" panel that opens while the model reasons, closes
+ * when it stops, and remembers how long that took.
  *
+ * @param props - The component props.
+ * @returns The panel.
  */
 export const Reasoning = memo(
   ({
@@ -104,14 +104,14 @@ export const Reasoning = memo(
       }
     }, [isStreaming, setDuration]);
 
-    // Auto-open when streaming starts (unless explicitly closed)
+    // Auto-open when streaming starts, unless the reader closed it.
     useEffect(() => {
       if (isStreaming && !isOpen && !isExplicitlyClosed) {
         setIsOpen(true);
       }
     }, [isStreaming, isOpen, setIsOpen, isExplicitlyClosed]);
 
-    // Auto-close when streaming ends (once only, and only if it ever streamed)
+    // Auto-close once streaming ends, if it ever streamed.
     useEffect(() => {
       if (
         hasEverStreamedRef.current &&
@@ -132,8 +132,8 @@ export const Reasoning = memo(
     );
 
     const contextValue = useMemo(
-      () => ({ duration, isOpen, isStreaming, setIsOpen }),
-      [duration, isOpen, isStreaming, setIsOpen]
+      () => ({ duration, isOpen, isStreaming }),
+      [duration, isOpen, isStreaming]
     );
 
     return (
@@ -151,35 +151,21 @@ export const Reasoning = memo(
   }
 );
 
+Reasoning.displayName = "Reasoning";
+
 /**
- *
+ * Props of the reasoning trigger.
  */
-export type ReasoningTriggerProps = ComponentProps<
-  typeof CollapsibleTrigger
-> & {
-  getThinkingMessage?: (isStreaming: boolean, duration?: number) => ReactNode;
-};
-
-const defaultGetThinkingMessage = (isStreaming: boolean, duration?: number) => {
-  if (isStreaming || duration === 0) {
-    return <Shimmer duration={1}>Thinking...</Shimmer>;
-  }
-  if (duration === undefined) {
-    return <p>Thought for a few seconds</p>;
-  }
-  return <p>Thought for {duration} seconds</p>;
-};
+export type ReasoningTriggerProps = ComponentProps<typeof CollapsibleTrigger>;
 
 /**
+ * The panel's header: a brain icon, how long the model thought, and a chevron.
  *
+ * @param props - The component props.
+ * @returns The trigger.
  */
 export const ReasoningTrigger = memo(
-  ({
-    className,
-    children,
-    getThinkingMessage = defaultGetThinkingMessage,
-    ...props
-  }: ReasoningTriggerProps) => {
+  ({ className, children, ...props }: ReasoningTriggerProps) => {
     const { isStreaming, isOpen, duration } = useReasoning();
 
     return (
@@ -193,7 +179,7 @@ export const ReasoningTrigger = memo(
         {children ?? (
           <>
             <BrainIcon className="size-4" />
-            {getThinkingMessage(isStreaming, duration)}
+            <ThinkingLabel duration={duration} isStreaming={isStreaming} />
             <ChevronDownIcon
               className={cn(
                 "size-4 transition-transform",
@@ -207,8 +193,28 @@ export const ReasoningTrigger = memo(
   }
 );
 
+ReasoningTrigger.displayName = "ReasoningTrigger";
+
+function ThinkingLabel({
+  duration,
+  isStreaming,
+}: {
+  /** How long the model reasoned, once it finished. */
+  readonly duration: number | undefined;
+  /** Whether the model is reasoning right now. */
+  readonly isStreaming: boolean;
+}) {
+  if (isStreaming || duration === 0) {
+    return <Shimmer duration={1}>Thinking...</Shimmer>;
+  }
+  if (duration === undefined) {
+    return <p>Thought for a few seconds</p>;
+  }
+  return <p>Thought for {duration} seconds</p>;
+}
+
 /**
- *
+ * Props of the reasoning content.
  */
 export type ReasoningContentProps = ComponentProps<
   typeof CollapsibleContent
@@ -219,7 +225,10 @@ export type ReasoningContentProps = ComponentProps<
 const streamdownPlugins = { cjk, code, math, mermaid };
 
 /**
+ * The model's reasoning, rendered as Markdown.
  *
+ * @param props - The component props.
+ * @returns The content.
  */
 export const ReasoningContent = memo(
   ({ className, children, ...props }: ReasoningContentProps) => (
@@ -236,6 +245,4 @@ export const ReasoningContent = memo(
   )
 );
 
-Reasoning.displayName = "Reasoning";
-ReasoningTrigger.displayName = "ReasoningTrigger";
 ReasoningContent.displayName = "ReasoningContent";

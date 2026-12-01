@@ -1,4 +1,5 @@
 import type { SessionContext } from "eve/context";
+import type { TurnSettled } from "eve/events";
 import {
   finalizeScheduledReport,
   releaseScheduledReport,
@@ -14,37 +15,53 @@ export async function finalizeScheduledReportDelivery(
   status: "delivered" | "suppressed" = "delivered"
 ) {
   const report = scheduledReportFromSession(session);
-  if (report) {
-    const finalized = await finalizeScheduledReport(
-      report.runId,
-      report.leaseToken,
-      status
-    );
-    if (finalized) {
-      console.info("[scheduled-run] report finalized", {
-        runId: report.runId,
-        sessionId: session.session.id,
-        status,
-      });
-    }
+  if (!report) return;
+  const finalized = await finalizeScheduledReport(
+    report.runId,
+    report.leaseToken,
+    status
+  );
+  if (finalized) {
+    console.info("[scheduled-run] report finalized", {
+      runId: report.runId,
+      sessionId: session.session.id,
+      status,
+    });
   }
 }
 
-export async function releaseScheduledReportDelivery(
+async function releaseScheduledReportDelivery(
   session: SessionContext,
   errorMessage: string
 ) {
   const report = scheduledReportFromSession(session);
-  if (report) {
-    const released = await releaseScheduledReport(
-      report.runId,
-      report.leaseToken,
-      errorMessage
-    );
-    console.warn("[scheduled-run] report turn failed", {
-      released,
-      runId: report.runId,
-      sessionId: session.session.id,
-    });
-  }
+  if (!report) return;
+  const released = await releaseScheduledReport(
+    report.runId,
+    report.leaseToken,
+    errorMessage
+  );
+  console.warn("[scheduled-run] report turn failed", {
+    released,
+    runId: report.runId,
+    sessionId: session.session.id,
+  });
 }
+
+export const scheduledReportSettlementEvents = {
+  async "session.ended"(_event: unknown, ctx: SessionContext) {
+    await finalizeScheduledReportDelivery(ctx, "suppressed");
+  },
+  async "turn.settled"({ data }: TurnSettled, ctx: SessionContext) {
+    if (data.outcome === "completed") {
+      await finalizeScheduledReportDelivery(ctx, "suppressed");
+    } else {
+      await releaseScheduledReportDelivery(
+        ctx,
+        data.outcome === "cancelled"
+          ? "Scheduled result reporting was cancelled."
+          : (data.error?.message ?? "The scheduled report turn failed.")
+      );
+    }
+  },
+};

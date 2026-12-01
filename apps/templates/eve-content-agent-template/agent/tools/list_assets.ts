@@ -1,7 +1,7 @@
 import { list } from "@vercel/blob";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { isReservedPath } from "#lib/reserved-paths.js";
+import { isReservedPath } from "#lib/blob.js";
 
 /**
  * Tool that lists assets in Vercel Blob storage, optionally filtered by path prefix.

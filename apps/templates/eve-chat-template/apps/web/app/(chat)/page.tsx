@@ -1,5 +1,5 @@
-import { HomeChatPage } from "@/app/_components/home-chat-page";
+import { NewChat } from "@/app/_components/new-chat";
 
 export default function Page() {
-  return <HomeChatPage />;
+  return <NewChat />;
 }

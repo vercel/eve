@@ -104,6 +104,21 @@ export class MonitorStore {
     if (!watch) throw new Error("Watch not found.");
     return watch;
   }
+  /** The watch row, locked for the rest of the transaction; `owner` also scopes it to that caller. */
+  private async lockWatch(
+    client: PoolClient,
+    id: string,
+    owner?: Owner,
+  ): Promise<Watch | undefined> {
+    const scope = owner ? " AND issuer=$2 AND owner_id=$3" : "";
+    const values = owner ? [id, owner.issuer, owner.id] : [id];
+    return (
+      await client.query<Watch>(
+        `SELECT * FROM bell_monitors WHERE id=$1${scope} FOR UPDATE`,
+        values,
+      )
+    ).rows[0];
+  }
   async enqueue(
     kind: string,
     id: string,
@@ -133,9 +148,8 @@ export class MonitorStore {
   }
   async bind(id: string, remoteId: string, cancelled = false, frequency = "1d") {
     await this.transaction(async (client) => {
-      const watch = (
-        await client.query<Watch>("SELECT * FROM bell_monitors WHERE id=$1 FOR UPDATE", [id])
-      ).rows[0];
+      const watch = await this.lockWatch(client, id);
+      if (!watch) throw new Error("Watch not found.");
       if (watch.remote_id) {
         if (watch.remote_id !== remoteId) throw new Error("Conflicting monitor identity");
         return;
@@ -154,12 +168,7 @@ export class MonitorStore {
   }
   async stop(owner: Owner, id: string) {
     await this.transaction(async (client) => {
-      const watch = (
-        await client.query<Watch>(
-          "SELECT * FROM bell_monitors WHERE id=$1 AND issuer=$2 AND owner_id=$3 FOR UPDATE",
-          [id, owner.issuer, owner.id],
-        )
-      ).rows[0];
+      const watch = await this.lockWatch(client, id, owner);
       if (!watch) throw new Error("Watch not found.");
       const localOnly = watch.status === "prepared" || watch.status === "failed";
       await client.query(
@@ -176,12 +185,7 @@ export class MonitorStore {
   }
   async requestFrequency(owner: Owner, id: string, frequency: string): Promise<Watch> {
     return this.transaction(async (client) => {
-      const watch = (
-        await client.query<Watch>(
-          "SELECT * FROM bell_monitors WHERE id=$1 AND issuer=$2 AND owner_id=$3 FOR UPDATE",
-          [id, owner.issuer, owner.id],
-        )
-      ).rows[0];
+      const watch = await this.lockWatch(client, id, owner);
       if (!watch) throw new Error("Watch not found.");
       if (watch.stopped || watch.status !== "active" || !watch.remote_id)
         throw new Error("Watch operation requires an active watch.");
@@ -207,9 +211,7 @@ export class MonitorStore {
     update: (remoteId: string) => Promise<string>,
   ) {
     await this.transaction(async (client) => {
-      const watch = (
-        await client.query<Watch>("SELECT * FROM bell_monitors WHERE id=$1 FOR UPDATE", [id])
-      ).rows[0];
+      const watch = await this.lockWatch(client, id);
       if (
         !watch ||
         watch.stopped ||
@@ -228,9 +230,7 @@ export class MonitorStore {
   async deliver(id: string, eventId: string, send: (watch: Watch) => Promise<string>) {
     await this.transaction(async (client) => {
       // Share stop's row lock through dispatch so suppression cannot race a stale read.
-      const watch = (
-        await client.query<Watch>("SELECT * FROM bell_monitors WHERE id=$1 FOR UPDATE", [id])
-      ).rows[0];
+      const watch = await this.lockWatch(client, id);
       if (!watch || watch.stopped || watch.status !== "active") return;
       const accepted = await send(watch);
       await client.query(

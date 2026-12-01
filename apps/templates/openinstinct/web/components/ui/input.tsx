@@ -10,16 +10,11 @@ const inputVariants = cva(
     variants: {
       variant: {
         default: null,
-        plain:
-          "h-auto rounded-none border-0 bg-transparent p-0 shadow-none ring-0 focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:outline-none dark:bg-transparent",
-        currency:
-          "h-fit rounded-none border-0 bg-transparent p-0 shadow-none ring-0 focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:outline-none dark:bg-transparent",
         "input-group":
           "flex-1 rounded-none border-0 bg-transparent shadow-none ring-0 focus-visible:ring-0 disabled:bg-transparent aria-invalid:ring-0 dark:bg-transparent dark:disabled:bg-transparent",
       },
       size: {
         default: null,
-        lg: "h-10 px-3",
         xl: "h-12 px-3.5",
       },
     },
@@ -46,4 +41,4 @@ function Input({
   );
 }
 
-export { Input, inputVariants };
+export { Input };

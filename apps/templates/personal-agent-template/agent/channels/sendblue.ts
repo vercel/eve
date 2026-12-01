@@ -45,21 +45,20 @@ interface SendblueChannelContext {
   state: SendblueChannelState;
 }
 
-function firstNonEmptyLine(text: string) {
-  for (const line of text.split(/\r?\n/u)) {
-    const trimmed = line.trim();
-    if (trimmed.length > 0) {
-      return trimmed;
-    }
-  }
+type SendblueSource = ChannelSource<SendblueChannelState>;
+type SendblueSendOptions = ChannelSendOptions<SendblueChannelState>;
 
-  return undefined;
+function firstNonEmptyLine(text: string) {
+  return text
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find(Boolean);
 }
 
-async function postToThread(threadId: string, message: string) {
+async function postToThread(threadId: string, ...lines: string[]) {
   try {
     const sendblue = getSendblueAdapter();
-    await sendblue.postMessage(threadId, { markdown: message });
+    await sendblue.postMessage(threadId, { markdown: lines.join("\n") });
   } catch (error) {
     console.error("[sendblue] outbound delivery failed", error);
   }
@@ -82,8 +81,8 @@ function threadIdForState(
 const pendingInputByThread = new Map<string, PendingInputRequest[]>();
 
 interface InflightSend {
-  source: ChannelSource<SendblueChannelState>;
-  auth: ChannelSendOptions<SendblueChannelState>["auth"];
+  source: SendblueSource;
+  auth: SendblueSendOptions["auth"];
 }
 
 let inflightSend: InflightSend | null = null;
@@ -103,18 +102,15 @@ function isSaveMemoryRequest(request: PendingInputRequest) {
   return request.toolName === "save_memory";
 }
 
-function denyResponses(requests: readonly PendingInputRequest[]) {
-  return requests.map((request) => ({
-    interactionId: request.requestId,
-    optionId: "deny" as const,
-  }));
+function answer(requests: readonly PendingInputRequest[], optionId: "approve" | "deny") {
+  return requests.map((request) => ({ interactionId: request.requestId, optionId }));
 }
 
 async function resolvePendingInput(
   threadId: string,
   text: string,
-  source: ChannelSource<SendblueChannelState>,
-  sendOptions: ChannelSendOptions<SendblueChannelState>,
+  source: SendblueSource,
+  sendOptions: SendblueSendOptions,
 ) {
   const pending = pendingInputByThread.get(threadId);
   if (!pending?.length) {
@@ -137,17 +133,8 @@ async function resolvePendingInput(
   pendingInputByThread.delete(threadId);
 
   try {
-    inflightSend = {
-      source,
-      auth: sendOptions.auth,
-    };
-    await source.respond(
-      pending.map((request) => ({
-        interactionId: request.requestId,
-        optionId: approval,
-      })),
-      { auth: sendOptions.auth },
-    );
+    inflightSend = { source, auth: sendOptions.auth };
+    await source.respond(answer(pending, approval), { auth: sendOptions.auth });
   } finally {
     inflightSend = null;
   }
@@ -180,11 +167,9 @@ async function dispatchInbound(
   if (!link) {
     await postToThread(
       threadId,
-      [
-        `Your phone number is not linked to ${agent.name} yet.`,
-        "",
-        `Add it in ${profileSettingsUrl()} using E.164 format (for example +33612345678), then message again.`,
-      ].join("\n"),
+      `Your phone number is not linked to ${agent.name} yet.`,
+      "",
+      `Add it in ${profileSettingsUrl()} using E.164 format (for example +33612345678), then message again.`,
     );
     return;
   }
@@ -193,7 +178,6 @@ async function dispatchInbound(
     channel: "sendblue",
     phone_number: contactNumber,
   });
-
   const fromNumber = resolveSendblueLineNumber(payload);
 
   const sendOptions = {
@@ -206,13 +190,12 @@ async function dispatchInbound(
       isGroup: Boolean(payload.group_id?.length),
       announcedRunId: null,
     } satisfies SendblueChannelState,
-  } satisfies ChannelSendOptions<SendblueChannelState>;
+  } satisfies SendblueSendOptions;
 
   const source = from(threadId);
 
   try {
-    const blocked = await resolvePendingInput(threadId, text, source, sendOptions);
-    if (blocked) {
+    if (await resolvePendingInput(threadId, text, source, sendOptions)) {
       return;
     }
 
@@ -226,6 +209,61 @@ async function dispatchInbound(
   } finally {
     inflightSend = null;
   }
+}
+
+async function handleWebhook(
+  request: Request,
+  from: ChannelFrom<SendblueChannelState>,
+  waitUntil: (promise: Promise<unknown>) => void,
+) {
+  const ack = () => new Response("OK", { status: 200 });
+
+  if (!isSendblueConfigured()) {
+    return new Response("Sendblue is not configured", { status: 503 });
+  }
+
+  if (!verifySendblueWebhook(request)) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response("Bad Request", { status: 400 });
+  }
+
+  if (!body || typeof body !== "object" || "is_typing" in body) {
+    return ack();
+  }
+
+  if (!isInboundSendblueMessage(body)) {
+    return ack();
+  }
+
+  const payload = body;
+
+  if (!isSendblueServiceAllowed(payload.service)) {
+    return ack();
+  }
+
+  if (payload.is_outbound || payload.status !== "RECEIVED") {
+    return ack();
+  }
+
+  if (payload.group_id?.length) {
+    const threadId = threadIdFromPayload(payload, getSendblueAdapter());
+    waitUntil(
+      postToThread(
+        threadId,
+        `Group chats are not supported yet. Message ${agent.name} in a direct conversation instead.`,
+      ),
+    );
+    return ack();
+  }
+
+  waitUntil(dispatchInbound(payload, from));
+  return ack();
 }
 
 export default defineChannel<SendblueChannelState, SendblueChannelContext>({
@@ -248,62 +286,11 @@ export default defineChannel<SendblueChannelState, SendblueChannelContext>({
   },
 
   context(state) {
-    return {
-      sendblue: getSendblueAdapter(),
-      state,
-    };
+    return { sendblue: getSendblueAdapter(), state };
   },
 
   routes: [
-    POST(WEBHOOK_ROUTE, async (request, { from, waitUntil }) => {
-      if (!isSendblueConfigured()) {
-        return new Response("Sendblue is not configured", { status: 503 });
-      }
-
-      if (!verifySendblueWebhook(request)) {
-        return new Response("Unauthorized", { status: 401 });
-      }
-
-      let body: unknown;
-      try {
-        body = await request.json();
-      } catch {
-        return new Response("Bad Request", { status: 400 });
-      }
-
-      if (body && typeof body === "object" && "is_typing" in body) {
-        return new Response("OK", { status: 200 });
-      }
-
-      if (!isInboundSendblueMessage(body)) {
-        return new Response("OK", { status: 200 });
-      }
-
-      const payload = body;
-
-      if (!isSendblueServiceAllowed(payload.service)) {
-        return new Response("OK", { status: 200 });
-      }
-
-      if (payload.is_outbound || payload.status !== "RECEIVED") {
-        return new Response("OK", { status: 200 });
-      }
-
-      if (payload.group_id?.length) {
-        const sendblue = getSendblueAdapter();
-        const threadId = threadIdFromPayload(payload, sendblue);
-        waitUntil(
-          postToThread(
-            threadId,
-            `Group chats are not supported yet. Message ${agent.name} in a direct conversation instead.`,
-          ),
-        );
-        return new Response("OK", { status: 200 });
-      }
-
-      waitUntil(dispatchInbound(payload, from));
-      return new Response("OK", { status: 200 });
-    }),
+    POST(WEBHOOK_ROUTE, (request, { from, waitUntil }) => handleWebhook(request, from, waitUntil)),
   ],
 
   events: {
@@ -373,7 +360,7 @@ export default defineChannel<SendblueChannelState, SendblueChannelContext>({
               `Authorization is required for ${name}.`,
               `Open ${profileSettingsUrl()} to connect integrations, then try again.`,
             ];
-        await postToThread(threadId, lines.join("\n"));
+        await postToThread(threadId, ...lines);
         return;
       }
 
@@ -390,7 +377,7 @@ export default defineChannel<SendblueChannelState, SendblueChannelContext>({
           `Memory saves need the web profile on iMessage — skipping. Edit at ${profileSettingsUrl()}.`,
         );
         try {
-          await inflightSend.source.respond(denyResponses([pending]), {
+          await inflightSend.source.respond(answer([pending], "deny"), {
             auth: inflightSend.auth,
           });
         } catch (error) {
@@ -409,10 +396,7 @@ export default defineChannel<SendblueChannelState, SendblueChannelContext>({
         return;
       }
 
-      await postToThread(
-        threadId,
-        [request.prompt, "", "Reply YES to approve or NO to skip."].join("\n"),
-      );
+      await postToThread(threadId, request.prompt, "", "Reply YES to approve or NO to skip.");
     },
 
     async "turn.settled"(event, { channel }) {
@@ -423,11 +407,9 @@ export default defineChannel<SendblueChannelState, SendblueChannelContext>({
 
       await postToThread(
         threadId,
-        [
-          "I hit an error while handling your request.",
-          "",
-          "Please try again, rephrase, or open the web chat if it keeps failing.",
-        ].join("\n"),
+        "I hit an error while handling your request.",
+        "",
+        "Please try again, rephrase, or open the web chat if it keeps failing.",
       );
     },
 
@@ -439,11 +421,9 @@ export default defineChannel<SendblueChannelState, SendblueChannelContext>({
 
       await postToThread(
         threadId,
-        [
-          "This session could not recover from an error.",
-          "",
-          "Send a new message to start again.",
-        ].join("\n"),
+        "This session could not recover from an error.",
+        "",
+        "Send a new message to start again.",
       );
     },
   },

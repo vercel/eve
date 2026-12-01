@@ -24,6 +24,21 @@ import { DataTable } from "./data-table";
 /** Props of a `ResultCard` element, as the catalog defines them. */
 type ResultCardProps = InferComponentProps<typeof uiCatalog, "ResultCard">;
 
+const HEADING_SIZES = {
+  h1: "text-lg",
+  h2: "text-base",
+  h3: "text-sm",
+  h4: "text-sm",
+} as const;
+
+const TEXT_STYLES = {
+  body: "text-sm",
+  caption: "text-muted-foreground text-xs",
+  code: "font-mono text-sm",
+  lead: "text-muted-foreground text-base",
+  muted: "text-muted-foreground text-sm",
+} as const;
+
 /** Renders `render_ui` specs with shadcn components plus the chat's own cards. */
 const { registry: uiRegistry } = defineRegistry(uiCatalog, {
   components: {
@@ -34,7 +49,14 @@ const { registry: uiRegistry } = defineRegistry(uiCatalog, {
     Card: shadcnComponents.Card,
     CardRow: ({ children }) => <CardRow>{children}</CardRow>,
     Grid: shadcnComponents.Grid,
-    Heading: ({ props }) => <ChatHeading {...props} />,
+    Heading: ({ props }) => {
+      const Tag = props.level ?? "h2";
+      return (
+        <Tag className={cn("font-semibold tracking-tight", HEADING_SIZES[Tag])}>
+          {props.text}
+        </Tag>
+      );
+    },
     Image: ({ props }) => <CaptionedImage {...props} />,
     KeyValue: ({ props }) => <KeyValueList items={props.items} />,
     Link: ({ props }) => <TextLink {...props} />,
@@ -45,7 +67,9 @@ const { registry: uiRegistry } = defineRegistry(uiCatalog, {
     Stack: shadcnComponents.Stack,
     Steps: ({ props }) => <StepList items={props.items} />,
     Table: ({ props }) => <DataTable {...props} />,
-    Text: ({ props }) => <ChatText {...props} />,
+    Text: ({ props }) => (
+      <p className={TEXT_STYLES[props.variant ?? "body"]}>{props.text}</p>
+    ),
   },
 });
 
@@ -154,39 +178,6 @@ function ResultCard({
 }
 
 /**
- * Looks up a page's preview image on the server.
- *
- * @param pageUrl - The page to read, or `null` to skip the lookup.
- * @returns The preview image URL once found, otherwise `undefined`.
- */
-function usePreviewImage(pageUrl: string | null): string | undefined {
-  const [preview, setPreview] = useState<{
-    readonly image: string | null;
-    readonly pageUrl: string;
-  }>();
-
-  useEffect(() => {
-    let active = true;
-    const load = async (url: string) => {
-      const image = await getPreviewImage({ data: { url } });
-      if (active) {
-        setPreview({ image, pageUrl: url });
-      }
-    };
-    if (pageUrl !== null) {
-      void load(pageUrl);
-    }
-    return () => {
-      active = false;
-    };
-  }, [pageUrl]);
-
-  return preview?.pageUrl === pageUrl
-    ? (preview.image ?? undefined)
-    : undefined;
-}
-
-/**
  * The card's image. Falls back to the linked page's preview image when the
  * card has no image or its image fails to load, then to a placeholder.
  *
@@ -206,10 +197,36 @@ function CardImage({
   readonly src: string | null;
 }) {
   const [failed, setFailed] = useState<readonly string[]>([]);
+  const [preview, setPreview] = useState<{
+    readonly image: string | null;
+    readonly pageUrl: string;
+  }>();
   const hasOwnImage = src !== null && src !== "" && !failed.includes(src);
-  const preview = usePreviewImage(hasOwnImage ? null : pageUrl);
-  const previewUsable = preview !== undefined && !failed.includes(preview);
-  const fallback = previewUsable ? preview : undefined;
+
+  // Only a card without a usable image of its own asks the server for one.
+  const previewPageUrl = hasOwnImage ? null : pageUrl;
+  useEffect(() => {
+    let active = true;
+    const load = async (url: string) => {
+      const image = await getPreviewImage({ data: { url } });
+      if (active) {
+        setPreview({ image, pageUrl: url });
+      }
+    };
+    if (previewPageUrl !== null) {
+      void load(previewPageUrl);
+    }
+    return () => {
+      active = false;
+    };
+  }, [previewPageUrl]);
+
+  const fetched =
+    preview?.pageUrl === previewPageUrl ? preview.image : undefined;
+  const fallback =
+    fetched !== null && fetched !== undefined && !failed.includes(fetched)
+      ? fetched
+      : undefined;
   const image = hasOwnImage ? src : fallback;
 
   if (image === undefined) {
@@ -452,60 +469,4 @@ function StepList({
       ))}
     </ol>
   );
-}
-
-const HEADING_SIZES = {
-  h1: "text-lg",
-  h2: "text-base",
-  h3: "text-sm",
-  h4: "text-sm",
-} as const;
-
-const TEXT_STYLES = {
-  body: "text-sm",
-  caption: "text-muted-foreground text-xs",
-  code: "font-mono text-sm",
-  lead: "text-muted-foreground text-base",
-  muted: "text-muted-foreground text-sm",
-} as const;
-
-/**
- * A heading sized for the chat rather than a full page.
- *
- * @param props - The component props.
- * @returns The heading.
- */
-function ChatHeading({
-  level,
-  text,
-}: {
-  /** The heading level; defaults to `h2`. */
-  readonly level: keyof typeof HEADING_SIZES | null;
-  /** The heading text. */
-  readonly text: string;
-}) {
-  const Tag = level ?? "h2";
-  return (
-    <Tag className={cn("font-semibold tracking-tight", HEADING_SIZES[Tag])}>
-      {text}
-    </Tag>
-  );
-}
-
-/**
- * Body text sized for the chat rather than a full page.
- *
- * @param props - The component props.
- * @returns The paragraph.
- */
-function ChatText({
-  text,
-  variant,
-}: {
-  /** The text to show. */
-  readonly text: string;
-  /** The text style; defaults to `body`. */
-  readonly variant: keyof typeof TEXT_STYLES | null;
-}) {
-  return <p className={TEXT_STYLES[variant ?? "body"]}>{text}</p>;
 }

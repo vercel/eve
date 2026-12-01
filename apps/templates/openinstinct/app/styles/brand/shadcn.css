@@ -6,30 +6,6 @@
  * can still override a default.
  */
 @layer components {
-  :where([data-slot="code-card"][data-highlight="command"]) {
-    --code-card-command: oklch(0.5015 0.1883 294.9882);
-    --code-card-argument: oklch(0.3108 0.1012 255.87);
-  }
-
-  :where(.dark [data-slot="code-card"][data-highlight="command"]) {
-    --code-card-command: oklch(0.7267 0.1367 299.1494);
-    --code-card-argument: oklch(0.8289 0.0877 252.4582);
-  }
-
-  :where(
-    [data-slot="code-card"][data-highlight="command"]
-      [data-slot="code-card-command"]
-  ) {
-    color: var(--code-card-command);
-  }
-
-  :where(
-    [data-slot="code-card"][data-highlight="command"]
-      [data-slot="code-card-argument"]
-  ) {
-    color: var(--code-card-argument);
-  }
-
   :where(
     [data-slot="button"],
     [data-slot="badge"],

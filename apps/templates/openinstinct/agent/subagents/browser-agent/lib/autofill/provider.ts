@@ -11,7 +11,7 @@ import {
   parsePaymentCardSecret,
   type VaultItemKind,
 } from "@shared/vault/schema";
-import type { DetectedAutofillSurface } from "./protocol";
+import type { DetectedAutofillSurface } from "./service";
 import type { AutofillVaultAdapter } from "./service";
 
 interface VaultAutofillCodec {

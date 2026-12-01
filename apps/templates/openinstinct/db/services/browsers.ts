@@ -1,6 +1,20 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import type { AccessScope } from "@shared/identity/access-scope";
 import { browserSessions, db } from "@db";
+import { inWorkspace } from "./scope";
+
+const sessionSummary = {
+  createdAt: browserSessions.createdAt,
+  sessionId: browserSessions.sessionId,
+};
+
+function browserSessionRow(scope: AccessScope, sessionId: string) {
+  return inWorkspace(
+    browserSessions,
+    scope,
+    eq(browserSessions.sessionId, sessionId)
+  );
+}
 
 interface BrowserSessionRecord {
   readonly createdAt: string;
@@ -21,36 +35,32 @@ export async function createBrowserSession(
   });
 }
 
-export async function listWorkerBrowserSessions(
-  scope: AccessScope,
-  workerSessionId: string
-) {
+async function listSessions(scope: AccessScope, workerSessionId?: string) {
   const rows = await db
-    .select({
-      createdAt: browserSessions.createdAt,
-      sessionId: browserSessions.sessionId,
-    })
+    .select(sessionSummary)
     .from(browserSessions)
     .where(
-      and(
-        eq(browserSessions.workspaceId, scope.workspaceId),
-        eq(browserSessions.workerSessionId, workerSessionId)
+      inWorkspace(
+        browserSessions,
+        scope,
+        workerSessionId === undefined
+          ? undefined
+          : eq(browserSessions.workerSessionId, workerSessionId)
       )
     )
     .orderBy(desc(browserSessions.createdAt));
   return rows.map(serializeBrowserSession);
 }
 
-export async function listBrowserSessions(scope: AccessScope) {
-  const rows = await db
-    .select({
-      createdAt: browserSessions.createdAt,
-      sessionId: browserSessions.sessionId,
-    })
-    .from(browserSessions)
-    .where(eq(browserSessions.workspaceId, scope.workspaceId))
-    .orderBy(desc(browserSessions.createdAt));
-  return rows.map(serializeBrowserSession);
+export function listWorkerBrowserSessions(
+  scope: AccessScope,
+  workerSessionId: string
+) {
+  return listSessions(scope, workerSessionId);
+}
+
+export function listBrowserSessions(scope: AccessScope) {
+  return listSessions(scope);
 }
 
 export async function readBrowserSession(
@@ -59,17 +69,11 @@ export async function readBrowserSession(
 ) {
   const rows = await db
     .select({
-      createdAt: browserSessions.createdAt,
-      sessionId: browserSessions.sessionId,
+      ...sessionSummary,
       workerSessionId: browserSessions.workerSessionId,
     })
     .from(browserSessions)
-    .where(
-      and(
-        eq(browserSessions.workspaceId, scope.workspaceId),
-        eq(browserSessions.sessionId, sessionId)
-      )
-    )
+    .where(browserSessionRow(scope, sessionId))
     .limit(1);
   return rows[0] ? serializeBrowserSession(rows[0]) : undefined;
 }
@@ -85,12 +89,7 @@ export async function deleteBrowserSession(
 ) {
   const rows = await db
     .delete(browserSessions)
-    .where(
-      and(
-        eq(browserSessions.workspaceId, scope.workspaceId),
-        eq(browserSessions.sessionId, sessionId)
-      )
-    )
+    .where(browserSessionRow(scope, sessionId))
     .returning({ sessionId: browserSessions.sessionId });
   return rows.length > 0;
 }

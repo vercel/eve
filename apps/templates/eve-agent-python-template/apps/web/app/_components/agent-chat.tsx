@@ -4,7 +4,7 @@ import { ClientError } from "eve/client";
 import { activeTurn, failure, interaction, turns } from "eve/events";
 import { useEveAgent } from "eve/react";
 import { AlertCircleIcon, BrainIcon, SquareIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import {
   Conversation,
@@ -28,6 +28,13 @@ import type { AgentAnswer } from "./agent-message";
 
 const AGENT_NAME = "eve Agent with Python";
 
+/** The stack named in the landing footer. */
+const BUILT_WITH = [
+  { href: "https://eve.dev/docs/guides/frontend/nextjs", label: "eve" },
+  { href: "https://nextjs.org", label: "Next.js" },
+  { href: "https://vercel.com/docs/frameworks/backend/fastapi", label: "FastAPI" },
+] as const;
+
 type EveAgent = ReturnType<typeof useEveAgent>;
 
 /** The session id in a `/s/[sessionId]` URL, when rendering in the browser. */
@@ -37,12 +44,6 @@ function getSessionIdFromLocation(): string | undefined {
   }
   const match = /^\/s\/([^/]+)$/.exec(window.location.pathname);
   return match?.[1] === undefined ? undefined : decodeURIComponent(match[1]);
-}
-
-/** Whether to show the thinking indicator, and the empty assistant message it replaces. */
-interface PendingAssistant {
-  readonly hiddenMessageId: string | undefined;
-  readonly showThinking: boolean;
 }
 
 /** Display state derived from the agent on each render. */
@@ -141,7 +142,7 @@ export function AgentChat({
   };
 
   const composer = (
-    <PromptInput maxFiles={0} onSubmit={handleSubmit}>
+    <PromptInput onSubmit={handleSubmit}>
       <PromptInputTextarea
         disabled={view.isResuming}
         onChange={(event) => {
@@ -150,14 +151,20 @@ export function AgentChat({
         placeholder="Send a message…"
         ref={textareaRef}
       />
-      <ComposerAction
-        hasInputText={hasInputText}
-        isBusy={view.canCancel}
-        isResuming={view.isResuming}
-        onCancel={() => {
-          void requestCancellation();
-        }}
-      />
+      {view.canCancel && !hasInputText ? (
+        <PromptInputButton
+          aria-label="Stop"
+          className="absolute right-2.5 bottom-2.5"
+          onClick={() => {
+            void requestCancellation();
+          }}
+          variant="outline"
+        >
+          <SquareIcon className="size-3 fill-current" />
+        </PromptInputButton>
+      ) : (
+        <PromptInputSubmit disabled={view.isResuming || !hasInputText} />
+      )}
     </PromptInput>
   );
 
@@ -204,32 +211,19 @@ export function AgentChat({
       {view.showConversationLayout ? null : (
         <footer className="text-muted-foreground/70 pb-4 text-center text-xs">
           Powered by{" "}
-          <a
-            className="hover:text-foreground transition-colors"
-            href="https://eve.dev/docs/guides/frontend/nextjs"
-            rel="noreferrer"
-            target="_blank"
-          >
-            eve
-          </a>
-          ,{" "}
-          <a
-            className="hover:text-foreground transition-colors"
-            href="https://nextjs.org"
-            rel="noreferrer"
-            target="_blank"
-          >
-            Next.js
-          </a>
-          , and{" "}
-          <a
-            className="hover:text-foreground transition-colors"
-            href="https://vercel.com/docs/frameworks/backend/fastapi"
-            rel="noreferrer"
-            target="_blank"
-          >
-            FastAPI
-          </a>
+          {BUILT_WITH.map(({ href, label }, index) => (
+            <Fragment key={href}>
+              {index === 0 ? null : index === BUILT_WITH.length - 1 ? ", and " : ", "}
+              <a
+                className="hover:text-foreground transition-colors"
+                href={href}
+                rel="noreferrer"
+                target="_blank"
+              >
+                {label}
+              </a>
+            </Fragment>
+          ))}
         </footer>
       )}
     </main>
@@ -252,7 +246,12 @@ function useSignInRedirect(error: Error | undefined) {
     }
     let isCurrent = true;
     const redirectIfLocked = async () => {
-      if (!(await isLockedOut()) || !isCurrent) {
+      // The password gate in `proxy.ts` answers 401 for `/api/*` requests
+      // without a valid cookie; any other answer leaves the chat in place.
+      const response = await fetch("/api/auth/status", { cache: "no-store" }).catch(
+        () => undefined,
+      );
+      if (!isCurrent || response?.status !== 401) {
         return;
       }
       const here = window.location.pathname + window.location.search;
@@ -263,21 +262,6 @@ function useSignInRedirect(error: Error | undefined) {
       isCurrent = false;
     };
   }, [isUnauthenticated]);
-}
-
-/**
- * Asks the web app whether this browser still has access. The password gate
- * in `proxy.ts` answers `401` for `/api/*` requests without a valid cookie.
- *
- * @returns Whether the browser is locked out; `false` when the check fails.
- */
-async function isLockedOut(): Promise<boolean> {
-  try {
-    const response = await fetch("/api/auth/status", { cache: "no-store" });
-    return response.status === 401;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -304,51 +288,33 @@ function getChatView(
 ): ChatView {
   const isBusy = agent.status === "busy";
   const isResuming = agent.status === "resuming";
-  const canCancel = activeTurn(agent.view) !== undefined;
-  const pending = getPendingAssistant(agent, isBusy);
   const turnFailure = isBusy || isResuming ? undefined : getLatestTurnFailure(agent.view);
   const errorMessage = actionError ?? agent.error?.message ?? turnFailure;
-  const hasConversationContent =
-    sessionless || agent.messages.length > 0 || errorMessage !== undefined;
+
+  // The thinking indicator stands in for the empty assistant message a running
+  // turn already added, and replaces it until the first visible part arrives.
+  const lastMessage = agent.messages.at(-1);
+  const isEmptyShell =
+    isBusy &&
+    lastMessage?.role === "assistant" &&
+    lastMessage.parts.every(
+      (part) =>
+        part.type !== "text" &&
+        part.type !== "reasoning" &&
+        part.type !== "tool" &&
+        part.type !== "interaction",
+    );
 
   return {
     activeSessionId: sessionId ?? agent.session?.sessionId,
-    canCancel,
+    canCancel: activeTurn(agent.view) !== undefined,
     errorMessage,
-    hiddenMessageId: pending.hiddenMessageId,
+    hiddenMessageId: isEmptyShell ? lastMessage?.id : undefined,
     isBusy,
     isResuming,
-    showConversationLayout: isResuming || hasConversationContent,
-    showPendingThinking: pending.showThinking,
-  };
-}
-
-/**
- * Decides whether to show the thinking indicator, and which empty assistant
- * message (one with no visible response, tool, or interaction parts) it replaces.
- *
- * @param agent - The `useEveAgent` result.
- * @param isBusy - Whether a turn is submitted or streaming.
- * @returns Whether to show the indicator, and the message ID it hides.
- */
-function getPendingAssistant(agent: EveAgent, isBusy: boolean): PendingAssistant {
-  const lastMessage = agent.messages.at(-1);
-  if (!isBusy) {
-    return { hiddenMessageId: undefined, showThinking: false };
-  }
-  if (lastMessage?.role !== "assistant") {
-    return { hiddenMessageId: undefined, showThinking: true };
-  }
-  const isEmptyShell = lastMessage.parts.every(
-    (part) =>
-      part.type !== "text" &&
-      part.type !== "reasoning" &&
-      part.type !== "tool" &&
-      part.type !== "interaction",
-  );
-  return {
-    hiddenMessageId: isEmptyShell ? lastMessage.id : undefined,
-    showThinking: isEmptyShell,
+    showConversationLayout:
+      isResuming || sessionless || agent.messages.length > 0 || errorMessage !== undefined,
+    showPendingThinking: isBusy && (lastMessage?.role !== "assistant" || isEmptyShell),
   };
 }
 
@@ -406,45 +372,6 @@ function ChatConversation({
       </ConversationContent>
       <ConversationScrollButton />
     </Conversation>
-  );
-}
-
-/**
- * The composer's action button: send, or stop while a turn runs and the composer is empty.
- *
- * @param props - The component props.
- * @returns The send or stop button.
- */
-function ComposerAction({
-  hasInputText,
-  isBusy,
-  isResuming,
-  onCancel,
-}: {
-  /** Whether the textarea has text. */
-  readonly hasInputText: boolean;
-  /** Whether a turn is running. */
-  readonly isBusy: boolean;
-  /** Whether the session is still catching up. */
-  readonly isResuming: boolean;
-  /** Cancels the running turn. */
-  readonly onCancel: () => void;
-}) {
-  const canSubmit = hasInputText;
-
-  if (!isBusy || canSubmit) {
-    return <PromptInputSubmit disabled={isResuming || !canSubmit} />;
-  }
-
-  return (
-    <PromptInputButton
-      aria-label="Stop"
-      className="absolute right-2.5 bottom-2.5"
-      onClick={onCancel}
-      variant="outline"
-    >
-      <SquareIcon className="size-3 fill-current" />
-    </PromptInputButton>
   );
 }
 

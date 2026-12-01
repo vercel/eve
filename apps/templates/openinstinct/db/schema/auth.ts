@@ -8,16 +8,16 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 
+const authTimestamp = (name: string) => timestamp(name, { withTimezone: true });
+
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   email: text("email").notNull().unique(),
   emailVerified: boolean("emailVerified").default(false).notNull(),
   image: text("image"),
-  createdAt: timestamp("createdAt", { withTimezone: true })
-    .defaultNow()
-    .notNull(),
-  updatedAt: timestamp("updatedAt", { withTimezone: true })
+  createdAt: authTimestamp("createdAt").defaultNow().notNull(),
+  updatedAt: authTimestamp("updatedAt")
     .defaultNow()
     .$onUpdate(() => new Date())
     .notNull(),
@@ -29,12 +29,10 @@ export const session = pgTable(
   "session",
   {
     id: text("id").primaryKey(),
-    expiresAt: timestamp("expiresAt", { withTimezone: true }).notNull(),
+    expiresAt: authTimestamp("expiresAt").notNull(),
     token: text("token").notNull().unique(),
-    createdAt: timestamp("createdAt", { withTimezone: true })
-      .defaultNow()
-      .notNull(),
-    updatedAt: timestamp("updatedAt", { withTimezone: true })
+    createdAt: authTimestamp("createdAt").defaultNow().notNull(),
+    updatedAt: authTimestamp("updatedAt")
       .$onUpdate(() => new Date())
       .notNull(),
     ipAddress: text("ipAddress"),
@@ -59,18 +57,12 @@ export const account = pgTable(
     accessToken: text("accessToken"),
     refreshToken: text("refreshToken"),
     idToken: text("idToken"),
-    accessTokenExpiresAt: timestamp("accessTokenExpiresAt", {
-      withTimezone: true,
-    }),
-    refreshTokenExpiresAt: timestamp("refreshTokenExpiresAt", {
-      withTimezone: true,
-    }),
+    accessTokenExpiresAt: authTimestamp("accessTokenExpiresAt"),
+    refreshTokenExpiresAt: authTimestamp("refreshTokenExpiresAt"),
     scope: text("scope"),
     password: text("password"),
-    createdAt: timestamp("createdAt", { withTimezone: true })
-      .defaultNow()
-      .notNull(),
-    updatedAt: timestamp("updatedAt", { withTimezone: true })
+    createdAt: authTimestamp("createdAt").defaultNow().notNull(),
+    updatedAt: authTimestamp("updatedAt")
       .$onUpdate(() => new Date())
       .notNull(),
   },
@@ -92,11 +84,9 @@ export const verification = pgTable(
     id: text("id").primaryKey(),
     identifier: text("identifier").notNull(),
     value: text("value").notNull(),
-    expiresAt: timestamp("expiresAt", { withTimezone: true }).notNull(),
-    createdAt: timestamp("createdAt", { withTimezone: true })
-      .defaultNow()
-      .notNull(),
-    updatedAt: timestamp("updatedAt", { withTimezone: true })
+    expiresAt: authTimestamp("expiresAt").notNull(),
+    createdAt: authTimestamp("createdAt").defaultNow().notNull(),
+    updatedAt: authTimestamp("updatedAt")
       .defaultNow()
       .$onUpdate(() => new Date())
       .notNull(),

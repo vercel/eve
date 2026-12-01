@@ -19,34 +19,33 @@ type StoredChatState = {
 };
 
 export function listLocalChats(): ChatListItem[] {
-  return readState().chats.map(toListItem);
+  return readChats().map(toListItem);
 }
 
 export function getLocalChat(chatId: string): ActiveChat | null {
-  const chat = readState().chats.find((item) => item.id === chatId);
+  const chat = readChats().find((item) => item.id === chatId);
 
   return chat ? toActiveChat(chat) : null;
 }
 
 export function createLocalChat(pendingUserMessage?: string) {
   const pendingMessage = pendingUserMessage?.trim() || null;
-  const now = new Date().toISOString();
   const chat: StoredChat = {
     events: [],
     id: crypto.randomUUID(),
     pendingUserMessage: pendingMessage,
     session: undefined,
     title: pendingMessage ? createFallbackTitle(pendingMessage) : DEFAULT_CHAT_TITLE,
-    updatedAt: now,
+    updatedAt: new Date().toISOString(),
   };
 
-  updateState((chats) => [chat, ...chats]);
+  writeChats([chat, ...readChats()]);
 
   return toListItem(chat);
 }
 
 export function deleteLocalChat(chatId: string) {
-  updateState((chats) => chats.filter((chat) => chat.id !== chatId));
+  writeChats(readChats().filter((chat) => chat.id !== chatId));
 }
 
 export function markLocalChatPendingMessage(chatId: string, message: string) {
@@ -65,10 +64,7 @@ export function markLocalChatPendingMessage(chatId: string, message: string) {
 }
 
 export function clearLocalChatPendingMessage(chatId: string) {
-  updateChat(chatId, (chat) => ({
-    ...chat,
-    pendingUserMessage: null,
-  }));
+  updateChat(chatId, (chat) => ({ ...chat, pendingUserMessage: null }));
 }
 
 export function appendLocalChatEvent({
@@ -116,7 +112,7 @@ export function saveLocalChatSnapshot({
 }
 
 function updateChat(chatId: string, update: (chat: StoredChat) => StoredChat) {
-  const currentChat = readState().chats.find((chat) => chat.id === chatId);
+  const currentChat = readChats().find((chat) => chat.id === chatId);
 
   if (!currentChat) {
     throw new Error("Chat not found.");
@@ -124,13 +120,13 @@ function updateChat(chatId: string, update: (chat: StoredChat) => StoredChat) {
 
   const updatedChat = update(currentChat);
 
-  updateState((chats) => chats.map((chat) => (chat.id === chatId ? updatedChat : chat)));
+  writeChats(readChats().map((chat) => (chat.id === chatId ? updatedChat : chat)));
 
   return updatedChat;
 }
 
-function updateState(update: (chats: readonly StoredChat[]) => readonly StoredChat[]) {
-  const nextChats = [...update(readState().chats)]
+function writeChats(chats: readonly StoredChat[]) {
+  const nextChats = [...chats]
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
     .slice(0, MAX_STORED_CHATS);
 
@@ -144,25 +140,19 @@ function updateState(update: (chats: readonly StoredChat[]) => readonly StoredCh
   }
 }
 
-function readState(): StoredChatState {
+function readChats(): readonly StoredChat[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const parsed = JSON.parse(
+      localStorage.getItem(STORAGE_KEY) ?? "null",
+    ) as Partial<StoredChatState> | null;
 
-    if (!raw) {
-      return emptyState();
+    if (parsed?.version !== STORAGE_VERSION || !Array.isArray(parsed.chats)) {
+      return [];
     }
 
-    const parsed = JSON.parse(raw) as Partial<StoredChatState>;
-
-    if (parsed.version !== STORAGE_VERSION || !Array.isArray(parsed.chats)) {
-      return emptyState();
-    }
-
-    const chats = parsed.chats.filter(isStoredChat);
-
-    return { chats, version: STORAGE_VERSION };
+    return parsed.chats.filter(isStoredChat);
   } catch {
-    return emptyState();
+    return [];
   }
 }
 
@@ -192,13 +182,5 @@ function toActiveChat(chat: StoredChat): ActiveChat {
 }
 
 function toListItem(chat: StoredChat): ChatListItem {
-  return {
-    id: chat.id,
-    title: chat.title,
-    updatedAt: chat.updatedAt,
-  };
-}
-
-function emptyState(): StoredChatState {
-  return { chats: [], version: STORAGE_VERSION };
+  return { id: chat.id, title: chat.title, updatedAt: chat.updatedAt };
 }

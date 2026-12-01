@@ -7,9 +7,9 @@ import {
   pgTable,
   primaryKey,
   text,
-  timestamp,
 } from "drizzle-orm/pg-core";
 import type { WorkstreamContent } from "@shared/workstreams/schema";
+import { nowTimestamp } from "./columns";
 import { workspaces } from "./workspaces";
 
 export const workstreams = pgTable(
@@ -24,13 +24,7 @@ export const workstreams = pgTable(
     content: jsonb("content").$type<WorkstreamContent>(),
     lastOperationId: text("last_operation_id").notNull(),
     sessionId: text("session_id"),
-    updatedAt: timestamp("updated_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    })
-      .notNull()
-      .defaultNow(),
+    updatedAt: nowTimestamp("updated_at"),
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.scopeKey, table.id] }),

@@ -1,5 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  lte,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
+import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import type { Interaction } from "eve/events";
 import { z } from "zod";
 import type { AccessScope } from "@shared/identity/access-scope";
@@ -41,7 +53,7 @@ const exhaustedRunOutcome = {
   userActionNeeded: "Try the task again or update the schedule.",
 } satisfies ScheduledRunOutcome;
 
-export interface CreateScheduledAgentJob {
+interface CreateScheduledAgentJob {
   readonly conversationChannel: "eve" | "linq";
   readonly conversationId: string;
   readonly missedRunPolicy: "catch_up" | "run_latest";
@@ -50,11 +62,29 @@ export interface CreateScheduledAgentJob {
   readonly timing: ScheduleTiming;
 }
 
-export interface UpdateScheduledAgentJob {
+interface UpdateScheduledAgentJob {
   readonly prompt?: string;
   readonly status?: "active" | "deleted" | "paused";
   readonly timing?: ScheduleTiming;
 }
+
+type Conversation = Pick<
+  CreateScheduledAgentJob,
+  "conversationChannel" | "conversationId"
+>;
+
+const finishedRunStatuses = ["completed", "dead_letter"] as const;
+const reportableRunStatuses = [
+  ...finishedRunStatuses,
+  "waiting_for_input",
+] as const;
+const maxRunAttempts = 3;
+const errorLimit = 2_000;
+const retryDelayMs = 5 * 60_000;
+const reportLeaseMs = 5 * 60_000;
+const inputRunLeaseMs = 6 * 60 * 60_000;
+
+const bumpReportSequence = () => sql`${scheduledAgentRuns.reportSequence} + 1`;
 
 function parseJob<T extends typeof scheduledAgentJobs.$inferSelect>(job: T) {
   return { ...job, timing: scheduleTimingSchema.parse(job.timing) };
@@ -68,6 +98,60 @@ function parseRun<T extends typeof scheduledAgentRuns.$inferSelect>(run: T) {
       : null,
     outcome: run.outcome ? scheduledRunOutcomeSchema.parse(run.outcome) : null,
   };
+}
+
+function ownedJobs(scope: AccessScope, conversation: Conversation) {
+  return and(
+    eq(scheduledAgentJobs.workspaceId, scope.workspaceId),
+    eq(scheduledAgentJobs.createdByUserId, scope.userId),
+    eq(
+      scheduledAgentJobs.conversationChannel,
+      conversation.conversationChannel
+    ),
+    eq(scheduledAgentJobs.conversationId, conversation.conversationId),
+    sql`${scheduledAgentJobs.status} <> 'deleted'`
+  );
+}
+
+function leasedRun(
+  runId: string,
+  leaseToken: string,
+  status: "running" | "waiting_for_input" = "running"
+) {
+  return and(
+    eq(scheduledAgentRuns.id, runId),
+    eq(scheduledAgentRuns.status, status),
+    eq(scheduledAgentRuns.leaseToken, leaseToken)
+  );
+}
+
+async function updateRun(
+  where: SQL | undefined,
+  set: PgUpdateSetSource<typeof scheduledAgentRuns>
+) {
+  const [run] = await db
+    .update(scheduledAgentRuns)
+    .set(set)
+    .where(where)
+    .returning();
+  return run;
+}
+
+async function readRunWithJob(runId: string) {
+  const row = await db.query.scheduledAgentRuns.findFirst({
+    where: eq(scheduledAgentRuns.id, runId),
+    with: { job: true },
+  });
+  if (!row) return undefined;
+  const { job, ...run } = row;
+  return { job: parseJob(job), run: parseRun(run) };
+}
+
+function resumableInput(run: typeof scheduledAgentRuns.$inferSelect) {
+  if (!run.leaseToken || !run.pendingInputRequests || !run.workerSessionId) {
+    return undefined;
+  }
+  return { leaseToken: run.leaseToken, runId: run.id };
 }
 
 export async function createScheduledAgentJob(
@@ -100,23 +184,11 @@ export async function createScheduledAgentJob(
 
 export async function listScheduledAgentJobs(
   scope: AccessScope,
-  conversation: Pick<
-    CreateScheduledAgentJob,
-    "conversationChannel" | "conversationId"
-  >
+  conversation: Conversation
 ) {
   const jobs = await db.query.scheduledAgentJobs.findMany({
     orderBy: asc(scheduledAgentJobs.nextRunAt),
-    where: and(
-      eq(scheduledAgentJobs.workspaceId, scope.workspaceId),
-      eq(scheduledAgentJobs.createdByUserId, scope.userId),
-      eq(
-        scheduledAgentJobs.conversationChannel,
-        conversation.conversationChannel
-      ),
-      eq(scheduledAgentJobs.conversationId, conversation.conversationId),
-      sql`${scheduledAgentJobs.status} <> 'deleted'`
-    ),
+    where: ownedJobs(scope, conversation),
     with: {
       runs: {
         limit: 1,
@@ -135,26 +207,13 @@ export async function listScheduledAgentJobs(
 
 export async function updateScheduledAgentJob(
   scope: AccessScope,
-  conversation: Pick<
-    CreateScheduledAgentJob,
-    "conversationChannel" | "conversationId"
-  >,
+  conversation: Conversation,
   id: string,
   patch: UpdateScheduledAgentJob,
   now = new Date()
 ) {
   const current = await db.query.scheduledAgentJobs.findFirst({
-    where: and(
-      eq(scheduledAgentJobs.id, id),
-      eq(scheduledAgentJobs.workspaceId, scope.workspaceId),
-      eq(scheduledAgentJobs.createdByUserId, scope.userId),
-      eq(
-        scheduledAgentJobs.conversationChannel,
-        conversation.conversationChannel
-      ),
-      eq(scheduledAgentJobs.conversationId, conversation.conversationId),
-      sql`${scheduledAgentJobs.status} <> 'deleted'`
-    ),
+    where: and(eq(scheduledAgentJobs.id, id), ownedJobs(scope, conversation)),
   });
   if (!current) return undefined;
   const timing = patch.timing ?? scheduleTimingSchema.parse(current.timing);
@@ -271,8 +330,7 @@ export async function claimReadyScheduledAgentRuns(options: {
       .orderBy(asc(scheduledAgentRuns.scheduledFor))
       .limit(options.limit)
       .for("update", { of: scheduledAgentRuns, skipLocked: true });
-    if (ready.length === 0) return [];
-    const exhausted = ready.filter(({ run }) => run.attempts >= 3);
+    const exhausted = ready.filter(({ run }) => run.attempts >= maxRunAttempts);
     if (exhausted.length > 0) {
       await transaction
         .update(scheduledAgentRuns)
@@ -281,7 +339,7 @@ export async function claimReadyScheduledAgentRuns(options: {
           leaseExpiresAt: null,
           leaseToken: null,
           outcome: exhaustedRunOutcome,
-          reportSequence: sql`${scheduledAgentRuns.reportSequence} + 1`,
+          reportSequence: bumpReportSequence(),
           reportStatus: "pending",
           retryAt: null,
           status: "dead_letter",
@@ -294,35 +352,34 @@ export async function claimReadyScheduledAgentRuns(options: {
           )
         );
     }
-    const claimable = ready.filter(({ run }) => run.attempts < 3);
+    const claimable = ready.filter(({ run }) => run.attempts < maxRunAttempts);
     if (claimable.length === 0) return [];
     const leaseToken = randomUUID();
     const leaseExpiresAt = new Date(options.now.getTime() + options.leaseForMs);
-    const ids = claimable.map(({ run }) => run.id);
+    const claimed = {
+      leaseExpiresAt,
+      leaseToken,
+      retryAt: null,
+      startedAt: null,
+      status: "running",
+    } as const;
     await transaction
       .update(scheduledAgentRuns)
       .set({
+        ...claimed,
         attempts: sql`${scheduledAgentRuns.attempts} + 1`,
         deferredCompletionTurnId: null,
-        leaseExpiresAt,
-        leaseToken,
-        retryAt: null,
-        startedAt: null,
-        status: "running",
         updatedAt: options.now,
       })
-      .where(inArray(scheduledAgentRuns.id, ids));
+      .where(
+        inArray(
+          scheduledAgentRuns.id,
+          claimable.map(({ run }) => run.id)
+        )
+      );
     return claimable.map(({ job, run }) => ({
       job: parseJob(job),
-      run: parseRun({
-        ...run,
-        attempts: run.attempts + 1,
-        leaseExpiresAt,
-        leaseToken,
-        retryAt: null,
-        startedAt: null,
-        status: "running",
-      }),
+      run: parseRun({ ...run, ...claimed, attempts: run.attempts + 1 }),
     }));
   });
 }
@@ -332,17 +389,10 @@ export async function setScheduledRunSession(
   leaseToken: string,
   workerSessionId: string
 ) {
-  const [run] = await db
-    .update(scheduledAgentRuns)
-    .set({ workerSessionId, updatedAt: new Date() })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, runId),
-        eq(scheduledAgentRuns.status, "running"),
-        eq(scheduledAgentRuns.leaseToken, leaseToken)
-      )
-    )
-    .returning({ id: scheduledAgentRuns.id });
+  const run = await updateRun(leasedRun(runId, leaseToken), {
+    workerSessionId,
+    updatedAt: new Date(),
+  });
   if (run) return true;
   const current = await db.query.scheduledAgentRuns.findFirst({
     columns: { workerSessionId: true },
@@ -358,22 +408,12 @@ export async function markScheduledAgentRunStarted(
   leaseForMs: number,
   now = new Date()
 ) {
-  const [run] = await db
-    .update(scheduledAgentRuns)
-    .set({
-      leaseExpiresAt: new Date(now.getTime() + leaseForMs),
-      startedAt: sql`coalesce(${scheduledAgentRuns.startedAt}, ${now})`,
-      updatedAt: now,
-      workerSessionId,
-    })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, runId),
-        eq(scheduledAgentRuns.status, "running"),
-        eq(scheduledAgentRuns.leaseToken, leaseToken)
-      )
-    )
-    .returning({ id: scheduledAgentRuns.id });
+  const run = await updateRun(leasedRun(runId, leaseToken), {
+    leaseExpiresAt: new Date(now.getTime() + leaseForMs),
+    startedAt: sql`coalesce(${scheduledAgentRuns.startedAt}, ${now})`,
+    updatedAt: now,
+    workerSessionId,
+  });
   return run !== undefined;
 }
 
@@ -383,34 +423,21 @@ export async function waitForScheduledAgentRunInput(
   pendingInputRequests: readonly Interaction[],
   now = new Date()
 ) {
-  const parsedRequests = pendingInputRequestsSchema.parse(pendingInputRequests);
-  const [run] = await db
-    .update(scheduledAgentRuns)
-    .set({
-      pendingInputRequests: parsedRequests,
-      leaseExpiresAt: null,
-      reportSequence: sql`${scheduledAgentRuns.reportSequence} + 1`,
-      reportStatus: "pending",
-      status: "waiting_for_input",
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, runId),
-        eq(scheduledAgentRuns.status, "running"),
-        eq(scheduledAgentRuns.leaseToken, leaseToken)
-      )
-    )
-    .returning();
+  const run = await updateRun(leasedRun(runId, leaseToken), {
+    pendingInputRequests:
+      pendingInputRequestsSchema.parse(pendingInputRequests),
+    leaseExpiresAt: null,
+    reportSequence: bumpReportSequence(),
+    reportStatus: "pending",
+    status: "waiting_for_input",
+    updatedAt: now,
+  });
   return run ? parseRun(run) : undefined;
 }
 
 export async function getScheduledAgentRunInput(
   scope: AccessScope,
-  conversation: Pick<
-    CreateScheduledAgentJob,
-    "conversationChannel" | "conversationId"
-  >,
+  conversation: Conversation,
   runId: string
 ) {
   const pending = await db.query.scheduledAgentRuns.findFirst({
@@ -426,17 +453,11 @@ export async function getScheduledAgentRunInput(
     pending.job.workspaceId !== scope.workspaceId ||
     pending.job.createdByUserId !== scope.userId ||
     pending.job.conversationChannel !== conversation.conversationChannel ||
-    pending.job.conversationId !== conversation.conversationId ||
-    !pending.leaseToken ||
-    !pending.pendingInputRequests ||
-    !pending.workerSessionId
+    pending.job.conversationId !== conversation.conversationId
   ) {
     return undefined;
   }
-  return {
-    leaseToken: pending.leaseToken,
-    runId: pending.id,
-  };
+  return resumableInput(pending);
 }
 
 export async function getScheduledAgentRunInputForReport(
@@ -451,14 +472,7 @@ export async function getScheduledAgentRunInputForReport(
       eq(scheduledAgentRuns.reportLeaseToken, reportLeaseToken)
     ),
   });
-  if (
-    !pending?.leaseToken ||
-    !pending.pendingInputRequests ||
-    !pending.workerSessionId
-  ) {
-    return undefined;
-  }
-  return { leaseToken: pending.leaseToken, runId: pending.id };
+  return pending && resumableInput(pending);
 }
 
 export async function claimScheduledAgentRunInput(
@@ -466,31 +480,18 @@ export async function claimScheduledAgentRunInput(
   leaseToken: string,
   now = new Date()
 ) {
-  const [claimed] = await db
-    .update(scheduledAgentRuns)
-    .set({
-      leaseExpiresAt: new Date(now.getTime() + 6 * 60 * 60_000),
+  const claimed = await updateRun(
+    leasedRun(runId, leaseToken, "waiting_for_input"),
+    {
+      leaseExpiresAt: new Date(now.getTime() + inputRunLeaseMs),
       status: "running",
       updatedAt: now,
-    })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, runId),
-        eq(scheduledAgentRuns.status, "waiting_for_input"),
-        eq(scheduledAgentRuns.leaseToken, leaseToken)
-      )
-    )
-    .returning();
+    }
+  );
   if (!claimed?.pendingInputRequests || !claimed.workerSessionId) {
     return undefined;
   }
-  const claimedWithJob = await db.query.scheduledAgentRuns.findFirst({
-    where: eq(scheduledAgentRuns.id, claimed.id),
-    with: { job: true },
-  });
-  if (!claimedWithJob) return undefined;
-  const { job, ...run } = claimedWithJob;
-  return { job: parseJob(job), run: parseRun(run) };
+  return readRunWithJob(claimed.id);
 }
 
 export async function restoreScheduledAgentRunInput(
@@ -499,22 +500,13 @@ export async function restoreScheduledAgentRunInput(
   errorMessage: string,
   now = new Date()
 ) {
-  await db
-    .update(scheduledAgentRuns)
-    .set({
-      deferredCompletionTurnId: null,
-      lastError: errorMessage.slice(0, 2_000),
-      leaseExpiresAt: null,
-      status: "waiting_for_input",
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, runId),
-        eq(scheduledAgentRuns.status, "running"),
-        eq(scheduledAgentRuns.leaseToken, leaseToken)
-      )
-    );
+  await updateRun(leasedRun(runId, leaseToken), {
+    deferredCompletionTurnId: null,
+    lastError: errorMessage.slice(0, errorLimit),
+    leaseExpiresAt: null,
+    status: "waiting_for_input",
+    updatedAt: now,
+  });
 }
 
 export async function finishScheduledAgentRunInput(
@@ -522,24 +514,15 @@ export async function finishScheduledAgentRunInput(
   leaseToken: string,
   now = new Date()
 ) {
-  await db
-    .update(scheduledAgentRuns)
-    .set({
-      deferredCompletionTurnId: null,
-      pendingInputRequests: null,
-      lastError: null,
-      reportLeaseExpiresAt: null,
-      reportLeaseToken: null,
-      reportStatus: "not_ready",
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, runId),
-        eq(scheduledAgentRuns.status, "running"),
-        eq(scheduledAgentRuns.leaseToken, leaseToken)
-      )
-    );
+  await updateRun(leasedRun(runId, leaseToken), {
+    deferredCompletionTurnId: null,
+    pendingInputRequests: null,
+    lastError: null,
+    reportLeaseExpiresAt: null,
+    reportLeaseToken: null,
+    reportStatus: "not_ready",
+    updatedAt: now,
+  });
 }
 
 export async function completeScheduledAgentRun(
@@ -548,33 +531,22 @@ export async function completeScheduledAgentRun(
   outcome: ScheduledRunOutcome,
   completedAt = new Date()
 ) {
-  const [run] = await db
-    .update(scheduledAgentRuns)
-    .set({
-      completedAt,
-      deferredCompletionTurnId: null,
-      pendingInputRequests: null,
-      lastError: null,
-      leaseExpiresAt: null,
-      leaseToken: null,
-      outcome,
-      reportSequence:
-        outcome.kind === "nothing_to_report"
-          ? scheduledAgentRuns.reportSequence
-          : sql`${scheduledAgentRuns.reportSequence} + 1`,
-      reportStatus:
-        outcome.kind === "nothing_to_report" ? "not_needed" : "pending",
-      status: "completed",
-      updatedAt: completedAt,
-    })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, runId),
-        eq(scheduledAgentRuns.status, "running"),
-        eq(scheduledAgentRuns.leaseToken, leaseToken)
-      )
-    )
-    .returning();
+  const reportable = outcome.kind !== "nothing_to_report";
+  const run = await updateRun(leasedRun(runId, leaseToken), {
+    completedAt,
+    deferredCompletionTurnId: null,
+    pendingInputRequests: null,
+    lastError: null,
+    leaseExpiresAt: null,
+    leaseToken: null,
+    outcome,
+    reportSequence: reportable
+      ? bumpReportSequence()
+      : scheduledAgentRuns.reportSequence,
+    reportStatus: reportable ? "pending" : "not_needed",
+    status: "completed",
+    updatedAt: completedAt,
+  });
   return run ? { run: parseRun(run) } : undefined;
 }
 
@@ -584,70 +556,45 @@ export async function releaseScheduledAgentRun(
   errorMessage: string,
   now = new Date()
 ) {
-  const run = await db.query.scheduledAgentRuns.findFirst({
-    where: and(
-      eq(scheduledAgentRuns.id, runId),
-      eq(scheduledAgentRuns.leaseToken, leaseToken)
-    ),
-  });
+  const holder = and(
+    eq(scheduledAgentRuns.id, runId),
+    eq(scheduledAgentRuns.leaseToken, leaseToken)
+  );
+  const run = await db.query.scheduledAgentRuns.findFirst({ where: holder });
   if (!run) return undefined;
-  const dead = run.attempts >= 3;
-  const [released] = await db
-    .update(scheduledAgentRuns)
-    .set({
-      deferredCompletionTurnId: null,
-      lastError: errorMessage.slice(0, 2_000),
-      leaseExpiresAt: null,
-      leaseToken: null,
-      outcome: dead ? exhaustedRunOutcome : run.outcome,
-      reportSequence: dead
-        ? sql`${scheduledAgentRuns.reportSequence} + 1`
-        : scheduledAgentRuns.reportSequence,
-      reportStatus: dead ? "pending" : run.reportStatus,
-      retryAt: dead ? null : new Date(now.getTime() + 5 * 60_000),
-      status: dead ? "dead_letter" : "queued",
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, run.id),
-        eq(scheduledAgentRuns.leaseToken, leaseToken)
-      )
-    )
-    .returning({ status: scheduledAgentRuns.status });
+  const dead = run.attempts >= maxRunAttempts;
+  const released = await updateRun(holder, {
+    deferredCompletionTurnId: null,
+    lastError: errorMessage.slice(0, errorLimit),
+    leaseExpiresAt: null,
+    leaseToken: null,
+    outcome: dead ? exhaustedRunOutcome : run.outcome,
+    reportSequence: dead
+      ? bumpReportSequence()
+      : scheduledAgentRuns.reportSequence,
+    reportStatus: dead ? "pending" : run.reportStatus,
+    retryAt: dead ? null : new Date(now.getTime() + retryDelayMs),
+    status: dead ? "dead_letter" : "queued",
+    updatedAt: now,
+  });
   return released?.status;
 }
 
 export async function claimScheduledReport(runId: string, now = new Date()) {
-  const reportLeaseToken = randomUUID();
-  const [claimed] = await db
-    .update(scheduledAgentRuns)
-    .set({
-      reportLeaseExpiresAt: new Date(now.getTime() + 5 * 60_000),
-      reportLeaseToken,
+  const claimed = await updateRun(
+    and(
+      eq(scheduledAgentRuns.id, runId),
+      inArray(scheduledAgentRuns.status, reportableRunStatuses),
+      eq(scheduledAgentRuns.reportStatus, "pending")
+    ),
+    {
+      reportLeaseExpiresAt: new Date(now.getTime() + reportLeaseMs),
+      reportLeaseToken: randomUUID(),
       reportStatus: "queued",
       updatedAt: now,
-    })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, runId),
-        inArray(scheduledAgentRuns.status, [
-          "completed",
-          "dead_letter",
-          "waiting_for_input",
-        ]),
-        eq(scheduledAgentRuns.reportStatus, "pending")
-      )
-    )
-    .returning();
-  if (!claimed) return undefined;
-  const claimedWithJob = await db.query.scheduledAgentRuns.findFirst({
-    where: eq(scheduledAgentRuns.id, claimed.id),
-    with: { job: true },
-  });
-  if (!claimedWithJob) return undefined;
-  const { job, ...run } = claimedWithJob;
-  return { job: parseJob(job), run: parseRun(run) };
+    }
+  );
+  return claimed && readRunWithJob(claimed.id);
 }
 
 export async function listRecoverableScheduledReports(
@@ -667,11 +614,7 @@ export async function listRecoverableScheduledReports(
       )
       .where(
         and(
-          inArray(scheduledAgentRuns.status, [
-            "completed",
-            "dead_letter",
-            "waiting_for_input",
-          ]),
+          inArray(scheduledAgentRuns.status, reportableRunStatuses),
           or(
             eq(scheduledAgentRuns.reportStatus, "pending"),
             and(
@@ -719,22 +662,19 @@ export async function releaseScheduledReport(
   leaseToken: string,
   errorMessage: string
 ) {
-  const [run] = await db
-    .update(scheduledAgentRuns)
-    .set({
-      lastError: errorMessage.slice(0, 2_000),
+  const run = await updateRun(
+    and(
+      eq(scheduledAgentRuns.id, runId),
+      eq(scheduledAgentRuns.reportLeaseToken, leaseToken)
+    ),
+    {
+      lastError: errorMessage.slice(0, errorLimit),
       reportLeaseExpiresAt: null,
       reportLeaseToken: null,
       reportStatus: "pending",
       updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, runId),
-        eq(scheduledAgentRuns.reportLeaseToken, leaseToken)
-      )
-    )
-    .returning({ id: scheduledAgentRuns.id });
+    }
+  );
   return run !== undefined;
 }
 
@@ -743,30 +683,24 @@ export async function finalizeScheduledReport(
   leaseToken: string,
   reportStatus: "delivered" | "suppressed"
 ) {
-  const reportableRunStatus =
-    reportStatus === "suppressed"
-      ? inArray(scheduledAgentRuns.status, ["completed", "dead_letter"])
-      : inArray(scheduledAgentRuns.status, [
-          "completed",
-          "dead_letter",
-          "waiting_for_input",
-        ]);
-  const [run] = await db
-    .update(scheduledAgentRuns)
-    .set({
+  const run = await updateRun(
+    and(
+      eq(scheduledAgentRuns.id, runId),
+      eq(scheduledAgentRuns.reportLeaseToken, leaseToken),
+      eq(scheduledAgentRuns.reportStatus, "queued"),
+      inArray(
+        scheduledAgentRuns.status,
+        reportStatus === "suppressed"
+          ? finishedRunStatuses
+          : reportableRunStatuses
+      )
+    ),
+    {
       reportLeaseExpiresAt: null,
       reportLeaseToken: null,
       reportStatus,
       updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(scheduledAgentRuns.id, runId),
-        eq(scheduledAgentRuns.reportLeaseToken, leaseToken),
-        eq(scheduledAgentRuns.reportStatus, "queued"),
-        reportableRunStatus
-      )
-    )
-    .returning({ id: scheduledAgentRuns.id });
+    }
+  );
   return run !== undefined;
 }

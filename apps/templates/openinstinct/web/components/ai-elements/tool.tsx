@@ -17,8 +17,6 @@ import {
   XIcon,
 } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
-import { isValidElement } from "react";
-import { z } from "zod";
 
 type ToolStatus = DynamicToolUIPart["state"];
 
@@ -53,9 +51,7 @@ const statusPresentation = {
   },
 } satisfies Record<ToolStatus, { icon: ReactNode; label: string }>;
 
-type ToolProps = ComponentProps<typeof Collapsible>;
-
-function Tool({ className, ...props }: ToolProps) {
+function Tool({ className, ...props }: ComponentProps<typeof Collapsible>) {
   return (
     <Collapsible
       className={cn("group not-prose w-full", className)}
@@ -65,29 +61,18 @@ function Tool({ className, ...props }: ToolProps) {
   );
 }
 
-interface ToolHeaderProps extends Omit<
-  ComponentProps<typeof CollapsibleTrigger>,
-  "children" | "title"
-> {
-  icon?: ReactNode;
-  meta?: ReactNode;
-  status?: ToolStatus;
-  statusIcon?: ReactNode;
-  statusLabel?: ReactNode;
-  title: ReactNode;
-}
-
 function ToolHeader({
   className,
-  icon,
-  meta,
   status,
-  statusIcon,
   statusLabel,
   title,
   ...props
-}: ToolHeaderProps) {
-  const presentation = status ? statusPresentation[status] : undefined;
+}: Omit<ComponentProps<typeof CollapsibleTrigger>, "children" | "title"> & {
+  status: ToolStatus;
+  statusLabel?: string;
+  title: ReactNode;
+}) {
+  const presentation = statusPresentation[status];
 
   return (
     <CollapsibleTrigger
@@ -98,36 +83,27 @@ function ToolHeader({
       data-slot="chat-tool-trigger"
       {...props}
     >
-      {icon ?? <WrenchIcon className="size-4 shrink-0" />}
+      <WrenchIcon className="size-4 shrink-0" />
       <span className="min-w-0 flex-1 truncate type-label">{title}</span>
-      {meta ? (
-        <span
-          className="flex shrink-0 items-center gap-1"
-          data-slot="chat-tool-meta"
-        >
-          {meta}
-        </span>
-      ) : null}
-      {presentation ? (
-        <span
-          className={cn(
-            "flex shrink-0 items-center gap-1 type-caption",
-            status === "output-error" && "text-destructive"
-          )}
-          data-status={status}
-        >
-          {statusIcon === undefined ? presentation.icon : statusIcon}
-          {statusLabel === undefined ? presentation.label : statusLabel}
-        </span>
-      ) : null}
+      <span
+        className={cn(
+          "flex shrink-0 items-center gap-1 type-caption",
+          status === "output-error" && "text-destructive"
+        )}
+        data-status={status}
+      >
+        {presentation.icon}
+        {statusLabel ?? presentation.label}
+      </span>
       <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90" />
     </CollapsibleTrigger>
   );
 }
 
-type ToolContentProps = ComponentProps<typeof CollapsibleContent>;
-
-function ToolContent({ className, ...props }: ToolContentProps) {
+function ToolContent({
+  className,
+  ...props
+}: ComponentProps<typeof CollapsibleContent>) {
   return (
     <CollapsibleContent
       className={cn(
@@ -140,24 +116,19 @@ function ToolContent({ className, ...props }: ToolContentProps) {
   );
 }
 
-interface ToolInputProps extends ComponentProps<"div"> {
-  input: unknown;
-}
-
-function ToolInput({ className, input, ...props }: ToolInputProps) {
+function ToolInput({
+  className,
+  input,
+  ...props
+}: ComponentProps<"div"> & { input: unknown }) {
   return (
     <div className={cn("space-y-2 overflow-hidden", className)} {...props}>
       <p className="type-label text-muted-foreground">Parameters</p>
-      <pre className="type-code overflow-x-auto rounded-md bg-muted/50 p-3">
+      <pre className="overflow-x-auto rounded-md bg-muted/50 p-3 type-code">
         <code>{JSON.stringify(input, null, 2)}</code>
       </pre>
     </div>
   );
-}
-
-interface ToolOutputProps extends ComponentProps<"div"> {
-  errorText?: string;
-  output?: unknown;
 }
 
 function ToolOutput({
@@ -165,15 +136,11 @@ function ToolOutput({
   errorText,
   output,
   ...props
-}: ToolOutputProps) {
+}: ComponentProps<"div"> & { errorText?: string; output?: unknown }) {
   if (output === undefined && !errorText) return null;
 
-  const text = z.string().safeParse(output);
-  const content = isValidElement(output)
-    ? output
-    : text.success
-      ? text.data
-      : JSON.stringify(output, null, 2);
+  const content =
+    typeof output === "string" ? output : JSON.stringify(output, null, 2);
 
   return (
     <div className={cn("space-y-2", className)} {...props}>
@@ -193,11 +160,3 @@ function ToolOutput({
 }
 
 export { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput };
-export type {
-  ToolContentProps,
-  ToolHeaderProps,
-  ToolInputProps,
-  ToolOutputProps,
-  ToolProps,
-  ToolStatus,
-};

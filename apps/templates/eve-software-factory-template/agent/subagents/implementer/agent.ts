@@ -1,5 +1,4 @@
-import { defineAgent } from "eve";
-import { MODELS } from "../../lib/models.js";
+import { defineStationAgent } from "../../lib/stations/agent.js";
 
 /**
  * Station 3: implementation.
@@ -12,21 +11,5 @@ import { MODELS } from "../../lib/models.js";
  * and transfers only Git objects into a fresh bare repository in a disposable
  * sandbox. Repository code never shares a brokered credential window.
  * The orchestrator opens the pull request after review.
- *
- * `tool: false` hides the station from the orchestrator; it calls it through
- * the `run_implementer` workflow tool, which attaches the output schema.
- * The wrapper cannot share this name: the compiler rejects a tool and a local
- * subagent with the same public name, even with `tool: false`.
  */
-export default defineAgent({
-  description:
-    "Execute an approved implementation plan in a checkout of the factory repository: " +
-    "write the code on a feature branch, run the repository's own checks, commit, and " +
-    "push the branch. Returns the branch name, per-file change summary, verification " +
-    "results, and deviations. The caller passes the work item, classification, and full " +
-    "analysis in the message, plus an artifact id when the analyst saved its full detail " +
-    "as one; on a revision run it also passes the existing branch and the reviewer's " +
-    "findings.",
-  model: MODELS.implementer,
-  tool: false,
-});
+export default defineStationAgent("implementer");

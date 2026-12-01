@@ -14,17 +14,7 @@ export function formatInvestigationPrompt(
   webhook: InvestigationWebhook
 ): string {
   const { title, description, metadata } = webhook;
-
-  let renderedMetadata = "";
-  try {
-    renderedMetadata = `**Metadata**: ${JSON.stringify(metadata, null, 2)}`;
-  } catch (err) {
-    console.warn(
-      "Failed to parse metadata from webhook-initiated investigation",
-      err
-    );
-    renderedMetadata = "";
-  }
+  const renderedMetadata = `**Metadata**: ${JSON.stringify(metadata, null, 2)}`;
 
   return `Investigate the following issue end-to-end using available tools and using metadata to hydrate context:
 

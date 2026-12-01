@@ -1,5 +1,5 @@
 import { openInteractions, reply } from "eve/events";
-import { defineHook } from "eve/hooks";
+import { defineHook, type HookContext } from "eve/hooks";
 import { contentText } from "@agent/lib/content-text";
 import { scheduledRunIdentity } from "@agent/lib/schedules/identity";
 import { scheduledRunOutcomeSchema } from "@shared/schedules/outcome";
@@ -71,39 +71,27 @@ export default defineHook({
       const identity = scheduledRunIdentity(ctx.session.auth);
       if (!identity) return;
       if (event.data.outcome !== "completed") {
-        const status = await releaseScheduledAgentRun(
-          identity.runId,
-          identity.leaseToken,
+        await releaseWorker(
+          ctx,
+          identity,
           event.data.outcome === "cancelled"
             ? "Scheduled worker was cancelled."
             : (event.data.error?.message ??
                 "The scheduled worker turn failed."),
-          ctx.now
+          `worker turn ${event.data.outcome}`
         );
-        console.warn(`[scheduled-run] worker turn ${event.data.outcome}`, {
-          nextStatus: status,
-          runId: identity.runId,
-          sessionId: ctx.session.id,
-        });
-        logDeadLetterReportQueued(status, identity.runId, ctx.session.id);
         return;
       }
       const replyParts = reply(ctx.view, event.data.turnId).filter(
         (part) => part.kind === "text"
       );
       if (replyParts.some((part) => part.interrupted)) {
-        const status = await releaseScheduledAgentRun(
-          identity.runId,
-          identity.leaseToken,
+        await releaseWorker(
+          ctx,
+          identity,
           "Scheduled worker stopped before finishing its reply.",
-          ctx.now
+          "worker stopped without a final result"
         );
-        console.warn("[scheduled-run] worker stopped without a final result", {
-          nextStatus: status,
-          runId: identity.runId,
-          sessionId: ctx.session.id,
-        });
-        logDeadLetterReportQueued(status, identity.runId, ctx.session.id);
         return;
       }
       const message = contentText(replyParts).trim().slice(0, 4_000);
@@ -149,30 +137,31 @@ export default defineHook({
       if (event.data.outcome !== "failed") return;
       const identity = scheduledRunIdentity(ctx.session.auth);
       if (!identity) return;
-      const status = await releaseScheduledAgentRun(
-        identity.runId,
-        identity.leaseToken,
+      await releaseWorker(
+        ctx,
+        identity,
         event.data.error?.message ?? "The scheduled worker session failed.",
-        ctx.now
+        "worker session failed"
       );
-      console.warn("[scheduled-run] worker session failed", {
-        nextStatus: status,
-        runId: identity.runId,
-        sessionId: ctx.session.id,
-      });
-      logDeadLetterReportQueued(status, identity.runId, ctx.session.id);
     },
   },
 });
 
-function logDeadLetterReportQueued(
-  status: Awaited<ReturnType<typeof releaseScheduledAgentRun>>,
-  runId: string,
-  sessionId: string
+async function releaseWorker(
+  ctx: HookContext,
+  identity: NonNullable<ReturnType<typeof scheduledRunIdentity>>,
+  errorMessage: string,
+  logMessage: string
 ) {
-  if (status !== "dead_letter") return;
-  console.info("[scheduled-run] dead-letter report queued", {
-    runId,
-    sessionId,
-  });
+  const status = await releaseScheduledAgentRun(
+    identity.runId,
+    identity.leaseToken,
+    errorMessage,
+    ctx.now
+  );
+  const log = { runId: identity.runId, sessionId: ctx.session.id };
+  console.warn(`[scheduled-run] ${logMessage}`, { nextStatus: status, ...log });
+  if (status === "dead_letter") {
+    console.info("[scheduled-run] dead-letter report queued", log);
+  }
 }

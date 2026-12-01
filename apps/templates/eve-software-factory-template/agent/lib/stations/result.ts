@@ -1,4 +1,14 @@
+import { z } from "zod";
 import { sanitizeCommandOutput } from "../github/bootstrap-diagnostics.js";
+
+/** Shared input for every `run_<station>` wrapper; a station sees only its message. */
+export const stationMessageInput = z.object({
+  message: z
+    .string()
+    .describe(
+      "Everything the station needs; it does not see your conversation history."
+    ),
+});
 
 /**
  * The settled result of a station run, as `ctx.agent(id).send(...).result()`

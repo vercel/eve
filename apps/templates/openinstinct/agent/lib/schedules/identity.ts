@@ -15,13 +15,10 @@ const scheduledRunIdentitySchema = z.object({
 });
 
 export function scheduledRunIdentity(auth: SessionContext["session"]["auth"]) {
-  const caller =
-    auth.current?.authenticator === "scheduled-worker"
-      ? auth.current
-      : auth.initiator?.authenticator === "scheduled-worker"
-        ? auth.initiator
-        : undefined;
-  if (caller?.authenticator !== "scheduled-worker") return undefined;
+  const caller = [auth.current, auth.initiator].find(
+    (principal) => principal?.authenticator === "scheduled-worker"
+  );
+  if (!caller) return undefined;
   const identity = scheduledRunIdentitySchema.safeParse(caller.attributes);
   return identity.success
     ? {

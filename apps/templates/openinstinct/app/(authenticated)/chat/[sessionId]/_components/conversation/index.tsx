@@ -1,3 +1,4 @@
+import type { Answer } from "eve/events";
 import { AlertCircleIcon, BrainIcon, LoaderCircleIcon } from "lucide-react";
 import { Fragment, useMemo } from "react";
 import {
@@ -74,6 +75,11 @@ export function ChatConversation({
     [agent.view]
   );
 
+  const answerProps = {
+    canRespond: !isBusy && agent.status !== "resuming",
+    onAnswers: (answers: readonly Answer[]) => agent.respond(answers),
+  };
+
   return (
     <Conversation
       className="min-h-0 flex-1"
@@ -102,7 +108,7 @@ export function ChatConversation({
           </Button>
         ) : null}
         {isRestoring && messages.length === 0 ? (
-          <Shimmer className="type-supporting-body self-center" duration={1}>
+          <Shimmer className="self-center type-supporting-body" duration={1}>
             Loading recent messages
           </Shimmer>
         ) : null}
@@ -120,21 +126,19 @@ export function ChatConversation({
               <Fragment key={message.id}>
                 {deliveries.map((delivery) => (
                   <AgentMessage
-                    canRespond={!isBusy && agent.status !== "resuming"}
+                    {...answerProps}
                     isStreaming={false}
                     key={delivery.id}
                     message={{ ...message, id: delivery.id }}
-                    onAnswers={(answers) => agent.respond(answers)}
                     sentMessageParts={delivery.parts}
                     timestamp={delivery.timestamp}
                     userVisibleOnly
                   />
                 ))}
                 <AgentMessage
-                  canRespond={!isBusy && agent.status !== "resuming"}
+                  {...answerProps}
                   isStreaming={false}
                   message={message}
-                  onAnswers={(answers) => agent.respond(answers)}
                   userVisibleOnly
                 />
               </Fragment>
@@ -143,13 +147,12 @@ export function ChatConversation({
 
           return (
             <AgentMessage
-              canRespond={!isBusy && agent.status !== "resuming"}
+              {...answerProps}
               isStreaming={
                 agent.status === "streaming" && index === messages.length - 1
               }
               key={message.id}
               message={message}
-              onAnswers={(answers) => agent.respond(answers)}
               timestamp={timestamps.get(message.id)}
               userVisibleOnly={traceView === "imessage"}
             />
@@ -189,7 +192,7 @@ function PendingThinking() {
   return (
     <Message aria-live="polite" from="assistant">
       <MessageContent>
-        <div className="type-supporting-body mb-4 flex w-full items-center gap-2 text-muted-foreground">
+        <div className="mb-4 flex w-full items-center gap-2 type-supporting-body text-muted-foreground">
           <BrainIcon className="size-4" />
           <Shimmer duration={1}>Thinking</Shimmer>
         </div>

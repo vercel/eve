@@ -29,9 +29,5 @@ export function getToolDisplayName(part: EveToolUIPart): string {
   if (part.toolName === "ask_question") {
     return part.interaction?.request?.prompt ?? "Question";
   }
-  return toolLabel(part) ?? part.toolName;
-}
-
-function toolLabel(part: EveToolUIPart): string | undefined {
-  return part.label;
+  return part.label ?? part.toolName;
 }

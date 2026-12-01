@@ -17,8 +17,7 @@ import { sendMessageToolResultSchema } from "@shared/chat/message-delivery";
 import { settledToolResult } from "@agent/lib/settled-tool-result";
 import {
   finalizeScheduledReportDelivery,
-  releaseScheduledReportDelivery,
-  scheduledReportFromSession,
+  scheduledReportSettlementEvents,
 } from "@agent/lib/schedules/report-lifecycle";
 
 const authenticateLocalDev = localDev();
@@ -81,41 +80,12 @@ const channel = eveChannel({
   auth: authenticate,
   events: {
     async "call.settled"(event, ctx) {
-      const message = sendMessageToolResultSchema.safeParse(
-        settledToolResult(event, ctx.view)
-      );
-      if (message.success) {
+      const result = settledToolResult(event, ctx.view);
+      if (sendMessageToolResultSchema.safeParse(result).success) {
         await finalizeScheduledReportDelivery(ctx);
       }
     },
-    async "turn.settled"(event, ctx) {
-      switch (event.data.outcome) {
-        case "completed":
-          if (scheduledReportFromSession(ctx)) {
-            await finalizeScheduledReportDelivery(ctx, "suppressed");
-          }
-          return;
-        case "cancelled":
-          await releaseScheduledReportDelivery(
-            ctx,
-            "Scheduled result reporting was cancelled."
-          );
-          return;
-        case "failed":
-          await releaseScheduledReportDelivery(
-            ctx,
-            event.data.error?.message ?? "The scheduled report turn failed."
-          );
-          return;
-        default:
-          return;
-      }
-    },
-    async "session.ended"(_event, ctx) {
-      if (scheduledReportFromSession(ctx)) {
-        await finalizeScheduledReportDelivery(ctx, "suppressed");
-      }
-    },
+    ...scheduledReportSettlementEvents,
   },
 });
 

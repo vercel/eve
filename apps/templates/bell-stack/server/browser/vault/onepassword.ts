@@ -1,5 +1,6 @@
 import type { Client, Item } from "@1password/sdk";
 
+import { autofillHosts } from "./hosts";
 import { listCliLogins, readCliLogin } from "./onepassword-cli";
 
 export interface SafeLoginItem {
@@ -38,7 +39,7 @@ export class OnePasswordVault {
             vaultId: vault.id,
             vaultName: vault.title,
             label: item.title,
-            allowedHosts: allowedHosts(item),
+            allowedHosts: autofillHosts(item.websites),
             fields: {
               username: Boolean(item.fields.find((field) => field.id === "username")?.value),
               password: Boolean(item.fields.find((field) => field.id === "password")?.value),
@@ -75,7 +76,12 @@ export class OnePasswordVault {
       throw new Error("The selected 1Password Login must contain a username and password.");
     const otp = item.fields.find((field) => field.fieldType === sdk.ItemFieldType.Totp),
       totp = otp?.details?.type === "Otp" ? otp.details.content.code : undefined;
-    return { allowedHosts: allowedHosts(item), username, password, totp: totp || undefined };
+    return {
+      allowedHosts: autofillHosts(item.websites),
+      username,
+      password,
+      totp: totp || undefined,
+    };
   }
 
   private getClient(): Promise<Client> {
@@ -113,20 +119,4 @@ function backend(): "sdk" | "cli" {
   if (value !== "sdk" && value !== "cli")
     throw new Error("BELL_ONEPASSWORD_BACKEND must be sdk or cli.");
   return value;
-}
-
-function allowedHosts(item: Item): string[] {
-  return [
-    ...new Set(
-      item.websites.flatMap((site) => {
-        if (site.autofillBehavior === "Never") return [];
-        try {
-          const host = new URL(site.url).hostname.toLowerCase();
-          return host ? [host] : [];
-        } catch {
-          return [];
-        }
-      }),
-    ),
-  ];
 }

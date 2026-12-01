@@ -37,33 +37,26 @@ const storedSkillSchema = z.object({
   updatedAt: z.string(),
 });
 
-export class SkillStoreError extends Error {}
+export class SkillStoreError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
 
 export class MissingHumanUserError extends SkillStoreError {
   constructor() {
     super("A human Slack user is required to create or delete skills.");
-    this.name = "MissingHumanUserError";
   }
 }
 
-export class InvalidSkillNameError extends SkillStoreError {
-  constructor(message: string) {
-    super(message);
-    this.name = "InvalidSkillNameError";
-  }
-}
+export class InvalidSkillNameError extends SkillStoreError {}
 
-export class InvalidSkillContentError extends SkillStoreError {
-  constructor(message: string) {
-    super(message);
-    this.name = "InvalidSkillContentError";
-  }
-}
+export class InvalidSkillContentError extends SkillStoreError {}
 
 export class SkillNotFoundError extends SkillStoreError {
   constructor(name: string, scope: SkillScope) {
     super(`No ${scope} skill named "${name}" was found.`);
-    this.name = "SkillNotFoundError";
   }
 }
 
@@ -98,14 +91,6 @@ export function normalizeSkillName(raw: string): string {
   return normalized;
 }
 
-function ownerKey(principalId: string): string {
-  const key = pathSafe(principalId);
-  if (!key) {
-    throw new MissingHumanUserError();
-  }
-  return key;
-}
-
 function scopePrefix(
   user: SlackUserIdentity | null,
   scope: SkillScope
@@ -113,10 +98,11 @@ function scopePrefix(
   if (scope === "global") {
     return `${BLOB_ROOT}/global/`;
   }
-  if (!user) {
+  const owner = user ? pathSafe(user.principalId) : "";
+  if (!owner) {
     throw new MissingHumanUserError();
   }
-  return `${BLOB_ROOT}/users/${ownerKey(user.principalId)}/`;
+  return `${BLOB_ROOT}/users/${owner}/`;
 }
 
 function skillPath(

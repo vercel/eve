@@ -266,6 +266,27 @@ const probabilityOf = (answers: Answers, key: string): number => {
 };
 
 /**
+ * Ranks the entries whose answer probability clears `threshold`, strongest
+ * first. The shared shape behind applied labels and duplicate candidates.
+ */
+const ranked = <T>(
+  items: readonly T[],
+  key: (index: number) => string,
+  answers: Answers,
+  threshold: number,
+  limit = items.length
+): T[] =>
+  items
+    .map((item, index) => ({
+      item,
+      probability: probabilityOf(answers, key(index)),
+    }))
+    .filter((entry) => entry.probability >= threshold)
+    .sort((a, b) => b.probability - a.probability)
+    .slice(0, limit)
+    .map((entry) => entry.item);
+
+/**
  * Picks the lane from the answers. Pure, so the routing rules are testable
  * on their own.
  */
@@ -320,24 +341,20 @@ export const triageWorkItem = async (
   const priority = choiceOf(answers, "priority", PRIORITIES, "medium");
   const complexity = choiceOf(answers, "complexity", COMPLEXITIES, "medium");
 
-  const selectedLabels = usedLabels
-    .map((label, index) => ({
-      name: label.name,
-      probability: probabilityOf(answers, labelKey(index)),
-    }))
-    .filter((label) => label.probability >= TRIAGE_THRESHOLDS.label)
-    .sort((a, b) => b.probability - a.probability)
-    .slice(0, TRIAGE_LIMITS.maxAppliedLabels)
-    .map((label) => label.name);
+  const selectedLabels = ranked(
+    usedLabels,
+    labelKey,
+    answers,
+    TRIAGE_THRESHOLDS.label,
+    TRIAGE_LIMITS.maxAppliedLabels
+  ).map((label) => label.name);
 
-  const duplicates = usedCandidates
-    .map((candidate, index) => ({
-      number: candidate.number,
-      probability: probabilityOf(answers, duplicateKey(index)),
-    }))
-    .filter((candidate) => candidate.probability >= TRIAGE_THRESHOLDS.duplicate)
-    .sort((a, b) => b.probability - a.probability)
-    .map((candidate) => candidate.number);
+  const duplicates = ranked(
+    usedCandidates,
+    duplicateKey,
+    answers,
+    TRIAGE_THRESHOLDS.duplicate
+  ).map((candidate) => candidate.number);
 
   const flags = {
     actionable:

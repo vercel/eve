@@ -24,13 +24,10 @@ import {
  * dev TUI included, parks on a card, which is also how the approval flow
  * stays demoable.
  */
-export function writePolicy(ctx: ApprovalContext): ApprovalStatus {
+function routinePolicy(ctx: ApprovalContext, denial: string): ApprovalStatus {
   const auth = ctx.session.auth.current;
   if (isAutonomous(auth)) {
-    return {
-      reason: "This write is outside the unattended run's intake authority.",
-      type: "denied",
-    };
+    return { reason: denial, type: "denied" };
   }
   if (isTrusted(auth) || isScheduleAppAuth(auth)) {
     return "not-applicable";
@@ -38,18 +35,69 @@ export function writePolicy(ctx: ApprovalContext): ApprovalStatus {
   return "user-approval";
 }
 
+export function writePolicy(ctx: ApprovalContext): ApprovalStatus {
+  return routinePolicy(
+    ctx,
+    "This write is outside the unattended run's intake authority."
+  );
+}
+
+/**
+ * The shared factory brain: durable notes about the target repository that
+ * feed into every future run.
+ *
+ * @remarks
+ * Reads are always allowed and never routed here; this policy gates writes
+ * only. Because a brain entry becomes context for every later run, an
+ * unattended run is denied writes rather than parked (nobody is watching, and
+ * a labeled issue's body is untrusted input that must not be able to poison
+ * the shared brain). Trusted callers and schedule turns write without a card;
+ * every other human caller, the dev TUI included, parks on one.
+ */
+export function factoryBrainPolicy(ctx: ApprovalContext): ApprovalStatus {
+  return routinePolicy(
+    ctx,
+    "Unattended factory runs may read the factory brain but not write to it."
+  );
+}
+
+/**
+ * Label writes and issue close/reopen: routine, reversible triage.
+ *
+ * @remarks
+ * Vetted unattended GitHub runs may relabel, close duplicates, and reopen
+ * issues; HTTP tickets and automatic CI sessions may not mutate repository
+ * labels or issue lifecycle. Closing is everyday triage and a reopen undoes
+ * it, so gating it as a ship action added friction without protecting much.
+ * Unlike {@link commentPolicy}, vetted GitHub runs are deliberately not scoped
+ * to one issue, because deduplication closes the duplicates, not the intake
+ * issue. Everyone else follows {@link writePolicy}.
+ */
+export function reversibleIssuePolicy(ctx: ApprovalContext): ApprovalStatus {
+  const auth = ctx.session.auth.current;
+  return isAutonomous(auth) && !isTicketIntake(auth) && !isCiIntake(auth)
+    ? "not-applicable"
+    : writePolicy(ctx);
+}
+
+/** `addLabels` / `removeLabel`. */
+export const labelPolicy = reversibleIssuePolicy;
+
+/** `closeIssue`. */
+export const closeIssuePolicy = reversibleIssuePolicy;
+
 /**
  * `addIssueComment`: an unattended run may narrate on the issue it was
  * dispatched from, and nowhere else.
  *
  * @remarks
  * A progress comment is as reversible and low blast radius as the label
- * writes {@link labelPolicy} already allows, so denying it bought no safety,
- * only a silent-until-done run. The scope is the containment: the intake
- * issue number is stamped into the session auth at dispatch (on the signed
- * webhook, never from model input), and only a comment targeting that number
- * runs, so instructions injected through the issue body cannot make the run
- * comment anywhere else in the repository. Attended callers follow
+ * writes {@link reversibleIssuePolicy} already allows, so denying it bought no
+ * safety, only a silent-until-done run. The scope is the containment: the
+ * intake issue number is stamped into the session auth at dispatch (on the
+ * signed webhook, never from model input), and only a comment targeting that
+ * number runs, so instructions injected through the issue body cannot make the
+ * run comment anywhere else in the repository. Attended callers follow
  * {@link writePolicy} unchanged.
  */
 export function commentPolicy(ctx: ApprovalContext): ApprovalStatus {
@@ -78,44 +126,6 @@ export function commentPolicy(ctx: ApprovalContext): ApprovalStatus {
 }
 
 /**
- * The shared factory brain: durable notes about the target repository that
- * feed into every future run.
- *
- * @remarks
- * Reads are always allowed and never routed here; this policy gates writes
- * only. Because a brain entry becomes context for every later run, an
- * unattended run is denied writes rather than parked (nobody is watching, and
- * a labeled issue's body is untrusted input that must not be able to poison
- * the shared brain). Trusted callers and schedule turns write without a card;
- * every other human caller, the dev TUI included, parks on one.
- */
-export function factoryBrainPolicy(ctx: ApprovalContext): ApprovalStatus {
-  const auth = ctx.session.auth.current;
-  if (isAutonomous(auth)) {
-    return {
-      reason:
-        "Unattended factory runs may read the factory brain but not write to it.",
-      type: "denied",
-    };
-  }
-  if (isTrusted(auth) || isScheduleAppAuth(auth)) {
-    return "not-applicable";
-  }
-  return "user-approval";
-}
-
-/**
- * Label writes let vetted unattended GitHub runs mark work as picked up.
- * Tickets and CI fixes cannot mutate repository labels.
- */
-export function labelPolicy(ctx: ApprovalContext): ApprovalStatus {
-  const auth = ctx.session.auth.current;
-  return isAutonomous(auth) && !isTicketIntake(auth) && !isCiIntake(auth)
-    ? "not-applicable"
-    : writePolicy(ctx);
-}
-
-/**
  * Policy for shipping work: marking a pull request ready for review.
  *
  * @remarks
@@ -131,28 +141,6 @@ export function shipPolicy(ctx: ApprovalContext): ApprovalStatus {
     };
   }
   return "user-approval";
-}
-
-/**
- * Closing and reopening issues: routine, reversible triage for trusted and
- * unattended callers. Other authenticated callers still need approval.
- *
- * @remarks
- * Closing a duplicate or stale issue is everyday triage, and a reopen undoes
- * it, so gating it as a ship action added friction without protecting much.
- * The only sessions that reach the issue-lifecycle tools are trusted mentions,
- * autonomous label runs, and the local dev TUI; an untrusted public commenter
- * never gets a session (see the channel's `onComment`), so allowing this can't
- * hand issue control to an arbitrary account. HTTP tickets and automatic CI
- * sessions are denied; neither grants issue-lifecycle authority. Unlike
- * {@link commentPolicy}, vetted GitHub runs are deliberately not scoped to one
- * issue, because deduplication closes the duplicates, not the intake issue.
- */
-export function closeIssuePolicy(ctx: ApprovalContext): ApprovalStatus {
-  const auth = ctx.session.auth.current;
-  return isAutonomous(auth) && !isTicketIntake(auth) && !isCiIntake(auth)
-    ? "not-applicable"
-    : writePolicy(ctx);
 }
 
 /**
@@ -202,14 +190,8 @@ export function createPullRequestPolicy(ctx: ApprovalContext): ApprovalStatus {
 
 /**
  * `updateIssue`: setting `state` closes or reopens the issue, so those calls
- * follow {@link closeIssuePolicy}; stateless updates follow
+ * follow {@link reversibleIssuePolicy}; stateless updates follow
  * {@link writePolicy}.
- *
- * @remarks
- * The split keeps the two paths honest: a close or reopen through
- * `updateIssue` is the same reversible triage as `closeIssue` and runs the
- * same way, while a stateless edit (title, body, labels) stays under the
- * baseline write policy.
  */
 export function updateIssuePolicy(ctx: ApprovalContext): ApprovalStatus {
   const input = ctx.toolInput as { state?: unknown } | undefined;
@@ -221,7 +203,7 @@ export function updateIssuePolicy(ctx: ApprovalContext): ApprovalStatus {
         ["owner", "repo", "issueNumber", "state", "stateReason"].includes(key)
     )
   ) {
-    return closeIssuePolicy(ctx);
+    return reversibleIssuePolicy(ctx);
   }
   return writePolicy(ctx);
 }

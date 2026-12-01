@@ -163,9 +163,5 @@ export const basePolicy = (): SandboxNetworkPolicy =>
     ? "allow-all"
     : { allow: Object.fromEntries(allowedHosts().map((host) => [host, []])) };
 
-/** What an agent is told when its sandbox cannot reach every host. */
-export const EGRESS_NOTE =
-  "This sandbox reaches GitHub and the public package registries only. A request to any other host fails; if the work needs one, say which host in your structured output instead of retrying.";
-
 /** What a failed setup command is followed by, in restricted mode. */
 export const EGRESS_SETUP_HINT = `If this is a network failure: the sandbox reaches GitHub and the public package registries only. Add the host it needs to ${ALLOWED_DOMAINS_ENV} (comma-separated hostnames), or set ${EGRESS_ENV}=open to allow every host.`;

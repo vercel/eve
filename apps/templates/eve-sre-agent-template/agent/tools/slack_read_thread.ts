@@ -1,14 +1,8 @@
 import { connectSlackCredentials } from "@vercel/connect/eve";
-import { callSlackApi } from "eve/channels/slack";
 import { defineTool } from "eve/tools";
 import z from "zod";
 import { SLACK_CONNECTOR } from "#lib/constants.ts";
-import { authorizeSlackRead } from "#lib/slack/authorize-read.ts";
-import {
-  compactSlackMessage,
-  normalizeSlackChannelId,
-  normalizeSlackTimestamp,
-} from "#lib/slack/parse.ts";
+import { readSlackConversation } from "#lib/slack/read.ts";
 
 const { botToken } = connectSlackCredentials(SLACK_CONNECTOR);
 
@@ -56,40 +50,12 @@ export default defineTool({
   description:
     "Read a Slack thread by channel and parent message timestamp. Use for threads outside the current conversation. Do not use this for normal channel history.",
   async execute({ channelId, messageTs, cursor, limit, oldest, latest }, ctx) {
-    const channel = normalizeSlackChannelId(channelId);
-    await authorizeSlackRead(ctx.session.auth.current, channel, botToken);
-    const response = await callSlackApi({
-      body: {
-        channel,
-        cursor: cursor?.trim() || undefined,
-        latest: latest?.trim() || undefined,
-        limit,
-        oldest: oldest?.trim() || undefined,
-        ts: normalizeSlackTimestamp(messageTs, "messageTs"),
-      },
+    return await readSlackConversation(
+      ctx.session.auth.current,
       botToken,
-      operation: "conversations.replies",
-    });
-
-    if (!response.ok) {
-      throw new Error(
-        `Slack conversations.replies failed: ${response.error ?? "unknown_error"}`
-      );
-    }
-
-    const messages = (Array.isArray(response.messages) ? response.messages : [])
-      .map(compactSlackMessage)
-      .filter((message) => message !== undefined);
-
-    return {
-      channelId: channel,
-      messageCount: messages.length,
-      messages,
-      paging: {
-        hasMore: response.has_more === true,
-        nextCursor: response.response_metadata?.next_cursor,
-      },
-    };
+      "conversations.replies",
+      { channelId, cursor, latest, limit, messageTs, oldest }
+    );
   },
   inputSchema: slackReadThreadInputSchema,
 });

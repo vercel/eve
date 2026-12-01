@@ -4,7 +4,7 @@ import {
   randomBytes,
   randomUUID,
 } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import {
   loginAccountHint,
@@ -21,7 +21,7 @@ import {
   readEncryptedSecret,
   writeEncryptedSecret,
 } from "@db/services/secrets";
-import { ensureScope } from "@db/services/scope";
+import { ensureScope, inWorkspace } from "@db/services/scope";
 import { getInstallationSecrets } from "@db/services/installation-secrets";
 
 const vaultRecordSchema = z.object({
@@ -61,7 +61,7 @@ export async function listVaultItems(scope: AccessScope) {
         await db
           .select(selection)
           .from(vaultItems)
-          .where(eq(vaultItems.workspaceId, scope.workspaceId))
+          .where(inWorkspace(vaultItems, scope))
           .orderBy(desc(vaultItems.updatedAt))
       ).map(serializeVaultRecord)
     );
@@ -83,9 +83,7 @@ export async function readVaultItem(scope: AccessScope, id: string) {
   const rows = await db
     .select(selection)
     .from(vaultItems)
-    .where(
-      and(eq(vaultItems.workspaceId, scope.workspaceId), eq(vaultItems.id, id))
-    )
+    .where(inWorkspace(vaultItems, scope, eq(vaultItems.id, id)))
     .limit(1);
   return vaultRecordSchema
     .optional()
@@ -95,9 +93,7 @@ export async function readVaultItem(scope: AccessScope, id: string) {
 export async function deleteVaultItem(scope: AccessScope, id: string) {
   const rows = await db
     .delete(vaultItems)
-    .where(
-      and(eq(vaultItems.workspaceId, scope.workspaceId), eq(vaultItems.id, id))
-    )
+    .where(inWorkspace(vaultItems, scope, eq(vaultItems.id, id)))
     .returning({ id: vaultItems.id });
   if (rows.length === 0) return false;
   await deleteEncryptedSecret(scope, id);

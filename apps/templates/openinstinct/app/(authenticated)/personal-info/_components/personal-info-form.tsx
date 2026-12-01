@@ -24,19 +24,11 @@ export function PersonalInfoForm({
     event.preventDefault();
     setStatus(undefined);
     const values = Object.fromEntries(new FormData(event.currentTarget));
-    const parsed = userProfileSchema.safeParse({
-      addressLine1: nullableFormValue(values.addressLine1),
-      addressLine2: nullableFormValue(values.addressLine2),
-      city: nullableFormValue(values.city),
-      countryCode: nullableFormValue(values.countryCode),
-      dateOfBirth: nullableFormValue(values.dateOfBirth),
-      email: nullableFormValue(values.email),
-      firstName: nullableFormValue(values.firstName),
-      lastName: nullableFormValue(values.lastName),
-      phone: nullableFormValue(values.phone),
-      postalCode: nullableFormValue(values.postalCode),
-      region: nullableFormValue(values.region),
-    });
+    const parsed = userProfileSchema.safeParse(
+      Object.fromEntries(
+        profileFields.map(({ name }) => [name, nullableFormValue(values[name])])
+      )
+    );
     if (!parsed.success) {
       setStatus("error");
       return;
@@ -56,7 +48,7 @@ export function PersonalInfoForm({
     <div className="mx-auto flex w-full max-w-4xl min-w-0 flex-col gap-8 px-4 py-6 sm:px-6 sm:py-8">
       <div className="space-y-2">
         <h1 className="type-page-title">Personal info</h1>
-        <p className="type-body max-w-2xl text-muted-foreground">
+        <p className="max-w-2xl type-body text-muted-foreground">
           Your agent and browser worker can use these values directly when
           completing forms. Keep passwords and payment details in Vault.
         </p>
@@ -73,94 +65,18 @@ export function PersonalInfoForm({
       ) : null}
 
       <form className="space-y-10" onSubmit={submit}>
-        <section aria-labelledby="identity-heading" className="space-y-4">
-          <h2 className="type-label" id="identity-heading">
-            Identity and contact
-          </h2>
-          <div className="grid gap-5 sm:grid-cols-2">
-            <ProfileField
-              autoComplete="given-name"
-              defaultValue={initialProfile.firstName}
-              label="First name"
-              name="firstName"
-            />
-            <ProfileField
-              autoComplete="family-name"
-              defaultValue={initialProfile.lastName}
-              label="Last name"
-              name="lastName"
-            />
-            <ProfileField
-              autoComplete="email"
-              defaultValue={initialProfile.email}
-              label="Email"
-              name="email"
-              type="email"
-            />
-            <ProfileField
-              autoComplete="tel"
-              defaultValue={initialProfile.phone}
-              label="Phone"
-              name="phone"
-              type="tel"
-            />
-            <ProfileField
-              autoComplete="bday"
-              defaultValue={initialProfile.dateOfBirth}
-              label="Date of birth"
-              name="dateOfBirth"
-              type="date"
-            />
-          </div>
-        </section>
-
-        <section aria-labelledby="address-heading" className="space-y-4">
-          <h2 className="type-label" id="address-heading">
-            Mailing address
-          </h2>
-          <div className="grid gap-5 sm:grid-cols-2">
-            <ProfileField
-              autoComplete="address-line1"
-              className="sm:col-span-2"
-              defaultValue={initialProfile.addressLine1}
-              label="Address line 1"
-              name="addressLine1"
-            />
-            <ProfileField
-              autoComplete="address-line2"
-              className="sm:col-span-2"
-              defaultValue={initialProfile.addressLine2}
-              label="Address line 2"
-              name="addressLine2"
-            />
-            <ProfileField
-              autoComplete="address-level2"
-              defaultValue={initialProfile.city}
-              label="City"
-              name="city"
-            />
-            <ProfileField
-              autoComplete="address-level1"
-              defaultValue={initialProfile.region}
-              label="State / region"
-              name="region"
-            />
-            <ProfileField
-              autoComplete="postal-code"
-              defaultValue={initialProfile.postalCode}
-              label="Postal code"
-              name="postalCode"
-            />
-            <ProfileField
-              autoComplete="country"
-              defaultValue={initialProfile.countryCode}
-              label="Country code"
-              maxLength={2}
-              name="countryCode"
-              placeholder="US"
-            />
-          </div>
-        </section>
+        <ProfileSection
+          fields={identityFields}
+          headingId="identity-heading"
+          initialProfile={initialProfile}
+          title="Identity and contact"
+        />
+        <ProfileSection
+          fields={addressFields}
+          headingId="address-heading"
+          initialProfile={initialProfile}
+          title="Mailing address"
+        />
 
         <div className="flex items-center gap-3 border-t border-border/50 pt-6">
           <Button disabled={updateProfile.isPending} type="submit">
@@ -178,27 +94,89 @@ export function PersonalInfoForm({
   );
 }
 
-function ProfileField({
-  className,
-  defaultValue,
-  label,
-  name,
-  ...inputProps
-}: Omit<React.ComponentProps<typeof Input>, "defaultValue" | "id"> & {
-  readonly defaultValue: string | null;
+interface ProfileFieldConfig {
+  readonly autoComplete: string;
+  readonly className?: string;
   readonly label: string;
+  readonly maxLength?: number;
   readonly name: keyof UserProfile;
+  readonly placeholder?: string;
+  readonly type?: string;
+}
+
+const identityFields: readonly ProfileFieldConfig[] = [
+  { autoComplete: "given-name", label: "First name", name: "firstName" },
+  { autoComplete: "family-name", label: "Last name", name: "lastName" },
+  { autoComplete: "email", label: "Email", name: "email", type: "email" },
+  { autoComplete: "tel", label: "Phone", name: "phone", type: "tel" },
+  {
+    autoComplete: "bday",
+    label: "Date of birth",
+    name: "dateOfBirth",
+    type: "date",
+  },
+];
+
+const addressFields: readonly ProfileFieldConfig[] = [
+  {
+    autoComplete: "address-line1",
+    className: "sm:col-span-2",
+    label: "Address line 1",
+    name: "addressLine1",
+  },
+  {
+    autoComplete: "address-line2",
+    className: "sm:col-span-2",
+    label: "Address line 2",
+    name: "addressLine2",
+  },
+  { autoComplete: "address-level2", label: "City", name: "city" },
+  { autoComplete: "address-level1", label: "State / region", name: "region" },
+  { autoComplete: "postal-code", label: "Postal code", name: "postalCode" },
+  {
+    autoComplete: "country",
+    label: "Country code",
+    maxLength: 2,
+    name: "countryCode",
+    placeholder: "US",
+  },
+];
+
+const profileFields = [...identityFields, ...addressFields];
+
+function ProfileSection({
+  fields,
+  headingId,
+  initialProfile,
+  title,
+}: {
+  readonly fields: readonly ProfileFieldConfig[];
+  readonly headingId: string;
+  readonly initialProfile: UserProfile;
+  readonly title: string;
 }) {
   return (
-    <div className={className ? `space-y-2 ${className}` : "space-y-2"}>
-      <Label htmlFor={`personal-info-${name}`}>{label}</Label>
-      <Input
-        defaultValue={defaultValue ?? ""}
-        id={`personal-info-${name}`}
-        name={name}
-        {...inputProps}
-      />
-    </div>
+    <section aria-labelledby={headingId} className="space-y-4">
+      <h2 className="type-label" id={headingId}>
+        {title}
+      </h2>
+      <div className="grid gap-5 sm:grid-cols-2">
+        {fields.map(({ className, label, name, ...inputProps }) => (
+          <div
+            className={className ? `space-y-2 ${className}` : "space-y-2"}
+            key={name}
+          >
+            <Label htmlFor={`personal-info-${name}`}>{label}</Label>
+            <Input
+              defaultValue={initialProfile[name] ?? ""}
+              id={`personal-info-${name}`}
+              name={name}
+              {...inputProps}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 

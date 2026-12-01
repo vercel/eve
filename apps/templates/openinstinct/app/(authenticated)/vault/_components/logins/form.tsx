@@ -1,11 +1,7 @@
 "use client";
 
-import { type SubmitEvent, useState } from "react";
-import { useRouter } from "next/navigation";
 import { z } from "zod";
-import { Button } from "@web/components/ui/button";
-import { Field, FieldGroup, FieldLabel } from "@web/components/ui/field";
-import { DialogFooter } from "@web/components/ui/dialog";
+import { Field, FieldLabel } from "@web/components/ui/field";
 import {
   Select,
   SelectContent,
@@ -19,8 +15,7 @@ import {
   loginOriginSchema,
   serializeLoginVaultPayload,
 } from "@shared/vault/schema";
-import { api } from "@web/trpc/client";
-import { FormField } from "../field";
+import { FormField, useVaultForm, VaultForm } from "../form";
 
 const loginFormSchema = z
   .object({
@@ -68,151 +63,103 @@ export function LoginForm({
   readonly initialOrigin?: string;
   readonly onSaved: () => void;
 }) {
-  const router = useRouter();
-  const create = api.vault.create.useMutation({
-    onSuccess: () => {
-      router.refresh();
-      onSaved();
+  const form = useVaultForm({
+    initial: {
+      identifier: "",
+      identifierType: initialIdentifierType ?? "email",
+      nickname: initialLabel,
+      origin: initialOrigin,
+      password: "",
     },
-  });
-  const [attempted, setAttempted] = useState(false);
-  const [form, setForm] = useState<z.input<typeof loginFormSchema>>({
-    identifier: "",
-    identifierType: initialIdentifierType ?? "email",
-    nickname: initialLabel,
-    origin: initialOrigin,
-    password: "",
-  });
-  const result = loginFormSchema.safeParse(form);
-  const errors =
-    attempted && !result.success
-      ? z.flattenError(result.error).fieldErrors
-      : {};
-
-  const submit = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setAttempted(true);
-    if (!result.success) return;
-
-    const authentication = loginAuthentication(result.data);
-    create.mutate({
-      account: "",
+    onSaved,
+    schema: loginFormSchema,
+    toItem: (login) => ({
       kind: "login",
-      label: result.data.nickname,
+      label: login.nickname,
       secret: serializeLoginVaultPayload({
-        authentication,
-        identifier: {
-          type: result.data.identifierType,
-          value: result.data.identifier,
-        },
+        authentication: loginAuthentication(login),
+        identifier: { type: login.identifierType, value: login.identifier },
         kind: "login",
-        origin: result.data.origin,
+        origin: login.origin,
         version: 2,
       }),
-    });
-  };
-
-  const passwordOptional = form.identifierType !== "username";
+    }),
+  });
+  const { identifierType } = form.values;
+  const passwordOptional = identifierType !== "username";
 
   return (
-    <form noValidate onSubmit={submit}>
-      <FieldGroup>
-        {initialLabel ? null : (
-          <FormField
-            error={errors.nickname?.[0]}
-            id="vault-login-label"
-            label="Name"
-            onChange={(nickname) => {
-              setForm((current) => ({ ...current, nickname }));
-            }}
-            placeholder="GitHub"
-            value={form.nickname}
-          />
+    <VaultForm form={form} submitLabel="Save login">
+      {initialLabel ? null : (
+        <FormField
+          {...form.field("nickname")}
+          id="vault-login-label"
+          label="Name"
+          placeholder="GitHub"
+        />
+      )}
+      <FormField
+        {...form.field("origin")}
+        autoComplete="url"
+        id="vault-login-origin"
+        inputMode="url"
+        label="Website"
+        placeholder="https://www.ubereats.com"
+        type="url"
+      />
+      <div
+        className={
+          initialIdentifierType
+            ? undefined
+            : "grid gap-3 sm:grid-cols-[0.8fr_1.4fr]"
+        }
+      >
+        {initialIdentifierType ? null : (
+          <Field>
+            <FieldLabel htmlFor="vault-login-identifier-type">
+              Sign in with
+            </FieldLabel>
+            <Select
+              onValueChange={(value) => {
+                if (value) form.field("identifierType").onChange(value);
+              }}
+              value={identifierType}
+            >
+              <SelectTrigger
+                className="w-full"
+                id="vault-login-identifier-type"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="email">Email</SelectItem>
+                <SelectItem value="phone">Phone</SelectItem>
+                <SelectItem value="username">Username</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
         )}
         <FormField
-          autoComplete="url"
-          error={errors.origin?.[0]}
-          id="vault-login-origin"
-          inputMode="url"
-          label="Website"
-          onChange={(origin) => {
-            setForm((current) => ({ ...current, origin }));
-          }}
-          placeholder="https://www.ubereats.com"
-          type="url"
-          value={form.origin}
+          {...form.field("identifier")}
+          autoComplete="username"
+          id="vault-login-identifier"
+          label={identifierLabel(identifierType)}
+          placeholder={identifierPlaceholder(identifierType)}
         />
-        <div
-          className={
-            initialIdentifierType
-              ? undefined
-              : "grid gap-3 sm:grid-cols-[0.8fr_1.4fr]"
-          }
-        >
-          {initialIdentifierType ? null : (
-            <Field>
-              <FieldLabel htmlFor="vault-login-identifier-type">
-                Sign in with
-              </FieldLabel>
-              <Select
-                onValueChange={(value) => {
-                  const identifierType = loginIdentifierTypeSchema.parse(value);
-                  setForm((current) => ({
-                    ...current,
-                    identifierType,
-                  }));
-                }}
-                value={form.identifierType}
-              >
-                <SelectTrigger
-                  className="w-full"
-                  id="vault-login-identifier-type"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="email">Email</SelectItem>
-                  <SelectItem value="phone">Phone</SelectItem>
-                  <SelectItem value="username">Username</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-          )}
-          <FormField
-            autoComplete="username"
-            error={errors.identifier?.[0]}
-            id="vault-login-identifier"
-            label={identifierLabel(form.identifierType)}
-            onChange={(identifier) => {
-              setForm((current) => ({ ...current, identifier }));
-            }}
-            placeholder={identifierPlaceholder(form.identifierType)}
-            value={form.identifier}
-          />
-        </div>
-        <FormField
-          autoComplete="new-password"
-          description={
-            passwordOptional
-              ? "Leave blank if you sign in with a one-time code."
-              : undefined
-          }
-          error={errors.password?.[0]}
-          id="vault-login-password"
-          label={passwordOptional ? "Password (optional)" : "Password"}
-          onChange={(password) => {
-            setForm((current) => ({ ...current, password }));
-          }}
-          type="password"
-          value={form.password}
-        />
-      </FieldGroup>
-      <DialogFooter>
-        <Button disabled={create.isPending} type="submit">
-          Save login
-        </Button>
-      </DialogFooter>
-    </form>
+      </div>
+      <FormField
+        {...form.field("password")}
+        autoComplete="new-password"
+        description={
+          passwordOptional
+            ? "Leave blank if you sign in with a one-time code."
+            : undefined
+        }
+        id="vault-login-password"
+        label={passwordOptional ? "Password (optional)" : "Password"}
+        type="password"
+      />
+    </VaultForm>
   );
 }
 

@@ -17,6 +17,7 @@ import {
   mintInstallationToken,
   REMOTE_URL,
   REPO_DIR,
+  repositoryRequest,
   validateBranch,
 } from "./git-remote.js";
 
@@ -166,6 +167,20 @@ async function readLookup(
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+/** Reads bounded GitHub metadata for the configured repository. */
+async function repositoryMetadata(
+  path: string,
+  limit = MAX_METADATA_BYTES
+): Promise<unknown> {
+  const token = await mintInstallationToken(githubCredentials);
+  const signal = AbortSignal.timeout(15_000);
+  return readLookup(
+    await repositoryRequest(path, token, signal),
+    signal,
+    limit
+  );
+}
+
 async function assertCiHeadAvailable(
   auth: SessionAuthContext | null
 ): Promise<void> {
@@ -174,20 +189,9 @@ async function assertCiHeadAvailable(
   }
   const scope = ciScope(auth);
   try {
-    const token = await mintInstallationToken(githubCredentials);
-    const signal = AbortSignal.timeout(15_000);
-    const response = await fetch(
-      `https://api.github.com/repos/${FACTORY_REPO}/pulls/${scope.pullNumber}`,
-      {
-        headers: {
-          Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${token}`,
-        },
-        redirect: "error",
-        signal,
-      }
-    );
-    if (!isCiPull(await readLookup(response, signal), scope)) {
+    if (
+      !isCiPull(await repositoryMetadata(`/pulls/${scope.pullNumber}`), scope)
+    ) {
       throw new Error("Changed pull request authority.");
     }
   } catch {
@@ -205,33 +209,24 @@ async function assertTicketHeadAvailable(
   if (!isTicketIntake(auth)) {
     return;
   }
-  let data: unknown[];
+  let pulls: unknown[];
   try {
-    const token = await mintInstallationToken(githubCredentials);
     const [owner] = FACTORY_REPO.split("/");
-    const signal = AbortSignal.timeout(15_000);
-    const pulls = await fetch(
-      `https://api.github.com/repos/${FACTORY_REPO}/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=1`,
-      {
-        headers: {
-          Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${token}`,
-        },
-        redirect: "error",
-        signal,
-      }
-    );
+    const head = encodeURIComponent(`${owner}:${branch}`);
     // Only an empty array permits delivery; full PR metadata is unnecessary.
-    const parsed = await readLookup(pulls, signal, MAX_PR_LOOKUP_BYTES);
+    const parsed = await repositoryMetadata(
+      `/pulls?state=all&head=${head}&per_page=1`,
+      MAX_PR_LOOKUP_BYTES
+    );
     if (!Array.isArray(parsed)) {
       throw new Error("Invalid pull requests.");
     }
-    data = parsed;
+    pulls = parsed;
   } catch {
     // biome-ignore lint/style/useErrorCause: transport errors may expose credentials or repository data
     throw new Error("Could not verify ticket branch pull requests.");
   }
-  if (data.length !== 0) {
+  if (pulls.length !== 0) {
     throw new Error(
       "HTTP ticket branches cannot be pushed once a pull request exists."
     );
@@ -254,15 +249,7 @@ async function assertPushTarget(
   await assertCiHeadAvailable(auth);
   const token = await mintInstallationToken(githubCredentials);
   const signal = AbortSignal.timeout(15_000);
-  const request = (path: string) =>
-    fetch(`https://api.github.com/repos/${FACTORY_REPO}${path}`, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-      },
-      redirect: "error",
-      signal,
-    });
+  const request = (path: string) => repositoryRequest(path, token, signal);
   const repository = await request("");
   if (!repository.ok) {
     throw new Error(

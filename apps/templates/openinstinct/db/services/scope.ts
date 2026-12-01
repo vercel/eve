@@ -1,5 +1,15 @@
+import { and, eq, type SQL } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { AccessScope } from "@shared/identity/access-scope";
 import { db, workspaceMemberships, workspaces } from "@db";
+
+export function inWorkspace(
+  table: { readonly workspaceId: AnyPgColumn },
+  scope: AccessScope,
+  ...conditions: readonly (SQL | undefined)[]
+) {
+  return and(eq(table.workspaceId, scope.workspaceId), ...conditions);
+}
 
 export async function ensureScope(scope: AccessScope) {
   const createdAt = new Date();

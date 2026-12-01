@@ -1,12 +1,6 @@
-import { relations } from "drizzle-orm";
-import {
-  foreignKey,
-  index,
-  pgTable,
-  text,
-  timestamp,
-} from "drizzle-orm/pg-core";
-import { workspaceMemberships } from "./workspaces";
+import { index, pgTable, text } from "drizzle-orm/pg-core";
+import { nowTimestamp } from "./columns";
+import { membershipForeignKey } from "./workspaces";
 
 export const agentSessions = pgTable(
   "agent_sessions",
@@ -14,33 +8,13 @@ export const agentSessions = pgTable(
     sessionId: text("session_id").primaryKey(),
     workspaceId: text("workspace_id").notNull(),
     createdByUserId: text("created_by_user_id").notNull(),
-    createdAt: timestamp("created_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    })
-      .defaultNow()
-      .notNull(),
+    createdAt: nowTimestamp("created_at"),
   },
   (table) => [
-    foreignKey({
-      name: "agent_sessions_membership_fkey",
-      columns: [table.workspaceId, table.createdByUserId],
-      foreignColumns: [
-        workspaceMemberships.workspaceId,
-        workspaceMemberships.userId,
-      ],
-    }).onDelete("cascade"),
+    membershipForeignKey("agent_sessions_membership_fkey", table),
     index("agent_sessions_workspace_idx").on(
       table.workspaceId,
       table.createdAt.desc().nullsFirst()
     ),
   ]
 );
-
-export const agentSessionsRelations = relations(agentSessions, ({ one }) => ({
-  membership: one(workspaceMemberships, {
-    fields: [agentSessions.workspaceId, agentSessions.createdByUserId],
-    references: [workspaceMemberships.workspaceId, workspaceMemberships.userId],
-  }),
-}));

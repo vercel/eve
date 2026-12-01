@@ -68,8 +68,7 @@ and a longer completion loop:
 pnpm bench:browser
 ```
 
-See `browser/README.md` for benchmark suites, repetitions, A/B runs, and its
-dashboard.
+See `browser/README.md` for benchmark suites and repetitions.
 
 ## What should be a gate
 

@@ -7,12 +7,21 @@ import {
   pgTable,
   primaryKey,
   text,
-  timestamp,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { browserImageSourceKinds } from "@shared/browser/artifact";
-import { workspaceMemberships } from "./workspaces";
+import { enumCheck, nowTimestamp, timestamptz } from "./columns";
+import { membershipForeignKey } from "./workspaces";
+
+const browserTraceStatuses = [
+  "running",
+  "success",
+  "failure",
+  "error",
+  "cancelled",
+] as const;
+const browserImageStatuses = ["pending", "ready"] as const;
 
 export const browserSessions = pgTable(
   "browser_sessions",
@@ -20,24 +29,11 @@ export const browserSessions = pgTable(
     sessionId: text("session_id").primaryKey(),
     workspaceId: text("workspace_id").notNull(),
     createdByUserId: text("created_by_user_id").notNull(),
-    createdAt: timestamp("created_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    })
-      .defaultNow()
-      .notNull(),
+    createdAt: nowTimestamp("created_at"),
     workerSessionId: text("worker_session_id"),
   },
   (table) => [
-    foreignKey({
-      name: "browser_sessions_membership_fkey",
-      columns: [table.workspaceId, table.createdByUserId],
-      foreignColumns: [
-        workspaceMemberships.workspaceId,
-        workspaceMemberships.userId,
-      ],
-    }).onDelete("cascade"),
+    membershipForeignKey("browser_sessions_membership_fkey", table),
     index("browser_sessions_workspace_idx").on(
       table.workspaceId,
       table.createdAt.desc().nullsFirst()
@@ -56,34 +52,18 @@ export const browserTraces = pgTable(
     workspaceId: text("workspace_id").notNull(),
     createdByUserId: text("created_by_user_id").notNull(),
     task: text("task").notNull(),
-    status: text("status", {
-      enum: ["running", "success", "failure", "error", "cancelled"],
-    }).notNull(),
+    status: text("status", { enum: browserTraceStatuses }).notNull(),
     resultMessage: text("result_message"),
-    startedAt: timestamp("started_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    }).notNull(),
-    completedAt: timestamp("completed_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    }),
+    startedAt: timestamptz("started_at").notNull(),
+    completedAt: timestamptz("completed_at"),
     durationMs: integer("duration_ms"),
   },
   (table) => [
-    foreignKey({
-      name: "browser_traces_membership_fkey",
-      columns: [table.workspaceId, table.createdByUserId],
-      foreignColumns: [
-        workspaceMemberships.workspaceId,
-        workspaceMemberships.userId,
-      ],
-    }).onDelete("cascade"),
-    check(
+    membershipForeignKey("browser_traces_membership_fkey", table),
+    enumCheck(
       "browser_traces_status_check",
-      sql`${table.status} IN ('running', 'success', 'failure', 'error', 'cancelled')`
+      table.status,
+      browserTraceStatuses
     ),
     check(
       "browser_traces_duration_ms_check",
@@ -101,11 +81,7 @@ export const browserTraceEvents = pgTable(
   {
     id: text("id").primaryKey(),
     traceSessionId: text("trace_session_id").notNull(),
-    at: timestamp("at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    }).notNull(),
+    at: timestamptz("at").notNull(),
     type: text("type").notNull(),
     label: text("label").notNull(),
     detail: text("detail").notNull(),
@@ -125,11 +101,7 @@ export const browserTraceDomains = pgTable(
   {
     traceSessionId: text("trace_session_id").notNull(),
     domain: text("domain").notNull(),
-    firstSeenAt: timestamp("first_seen_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    }).notNull(),
+    firstSeenAt: timestamptz("first_seen_at").notNull(),
   },
   (table) => [
     primaryKey({
@@ -154,7 +126,7 @@ export const browserImageArtifacts = pgTable(
     rootSessionId: text("root_session_id").notNull(),
     workerSessionId: text("worker_session_id").notNull(),
     browserSessionId: text("browser_session_id").notNull(),
-    status: text("status", { enum: ["pending", "ready"] }).notNull(),
+    status: text("status", { enum: browserImageStatuses }).notNull(),
     label: text("label").notNull(),
     filename: text("filename"),
     mediaType: text("media_type"),
@@ -165,30 +137,19 @@ export const browserImageArtifacts = pgTable(
       enum: browserImageSourceKinds,
     }).notNull(),
     idempotencyKey: text("idempotency_key").notNull(),
-    createdAt: timestamp("created_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    })
-      .defaultNow()
-      .notNull(),
+    createdAt: nowTimestamp("created_at"),
   },
   (table) => [
-    foreignKey({
-      name: "browser_image_artifacts_membership_fkey",
-      columns: [table.workspaceId, table.createdByUserId],
-      foreignColumns: [
-        workspaceMemberships.workspaceId,
-        workspaceMemberships.userId,
-      ],
-    }).onDelete("cascade"),
-    check(
+    membershipForeignKey("browser_image_artifacts_membership_fkey", table),
+    enumCheck(
       "browser_image_artifacts_status_check",
-      sql`${table.status} IN ('pending', 'ready')`
+      table.status,
+      browserImageStatuses
     ),
-    check(
+    enumCheck(
       "browser_image_artifacts_source_kind_check",
-      sql`${table.sourceKind} IN ('element', 'full_page', 'image_resource', 'viewport')`
+      table.sourceKind,
+      browserImageSourceKinds
     ),
     check(
       "browser_image_artifacts_ready_fields_check",
@@ -205,33 +166,10 @@ export const browserImageArtifacts = pgTable(
   ]
 );
 
-export const browserSessionsRelations = relations(
-  browserSessions,
-  ({ one }) => ({
-    membership: one(workspaceMemberships, {
-      fields: [browserSessions.workspaceId, browserSessions.createdByUserId],
-      references: [
-        workspaceMemberships.workspaceId,
-        workspaceMemberships.userId,
-      ],
-    }),
-  })
-);
-
-export const browserTracesRelations = relations(
-  browserTraces,
-  ({ many, one }) => ({
-    domains: many(browserTraceDomains),
-    events: many(browserTraceEvents),
-    membership: one(workspaceMemberships, {
-      fields: [browserTraces.workspaceId, browserTraces.createdByUserId],
-      references: [
-        workspaceMemberships.workspaceId,
-        workspaceMemberships.userId,
-      ],
-    }),
-  })
-);
+export const browserTracesRelations = relations(browserTraces, ({ many }) => ({
+  domains: many(browserTraceDomains),
+  events: many(browserTraceEvents),
+}));
 
 export const browserTraceEventsRelations = relations(
   browserTraceEvents,
@@ -249,22 +187,6 @@ export const browserTraceDomainsRelations = relations(
     trace: one(browserTraces, {
       fields: [browserTraceDomains.traceSessionId],
       references: [browserTraces.sessionId],
-    }),
-  })
-);
-
-export const browserImageArtifactsRelations = relations(
-  browserImageArtifacts,
-  ({ one }) => ({
-    membership: one(workspaceMemberships, {
-      fields: [
-        browserImageArtifacts.workspaceId,
-        browserImageArtifacts.createdByUserId,
-      ],
-      references: [
-        workspaceMemberships.workspaceId,
-        workspaceMemberships.userId,
-      ],
     }),
   })
 );

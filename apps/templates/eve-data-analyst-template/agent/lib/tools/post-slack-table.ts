@@ -8,20 +8,13 @@ import {
 import { escapeMrkdwnCode } from "../slack-text";
 import { isString } from "../values";
 
-/**
- * Slack chat.postMessage text hard limit, with headroom left for the code fence and title
- * in the plain-text fallback.
- */
+/** Slack chat.postMessage text limit, with headroom for the fence and title in the fallback. */
 const MAX_MESSAGE_CHARS = 39_000;
 
-/**
- * Column gutter used between cells in the plain-text fallback tables.
- */
+/** Gutter between cells in the plain-text fallback. */
 const GUTTER = "  ";
 
-/**
- * Number of body rows shown per page in Slack data tables.
- */
+/** Body rows shown per page in Slack data tables. */
 const PAGE_SIZE = 10;
 
 const cellSchema = z.union([
@@ -33,12 +26,10 @@ const cellSchema = z.union([
 ]);
 
 /**
- * One table: plain-text headers and body cells containing text or labelled links.
+ * Plain-text headers and body cells containing text or labelled links.
  *
- * @remarks
- * Cells are addressed by column index; a short row is padded with blanks and any extra cells
- * beyond the column count are dropped, so a ragged row can never misalign the table. Bounds
- * (20 columns, 200 rows) stay within the Slack data_table block limits.
+ * @remarks Cells are addressed by column index, so a ragged row is padded or truncated and can never
+ * misalign the table. The 20-column and 200-row bounds stay within the Slack data_table block limits.
  */
 const tableSchema = z.object({
   columns: z.array(z.string().max(200)).min(1).max(20),
@@ -48,23 +39,10 @@ const tableSchema = z.object({
 type Table = z.infer<typeof tableSchema>;
 type Cell = z.infer<typeof cellSchema>;
 
-/**
- * Normalize a row to exactly `width` cells, so every row matches the header column count as the
- * data_table block requires.
- *
- * @param row - The caller's row cells.
- * @param width - The table's column count.
- * @returns Exactly `width` cells.
- */
 const fitRow = (row: readonly Cell[], width: number): Cell[] =>
   Array.from({ length: width }, (_, column) => row[column] ?? "");
 
-/**
- * A Slack data_table `raw_text` cell. Empty text is rejected by Slack, so blanks become a dash.
- *
- * @param value - The cell's string value.
- * @returns A `raw_text` cell object.
- */
+/* Slack rejects an empty raw_text cell, so blanks become a dash. */
 const rawTextCell = (value: string) => ({
   text: value.trim() === "" ? "-" : value,
   type: "raw_text" as const,
@@ -88,13 +66,6 @@ const bodyCell = (value: Cell) =>
 const cellText = (value: Cell): string =>
   isString(value) ? value : `${value.text} (${value.url})`;
 
-/**
- * Build a Slack data_table block from a table, with the columns as the header row.
- *
- * @param caption - Accessible caption and visible label for the table.
- * @param table - The validated table.
- * @returns A data_table block ready for `chat.postMessage` `blocks`.
- */
 const dataTableBlock = (caption: string, table: Table) => {
   const width = table.columns.length;
   const body =
@@ -113,12 +84,12 @@ const dataTableBlock = (caption: string, table: Table) => {
   };
 };
 
-/* Keeps each cell on one line; Slack escaping waits until after padding, so entities don't skew column widths. */
+/* Keeps each cell on one line; Slack escaping waits until after padding, so entities don't skew columns. */
 const oneLine = (text: string) =>
   text.replaceAll("\n", "\\n").replaceAll("\r", "\\r");
 
 /**
- * Build bounded fallback text without splitting rows or leaving a fence open.
+ * Builds bounded fallback text without splitting rows or leaving a fence open.
  *
  * @param summary - Optional lead-in shown before the table.
  * @param title - Visible table title.
@@ -194,12 +165,10 @@ const fallbackText = (
 };
 
 /**
- * Tool that posts a table to the current Slack thread.
+ * Posts a table to the current Slack thread.
  *
- * @remarks
- * Uses the thread coordinates from session auth, never model-supplied channel values. Renders the
- * table as a Slack `data_table` block, falling back to fixed-width text if Slack rejects the blocks.
- * Successful delivery ends the turn without calling the model again, so no final reply follows.
+ * @remarks Uses the thread coordinates from session auth, never model-supplied channel values, and
+ * falls back to fixed-width text if Slack rejects the blocks. Successful delivery ends the turn.
  */
 export default defineTool({
   description:
@@ -207,7 +176,6 @@ export default defineTool({
   endsTurn: (output) => output.posted,
   async execute({ summary, table, title }, ctx) {
     const fallback = fallbackText(summary, title, table);
-    const tableBlock = dataTableBlock(title, table);
     const blocks = [
       ...(summary
         ? [
@@ -217,7 +185,7 @@ export default defineTool({
             },
           ]
         : []),
-      tableBlock,
+      dataTableBlock(title, table),
     ];
 
     const delivery = await postVisualization(ctx, {

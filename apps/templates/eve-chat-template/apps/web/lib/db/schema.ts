@@ -102,5 +102,3 @@ export const chatEvent = pgTable(
 );
 
 export type Chat = typeof chat.$inferSelect;
-export type ChatEvent = typeof chatEvent.$inferSelect;
-export type User = typeof user.$inferSelect;

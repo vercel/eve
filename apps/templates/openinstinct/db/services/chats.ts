@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { AccessScope } from "@shared/identity/access-scope";
 import {
@@ -7,7 +7,7 @@ import {
   type SaveChat,
 } from "@shared/chat/schema";
 import { chats, db } from "@db";
-import { ensureScope } from "./scope";
+import { ensureScope, inWorkspace } from "./scope";
 import { waitForSessionOwnership } from "./sessions";
 
 const chatRowSchema = z.object({
@@ -20,6 +20,10 @@ const chatRowSchema = z.object({
   title: z.string().min(1),
   updatedAt: z.coerce.date(),
 });
+
+function chatRow(scope: AccessScope, sessionId: string) {
+  return inWorkspace(chats, scope, eq(chats.sessionId, sessionId));
+}
 
 function toChatSummary(row: z.infer<typeof chatRowSchema>): ChatSummary {
   const { costUsd, createdAt, inputTokens, outputTokens, updatedAt, ...chat } =
@@ -39,7 +43,7 @@ export async function listChats(scope: AccessScope) {
       await db
         .select()
         .from(chats)
-        .where(eq(chats.workspaceId, scope.workspaceId))
+        .where(inWorkspace(chats, scope))
         .orderBy(desc(chats.updatedAt))
     );
   return chatListSchema.parse(rows.map(toChatSummary));
@@ -49,12 +53,7 @@ export async function readChat(scope: AccessScope, sessionId: string) {
   const rows = await db
     .select()
     .from(chats)
-    .where(
-      and(
-        eq(chats.workspaceId, scope.workspaceId),
-        eq(chats.sessionId, sessionId)
-      )
-    )
+    .where(chatRow(scope, sessionId))
     .limit(1);
   const row = chatRowSchema.optional().parse(rows[0]);
   return row ? toChatSummary(row) : undefined;
@@ -71,12 +70,7 @@ export async function saveChat(
   const existing = await db
     .select({ sessionId: chats.sessionId })
     .from(chats)
-    .where(
-      and(
-        eq(chats.workspaceId, scope.workspaceId),
-        eq(chats.sessionId, chat.sessionId)
-      )
-    );
+    .where(chatRow(scope, chat.sessionId));
   if (existing.length === 0) {
     await db.insert(chats).values({
       channel: chat.channel ?? null,
@@ -99,13 +93,5 @@ export async function saveChat(
     updates.inputTokens = chat.usage.inputTokens;
     updates.outputTokens = chat.usage.outputTokens;
   }
-  await db
-    .update(chats)
-    .set(updates)
-    .where(
-      and(
-        eq(chats.workspaceId, scope.workspaceId),
-        eq(chats.sessionId, chat.sessionId)
-      )
-    );
+  await db.update(chats).set(updates).where(chatRow(scope, chat.sessionId));
 }

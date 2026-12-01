@@ -3,7 +3,7 @@ import { ClientError } from "eve/client";
 import { failure, interaction, turns } from "eve/events";
 import { useEveAgent } from "eve/react";
 import { AlertCircleIcon, BrainIcon, PlusIcon, SquareIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 
 import { getAccessStatus } from "@/app/access";
@@ -34,14 +34,14 @@ import type { AgentAnswer } from "./agent-message";
 const DEFAULT_AGENT_NAME = "eve TanStack Agent";
 const AGENT_NAME = WEB_CHAT_AGENT ?? DEFAULT_AGENT_NAME;
 
+/** The stack named in the landing footer. */
+const BUILT_WITH = [
+  { href: "https://eve.dev/docs/guides/frontend/tanstack", label: "eve" },
+  { href: "https://tanstack.com/start", label: "TanStack Start" },
+] as const;
+
 type EveAgent = ReturnType<typeof useEveAgent>;
 type UserContent = Extract<Parameters<EveAgent["send"]>[0], readonly unknown[]>;
-
-/** Whether to show the thinking indicator, and the empty assistant message it replaces. */
-interface PendingAssistant {
-  readonly hiddenMessageId: string | undefined;
-  readonly showThinking: boolean;
-}
 
 /** Display state derived from the agent on each render. */
 interface ChatView {
@@ -198,23 +198,19 @@ export function AgentChat({
       {view.showConversationLayout ? null : (
         <footer className="text-muted-foreground/70 pb-4 text-center text-xs">
           Powered by{" "}
-          <a
-            className="hover:text-foreground transition-colors"
-            href="https://eve.dev/docs/guides/frontend/tanstack"
-            rel="noreferrer"
-            target="_blank"
-          >
-            eve
-          </a>{" "}
-          and{" "}
-          <a
-            className="hover:text-foreground transition-colors"
-            href="https://tanstack.com/start"
-            rel="noreferrer"
-            target="_blank"
-          >
-            TanStack Start
-          </a>
+          {BUILT_WITH.map(({ href, label }, index) => (
+            <Fragment key={href}>
+              {index === 0 ? null : " and "}
+              <a
+                className="hover:text-foreground transition-colors"
+                href={href}
+                rel="noreferrer"
+                target="_blank"
+              >
+                {label}
+              </a>
+            </Fragment>
+          ))}
         </footer>
       )}
     </main>
@@ -318,53 +314,37 @@ function getChatView(
 ): ChatView {
   const isBusy = agent.status === "busy";
   const isResuming = agent.status === "resuming";
-  const pending = getPendingAssistant(agent, isBusy);
   const turnFailure =
     isBusy || isResuming ? undefined : getLatestTurnFailure(agent.view);
   const errorMessage = actionError ?? agent.error?.message ?? turnFailure;
-  const hasConversationContent =
-    sessionless || agent.messages.length > 0 || errorMessage !== undefined;
+
+  // The thinking indicator stands in for the empty assistant message a running
+  // turn already added, and replaces it until the first visible part arrives.
+  const lastMessage = agent.messages.at(-1);
+  const isEmptyShell =
+    isBusy &&
+    lastMessage?.role === "assistant" &&
+    lastMessage.parts.every(
+      (part) =>
+        part.type !== "text" &&
+        part.type !== "reasoning" &&
+        part.type !== "tool" &&
+        part.type !== "interaction"
+    );
 
   return {
     activeSessionId: sessionId ?? agent.session?.sessionId,
     errorMessage,
-    hiddenMessageId: pending.hiddenMessageId,
+    hiddenMessageId: isEmptyShell ? lastMessage?.id : undefined,
     isBusy,
     isResuming,
-    showConversationLayout: isResuming || hasConversationContent,
-    showPendingThinking: pending.showThinking,
-  };
-}
-
-/**
- * Decides whether to show the thinking indicator, and which empty assistant
- * message (one with only `step-start` parts) it replaces.
- *
- * @param agent - The `useEveAgent` result.
- * @param isBusy - Whether a turn is submitted or streaming.
- * @returns Whether to show the indicator, and the message ID it hides.
- */
-function getPendingAssistant(
-  agent: EveAgent,
-  isBusy: boolean
-): PendingAssistant {
-  const lastMessage = agent.messages.at(-1);
-  if (!isBusy) {
-    return { hiddenMessageId: undefined, showThinking: false };
-  }
-  if (lastMessage?.role !== "assistant") {
-    return { hiddenMessageId: undefined, showThinking: true };
-  }
-  const isEmptyShell = lastMessage.parts.every(
-    (part) =>
-      part.type !== "text" &&
-      part.type !== "reasoning" &&
-      part.type !== "tool" &&
-      part.type !== "interaction"
-  );
-  return {
-    hiddenMessageId: isEmptyShell ? lastMessage.id : undefined,
-    showThinking: isEmptyShell,
+    showConversationLayout:
+      isResuming ||
+      sessionless ||
+      agent.messages.length > 0 ||
+      errorMessage !== undefined,
+    showPendingThinking:
+      isBusy && (lastMessage?.role !== "assistant" || isEmptyShell),
   };
 }
 

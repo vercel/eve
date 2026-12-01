@@ -8,57 +8,47 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
-import {
-  CHAT_BOOTSTRAP_SYNC_EVENT,
-  type ChatBootstrapSyncDetail,
-} from "@/app/_components/agent-chat-events";
 import {
   ChatShellProvider,
   useChatShell,
   type EnabledConnections,
 } from "@/app/_components/chat-shell-context";
-import { AuthDisplayLoggedOut } from "@/components/auth/auth-display";
+import { CHAT_BOOTSTRAP_SYNC_EVENT } from "@/app/_components/chat-sync";
 import { SignInModal } from "@/components/auth/sign-in-modal";
 import { ChatSidebar } from "@/components/chat/sidebar";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { deleteClientChat, listClientChats } from "@/lib/chat/persistence-client";
 import {
   parseSidebarOpen,
   serializeSidebarOpen,
   SIDEBAR_COOKIE_MAX_AGE,
   SIDEBAR_COOKIE_NAME,
 } from "@/lib/chat/sidebar-state";
-import { deleteClientChat, listClientChats } from "@/lib/chat/persistence-client";
+import type { ChatBootstrapSyncDetail } from "@/app/_components/chat-sync";
 import type { ChatListItem, SetupStatus, Viewer } from "@/lib/chat/types";
 import { cn } from "@/lib/utils";
 
 export function AgentChatShell({
   children,
-  initialChats,
-  initialNextCursor,
   setupStatus,
-  viewer,
 }: {
   readonly children: ReactNode;
-  readonly initialChats: readonly ChatListItem[];
-  readonly initialNextCursor: string | null;
   readonly setupStatus: SetupStatus;
-  readonly viewer: Viewer | null;
 }) {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
-  const [history, setHistory] = useState<ChatListItem[]>([...initialChats]);
-  const [nextCursor, setNextCursor] = useState(initialNextCursor);
+  const [history, setHistory] = useState<ChatListItem[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const [draftBeforeSignIn, setDraftBeforeSignIn] = useState("");
   const [signInCallbackPath, setSignInCallbackPath] = useState("/");
-  const [viewerState, setViewerState] = useState(viewer);
+  const [viewerState, setViewerState] = useState<Viewer | null>(null);
   const [setupStatusState, setSetupStatusState] = useState(setupStatus);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [enabledConnections, setEnabledConnections] = useState<EnabledConnections>({
@@ -66,18 +56,8 @@ export function AgentChatShell({
     notion: true,
     sentry: true,
   });
-  const cursorRef = useRef(initialNextCursor);
-  const activeChatIdRef = useRef(activeChatId);
-  const setupReady = setupStatusState.appReady;
   const router = useRouter();
-
-  useEffect(() => {
-    activeChatIdRef.current = activeChatId;
-  }, [activeChatId]);
-
-  useEffect(() => {
-    cursorRef.current = nextCursor;
-  }, [nextCursor]);
+  const storageMode = setupStatusState.storageMode;
 
   useLayoutEffect(() => {
     const saved = readSidebarCookie();
@@ -102,10 +82,7 @@ export function AgentChatShell({
 
   const setConnectionEnabled = useCallback(
     (connection: keyof EnabledConnections, enabled: boolean) => {
-      setEnabledConnections((current) => ({
-        ...current,
-        [connection]: enabled,
-      }));
+      setEnabledConnections((current) => ({ ...current, [connection]: enabled }));
     },
     [],
   );
@@ -125,16 +102,7 @@ export function AgentChatShell({
     });
   }, []);
 
-  const updateChatTitle = useCallback((chatId: string, title: string) => {
-    setHistory((items) => items.map((item) => (item.id === chatId ? { ...item, title } : item)));
-  }, []);
-
-  const removeChat = useCallback((chatId: string) => {
-    setHistory((items) => items.filter((item) => item.id !== chatId));
-  }, []);
-
   const startNewChat = useCallback(() => {
-    activeChatIdRef.current = null;
     setActiveChatId(null);
     setMobileSidebarOpen(false);
     router.push("/", { scroll: false });
@@ -144,7 +112,6 @@ export function AgentChatShell({
     setMobileSidebarOpen(false);
 
     if (chatId !== undefined) {
-      activeChatIdRef.current = chatId;
       setActiveChatId(chatId);
     }
   }, []);
@@ -152,10 +119,10 @@ export function AgentChatShell({
   const handleDeleteChat = useCallback(
     async (chatId: string) => {
       try {
-        await deleteClientChat(setupStatusState.storageMode, chatId);
-        removeChat(chatId);
+        await deleteClientChat(storageMode, chatId);
+        setHistory((items) => items.filter((item) => item.id !== chatId));
 
-        if (activeChatIdRef.current === chatId) {
+        if (activeChatId === chatId) {
           startNewChat();
         }
       } catch {
@@ -163,20 +130,18 @@ export function AgentChatShell({
         // errors are shown by the chat surface where the user is working.
       }
     },
-    [removeChat, setupStatusState.storageMode, startNewChat],
+    [activeChatId, startNewChat, storageMode],
   );
 
   const loadMoreChats = useCallback(async () => {
-    const cursor = cursorRef.current;
-
-    if (!cursor || loadingMore || setupStatusState.storageMode !== "database") {
+    if (!nextCursor || loadingMore || storageMode !== "database") {
       return;
     }
 
     setLoadingMore(true);
 
     try {
-      const response = await fetch(`/api/chats?cursor=${encodeURIComponent(cursor)}`);
+      const response = await fetch(`/api/chats?cursor=${encodeURIComponent(nextCursor)}`);
 
       if (!response.ok) {
         return;
@@ -190,9 +155,8 @@ export function AgentChatShell({
 
       setHistory((items) => {
         const existing = new Set(items.map((item) => item.id));
-        const fresh = incoming.filter((item) => !existing.has(item.id));
 
-        return [...items, ...fresh];
+        return [...items, ...incoming.filter((item) => !existing.has(item.id))];
       });
       setNextCursor(data.nextCursor ?? null);
     } catch {
@@ -200,32 +164,24 @@ export function AgentChatShell({
     } finally {
       setLoadingMore(false);
     }
-  }, [loadingMore, setupStatusState.storageMode]);
+  }, [loadingMore, nextCursor, storageMode]);
 
   const setBootstrapData = useCallback(
     ({
       chats,
       nextCursor: incomingNextCursor,
       setupStatus: incomingSetupStatus,
-      viewer: incomingViewer,
-    }: {
-      readonly chats: readonly ChatListItem[];
-      readonly nextCursor: string | null;
-      readonly setupStatus: SetupStatus;
-      readonly viewer: Viewer | null;
-    }) => {
+      viewer,
+    }: ChatBootstrapSyncDetail) => {
       setSetupStatusState(incomingSetupStatus);
-      setViewerState(incomingViewer);
+      setViewerState(viewer);
       const usesBrowserStorage = incomingSetupStatus.storageMode === "browser";
       const nextChats =
-        incomingViewer && usesBrowserStorage
-          ? listClientChats(incomingSetupStatus.storageMode)
-          : chats;
+        viewer && usesBrowserStorage ? listClientChats(incomingSetupStatus.storageMode) : chats;
 
-      setHistory((items) => (incomingViewer ? mergeChatHistory(nextChats, items) : []));
+      setHistory((items) => (viewer ? mergeChatHistory(nextChats, items) : []));
       setNextCursor(usesBrowserStorage ? null : incomingNextCursor);
       setHistoryLoading(false);
-      cursorRef.current = usesBrowserStorage ? null : incomingNextCursor;
     },
     [],
   );
@@ -251,63 +207,40 @@ export function AgentChatShell({
   const contextValue = useMemo(
     () => ({
       activeChatId,
-      desktopSidebarOpen,
       enabledConnections,
-      removeChat,
       requestSignIn,
       setActiveChatId,
       setConnectionEnabled,
       setupStatus: setupStatusState,
       touchChat,
-      updateChatTitle,
       viewer: viewerState,
     }),
     [
       activeChatId,
-      desktopSidebarOpen,
       enabledConnections,
-      removeChat,
       requestSignIn,
+      setActiveChatId,
       setConnectionEnabled,
       setupStatusState,
       touchChat,
-      updateChatTitle,
       viewerState,
     ],
   );
 
-  const sidebar = (
-    <ChatSidebar
-      activeChatId={activeChatId}
-      chats={history}
-      hasMoreChats={Boolean(nextCursor)}
-      isLoadingChats={historyLoading}
-      isLoadingMore={loadingMore}
-      onDeleteChat={handleDeleteChat}
-      onLoadMoreChats={loadMoreChats}
-      onNavigate={handleSidebarNavigate}
-      onNewChat={startNewChat}
-      onSignIn={() => requestSignIn()}
-      onToggleSidebar={() => setDesktopSidebarOpenPersisted(false)}
-      setupStatus={setupStatusState}
-      viewer={viewerState}
-    />
-  );
-  const loggedOutAuthActions = historyLoading ? (
-    <AuthDisplayLoggedOut>
-      <AuthTopActions authMode={setupStatusState.authMode} onSignIn={() => requestSignIn()} />
-    </AuthDisplayLoggedOut>
-  ) : (
-    <AuthTopActions authMode={setupStatusState.authMode} onSignIn={() => requestSignIn()} />
-  );
-  const topRightActions = (
-    <div className="pointer-events-auto mt-1 flex min-w-0 items-center justify-end gap-1.5">
-      <Suspense fallback={null}>
-        <ChatRouteShareButton />
-      </Suspense>
-      {viewerState ? null : loggedOutAuthActions}
-    </div>
-  );
+  const sidebarProps = {
+    activeChatId,
+    chats: history,
+    hasMoreChats: Boolean(nextCursor),
+    isLoadingChats: historyLoading,
+    isLoadingMore: loadingMore,
+    onDeleteChat: handleDeleteChat,
+    onLoadMoreChats: loadMoreChats,
+    onNavigate: handleSidebarNavigate,
+    onNewChat: startNewChat,
+    onSignIn: () => requestSignIn(),
+    setupStatus: setupStatusState,
+    viewer: viewerState,
+  };
 
   return (
     <ChatShellProvider value={contextValue}>
@@ -320,7 +253,10 @@ export function AgentChatShell({
             desktopSidebarOpen ? "w-64" : "w-0",
           )}
         >
-          {sidebar}
+          <ChatSidebar
+            {...sidebarProps}
+            onToggleSidebar={() => setDesktopSidebarOpenPersisted(false)}
+          />
         </div>
 
         <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -349,7 +285,17 @@ export function AgentChatShell({
                 </Button>
               ) : null}
             </div>
-            {topRightActions}
+            <div className="pointer-events-auto mt-1 flex min-w-0 items-center justify-end gap-1.5">
+              <Suspense fallback={null}>
+                <ChatRouteShareButton />
+              </Suspense>
+              {viewerState ? null : (
+                <AuthTopActions
+                  authMode={setupStatusState.authMode}
+                  onSignIn={() => requestSignIn()}
+                />
+              )}
+            </div>
           </div>
 
           {children}
@@ -364,28 +310,14 @@ export function AgentChatShell({
         />
         {mobileSidebarOpen ? (
           <div className="fixed inset-y-0 left-0 z-50 md:hidden">
-            <ChatSidebar
-              activeChatId={activeChatId}
-              chats={history}
-              className="w-[84vw] max-w-80"
-              hasMoreChats={Boolean(nextCursor)}
-              isLoadingChats={historyLoading}
-              isLoadingMore={loadingMore}
-              onDeleteChat={handleDeleteChat}
-              onLoadMoreChats={loadMoreChats}
-              onNavigate={handleSidebarNavigate}
-              onNewChat={startNewChat}
-              onSignIn={() => requestSignIn()}
-              setupStatus={setupStatusState}
-              viewer={viewerState}
-            />
+            <ChatSidebar {...sidebarProps} className="w-[84vw] max-w-80" />
           </div>
         ) : null}
 
         <SignInModal
           authMode={setupStatusState.authMode}
           callbackPath={signInCallbackPath}
-          disabled={!setupReady}
+          disabled={!setupStatusState.appReady}
           onBeforeSignIn={() => {
             if (draftBeforeSignIn) {
               window.sessionStorage.setItem("eve-chat-draft", draftBeforeSignIn);
@@ -436,32 +368,25 @@ function ChatRouteShareButton() {
 
 function ShareChatButton() {
   const [copied, setCopied] = useState(false);
-  const copyResetTimerRef = useRef<number | null>(null);
+  const [copyCount, setCopyCount] = useState(0);
 
-  const clearCopyResetTimer = useCallback(() => {
-    if (copyResetTimerRef.current === null) {
-      return;
-    }
+  useEffect(() => {
+    if (copyCount === 0) return;
 
-    window.clearTimeout(copyResetTimerRef.current);
-    copyResetTimerRef.current = null;
-  }, []);
+    setCopied(true);
+    const timer = window.setTimeout(() => setCopied(false), 1600);
 
-  const handleCopyLink = useCallback(async () => {
+    return () => window.clearTimeout(timer);
+  }, [copyCount]);
+
+  async function handleCopyLink() {
     try {
       await navigator.clipboard.writeText(window.location.href);
-      clearCopyResetTimer();
-      setCopied(true);
-      copyResetTimerRef.current = window.setTimeout(() => {
-        copyResetTimerRef.current = null;
-        setCopied(false);
-      }, 1600);
+      setCopyCount((count) => count + 1);
     } catch {
       setCopied(false);
     }
-  }, [clearCopyResetTimer]);
-
-  useEffect(() => clearCopyResetTimer, [clearCopyResetTimer]);
+  }
 
   return (
     <Tooltip>
@@ -517,7 +442,9 @@ function AuthTopActions({
 function mergeChatHistory(incoming: readonly ChatListItem[], current: readonly ChatListItem[]) {
   const incomingById = new Map(incoming.map((item) => [item.id, item]));
   const currentIds = new Set(current.map((item) => item.id));
-  const freshIncoming = incoming.filter((item) => !currentIds.has(item.id));
 
-  return [...freshIncoming, ...current.map((item) => incomingById.get(item.id) ?? item)];
+  return [
+    ...incoming.filter((item) => !currentIds.has(item.id)),
+    ...current.map((item) => incomingById.get(item.id) ?? item),
+  ];
 }

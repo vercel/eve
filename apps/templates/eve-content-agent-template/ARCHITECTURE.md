@@ -51,7 +51,7 @@ agent/
     detect_surface.ts       # decide() choice: which surface a request is for, or "ask"
     bash.ts, write_file.ts, edit_file.ts  # disableTool(): built-ins the root doesn't need
   lib/
-    reserved-paths.ts       # Blob prefixes the asset tools refuse (writer memory)
+    blob.ts                 # Blob guards: reserved prefixes and bounded reads
     mock-model.ts           # mock models for the offline evals (EVE_MOCK_MODEL=1)
     surfaces.generated.ts   # generated shared SURFACES enum (skill folders are the source of truth)
     banned-words.generated.ts # generated per-surface banned-words lists (from each skill's banned-words.json)
@@ -156,7 +156,7 @@ There is no application database.
 - **Per-writer isolation:** the memory slot's scope comes from the resolved principal
   (`ctx.session.auth.current`), never from model input, and only `user` principals get a
   document, so a session can only read or change its own writer's preferences. The asset tools
-  refuse the Blob prefixes in `agent/lib/reserved-paths.ts`, so they can't be used as a side
+  refuse the Blob prefixes in `agent/lib/blob.ts`, so they can't be used as a side
   channel.
 - **Least-privilege tools:** the root has `bash`, `write_file`, and `edit_file` disabled and
   keeps `read_file` for skill references; the researcher and reviewer set `defaultTools: false`; the researcher adds back

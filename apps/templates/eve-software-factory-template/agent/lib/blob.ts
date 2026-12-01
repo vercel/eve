@@ -135,24 +135,6 @@ export const reservedNamespaceForUrl = (
 };
 
 /**
- * Build the refusal message for a write blocked by a reserved namespace.
- *
- * @param namespace - The namespace the path or URL fell under.
- * @returns A message naming the owning tool, for the model to act on.
- */
-export const reservedWriteMessage = (namespace: ReservedNamespace): string =>
-  `That path is reserved for ${namespace.label}: use ${namespace.writeTool} instead.`;
-
-/**
- * Build the refusal message for a read blocked by a reserved namespace.
- *
- * @param namespace - The namespace the path or URL fell under.
- * @returns A message naming the owning read tool.
- */
-export const reservedReadMessage = (namespace: ReservedNamespace): string =>
-  `That path holds ${namespace.label}: use ${namespace.readTool} instead.`;
-
-/**
  * Read a Markdown document from the store by its exact key.
  *
  * @remarks

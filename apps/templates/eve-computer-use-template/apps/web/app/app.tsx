@@ -126,7 +126,7 @@ export function App({ canSignOut }: { readonly canSignOut: boolean }) {
   };
 
   return (
-    <main className={`app ${expanded ? "app-expanded" : ""}`}>
+    <main className="app">
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark">eve</span>

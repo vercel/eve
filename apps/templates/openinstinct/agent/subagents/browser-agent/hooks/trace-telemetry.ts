@@ -18,8 +18,15 @@ function traceScope(ctx: HookContext) {
   return initiator ? scopeFromPrincipal(initiator) : undefined;
 }
 
-function logTraceFailure(sessionId: string, cause: unknown) {
-  console.warn("[browser-trace] telemetry write failed", { cause, sessionId });
+async function guardTraceWrite(ctx: HookContext, write: () => Promise<void>) {
+  try {
+    await write();
+  } catch (cause) {
+    console.warn("[browser-trace] telemetry write failed", {
+      cause,
+      sessionId: ctx.session.id,
+    });
+  }
 }
 
 async function sweepLiveBrowserDomains(scope: AccessScope, sessionId: string) {
@@ -33,7 +40,6 @@ async function sweepLiveBrowserDomains(scope: AccessScope, sessionId: string) {
 
 async function finishTrace(
   ctx: HookContext,
-  emittedAt: string,
   outcome: {
     resultMessage?: string;
     status: "success" | "failure" | "error" | "cancelled";
@@ -42,7 +48,7 @@ async function finishTrace(
   const scope = traceScope(ctx);
   if (!scope) return;
   await completeBrowserTrace(scope, ctx.session.id, {
-    completedAt: emittedAt,
+    completedAt: ctx.now.toISOString(),
     resultMessage: outcome.resultMessage,
     status: outcome.status,
   });
@@ -51,8 +57,8 @@ async function finishTrace(
 
 export default defineHook({
   events: {
-    async "*"(event, ctx) {
-      try {
+    "*": (event, ctx) =>
+      guardTraceWrite(ctx, async () => {
         const scope = traceScope(ctx);
         if (!scope) return;
         await recordBrowserTraceEvents(
@@ -60,12 +66,9 @@ export default defineHook({
           ctx.session.id,
           traceTimelineRows(event, ctx)
         );
-      } catch (error) {
-        logTraceFailure(ctx.session.id, error);
-      }
-    },
-    async "delivery.consumed"(event, ctx) {
-      try {
+      }),
+    "delivery.consumed": (event, ctx) =>
+      guardTraceWrite(ctx, async () => {
         const scope = traceScope(ctx);
         if (!scope) return;
         await beginBrowserTrace(scope, {
@@ -73,46 +76,33 @@ export default defineHook({
           startedAt: ctx.now.toISOString(),
           task: deliveredText(event.data.parts),
         });
-      } catch (error) {
-        logTraceFailure(ctx.session.id, error);
-      }
-    },
-    async "content.completed"(event, ctx) {
-      if (event.data.kind !== "result") return;
-      try {
+      }),
+    "content.completed": (event, ctx) =>
+      guardTraceWrite(ctx, async () => {
+        if (event.data.kind !== "result") return;
         const completion = taskCompletionOutputSchema.safeParse(
           event.data.value
         );
         if (!completion.success) return;
-        await finishTrace(ctx, ctx.now.toISOString(), {
+        await finishTrace(ctx, {
           resultMessage: completion.data.message,
           status: completion.data.status,
         });
-      } catch (error) {
-        logTraceFailure(ctx.session.id, error);
-      }
-    },
-    async "turn.settled"(event, ctx) {
-      if (event.data.outcome === "completed") return;
-      try {
+      }),
+    "turn.settled": (event, ctx) =>
+      guardTraceWrite(ctx, async () => {
+        if (event.data.outcome === "completed") return;
         await finishTrace(
           ctx,
-          ctx.now.toISOString(),
           event.data.outcome === "failed"
             ? { resultMessage: event.data.error?.message, status: "error" }
             : { status: "cancelled" }
         );
-      } catch (error) {
-        logTraceFailure(ctx.session.id, error);
-      }
-    },
-    async "session.ended"(event, ctx) {
-      if (event.data.outcome !== "failed") return;
-      try {
-        await finishTrace(ctx, ctx.now.toISOString(), { status: "error" });
-      } catch (error) {
-        logTraceFailure(ctx.session.id, error);
-      }
-    },
+      }),
+    "session.ended": (event, ctx) =>
+      guardTraceWrite(ctx, async () => {
+        if (event.data.outcome !== "failed") return;
+        await finishTrace(ctx, { status: "error" });
+      }),
   },
 });

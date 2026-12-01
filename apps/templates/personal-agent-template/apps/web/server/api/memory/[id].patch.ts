@@ -1,5 +1,6 @@
 import { memoryIdParamsSchema, patchMemoryBodySchema } from "~~/server/schemas/memory";
 import { updateMemoryEntry } from "~~/server/utils/memory";
+import { notFound } from "~~/server/utils/errors";
 import { requireSessionUserId } from "~~/server/utils/session";
 
 export default defineEventHandler(async (event) => {
@@ -8,12 +9,7 @@ export default defineEventHandler(async (event) => {
   const body = await readValidatedBody(event, patchMemoryBodySchema.parse);
 
   const entry = await updateMemoryEntry(userId, id, body.content);
-  if (!entry) {
-    throw createError({
-      statusCode: 404,
-      statusMessage: "Memory entry not found",
-    });
-  }
+  if (!entry) notFound("Memory entry not found");
 
   return { entry };
 });

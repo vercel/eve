@@ -1,5 +1,4 @@
-import type { UIMessage } from "ai";
-import { ArrowDownIcon, DownloadIcon } from "lucide-react";
+import { ArrowDownIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 import {
   useCallback,
@@ -14,14 +13,19 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /**
- *
+ * Props of the conversation.
  */
 export type ConversationProps = ComponentProps<typeof StickToBottom> & {
+  /** Session-scoped key that remembers where the reader had scrolled. */
   scrollRestorationKey?: string;
 };
 
 /**
+ * The scrolling message list, pinned to the newest message unless the reader
+ * scrolls up.
  *
+ * @param props - The component props.
+ * @returns The conversation.
  */
 export const Conversation = ({
   children,
@@ -143,14 +147,17 @@ function readScrollPosition(value: string | null):
 }
 
 /**
- *
+ * Props of the conversation content.
  */
 export type ConversationContentProps = ComponentProps<
   typeof StickToBottom.Content
 >;
 
 /**
+ * The scrollable column of messages.
  *
+ * @param props - The component props.
+ * @returns The content column.
  */
 export const ConversationContent = ({
   className,
@@ -163,12 +170,15 @@ export const ConversationContent = ({
 );
 
 /**
- *
+ * Props of the top fade.
  */
 export type ConversationTopFadeProps = ComponentProps<"div">;
 
 /**
+ * A fade over the top of the list that appears once the reader scrolls.
  *
+ * @param props - The component props.
+ * @returns The fade.
  */
 export const ConversationTopFade = ({
   className,
@@ -219,59 +229,22 @@ export const ConversationTopFade = ({
 };
 
 /**
- *
- */
-export type ConversationEmptyStateProps = ComponentProps<"div"> & {
-  title?: string;
-  description?: string;
-  icon?: React.ReactNode;
-};
-
-/**
- *
- */
-export const ConversationEmptyState = ({
-  className,
-  title = "No messages yet",
-  description = "Start a conversation to see messages here",
-  icon,
-  children,
-  ...props
-}: ConversationEmptyStateProps) => (
-  <div
-    className={cn(
-      "flex size-full flex-col items-center justify-center gap-3 p-8 text-center",
-      className
-    )}
-    {...props}
-  >
-    {children ?? (
-      <>
-        {icon && <div className="text-muted-foreground">{icon}</div>}
-        <div className="space-y-1">
-          <h3 className="text-sm font-medium">{title}</h3>
-          {description && (
-            <p className="text-muted-foreground text-sm">{description}</p>
-          )}
-        </div>
-      </>
-    )}
-  </div>
-);
-
-/**
- *
+ * Props of the scroll button.
  */
 export type ConversationScrollButtonProps = ComponentProps<typeof Button>;
 
 /**
+ * The button that jumps back to the newest message.
  *
+ * @param props - The component props.
+ * @returns The button, or `null` while the reader is at the bottom.
  */
 export const ConversationScrollButton = ({
   className,
   ...props
 }: ConversationScrollButtonProps) => {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext();
+  // Mounted on the client only, so the server HTML and first client render agree.
   const [isReady, setIsReady] = useState(false);
 
   useEffect(() => {
@@ -282,99 +255,20 @@ export const ConversationScrollButton = ({
     scrollToBottom();
   }, [scrollToBottom]);
 
-  return (
-    isReady &&
-    !isAtBottom && (
-      <Button
-        aria-label="Scroll to bottom"
-        className={cn(
-          "dark:bg-background dark:hover:bg-muted absolute bottom-32 left-[50%] translate-x-[-50%] rounded-full",
-          className
-        )}
-        onClick={handleScrollToBottom}
-        size="icon"
-        type="button"
-        variant="outline"
-        {...props}
-      >
-        <ArrowDownIcon className="size-4" />
-      </Button>
-    )
-  );
-};
-
-const getMessageText = (message: UIMessage): string =>
-  message.parts
-    .filter((part) => part.type === "text")
-    .map((part) => part.text)
-    .join("");
-
-/**
- *
- */
-export type ConversationDownloadProps = Omit<
-  ComponentProps<typeof Button>,
-  "onClick"
-> & {
-  messages: UIMessage[];
-  filename?: string;
-  formatMessage?: (message: UIMessage, index: number) => string;
-};
-
-const defaultFormatMessage = (message: UIMessage): string => {
-  const roleLabel =
-    message.role.charAt(0).toUpperCase() + message.role.slice(1);
-  return `**${roleLabel}:** ${getMessageText(message)}`;
-};
-
-/**
- *
- */
-export const messagesToMarkdown = (
-  messages: UIMessage[],
-  formatMessage: (
-    message: UIMessage,
-    index: number
-  ) => string = defaultFormatMessage
-): string => messages.map((msg, i) => formatMessage(msg, i)).join("\n\n");
-
-/**
- *
- */
-export const ConversationDownload = ({
-  messages,
-  filename = "conversation.md",
-  formatMessage = defaultFormatMessage,
-  className,
-  children,
-  ...props
-}: ConversationDownloadProps) => {
-  const handleDownload = useCallback(() => {
-    const markdown = messagesToMarkdown(messages, formatMessage);
-    const blob = new Blob([markdown], { type: "text/markdown" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-  }, [messages, filename, formatMessage]);
-
-  return (
+  return isReady && !isAtBottom ? (
     <Button
+      aria-label="Scroll to bottom"
       className={cn(
-        "dark:bg-background dark:hover:bg-muted absolute top-4 right-4 rounded-full",
+        "dark:bg-background dark:hover:bg-muted absolute bottom-32 left-[50%] translate-x-[-50%] rounded-full",
         className
       )}
-      onClick={handleDownload}
+      onClick={handleScrollToBottom}
       size="icon"
       type="button"
       variant="outline"
       {...props}
     >
-      {children ?? <DownloadIcon className="size-4" />}
+      <ArrowDownIcon className="size-4" />
     </Button>
-  );
+  ) : null;
 };

@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { and, asc, count, desc, eq, gt, inArray, isNull, lte, or } from "drizzle-orm";
 import type { AccessScope } from "@/lib/auth/scope";
 import { db } from "@/lib/db";
-import { shoppers, shoppingWatches } from "@/lib/db/schema";
-import { ensureShopper } from "@/lib/shoppers/store";
+import { shoppingWatches } from "@/lib/db/schema";
+import { ensureShopper, lockShopper } from "@/lib/shoppers/store";
 
 const openStatuses = ["active", "ready_to_notify"] as const;
 const hourMs = 60 * 60_000;
@@ -18,11 +18,7 @@ export async function createWatch(
 ) {
   await ensureShopper(scope);
   return db.transaction(async (tx) => {
-    await tx
-      .select({ id: shoppers.id })
-      .from(shoppers)
-      .where(eq(shoppers.id, scope.userId))
-      .for("update");
+    await lockShopper(tx, scope);
     const filter = and(
       eq(shoppingWatches.shopperId, scope.userId),
       inArray(shoppingWatches.status, openStatuses),

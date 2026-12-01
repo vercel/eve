@@ -1,3 +1,4 @@
+import { defineSandbox } from "eve/sandbox";
 import type { VercelSandboxSession } from "eve/sandbox/vercel";
 import {
   VercelSandbox,
@@ -35,6 +36,25 @@ export const FACTORY_SANDBOX_CREATE_OPTIONS = {
  */
 export function createFactoryEnvironment() {
   return VercelSandbox.environment(FACTORY_SANDBOX_CREATE_OPTIONS);
+}
+
+/**
+ * A station's sandbox pair: an environment keyed to the station file that
+ * calls this, and the session initializer that opens and prepares it.
+ *
+ * @remarks
+ * Declared subagents share nothing with the root, so each station that needs
+ * the repository authors its own `sandbox.ts` from here. The clone and setup
+ * run once per session; later opens resume the kept snapshot.
+ */
+export function stationSandbox() {
+  const environment = createFactoryEnvironment();
+  const sandbox = defineSandbox(async () => {
+    const opened = await environment.open(factoryOpenOptions());
+    await factoryInit(opened);
+    return opened;
+  });
+  return { environment, sandbox };
 }
 
 /** Live policies belong on open(), not the snapshot's environment options. */

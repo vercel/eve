@@ -1,6 +1,6 @@
 import { kernel } from "@agent/subagents/browser-agent/lib/kernel";
 import { z } from "zod";
-import type { AutofillClaim } from "./protocol";
+import type { AutofillClaim } from "./service";
 import {
   classifyNativeLoginControl,
   frameOriginExpression,
@@ -8,7 +8,6 @@ import {
   nativeLoginControlInspectionExpression,
   nativeLoginFillFunctionDeclaration,
   selectNativeLoginFills,
-  type ClassifiedNativeLoginControl,
 } from "./login";
 
 const targetListSchema = z.object({
@@ -22,85 +21,60 @@ const targetListSchema = z.object({
     })
   ),
 });
-
-const attachedTargetSchema = z.object({ sessionId: z.string() });
-
-type CdpCommandValue =
-  | boolean
-  | number
-  | string
-  | null
-  | undefined
-  | readonly CdpCommandValue[]
-  | { readonly [key: string]: CdpCommandValue };
-
-const frameSchema = z.object({
-  id: z.string(),
-  url: z.string(),
-  urlFragment: z.string().optional(),
-  parentId: z.string().optional(),
-});
-const frameTreeSchema = z.object({
-  frameTree: z.lazy(() => frameTreeNodeSchema),
-});
 const frameTreeNodeSchema: z.ZodType<{
   childFrames?: z.infer<typeof frameTreeNodeSchema>[];
-  frame: z.infer<typeof frameSchema>;
+  frame: {
+    id: string;
+    url: string;
+    urlFragment?: string;
+    parentId?: string;
+  };
 }> = z.object({
   childFrames: z.array(z.lazy(() => frameTreeNodeSchema)).optional(),
-  frame: frameSchema,
+  frame: z.object({
+    id: z.string(),
+    url: z.string(),
+    urlFragment: z.string().optional(),
+    parentId: z.string().optional(),
+  }),
+});
+const cdpResponseSchema = z.object({
+  error: z.object({ message: z.string() }).optional(),
+  id: z.number().int().optional(),
+  result: z.json().optional(),
+});
+const evaluatedValueSchema = z.object({
+  result: z.object({ value: z.json() }),
 });
 
-const isolatedWorldSchema = z.object({ executionContextId: z.number() });
-const cdpValueSchema = z.json();
-const evaluatedValueSchema = z.object({
-  result: z.object({ value: cdpValueSchema }),
+const controlDescriptorSchema = z.object({
+  autocomplete: z.string(),
+  focused: z.boolean(),
+  index: z.number().int().nonnegative(),
 });
-const evaluatedBooleanSchema = z.object({
-  result: z.object({ value: z.boolean() }),
+const loginControlDescriptorSchema = controlDescriptorSchema.extend({
+  formIndex: z.number().int().nonnegative().nullable(),
+  label: z.string(),
+  name: z.string(),
+  type: z.string(),
 });
-const evaluatedStringSchema = z.object({
-  result: z.object({ value: z.string() }),
-});
-const evaluatedNumberSchema = z.object({
-  result: z.object({ value: z.number().int().nonnegative() }),
-});
-const evaluatedObjectSchema = z.object({
-  result: z.object({ objectId: z.string().optional() }),
-});
-const describedNodeSchema = z.object({
-  node: z.object({ backendNodeId: z.number().int().positive() }),
-});
-const controlDescriptorsSchema = z.array(
-  z.object({
-    autocomplete: z.string(),
-    focused: z.boolean(),
-    index: z.number().int().nonnegative(),
-  })
-);
-const loginControlDescriptorsSchema = z.array(
-  z.object({
-    autocomplete: z.string(),
-    focused: z.boolean(),
-    formIndex: z.number().int().nonnegative().nullable(),
-    index: z.number().int().nonnegative(),
-    label: z.string(),
-    name: z.string(),
-    type: z.string(),
-  })
-);
+const billingZipStatusSchema = z.enum([
+  "absent",
+  "filled",
+  "missing",
+  "ambiguous",
+  "changed",
+]);
+const cardFillStatusSchema = z
+  .record(
+    z.enum(["number", "expiry", "securityCode"]),
+    z.enum(["absent", "empty", "filled"])
+  )
+  .nullable();
 
 // A payment fill failure whose message describes only checkout state, never
 // card values or page content, so callers may show it to the worker.
 export class PaymentFillError extends Error {}
-
-const cardTokens = [
-  "cc-name",
-  "cc-number",
-  "cc-exp-month",
-  "cc-exp-year",
-  "cc-csc",
-] as const;
 
 const addressTokenToChromiumField = {
   name: "NAME_FULL",
@@ -126,176 +100,150 @@ export const nativeAutofillTokens = {
   address: Object.keys(addressTokenToChromiumField),
   contact: Object.keys(contactTokenToChromiumField),
   login: nativeLoginAutofillTokens,
-  payment: [...cardTokens, "postal-code"],
+  payment: [
+    "cc-name",
+    "cc-number",
+    "cc-exp-month",
+    "cc-exp-year",
+    "cc-csc",
+    "postal-code",
+  ],
 } as const;
 
-type NativeAutofillKind = "address" | "contact" | "login" | "payment";
+type FormKind = "address" | "contact" | "payment";
+type NativeControl = Awaited<ReturnType<typeof inspectControls>>[number];
 
-export async function currentKernelPageOrigin({
-  browserSessionId,
-  signal,
-  pageUrl,
-}: {
+interface KernelPageOptions {
   readonly browserSessionId: string;
   readonly signal?: AbortSignal;
   readonly pageUrl?: string;
-}) {
-  return withKernelPage(
-    browserSessionId,
-    signal,
-    async ({ origin }) => origin,
-    pageUrl
-  );
+}
+
+interface KernelPage {
+  readonly origin: string;
+  readonly pageSession: CdpSession;
+  readonly sessions: readonly CdpSession[];
+  readonly rootFrameId: string;
+  readonly frames: readonly {
+    readonly id: string;
+    readonly url: string;
+    readonly session: CdpSession;
+  }[];
+  readonly frameParents: ReadonlyMap<string, string>;
+  readonly frameSessions: ReadonlyMap<string, CdpSession>;
+}
+
+export async function currentKernelPageOrigin(options: KernelPageOptions) {
+  return withKernelPage(options, async ({ origin }) => origin);
 }
 
 export async function fillWithKernelNativeAutofill({
-  browserSessionId,
   claims,
   expectedOrigin,
   kind,
-  signal,
-  pageUrl,
-}: {
-  readonly browserSessionId: string;
+  ...options
+}: KernelPageOptions & {
   readonly claims: readonly AutofillClaim[];
   readonly expectedOrigin: string;
-  readonly kind: NativeAutofillKind;
-  readonly signal?: AbortSignal;
-  readonly pageUrl?: string;
+  readonly kind: FormKind | "login";
 }) {
   const payload =
     kind === "login" ? undefined : buildNativeAutofillPayload(kind, claims);
 
-  return withKernelPage(
-    browserSessionId,
-    signal,
-    async ({ connection, origin, sessionId }) => {
-      if (origin !== expectedOrigin) {
-        throw new Error(
-          "The active tab no longer matches the approved origin."
-        );
-      }
+  return withKernelPage(options, async ({ origin, sessions }) => {
+    if (origin !== expectedOrigin) {
+      throw new Error("The active tab no longer matches the approved origin.");
+    }
 
-      if (kind === "login") {
-        const filledClaims = await fillNativeLoginControls(
-          connection,
-          sessionId,
-          claims,
-          expectedOrigin
-        );
-        return { filledClaims, origin };
-      }
-
-      const controls = await inspectControls(
-        connection,
-        sessionId,
-        kind,
+    if (kind === "login") {
+      const filledClaims = await fillNativeLoginControls(
+        sessions,
+        claims,
         expectedOrigin
       );
-      if (controls.length === 0) {
-        throw new Error("No visible form control is available for autofill.");
-      }
+      return { filledClaims, origin };
+    }
 
-      let lastError: unknown;
-      /* oxlint-disable eslint/no-await-in-loop -- Autofill tries controls in priority order and stops after the first accepted target. */
-      for (const control of controls) {
-        try {
-          await markNativeAutofilledControls(connection, control);
-          if (kind === "payment")
-            await fillNativeBillingPostalCode(
-              connection,
-              control,
-              claims.find(({ token }) => token === "postal-code")?.value,
-              expectedOrigin
-            );
-          await connection.send(
-            "Autofill.trigger",
-            {
-              fieldId: control.backendNodeId,
-              frameId: control.frameId,
-              ...payload,
-            },
-            control.sessionId
-          );
-        } catch (error) {
-          // A payment fill may have written values before its response failed.
-          // Reconcile the checkout instead of retrying another control.
-          if (kind === "payment") throw error;
-          lastError = error;
-          continue;
-        }
+    const controls = await inspectControls(sessions, kind, expectedOrigin);
+    if (controls.length === 0) {
+      throw new Error("No visible form control is available for autofill.");
+    }
+
+    let lastError: unknown;
+    /* oxlint-disable eslint/no-await-in-loop -- Autofill tries controls in priority order and stops after the first accepted target. */
+    for (const control of controls) {
+      try {
+        await markNativeAutofilledControls(control);
         if (kind === "payment")
-          await confirmNativeCardFill(connection, control);
-        return { filledClaims: claims.length, origin };
+          await fillNativeBillingPostalCode(
+            control,
+            claims.find(({ token }) => token === "postal-code")?.value,
+            expectedOrigin
+          );
+        await control.world.session.send("Autofill.trigger", {
+          fieldId: control.backendNodeId,
+          frameId: control.world.frameId,
+          ...payload,
+        });
+      } catch (error) {
+        // A payment fill may have written values before its response failed.
+        // Reconcile the checkout instead of retrying another control.
+        if (kind === "payment") throw error;
+        lastError = error;
+        continue;
       }
-      /* oxlint-enable eslint/no-await-in-loop */
+      if (kind === "payment") await confirmNativeCardFill(control);
+      return { filledClaims: claims.length, origin };
+    }
+    /* oxlint-enable eslint/no-await-in-loop */
 
-      throw new Error(
-        "Chromium could not autofill any visible control. Focus a field in the intended card or address form and retry.",
-        { cause: lastError }
-      );
-    },
-    pageUrl
+    throw new Error(
+      "Chromium could not autofill any visible control. Focus a field in the intended card or address form and retry.",
+      { cause: lastError }
+    );
+  });
+}
+
+async function withControlObject<T>(
+  { world, backendNodeId }: NativeControl,
+  operation: (objectId: string) => Promise<T>
+) {
+  const { object } = await world.session.request(
+    z.object({ object: z.object({ objectId: z.string() }) }),
+    "DOM.resolveNode",
+    { backendNodeId, executionContextId: world.executionContextId }
+  );
+  return world.session.withObject(object.objectId, () =>
+    operation(object.objectId)
   );
 }
 
+const billingZipFailures: Partial<
+  Record<z.infer<typeof billingZipStatusSchema>, string>
+> = {
+  missing:
+    "The checkout requires a billing ZIP that the payment credential has not supplied; do not substitute personal or shipping information.",
+  ambiguous:
+    "Billing ZIP is ambiguous; supply an explicit postal_code field binding.",
+  changed:
+    "The checkout changed before billing ZIP filling; inspect it before continuing.",
+};
+
 async function fillNativeBillingPostalCode(
-  connection: CdpConnection,
-  control: Awaited<ReturnType<typeof inspectControls>>[number],
+  control: NativeControl,
   postalCode: string | undefined,
   expectedOrigin: string
 ) {
-  const { object } = resolvedNodeSchema.parse(
-    await connection.send(
-      "DOM.resolveNode",
-      {
-        backendNodeId: control.backendNodeId,
-        executionContextId: control.executionContextId,
-      },
-      control.sessionId
-    )
-  );
-  try {
-    const status = z
-      .enum(["absent", "filled", "missing", "ambiguous", "changed"])
-      .parse(
-        evaluatedValueSchema.parse(
-          await connection.send(
-            "Runtime.callFunctionOn",
-            {
-              objectId: object.objectId,
-              arguments: [
-                { value: postalCode ?? null },
-                { value: expectedOrigin },
-              ],
-              functionDeclaration: nativeBillingPostalCodeFunction,
-              returnByValue: true,
-            },
-            control.sessionId
-          )
-        ).result.value
-      );
-    if (status === "missing")
-      throw new PaymentFillError(
-        "The checkout requires a billing ZIP that the payment credential has not supplied; do not substitute personal or shipping information."
-      );
-    if (status === "ambiguous")
-      throw new PaymentFillError(
-        "Billing ZIP is ambiguous; supply an explicit postal_code field binding."
-      );
-    if (status === "changed")
-      throw new PaymentFillError(
-        "The checkout changed before billing ZIP filling; inspect it before continuing."
-      );
-  } finally {
-    await connection
-      .send(
-        "Runtime.releaseObject",
-        { objectId: object.objectId },
-        control.sessionId
-      )
-      .catch(() => undefined);
-  }
+  await withControlObject(control, async (objectId) => {
+    const status = await control.world.session.callOn(
+      objectId,
+      nativeBillingPostalCodeFunction,
+      billingZipStatusSchema,
+      [postalCode ?? null, expectedOrigin]
+    );
+    const failure = billingZipFailures[status];
+    if (failure) throw new PaymentFillError(failure);
+  });
 }
 
 const nativeBillingPostalCodeFunction = `function(postalCode, expectedOrigin) {
@@ -324,51 +272,23 @@ const nativeBillingPostalCodeFunction = `function(postalCode, expectedOrigin) {
     return this.isConnected && element.isConnected && location.origin === expectedOrigin && element.value === postalCode ? "filled" : "changed";
   }`;
 
-const cardFillStatusSchema = z
-  .record(
-    z.enum(["number", "expiry", "securityCode"]),
-    z.enum(["absent", "empty", "filled"])
-  )
-  .nullable();
-
 // Chromium applies an autofill asynchronously after Autofill.trigger returns.
 // Wait briefly for the card form's annotated fields, then report any that
 // stayed empty. Unannotated fields cannot be checked and are not required.
-async function confirmNativeCardFill(
-  connection: CdpConnection,
-  control: Awaited<ReturnType<typeof inspectControls>>[number]
-) {
+async function confirmNativeCardFill(control: NativeControl) {
   // Resolve the actual autofilled input, since input handlers may reorder forms.
-  const { object } = resolvedNodeSchema.parse(
-    await connection.send(
-      "DOM.resolveNode",
-      {
-        backendNodeId: control.backendNodeId,
-        executionContextId: control.executionContextId,
-      },
-      control.sessionId
-    )
-  );
-  let status: z.infer<typeof cardFillStatusSchema> | undefined;
-  try {
+  await withControlObject(control, async (objectId) => {
+    let status: z.infer<typeof cardFillStatusSchema> | undefined;
     /* oxlint-disable eslint/no-await-in-loop -- Each check waits for Chromium to apply the fill before reading the next status. */
     for (let attempt = 0; attempt < 8; attempt += 1) {
       if (attempt > 0)
         await new Promise((resolve) => {
           setTimeout(resolve, 250);
         });
-      status = cardFillStatusSchema.parse(
-        evaluatedValueSchema.parse(
-          await connection.send(
-            "Runtime.callFunctionOn",
-            {
-              objectId: object.objectId,
-              functionDeclaration: nativeCardFillStatusFunction,
-              returnByValue: true,
-            },
-            control.sessionId
-          )
-        ).result.value
+      status = await control.world.session.callOn(
+        objectId,
+        nativeCardFillStatusFunction,
+        cardFillStatusSchema
       );
       if (status === null)
         throw new PaymentFillError(
@@ -387,15 +307,7 @@ async function confirmNativeCardFill(
     throw new PaymentFillError(
       `Card autofill left required fields empty: ${empty.join(", ")}.`
     );
-  } finally {
-    await connection
-      .send(
-        "Runtime.releaseObject",
-        { objectId: object.objectId },
-        control.sessionId
-      )
-      .catch(() => undefined);
-  }
+  });
 }
 
 const nativeCardFillStatusFunction = `function() {
@@ -430,23 +342,14 @@ const paymentFrameOrigins = new Set([
   "https://hooks.stripe.com",
 ]);
 
-const paymentBindingMatchesSchema = z.array(
-  z.object({
-    bindingIndex: z.number().int().nonnegative(),
-    inputIndex: z.number().int().nonnegative(),
-  })
-);
-
 // Link's approved one-time card can be delivered to recognized payment frames.
 // Saved vault credentials retain their existing same-origin policy above.
 export async function fillKernelPaymentFields({
-  browserSessionId,
   expectedOrigin,
   pageUrl,
   fields,
-  signal,
-}: {
-  readonly browserSessionId: string;
+  ...options
+}: Omit<KernelPageOptions, "pageUrl"> & {
   readonly expectedOrigin: string;
   readonly pageUrl: string;
   readonly fields: readonly {
@@ -455,7 +358,6 @@ export async function fillKernelPaymentFields({
     readonly value: string;
     readonly token?: AutofillClaim["token"];
   }[];
-  readonly signal?: AbortSignal;
 }) {
   const page = new URL(pageUrl);
   if (
@@ -468,100 +370,35 @@ export async function fillKernelPaymentFields({
       "Payment field bindings require the approved HTTPS checkout."
     );
   }
-  return withKernelPage(
-    browserSessionId,
-    signal,
-    async ({
-      connection,
-      origin,
-      sessionId,
-      frameId,
-      frameParents,
-      frameSessions,
-    }) => {
-      if (origin !== expectedOrigin)
-        throw new PaymentFillError(
-          "The checkout no longer matches the approved merchant."
-        );
-      const topSessionId = sessionId[0];
-      if (!topSessionId)
-        throw new PaymentFillError("The checkout page is unavailable.");
-      const topWorld = isolatedWorldSchema.parse(
-        await connection.send(
-          "Page.createIsolatedWorld",
-          {
-            frameId,
-            worldName: "open-instinct-link-checkout",
-          },
-          topSessionId
-        )
+  return withKernelPage({ ...options, pageUrl }, async (kernelPage) => {
+    const { origin, pageSession, rootFrameId, frames } = kernelPage;
+    if (origin !== expectedOrigin)
+      throw new PaymentFillError(
+        "The checkout no longer matches the approved merchant."
       );
-      const frames = (
-        await Promise.all(
-          sessionId.map(async (attachedSessionId) => {
-            const { frameTree } = frameTreeSchema.parse(
-              await connection.send(
-                "Page.getFrameTree",
-                undefined,
-                attachedSessionId
-              )
-            );
-            return flattenFrames(frameTree).map((frame) => ({
-              id: frame.id,
-              url: frame.url,
-              sessionId: attachedSessionId,
-            }));
-          })
-        )
-      ).flat();
-      const matches = (
-        await Promise.all(
-          frames.map(async (frame) => {
-            if (
-              !(await isPaymentFrameVisible(
-                connection,
-                frame.id,
-                frameId,
-                frameParents,
-                frameSessions
-              ))
-            )
-              return [];
-            const world = await connection
-              .send(
-                "Page.createIsolatedWorld",
-                {
-                  frameId: frame.id,
-                  worldName: "open-instinct-link-fields",
-                },
-                frame.sessionId
-              )
-              .catch(() => undefined);
-            const parsedWorld = isolatedWorldSchema.safeParse(world);
-            if (!parsedWorld.success) return [];
-            const executionContextId = parsedWorld.data.executionContextId;
-            const frameOrigin = evaluatedStringSchema.parse(
-              await connection.send(
-                "Runtime.evaluate",
-                {
-                  contextId: executionContextId,
-                  expression: frameOriginExpression,
-                  returnByValue: true,
-                },
-                frame.sessionId
-              )
-            ).result.value;
-            if (
-              frameOrigin !== expectedOrigin &&
-              !paymentFrameOrigins.has(frameOrigin)
-            )
-              return [];
-            const response = evaluatedValueSchema.parse(
-              await connection.send(
-                "Runtime.evaluate",
-                {
-                  contextId: executionContextId,
-                  expression: `(() => {
+    const topWorld = await pageSession.createWorld(
+      rootFrameId,
+      "open-instinct-link-checkout"
+    );
+    const matches = (
+      await Promise.all(
+        frames.map(async ({ id, url, session }) => {
+          if (!(await isFrameVisible(kernelPage, id))) return [];
+          const world = await session
+            .createWorld(id, "open-instinct-link-fields")
+            .catch(() => undefined);
+          if (!world) return [];
+          const frameOrigin = await world.evaluate(
+            frameOriginExpression,
+            z.string()
+          );
+          if (
+            frameOrigin !== expectedOrigin &&
+            !paymentFrameOrigins.has(frameOrigin)
+          )
+            return [];
+          const bindingMatches = await world.evaluate(
+            `(() => {
           const bindings = ${JSON.stringify(fields.map(({ selector, frameUrl }) => ({ selector, frameUrl })))};
           const inputs = Array.from(document.querySelectorAll("input, select"));
           return bindings.flatMap((binding, bindingIndex) => {
@@ -576,168 +413,120 @@ export async function fillKernelPaymentFields({
             });
           });
         })()`,
-                  returnByValue: true,
-                },
-                frame.sessionId
-              )
-            );
-            return Promise.all(
-              paymentBindingMatchesSchema
-                .parse(response.result.value)
-                .map(async (match) => {
-                  const evaluated = evaluatedObjectSchema.parse(
-                    await connection.send(
-                      "Runtime.evaluate",
-                      {
-                        contextId: executionContextId,
-                        expression: `document.querySelectorAll("input, select").item(${String(match.inputIndex)})`,
-                      },
-                      frame.sessionId
-                    )
-                  );
-                  if (!evaluated.result.objectId)
-                    throw new PaymentFillError("A payment input disappeared.");
-                  const { node } = describedNodeSchema.parse(
-                    await connection.send(
-                      "DOM.describeNode",
-                      { objectId: evaluated.result.objectId },
-                      frame.sessionId
-                    )
-                  );
-                  return {
-                    bindingIndex: match.bindingIndex,
-                    inputIndex: match.inputIndex,
-                    frameId: frame.id,
-                    frameOrigin,
-                    frameUrl: frame.url,
-                    executionContextId,
-                    sessionId: frame.sessionId,
-                    objectId: evaluated.result.objectId,
-                    backendNodeId: node.backendNodeId,
-                  };
-                })
-            );
-          })
-        )
-      ).flat();
-      try {
-        const controls = fields.map((_field, bindingIndex) => {
-          const candidates = [
-            ...new Map(
-              matches
-                .filter((match) => match.bindingIndex === bindingIndex)
-                .map((match) => [
-                  `${match.frameId}:${String(match.backendNodeId)}`,
-                  match,
-                ])
-            ).values(),
-          ];
-          if (candidates.length !== 1)
-            throw new PaymentFillError(
-              `Each binding must identify one visible payment input in the approved checkout; binding ${String(bindingIndex + 1)} matched ${String(candidates.length)}.`
-            );
-          const candidate = candidates[0];
-          if (!candidate)
-            throw new PaymentFillError("A payment input is unavailable.");
-          return candidate;
-        });
-        if (
-          new Set(
-            controls.map(
-              ({ frameId: id, backendNodeId }) =>
-                `${id}:${String(backendNodeId)}`
+            z.array(
+              z.object({
+                bindingIndex: z.number().int().nonnegative(),
+                inputIndex: z.number().int().nonnegative(),
+              })
             )
-          ).size !== controls.length
-        ) {
+          );
+          return Promise.all(
+            bindingMatches.map(async ({ bindingIndex, inputIndex }) => {
+              const objectId = await world.findElement(
+                "input, select",
+                inputIndex
+              );
+              if (!objectId)
+                throw new PaymentFillError("A payment input disappeared.");
+              const { node } = await session.request(
+                z.object({
+                  node: z.object({
+                    backendNodeId: z.number().int().positive(),
+                  }),
+                }),
+                "DOM.describeNode",
+                { objectId }
+              );
+              return {
+                bindingIndex,
+                frameId: id,
+                frameOrigin,
+                frameUrl: url,
+                session,
+                objectId,
+                backendNodeId: node.backendNodeId,
+              };
+            })
+          );
+        })
+      )
+    ).flat();
+    try {
+      const bound = fields.map((field, bindingIndex) => {
+        const candidates = [
+          ...new Map(
+            matches
+              .filter((match) => match.bindingIndex === bindingIndex)
+              .map((match) => [nodeKey(match), match])
+          ).values(),
+        ];
+        const [control] = candidates;
+        if (!control || candidates.length !== 1)
           throw new PaymentFillError(
-            "Payment bindings must target distinct inputs."
+            `Each binding must identify one visible payment input in the approved checkout; binding ${String(bindingIndex + 1)} matched ${String(candidates.length)}.`
           );
-        }
-        /* oxlint-disable eslint/no-await-in-loop -- Payment fields are written once in order; any uncertain field stops the operation. */
-        for (const [index, control] of controls.entries()) {
-          const topUrl = evaluatedStringSchema.parse(
-            await connection.send(
-              "Runtime.evaluate",
-              {
-                contextId: topWorld.executionContextId,
-                expression: "location.href",
-                returnByValue: true,
-              },
-              topSessionId
-            )
-          ).result.value;
-          if (topUrl !== pageUrl)
-            throw new PaymentFillError(
-              "The checkout changed before payment filling."
-            );
-          const field = fields[index];
-          if (!field)
-            throw new PaymentFillError("A payment binding is unavailable.");
-          if (
-            !(await isPaymentFrameVisible(
-              connection,
-              control.frameId,
-              frameId,
-              frameParents,
-              frameSessions
-            ))
-          ) {
-            throw new PaymentFillError(
-              "A payment frame became hidden before filling."
-            );
-          }
-          const result = evaluatedBooleanSchema.parse(
-            await connection.send(
-              "Runtime.callFunctionOn",
-              {
-                objectId: control.objectId,
-                arguments: [
-                  { value: field.value },
-                  { value: control.frameOrigin },
-                  { value: control.frameUrl },
-                  { value: field.selector },
-                  { value: field.token ?? null },
-                ],
-                functionDeclaration: paymentFieldFunction,
-                returnByValue: true,
-              },
-              control.sessionId
-            )
-          );
-          if (!result.result.value)
-            throw new PaymentFillError(
-              "A payment field rejected filling; inspect the existing checkout before continuing."
-            );
-        }
-        /* oxlint-enable eslint/no-await-in-loop */
-        return { filledClaims: controls.length, origin };
-      } finally {
-        await Promise.all(
-          matches.map(({ objectId, sessionId: attachedSessionId }) =>
-            connection
-              .send("Runtime.releaseObject", { objectId }, attachedSessionId)
-              .catch(() => undefined)
-          )
+        return { control, field };
+      });
+      if (
+        new Set(bound.map(({ control }) => nodeKey(control))).size !==
+        bound.length
+      ) {
+        throw new PaymentFillError(
+          "Payment bindings must target distinct inputs."
         );
       }
-    },
-    pageUrl
-  );
+      /* oxlint-disable eslint/no-await-in-loop -- Payment fields are written once in order; any uncertain field stops the operation. */
+      for (const { control, field } of bound) {
+        const topUrl = await topWorld.evaluate("location.href", z.string());
+        if (topUrl !== pageUrl)
+          throw new PaymentFillError(
+            "The checkout changed before payment filling."
+          );
+        if (!(await isFrameVisible(kernelPage, control.frameId))) {
+          throw new PaymentFillError(
+            "A payment frame became hidden before filling."
+          );
+        }
+        const accepted = await control.session.callOn(
+          control.objectId,
+          paymentFieldFunction,
+          z.boolean(),
+          [
+            field.value,
+            control.frameOrigin,
+            control.frameUrl,
+            field.selector,
+            field.token ?? null,
+          ]
+        );
+        if (!accepted)
+          throw new PaymentFillError(
+            "A payment field rejected filling; inspect the existing checkout before continuing."
+          );
+      }
+      /* oxlint-enable eslint/no-await-in-loop */
+      return { filledClaims: bound.length, origin };
+    } finally {
+      await Promise.all(
+        matches.map(({ objectId, session }) => session.release(objectId))
+      );
+    }
+  });
 }
 
-const frameOwnerSchema = z.object({
-  backendNodeId: z.number().int().positive(),
-});
-const resolvedNodeSchema = z.object({
-  object: z.object({ objectId: z.string() }),
-});
+function nodeKey({
+  frameId,
+  backendNodeId,
+}: {
+  frameId: string;
+  backendNodeId: number;
+}) {
+  return `${frameId}:${String(backendNodeId)}`;
+}
 
-async function isPaymentFrameVisible(
-  connection: CdpConnection,
-  frameId: string,
-  rootFrameId: string,
-  parents: ReadonlyMap<string, string>,
-  sessions: ReadonlyMap<string, string>
+async function isFrameVisible(
+  { rootFrameId, frameParents, frameSessions }: KernelPage,
+  frameId: string
 ) {
   const visited = new Set<string>();
   let current = frameId;
@@ -745,63 +534,46 @@ async function isPaymentFrameVisible(
   while (current !== rootFrameId) {
     if (visited.has(current)) return false;
     visited.add(current);
-    const parent = parents.get(current);
-    const parentSession = parent ? sessions.get(parent) : undefined;
-    if (!parent || !parentSession) return false;
-    const owner = frameOwnerSchema.safeParse(
-      await connection
-        .send("DOM.getFrameOwner", { frameId: current }, parentSession)
-        .catch(() => undefined)
-    );
-    if (!owner.success) return false;
-    const world = isolatedWorldSchema.safeParse(
-      await connection
-        .send(
-          "Page.createIsolatedWorld",
-          {
-            frameId: parent,
-            worldName: "open-instinct-link-frame-visibility",
-          },
-          parentSession
-        )
-        .catch(() => undefined)
-    );
-    if (!world.success) return false;
-    const resolved = resolvedNodeSchema.safeParse(
-      await connection
-        .send(
+    const parent = frameParents.get(current);
+    const session = parent ? frameSessions.get(parent) : undefined;
+    if (!parent || !session) return false;
+    const owner = await session
+      .request(
+        z.object({ backendNodeId: z.number().int().positive() }),
+        "DOM.getFrameOwner",
+        { frameId: current }
+      )
+      .catch(() => undefined);
+    const world =
+      owner &&
+      (await session
+        .createWorld(parent, "open-instinct-link-frame-visibility")
+        .catch(() => undefined));
+    const resolved =
+      world &&
+      (await session
+        .request(
+          z.object({ object: z.object({ objectId: z.string() }) }),
           "DOM.resolveNode",
           {
-            backendNodeId: owner.data.backendNodeId,
-            executionContextId: world.data.executionContextId,
-          },
-          parentSession
+            backendNodeId: owner.backendNodeId,
+            executionContextId: world.executionContextId,
+          }
         )
-        .catch(() => undefined)
-    );
-    if (!resolved.success) return false;
-    const objectId = resolved.data.object.objectId;
-    try {
-      const visible = evaluatedBooleanSchema.parse(
-        await connection.send(
-          "Runtime.callFunctionOn",
-          {
-            objectId,
-            functionDeclaration: `function() {
+        .catch(() => undefined));
+    if (!resolved) return false;
+    const { objectId } = resolved.object;
+    const visible = await session.withObject(objectId, () =>
+      session.callOn(
+        objectId,
+        `function() {
           const style = getComputedStyle(this);
           return this.isConnected && this.getClientRects().length > 0 && style.display !== "none" && style.visibility === "visible";
         }`,
-            returnByValue: true,
-          },
-          parentSession
-        )
-      );
-      if (!visible.result.value) return false;
-    } finally {
-      await connection
-        .send("Runtime.releaseObject", { objectId }, parentSession)
-        .catch(() => undefined);
-    }
+        z.boolean()
+      )
+    );
+    if (!visible) return false;
     current = parent;
   }
   /* oxlint-enable eslint/no-await-in-loop */
@@ -847,15 +619,24 @@ const paymentFieldFunction = `function(value, expectedOrigin, expectedUrl, selec
 }`;
 
 async function fillNativeLoginControls(
-  connection: CdpConnection,
-  sessionIds: readonly string[],
+  sessions: readonly CdpSession[],
   claims: readonly AutofillClaim[],
   expectedOrigin: string
 ) {
-  const controls = await inspectNativeLoginControls(
-    connection,
-    sessionIds,
-    expectedOrigin
+  const controls = await inspectFrames(
+    sessions,
+    expectedOrigin,
+    "open-instinct-login-autofill",
+    async (world) =>
+      (
+        await world.evaluate(
+          nativeLoginControlInspectionExpression,
+          z.array(loginControlDescriptorSchema)
+        )
+      ).flatMap((descriptor) => {
+        const classified = classifyNativeLoginControl(descriptor);
+        return classified ? [{ ...classified, world }] : [];
+      })
   );
   const focused = controls.find((control) => control.focused);
   if (!focused) {
@@ -865,8 +646,8 @@ async function fillNativeLoginControls(
   }
   const sameFrame = controls.filter(
     (control) =>
-      control.frameId === focused.frameId &&
-      control.sessionId === focused.sessionId
+      control.world.frameId === focused.world.frameId &&
+      control.world.session === focused.world.session
   );
   const fills = selectNativeLoginFills(sameFrame, claims);
   if (fills.length === 0) {
@@ -877,12 +658,18 @@ async function fillNativeLoginControls(
 
   /* oxlint-disable eslint/no-await-in-loop -- Login fields must be filled in DOM order so page validation sees coherent intermediate state. */
   for (const { control, value } of fills) {
-    const accepted = await fillNativeLoginControl(
-      connection,
-      control,
-      value,
-      expectedOrigin
-    );
+    const { session } = control.world;
+    const objectId = await control.world.findElement("input", control.index);
+    const accepted =
+      objectId &&
+      (await session.withObject(objectId, () =>
+        session.callOn(
+          objectId,
+          nativeLoginFillFunctionDeclaration,
+          z.boolean(),
+          [value, expectedOrigin]
+        )
+      ));
     if (!accepted) {
       throw new Error(
         "The login form rejected secure credential autofill or is not served from the saved origin."
@@ -893,143 +680,26 @@ async function fillNativeLoginControls(
   return fills.length;
 }
 
-async function inspectNativeLoginControls(
-  connection: CdpConnection,
-  sessionIds: readonly string[],
-  expectedOrigin: string
-) {
-  return (
-    await Promise.all(
-      sessionIds.map(async (sessionId) => {
-        try {
-          await connection.send("Page.enable", undefined, sessionId);
-          const { frameTree } = frameTreeSchema.parse(
-            await connection.send("Page.getFrameTree", undefined, sessionId)
-          );
-          return (
-            await Promise.all(
-              flattenFrames(frameTree).map(({ id: frameId }) =>
-                inspectNativeLoginFrame(
-                  connection,
-                  sessionId,
-                  frameId,
-                  expectedOrigin
-                ).catch(() => [])
-              )
-            )
-          ).flat();
-        } catch {
-          return [];
-        }
-      })
-    )
-  ).flat();
-}
-
-async function inspectNativeLoginFrame(
-  connection: CdpConnection,
-  sessionId: string,
-  frameId: string,
-  expectedOrigin: string
-) {
-  const { executionContextId } = isolatedWorldSchema.parse(
-    await connection.send(
-      "Page.createIsolatedWorld",
-      { frameId, worldName: "open-instinct-login-autofill" },
-      sessionId
-    )
-  );
-  if (
-    !(await isFrameAtOrigin(
-      connection,
-      sessionId,
-      executionContextId,
-      expectedOrigin
-    ))
-  ) {
-    return [];
-  }
-  const response = evaluatedValueSchema.parse(
-    await connection.send(
-      "Runtime.evaluate",
-      {
-        contextId: executionContextId,
-        expression: nativeLoginControlInspectionExpression,
-        returnByValue: true,
-      },
-      sessionId
-    )
-  );
-  const descriptors = loginControlDescriptorsSchema.parse(
-    response.result.value
-  );
-  return descriptors.flatMap((descriptor) => {
-    const classified = classifyNativeLoginControl(descriptor);
-    return classified
-      ? [{ ...classified, executionContextId, frameId, sessionId }]
-      : [];
-  });
-}
-
-async function fillNativeLoginControl(
-  connection: CdpConnection,
-  control: ClassifiedNativeLoginControl & {
-    readonly executionContextId: number;
-    readonly frameId: string;
-    readonly sessionId: string;
-  },
-  value: string,
-  expectedOrigin: string
-) {
-  const evaluated = evaluatedObjectSchema.parse(
-    await connection.send(
-      "Runtime.evaluate",
-      {
-        contextId: control.executionContextId,
-        expression: `document.querySelectorAll("input").item(${String(control.index)})`,
-      },
-      control.sessionId
-    )
-  );
-  const objectId = evaluated.result.objectId;
-  if (!objectId) return false;
-
-  try {
-    const response = evaluatedBooleanSchema.parse(
-      await connection.send(
-        "Runtime.callFunctionOn",
-        {
-          arguments: [{ value }, { value: expectedOrigin }],
-          awaitPromise: false,
-          functionDeclaration: nativeLoginFillFunctionDeclaration,
-          objectId,
-          returnByValue: true,
-        },
-        control.sessionId
-      )
-    );
-    return response.result.value;
-  } finally {
-    await connection
-      .send("Runtime.releaseObject", { objectId }, control.sessionId)
-      .catch(() => undefined);
-  }
-}
-
 export function buildNativeAutofillPayload(
-  kind: "address" | "contact" | "payment",
+  kind: FormKind,
   claims: readonly Pick<AutofillClaim, "token" | "value">[]
 ) {
   const values = new Map(claims.map(({ token, value }) => [token, value]));
 
   if (kind === "payment") {
+    const required = (token: string) => {
+      const value = values.get(token);
+      if (!value)
+        throw new Error("The saved payment card is incomplete or invalid.");
+      return value;
+    };
     return {
       card: {
-        cvc: requiredClaim(values, "cc-csc"),
-        expiryMonth: requiredClaim(values, "cc-exp-month"),
-        expiryYear: requiredClaim(values, "cc-exp-year"),
-        name: requiredClaim(values, "cc-name"),
-        number: requiredClaim(values, "cc-number"),
+        cvc: required("cc-csc"),
+        expiryMonth: required("cc-exp-month"),
+        expiryYear: required("cc-exp-year"),
+        name: required("cc-name"),
+        number: required("cc-number"),
       },
     };
   }
@@ -1049,38 +719,48 @@ export function buildNativeAutofillPayload(
 }
 
 async function inspectControls(
-  connection: CdpConnection,
-  sessionIds: readonly string[],
-  kind: "address" | "contact" | "payment",
+  sessions: readonly CdpSession[],
+  kind: FormKind,
   expectedOrigin: string
 ) {
-  const controls = (
-    await Promise.all(
-      sessionIds.map(async (sessionId) => {
-        try {
-          await connection.send("Page.enable", undefined, sessionId);
-          const { frameTree } = frameTreeSchema.parse(
-            await connection.send("Page.getFrameTree", undefined, sessionId)
+  const controls = await inspectFrames(
+    sessions,
+    expectedOrigin,
+    "open-instinct-autofill",
+    async (world) => {
+      const descriptors = await world.evaluate(
+        controlInspectionExpression,
+        z.array(controlDescriptorSchema)
+      );
+      const described = await Promise.all(
+        descriptors.map(async (descriptor, order) => {
+          const objectId = await world.findElement(
+            "input, select, textarea",
+            descriptor.index
           );
-          return (
-            await Promise.all(
-              flattenFrames(frameTree).map(({ id: frameId }) =>
-                inspectFrameControls(
-                  connection,
-                  sessionId,
-                  frameId,
-                  kind,
-                  expectedOrigin
-                ).catch(() => [])
-              )
-            )
-          ).flat();
-        } catch {
-          return [];
-        }
-      })
-    )
-  ).flat();
+          if (!objectId) return null;
+          return world.session.withObject(objectId, async () => {
+            const { node } = await world.session.request(
+              z.object({
+                node: z.object({ backendNodeId: z.number().int().positive() }),
+              }),
+              "DOM.describeNode",
+              { objectId }
+            );
+            return {
+              world,
+              backendNodeId: node.backendNodeId,
+              focused: descriptor.focused,
+              index: descriptor.index,
+              order,
+              standard: standardAutocomplete(kind, descriptor.autocomplete),
+            };
+          });
+        })
+      );
+      return described.filter((control) => control !== null);
+    }
+  );
 
   return controls.toSorted((left, right) => {
     if (left.focused !== right.focused) return left.focused ? -1 : 1;
@@ -1089,103 +769,44 @@ async function inspectControls(
   });
 }
 
-async function inspectFrameControls(
-  connection: CdpConnection,
-  sessionId: string,
-  frameId: string,
-  kind: "address" | "contact" | "payment",
-  expectedOrigin: string
+async function inspectFrames<T>(
+  sessions: readonly CdpSession[],
+  expectedOrigin: string,
+  worldName: string,
+  inspect: (world: FrameWorld) => Promise<T[]>
 ) {
-  const { executionContextId } = isolatedWorldSchema.parse(
-    await connection.send(
-      "Page.createIsolatedWorld",
-      { frameId, worldName: "open-instinct-autofill" },
-      sessionId
-    )
-  );
-  // Chromium's Autofill.trigger writes into whichever frame owns the control,
-  // so only controls in documents served from the saved origin are eligible.
-  if (
-    !(await isFrameAtOrigin(
-      connection,
-      sessionId,
-      executionContextId,
-      expectedOrigin
-    ))
-  ) {
-    return [];
-  }
-  const response = evaluatedValueSchema.parse(
-    await connection.send(
-      "Runtime.evaluate",
-      {
-        contextId: executionContextId,
-        expression: controlInspectionExpression,
-        returnByValue: true,
-      },
-      sessionId
-    )
-  );
-  const descriptors = controlDescriptorsSchema.parse(response.result.value);
-
-  return (
-    await Promise.all(
-      descriptors.map(async (descriptor, order) => {
-        const evaluated = evaluatedObjectSchema.parse(
-          await connection.send(
-            "Runtime.evaluate",
-            {
-              contextId: executionContextId,
-              expression: `document.querySelectorAll("input, select, textarea").item(${String(descriptor.index)})`,
-            },
-            sessionId
+  const inspected = await Promise.all(
+    sessions.map(async (session) => {
+      try {
+        await session.send("Page.enable");
+        const frames = flattenFrames(await session.frameTree());
+        return (
+          await Promise.all(
+            frames.map(async ({ id }) => {
+              try {
+                const world = await session.createWorld(id, worldName);
+                // Chromium's Autofill.trigger writes into whichever frame owns
+                // the control, so only controls in documents served from the
+                // saved origin are eligible.
+                const frameOrigin = await world.evaluate(
+                  frameOriginExpression,
+                  z.string()
+                );
+                return frameOrigin === expectedOrigin
+                  ? await inspect(world)
+                  : [];
+              } catch {
+                return [];
+              }
+            })
           )
-        );
-        const objectId = evaluated.result.objectId;
-        if (!objectId) return null;
-
-        try {
-          const described = describedNodeSchema.parse(
-            await connection.send("DOM.describeNode", { objectId }, sessionId)
-          );
-          return {
-            backendNodeId: described.node.backendNodeId,
-            executionContextId,
-            focused: descriptor.focused,
-            frameId,
-            index: descriptor.index,
-            order,
-            sessionId,
-            standard: standardAutocomplete(kind, descriptor.autocomplete),
-          };
-        } finally {
-          await connection
-            .send("Runtime.releaseObject", { objectId }, sessionId)
-            .catch(() => undefined);
-        }
-      })
-    )
-  ).filter((control) => control !== null);
-}
-
-async function isFrameAtOrigin(
-  connection: CdpConnection,
-  sessionId: string,
-  executionContextId: number,
-  expectedOrigin: string
-) {
-  const response = evaluatedStringSchema.parse(
-    await connection.send(
-      "Runtime.evaluate",
-      {
-        contextId: executionContextId,
-        expression: frameOriginExpression,
-        returnByValue: true,
-      },
-      sessionId
-    )
+        ).flat();
+      } catch {
+        return [];
+      }
+    })
   );
-  return response.result.value === expectedOrigin;
+  return inspected.flat();
 }
 
 const controlInspectionExpression = `(() => {
@@ -1216,26 +837,12 @@ export function nativeAutofillSecretMarkingExpression(index: number) {
   })()`;
 }
 
-async function markNativeAutofilledControls(
-  connection: CdpConnection,
-  control: {
-    readonly executionContextId: number;
-    readonly index: number;
-    readonly sessionId: string;
-  }
-) {
-  const response = evaluatedNumberSchema.parse(
-    await connection.send(
-      "Runtime.evaluate",
-      {
-        contextId: control.executionContextId,
-        expression: nativeAutofillSecretMarkingExpression(control.index),
-        returnByValue: true,
-      },
-      control.sessionId
-    )
+async function markNativeAutofilledControls({ world, index }: NativeControl) {
+  const marked = await world.evaluate(
+    nativeAutofillSecretMarkingExpression(index),
+    z.number().int().nonnegative()
   );
-  if (response.result.value === 0) {
+  if (marked === 0) {
     throw new Error(
       "Vault-filled controls could not be marked for screenshot masking."
     );
@@ -1243,17 +850,8 @@ async function markNativeAutofilledControls(
 }
 
 async function withKernelPage<T>(
-  browserSessionId: string,
-  signal: AbortSignal | undefined,
-  operation: (page: {
-    readonly connection: CdpConnection;
-    readonly origin: string;
-    readonly sessionId: readonly string[];
-    readonly frameId: string;
-    readonly frameParents: ReadonlyMap<string, string>;
-    readonly frameSessions: ReadonlyMap<string, string>;
-  }) => Promise<T>,
-  pageUrl?: string
+  { browserSessionId, signal, pageUrl }: KernelPageOptions,
+  operation: (page: KernelPage) => Promise<T>
 ) {
   const browser = await kernel.browsers.retrieve(
     browserSessionId,
@@ -1280,41 +878,26 @@ async function withKernelPage<T>(
     const target = matchingPages.at(-1);
     if (!target) throw new Error("No active browser tab was found.");
 
-    const { sessionId: pageSessionId } = attachedTargetSchema.parse(
-      await connection.send("Target.attachToTarget", {
-        flatten: true,
-        targetId: target.targetId,
-      })
-    );
-    const sessionIds = [pageSessionId];
+    const pageSession = await connection.attach(target.targetId);
+    const sessions = [pageSession];
     try {
-      await connection.send("Page.enable", undefined, pageSessionId);
-      const { frameTree } = frameTreeSchema.parse(
-        await connection.send("Page.getFrameTree", undefined, pageSessionId)
-      );
+      await pageSession.send("Page.enable");
       const attachedTargets = new Set([target.targetId]);
+      const frames: { id: string; url: string; session: CdpSession }[] = [];
       const frameParents = new Map<string, string>();
-      const frameSessions = new Map<string, string>();
+      const frameSessions = new Map<string, CdpSession>();
+      let rootFrameId = "";
       /* oxlint-disable eslint/no-await-in-loop -- Discover descendant iframe targets through each attached frame tree before operating on the page. */
-      for (let index = 0; index < sessionIds.length; index += 1) {
-        const currentSessionId = sessionIds[index];
-        if (!currentSessionId) continue;
-        const tree =
-          index === 0
-            ? frameTree
-            : frameTreeSchema.parse(
-                await connection.send(
-                  "Page.getFrameTree",
-                  undefined,
-                  currentSessionId
-                )
-              ).frameTree;
+      for (const session of sessions) {
+        const tree = await session.frameTree();
+        if (session === pageSession) rootFrameId = tree.frame.id;
         const frameEntries = flattenFrames(tree);
         const rootParent = targetInfos.find(
           ({ targetId }) => targetId === tree.frame.id
         )?.parentFrameId;
         for (const entry of frameEntries) {
-          frameSessions.set(entry.id, currentSessionId);
+          frames.push({ id: entry.id, url: entry.url, session });
+          frameSessions.set(entry.id, session);
           const parent =
             entry.parentId ??
             (entry.id === tree.frame.id ? rootParent : undefined);
@@ -1331,38 +914,28 @@ async function withKernelPage<T>(
               (parentId !== undefined && attachedTargets.has(parentId))) &&
             !attachedTargets.has(targetId)
         )) {
-          const attached = attachedTargetSchema.safeParse(
-            await connection
-              .send("Target.attachToTarget", {
-                flatten: true,
-                targetId: iframeTarget.targetId,
-              })
-              .catch(() => undefined)
-          );
-          if (attached.success) {
+          const iframeSession = await connection
+            .attach(iframeTarget.targetId)
+            .catch(() => undefined);
+          if (iframeSession) {
             attachedTargets.add(iframeTarget.targetId);
-            sessionIds.push(attached.data.sessionId);
+            sessions.push(iframeSession);
           }
         }
       }
       /* oxlint-enable eslint/no-await-in-loop */
 
       return await operation({
-        connection,
         origin: new URL(target.url).origin,
-        sessionId: sessionIds,
-        frameId: frameTree.frame.id,
+        pageSession,
+        sessions,
+        rootFrameId,
+        frames,
         frameParents,
         frameSessions,
       });
     } finally {
-      await Promise.all(
-        sessionIds.map((sessionId) =>
-          connection
-            .send("Target.detachFromTarget", { sessionId })
-            .catch(() => undefined)
-        )
-      );
+      await Promise.all(sessions.map((session) => session.detach()));
     }
   } finally {
     connection.close();
@@ -1372,12 +945,7 @@ async function withKernelPage<T>(
 class CdpConnection {
   readonly #pending = new Map<
     number,
-    {
-      readonly reject: (cause?: unknown) => void;
-      readonly resolve: (
-        value: z.infer<typeof cdpValueSchema> | undefined
-      ) => void;
-    }
+    (outcome: { error?: Error; result?: unknown }) => void
   >();
   #nextId = 1;
 
@@ -1389,7 +957,9 @@ class CdpConnection {
       this.#onMessage(event);
     });
     socket.addEventListener("close", () => {
-      this.#rejectPending(new Error("The Kernel CDP connection closed."));
+      const error = new Error("The Kernel CDP connection closed.");
+      for (const settle of this.#pending.values()) settle({ error });
+      this.#pending.clear();
     });
     signal?.addEventListener(
       "abort",
@@ -1403,60 +973,51 @@ class CdpConnection {
   static async connect(url: string, signal?: AbortSignal) {
     const socket = new WebSocket(url);
     await new Promise<void>((resolve, reject) => {
-      const cleanup = () => {
-        socket.removeEventListener("open", onOpen);
-        socket.removeEventListener("error", onError);
-        signal?.removeEventListener("abort", onAbort);
-      };
-      const onOpen = () => {
-        cleanup();
+      socket.addEventListener("open", () => {
         resolve();
-      };
-      const onError = () => {
-        cleanup();
+      });
+      socket.addEventListener("error", () => {
         reject(new Error("Could not connect to the Kernel browser over CDP."));
-      };
-      const onAbort = () => {
-        cleanup();
-        socket.close();
-        reject(
-          signal?.reason instanceof Error
-            ? signal.reason
-            : new Error("The CDP connection was aborted.")
-        );
-      };
-      socket.addEventListener("open", onOpen, { once: true });
-      socket.addEventListener("error", onError, { once: true });
-      signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      signal?.addEventListener(
+        "abort",
+        () => {
+          socket.close();
+          reject(
+            signal.reason instanceof Error
+              ? signal.reason
+              : new Error("The CDP connection was aborted.")
+          );
+        },
+        { once: true }
+      );
     });
     return new CdpConnection(socket, signal);
   }
 
-  send(method: string, params?: CdpCommandValue, sessionId?: string) {
+  send(method: string, params?: Record<string, unknown>, sessionId?: string) {
     const id = this.#nextId++;
-    return new Promise<z.infer<typeof cdpValueSchema> | undefined>(
-      (resolve, reject) => {
-        const timeout = setTimeout(() => {
-          this.#pending.delete(id);
-          reject(new Error(`Chromium did not respond to ${method}.`));
-        }, 15_000);
-        this.#pending.set(id, {
-          reject(cause) {
-            clearTimeout(timeout);
-            reject(
-              cause instanceof Error
-                ? cause
-                : new Error("The Chromium command failed.")
-            );
-          },
-          resolve(value) {
-            clearTimeout(timeout);
-            resolve(value);
-          },
-        });
-        this.socket.send(JSON.stringify({ id, method, params, sessionId }));
-      }
-    );
+    return new Promise<unknown>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.#pending.delete(id);
+        reject(new Error(`Chromium did not respond to ${method}.`));
+      }, 15_000);
+      this.#pending.set(id, ({ error, result }) => {
+        clearTimeout(timeout);
+        if (error) reject(error);
+        else resolve(result);
+      });
+      this.socket.send(JSON.stringify({ id, method, params, sessionId }));
+    });
+  }
+
+  async attach(targetId: string) {
+    const { sessionId } = z
+      .object({ sessionId: z.string() })
+      .parse(
+        await this.send("Target.attachToTarget", { flatten: true, targetId })
+      );
+    return new CdpSession(this, sessionId);
   }
 
   close() {
@@ -1464,39 +1025,131 @@ class CdpConnection {
   }
 
   #onMessage(event: MessageEvent) {
-    const eventData = z.string().safeParse(event.data);
-    if (!eventData.success) return;
-    let rawMessage: z.infer<typeof cdpValueSchema>;
+    let message;
     try {
-      const parsed = cdpValueSchema.safeParse(JSON.parse(eventData.data));
-      if (!parsed.success) return;
-      rawMessage = parsed.data;
+      message = cdpResponseSchema.safeParse(
+        JSON.parse(z.string().parse(event.data))
+      );
     } catch {
       return;
     }
-    const message = cdpResponseSchema.safeParse(rawMessage);
     if (!message.success || message.data.id === undefined) return;
-    const pending = this.#pending.get(message.data.id);
-    if (!pending) return;
+    const settle = this.#pending.get(message.data.id);
+    if (!settle) return;
     this.#pending.delete(message.data.id);
-    if (message.data.error) {
-      pending.reject(new Error(message.data.error.message));
-    } else {
-      pending.resolve(message.data.result);
-    }
-  }
-
-  #rejectPending(error: Error) {
-    for (const { reject } of this.#pending.values()) reject(error);
-    this.#pending.clear();
+    settle(
+      message.data.error
+        ? { error: new Error(message.data.error.message) }
+        : { result: message.data.result }
+    );
   }
 }
 
-const cdpResponseSchema = z.object({
-  error: z.object({ message: z.string() }).optional(),
-  id: z.number().int().optional(),
-  result: cdpValueSchema.optional(),
-});
+class CdpSession {
+  constructor(
+    private readonly connection: CdpConnection,
+    private readonly id: string
+  ) {}
+
+  send(method: string, params?: Record<string, unknown>) {
+    return this.connection.send(method, params, this.id);
+  }
+
+  async request<T extends z.ZodType>(
+    schema: T,
+    method: string,
+    params?: Record<string, unknown>
+  ) {
+    return schema.parse(await this.send(method, params));
+  }
+
+  frameTree() {
+    return this.request(
+      z.object({ frameTree: frameTreeNodeSchema }),
+      "Page.getFrameTree"
+    ).then(({ frameTree }) => frameTree);
+  }
+
+  async createWorld(frameId: string, worldName: string) {
+    const { executionContextId } = await this.request(
+      z.object({ executionContextId: z.number() }),
+      "Page.createIsolatedWorld",
+      { frameId, worldName }
+    );
+    return new FrameWorld(this, frameId, executionContextId);
+  }
+
+  async callOn<T extends z.ZodType>(
+    objectId: string,
+    functionDeclaration: string,
+    schema: T,
+    args?: readonly unknown[]
+  ) {
+    return this.value(schema, "Runtime.callFunctionOn", {
+      objectId,
+      arguments: args?.map((value) => ({ value })),
+      functionDeclaration,
+      returnByValue: true,
+    });
+  }
+
+  async value<T extends z.ZodType>(
+    schema: T,
+    method: string,
+    params: Record<string, unknown>
+  ) {
+    const { result } = await this.request(evaluatedValueSchema, method, params);
+    return schema.parse(result.value);
+  }
+
+  async withObject<T>(objectId: string, operation: () => Promise<T>) {
+    try {
+      return await operation();
+    } finally {
+      await this.release(objectId);
+    }
+  }
+
+  release(objectId: string) {
+    return this.send("Runtime.releaseObject", { objectId }).catch(
+      () => undefined
+    );
+  }
+
+  detach() {
+    return this.connection
+      .send("Target.detachFromTarget", { sessionId: this.id })
+      .catch(() => undefined);
+  }
+}
+
+class FrameWorld {
+  constructor(
+    readonly session: CdpSession,
+    readonly frameId: string,
+    readonly executionContextId: number
+  ) {}
+
+  async evaluate<T extends z.ZodType>(expression: string, schema: T) {
+    return this.session.value(schema, "Runtime.evaluate", {
+      contextId: this.executionContextId,
+      expression,
+      returnByValue: true,
+    });
+  }
+
+  async findElement(selector: string, index: number) {
+    const { result } = await this.session.request(
+      z.object({ result: z.object({ objectId: z.string().optional() }) }),
+      "Runtime.evaluate",
+      {
+        contextId: this.executionContextId,
+        expression: `document.querySelectorAll("${selector}").item(${String(index)})`,
+      }
+    );
+    return result.objectId;
+  }
+}
 
 function flattenFrames(
   node: z.infer<typeof frameTreeNodeSchema>,
@@ -1514,10 +1167,7 @@ function flattenFrames(
   ];
 }
 
-function standardAutocomplete(
-  kind: "address" | "contact" | "payment",
-  autocomplete: string
-) {
+function standardAutocomplete(kind: FormKind, autocomplete: string) {
   const token = autocomplete
     .toLowerCase()
     .split(/\s+/u)
@@ -1528,24 +1178,10 @@ function standardAutocomplete(
     return Object.keys(contactTokenToChromiumField).includes(token);
   }
   return [
-    "name",
-    "street-address",
-    "address-line1",
-    "address-line2",
+    ...Object.keys(addressTokenToChromiumField),
     "address-line3",
-    "address-level1",
-    "address-level2",
-    "postal-code",
-    "country",
     "country-name",
   ].includes(token);
-}
-
-function requiredClaim(values: ReadonlyMap<string, string>, token: string) {
-  const value = values.get(token);
-  if (!value)
-    throw new Error("The saved payment card is incomplete or invalid.");
-  return value;
 }
 
 function isWebUrl(value: string) {

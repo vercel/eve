@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
 import { ConflictError, NotFoundError } from "@onkernel/sdk";
-import type {
-  BrowserCreateResponse,
-  BrowserRetrieveResponse,
-  BrowserUpdateResponse,
-} from "@onkernel/sdk/resources/browsers";
+import type { BrowserRetrieveResponse } from "@onkernel/sdk/resources/browsers";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import {
@@ -125,13 +121,11 @@ const manageBrowsers = defineTool({
                 { signal }
               );
               const value = browserDescriptor(browser);
-              if (input.status === "deleted" && value.status !== "deleted") {
-                return null;
-              }
-              if (input.status === "active" && value.status !== "active") {
-                return null;
-              }
-              return value;
+              const filtered =
+                input.status &&
+                input.status !== "all" &&
+                value.status !== input.status;
+              return filtered ? null : value;
             } catch (error) {
               if (isNotFoundError(error)) {
                 await deleteBrowserSession(scope, sessionId);
@@ -151,15 +145,19 @@ const manageBrowsers = defineTool({
         };
       }
       case "get": {
-        const sessionId = requireSessionId(input.session_id);
-        await requireOwnedBrowserSession(scope, sessionId);
+        const { sessionId } = await requireOwnedSession(
+          scope,
+          input.session_id
+        );
         return browserDescriptor(
           await retrieveBrowser(scope, sessionId, signal)
         );
       }
       case "update": {
-        const sessionId = requireSessionId(input.session_id);
-        await requireOwnedBrowserSession(scope, sessionId);
+        const { sessionId } = await requireOwnedSession(
+          scope,
+          input.session_id
+        );
         const viewport = browserViewport(input);
         const browser = viewport
           ? await kernel.browsers.update(sessionId, { viewport }, { signal })
@@ -167,8 +165,10 @@ const manageBrowsers = defineTool({
         return lifecycleResult(browser);
       }
       case "delete": {
-        const sessionId = requireSessionId(input.session_id);
-        const record = await requireOwnedBrowserSession(scope, sessionId);
+        const { record, sessionId } = await requireOwnedSession(
+          scope,
+          input.session_id
+        );
         await harvestBrowserTraceDomains(
           scope,
           record.workerSessionId ?? context.session.id,
@@ -191,9 +191,15 @@ const manageBrowsers = defineTool({
 
 export default manageBrowsers;
 
-function requireSessionId(sessionId: string | undefined) {
+async function requireOwnedSession(
+  scope: Awaited<ReturnType<typeof requireWorkerScope>>,
+  sessionId: string | undefined
+) {
   if (!sessionId) throw new Error("A browser session ID is required.");
-  return sessionId;
+  return {
+    record: await requireOwnedBrowserSession(scope, sessionId),
+    sessionId,
+  };
 }
 
 async function retrieveBrowser(
@@ -228,12 +234,7 @@ function browserViewport(input: z.infer<typeof inputSchema>) {
   return { height, width };
 }
 
-type KernelBrowser =
-  | BrowserCreateResponse
-  | BrowserRetrieveResponse
-  | BrowserUpdateResponse;
-
-function browserDescriptor(browser: KernelBrowser) {
+function browserDescriptor(browser: BrowserRetrieveResponse) {
   return {
     browser_live_view_url: browser.browser_live_view_url,
     session_id: browser.session_id,
@@ -242,7 +243,7 @@ function browserDescriptor(browser: KernelBrowser) {
   };
 }
 
-function lifecycleResult(browser: KernelBrowser) {
+function lifecycleResult(browser: BrowserRetrieveResponse) {
   const value = browserDescriptor(browser);
   return {
     browser: value,

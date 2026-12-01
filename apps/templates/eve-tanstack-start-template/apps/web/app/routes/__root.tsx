@@ -8,7 +8,6 @@ import {
 import type { ReactNode } from "react";
 
 import { getAccessStatus } from "@/app/access";
-import { TooltipProvider } from "@/components/ui/tooltip";
 
 import fontsCss from "../fonts.css?url";
 import globalsCss from "../globals.css?url";
@@ -51,9 +50,7 @@ export const Route = createRootRoute({
 function RootComponent() {
   return (
     <RootDocument>
-      <TooltipProvider>
-        <Outlet />
-      </TooltipProvider>
+      <Outlet />
     </RootDocument>
   );
 }

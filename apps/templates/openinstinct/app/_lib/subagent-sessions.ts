@@ -82,17 +82,6 @@ export function collectSubagentSessions(
     );
 }
 
-export function getSubagentSubscriptionKey(
-  sessions: readonly SubagentSession[]
-) {
-  return sessions
-    .map(
-      (session) =>
-        `${encodeURIComponent(session.childSessionId)}:${encodeURIComponent(session.callId ?? "")}`
-    )
-    .join("\n");
-}
-
 export function getSubagentStatus(
   events: readonly SessionStreamEvent[],
   session: SubagentSession
@@ -117,16 +106,6 @@ export function getSubagentStatus(
     }
   }
   return session.parentStatus ?? "starting";
-}
-
-export function getSubagentTask(events: readonly SessionStreamEvent[]) {
-  const consumed = events.find((event) => event.type === "delivery.consumed");
-  if (consumed?.type !== "delivery.consumed") return undefined;
-  return conciseTask(
-    consumed.data.parts
-      .flatMap((part) => (part.kind === "text" ? [part.text] : []))
-      .join("\n")
-  );
 }
 
 /** The task a child serves: its owner, or the task behind the call that opened it. */

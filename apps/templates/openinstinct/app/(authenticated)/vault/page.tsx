@@ -1,7 +1,9 @@
-import { VaultAddresses } from "./_components/addresses";
-import { VaultCards } from "./_components/cards";
-import { VaultContacts } from "./_components/contacts";
-import { VaultLogins } from "./_components/logins";
+import {
+  VaultAddresses,
+  VaultCards,
+  VaultContacts,
+  VaultLogins,
+} from "./_components/categories";
 import { VaultOtherItems } from "./_components/other";
 import { readVaultItems } from "@db/services/vault";
 import { requireRequestScope } from "@web/auth/request-scope";

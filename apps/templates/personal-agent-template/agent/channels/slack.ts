@@ -6,6 +6,7 @@ import {
   type SlackContext,
   type SlackMessage,
 } from "eve/channels/slack";
+import { appSettingsUrl } from "../lib/internal-api.js";
 import { buildAppSessionAuth } from "../../lib/slack-auth";
 import {
   consumeSlackLinkCodeRemote,
@@ -35,6 +36,18 @@ async function slackUserProfile(ctx: SlackContext, userId: string) {
     displayName,
     email: user.profile?.email,
   };
+}
+
+function profileContext(profile: NonNullable<Awaited<ReturnType<typeof slackUserProfile>>>) {
+  return [
+    "Slack user speaking in this thread:",
+    `- Display name: ${profile.displayName}`,
+    profile.userName ? `- Username: @${profile.userName}` : null,
+    `- User ID: ${profile.userId}`,
+    profile.email ? `- Email: ${profile.email}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 async function tryHandleSlackLinkCommand(ctx: SlackContext, message: SlackMessage) {
@@ -68,12 +81,11 @@ async function tryHandleSlackLinkCommand(ctx: SlackContext, message: SlackMessag
     return true;
   }
 
-  const reason =
+  await ctx.thread.post(
     result.reason === "expired"
       ? "That link code has expired. Generate a new one in V → Integrations."
-      : "That link code is invalid. Generate a fresh code in V → Integrations.";
-
-  await ctx.thread.post(reason);
+      : "That link code is invalid. Generate a fresh code in V → Integrations.",
+  );
   return true;
 }
 
@@ -120,17 +132,7 @@ async function buildSlackTurn(ctx: SlackContext, message: SlackMessage) {
   if (userId) {
     profile = await slackUserProfile(ctx, userId);
     if (profile?.displayName) {
-      context.push(
-        [
-          "Slack user speaking in this thread:",
-          `- Display name: ${profile.displayName}`,
-          profile.userName ? `- Username: @${profile.userName}` : null,
-          `- User ID: ${profile.userId}`,
-          profile.email ? `- Email: ${profile.email}` : null,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      );
+      context.push(profileContext(profile));
     }
   }
 
@@ -157,11 +159,8 @@ async function buildSlackTurn(ctx: SlackContext, message: SlackMessage) {
     email: profile?.email,
   });
 
-  const linked = auth.principalId !== slackAuth.principalId;
-  if (!linked) {
-    const linkUrl = process.env.BETTER_AUTH_URL
-      ? `${process.env.BETTER_AUTH_URL.replace(/\/$/, "")}/settings/integrations`
-      : "V → Integrations";
+  if (auth.principalId === slackAuth.principalId) {
+    const linkUrl = appSettingsUrl("/settings/integrations", "V → Integrations");
     context.push(
       `This Slack account is not linked to a V profile yet. Open ${linkUrl}, generate a link code, then message \`link <code>\` here.`,
     );

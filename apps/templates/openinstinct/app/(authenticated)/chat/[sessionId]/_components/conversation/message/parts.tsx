@@ -1,3 +1,4 @@
+import type { Interaction } from "eve/events";
 import type { EveMessagePart, EveToolPart } from "eve/react";
 import type { ComponentProps } from "react";
 import { MessageResponse } from "@web/components/ai-elements/message";
@@ -31,6 +32,21 @@ export function AgentMessagePart({
   readonly showCaret: boolean;
   readonly userVisibleOnly: boolean;
 }) {
+  const renderInteraction = (interaction: Interaction) =>
+    interaction.request.kind === "question" ? (
+      <QuestionRequest
+        canRespond={canRespond}
+        interaction={interaction}
+        onAnswers={onAnswers}
+      />
+    ) : (
+      <InteractionActions
+        canRespond={canRespond}
+        interaction={interaction}
+        onAnswers={onAnswers}
+      />
+    );
+
   switch (part.type) {
     case "text":
       return (
@@ -51,42 +67,14 @@ export function AgentMessagePart({
       if (part.request.kind === "sign-in") {
         return <SignInPrompt interaction={part} />;
       }
-      if (part.request.kind === "question") {
-        return (
-          <QuestionRequest
-            canRespond={canRespond}
-            interaction={part}
-            onAnswers={onAnswers}
-          />
-        );
-      }
-      return (
-        <InteractionActions
-          canRespond={canRespond}
-          interaction={part}
-          onAnswers={onAnswers}
-        />
-      );
+      return renderInteraction(part);
     case "tool": {
       const { interaction } = part;
-      if (interaction?.request.kind === "question") {
-        return (
-          <QuestionRequest
-            canRespond={canRespond}
-            interaction={interaction}
-            onAnswers={onAnswers}
-          />
-        );
-      }
-
-      if (userVisibleOnly && interaction) {
-        return (
-          <InteractionActions
-            canRespond={canRespond}
-            interaction={interaction}
-            onAnswers={onAnswers}
-          />
-        );
+      if (
+        interaction &&
+        (userVisibleOnly || interaction.request.kind === "question")
+      ) {
+        return renderInteraction(interaction);
       }
 
       const status = toolStatus(part);
@@ -106,13 +94,7 @@ export function AgentMessagePart({
           />
           <ToolContent>
             <ToolInput input={part.input} />
-            {interaction ? (
-              <InteractionActions
-                canRespond={canRespond}
-                interaction={interaction}
-                onAnswers={onAnswers}
-              />
-            ) : null}
+            {interaction ? renderInteraction(interaction) : null}
             {part.state === "cancelled" ? (
               <output className="type-supporting-body text-muted-foreground">
                 Cancelled before completion.
@@ -165,7 +147,6 @@ function toolStatus(part: EveToolPart): ToolStatus {
     case "completed":
       return "output-available";
     case "rejected":
-      return "output-denied";
     case "cancelled":
       return "output-denied";
     case "failed":

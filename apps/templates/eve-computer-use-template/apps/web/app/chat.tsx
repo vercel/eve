@@ -5,7 +5,13 @@ import type { EveMessage, EveToolPart } from "eve/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { DEVICES, type DeviceChoice, type DeviceName } from "../../../agent/lib/devices";
-import { explainError, formatDuration, toActivity, type ToolActivity } from "./activity";
+import {
+  displayUrl,
+  explainError,
+  formatDuration,
+  toActivity,
+  type ToolActivity,
+} from "./activity";
 import { ArrowUp, ChevronRight, Monitor } from "./icons";
 import { Markdown } from "./markdown";
 import { activityStatus, Code, Row, TimelineBar } from "./run-ui";
@@ -538,8 +544,4 @@ function Step({
       ) : undefined}
     </Row>
   );
-}
-
-function displayUrl(url: string): string {
-  return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 }

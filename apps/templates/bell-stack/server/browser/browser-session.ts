@@ -11,19 +11,21 @@ import {
 } from "@browserbasehq/stagehand";
 
 import {
+  captchaTimeoutMs,
   parseBrowserbaseCaptchaEvent,
   safeCaptchaPage,
   type CaptchaSignal,
 } from "../../lib/browser/captcha";
 import { addTrace } from "./trace.js";
-import type { BrowserProxyLocation, BrowserState, ConversationState, RunAction } from "./types.js";
+import type {
+  BrowserProxyLocation,
+  BrowserState,
+  CaptchaStatus,
+  CaptchaTransition,
+  ConversationState,
+  RunAction,
+} from "./types.js";
 
-export interface BrowserCaptchaTransition {
-  id: string;
-  type: "started" | "finished" | "errored" | "timed_out";
-  at: string;
-  page?: { origin: string; path: string };
-}
 export class CaptchaHandoffError extends Error {
   readonly code = "captcha_handoff";
   constructor(readonly reason: "errored" | "timed_out") {
@@ -56,8 +58,8 @@ export class BrowserSession {
   private readonly blockedOrigins = new Set<string>();
   private readonly liveSourceOrigins = new Set<string>();
   private readonly captchaSubscriptions = new Map<string, CDPSubscription>();
-  private readonly captchaTransitions: BrowserCaptchaTransition[] = [];
-  private captchaStatus: "idle" | "solving" | "solved" | "errored" | "timed_out" = "idle";
+  private readonly captchaTransitions: CaptchaTransition[] = [];
+  private captchaStatus: CaptchaStatus = "idle";
   private captchaStartedAt?: string;
   private captchaNeedsObservation = false;
 
@@ -70,7 +72,7 @@ export class BrowserSession {
         currentContextId?: string,
       ) => Promise<{ id: string; status: "draft" | "saved" }>;
       captcha?: {
-        status: "idle" | "solving" | "solved" | "errored" | "timed_out";
+        status: CaptchaStatus;
         startedAt?: string;
       };
     } = {},
@@ -180,6 +182,20 @@ export class BrowserSession {
     }
   }
 
+  /** Hold the operation lock with the browser started and any CAPTCHA settled. */
+  private async withReady<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
+    const release = await this.acquireOperation();
+    try {
+      signal?.throwIfAborted();
+      await this.start();
+      await this.gateCaptcha();
+      return await operation();
+    } finally {
+      release();
+    }
+  }
+
   /** Run a server-owned integration in the existing hosted browser under its operation lock.
    * Never return the connection URL or private request headers from the callback.
    */
@@ -188,12 +204,7 @@ export class BrowserSession {
     operation: (page: Page, connectUrl: string, sessionId: string) => Promise<T>,
     privateResult = false,
   ): Promise<T> {
-    signal.throwIfAborted();
-    const release = await this.acquireOperation();
-    try {
-      signal.throwIfAborted();
-      await this.start();
-      await this.gateCaptcha();
+    return this.withReady(async () => {
       if (!this.browserbase || !this.remoteSessionId || !this.browser)
         throw new Error("This integration requires a hosted Browserbase session.");
       const page =
@@ -207,9 +218,7 @@ export class BrowserSession {
         await this.gateCaptcha();
       }
       return result;
-    } finally {
-      release();
-    }
+    }, signal);
   }
 
   async snapshot(): Promise<{
@@ -219,10 +228,7 @@ export class BrowserSession {
     pageStatus: "live" | "blocked";
     recovery: BrowserRecoveryReport;
   }> {
-    const release = await this.acquireOperation();
-    try {
-      await this.start();
-      await this.gateCaptcha();
+    return this.withReady(async () => {
       const started = performance.now();
       const result = await this.requireStagehand().experimentalBatch(async ({ page }) => {
         const snapshot = await page.snapshot({ includeIframes: true });
@@ -274,9 +280,7 @@ export class BrowserSession {
         pageStatus: assessment.blocked ? "blocked" : "live",
         recovery: this.recoveryReport(),
       };
-    } finally {
-      release();
-    }
+    });
   }
 
   async run(actions: RunAction[]): Promise<{ completed: number; url: string }> {
@@ -290,10 +294,7 @@ export class BrowserSession {
       )
         throw new Error("Browser navigation requires an HTTP(S) URL without embedded credentials.");
     }
-    const release = await this.acquireOperation();
-    try {
-      await this.start();
-      await this.gateCaptcha();
+    return this.withReady(async () => {
       const started = performance.now();
       const resolvedActions = actions.map((item) =>
         "target" in item && item.target
@@ -351,9 +352,7 @@ export class BrowserSession {
         formatRunCode(resolvedActions),
       );
       return { completed: actions.length, url };
-    } finally {
-      release();
-    }
+    });
   }
 
   async secureLogin(input: {
@@ -480,10 +479,7 @@ export class BrowserSession {
     data: string;
     url: string;
   }> {
-    const release = await this.acquireOperation();
-    try {
-      await this.start();
-      await this.gateCaptcha();
+    return this.withReady(async () => {
       const started = performance.now();
       const result = await this.requireStagehand().experimentalBatch(async ({ page }) => ({
         data: await page.screenshot({ type: "png" }),
@@ -504,9 +500,7 @@ export class BrowserSession {
         Math.round(performance.now() - started),
       );
       return { mediaType: "image/png", data: buffer.toString("base64"), url };
-    } finally {
-      release();
-    }
+    });
   }
 
   async close(): Promise<void> {
@@ -602,7 +596,7 @@ export class BrowserSession {
 
   private async startBrowserbase(apiKey: string): Promise<void> {
     this.browserbase = new Browserbase({ apiKey });
-    const persistedSessionId = this.loadPersistedSessionId();
+    const persistedSessionId = this.state.browser.sessionId;
 
     if (persistedSessionId) {
       for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -667,7 +661,7 @@ export class BrowserSession {
         if (!launched.sessionId)
           throw new Error("Stagehand did not return a Browserbase session ID.");
         this.remoteSessionId = launched.sessionId;
-        this.persistSessionId(launched.sessionId);
+        this.state.browser.sessionId = launched.sessionId;
         return;
       } catch (error) {
         lastError = error;
@@ -711,7 +705,7 @@ export class BrowserSession {
     }
   }
 
-  drainCaptchaTransitions(): BrowserCaptchaTransition[] {
+  drainCaptchaTransitions(): CaptchaTransition[] {
     const page = safeCaptchaPage(this.state.browser.url);
     return this.captchaTransitions
       .splice(0)
@@ -737,31 +731,16 @@ export class BrowserSession {
       if (this.captchaStatus === "solving") return;
       this.captchaStatus = "solving";
       this.captchaStartedAt = at;
-      this.captchaTransitions.push({
-        id: crypto.randomUUID(),
-        type: "started",
-        at,
-        page,
-      });
+      this.recordTransition("started", at, page);
       addTrace(this.state, "browser", "captcha.started", "Browserbase is solving a CAPTCHA.", page);
     } else if (signal === "finished" && this.captchaStatus === "solving") {
       this.captchaStatus = "solved";
       this.captchaNeedsObservation = true;
-      this.captchaTransitions.push({
-        id: crypto.randomUUID(),
-        type: "finished",
-        at,
-        page,
-      });
+      this.recordTransition("finished", at, page);
       addTrace(this.state, "browser", "captcha.finished", "Browserbase solved the CAPTCHA.", page);
     } else if (signal === "errored" && this.captchaStatus === "solving") {
       this.captchaStatus = "errored";
-      this.captchaTransitions.push({
-        id: crypto.randomUUID(),
-        type: "errored",
-        at,
-        page,
-      });
+      this.recordTransition("errored", at, page);
       addTrace(
         this.state,
         "error",
@@ -772,25 +751,25 @@ export class BrowserSession {
     }
   }
 
+  private recordTransition(
+    type: CaptchaTransition["type"],
+    at: string,
+    page: CaptchaTransition["page"],
+  ): void {
+    this.captchaTransitions.push({ id: crypto.randomUUID(), type, at, page });
+  }
+
   private async gateCaptcha(): Promise<void> {
     await this.ensureCaptchaSubscriptions();
     if (this.captchaStatus === "solving") {
       const started = Date.parse(this.captchaStartedAt ?? new Date().toISOString());
-      while (
-        this.captchaStatus === "solving" &&
-        Date.now() - started < configuredCaptchaTimeoutMs()
-      )
+      while (this.captchaStatus === "solving" && Date.now() - started < captchaTimeoutMs())
         await new Promise((resolve) => setTimeout(resolve, 25));
       if (this.captchaStatus === "solving") {
         const at = new Date().toISOString();
         this.captchaStatus = "timed_out";
         const page = safeCaptchaPage(this.state.browser.url);
-        this.captchaTransitions.push({
-          id: crypto.randomUUID(),
-          type: "timed_out",
-          at,
-          page,
-        });
+        this.recordTransition("timed_out", at, page);
         addTrace(
           this.state,
           "error",
@@ -833,7 +812,7 @@ export class BrowserSession {
   }
 
   private async releaseRemoteSession(): Promise<void> {
-    const sessionId = this.remoteSessionId ?? this.loadPersistedSessionId();
+    const sessionId = this.remoteSessionId ?? this.state.browser.sessionId;
     if (!sessionId) return;
     this.browserbase ??= new Browserbase({ apiKey: process.env.BROWSERBASE_API_KEY });
     try {
@@ -845,18 +824,6 @@ export class BrowserSession {
         throw new Error("The hosted browser could not be released. Retry cleanup.");
     }
     this.remoteSessionId = undefined;
-    this.clearPersistedSessionId();
-  }
-
-  private loadPersistedSessionId(): string | undefined {
-    return this.state.browser.sessionId;
-  }
-
-  private persistSessionId(sessionId: string): void {
-    this.state.browser.sessionId = sessionId;
-  }
-
-  private clearPersistedSessionId(): void {
     delete this.state.browser.sessionId;
   }
 
@@ -910,11 +877,6 @@ function safeActivityUrl(value: string): string {
   } catch {
     return value;
   }
-}
-
-function configuredCaptchaTimeoutMs(): number {
-  const value = Number(process.env.BELL_CAPTCHA_TIMEOUT_MS ?? 30_000);
-  return Number.isFinite(value) && value > 0 ? value : 30_000;
 }
 
 function errorMessage(error: unknown): string {

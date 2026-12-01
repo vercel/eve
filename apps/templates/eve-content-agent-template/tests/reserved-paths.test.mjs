@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isReservedPath, isReservedUrl } from "../agent/lib/reserved-paths.ts";
+import { isReservedPath, isReservedUrl } from "../agent/lib/blob.ts";
 
 const host = "https://assets.private.blob.vercel-storage.com/";
 

@@ -1,18 +1,12 @@
 import type { SlackLinkRecord } from "../../lib/types/slack-link.js";
-import { appOrigin, internalHeaders } from "./internal-api.js";
+import { appOrigin, internalGet, internalHeaders } from "./internal-api.js";
 
 export async function fetchSlackLinkForMember(teamId: string, userId: string) {
-  const response = await fetch(
-    `${appOrigin()}/api/internal/slack/link/member?teamId=${encodeURIComponent(teamId)}&userId=${encodeURIComponent(userId)}`,
-    { headers: internalHeaders() },
+  const body = await internalGet<{ link: SlackLinkRecord | null }>(
+    `/api/internal/slack/link/member?teamId=${encodeURIComponent(teamId)}&userId=${encodeURIComponent(userId)}`,
   );
 
-  if (!response.ok) {
-    return undefined;
-  }
-
-  const body = (await response.json()) as { link: SlackLinkRecord | null };
-  return body.link ?? undefined;
+  return body?.link ?? undefined;
 }
 
 export async function consumeSlackLinkCodeRemote(input: {

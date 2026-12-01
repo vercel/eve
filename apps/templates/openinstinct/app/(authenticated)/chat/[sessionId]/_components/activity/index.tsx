@@ -12,18 +12,13 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@web/components/ui/sheet";
-import {
-  collectSubagentSessions,
-  getSubagentStatus,
-} from "@app/_lib/subagent-sessions";
+import { collectSubagentSessions } from "@app/_lib/subagent-sessions";
 import type { ChatUsage } from "@shared/chat/schema";
 import { cn } from "@web/components/class-names";
 import type { TraceView } from "../../_lib/trace-view";
 import { ActivityCard } from "./card";
 import { TracePreview } from "./preview";
 import { useChatUsage } from "./use-chat-usage";
-
-const emptyEventsBySession = new Map<string, readonly SessionStreamEvent[]>();
 
 export function SubagentPanel({
   childOpenings,
@@ -96,20 +91,6 @@ export function SubagentPanel({
   const selected = sessions.find(
     (session) => session.childSessionId === selectedId
   );
-  const statuses = useMemo(
-    () =>
-      new Map(
-        sessions.map((session) => [
-          session.childSessionId,
-          getSubagentStatus([], session),
-        ])
-      ),
-    [sessions]
-  );
-  const workingCount = [...statuses.values()].filter((status) =>
-    ["starting", "working"].includes(status)
-  ).length;
-  const doneCount = sessions.length - workingCount;
   const openTask = (childSessionId: string) => {
     restoreFocusId.current = childSessionId;
     setSelectedId(childSessionId);
@@ -119,16 +100,12 @@ export function SubagentPanel({
   };
   const activity = (
     <ActivityCard
-      doneCount={doneCount}
-      eventsBySession={emptyEventsBySession}
       onSelect={openTask}
       onTraceViewChange={onTraceViewChange}
       sessions={sessions}
-      statuses={statuses}
       traceView={traceView}
       usage={usage}
       usageLabel={usageLabel}
-      workingCount={workingCount}
     />
   );
 

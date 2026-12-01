@@ -12,29 +12,20 @@ import { REVIEWER_RUBRIC } from "../subagents/reviewer/lib/rubric.generated.js";
  * Maximum draft length accepted, in characters.
  *
  * @remarks
- * Bounds the work done per call and the size of accepted input. Comfortably larger than any
- * realistic draft for the supported surfaces, and well inside the decision model's context
- * window together with the rubric.
+ * Bounds the work done per call and the size of accepted input, and keeps the draft and rubric
+ * inside the decision model's context window.
  */
 const MAX_TEXT_LENGTH = 100_000;
 
 /**
- * Lower edge of the uncertain band for a judgment probability.
+ * Edges of the uncertain band for a judgment probability.
  *
  * @remarks
- * A probability at or below this is a confident "fails the rule". Decision-model probabilities
- * are estimates, not calibrated confidence, so the band is deliberately wide.
+ * Decision-model probabilities are estimates, not calibrated confidence, so the band is
+ * deliberately wide: at or below {@link UNCERTAIN_LOW} is a confident "fails the rule", above
+ * {@link UNCERTAIN_HIGH} a confident "passes", and anything between is too close to call.
  */
 const UNCERTAIN_LOW = 0.25;
-
-/**
- * Upper edge of the uncertain band for a judgment probability.
- *
- * @remarks
- * A probability above this is a confident "passes the rule". Anything from
- * {@link UNCERTAIN_LOW} (exclusive) to this value (inclusive) is too close to call and sends the
- * draft to the `reviewer` subagent.
- */
 const UNCERTAIN_HIGH = 0.75;
 
 /**
@@ -53,10 +44,9 @@ const CHECK_SCHEMA = z.object({
 });
 
 /**
- * Result shape for a style check.
+ * Result shape for a style check, declared as the tool's `outputSchema`.
  *
  * @remarks
- * Declared as the tool's `outputSchema` so eve validates and types the `execute` return.
  * `escalation` records why the reviewer ran, so a failing decision model shows up as
  * `decide_error` instead of being hidden behind the fallback.
  */
@@ -87,17 +77,16 @@ const OUTPUT_SCHEMA = z.object({
     .describe("One note per banned word found in the draft."),
 });
 
-/**
- * One judgment rule's outcome, as reported in `checks`.
- */
 type StyleCheck = z.infer<typeof CHECK_SCHEMA>;
+type BooleanQuestion = Extract<DecisionQuestion, { type: "boolean" }>;
 
 /**
  * Judgment rules the decision model answers, keyed by the rule name reported in `checks`.
  *
  * @remarks
- * Each is a yes/no question about the draft, judged against the rubric passed as decision
- * state. A regex can't judge any of these, which is why they go to a model.
+ * Each is a yes/no question about the draft, judged against the rubric passed as decision state.
+ * A regex can't judge any of them, which is why they go to a model. Every rule shares the same
+ * true/false criteria, so adding a rule means adding one entry here.
  */
 const RULES = {
   avoidsAiPhrasing:
@@ -112,18 +101,6 @@ const RULES = {
     "`plainEnglishAlternatives`?",
 } as const;
 
-/**
- * A yes/no decision question, the only kind `check_style` asks.
- */
-type BooleanQuestion = Extract<DecisionQuestion, { type: "boolean" }>;
-
-/**
- * The {@link RULES} as `decide` questions, built once at module load.
- *
- * @remarks
- * Every rule shares the same true/false criteria, so a rule is added by adding one entry to
- * {@link RULES}; nothing else in this file names the individual rules.
- */
 const QUESTIONS = Object.fromEntries(
   Object.entries(RULES).map(([rule, instructions]) => [
     rule,
@@ -134,18 +111,17 @@ const QUESTIONS = Object.fromEntries(
       },
       instructions,
       type: "boolean",
-    },
+    } satisfies BooleanQuestion,
   ])
 ) as Record<keyof typeof RULES, BooleanQuestion>;
 
 /**
- * Ask the decision model each judgment rule about a draft.
+ * Asks the decision model each judgment rule about a draft.
  *
  * @remarks
  * A `"use step"` helper, so a replayed workflow reuses the recorded answers instead of asking
  * the decision model again. The state carries the draft plus the same rubric text the reviewer
- * reads: the house lists and the surface's best-practices and specs from
- * {@link REVIEWER_RUBRIC}.
+ * reads.
  *
  * @param surface - Content surface whose rubric applies.
  * @param text - Draft text to judge.

@@ -1,5 +1,6 @@
 import { threadIdParamsSchema } from "~~/server/schemas/threads";
 import { getThreadForUser } from "~~/server/utils/threads";
+import { notFound } from "~~/server/utils/errors";
 import { requireSessionUserId } from "~~/server/utils/session";
 
 export default defineEventHandler(async (event) => {
@@ -7,12 +8,7 @@ export default defineEventHandler(async (event) => {
   const userId = await requireSessionUserId(event);
 
   const thread = await getThreadForUser(userId, id);
-  if (!thread) {
-    throw createError({
-      statusCode: 404,
-      statusMessage: "Thread not found",
-    });
-  }
+  if (!thread) notFound("Thread not found");
 
   return { thread };
 });

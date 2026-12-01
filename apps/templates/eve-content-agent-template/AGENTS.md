@@ -109,7 +109,7 @@ model calls; the live evals call real models, so they need the project's AI Gate
   (`delete_asset`) and connection writes (the `notion` connection gates `notion-create-pages`).
 - For per-user storage, scope by the resolved principal (`ctx.session.auth.current`), never by
   model input — see `agent/memory/preferences.ts`, which gives only signed-in writers a memory
-  document. The asset tools refuse the Blob prefixes listed in `agent/lib/reserved-paths.ts`, so
+  document. The asset tools refuse the Blob prefixes listed in `agent/lib/blob.ts`, so
   they can't read or overwrite a writer's memory.
 - Give each agent only the built-in tools it needs. The root keeps `read_file` (skills read their
   references with it) and has `bash`, `write_file`, and `edit_file` disabled; the researcher and

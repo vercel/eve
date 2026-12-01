@@ -4,8 +4,8 @@ import { mock, test } from "node:test";
 
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "#lib/reserved-paths.js") {
-      const guard = new URL("../agent/lib/reserved-paths.ts", import.meta.url);
+    if (specifier === "#lib/blob.js") {
+      const guard = new URL("../agent/lib/blob.ts", import.meta.url);
       return nextResolve(guard.href, context);
     }
     return nextResolve(specifier, context);

@@ -1,6 +1,8 @@
 import { and, eq } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
 import { db, schema } from "@nuxthub/db";
 import type { SlackLinkRecord, SlackLinkSummary } from "#eve/types/slack-link";
+import { firstRow } from "~~/server/utils/rows";
 
 export interface UpsertSlackLinkInput {
   appUserId: string;
@@ -23,49 +25,36 @@ function rowToRecord(row: typeof schema.slackLinks.$inferSelect): SlackLinkRecor
   };
 }
 
-export async function getSlackLinkForMember(teamId: string, userId: string) {
-  const [row] = await db
-    .select()
-    .from(schema.slackLinks)
-    .where(
-      and(eq(schema.slackLinks.slackTeamId, teamId), eq(schema.slackLinks.slackUserId, userId)),
-    )
-    .limit(1);
-
+async function findLink(where: SQL | undefined) {
+  const row = await firstRow(db.select().from(schema.slackLinks).where(where).limit(1));
   return row ? rowToRecord(row) : undefined;
 }
 
-export async function getSlackLinkForAppUser(appUserId: string) {
-  const [row] = await db
-    .select()
-    .from(schema.slackLinks)
-    .where(eq(schema.slackLinks.appUserId, appUserId))
-    .limit(1);
+export function getSlackLinkForMember(teamId: string, userId: string) {
+  return findLink(
+    and(eq(schema.slackLinks.slackTeamId, teamId), eq(schema.slackLinks.slackUserId, userId)),
+  );
+}
 
-  return row ? rowToRecord(row) : undefined;
+export function getSlackLinkForAppUser(appUserId: string) {
+  return findLink(eq(schema.slackLinks.appUserId, appUserId));
 }
 
 export async function upsertSlackLink(input: UpsertSlackLinkInput) {
   await db.delete(schema.slackLinks).where(eq(schema.slackLinks.appUserId, input.appUserId));
 
-  await db.insert(schema.slackLinks).values({
-    appUserId: input.appUserId,
-    slackTeamId: input.slackTeamId,
-    slackUserId: input.slackUserId,
-    slackUserName: input.slackUserName,
-    slackDisplayName: input.slackDisplayName,
-    slackEmail: input.slackEmail,
-  });
+  const [row] = await db.insert(schema.slackLinks).values(input).returning();
 
-  return (await getSlackLinkForAppUser(input.appUserId))!;
+  return rowToRecord(row!);
 }
 
 export async function deleteSlackLinkForAppUser(appUserId: string) {
-  const before = await getSlackLinkForAppUser(appUserId);
+  const deleted = await db
+    .delete(schema.slackLinks)
+    .where(eq(schema.slackLinks.appUserId, appUserId))
+    .returning({ appUserId: schema.slackLinks.appUserId });
 
-  await db.delete(schema.slackLinks).where(eq(schema.slackLinks.appUserId, appUserId));
-
-  return Boolean(before);
+  return deleted.length > 0;
 }
 
 export function toSlackLinkSummary(record?: SlackLinkRecord): SlackLinkSummary {

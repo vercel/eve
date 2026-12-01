@@ -1,4 +1,4 @@
-import { relations, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   check,
   date,
@@ -6,18 +6,13 @@ import {
   pgTable,
   primaryKey,
   text,
-  timestamp,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
+import { nowTimestamp } from "./columns";
 
 export const workspaces = pgTable("workspaces", {
   id: text("id").primaryKey(),
-  createdAt: timestamp("created_at", {
-    mode: "date",
-    precision: 3,
-    withTimezone: true,
-  })
-    .defaultNow()
-    .notNull(),
+  createdAt: nowTimestamp("created_at"),
 });
 
 export const userProfiles = pgTable(
@@ -35,20 +30,10 @@ export const userProfiles = pgTable(
     region: text("region"),
     postalCode: text("postal_code"),
     countryCode: text("country_code"),
-    updatedAt: timestamp("updated_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    })
-      .defaultNow()
-      .notNull(),
+    updatedAt: nowTimestamp("updated_at"),
   },
   (table) => [
-    foreignKey({
-      name: "user_profiles_workspace_id_fkey",
-      columns: [table.workspaceId],
-      foreignColumns: [workspaces.id],
-    }).onDelete("cascade"),
+    workspaceForeignKey("user_profiles_workspace_id_fkey", table),
     check(
       "user_profiles_country_code_check",
       sql`${table.countryCode} IS NULL OR char_length(${table.countryCode}) = 2`
@@ -62,24 +47,14 @@ export const workspaceMemberships = pgTable(
     workspaceId: text("workspace_id").notNull(),
     userId: text("user_id").notNull(),
     role: text("role", { enum: ["owner"] }).notNull(),
-    createdAt: timestamp("created_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    })
-      .defaultNow()
-      .notNull(),
+    createdAt: nowTimestamp("created_at"),
   },
   (table) => [
     primaryKey({
       columns: [table.workspaceId, table.userId],
       name: "workspace_memberships_pkey",
     }),
-    foreignKey({
-      name: "workspace_memberships_workspace_id_fkey",
-      columns: [table.workspaceId],
-      foreignColumns: [workspaces.id],
-    }).onDelete("cascade"),
+    workspaceForeignKey("workspace_memberships_workspace_id_fkey", table),
     check("workspace_memberships_role_check", sql`${table.role} = 'owner'`),
   ]
 );
@@ -96,41 +71,35 @@ export const settings = pgTable(
       columns: [table.workspaceId, table.key],
       name: "settings_pkey",
     }),
-    foreignKey({
-      name: "settings_workspace_id_fkey",
-      columns: [table.workspaceId],
-      foreignColumns: [workspaces.id],
-    }).onDelete("cascade"),
+    workspaceForeignKey("settings_workspace_id_fkey", table),
     check("settings_key_check", sql`${table.key} = 'gateway_model'`),
   ]
 );
 
-export const workspacesRelations = relations(workspaces, ({ many, one }) => ({
-  memberships: many(workspaceMemberships),
-  profile: one(userProfiles),
-  settings: many(settings),
-}));
+export function workspaceForeignKey(
+  name: string,
+  table: { readonly workspaceId: AnyPgColumn }
+) {
+  return foreignKey({
+    name,
+    columns: [table.workspaceId],
+    foreignColumns: [workspaces.id],
+  }).onDelete("cascade");
+}
 
-export const userProfilesRelations = relations(userProfiles, ({ one }) => ({
-  workspace: one(workspaces, {
-    fields: [userProfiles.workspaceId],
-    references: [workspaces.id],
-  }),
-}));
-
-export const workspaceMembershipsRelations = relations(
-  workspaceMemberships,
-  ({ one }) => ({
-    workspace: one(workspaces, {
-      fields: [workspaceMemberships.workspaceId],
-      references: [workspaces.id],
-    }),
-  })
-);
-
-export const settingsRelations = relations(settings, ({ one }) => ({
-  workspace: one(workspaces, {
-    fields: [settings.workspaceId],
-    references: [workspaces.id],
-  }),
-}));
+export function membershipForeignKey(
+  name: string,
+  table: {
+    readonly createdByUserId: AnyPgColumn;
+    readonly workspaceId: AnyPgColumn;
+  }
+) {
+  return foreignKey({
+    name,
+    columns: [table.workspaceId, table.createdByUserId],
+    foreignColumns: [
+      workspaceMemberships.workspaceId,
+      workspaceMemberships.userId,
+    ],
+  }).onDelete("cascade");
+}

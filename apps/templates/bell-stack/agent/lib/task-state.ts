@@ -1,7 +1,13 @@
 import { defineState } from "eve/context";
 import { z } from "zod";
 
-import type { BrowserProxyLocation, BrowserState } from "../../server/browser/types.js";
+import { captchaTimeoutMs } from "../../lib/browser/captcha.js";
+import type {
+  BrowserProxyLocation,
+  BrowserState,
+  CaptchaStatus,
+  CaptchaTransition,
+} from "../../server/browser/types.js";
 
 export type TaskStatus =
   | "idle"
@@ -11,12 +17,7 @@ export type TaskStatus =
   | "complete"
   | "failed"
   | "canceled";
-export type CaptchaStatus = "idle" | "solving" | "solved" | "errored" | "timed_out";
-export interface CaptchaJournalEntry {
-  id: string;
-  type: "started" | "finished" | "errored" | "timed_out";
-  at: string;
-}
+export type CaptchaJournalEntry = Omit<CaptchaTransition, "page">;
 export interface DurableCaptchaRecord {
   status: CaptchaStatus;
   attemptCount: number;
@@ -26,12 +27,6 @@ export interface DurableCaptchaRecord {
   timedOutAt?: string;
   page?: { origin: string; path: string };
   journal: CaptchaJournalEntry[];
-}
-export interface CaptchaTransition {
-  id: string;
-  type: CaptchaJournalEntry["type"];
-  at: string;
-  page?: { origin: string; path: string };
 }
 export const CAPTCHA_JOURNAL_LIMIT = 32;
 export type BrowserLifecycle =
@@ -251,10 +246,6 @@ export function reconcileCaptchaAfterRestart(
     at: now,
     page: captcha.page,
   });
-}
-export function captchaTimeoutMs(): number {
-  const value = Number(process.env.BELL_CAPTCHA_TIMEOUT_MS ?? 30_000);
-  return Number.isFinite(value) && value > 0 ? value : 30_000;
 }
 function captchaBlocksGeneric(record: DurableTaskRecord): boolean {
   return (

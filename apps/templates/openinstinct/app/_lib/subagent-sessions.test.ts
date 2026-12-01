@@ -4,8 +4,6 @@ import { describe, expect, it } from "vitest";
 import {
   collectSubagentSessions,
   getSubagentStatus,
-  getSubagentSubscriptionKey,
-  getSubagentTask,
 } from "./subagent-sessions";
 
 describe("collectSubagentSessions", () => {
@@ -65,30 +63,6 @@ describe("collectSubagentSessions", () => {
 
     expect(collect(events).map(({ childSessionId }) => childSessionId)).toEqual(
       ["child_1", "child_2"]
-    );
-  });
-});
-
-describe("getSubagentSubscriptionKey", () => {
-  it("changes when a continued child receives a new call", () => {
-    const opening = [
-      ...requestedCall("call_1", { message: "First" }),
-      started("call_1", "task_1"),
-      taskStarted("task_1", "call_1"),
-      opened("child_1", { taskId: "task_1" }),
-    ];
-    const [first] = collect(opening);
-    const [continued] = collect([
-      ...opening,
-      ...requestedCall("call_2", { message: "Continue" }),
-      started("call_2", "task_1"),
-    ]);
-    if (!first || !continued) {
-      throw new Error("Expected collected subagent sessions");
-    }
-
-    expect(getSubagentSubscriptionKey([continued])).not.toBe(
-      getSubagentSubscriptionKey([first])
     );
   });
 });
@@ -153,17 +127,6 @@ describe("getSubagentStatus", () => {
       expect(getSubagentStatus(events, session)).toBe(expected);
     }
   );
-});
-
-describe("getSubagentTask", () => {
-  it("keeps a concise original task after a child session is continued", () => {
-    const events = [
-      consumed("turn_1", "Task: First task\n\nFull assignment"),
-      consumed("turn_2", "Continued task"),
-    ];
-
-    expect(getSubagentTask(events)).toBe("First task");
-  });
 });
 
 function collect(events: readonly SessionStreamEvent[]) {
@@ -231,18 +194,6 @@ function opened(
     },
     scope: { turnId: "turn_parent" },
     type: "child.opened",
-  });
-}
-
-function consumed(turnId: string, text: string) {
-  return streamed({
-    data: {
-      deliveryId: `delivery_${turnId}`,
-      parts: [{ kind: "text", text }],
-      turnId,
-    },
-    scope: { turnId },
-    type: "delivery.consumed",
   });
 }
 

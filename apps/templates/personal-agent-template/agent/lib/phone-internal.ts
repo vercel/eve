@@ -1,16 +1,10 @@
 import type { PhoneLinkRecord } from "../../lib/types/phone-link.js";
-import { appOrigin, internalHeaders } from "./internal-api.js";
+import { internalGet } from "./internal-api.js";
 
 export async function fetchPhoneLinkForNumber(phoneNumber: string) {
-  const response = await fetch(
-    `${appOrigin()}/api/internal/phone/link?phoneNumber=${encodeURIComponent(phoneNumber)}`,
-    { headers: internalHeaders() },
+  const body = await internalGet<{ link: PhoneLinkRecord | null }>(
+    `/api/internal/phone/link?phoneNumber=${encodeURIComponent(phoneNumber)}`,
   );
 
-  if (!response.ok) {
-    return undefined;
-  }
-
-  const body = (await response.json()) as { link: PhoneLinkRecord | null };
-  return body.link ?? undefined;
+  return body?.link ?? undefined;
 }

@@ -1,15 +1,14 @@
-import { relations, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   check,
-  foreignKey,
   index,
   integer,
   numeric,
   pgTable,
   text,
-  timestamp,
 } from "drizzle-orm/pg-core";
-import { workspaces } from "./workspaces";
+import { nowTimestamp } from "./columns";
+import { workspaceForeignKey } from "./workspaces";
 
 export const chats = pgTable(
   "chats",
@@ -18,20 +17,8 @@ export const chats = pgTable(
     workspaceId: text("workspace_id").notNull(),
     channel: text("channel"),
     title: text("title").notNull(),
-    createdAt: timestamp("created_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    })
-      .defaultNow()
-      .notNull(),
-    updatedAt: timestamp("updated_at", {
-      mode: "date",
-      precision: 3,
-      withTimezone: true,
-    })
-      .defaultNow()
-      .notNull(),
+    createdAt: nowTimestamp("created_at"),
+    updatedAt: nowTimestamp("updated_at"),
     inputTokens: integer("input_tokens").notNull().default(0),
     outputTokens: integer("output_tokens").notNull().default(0),
     costUsd: numeric("cost_usd", {
@@ -41,11 +28,7 @@ export const chats = pgTable(
     }),
   },
   (table) => [
-    foreignKey({
-      name: "chats_workspace_id_fkey",
-      columns: [table.workspaceId],
-      foreignColumns: [workspaces.id],
-    }).onDelete("cascade"),
+    workspaceForeignKey("chats_workspace_id_fkey", table),
     check("chats_input_tokens_check", sql`${table.inputTokens} >= 0`),
     check("chats_output_tokens_check", sql`${table.outputTokens} >= 0`),
     check(
@@ -58,10 +41,3 @@ export const chats = pgTable(
     ),
   ]
 );
-
-export const chatsRelations = relations(chats, ({ one }) => ({
-  workspace: one(workspaces, {
-    fields: [chats.workspaceId],
-    references: [workspaces.id],
-  }),
-}));

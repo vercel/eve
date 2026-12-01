@@ -11,15 +11,9 @@ import type {
 import { Button } from "@web/components/ui/button";
 import { Textarea } from "@web/components/ui/textarea";
 import { cn } from "@web/components/class-names";
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useMemo,
-  useState,
-} from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 
-export interface QuestionValue {
+interface QuestionValue {
   selectedValues: readonly string[];
   text: string;
 }
@@ -29,12 +23,9 @@ export interface QuestionResponse {
   text?: string;
 }
 
-type SelectionMode = "multiple" | "single";
-
 interface QuestionContextValue {
   disabled: boolean;
   selectedValues: readonly string[];
-  selectionMode: SelectionMode;
   setText: (text: string) => void;
   text: string;
   toggleValue: (value: string) => void;
@@ -54,7 +45,7 @@ const useQuestion = () => {
 
 export type QuestionProps = Omit<
   ComponentProps<"form">,
-  "defaultValue" | "onSubmit" | "value"
+  "defaultValue" | "onSubmit"
 > & {
   defaultValue?: QuestionValue;
   disabled?: boolean;
@@ -62,30 +53,9 @@ export type QuestionProps = Omit<
     response: QuestionResponse,
     event: SubmitEvent<HTMLFormElement>
   ) => void | Promise<void>;
-  onValueChange?: (value: QuestionValue) => void;
-  selectionMode?: SelectionMode;
-  value?: QuestionValue;
 };
 
 const EMPTY_VALUE: QuestionValue = { selectedValues: [], text: "" };
-
-const getSelectedValues = (
-  currentValues: readonly string[],
-  optionValue: string,
-  selectionMode: SelectionMode
-): readonly string[] => {
-  const isSelected = currentValues.includes(optionValue);
-
-  if (selectionMode === "single") {
-    return isSelected ? [] : [optionValue];
-  }
-
-  if (isSelected) {
-    return currentValues.filter((item) => item !== optionValue);
-  }
-
-  return [...currentValues, optionValue];
-};
 
 export const Question = ({
   children,
@@ -93,77 +63,49 @@ export const Question = ({
   defaultValue = EMPTY_VALUE,
   disabled = false,
   onSubmit,
-  onValueChange,
-  selectionMode = "single",
-  value: controlledValue,
   ...props
 }: QuestionProps) => {
-  const [internalValue, setInternalValue] = useState(defaultValue);
-  const value = controlledValue ?? internalValue;
-
-  const setValue = useCallback(
-    (nextValue: QuestionValue) => {
-      if (controlledValue === undefined) {
-        setInternalValue(nextValue);
-      }
-      onValueChange?.(nextValue);
-    },
-    [controlledValue, onValueChange]
-  );
-
-  const setText = useCallback(
-    (text: string) => {
-      setValue({ ...value, text });
-    },
-    [setValue, value]
-  );
-
-  const toggleValue = useCallback(
-    (optionValue: string) => {
-      const selectedValues = getSelectedValues(
-        value.selectedValues,
-        optionValue,
-        selectionMode
-      );
-      setValue({ ...value, selectedValues });
-    },
-    [selectionMode, setValue, value]
-  );
+  const [value, setValue] = useState(defaultValue);
 
   const contextValue = useMemo(
     () => ({
       disabled,
       selectedValues: value.selectedValues,
-      selectionMode,
-      setText,
+      setText: (text: string) => {
+        setValue((current) => ({ ...current, text }));
+      },
       text: value.text,
-      toggleValue,
+      toggleValue: (optionValue: string) => {
+        setValue((current) => ({
+          ...current,
+          selectedValues: current.selectedValues.includes(optionValue)
+            ? []
+            : [optionValue],
+        }));
+      },
     }),
-    [disabled, selectionMode, setText, toggleValue, value]
+    [disabled, value]
   );
 
-  const handleSubmit = useCallback(
-    async (event: SubmitEvent<HTMLFormElement>) => {
-      event.preventDefault();
-      if (disabled) {
-        return;
-      }
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (disabled) {
+      return;
+    }
 
-      const text = value.text.trim();
-      if (value.selectedValues.length === 0 && text.length === 0) {
-        return;
-      }
+    const text = value.text.trim();
+    if (value.selectedValues.length === 0 && text.length === 0) {
+      return;
+    }
 
-      await onSubmit?.(
-        {
-          selectedValues: value.selectedValues,
-          text: text.length > 0 ? text : undefined,
-        },
-        event
-      );
-    },
-    [disabled, onSubmit, value]
-  );
+    await onSubmit?.(
+      {
+        selectedValues: value.selectedValues,
+        text: text.length > 0 ? text : undefined,
+      },
+      event
+    );
+  };
 
   return (
     <QuestionContext.Provider value={contextValue}>
@@ -206,17 +148,13 @@ export type QuestionOptionsProps = HTMLAttributes<HTMLDivElement>;
 export const QuestionOptions = ({
   className,
   ...props
-}: QuestionOptionsProps) => {
-  const { selectionMode } = useQuestion();
-
-  return (
-    <div
-      className={cn("flex flex-wrap gap-2", className)}
-      role={selectionMode === "single" ? "radiogroup" : "group"}
-      {...props}
-    />
-  );
-};
+}: QuestionOptionsProps) => (
+  <div
+    className={cn("flex flex-wrap gap-2", className)}
+    role="radiogroup"
+    {...props}
+  />
+);
 
 export type QuestionOptionProps = Omit<
   ComponentProps<typeof Button>,
@@ -236,22 +174,18 @@ export const QuestionOption = ({
 }: QuestionOptionProps) => {
   const question = useQuestion();
   const isSelected = question.selectedValues.includes(value);
-  const role = question.selectionMode === "single" ? "radio" : "checkbox";
-  const handleClick = useCallback<NonNullable<QuestionOptionProps["onClick"]>>(
-    (event) => {
-      question.toggleValue(value);
-      onClick?.(event);
-    },
-    [onClick, question, value]
-  );
 
   return (
     <Button
       aria-checked={isSelected}
       className={cn("h-auto whitespace-normal", className)}
       disabled={question.disabled || disabled}
-      onClick={handleClick}
-      role={role}
+      onClick={(event) => {
+        question.toggleValue(value);
+        onClick?.(event);
+      }}
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Styled Button options act as radios; native radio inputs cannot render this content.
+      role="radio"
       type="button"
       variant={variant ?? (isSelected ? "default" : "outline")}
       {...props}
@@ -273,13 +207,10 @@ export const QuestionInput = ({
   ...props
 }: QuestionInputProps) => {
   const question = useQuestion();
-  const handleChange = useCallback(
-    (event: ChangeEvent<HTMLTextAreaElement>) => {
-      question.setText(event.currentTarget.value);
-      onChange?.(event);
-    },
-    [onChange, question]
-  );
+  const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    question.setText(event.currentTarget.value);
+    onChange?.(event);
+  };
 
   return (
     <Textarea

@@ -25,7 +25,7 @@ export default async function AllChatsPage() {
       <header className="flex items-start justify-between gap-6">
         <div>
           <h1 className="type-page-title">All chats</h1>
-          <p className="type-supporting-body mt-1 text-muted-foreground">
+          <p className="mt-1 type-supporting-body text-muted-foreground">
             Every conversation in this workspace · Usage{" "}
             {formatChatUsage(totalUsage)}
           </p>

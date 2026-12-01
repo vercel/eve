@@ -1,4 +1,14 @@
-import { and, count, desc, eq, ilike, isNotNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  ilike,
+  isNotNull,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import type { z } from "zod";
 import { db, workspaces, workstreams } from "@db";
 import type { AccessScope } from "@shared/identity/access-scope";
@@ -7,7 +17,30 @@ import {
   forgetWorkstreamSchema,
   saveWorkstreamSchema,
 } from "@shared/workstreams/schema";
-import { ensureScope } from "./scope";
+import { ensureScope, inWorkspace } from "./scope";
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+function inScope(
+  scope: AccessScope,
+  scopeKey: string,
+  ...conditions: readonly (SQL | undefined)[]
+) {
+  return inWorkspace(
+    workstreams,
+    scope,
+    eq(workstreams.scopeKey, scopeKey),
+    ...conditions
+  );
+}
+
+async function lockWorkspace(transaction: Transaction, scope: AccessScope) {
+  await transaction
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(eq(workspaces.id, scope.workspaceId))
+    .for("update");
+}
 
 export async function findWorkstreams(
   scope: AccessScope,
@@ -20,9 +53,9 @@ export async function findWorkstreams(
     .select()
     .from(workstreams)
     .where(
-      and(
-        eq(workstreams.workspaceId, scope.workspaceId),
-        eq(workstreams.scopeKey, scopeKey),
+      inScope(
+        scope,
+        scopeKey,
         isNotNull(workstreams.content),
         status ? sql`${workstreams.content}->>'status' = ${status}` : undefined,
         query
@@ -47,9 +80,9 @@ export async function recallWorkstreams(scope: AccessScope, scopeKey: string) {
     .select()
     .from(workstreams)
     .where(
-      and(
-        eq(workstreams.workspaceId, scope.workspaceId),
-        eq(workstreams.scopeKey, scopeKey),
+      inScope(
+        scope,
+        scopeKey,
         sql`${workstreams.content}->>'status' IN ('active', 'waiting')`
       )
     )
@@ -70,9 +103,9 @@ export async function readWorkstream(
     .select()
     .from(workstreams)
     .where(
-      and(
-        eq(workstreams.workspaceId, scope.workspaceId),
-        eq(workstreams.scopeKey, scopeKey),
+      inScope(
+        scope,
+        scopeKey,
         eq(workstreams.id, id),
         isNotNull(workstreams.content)
       )
@@ -91,17 +124,8 @@ export async function saveWorkstream(
   const { id, expectedRevision, content } = saveWorkstreamSchema.parse(input);
   await ensureScope(scope);
   return db.transaction(async (transaction) => {
-    // Serialize capacity checks and writes for this workspace, including new IDs.
-    await transaction
-      .select({ id: workspaces.id })
-      .from(workspaces)
-      .where(eq(workspaces.id, scope.workspaceId))
-      .for("update");
-    const identity = and(
-      eq(workstreams.workspaceId, scope.workspaceId),
-      eq(workstreams.scopeKey, scopeKey),
-      eq(workstreams.id, id)
-    );
+    await lockWorkspace(transaction, scope);
+    const identity = inScope(scope, scopeKey, eq(workstreams.id, id));
     const [current] = await transaction
       .select()
       .from(workstreams)
@@ -121,13 +145,7 @@ export async function saveWorkstream(
       const [total] = await transaction
         .select({ value: count() })
         .from(workstreams)
-        .where(
-          and(
-            eq(workstreams.workspaceId, scope.workspaceId),
-            eq(workstreams.scopeKey, scopeKey),
-            isNotNull(workstreams.content)
-          )
-        );
+        .where(inScope(scope, scopeKey, isNotNull(workstreams.content)));
       if ((total?.value ?? 0) >= 100)
         throw new Error(
           "Workstream memory is full (100 records). Ask which obsolete workstream to forget before adding another."
@@ -170,17 +188,8 @@ export async function forgetWorkstream(
   const { id, expectedRevision } = forgetWorkstreamSchema.parse(input);
   await ensureScope(scope);
   return db.transaction(async (transaction) => {
-    // Use the same lock as saves so forgetting also fences a delayed initial create.
-    await transaction
-      .select({ id: workspaces.id })
-      .from(workspaces)
-      .where(eq(workspaces.id, scope.workspaceId))
-      .for("update");
-    const identity = and(
-      eq(workstreams.workspaceId, scope.workspaceId),
-      eq(workstreams.scopeKey, scopeKey),
-      eq(workstreams.id, id)
-    );
+    await lockWorkspace(transaction, scope);
+    const identity = inScope(scope, scopeKey, eq(workstreams.id, id));
     const [current] = await transaction
       .select()
       .from(workstreams)

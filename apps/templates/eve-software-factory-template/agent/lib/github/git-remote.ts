@@ -88,3 +88,26 @@ export async function mintInstallationToken(
   }
   return typeof token === "function" ? await token() : token;
 }
+
+/**
+ * A read-only GitHub REST request against the configured repository.
+ *
+ * @remarks
+ * The shared shape for every metadata lookup: installation token in the
+ * header, JSON accept, redirects refused so a redirect cannot move the call to
+ * another host, and the caller's deadline.
+ */
+export function repositoryRequest(
+  path: string,
+  token: string,
+  signal: AbortSignal
+): Promise<Response> {
+  return fetch(`https://api.github.com/repos/${FACTORY_REPO}${path}`, {
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+    },
+    redirect: "error",
+    signal,
+  });
+}

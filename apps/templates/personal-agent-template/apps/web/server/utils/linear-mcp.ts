@@ -19,6 +19,20 @@ interface McpTool {
   };
 }
 
+/** One display line per Linear issue, shared by the GraphQL and MCP transports. */
+function issueLine(value: unknown): string | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const issue = value as { identifier?: string; title?: string; name?: string };
+  if (issue.identifier && issue.title) {
+    return `${issue.identifier} — ${issue.title}`;
+  }
+
+  return issue.title ?? issue.name ?? null;
+}
+
 function parseMcpBody(text: string): McpJsonRpcMessage | null {
   const trimmed = text.trim();
   if (!trimmed) {
@@ -70,139 +84,95 @@ async function linearMcpRequest(token: string, message: McpJsonRpcMessage, sessi
   });
 
   const text = await res.text();
-  const data = parseMcpBody(text);
 
   return {
     ok: res.ok,
     status: res.status,
     statusText: res.statusText,
-    data,
+    data: parseMcpBody(text),
     sessionId: res.headers.get("Mcp-Session-Id") ?? sessionId,
-    raw: text.slice(0, 500),
   };
 }
 
-function formatIssue(value: unknown): string | null {
+/** Collects issue lines from an already-parsed JSON payload, or null to fall back to plain text. */
+function issuesFromJson(value: unknown): string[] | null {
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => issueLine(item) ?? []);
+  }
+
   if (!value || typeof value !== "object") {
     return null;
   }
 
-  const issue = value as {
-    identifier?: string;
-    title?: string;
-    name?: string;
-    id?: string;
+  const record = value as { items?: unknown; issues?: unknown; nodes?: unknown };
+  const collections = [record.items, record.issues, record.nodes].filter(Array.isArray);
+  const issues = collections.flatMap((items) => items.flatMap((item) => issueLine(item) ?? []));
+
+  return issues.length ? issues : null;
+}
+
+function issueLineFromText(text: string): string {
+  const cleaned = text
+    .replace(/^[-*]\s+/, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .trim();
+  const tagged = cleaned.match(/^(\[[^\]]+\])\s*(.+)$/);
+  const body = tagged?.[2] ?? cleaned;
+
+  const withId = body.match(/^([A-Z]+-\d+)\s*[:\u2014-]\s*(.+)$/);
+  if (withId?.[1] && withId[2]) {
+    return `${withId[1]} — ${withId[2]}`;
+  }
+
+  return tagged?.[1] ? `${tagged[1]} ${body}` : cleaned;
+}
+
+function issuesFromText(text: string): { results: string[]; error?: string } {
+  const trimmed = text.trim();
+  if (/^(MCP error|Input validation error)/i.test(trimmed)) {
+    return { results: [], error: trimmed };
+  }
+
+  try {
+    const issues = issuesFromJson(JSON.parse(trimmed) as unknown);
+    if (issues !== null) {
+      return { results: issues.slice(0, 5) };
+    }
+  } catch {
+    // not JSON; read the block as plain text
+  }
+
+  return {
+    results: trimmed
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map(issueLineFromText)
+      .filter(Boolean)
+      .slice(0, 5),
   };
-
-  if (issue.identifier && issue.title) {
-    return `${issue.identifier} — ${issue.title}`;
-  }
-
-  if (issue.title) {
-    return issue.title;
-  }
-
-  if (issue.name) {
-    return issue.name;
-  }
-
-  return null;
 }
 
 function extractMcpResults(message: McpJsonRpcMessage | null): {
   results: string[];
   error?: string;
 } {
-  const content = message?.result?.content;
-  if (!content?.length) {
-    return { results: [] };
-  }
-
   const results: string[] = [];
 
-  for (const block of content) {
+  for (const block of message?.result?.content ?? []) {
     if (block.type !== "text" || !block.text) {
       continue;
     }
 
-    if (/^(MCP error|Input validation error)/i.test(block.text.trim())) {
-      return { results: [], error: block.text.trim() };
+    const extracted = issuesFromText(block.text);
+    if (extracted.error) {
+      return { results: [], error: extracted.error };
     }
 
-    try {
-      const parsed = JSON.parse(block.text) as unknown;
-
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          const formatted = formatIssue(item);
-          if (formatted) {
-            results.push(formatted);
-          }
-        }
-        continue;
-      }
-
-      if (parsed && typeof parsed === "object") {
-        const record = parsed as {
-          items?: unknown[];
-          issues?: unknown[];
-          nodes?: unknown[];
-        };
-
-        for (const collection of [record.items, record.issues, record.nodes]) {
-          if (!Array.isArray(collection)) {
-            continue;
-          }
-
-          for (const item of collection) {
-            const formatted = formatIssue(item);
-            if (formatted) {
-              results.push(formatted);
-            }
-          }
-        }
-
-        if (results.length) {
-          continue;
-        }
-      }
-    } catch {
-      // fall through to plain text
-    }
-
-    for (const line of block.text
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean)) {
-      results.push(formatPlainIssueLine(line));
-    }
+    results.push(...extracted.results);
   }
 
   return { results: results.slice(0, 5) };
-}
-
-function formatPlainIssueLine(line: string): string {
-  const cleaned = line
-    .replace(/^[-*]\s+/, "")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .trim();
-
-  const tagged = cleaned.match(/^(\[[^\]]+\])\s*(.+)$/);
-  if (tagged?.[1] && tagged[2]) {
-    const body = tagged[2];
-    const withId = body.match(/^([A-Z]+-\d+)\s*[:\u2014-]\s*(.+)$/);
-    if (withId?.[1] && withId[2]) {
-      return `${withId[1]} — ${withId[2]}`;
-    }
-    return `${tagged[1]} ${body}`;
-  }
-
-  const withId = cleaned.match(/^([A-Z]+-\d+)\s*[:\u2014-]\s*(.+)$/);
-  if (withId?.[1] && withId[2]) {
-    return `${withId[1]} — ${withId[2]}`;
-  }
-
-  return cleaned;
 }
 
 function buildListIssuesArgs(tool: McpTool) {
@@ -280,17 +250,9 @@ export async function fetchLinearIssuesViaMcp(token: string) {
   const listTool = pickListIssuesTool(tools);
 
   if (!listTool) {
-    if (tools.length) {
-      return {
-        ok: true as const,
-        results: tools.slice(0, 5).map((tool) => tool.name),
-      };
-    }
-
-    return {
-      ok: false as const,
-      error: "Linear MCP returned no tools",
-    };
+    return tools.length
+      ? { ok: true as const, results: tools.slice(0, 5).map((tool) => tool.name) }
+      : { ok: false as const, error: "Linear MCP returned no tools" };
   }
 
   const call = await linearMcpRequest(
@@ -351,11 +313,7 @@ export async function fetchLinearIssuesViaGraphql(token: string) {
         errors?: Array<{ message: string }>;
       } | null;
 
-      if (!res.ok) {
-        continue;
-      }
-
-      if (body?.errors?.length) {
+      if (!res.ok || body?.errors?.length) {
         continue;
       }
 
@@ -373,7 +331,7 @@ export async function fetchLinearIssuesViaGraphql(token: string) {
 
       return {
         ok: true as const,
-        results: issues.map((issue) => `${issue.identifier} — ${issue.title}`),
+        results: issues.map((issue) => issueLine(issue)!),
       };
     } catch {
       // try next auth format

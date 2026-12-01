@@ -29,3 +29,9 @@ export function safeCaptchaPage(value?: string): { origin: string; path: string 
     return;
   }
 }
+
+/** How long Browserbase's CAPTCHA solver may run before a person is asked to take over. */
+export function captchaTimeoutMs(): number {
+  const value = Number(process.env.BELL_CAPTCHA_TIMEOUT_MS ?? 30_000);
+  return Number.isFinite(value) && value > 0 ? value : 30_000;
+}

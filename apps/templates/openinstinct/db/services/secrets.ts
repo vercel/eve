@@ -1,6 +1,16 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { AccessScope } from "@shared/identity/access-scope";
 import { db, encryptedSecrets } from "@db";
+import { inWorkspace } from "./scope";
+
+function vaultSecret(scope: AccessScope, id: string) {
+  return inWorkspace(
+    encryptedSecrets,
+    scope,
+    eq(encryptedSecrets.namespace, "vault"),
+    eq(encryptedSecrets.id, id)
+  );
+}
 
 export async function writeEncryptedSecret(
   scope: AccessScope,
@@ -31,25 +41,11 @@ export async function readEncryptedSecret(scope: AccessScope, id: string) {
   const rows = await db
     .select({ encryptedValue: encryptedSecrets.encryptedValue })
     .from(encryptedSecrets)
-    .where(
-      and(
-        eq(encryptedSecrets.workspaceId, scope.workspaceId),
-        eq(encryptedSecrets.namespace, "vault"),
-        eq(encryptedSecrets.id, id)
-      )
-    )
+    .where(vaultSecret(scope, id))
     .limit(1);
   return rows[0]?.encryptedValue;
 }
 
 export async function deleteEncryptedSecret(scope: AccessScope, id: string) {
-  await db
-    .delete(encryptedSecrets)
-    .where(
-      and(
-        eq(encryptedSecrets.workspaceId, scope.workspaceId),
-        eq(encryptedSecrets.namespace, "vault"),
-        eq(encryptedSecrets.id, id)
-      )
-    );
+  await db.delete(encryptedSecrets).where(vaultSecret(scope, id));
 }

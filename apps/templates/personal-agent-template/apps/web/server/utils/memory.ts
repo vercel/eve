@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { db, schema } from "@nuxthub/db";
 import {
   MEMORY_CATEGORIES,
@@ -8,6 +8,7 @@ import {
   type MemorySource,
 } from "#eve/types/memory";
 import { normalizeMemoryContent, parseMemoryImport } from "~~/server/utils/memory-import";
+import { firstRow } from "~~/server/utils/rows";
 
 function emptyByCategory(): MemoryByCategory {
   return {
@@ -19,7 +20,9 @@ function emptyByCategory(): MemoryByCategory {
   };
 }
 
-function rowToEntry(row: typeof schema.userMemory.$inferSelect): MemoryEntry {
+type MemoryRow = typeof schema.userMemory.$inferSelect;
+
+function rowToEntry(row: MemoryRow): MemoryEntry {
   return {
     id: row.id,
     category: row.category as MemoryCategory,
@@ -30,6 +33,26 @@ function rowToEntry(row: typeof schema.userMemory.$inferSelect): MemoryEntry {
   };
 }
 
+/** Keeps only the most recently updated entry of each category. */
+function latestByCategory(rows: MemoryRow[]): MemoryByCategory {
+  const result = emptyByCategory();
+
+  for (const row of rows) {
+    const category = row.category as MemoryCategory;
+    if (!MEMORY_CATEGORIES.includes(category)) {
+      continue;
+    }
+
+    const entry = rowToEntry(row);
+    const current = result[category][0];
+    if (!current || entry.updatedAt >= current.updatedAt) {
+      result[category] = [entry];
+    }
+  }
+
+  return result;
+}
+
 export async function listMemoryForUser(userId: string): Promise<MemoryByCategory> {
   const rows = await db
     .select()
@@ -37,43 +60,20 @@ export async function listMemoryForUser(userId: string): Promise<MemoryByCategor
     .where(eq(schema.userMemory.userId, userId))
     .orderBy(asc(schema.userMemory.createdAt));
 
-  const grouped = emptyByCategory();
-  for (const row of rows) {
-    const category = row.category as MemoryCategory;
-    if (MEMORY_CATEGORIES.includes(category)) {
-      grouped[category].push(rowToEntry(row));
-    }
-  }
-
-  return latestEntryPerCategory(grouped);
-}
-
-function latestEntryPerCategory(grouped: MemoryByCategory): MemoryByCategory {
-  const result = emptyByCategory();
-
-  for (const category of MEMORY_CATEGORIES) {
-    const entries = grouped[category];
-    if (!entries.length) {
-      continue;
-    }
-
-    result[category] = [
-      entries.reduce((latest, entry) => (entry.updatedAt >= latest.updatedAt ? entry : latest)),
-    ];
-  }
-
-  return result;
+  return latestByCategory(rows);
 }
 
 async function getLatestMemoryForCategory(userId: string, category: MemoryCategory) {
-  const rows = await db
-    .select()
-    .from(schema.userMemory)
-    .where(and(eq(schema.userMemory.userId, userId), eq(schema.userMemory.category, category)))
-    .orderBy(asc(schema.userMemory.updatedAt));
+  const row = await firstRow(
+    db
+      .select()
+      .from(schema.userMemory)
+      .where(and(eq(schema.userMemory.userId, userId), eq(schema.userMemory.category, category)))
+      .orderBy(desc(schema.userMemory.updatedAt))
+      .limit(1),
+  );
 
-  const entry = rows.at(-1);
-  return entry ? rowToEntry(entry) : undefined;
+  return row ? rowToEntry(row) : undefined;
 }
 
 export async function setMemoryForCategory(
@@ -99,20 +99,16 @@ export async function setMemoryForCategory(
       and(eq(schema.userMemory.userId, userId), eq(schema.userMemory.category, input.category)),
     );
 
-  const id = crypto.randomUUID();
-  await db.insert(schema.userMemory).values({
-    id,
-    userId,
-    category: input.category,
-    content,
-    source: input.source,
-  });
-
   const [row] = await db
-    .select()
-    .from(schema.userMemory)
-    .where(eq(schema.userMemory.id, id))
-    .limit(1);
+    .insert(schema.userMemory)
+    .values({
+      id: crypto.randomUUID(),
+      userId,
+      category: input.category,
+      content,
+      source: input.source,
+    })
+    .returning();
 
   return {
     entry: row ? rowToEntry(row) : undefined,
@@ -131,11 +127,7 @@ export async function importMemoryForUser(userId: string, raw: string) {
       continue;
     }
 
-    const result = await setMemoryForCategory(userId, {
-      category,
-      content,
-      source: "import",
-    });
+    const result = await setMemoryForCategory(userId, { category, content, source: "import" });
 
     if (result.saved && result.entry) {
       created.push(result.entry);
@@ -148,11 +140,13 @@ export async function importMemoryForUser(userId: string, raw: string) {
 }
 
 export async function deleteMemoryEntry(userId: string, id: string) {
-  const [existing] = await db
-    .select()
-    .from(schema.userMemory)
-    .where(and(eq(schema.userMemory.id, id), eq(schema.userMemory.userId, userId)))
-    .limit(1);
+  const existing = await firstRow(
+    db
+      .select()
+      .from(schema.userMemory)
+      .where(and(eq(schema.userMemory.id, id), eq(schema.userMemory.userId, userId)))
+      .limit(1),
+  );
 
   if (!existing) {
     return false;
@@ -176,26 +170,11 @@ export async function updateMemoryEntry(userId: string, id: string, content: str
     });
   }
 
-  const [existing] = await db
-    .select()
-    .from(schema.userMemory)
-    .where(and(eq(schema.userMemory.id, id), eq(schema.userMemory.userId, userId)))
-    .limit(1);
-
-  if (!existing) {
-    return undefined;
-  }
-
-  await db
+  const [row] = await db
     .update(schema.userMemory)
     .set({ content: trimmed, source: "manual" })
-    .where(eq(schema.userMemory.id, id));
-
-  const [row] = await db
-    .select()
-    .from(schema.userMemory)
-    .where(eq(schema.userMemory.id, id))
-    .limit(1);
+    .where(and(eq(schema.userMemory.id, id), eq(schema.userMemory.userId, userId)))
+    .returning();
 
   return row ? rowToEntry(row) : undefined;
 }

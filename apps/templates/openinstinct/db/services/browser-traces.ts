@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AccessScope } from "@shared/identity/access-scope";
 import {
@@ -8,6 +8,7 @@ import {
   browserTraces,
   db,
 } from "@db";
+import { inWorkspace } from "./scope";
 
 type CompletedBrowserTraceStatus = Exclude<
   typeof browserTraces.$inferSelect.status,
@@ -15,6 +16,24 @@ type CompletedBrowserTraceStatus = Exclude<
 >;
 
 const traceHistoryPageSize = 25;
+const traceEventReadLimit = 2000;
+
+function browserTraceRow(scope: AccessScope, sessionId: string) {
+  return inWorkspace(
+    browserTraces,
+    scope,
+    eq(browserTraces.sessionId, sessionId)
+  );
+}
+
+async function ownsBrowserTrace(scope: AccessScope, sessionId: string) {
+  const owned = await db
+    .select({ sessionId: browserTraces.sessionId })
+    .from(browserTraces)
+    .where(browserTraceRow(scope, sessionId))
+    .limit(1);
+  return owned.length > 0;
+}
 
 const traceCursorSchema = z.object({
   sessionId: z.string().min(1),
@@ -41,8 +60,9 @@ export async function listBrowserTraces(scope: AccessScope, cursor?: string) {
     columns: { createdByUserId: false, workspaceId: false },
     limit: traceHistoryPageSize + 1,
     orderBy: [desc(browserTraces.startedAt), desc(browserTraces.sessionId)],
-    where: and(
-      eq(browserTraces.workspaceId, scope.workspaceId),
+    where: inWorkspace(
+      browserTraces,
+      scope,
       boundary
         ? sql`(${browserTraces.startedAt}, ${browserTraces.sessionId}) < (${new Date(boundary.startedAt)}, ${boundary.sessionId})`
         : undefined
@@ -75,10 +95,7 @@ export type BrowserTracePage = Awaited<ReturnType<typeof listBrowserTraces>>;
 export async function readBrowserTrace(scope: AccessScope, sessionId: string) {
   const trace = await db.query.browserTraces.findFirst({
     columns: { createdByUserId: false, workspaceId: false },
-    where: and(
-      eq(browserTraces.workspaceId, scope.workspaceId),
-      eq(browserTraces.sessionId, sessionId)
-    ),
+    where: browserTraceRow(scope, sessionId),
     with: {
       domains: {
         columns: { domain: true },
@@ -127,12 +144,7 @@ export async function completeBrowserTrace(
       resultMessage: outcome.resultMessage,
       status: outcome.status,
     })
-    .where(
-      and(
-        eq(browserTraces.workspaceId, scope.workspaceId),
-        eq(browserTraces.sessionId, sessionId)
-      )
-    );
+    .where(browserTraceRow(scope, sessionId));
 }
 
 export async function recordBrowserTraceEvents(
@@ -146,18 +158,9 @@ export async function recordBrowserTraceEvents(
     type: string;
   }[]
 ) {
-  if (events.length === 0) return;
-  const owned = await db
-    .select({ sessionId: browserTraces.sessionId })
-    .from(browserTraces)
-    .where(
-      and(
-        eq(browserTraces.workspaceId, scope.workspaceId),
-        eq(browserTraces.sessionId, traceSessionId)
-      )
-    )
-    .limit(1);
-  if (owned.length === 0) return;
+  if (events.length === 0 || !(await ownsBrowserTrace(scope, traceSessionId))) {
+    return;
+  }
 
   const namespace = createHash("sha256")
     .update(JSON.stringify([scope.workspaceId, traceSessionId]))
@@ -175,8 +178,6 @@ export async function recordBrowserTraceEvents(
     )
     .onConflictDoNothing({ target: browserTraceEvents.id });
 }
-
-const traceEventReadLimit = 2000;
 
 export async function listBrowserTraceEvents(
   scope: AccessScope,
@@ -196,8 +197,9 @@ export async function listBrowserTraceEvents(
       eq(browserTraces.sessionId, browserTraceEvents.traceSessionId)
     )
     .where(
-      and(
-        eq(browserTraces.workspaceId, scope.workspaceId),
+      inWorkspace(
+        browserTraces,
+        scope,
         eq(browserTraceEvents.traceSessionId, traceSessionId)
       )
     )
@@ -213,18 +215,12 @@ export async function recordBrowserTraceDomains(
   traceSessionId: string,
   domains: readonly string[]
 ) {
-  if (domains.length === 0) return;
-  const owned = await db
-    .select({ sessionId: browserTraces.sessionId })
-    .from(browserTraces)
-    .where(
-      and(
-        eq(browserTraces.workspaceId, scope.workspaceId),
-        eq(browserTraces.sessionId, traceSessionId)
-      )
-    )
-    .limit(1);
-  if (owned.length === 0) return;
+  if (
+    domains.length === 0 ||
+    !(await ownsBrowserTrace(scope, traceSessionId))
+  ) {
+    return;
+  }
 
   const firstSeenAt = new Date();
   await db

@@ -11,11 +11,10 @@ import { code } from "@streamdown/code";
 import { math } from "@streamdown/math";
 import { mermaid } from "@streamdown/mermaid";
 import { BrainIcon, ChevronDownIcon } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
 import {
   createContext,
   memo,
-  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -29,35 +28,12 @@ import { Shimmer } from "./shimmer";
 interface ReasoningContextValue {
   isStreaming: boolean;
   isOpen: boolean;
-  setIsOpen: (open: boolean) => void;
   duration: number | undefined;
 }
 
 const ReasoningContext = createContext<ReasoningContextValue | null>(null);
 
-function useControllableState<Value>({
-  defaultValue,
-  onChange,
-  value,
-}: {
-  defaultValue: Value;
-  onChange?: (value: Value) => void;
-  value?: Value;
-}) {
-  const [localValue, setLocalValue] = useState(defaultValue);
-  const resolvedValue = value ?? localValue;
-  const setValue = useCallback(
-    (nextValue: Value) => {
-      if (value === undefined) setLocalValue(nextValue);
-      onChange?.(nextValue);
-    },
-    [onChange, value]
-  );
-
-  return [resolvedValue, setValue] as const;
-}
-
-export const useReasoning = () => {
+const useReasoning = () => {
   const context = useContext(ReasoningContext);
   if (!context) {
     throw new Error("Reasoning components must be used within Reasoning");
@@ -65,12 +41,12 @@ export const useReasoning = () => {
   return context;
 };
 
-export type ReasoningProps = ComponentProps<typeof Collapsible> & {
+export type ReasoningProps = Omit<
+  ComponentProps<typeof Collapsible>,
+  "defaultOpen" | "onOpenChange" | "open"
+> & {
   isStreaming?: boolean;
-  open?: boolean;
   defaultOpen?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  duration?: number;
 };
 
 const AUTO_CLOSE_DELAY = 1000;
@@ -80,32 +56,20 @@ export const Reasoning = memo(
   ({
     className,
     isStreaming = false,
-    open,
     defaultOpen,
-    onOpenChange,
-    duration: durationProp,
     children,
     ...props
   }: ReasoningProps) => {
-    const resolvedDefaultOpen = defaultOpen ?? isStreaming;
-    // Track if defaultOpen was explicitly set to false (to prevent auto-open)
+    // An explicit defaultOpen={false} also prevents auto-opening on stream start.
     const isExplicitlyClosed = defaultOpen === false;
 
-    const [isOpen, setIsOpen] = useControllableState({
-      defaultValue: resolvedDefaultOpen,
-      onChange: onOpenChange,
-      value: open,
-    });
-    const [duration, setDuration] = useControllableState<number | undefined>({
-      defaultValue: undefined,
-      value: durationProp,
-    });
+    const [isOpen, setIsOpen] = useState(defaultOpen ?? isStreaming);
+    const [duration, setDuration] = useState<number | undefined>();
 
     const hasEverStreamedRef = useRef(isStreaming);
     const hasAutoClosedRef = useRef(false);
     const startTimeRef = useRef<number | null>(null);
 
-    // Track when streaming starts and compute duration
     useEffect(() => {
       if (isStreaming) {
         hasEverStreamedRef.current = true;
@@ -115,14 +79,11 @@ export const Reasoning = memo(
         setDuration(Math.ceil((Date.now() - startTimeRef.current) / MS_IN_S));
         startTimeRef.current = null;
       }
-    }, [isStreaming, setDuration]);
+    }, [isStreaming]);
 
-    // Auto-open when streaming starts (unless explicitly closed)
-    useEffect(() => {
-      if (isStreaming && !isOpen && !isExplicitlyClosed) {
-        setIsOpen(true);
-      }
-    }, [isStreaming, isOpen, setIsOpen, isExplicitlyClosed]);
+    if (isStreaming && !isOpen && !isExplicitlyClosed) {
+      setIsOpen(true);
+    }
 
     // Auto-close when each streaming cycle ends, but do not repeatedly close
     // after the user reopens completed reasoning.
@@ -143,25 +104,18 @@ export const Reasoning = memo(
         };
       }
       return undefined;
-    }, [isStreaming, isOpen, setIsOpen]);
-
-    const handleOpenChange = useCallback(
-      (newOpen: boolean) => {
-        setIsOpen(newOpen);
-      },
-      [setIsOpen]
-    );
+    }, [isStreaming, isOpen]);
 
     const contextValue = useMemo(
-      () => ({ duration, isOpen, isStreaming, setIsOpen }),
-      [duration, isOpen, isStreaming, setIsOpen]
+      () => ({ duration, isOpen, isStreaming }),
+      [duration, isOpen, isStreaming]
     );
 
     return (
       <ReasoningContext.Provider value={contextValue}>
         <Collapsible
           className={cn("not-prose mb-4", className)}
-          onOpenChange={handleOpenChange}
+          onOpenChange={setIsOpen}
           open={isOpen}
           {...props}
         >
@@ -172,13 +126,12 @@ export const Reasoning = memo(
   }
 );
 
-export type ReasoningTriggerProps = ComponentProps<
-  typeof CollapsibleTrigger
-> & {
-  getThinkingMessage?: (isStreaming: boolean, duration?: number) => ReactNode;
-};
+export type ReasoningTriggerProps = Omit<
+  ComponentProps<typeof CollapsibleTrigger>,
+  "children"
+>;
 
-const defaultGetThinkingMessage = (isStreaming: boolean, duration?: number) => {
+const thinkingMessage = (isStreaming: boolean, duration?: number) => {
   if (isStreaming || duration === 0) {
     return <Shimmer duration={1}>Thinking...</Shimmer>;
   }
@@ -189,12 +142,7 @@ const defaultGetThinkingMessage = (isStreaming: boolean, duration?: number) => {
 };
 
 export const ReasoningTrigger = memo(
-  ({
-    className,
-    children,
-    getThinkingMessage = defaultGetThinkingMessage,
-    ...props
-  }: ReasoningTriggerProps) => {
+  ({ className, ...props }: ReasoningTriggerProps) => {
     const { isStreaming, isOpen, duration } = useReasoning();
 
     return (
@@ -206,18 +154,14 @@ export const ReasoningTrigger = memo(
         {...props}
       >
         <span className="contents type-label">
-          {children ?? (
-            <>
-              <BrainIcon className="size-4" />
-              {getThinkingMessage(isStreaming, duration)}
-              <ChevronDownIcon
-                className={cn(
-                  "size-4 transition-transform",
-                  isOpen ? "rotate-180" : "rotate-0"
-                )}
-              />
-            </>
-          )}
+          <BrainIcon className="size-4" />
+          {thinkingMessage(isStreaming, duration)}
+          <ChevronDownIcon
+            className={cn(
+              "size-4 transition-transform",
+              isOpen ? "rotate-180" : "rotate-0"
+            )}
+          />
         </span>
       </CollapsibleTrigger>
     );

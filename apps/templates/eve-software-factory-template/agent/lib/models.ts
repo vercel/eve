@@ -11,4 +11,3 @@ export const MODELS = {
 } as const;
 
 export type FactoryModel = keyof typeof MODELS;
-export type FactoryAgent = Exclude<FactoryModel, "decision">;

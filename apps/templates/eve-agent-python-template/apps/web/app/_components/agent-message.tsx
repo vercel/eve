@@ -49,6 +49,31 @@ export interface AgentAnswer {
 /** Submits answers; rejects when they fail to send, so the visitor can retry. */
 type OnAnswers = (answers: readonly AgentAnswer[]) => Promise<void>;
 
+/**
+ * Tracks one submitted answer: the prompt locks while it sends and unlocks when
+ * it fails, because the chat shows the error.
+ *
+ * @param onAnswers - Sends the answers to the agent.
+ * @returns Whether an answer is in flight, and the function that sends one.
+ */
+function useAnswersSubmission(onAnswers: OnAnswers) {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const submitAnswers = async (answers: readonly AgentAnswer[]) => {
+    setIsSubmitting(true);
+    try {
+      await onAnswers(answers);
+    } catch {
+      // The chat shows the error; the prompt unlocks for a retry.
+      setIsSubmitting(false);
+      return;
+    }
+    setIsSubmitting(false);
+  };
+
+  return { isSubmitting, submitAnswers };
+}
+
 /** Most input fields the approval card lists before summarizing the rest. */
 const MAX_SUMMARY_ROWS = 4;
 
@@ -100,7 +125,7 @@ export function AgentMessage({
   );
 }
 
-/** Renders one text, reasoning, interaction, or tool message part. */
+/** Renders a custom tool card or the generic call display and its interaction. */
 function AgentMessagePart({
   canRespond,
   onAnswers,
@@ -134,37 +159,24 @@ function AgentMessagePart({
       const spec = renderUiSpec(part);
       if (spec === null) return null;
       if (spec !== undefined) return <GeneratedUi spec={spec} />;
-      return <ToolPart canRespond={canRespond} onAnswers={onAnswers} part={part} />;
+
+      const card = renderToolCard(part);
+      return (
+        <>
+          {card ?? <GenericTool part={part} />}
+          {part.interaction === undefined ? null : (
+            <InteractionPrompt
+              canRespond={canRespond}
+              interaction={part.interaction}
+              onAnswers={onAnswers}
+            />
+          )}
+        </>
+      );
     }
     default:
       return null;
   }
-}
-
-/** Renders a custom tool card or the generic call display and its interaction. */
-function ToolPart({
-  canRespond,
-  onAnswers,
-  part,
-}: {
-  readonly canRespond: (interactionId: string) => boolean;
-  readonly onAnswers: OnAnswers;
-  readonly part: EveToolPart;
-}) {
-  const card = renderToolCard(part);
-
-  return (
-    <>
-      {card ?? <GenericTool part={part} />}
-      {part.interaction === undefined ? null : (
-        <InteractionPrompt
-          canRespond={canRespond}
-          interaction={part.interaction}
-          onAnswers={onAnswers}
-        />
-      )}
-    </>
-  );
 }
 
 /** Renders an uncarded tool in the standard collapsible tool interface. */
@@ -172,7 +184,7 @@ function GenericTool({ part }: { readonly part: EveToolPart }) {
   return (
     <Tool>
       <ToolHeader
-        state={toolHeaderState(part.state)}
+        state={TOOL_HEADER_STATES[part.state]}
         title={part.label}
         toolName={part.name}
         type="dynamic-tool"
@@ -197,34 +209,27 @@ function GenericTool({ part }: { readonly part: EveToolPart }) {
   );
 }
 
-/** Maps eve's tool states to the status vocabulary used by the shared tool UI. */
-function toolHeaderState(
-  state: EveToolPart["state"],
-):
+/** The statuses the shared tool UI shows in a tool header. */
+type ToolHeaderState =
   | "approval-requested"
   | "input-available"
   | "input-streaming"
   | "output-available"
   | "output-denied"
-  | "output-error" {
-  switch (state) {
-    case "completed":
-      return "output-available";
-    case "rejected":
-      return "output-denied";
-    case "failed":
-    case "cancelled":
-      return "output-error";
-    case "approval":
-      return "approval-requested";
-    case "requested":
-    case "streaming":
-      return "input-streaming";
-    case "running":
-    case "blocked":
-      return "input-available";
-  }
-}
+  | "output-error";
+
+/** Maps eve's tool states to the status vocabulary used by the shared tool UI. */
+const TOOL_HEADER_STATES: Readonly<Record<EveToolPart["state"], ToolHeaderState>> = {
+  approval: "approval-requested",
+  blocked: "input-available",
+  cancelled: "output-error",
+  completed: "output-available",
+  failed: "output-error",
+  rejected: "output-denied",
+  requested: "input-streaming",
+  running: "input-available",
+  streaming: "input-streaming",
+};
 
 /** Resolves what a tool part shows as generated UI. */
 function renderUiSpec(part: EveToolPart): Spec | null | undefined {
@@ -271,7 +276,7 @@ function QuestionRequest({
   readonly interaction: Interaction;
   readonly onAnswers: OnAnswers;
 }) {
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { isSubmitting, submitAnswers } = useAnswersSubmission(onAnswers);
   const options = interaction.request.options ?? [];
   const acceptsFreeform = interaction.request.allowFreeform === true || options.length === 0;
   const answer = interaction.answer;
@@ -287,18 +292,11 @@ function QuestionRequest({
     const value = new FormData(event.currentTarget).get(interaction.interactionId);
     if (typeof value !== "string") return;
     const option = options.find(({ id }) => id === value);
-    setIsSubmitting(true);
-    try {
-      await onAnswers([
-        option === undefined
-          ? { interactionId: interaction.interactionId, text: value.trim() }
-          : { interactionId: interaction.interactionId, optionId: option.id },
-      ]);
-    } catch {
-      // The chat shows the error; the form unlocks below for a retry.
-    } finally {
-      setIsSubmitting(false);
-    }
+    await submitAnswers([
+      option === undefined
+        ? { interactionId: interaction.interactionId, text: value.trim() }
+        : { interactionId: interaction.interactionId, optionId: option.id },
+    ]);
   };
 
   return (
@@ -420,32 +418,24 @@ function InteractionActions({
   readonly interaction: Interaction;
   readonly onAnswers: OnAnswers;
 }) {
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { isSubmitting, submitAnswers } = useAnswersSubmission(onAnswers);
   const details =
     interaction.call?.input === undefined
       ? undefined
       : inputSummary.safeParse(interaction.call.input);
 
+  const locked =
+    isSubmitting || interaction.answer !== undefined || !canRespond(interaction.interactionId);
+
   const submit = async (optionId: string) => {
-    if (
-      isSubmitting ||
-      interaction.answer !== undefined ||
-      !canRespond(interaction.interactionId)
-    ) {
+    if (locked) {
       return;
     }
-    setIsSubmitting(true);
-    try {
-      await onAnswers([{ interactionId: interaction.interactionId, optionId }]);
-    } catch {
-      // The chat shows the error; the options unlock below for a retry.
-    } finally {
-      setIsSubmitting(false);
-    }
+    await submitAnswers([{ interactionId: interaction.interactionId, optionId }]);
   };
 
   if (interaction.status === "settled") {
-    const label = interactionOutcomeLabel(interaction.outcome);
+    const label = OUTCOME_LABELS[interaction.outcome ?? ""] || "Ended";
     const approved = interaction.outcome === "accepted";
     const Icon = approved ? CheckCircleIcon : XCircleIcon;
     return (
@@ -487,11 +477,7 @@ function InteractionActions({
       <div className="flex flex-wrap gap-2">
         {interaction.request.options?.map((option, index) => (
           <Button
-            disabled={
-              isSubmitting ||
-              interaction.answer !== undefined ||
-              !canRespond(interaction.interactionId)
-            }
+            disabled={locked}
             key={option.id}
             onClick={() => {
               void submit(option.id);
@@ -508,29 +494,17 @@ function InteractionActions({
   );
 }
 
-/** Returns a readable label for a terminal interaction outcome. */
-function interactionOutcomeLabel(outcome: Interaction["outcome"]): string {
-  switch (outcome) {
-    case "accepted":
-      return "Approved";
-    case "declined":
-      return "Declined";
-    case "invalid":
-      return "Invalid response";
-    case "failed":
-      return "Failed";
-    case "withdrawn":
-      return "Withdrawn";
-    case "interrupted":
-      return "Interrupted";
-    case "abandoned":
-      return "Abandoned";
-    case "expired":
-      return "Expired";
-    default:
-      return "Ended";
-  }
-}
+/** Readable labels for terminal interaction outcomes. */
+const OUTCOME_LABELS: Readonly<Record<string, string>> = {
+  abandoned: "Abandoned",
+  accepted: "Approved",
+  declined: "Declined",
+  expired: "Expired",
+  failed: "Failed",
+  interrupted: "Interrupted",
+  invalid: "Invalid response",
+  withdrawn: "Withdrawn",
+};
 
 /** Renders a sign-in challenge or its specific terminal outcome. */
 function SignInPrompt({ interaction }: { readonly interaction: Interaction }) {

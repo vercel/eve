@@ -1,20 +1,13 @@
 import { Suspense, type ReactNode } from "react";
-import { AgentChatBootstrapSync } from "@/app/_components/agent-chat-bootstrap-sync";
+import { AgentChatBootstrapSync } from "@/app/_components/chat-sync";
 import { AgentChatShell } from "@/app/_components/agent-chat-shell";
 import { listChatsPageByUser } from "@/lib/db/queries";
 import { getServerViewer } from "@/lib/session";
 import { getInitialSetupStatus, getSetupStatus } from "@/lib/setup";
 
 export default function ChatLayout({ children }: { readonly children: ReactNode }) {
-  const setupStatus = getInitialSetupStatus();
-
   return (
-    <AgentChatShell
-      initialChats={[]}
-      initialNextCursor={null}
-      setupStatus={setupStatus}
-      viewer={null}
-    >
+    <AgentChatShell setupStatus={getInitialSetupStatus()}>
       {children}
       <div className="hidden" aria-hidden>
         <Suspense fallback={null}>
@@ -28,16 +21,15 @@ export default function ChatLayout({ children }: { readonly children: ReactNode 
 async function ResolvedChatBootstrap() {
   const setupStatus = await getSetupStatus();
   const viewer = await getServerViewer(setupStatus);
-  const appReady = setupStatus.appReady;
-  const initialChatsPage =
-    viewer && appReady && setupStatus.storageMode === "database"
+  const page =
+    viewer && setupStatus.appReady && setupStatus.storageMode === "database"
       ? await listChatsPageByUser(viewer.id)
       : { items: [], nextCursor: null };
 
   return (
     <AgentChatBootstrapSync
-      chats={initialChatsPage.items}
-      nextCursor={initialChatsPage.nextCursor}
+      chats={page.items}
+      nextCursor={page.nextCursor}
       setupStatus={setupStatus}
       viewer={viewer}
     />

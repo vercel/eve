@@ -2,7 +2,6 @@
 
 import { ArrowUpIcon, Loader2Icon, SquareIcon } from "lucide-react";
 import {
-  useCallback,
   useEffect,
   useId,
   useRef,
@@ -61,32 +60,27 @@ export function ChatComposer({
     return () => window.cancelAnimationFrame(frame);
   }, [autoFocus, textareaDisabled]);
 
-  const submitValue = useCallback(() => {
+  function submitValue() {
     const text = value.trim();
+
     if (!text || disabled || isBusy || isPreparing || getChatMessageLength(text) > maxLength) {
       return;
     }
 
     void onSubmit(text);
-  }, [disabled, isBusy, isPreparing, maxLength, onSubmit, value]);
+  }
 
-  const handleSubmit = useCallback(
-    (event: FormEvent<HTMLFormElement>) => {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    submitValue();
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       submitValue();
-    },
-    [submitValue],
-  );
-
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        submitValue();
-      }
-    },
-    [submitValue],
-  );
+    }
+  }
 
   const form = (
     <form

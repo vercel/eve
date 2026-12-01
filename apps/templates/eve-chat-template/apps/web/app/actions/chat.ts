@@ -6,7 +6,6 @@ import {
   clearChatPendingMessage,
   createChat,
   deleteChatForUser,
-  listChatsByUser,
   markChatPendingMessage,
   saveChatSnapshot,
   saveChatSessionState,
@@ -16,8 +15,7 @@ import { RateLimitError, enforceRateLimit } from "@/lib/rate-limit";
 import { getServerViewer } from "@/lib/session";
 import { getSetupStatus } from "@/lib/setup";
 
-const SEND_LIMIT = 25;
-const SEND_WINDOW_SECONDS = 60 * 60;
+const SEND_LIMIT = { limit: 25, windowSeconds: 60 * 60 };
 
 export async function createChatAction(input?: { readonly pendingUserMessage?: string }) {
   const viewer = await requireViewer();
@@ -26,16 +24,9 @@ export async function createChatAction(input?: { readonly pendingUserMessage?: s
     assertChatMessageLength(input.pendingUserMessage);
   }
 
-  await enforceRateLimit({
-    key: viewer.id,
-    limit: SEND_LIMIT,
-    prefix: "chat:create",
-    windowSeconds: SEND_WINDOW_SECONDS,
-  });
+  await enforceRateLimit({ ...SEND_LIMIT, key: viewer.id, prefix: "chat:create" });
 
-  return createChat(viewer.id, {
-    pendingUserMessage: input?.pendingUserMessage,
-  });
+  return createChat(viewer.id, { pendingUserMessage: input?.pendingUserMessage });
 }
 
 export async function checkSendLimitAction(input?: { readonly message?: string }) {
@@ -46,21 +37,12 @@ export async function checkSendLimitAction(input?: { readonly message?: string }
       assertChatMessageLength(input.message);
     }
 
-    await enforceRateLimit({
-      key: viewer.id,
-      limit: SEND_LIMIT,
-      prefix: "chat:send",
-      windowSeconds: SEND_WINDOW_SECONDS,
-    });
+    await enforceRateLimit({ ...SEND_LIMIT, key: viewer.id, prefix: "chat:send" });
 
     return { allowed: true as const };
   } catch (error) {
     if (error instanceof RateLimitError) {
-      return {
-        allowed: false as const,
-        message: error.message,
-        retryAfter: error.retryAfter,
-      };
+      return { allowed: false as const, message: error.message, retryAfter: error.retryAfter };
     }
 
     throw error;
@@ -102,10 +84,7 @@ export async function markChatPendingMessageAction(input: {
 export async function clearChatPendingMessageAction(chatId: string) {
   const viewer = await requireViewer();
 
-  await clearChatPendingMessage({
-    chatId,
-    userId: viewer.id,
-  });
+  await clearChatPendingMessage({ chatId, userId: viewer.id });
 
   return { ok: true };
 }
@@ -117,12 +96,7 @@ export async function appendChatEventAction(input: {
 }) {
   const viewer = await requireViewer();
 
-  await appendChatEvent({
-    chatId: input.chatId,
-    event: input.event,
-    eventIndex: input.eventIndex,
-    userId: viewer.id,
-  });
+  await appendChatEvent({ ...input, userId: viewer.id });
 
   return { ok: true };
 }
@@ -133,11 +107,7 @@ export async function saveChatSessionStateAction(input: {
 }) {
   const viewer = await requireViewer();
 
-  await saveChatSessionState({
-    chatId: input.chatId,
-    session: input.session,
-    userId: viewer.id,
-  });
+  await saveChatSessionState({ ...input, userId: viewer.id });
 
   return { ok: true };
 }
@@ -147,7 +117,7 @@ export async function deleteChatAction(chatId: string) {
 
   await deleteChatForUser(chatId, viewer.id);
 
-  return listChatsByUser(viewer.id);
+  return { ok: true };
 }
 
 async function requireViewer() {

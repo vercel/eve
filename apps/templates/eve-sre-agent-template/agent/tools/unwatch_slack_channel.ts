@@ -1,11 +1,11 @@
 import { defineTool } from "eve/tools";
 import { always } from "eve/tools/approval";
 import { z } from "zod";
-import { resolveSlackUser } from "#lib/auth.ts";
+import { getChannelWatchStore } from "#lib/channel-watch/store.ts";
 import {
-  ChannelWatchStoreError,
-  getChannelWatchStore,
-} from "#lib/channel-watch/store.ts";
+  channelWatchCaller,
+  channelWatchFailure,
+} from "#lib/channel-watch/tool.ts";
 import { normalizeSlackChannelId } from "#lib/slack/parse.ts";
 
 const unwatchSlackChannelInputSchema = z.object({
@@ -22,19 +22,16 @@ export default defineTool({
   description:
     "Stop watching a Slack channel. New messages will no longer start investigations.",
   async execute(input, ctx) {
-    const user = resolveSlackUser(ctx.session.auth.current);
-    if (!user) {
-      return {
-        error: "Authorization denied: not in a Slack context",
-        success: false,
-      };
+    const caller = channelWatchCaller(ctx.session.auth.current);
+    if ("error" in caller) {
+      return caller;
     }
 
     try {
       const channelId = normalizeSlackChannelId(input.channel);
       await getChannelWatchStore().unwatch(ctx.session.auth.current, {
         channelId,
-        teamId: user.teamId,
+        teamId: caller.user.teamId,
       });
       return {
         channelId,
@@ -42,20 +39,7 @@ export default defineTool({
         success: true,
       };
     } catch (error) {
-      if (error instanceof ChannelWatchStoreError) {
-        return { error: error.message, success: false };
-      }
-      console.error(
-        "[sre/channel-watch] failed to unwatch Slack channel",
-        error
-      );
-      return {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Failed to unwatch the Slack channel.",
-        success: false,
-      };
+      return channelWatchFailure(error, "unwatch");
     }
   },
   inputSchema: unwatchSlackChannelInputSchema,
