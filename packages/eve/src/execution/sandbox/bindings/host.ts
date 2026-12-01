@@ -6,11 +6,12 @@ import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 
 import {
+  collectProcess,
+  completedProcess,
   createSandboxProviderIdentity,
   createTransportConnection,
   publishDirectoryAtomically,
   resolveLocalProviderPath,
-  runBoundedProcess,
 } from "#execution/sandbox/transport.js";
 import type {
   HostSandboxEnvironmentOptions,
@@ -41,7 +42,7 @@ const CAPTURE_SKILLS_ROOT = "/__eve_host_prepare_skills__";
 const PROCESS_KILL_GRACE_MS = 500;
 const PROCESS_GROUP_POLL_MS = 20;
 const LINGERING_REAPER_INTERVAL_MS = 1_000;
-const MAX_FAST_OUTPUT_BYTES = 4 * 1024 * 1024;
+const MAX_PLAIN_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 const DEFAULT_STRIPPED_ENV_KEYS = new Set([
   "AI_GATEWAY_API_KEY",
@@ -93,10 +94,11 @@ function ensureExitHook(): void {
   process.once("exit", () => {
     for (const set of activeProcessesBySession.values()) {
       for (const e of set) {
-        if (e.pgid !== undefined)
+        if (e.pgid !== undefined) {
           try {
             process.kill(-e.pgid, "SIGKILL");
           } catch {}
+        }
       }
     }
     for (const dir of activeJobsDirs) {
@@ -130,14 +132,14 @@ export function resolveHostEnvironment(input: {
 }): Record<string, string> {
   const merged: Record<string, string> = {};
   if (input.inheritEnv) {
-    for (const [k, v] of Object.entries(input.baseEnv)) {
+    for (const [key, value] of Object.entries(input.baseEnv)) {
       if (
-        v !== undefined &&
-        !DEFAULT_STRIPPED_ENV_KEYS.has(k) &&
-        !k.startsWith("EVE_DEV_") &&
-        !k.startsWith("EVE_DEVELOPMENT_")
+        value !== undefined &&
+        !DEFAULT_STRIPPED_ENV_KEYS.has(key) &&
+        !key.startsWith("EVE_DEV_") &&
+        !key.startsWith("EVE_DEVELOPMENT_")
       ) {
-        merged[k] = v;
+        merged[key] = value;
       }
     }
   }
@@ -145,9 +147,9 @@ export function resolveHostEnvironment(input: {
   merged[HOST_SKILL_ROOT_ENV] = input.skillsDir;
   for (const overrides of [input.environmentEnv, input.runtimeEnv]) {
     if (overrides === undefined) continue;
-    for (const [k, v] of Object.entries(overrides)) {
-      if (v == null) delete merged[k];
-      else merged[k] = v;
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value == null) delete merged[key];
+      else merged[key] = value;
     }
   }
   if (input.callEnv !== undefined) Object.assign(merged, input.callEnv);
@@ -170,16 +172,14 @@ export function createHostSandboxProvider(
   if (options.cwd !== undefined && options.cwd.trim().length === 0) {
     throw new Error("HostSandbox `cwd` must be a non-empty directory path.");
   }
-  const sessionDirOf = (ctx: SandboxSessionContext) =>
-    resolve(
-      resolveLocalProviderPath(
-        ctx.storagePath,
-        HOST_PROVIDER_NAME,
-        "sessions",
-        createSandboxProviderIdentity({ sessionId: ctx.session.id, version: HOST_VERSION }).slice(
-          0,
-          24,
-        ),
+  const sessionDirOf = (context: SandboxSessionContext) =>
+    resolveLocalProviderPath(
+      context.storagePath,
+      HOST_PROVIDER_NAME,
+      "sessions",
+      createSandboxProviderIdentity({ sessionId: context.session.id, version: HOST_VERSION }).slice(
+        0,
+        24,
       ),
     );
 
@@ -231,6 +231,7 @@ export function createHostSandboxProvider(
     }
     ensureExitHook();
     activeJobsDirs.add(jobsDir);
+
     const shell =
       options.shell ??
       (existsSync("/bin/bash")
@@ -245,7 +246,7 @@ export function createHostSandboxProvider(
 
     const spawnWithArgs = async (
       argsPrefix: readonly string[],
-      cmdOpts: {
+      exec: {
         readonly command: string;
         readonly env: Readonly<Record<string, string>>;
         readonly signal?: AbortSignal;
@@ -253,27 +254,27 @@ export function createHostSandboxProvider(
         readonly workingDirectory: string;
       },
     ): Promise<SandboxProcess> => {
-      cmdOpts.signal?.throwIfAborted();
-      const child = spawn(shell, [...argsPrefix, cmdOpts.command], {
-        cwd: cmdOpts.workingDirectory,
+      exec.signal?.throwIfAborted();
+      const child = spawn(shell, [...argsPrefix, exec.command], {
+        cwd: exec.workingDirectory,
         detached: true,
         env: resolveHostEnvironment({
           baseEnv: process.env,
-          callEnv: cmdOpts.env,
+          callEnv: exec.env,
           environmentEnv: options.env,
           inheritEnv,
           runtimeEnv,
           skillsDir,
         }) as NodeJS.ProcessEnv,
-        stdio: [cmdOpts.stdin === true ? "pipe" : "ignore", "pipe", "pipe"],
+        stdio: [exec.stdin === true ? "pipe" : "ignore", "pipe", "pipe"],
       });
-      if (cmdOpts.stdin === true && child.stdin !== null) child.stdin.on("error", () => {});
+      if (exec.stdin === true && child.stdin !== null) child.stdin.on("error", () => {});
       const stdout = Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>;
       const stderr = Readable.toWeb(child.stderr!) as ReadableStream<Uint8Array>;
-      const tracked = trackHostChildProcess(sessionKey, child, stdout, stderr, cmdOpts.signal);
+      const tracked = trackHostChildProcess(sessionKey, child, stdout, stderr, exec.signal);
       return {
         pid: child.pid,
-        ...(cmdOpts.stdin === true && child.stdin !== null
+        ...(exec.stdin === true && child.stdin !== null
           ? { stdin: Writable.toWeb(child.stdin) as WritableStream<Uint8Array> }
           : {}),
         stderr,
@@ -284,17 +285,22 @@ export function createHostSandboxProvider(
     };
 
     return createTransportConnection({
-      fastPaths: {
-        jobsRoot: jobsDir,
-        ...(bashShell || loginShell
-          ? {
-              runFast: async (o) =>
-                await runBoundedProcess(await spawnWithArgs(fastArgs, o), MAX_FAST_OUTPUT_BYTES),
-            }
-          : {}),
-        skillsRoot: skillsDir,
-      },
       workspaceRoot: cwd,
+      jobsRoot: jobsDir,
+      skillsRoot: skillsDir,
+      async exec(exec) {
+        const usePlainArgs = exec.shell === "plain" && (bashShell || loginShell);
+        const proc = await spawnWithArgs(usePlainArgs ? fastArgs : primaryArgs, {
+          command: exec.command,
+          env: exec.env ?? {},
+          ...(exec.signal !== undefined && { signal: exec.signal }),
+          ...(exec.stdin !== undefined && { stdin: exec.stdin }),
+          workingDirectory: exec.workingDirectory,
+        });
+        return usePlainArgs
+          ? completedProcess(await collectProcess(proc, MAX_PLAIN_OUTPUT_BYTES))
+          : proc;
+      },
       async readFile({ path, signal }) {
         signal?.throwIfAborted();
         try {
@@ -304,11 +310,21 @@ export function createHostSandboxProvider(
           throw error;
         }
       },
+      async stat(path) {
+        try {
+          const info = await stat(path);
+          if (info.isDirectory()) return { kind: "directory" };
+          if (info.isFile()) return { kind: "file" };
+          return null;
+        } catch (error) {
+          if (isErrnoCode(error, "ENOENT") || isErrnoCode(error, "ENOTDIR")) return null;
+          throw error;
+        }
+      },
       async removePath({ force, path, recursive, signal }) {
         signal?.throwIfAborted();
         await rm(path, { force: force === true, recursive: recursive === true });
       },
-      spawn: (o) => spawnWithArgs(primaryArgs, o),
       stop: () => stopSessionProcesses(sessionKey, jobsDir),
       async writeFiles({ files, signal }) {
         for (const file of files) {
@@ -341,11 +357,12 @@ export function createHostSandboxProvider(
       };
       await context.populate(
         createTransportConnection({
-          fastPaths: { skillsRoot: CAPTURE_SKILLS_ROOT },
           workspaceRoot: CAPTURE_WORKSPACE_ROOT,
+          skillsRoot: CAPTURE_SKILLS_ROOT,
+          exec: async () => unsupported(),
           readFile: async () => unsupported(),
+          stat: async () => unsupported(),
           removePath: async () => unsupported(),
-          spawn: async () => unsupported(),
           stop: async () => {},
           async writeFiles({ files }) {
             for (const file of files) {

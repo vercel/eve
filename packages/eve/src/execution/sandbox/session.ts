@@ -1,12 +1,8 @@
 import { posix } from "node:path";
 
-import {
-  getConnectionFastPaths,
-  withSessionFastPaths,
-  type InternalCommandOptions,
-} from "#execution/sandbox/internal-shell.js";
+import { setSessionTransport } from "#execution/sandbox/internal-shell.js";
 import { bufferToStream, streamToBuffer } from "#execution/sandbox/stream-utils.js";
-import { runBoundedProcess } from "#execution/sandbox/transport.js";
+import { collectProcess, sandboxTransportOf } from "#execution/sandbox/transport.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
 import type { SandboxConnection } from "#sandbox/provider.js";
 import type {
@@ -15,8 +11,6 @@ import type {
   SandboxSession,
   SandboxSpawnOptions,
 } from "#shared/sandbox-session.js";
-
-const MAX_INTERNAL_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 /**
  * Tells agent-aware CLIs (such as `vercel`) that an automated agent runs
@@ -34,7 +28,37 @@ export function createConnectionSession<Extensions extends object>(
       `Sandbox connection workspaceRoot must be an absolute path, but received "${workspaceRoot}".`,
     );
   }
+  const transport = sandboxTransportOf(connection);
+  for (const [label, root] of [
+    ["jobsRoot", transport?.jobsRoot],
+    ["skillsRoot", transport?.skillsRoot],
+  ] as const) {
+    if (root !== undefined && !posix.isAbsolute(root)) {
+      throw new Error(
+        `Sandbox connection ${label} must be an absolute path, but received "${root}".`,
+      );
+    }
+  }
+
   const resolveSandboxPath = (path: string) => posix.resolve(workspaceRoot, path);
+  const exec = (options: SandboxSpawnOptions, mode: "run" | "stream") =>
+    transport === undefined
+      ? connection.spawn({
+          signal: options.signal,
+          stdin: options.stdin,
+          command: options.command,
+          env: options.env ?? {},
+          workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
+        })
+      : transport.exec({
+          command: options.command,
+          env: options.env ?? {},
+          workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
+          ...(options.signal !== undefined && { signal: options.signal }),
+          ...(options.stdin !== undefined && { stdin: options.stdin }),
+          shell: "login",
+          mode,
+        });
   const read = (options: { readonly signal?: AbortSignal; readonly path: string }) =>
     connection.readFile({ signal: options.signal, path: resolveSandboxPath(options.path) });
   const readBytes = async (options: { readonly signal?: AbortSignal; readonly path: string }) => {
@@ -51,34 +75,17 @@ export function createConnectionSession<Extensions extends object>(
       files: [{ content, path: resolveSandboxPath(options.path) }],
     });
   const spawn = async (options: SandboxSpawnOptions) => {
-    const proc = await connection.spawn({
-      signal: options.signal,
-      stdin: options.stdin,
-      command: options.command,
-      env: options.env ?? {},
-      workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
-    });
+    const proc = await exec(options, "stream");
     if (options.stdin === true && proc.stdin === undefined) {
       await Promise.resolve(proc.kill()).catch(() => undefined);
       throw new Error("This sandbox provider does not support `stdin` on spawn.");
     }
     return proc;
   };
-  const fastPaths = getConnectionFastPaths(connection);
-  const runViaSpawn = async (options: SandboxRunOptions, maxOutputBytes?: number) =>
-    await runBoundedProcess(await spawn(options), maxOutputBytes);
 
   const session: SandboxSession = {
     resolvePath: resolveSandboxPath,
-    run: (options) =>
-      fastPaths?.runLogin !== undefined
-        ? fastPaths.runLogin({
-            command: options.command,
-            env: options.env ?? {},
-            signal: options.signal,
-            workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
-          })
-        : runViaSpawn(options),
+    run: async (options: SandboxRunOptions) => await collectProcess(await exec(options, "run")),
     spawn,
     async readFile(options) {
       const content = await read(options);
@@ -130,55 +137,7 @@ export function createConnectionSession<Extensions extends object>(
     );
   }
   const combined = { ...extensions, ...session } as SandboxSession & Extensions;
-  for (const [label, root] of [
-    ["jobsRoot", fastPaths?.jobsRoot],
-    ["skillsRoot", fastPaths?.skillsRoot],
-  ] as const) {
-    if (root !== undefined && !posix.isAbsolute(root)) {
-      throw new Error(
-        `Sandbox connection ${label} must be an absolute path, but received "${root}".`,
-      );
-    }
-  }
-  const resolveMaxBytes = (requested: number | undefined) =>
-    requested === undefined
-      ? MAX_INTERNAL_COMMAND_OUTPUT_BYTES
-      : Math.min(Math.max(1, Math.floor(requested)), MAX_INTERNAL_COMMAND_OUTPUT_BYTES);
-
-  withSessionFastPaths(combined, {
-    ...(fastPaths?.jobsRoot !== undefined && { jobsRoot: fastPaths.jobsRoot }),
-    runFast: async (options: InternalCommandOptions) => {
-      if (fastPaths?.runFast !== undefined) {
-        const result = await fastPaths.runFast({
-          command: options.command,
-          env: options.env ?? {},
-          signal: options.signal,
-          workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
-        });
-        if (options.maxOutputBytes !== undefined) {
-          const maxBytes = resolveMaxBytes(options.maxOutputBytes);
-          if (
-            Buffer.byteLength(result.stdout) > maxBytes ||
-            Buffer.byteLength(result.stderr) > maxBytes
-          ) {
-            throw new Error(`Sandbox internal command output exceeded the ${maxBytes}-byte limit.`);
-          }
-        }
-        return result;
-      }
-      return await runViaSpawn(options, resolveMaxBytes(options.maxOutputBytes));
-    },
-    ...(fastPaths?.skillsRoot !== undefined && { skillsRoot: fastPaths.skillsRoot }),
-    ...(fastPaths?.spawnBounded !== undefined && {
-      spawnBounded: (options) =>
-        fastPaths.spawnBounded!({
-          command: options.command,
-          env: options.env ?? {},
-          signal: options.signal,
-          workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
-        }),
-    }),
-  });
+  if (transport !== undefined) setSessionTransport(combined, transport);
   return combined;
 }
 

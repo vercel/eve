@@ -5,6 +5,7 @@ import {
   adaptMultiplexedCommandToSandboxProcess,
   copyDirectoryAtomically,
   createSandboxProviderIdentity,
+  createTransportConnection,
   LOCAL_SANDBOX_TEMPLATE_RECENT_WINDOW_MS,
   LOCAL_SANDBOX_TEMPLATE_RETAIN_COUNT,
   pathExists,
@@ -261,52 +262,68 @@ async function createBashSandbox(input: {
     network: { dangerouslyAllowFullInternetAccess: true },
   });
 
-  return {
-    async captureState() {
-      await mkdir(dirname(metadataPath), { recursive: true });
-      await writeFile(
-        metadataPath,
-        `${JSON.stringify({ env: { ...sandbox.bashEnvInstance.getEnv() }, version: 1 }, null, 2)}\n`,
-      );
-    },
-    async readFile({ path }) {
-      try {
-        return await filesystem.readFileBuffer(path);
-      } catch (error) {
+  return Object.assign(
+    createTransportConnection({
+      workspaceRoot: WORKSPACE_ROOT,
+      async exec(options) {
+        if (options.signal?.aborted) {
+          throw new DOMException("The operation was aborted.", "AbortError");
+        }
+        if (options.stdin === true) {
+          throw new Error("The just-bash sandbox does not support `stdin` on spawn yet.");
+        }
+        const wrapped = `( cd ${shellQuote(options.workingDirectory)} && {\n${options.command}\n} )`;
+        const command = await sandbox.runCommand({
+          args: [wrapped],
+          cmd: "eval",
+          detached: true,
+          env: { ...SANDBOX_AGENT_ENV, ...options.env },
+          signal: options.signal,
+        });
+        return adaptMultiplexedCommandToSandboxProcess({
+          abortSignal: options.signal,
+          command,
+          getOutput: (entry) => entry.type,
+        });
+      },
+      async readFile({ path }) {
+        try {
+          return await filesystem.readFileBuffer(path);
+        } catch (error) {
+          if (!(await filesystem.exists(path))) return null;
+          throw error;
+        }
+      },
+      async stat(path) {
         if (!(await filesystem.exists(path))) return null;
-        throw error;
-      }
+        try {
+          const info = await filesystem.stat(path);
+          if (info.isDirectory) return { kind: "directory" };
+          if (info.isFile) return { kind: "file" };
+          return null;
+        } catch {
+          return null;
+        }
+      },
+      async removePath(options) {
+        await filesystem.rm(options.path, { force: options.force, recursive: options.recursive });
+      },
+      stop: () => sandbox.stop(),
+      async writeFiles({ files }) {
+        for (const file of files) {
+          await filesystem.mkdir(dirname(file.path), { recursive: true });
+          await filesystem.writeFile(file.path, file.content);
+        }
+      },
+    }),
+    {
+      async captureState() {
+        await mkdir(dirname(metadataPath), { recursive: true });
+        await writeFile(
+          metadataPath,
+          `${JSON.stringify({ env: { ...sandbox.bashEnvInstance.getEnv() }, version: 1 }, null, 2)}\n`,
+        );
+      },
     },
-    async removePath(options) {
-      await filesystem.rm(options.path, { force: options.force, recursive: options.recursive });
-    },
-    async spawn(options) {
-      if (options.signal?.aborted) {
-        throw new DOMException("The operation was aborted.", "AbortError");
-      }
-      if (options.stdin === true) {
-        throw new Error("The just-bash sandbox does not support `stdin` on spawn yet.");
-      }
-      const wrapped = `( cd ${shellQuote(options.workingDirectory)} && {\n${options.command}\n} )`;
-      const command = await sandbox.runCommand({
-        args: [wrapped],
-        cmd: "eval",
-        detached: true,
-        env: { ...SANDBOX_AGENT_ENV, ...options.env },
-        signal: options.signal,
-      });
-      return adaptMultiplexedCommandToSandboxProcess({
-        abortSignal: options.signal,
-        command,
-        getOutput: (entry) => entry.type,
-      });
-    },
-    stop: () => sandbox.stop(),
-    async writeFiles({ files }) {
-      for (const file of files) {
-        await filesystem.mkdir(dirname(file.path), { recursive: true });
-        await filesystem.writeFile(file.path, file.content);
-      }
-    },
-  };
+  );
 }

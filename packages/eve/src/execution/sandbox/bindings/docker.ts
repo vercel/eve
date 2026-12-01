@@ -17,6 +17,7 @@ import {
 } from "#execution/sandbox/development-run.js";
 import {
   BASE_RUNTIME_SETUP_SCRIPT,
+  completedProcess,
   createSandboxProviderIdentity,
   createTransportConnection,
   LOCAL_SANDBOX_TEMPLATE_RECENT_WINDOW_MS,
@@ -480,31 +481,52 @@ function createDockerConnection(
 
   return createTransportConnection({
     extensions: { setNetworkPolicy: (p) => setDockerNetworkPolicy(cli, id, p) },
-    fastPaths: {
-      async runFast(o) {
+    async exec(o) {
+      if (o.shell === "plain") {
         const base = [
-          ...execPrefix(o.workingDirectory, o.env),
+          ...execPrefix(o.workingDirectory, o.env ?? {}),
           "bash",
           "--noprofile",
           "--norc",
           "-c",
         ];
         if (o.signal === undefined) {
-          const r = await cli.run([...base, o.command]);
-          return { exitCode: r.exitCode, stderr: r.stderr, stdout: r.stdout };
+          return completedProcess(await cli.run([...base, o.command]));
         }
         const pidFile = `/tmp/.eve-sbx-spawn-${randomUUID()}.pid`;
         const onAbort = () => void killTree(pidFile);
         o.signal.addEventListener("abort", onAbort, { once: true });
         try {
-          const r = await cli.run([...base, wrapPid(pidFile, `(eval ${shellQuote(o.command)})`)], {
-            signal: o.signal,
-          });
-          return { exitCode: r.exitCode, stderr: r.stderr, stdout: r.stdout };
+          return completedProcess(
+            await cli.run([...base, wrapPid(pidFile, `(eval ${shellQuote(o.command)})`)], {
+              signal: o.signal,
+            }),
+          );
         } finally {
           o.signal.removeEventListener("abort", onAbort);
         }
-      },
+      }
+      const pidFile = `/tmp/.eve-sbx-spawn-${randomUUID()}.pid`;
+      const child = cli.stream(
+        [
+          ...execPrefix(o.workingDirectory, o.env ?? {}, o.stdin),
+          "bash",
+          "-c",
+          wrapPid(pidFile, `bash -lc ${shellQuote(o.command)}`),
+        ],
+        { signal: o.signal, stdin: o.stdin },
+      );
+      o.signal?.addEventListener("abort", () => void killTree(pidFile), { once: true });
+      return {
+        stdin: child.stdin,
+        stdout: child.stdout,
+        stderr: child.stderr,
+        wait: () => child.wait(),
+        async kill() {
+          await killTree(pidFile);
+          await child.kill();
+        },
+      };
     },
     async readFile({ path, signal }) {
       const q = shellQuote(path);
@@ -523,28 +545,18 @@ function createDockerConnection(
         `remove "${path}" from sandbox container`,
       );
     },
-    async spawn(o) {
-      const pidFile = `/tmp/.eve-sbx-spawn-${randomUUID()}.pid`;
-      const child = cli.stream(
-        [
-          ...execPrefix(o.workingDirectory, o.env, o.stdin),
-          "bash",
-          "-c",
-          wrapPid(pidFile, `bash -lc ${shellQuote(o.command)}`),
-        ],
-        { signal: o.signal, stdin: o.stdin },
-      );
-      o.signal?.addEventListener("abort", () => void killTree(pidFile), { once: true });
-      return {
-        stdin: child.stdin,
-        stdout: child.stdout,
-        stderr: child.stderr,
-        wait: () => child.wait(),
-        async kill() {
-          await killTree(pidFile);
-          await child.kill();
-        },
-      };
+    async stat(path) {
+      const q = shellQuote(path);
+      const r = await cli.run([
+        "exec",
+        id,
+        "sh",
+        "-c",
+        `if [ -d ${q} ]; then printf dir; elif [ -e ${q} ]; then printf file; else exit 43; fi`,
+      ]);
+      if (r.exitCode === 43) return null;
+      expectOk(r, `stat "${path}" in sandbox container`);
+      return { kind: r.stdout.trim() === "dir" ? "directory" : "file" };
     },
     stop: async () => {
       await cli.run(["stop", "-t", "0", id]).catch(() => {});

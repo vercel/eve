@@ -1,3 +1,8 @@
+import {
+  collectProcess,
+  type SandboxStat,
+  type SandboxTransport,
+} from "#execution/sandbox/transport.js";
 import type { SandboxConnection } from "#sandbox/provider.js";
 import type {
   SandboxCommandResult,
@@ -27,27 +32,20 @@ export interface InternalCommandOptions extends SandboxRunOptions {
 
 export interface SessionFastPaths {
   readonly jobsRoot?: string;
-  readonly runFast?: (options: InternalCommandOptions) => Promise<SandboxCommandResult>;
   readonly skillsRoot?: string;
-  readonly spawnBounded?: (options: SandboxSpawnOptions) => Promise<SandboxProcess>;
 }
 
-const connectionFastPaths = new WeakMap<SandboxConnection<object>, ConnectionFastPaths>();
+type InternalSandbox = {
+  readonly run: (options: SandboxRunOptions) => PromiseLike<SandboxCommandResult>;
+  readonly resolvePath?: (path: string) => string;
+};
+
 const sessionFastPaths = new WeakMap<object, SessionFastPaths>();
+const sessionTransports = new WeakMap<object, SandboxTransport<object>>();
 
-export function withConnectionFastPaths<Connection extends SandboxConnection<object>>(
-  connection: Connection,
-  paths: ConnectionFastPaths,
-): Connection {
-  connectionFastPaths.set(connection, paths);
-  return connection;
-}
-
-export function getConnectionFastPaths(
-  connection: SandboxConnection<object>,
-): ConnectionFastPaths | undefined {
-  return connectionFastPaths.get(connection);
-}
+export const getConnectionFastPaths = (
+  _connection: SandboxConnection<object>,
+): ConnectionFastPaths | undefined => undefined;
 
 export function withSessionFastPaths<Session extends object>(
   session: Session,
@@ -57,55 +55,89 @@ export function withSessionFastPaths<Session extends object>(
   return session;
 }
 
+export const setSessionTransport = (session: object, transport: SandboxTransport<object>): void => {
+  sessionTransports.set(session, transport);
+};
+
 export const getSessionJobsRoot = (sandbox: object): string | undefined =>
-  sessionFastPaths.get(sandbox)?.jobsRoot;
+  sessionTransports.get(sandbox)?.jobsRoot ?? sessionFastPaths.get(sandbox)?.jobsRoot;
 
 export const getSessionSkillsRoot = (sandbox: object): string | undefined =>
-  sessionFastPaths.get(sandbox)?.skillsRoot;
+  sessionTransports.get(sandbox)?.skillsRoot ?? sessionFastPaths.get(sandbox)?.skillsRoot;
 
 export function forwardSessionFastPaths<Target extends object>(
   source: object,
   target: Target,
   wrapSignal?: (signal: AbortSignal | undefined) => AbortSignal,
 ): Target {
+  const transport = sessionTransports.get(source);
+  if (transport !== undefined) {
+    sessionTransports.set(
+      target,
+      wrapSignal === undefined
+        ? transport
+        : {
+            ...transport,
+            exec: (options) => transport.exec({ ...options, signal: wrapSignal(options.signal) }),
+            readFile: (options) =>
+              transport.readFile({ ...options, signal: wrapSignal(options.signal) }),
+          },
+    );
+  }
   const paths = sessionFastPaths.get(source);
-  if (paths === undefined) return target;
-  sessionFastPaths.set(
-    target,
-    wrapSignal === undefined
-      ? paths
-      : {
-          ...(paths.jobsRoot !== undefined && { jobsRoot: paths.jobsRoot }),
-          ...(paths.runFast !== undefined && {
-            runFast: (options) =>
-              paths.runFast!({ ...options, signal: wrapSignal(options.signal) }),
-          }),
-          ...(paths.skillsRoot !== undefined && { skillsRoot: paths.skillsRoot }),
-          ...(paths.spawnBounded !== undefined && {
-            spawnBounded: (options) =>
-              paths.spawnBounded!({ ...options, signal: wrapSignal(options.signal) }),
-          }),
-        },
-  );
+  if (paths !== undefined) sessionFastPaths.set(target, paths);
   return target;
 }
 
+const workingDirectory = (sandbox: InternalSandbox, path: string | undefined): string => {
+  const requested = path ?? ".";
+  return sandbox.resolvePath?.(requested) ?? requested;
+};
+
 export async function runInternalCommand(
-  sandbox: { readonly run: (options: SandboxRunOptions) => PromiseLike<SandboxCommandResult> },
+  sandbox: InternalSandbox,
   options: InternalCommandOptions,
 ): Promise<SandboxCommandResult> {
-  const runner = sessionFastPaths.get(sandbox)?.runFast;
-  if (runner !== undefined) return await runner(options);
-  const { maxOutputBytes: _, ...runOptions } = options;
-  return await sandbox.run(runOptions);
+  const transport = sessionTransports.get(sandbox);
+  if (transport === undefined) {
+    const { maxOutputBytes: _max, ...runOptions } = options;
+    return await sandbox.run(runOptions);
+  }
+  return await collectProcess(
+    await transport.exec({
+      command: options.command,
+      ...(options.env !== undefined && { env: options.env }),
+      workingDirectory: workingDirectory(sandbox, options.workingDirectory),
+      ...(options.signal !== undefined && { signal: options.signal }),
+      shell: "plain",
+      mode: "run",
+    }),
+    options.maxOutputBytes,
+  );
 }
 
 export async function spawnBoundedCommand(
-  sandbox: { readonly spawn: (options: SandboxSpawnOptions) => PromiseLike<SandboxProcess> },
+  sandbox: InternalSandbox & {
+    readonly spawn: (options: SandboxSpawnOptions) => PromiseLike<SandboxProcess>;
+  },
   options: SandboxSpawnOptions,
 ): Promise<SandboxProcess> {
-  const spawner = sessionFastPaths.get(sandbox)?.spawnBounded;
-  return spawner !== undefined && options.stdin !== true
-    ? await spawner(options)
-    : await sandbox.spawn(options);
+  const transport = sessionTransports.get(sandbox);
+  if (transport === undefined) return await sandbox.spawn(options);
+  return await transport.exec({
+    command: options.command,
+    ...(options.env !== undefined && { env: options.env }),
+    workingDirectory: workingDirectory(sandbox, options.workingDirectory),
+    ...(options.signal !== undefined && { signal: options.signal }),
+    ...(options.stdin !== undefined && { stdin: options.stdin }),
+    shell: "login",
+    mode: "stream",
+  });
+}
+
+export async function statSandboxPath(
+  sandbox: object,
+  path: string,
+): Promise<SandboxStat | null | undefined> {
+  return await sessionTransports.get(sandbox)?.stat(path);
 }

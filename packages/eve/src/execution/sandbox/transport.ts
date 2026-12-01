@@ -1,51 +1,82 @@
 import { createHash, randomUUID } from "node:crypto";
 import { access, cp, mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { Writable } from "node:stream";
 
-import {
-  withConnectionFastPaths,
-  type ConnectionFastPaths,
-} from "#execution/sandbox/internal-shell.js";
-import { streamToBuffer } from "#execution/sandbox/stream-utils.js";
+import { bufferToStream, streamToBuffer } from "#execution/sandbox/stream-utils.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
 import type { SandboxConnection } from "#sandbox/provider.js";
 import { isErrnoCode } from "#shared/guards.js";
-import type { SandboxCommandResult, SandboxProcess } from "#shared/sandbox-session.js";
+import type {
+  SandboxCommandResult,
+  SandboxProcess,
+  SandboxRemovePathOptions,
+  SandboxWriteFilesOptions,
+} from "#shared/sandbox-session.js";
 
-export interface SandboxTransport<
-  Extensions extends object = {},
-> extends SandboxConnection<Extensions> {
-  readonly dispose?: () => Promise<void>;
-  readonly fastPaths?: ConnectionFastPaths;
+export interface SandboxExecOptions {
+  readonly command: string;
+  readonly workingDirectory: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+  readonly stdin?: boolean;
+  readonly shell?: "login" | "plain";
+  readonly mode?: "run" | "stream";
 }
 
+export interface SandboxStat {
+  readonly kind: "file" | "directory";
+}
+
+export interface SandboxTransport<Extensions extends object = {}> {
+  readonly workspaceRoot?: string;
+  readonly jobsRoot?: string;
+  readonly skillsRoot?: string;
+  readonly extensions?: Extensions;
+  readonly dispose?: () => Promise<void>;
+  exec(options: SandboxExecOptions): Promise<SandboxProcess>;
+  readFile(options: {
+    readonly path: string;
+    readonly signal?: AbortSignal;
+  }): Promise<Uint8Array | ReadableStream<Uint8Array> | null>;
+  stat(path: string): Promise<SandboxStat | null>;
+  writeFiles(options: SandboxWriteFilesOptions): Promise<void>;
+  removePath(options: SandboxRemovePathOptions): Promise<void>;
+  stop(): Promise<void>;
+  close?(): Promise<void>;
+}
+
+const transports = new WeakMap<object, SandboxTransport<object>>();
 const disposals = new WeakMap<SandboxConnection, () => Promise<void>>();
 
-export function withSandboxConnectionDisposal<Connection extends SandboxConnection>(
-  connection: Connection,
-  dispose: () => Promise<void>,
-): Connection {
-  let pending: Promise<void> | undefined;
-  disposals.set(connection, () => (pending ??= dispose()));
+export function createTransportConnection<Extensions extends object = {}>(
+  transport: SandboxTransport<Extensions>,
+): SandboxConnection<Extensions> {
+  const connection: SandboxConnection<Extensions> = {
+    ...(transport.workspaceRoot !== undefined && { workspaceRoot: transport.workspaceRoot }),
+    ...(transport.extensions !== undefined && { extensions: transport.extensions }),
+    spawn: (options) => transport.exec({ ...options, shell: "login", mode: "stream" }),
+    readFile: (options) => transport.readFile(options),
+    writeFiles: (options) => transport.writeFiles(options),
+    removePath: (options) => transport.removePath(options),
+    stop: () => transport.stop(),
+    ...(transport.close !== undefined && { close: () => transport.close!() }),
+  };
+  transports.set(connection, transport as SandboxTransport<object>);
+  if (transport.dispose !== undefined) {
+    let pending: Promise<void> | undefined;
+    disposals.set(connection, () => (pending ??= transport.dispose!()));
+  }
   return connection;
 }
+
+export const sandboxTransportOf = (value: object): SandboxTransport<object> | undefined =>
+  transports.get(value);
 
 export const sandboxConnectionDisposal = (
   connection: SandboxConnection,
 ): (() => Promise<void>) | undefined => disposals.get(connection);
 
-export function createTransportConnection<Extensions extends object = {}>(
-  transport: SandboxTransport<Extensions>,
-): SandboxConnection<Extensions> {
-  const { dispose, fastPaths, ...connection } = transport;
-  const conn = connection as SandboxConnection<Extensions>;
-  if (fastPaths !== undefined) withConnectionFastPaths(conn, fastPaths);
-  if (dispose !== undefined) withSandboxConnectionDisposal(conn, dispose);
-  return conn;
-}
-
-export async function runBoundedProcess(
+export async function collectProcess(
   proc: SandboxProcess,
   maxOutputBytes?: number,
 ): Promise<SandboxCommandResult> {
@@ -59,7 +90,7 @@ export async function runBoundedProcess(
           void Promise.resolve(proc.kill()).catch(() => undefined);
         };
   const opts = maxOutputBytes === undefined ? undefined : { maxBytes: maxOutputBytes, onOverflow };
-  const [stdoutBytes, stderrBytes, { exitCode }] = await Promise.all([
+  const [stdout, stderr, { exitCode }] = await Promise.all([
     streamToBuffer(proc.stdout, opts),
     streamToBuffer(proc.stderr, opts),
     proc.wait(),
@@ -69,8 +100,17 @@ export async function runBoundedProcess(
   }
   return {
     exitCode,
-    stderr: new TextDecoder().decode(stderrBytes),
-    stdout: new TextDecoder().decode(stdoutBytes),
+    stderr: new TextDecoder().decode(stderr),
+    stdout: new TextDecoder().decode(stdout),
+  };
+}
+
+export function completedProcess(result: SandboxCommandResult): SandboxProcess {
+  return {
+    stderr: bufferToStream(Buffer.from(result.stderr, "utf8")),
+    stdout: bufferToStream(Buffer.from(result.stdout, "utf8")),
+    wait: async () => ({ exitCode: result.exitCode }),
+    kill: async () => {},
   };
 }
 
@@ -225,103 +265,6 @@ function createOutputChannel(): OutputChannel {
       if (!canceled) controller.error(cause);
     },
   };
-}
-
-export interface StreamingCommandHandle {
-  kill?(): PromiseLike<void>;
-}
-
-export interface StreamingCommandFinished extends StreamingCommandHandle {
-  readonly exitCode: number;
-}
-
-export async function adaptStreamingCommandToSandboxProcess(input: {
-  readonly abortSignal?: AbortSignal;
-  readonly onRelease?: () => void;
-  readonly start: (streams: {
-    readonly onStart: (command: StreamingCommandHandle) => void;
-    readonly stderr: Writable;
-    readonly stdout: Writable;
-  }) => PromiseLike<StreamingCommandFinished>;
-}): Promise<SandboxProcess> {
-  const { abortSignal: signal, onRelease } = input;
-  const stdout = createOutputChannel();
-  const stderr = createOutputChannel();
-  const started = Promise.withResolvers<StreamingCommandHandle>();
-  let done = false;
-  let released = false;
-  let killPromise: Promise<void> | undefined;
-  let startedCommand: StreamingCommandHandle | undefined;
-
-  const releaseOnce = () => {
-    if (released) return;
-    released = true;
-    onRelease?.();
-  };
-  const kill = () =>
-    (killPromise ??= Promise.resolve().then(async () => {
-      await startedCommand?.kill?.();
-      releaseOnce();
-    }));
-  const killOnAbort = () => {
-    if (!done && startedCommand !== undefined) void kill().catch(() => undefined);
-  };
-  const disarmKill = () => signal?.removeEventListener("abort", killOnAbort);
-  signal?.addEventListener("abort", killOnAbort, { once: true });
-
-  const toWritable = (ch: OutputChannel) => {
-    const w = new Writable({
-      write(chunk: Buffer | Uint8Array | string, encoding, cb) {
-        ch.enqueue(
-          typeof chunk === "string"
-            ? Buffer.from(chunk, encoding as BufferEncoding)
-            : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
-        );
-        cb();
-      },
-    });
-    w.on("error", () => undefined);
-    return w;
-  };
-
-  const settled = Promise.resolve()
-    .then(() =>
-      input.start({
-        onStart(command) {
-          startedCommand = command;
-          started.resolve(command);
-          if (signal?.aborted) killOnAbort();
-        },
-        stderr: toWritable(stderr),
-        stdout: toWritable(stdout),
-      }),
-    )
-    .then(
-      (finished) => {
-        startedCommand ??= finished;
-        started.resolve(finished);
-        done = true;
-        disarmKill();
-        releaseOnce();
-        stdout.close();
-        stderr.close();
-        return { exitCode: finished.exitCode };
-      },
-      (error: unknown) => {
-        if (signal?.aborted && startedCommand !== undefined) void kill().catch(() => undefined);
-        started.reject(error);
-        done = true;
-        disarmKill();
-        releaseOnce();
-        const cause = signal?.aborted ? signal.reason : error;
-        stdout.error(cause);
-        stderr.error(cause);
-        throw cause;
-      },
-    );
-  settled.catch(() => undefined);
-  await started.promise;
-  return { stderr: stderr.stream, stdout: stdout.stream, wait: () => settled, kill };
 }
 
 export function adaptMultiplexedCommandToSandboxProcess<

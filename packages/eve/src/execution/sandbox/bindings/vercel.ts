@@ -11,8 +11,8 @@ import {
 import type { ConnectionCommandOptions } from "#execution/sandbox/internal-shell.js";
 import {
   adaptMultiplexedCommandToSandboxProcess,
-  adaptStreamingCommandToSandboxProcess,
   BASE_RUNTIME_SETUP_SCRIPT,
+  completedProcess,
   createSandboxProviderIdentity,
   createTransportConnection,
   sandboxConnectionDisposal,
@@ -41,6 +41,7 @@ import {
   invalidSandboxSessionStateError,
 } from "#shared/sandbox-recorded-data-error.js";
 import { decodeVercelOidcTokenClaims } from "#shared/vercel-project.js";
+import { shellQuote } from "#shared/shell-quote.js";
 
 type VercelModule = typeof import("#compiled/@vercel/sandbox/index.js");
 export type VercelCreateOptions = NonNullable<Parameters<VercelModule["Sandbox"]["create"]>[0]>;
@@ -534,48 +535,22 @@ function createVercelConnection(
           });
         }),
     },
-    fastPaths: {
-      runFast: (options) => runSingle(["--noprofile", "--norc", "-c", options.command], options),
-      runLogin: (options) => runSingle(["-lc", options.command], options),
-      spawnBounded: (options) =>
-        withLease(options.signal, (release) =>
-          adaptStreamingCommandToSandboxProcess({
-            abortSignal: options.signal,
-            onRelease: release,
-            start: ({ onStart, stderr, stdout }) =>
-              sandbox.runCommand({
-                args: ["-lc", options.command],
-                cmd: "bash",
-                cwd: options.workingDirectory,
-                detached: false,
-                env: options.env,
-                onStart,
-                signal: options.signal,
-                stderr,
-                stdout,
-              }),
+    async exec(options) {
+      if (options.mode !== "stream") {
+        const args =
+          options.shell === "plain"
+            ? ["--noprofile", "--norc", "-c", options.command]
+            : ["-lc", options.command];
+        return completedProcess(
+          await runSingle(args, {
+            command: options.command,
+            env: options.env ?? {},
+            workingDirectory: options.workingDirectory,
+            ...(options.signal !== undefined && { signal: options.signal }),
           }),
-        ),
-    },
-    readFile: (options) =>
-      withLease(options.signal, async (release) =>
-        normalizeReadStream(
-          await sandbox.readFile({ path: options.path }, { signal: options.signal }),
-          release,
-        ),
-      ),
-    removePath: async (options) =>
-      (await activeTimeout()).run(
-        () =>
-          sandbox.fs.rm(options.path, {
-            force: options.force,
-            recursive: options.recursive,
-            signal: options.signal,
-          }),
-        options.signal,
-      ),
-    spawn: (options) =>
-      withLease(options.signal, async (release) => {
+        );
+      }
+      return await withLease(options.signal, async (release) => {
         const command = await sandbox.runCommand({
           args: ["-lc", options.command],
           cmd: "bash",
@@ -600,7 +575,48 @@ function createVercelConnection(
           getOutput: (entry) => entry.stream,
           stdin: options.stdin === true ? command : undefined,
         });
-      }),
+      });
+    },
+    async readFile(options) {
+      return await withLease(options.signal, async (release) =>
+        normalizeReadStream(
+          await sandbox.readFile({ path: options.path }, { signal: options.signal }),
+          release,
+        ),
+      );
+    },
+    async stat(path) {
+      const quoted = shellQuote(path);
+      const result = await sandbox.runCommand({
+        args: [
+          "-c",
+          `if [ -d ${quoted} ]; then printf dir; elif [ -e ${quoted} ]; then printf file; else exit 43; fi`,
+        ],
+        cmd: "sh",
+        detached: false,
+      });
+      if (result.exitCode === 43) return null;
+      if (result.exitCode !== 0) {
+        const [stdout, stderr] = await Promise.all([result.stdout(), result.stderr()]);
+        throw new Error(
+          `Failed to stat "${path}" in the Vercel sandbox: ${(stderr || stdout).trim() || `exit ${result.exitCode}`}`,
+        );
+      }
+      return { kind: (await result.stdout()).trim() === "dir" ? "directory" : "file" };
+    },
+    async removePath(options) {
+      await (
+        await activeTimeout()
+      ).run(
+        () =>
+          sandbox.fs.rm(options.path, {
+            force: options.force,
+            recursive: options.recursive,
+            signal: options.signal,
+          }),
+        options.signal,
+      );
+    },
     stop: () => close(true),
     async writeFiles(options) {
       if (options.files.length === 0) return;
