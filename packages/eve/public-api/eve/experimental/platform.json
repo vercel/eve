@@ -1,0 +1,19 @@
+[
+  "Build",
+  "Compute",
+  "Deployment",
+  "Identity",
+  "ModelCredentials",
+  "Network",
+  "PlatformDeclaration",
+  "SessionStorage",
+  "Storage",
+  "StoreActorsOptions",
+  "StorePlatformHost",
+  "Telemetry",
+  "Triggers",
+  "definePlatform",
+  "memory",
+  "store",
+  "vercel"
+]
