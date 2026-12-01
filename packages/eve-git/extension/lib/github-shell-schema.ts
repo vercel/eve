@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-export const GITHUB_TARGET = /^([A-Za-z0-9][A-Za-z0-9-]*)(?:\/([A-Za-z0-9._-]+))?$/u;
+export const GITHUB_REPOSITORY_SEGMENT = String.raw`(?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-]|\.\.[A-Za-z0-9._-])[A-Za-z0-9._-]*`;
+export const GITHUB_TARGET = new RegExp(
+  `^([A-Za-z0-9][A-Za-z0-9-]*)(?:/(${GITHUB_REPOSITORY_SEGMENT}))?$`,
+  "u",
+);
 
 export const githubShellInputSchema = z.object({
   command: z.string().trim().min(1).max(20_000),

@@ -107,7 +107,7 @@ Configure `github` to get GitHub tokens through Vercel Connect instead. The exte
 
 With `"app"`, each token carries every permission the App holds unless `github.permissions` lists the ones it needs. Set it to keep tokens narrower than the App's installation without rewriting the credential rules in your broker.
 
-Each `gh` call runs one `gh`, `git`, or `gh-signed-commit` command. Processes in the sandbox see only a placeholder `GH_TOKEN`. The sandbox firewall replaces it with the real token on GitHub requests. Your `github.broker` callback receives the header rules before the command runs, then `null` after it to remove them. The callback must keep your other network rules. GitHub authentication has no `"command"` delivery option.
+Each `gh` call runs one `gh`, `git`, or `gh-signed-commit` command with a placeholder `GH_TOKEN`. While it runs, the sandbox firewall replaces the placeholder with the real token on GitHub requests. `git` uses only `github.com`; `gh-signed-commit` uses `api.github.com` and `github.com`. For these two commands, when `repository` is set, the `github.com` rule matches only Git endpoints for the declared repository or owner. Other processes in the same sandbox can read the placeholder during that time, so run untrusted code in a separate sandbox. Your `github.broker` callback receives the rules, including any `path` match, before the command runs, then `null` after it to remove them. The callback must keep your other network rules. GitHub authentication has no `"command"` delivery option.
 
 ### Control access with `authorize`
 
