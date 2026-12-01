@@ -10,10 +10,11 @@ import {
   type ActorStatus,
 } from "#execution/actors/types.js";
 import { delay } from "#runtime-env/delay.js";
-import { fromBase64, toBase64, utf8Bytes, utf8String } from "#shared/bytes.js";
+import { utf8Bytes, utf8String } from "#shared/bytes.js";
 
 const MAX_CAS_ATTEMPTS = 32;
 const DEFAULT_POLL_INTERVAL_MS = 25;
+const SEQ_PAD_WIDTH = 12;
 
 interface StoredActorHead<TState = unknown> {
   readonly generation: number;
@@ -23,13 +24,8 @@ interface StoredActorHead<TState = unknown> {
   readonly alarm?: ActorAlarm;
 }
 
-interface StoredInbox {
+interface StoredCounter {
   readonly nextSeq: number;
-  readonly items: readonly ActorEnvelope[];
-}
-
-interface StoredStream {
-  readonly lines: readonly string[];
 }
 
 export interface StoreActorsOptions {
@@ -37,16 +33,40 @@ export interface StoreActorsOptions {
   readonly now?: () => number;
 }
 
+function padSeq(seq: number): string {
+  return String(seq).padStart(SEQ_PAD_WIDTH, "0");
+}
+
 function headKey(actorId: string): string {
   return `actors/${actorId}/head`;
 }
 
-function inboxKey(actorId: string): string {
-  return `actors/${actorId}/inbox`;
+function inboxCounterKey(actorId: string): string {
+  return `actors/${actorId}/inbox-seq`;
 }
 
-function streamKey(actorId: string): string {
-  return `actors/${actorId}/stream`;
+function inboxPrefix(actorId: string): string {
+  return `actors/${actorId}/inbox/`;
+}
+
+function inboxItemKey(actorId: string, seq: number): string {
+  return `${inboxPrefix(actorId)}${padSeq(seq)}`;
+}
+
+function streamCounterKey(actorId: string): string {
+  return `actors/${actorId}/stream-seq`;
+}
+
+function streamPrefix(actorId: string): string {
+  return `actors/${actorId}/stream/`;
+}
+
+function streamItemKey(actorId: string, index: number): string {
+  return `${streamPrefix(actorId)}${padSeq(index)}`;
+}
+
+function parseSeqFromKey(key: string, prefix: string): number {
+  return Number.parseInt(key.slice(prefix.length), 10);
 }
 
 function encodeJson(value: unknown): Uint8Array {
@@ -96,18 +116,33 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
     actorId: string,
     afterSeq: number,
   ): Promise<readonly ActorEnvelope[]> {
-    const inbox = decodeJson<StoredInbox>(await storage.get(inboxKey(actorId)));
-    if (inbox === undefined) return [];
-    return inbox.items.filter((item) => item.seq > afterSeq);
+    const prefix = inboxPrefix(actorId);
+    const keys = await storage.list(prefix);
+    const matching = keys.filter((key) => parseSeqFromKey(key, prefix) > afterSeq);
+    if (matching.length === 0) return [];
+    const loaded = await Promise.all(matching.map((key) => storage.get(key)));
+    const items: ActorEnvelope[] = [];
+    for (const raw of loaded) {
+      const parsed = decodeJson<ActorEnvelope>(raw);
+      if (parsed !== undefined) items.push(parsed);
+    }
+    return items;
   }
 
   async function readStreamAfter(
     actorId: string,
     afterIndex: number,
   ): Promise<readonly Uint8Array[]> {
-    const stream = decodeJson<StoredStream>(await storage.get(streamKey(actorId)));
-    if (stream === undefined) return [];
-    return stream.lines.slice(afterIndex).map((line) => fromBase64(line));
+    const prefix = streamPrefix(actorId);
+    const keys = await storage.list(prefix);
+    const matching = keys.filter((key) => parseSeqFromKey(key, prefix) > afterIndex);
+    if (matching.length === 0) return [];
+    const loaded = await Promise.all(matching.map((key) => storage.get(key)));
+    const lines: Uint8Array[] = [];
+    for (const raw of loaded) {
+      if (raw !== undefined) lines.push(raw);
+    }
+    return lines;
   }
 
   function waitForKeyChange(keys: readonly string[], signal?: AbortSignal): Promise<void> {
@@ -134,22 +169,18 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
 
   return {
     async deliver(actorId, envelope) {
-      let assignedSeq = 0;
-      await mutateKey<StoredInbox>(inboxKey(actorId), (current) => {
-        const nextSeq = (current?.nextSeq ?? 0) + 1;
-        assignedSeq = nextSeq;
-        const item: ActorEnvelope = {
-          seq: nextSeq,
-          kind: envelope.kind,
-          payload: envelope.payload,
-          deliveredAt: envelope.deliveredAt ?? now(),
-        };
-        return {
-          nextSeq,
-          items: [...(current?.items ?? []), item],
-        };
-      });
-      return { seq: assignedSeq };
+      const counter = await mutateKey<StoredCounter>(inboxCounterKey(actorId), (current) => ({
+        nextSeq: (current?.nextSeq ?? 0) + 1,
+      }));
+      const item: ActorEnvelope = {
+        seq: counter.nextSeq,
+        kind: envelope.kind,
+        payload: envelope.payload,
+        deliveredAt: envelope.deliveredAt ?? now(),
+      };
+      await storage.put(inboxItemKey(actorId, item.seq), encodeJson(item));
+      await storage.put(inboxCounterKey(actorId), encodeJson(counter));
+      return { seq: item.seq };
     },
 
     async activate<TState>(
@@ -205,16 +236,23 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
               yield item;
             }
             if (signal.aborted) return;
-            await waitForKeyChange([inboxKey(actorId)], signal);
+            await waitForKeyChange([inboxCounterKey(actorId)], signal);
           }
         },
         async flushLines(lines) {
           if (lines.length === 0) return;
           await assertGeneration(actorId, myGeneration);
-          const encoded = lines.map((line) => toBase64(line));
-          await mutateKey<StoredStream>(streamKey(actorId), (current) => ({
-            lines: [...(current?.lines ?? []), ...encoded],
-          }));
+          let startSeq = 0;
+          const counter = await mutateKey<StoredCounter>(streamCounterKey(actorId), (current) => {
+            startSeq = current?.nextSeq ?? 0;
+            return { nextSeq: startSeq + lines.length };
+          });
+          await Promise.all(
+            lines.map((line, offset) =>
+              storage.put(streamItemKey(actorId, startSeq + offset + 1), line),
+            ),
+          );
+          await storage.put(streamCounterKey(actorId), encodeJson(counter));
           await assertGeneration(actorId, myGeneration);
         },
         async checkpoint(input: ActorCheckpointInput<TState>) {
@@ -282,7 +320,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
           return;
         }
         if (signal?.aborted) return;
-        await waitForKeyChange([streamKey(actorId), headKey(actorId)], signal);
+        await waitForKeyChange([streamCounterKey(actorId), headKey(actorId)], signal);
       }
     },
 
