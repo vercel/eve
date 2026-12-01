@@ -73,30 +73,54 @@ export function deriveWebhookScopes() {
 }
 
 export function renderWebhookScopes(scopes) {
-  const rows = Object.entries(scopes).map(
-    ([name, { repo, numbers }]) =>
-      `  ${JSON.stringify(name)}: { repo: ${repo}, numbers: [${numbers.map((path) => JSON.stringify(path)).join(", ")}] },`,
-  );
+  const bareEvents = [];
+  const actionEvents = new Map();
+  const accountOnly = new Set();
+  const numberPaths = new Map();
+  const repositories = new Map();
+  for (const [name, scope] of Object.entries(scopes)) {
+    const [prefix, ...actions] = name.split(".");
+    if (actions.length === 0) {
+      bareEvents.push(prefix);
+      continue;
+    }
+    const group = actionEvents.get(prefix) ?? [];
+    group.push(actions.join("."));
+    actionEvents.set(prefix, group);
+    const seenRepo = repositories.get(prefix);
+    if (seenRepo !== undefined && seenRepo !== scope.repo)
+      throw new Error(`inconsistent repository scope for ${prefix}`);
+    repositories.set(prefix, scope.repo);
+    if (!scope.repo) accountOnly.add(prefix);
+    if (scope.numbers.length > 0) {
+      const seenNumbers = numberPaths.get(prefix);
+      if (seenNumbers !== undefined && seenNumbers.join() !== scope.numbers.join())
+        throw new Error(`inconsistent number paths for ${prefix}`);
+      numberPaths.set(prefix, scope.numbers);
+    }
+  }
+  const sorted = ([a], [b]) => (a < b ? -1 : 1);
+  const quote = (value) => JSON.stringify(value);
   return [
-    "export interface GitHubWebhookScope {",
-    "  readonly repo: boolean;",
-    "  readonly numbers: readonly string[];",
-    "}",
+    "export const BARE_EVENTS = [",
+    ...[...bareEvents].sort().map((name) => `  ${quote(name)},`),
+    "] as const;",
     "",
-    "export const GITHUB_WEBHOOK_SCOPES = {",
-    ...rows,
-    "} as const satisfies Record<string, GitHubWebhookScope>;",
+    "export const ACTION_EVENTS = {",
+    ...[...actionEvents.entries()]
+      .sort(sorted)
+      .map(([prefix, actions]) => `  ${prefix}: ${quote([...actions].sort().join(" "))},`),
+    "} as const;",
     "",
-    "type GitHubWebhookScopeName = keyof typeof GITHUB_WEBHOOK_SCOPES;",
+    "export const ACCOUNT_ONLY = [",
+    ...[...accountOnly].sort().map((prefix) => `  ${quote(prefix)},`),
+    "] as const;",
     "",
-    "type GitHubWebhookName<Name extends string> = Name extends `${infer Event}.${string}`",
-    "  ? Event",
-    "  : Name;",
-    "",
-    "/** A GitHub webhook event with its action, such as `check_suite.completed`, or an event for all its actions, such as `check_suite`. */",
-    "export type GitHubWebhookEventName =",
-    "  | GitHubWebhookScopeName",
-    "  | GitHubWebhookName<GitHubWebhookScopeName>;",
+    "export const NUMBER_PATHS: Readonly<Record<string, readonly string[]>> = {",
+    ...[...numberPaths.entries()]
+      .sort(sorted)
+      .map(([prefix, paths]) => `  ${prefix}: [${paths.map(quote).join(", ")}],`),
+    "};",
     "",
   ].join("\n");
 }
