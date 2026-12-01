@@ -27,12 +27,14 @@ export const McpToolCatalogKey = new ContextKey<
 >("eve.mcpToolCatalog");
 
 interface CacheEntry {
+  readonly cachedAt: number;
   readonly expiresAt: number;
   readonly metadata: readonly ConnectionToolMetadata[];
 }
 
 export class McpToolCatalogCache {
   readonly #entries = new Map<string, CacheEntry>();
+  readonly #invalidatedAt = new Map<string, number>();
   readonly #ttlMs: number;
   readonly #maxEntries: number;
   readonly #now: () => number;
@@ -62,6 +64,14 @@ export class McpToolCatalogCache {
   }
 
   get(key: string): readonly ConnectionToolMetadata[] | undefined {
+    return this.getEntry(key)?.metadata;
+  }
+
+  getEntry(
+    key: string,
+  ):
+    | { readonly cachedAt: number; readonly metadata: readonly ConnectionToolMetadata[] }
+    | undefined {
     const entry = this.#entries.get(key);
     if (entry === undefined) return undefined;
     if (entry.expiresAt <= this.#now()) {
@@ -70,13 +80,18 @@ export class McpToolCatalogCache {
     }
     this.#entries.delete(key);
     this.#entries.set(key, entry);
-    return entry.metadata;
+    return { cachedAt: entry.cachedAt, metadata: entry.metadata };
   }
 
-  set(key: string, metadata: readonly ConnectionToolMetadata[]): void {
-    const now = this.#now();
+  set(key: string, metadata: readonly ConnectionToolMetadata[], cachedAt = this.#now()): void {
+    const expiresAt = cachedAt + this.#ttlMs;
+    if (expiresAt <= this.#now()) {
+      this.#entries.delete(key);
+      return;
+    }
+    this.#invalidatedAt.delete(key);
     this.#entries.delete(key);
-    this.#entries.set(key, { expiresAt: now + this.#ttlMs, metadata });
+    this.#entries.set(key, { cachedAt, expiresAt, metadata });
     while (this.#entries.size > this.#maxEntries) {
       const oldest = this.#entries.keys().next().value;
       if (oldest === undefined) break;
@@ -86,10 +101,29 @@ export class McpToolCatalogCache {
 
   delete(key: string): void {
     this.#entries.delete(key);
+    const now = this.#now();
+    this.#invalidatedAt.delete(key);
+    this.#invalidatedAt.set(key, now);
+    while (this.#invalidatedAt.size > this.#maxEntries) {
+      const oldest = this.#invalidatedAt.keys().next().value;
+      if (oldest === undefined) break;
+      this.#invalidatedAt.delete(oldest);
+    }
+  }
+
+  isInvalidated(key: string, cachedAt: number): boolean {
+    const invalidatedAt = this.#invalidatedAt.get(key);
+    if (invalidatedAt === undefined) return false;
+    if (invalidatedAt + this.#ttlMs <= this.#now()) {
+      this.#invalidatedAt.delete(key);
+      return false;
+    }
+    return cachedAt <= invalidatedAt;
   }
 
   clear(): void {
     this.#entries.clear();
+    this.#invalidatedAt.clear();
   }
 }
 
@@ -105,18 +139,37 @@ export async function readCachedMcpToolMetadata(
   if (key === undefined) return undefined;
 
   const now = cache.now();
-  const inProcess = cache.get(key);
+  const inProcess = cache.getEntry(key);
   if (inProcess !== undefined) {
-    if (readSessionCatalog(ctx, connection.connectionName, key, cache.ttlMs, now) === undefined) {
-      writeSessionCatalog(ctx, connection.connectionName, key, inProcess, cache.ttlMs, now);
+    const existingSession = readSessionCatalog(
+      ctx,
+      connection.connectionName,
+      key,
+      cache.ttlMs,
+      now,
+    );
+    if (existingSession === undefined || existingSession.cachedAt < inProcess.cachedAt) {
+      writeSessionCatalog(
+        ctx,
+        connection.connectionName,
+        key,
+        inProcess.metadata,
+        cache.ttlMs,
+        inProcess.cachedAt,
+        now,
+      );
     }
-    return inProcess;
+    return inProcess.metadata;
   }
 
   const fromSession = readSessionCatalog(ctx, connection.connectionName, key, cache.ttlMs, now);
   if (fromSession !== undefined) {
-    cache.set(key, fromSession);
-    return fromSession;
+    if (cache.isInvalidated(key, fromSession.cachedAt)) {
+      deleteSessionCatalog(ctx, connection.connectionName);
+      return undefined;
+    }
+    cache.set(key, fromSession.tools, fromSession.cachedAt);
+    return fromSession.tools;
   }
 
   return undefined;
@@ -134,8 +187,8 @@ export async function writeCachedMcpToolMetadata(
 
   const compact = metadata.map(compactToolMetadata);
   const now = cache.now();
-  cache.set(key, compact);
-  writeSessionCatalog(ctx, connection.connectionName, key, compact, cache.ttlMs, now);
+  cache.set(key, compact, now);
+  writeSessionCatalog(ctx, connection.connectionName, key, compact, cache.ttlMs, now, now);
 }
 
 export async function invalidateCachedMcpToolMetadata(
@@ -279,11 +332,11 @@ function readSessionCatalog(
   key: string,
   ttlMs: number,
   now: number,
-): readonly ConnectionToolMetadata[] | undefined {
+): SessionMcpToolCatalogEntry | undefined {
   const entry = ctx.get(McpToolCatalogKey)?.[connectionName];
   if (entry === undefined || entry.key !== key) return undefined;
   if (entry.cachedAt + ttlMs <= now) return undefined;
-  return entry.tools;
+  return entry;
 }
 
 function writeSessionCatalog(
@@ -292,10 +345,12 @@ function writeSessionCatalog(
   key: string,
   metadata: readonly ConnectionToolMetadata[],
   ttlMs: number,
+  cachedAt: number,
   now: number,
 ): void {
+  if (cachedAt + ttlMs <= now) return;
   const entry: SessionMcpToolCatalogEntry = {
-    cachedAt: now,
+    cachedAt,
     key,
     tools: metadata,
   };

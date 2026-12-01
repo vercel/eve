@@ -347,4 +347,80 @@ describe("McpToolCatalogCache", () => {
 
     await client.close();
   });
+
+  it("preserves original cachedAt across memory and session layers so TTL cannot be extended", async () => {
+    let now = 1_000;
+    const cache = new McpToolCatalogCache({ now: () => now, ttlMs: 500 });
+    const connection = makeConnection();
+    const ctx1 = makeContext(makeSession({ sessionId: "s1" }));
+    const ctx2 = makeContext(makeSession({ sessionId: "s2" }));
+
+    await contextStorage.run(ctx1, () =>
+      writeCachedMcpToolMetadata(cache, connection, SAMPLE_TOOLS),
+    );
+    expect(ctx1.get(McpToolCatalogKey)?.notion?.cachedAt).toBe(1_000);
+
+    now = 1_250;
+    expect(
+      await contextStorage.run(ctx2, () => readCachedMcpToolMetadata(cache, connection)),
+    ).toEqual(SAMPLE_TOOLS);
+    expect(ctx2.get(McpToolCatalogKey)?.notion?.cachedAt).toBe(1_000);
+
+    const coldInstanceCache = new McpToolCatalogCache({ now: () => now, ttlMs: 500 });
+    now = 1_400;
+    expect(
+      await contextStorage.run(ctx2, () =>
+        readCachedMcpToolMetadata(coldInstanceCache, connection),
+      ),
+    ).toEqual(SAMPLE_TOOLS);
+
+    now = 1_500;
+    expect(
+      await contextStorage.run(ctx1, () => readCachedMcpToolMetadata(cache, connection)),
+    ).toBeUndefined();
+    expect(
+      await contextStorage.run(ctx2, () => readCachedMcpToolMetadata(cache, connection)),
+    ).toBeUndefined();
+    expect(
+      await contextStorage.run(ctx2, () =>
+        readCachedMcpToolMetadata(coldInstanceCache, connection),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("prevents an older session copy from reseeding an invalidated in-process entry", async () => {
+    let now = 1_000;
+    const cache = new McpToolCatalogCache({ now: () => now, ttlMs: 500 });
+    const connection = makeConnection();
+    const ctx1 = makeContext(makeSession({ sessionId: "s1" }));
+    const ctx2 = makeContext(makeSession({ sessionId: "s2" }));
+
+    await contextStorage.run(ctx1, () =>
+      writeCachedMcpToolMetadata(cache, connection, SAMPLE_TOOLS),
+    );
+    now = 1_050;
+    await contextStorage.run(ctx2, () => readCachedMcpToolMetadata(cache, connection));
+    expect(ctx2.get(McpToolCatalogKey)?.notion?.cachedAt).toBe(1_000);
+
+    now = 1_100;
+    await contextStorage.run(ctx1, () => invalidateCachedMcpToolMetadata(cache, connection));
+
+    now = 1_150;
+    expect(
+      await contextStorage.run(ctx2, () => readCachedMcpToolMetadata(cache, connection)),
+    ).toBeUndefined();
+    expect(cache.size).toBe(0);
+    expect(ctx2.get(McpToolCatalogKey)).toBeUndefined();
+
+    const refreshedTools: readonly ConnectionToolMetadata[] = [
+      { description: "Updated", inputSchema: { type: "object" }, name: "notion-v2" },
+    ];
+    now = 1_200;
+    await contextStorage.run(ctx2, () =>
+      writeCachedMcpToolMetadata(cache, connection, refreshedTools),
+    );
+    expect(
+      await contextStorage.run(ctx1, () => readCachedMcpToolMetadata(cache, connection)),
+    ).toEqual(refreshedTools);
+  });
 });
