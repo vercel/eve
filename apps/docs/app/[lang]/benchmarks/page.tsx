@@ -1,13 +1,15 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { JsonLd } from "@/components/geistdocs/json-ld";
 import { eveBenchmark, orderedModels } from "@/lib/evals/eve-results";
 import { benchmarkResults, benchmarkRows } from "@/lib/evals/results";
 import { canonicalAlternates, canonicalRoutes } from "@/lib/geistdocs/canonical";
 import { supportedLanguages } from "@/lib/geistdocs/languages";
 import { pageTitleMetadata } from "@/lib/geistdocs/metadata-title";
+import { benchmarksStructuredData } from "@/lib/geistdocs/structured-data";
 import { BenchmarksHub, type HubView } from "./benchmarks-hub";
 
-const title = "Benchmarks - eve";
+const title = "Benchmarks";
 const description =
   "Compare stock eve against peer coding agent harnesses across OpenAI and Anthropic models on DeepSWE-lean, plus eve project authoring benchmarks.";
 const titleMetadata = pageTitleMetadata(title);
@@ -20,11 +22,13 @@ export const metadata: Metadata = {
   }),
   openGraph: {
     ...titleMetadata.openGraph,
+    description,
     images: ["/benchmarks/opengraph-image"],
     url: canonicalRoutes.benchmarks,
   },
   twitter: {
     ...titleMetadata.twitter,
+    description,
     card: "summary_large_image",
     images: ["/benchmarks/twitter-image"],
   },
@@ -72,21 +76,29 @@ const ResolvedBenchmarksHub = async ({
 };
 
 const BenchmarksPage = ({ searchParams }: PageProps<"/[lang]/benchmarks">) => (
-  <Suspense
-    fallback={
-      <BenchmarksHub
-        authoringPublishedAt={benchmarkResults.generatedAt}
-        authoringRetiredRows={authoringRetiredRows}
-        authoringRevision={benchmarkResults.suite.eveRevision}
-        authoringRows={authoringRows}
-        harnessDataset={harnessDataset}
-        initialFamily={defaultFamily}
-        initialView="harness"
-      />
-    }
-  >
-    <ResolvedBenchmarksHub searchParams={searchParams} />
-  </Suspense>
+  <>
+    <JsonLd
+      data={benchmarksStructuredData({
+        dateModified: benchmarkResults.generatedAt,
+        description,
+      })}
+    />
+    <Suspense
+      fallback={
+        <BenchmarksHub
+          authoringPublishedAt={benchmarkResults.generatedAt}
+          authoringRetiredRows={authoringRetiredRows}
+          authoringRevision={benchmarkResults.suite.eveRevision}
+          authoringRows={authoringRows}
+          harnessDataset={harnessDataset}
+          initialFamily={defaultFamily}
+          initialView="harness"
+        />
+      }
+    >
+      <ResolvedBenchmarksHub searchParams={searchParams} />
+    </Suspense>
+  </>
 );
 
 export default BenchmarksPage;
