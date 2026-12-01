@@ -9,18 +9,19 @@ import {
   SkillNotFoundError,
   SkillStorageCorruptError,
 } from "./errors.ts";
-import type {
-  AppendVersionRequest,
-  AppendVersionResult,
-  RemoveSkillsResult,
-  SkillCatalog,
-  SkillHead,
-  SkillHeadUpdate,
-  SkillRepository,
-  SkillVersionRecord,
-  SkillVersionRef,
-} from "./repository.ts";
-import { SKILL_APPLICATION_MODES, type SkillScope } from "./types.ts";
+import {
+  SKILL_APPLICATION_MODES,
+  type AppendVersionRequest,
+  type AppendVersionResult,
+  type RemoveSkillsResult,
+  type SkillCatalog,
+  type SkillHead,
+  type SkillHeadUpdate,
+  type SkillRepository,
+  type SkillScope,
+  type SkillVersionRecord,
+  type SkillVersionRef,
+} from "./types.ts";
 
 const LAYOUT = "v1";
 const SCHEMA_VERSION = 1;
@@ -41,12 +42,14 @@ const skillEntrySchema = z.object({
   versions: z.array(versionEntrySchema).min(1),
 });
 
+type SkillEntry = z.infer<typeof skillEntrySchema>;
+
 const catalogSchema = z
   .object({
     schemaVersion: z.literal(SCHEMA_VERSION),
     skills: z.record(z.string(), z.unknown()),
   })
-  .transform(({ schemaVersion, skills }) => {
+  .transform(({ skills }) => {
     const valid: Record<string, SkillEntry> = Object.create(null);
     const unreadable: Record<string, unknown> = Object.create(null);
     for (const [id, raw] of Object.entries(skills)) {
@@ -57,8 +60,10 @@ const catalogSchema = z
         unreadable[id] = raw;
       }
     }
-    return { schemaVersion, skills: valid, unreadable };
+    return { valid, unreadable };
   });
+
+type Catalog = z.output<typeof catalogSchema>;
 
 const scopeEntrySchema = z.object({
   name: z.string(),
@@ -76,6 +81,8 @@ const indexSchema = z.object({
   scopes: z.record(z.string(), scopeEntrySchema),
 });
 
+type ScopeIndex = z.infer<typeof indexSchema>;
+
 const versionDocumentSchema = z.object({
   schemaVersion: z.literal(SCHEMA_VERSION),
   description: z.string(),
@@ -91,31 +98,13 @@ const versionDocumentSchema = z.object({
   createdAt: z.string(),
 });
 
-type SkillEntry = z.infer<typeof skillEntrySchema>;
-type Catalog = z.output<typeof catalogSchema>;
-
-function serializeCatalog({ schemaVersion, skills, unreadable }: Catalog): string {
-  return JSON.stringify({ schemaVersion, skills: { ...unreadable, ...skills } });
-}
-
-function emptyCatalog(): Catalog {
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    skills: Object.create(null),
-    unreadable: Object.create(null),
-  };
-}
-type ScopeIndex = z.infer<typeof indexSchema>;
 type VersionDocument = z.infer<typeof versionDocumentSchema>;
 
 /** Where the custom skills extension keeps each user's skill documents. */
 export interface DocumentRepositoryOptions {
   /** Any versioned document store, such as `vercelBlob()` or `inMemory()` from `eve/memory/file`. */
   readonly backend: MemoryDocumentBackend;
-  /**
-   * Key prefix for every document. Give each agent that shares a store its
-   * own namespace, or they share every user's skills. Defaults to `custom-skills`.
-   */
+  /** Key prefix for every document, so agents that share a store don't share every user's skills. Defaults to `custom-skills`. */
   readonly namespace?: string;
   readonly now?: () => Date;
 }
@@ -130,25 +119,32 @@ export function encodePathSegment(value: string): string {
 }
 
 /**
- * Stores skills in a memory document backend, in a layout meant to be read by
- * other tools as well as this repository:
+ * Stores skills in a memory document backend, in a layout other tools can read:
  *
  * ```text
- * <namespace>/v1/index.json                               every scope, with its descriptor
- * <namespace>/v1/scopes/<scope key>/catalog.json          the scope's skills by ID, and their version indexes
+ * <namespace>/v1/index.json                                  every scope, with its descriptor
+ * <namespace>/v1/scopes/<scope key>/catalog.json             the scope's skills by ID, and their version indexes
  * <namespace>/v1/scopes/<scope key>/skills/<id>/<uuid>.json  one immutable version
  * ```
  *
- * Scope keys and skill IDs are encoded with `encodePathSegment`. The index
- * makes the store listable, through `listScopes`, even on backends that can't
- * list keys. Catalog writes are compare-and-swap, and the catalog's version is
- * the scope's revision. A version's content is written before the catalog
- * entry that numbers it. Removing a skill overwrites its version documents
- * with an empty tombstone, because the backend has no delete; a backend that
- * keeps object history still holds the old content.
+ * Catalog writes are compare-and-swap, and the catalog's version is the
+ * scope's revision. A version's content is written before the catalog entry
+ * that numbers it. Removing a skill overwrites its version documents with an
+ * empty tombstone, because the backend has no delete.
  */
 export function documentRepository(options: DocumentRepositoryOptions): SkillRepository {
   return new DocumentSkillRepository(options);
+}
+
+function emptyCatalog(): Catalog {
+  return { valid: Object.create(null), unreadable: Object.create(null) };
+}
+
+function serializeCatalog({ valid, unreadable }: Catalog): string {
+  return JSON.stringify({
+    schemaVersion: SCHEMA_VERSION,
+    skills: { ...unreadable, ...valid },
+  });
 }
 
 function dictionary<T>(record: Record<string, T>): Record<string, T> {
@@ -211,10 +207,7 @@ class DocumentSkillRepository implements SkillRepository {
     return `${this.#root}/${this.#scopePath(scope)}/catalog.json`;
   }
 
-  async #read<T>(
-    key: string,
-    schema: z.ZodType<T, unknown>,
-  ): Promise<{ value: T; version: string } | null> {
+  async #read<T>(key: string, schema: z.ZodType<T>): Promise<{ value: T; version: string } | null> {
     const document = await this.#backend.read({ key, signal: this.#signal });
     if (!document || document.content === "") return null;
     let parsed: z.ZodSafeParseResult<T> | undefined;
@@ -230,9 +223,9 @@ class DocumentSkillRepository implements SkillRepository {
     return { value: parsed.data, version: document.version };
   }
 
-  async #update<T, R>(input: {
+  async #mutate<T, R>(input: {
     readonly key: string;
-    readonly schema: z.ZodType<T, unknown>;
+    readonly schema: z.ZodType<T>;
     readonly empty: () => T;
     readonly change: (value: T) => R;
     readonly serialize?: (value: T) => string;
@@ -273,12 +266,12 @@ class DocumentSkillRepository implements SkillRepository {
       : { catalog: emptyCatalog(), version: null };
   }
 
-  #updateCatalog<T>(
+  #mutateCatalog<T>(
     scope: SkillScope,
     change: (catalog: Catalog) => T,
     expectedRevision?: string | null,
   ): Promise<T> {
-    return this.#update({
+    return this.#mutate({
       key: this.#catalogKey(scope),
       schema: catalogSchema,
       empty: emptyCatalog,
@@ -292,17 +285,17 @@ class DocumentSkillRepository implements SkillRepository {
     const descriptor = scopeDescriptor(scope, this.#scopePath(scope));
     const serialized = JSON.stringify(descriptor);
     if (this.#indexed.get(scope.key) === serialized) return;
-    await this.#update({
+    await this.#mutate({
       key: `${this.#root}/index.json`,
       schema: indexSchema,
       empty: (): ScopeIndex => ({ schemaVersion: SCHEMA_VERSION, scopes: {} }),
       change: (index) => {
-        index.scopes = dictionary(index.scopes);
         const existing = index.scopes[scope.key];
         if (existing) {
           const { updatedAt: _updatedAt, ...rest } = existing;
           if (JSON.stringify(rest) === serialized) return;
         }
+        index.scopes = dictionary(index.scopes);
         index.scopes[scope.key] = { ...descriptor, updatedAt: this.#now().toISOString() };
       },
     });
@@ -341,9 +334,8 @@ class DocumentSkillRepository implements SkillRepository {
   ): Promise<AppendVersionResult | null> {
     if (idempotencyKey === undefined) return null;
     const saved = entry.versions.find((version) => version.idempotencyKey === idempotencyKey);
-    if (!saved) return null;
-    const document = await this.#readVersion(saved.key);
-    if (!document) return null;
+    const document = saved && (await this.#readVersion(saved.key));
+    if (!saved || !document) return null;
     return { head: toHead(id, entry), version: toRecord(saved.version, document), replayed: true };
   }
 
@@ -361,20 +353,20 @@ class DocumentSkillRepository implements SkillRepository {
   async listHeads(scope: SkillScope): Promise<SkillCatalog> {
     const { catalog, version } = await this.#readCatalog(scope);
     return {
-      heads: Object.entries(catalog.skills).map(([id, entry]) => toHead(id, entry)),
+      heads: Object.entries(catalog.valid).map(([id, entry]) => toHead(id, entry)),
       revision: version,
     };
   }
 
   async getHead(scope: SkillScope, name: string): Promise<SkillHead | null> {
     const { catalog } = await this.#readCatalog(scope);
-    const found = Object.entries(catalog.skills).find(([, entry]) => entry.name === name);
+    const found = Object.entries(catalog.valid).find(([, entry]) => entry.name === name);
     return found ? toHead(found[0], found[1]) : null;
   }
 
   async listVersions(scope: SkillScope, id: string): Promise<SkillVersionRecord[]> {
     const { catalog } = await this.#readCatalog(scope);
-    const entry = catalog.skills[id];
+    const entry = catalog.valid[id];
     if (!entry) return [];
     const documents = await Promise.all(
       entry.versions.map(async ({ version, key }) => {
@@ -393,9 +385,8 @@ class DocumentSkillRepository implements SkillRepository {
     const { catalog } = await this.#readCatalog(scope);
     return Promise.all(
       refs.map(async ({ id, version }) => {
-        const saved = catalog.skills[id]?.versions.find((entry) => entry.version === version);
-        if (!saved) return null;
-        const document = await this.#readVersion(saved.key);
+        const key = catalog.valid[id]?.versions.find((entry) => entry.version === version)?.key;
+        const document = key === undefined ? null : await this.#readVersion(key);
         return document ? toRecord(version, document) : null;
       }),
     );
@@ -405,13 +396,11 @@ class DocumentSkillRepository implements SkillRepository {
     scope: SkillScope,
     request: AppendVersionRequest,
   ): Promise<AppendVersionResult> {
-    const { id, name } = request;
+    const { id, name, idempotencyKey } = request;
     const { catalog } = await this.#readCatalog(scope);
-    const existing = catalog.skills[id];
-    if (existing) {
-      const replay = await this.#replay(id, existing, request.idempotencyKey);
-      if (replay) return replay;
-    }
+    const existing = catalog.valid[id];
+    const replay = existing && (await this.#replay(id, existing, idempotencyKey));
+    if (replay) return replay;
     const current = existing ? (existing.versions.at(-1)?.version ?? 0) : null;
     if (request.expectedLatest !== current) {
       throw new SkillConflictError(conflictMessage(name, current, request.expectedLatest));
@@ -438,14 +427,12 @@ class DocumentSkillRepository implements SkillRepository {
     });
 
     try {
-      const outcome = await this.#updateCatalog(
+      const outcome = await this.#mutateCatalog(
         scope,
         (latest) => {
-          const entry = latest.skills[id];
+          const entry = latest.valid[id];
           const replayed = entry?.versions.find(
-            (version) =>
-              request.idempotencyKey !== undefined &&
-              version.idempotencyKey === request.idempotencyKey,
+            (version) => idempotencyKey !== undefined && version.idempotencyKey === idempotencyKey,
           );
           if (entry && replayed) return { entry, version: replayed.version, replayed: true };
           const latestVersion = entry ? (entry.versions.at(-1)?.version ?? 0) : null;
@@ -454,15 +441,12 @@ class DocumentSkillRepository implements SkillRepository {
               conflictMessage(name, latestVersion, request.expectedLatest),
             );
           }
-          if (
-            entry === undefined &&
-            Object.values(latest.skills).some((other) => other.name === name)
-          ) {
+          if (!entry && Object.values(latest.valid).some((other) => other.name === name)) {
             throw new SkillConflictError(conflictMessage(name, 0, null));
           }
           const version = (latestVersion ?? 0) + 1;
-          const saved: z.infer<typeof versionEntrySchema> = { version, key };
-          if (request.idempotencyKey !== undefined) saved.idempotencyKey = request.idempotencyKey;
+          const saved: z.infer<typeof versionEntrySchema> =
+            idempotencyKey === undefined ? { version, key } : { version, key, idempotencyKey };
           const next: SkillEntry = {
             name: entry?.name ?? name,
             liveVersion: request.activate ? version : (entry?.liveVersion ?? null),
@@ -473,15 +457,15 @@ class DocumentSkillRepository implements SkillRepository {
             updatedAt: createdAt,
             versions: [...(entry?.versions ?? []), saved],
           };
-          latest.skills[id] = next;
+          latest.valid[id] = next;
           return { entry: next, version, replayed: false };
         },
         request.expectedRevision,
       );
       if (outcome.replayed) {
         await this.#tombstone(key);
-        const replay = await this.#replay(id, outcome.entry, request.idempotencyKey);
-        if (replay) return replay;
+        const committed = await this.#replay(id, outcome.entry, idempotencyKey);
+        if (committed) return committed;
         throw new SkillLifecycleError(`Skill "${name}" lost a replayed version.`);
       }
       return {
@@ -490,7 +474,12 @@ class DocumentSkillRepository implements SkillRepository {
         replayed: false,
       };
     } catch (error) {
-      const committed = await this.#committedVersion(scope, id, key).catch(
+      const committed = await this.#readCatalog(scope).then(
+        ({ catalog: latest }) => {
+          const entry = latest.valid[id];
+          const saved = entry?.versions.find((version) => version.key === key);
+          return entry && saved ? { entry, version: saved.version } : undefined;
+        },
         () => "unknown" as const,
       );
       if (committed === "unknown") throw error;
@@ -506,28 +495,17 @@ class DocumentSkillRepository implements SkillRepository {
     }
   }
 
-  async #committedVersion(
-    scope: SkillScope,
-    id: string,
-    key: string,
-  ): Promise<{ entry: SkillEntry; version: number } | undefined> {
-    const { catalog } = await this.#readCatalog(scope);
-    const entry = catalog.skills[id];
-    const saved = entry?.versions.find((version) => version.key === key);
-    return entry && saved ? { entry, version: saved.version } : undefined;
-  }
-
   async updateHead(scope: SkillScope, update: SkillHeadUpdate): Promise<SkillHead> {
     const { id } = update;
-    const entry = await this.#updateCatalog(
+    const entry = await this.#mutateCatalog(
       scope,
       (catalog) => {
-        const current = catalog.skills[id];
+        const current = catalog.valid[id];
         if (!current) throw new SkillNotFoundError(id);
         const next: SkillEntry = { ...current, updatedAt: this.#now().toISOString() };
         if (update.liveVersion !== undefined) next.liveVersion = update.liveVersion;
         if (update.applicationMode !== undefined) next.applicationMode = update.applicationMode;
-        catalog.skills[id] = next;
+        catalog.valid[id] = next;
         return next;
       },
       update.expectedRevision,
@@ -536,13 +514,13 @@ class DocumentSkillRepository implements SkillRepository {
   }
 
   async remove(scope: SkillScope, ids: readonly string[]): Promise<RemoveSkillsResult> {
-    const removed = await this.#updateCatalog(scope, (catalog) => {
+    const removed = await this.#mutateCatalog(scope, (catalog) => {
       const entries: Array<{ id: string; keys: string[] }> = [];
       for (const id of new Set(ids)) {
-        const entry = catalog.skills[id];
+        const entry = catalog.valid[id];
         if (!entry) continue;
         entries.push({ id, keys: entry.versions.map(({ key }) => key) });
-        delete catalog.skills[id];
+        delete catalog.valid[id];
       }
       return entries;
     });

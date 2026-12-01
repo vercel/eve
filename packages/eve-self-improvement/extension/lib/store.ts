@@ -1,7 +1,7 @@
 import { namespace, type Config } from "./config.js";
 import { BlobStore, blobObjects } from "./blob-store.js";
 import { postgresStore } from "./postgres-store.js";
-import type { Storage } from "./storage.js";
+import type { Storage } from "./types.js";
 
 export {
   PostgresStore as Store,
@@ -10,7 +10,7 @@ export {
   type Sql,
 } from "./postgres-store.js";
 export { BlobStore } from "./blob-store.js";
-export type { Storage } from "./storage.js";
+export type { Storage } from "./types.js";
 
 export function storageBackend(c: Config): "blob" | "postgres" | "vercel-postgres" {
   return c.database ?? (c.databaseUrl ? "postgres" : "blob");

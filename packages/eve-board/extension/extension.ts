@@ -2,8 +2,12 @@ import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
 import type { BoardAuthorize } from "./lib/authorize.ts";
-import { BOARD_CHANNEL_SELECTOR, BOARD_NAME_PATTERN, BOARD_PERMISSIONS } from "./lib/client.ts";
-import { isValidBoardRouteBase } from "./lib/route.ts";
+import {
+  BOARD_CHANNEL_SELECTOR,
+  BOARD_NAME_PATTERN,
+  BOARD_PERMISSIONS,
+  isValidBoardRouteBase,
+} from "./lib/protocol.ts";
 
 const fn = <T>() => z.custom<T>((value) => typeof value === "function", "expected a function");
 

@@ -48,13 +48,13 @@ export async function attributeCommand(
   bodyFile: string,
 ): Promise<string[] | { readonly missingBodyFile: string }> {
   const result = [...argv];
+  if (!isAttributable(argv)) return result;
   if (argv[0] === "gh-signed-commit") {
     const index = result.lastIndexOf("-b");
     if (index === -1) result.push("-b", trailer);
     else result[index + 1] = withTrailer(result[index + 1] ?? "", trailer);
     return result;
   }
-  if (argv[0] !== "gh" || argv[1] !== "pr" || argv[2] !== "create") return result;
   for (let index = result.length - 1; index >= 3; index -= 1) {
     const value = result[index]!;
     const [flag, inline] = splitInline(value);

@@ -8,13 +8,21 @@ import {
   type TurnPolicy,
 } from "eve/channels";
 import type { SessionAuthContext } from "eve/context";
+import type { Interaction } from "eve/events";
 import {
   type ContextAccessor,
   ContextKey,
   createLogger,
+  postedIn,
   type PromptQueueState,
+  renderTextInteraction,
   type RouteHandler,
+  type SignIn,
+  signInChallengeText,
+  type SignInSurface,
+  surfaceEvents,
 } from "eve/internal/channels";
+
 import {
   callRecallApi,
   createRecallBot,
@@ -30,29 +38,28 @@ import {
   startRecallOutputMedia,
   stopRecallOutputMedia,
   type RecallApiOptions,
+  type RecallSendChatMessageInput,
 } from "./api.js";
 import {
-  defaultEvents,
-  defaultOnMeetingEvent,
-  defaultShouldRespond,
-  isAddressedTo,
-  matchSpokenOption,
-} from "./defaults.js";
-import { parseRecallEvent, type RecallChatEvent, type RecallMeetingEvent } from "./inbound.js";
-import { resolveRecallVerificationSecret, verifyRecallWebhook } from "./verify.js";
+  parseRecallEvent,
+  type RecallChatEvent,
+  type RecallMeetingEvent,
+  type RecallParticipant,
+  resolveRecallVerificationSecret,
+  verifyRecallWebhook,
+  webhookHeader,
+} from "./webhook.js";
 
 const log = createLogger("recall.channel");
 
 const MAX_WEBHOOK_BYTES = 256 * 1024;
+const MAX_SENT_CHAT = 10;
+const MAX_TRANSCRIPT_LINES = 60;
+
+const RECALL_AUTHENTICATOR = "recall-webhook";
 
 const PostedOutboxKey = new ContextKey<number>("recall.posted-outbox");
 const TranscriptKey = new ContextKey<string[]>("recall.transcript");
-
-const IGNORED = {};
-
-const MAX_SENT_CHAT = 10;
-
-const MAX_TRANSCRIPT_LINES = 60;
 
 /** JSON-serializable state for one bot's meeting session. */
 export interface RecallChannelState extends PromptQueueState {
@@ -267,18 +274,15 @@ export function recallChannel(config: RecallChannelConfig = {}): RecallChannel {
       if (event === undefined || typeof payload.message !== "string") return;
       if (!channel.state.platform) await identifyBot(api, channel.state);
 
-      if (channel.state.awaitingCall && isInCall(event)) {
-        await flushOutbox(channel, adapterContextOf(channel));
-      }
-
-      if (isOwnChat(event, channel.state)) return IGNORED;
-
       const ctx = adapterContextOf(channel);
+      if (channel.state.awaitingCall && isInCall(event)) await flushOutbox(channel, ctx);
+      if (isOwnChat(event, channel.state)) return {};
+
       const transcript = ctx.get(TranscriptKey) ?? [];
       const line = payload.message;
       if (!(await shouldRespond({ botName, event, line, transcript }))) {
         ctx.set(TranscriptKey, [...transcript, line].slice(-MAX_TRANSCRIPT_LINES));
-        return IGNORED;
+        return {};
       }
       const { state: _state, ...delivery } = payload;
       const option =
@@ -297,14 +301,13 @@ export function recallChannel(config: RecallChannelConfig = {}): RecallChannel {
     ],
 
     async receive({ message, target, ...send }, { from }) {
-      const webhookUrl = resolveRecallWebhookUrl(config.webhookUrl, route);
       const bot = await createRecallBot({
         ...api,
         body: recallBotConfig({
           botName,
           meetingUrl: target.meetingUrl,
           metadata: target.metadata,
-          webhookUrl,
+          webhookUrl: resolveRecallWebhookUrl(config.webhookUrl, route),
         }),
       });
       return await from(bot.id).send(message, {
@@ -317,12 +320,15 @@ export function recallChannel(config: RecallChannelConfig = {}): RecallChannel {
   });
 }
 
-function handleWebhook(input: {
+interface RecallChannelRuntime {
   readonly api: RecallApiOptions;
   readonly botName: string;
-  readonly config: RecallChannelConfig;
   readonly onMeetingEvent: NonNullable<RecallChannelConfig["onMeetingEvent"]>;
-}): RouteHandler<RecallChannelState> {
+}
+
+function handleWebhook(
+  input: RecallChannelRuntime & { readonly config: RecallChannelConfig },
+): RouteHandler<RecallChannelState> {
   return async (request, { from, waitUntil }) => {
     let secret: string;
     try {
@@ -348,20 +354,25 @@ function handleWebhook(input: {
       return new Response(null, { status: 204 });
     }
 
-    const deliveryId = request.headers.get("webhook-id") ?? request.headers.get("svix-id");
-    waitUntil(dispatch({ ...input, deliveryId, event, from }));
+    waitUntil(
+      dispatch({
+        ...input,
+        deliveryId: webhookHeader(request.headers, "id"),
+        event,
+        from,
+      }),
+    );
     return new Response(null, { status: 204 });
   };
 }
 
-async function dispatch(input: {
-  readonly api: RecallApiOptions;
-  readonly botName: string;
-  readonly deliveryId: string | null;
-  readonly event: RecallMeetingEvent;
-  readonly from: ChannelFrom<RecallDeliveryState>;
-  readonly onMeetingEvent: NonNullable<RecallChannelConfig["onMeetingEvent"]>;
-}): Promise<void> {
+async function dispatch(
+  input: RecallChannelRuntime & {
+    readonly deliveryId: string | undefined;
+    readonly event: RecallMeetingEvent;
+    readonly from: ChannelFrom<RecallDeliveryState>;
+  },
+): Promise<void> {
   const { event } = input;
   if (event.type === "chat" && event.to === "only_bot") {
     await declinePrivateChat(input.api, event);
@@ -385,7 +396,7 @@ async function dispatch(input: {
     await input.from(event.botId).send(result.message ?? formatMeetingEvent(event), {
       answerText: answerTextOf(event, input.botName),
       auth: result.auth,
-      idempotencyKey: input.deliveryId ?? undefined,
+      idempotencyKey: input.deliveryId,
       context: [formatRecallContextBlock(event)],
       state: { botId: event.botId, event, platform: null },
       title: result.title,
@@ -439,16 +450,13 @@ function formatRecallContextBlock(event: RecallMeetingEvent): string {
     `bot_id: ${event.botId}`,
     "response_medium: meeting chat",
     "response_instructions: Your replies are posted to the meeting chat as plain text. Keep them short and skip markdown. Lines are transcribed speech or chat, prefixed with the participant's display name, which is not verified.",
-    ...("participant" in event
-      ? [
-          `participant_id: ${event.participant.id}`,
-          `participant_name: ${event.participant.name}`,
-          ...(event.participant.isHost ? ["participant_is_host: true"] : []),
-        ]
-      : []),
-    "</recall_context>",
   ];
-  return lines.join("\n");
+  if ("participant" in event) {
+    const { id, isHost, name } = event.participant;
+    lines.push(`participant_id: ${id}`, `participant_name: ${name}`);
+    if (isHost) lines.push("participant_is_host: true");
+  }
+  return [...lines, "</recall_context>"].join("\n");
 }
 
 async function identifyBot(api: RecallApiOptions, state: RecallChannelState): Promise<void> {
@@ -527,19 +535,12 @@ function buildRecallHandle(
         ...(state.sentChat ?? []),
         ...splitRecallChatMessage(message, platform),
       ].slice(-MAX_SENT_CHAT);
-      try {
-        await sendRecallChatMessage({
-          ...api,
-          botId: botId(),
-          message,
-          platform,
-          to: to === "everyone" ? undefined : to,
-        });
-        return true;
-      } catch (error) {
-        log.error("Recall chat message failed", { error });
-        return false;
-      }
+      return await postChat(api, {
+        botId: botId(),
+        message,
+        platform,
+        to: to === "everyone" ? undefined : to,
+      });
     },
     outputAudio: (mp3) => outputRecallAudio({ ...api, botId: botId(), mp3 }),
     startOutputMedia: (url) => startRecallOutputMedia({ ...api, botId: botId(), url }),
@@ -549,17 +550,25 @@ function buildRecallHandle(
   };
 }
 
-async function declinePrivateChat(api: RecallApiOptions, event: RecallChatEvent): Promise<void> {
+async function postChat(
+  api: RecallApiOptions,
+  input: Omit<RecallSendChatMessageInput, keyof RecallApiOptions>,
+): Promise<boolean> {
   try {
-    await sendRecallChatMessage({
-      ...api,
-      botId: event.botId,
-      message: PRIVATE_CHAT_DECLINED,
-      to: event.participant.id,
-    });
+    await sendRecallChatMessage({ ...api, ...input });
+    return true;
   } catch (error) {
     log.error("Recall chat message failed", { error });
+    return false;
   }
+}
+
+async function declinePrivateChat(api: RecallApiOptions, event: RecallChatEvent): Promise<void> {
+  await postChat(api, {
+    botId: event.botId,
+    message: PRIVATE_CHAT_DECLINED,
+    to: event.participant.id,
+  });
 }
 
 const PRIVATE_CHAT_DECLINED =
@@ -582,6 +591,207 @@ async function readBoundedText(request: Request, maxBytes: number): Promise<stri
     chunks.push(value);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * One principal per meeting participant, `recall:<botId>:<participantId>`.
+ * Participant ids are scoped to one bot, so the principal never carries over
+ * to another meeting. The name and email come from the meeting platform and
+ * prove nothing.
+ */
+export function recallParticipantAuth(event: {
+  readonly botId: string;
+  readonly participant: RecallParticipant;
+}): SessionAuthContext {
+  const { botId } = event;
+  const { id, isHost, name } = event.participant;
+  return {
+    attributes: { botId, isHost: String(isHost), name, participantId: id },
+    authenticator: RECALL_AUTHENTICATOR,
+    issuer: "recall",
+    principalId: `recall:${botId}:${id}`,
+    principalType: "user",
+  };
+}
+
+/**
+ * One service principal for the whole meeting, `recall:<botId>`. Everyone in
+ * the meeting acts as it, which lets the `queue` turn policy batch a burst of
+ * utterances from different speakers into one turn.
+ */
+export function recallMeetingAuth(event: { readonly botId: string }): SessionAuthContext {
+  return {
+    attributes: { botId: event.botId },
+    authenticator: RECALL_AUTHENTICATOR,
+    issuer: "recall",
+    principalId: `recall:${event.botId}`,
+    principalType: "service",
+  };
+}
+
+/**
+ * Whether an utterance names the bot as a word, such as "eve, open a ticket"
+ * or "thanks eve". Transcription drops case and punctuation, so this matches
+ * loosely.
+ */
+export function isAddressedTo(text: string, botName: string): boolean {
+  const name = botName.trim().toLowerCase();
+  if (!name) return false;
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(name)}($|[^\\p{L}\\p{N}])`, "iu").test(
+    text.toLowerCase(),
+  );
+}
+
+function defaultOnMeetingEvent(
+  _ctx: RecallContext,
+  event: RecallMeetingEvent,
+): RecallInboundResult {
+  return event.type === "status" ? null : { auth: recallParticipantAuth(event) };
+}
+
+function defaultShouldRespond(input: RecallRespondInput): boolean {
+  const { event } = input;
+  if (event.type === "chat") return true;
+  return event.type === "speech" && isAddressedTo(event.text, input.botName);
+}
+
+const defaultEvents: RecallChannelEvents = {
+  ...surfaceEvents<RecallEventContext>({
+    post: (channel, text) => channel.recall.sendChatMessage(text),
+    restart: "meeting",
+    requests: { showOne: showPrompt },
+    signIns: recallSignIns,
+  }),
+  async "content.completed"({ data }, { channel }) {
+    if (data.kind !== "text" || typeof data.value !== "string" || !data.value) return;
+    await channel.recall.sendChatMessage(data.value);
+  },
+};
+
+export function recallSignIns(channel: RecallEventContext): SignInSurface {
+  const post = async (text: string) => {
+    await channel.recall.sendChatMessage(text);
+    return undefined;
+  };
+  return {
+    private: false,
+    postChallenge: (signIn) => post(signInChallengeText(signIn)),
+    async deliverPrivately(signIn) {
+      if (!hasCredential(signIn)) return false;
+      const participantId = participantIdOf(signIn.principalId, channel.recall.botId);
+      if (participantId === undefined || !channel.recall.supportsDirectMessages) return false;
+      return channel.recall.sendChatMessage(signInChallengeText(signIn), { to: participantId });
+    },
+    postStatus(signIn, delivered) {
+      if (!hasCredential(signIn)) return post(signInChallengeText(signIn));
+      return post(
+        delivered
+          ? `${signIn.displayName} needs a sign-in. I sent the link privately.`
+          : `${signIn.displayName} needs a sign-in, and this meeting's chat can't deliver a private link. Connect ${signIn.displayName} outside the meeting, then ask again.`,
+      );
+    },
+    post,
+    posted: postedIn(channel.state, "pendingSignIns"),
+  };
+}
+
+function hasCredential(signIn: SignIn): boolean {
+  return Boolean(signIn.url || signIn.userCode);
+}
+
+function participantIdOf(principalId: string | undefined, botId: string): string | undefined {
+  const prefix = `recall:${botId}:`;
+  return principalId?.startsWith(prefix) ? principalId.slice(prefix.length) : undefined;
+}
+
+async function showPrompt(channel: RecallEventContext, interaction: Interaction): Promise<boolean> {
+  const { request } = interaction;
+  const body = renderTextInteraction(request);
+  const instruction =
+    (request.options ?? []).length === 0
+      ? undefined
+      : request.allowFreeform === true
+        ? "Reply with a number, or with your own answer."
+        : "Reply with a number to choose.";
+  const shown = await channel.recall.sendChatMessage(
+    instruction === undefined ? body : `${body}\n\n${instruction}`,
+  );
+  if (shown) {
+    channel.state.shownOptions = {
+      options: (request.options ?? []).map(({ id, label }) => ({ id, label })),
+      requestId: interaction.interactionId,
+    };
+  }
+  return shown;
+}
+
+const NUMBER_WORDS = [
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+];
+const ORDINALS = [
+  "first",
+  "second",
+  "third",
+  "fourth",
+  "fifth",
+  "sixth",
+  "seventh",
+  "eighth",
+  "ninth",
+  "tenth",
+];
+const FILLER_WORDS = new Set(
+  "okay ok so um uh hey yes yeah yep sure please it that this the option number let's lets go with do pick choose i we and then".split(
+    " ",
+  ),
+);
+
+export function matchSpokenOption<T extends { readonly id: string; readonly label: string }>(
+  text: string,
+  botName: string,
+  options: readonly T[],
+): T | undefined {
+  const name = words(botName);
+  const optionWords = new Set(options.flatMap(({ id, label }) => [...words(id), ...words(label)]));
+  const said = words(text);
+  const rest: string[] = [];
+  for (let i = 0; i < said.length; i++) {
+    if (name.length > 0 && name.every((part, j) => said[i + j] === part)) {
+      i += name.length - 1;
+      continue;
+    }
+    const word = said[i]!;
+    if (word === "one" && ORDINALS.includes(said[i - 1] ?? "")) continue;
+    if (optionWords.has(word)) rest.push(word);
+    else if (NUMBER_WORDS.includes(word)) rest.push(String(NUMBER_WORDS.indexOf(word) + 1));
+    else if (ORDINALS.includes(word)) rest.push(String(ORDINALS.indexOf(word) + 1));
+    else if (!FILLER_WORDS.has(word)) rest.push(word);
+  }
+  const phrase = rest.join(" ");
+  if (!phrase) return undefined;
+  const named = options.find(
+    ({ id, label }) => words(id).join(" ") === phrase || words(label).join(" ") === phrase,
+  );
+  if (named !== undefined) return named;
+  const index = Number(phrase);
+  return Number.isInteger(index) && index >= 1 ? options[index - 1] : undefined;
+}
+
+function words(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[’]/gu, "'")
+    .split(/[^\p{L}\p{N}']+/u)
+    .filter(Boolean);
 }
 
 function escapeRegExp(text: string): string {

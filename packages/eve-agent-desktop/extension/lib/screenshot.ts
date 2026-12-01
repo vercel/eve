@@ -4,6 +4,7 @@ import { toolOutput, toolOutputPart, type ToolModelOutput } from "eve/tools";
 
 import extension from "../extension";
 import type { DesktopCall } from "./desktop";
+import { readCapped, TOO_LARGE } from "./process";
 import { DESKTOP_ROOT } from "./sandbox";
 
 export interface ScreenshotOutput extends Record<string, unknown> {
@@ -39,7 +40,7 @@ export async function inlineScreenshot(
   const sandbox = call.sandbox;
   let bytes: Uint8Array | null | typeof TOO_LARGE;
   try {
-    bytes = await readCapped(sandbox, path, call.signal);
+    bytes = await readImageBytes(sandbox, path, call.signal);
   } catch {
     call.signal.throwIfAborted();
     return { ...output, imageOmitted: "unreadable" };
@@ -59,9 +60,7 @@ export async function inlineScreenshot(
   };
 }
 
-const TOO_LARGE = Symbol("too_large");
-
-async function readCapped(
+async function readImageBytes(
   sandbox: DesktopCall["sandbox"],
   path: string,
   signal: AbortSignal,
@@ -69,24 +68,9 @@ async function readCapped(
   const stream = await sandbox.readFile({ path, signal });
   if (stream === null) return null;
   const reader = stream.getReader();
-  const stop = () => void reader.cancel(signal.reason).catch(() => undefined);
-  signal.addEventListener("abort", stop, { once: true });
-  const bytes = new Uint8Array(MAX_INLINE_SCREENSHOT_BYTES);
-  let used = 0;
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      signal.throwIfAborted();
-      if (done) return bytes.slice(0, used);
-      if (value.byteLength > MAX_INLINE_SCREENSHOT_BYTES - used) {
-        stop();
-        return TOO_LARGE;
-      }
-      bytes.set(value, used);
-      used += value.byteLength;
-    }
+    return await readCapped(reader, { remaining: MAX_INLINE_SCREENSHOT_BYTES }, signal);
   } finally {
-    signal.removeEventListener("abort", stop);
     reader.releaseLock();
   }
 }

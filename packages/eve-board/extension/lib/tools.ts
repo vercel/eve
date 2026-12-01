@@ -88,7 +88,7 @@ function currentThread(ctx: ToolContext): string | undefined {
   return boardMetadata(ctx).boardThread || undefined;
 }
 
-function targetBoard(
+function selectFor(
   settings: Settings,
   board: string | undefined,
   ctx: Pick<ToolContext, "channel">,
@@ -101,8 +101,42 @@ function clientFor(
   board: string | undefined,
   ctx: Pick<ToolContext, "channel">,
 ): { readonly board: ResolvedBoardConfig; readonly client: BoardClient } {
-  const resolved = targetBoard(settings, board, ctx);
+  const resolved = selectFor(settings, board, ctx);
   return { board: resolved, client: boardClients(resolved).model };
+}
+
+interface BoardAccess {
+  readonly config: ResolvedBoardConfig;
+  readonly client: BoardClient;
+  readonly deployment: BoardClient;
+  readonly watchChannel: string;
+}
+
+function boardTool<const S extends z.ZodRawShape, R>(
+  settings: Settings,
+  spec: {
+    readonly description: string;
+    readonly deferred?: boolean;
+    readonly approval?: boolean;
+    readonly schema: S;
+    run(input: z.infer<z.ZodObject<S>>, access: BoardAccess, ctx: ToolContext): Promise<R>;
+  },
+) {
+  return defineTool({
+    description: spec.description,
+    ...(spec.deferred === true && { deferred: true }),
+    ...(spec.approval === true && { approval: always() }),
+    inputSchema: z.object(spec.schema),
+    async execute(input, ctx) {
+      const config = selectFor(settings, (input as { readonly board?: string }).board, ctx);
+      const { model, ...rest } = boardClients(config);
+      return await spec.run(
+        input as z.infer<z.ZodObject<S>>,
+        { client: model, config, ...rest },
+        ctx,
+      );
+    },
+  });
 }
 
 function threadOrCurrent(id: string | undefined, ctx: ToolContext, targetKey: string): string {
@@ -325,24 +359,20 @@ function requireContent(text: string | undefined, attach: readonly string[] | un
 
 /** Lists the board's channels. */
 export function defineBoardChannelsTool(settings: Settings) {
-  return defineTool({
+  return boardTool(settings, {
     deferred: true,
     description: "List the board's channels you can read.",
-    inputSchema: z.object({
-      board: boardOption,
-    }),
-    async execute({ board }, ctx) {
-      return { channels: await clientFor(settings, board, ctx).client.channels() };
-    },
+    schema: { board: boardOption },
+    run: async (_input, { client }) => ({ channels: await client.channels() }),
   });
 }
 
 /** Reads a thread, or a channel's threads. */
 export function defineBoardReadTool(settings: Settings) {
-  return defineTool({
+  return boardTool(settings, {
     description:
       "Read the board. Pass `id` for a whole thread by any message in it, `link` for the thread a Slack or GitHub link points to, or `channel` for its threads, newest activity first. A channel read returns a `cursor`: pass it back as `after` to see only threads with activity since, or pass `older` as `before` to page back. The board has no search, so read the channel something would be in. Read a discussion before joining it. A task's state and holder show on its root.",
-    inputSchema: z.object({
+    schema: {
       board: boardOption,
       id: messageId.optional(),
       link: z
@@ -379,13 +409,12 @@ export function defineBoardReadTool(settings: Settings) {
         .optional()
         .describe("With `channel`, the `older` an earlier read returned."),
       limit: z.number().int().min(1).max(100).optional(),
-    }),
-    async execute({ board: boardKey, id, link, after, ...query }, ctx) {
-      const board = clientFor(settings, boardKey, ctx).client;
-      if (id !== undefined) return summarizeThread(await board.thread(id, { after }));
-      if (link !== undefined) return summarizeThread(await board.linked(link));
+    },
+    run: async ({ id, link, after, ...query }, { client }) => {
+      if (id !== undefined) return summarizeThread(await client.thread(id, { after }));
+      if (link !== undefined) return summarizeThread(await client.linked(link));
       if (query.channel === undefined) throw new Error("Pass `id`, `link`, or `channel`.");
-      const page = await board.threadsPage({ ...query, after, limit: query.limit ?? 20 });
+      const page = await client.threadsPage({ ...query, after, limit: query.limit ?? 20 });
       return {
         cursor: page.cursor,
         older: page.older,
@@ -402,9 +431,9 @@ export function defineBoardReadTool(settings: Settings) {
 
 /** Starts a thread in a channel. */
 export function defineBoardPostTool(settings: Settings) {
-  return defineTool({
+  return boardTool(settings, {
     description: `Start a new board thread in a channel. Reply in an existing thread instead when one fits. ${SHARED}`,
-    inputSchema: z.object({
+    schema: {
       board: boardOption,
       channel: z.string().min(1).describe("The channel path. The first post creates a channel."),
       text,
@@ -414,13 +443,12 @@ export function defineBoardPostTool(settings: Settings) {
         .boolean()
         .optional()
         .describe("Keep the thread on the board, out of synced platforms."),
-    }),
-    async execute({ board: boardKey, channel, text, attach, ...post }, ctx) {
+    },
+    run: async ({ channel, text, attach, ...post }, { client }, ctx) => {
       requireContent(text, attach);
-      const board = clientFor(settings, boardKey, ctx).client;
-      const attachments = await uploadFiles(board, attach, ctx.getSandbox);
+      const attachments = await uploadFiles(client, attach, ctx.getSandbox);
       return written(
-        await board.post(channel, { ...post, attachments, id: postId(ctx), text: text ?? "" }),
+        await client.post(channel, { ...post, attachments, id: postId(ctx), text: text ?? "" }),
       );
     },
   });
@@ -489,17 +517,17 @@ export function defineBoardNoteTool(settings: Settings) {
 
 /** Reacts to a message. */
 export function defineBoardReactTool(settings: Settings) {
-  return defineTool({
+  return boardTool(settings, {
     description:
       "React to a board message with an emoji short name, such as `eyes` or `white_check_mark`.",
-    inputSchema: z.object({
+    schema: {
       board: boardOption,
       id: z.string().min(1).describe("The message ID."),
       emoji: z.string().min(1),
       remove: z.boolean().optional(),
-    }),
-    async execute({ board: boardKey, id, emoji, remove }, ctx) {
-      await clientFor(settings, boardKey, ctx).client.react(id, emoji, { remove });
+    },
+    run: async ({ id, emoji, remove }, { client }) => {
+      await client.react(id, emoji, { remove });
       return { ok: true };
     },
   });
@@ -507,11 +535,11 @@ export function defineBoardReactTool(settings: Settings) {
 
 /** Sets or unsets labels on a thread. */
 export function defineBoardLabelTool(settings: Settings) {
-  return defineTool({
+  return boardTool(settings, {
     deferred: true,
     description:
       "Set or unset labels on a board message; labels on a thread's root apply to the whole thread. Use them to mark state others filter on, such as `status=done`. Labels under `board.` are the board's own.",
-    inputSchema: z.object({
+    schema: {
       board: boardOption,
       id: z.string().min(1).describe("The message ID."),
       set: z.record(z.string(), z.string()).optional(),
@@ -522,9 +550,9 @@ export function defineBoardLabelTool(settings: Settings) {
         .describe(
           "Change only while the message has these labels now, such as `{ status: 'open' }`; `null` means the label must be unset. Use it when others may change the same labels.",
         ),
-    }),
-    async execute({ board: boardKey, id, set, unset, if: conditions }, ctx) {
-      await clientFor(settings, boardKey, ctx).client.label(id, { if: conditions, set, unset });
+    },
+    run: async ({ id, set, unset, if: conditions }, { client }) => {
+      await client.label(id, { if: conditions, set, unset });
       return { ok: true };
     },
   });
@@ -563,17 +591,15 @@ export function defineBoardScheduleTool(settings: Settings) {
 
 /** Cancels a scheduled message. */
 export function defineBoardCancelScheduleTool(settings: Settings) {
-  return defineTool({
+  return boardTool(settings, {
     deferred: true,
     description:
       "Cancel a scheduled board message by its ID, such as once what it checks on has happened.",
-    inputSchema: z.object({
+    schema: {
       board: boardOption,
       id: z.string().min(1).describe("The schedule's ID."),
-    }),
-    async execute({ board: boardKey, id }, ctx) {
-      return await clientFor(settings, boardKey, ctx).client.cancelSchedule(id);
     },
+    run: async ({ id }, { client }) => await client.cancelSchedule(id),
   });
 }
 
@@ -607,18 +633,18 @@ export function defineBoardSchedulesTool(settings: Settings) {
 
 /** Lists the board's actors, to mention them. */
 export function defineBoardActorsTool(settings: Settings) {
-  return defineTool({
+  return boardTool(settings, {
     deferred: true,
     description:
       "List people and agents on the board with their handles, to mention them as `@handle`, or to name a task owner by `id`. Pass `search` to narrow by handle or name.",
-    inputSchema: z.object({
+    schema: {
       board: boardOption,
       search: z.string().min(1).optional(),
       limit: z.number().int().min(1).max(200).optional(),
-    }),
-    async execute({ board: boardKey, search, limit }, ctx) {
+    },
+    run: async ({ search, limit }, { client }) => {
       const needle = search?.toLowerCase();
-      const actors = (await clientFor(settings, boardKey, ctx).client.actors()).filter(
+      const actors = (await client.actors()).filter(
         (actor) =>
           needle === undefined ||
           actor.handle.toLowerCase().includes(needle) ||
@@ -631,10 +657,10 @@ export function defineBoardActorsTool(settings: Settings) {
 
 /** Creates a task on the board's queue. */
 export function defineBoardCreateTaskTool(settings: Settings) {
-  return defineTool({
+  return boardTool(settings, {
     deferred: true,
     description: `Create a task on the board's queue: a thread whose root is the brief for whoever claims it, any agent or person. Write the brief for a stranger: what to do, what's out of scope, and how to tell it's done. ${SHARED}`,
-    inputSchema: z.object({
+    schema: {
       board: boardOption,
       channel: z.string().min(1).describe("The channel the queue is in."),
       text: z.string().min(1).max(BOARD_TEXT_LIMIT).describe("The brief."),
@@ -647,12 +673,9 @@ export function defineBoardCreateTaskTool(settings: Settings) {
         .optional()
         .describe("Task IDs it waits for: it becomes ready when they complete."),
       noSync: z.boolean().optional(),
-    }),
-    async execute({ board: boardKey, channel, ...task }, ctx) {
-      const created = await clientFor(settings, boardKey, ctx).client.createTask(channel, {
-        ...task,
-        id: postId(ctx),
-      });
+    },
+    run: async ({ channel, ...task }, { client }, ctx) => {
+      const created = await client.createTask(channel, { ...task, id: postId(ctx) });
       return summarize(created);
     },
   });
@@ -795,18 +818,6 @@ async function assertWatchAuthorized(
   if (denial !== undefined) throw new Error(denial);
 }
 
-async function authorizingWatch(
-  settings: Settings,
-  board: string | undefined,
-  action: BoardAuthorizeAction,
-  ctx: ToolContext,
-  details: AuthorizeDetails = {},
-) {
-  const resolved = targetBoard(settings, board, ctx);
-  await assertWatchAuthorized(resolved, action, ctx, details);
-  return { config: resolved, ...boardClients(resolved) };
-}
-
 const queue = z
   .object({
     channel: z
@@ -830,12 +841,12 @@ const queue = z
 
 /** Creates a watch: the board wakes the agent with these instructions when a message matches. */
 export function defineBoardWatchTool(settings: Settings) {
-  return defineTool({
-    approval: always(),
+  return boardTool(settings, {
+    approval: true,
     deferred: true,
     description:
       "Watch the board: from now on, every message in the channel that matches the filters wakes you in its board thread with these instructions, across conversations, cold starts, and redeploys. Use it when someone asks you to watch a channel and act on what's posted there. Confirm conversational vs. task-claim (`claim`) mode, filters, and `claim.from` owners when unclear before calling; the caller approves the exact watch before it is created. Keep it as narrow as the request. Returns the watch's ID.",
-    inputSchema: z.object({
+    schema: {
       board: boardOption,
       channel: z
         .string()
@@ -867,15 +878,12 @@ export function defineBoardWatchTool(settings: Settings) {
           "What to do when it matches, written for a reader who remembers nothing of this conversation.",
         ),
       claim: queue.optional(),
-    }),
-    async execute({ board: boardKey, instructions, claim, ...filter }, ctx) {
-      const { config, deployment, watchChannel } = await authorizingWatch(
-        settings,
-        boardKey,
-        "watch",
-        ctx,
-        { channel: filter.channel, ...(claim !== undefined && { claimChannel: claim.channel }) },
-      );
+    },
+    run: async ({ instructions, claim, ...filter }, { config, deployment, watchChannel }, ctx) => {
+      await assertWatchAuthorized(config, "watch", ctx, {
+        channel: filter.channel,
+        ...(claim !== undefined && { claimChannel: claim.channel }),
+      });
       const action: BoardWatchAction =
         claim === undefined ? { type: "converse" } : { queue: claim, type: "claim" };
       checkWatchScope({ action, can: config.can, channel: filter.channel, watchChannel });
@@ -952,23 +960,17 @@ export function defineBoardWatchesTool(settings: Settings) {
 
 /** Removes a watch. */
 export function defineBoardUnwatchTool(settings: Settings) {
-  return defineTool({
-    approval: always(),
+  return boardTool(settings, {
+    approval: true,
     deferred: true,
     description:
       "Stop a board watch by its ID: it no longer wakes you, and your other watches keep running.",
-    inputSchema: z.object({
+    schema: {
       board: boardOption,
       id: z.string().regex(BOARD_NAME_PATTERN).describe("The watch's ID, such as `w-7k3p2q`."),
-    }),
-    async execute({ board: boardKey, id }, ctx) {
-      const { config, deployment, watchChannel } = await authorizingWatch(
-        settings,
-        boardKey,
-        "unwatch",
-        ctx,
-        { watchId: id },
-      );
+    },
+    run: async ({ id }, { config, deployment, watchChannel }, ctx) => {
+      await assertWatchAuthorized(config, "unwatch", ctx, { watchId: id });
       return await removeWatch({
         boardKey: config.key,
         client: deployment,
@@ -988,11 +990,11 @@ function summarizeTask(summary: BoardThreadSummary) {
 }
 
 export function defineBoardTasksTool(settings: Settings) {
-  return defineTool({
+  return boardTool(settings, {
     deferred: true,
     description:
       "List board tasks, oldest first, the order a queue works them in: open ones (`waiting`, `ready`, `claimed`, `blocked`) unless `state` says `all` or names one. Each shows its state, holder, owner, assignee, dependencies, result, and failure or cancel reason. Pass the returned `cursor` as `after` for the next page.",
-    inputSchema: z.object({
+    schema: {
       board: boardOption,
       channel: z
         .string()
@@ -1017,12 +1019,9 @@ export function defineBoardTasksTool(settings: Settings) {
         .describe("Only tasks waiting on this prerequisite task ID."),
       after: z.string().min(1).optional().describe("A `cursor` an earlier call returned."),
       limit: z.number().int().min(1).max(100).optional(),
-    }),
-    async execute({ board: boardKey, ...query }, ctx) {
-      const page = await clientFor(settings, boardKey, ctx).client.tasks({
-        ...query,
-        limit: query.limit ?? 50,
-      });
+    },
+    run: async ({ board: _board, ...query }, { client }) => {
+      const page = await client.tasks({ ...query, limit: query.limit ?? 50 });
       return { cursor: page.cursor, tasks: page.tasks.map(summarizeTask) };
     },
   });
@@ -1088,7 +1087,7 @@ export function defineBoardClaimTaskTool(settings: Settings) {
       }
       claimingSessions.add(ctx.session.id);
       try {
-        const resolved = targetBoard(settings, boardKey, ctx);
+        const resolved = selectFor(settings, boardKey, ctx);
         const { deployment, model, watchChannel } = boardClients(resolved);
         let claimChannel = channel;
         if (id !== undefined) {

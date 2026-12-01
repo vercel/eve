@@ -7,26 +7,16 @@ import {
 } from "eve/tools/approval";
 import { z } from "zod";
 
-import {
-  defaultSkillApproval,
-  defaultSkillResponse,
-  skillApproval,
-  type PlannedChange,
-} from "./approval.ts";
+import { defaultSkillApproval, defaultSkillResponse, skillApproval } from "./approval.ts";
 import { SkillChangeRefusedError, SkillLifecycleError } from "./errors.ts";
-import type { SkillLifecycle } from "./lifecycle.ts";
-import type { SkillHead, SkillVersionRecord } from "./repository.ts";
-import { requireSkillLifecycle, skillConfig, skillScopes } from "./runtime.ts";
-import { requireScope } from "./scopes.ts";
+import type { SkillChangePlan, SkillLifecycle } from "./lifecycle.ts";
+import { requireSkillLifecycle, scopeContext, skillConfig, skillScopes } from "./runtime.ts";
+import { requireScope, scopeFor, skillAuthor } from "./scopes.ts";
 import {
   SKILL_APPLICATION_MODES,
-  type SkillAction,
-  type SkillApprovalTarget,
+  type SkillChangeDetail,
   type SkillChangeEvent,
-  type SkillLiveState,
-  type SkillRef,
   type SkillScope,
-  type StoredSkill,
 } from "./types.ts";
 import { INPUT_CEILINGS } from "./validation.ts";
 
@@ -82,11 +72,7 @@ export function loadName(scope: SkillScope, name: string): string {
 }
 
 export async function scopesFor(ctx: SkillCallContext): Promise<readonly SkillScope[]> {
-  return skillScopes({
-    session: ctx.session,
-    turn: ctx.session.turn,
-    ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
-  });
+  return skillScopes(scopeContext(ctx, ctx.session.turn));
 }
 
 function toFailure(error: unknown, failure: string): Failure {
@@ -102,11 +88,7 @@ export async function steeredPersonalScopeApproval(
 ): Promise<ApprovalStatus> {
   if ((ctx.session.auth.steeredBy ?? []).length === 0) return "not-applicable";
   const scopes = await scopesFor(ctx);
-  const requested = ctx.toolInput?.scope;
-  const scope =
-    requested === undefined
-      ? scopes.find((candidate) => !candidate.shared)
-      : scopes.find((candidate) => candidate.name === requested);
+  const scope = scopeFor(scopes, ctx.toolInput?.scope);
   if (scope === undefined || scope.shared) return "not-applicable";
   return whenSteered(ctx) ?? "not-applicable";
 }
@@ -126,50 +108,29 @@ export async function withSkillScope<T extends object>(
   }
 }
 
-export interface ChangeOutline<TPlan> {
-  readonly plan: TPlan;
-  readonly action?: SkillAction;
-  readonly changesLive: boolean;
-  readonly targets: readonly SkillApprovalTarget[];
-}
-
 export interface PlanInput {
   readonly skills: SkillLifecycle;
   readonly scope: SkillScope;
   readonly scopes: readonly SkillScope[];
 }
 
-type Planner<TInput, TPlan> = (input: TInput, context: PlanInput) => Promise<ChangeOutline<TPlan>>;
-
-type Change =
-  | {
-      readonly kind: "saved" | "published" | "mode";
-      readonly skill: StoredSkill;
-      readonly previous: SkillLiveState;
-    }
-  | { readonly kind: "removed"; readonly skills: readonly SkillRef[] };
-
 export interface ChangeResult<T> {
   readonly output: T;
-  readonly change?: Change;
+  readonly change?: SkillChangeDetail;
 }
 
 export function skillChange<
   TInput extends { readonly scope?: string },
-  TPlan,
+  TResult,
   TOutput extends object,
 >(input: {
-  readonly action: SkillAction;
   readonly failure: string;
   readonly fallbackCard: (input: TInput) => string;
-  readonly plan: Planner<TInput, TPlan>;
-  readonly run: (
-    plan: TPlan,
-    context: PlanInput & {
-      readonly approved: boolean;
-      readonly ctx: SkillCallContext & { readonly callId: string };
-    },
-  ) => Promise<ChangeResult<TOutput>>;
+  readonly plan: (input: TInput, context: PlanInput) => Promise<SkillChangePlan<TResult>>;
+  readonly format: (
+    result: TResult,
+    context: { readonly scope: SkillScope; readonly scopes: readonly SkillScope[] },
+  ) => ChangeResult<TOutput>;
 }): {
   approval: ApprovalConfiguration<TInput>;
   execute: (
@@ -180,10 +141,7 @@ export function skillChange<
     },
   ) => Promise<(TOutput & { success: true; scope: string }) | Failure>;
 } {
-  const plan = async (
-    ctx: SkillCallContext,
-    toolInput: TInput,
-  ): Promise<PlannedChange<TPlan> & PlanInput> => {
+  const plan = async (ctx: SkillCallContext, toolInput: TInput) => {
     const skills = requireSkillLifecycle();
     const scopes = await scopesFor(ctx);
     const scope = requireScope(scopes, toolInput.scope);
@@ -192,26 +150,25 @@ export function skillChange<
         `The ${scope.name} skill scope is read-only here; its skills can be listed and loaded but not changed.`,
       );
     }
-    const outline = await input.plan(toolInput, { skills, scope, scopes });
+    const planned = await input.plan(toolInput, { skills, scope, scopes });
     return {
-      skills,
+      plan: planned,
       scope,
       scopes,
-      plan: outline.plan,
       request: {
-        action: outline.action ?? input.action,
+        action: planned.action,
         scope,
         caller: ctx.session.auth.current,
-        changesLive: outline.changesLive,
-        targets: outline.targets,
+        changesLive: planned.changesLive,
+        targets: planned.targets,
       },
     };
   };
   const rule = () => skillConfig().approval.request ?? defaultSkillApproval;
 
   return {
-    approval: skillApproval<TInput, TPlan>({
-      plan: (ctx: ApprovalContext<TInput>, toolInput) => plan(ctx, toolInput),
+    approval: skillApproval<TInput, SkillChangePlan<TResult>>({
+      plan,
       rule,
       response: () => skillConfig().approval.response ?? defaultSkillResponse,
       fallbackCard: input.fallbackCard,
@@ -222,7 +179,20 @@ export function skillChange<
         const decision = await rule()(planned.request);
         if (typeof decision === "object") throw new SkillChangeRefusedError(decision.deny);
         const approved = decision === "allow" || ctx.approval !== undefined;
-        const { output, change } = await input.run(planned.plan, { ...planned, approved, ctx });
+        if (planned.plan.action !== "create" && !approved) {
+          throw new SkillChangeRefusedError(
+            "This change needs approval now, because the skill changed since the call was planned. Call the tool again.",
+          );
+        }
+        const result = await planned.plan.commit({
+          approved,
+          savedBy: skillAuthor(ctx.session.auth.current),
+          idempotencyKey: `${ctx.session.id}:${ctx.callId}`,
+        });
+        const { output, change } = input.format(result, {
+          scope: planned.scope,
+          scopes: planned.scopes,
+        });
         if (change) await emit({ ...change, ...changeBase(planned.scope, ctx) });
         return { success: true, scope: planned.scope.name, ...output };
       } catch (error) {
@@ -257,31 +227,4 @@ async function emit(event: SkillChangeEvent): Promise<void> {
   } catch (error) {
     console.error("[custom-skills] onChange failed", error);
   }
-}
-
-export function requireApproval(approved: boolean): void {
-  if (!approved) {
-    throw new SkillChangeRefusedError(
-      "This change needs approval now, because the skill changed since the call was planned. Call the tool again.",
-    );
-  }
-}
-
-export function publishTarget(
-  name: string,
-  { head, version }: { readonly head: SkillHead; readonly version: SkillVersionRecord },
-): SkillApprovalTarget {
-  return {
-    id: head.id,
-    name,
-    version: version.version,
-    description: version.description,
-    instructions: version.markdown,
-    applicationMode: version.applicationMode,
-    warnings: version.validation.warnings,
-    live: {
-      version: head.liveVersion,
-      applicationMode: head.liveVersion === null ? null : head.applicationMode,
-    },
-  };
 }

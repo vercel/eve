@@ -1,5 +1,11 @@
-import { AGENT_BROWSER_SANDBOX_VERSION, quoteShellArg } from "./shared.js";
-import { installAgentBrowser, type EveSandboxSession } from "./sandbox";
+import { AGENT_BROWSER_SANDBOX_VERSION } from "./version.js";
+import {
+  buildAgentBrowserCommand,
+  installAgentBrowser,
+  quoteShellArg,
+  type EveSandboxCommandResult,
+  type EveSandboxSession,
+} from "./sandbox";
 
 import extension from "../extension";
 
@@ -7,31 +13,6 @@ import extension from "../extension";
 export interface BrowserToolContext {
   readonly abortSignal?: AbortSignal;
   getSandbox(): PromiseLike<EveSandboxSession | null | undefined>;
-}
-
-export const SELECTOR_HINT =
-  'Element selector: a ref from the snapshot tool like "@e12" (most reliable), a CSS selector like "#login .submit", "text=Sign in", or "xpath=//button[1]".';
-
-const SANDBOX_DEADLINE_MS = 180_000;
-
-async function withDeadline<T>(work: PromiseLike<T>, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(
-            new Error(
-              `${label} did not respond within ${SANDBOX_DEADLINE_MS / 1000}s. The browser sandbox may be starting up or unavailable — try again shortly.`,
-            ),
-          );
-        }, SANDBOX_DEADLINE_MS);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export interface ContentBoundary {
@@ -52,39 +33,53 @@ interface McpCallResult {
   };
 }
 
+const SANDBOX_DEADLINE_MS = 180_000;
+
+async function withDeadline<T>(work: PromiseLike<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `${label} did not respond within ${SANDBOX_DEADLINE_MS / 1000}s. The browser sandbox may be starting up or unavailable — try again shortly.`,
+          ),
+        ),
+      SANDBOX_DEADLINE_MS,
+    );
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function runMcpTool(
   ctx: BrowserToolContext,
   tool: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
   const sandbox = await requireSandbox(ctx);
-  await ensureInstalled(sandbox, ctx.abortSignal);
+  if (extension.config.autoInstall) await installIfMissingOrStale(sandbox, ctx.abortSignal);
 
   const config = extension.config;
-  const command = [
-    ...configEnv(),
-    quoteShellArg(config.binary),
-    "mcp",
-    "call",
-    quoteShellArg(tool),
-    quoteShellArg(JSON.stringify(args)),
-  ].join(" ");
-  const raw = await withDeadline(
-    sandbox.run({ signal: ctx.abortSignal, command }),
-    "The browser command",
+  const command = buildAgentBrowserCommand(["mcp", "call", tool, JSON.stringify(args)], {
+    binary: config.binary,
+    env: {
+      AGENT_BROWSER_PROXY: config.proxy,
+      AGENT_BROWSER_CONTENT_BOUNDARIES: config.contentBoundaries ? "1" : undefined,
+      AGENT_BROWSER_MAX_OUTPUT: config.maxOutputChars?.toString(),
+    },
+    json: false,
+  });
+  const result = parseMcpCall(
+    await withDeadline(sandbox.run({ signal: ctx.abortSignal, command }), "The browser command"),
   );
-
-  let result: McpCallResult;
-  try {
-    result = JSON.parse((raw.stdout ?? "").trim().split("\n").at(-1) ?? "") as McpCallResult;
-  } catch {
-    throw new Error(
-      `agent-browser in the sandbox does not support \`mcp call\`. Install agent-browser@${AGENT_BROWSER_SANDBOX_VERSION} or set installSpec to it.\n${
-        (raw.stderr ?? "").trim() || (raw.stdout ?? "").trim()
-      }`,
-    );
+  const installed = result._meta?.agentBrowserVersion;
+  if (installed !== undefined && !matchesPackageMinor(installed)) {
+    throw versionMismatchError(installed);
   }
-  assertMatchingVersion(result._meta?.agentBrowserVersion);
   if (result.error !== undefined) {
     throw new Error(`agent-browser ${tool} failed: ${result.error.message}`);
   }
@@ -111,9 +106,15 @@ export async function runMcpTool(
   return { ...output, _boundary: boundary };
 }
 
-function assertMatchingVersion(installed: string | undefined): void {
-  if (installed !== undefined && !matchesPackageMinor(installed)) {
-    throw versionMismatchError(installed);
+function parseMcpCall(raw: EveSandboxCommandResult): McpCallResult {
+  try {
+    return JSON.parse((raw.stdout ?? "").trim().split("\n").at(-1) ?? "") as McpCallResult;
+  } catch {
+    throw new Error(
+      `agent-browser in the sandbox does not support \`mcp call\`. Install agent-browser@${AGENT_BROWSER_SANDBOX_VERSION} or set installSpec to it.\n${
+        (raw.stderr ?? "").trim() || (raw.stdout ?? "").trim()
+      }`,
+    );
   }
 }
 
@@ -124,19 +125,8 @@ function versionMismatchError(installed: string): Error {
 }
 
 function matchesPackageMinor(version: string): boolean {
-  const minor = (v: string) => v.split(".").slice(0, 2).join(".");
+  const minor = (value: string) => value.split(".").slice(0, 2).join(".");
   return minor(version) === minor(AGENT_BROWSER_SANDBOX_VERSION);
-}
-
-function configEnv(): string[] {
-  const config = extension.config;
-  const env: string[] = [];
-  if (config.proxy !== undefined) env.push(`AGENT_BROWSER_PROXY=${quoteShellArg(config.proxy)}`);
-  if (config.contentBoundaries) env.push("AGENT_BROWSER_CONTENT_BOUNDARIES=1");
-  if (config.maxOutputChars !== undefined) {
-    env.push(`AGENT_BROWSER_MAX_OUTPUT=${config.maxOutputChars}`);
-  }
-  return env;
 }
 
 async function requireSandbox(ctx: BrowserToolContext): Promise<EveSandboxSession> {
@@ -149,28 +139,15 @@ async function requireSandbox(ctx: BrowserToolContext): Promise<EveSandboxSessio
   return sandbox;
 }
 
-async function ensureInstalled(
-  sandbox: EveSandboxSession,
-  abortSignal?: AbortSignal,
-): Promise<void> {
-  if (extension.config.autoInstall) {
-    await installIfMissingOrStale(sandbox, abortSignal);
-  }
-}
-
 async function installIfMissingOrStale(
   sandbox: EveSandboxSession,
   abortSignal?: AbortSignal,
 ): Promise<void> {
   const config = extension.config;
   const installed = await probeVersion(sandbox, abortSignal);
-  if (installed !== undefined && matchesPackageMinor(installed)) {
-    return;
-  }
+  if (installed !== undefined && matchesPackageMinor(installed)) return;
   const userOwned = config.installSpec !== undefined || config.binary !== "agent-browser";
-  if (installed !== undefined && userOwned) {
-    throw versionMismatchError(installed);
-  }
+  if (installed !== undefined && userOwned) throw versionMismatchError(installed);
   await withDeadline(
     installAgentBrowser(sandbox, {
       abortSignal,
@@ -197,8 +174,6 @@ async function probeVersion(
     }),
     "The browser install probe",
   );
-  if ((probe.exitCode ?? 0) !== 0) {
-    return undefined;
-  }
+  if ((probe.exitCode ?? 0) !== 0) return undefined;
   return (probe.stdout ?? "").trim().split(/\s+/).at(-1) ?? "";
 }

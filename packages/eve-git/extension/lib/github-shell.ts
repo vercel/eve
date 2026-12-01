@@ -10,7 +10,6 @@ import {
   isAttributable,
   type GitHubCoAuthor,
 } from "./attribution.ts";
-import { validateRepositoryRoot } from "./repository-root.ts";
 import { withSandboxLeaseLock } from "./sandbox-lease-lock.ts";
 import { connectUserAuthorization } from "./connect-user-auth.ts";
 import { GITHUB_REPOSITORY_SEGMENT, GITHUB_TARGET } from "./github-shell-schema.ts";
@@ -120,37 +119,42 @@ export interface GitHubLeaseRule {
 }
 
 interface GitHubShellDependencies {
-  /** The calling tool's context, passed to `attribution`. */
   readonly context?: ToolContext;
   readonly auth?: SessionAuthContext | null;
-  readonly getConnectToken?: (
-    connector: string,
-    params: {
-      authorizationDetails: {
-        type: "github_app_installation";
-        org: string;
-        repositories?: string[];
-        permissions?: string[];
-      }[];
-      subject: { type: "app" };
-    },
-  ) => Promise<string>;
-  /** Resolves and re-authorizes user-scoped providers; the tool's `ctx.getToken` and `ctx.requireAuth`. */
+  readonly getConnectToken?: typeof getToken;
   readonly getToken?: ToolContext["getToken"];
   readonly requireAuth?: ToolContext["requireAuth"];
   readonly getSandbox: () => Promise<SandboxSession>;
-  /**
-   * Orders this session's own credential leases in process; every `ctx.getSandbox()` call returns
-   * a new handle. Sessions that share a sandbox are serialized by a lock inside the sandbox.
-   */
   readonly sessionId: string;
-  /** Stops waiting for another command's credential lease when the tool call is cancelled. */
   readonly abortSignal?: AbortSignal;
 }
 
+interface CommandPolicy {
+  readonly apiHosts: readonly string[];
+  readonly path: string;
+  readonly scopedGitPath: boolean;
+  readonly usesTokenEnv: boolean;
+}
+
+const COMMANDS: Readonly<Record<string, CommandPolicy>> = {
+  gh: {
+    apiHosts: ["api.github.com", "uploads.github.com"],
+    path: GITHUB_TOOLING_PATHS.ghReal,
+    scopedGitPath: false,
+    usesTokenEnv: true,
+  },
+  git: { apiHosts: [], path: "git", scopedGitPath: true, usesTokenEnv: false },
+  "gh-signed-commit": {
+    apiHosts: ["api.github.com"],
+    path: GITHUB_TOOLING_PATHS.trustedSignedCommit,
+    scopedGitPath: true,
+    usesTokenEnv: true,
+  },
+};
+
 const MAX_OUTPUT_BYTES = 100_000;
+const MAX_ERROR_DETAIL_CHARS = 2_000;
 const leaseQueues = new Map<string, Promise<void>>();
-const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
 const GITHUB_USERNAME_UNAVAILABLE =
   /could not read Username for 'https:\/\/github\.com(?:\/[^'\r\n]*)?'/iu;
@@ -207,10 +211,11 @@ export async function executeGitHubShell(
   if (!config) throw new Error("GitHub command access is not configured for this agent.");
   const {
     argv,
+    policy,
     target: { owner, repository, name },
   } = validateGitHubShellInput(input);
   if (config.principalType === "user" ? owner && !repository : !owner) {
-    throw new GitHubCommandInputError(
+    refusal(
       config.principalType === "user"
         ? "Set repository to owner/name or omit it; user tokens are not scoped to an owner."
         : "App tokens need repository set to an owner or owner/name.",
@@ -219,33 +224,30 @@ export async function executeGitHubShell(
   const sandbox = await dependencies.getSandbox();
   let workingDirectory = resolveWorkingDirectory(sandbox, input.workingDirectory);
   if (argv[0] === "gh-signed-commit") {
-    const repositoryRoot = await validateRepositoryRoot(sandbox, workingDirectory);
-    if ("refused" in repositoryRoot) throw new GitHubCommandInputError(repositoryRoot.refused);
-    workingDirectory = repositoryRoot.root;
+    workingDirectory = await validateRepositoryRoot(sandbox, workingDirectory);
   }
   const invocationId = crypto.randomUUID();
   const bodyFile = `/tmp/eve-git-body-${invocationId}.md`;
   const auth = dependencies.auth ?? null;
-  let userAuth: ToolAuthProvider | undefined;
+  let userAuthorization: ToolAuthProvider | undefined;
   let token: string;
-  if (config.principalType === "user") {
-    if (!dependencies.getToken || !dependencies.requireAuth)
-      throw new Error("User-scoped GitHub access requires ctx.getToken and ctx.requireAuth.");
-    userAuth = connectUserAuthorization(config.connector);
-    ({ token } = await dependencies.getToken(userAuth));
-  } else {
-    const installation: {
-      type: "github_app_installation";
-      org: string;
-      repositories?: string[];
-      permissions?: string[];
-    } = { type: "github_app_installation", org: owner! };
-    if (name) installation.repositories = [name];
-    if (config.permissions) installation.permissions = [...config.permissions];
+  if (config.principalType === "app") {
+    const installation = {
+      type: "github_app_installation" as const,
+      org: owner!,
+      ...(name ? { repositories: [name] } : null),
+      ...(config.permissions ? { permissions: [...config.permissions] } : null),
+    };
     token = await (dependencies.getConnectToken ?? getToken)(config.connector, {
       authorizationDetails: [installation],
       subject: { type: "app" },
     });
+  } else {
+    if (!dependencies.getToken || !dependencies.requireAuth) {
+      throw new Error("User-scoped GitHub access requires ctx.getToken and ctx.requireAuth.");
+    }
+    userAuthorization = connectUserAuthorization(config.connector);
+    ({ token } = await dependencies.getToken(userAuthorization));
   }
   if (!token)
     throw new Error(`Connect returned an empty token for ${JSON.stringify(config.connector)}.`);
@@ -266,21 +268,18 @@ export async function executeGitHubShell(
     ? await attributeCommand(argv, coAuthorTrailer(coAuthor), sandbox, workingDirectory, bodyFile)
     : argv;
   if (!Array.isArray(commandArgv)) {
-    throw new GitHubCommandInputError(
-      `Pull request body file ${JSON.stringify(commandArgv.missingBodyFile)} not found.`,
-    );
+    refusal(`Pull request body file ${JSON.stringify(commandArgv.missingBodyFile)} not found.`);
   }
 
-  const executable = executablePath(commandArgv[0]!);
-  const command = `cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
+  const placeholder = `eve-github-${invocationId}`;
+  const authorization = basicAuthorization(token);
+  const placeholderAuthorization = basicAuthorization(placeholder);
+  const githubConfig = `/tmp/eve-code-gh-${invocationId}`;
+  const command = `cd ${shellQuote(workingDirectory)} && exec ${shellQuote(policy.path)} ${commandArgv
     .slice(1)
     .map(shellQuote)
     .join(" ")}`;
-  const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
-  const placeholder = `eve-github-${invocationId}`;
-  const githubConfig = `/tmp/eve-code-gh-${invocationId}`;
-  const placeholderAuthorization = `Basic ${Buffer.from(`x-access-token:${placeholder}`).toString("base64")}`;
-  const rules = leaseRules(commandArgv[0]!, owner, name, {
+  const rules = leaseRules(policy, owner, name, {
     authorization,
     placeholder,
     placeholderAuthorization,
@@ -298,7 +297,7 @@ export async function executeGitHubShell(
           GH_CONFIG_DIR: githubConfig,
           GH_PROMPT_DISABLED: "1",
         };
-        if (argv[0] !== "git") env.GH_TOKEN = placeholder;
+        if (policy.usesTokenEnv) env.GH_TOKEN = placeholder;
         const gitConfig: [string, string][] = [
           ["http.https://github.com/.extraheader", `Authorization: ${placeholderAuthorization}`],
           ["url.https://github.com/.insteadOf", "git@github.com:"],
@@ -328,12 +327,12 @@ export async function executeGitHubShell(
     result.exitCode !== 0 &&
     namesOtherRepository(result.stderr, owner, name);
   if (
-    userAuth &&
+    userAuthorization &&
     !outsideLease &&
     result.exitCode !== 0 &&
     (GITHUB_UNAUTHORIZED.test(result.stderr) || GITHUB_USERNAME_UNAVAILABLE.test(result.stderr))
   ) {
-    dependencies.requireAuth!(userAuth);
+    dependencies.requireAuth!(userAuthorization);
   }
   const stdout = sanitizeOutput(result.stdout, token, authorization);
   const stderr = sanitizeOutput(
@@ -396,7 +395,7 @@ async function withGitHubCredentialLease<T>(
 }
 
 function leaseRules(
-  executable: string,
+  policy: CommandPolicy,
   owner: string | null,
   name: string | null,
   credential: LeaseCredential,
@@ -423,14 +422,15 @@ function leaseRules(
             value: { exact: credential.placeholderAuthorization },
           },
         ],
-        ...(executable !== "gh" && owner && { path: { regex: repositoryPath(owner, name) } }),
+        ...(policy.scopedGitPath && owner && { path: { regex: repositoryPath(owner, name) } }),
       },
       transform: [{ headers: { authorization: credential.authorization } }],
     },
   ];
-  if (executable === "git") return { "github.com": git };
-  if (executable === "gh-signed-commit") return { "api.github.com": api, "github.com": git };
-  return { "api.github.com": api, "uploads.github.com": api, "github.com": git };
+  return {
+    ...Object.fromEntries(policy.apiHosts.map((host) => [host, api])),
+    "github.com": git,
+  };
 }
 
 function repositoryPath(owner: string, name: string | null): string {
@@ -450,7 +450,7 @@ function repositoryPath(owner: string, name: string | null): string {
 
 export function parseCommand(command: string): string[] {
   const value = command.trim();
-  if (!value) throw new GitHubCommandInputError("GitHub command must not be empty.");
+  if (!value) refusal("GitHub command must not be empty.");
   const argv: string[] = [];
   let token = "";
   let quote: "single" | "double" | null = null;
@@ -468,14 +468,9 @@ export function parseCommand(command: string): string[] {
       started = true;
       continue;
     }
-    if (quote === "single") {
-      if (character === "'") quote = null;
-      else token += character;
-      continue;
-    }
-    if (quote === "double") {
-      if (character === '"') quote = null;
-      else if (character === "$" || character === "`") throw unsupportedSyntax();
+    if (quote) {
+      if (character === (quote === "single" ? "'" : '"')) quote = null;
+      else if (quote === "double" && (character === "$" || character === "`")) unsupportedSyntax();
       else token += character;
       continue;
     }
@@ -492,35 +487,39 @@ export function parseCommand(command: string): string[] {
         started = false;
       }
     } else if (";&|<>$`(){}".includes(character)) {
-      throw unsupportedSyntax();
+      unsupportedSyntax();
     } else {
       token += character;
       started = true;
     }
   }
   if (escaped || quote) {
-    throw new GitHubCommandInputError("GitHub command contains an unfinished quote or escape.");
+    refusal("GitHub command contains an unfinished quote or escape.");
   }
   if (started) argv.push(token);
-  if (argv.length === 0) throw new GitHubCommandInputError("GitHub command must not be empty.");
+  if (argv.length === 0) refusal("GitHub command must not be empty.");
   return argv;
+}
+
+function refusal(message: string): never {
+  throw new GitHubCommandInputError(message);
 }
 
 function validateGitHubShellInput(input: GitHubShellInput): {
   argv: string[];
+  policy: CommandPolicy;
   target: ReturnType<typeof declaredTarget>;
 } {
   const argv = parseCommand(input.command);
   if (!input.description.trim()) {
-    throw new GitHubCommandInputError("description must describe the intended result.");
+    refusal("description must describe the intended result.");
   }
-  if (!EXECUTABLES.has(argv[0]!)) {
-    throw new GitHubCommandInputError("GitHub commands must use gh, git, or gh-signed-commit.");
-  }
+  const policy = Object.hasOwn(COMMANDS, argv[0]!) ? COMMANDS[argv[0]!] : undefined;
+  if (!policy) refusal("GitHub commands must use gh, git, or gh-signed-commit.");
   if (argv.length < 2) {
-    throw new GitHubCommandInputError(`A ${argv[0]} subcommand or argument is required.`);
+    refusal(`A ${argv[0]} subcommand or argument is required.`);
   }
-  return { argv, target: declaredTarget(input.repository) };
+  return { argv, policy, target: declaredTarget(input.repository) };
 }
 
 function declaredTarget(value: string | undefined): {
@@ -531,19 +530,9 @@ function declaredTarget(value: string | undefined): {
   const declared = value?.trim();
   if (!declared) return { owner: null, repository: null, name: null };
   const match = GITHUB_TARGET.exec(declared.replace(/\.git$/iu, ""));
-  if (!match) {
-    throw new GitHubCommandInputError(
-      `Invalid GitHub repository or owner ${JSON.stringify(value)}.`,
-    );
-  }
+  if (!match) refusal(`Invalid GitHub repository or owner ${JSON.stringify(value)}.`);
   const [, owner, name] = match;
   return { owner: owner!, repository: name ? `${owner}/${name}` : null, name: name ?? null };
-}
-
-function executablePath(executable: string): string {
-  if (executable === "gh") return GITHUB_TOOLING_PATHS.ghReal;
-  if (executable === "gh-signed-commit") return GITHUB_TOOLING_PATHS.trustedSignedCommit;
-  return "git";
 }
 
 function resolveWorkingDirectory(
@@ -553,11 +542,49 @@ function resolveWorkingDirectory(
   const workspace = posix.resolve("/", sandbox.resolvePath(""));
   const resolved = posix.resolve("/", sandbox.resolvePath(workingDirectory?.trim() || ""));
   if (resolved !== workspace && !resolved.startsWith(`${workspace}/`)) {
-    throw new GitHubCommandInputError(
-      "GitHub command workingDirectory must stay inside the sandbox workspace.",
-    );
+    refusal("GitHub command workingDirectory must stay inside the sandbox workspace.");
   }
   return resolved;
+}
+
+async function validateRepositoryRoot(
+  sandbox: Pick<SandboxSession, "resolvePath" | "run">,
+  root: string,
+): Promise<string> {
+  if (!root.startsWith("/")) refusal("root must be an absolute sandbox path");
+  const workspace = await resolveRealPath(sandbox, sandbox.resolvePath(""), "sandbox workspace");
+  if (typeof workspace !== "string") throw new Error(workspace.unresolved);
+  const resolved = await resolveRealPath(sandbox, root, "root");
+  if (typeof resolved !== "string") refusal(resolved.unresolved);
+  const inside =
+    workspace === "/" || resolved === workspace || resolved.startsWith(`${workspace}/`);
+  if (!inside) refusal(`root resolves outside the workspace ${workspace}: ${resolved}`);
+  const top = await sandbox.run({
+    command: `git -C ${shellQuote(resolved)} rev-parse --show-toplevel`,
+  });
+  if (top.exitCode !== 0 || top.stdout.trim() !== resolved) {
+    refusal(`root is not a git work tree root: ${root}`);
+  }
+  return resolved;
+}
+
+async function resolveRealPath(
+  sandbox: Pick<SandboxSession, "run">,
+  path: string,
+  label: string,
+): Promise<string | { readonly unresolved: string }> {
+  const result = await sandbox.run({ command: `realpath -e -z -- ${shellQuote(path)}` });
+  if (result.exitCode !== 0) {
+    const detail = result.stderr.trim() || result.stdout.trim() || "no command output";
+    return {
+      unresolved: `${label} could not be resolved: ${detail.slice(0, MAX_ERROR_DETAIL_CHARS)}`,
+    };
+  }
+  const real = result.stdout.endsWith("\0") ? result.stdout.slice(0, -1) : result.stdout;
+  if (real.length === 0 || real.includes("\0")) {
+    throw new Error(`${label} returned an invalid realpath`);
+  }
+  return real;
 }
 
 function namesOtherRepository(stderr: string, owner: string, name: string | null): boolean {
@@ -580,6 +607,10 @@ function namesOtherRepository(stderr: string, owner: string, name: string | null
   return foundOtherRepository;
 }
 
+function basicAuthorization(token: string): string {
+  return `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+}
+
 function sanitizeOutput(
   value: string,
   token: string,
@@ -593,8 +624,8 @@ function sanitizeOutput(
   };
 }
 
-function unsupportedSyntax(): GitHubCommandInputError {
-  return new GitHubCommandInputError(
+function unsupportedSyntax(): never {
+  refusal(
     "GitHub commands support argv syntax only, not pipes, redirects, substitutions, or shell operators.",
   );
 }

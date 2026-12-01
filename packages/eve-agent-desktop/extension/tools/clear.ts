@@ -1,4 +1,4 @@
-import { refAction } from "../lib/tool";
+import { catalogTool } from "../lib/catalog";
 
 /** Lets the agent clear the value of a text field. */
-export default refAction("clear", "Clear a text field's value.");
+export default catalogTool("clear");

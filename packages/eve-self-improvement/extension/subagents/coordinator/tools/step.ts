@@ -1,5 +1,5 @@
 import { defineTool } from "eve/tools";
-import { taskProgress, delegationPending } from "../../../lib/task-progress.js";
+import { taskProgress, delegationPending } from "../../../lib/delegation.js";
 import { z } from "zod";
 import extension from "../../../extension.js";
 import { authorizeCoordinator } from "../../../lib/delegation.js";

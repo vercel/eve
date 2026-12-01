@@ -1,8 +1,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import type { SavePlan } from "../lib/lifecycle.ts";
-import { skillAuthor } from "../lib/scopes.ts";
+import type { SaveResult } from "../lib/lifecycle.ts";
 import {
   loadName,
   modeField,
@@ -33,42 +32,18 @@ const inputSchema = z.object({
   scope: scopeField,
 });
 
-const { approval, execute } = skillChange<z.infer<typeof inputSchema>, SavePlan, object>({
-  action: "create",
+const { approval, execute } = skillChange<z.infer<typeof inputSchema>, SaveResult, object>({
   failure: "Failed to save the skill.",
   fallbackCard: ({ name, scope }) =>
     `Save skill "${name}"${scope ? ` in the ${scope} scope` : ""}?`,
-  async plan(input, { skills, scope }) {
-    const plan = await skills.planSave(scope, {
+  plan: (input, { skills, scope }) =>
+    skills.planSave(scope, {
       name: input.name,
       description: input.description,
       markdown: input.instructions,
       applicationMode: input.applicationMode,
-    });
-    return {
-      plan,
-      changesLive: plan.activates,
-      targets: [
-        {
-          ...(plan.id !== null && { id: plan.id }),
-          name: plan.name,
-          version: plan.version,
-          description: plan.description,
-          instructions: plan.markdown,
-          applicationMode: plan.applicationMode,
-          warnings: plan.validation.warnings,
-          live: plan.live,
-        },
-      ],
-    };
-  },
-  async run(plan, { skills, scope, approved, ctx }) {
-    const { skill, previous, replayed } = await skills.applySave(scope, plan, {
-      savedBy: skillAuthor(ctx.session.auth.current),
-      idempotencyKey: `${ctx.session.id}:${ctx.callId}`,
-      draft: !approved,
-    });
-    const live = skill.status === "active";
+    }),
+  format: ({ skill, previous, replayed }, { scope }) => {
     const stays =
       skill.liveVersion === null
         ? "No version is live yet."
@@ -83,9 +58,10 @@ const { approval, execute } = skillChange<z.infer<typeof inputSchema>, SavePlan,
         applicationMode: skill.applicationMode,
         loadName: loadName(scope, skill.name),
         warnings: skill.validation.warnings,
-        message: live
-          ? `Saved and activated "${skill.name}" version ${skill.version} in ${skill.applicationMode} mode. ${NEXT_TURN}`
-          : `Saved "${skill.name}" version ${skill.version} as a draft. ${stays} Publish this exact version if the user asked for it to go live; the approval card is the only confirmation.`,
+        message:
+          skill.status === "active"
+            ? `Saved and activated "${skill.name}" version ${skill.version} in ${skill.applicationMode} mode. ${NEXT_TURN}`
+            : `Saved "${skill.name}" version ${skill.version} as a draft. ${stays} Publish this exact version if the user asked for it to go live; the approval card is the only confirmation.`,
       },
       ...(!replayed && { change: { kind: "saved" as const, skill, previous } }),
     };

@@ -21,19 +21,9 @@ import {
   type BoardRegistrationInput,
   type BoardSettings,
 } from "./client.ts";
-import {
-  BOARD_WAKE_ROUTE,
-  DEFAULT_BOARD_ROUTE_BASE,
-  LEGACY_BOARD_WAKE_ROUTE,
-  normalizeBoardRouteBase,
-} from "./route.ts";
+import { DEFAULT_BOARD_ROUTE_BASE, normalizeBoardRouteBase } from "./protocol.ts";
 
-export {
-  BOARD_WAKE_ROUTE,
-  DEFAULT_BOARD_ROUTE_BASE,
-  DEFAULT_WATCH_CHANNEL,
-  LEGACY_BOARD_WAKE_ROUTE,
-};
+export { DEFAULT_WATCH_CHANNEL };
 export const MAX_WATCHES = 64;
 
 const WATCH_LABEL = "eve-watch";
@@ -225,22 +215,17 @@ function parseRecord(id: string, text: string) {
   return { action: action!, instructions: text.slice(0, header!.index).trim() };
 }
 
-async function labeledRoots(
-  client: BoardClient,
-  watchChannel: string,
-  label: string,
-  limit: number,
-): Promise<BoardMessage[]> {
-  const found = await client.threads({ channel: watchChannel, label: [label], limit });
-  return found.map((summary) => summary.message).filter((message) => !message.deleted);
-}
-
-function recordMessages(
+async function recordMessages(
   client: BoardClient,
   watchChannel: string,
   id: string,
 ): Promise<BoardMessage[]> {
-  return labeledRoots(client, watchChannel, `${WATCH_LABEL}=${id}`, 2);
+  const found = await client.threads({
+    channel: watchChannel,
+    label: [`${WATCH_LABEL}=${id}`],
+    limit: 2,
+  });
+  return found.map((summary) => summary.message).filter((message) => !message.deleted);
 }
 
 export async function findWatchRecord(input: {

@@ -1,3 +1,16 @@
+export const BOARD_TEXT_LIMIT = 10_000;
+export const BOARD_TAIL_LIMIT = 1_000;
+export const BOARD_UPLOAD_LIMIT = 4 * 1024 * 1024;
+export const BOARD_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9-]{0,31}$/u;
+export const BOARD_CHANNEL_SELECTOR = /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/?$/u;
+export const BOARD_TASK_NOTE_LIMIT = 1_000;
+export const BOARD_HOLD_KIND_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,63}$/u;
+export const DEFAULT_BOARD_PROFILE = "eve";
+
+export const BOARD_PERMISSIONS = ["read", "post", "react", "label", "sync", "manage"] as const;
+
+export type BoardPermission = (typeof BOARD_PERMISSIONS)[number];
+
 export const DEFAULT_BOARD_ROUTE_BASE = "/eve/v1/board";
 export const BOARD_WAKE_ROUTE = `${DEFAULT_BOARD_ROUTE_BASE}/wake`;
 export const LEGACY_BOARD_WAKE_ROUTE = "/board/wake";

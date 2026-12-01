@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { matchSpokenOption, recallSignIns } from "./defaults.js";
+import { matchSpokenOption, recallSignIns } from "./recallChannel.js";
 
 const approvalOptions = [
   { id: "approve", label: "Approve" },

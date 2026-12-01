@@ -1,13 +1,49 @@
 import type { SandboxSession } from "eve/sandbox";
 
-import { shellQuote } from "./shell.ts";
-
 const DISPLAY = ":99";
 const COMPUTER_USE_DIR = "computer-use";
 const DRIVER_DIR = ".eve-code/computer-use-driver";
 const MANAGED_BROWSER_DIR = ".eve-code/managed-browser";
+const MAX_COMMAND_OUTPUT_CHARS = 8_000;
+const WM_CHECK = `DISPLAY=${DISPLAY} xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -Eq 'window id # 0x[1-9a-f]'`;
+const FIREFOX_WINDOW = `DISPLAY=${DISPLAY} xdotool search --onlyvisible --class firefox-esr`;
+const SESSION_ENV = `DISPLAY=${DISPLAY} DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"`;
+const DESKTOP_ENV = `${SESSION_ENV} XCURSOR_SIZE=32`;
 
 type PathSandbox = Pick<SandboxSession, "resolvePath">;
+type CommandOutput = { readonly stderr: string; readonly stdout: string };
+
+export function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'"'"'`)}'`;
+}
+
+function boundedStream(name: "stderr" | "stdout", output: string): string | undefined {
+  const trimmed = output.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length <= MAX_COMMAND_OUTPUT_CHARS) return `${name}:\n${trimmed}`;
+  const suffix = ` (last ${MAX_COMMAND_OUTPUT_CHARS} characters)`;
+  return `${name}${suffix}:\n${trimmed.slice(-MAX_COMMAND_OUTPUT_CHARS)}`;
+}
+
+export function commandFailureDetail(result: CommandOutput): string {
+  const streams = [boundedStream("stdout", result.stdout), boundedStream("stderr", result.stderr)];
+  return (
+    streams.filter((stream): stream is string => stream !== undefined).join("\n") ||
+    "no command output"
+  );
+}
+
+function poll(command: string, attempts: number, onReady = "break"): string {
+  return `for _ in $(seq 1 ${attempts}); do ${command} && ${onReady}; sleep 0.1; done`;
+}
+
+function terminalClassName(instance: "primary" | "secondary"): string {
+  return instance === "primary" ? "ComputerUseTerminalPrimary" : "ComputerUseTerminalSecondary";
+}
+
+function terminalWindow(instance: "primary" | "secondary"): string {
+  return `DISPLAY=${DISPLAY} xdotool search --onlyvisible --classname ${terminalClassName(instance)}`;
+}
 
 export function computerUsePaths(sandbox: PathSandbox) {
   const root = sandbox.resolvePath(COMPUTER_USE_DIR);
@@ -180,36 +216,34 @@ export function computerUseDriverCommand(sandbox: PathSandbox): string {
   return `node ${shellQuote(`${computerUsePaths(sandbox).driverRoot}/client.mjs`)}`;
 }
 
+function healthCheck(paths: ReturnType<typeof computerUsePaths>): string {
+  return `COMPUTER_USE_REQUEST='{"action":"health"}' COMPUTER_USE_SOCKET_PATH=${shellQuote(paths.driverSocket)} node ${shellQuote(`${paths.driverRoot}/client.mjs`)}`;
+}
+
 export function computerUseDriverStartCommand(sandbox: PathSandbox): string {
   const paths = computerUsePaths(sandbox);
-  const requestEnv = `COMPUTER_USE_REQUEST='{"action":"health"}'`;
-  const socketEnv = `COMPUTER_USE_SOCKET_PATH=${shellQuote(paths.driverSocket)}`;
-  const rootEnv = `COMPUTER_USE_ROOT=${shellQuote(paths.root)}`;
-  const client = `node ${shellQuote(`${paths.driverRoot}/client.mjs`)}`;
-  const health = `${requestEnv} ${socketEnv} ${client}`;
+  const health = healthCheck(paths);
+  const socket = `COMPUTER_USE_SOCKET_PATH=${shellQuote(paths.driverSocket)}`;
+  const root = `COMPUTER_USE_ROOT=${shellQuote(paths.root)}`;
   return [
     "set -euo pipefail",
     `mkdir -p ${shellQuote(paths.root)}`,
     `if ! ${health} >/dev/null 2>&1; then`,
     `  rm -f ${shellQuote(paths.driverSocket)}`,
-    `  setsid -f env DISPLAY=${DISPLAY} XCURSOR_SIZE=32 CUA_DRIVER_RS_TELEMETRY_ENABLED=false CUA_DRIVER_RS_UPDATE_CHECK=false ${socketEnv} ${rootEnv} node ${shellQuote(`${paths.driverRoot}/server.mjs`)} </dev/null > ${shellQuote(`${paths.root}/cua-driver.log`)} 2>&1`,
+    `  setsid -f env DISPLAY=${DISPLAY} XCURSOR_SIZE=32 CUA_DRIVER_RS_TELEMETRY_ENABLED=false CUA_DRIVER_RS_UPDATE_CHECK=false ${socket} ${root} node ${shellQuote(`${paths.driverRoot}/server.mjs`)} </dev/null > ${shellQuote(`${paths.root}/cua-driver.log`)} 2>&1`,
     "fi",
-    "for _ in $(seq 1 100); do",
-    `  ${health} >/dev/null 2>&1 && exit 0`,
-    "  sleep 0.1",
-    "done",
+    poll(`${health} >/dev/null 2>&1`, 100, "exit 0"),
     `tail -n 200 ${shellQuote(`${paths.root}/cua-driver.log`)} >&2 || true`,
     "exit 1",
   ].join("\n");
 }
 
 export function computerUseReadyCommand(sandbox: PathSandbox): string {
-  const paths = computerUsePaths(sandbox);
   return [
     "set -euo pipefail",
     `xdpyinfo -display ${DISPLAY} >/dev/null 2>&1`,
-    `DISPLAY=${DISPLAY} xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -Eq 'window id # 0x[1-9a-f]'`,
-    `COMPUTER_USE_REQUEST='{"action":"health"}' COMPUTER_USE_SOCKET_PATH=${shellQuote(paths.driverSocket)} node ${shellQuote(`${paths.driverRoot}/client.mjs`)} >/dev/null 2>&1`,
+    WM_CHECK,
+    `${healthCheck(computerUsePaths(sandbox))} >/dev/null 2>&1`,
   ].join("\n");
 }
 
@@ -236,28 +270,19 @@ export function computerUseDisplayCommand(sandbox: PathSandbox): string {
     "if ! xdpyinfo -display :99 >/dev/null 2>&1; then",
     `  setsid -f Xvfb ${DISPLAY} -screen 0 1920x1080x24 -ac +extension RANDR > ${root}/xvfb.log 2>&1`,
     "fi",
-    "for _ in $(seq 1 50); do",
-    `  xdpyinfo -display ${DISPLAY} >/dev/null 2>&1 && break`,
-    "  sleep 0.1",
-    "done",
+    poll(`xdpyinfo -display ${DISPLAY} >/dev/null 2>&1`, 50),
     `xdpyinfo -display ${DISPLAY} >/dev/null`,
     `dbus_output=$(dbus-launch --sh-syntax)`,
     `eval "$dbus_output"`,
     ...xfconf,
     `printf '%s' "$DBUS_SESSION_BUS_ADDRESS" > ${root}/dbus-session-address`,
     `chmod 0600 ${root}/dbus-session-address`,
-    `setsid -f env DISPLAY=${DISPLAY} DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" XCURSOR_SIZE=32 xfsettingsd --replace > ${root}/xfsettingsd.log 2>&1`,
-    "for _ in $(seq 1 50); do",
-    "  pgrep -f '[x]fsettingsd' >/dev/null && break",
-    "  sleep 0.1",
-    "done",
+    `setsid -f env ${DESKTOP_ENV} xfsettingsd --replace > ${root}/xfsettingsd.log 2>&1`,
+    poll("pgrep -f '[x]fsettingsd' >/dev/null", 50),
     `if ! pgrep -f '[x]fsettingsd' >/dev/null; then cat ${root}/xfsettingsd.log >&2 || true; echo 'xfsettingsd did not start' >&2; exit 1; fi`,
-    `setsid -f env DISPLAY=${DISPLAY} DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" XCURSOR_SIZE=32 xfwm4 --replace --compositor=on > ${root}/xfwm4.log 2>&1`,
-    "for _ in $(seq 1 100); do",
-    `  DISPLAY=${DISPLAY} xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -Eq 'window id # 0x[1-9a-f]' && break`,
-    "  sleep 0.1",
-    "done",
-    `if ! DISPLAY=${DISPLAY} xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -Eq 'window id # 0x[1-9a-f]'; then`,
+    `setsid -f env ${DESKTOP_ENV} xfwm4 --replace --compositor=on > ${root}/xfwm4.log 2>&1`,
+    poll(WM_CHECK, 100),
+    `if ! ${WM_CHECK}; then`,
     `  cat ${root}/xfwm4.log >&2 || true`,
     `  echo 'xfwm4 did not claim the X11 display' >&2`,
     "  exit 1",
@@ -291,7 +316,7 @@ export function computerUseDesktopSizeCommand(
   }[size];
   return [
     desktopEnvironmentPrefix(sandbox),
-    `if xdotool search --onlyvisible --class firefox-esr >/dev/null 2>&1 || xdotool search --onlyvisible --classname ComputerUseTerminalPrimary >/dev/null 2>&1 || xdotool search --onlyvisible --classname ComputerUseTerminalSecondary >/dev/null 2>&1; then`,
+    `if ${FIREFOX_WINDOW} >/dev/null 2>&1 || ${terminalWindow("primary")} >/dev/null 2>&1 || ${terminalWindow("secondary")} >/dev/null 2>&1; then`,
     `  echo 'desktop size must be selected before launching managed windows' >&2`,
     "  exit 1",
     "fi",
@@ -308,10 +333,9 @@ export function computerUseLaunchCommand(sandbox: PathSandbox, action: LaunchAct
   switch (action.app) {
     case "xterm": {
       const instance = action.instance ?? "primary";
-      const resourceName =
-        instance === "primary" ? "ComputerUseTerminalPrimary" : "ComputerUseTerminalSecondary";
-      const title = instance === "primary" ? "Terminal 1" : "Terminal 2";
-      const findWindow = `DISPLAY=${DISPLAY} xdotool search --onlyvisible --classname ${resourceName}`;
+      const name = terminalClassName(instance);
+      const findWindow = terminalWindow(instance);
+      const title = shellQuote(`Terminal ${instance === "primary" ? "1" : "2"}`);
       return [
         `mkdir -p ${root}`,
         `printf '%s\\n' ${shellQuote(TERMINAL_XRESOURCES)} > ${root}/Xresources`,
@@ -319,12 +343,9 @@ export function computerUseLaunchCommand(sandbox: PathSandbox, action: LaunchAct
         desktopEnvironmentPrefix(sandbox),
         `xrdb -merge ${root}/Xresources`,
         `if ! ${findWindow} >/dev/null 2>&1; then`,
-        `  setsid -f env DISPLAY=${DISPLAY} DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" xterm -name ${resourceName} -title ${shellQuote(title)} -xrm '${resourceName}*background: #0A0A0A' -xrm '${resourceName}*foreground: #bbbbbb' -xrm '${resourceName}*cursorColor: #bbbbbb' -xrm '${resourceName}*highlightColorMode: true' -xrm '${resourceName}*highlightReverse: false' -xrm '${resourceName}*highlightColor: #ffffff' -xrm '${resourceName}*highlightTextColor: #000000' -fa ${shellQuote(TERMINAL_FONT)} -fs 18 -hm -selbg '#ffffff' -selfg '#000000' +bc +sb -e bash --noprofile --rcfile ${root}/terminal-rc -i </dev/null > ${root}/xterm-${instance}.log 2>&1`,
+        `  setsid -f env ${SESSION_ENV} xterm -name ${name} -title ${title} -xrm '${name}*background: #0A0A0A' -xrm '${name}*foreground: #bbbbbb' -xrm '${name}*cursorColor: #bbbbbb' -xrm '${name}*highlightColorMode: true' -xrm '${name}*highlightReverse: false' -xrm '${name}*highlightColor: #ffffff' -xrm '${name}*highlightTextColor: #000000' -fa ${shellQuote(TERMINAL_FONT)} -fs 18 -hm -selbg '#ffffff' -selfg '#000000' +bc +sb -e bash --noprofile --rcfile ${root}/terminal-rc -i </dev/null > ${root}/xterm-${instance}.log 2>&1`,
         "fi",
-        "for _ in $(seq 1 50); do",
-        `  ${findWindow} >/dev/null 2>&1 && break`,
-        "  sleep 0.1",
-        "done",
+        poll(`${findWindow} >/dev/null 2>&1`, 50),
         `window=$(${findWindow} | head -n 1)`,
         `xdotool windowactivate --sync "$window"`,
         requireWindowDecorationCommand('"$window"', `xterm ${instance}`),
@@ -333,7 +354,7 @@ export function computerUseLaunchCommand(sandbox: PathSandbox, action: LaunchAct
     }
     case "firefox": {
       const profile = `${root}/firefox-profile`;
-      const findWindow = `DISPLAY=${DISPLAY} xdotool search --onlyvisible --class firefox-esr`;
+      const findWindow = FIREFOX_WINDOW;
       const navigate = action.url
         ? [
             `  window=$(${findWindow} | head -n 1)`,
@@ -347,11 +368,10 @@ export function computerUseLaunchCommand(sandbox: PathSandbox, action: LaunchAct
       const waitForNavigation = action.url
         ? [
             `window=$(${findWindow} | head -n 1)`,
-            "for _ in $(seq 1 50); do",
-            `  title=$(DISPLAY=${DISPLAY} xdotool getwindowname "$window" 2>/dev/null || true)`,
-            '  [[ -n "${title}" && "${title}" != "${previous_title}" ]] && break',
-            "  sleep 0.1",
-            "done",
+            poll(
+              `title=$(DISPLAY=${DISPLAY} xdotool getwindowname "$window" 2>/dev/null || true); [[ -n "\${title}" && "\${title}" != "\${previous_title}" ]]`,
+              50,
+            ),
           ]
         : [];
 
@@ -362,13 +382,10 @@ export function computerUseLaunchCommand(sandbox: PathSandbox, action: LaunchAct
         desktopEnvironmentPrefix(sandbox),
         `if ! ${findWindow} >/dev/null 2>&1; then`,
         ...(action.url ? ["  previous_title='Mozilla Firefox'"] : []),
-        `  setsid -f env DISPLAY=${DISPLAY} DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" GTK_THEME=Colloid-Dark firefox-esr --no-remote --new-instance --profile ${profile} ${shellQuote(action.url ?? "about:blank")} </dev/null > ${root}/firefox.log 2>&1`,
+        `  setsid -f env ${SESSION_ENV} GTK_THEME=Colloid-Dark firefox-esr --no-remote --new-instance --profile ${profile} ${shellQuote(action.url ?? "about:blank")} </dev/null > ${root}/firefox.log 2>&1`,
         ...(navigate.length > 0 ? ["else", ...navigate] : []),
         "fi",
-        "for _ in $(seq 1 100); do",
-        `  ${findWindow} >/dev/null 2>&1 && break`,
-        "  sleep 0.1",
-        "done",
+        poll(`${findWindow} >/dev/null 2>&1`, 100),
         `${findWindow} >/dev/null`,
         ...waitForNavigation,
         `window=$(${findWindow} | head -n 1)`,
@@ -381,12 +398,10 @@ export function computerUseLaunchCommand(sandbox: PathSandbox, action: LaunchAct
 }
 
 function requireWindowDecorationCommand(window: string, label: string): string {
+  const decoration = `DISPLAY=${DISPLAY} xprop -id ${window} _NET_FRAME_EXTENTS 2>/dev/null | grep -q '=.*,'`;
   return [
-    "for _ in $(seq 1 50); do",
-    `  DISPLAY=${DISPLAY} xprop -id ${window} _NET_FRAME_EXTENTS 2>/dev/null | grep -q '=.*,' && break`,
-    "  sleep 0.1",
-    "done",
-    `DISPLAY=${DISPLAY} xprop -id ${window} _NET_FRAME_EXTENTS 2>/dev/null | grep -q '=.*,' || { echo ${shellQuote(`${label} opened without window-manager decorations`)} >&2; exit 1; }`,
+    poll(decoration, 50),
+    `${decoration} || { echo ${shellQuote(`${label} opened without window-manager decorations`)} >&2; exit 1; }`,
   ].join("\n");
 }
 
@@ -395,13 +410,10 @@ export function computerUseFocusCommand(
   app: "firefox" | "xterm",
   instance: "primary" | "secondary" = "primary",
 ): string {
-  const search =
-    app === "firefox"
-      ? "xdotool search --onlyvisible --class firefox-esr"
-      : `xdotool search --onlyvisible --classname ${instance === "primary" ? "ComputerUseTerminalPrimary" : "ComputerUseTerminalSecondary"}`;
+  const findWindow = app === "firefox" ? FIREFOX_WINDOW : terminalWindow(instance);
   return [
     desktopEnvironmentPrefix(sandbox),
-    `window=$(${search} | head -n 1)`,
+    `window=$(${findWindow} | head -n 1)`,
     `test -n "$window" || { echo ${shellQuote(`${app} ${instance} window is not running`)} >&2; exit 1; }`,
     `xdotool windowactivate --sync "$window"`,
   ].join("\n");

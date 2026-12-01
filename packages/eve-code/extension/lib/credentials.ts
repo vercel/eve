@@ -1,10 +1,12 @@
 import type { SandboxNetworkPolicy, SandboxSession } from "eve/sandbox";
 
+import type { CredentialPolicyBroker } from "../extension.ts";
+import { shellQuote } from "./shell.ts";
+import { toolingPaths } from "./tooling.ts";
+
 type NetworkPolicySandboxSession = SandboxSession & {
   setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void>;
 };
-
-import { toolingPaths } from "./tooling.ts";
 
 /** Options for {@link authenticateGitHub} and {@link authenticateVercel}. */
 export interface BrokeredCredentialOptions {
@@ -16,15 +18,12 @@ export interface BrokeredCredentialOptions {
    */
   readonly delivery?: "firewall" | "command";
   /** Consumer-owned network-policy merge for hosts and their injected headers. */
-  readonly broker?: (
-    sandbox: SandboxSession,
-    rules: Record<string, Record<string, string>>,
-  ) => Promise<void>;
+  readonly broker?: CredentialPolicyBroker;
 }
 
 const headersBySandbox = new WeakMap<SandboxSession, Map<string, Record<string, string>>>();
-const policyQueues = new WeakMap<SandboxSession, Promise<void>>();
-const environmentQueues = new WeakMap<SandboxSession, Promise<void>>();
+const policyWrites = new WeakMap<SandboxSession, Promise<void>>();
+const environmentWrites = new WeakMap<SandboxSession, Promise<void>>();
 
 /**
  * Makes a GitHub token available to `git` and `gh` in a sandbox.
@@ -74,10 +73,10 @@ export async function authenticateVercel(
 async function brokerRules(
   sandbox: SandboxSession,
   rules: Record<string, Record<string, string>>,
-  custom: BrokeredCredentialOptions["broker"],
+  broker: CredentialPolicyBroker | undefined,
 ): Promise<void> {
-  if (custom !== undefined) {
-    await custom(sandbox, rules);
+  if (broker !== undefined) {
+    await broker(sandbox, rules);
     return;
   }
   if (!hasMutableNetworkPolicy(sandbox)) {
@@ -86,13 +85,12 @@ async function brokerRules(
     );
   }
 
-  const byHost = headersBySandbox.get(sandbox) ?? new Map();
+  const byHost = headersBySandbox.get(sandbox) ?? new Map<string, Record<string, string>>();
+  headersBySandbox.set(sandbox, byHost);
   for (const [host, headers] of Object.entries(rules)) {
     byHost.set(host, { ...byHost.get(host), ...headers });
   }
-  headersBySandbox.set(sandbox, byHost);
-  const previous = policyQueues.get(sandbox) ?? Promise.resolve();
-  const next = previous.then(async () => {
+  await serialize(policyWrites, sandbox, async () => {
     const allow: Record<string, { transform: { headers: Record<string, string> }[] }[]> = {
       "*": [],
     };
@@ -101,12 +99,6 @@ async function brokerRules(
     }
     await sandbox.setNetworkPolicy({ allow });
   });
-  policyQueues.set(sandbox, next);
-  try {
-    await next;
-  } finally {
-    if (policyQueues.get(sandbox) === next) policyQueues.delete(sandbox);
-  }
 }
 
 async function writeToolEnvironment(
@@ -114,8 +106,7 @@ async function writeToolEnvironment(
   name: "GH_TOKEN" | "VERCEL_TOKEN",
   value: string,
 ): Promise<void> {
-  const previous = environmentQueues.get(sandbox) ?? Promise.resolve();
-  const next = previous.then(async () => {
+  await serialize(environmentWrites, sandbox, async () => {
     const path = toolingPaths(sandbox).env;
     const existing = (await sandbox.readTextFile({ path })) ?? "";
     const lines = existing
@@ -128,18 +119,22 @@ async function writeToolEnvironment(
       throw new Error(`Failed to secure eve-code CLI environment: ${secured.stderr}`);
     }
   });
-  environmentQueues.set(sandbox, next);
+}
+
+async function serialize(
+  writes: WeakMap<SandboxSession, Promise<void>>,
+  sandbox: SandboxSession,
+  task: () => Promise<void>,
+): Promise<void> {
+  const pending = (writes.get(sandbox) ?? Promise.resolve()).then(task);
+  writes.set(sandbox, pending);
   try {
-    await next;
+    await pending;
   } finally {
-    if (environmentQueues.get(sandbox) === next) environmentQueues.delete(sandbox);
+    if (writes.get(sandbox) === pending) writes.delete(sandbox);
   }
 }
 
 function hasMutableNetworkPolicy(sandbox: SandboxSession): sandbox is NetworkPolicySandboxSession {
   return "setNetworkPolicy" in sandbox;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
 }

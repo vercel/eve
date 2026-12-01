@@ -1,13 +1,4 @@
-import { z } from "zod";
-
-import { desktopTool, flag, xy } from "../lib/tool";
+import { catalogTool } from "../lib/catalog";
 
 /** Lets the agent move the pointer to absolute screen coordinates. Requires the extension to run `headed`. */
-export default desktopTool({
-  description:
-    "Move the pointer to absolute screen coordinates. Requires the extension to run headed.",
-  inputSchema: z.object({ xy }),
-  argv: (input) => ["mouse-move", ...flag("xy", input.xy)],
-  deferred: true,
-  headed: true,
-});
+export default catalogTool("mouse_move");

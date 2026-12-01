@@ -33,7 +33,6 @@ import {
   boardAllows,
   boardErrorCode,
   boardPostId,
-  type BoardCan,
   type BoardClaim,
   type BoardClient,
   type BoardMatch,
@@ -56,7 +55,7 @@ import {
   DEFAULT_BOARD_ROUTE_BASE,
   LEGACY_BOARD_WAKE_ROUTE,
   normalizeBoardRouteBase,
-} from "./route.ts";
+} from "./protocol.ts";
 import {
   CLAIM_LEASE_SECONDS,
   CLAIM_WATCH_LABEL,
@@ -389,15 +388,11 @@ export function createBoardChannel(
 
 interface Wake {
   readonly boardKey: string | undefined;
-  readonly can?: BoardCan;
+  readonly config: ResolvedBoardConfig;
   readonly deployment: BoardClient;
-  readonly key: string;
-  readonly model: BoardClient;
   readonly from: ChannelFrom<BoardChannelState>;
-  readonly name: string | undefined;
+  readonly model: BoardClient;
   readonly self: { readonly actor: string };
-  readonly shorthand: boolean;
-  readonly watchChannel: string;
   recordOf(id: string): Promise<BoardWatchRecord>;
 }
 
@@ -424,12 +419,10 @@ export async function drainMatches(
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
     boardKey: target.shorthand ? undefined : target.key,
-    can: target.can,
+    config: target,
     deployment,
     from: options.from,
-    key: target.key,
     model,
-    name: target.name,
     recordOf(id) {
       let record = records.get(id);
       if (record === undefined) {
@@ -439,8 +432,6 @@ export async function drainMatches(
       return record;
     },
     self,
-    shorthand: target.shorthand,
-    watchChannel,
   };
   const wait = options.wait ?? 0;
   let dispatched = 0;
@@ -467,7 +458,10 @@ async function handleMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
     }
     if (record.action.type === "claim") {
       try {
-        checkQueueScope(record.action.queue, wake);
+        checkQueueScope(record.action.queue, {
+          can: wake.config.can,
+          watchChannel: wake.config.watchChannel,
+        });
       } catch (error) {
         throw new BoardWatchConfigError(
           `Board watch ${record.id} claims outside this agent's scope: ${(error as Error).message}`,
@@ -493,9 +487,9 @@ async function handleMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
 }
 
 async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord): Promise<boolean> {
-  const { boardKey, can, deployment, self } = wake;
+  const { boardKey, config, deployment, self } = wake;
   const posted = match.event.message;
-  if (posted !== undefined && coversChannel(wake.watchChannel, posted.channel)) return false;
+  if (posted !== undefined && coversChannel(config.watchChannel, posted.channel)) return false;
   const idempotencyPrefix = boardKey === undefined ? "board" : `board:${boardKey}`;
   const start = (
     message: BoardMessage,
@@ -507,12 +501,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       wake.from(boardSessionAddress(record.id, message, boardKey)),
       boardMessageContent(message, boardKey),
       {
-        auth: defaultBoardAuth(message, {
-          key: wake.key,
-          name: wake.name,
-          shorthand: wake.shorthand,
-          watch: record.id,
-        }),
+        auth: defaultBoardAuth(message, { ...config, watch: record.id }),
         context: [formatWatchContext(record, boardKey), context],
         idempotencyKey,
         state: {
@@ -529,7 +518,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
   if (match.event.type === "message.posted") {
     if (posted === undefined || posted.deleted) return false;
     if (posted.by.actor === self.actor && posted.schedule === undefined) return false;
-    if (!boardAllows(can, posted.channel, "read")) {
+    if (!boardAllows(config.can, posted.channel, "read")) {
       log.warn("board watch matched a channel outside the agent's read scope; skipped it", {
         ...(boardKey !== undefined && { board: boardKey }),
         channel: posted.channel,
@@ -561,7 +550,10 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
   });
   if (claimed === null) return false;
   const { task, ...claim } = claimed;
-  if (!boardAllows(can, task.channel, "read") || !boardAllows(can, task.channel, "label")) {
+  if (
+    !boardAllows(config.can, task.channel, "read") ||
+    !boardAllows(config.can, task.channel, "label")
+  ) {
     await deployment.held(claim).release();
     log.warn("board watch claimed a task outside the agent's read scope; released it", {
       ...(boardKey !== undefined && { board: boardKey }),
@@ -621,7 +613,7 @@ export function renewDuringCall(
   state: BoardChannelState,
   callId: string,
 ): void {
-  renewClaimDuringCall(client, state.task ?? null, callId);
+  renewClaimDuringCall(client, stateSlot(state), callId);
 }
 
 export function endRenewal(state: BoardChannelState, callId?: string): void {

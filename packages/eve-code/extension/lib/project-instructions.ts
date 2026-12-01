@@ -1,6 +1,6 @@
 import type { SandboxSession } from "eve/sandbox";
 
-import { commandFailureDetail } from "./command-failure.ts";
+import { commandFailureDetail, shellQuote } from "./shell.ts";
 
 const FILE_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
 
@@ -41,8 +41,4 @@ export function formatProjectInstructions(file: ProjectInstructionsFile): string
     "Project-specific instructions and guidelines:",
     `<project_instructions path="${file.path}">\n${file.content}\n</project_instructions>`,
   ].join("\n\n");
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
 }

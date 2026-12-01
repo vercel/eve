@@ -1,4 +1,4 @@
-import { windowAction } from "../lib/tool";
+import { catalogTool } from "../lib/catalog";
 
 /** Lets the agent minimize an app window. */
-export default windowAction("minimize", "Minimize an app window.");
+export default catalogTool("minimize");

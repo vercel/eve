@@ -12,6 +12,10 @@ const origin = z.string().refine((value) => {
     return false;
   }
 }, "Use a clean HTTPS origin without path, query or credentials");
+type Credentials = NonNullable<SelfImprovementOptions["credentials"]>;
+type Verification = NonNullable<SelfImprovementOptions["verification"]>;
+type Deploy = NonNullable<SelfImprovementOptions["release"]>["deploy"];
+type ReportCallback = NonNullable<SelfImprovementOptions["report"]>;
 const callback = <T extends (...args: any[]) => any>() =>
   z.custom<T>((v) => typeof v === "function", "Expected a trusted callback");
 const staticModel = z.union([
@@ -68,14 +72,8 @@ export const configSchema = z
       .default("0 10 * * *"),
     credentials: z
       .object({
-        github:
-          callback<
-            NonNullable<NonNullable<SelfImprovementOptions["credentials"]>["github"]>
-          >().optional(),
-        vercel:
-          callback<
-            NonNullable<NonNullable<SelfImprovementOptions["credentials"]>["vercel"]>
-          >().optional(),
+        github: callback<NonNullable<Credentials["github"]>>().optional(),
+        vercel: callback<NonNullable<Credentials["vercel"]>>().optional(),
       })
       .default({}),
     database: z.enum(["blob", "postgres", "vercel-postgres"]).optional(),
@@ -97,16 +95,11 @@ export const configSchema = z
         maxBytes: z.number().int().min(1).max(1_000_000).default(500_000),
       })
       .prefault({}),
-    release: z
-      .object({ deploy: callback<NonNullable<SelfImprovementOptions["release"]>["deploy"]>() })
-      .optional(),
+    release: z.object({ deploy: callback<Deploy>() }).optional(),
     verification: z
       .object({
         commands: z.array(z.string().min(1)).min(1).optional(),
-        authHeaders:
-          callback<
-            NonNullable<NonNullable<SelfImprovementOptions["verification"]>["authHeaders"]>
-          >().optional(),
+        authHeaders: callback<NonNullable<Verification["authHeaders"]>>().optional(),
         smoke: z
           .object({
             message: z.string().min(1),
@@ -114,25 +107,13 @@ export const configSchema = z
             expectedOutput: z.unknown(),
           })
           .optional(),
-        change:
-          callback<
-            NonNullable<NonNullable<SelfImprovementOptions["verification"]>["change"]>
-          >().optional(),
-        runtime:
-          callback<
-            NonNullable<NonNullable<SelfImprovementOptions["verification"]>["runtime"]>
-          >().optional(),
-        delivery:
-          callback<
-            NonNullable<NonNullable<SelfImprovementOptions["verification"]>["delivery"]>
-          >().optional(),
-        publisher:
-          callback<
-            NonNullable<NonNullable<SelfImprovementOptions["verification"]>["publisher"]>
-          >().optional(),
+        change: callback<NonNullable<Verification["change"]>>().optional(),
+        runtime: callback<NonNullable<Verification["runtime"]>>().optional(),
+        delivery: callback<NonNullable<Verification["delivery"]>>().optional(),
+        publisher: callback<NonNullable<Verification["publisher"]>>().optional(),
       })
       .default({}),
-    report: callback<NonNullable<SelfImprovementOptions["report"]>>().optional(),
+    report: callback<ReportCallback>().optional(),
   })
   .superRefine((c, ctx) => {
     if (

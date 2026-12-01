@@ -1,11 +1,4 @@
-import { z } from "zod";
-
-import { desktopTool } from "../lib/tool";
+import { catalogTool } from "../lib/catalog";
 
 /** Lets the agent clear the desktop clipboard. */
-export default desktopTool({
-  description: "Clear the desktop clipboard.",
-  inputSchema: z.object({}),
-  argv: () => ["clipboard-clear"],
-  deferred: true,
-});
+export default catalogTool("clipboard_clear");

@@ -3,6 +3,8 @@ import { metricPriority } from "./gates.js";
 import type { Evidence, Finding, Observation } from "./types.js";
 
 const p95 = (values: number[]) => values.sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1];
+const correction = (o: Observation) =>
+  o.kind === "feedback" && o.feedback === "correction" && (o.confidence ?? 0) >= 0.8;
 export function rankFindings(evidence: Evidence, baseline?: Evidence): Finding[] {
   if (!evidence.complete) return [];
   const findings: Finding[] = [];
@@ -17,12 +19,7 @@ export function rankFindings(evidence: Evidence, baseline?: Evidence): Finding[]
     const turnKey = (o: Observation) => `${o.session}:${o.turn}`;
     const turns = new Set(calls.map(turnKey));
     const feedback = observations.filter(
-      (o) =>
-        o.kind === "feedback" &&
-        o.feedback === "correction" &&
-        (o.confidence ?? 0) >= 0.8 &&
-        (o.target === target || target === "agent") &&
-        turns.has(turnKey(o)),
+      (o) => correction(o) && (o.target === target || target === "agent") && turns.has(turnKey(o)),
     );
     const corrected = new Set(feedback.map(turnKey));
     const principals = new Set(feedback.map((o) => o.principal));
@@ -57,13 +54,7 @@ export function rankFindings(evidence: Evidence, baseline?: Evidence): Finding[]
       const priorTurns = new Set(priorCalls.map(turnKey));
       const priorCorrections = new Set(
         baseline?.observations
-          .filter(
-            (o) =>
-              o.kind === "feedback" &&
-              o.feedback === "correction" &&
-              (o.confidence ?? 0) >= 0.8 &&
-              priorTurns.has(turnKey(o)),
-          )
+          .filter((o) => correction(o) && priorTurns.has(turnKey(o)))
           .map(turnKey),
       );
       if (

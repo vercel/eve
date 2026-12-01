@@ -1,6 +1,6 @@
 import type { BoardAuthorize } from "./authorize.ts";
 import type { BoardCan, BoardSettings } from "./client.ts";
-import { normalizeBoardRouteBase } from "./route.ts";
+import { normalizeBoardRouteBase } from "./protocol.ts";
 
 export const DEFAULT_BOARD_KEY = "default";
 export const DEFAULT_WATCH_CHANNEL = "eve-config/watches";
@@ -78,28 +78,28 @@ export function lookupBoard(set: ResolvedBoardSet, key: string): ResolvedBoardCo
   return set.byKey.get(key);
 }
 
+const configuredBoards = (set: ResolvedBoardSet): string => set.keys.join(", ");
+
 export function selectBoard(
   set: ResolvedBoardSet,
   requestedKey: string | undefined,
   sessionKey?: string | null,
 ): ResolvedBoardConfig {
-  if (requestedKey !== undefined) {
-    const found = lookupBoard(set, requestedKey);
-    if (found !== undefined) return found;
-    throw new Error(`Unknown board "${requestedKey}". Configured boards: ${set.keys.join(", ")}.`);
-  }
-  if (sessionKey != null && sessionKey.length > 0) {
-    const found = lookupBoard(set, sessionKey);
+  const key =
+    requestedKey ?? (sessionKey != null && sessionKey.length > 0 ? sessionKey : undefined);
+  if (key !== undefined) {
+    const found = lookupBoard(set, key);
     if (found !== undefined) return found;
     throw new Error(
-      `Board "${sessionKey}" from this session is no longer configured. Configured boards: ${set.keys.join(", ")}.`,
+      requestedKey !== undefined
+        ? `Unknown board "${requestedKey}". Configured boards: ${configuredBoards(set)}.`
+        : `Board "${key}" from this session is no longer configured. Configured boards: ${configuredBoards(set)}.`,
     );
   }
-  if (set.byKey.size === 1) {
-    return set.byKey.values().next().value!;
-  }
+  const sole = set.byKey.size === 1 ? set.byKey.values().next().value : undefined;
+  if (sole !== undefined) return sole;
   throw new Error(
-    `Pass \`board\` to choose which board to use. Configured boards: ${set.keys.join(", ")}.`,
+    `Pass \`board\` to choose which board to use. Configured boards: ${configuredBoards(set)}.`,
   );
 }
 
@@ -112,14 +112,13 @@ export function resolveSessionBoard(
     const found = lookupBoard(set, sessionKey);
     if (found !== undefined) return found;
     throw new Error(
-      `Board "${sessionKey}" from this session is no longer configured. Configured boards: ${set.keys.join(", ")}.`,
+      `Board "${sessionKey}" from this session is no longer configured. Configured boards: ${configuredBoards(set)}.`,
     );
   }
-  if (set.byKey.size === 1) {
-    return set.byKey.values().next().value!;
-  }
+  const sole = set.byKey.size === 1 ? set.byKey.values().next().value : undefined;
+  if (sole !== undefined) return sole;
   throw new Error(
-    `This board session has no board key, and multiple boards are configured (${set.keys.join(", ")}).`,
+    `This board session has no board key, and multiple boards are configured (${configuredBoards(set)}).`,
   );
 }
 

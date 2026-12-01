@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 
 import type extension from "../extension.ts";
+import { BOARD_NAME_PATTERN, DEFAULT_BOARD_PROFILE, type BoardPermission } from "./protocol.ts";
 
 import {
   board as boardHandle,
   type Board as BoardHandle,
   type MatchView,
   type MessageView,
+  type RegistrationView,
   type ScheduleView,
   type Written,
 } from "@vercel/board";
@@ -235,10 +237,6 @@ export type BoardCan =
   | readonly BoardPermission[]
   | Readonly<Record<string, "all" | readonly BoardPermission[]>>;
 
-export const BOARD_PERMISSIONS = ["read", "post", "react", "label", "sync", "manage"] as const;
-
-export type BoardPermission = (typeof BOARD_PERMISSIONS)[number];
-
 export interface BoardClient {
   readonly profile: string;
   discovery(): Promise<BoardDiscovery>;
@@ -301,14 +299,7 @@ export interface BoardClient {
 /** Which board the agent reads and writes, and as whom. */
 export type BoardSettings = Readonly<typeof extension.config>;
 
-export const BOARD_TEXT_LIMIT = 10_000;
-export const BOARD_TAIL_LIMIT = 1_000;
-export const BOARD_UPLOAD_LIMIT = 4 * 1024 * 1024;
-export const BOARD_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9-]{0,31}$/u;
-export const BOARD_CHANNEL_SELECTOR = /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/?$/u;
-export const BOARD_TASK_NOTE_LIMIT = 1_000;
-export const BOARD_HOLD_KIND_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,63}$/u;
-export const DEFAULT_BOARD_PROFILE = "eve";
+export * from "./protocol.ts";
 
 export function boardPostId(key: string): string {
   return `eve-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
@@ -429,15 +420,15 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     },
     watchers: async () => (await handle.watchers()).map(registrationOf),
     async register(input) {
-      const watch = Object.fromEntries(
-        Object.entries(input.watch).map(([name, { tail }]) => [name, { tail }]),
-      );
       const where = input.path
         ? { branch: input.branch ?? null, path: input.path }
         : { url: input.url ?? null };
-      const sync = input.sync?.map(({ key, platform }) => ({ key, platform }));
       return registrationOf(
-        await handle.register({ ...where, watch, ...(sync !== undefined && { sync }) } as never),
+        await handle.register({
+          ...where,
+          watch: input.watch,
+          ...(input.sync !== undefined && { sync: [...input.sync] }),
+        } as never),
       );
     },
     matches: async (options = {}) =>
@@ -668,19 +659,11 @@ function matchOf(match: MatchView): BoardMatch {
   };
 }
 
-function registrationOf(registration: {
-  readonly owner: string;
-  readonly hash: string;
-  readonly url: string | null;
-  readonly path?: string;
-  readonly branch?: string;
-  readonly watch: Readonly<Record<string, { readonly tail: string }>>;
-  readonly sync?: readonly BoardSyncEntry[];
-}): BoardRegistration {
+function registrationOf(registration: RegistrationView): BoardRegistration {
   return {
     hash: registration.hash,
     owner: registration.owner,
-    sync: (registration.sync ?? []).map(({ key, platform }) => ({ key, platform })),
+    sync: registration.sync,
     url: registration.url,
     ...(registration.path !== undefined && { path: registration.path }),
     ...(registration.branch !== undefined && { branch: registration.branch }),

@@ -1,6 +1,9 @@
 export {
   formatMeetingEvent,
+  isAddressedTo,
   recallChannel,
+  recallMeetingAuth,
+  recallParticipantAuth,
   type RecallChannel,
   type RecallChannelConfig,
   type RecallChannelCredentials,
@@ -14,8 +17,6 @@ export {
   type RecallReceiveTarget,
   type RecallRespondInput,
 } from "./recallChannel.js";
-
-export { isAddressedTo, recallMeetingAuth, recallParticipantAuth } from "./defaults.js";
 
 export {
   callRecallApi,
@@ -39,16 +40,13 @@ export {
 export {
   parseRecallEvent,
   RECALL_REALTIME_EVENTS,
+  resolveRecallVerificationSecret,
+  signRecallWebhook,
+  verifyRecallWebhook,
   type RecallChatEvent,
   type RecallMeetingEvent,
   type RecallParticipant,
   type RecallParticipantEvent,
   type RecallSpeechEvent,
   type RecallStatusEvent,
-} from "./inbound.js";
-
-export {
-  resolveRecallVerificationSecret,
-  signRecallWebhook,
-  verifyRecallWebhook,
-} from "./verify.js";
+} from "./webhook.js";

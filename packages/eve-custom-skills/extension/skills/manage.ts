@@ -1,6 +1,6 @@
 import { defineDynamic, defineSkill, type DynamicContext } from "eve/skills";
 
-import { skillScopes } from "../lib/runtime.ts";
+import { scopeContext, skillScopes } from "../lib/runtime.ts";
 
 const manage = defineSkill({
   description:
@@ -63,10 +63,6 @@ custom skill") and call them through \`eve__tool\`.
 });
 
 export default defineDynamic(async (ctx: DynamicContext) => {
-  const scopes = await skillScopes({
-    session: ctx.session,
-    ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
-    ...(ctx.turn !== null && { turn: { id: ctx.turn.id } }),
-  });
+  const scopes = await skillScopes(scopeContext(ctx, ctx.turn));
   return scopes.length > 0 ? manage : null;
 });

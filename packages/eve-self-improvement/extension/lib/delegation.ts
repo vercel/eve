@@ -1,7 +1,25 @@
+import { defineState } from "eve/context";
 import { isScheduleAuth } from "eve/schedules";
 import type { ToolContext } from "eve/tools";
 import type { Config } from "./config.js";
 import { store, type Storage } from "./store.js";
+
+export const taskProgress = defineState<{
+  turnId: string;
+  calls: { name: string; state: string; output?: string }[];
+}>("evolution-delegated-calls", () => ({ turnId: "", calls: [] }));
+
+export function delegationPending(
+  progress: ReturnType<typeof taskProgress.get>,
+  turnId: string,
+): boolean {
+  return (
+    progress.turnId === turnId &&
+    progress.calls.some(
+      (call) => !["completed", "failed", "rejected", "cancelled"].includes(call.state),
+    )
+  );
+}
 
 export async function authorizeCoordinator(
   c: Config,

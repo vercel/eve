@@ -11,7 +11,6 @@ export type CredentialPolicyBroker = (
   rules: Record<string, Record<string, string>>,
 ) => Promise<void>;
 
-const fn = <T>() => z.custom<T>((value) => typeof value === "function");
 const delivery = z.enum(["firewall", "command"]).default("firewall");
 
 function removedWorkerMessage(keys: readonly string[]): string | undefined {
@@ -37,7 +36,7 @@ export default defineExtension({
           delivery,
         })
         .optional(),
-      broker: fn<CredentialPolicyBroker>().optional(),
+      broker: z.custom<CredentialPolicyBroker>((value) => typeof value === "function").optional(),
     },
     {
       error: (issue) =>

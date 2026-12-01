@@ -1,12 +1,11 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+import type { SkillChange } from "../lib/lifecycle.ts";
 import {
   idField,
   nameField,
   NEXT_TURN,
-  publishTarget,
-  requireApproval,
   requireSkillId,
   scopeField,
   skillChange,
@@ -20,26 +19,16 @@ const inputSchema = z.object({
   scope: scopeField,
 });
 
-const { approval, execute } = skillChange({
-  action: "publish",
+const { approval, execute } = skillChange<z.infer<typeof inputSchema>, SkillChange, object>({
   failure: "Failed to publish the skill version.",
-  fallbackCard: ({ name, version }: z.infer<typeof inputSchema>) =>
-    `Make skill "${name}" version ${version} live?`,
+  fallbackCard: ({ name, version }) => `Make skill "${name}" version ${version} live?`,
   async plan(input, { skills, scope }) {
     const name = skills.normalizeName(input.name);
     const planned = await skills.planPublish(scope, name, input.version);
     requireSkillId(name, planned.head.id, input.id);
-    const live = planned.head.liveVersion;
-    return {
-      plan: planned,
-      ...(live !== null && input.version < live && { action: "rollback" as const }),
-      changesLive: true,
-      targets: [publishTarget(name, planned)],
-    };
+    return planned;
   },
-  async run(plan, { skills, scope, approved }) {
-    requireApproval(approved);
-    const { skill, previous } = await skills.applyPublish(scope, plan);
+  format: ({ skill, previous }) => {
     const verb =
       previous.version !== null && skill.version < previous.version ? "Rolled back" : "Published";
     return {

@@ -1,10 +1,12 @@
-import { collectCommandOutput } from "./output.js";
-
 export const CALL_DEADLINE_MS = 300_000;
+
+export const TOO_LARGE = Symbol("too_large");
 
 const TERMINATION_TIMEOUT_MS = 2_000;
 
 const ABORT_SETTLE_GRACE_MS = TERMINATION_TIMEOUT_MS * 2 + 1_000;
+
+const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 /** A process eve started, as much of `SandboxProcess` as this package uses. */
 export interface SandboxProcess {
@@ -35,6 +37,84 @@ export interface SandboxCommandResult {
 
 type TerminationOutcome = "stopped" | "killed" | "unknown";
 
+interface ByteBudget {
+  remaining: number;
+}
+
+class TimeoutError extends Error {}
+
+function within<T>(work: PromiseLike<T>, ms: number): Promise<T> {
+  return Promise.race([
+    work,
+    new Promise<never>((_resolve, reject) => {
+      const timer = setTimeout(() => reject(new TimeoutError(`timed out after ${ms}ms`)), ms);
+      (timer as { unref?: () => void }).unref?.();
+    }),
+  ]);
+}
+
+export async function readCapped(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  budget: ByteBudget,
+  signal?: AbortSignal,
+): Promise<Uint8Array | typeof TOO_LARGE> {
+  const chunks: Uint8Array[] = [];
+  const cancel = (): void => void reader.cancel(signal?.reason).catch(() => undefined);
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) return Buffer.concat(chunks);
+      if (value.byteLength > budget.remaining) {
+        cancel();
+        return TOO_LARGE;
+      }
+      budget.remaining -= value.byteLength;
+      chunks.push(value);
+    }
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+async function readText(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  budget: ByteBudget,
+): Promise<string> {
+  const bytes = await readCapped(reader, budget);
+  if (bytes === TOO_LARGE) {
+    throw new Error("The desktop command exceeded its 8 MiB combined stdout/stderr limit.");
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function collectCommandOutput(process: SandboxProcess): {
+  result: Promise<SandboxCommandResult>;
+  close(): void;
+} {
+  const stdout = process.stdout.getReader();
+  const stderr = process.stderr.getReader();
+  const budget: ByteBudget = { remaining: MAX_OUTPUT_BYTES };
+  const result = Promise.all([
+    readText(stdout, budget),
+    readText(stderr, budget),
+    process.wait(),
+  ]).then(([out, err, exited]) => ({ stdout: out, stderr: err, exitCode: exited.exitCode }));
+  let closed = false;
+  return {
+    result,
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const reader of [stdout, stderr]) {
+        void reader.cancel().catch(() => undefined);
+        reader.releaseLock();
+      }
+    },
+  };
+}
+
 export async function untilSettled<T>(
   work: PromiseLike<T>,
   signal: AbortSignal | undefined,
@@ -42,23 +122,32 @@ export async function untilSettled<T>(
   if (signal === undefined) return await work;
   const settled = Promise.resolve(work);
   void settled.catch(() => undefined);
-  let rejectAborted: (error: unknown) => void = () => {};
-  const aborted = new Promise<never>((_resolve, reject) => {
-    rejectAborted = reject;
+  const aborting = onAbort(signal, async () => {
+    try {
+      await within(settled, ABORT_SETTLE_GRACE_MS);
+    } catch (error) {
+      if (error instanceof Error && !(error instanceof TimeoutError)) throw error;
+    }
+    throw abortReason(signal);
   });
-  const onAbort = (): void => {
-    void gaveUpAfter(settled, ABORT_SETTLE_GRACE_MS).then(
-      () => rejectAborted(abortReason(signal)),
-      (error: unknown) => rejectAborted(error instanceof Error ? error : abortReason(signal)),
-    );
-  };
-  signal.addEventListener("abort", onAbort, { once: true });
-  if (signal.aborted) onAbort();
   try {
-    return await Promise.race([settled, aborted]);
+    return await Promise.race([settled, aborting.promise]);
   } finally {
-    signal.removeEventListener("abort", onAbort);
+    aborting.dispose();
   }
+}
+
+function onAbort(
+  signal: AbortSignal | undefined,
+  fail: () => Promise<never>,
+): { promise: Promise<never>; dispose(): void } {
+  let handler = (): void => {};
+  const promise = new Promise<never>((_resolve, reject) => {
+    handler = () => void fail().then(undefined, reject);
+    signal?.addEventListener("abort", handler, { once: true });
+    if (signal?.aborted === true) handler();
+  });
+  return { promise, dispose: () => signal?.removeEventListener("abort", handler) };
 }
 
 export async function runCommand(
@@ -77,48 +166,27 @@ export async function runCommand(
     throw stoppedError(abortReason(signal), "unknown");
   }
   const output = collectCommandOutput(process);
-  void output.result.catch(() => undefined);
   let terminating: Promise<TerminationOutcome> | undefined;
   const stop = (): Promise<TerminationOutcome> => (terminating ??= stopProcess(process));
-  let reportAbort: (error: Error) => void = () => {};
-  const aborted = new Promise<Error>((resolve) => {
-    reportAbort = resolve;
-  });
-  const onAbort = (): void => {
+  const aborting = onAbort(signal, async () => {
     output.close();
-    void stop().then((outcome) => reportAbort(stoppedError(abortReason(signal), outcome)));
-  };
-  if (signal !== undefined) {
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  }
-  try {
-    const result = await Promise.race([
-      output.result,
-      aborted.then((error) => {
-        throw error;
-      }),
-    ]);
-    if (signal?.aborted !== true) return result;
     throw stoppedError(abortReason(signal), await stop());
+  });
+  try {
+    const result = await Promise.race([output.result, aborting.promise]);
+    if (signal?.aborted !== true) return result;
   } catch (error) {
-    output.close();
-    if (signal?.aborted === true) throw await aborted;
-    const reason = new Error(
-      error instanceof Error
-        ? error.message.slice(0, 2000)
-        : "The desktop command output could not be read.",
-    );
-    throw stoppedError(reason, await stop());
+    if (signal?.aborted !== true) throw stoppedError(boundedReason(error), await stop());
   } finally {
     output.close();
-    if (signal !== undefined) signal.removeEventListener("abort", onAbort);
+    aborting.dispose();
   }
+  throw await aborting.promise;
 }
 
 async function stopProcess(process: SandboxProcess): Promise<TerminationOutcome> {
   try {
-    await withTimeout(
+    await within(
       Promise.resolve().then(() => process.kill()),
       TERMINATION_TIMEOUT_MS,
     );
@@ -126,49 +194,28 @@ async function stopProcess(process: SandboxProcess): Promise<TerminationOutcome>
     return "unknown";
   }
   try {
-    await withTimeout(process.wait(), TERMINATION_TIMEOUT_MS);
+    await within(process.wait(), TERMINATION_TIMEOUT_MS);
     return "stopped";
   } catch {
     return "killed";
   }
 }
 
-function withTimeout<T>(work: PromiseLike<T>, ms: number): Promise<T> {
-  return Promise.race([
-    work,
-    new Promise<never>((_resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
-      (timer as { unref?: () => void }).unref?.();
-    }),
-  ]);
-}
-
-const GAVE_UP = Symbol("gave-up");
-
-function gaveUpAfter<T>(work: Promise<T>, ms: number): Promise<T | typeof GAVE_UP> {
-  return new Promise<T | typeof GAVE_UP>((resolve, reject) => {
-    const timer = setTimeout(() => resolve(GAVE_UP), ms);
-    (timer as { unref?: () => void }).unref?.();
-    work.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error instanceof Error ? error : new Error(String(error)));
-      },
-    );
-  });
-}
-
-export function abortReason(signal: AbortSignal | undefined): Error {
+function abortReason(signal: AbortSignal | undefined): Error {
   const reason: unknown = signal?.reason;
   if (reason instanceof DOMException && reason.name === "TimeoutError") {
     return new Error(`The desktop tool call ran out of its ${CALL_DEADLINE_MS / 1000}s budget.`);
   }
   if (reason instanceof Error) return reason;
   return new Error("The tool call was cancelled.");
+}
+
+function boundedReason(error: unknown): Error {
+  return new Error(
+    error instanceof Error
+      ? error.message.slice(0, 2000)
+      : "The desktop command output could not be read.",
+  );
 }
 
 function stoppedError(reason: Error, termination: TerminationOutcome): Error {

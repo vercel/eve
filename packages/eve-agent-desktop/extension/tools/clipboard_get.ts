@@ -1,11 +1,4 @@
-import { z } from "zod";
-
-import { desktopTool } from "../lib/tool";
+import { catalogTool } from "../lib/catalog";
 
 /** Lets the agent read the desktop clipboard as text. */
-export default desktopTool({
-  description: "Read the desktop clipboard as text.",
-  inputSchema: z.object({}),
-  argv: () => ["clipboard-get"],
-  deferred: true,
-});
+export default catalogTool("clipboard_get");

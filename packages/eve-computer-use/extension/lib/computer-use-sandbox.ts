@@ -1,21 +1,35 @@
 import type { SandboxSession } from "eve/sandbox";
 
-import { commandFailureDetail } from "./command-failure.ts";
 import { COMPUTER_USE_DRIVER_SOURCES } from "./computer-use-driver-source.ts";
 import {
+  commandFailureDetail,
   computerUseDisplayCommand,
   computerUseDriverStartCommand,
   computerUsePaths,
   computerUseReadyCommand,
+  shellQuote,
 } from "./computer-use.ts";
-import { shellQuote } from "./shell.ts";
 
 type ComputerUseSandbox = Pick<SandboxSession, "resolvePath" | "run" | "writeTextFile">;
+type RunSandbox = Pick<SandboxSession, "resolvePath" | "run">;
 
 const DRIVER_VERSION = "0.12.5";
 const DESKTOP_INSTALL_VERSION = "2026-11-03.1";
+const DESKTOP_ENV = { TERM: "xterm-256color" };
 
 export const COMPUTER_USE_REVALIDATION_KEY = `computer-use:${DRIVER_VERSION}:${DESKTOP_INSTALL_VERSION}`;
+
+async function runOrThrow(
+  sandbox: RunSandbox,
+  command: string,
+  failure: string,
+  env?: Record<string, string>,
+): Promise<void> {
+  const result = await sandbox.run(env === undefined ? { command } : { command, env });
+  if (result.exitCode !== 0) {
+    throw new Error(`${failure} (exit ${result.exitCode}): ${commandFailureDetail(result)}`);
+  }
+}
 
 /** Install the desktop packages and embedded driver required by computer use. */
 export async function installComputerUse(sandbox: ComputerUseSandbox): Promise<void> {
@@ -29,8 +43,9 @@ export async function installComputerUse(sandbox: ComputerUseSandbox): Promise<v
     sandbox.writeTextFile({ path: installScript, content: computerUseInstallScript(sandbox) }),
   ]);
 
-  const install = await sandbox.run({
-    command: [
+  await runOrThrow(
+    sandbox,
+    [
       "set -e",
       'if [ "$(id -u)" = 0 ]; then',
       `  bash ${shellQuote(installScript)}`,
@@ -41,44 +56,29 @@ export async function installComputerUse(sandbox: ComputerUseSandbox): Promise<v
       "  exit 1",
       "fi",
     ].join("\n"),
-  });
-  if (install.exitCode !== 0) {
-    throw new Error(
-      `computer-use installation failed (exit ${install.exitCode}): ${commandFailureDetail(install)}`,
-    );
-  }
+    "computer-use installation failed",
+  );
 }
 
 /** Start the managed display and driver for one consumer sandbox session. */
-export async function startComputerUse(
-  sandbox: Pick<SandboxSession, "resolvePath" | "run">,
-): Promise<void> {
-  const env = { TERM: "xterm-256color" };
-  const display = await sandbox.run({ command: computerUseDisplayCommand(sandbox), env });
-  if (display.exitCode !== 0) {
-    throw new Error(
-      `computer-use display startup failed (exit ${display.exitCode}): ${commandFailureDetail(display)}`,
-    );
-  }
-
-  const driver = await sandbox.run({ command: computerUseDriverStartCommand(sandbox), env });
-  if (driver.exitCode !== 0) {
-    throw new Error(
-      `computer-use driver startup failed (exit ${driver.exitCode}): ${commandFailureDetail(driver)}`,
-    );
+export async function startComputerUse(sandbox: RunSandbox): Promise<void> {
+  for (const [service, command] of [
+    ["display", computerUseDisplayCommand(sandbox)],
+    ["driver", computerUseDriverStartCommand(sandbox)],
+  ] as const) {
+    await runOrThrow(sandbox, command, `computer-use ${service} startup failed`, DESKTOP_ENV);
   }
 }
 
 export async function ensureComputerUse(
-  sandbox: Pick<SandboxSession, "resolvePath" | "run">,
+  sandbox: RunSandbox,
   abortSignal?: AbortSignal,
 ): Promise<void> {
   const ready = await sandbox.run({
     command: computerUseReadyCommand(sandbox),
     signal: abortSignal,
   });
-  if (ready.exitCode === 0) return;
-  await startComputerUse(sandbox);
+  if (ready.exitCode !== 0) await startComputerUse(sandbox);
 }
 
 function computerUseInstallScript(sandbox: Pick<SandboxSession, "resolvePath">): string {

@@ -1,12 +1,12 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+import type { SkillChange } from "../lib/lifecycle.ts";
 import {
   idField,
   modeField,
   nameField,
   NEXT_TURN,
-  requireApproval,
   requireSkillId,
   scopeField,
   skillChange,
@@ -21,47 +21,26 @@ const inputSchema = z.object({
   scope: scopeField,
 });
 
-const { approval, execute } = skillChange({
-  action: "set_mode",
+const { approval, execute } = skillChange<z.infer<typeof inputSchema>, SkillChange, object>({
   failure: "Failed to change the application mode.",
-  fallbackCard: ({ name, version, mode }: z.infer<typeof inputSchema>) =>
-    `Set skill "${name}" version ${version} to ${mode}?`,
+  fallbackCard: ({ name, version, mode }) => `Set skill "${name}" version ${version} to ${mode}?`,
   async plan(input, { skills, scope }) {
     const name = skills.normalizeName(input.name);
     const planned = await skills.planSetMode(scope, name, input.version, input.mode);
-    const { head, version } = planned;
-    requireSkillId(name, head.id, input.id);
-    return {
-      plan: { planned, mode: input.mode },
-      changesLive: head.applicationMode !== input.mode,
-      targets: [
-        {
-          id: head.id,
-          name,
-          version: version.version,
-          instructions: version.markdown,
-          applicationMode: input.mode,
-          warnings: version.validation.warnings,
-          live: { version: head.liveVersion, applicationMode: head.applicationMode },
-        },
-      ],
-    };
+    requireSkillId(name, planned.head.id, input.id);
+    return planned;
   },
-  async run({ planned, mode }, { skills, scope, approved }) {
-    requireApproval(approved);
-    const { skill, previous } = await skills.applySetMode(scope, planned, mode);
-    return {
-      output: {
-        name: skill.name,
-        liveVersion: skill.version,
-        applicationMode: skill.applicationMode,
-        message: `"${skill.name}" version ${skill.version} is now ${skill.applicationMode}. ${NEXT_TURN}`,
-      },
-      ...(previous.applicationMode !== skill.applicationMode && {
-        change: { kind: "mode" as const, skill, previous },
-      }),
-    };
-  },
+  format: ({ skill, previous }) => ({
+    output: {
+      name: skill.name,
+      liveVersion: skill.version,
+      applicationMode: skill.applicationMode,
+      message: `"${skill.name}" version ${skill.version} is now ${skill.applicationMode}. ${NEXT_TURN}`,
+    },
+    ...(previous.applicationMode !== skill.applicationMode && {
+      change: { kind: "mode" as const, skill, previous },
+    }),
+  }),
 });
 
 /** Changes how a custom skill's live version applies. */

@@ -10,7 +10,7 @@ type NetworkPolicySandboxSession = SandboxSession & {
 
 (globalThis as Record<symbol, unknown>)[Symbol.for("eve.ext-config-scope")] =
   "eve-code-connect-authentication-test";
-const { authenticateTurn } = await import("../../extension/lib/connect-authentication.ts");
+const { authenticateTurn } = await import("../../extension/hooks/authenticate.ts");
 
 test("authenticates only the Vercel connector at turn start", async () => {
   const calls: { connector: string; params: ConnectTokenParams }[] = [];

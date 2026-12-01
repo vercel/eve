@@ -1,8 +1,4 @@
-import { refAction } from "../lib/tool";
+import { catalogTool } from "../lib/catalog";
 
 /** Lets the agent physically double-click an element. Requires the extension to run `headed`. */
-export default refAction(
-  "double-click",
-  "Physically double-click an element. Requires the extension to run headed.",
-  { deferred: true, headed: true },
-);
+export default catalogTool("double_click");

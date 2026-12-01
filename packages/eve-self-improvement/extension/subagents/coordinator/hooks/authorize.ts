@@ -2,7 +2,7 @@ import { defineHook, type HookContext } from "eve/hooks";
 import { calls } from "eve/events";
 import extension from "../../../extension.js";
 import { authorizeCoordinator } from "../../../lib/delegation.js";
-import { taskProgress } from "../../../lib/task-progress.js";
+import { taskProgress } from "../../../lib/delegation.js";
 
 function observeTasks(ctx: HookContext) {
   const turnId = ctx.session.turn.id;

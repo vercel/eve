@@ -19,26 +19,22 @@ export async function inlineScreenshot(
   ctx: BrowserToolContext,
 ): Promise<ScreenshotOutput> {
   const output = { ...(data as ScreenshotOutput | null) };
-  const imageDataUrl = await inlineImage(ctx, output.path);
-  return imageDataUrl === undefined ? output : { ...output, imageDataUrl };
-}
-
-async function inlineImage(
-  ctx: BrowserToolContext,
-  path: string | undefined,
-): Promise<string | undefined> {
+  const path = output.path;
   if (!extension.config.inlineScreenshots || path === undefined) {
-    return undefined;
+    return output;
   }
   try {
     const sandbox = (await ctx.getSandbox()) as SandboxWithFiles | null;
     const bytes = await sandbox?.readBinaryFile?.({ path });
     if (!bytes || bytes.length === 0 || bytes.length > MAX_INLINE_SCREENSHOT_BYTES) {
-      return undefined;
+      return output;
     }
-    return `data:${mimeTypeFor(path)};base64,${Buffer.from(bytes).toString("base64")}`;
+    return {
+      ...output,
+      imageDataUrl: `data:${mimeTypeFor(path)};base64,${Buffer.from(bytes).toString("base64")}`,
+    };
   } catch {
-    return undefined;
+    return output;
   }
 }
 

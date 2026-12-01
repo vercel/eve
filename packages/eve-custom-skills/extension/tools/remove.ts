@@ -1,13 +1,8 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import {
-  idField,
-  nameField,
-  requireApproval,
-  scopeField,
-  skillChange,
-} from "../lib/tool-support.ts";
+import type { RemovedSkills } from "../lib/lifecycle.ts";
+import { idField, nameField, scopeField, skillChange } from "../lib/tool-support.ts";
 
 const inputSchema = z.object({
   skills: z
@@ -22,44 +17,21 @@ function subject(skills: readonly { readonly name: string }[]): string {
   return skills.length === 1 ? (skills[0]?.name ?? "1 skill") : `${skills.length} skills`;
 }
 
-const { approval, execute } = skillChange({
-  action: "remove",
+const { approval, execute } = skillChange<z.infer<typeof inputSchema>, RemovedSkills, object>({
   failure: "Failed to delete the skills.",
-  fallbackCard: ({ skills }: z.infer<typeof inputSchema>) =>
-    `Delete ${subject(skills)} with every version?`,
-  async plan(input, { skills, scope }) {
-    const requested = input.skills.map(({ name, id }) => ({
-      name: skills.normalizeName(name),
-      id,
-    }));
-    const live = await skills.liveStates(
+  fallbackCard: ({ skills }) => `Delete ${subject(skills)} with every version?`,
+  plan: (input, { skills, scope }) =>
+    skills.planRemove(
       scope,
-      requested.map(({ name }) => name),
-    );
-    const found = requested.flatMap((skill, index) => {
-      const state = live[index];
-      return state?.id === skill.id ? [{ ...skill, state }] : [];
-    });
-    return {
-      plan: {
-        skills: found.map(({ id, name }) => ({ id, name })),
-        missing: requested.filter(({ id }) => !found.some((skill) => skill.id === id)),
-      },
-      changesLive: found.length > 0,
-      targets: found.map(({ id, name, state }) => ({ id, name, warnings: [], live: state })),
-    };
-  },
-  async run(plan, { skills, scope, approved }) {
-    requireApproval(approved);
-    const { removed, notFound } = await skills.remove(scope, plan.skills);
-    return {
-      output: {
-        deleted: removed.map(({ name }) => name),
-        notFound: [...plan.missing, ...notFound].map(({ name }) => name),
-      },
-      ...(removed.length > 0 && { change: { kind: "removed" as const, skills: removed } }),
-    };
-  },
+      input.skills.map(({ name, id }) => ({ name: skills.normalizeName(name), id })),
+    ),
+  format: ({ removed, notFound }) => ({
+    output: {
+      deleted: removed.map(({ name }) => name),
+      notFound: notFound.map(({ name }) => name),
+    },
+    ...(removed.length > 0 && { change: { kind: "removed" as const, skills: removed } }),
+  }),
 });
 
 /** Deletes custom skills with every version. */

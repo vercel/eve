@@ -1,5 +1,6 @@
 import { createWorkflowCallbackUrl, resolveWorkflowCallbackBaseUrl } from "eve/internal/channels";
-import { RECALL_REALTIME_EVENTS } from "./inbound.js";
+
+import { RECALL_REALTIME_EVENTS } from "./webhook.js";
 
 /** The channel's default webhook route. */
 export const DEFAULT_RECALL_ROUTE = "/eve/v1/recall";
@@ -16,6 +17,10 @@ export interface RecallApiOptions {
   /** Overrides the API origin derived from `region`. */
   readonly apiBaseUrl?: string;
   readonly fetch?: RecallFetch;
+}
+
+interface RecallBotRequest extends RecallApiOptions {
+  readonly botId: string;
 }
 
 /** A failed Recall API call. `status` is the HTTP status. */
@@ -71,6 +76,10 @@ function recallApiBaseUrl(options: RecallApiOptions): string {
   return `https://${region}.recall.ai/api/v1`;
 }
 
+function botPath(botId: string, action: string): string {
+  return `/bot/${encodeURIComponent(botId)}/${action}`;
+}
+
 const PLATFORM_CHAT = {
   google_meet: { maxChars: 500, directMessages: false },
   microsoft_teams: { maxChars: 4096, directMessages: false },
@@ -104,11 +113,11 @@ export function splitRecallChatMessage(message: string, platform: string | undef
 
 /** Posts a message to the meeting chat, split to fit the platform's limit. */
 export async function sendRecallChatMessage(input: RecallSendChatMessageInput): Promise<void> {
-  for (const chunk of splitRecallChatMessage(input.message, input.platform)) {
+  for (const message of splitRecallChatMessage(input.message, input.platform)) {
     await callRecallApi({
       ...input,
-      body: input.to === undefined ? { message: chunk } : { message: chunk, to: input.to },
-      path: `/bot/${encodeURIComponent(input.botId)}/send_chat_message/`,
+      body: input.to === undefined ? { message } : { message, to: input.to },
+      path: botPath(input.botId, "send_chat_message/"),
     });
   }
 }
@@ -118,12 +127,12 @@ export async function sendRecallChatMessage(input: RecallSendChatMessageInput): 
  * created with `automatic_audio_output` configured, or Recall rejects it.
  */
 export async function outputRecallAudio(
-  input: RecallApiOptions & { readonly botId: string; readonly mp3: Uint8Array },
+  input: RecallBotRequest & { readonly mp3: Uint8Array },
 ): Promise<void> {
   await callRecallApi({
     ...input,
     body: { b64_data: Buffer.from(input.mp3).toString("base64"), kind: "mp3" },
-    path: `/bot/${encodeURIComponent(input.botId)}/output_audio/`,
+    path: botPath(input.botId, "output_audio/"),
   });
 }
 
@@ -134,35 +143,31 @@ export async function outputRecallAudio(
  * with `outputRecallAudio`.
  */
 export async function startRecallOutputMedia(
-  input: RecallApiOptions & { readonly botId: string; readonly url: string },
+  input: RecallBotRequest & { readonly url: string },
 ): Promise<void> {
   await callRecallApi({
     ...input,
-    body: { camera: { config: { url: input.url }, kind: "webpage" } },
-    path: `/bot/${encodeURIComponent(input.botId)}/output_media/`,
+    body: outputMediaBody(input.url),
+    path: botPath(input.botId, "output_media/"),
   });
 }
 
 /** Stops the page {@link startRecallOutputMedia} started. */
-export async function stopRecallOutputMedia(
-  input: RecallApiOptions & { readonly botId: string },
-): Promise<void> {
+export async function stopRecallOutputMedia(input: RecallBotRequest): Promise<void> {
   await callRecallApi({
     ...input,
     body: { camera: true },
     method: "DELETE",
-    path: `/bot/${encodeURIComponent(input.botId)}/output_media/`,
+    path: botPath(input.botId, "output_media/"),
   });
 }
 
 /** Removes the bot from its meeting. */
-export async function leaveRecallCall(
-  input: RecallApiOptions & { readonly botId: string },
-): Promise<void> {
+export async function leaveRecallCall(input: RecallBotRequest): Promise<void> {
   await callRecallApi({
     ...input,
     method: "POST",
-    path: `/bot/${encodeURIComponent(input.botId)}/leave_call/`,
+    path: botPath(input.botId, "leave_call/"),
   });
 }
 
@@ -223,13 +228,16 @@ export function recallBotConfig(input: RecallBotConfigInput): Record<string, unk
     },
   };
   if (input.metadata !== undefined) config.metadata = input.metadata;
-  if (input.outputMediaUrl !== undefined) {
-    config.output_media = { camera: { config: { url: input.outputMediaUrl }, kind: "webpage" } };
-  }
+  if (input.outputMediaUrl !== undefined)
+    config.output_media = outputMediaBody(input.outputMediaUrl);
   if (input.greeting !== undefined) {
     config.chat = { on_bot_join: { message: input.greeting, send_to: "everyone" } };
   }
   return config;
+}
+
+function outputMediaBody(url: string): Record<string, unknown> {
+  return { camera: { config: { url }, kind: "webpage" } };
 }
 
 /** A Recall bot: its id, display name, and meeting platform, such as `zoom` or `google_meet`. */
@@ -252,23 +260,19 @@ export async function createRecallBot(
   return toRecallBot(await callRecallApi<RecallBotResponse>({ ...input, path: "/bot/" }));
 }
 
-export async function getRecallBot(
-  input: RecallApiOptions & { readonly botId: string },
-): Promise<RecallBot> {
+export async function getRecallBot(input: RecallBotRequest): Promise<RecallBot> {
   return toRecallBot(
-    await callRecallApi<RecallBotResponse>({
-      ...input,
-      path: `/bot/${encodeURIComponent(input.botId)}/`,
-    }),
+    await callRecallApi<RecallBotResponse>({ ...input, path: botPath(input.botId, "") }),
   );
 }
 
 function toRecallBot(bot: RecallBotResponse): RecallBot {
   const platform = bot.meeting_url?.platform;
-  const result: { id: string; name?: string; platform?: string } = { id: bot.id };
-  if (typeof bot.bot_name === "string") result.name = bot.bot_name;
-  if (typeof platform === "string") result.platform = platform;
-  return result;
+  return {
+    id: bot.id,
+    ...(typeof bot.bot_name === "string" && { name: bot.bot_name }),
+    ...(typeof platform === "string" && { platform }),
+  };
 }
 
 function chunkText(text: string, size: number): string[] {

@@ -1,4 +1,5 @@
-import { AGENT_BROWSER_SANDBOX_VERSION, defaultSessionName } from "./shared.js";
+import { AGENT_BROWSER_SANDBOX_VERSION } from "./version.js";
+import { defaultSessionName } from "./session";
 import catalog from "./mcp-tools.json" with { type: "json" };
 import { defineTool } from "eve/tools";
 

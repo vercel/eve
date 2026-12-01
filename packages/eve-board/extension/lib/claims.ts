@@ -103,9 +103,10 @@ const renewals = new Map<string, ClaimRenewal>();
 
 export function renewClaimDuringCall(
   client: () => BoardClient,
-  claim: BoardClaim | null,
+  slot: ClaimSlot,
   callId: string,
 ): void {
+  const claim = slot.get();
   if (claim == null) return;
   const running = renewals.get(claim.token);
   if (running !== undefined) {
@@ -234,20 +235,17 @@ export function createBoardClaimsHook(settings: () => BoardSettings): HookDefini
     }
   };
 
+  const keepHeldClaim = async (): Promise<void> => {
+    const held = readSessionClaim();
+    if (held === null) return;
+    const client = resolveClient(held.board);
+    if (client !== null) await keepClaimInSlot(client, sessionSlot());
+  };
+
   return {
     events: {
-      async "turn.started"() {
-        const held = readSessionClaim();
-        if (held === null) return;
-        const client = resolveClient(held.board);
-        if (client !== null) await keepClaimInSlot(client, sessionSlot());
-      },
-      async "call.requested"() {
-        const held = readSessionClaim();
-        if (held === null) return;
-        const client = resolveClient(held.board);
-        if (client !== null) await keepClaimInSlot(client, sessionSlot());
-      },
+      "turn.started": keepHeldClaim,
+      "call.requested": keepHeldClaim,
       async "call.started"(event) {
         const held = readSessionClaim();
         if (held === null) return;
@@ -256,7 +254,7 @@ export function createBoardClaimsHook(settings: () => BoardSettings): HookDefini
           if (resolveClient(boardKey) === null) return;
           renewClaimDuringCall(
             () => boardClients(resolveSessionBoard(settings(), boardKey)).deployment,
-            held.claim,
+            sessionSlot(),
             event.data.callId,
           );
         } else {
@@ -266,10 +264,7 @@ export function createBoardClaimsHook(settings: () => BoardSettings): HookDefini
       },
       async "call.settled"(event) {
         endClaimRenewal(sessionSlot(), event.data.callId);
-        const held = readSessionClaim();
-        if (held === null) return;
-        const client = resolveClient(held.board);
-        if (client !== null) await keepClaimInSlot(client, sessionSlot());
+        await keepHeldClaim();
       },
       "turn.settled"() {
         endClaimRenewal(sessionSlot());

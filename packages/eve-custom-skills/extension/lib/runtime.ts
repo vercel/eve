@@ -1,12 +1,13 @@
+import type { ConversationContext } from "eve/context";
+
 import { vercelBlob } from "eve/memory/file/vercel";
 
 import extension from "../extension.ts";
 import { documentRepository } from "./document-repository.ts";
 import { SkillStorageNotConfiguredError } from "./errors.ts";
 import { SkillLifecycle } from "./lifecycle.ts";
-import type { SkillRepository } from "./repository.ts";
 import { defaultScopes } from "./scopes.ts";
-import type { SkillScope, SkillScopeContext, StoredSkill } from "./types.ts";
+import type { SkillRepository, SkillScope, SkillScopeContext, StoredSkill } from "./types.ts";
 
 type Config = typeof extension.config;
 
@@ -46,6 +47,20 @@ export function requireSkillLifecycle(): SkillLifecycle {
   const lifecycle = skillLifecycle();
   if (!lifecycle) throw new SkillStorageNotConfiguredError();
   return lifecycle;
+}
+
+export function scopeContext(
+  ctx: {
+    readonly session: SkillScopeContext["session"];
+    readonly conversation?: ConversationContext;
+  },
+  turn?: { readonly id: string } | null,
+): SkillScopeContext {
+  return {
+    session: ctx.session,
+    ...(turn != null && { turn: { id: turn.id } }),
+    ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
+  };
 }
 
 export async function skillScopes(ctx: SkillScopeContext): Promise<readonly SkillScope[]> {

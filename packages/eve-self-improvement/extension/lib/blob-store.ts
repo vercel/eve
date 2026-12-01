@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { BlobNotFoundError, BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
 import { digest } from "./config.js";
-import type { Storage } from "./storage.js";
+import type { Storage } from "./types.js";
 import type { Active, Experiment, Lease, Observation } from "./types.js";
 
 export interface BlobObject {

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
 import type { SandboxSession } from "eve/sandbox";
 
@@ -12,72 +13,55 @@ const GUARD_STALE_AFTER_SECONDS = 60;
 export const LEASE_WAIT_MS = 60_000;
 const POLL_MS = 250;
 const BUSY_EXIT_CODE = 75;
+const RELEASE_MARGIN_SECONDS = 60;
+const FRESH_BELOW_SECONDS = STALE_AFTER_SECONDS - RELEASE_MARGIN_SECONDS;
+
+const LOCK = shellQuote(LEASE_LOCK_PATH);
+const GUARD = shellQuote(GUARD_PATH);
+const LOCK_AGE = `age() { now=$(date +%s); echo $(( now - $(date -r "$1" +%s 2>/dev/null || echo "$now") )); }`;
 
 function acquireCommand(owner: string): string {
-  const lock = shellQuote(LEASE_LOCK_PATH);
-  const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
-    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; exit 0; fi`,
-    `age() { now=$(date +%s); echo $(( now - $(date -r "$1" +%s 2>/dev/null || echo "$now") )); }`,
-    `[ "$(age ${lock})" -ge ${STALE_AFTER_SECONDS} ] || exit ${BUSY_EXIT_CODE}`,
-    `if ! mkdir ${guard} 2>/dev/null; then`,
-    `  [ "$(age ${guard})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rmdir ${guard} 2>/dev/null`,
+    `if mkdir ${LOCK} 2>/dev/null; then printf '%s' ${id} > ${LOCK}/owner; exit 0; fi`,
+    LOCK_AGE,
+    `[ "$(age ${LOCK})" -ge ${STALE_AFTER_SECONDS} ] || exit ${BUSY_EXIT_CODE}`,
+    `if ! mkdir ${GUARD} 2>/dev/null; then`,
+    `  [ "$(age ${GUARD})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rmdir ${GUARD} 2>/dev/null`,
     `  exit ${BUSY_EXIT_CODE}`,
     `fi`,
-    `[ "$(age ${lock})" -ge ${STALE_AFTER_SECONDS} ] && rm -rf ${lock}`,
+    `[ "$(age ${LOCK})" -ge ${STALE_AFTER_SECONDS} ] && rm -rf ${LOCK}`,
     `status=${BUSY_EXIT_CODE}`,
-    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; status=0; fi`,
-    `rmdir ${guard}`,
+    `if mkdir ${LOCK} 2>/dev/null; then printf '%s' ${id} > ${LOCK}/owner; status=0; fi`,
+    `rmdir ${GUARD}`,
     `exit "$status"`,
   ].join("\n");
 }
 
-const RELEASE_MARGIN_SECONDS = 60;
-const FRESH_BELOW_SECONDS = STALE_AFTER_SECONDS - RELEASE_MARGIN_SECONDS;
-
 function beginReleaseCommand(owner: string): string {
-  const lock = shellQuote(LEASE_LOCK_PATH);
-  const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
-    `age() { now=$(date +%s); echo $(( now - $(date -r "$1" +%s 2>/dev/null || echo "$now") )); }`,
+    LOCK_AGE,
     `guarded=0`,
     `for _ in $(seq 20); do`,
-    `  if mkdir ${guard} 2>/dev/null; then guarded=1; break; fi`,
-    `  [ "$(age ${guard})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rmdir ${guard} 2>/dev/null`,
+    `  if mkdir ${GUARD} 2>/dev/null; then guarded=1; break; fi`,
+    `  [ "$(age ${GUARD})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rmdir ${GUARD} 2>/dev/null`,
     `  sleep 0.1`,
     `done`,
     `fresh=0`,
-    `[ "$(age ${lock})" -lt ${FRESH_BELOW_SECONDS} ] && fresh=1`,
+    `[ "$(age ${LOCK})" -lt ${FRESH_BELOW_SECONDS} ] && fresh=1`,
     `held=0`,
-    `if [ "$(cat ${lock}/owner 2>/dev/null)" = ${id} ]; then held=1; fi`,
+    `if [ "$(cat ${LOCK}/owner 2>/dev/null)" = ${id} ]; then held=1; fi`,
     `printf '%s %s %s' "$guarded" "$held" "$fresh"`,
   ].join("\n");
 }
 
 function finishReleaseCommand(owner: string, guarded: boolean): string {
-  const lock = shellQuote(LEASE_LOCK_PATH);
-  const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
-    `if [ "$(cat ${lock}/owner 2>/dev/null)" = ${id} ]; then rm -rf ${lock}; fi`,
-    ...(guarded ? [`rmdir ${guard}`] : []),
+    `if [ "$(cat ${LOCK}/owner 2>/dev/null)" = ${id} ]; then rm -rf ${LOCK}; fi`,
+    ...(guarded ? [`rmdir ${GUARD}`] : []),
   ].join("\n");
-}
-
-function waitForRetry(signal: AbortSignal | undefined): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const abort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", abort);
-      resolve();
-    }, POLL_MS);
-    signal?.addEventListener("abort", abort, { once: true });
-  });
 }
 
 export interface SandboxLeaseLockOptions {
@@ -100,9 +84,7 @@ export async function withSandboxLeaseLock<T>(
     for (;;) {
       signal?.throwIfAborted();
       attempts += 1;
-      const attempt = signal
-        ? await sandbox.run({ command, signal })
-        : await sandbox.run({ command });
+      const attempt = await sandbox.run({ command, ...(signal && { signal }) });
       if (attempt.exitCode === 0) {
         outcome = "acquired";
         break;
@@ -118,7 +100,11 @@ export async function withSandboxLeaseLock<T>(
           "Another GitHub command in this sandbox is still using its credentials. Try again shortly.",
         );
       }
-      await waitForRetry(signal);
+      try {
+        await delay(POLL_MS, undefined, { signal });
+      } catch {
+        throw signal?.reason;
+      }
     }
   } catch (error) {
     if (signal?.aborted) outcome = "cancelled";

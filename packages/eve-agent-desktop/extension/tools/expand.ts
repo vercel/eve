@@ -1,4 +1,4 @@
-import { refAction } from "../lib/tool";
+import { catalogTool } from "../lib/catalog";
 
 /** Lets the agent expand a disclosure triangle or tree item. */
-export default refAction("expand", "Expand a disclosure triangle or tree item.");
+export default catalogTool("expand");

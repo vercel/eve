@@ -23,11 +23,7 @@ export function skillAuthor(auth: SessionAuthContext | null): SkillAuthor {
 
 const IMPERSONAL_PRINCIPAL_TYPES = new Set(["anonymous", "runtime"]);
 
-/**
- * The caller's own skills, which follow them into every conversation. Absent
- * for anonymous callers and runtime principals. A scheduled run that runs as
- * a person gets that person's personal scope.
- */
+/** The caller's own skills, absent for anonymous callers and runtime principals. */
 export function personalScope(ctx: SkillScopeContext): SkillScope | null {
   const auth = ctx.session.auth.current;
   if (!auth || !auth.principalId || IMPERSONAL_PRINCIPAL_TYPES.has(auth.principalType)) {
@@ -47,11 +43,7 @@ export function personalScope(ctx: SkillScopeContext): SkillScope | null {
   };
 }
 
-/**
- * The skills everyone in the conversation's place shares, such as a Slack
- * channel or a group chat, from the channel's `ctx.conversation.space`.
- * Absent in direct conversations and on channels that report no space.
- */
+/** The skills everyone in the conversation's space shares, absent in direct conversations. */
 export function spaceScope(ctx: SkillScopeContext): SkillScope | null {
   const space = ctx.conversation?.space;
   if (!space || space.type === "direct") return null;
@@ -68,14 +60,20 @@ export function spaceScope(ctx: SkillScopeContext): SkillScope | null {
 export const defaultScopes: SkillScopeResolver = (ctx) =>
   [personalScope(ctx), spaceScope(ctx)].filter((scope): scope is SkillScope => scope !== null);
 
+export function scopeFor(
+  scopes: readonly SkillScope[],
+  requested: string | undefined,
+): SkillScope | undefined {
+  return requested === undefined
+    ? scopes.find((candidate) => !candidate.shared)
+    : scopes.find((candidate) => candidate.name === requested);
+}
+
 export function requireScope(
   scopes: readonly SkillScope[],
   requested: string | undefined,
 ): SkillScope {
-  const scope =
-    requested === undefined
-      ? scopes.find((candidate) => !candidate.shared)
-      : scopes.find((candidate) => candidate.name === requested);
+  const scope = scopeFor(scopes, requested);
   if (scope) return scope;
   const available = scopes.map((candidate) => candidate.name);
   if (available.length === 0) {

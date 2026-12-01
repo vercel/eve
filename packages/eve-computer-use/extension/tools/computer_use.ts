@@ -18,32 +18,23 @@ import { ensureComputerUse } from "../lib/computer-use-sandbox.ts";
 
 const SCREEN_WIDTH = 1920;
 const SCREEN_HEIGHT = 1080;
+const desktopSizes = ["full_hd", "large_16_9", "social_16_9"] as const;
+const windowLayouts = ["maximized", "left", "right"] as const;
+const instances = z.enum(["primary", "secondary"]);
 const coordinate = z.number().int().min(0);
+const point = { x: coordinate.max(SCREEN_WIDTH - 1), y: coordinate.max(SCREEN_HEIGHT - 1) };
 const screenshotFileName = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.png$/u);
 const recordingFileName = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*\.mp4$/u);
 const key = z.string().regex(/^[A-Za-z0-9_.-]+$/u);
+const keys = z.array(key).min(1).max(4);
+const modifierKeys = keys.optional();
 const browserUrl = z
   .string()
   .url()
   .refine(isHttpUrl, { message: "browser URL must use HTTP or HTTPS" });
 const button = z.enum(["left", "middle", "wheel", "right", "back", "forward"]).default("left");
-const modifierKeys = z.array(key).min(1).max(4).optional();
-function typeActionShape(maxLength: number) {
-  return {
-    action: z.literal("type"),
-    text: z.string().min(1).max(maxLength),
-    typingDelayMs: z.number().int().min(0).max(200).optional(),
-    typingStyle: z.literal("natural").optional(),
-  };
-}
-const typingStyleRefinement = [
-  (value: { typingDelayMs?: number; typingStyle?: "natural" }) =>
-    value.typingDelayMs === undefined || value.typingStyle === undefined,
-  { message: "type action cannot set both typingDelayMs and typingStyle" },
-] as const;
-const sequenceTypeActionSchema = z.object(typeActionShape(2_000)).refine(...typingStyleRefinement);
-const typeActionSchema = z.object(typeActionShape(10_000)).refine(...typingStyleRefinement);
 const movementStyle = z.enum(["natural", "precision"]).optional();
+const precisionMovementStyle = z.literal("precision").optional();
 const pointerDurationMs = z
   .number()
   .int()
@@ -51,14 +42,60 @@ const pointerDurationMs = z
   .max(2000)
   .optional()
   .describe("optional cursor travel duration for recorded demos; use about 600ms");
-const precisionMovementStyle = z.literal("precision").optional();
-const dragPoint = z.object({
-  x: coordinate.max(SCREEN_WIDTH - 1),
-  y: coordinate.max(SCREEN_HEIGHT - 1),
-});
+const waitForMs = z.number().int().min(0).max(10_000).optional().default(5_000);
+const selection = z.enum(["clipboard", "primary"]);
+const scrollAmount = z.number().finite().min(-10_000).max(10_000);
+const dragPoint = z.object(point);
+const dragPath = z.array(dragPoint).min(2).max(100);
+const recordStopAction = z.object({ action: z.literal("record_stop") });
+const keypressAction = z.object({ action: z.literal("keypress"), keys });
+
+const pointerClick = { ...point, button, durationMs: pointerDurationMs, movementStyle };
+const interactiveClick = {
+  ...point,
+  button,
+  keys: modifierKeys,
+  durationMs: pointerDurationMs,
+  movementStyle,
+};
+const pointerMove = { ...point, durationMs: pointerDurationMs, movementStyle };
+const interactiveMove = {
+  ...point,
+  keys: modifierKeys,
+  durationMs: pointerDurationMs,
+  movementStyle,
+};
+const drag = {
+  path: dragPath,
+  movementStyle: precisionMovementStyle,
+  durationMs: pointerDurationMs,
+};
+const interactiveDrag = {
+  path: dragPath,
+  keys: modifierKeys,
+  movementStyle: precisionMovementStyle,
+  durationMs: pointerDurationMs,
+};
+
+function typeAction(maxLength: number) {
+  return z
+    .object({
+      action: z.literal("type"),
+      text: z.string().min(1).max(maxLength),
+      typingDelayMs: z.number().int().min(0).max(200).optional(),
+      typingStyle: z.literal("natural").optional(),
+    })
+    .refine((value) => value.typingDelayMs === undefined || value.typingStyle === undefined, {
+      message: "type action cannot set both typingDelayMs and typingStyle",
+    });
+}
+
+const sequenceTypeAction = typeAction(2_000);
+const typeActionSchema = typeAction(10_000);
+
 const windowSelectorSchema = z.discriminatedUnion("app", [
   z.object({ app: z.literal("firefox") }),
-  z.object({ app: z.literal("xterm"), instance: z.enum(["primary", "secondary"]) }),
+  z.object({ app: z.literal("xterm"), instance: instances }),
 ]);
 const windowRegionSchema = z
   .object({
@@ -76,52 +113,21 @@ const arrangeWindowsSchema = z.object({
     .array(z.object({ selector: windowSelectorSchema, region: windowRegionSchema }))
     .min(1)
     .max(4),
-  waitForMs: z.number().int().min(0).max(10_000).optional().default(5_000),
+  waitForMs,
 });
+
 const sequenceActionSchema = z.discriminatedUnion("action", [
-  z.object({
-    action: z.literal("click"),
-    x: coordinate.max(SCREEN_WIDTH - 1),
-    y: coordinate.max(SCREEN_HEIGHT - 1),
-    button,
-    durationMs: pointerDurationMs,
-    movementStyle,
-  }),
-  z.object({
-    action: z.literal("double_click"),
-    x: coordinate.max(SCREEN_WIDTH - 1),
-    y: coordinate.max(SCREEN_HEIGHT - 1),
-    button,
-    durationMs: pointerDurationMs,
-    movementStyle,
-  }),
-  z.object({
-    action: z.literal("triple_click"),
-    x: coordinate.max(SCREEN_WIDTH - 1),
-    y: coordinate.max(SCREEN_HEIGHT - 1),
-    button,
-    durationMs: pointerDurationMs,
-    movementStyle,
-  }),
-  z.object({
-    action: z.literal("drag"),
-    path: z.array(dragPoint).min(2).max(100),
-    movementStyle: precisionMovementStyle,
-    durationMs: pointerDurationMs,
-  }),
-  z.object({ action: z.literal("keypress"), keys: z.array(key).min(1).max(4) }),
-  z.object({
-    action: z.literal("move"),
-    x: coordinate.max(SCREEN_WIDTH - 1),
-    y: coordinate.max(SCREEN_HEIGHT - 1),
-    durationMs: pointerDurationMs,
-    movementStyle,
-  }),
-  sequenceTypeActionSchema,
+  z.object({ action: z.literal("click"), ...pointerClick }),
+  z.object({ action: z.literal("double_click"), ...pointerClick }),
+  z.object({ action: z.literal("triple_click"), ...pointerClick }),
+  z.object({ action: z.literal("drag"), ...drag }),
+  keypressAction,
+  z.object({ action: z.literal("move"), ...pointerMove }),
+  sequenceTypeAction,
   z.object({ action: z.literal("wait"), durationMs: z.number().int().min(100).max(10_000) }),
   arrangeWindowsSchema,
   z.object({ action: z.literal("record_start"), path: recordingFileName }),
-  z.object({ action: z.literal("record_stop") }),
+  recordStopAction,
 ]);
 
 const driverResponseSchema = z
@@ -134,36 +140,30 @@ const driverResponseSchema = z
   })
   .passthrough();
 
-const inputSchema = z.union([
+const requestSchema = z.union([
   z.union([
-    z.object({
-      action: z.literal("set_desktop_size"),
-      size: z.enum(["full_hd", "large_16_9", "social_16_9"]),
-    }),
+    z.object({ action: z.literal("set_desktop_size"), size: z.enum(desktopSizes) }),
     z.object({
       action: z.literal("launch"),
       app: z.literal("xterm"),
-      instance: z.enum(["primary", "secondary"]).optional().default("primary"),
+      instance: instances.optional().default("primary"),
     }),
-    z.object({
-      action: z.literal("focus"),
-      app: z.literal("firefox"),
-    }),
+    z.object({ action: z.literal("focus"), app: z.literal("firefox") }),
     z.object({
       action: z.literal("focus"),
       app: z.literal("xterm"),
-      instance: z.enum(["primary", "secondary"]).optional().default("primary"),
+      instance: instances.optional().default("primary"),
     }),
     z.object({
       action: z.literal("arrange_pair"),
       pair: z.enum(["terminal_browser", "terminal_terminal"]),
-      waitForMs: z.number().int().min(0).max(10_000).optional().default(5_000),
+      waitForMs,
     }),
     arrangeWindowsSchema,
     z.object({
       action: z.literal("window_layout"),
       app: z.literal("desktop"),
-      layout: z.enum(["maximized", "left", "right"]),
+      layout: z.enum(windowLayouts),
     }),
     z.object({
       action: z.literal("launch"),
@@ -173,68 +173,24 @@ const inputSchema = z.union([
   ]),
   z.discriminatedUnion("action", [
     z.object({ action: z.literal("screenshot"), path: screenshotFileName.optional() }),
-    z.object({
-      action: z.literal("click"),
-      x: coordinate.max(SCREEN_WIDTH - 1),
-      y: coordinate.max(SCREEN_HEIGHT - 1),
-      button,
-      keys: modifierKeys,
-      durationMs: pointerDurationMs,
-      movementStyle,
-    }),
-    z.object({
-      action: z.literal("double_click"),
-      x: coordinate.max(SCREEN_WIDTH - 1),
-      y: coordinate.max(SCREEN_HEIGHT - 1),
-      button,
-      keys: modifierKeys,
-      durationMs: pointerDurationMs,
-      movementStyle,
-    }),
-    z.object({
-      action: z.literal("triple_click"),
-      x: coordinate.max(SCREEN_WIDTH - 1),
-      y: coordinate.max(SCREEN_HEIGHT - 1),
-      button,
-      keys: modifierKeys,
-      durationMs: pointerDurationMs,
-      movementStyle,
-    }),
-    z.object({
-      action: z.literal("drag"),
-      path: z.array(dragPoint).min(2).max(100),
-      keys: modifierKeys,
-      movementStyle: precisionMovementStyle,
-      durationMs: pointerDurationMs,
-    }),
-    z.object({
-      action: z.literal("keypress"),
-      keys: z.array(key).min(1).max(4),
-    }),
-    z.object({
-      action: z.literal("move"),
-      x: coordinate.max(SCREEN_WIDTH - 1),
-      y: coordinate.max(SCREEN_HEIGHT - 1),
-      keys: modifierKeys,
-      durationMs: pointerDurationMs,
-      movementStyle,
-    }),
+    z.object({ action: z.literal("click"), ...interactiveClick }),
+    z.object({ action: z.literal("double_click"), ...interactiveClick }),
+    z.object({ action: z.literal("triple_click"), ...interactiveClick }),
+    z.object({ action: z.literal("drag"), ...interactiveDrag }),
+    keypressAction,
+    z.object({ action: z.literal("move"), ...interactiveMove }),
     z.object({
       action: z.literal("scroll"),
-      x: coordinate.max(SCREEN_WIDTH - 1),
-      y: coordinate.max(SCREEN_HEIGHT - 1),
-      scroll_x: z.number().finite().min(-10_000).max(10_000),
-      scroll_y: z.number().finite().min(-10_000).max(10_000),
+      ...point,
+      scroll_x: scrollAmount,
+      scroll_y: scrollAmount,
       keys: modifierKeys,
     }),
     typeActionSchema,
-    z.object({
-      action: z.literal("clipboard_read"),
-      selection: z.enum(["clipboard", "primary"]),
-    }),
+    z.object({ action: z.literal("clipboard_read"), selection }),
     z.object({
       action: z.literal("clipboard_write"),
-      selection: z.enum(["clipboard", "primary"]),
+      selection,
       text: z.string().max(10_000),
     }),
     z.object({
@@ -242,13 +198,16 @@ const inputSchema = z.union([
       durationMs: z.number().int().min(100).max(10_000).optional().default(2_000),
     }),
     z.object({ action: z.literal("record_start"), path: recordingFileName.optional() }),
-    z.object({ action: z.literal("record_stop") }),
+    recordStopAction,
     z.object({
       action: z.literal("sequence"),
       actions: z.array(sequenceActionSchema).min(1).max(30),
     }),
   ]),
 ]);
+
+type Request = z.infer<typeof requestSchema>;
+type Sandbox = Pick<SandboxSession, "resolvePath" | "run">;
 
 /**
  * Lets the agent drive the sandbox's Linux desktop with OpenAI computer-use actions, such as screenshots, clicks, typing, and scrolling, plus app launch, window layout, and screen recording.
@@ -263,118 +222,117 @@ export default defineTool({
     "Use those coordinates for the next action. Use launch with app firefox and an optional HTTP(S) URL for the browser. Use launch with app xterm and instance primary or secondary for up to two managed terminals. Use focus to activate an existing app without changing its geometry. Use arrange_pair for common 50/50 terminal/browser or two-terminal layouts. Use arrange_windows for custom one-to-four-window scenes with proportional regions; it resolves every managed selector before moving any window, rejects overlap and unreadable geometry, waits boundedly for newly opened windows, and verifies the applied scene. Use window_layout with app desktop only for a single active window. Do not launch either application through a shell command. The action shape follows the " +
     "OpenAI computer tool: screenshot, click, double_click, triple_click, drag, keypress, move, scroll, type, clipboard_read, clipboard_write, and wait, plus constrained layout, launch, and recording lifecycle actions. arrange_windows is available inside sequence for a deterministic mid-demo transition after an interaction opens Firefox. Use sequence for a rehearsed recording so up to 30 actions execute in one sandbox round trip with only one final screenshot. " +
     "Pointer movement remains direct when movementStyle is omitted, preserving faithful exploratory and bug-repro interaction. For polished recordings, explicitly use movementStyle natural for confident curved moves/clicks and precision for drags; precision approaches the drag start naturally, pauses briefly around mouse-down, makes one subtle undershoot and exact correction while held, then pauses before mouse-up. Natural duration is distance-based and deliberately brisk; durationMs can override styled moves, clicks, and drags when exact timing matters. Recording actions return the sandbox path of the MP4 file; recordings stop automatically after five minutes. Requests have a two-minute deadline including queue time. Typing is limited to 10000 characters total per request; paced typing additionally allows at most 1000 graphemes and 30000ms of planned delay across the whole sequence. Omit typingStyle and typingDelayMs for longer text. Paced typing timings retain only the final driver result and grapheme count.",
-  inputSchema: z.object({ request: inputSchema }),
+  inputSchema: z.object({ request: requestSchema }),
   approval: never(),
-  async execute({ request: input }, ctx) {
+  async execute({ request }, ctx) {
     const sandbox = await ctx.getSandbox();
 
-    if ("keys" in input && input.action !== "keypress" && input.keys?.length) {
+    if ("keys" in request && request.action !== "keypress" && request.keys?.length) {
       throw new Error("computer-use pointer action modifiers are not supported");
     }
-
-    if (input.action === "sequence") validateSequenceBudget(input.actions);
+    if (request.action === "sequence") validateSequenceBudget(request.actions);
 
     await ensureComputerUse(sandbox, ctx.abortSignal);
 
-    const action =
-      input.action === "arrange_pair"
-        ? arrangePairAction(input.pair, input.waitForMs)
-        : input.action === "sequence"
-          ? {
-              ...input,
-              actions: input.actions.map((nested) =>
-                nested.action === "record_start"
-                  ? { ...nested, path: recordingPath(sandbox, nested.path) }
-                  : nested,
-              ),
-            }
-          : input.action === "record_start"
-            ? {
-                ...input,
-                path: recordingPath(sandbox, input.path ?? `recording-${crypto.randomUUID()}.mp4`),
-              }
-            : input.action === "scroll"
-              ? { ...input, scrollX: input.scroll_x, scrollY: input.scroll_y }
-              : input;
-
-    if (
-      action.action === "set_desktop_size" ||
-      action.action === "launch" ||
-      action.action === "focus" ||
-      action.action === "window_layout"
-    ) {
-      const launch = await sandbox.run({
-        command:
-          action.action === "set_desktop_size"
-            ? computerUseDesktopSizeCommand(sandbox, action.size)
-            : action.action === "launch"
-              ? computerUseLaunchCommand(sandbox, action)
-              : action.action === "focus"
-                ? computerUseFocusCommand(
-                    sandbox,
-                    action.app,
-                    action.app === "xterm" ? action.instance : undefined,
-                  )
-                : computerUseWindowLayoutCommand(sandbox, action.layout),
-        signal: ctx.abortSignal,
-      });
-      ensureSuccess(input.action, launch);
+    const action = resolveAction(sandbox, request);
+    const command = desktopCommand(sandbox, action);
+    if (command !== undefined) {
+      ensureSuccess(request.action, await sandbox.run({ command, signal: ctx.abortSignal }));
     }
 
-    const screenshot =
-      action.action === "screenshot"
-        ? screenshotPath(sandbox, action.path)
-        : screenshotPath(sandbox);
-    const driverAction =
-      action.action === "set_desktop_size" ||
-      action.action === "launch" ||
-      action.action === "focus" ||
-      action.action === "window_layout"
-        ? { action: "screenshot" as const }
-        : action;
+    const screenshot = screenshotPath(
+      sandbox,
+      action.action === "screenshot" ? action.path : undefined,
+    );
     const response = await callComputerUseDriver(
       sandbox,
-      computerUseDriverRequest(driverAction, screenshot),
+      computerUseDriverRequest(
+        command === undefined ? action : { action: "screenshot" },
+        screenshot,
+      ),
       ctx.abortSignal,
     );
     if (response.screenshot !== screenshot) {
       throw new Error("computer-use driver returned an unexpected screenshot path");
     }
 
-    const output: {
-      action: typeof input.action;
-      result?: unknown;
-      backend: typeof response.backend;
-      timings?: unknown;
-      path: string | null;
-      screenshot: string;
-      state: string;
-      version: typeof response.version;
-    } = {
-      action: input.action,
+    const detail =
+      request.action === "clipboard_read" || request.action === "clipboard_write"
+        ? { result: response.action }
+        : request.action === "sequence"
+          ? { timings: response.action }
+          : {};
+    return {
+      action: request.action,
       backend: response.backend,
-      path:
-        action.action === "screenshot"
-          ? screenshot
-          : action.action === "record_start"
-            ? action.path
-            : action.action === "sequence"
-              ? (action.actions.find((nested) => nested.action === "record_start")?.path ?? null)
-              : null,
+      path: artifactPath(action, screenshot),
       screenshot,
       state: response.state,
       version: response.version,
+      ...detail,
     };
-    if (input.action === "clipboard_read" || input.action === "clipboard_write") {
-      output.result = response.action;
-    }
-    if (action.action === "sequence") output.timings = response.action;
-    return output;
   },
 });
 
+function desktopCommand(
+  sandbox: Sandbox,
+  action: ReturnType<typeof resolveAction>,
+): string | undefined {
+  switch (action.action) {
+    case "set_desktop_size":
+      return computerUseDesktopSizeCommand(sandbox, action.size);
+    case "launch":
+      return computerUseLaunchCommand(sandbox, action);
+    case "focus":
+      return computerUseFocusCommand(
+        sandbox,
+        action.app,
+        action.app === "xterm" ? action.instance : undefined,
+      );
+    case "window_layout":
+      return computerUseWindowLayoutCommand(sandbox, action.layout);
+    default:
+      return undefined;
+  }
+}
+
+function resolveAction(sandbox: Sandbox, request: Request) {
+  switch (request.action) {
+    case "scroll":
+      return { ...request, scrollX: request.scroll_x, scrollY: request.scroll_y };
+    case "record_start":
+      return { ...request, path: recordingPath(sandbox, request.path) };
+    case "sequence":
+      return {
+        ...request,
+        actions: request.actions.map((nested) =>
+          nested.action === "record_start"
+            ? { ...nested, path: recordingPath(sandbox, nested.path) }
+            : nested,
+        ),
+      };
+    case "arrange_pair":
+      return arrangePairAction(request.pair, request.waitForMs);
+    default:
+      return request;
+  }
+}
+
+function artifactPath(action: ReturnType<typeof resolveAction>, screenshot: string): string | null {
+  switch (action.action) {
+    case "screenshot":
+      return screenshot;
+    case "record_start":
+      return action.path;
+    case "sequence":
+      return action.actions.find((nested) => nested.action === "record_start")?.path ?? null;
+    default:
+      return null;
+  }
+}
+
 async function callComputerUseDriver(
-  sandbox: Pick<SandboxSession, "resolvePath" | "run">,
+  sandbox: Sandbox,
   request: ReturnType<typeof computerUseDriverRequest>,
   abortSignal: AbortSignal | undefined,
 ): Promise<z.infer<typeof driverResponseSchema>> {
@@ -394,24 +352,25 @@ async function callComputerUseDriver(
   }
 }
 
+const arrangePairSelectors = {
+  terminal_browser: [{ app: "firefox" }, { app: "xterm", instance: "primary" }],
+  terminal_terminal: [
+    { app: "xterm", instance: "primary" },
+    { app: "xterm", instance: "secondary" },
+  ],
+} as const;
+
 function arrangePairAction(
   pair: "terminal_browser" | "terminal_terminal",
   waitForMs: number,
 ): z.infer<typeof arrangeWindowsSchema> {
-  const leftSelector =
-    pair === "terminal_browser"
-      ? ({ app: "firefox" } as const)
-      : ({ app: "xterm", instance: "primary" } as const);
-  const rightSelector =
-    pair === "terminal_browser"
-      ? ({ app: "xterm", instance: "primary" } as const)
-      : ({ app: "xterm", instance: "secondary" } as const);
+  const [left, right] = arrangePairSelectors[pair];
   return {
     action: "arrange_windows",
     waitForMs,
     windows: [
-      { selector: leftSelector, region: { x: 0, y: 0, width: 0.5, height: 1 } },
-      { selector: rightSelector, region: { x: 0.5, y: 0, width: 0.5, height: 1 } },
+      { selector: left, region: { x: 0, y: 0, width: 0.5, height: 1 } },
+      { selector: right, region: { x: 0.5, y: 0, width: 0.5, height: 1 } },
     ],
   };
 }
@@ -421,24 +380,19 @@ function validateSequenceBudget(actions: readonly z.infer<typeof sequenceActionS
     (total, action) => total + (action.action === "type" ? action.text.length : 0),
     0,
   );
-  const startIndexes = actions.flatMap((action, index) =>
-    action.action === "record_start" ? [index] : [],
-  );
-  const stopIndexes = actions.flatMap((action, index) =>
-    action.action === "record_stop" ? [index] : [],
-  );
-  const starts = startIndexes.length;
-  const stops = stopIndexes.length;
   if (textLength > 10_000)
     throw new Error("computer-use sequence may type at most 10000 characters");
+  const starts = actions.filter((action) => action.action === "record_start").length;
+  const stops = actions.filter((action) => action.action === "record_stop").length;
   if (starts > 1 || stops > 1) throw new Error("computer-use sequence may record at most one take");
   if ((starts === 0) !== (stops === 0)) {
     throw new Error("computer-use recording sequence requires one start and one stop");
   }
-  if (starts === 1) {
-    if (startIndexes[0] !== 0 || stopIndexes[0] !== actions.length - 1) {
-      throw new Error("computer-use recording sequence must start first and stop last");
-    }
+  if (
+    starts === 1 &&
+    (actions[0]?.action !== "record_start" || actions.at(-1)?.action !== "record_stop")
+  ) {
+    throw new Error("computer-use recording sequence must start first and stop last");
   }
 }
 

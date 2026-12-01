@@ -1,4 +1,4 @@
-import { windowAction } from "../lib/tool";
+import { catalogTool } from "../lib/catalog";
 
 /** Lets the agent maximize an app window. */
-export default windowAction("maximize", "Maximize an app window.");
+export default catalogTool("maximize");

@@ -1,14 +1,10 @@
 import { defineDynamic, defineInstructions, type DynamicContext } from "eve/instructions";
 
 import { renderAlwaysOnSection, renderUnavailableNote } from "../lib/render.ts";
-import { loadTurnSkills } from "../lib/runtime.ts";
+import { loadTurnSkills, scopeContext } from "../lib/runtime.ts";
 
 export default defineDynamic(async (ctx: DynamicContext) => {
-  const scopes = await loadTurnSkills({
-    session: ctx.session,
-    ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
-    ...(ctx.turn !== null && { turn: { id: ctx.turn.id } }),
-  });
+  const scopes = await loadTurnSkills(scopeContext(ctx, ctx.turn));
   const sections = scopes.flatMap(({ scope, skills }) => {
     const section = renderAlwaysOnSection(
       skills.filter((skill) => skill.applicationMode === "always"),

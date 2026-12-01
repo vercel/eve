@@ -12,8 +12,6 @@ import extension from "../extension";
 import type { ToolContext } from "eve/tools";
 import type { SandboxSession } from "eve/sandbox";
 
-export type DesktopToolContext = Pick<ToolContext, "abortSignal" | "session" | "getSandbox">;
-
 interface Envelope {
   readonly ok: boolean;
   readonly data?: unknown;
@@ -37,6 +35,10 @@ export interface DesktopCall {
   readonly signal: AbortSignal;
   run<TData = unknown>(args: readonly string[]): Promise<TData>;
 }
+
+export type DesktopToolContext = Pick<ToolContext, "abortSignal" | "session"> & {
+  getSandbox(): Promise<DesktopCall["sandbox"]>;
+};
 
 const pendingSetups = new Map<string, Promise<void>>();
 
@@ -125,9 +127,11 @@ async function prepareSandbox(
   await untilSettled(pending, signal);
 }
 
+const minorOf = (version: string): string => version.split(".").slice(0, 2).join(".");
+
 async function ensureInstalled(sandbox: DesktopSandbox, signal: AbortSignal): Promise<void> {
   const installed = await probeVersion(sandbox, signal);
-  if (installed !== undefined && matchesPackageMinor(installed)) return;
+  if (installed !== undefined && minorOf(installed) === minorOf(AGENT_DESKTOP_VERSION)) return;
   throw notInstalledError(installed);
 }
 
@@ -149,11 +153,6 @@ async function probeVersion(
   );
   if ((probe.exitCode ?? 0) !== 0) return undefined;
   return (probe.stdout ?? "").trim().split(/\s+/).at(-1) ?? "";
-}
-
-function matchesPackageMinor(version: string): boolean {
-  const minor = (v: string) => v.split(".").slice(0, 2).join(".");
-  return minor(version) === minor(AGENT_DESKTOP_VERSION);
 }
 
 function notInstalledError(installed: string | undefined): Error {

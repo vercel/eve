@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { createRequire } from "node:module";
-import type { Storage } from "./storage.js";
+import type { Storage } from "./types.js";
 import { getVercelOidcToken } from "@vercel/oidc";
 import { namespace, type Config } from "./config.js";
 import type { Active, Experiment, Lease, Observation } from "./types.js";
