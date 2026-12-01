@@ -62,6 +62,7 @@ import {
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+import { openAfter, type OpenTurn } from "#execution/session/open-turn.js";
 import { startTaskToolCallsStep } from "#execution/session/task-tool-tracing-step.js";
 
 export function hasDelegatedCallerContext(serializedContext: Record<string, unknown>): boolean {
@@ -177,6 +178,61 @@ export class SessionExecution {
     }
   }
 
+  async resumeTurn(
+    open: OpenTurn,
+    options: {
+      readonly caller?: TurnCaller;
+      readonly control?: TurnControl;
+    } = {},
+  ): Promise<TurnOutcome> {
+    if (open.at === "cancel") {
+      return {
+        kind: "park",
+        cancelled: true,
+        ...(open.control !== undefined && { cancelledBy: open.control }),
+        ...(options.caller !== undefined && { caller: options.caller }),
+      };
+    }
+    const { cursor } = this.input;
+    const delivery = open.at === "step" ? open.input : undefined;
+    const turn = new ActiveTurn(
+      this.input,
+      {
+        caller: options.caller,
+        control: delivery?.control !== undefined,
+        principal: resolveTurnPrincipal(undefined, cursor.serializedContext),
+      },
+      options.control,
+    );
+    try {
+      let startInput = delivery;
+      if (open.at === "pause") {
+        const resumed = await this.resume(turn, open.pause, this.input.queue.nextAdmission);
+        if (resumed === "cancelled") {
+          const outcome = await this.finishCancelledTurn(turn);
+          return {
+            ...outcome,
+            ...(turn.caller !== undefined && { caller: turn.caller }),
+            ...(turn.compacted && { compacted: true }),
+          };
+        }
+        startInput = resumed;
+      }
+      const outcome = await this.runTurnSteps(turn, startInput);
+      await this.handleBoundaryMessages(turn.takeBoundaryMessages(), outcome.kind === "done");
+      if (outcome.kind === "park" && outcome.settled !== undefined) {
+        await cancelWorkingTasks(this.input.cursor, "turn-ended");
+      }
+      return {
+        ...outcome,
+        ...(turn.caller !== undefined && { caller: turn.caller }),
+        ...(turn.compacted && { compacted: true }),
+      };
+    } finally {
+      turn.dispose();
+    }
+  }
+
   private async runTurnSteps(
     turn: ActiveTurn,
     delivery: TurnStepPayload | undefined,
@@ -186,6 +242,10 @@ export class SessionExecution {
 
     while (true) {
       const { cursor } = this.input;
+      await cursor.setOpen({
+        at: "step",
+        ...(nextStepInput !== undefined && { input: nextStepInput }),
+      });
       const caller = bindCaller;
       bindCaller = undefined;
       const observation = this.input.inbox.handoverObservation;
@@ -211,6 +271,7 @@ export class SessionExecution {
           });
         });
       });
+      await cursor.setOpen(openAfter(result));
       if (handover !== undefined) this.observedHandoverAttemptKey = handover.attemptKey;
       if (result.compacted === true) turn.compacted = true;
 
