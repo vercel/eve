@@ -1,4 +1,4 @@
-import { readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -184,6 +184,26 @@ describe("inspectApplication cache", () => {
           "---\nname: audit\ndescription: Audit accounts.\n---\n\nAudit them.\n",
         ),
     ],
+    [
+      "a channel added under a nested dist directory",
+      {},
+      async (appRoot) => {
+        await mkdir(join(appRoot, "agent/channels/dist"), { recursive: true });
+        await writeFile(
+          join(appRoot, "agent/channels/dist/alerts.ts"),
+          "export default { name: 'alerts' };\n",
+        );
+      },
+    ],
+    [
+      "a bundled module inside a nested dist directory",
+      {
+        "agent/lib/dist/helper.ts": 'export const label = "first";\n',
+        "agent/tools/lookup.ts": tool("label", "../lib/dist/helper.ts"),
+      },
+      (appRoot) =>
+        writeFile(join(appRoot, "agent/lib/dist/helper.ts"), 'export const label = "second";\n'),
+    ],
   ])("misses the cache after a change to %s", async (_, files, change) => {
     const appRoot = await createApp(files);
     await inspect(appRoot);
@@ -192,6 +212,73 @@ describe("inspectApplication cache", () => {
     await change(appRoot);
 
     expect(await readCachedCompile(appRoot)).toBeNull();
+  });
+
+  it("recompiles a flat-layout app when a compiled artifact is modified", async () => {
+    const app = await createAppRoot("eve-inspect-cache-flat-", {
+      files: {
+        ".eve/cache/model-catalog.json": JSON.stringify({
+          fetchedAt: new Date(Date.now() + 3_600_000).toISOString(),
+          kind: "eve-model-catalog-cache",
+          models: [],
+          providerAliases: {},
+          version: 2,
+        }),
+        "agent.ts": `import { defineAgent } from "eve";\nexport default defineAgent({ ${MODEL} });\n`,
+        "instructions.md": "Answer briefly.\n",
+        "tools/lookup.ts": 'export default { description: "lookup", execute: () => null };\n',
+      },
+    });
+    await rm(app.agentRoot, { recursive: true, force: true });
+    await backdate(app.appRoot);
+
+    const first = await inspect(app.appRoot);
+    expect(first.compiledState.project.agentRoot).toBe(app.appRoot);
+    expect(await readCachedCompile(app.appRoot)).not.toBeNull();
+
+    const manifestPath = join(app.appRoot, ".eve", "compile", "compiled-agent-manifest.json");
+    await writeFile(manifestPath, `${await readFile(manifestPath, "utf8")}\n`);
+
+    expect(await readCachedCompile(app.appRoot)).toBeNull();
+  });
+
+  it("does not follow directory symlinks inside mounted extensions into the cache", async () => {
+    const external = await createAppRoot("eve-inspect-cache-ext-", {
+      files: { "private-secret.txt": "top secret\n" },
+    });
+    const appRoot = await createApp(extension);
+    const dataDir = join(appRoot, "node_modules/@acme/crm/extension/data");
+    await mkdir(dataDir, { recursive: true });
+    await symlink(external.appRoot, join(dataDir, "linked"), "junction");
+
+    await inspect(appRoot);
+
+    expect(await readCachedCompile(appRoot)).not.toBeNull();
+    const rawCache = await readFile(resolveInspectCachePath(appRoot), "utf8");
+    expect(rawCache).not.toContain("private-secret.txt");
+  });
+
+  it("ignores unused tsconfig variants and skips caching when active tsconfig extends outside the workspace", async () => {
+    const external = await createAppRoot("eve-inspect-cache-tsconfig-", {
+      files: { "private-base.json": '{ "compilerOptions": {} }\n' },
+    });
+    const externalPath = join(external.appRoot, "private-base.json");
+
+    const unusedRoot = await createApp({
+      "tsconfig.unused.json": JSON.stringify({ extends: externalPath }),
+    });
+    await inspect(unusedRoot);
+    expect(await readCachedCompile(unusedRoot)).not.toBeNull();
+    expect(await readFile(resolveInspectCachePath(unusedRoot), "utf8")).not.toContain(
+      "private-base.json",
+    );
+
+    const activeRoot = await createApp({
+      "tsconfig.json": JSON.stringify({ extends: externalPath }),
+    });
+    const inspected = await inspect(activeRoot);
+    expect(inspected.compiledState.metadata.status).toBe("ready");
+    await expect(stat(resolveInspectCachePath(activeRoot))).rejects.toThrow();
   });
 
   it.each([
