@@ -66,29 +66,34 @@ const docsPage = createDocsPage({
     const ogImage = docsOgImageObject(page.slugs, resolvedTitle);
     const description = page.data.description;
 
+    const openGraph: NonNullable<typeof metadata.openGraph> = {
+      ...metadata.openGraph,
+      ...titleMetadata.openGraph,
+      type: "article",
+      url: pathname,
+      // Override with the static OG image for now. To restore dynamic per-page
+      // OG generation, swap the line below back to:
+      // images: geistdocsSource.getPageImage(page).url,
+      images: [ogImage],
+    };
+    const twitter: NonNullable<typeof metadata.twitter> = {
+      ...metadata.twitter,
+      ...titleMetadata.twitter,
+      card: "summary_large_image",
+      images: [ogImage],
+    };
+    if (description) {
+      openGraph.description = description;
+      twitter.description = description;
+    }
+
     return {
       ...metadata,
       ...titleMetadata,
       metadataBase: new URL(getSiteOrigin()),
       alternates: canonicalAlternates(pathname, metadata.alternates),
-      openGraph: {
-        ...metadata.openGraph,
-        ...titleMetadata.openGraph,
-        ...(description ? { description } : {}),
-        type: "article",
-        url: pathname,
-        // Override with the static OG image for now. To restore dynamic per-page
-        // OG generation, swap the line below back to:
-        // images: geistdocsSource.getPageImage(page).url,
-        images: [ogImage],
-      },
-      twitter: {
-        ...metadata.twitter,
-        ...titleMetadata.twitter,
-        ...(description ? { description } : {}),
-        card: "summary_large_image",
-        images: [ogImage],
-      },
+      openGraph,
+      twitter,
     };
   },
   source: geistdocsSource,
