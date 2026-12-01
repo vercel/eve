@@ -270,7 +270,10 @@ async function discordWrite(
   const res = await callDiscordApi({
     apiBaseUrl: input.apiBaseUrl,
     ...(opts.body !== undefined && {
-      body: parseJsonObject({ allowed_mentions: DISCORD_NO_MENTIONS, ...opts.body }),
+      body: parseJsonObject({
+        ...opts.body,
+        allowed_mentions: opts.body.allowed_mentions ?? DISCORD_NO_MENTIONS,
+      }),
     }),
     ...(opts.botAuth && { botToken: input.credentials?.botToken }),
     fetch: input.fetch,

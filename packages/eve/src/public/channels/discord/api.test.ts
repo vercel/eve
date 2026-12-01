@@ -80,6 +80,34 @@ describe("sendDiscordChannelMessage", () => {
       content: "hello @everyone",
     });
   });
+
+  it("keeps mention suppression when a continuation chunk omits allowed_mentions", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ channel_id: "C01", id: "M01" }), {
+          headers: { "content-type": "application/json" },
+        }),
+    );
+
+    const chunks = splitDiscordMessageContent(`${"a".repeat(1990)}\n${"b".repeat(30)}`);
+    expect(chunks).toHaveLength(2);
+
+    for (const content of chunks) {
+      await sendDiscordChannelMessage({
+        apiBaseUrl: "https://discord.test/api/v10",
+        body: { allowed_mentions: undefined, content },
+        channelId: "C01",
+        credentials: { botToken: "bot-token" },
+        fetch: fetchMock,
+      });
+    }
+
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({
+        allowed_mentions: { parse: [] },
+      });
+    }
+  });
 });
 
 describe("triggerDiscordTypingIndicator", () => {

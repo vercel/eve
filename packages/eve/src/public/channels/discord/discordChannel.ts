@@ -951,7 +951,12 @@ function buildDiscordHandle(
           ? D.splitDiscordMessageContent(base.content).map((c, i) =>
               i === 0
                 ? { ...base, content: c }
-                : { allowed_mentions: base.allowed_mentions, content: c },
+                : {
+                    ...(base.allowed_mentions !== undefined && {
+                      allowed_mentions: base.allowed_mentions,
+                    }),
+                    content: c,
+                  },
             )
           : [base];
       let first: DiscordPostedMessage | undefined;
