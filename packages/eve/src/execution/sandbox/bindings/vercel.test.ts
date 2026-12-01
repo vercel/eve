@@ -179,6 +179,7 @@ function createMockSandbox(input: {
         tags = params.tags;
       }
     }),
+    updateNetworkPolicy: vi.fn().mockResolvedValue(undefined),
     writeFiles: vi.fn(
       async (nextFiles: ReadonlyArray<{ readonly content: Uint8Array; readonly path: string }>) => {
         for (const file of nextFiles) {
@@ -2133,6 +2134,24 @@ describe("createVercelSandbox", () => {
         },
       },
     });
+    expect(sessionSandbox.updateNetworkPolicy).not.toHaveBeenCalled();
+
+    const leasePolicy = {
+      allow: {
+        "api.github.com": [{ transform: [{ headers: { authorization: "Bearer lease-token" } }] }],
+        "*": [],
+      },
+    } as const;
+    await handle.sandbox.setNetworkPolicy(leasePolicy, { persist: false });
+
+    expect(sessionSandbox.update).toHaveBeenCalledTimes(1);
+    expect(sessionSandbox.updateNetworkPolicy).toHaveBeenCalledTimes(1);
+    expect(sessionSandbox.updateNetworkPolicy).toHaveBeenCalledWith(leasePolicy);
+
+    await handle.sandbox.setNetworkPolicy("allow-all", { persist: true });
+    expect(sessionSandbox.update).toHaveBeenCalledTimes(2);
+    expect(sessionSandbox.update).toHaveBeenLastCalledWith({ networkPolicy: "allow-all" });
+    expect(sessionSandbox.updateNetworkPolicy).toHaveBeenCalledTimes(1);
   });
 
   it("runs commands in a working directory resolved from /workspace", async () => {

@@ -618,8 +618,8 @@ function createVercelConnection(
   const connection: SandboxConnection<VercelSandboxExtensions> = {
     extensions: {
       name: sandbox.name,
-      setNetworkPolicy: async (policy) =>
-        (await activeTimeout()).run(() => setNetworkPolicy(policy)),
+      setNetworkPolicy: async (policy, options) =>
+        (await activeTimeout()).run(() => setNetworkPolicy(policy, options)),
     },
     async readFile(options) {
       const release = await (await activeTimeout()).acquire(options.signal);
