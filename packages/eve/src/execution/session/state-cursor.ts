@@ -3,7 +3,9 @@ import type {
   SessionHistoryStepInput,
   SessionStepInput,
 } from "#execution/publish-session-events.js";
+import type { HandedOn } from "#execution/session/handed-on.js";
 import { sessionHookTokens } from "#execution/session/hook-tokens.js";
+import type { OpenTurn } from "#execution/session/open-turn.js";
 import {
   applySessionStateDelta,
   type SessionStateTransition,
@@ -12,11 +14,22 @@ import {
 import type { SessionInboxOwnership } from "#execution/session-inbox/inbox.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 
+export interface SessionRecordWrite {
+  readonly values: SessionStateValues;
+  readonly open: OpenTurn | undefined;
+  readonly handedOn: readonly HandedOn[];
+}
+
+export type SessionRecordWriter = (write: SessionRecordWrite) => void | Promise<void>;
+
 export class SessionStateCursor {
   readonly sessionWritable: WritableStream<Uint8Array>;
 
   private readonly inbox: Pick<SessionInboxOwnership, "claimSessionHooks">;
+  private readonly record: SessionRecordWriter | undefined;
   private values: SessionStateValues;
+  private openTurn: OpenTurn | undefined;
+  private handedOnSince: HandedOn[] = [];
   private adopted = 0;
   private running = 0;
 
@@ -24,9 +37,13 @@ export class SessionStateCursor {
     input: SessionStateValues & {
       readonly inbox: Pick<SessionInboxOwnership, "claimSessionHooks">;
       readonly sessionWritable: WritableStream<Uint8Array>;
+      readonly open?: OpenTurn;
+      readonly record?: SessionRecordWriter;
     },
   ) {
     this.inbox = input.inbox;
+    this.record = input.record;
+    this.openTurn = input.open;
     this.sessionWritable = input.sessionWritable;
     this.values = {
       history: input.history,
@@ -45,6 +62,31 @@ export class SessionStateCursor {
 
   get history(): HarnessModelMessage[] {
     return this.values.history;
+  }
+
+  get open(): OpenTurn | undefined {
+    return this.openTurn;
+  }
+
+  async setOpen(next: OpenTurn | undefined): Promise<void> {
+    this.openTurn = next;
+    await this.flushRecord();
+  }
+
+  async recordHandedOn(entries: readonly HandedOn[]): Promise<void> {
+    if (entries.length === 0) return;
+    this.handedOnSince.push(...entries);
+    await this.flushRecord();
+  }
+
+  private async flushRecord(): Promise<void> {
+    if (this.record === undefined) return;
+    const handedOn = this.handedOnSince.splice(0);
+    await this.record({
+      values: this.values,
+      open: this.openTurn,
+      handedOn,
+    });
   }
 
   async advance<T extends SessionStateTransition>(
