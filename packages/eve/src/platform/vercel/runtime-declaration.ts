@@ -3,7 +3,6 @@ import { vercelCompute } from "#platform/vercel/compute.js";
 import { vercelDeployment } from "#platform/vercel/deployment.js";
 import { vercelIdentity } from "#platform/vercel/identity.js";
 import { vercelDefaultDocumentBackend } from "#platform/vercel/memory.js";
-import { resolveGatewayModelCredential } from "#platform/vercel/model-auth/gateway-credential.js";
 import { vercelNetwork } from "#platform/vercel/network.js";
 import { vercelRuntimeSpanProcessor } from "#platform/vercel/runtime-span-exporter.js";
 import { vercelScheduleProvider } from "#platform/vercel/schedules/provider.js";
@@ -30,7 +29,11 @@ export const vercelRuntimeFields: PlatformFields<undefined> = {
     },
   }),
   models: (app) => ({
-    resolve: (rejectedToken) => resolveGatewayModelCredential(app.platform.network, rejectedToken),
+    resolve: async (rejectedToken) => {
+      const { resolveGatewayModelCredential } =
+        await import("#platform/vercel/model-auth/gateway-credential.js");
+      return await resolveGatewayModelCredential(app.platform.network, rejectedToken);
+    },
   }),
 };
 
