@@ -91,166 +91,55 @@ export async function discardDevelopmentGeneration(
   await rm(generation.snapshotRoot, { force: true, recursive: true });
 }
 
-type PrunerState =
-  | { readonly status: "idle"; readonly reconciliationPending: boolean }
-  | {
-      readonly status: "running";
-      readonly queued: boolean;
-      readonly reconciliationPending: boolean;
-      readonly task: Promise<void>;
-    }
-  | {
-      readonly status: "closing";
-      readonly reconciliationPending: boolean;
-      readonly task: Promise<void>;
-    }
-  | { readonly status: "closed" };
-
-type PrunerEvent =
-  | { readonly type: "request"; readonly task?: Promise<void> }
-  | { readonly type: "prune-succeeded"; readonly removed: boolean }
-  | { readonly type: "prune-failed" }
-  | { readonly type: "reconcile-succeeded" }
-  | { readonly type: "pass-completed" }
-  | { readonly type: "close" };
-
-function transitionPruner(state: PrunerState, event: PrunerEvent): PrunerState {
-  switch (event.type) {
-    case "request":
-      switch (state.status) {
-        case "idle":
-          if (event.task === undefined) {
-            throw new Error("Starting the development generation pruner requires a task promise.");
-          }
-          return {
-            status: "running",
-            queued: false,
-            reconciliationPending: state.reconciliationPending,
-            task: event.task,
-          };
-        case "running":
-          return { ...state, queued: true };
-        case "closing":
-        case "closed":
-          return state;
-      }
-    case "prune-succeeded":
-      switch (state.status) {
-        case "running":
-        case "closing":
-          return {
-            ...state,
-            reconciliationPending: state.reconciliationPending || event.removed,
-          };
-        case "idle":
-        case "closed":
-          throw new Error(
-            `Cannot record development generation prune result in "${state.status}" state.`,
-          );
-      }
-    case "prune-failed":
-      switch (state.status) {
-        case "running":
-        case "closing":
-          return { ...state, reconciliationPending: true };
-        case "idle":
-        case "closed":
-          throw new Error(
-            `Cannot record development generation prune failure in "${state.status}" state.`,
-          );
-      }
-    case "reconcile-succeeded":
-      switch (state.status) {
-        case "running":
-        case "closing":
-          return { ...state, reconciliationPending: false };
-        case "idle":
-        case "closed":
-          throw new Error(
-            `Cannot record development generation reconciliation in "${state.status}" state.`,
-          );
-      }
-    case "pass-completed":
-      switch (state.status) {
-        case "running":
-          return state.queued
-            ? { ...state, queued: false }
-            : { status: "idle", reconciliationPending: state.reconciliationPending };
-        case "closing":
-          return { status: "closed" };
-        case "idle":
-        case "closed":
-          throw new Error(
-            `Cannot complete development generation prune pass in "${state.status}" state.`,
-          );
-      }
-    case "close":
-      switch (state.status) {
-        case "idle":
-          return { status: "closed" };
-        case "running":
-          return {
-            status: "closing",
-            reconciliationPending: state.reconciliationPending,
-            task: state.task,
-          };
-        case "closing":
-        case "closed":
-          return state;
-      }
-  }
-}
-
 export function createDevelopmentGenerationPruner(input: {
   readonly appRoot: string;
   readonly onRuntimePruned?: () => Promise<void>;
 }): DevelopmentGenerationPruner {
-  let state: PrunerState = { status: "idle", reconciliationPending: false };
+  let closed = false;
+  let queued = false;
+  let reconciliationPending = false;
+  let running: Promise<void> | undefined;
 
-  const run = async (): Promise<void> => {
-    while (true) {
+  const runPass = async (): Promise<void> => {
+    while (!closed) {
       let pruned = false;
       try {
         const removed = await pruneDevelopmentRuntimeArtifactsSnapshots({ appRoot: input.appRoot });
-        state = transitionPruner(state, { type: "prune-succeeded", removed });
         pruned = true;
+        reconciliationPending = reconciliationPending || removed;
       } catch (error) {
-        state = transitionPruner(state, { type: "prune-failed" });
+        reconciliationPending = true;
         console.warn(`[eve:dev] failed to prune runtime generations: ${String(error)}`);
       }
-      if (
-        pruned &&
-        (state.status === "running" || state.status === "closing") &&
-        state.reconciliationPending &&
-        input.onRuntimePruned !== undefined
-      ) {
+      if (pruned && reconciliationPending && input.onRuntimePruned !== undefined && !closed) {
         try {
           await input.onRuntimePruned();
-          state = transitionPruner(state, { type: "reconcile-succeeded" });
+          reconciliationPending = false;
         } catch (error) {
           console.warn(`[eve:dev] failed to reconcile expired Workflow runs: ${String(error)}`);
         }
       }
-      state = transitionPruner(state, { type: "pass-completed" });
-      if (state.status !== "running") return;
+      if (!queued || closed) {
+        return;
+      }
+      queued = false;
     }
   };
 
   return {
     request() {
-      if (state.status === "idle") {
-        const done = Promise.withResolvers<void>();
-        state = transitionPruner(state, { type: "request", task: done.promise });
-        void run().finally(done.resolve);
+      if (closed) return;
+      if (running !== undefined) {
+        queued = true;
         return;
       }
-      state = transitionPruner(state, { type: "request" });
+      running = runPass().finally(() => {
+        running = undefined;
+      });
     },
     async close() {
-      state = transitionPruner(state, { type: "close" });
-      if (state.status === "closing") {
-        await state.task;
-      }
+      closed = true;
+      await running;
     },
   };
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { cp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { cp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, type Dirent } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
@@ -13,12 +13,8 @@ import {
   createDevelopmentSourceSnapshotPlan,
   toDevelopmentSourceSnapshotPath,
 } from "#internal/nitro/dev-runtime-source-snapshot.js";
-import {
-  DEVELOPMENT_RUNTIME_ARTIFACTS_ACTIVATED_MARKER,
-  pruneDevelopmentRuntimeArtifactsSnapshotDirectory,
-  recordRetiredDevelopmentRuntimeArtifactsSnapshot,
-} from "#internal/nitro/dev-runtime-artifacts-retention.js";
 import { renameWithTransientBusyRetry } from "#shared/rename-with-retry.js";
+import { isErrnoCode } from "#shared/guards.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { resolveDevelopmentRuntimeArtifactsSnapshotsDirectory } from "#internal/nitro/dev-runtime-generation-metadata.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
@@ -26,6 +22,12 @@ import { isPathInsideOrEqual } from "#shared/path-inside.js";
 const DEV_RUNTIME_ARTIFACTS_DIRECTORY = "dev-runtime";
 const DEV_RUNTIME_ARTIFACTS_GENERATION_METADATA = "generation.json";
 const DEV_RUNTIME_ARTIFACTS_POINTER_VERSION = 2;
+
+export const DEVELOPMENT_RUNTIME_ARTIFACTS_ACTIVATED_MARKER = "activated";
+
+const DEVELOPMENT_RUNTIME_ARTIFACTS_RETIRED_METADATA = "retired.json";
+const DEVELOPMENT_RUNTIME_SNAPSHOT_GRACE_PERIOD_MS = 30 * 60 * 1_000;
+const DEVELOPMENT_RUNTIME_SNAPSHOT_RETAIN_COUNT = 5;
 
 interface DevelopmentRuntimeArtifactsPointer {
   readonly appRoot: string;
@@ -294,7 +296,6 @@ export async function pruneDevelopmentRuntimeArtifactsSnapshots(input: {
     snapshotsDirectory: resolveDevelopmentRuntimeArtifactsSnapshotsDirectory(input.appRoot),
   });
 }
-
 function collectExtensionMountSourceRoots(manifest?: CompiledAgentManifest): string[] {
   if (manifest === undefined) {
     return [];
@@ -375,54 +376,53 @@ function rewriteManifestRoots(input: {
   readonly sourceRoot: string;
   readonly value: unknown;
 }): unknown {
-  if (Array.isArray(input.value)) {
-    return input.value.map((value) => rewriteManifestRoots({ ...input, value }));
-  }
-
-  if (input.value === null || typeof input.value !== "object") {
-    return input.value;
-  }
-
-  const rewritten: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(input.value)) {
-    if (typeof value === "string" && (key === "appRoot" || key === "agentRoot")) {
-      rewritten[key] =
-        isPathInsideOrEqual(value, input.appRoot) ||
-        input.extensionPackageRoots.some((root) => isPathInsideOrEqual(value, root.sourceRoot))
-          ? rewritePathWithinAppRoot({
-              appRoot: input.appRoot,
-              extensionPackageRoots: input.extensionPackageRoots,
-              path: value,
-              runtimeAppRoot: input.runtimeAppRoot,
-            })
-          : rewritePathWithinSourceRoot({
-              path: value,
-              snapshotSourceRoot: input.snapshotSourceRoot,
-              sourceRoot: input.sourceRoot,
-            });
-      continue;
-    }
-
-    if (typeof value === "string" && key === "sourceRoot") {
-      rewritten[key] = rewritePathWithinSourceRoot({
-        path: value,
+  return mapManifestRootPaths(input.value, (path, key) => {
+    if (key === "sourceRoot") {
+      return rewritePathWithinSourceRoot({
+        path,
         snapshotSourceRoot: input.snapshotSourceRoot,
         sourceRoot: input.sourceRoot,
       });
-      continue;
     }
-
-    rewritten[key] = rewriteManifestRoots({
-      appRoot: input.appRoot,
-      extensionPackageRoots: input.extensionPackageRoots,
-      runtimeAppRoot: input.runtimeAppRoot,
+    if (
+      isPathInsideOrEqual(path, input.appRoot) ||
+      input.extensionPackageRoots.some((root) => isPathInsideOrEqual(path, root.sourceRoot))
+    ) {
+      return rewritePathWithinAppRoot({
+        appRoot: input.appRoot,
+        extensionPackageRoots: input.extensionPackageRoots,
+        path,
+        runtimeAppRoot: input.runtimeAppRoot,
+      });
+    }
+    return rewritePathWithinSourceRoot({
+      path,
       snapshotSourceRoot: input.snapshotSourceRoot,
       sourceRoot: input.sourceRoot,
-      value,
     });
-  }
+  });
+}
 
-  return rewritten;
+const MANIFEST_ROOT_KEYS: ReadonlySet<string> = new Set(["appRoot", "agentRoot", "sourceRoot"]);
+
+function mapManifestRootPaths(
+  value: unknown,
+  rewrite: (path: string, key: string) => string,
+): unknown {
+  if (Array.isArray(value)) {
+    return value.map((entry) => mapManifestRootPaths(entry, rewrite));
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  const mapped: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    mapped[key] =
+      typeof entry === "string" && MANIFEST_ROOT_KEYS.has(key)
+        ? rewrite(entry, key)
+        : mapManifestRootPaths(entry, rewrite);
+  }
+  return mapped;
 }
 
 function rewritePathWithinSourceRoot(input: {
@@ -593,4 +593,137 @@ function collectManifestRootPaths(value: unknown): string[] {
   }
 
   return paths;
+}
+
+export async function recordRetiredDevelopmentRuntimeArtifactsSnapshot(
+  snapshotRoot: string,
+  retiredAt = Date.now(),
+): Promise<void> {
+  await writeFile(
+    join(snapshotRoot, DEVELOPMENT_RUNTIME_ARTIFACTS_RETIRED_METADATA),
+    `${JSON.stringify({ retiredAt })}\n`,
+  );
+}
+
+async function pruneDevelopmentRuntimeArtifactsSnapshotDirectory(input: {
+  readonly activeSnapshotRoot: string | undefined;
+  readonly gracePeriodMs?: number;
+  readonly now?: number;
+  readonly retainCount?: number;
+  readonly snapshotsDirectory: string;
+}): Promise<boolean> {
+  const now = input.now ?? Date.now();
+  const gracePeriodMs = Math.max(
+    0,
+    input.gracePeriodMs ?? DEVELOPMENT_RUNTIME_SNAPSHOT_GRACE_PERIOD_MS,
+  );
+  const retainCount = Math.max(
+    0,
+    Math.trunc(input.retainCount ?? DEVELOPMENT_RUNTIME_SNAPSHOT_RETAIN_COUNT),
+  );
+  let entries: Dirent<string>[];
+  try {
+    entries = await readdir(input.snapshotsDirectory, { withFileTypes: true });
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT")) {
+      return false;
+    }
+    throw error;
+  }
+
+  const activeSnapshotRoot =
+    input.activeSnapshotRoot === undefined ? undefined : resolve(input.activeSnapshotRoot);
+  const snapshots = await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory())
+      .map(async (entry) => {
+        const path = join(input.snapshotsDirectory, entry.name);
+        const active = activeSnapshotRoot === resolve(path);
+        const activated = existsSync(join(path, DEVELOPMENT_RUNTIME_ARTIFACTS_ACTIVATED_MARKER));
+        let retiredAt: number | undefined;
+        if (activated && !active) {
+          try {
+            retiredAt = await readRetiredAt(path);
+            if (retiredAt === undefined) {
+              await recordRetiredDevelopmentRuntimeArtifactsSnapshot(path, now);
+              retiredAt = now;
+            }
+          } catch (error) {
+            console.warn(
+              `[eve:dev] failed to read or initialize runtime generation retirement metadata for "${path}": ${String(error)}`,
+            );
+          }
+        }
+        return {
+          activated,
+          active,
+          path,
+          retiredAt,
+          mtimeMs: (await stat(path)).mtimeMs,
+        };
+      }),
+  );
+  const retainedRetiredPaths = new Set(
+    snapshots
+      .flatMap((snapshot) =>
+        snapshot.retiredAt === undefined
+          ? []
+          : [{ path: snapshot.path, retiredAt: snapshot.retiredAt }],
+      )
+      .sort((left, right) => right.retiredAt - left.retiredAt)
+      .slice(0, retainCount)
+      .map((snapshot) => snapshot.path),
+  );
+  const retainedStagedPaths = new Set(
+    snapshots
+      .filter((snapshot) => !snapshot.activated)
+      .sort((left, right) => right.mtimeMs - left.mtimeMs)
+      .slice(0, retainCount)
+      .map((snapshot) => snapshot.path),
+  );
+
+  const removed = await Promise.all(
+    snapshots.map(async (snapshot) => {
+      if (
+        snapshot.active ||
+        (snapshot.activated && snapshot.retiredAt === undefined) ||
+        retainedRetiredPaths.has(snapshot.path) ||
+        retainedStagedPaths.has(snapshot.path) ||
+        (snapshot.retiredAt !== undefined && now - snapshot.retiredAt <= gracePeriodMs) ||
+        (!snapshot.activated && now - snapshot.mtimeMs <= gracePeriodMs)
+      ) {
+        return false;
+      }
+      await rm(snapshot.path, { force: true, recursive: true });
+      return true;
+    }),
+  );
+  return removed.some(Boolean);
+}
+
+async function readRetiredAt(snapshotRoot: string): Promise<number | undefined> {
+  const source = await readOptionalFile(
+    join(snapshotRoot, DEVELOPMENT_RUNTIME_ARTIFACTS_RETIRED_METADATA),
+  );
+  if (source === undefined) {
+    return undefined;
+  }
+  let metadata: unknown;
+  try {
+    metadata = JSON.parse(source);
+  } catch {
+    return undefined;
+  }
+  if (
+    typeof metadata === "object" &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    "retiredAt" in metadata &&
+    typeof metadata.retiredAt === "number" &&
+    Number.isFinite(metadata.retiredAt) &&
+    metadata.retiredAt >= 0
+  ) {
+    return metadata.retiredAt;
+  }
+  return undefined;
 }
