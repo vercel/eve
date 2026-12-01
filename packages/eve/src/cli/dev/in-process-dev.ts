@@ -40,7 +40,7 @@ export function canTryInProcessDev(input: {
   if (input.mode !== "tui") return false;
   if (input.options.port !== undefined || input.options.host !== undefined) return false;
   if (input.options.url !== undefined) return false;
-  if (input.options.resume === true || input.options.onboard === true) return false;
+  if (input.options.resume === true) return false;
   return true;
 }
 
