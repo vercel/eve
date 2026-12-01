@@ -1,4 +1,5 @@
 // @linux-only: session edge cases; compiled from memory; Workflow + in-process cells
+import { resetTestInstrumentation } from "#internal/testing/reset-test-realm.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { DeliverPayload, SessionAuthContext, SessionParent } from "#channel/types.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
@@ -61,11 +62,9 @@ import {
 
 vi.setConfig({ testTimeout: 90_000 });
 
-const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
-const RUNTIME_GLOBAL_KEY = Symbol.for("eve.instrumentation-runtime");
 afterEach(() => {
-  delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
-  delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
+  resetTestInstrumentation();
+  resetTestInstrumentation();
 });
 
 const HEARD_TYPES = [

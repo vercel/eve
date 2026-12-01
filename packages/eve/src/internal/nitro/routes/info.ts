@@ -5,7 +5,7 @@ import {
 import type { ChatGptAuthState } from "#public/models/openai/chatgpt/token-broker.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { gatewayCredential } from "#platform/models.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import { hasEnvValue } from "#internal/resolve-model-endpoint-status.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import {
@@ -54,7 +54,7 @@ async function resolveGatewayCredentialPresence(
     try {
       const credential =
         (await readDevelopmentModelCredential("gateway")) ??
-        (await gatewayCredential(processPlatformNow()));
+        (await gatewayCredential(ambientPlatform()));
       return {
         apiKey: credential.kind === "api-key",
         oidc: credential.kind === "oidc",
@@ -71,7 +71,7 @@ async function resolveGatewayCredentialPresence(
     return { apiKey, oidc: false };
   }
 
-  const token = processPlatformNow().network.token;
+  const token = ambientPlatform().network.token;
   if (token === undefined) return { apiKey: false, oidc: false };
   try {
     await token();

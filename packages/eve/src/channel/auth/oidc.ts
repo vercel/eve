@@ -9,7 +9,7 @@ import type {
   ResolvedOidcAuthStrategy,
   RouteStrategyAuthenticationResult,
 } from "#channel/auth/types.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 
 const oidcDiscoveryDocumentSchema = z
   .object({
@@ -46,7 +46,7 @@ export async function authenticateOidcStrategy(input: {
       issuer: input.strategy.issuer,
     });
 
-    const verdict = processPlatformNow().identity.verifyOidcCaller?.({
+    const verdict = ambientPlatform().identity.verifyOidcCaller?.({
       issuer: input.strategy.issuer,
       payload: verified.payload,
       strategy: input.strategy,

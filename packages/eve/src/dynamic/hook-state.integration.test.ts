@@ -1,4 +1,5 @@
 // @linux-only: hook state reaches model calls
+import { resetTestInstrumentation } from "#internal/testing/reset-test-realm.js";
 import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { context, propagation, trace } from "@opentelemetry/api";
 import { MockLanguageModelV4 } from "ai/test";
@@ -27,9 +28,6 @@ import { otelIntegration } from "#tracing/eve/otel-declaration.js";
 import { defineTool } from "#tools/definition.js";
 
 type Choice = "first" | "second";
-
-const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
-const RUNTIME_GLOBAL_KEY = Symbol.for("eve.instrumentation-runtime");
 
 const choice = defineState<Choice>("test.turn-choice", () => "first");
 
@@ -140,8 +138,8 @@ describe("state a turn.started hook writes", () => {
     trace.disable();
     context.disable();
     propagation.disable();
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
-    delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
+    resetTestInstrumentation();
+    resetTestInstrumentation();
   });
 
   it("chooses the model for every call of that turn, starting with the first", async () => {

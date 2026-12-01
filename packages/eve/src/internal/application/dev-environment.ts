@@ -14,14 +14,14 @@ export function resolveDevelopmentStateDirectory(appRoot: string): string {
 
 type ConversationEnvironment = "development" | "preview" | "production";
 
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 
 export function isEveDevEnvironment(): boolean {
   return process.env[EVE_DEV_ENV_FLAG] === "1";
 }
 
 export function isLocalDevelopmentServer(): boolean {
-  const deployment = processPlatformNow().deployment;
+  const deployment = ambientPlatform().deployment;
   if (deployment.isLocalDevelopment !== undefined) {
     if (deployment.isLocalDevelopment()) return true;
   } else if (deployment.environment() === "development") {
@@ -31,7 +31,7 @@ export function isLocalDevelopmentServer(): boolean {
 }
 
 export function resolveInstrumentationEnvironment(): ConversationEnvironment {
-  const env = processPlatformNow().deployment.environment();
+  const env = ambientPlatform().deployment.environment();
   if (isEveDevEnvironment() || env === "development") return "development";
   return env === "preview" ? "preview" : "production";
 }

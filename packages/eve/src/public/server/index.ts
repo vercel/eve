@@ -1,4 +1,4 @@
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import { StreamDelivery } from "#client/delivery.js";
 import { deliveryEvents } from "#client/delivery-events.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
@@ -23,7 +23,7 @@ export interface SessionEndOptions extends SessionControlOptions {
 }
 
 async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> {
-  const hosted = processPlatformNow().deployment.deploymentId();
+  const hosted = ambientPlatform().deployment.deploymentId();
   if (hosted !== undefined && hosted.length > 0) return hosted;
   const world = await getWorld();
   if (world.capabilities?.deploymentAffinity !== true) return undefined;

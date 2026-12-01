@@ -23,7 +23,7 @@ function selected(): ProcessPlatform {
   return holder[PROCESS_PLATFORM];
 }
 
-export function selectedProcessPlatformNow(): Entities | undefined {
+export function selectedProcessPlatformNow(): Entities {
   return processPlatformNow();
 }
 

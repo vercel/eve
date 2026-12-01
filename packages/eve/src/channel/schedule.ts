@@ -20,7 +20,7 @@ import { AuthKey, OccurrenceIdKey, ScheduleIdKey, ScheduleInstanceKey } from "#c
 import { expectFunction } from "#internal/authored-module.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { PermanentScheduleMessageError } from "#internal/schedules/permanent-error.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import type {
   ScheduleDefinition,
   ScheduleHandlerArgs,
@@ -193,7 +193,7 @@ export class ScheduleDispatcher {
     const rejections: unknown[] = [];
     let settled = false;
     const toChannel = createCrossChannelToFn(runtime, toCrossChannelTargets(this.channels), {
-      acceptedDeploymentId: processPlatformNow().deployment.deploymentId(),
+      acceptedDeploymentId: ambientPlatform().deployment.deploymentId(),
     });
     const args: ScheduleHandlerArgs = {
       appAuth: SCHEDULE_APP_AUTH,
