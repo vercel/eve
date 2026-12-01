@@ -1,5 +1,6 @@
-import { normalizeModelPath } from "#execution/tools/file-state.js";
 import { resolveAbsoluteFilePath } from "#execution/sandbox/require-sandbox.js";
+import { capLineLength, MAX_OUTPUT_BYTES } from "#execution/sandbox/truncate-output.js";
+import { normalizeModelPath } from "#execution/tools/file-state.js";
 import {
   detectImageMediaType,
   hasPdfHeader,
@@ -8,10 +9,6 @@ import {
 import { readMediaMetadata } from "#internal/attachments/read-media-metadata.js";
 import { inlinesSandboxRefAsBytes } from "#internal/attachments/sandbox-refs.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
-import { capLineLength, MAX_OUTPUT_BYTES } from "#execution/sandbox/truncate-output.js";
-
-const DEFAULT_OFFSET = 1;
-const DEFAULT_LIMIT = 2000;
 
 export interface ReadFileInput {
   readonly filePath: string;
@@ -32,46 +29,39 @@ export async function executeReadFileOnSandbox(
   sandbox: SandboxSession,
   args: ReadFileInput,
 ): Promise<ReadFileResult> {
-  const { filePath, offset, limit } = args;
-
-  const resolvedPath = await resolveAbsoluteFilePath(sandbox, filePath);
+  const resolvedPath = await resolveAbsoluteFilePath(sandbox, args.filePath);
   const normalizedPath = normalizeModelPath(resolvedPath);
-
   const bytes = await sandbox.readBinaryFile({ path: resolvedPath });
   if (bytes === null) {
     throw new Error(
       `File not found: ${normalizedPath}. Verify the path exists and is accessible in the sandbox.`,
     );
   }
+  if (hasPdfHeader(bytes)) return buildMediaResult(bytes, normalizedPath, "application/pdf");
 
-  if (hasPdfHeader(bytes)) {
-    return buildFileReadResult(bytes, normalizedPath, "application/pdf");
-  }
-  const rawContent = decodeUtf8(bytes);
+  let rawContent: string | undefined;
+  try {
+    rawContent = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {}
   if (rawContent === undefined || rawContent.includes("\0")) {
     const imageMediaType = detectImageMediaType(bytes);
-    if (imageMediaType !== undefined) {
-      return buildFileReadResult(bytes, normalizedPath, imageMediaType);
-    }
+    if (imageMediaType !== undefined)
+      return buildMediaResult(bytes, normalizedPath, imageMediaType);
     throw new Error(
       `File "${normalizedPath}" appears to be a binary file. ` +
         "read_file only supports text files, PNG, JPEG, GIF, or WebP images, and PDFs.",
     );
   }
 
-  const effectiveOffset = offset ?? DEFAULT_OFFSET;
-  const effectiveLimit = limit ?? DEFAULT_LIMIT;
-
-  if (effectiveOffset < 1) {
-    throw new Error(`offset must be >= 1. Received: ${effectiveOffset}.`);
-  }
+  const effectiveOffset = args.offset ?? 1;
+  const effectiveLimit = args.limit ?? 2000;
+  if (effectiveOffset < 1) throw new Error(`offset must be >= 1. Received: ${effectiveOffset}.`);
 
   const allLines = rawContent.split("\n");
   const totalLines =
     allLines.length > 0 && allLines[allLines.length - 1] === ""
       ? allLines.length - 1
       : allLines.length;
-
   if (totalLines === 0) {
     if (effectiveOffset > 1) {
       throw new Error(
@@ -79,83 +69,53 @@ export async function executeReadFileOnSandbox(
           "Use the default offset to read an empty file.",
       );
     }
-  } else if (effectiveOffset > totalLines) {
+    return { content: "", path: normalizedPath, totalLines: 0, truncated: false };
+  }
+  if (effectiveOffset > totalLines) {
     throw new Error(`offset ${effectiveOffset} is past the end of the file (${totalLines} lines).`);
   }
 
-  if (totalLines === 0) {
-    return {
-      content: "",
-      path: normalizedPath,
-      totalLines: 0,
-      truncated: false,
-    };
-  }
-
-  const startIndex = effectiveOffset - 1;
-  const endIndex = Math.min(startIndex + effectiveLimit, totalLines);
-  const selectedLines = allLines.slice(startIndex, endIndex);
-
+  const selectedLines = allLines.slice(
+    effectiveOffset - 1,
+    Math.min(effectiveOffset - 1 + effectiveLimit, totalLines),
+  );
   const outputLines: string[] = [];
   let outputBytes = 0;
   let truncatedByBytes = false;
-
   for (let i = 0; i < selectedLines.length; i++) {
-    const lineNumber = effectiveOffset + i;
-    const line = capLineLength(selectedLines[i] ?? "");
-    const numbered = `${lineNumber}: ${line}`;
+    const numbered = `${effectiveOffset + i}: ${capLineLength(selectedLines[i] ?? "")}`;
     const lineBytes = Buffer.byteLength(numbered, "utf8") + 1;
-
     if (outputBytes + lineBytes > MAX_OUTPUT_BYTES && outputLines.length > 0) {
       truncatedByBytes = true;
       break;
     }
-
     outputLines.push(numbered);
     outputBytes += lineBytes;
   }
 
-  const content = outputLines.join("\n");
-  const linesReturned = outputLines.length;
-  const lastLineReturned = effectiveOffset + linesReturned - 1;
-  const isTruncated = lastLineReturned < totalLines || truncatedByBytes;
-
-  if (isTruncated) {
-    return {
-      content,
-      nextOffset: lastLineReturned + 1,
-      path: normalizedPath,
-      totalLines,
-      truncated: true,
-    };
-  }
-
+  const lastLineReturned = effectiveOffset + outputLines.length - 1;
+  const truncated = lastLineReturned < totalLines || truncatedByBytes;
   return {
-    content,
+    content: outputLines.join("\n"),
+    ...(truncated && { nextOffset: lastLineReturned + 1 }),
     path: normalizedPath,
     totalLines,
-    truncated: false,
+    truncated,
   };
 }
 
-function decodeUtf8(bytes: Uint8Array): string | undefined {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return undefined;
-  }
-}
-
-function buildFileReadResult(bytes: Uint8Array, path: string, mediaType: string): ReadFileResult {
+function buildMediaResult(bytes: Uint8Array, path: string, mediaType: string): ReadFileResult {
   const file = readMediaMetadata(bytes, mediaType);
   const pdf = mediaType === "application/pdf";
   if (!inlinesSandboxRefAsBytes({ ...file, path })) {
+    const imgDesc =
+      file.width === undefined
+        ? `${file.size} bytes`
+        : `${file.width}x${file.height} pixels, ${file.size} bytes`;
     throw new Error(
       pdf
-        ? `PDF "${path}" is ${bytes.byteLength} bytes; read_file shows PDFs up to 20 MiB. ` +
-            "Split it or extract its text in the sandbox first."
-        : `Image "${path}" is ${describeImage(file)}; read_file shows images up to 3 MiB and ` +
-            "8000 pixels per side. Resize or crop it in the sandbox first.",
+        ? `PDF "${path}" is ${bytes.byteLength} bytes; read_file shows PDFs up to 20 MiB. Split it or extract its text in the sandbox first.`
+        : `Image "${path}" is ${imgDesc}; read_file shows images up to 3 MiB and 8000 pixels per side. Resize or crop it in the sandbox first.`,
     );
   }
   const pages =
@@ -167,9 +127,4 @@ function buildFileReadResult(bytes: Uint8Array, path: string, mediaType: string)
     totalLines: 0,
     truncated: false,
   };
-}
-
-function describeImage(file: MediaMetadata): string {
-  const size = `${file.size} bytes`;
-  return file.width === undefined ? size : `${file.width}x${file.height} pixels, ${size}`;
 }

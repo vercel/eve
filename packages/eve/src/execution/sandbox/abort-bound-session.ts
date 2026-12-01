@@ -1,17 +1,18 @@
 import { forwardSessionFastPaths } from "#execution/sandbox/internal-shell.js";
-import type {
-  SandboxReadBinaryFileOptions,
-  SandboxReadFileOptions,
-  SandboxReadTextFileOptions,
-  SandboxRemovePathOptions,
-  SandboxRunOptions,
-  SandboxSession,
-  SandboxSpawnOptions,
-  SandboxWriteBinaryFileOptions,
-  SandboxWriteFileOptions,
-  SandboxWriteFilesOptions,
-  SandboxWriteTextFileOptions,
-} from "#shared/sandbox-session.js";
+import type { SandboxSession } from "#shared/sandbox-session.js";
+
+const SIGNAL_METHODS = [
+  "run",
+  "spawn",
+  "readFile",
+  "readBinaryFile",
+  "readTextFile",
+  "writeFile",
+  "writeBinaryFile",
+  "writeTextFile",
+  "writeFiles",
+  "removePath",
+] as const;
 
 export function bindSandboxAbortSignal<TSession extends SandboxSession>(
   session: TSession,
@@ -19,30 +20,11 @@ export function bindSandboxAbortSignal<TSession extends SandboxSession>(
 ): TSession {
   const compose = (callSignal: AbortSignal | undefined): AbortSignal =>
     AbortSignal.any(callSignal === undefined ? [abortSignal] : [abortSignal, callSignal]);
-
-  const bound = {
-    ...session,
-    run: (options: SandboxRunOptions) =>
-      session.run({ ...options, signal: compose(options.signal) }),
-    spawn: (options: SandboxSpawnOptions) =>
-      session.spawn({ ...options, signal: compose(options.signal) }),
-    readFile: (options: SandboxReadFileOptions) =>
-      session.readFile({ ...options, signal: compose(options.signal) }),
-    readBinaryFile: (options: SandboxReadBinaryFileOptions) =>
-      session.readBinaryFile({ ...options, signal: compose(options.signal) }),
-    readTextFile: (options: SandboxReadTextFileOptions) =>
-      session.readTextFile({ ...options, signal: compose(options.signal) }),
-    writeFile: (options: SandboxWriteFileOptions) =>
-      session.writeFile({ ...options, signal: compose(options.signal) }),
-    writeBinaryFile: (options: SandboxWriteBinaryFileOptions) =>
-      session.writeBinaryFile({ ...options, signal: compose(options.signal) }),
-    writeTextFile: (options: SandboxWriteTextFileOptions) =>
-      session.writeTextFile({ ...options, signal: compose(options.signal) }),
-    writeFiles: (options: SandboxWriteFilesOptions) =>
-      session.writeFiles({ ...options, signal: compose(options.signal) }),
-    removePath: (options: SandboxRemovePathOptions) =>
-      session.removePath({ ...options, signal: compose(options.signal) }),
-  } satisfies SandboxSession;
-
-  return forwardSessionFastPaths(session, bound as TSession, compose);
+  const wrapped: Record<string, unknown> = { ...(session as object) };
+  for (const method of SIGNAL_METHODS) {
+    const fn = session[method] as (options: { readonly signal?: AbortSignal }) => unknown;
+    wrapped[method] = (options: { readonly signal?: AbortSignal }) =>
+      fn({ ...options, signal: compose(options.signal) });
+  }
+  return forwardSessionFastPaths(session, wrapped as TSession, compose);
 }

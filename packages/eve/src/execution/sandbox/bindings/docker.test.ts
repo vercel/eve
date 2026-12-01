@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createDockerSandboxHarness } from "#internal/testing/docker-sandbox-runtime.js";
 import type { DockerCli } from "#execution/sandbox/bindings/docker-cli.js";
-import { ensureDockerBaseImage } from "#execution/sandbox/bindings/docker-templates.js";
+import { ensureDockerBaseImage } from "#execution/sandbox/bindings/docker.js";
 
 function createContainerStoreCli() {
   let exists = false;

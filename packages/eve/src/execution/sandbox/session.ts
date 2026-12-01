@@ -1,28 +1,20 @@
 import { posix } from "node:path";
 
-import type { SandboxConnection } from "#sandbox/provider.js";
-import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
-import type {
-  SandboxCommandResult,
-  SandboxProcess,
-  SandboxReadBinaryFileOptions,
-  SandboxReadFileOptions,
-  SandboxReadTextFileOptions,
-  SandboxRemovePathOptions,
-  SandboxRunOptions,
-  SandboxSession,
-  SandboxSpawnOptions,
-  SandboxWriteBinaryFileOptions,
-  SandboxWriteFileOptions,
-  SandboxWriteFilesOptions,
-  SandboxWriteTextFileOptions,
-} from "#shared/sandbox-session.js";
 import {
   getConnectionFastPaths,
   withSessionFastPaths,
   type InternalCommandOptions,
 } from "#execution/sandbox/internal-shell.js";
-import { bufferToStream, streamToBuffer } from "./stream-utils.js";
+import { bufferToStream, streamToBuffer } from "#execution/sandbox/stream-utils.js";
+import { runBoundedProcess } from "#execution/sandbox/transport.js";
+import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
+import type { SandboxConnection } from "#sandbox/provider.js";
+import type {
+  SandboxReadTextFileOptions,
+  SandboxRunOptions,
+  SandboxSession,
+  SandboxSpawnOptions,
+} from "#shared/sandbox-session.js";
 
 const MAX_INTERNAL_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024;
 
@@ -43,95 +35,91 @@ export function createConnectionSession<Extensions extends object>(
     );
   }
   const resolveSandboxPath = (path: string) => posix.resolve(workspaceRoot, path);
-  async function read(options: { readonly signal?: AbortSignal; readonly path: string }) {
-    return await connection.readFile({
-      signal: options.signal,
-      path: resolveSandboxPath(options.path),
-    });
-  }
-  async function readBytes(options: { readonly signal?: AbortSignal; readonly path: string }) {
+  const read = (options: { readonly signal?: AbortSignal; readonly path: string }) =>
+    connection.readFile({ signal: options.signal, path: resolveSandboxPath(options.path) });
+  const readBytes = async (options: { readonly signal?: AbortSignal; readonly path: string }) => {
     const content = await read(options);
     if (content === null) return null;
     return ArrayBuffer.isView(content) ? Buffer.from(content) : await streamToBuffer(content);
-  }
-  async function write(
+  };
+  const write = (
     options: { readonly signal?: AbortSignal; readonly path: string },
     content: Uint8Array,
-  ) {
-    await connection.writeFiles({
+  ) =>
+    connection.writeFiles({
       signal: options.signal,
       files: [{ content, path: resolveSandboxPath(options.path) }],
     });
-  }
-  async function spawn(options: SandboxSpawnOptions) {
-    const process = await connection.spawn({
+  const spawn = async (options: SandboxSpawnOptions) => {
+    const proc = await connection.spawn({
       signal: options.signal,
       stdin: options.stdin,
       command: options.command,
       env: options.env ?? {},
       workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
     });
-    if (options.stdin === true && process.stdin === undefined) {
-      await Promise.resolve(process.kill()).catch(() => undefined);
+    if (options.stdin === true && proc.stdin === undefined) {
+      await Promise.resolve(proc.kill()).catch(() => undefined);
       throw new Error("This sandbox provider does not support `stdin` on spawn.");
     }
-    return process;
-  }
+    return proc;
+  };
   const fastPaths = getConnectionFastPaths(connection);
+  const runViaSpawn = async (options: SandboxRunOptions, maxOutputBytes?: number) =>
+    await runBoundedProcess(await spawn(options), maxOutputBytes);
+
   const session: SandboxSession = {
     resolvePath: resolveSandboxPath,
-    async run(options: SandboxRunOptions) {
-      if (fastPaths?.runLogin !== undefined) {
-        return await fastPaths.runLogin({
-          command: options.command,
-          env: options.env ?? {},
-          signal: options.signal,
-          workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
-        });
-      }
-      return await runSpawnedCommand(spawn, options);
-    },
+    run: (options) =>
+      fastPaths?.runLogin !== undefined
+        ? fastPaths.runLogin({
+            command: options.command,
+            env: options.env ?? {},
+            signal: options.signal,
+            workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
+          })
+        : runViaSpawn(options),
     spawn,
-    async readFile(options: SandboxReadFileOptions) {
+    async readFile(options) {
       const content = await read(options);
       if (content === null || !ArrayBuffer.isView(content)) return content;
       return bufferToStream(new Uint8Array(content.buffer, content.byteOffset, content.byteLength));
     },
-    readBinaryFile: (options: SandboxReadBinaryFileOptions) => readBytes(options),
-    async readTextFile(options: SandboxReadTextFileOptions) {
+    readBinaryFile: readBytes,
+    async readTextFile(options) {
       validateReadTextFileOptions(options);
       const content = await readBytes(options);
       if (content === null) return null;
-      return applyLineRange(decodeBytes(content, options.encoding ?? "utf-8"), options);
+      const encoding = options.encoding ?? "utf-8";
+      const decoded =
+        encoding === "utf-8" || encoding === "utf8"
+          ? new TextDecoder("utf-8", { fatal: true }).decode(content)
+          : Buffer.from(content.buffer, content.byteOffset, content.byteLength).toString(
+              encoding as BufferEncoding,
+            );
+      return applyLineRange(decoded, options);
     },
-    async writeFile(options: SandboxWriteFileOptions) {
-      await write(options, await streamToBuffer(options.content));
-    },
-    async writeBinaryFile(options: SandboxWriteBinaryFileOptions) {
-      await write(options, Buffer.from(options.content));
-    },
-    async writeTextFile(options: SandboxWriteTextFileOptions) {
-      const encoding = (options.encoding ?? "utf-8") as BufferEncoding;
-      await write(options, Buffer.from(options.content, encoding));
-    },
-    async writeFiles(options: SandboxWriteFilesOptions) {
-      await connection.writeFiles({
+    writeFile: async (options) => write(options, await streamToBuffer(options.content)),
+    writeBinaryFile: (options) => write(options, Buffer.from(options.content)),
+    writeTextFile: (options) =>
+      write(options, Buffer.from(options.content, (options.encoding ?? "utf-8") as BufferEncoding)),
+    writeFiles: (options) =>
+      connection.writeFiles({
         signal: options.signal,
         files: options.files.map((file) => ({
           content: file.content,
           path: resolveSandboxPath(file.path),
         })),
-      });
-    },
-    async removePath(options: SandboxRemovePathOptions) {
-      await connection.removePath({
+      }),
+    removePath: (options) =>
+      connection.removePath({
         signal: options.signal,
         force: options.force,
         path: resolveSandboxPath(options.path),
         recursive: options.recursive,
-      });
-    },
+      }),
   };
+
   const extensions: object = connection.extensions ?? {};
   const collisions = Object.keys(extensions).filter(
     (key) => Object.hasOwn(session, key) || key === "delete" || key === "stop",
@@ -142,32 +130,33 @@ export function createConnectionSession<Extensions extends object>(
     );
   }
   const combined = { ...extensions, ...session } as SandboxSession & Extensions;
-  const connectionJobsRoot = fastPaths?.jobsRoot;
-  const connectionRunFast = fastPaths?.runFast;
-  const connectionSkillsRoot = fastPaths?.skillsRoot;
-  const connectionSpawnBounded = fastPaths?.spawnBounded;
-  if (connectionJobsRoot !== undefined && !posix.isAbsolute(connectionJobsRoot)) {
-    throw new Error(
-      `Sandbox connection jobsRoot must be an absolute path, but received "${connectionJobsRoot}".`,
-    );
+  for (const [label, root] of [
+    ["jobsRoot", fastPaths?.jobsRoot],
+    ["skillsRoot", fastPaths?.skillsRoot],
+  ] as const) {
+    if (root !== undefined && !posix.isAbsolute(root)) {
+      throw new Error(
+        `Sandbox connection ${label} must be an absolute path, but received "${root}".`,
+      );
+    }
   }
-  if (connectionSkillsRoot !== undefined && !posix.isAbsolute(connectionSkillsRoot)) {
-    throw new Error(
-      `Sandbox connection skillsRoot must be an absolute path, but received "${connectionSkillsRoot}".`,
-    );
-  }
+  const resolveMaxBytes = (requested: number | undefined) =>
+    requested === undefined
+      ? MAX_INTERNAL_COMMAND_OUTPUT_BYTES
+      : Math.min(Math.max(1, Math.floor(requested)), MAX_INTERNAL_COMMAND_OUTPUT_BYTES);
+
   withSessionFastPaths(combined, {
-    ...(connectionJobsRoot !== undefined && { jobsRoot: connectionJobsRoot }),
+    ...(fastPaths?.jobsRoot !== undefined && { jobsRoot: fastPaths.jobsRoot }),
     runFast: async (options: InternalCommandOptions) => {
-      if (connectionRunFast !== undefined) {
-        const result = await connectionRunFast({
+      if (fastPaths?.runFast !== undefined) {
+        const result = await fastPaths.runFast({
           command: options.command,
           env: options.env ?? {},
           signal: options.signal,
           workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
         });
         if (options.maxOutputBytes !== undefined) {
-          const maxBytes = resolveInternalMaxOutputBytes(options.maxOutputBytes);
+          const maxBytes = resolveMaxBytes(options.maxOutputBytes);
           if (
             Buffer.byteLength(result.stdout) > maxBytes ||
             Buffer.byteLength(result.stderr) > maxBytes
@@ -177,16 +166,12 @@ export function createConnectionSession<Extensions extends object>(
         }
         return result;
       }
-      return await runSpawnedCommand(
-        spawn,
-        options,
-        resolveInternalMaxOutputBytes(options.maxOutputBytes),
-      );
+      return await runViaSpawn(options, resolveMaxBytes(options.maxOutputBytes));
     },
-    ...(connectionSkillsRoot !== undefined && { skillsRoot: connectionSkillsRoot }),
-    ...(connectionSpawnBounded !== undefined && {
-      spawnBounded: async (options) =>
-        await connectionSpawnBounded({
+    ...(fastPaths?.skillsRoot !== undefined && { skillsRoot: fastPaths.skillsRoot }),
+    ...(fastPaths?.spawnBounded !== undefined && {
+      spawnBounded: (options) =>
+        fastPaths.spawnBounded!({
           command: options.command,
           env: options.env ?? {},
           signal: options.signal,
@@ -197,51 +182,7 @@ export function createConnectionSession<Extensions extends object>(
   return combined;
 }
 
-function resolveInternalMaxOutputBytes(requested: number | undefined): number {
-  if (requested === undefined) return MAX_INTERNAL_COMMAND_OUTPUT_BYTES;
-  return Math.min(Math.max(1, Math.floor(requested)), MAX_INTERNAL_COMMAND_OUTPUT_BYTES);
-}
-
-async function runSpawnedCommand(
-  spawn: (options: SandboxSpawnOptions) => Promise<SandboxProcess>,
-  options: SandboxRunOptions,
-  maxOutputBytes?: number,
-): Promise<SandboxCommandResult> {
-  const process = await spawn(options);
-  let overflowed = false;
-  const onOverflow =
-    maxOutputBytes === undefined
-      ? undefined
-      : () => {
-          if (overflowed) return;
-          overflowed = true;
-          void Promise.resolve(process.kill()).catch(() => undefined);
-        };
-  const [stdout, stderr, { exitCode }] = await Promise.all([
-    collectStreamToString(process.stdout, maxOutputBytes, onOverflow),
-    collectStreamToString(process.stderr, maxOutputBytes, onOverflow),
-    process.wait(),
-  ]);
-  if (overflowed) {
-    throw new Error(`Sandbox internal command output exceeded the ${maxOutputBytes}-byte limit.`);
-  }
-  return { exitCode, stderr, stdout };
-}
-
-async function collectStreamToString(
-  stream: ReadableStream<Uint8Array>,
-  maxBytes?: number,
-  onOverflow?: () => void,
-): Promise<string> {
-  const buf = await streamToBuffer(
-    stream,
-    maxBytes === undefined ? undefined : { maxBytes, onOverflow },
-  );
-  return new TextDecoder().decode(buf);
-}
-
-function validateReadTextFileOptions(options: SandboxReadTextFileOptions): void {
-  const { startLine, endLine } = options;
+function validateReadTextFileOptions({ startLine, endLine }: SandboxReadTextFileOptions): void {
   if (startLine !== undefined && (!Number.isInteger(startLine) || startLine < 1)) {
     throw new Error("startLine must be a positive integer (1-based).");
   }
@@ -253,49 +194,12 @@ function validateReadTextFileOptions(options: SandboxReadTextFileOptions): void 
   }
 }
 
-function splitLinesPreservingEndings(content: string): string[] {
-  const lines: string[] = [];
-  let start = 0;
-  for (let i = 0; i < content.length; i++) {
-    if (content[i] === "\r") {
-      if (i + 1 < content.length && content[i + 1] === "\n") {
-        lines.push(content.slice(start, i + 2));
-        start = i + 2;
-        i++;
-      } else {
-        lines.push(content.slice(start, i + 1));
-        start = i + 1;
-      }
-    } else if (content[i] === "\n") {
-      lines.push(content.slice(start, i + 1));
-      start = i + 1;
-    }
-  }
-  if (start < content.length) {
-    lines.push(content.slice(start));
-  }
-  return lines;
-}
-
 function applyLineRange(content: string, options: SandboxReadTextFileOptions): string {
-  if (options.startLine === undefined && options.endLine === undefined) {
-    return content;
-  }
-  const lines = splitLinesPreservingEndings(content);
-  const totalLines = lines.length;
+  if (options.startLine === undefined && options.endLine === undefined) return content;
+  const lines = content.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+/g) ?? [];
   const startLine = options.startLine ?? 1;
-  const endLine = Math.min(options.endLine ?? totalLines, totalLines);
-  if (startLine > totalLines) {
-    return "";
-  }
-  return lines.slice(startLine - 1, endLine).join("");
-}
-
-function decodeBytes(buf: Uint8Array, encoding: string): string {
-  if (encoding === "utf-8" || encoding === "utf8") {
-    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
-  }
-  return Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString(
-    encoding as BufferEncoding,
-  );
+  if (startLine > lines.length) return "";
+  return lines
+    .slice(startLine - 1, Math.min(options.endLine ?? lines.length, lines.length))
+    .join("");
 }

@@ -1,4 +1,4 @@
-import { ContextContainer, contextStorage, type AlsContext } from "#context/container.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
 import {
   AuthKey,
   InitiatorAuthKey,
@@ -32,16 +32,9 @@ import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 
 type BashJobStepSession = WorkflowStepContext["session"];
-
 type PollBashJobResult =
   | { readonly atMs: number; readonly status: "running" }
   | { readonly result: BashCompletedResult; readonly status: "completed" };
-
-interface BashJobSandboxTarget {
-  readonly agent: SessionAgent;
-  readonly sandboxSessionId: string;
-  readonly sandboxState: SandboxState | undefined;
-}
 
 export async function pollBashJobStep(
   sandboxRef: WorkflowStepSandbox,
@@ -49,7 +42,6 @@ export async function pollBashJobStep(
   handoff: BashJobHandoff,
 ): Promise<PollBashJobResult> {
   "use step";
-
   return await withStepSandbox(sandboxRef, session, async (sandbox) => {
     const polled = await pollBashJobOnSandbox(sandbox, handoff);
     return polled.status === "running" ? { atMs: Date.now(), status: "running" } : polled;
@@ -62,7 +54,6 @@ export async function cancelBashJobStep(
   handoff: BashJobHandoff,
 ): Promise<void> {
   "use step";
-
   await withStepSandbox(sandboxRef, session, (sandbox) => cancelBashJobOnSandbox(sandbox, handoff));
 }
 
@@ -73,7 +64,6 @@ export async function timeoutBashJobStep(
   message: string,
 ): Promise<BashCompletedResult> {
   "use step";
-
   return await withStepSandbox(sandboxRef, session, (sandbox) =>
     timeoutBashJobOnSandbox(sandbox, handoff, message),
   );
@@ -81,7 +71,17 @@ export async function timeoutBashJobStep(
 
 export async function cancelUndispatchedBashTasks(
   tasks: readonly RuntimeWorkflowTaskRequest[],
-  resolveTarget: () => Promise<BashJobSandboxTarget> | BashJobSandboxTarget,
+  resolveTarget: () =>
+    | Promise<{
+        readonly agent: SessionAgent;
+        readonly sandboxSessionId: string;
+        readonly sandboxState: SandboxState | undefined;
+      }>
+    | {
+        readonly agent: SessionAgent;
+        readonly sandboxSessionId: string;
+        readonly sandboxState: SandboxState | undefined;
+      },
 ): Promise<void> {
   const handoffs = tasks.flatMap((task) =>
     task.workflowId === bashJobTaskWorkflowReference.workflowId &&
@@ -91,24 +91,18 @@ export async function cancelUndispatchedBashTasks(
   );
   if (handoffs.length === 0) return;
   try {
-    const target = await resolveTarget();
-    await withAgentSandbox(target, async (sandbox) => {
-      await Promise.allSettled(handoffs.map((handoff) => cancelBashJobOnSandbox(sandbox, handoff)));
+    await withAgentSandbox(await resolveTarget(), async (sandbox) => {
+      await Promise.allSettled(handoffs.map((h) => cancelBashJobOnSandbox(sandbox, h)));
     });
   } catch {}
 }
 
-function populateStepContext(store: AlsContext, session: BashJobStepSession): void {
-  const { steeredBy } = session.auth;
-  store.set(AuthKey, session.auth.current);
-  store.set(InitiatorAuthKey, session.auth.initiator);
-  if (steeredBy !== undefined && steeredBy.length > 0) store.set(SteeredByKey, steeredBy);
-  store.set(SessionIdKey, session.id);
-  store.setVirtualContext(SessionKey, { ...session, sessionId: session.id });
-}
-
 async function withAgentSandbox<T>(
-  target: BashJobSandboxTarget,
+  target: {
+    readonly agent: SessionAgent;
+    readonly sandboxSessionId: string;
+    readonly sandboxState: SandboxState | undefined;
+  },
   work: (sandbox: SandboxSession) => Promise<T>,
 ): Promise<T> {
   const sandbox = await target.agent.sandbox();
@@ -139,15 +133,22 @@ async function withStepSandbox<T>(
   const generation = getDevelopmentWorkflowGeneration();
   const run = async (): Promise<T> => {
     const store = contextStorage.getStore();
-    if (store !== undefined) populateStepContext(store, session);
+    if (store !== undefined) {
+      store.set(AuthKey, session.auth.current);
+      store.set(InitiatorAuthKey, session.auth.initiator);
+      if (session.auth.steeredBy && session.auth.steeredBy.length > 0) {
+        store.set(SteeredByKey, session.auth.steeredBy);
+      }
+      store.set(SessionIdKey, session.id);
+      store.setVirtualContext(SessionKey, { ...session, sessionId: session.id });
+    }
     const agent = await resolveSessionAgent(ownerReference(sandboxRef));
     return await withAgentSandbox(
       { agent, sandboxSessionId: sandboxRef.sessionId, sandboxState: sandboxRef.state },
       work,
     );
   };
-  if (generation !== undefined) {
-    return await withDevelopmentWorkflowGeneration(generation, run);
-  }
-  return await contextStorage.run(new ContextContainer(), run);
+  return generation !== undefined
+    ? await withDevelopmentWorkflowGeneration(generation, run)
+    : await contextStorage.run(new ContextContainer(), run);
 }

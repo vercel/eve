@@ -4,11 +4,13 @@ import {
 } from "#execution/sandbox/bindings/docker-cli.js";
 import { pruneDockerSandboxTemplates } from "#execution/sandbox/bindings/docker.js";
 import { pruneJustBashSandboxTemplates } from "#execution/sandbox/bindings/just-bash.js";
+import { toErrorMessage } from "#shared/errors.js";
 
 export {
   createDockerSandboxProvider,
   DOCKER_PROVIDER_NAME,
   pruneDockerSandboxTemplates,
+  stopDevelopmentSandboxResources,
 } from "#execution/sandbox/bindings/docker.js";
 export { isLinuxDockerDaemonAvailableSync } from "#execution/sandbox/bindings/docker-cli.js";
 export {
@@ -16,7 +18,6 @@ export {
   JUST_BASH_PROVIDER_NAME,
   pruneJustBashSandboxTemplates,
 } from "#execution/sandbox/bindings/just-bash.js";
-export { stopDevelopmentSandboxResources } from "#execution/sandbox/development-cleanup.js";
 
 export async function pruneLocalSandboxTemplates(input: {
   readonly appRoot: string;
@@ -40,10 +41,6 @@ export async function pruneLocalSandboxTemplates(input: {
 
 export function pruneLocalSandboxTemplatesInBackground(appRoot: string): void {
   void pruneLocalSandboxTemplates({ appRoot }).catch((error) => {
-    console.warn(`[eve:sandbox] failed to prune stale local templates: ${errorMessage(error)}`);
+    console.warn(`[eve:sandbox] failed to prune stale local templates: ${toErrorMessage(error)}`);
   });
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

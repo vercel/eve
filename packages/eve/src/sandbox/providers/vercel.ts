@@ -1,6 +1,8 @@
 import type { VercelSandboxSession } from "#public/sandbox/vercel.js";
-import { createVercelSandbox } from "#execution/sandbox/bindings/vercel.js";
-import type { VercelCreateOptions } from "#execution/sandbox/bindings/vercel-sdk-types.js";
+import {
+  createVercelSandbox,
+  type VercelCreateOptions,
+} from "#execution/sandbox/bindings/vercel.js";
 import {
   defineSandboxProvider,
   type SandboxProvider,

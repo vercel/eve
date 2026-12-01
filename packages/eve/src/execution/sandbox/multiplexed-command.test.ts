@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   adaptMultiplexedCommandToSandboxProcess,
   adaptStreamingCommandToSandboxProcess,
-} from "#execution/sandbox/multiplexed-command.js";
+} from "#execution/sandbox/transport.js";
 
 interface TestLog {
   readonly data: string;

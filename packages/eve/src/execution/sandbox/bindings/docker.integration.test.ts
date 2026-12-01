@@ -7,14 +7,14 @@ import {
   DockerDaemonUnavailableError,
   type DockerCli,
 } from "#execution/sandbox/bindings/docker-cli.js";
-import { pruneDockerSandboxTemplates } from "#execution/sandbox/bindings/docker.js";
-import { EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV } from "#execution/sandbox/development-run.js";
 import {
   createDockerSandboxOptionsHash,
   DEFAULT_DOCKER_SANDBOX_IMAGE,
+  dockerTemplateImageReference,
+  pruneDockerSandboxTemplates,
   resolveDockerSandboxOptions,
-} from "#execution/sandbox/bindings/docker-options.js";
-import { dockerTemplateImageReference } from "#execution/sandbox/bindings/docker-templates.js";
+} from "#execution/sandbox/bindings/docker.js";
+import { EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV } from "#execution/sandbox/development-run.js";
 import type {
   DockerSandboxEnvironmentOptions,
   DockerSandboxRuntimeOptions,
@@ -30,7 +30,7 @@ import {
   type FakeResponse,
 } from "#internal/testing/fake-docker-cli.js";
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
-import { createSandboxProviderIdentity } from "#execution/sandbox/provider-identity.js";
+import { createSandboxProviderIdentity } from "#execution/sandbox/transport.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 
 const createScratchDirectory = useTemporaryDirectories();

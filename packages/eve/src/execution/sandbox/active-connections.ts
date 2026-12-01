@@ -4,45 +4,39 @@ interface ActiveSandboxConnection {
   stop(): Promise<void>;
 }
 
-const activeSandboxConnections = new Map<string, ActiveSandboxConnection>();
+const activeConnections = new Map<string, ActiveSandboxConnection>();
+const keyOf = (input: { readonly providerName: string; readonly sessionId: string }) =>
+  `${input.providerName}\0${input.sessionId}`;
 
-interface ActiveSandboxConnectionKey {
+export function trackActiveSandboxConnection(input: {
+  readonly connection: ActiveSandboxConnection;
   readonly providerName: string;
   readonly sessionId: string;
+}): void {
+  activeConnections.set(keyOf(input), input.connection);
 }
 
-function createKey(input: ActiveSandboxConnectionKey): string {
-  return `${input.providerName}\0${input.sessionId}`;
-}
-
-export function trackActiveSandboxConnection(
-  input: ActiveSandboxConnectionKey & { readonly connection: ActiveSandboxConnection },
-): void {
-  activeSandboxConnections.set(createKey(input), input.connection);
-}
-
-export function untrackActiveSandboxConnection(
-  input: ActiveSandboxConnectionKey & { readonly connection?: ActiveSandboxConnection },
-): void {
-  const key = createKey(input);
-  if (input.connection === undefined || activeSandboxConnections.get(key) === input.connection) {
-    activeSandboxConnections.delete(key);
+export function untrackActiveSandboxConnection(input: {
+  readonly connection?: ActiveSandboxConnection;
+  readonly providerName: string;
+  readonly sessionId: string;
+}): void {
+  const key = keyOf(input);
+  if (input.connection === undefined || activeConnections.get(key) === input.connection) {
+    activeConnections.delete(key);
   }
 }
 
 export async function shutdownActiveSandboxConnections(input?: {
   readonly log?: (message: string) => void;
 }): Promise<void> {
-  const entries = [...activeSandboxConnections.entries()];
-  activeSandboxConnections.clear();
-
-  const results = await Promise.allSettled(entries.map(([, connection]) => connection.stop()));
-
+  const entries = [...activeConnections.entries()];
+  activeConnections.clear();
+  const results = await Promise.allSettled(entries.map(([, conn]) => conn.stop()));
   for (const [index, result] of results.entries()) {
     if (result.status === "rejected") {
-      const entry = entries[index];
       input?.log?.(
-        `failed to shut down sandbox "${entry?.[0] ?? "unknown"}": ${toErrorMessage(result.reason)}`,
+        `failed to shut down sandbox "${entries[index]?.[0] ?? "unknown"}": ${toErrorMessage(result.reason)}`,
       );
     }
   }

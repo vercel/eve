@@ -1,7 +1,7 @@
 import { normalizeModelPath } from "#execution/tools/file-state.js";
 import { runInternalCommand } from "#execution/sandbox/internal-shell.js";
 import { resolveAbsoluteFilePath } from "#execution/sandbox/require-sandbox.js";
-import { shellQuote } from "#execution/sandbox/shell-quote.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 
 export interface WriteFileInput {

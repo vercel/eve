@@ -1,25 +1,22 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 
-import { resolveLocalProviderSessionRootPath } from "#execution/sandbox/bindings/local-provider-utils.js";
-import { withConnectionFastPaths } from "#execution/sandbox/internal-shell.js";
-import { createSandboxProviderIdentity } from "#execution/sandbox/provider-identity.js";
-import { streamToBuffer } from "#execution/sandbox/stream-utils.js";
+import {
+  createSandboxProviderIdentity,
+  createTransportConnection,
+  publishDirectoryAtomically,
+  resolveLocalProviderPath,
+  runBoundedProcess,
+} from "#execution/sandbox/transport.js";
 import type {
   HostSandboxEnvironmentOptions,
   HostSandboxRuntimeOptions,
 } from "#public/sandbox/host-sandbox.js";
-import type {
-  SandboxCommandResult,
-  SandboxProcess,
-  SandboxRemovePathOptions,
-  SandboxWriteFilesOptions,
-} from "#public/sandbox/index.js";
+import type { SandboxProcess } from "#public/sandbox/index.js";
 import {
   SANDBOX_AGENT_ENV,
   SandboxSessionGoneError,
@@ -38,8 +35,7 @@ import { HOST_SKILL_ROOT_ENV } from "#shared/skill-paths.js";
 
 export const HOST_PROVIDER_NAME = "host";
 
-const HOST_STATE_VERSION = 1;
-const HOST_ARTIFACT_VERSION = 1;
+const HOST_VERSION = 1;
 const CAPTURE_WORKSPACE_ROOT = "/__eve_host_prepare_workspace__";
 const CAPTURE_SKILLS_ROOT = "/__eve_host_prepare_skills__";
 const PROCESS_KILL_GRACE_MS = 500;
@@ -68,24 +64,17 @@ const DEFAULT_STRIPPED_ENV_KEYS = new Set([
   "WORKFLOW_LOCAL_BASE_URL",
 ]);
 
-type HostSandboxPreparedSkillFile = {
-  readonly contentBase64: string;
-  readonly path: string;
+type HostPreparedSkillFile = { readonly contentBase64: string; readonly path: string };
+type HostPreparedArtifact = {
+  readonly skills?: readonly HostPreparedSkillFile[];
+  readonly version: typeof HOST_VERSION;
 };
-
-type HostSandboxPreparedArtifact = {
-  readonly skills?: readonly HostSandboxPreparedSkillFile[];
-  readonly version: typeof HOST_ARTIFACT_VERSION;
-};
-
 type SerializedEnvOverrides = Readonly<Record<string, string | null>>;
-
-type HostSandboxSessionState = {
+type HostSessionState = {
   readonly cwd: string;
   readonly env?: SerializedEnvOverrides;
-  readonly version: typeof HOST_STATE_VERSION;
+  readonly version: typeof HOST_VERSION;
 };
-
 interface ActiveProcessGroup {
   readonly pgid: number | undefined;
   kill(): Promise<void>;
@@ -98,38 +87,20 @@ const lingeringProcessGroups = new Set<ActiveProcessGroup>();
 let lingeringReaperTimer: ReturnType<typeof setInterval> | undefined;
 let exitHookInstalled = false;
 
-function scheduleLingeringReaper(entry: ActiveProcessGroup): void {
-  lingeringProcessGroups.add(entry);
-  if (lingeringReaperTimer !== undefined) return;
-  lingeringReaperTimer = setInterval(() => {
-    for (const candidate of lingeringProcessGroups) {
-      if (candidate.pgid === undefined || !isProcessGroupAlive(candidate.pgid)) {
-        candidate.untrack();
-      }
-    }
-    if (lingeringProcessGroups.size === 0 && lingeringReaperTimer !== undefined) {
-      clearInterval(lingeringReaperTimer);
-      lingeringReaperTimer = undefined;
-    }
-  }, LINGERING_REAPER_INTERVAL_MS);
-  lingeringReaperTimer.unref?.();
-}
-
-function installExitHook(): void {
+function ensureExitHook(): void {
   if (exitHookInstalled) return;
   exitHookInstalled = true;
   process.once("exit", () => {
-    for (const processes of activeProcessesBySession.values()) {
-      for (const entry of processes) {
-        if (entry.pgid !== undefined) {
+    for (const set of activeProcessesBySession.values()) {
+      for (const e of set) {
+        if (e.pgid !== undefined)
           try {
-            process.kill(-entry.pgid, "SIGKILL");
+            process.kill(-e.pgid, "SIGKILL");
           } catch {}
-        }
       }
     }
-    for (const jobsDir of activeJobsDirs) {
-      for (const pgid of readActiveJobPgidsSync(jobsDir)) {
+    for (const dir of activeJobsDirs) {
+      for (const { pgid } of readActiveJobEntriesSync(dir)) {
         try {
           process.kill(-pgid, "SIGKILL");
         } catch {}
@@ -159,24 +130,27 @@ export function resolveHostEnvironment(input: {
 }): Record<string, string> {
   const merged: Record<string, string> = {};
   if (input.inheritEnv) {
-    for (const [key, value] of Object.entries(input.baseEnv)) {
+    for (const [k, v] of Object.entries(input.baseEnv)) {
       if (
-        value !== undefined &&
-        !DEFAULT_STRIPPED_ENV_KEYS.has(key) &&
-        !key.startsWith("EVE_DEV_") &&
-        !key.startsWith("EVE_DEVELOPMENT_")
+        v !== undefined &&
+        !DEFAULT_STRIPPED_ENV_KEYS.has(k) &&
+        !k.startsWith("EVE_DEV_") &&
+        !k.startsWith("EVE_DEVELOPMENT_")
       ) {
-        merged[key] = value;
+        merged[k] = v;
       }
     }
   }
   Object.assign(merged, SANDBOX_AGENT_ENV);
   merged[HOST_SKILL_ROOT_ENV] = input.skillsDir;
-  applyEnvOverrides(merged, input.environmentEnv);
-  applyEnvOverrides(merged, input.runtimeEnv);
-  if (input.callEnv !== undefined) {
-    Object.assign(merged, input.callEnv);
+  for (const overrides of [input.environmentEnv, input.runtimeEnv]) {
+    if (overrides === undefined) continue;
+    for (const [k, v] of Object.entries(overrides)) {
+      if (v == null) delete merged[k];
+      else merged[k] = v;
+    }
   }
+  if (input.callEnv !== undefined) Object.assign(merged, input.callEnv);
   return merged;
 }
 
@@ -184,26 +158,30 @@ export function createHostSandboxProvider(
   options: HostSandboxEnvironmentOptions = {},
 ): SandboxProviderImplementation<
   HostSandboxRuntimeOptions,
-  HostSandboxPreparedArtifact,
-  HostSandboxSessionState,
+  HostPreparedArtifact,
+  HostSessionState,
   {}
 > {
   const inheritEnv = options.inheritEnv ?? true;
   const loginShell = options.loginShell ?? false;
-  const configuredShell = options.shell;
-  if (configuredShell !== undefined && configuredShell.trim().length === 0) {
+  if (options.shell !== undefined && options.shell.trim().length === 0) {
     throw new Error("HostSandbox `shell` must be a non-empty executable path or command name.");
   }
   if (options.cwd !== undefined && options.cwd.trim().length === 0) {
     throw new Error("HostSandbox `cwd` must be a non-empty directory path.");
   }
-
-  function resolveShell(): string {
-    if (configuredShell !== undefined) return configuredShell;
-    if (existsSync("/bin/bash")) return "/bin/bash";
-    if (existsSync("/usr/bin/bash")) return "/usr/bin/bash";
-    return "/bin/sh";
-  }
+  const sessionDirOf = (ctx: SandboxSessionContext) =>
+    resolve(
+      resolveLocalProviderPath(
+        ctx.storagePath,
+        HOST_PROVIDER_NAME,
+        "sessions",
+        createSandboxProviderIdentity({ sessionId: ctx.session.id, version: HOST_VERSION }).slice(
+          0,
+          24,
+        ),
+      ),
+    );
 
   async function connect(
     context: SandboxSessionContext,
@@ -213,57 +191,161 @@ export function createHostSandboxProvider(
     goneOnMissing: boolean,
   ): Promise<SandboxConnection> {
     assertPosixHost();
-    const artifact = requirePreparedHostArtifact(artifactValue);
-    await assertHostDirectoryExists(cwd, { goneOnMissing });
-    const sessionDir = resolveHostSessionDir(context);
+    const artifact = parseArtifact(artifactValue);
+    let info;
+    try {
+      info = await stat(cwd);
+    } catch (error) {
+      if (isErrnoCode(error, "ENOENT")) {
+        throw goneOnMissing
+          ? new SandboxSessionGoneError(`HostSandbox directory "${cwd}" no longer exists.`)
+          : new Error(
+              `HostSandbox working directory "${cwd}" does not exist. Create it before opening the sandbox or pass an existing directory.`,
+            );
+      }
+      throw error;
+    }
+    if (!info.isDirectory()) {
+      throw goneOnMissing
+        ? new SandboxSessionGoneError(`HostSandbox path "${cwd}" is no longer a directory.`)
+        : new Error(`HostSandbox working directory "${cwd}" is not a directory.`);
+    }
+    const sessionDir = sessionDirOf(context);
     const jobsDir = join(sessionDir, "jobs");
     const skillsDir = join(sessionDir, "skills");
-    await materializeHostSkills(skillsDir, artifact.skills);
-    installExitHook();
+    if (artifact.skills && artifact.skills.length > 0 && !existsSync(skillsDir)) {
+      await publishDirectoryAtomically(skillsDir, async (tempDir) => {
+        await mkdir(tempDir, { recursive: true });
+        for (const file of artifact.skills!) {
+          assertSafeSkillPath(file.path);
+          const target = resolve(tempDir, file.path);
+          if (!isPathInsideOrEqual(target, tempDir)) {
+            throw new Error(
+              `HostSandbox prepared skill path escapes skills directory: "${file.path}".`,
+            );
+          }
+          await mkdir(dirname(target), { recursive: true });
+          await writeFile(target, Buffer.from(file.contentBase64, "base64"));
+        }
+      });
+    }
+    ensureExitHook();
     activeJobsDirs.add(jobsDir);
-    return createHostConnection({
-      cwd,
-      environmentEnv: options.env,
-      inheritEnv,
-      jobsDir,
-      loginShell,
-      runtimeEnv,
-      sessionKey: sessionRegistryKey(context),
-      shell: resolveShell(),
-      skillsDir,
+    const shell =
+      options.shell ??
+      (existsSync("/bin/bash")
+        ? "/bin/bash"
+        : existsSync("/usr/bin/bash")
+          ? "/usr/bin/bash"
+          : "/bin/sh");
+    const sessionKey = `${context.storagePath}\0${context.session.id}`;
+    const primaryArgs = loginShell ? ["-lc", "--"] : ["-c", "--"];
+    const bashShell = basename(shell) === "bash";
+    const fastArgs = bashShell ? ["--noprofile", "--norc", "-c", "--"] : ["-c", "--"];
+
+    const spawnWithArgs = async (
+      argsPrefix: readonly string[],
+      cmdOpts: {
+        readonly command: string;
+        readonly env: Readonly<Record<string, string>>;
+        readonly signal?: AbortSignal;
+        readonly stdin?: boolean;
+        readonly workingDirectory: string;
+      },
+    ): Promise<SandboxProcess> => {
+      cmdOpts.signal?.throwIfAborted();
+      const child = spawn(shell, [...argsPrefix, cmdOpts.command], {
+        cwd: cmdOpts.workingDirectory,
+        detached: true,
+        env: resolveHostEnvironment({
+          baseEnv: process.env,
+          callEnv: cmdOpts.env,
+          environmentEnv: options.env,
+          inheritEnv,
+          runtimeEnv,
+          skillsDir,
+        }) as NodeJS.ProcessEnv,
+        stdio: [cmdOpts.stdin === true ? "pipe" : "ignore", "pipe", "pipe"],
+      });
+      if (cmdOpts.stdin === true && child.stdin !== null) child.stdin.on("error", () => {});
+      const stdout = Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>;
+      const stderr = Readable.toWeb(child.stderr!) as ReadableStream<Uint8Array>;
+      const tracked = trackHostChildProcess(sessionKey, child, stdout, stderr, cmdOpts.signal);
+      return {
+        pid: child.pid,
+        ...(cmdOpts.stdin === true && child.stdin !== null
+          ? { stdin: Writable.toWeb(child.stdin) as WritableStream<Uint8Array> }
+          : {}),
+        stderr,
+        stdout,
+        kill: tracked.kill,
+        wait: () => tracked.completed,
+      };
+    };
+
+    return createTransportConnection({
+      fastPaths: {
+        jobsRoot: jobsDir,
+        ...(bashShell || loginShell
+          ? {
+              runFast: async (o) =>
+                await runBoundedProcess(await spawnWithArgs(fastArgs, o), MAX_FAST_OUTPUT_BYTES),
+            }
+          : {}),
+        skillsRoot: skillsDir,
+      },
+      workspaceRoot: cwd,
+      async readFile({ path, signal }) {
+        signal?.throwIfAborted();
+        try {
+          return await readFile(path, { signal });
+        } catch (error) {
+          if (isErrnoCode(error, "ENOENT")) return null;
+          throw error;
+        }
+      },
+      async removePath({ force, path, recursive, signal }) {
+        signal?.throwIfAborted();
+        await rm(path, { force: force === true, recursive: recursive === true });
+      },
+      spawn: (o) => spawnWithArgs(primaryArgs, o),
+      stop: () => stopSessionProcesses(sessionKey, jobsDir),
+      async writeFiles({ files, signal }) {
+        for (const file of files) {
+          signal?.throwIfAborted();
+          await mkdir(dirname(file.path), { recursive: true });
+          await writeFile(file.path, file.content, { signal });
+        }
+      },
     });
   }
 
   return {
     async onSessionEnd(context, _state, { signal }) {
       signal?.throwIfAborted();
-      const sessionDir = resolveHostSessionDir(context);
+      const sessionDir = sessionDirOf(context);
       const jobsDir = join(sessionDir, "jobs");
-      await stopSessionProcesses(sessionRegistryKey(context), jobsDir);
+      await stopSessionProcesses(`${context.storagePath}\0${context.session.id}`, jobsDir);
       activeJobsDirs.delete(jobsDir);
       await rm(sessionDir, { force: true, recursive: true });
     },
-
     async prepare(context) {
       assertPosixHost();
-      if (context.isEmpty) {
-        return { version: HOST_ARTIFACT_VERSION };
-      }
-
-      const skills: HostSandboxPreparedSkillFile[] = [];
-      const unsupportedBuildMutation = () => {
+      if (context.isEmpty) return { version: HOST_VERSION };
+      const skills: HostPreparedSkillFile[] = [];
+      const unsupported = () => {
         throw new Error(
           "HostSandbox does not run build-time `prepare` scripts because it connects directly to the runtime host rather than building a template image. " +
             "Install tools on the host or run per-session setup after `environment.open()` in `defineSandbox()`.",
         );
       };
-
-      const captureConnection: SandboxConnection = withConnectionFastPaths(
-        {
+      await context.populate(
+        createTransportConnection({
+          fastPaths: { skillsRoot: CAPTURE_SKILLS_ROOT },
           workspaceRoot: CAPTURE_WORKSPACE_ROOT,
-          readFile: async () => unsupportedBuildMutation(),
-          removePath: async () => unsupportedBuildMutation(),
-          spawn: async () => unsupportedBuildMutation(),
+          readFile: async () => unsupported(),
+          removePath: async () => unsupported(),
+          spawn: async () => unsupported(),
           stop: async () => {},
           async writeFiles({ files }) {
             for (const file of files) {
@@ -272,11 +354,11 @@ export function createHostSandboxProvider(
                 normalized === CAPTURE_SKILLS_ROOT ||
                 normalized.startsWith(`${CAPTURE_SKILLS_ROOT}/`)
               ) {
-                const relativePath = normalized.slice(CAPTURE_SKILLS_ROOT.length + 1);
-                assertSafeRelativeSkillPath(relativePath);
+                const rel = normalized.slice(CAPTURE_SKILLS_ROOT.length + 1);
+                assertSafeSkillPath(rel);
                 skills.push({
                   contentBase64: Buffer.from(file.content).toString("base64"),
-                  path: relativePath,
+                  path: rel,
                 });
                 continue;
               }
@@ -292,171 +374,54 @@ export function createHostSandboxProvider(
               throw new Error(`HostSandbox preparation cannot write to "${file.path}".`);
             }
           },
-        },
-        { skillsRoot: CAPTURE_SKILLS_ROOT },
+        }),
       );
-
-      await context.populate(captureConnection);
-      return skills.length > 0
-        ? { skills, version: HOST_ARTIFACT_VERSION }
-        : { version: HOST_ARTIFACT_VERSION };
+      return skills.length > 0 ? { skills, version: HOST_VERSION } : { version: HOST_VERSION };
     },
-
     async resume(context, artifactValue, stateValue) {
-      const state = requireHostSessionState(stateValue);
-      return await connect(context, artifactValue, state.cwd, state.env, true);
+      if (
+        !isObject(stateValue) ||
+        stateValue.version !== HOST_VERSION ||
+        typeof stateValue.cwd !== "string" ||
+        stateValue.cwd.length === 0 ||
+        (stateValue.env !== undefined &&
+          (!isObject(stateValue.env) ||
+            !Object.values(stateValue.env).every((v) => typeof v === "string" || v === null)))
+      ) {
+        throw invalidSandboxSessionStateError("host sandbox");
+      }
+      return await connect(
+        context,
+        artifactValue,
+        stateValue.cwd,
+        stateValue.env as SerializedEnvOverrides | undefined,
+        true,
+      );
     },
-
     async start(context, openOptions, artifactValue) {
-      const cwd = resolveStartWorkingDirectory(context, options.cwd, openOptions?.cwd);
+      const configured = openOptions?.cwd ?? options.cwd;
+      if (configured !== undefined && configured.trim().length === 0) {
+        throw new Error("HostSandbox `cwd` must be a non-empty directory path.");
+      }
+      const cwd =
+        configured === undefined
+          ? resolve(process.cwd())
+          : isAbsolute(configured)
+            ? resolve(configured)
+            : context.resolveProjectPath(configured);
       const connection = await connect(context, artifactValue, cwd, openOptions?.env, false);
-      const serializedEnv = serializeEnvOverrides(openOptions?.env);
-      const state: HostSandboxSessionState = {
-        cwd,
-        ...(serializedEnv !== undefined && { env: serializedEnv }),
-        version: HOST_STATE_VERSION,
+      const envEntries = openOptions?.env ? Object.entries(openOptions.env) : [];
+      const env =
+        envEntries.length > 0
+          ? Object.fromEntries(envEntries.map(([k, v]) => [k, v ?? null]))
+          : undefined;
+      return {
+        connection,
+        state: { cwd, ...(env !== undefined && { env }), version: HOST_VERSION },
       };
-      return { connection, state };
     },
-
     toolSessions: true,
   };
-}
-
-function createHostConnection(input: {
-  readonly cwd: string;
-  readonly environmentEnv?: Readonly<Record<string, string | undefined>>;
-  readonly inheritEnv: boolean;
-  readonly jobsDir: string;
-  readonly loginShell: boolean;
-  readonly runtimeEnv?: Readonly<Record<string, string | null | undefined>>;
-  readonly sessionKey: string;
-  readonly shell: string;
-  readonly skillsDir: string;
-}): SandboxConnection {
-  const {
-    cwd,
-    environmentEnv,
-    inheritEnv,
-    jobsDir,
-    loginShell,
-    runtimeEnv,
-    sessionKey,
-    shell,
-    skillsDir,
-  } = input;
-  const primaryArgs = loginShell ? ["-lc", "--"] : ["-c", "--"];
-  const bashShell = basename(shell) === "bash";
-  const fastArgs = bashShell ? ["--noprofile", "--norc", "-c", "--"] : ["-c", "--"];
-
-  const commandEnv = (callEnv: Readonly<Record<string, string>>) =>
-    resolveHostEnvironment({
-      baseEnv: process.env,
-      callEnv,
-      environmentEnv,
-      inheritEnv,
-      runtimeEnv,
-      skillsDir,
-    });
-
-  const spawnWithArgs = async (
-    argsPrefix: readonly string[],
-    options: {
-      readonly command: string;
-      readonly env: Readonly<Record<string, string>>;
-      readonly signal?: AbortSignal;
-      readonly stdin?: boolean;
-      readonly workingDirectory: string;
-    },
-  ): Promise<SandboxProcess> => {
-    options.signal?.throwIfAborted();
-    const child = spawn(shell, [...argsPrefix, options.command], {
-      cwd: options.workingDirectory,
-      detached: true,
-      env: commandEnv(options.env) as NodeJS.ProcessEnv,
-      stdio: [options.stdin === true ? "pipe" : "ignore", "pipe", "pipe"],
-    });
-    if (options.stdin === true && child.stdin !== null) {
-      child.stdin.on("error", () => {});
-    }
-
-    const stdout = Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>;
-    const stderr = Readable.toWeb(child.stderr!) as ReadableStream<Uint8Array>;
-    const tracked = trackHostChildProcess(sessionKey, child, stdout, stderr, options.signal);
-
-    return {
-      pid: child.pid,
-      ...(options.stdin === true && child.stdin !== null
-        ? { stdin: Writable.toWeb(child.stdin) as WritableStream<Uint8Array> }
-        : {}),
-      stderr,
-      stdout,
-      kill: tracked.kill,
-      wait: () => tracked.completed,
-    };
-  };
-
-  const connection: SandboxConnection = {
-    workspaceRoot: cwd,
-    async readFile({ path, signal }) {
-      signal?.throwIfAborted();
-      try {
-        return await readFile(path, { signal });
-      } catch (error) {
-        if (isErrnoCode(error, "ENOENT")) return null;
-        throw error;
-      }
-    },
-    async removePath(options: SandboxRemovePathOptions) {
-      options.signal?.throwIfAborted();
-      await rm(options.path, {
-        force: options.force === true,
-        recursive: options.recursive === true,
-      });
-    },
-    spawn: (options) => spawnWithArgs(primaryArgs, options),
-    stop: () => stopSessionProcesses(sessionKey, jobsDir),
-    async writeFiles(options: SandboxWriteFilesOptions) {
-      for (const file of options.files) {
-        options.signal?.throwIfAborted();
-        await mkdir(dirname(file.path), { recursive: true });
-        await writeFile(file.path, file.content, { signal: options.signal });
-      }
-    },
-  };
-
-  return withConnectionFastPaths(connection, {
-    jobsRoot: jobsDir,
-    ...(bashShell || loginShell
-      ? {
-          async runFast(cmdOptions): Promise<SandboxCommandResult> {
-            const proc = await spawnWithArgs(fastArgs, cmdOptions);
-            let overflowed = false;
-            const onOverflow = () => {
-              if (overflowed) return;
-              overflowed = true;
-              void Promise.resolve(proc.kill()).catch(() => {});
-            };
-            const [stdoutBytes, stderrBytes, { exitCode }] = await Promise.all([
-              streamToBuffer(proc.stdout, { maxBytes: MAX_FAST_OUTPUT_BYTES, onOverflow }),
-              streamToBuffer(proc.stderr, { maxBytes: MAX_FAST_OUTPUT_BYTES, onOverflow }),
-              proc.wait(),
-            ]);
-            if (overflowed) {
-              throw new Error(
-                `Sandbox internal command output exceeded the ${MAX_FAST_OUTPUT_BYTES}-byte limit.`,
-              );
-            }
-            return {
-              exitCode,
-              stderr: stderrBytes.toString("utf8"),
-              stdout: stdoutBytes.toString("utf8"),
-            };
-          },
-        }
-      : {}),
-    skillsRoot: skillsDir,
-  });
 }
 
 function trackHostChildProcess(
@@ -465,17 +430,11 @@ function trackHostChildProcess(
   stdout: ReadableStream<Uint8Array>,
   stderr: ReadableStream<Uint8Array>,
   signal: AbortSignal | undefined,
-): {
-  readonly completed: Promise<{ exitCode: number }>;
-  kill(): Promise<void>;
-} {
+) {
   const pgid = child.pid;
   let childExited = false;
   let killing: Promise<void> | undefined;
-  let resolveExited!: () => void;
-  const exited = new Promise<void>((resolveDone) => {
-    resolveExited = resolveDone;
-  });
+  const exited = Promise.withResolvers<void>();
 
   const untrack = () => {
     signal?.removeEventListener("abort", onAbort);
@@ -490,98 +449,104 @@ function trackHostChildProcess(
       if (active.size === 0) activeProcessesBySession.delete(sessionKey);
     }
   };
-
   const destroyUnreadStdio = () => {
     if (!stdout.locked) child.stdout?.destroy();
     if (!stderr.locked) child.stderr?.destroy();
   };
-
   const kill = (): Promise<void> => {
-    if (pgid === undefined) {
+    if (pgid === undefined || (childExited && !isGroupAlive(pgid))) {
+      if (pgid !== undefined) destroyUnreadStdio();
       untrack();
       return Promise.resolve();
     }
-    if (childExited && !isProcessGroupAlive(pgid)) {
-      destroyUnreadStdio();
-      untrack();
-      return Promise.resolve();
-    }
-    killing ??= (async () => {
+    return (killing ??= (async () => {
       try {
         child.stdin?.destroy();
-        sendGroupSignal(pgid, "SIGTERM");
-        await waitForProcessGroupDeath(pgid, exited, PROCESS_KILL_GRACE_MS);
-        if (!childExited || isProcessGroupAlive(pgid)) {
-          sendGroupSignal(pgid, "SIGKILL");
-          await waitForProcessGroupDeath(pgid, exited, PROCESS_KILL_GRACE_MS);
-        }
+        await killProcessGroup(pgid, exited.promise);
         destroyUnreadStdio();
       } finally {
         untrack();
       }
-    })();
-    return killing;
+    })());
   };
 
   const entry: ActiveProcessGroup = { kill, pgid, untrack };
-  installExitHook();
-  let sessionProcesses = activeProcessesBySession.get(sessionKey);
-  if (sessionProcesses === undefined) {
-    sessionProcesses = new Set();
-    activeProcessesBySession.set(sessionKey, sessionProcesses);
-  }
-  sessionProcesses.add(entry);
+  ensureExitHook();
+  let set = activeProcessesBySession.get(sessionKey);
+  if (set === undefined) activeProcessesBySession.set(sessionKey, (set = new Set()));
+  set.add(entry);
 
-  const onAbort = () => {
-    void kill().catch(() => {});
-  };
+  const onAbort = () => void kill().catch(() => {});
   signal?.addEventListener("abort", onAbort, { once: true });
 
   const completed = new Promise<{ exitCode: number }>((resolveDone, rejectDone) => {
-    child.once("error", (error) => {
-      rejectDone(error);
-    });
-    child.once("exit", (code, signalName) => {
-      if (signal?.aborted) {
-        rejectDone(signal.reason);
-        return;
+    child.once("error", rejectDone);
+    child.once("exit", (code, sig) => {
+      if (signal?.aborted) rejectDone(signal.reason);
+      else {
+        const num = sig !== null ? osConstants.signals[sig] : undefined;
+        resolveDone({ exitCode: code ?? (typeof num === "number" ? 128 + num : 137) });
       }
-      resolveDone({ exitCode: code ?? signalExitCode(signalName) });
     });
   }).finally(() => {
     childExited = true;
-    resolveExited();
-    if (pgid === undefined || !isProcessGroupAlive(pgid)) {
-      untrack();
-    } else {
-      scheduleLingeringReaper(entry);
+    exited.resolve();
+    if (pgid === undefined || !isGroupAlive(pgid)) untrack();
+    else {
+      lingeringProcessGroups.add(entry);
+      if (lingeringReaperTimer === undefined) {
+        lingeringReaperTimer = setInterval(() => {
+          for (const c of lingeringProcessGroups) {
+            if (c.pgid === undefined || !isGroupAlive(c.pgid)) c.untrack();
+          }
+          if (lingeringProcessGroups.size === 0 && lingeringReaperTimer !== undefined) {
+            clearInterval(lingeringReaperTimer);
+            lingeringReaperTimer = undefined;
+          }
+        }, LINGERING_REAPER_INTERVAL_MS);
+        lingeringReaperTimer.unref?.();
+      }
     }
   });
   completed.catch(() => {});
-
   return { completed, kill };
 }
 
-async function waitForProcessGroupDeath(
-  pgid: number,
-  exited: Promise<void>,
-  timeoutMs: number,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  await Promise.race([exited, delayUnref(timeoutMs)]);
-  while (isProcessGroupAlive(pgid) && Date.now() < deadline) {
-    await delayUnref(Math.min(PROCESS_GROUP_POLL_MS, Math.max(1, deadline - Date.now())));
+async function killProcessGroup(pgid: number, exited: Promise<void>): Promise<void> {
+  const sleep = (ms: number) =>
+    new Promise<void>((r) => {
+      const t = setTimeout(r, ms);
+      t.unref?.();
+    });
+  const send = (sig: NodeJS.Signals) => {
+    try {
+      process.kill(-pgid, sig);
+    } catch (error) {
+      if (!isErrnoCode(error, "ESRCH")) {
+        try {
+          process.kill(pgid, sig);
+        } catch (fallback) {
+          if (!isErrnoCode(fallback, "ESRCH")) throw fallback;
+        }
+      }
+    }
+  };
+  const waitDeath = async () => {
+    const deadline = Date.now() + PROCESS_KILL_GRACE_MS;
+    await Promise.race([exited, sleep(PROCESS_KILL_GRACE_MS)]);
+    while (isGroupAlive(pgid) && Date.now() < deadline) {
+      await sleep(Math.min(PROCESS_GROUP_POLL_MS, Math.max(1, deadline - Date.now())));
+    }
+  };
+  send("SIGTERM");
+  await waitDeath();
+  if (isGroupAlive(pgid)) {
+    send("SIGKILL");
+    await waitDeath();
   }
 }
 
-function delayUnref(ms: number): Promise<void> {
-  return new Promise((resolveDelay) => {
-    const timer = setTimeout(resolveDelay, ms);
-    timer.unref?.();
-  });
-}
-
-function isProcessGroupAlive(pgid: number): boolean {
+function isGroupAlive(pgid: number): boolean {
   try {
     process.kill(-pgid, 0);
     return true;
@@ -590,253 +555,63 @@ function isProcessGroupAlive(pgid: number): boolean {
   }
 }
 
-async function stopSessionProcesses(sessionKey: string, jobsDir: string): Promise<void> {
-  const active = activeProcessesBySession.get(sessionKey);
-  const entries = active === undefined ? [] : [...active];
-  await Promise.allSettled([
-    ...entries.map((entry) => entry.kill()),
-    stopActiveJobProcessGroups(jobsDir),
-  ]);
-}
-
-async function stopActiveJobProcessGroups(jobsDir: string): Promise<void> {
-  let jobEntries;
-  try {
-    jobEntries = await readdir(jobsDir, { withFileTypes: true });
-  } catch (error) {
-    if (isErrnoCode(error, "ENOENT")) return;
-    throw error;
-  }
-  await Promise.allSettled(
-    jobEntries
-      .filter((entry) => entry.isDirectory())
-      .map(async (entry) => {
-        const jobDir = join(jobsDir, entry.name);
-        if (existsSync(join(jobDir, "exit"))) return;
-        const pidPath = join(jobDir, "pid");
-        let rawPid: string;
-        try {
-          rawPid = (await readFile(pidPath, "utf8")).trim();
-        } catch {
-          return;
-        }
-        if (!/^[1-9]\d*$/u.test(rawPid)) return;
-        const pgid = Number(rawPid);
-        await rm(pidPath, { force: true }).catch(() => {});
-        if (!isProcessGroupAlive(pgid)) return;
-        sendGroupSignal(pgid, "SIGTERM");
-        await waitForProcessGroupDeath(pgid, Promise.resolve(), PROCESS_KILL_GRACE_MS);
-        if (isProcessGroupAlive(pgid)) {
-          sendGroupSignal(pgid, "SIGKILL");
-          await waitForProcessGroupDeath(pgid, Promise.resolve(), PROCESS_KILL_GRACE_MS);
-        }
-      }),
-  );
-}
-
-function readActiveJobPgidsSync(jobsDir: string): number[] {
+function readActiveJobEntriesSync(jobsDir: string): { pgid: number; pidPath: string }[] {
   let entries;
   try {
     entries = readdirSync(jobsDir, { withFileTypes: true });
   } catch {
     return [];
   }
-  const pgids: number[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const jobDir = join(jobsDir, entry.name);
+  const out: { pgid: number; pidPath: string }[] = [];
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    const jobDir = join(jobsDir, e.name);
     if (existsSync(join(jobDir, "exit"))) continue;
+    const pidPath = join(jobDir, "pid");
     try {
-      const rawPid = readFileSync(join(jobDir, "pid"), "utf8").trim();
-      if (/^[1-9]\d*$/u.test(rawPid)) pgids.push(Number(rawPid));
+      const raw = readFileSync(pidPath, "utf8").trim();
+      if (/^[1-9]\d*$/u.test(raw)) out.push({ pgid: Number(raw), pidPath });
     } catch {}
   }
-  return pgids;
+  return out;
 }
 
-function sendGroupSignal(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal);
-  } catch (error) {
-    if (!isErrnoCode(error, "ESRCH")) {
-      try {
-        process.kill(pid, signal);
-      } catch (fallbackError) {
-        if (!isErrnoCode(fallbackError, "ESRCH")) throw fallbackError;
-      }
-    }
-  }
+async function stopSessionProcesses(sessionKey: string, jobsDir: string): Promise<void> {
+  const entries = [...(activeProcessesBySession.get(sessionKey) ?? [])];
+  const jobs = readActiveJobEntriesSync(jobsDir);
+  await Promise.allSettled([
+    ...entries.map((entry) => entry.kill()),
+    ...jobs.map(async ({ pgid, pidPath }) => {
+      await rm(pidPath, { force: true }).catch(() => {});
+      if (isGroupAlive(pgid)) await killProcessGroup(pgid, Promise.resolve());
+    }),
+  ]);
 }
 
-function signalExitCode(signalName: NodeJS.Signals | null): number {
-  if (signalName === null) return 137;
-  const number = osConstants.signals[signalName];
-  return typeof number === "number" ? 128 + number : 137;
-}
-
-function resolveStartWorkingDirectory(
-  context: SandboxSessionContext,
-  environmentCwd: string | undefined,
-  runtimeCwd: string | undefined,
-): string {
-  const configured = runtimeCwd ?? environmentCwd;
-  if (configured !== undefined) {
-    if (configured.trim().length === 0) {
-      throw new Error("HostSandbox `cwd` must be a non-empty directory path.");
-    }
-    return isAbsolute(configured) ? resolve(configured) : context.resolveProjectPath(configured);
-  }
-  return resolve(process.cwd());
-}
-
-async function assertHostDirectoryExists(
-  cwd: string,
-  options: { readonly goneOnMissing: boolean },
-): Promise<void> {
-  let info;
-  try {
-    info = await stat(cwd);
-  } catch (error) {
-    if (isErrnoCode(error, "ENOENT")) {
-      if (options.goneOnMissing) {
-        throw new SandboxSessionGoneError(`HostSandbox directory "${cwd}" no longer exists.`);
-      }
-      throw new Error(
-        `HostSandbox working directory "${cwd}" does not exist. Create it before opening the sandbox or pass an existing directory.`,
-      );
-    }
-    throw error;
-  }
-  if (!info.isDirectory()) {
-    if (options.goneOnMissing) {
-      throw new SandboxSessionGoneError(`HostSandbox path "${cwd}" is no longer a directory.`);
-    }
-    throw new Error(`HostSandbox working directory "${cwd}" is not a directory.`);
-  }
-}
-
-function sessionRegistryKey(context: SandboxSessionContext): string {
-  return `${context.storagePath}\0${context.session.id}`;
-}
-
-function resolveHostSessionDir(context: SandboxSessionContext): string {
-  const hash = createSandboxProviderIdentity({
-    sessionId: context.session.id,
-    version: HOST_STATE_VERSION,
-  }).slice(0, 24);
-  return resolve(
-    resolveLocalProviderSessionRootPath(context.storagePath, HOST_PROVIDER_NAME, hash),
-  );
-}
-
-async function materializeHostSkills(
-  skillsDir: string,
-  skills: readonly HostSandboxPreparedSkillFile[] | undefined,
-): Promise<void> {
-  if (skills === undefined || skills.length === 0 || existsSync(skillsDir)) return;
-  const tempDir = `${skillsDir}.${randomUUID()}.tmp`;
-  let published = false;
-  try {
-    await mkdir(tempDir, { recursive: true });
-    for (const file of skills) {
-      assertSafeRelativeSkillPath(file.path);
-      const target = resolve(tempDir, file.path);
-      if (!isPathInsideOrEqual(target, tempDir)) {
-        throw new Error(
-          `HostSandbox prepared skill path escapes skills directory: "${file.path}".`,
-        );
-      }
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, Buffer.from(file.contentBase64, "base64"));
-    }
-    await mkdir(dirname(skillsDir), { recursive: true });
-    try {
-      await rename(tempDir, skillsDir);
-      published = true;
-    } catch (error) {
-      if (!existsSync(skillsDir)) throw error;
-    }
-  } finally {
-    if (!published) await rm(tempDir, { force: true, recursive: true }).catch(() => {});
-  }
-}
-
-function assertSafeRelativeSkillPath(relativePath: string): void {
+function assertSafeSkillPath(rel: string): void {
   if (
-    relativePath.length === 0 ||
-    relativePath.startsWith("/") ||
-    relativePath.includes("\\") ||
-    relativePath.includes("\0") ||
-    relativePath.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
+    !rel ||
+    rel.startsWith("/") ||
+    rel.includes("\\") ||
+    rel.includes("\0") ||
+    rel.split("/").some((s) => !s || s === "." || s === "..")
   ) {
-    throw new Error(`Invalid HostSandbox skill file path: "${relativePath}".`);
+    throw new Error(`Invalid HostSandbox skill file path: "${rel}".`);
   }
 }
 
-function applyEnvOverrides(
-  target: Record<string, string>,
-  overrides: Readonly<Record<string, string | null | undefined>> | undefined,
-): void {
-  if (overrides === undefined) return;
-  for (const [key, value] of Object.entries(overrides)) {
-    if (value == null) delete target[key];
-    else target[key] = value;
-  }
-}
-
-function serializeEnvOverrides(
-  overrides: Readonly<Record<string, string | undefined>> | undefined,
-): SerializedEnvOverrides | undefined {
-  if (overrides === undefined) return undefined;
-  const entries = Object.entries(overrides);
-  if (entries.length === 0) return undefined;
-  return Object.fromEntries(entries.map(([key, value]) => [key, value ?? null]));
-}
-
-function requirePreparedHostArtifact(artifact: SandboxJson): HostSandboxPreparedArtifact {
-  if (!isObject(artifact) || artifact.version !== HOST_ARTIFACT_VERSION) {
+function parseArtifact(artifact: SandboxJson): HostPreparedArtifact {
+  if (!isObject(artifact) || artifact.version !== HOST_VERSION) {
     throw invalidPreparedSandboxArtifactError("host sandbox");
   }
-  if (artifact.skills === undefined) {
-    return { version: HOST_ARTIFACT_VERSION };
-  }
+  if (artifact.skills === undefined) return { version: HOST_VERSION };
   if (
     !Array.isArray(artifact.skills) ||
     !artifact.skills.every(
-      (entry) =>
-        isObject(entry) &&
-        typeof entry.path === "string" &&
-        typeof entry.contentBase64 === "string",
+      (e) => isObject(e) && typeof e.path === "string" && typeof e.contentBase64 === "string",
     )
   ) {
     throw invalidPreparedSandboxArtifactError("host sandbox");
   }
-  return {
-    skills: artifact.skills as readonly HostSandboxPreparedSkillFile[],
-    version: HOST_ARTIFACT_VERSION,
-  };
-}
-
-function requireHostSessionState(state: SandboxJson): HostSandboxSessionState {
-  if (
-    !isObject(state) ||
-    state.version !== HOST_STATE_VERSION ||
-    typeof state.cwd !== "string" ||
-    state.cwd.length === 0
-  ) {
-    throw invalidSandboxSessionStateError("host sandbox");
-  }
-  if (state.env !== undefined) {
-    if (
-      !isObject(state.env) ||
-      !Object.values(state.env).every((value) => typeof value === "string" || value === null)
-    ) {
-      throw invalidSandboxSessionStateError("host sandbox");
-    }
-  }
-  return {
-    cwd: state.cwd,
-    ...(state.env !== undefined && { env: state.env as SerializedEnvOverrides }),
-    version: HOST_STATE_VERSION,
-  };
+  return { skills: artifact.skills as readonly HostPreparedSkillFile[], version: HOST_VERSION };
 }

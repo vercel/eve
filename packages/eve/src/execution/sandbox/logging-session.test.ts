@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createLoggingSandboxSession } from "#execution/sandbox/logging-session.js";
+import { createLoggingSandboxSession } from "#execution/sandbox/prewarm.js";
 import { MAX_OUTPUT_LINES } from "#execution/sandbox/truncate-output.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 

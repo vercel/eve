@@ -21,44 +21,62 @@ export interface SandboxState {
   readonly running?: SandboxRunning;
 }
 
-export function clearSandboxRunning(state: SandboxState | undefined): SandboxState | undefined {
-  return state?.running === undefined ? state : { session: state.session };
+export type SandboxPreparation = (open: () => Promise<SandboxSession>) => Promise<void>;
+
+export interface SandboxAccess {
+  readonly environment?: SandboxEnvironmentIdentity;
+  captureState(): Promise<SandboxState>;
+  delete?(options?: SandboxDeleteOptions): Promise<void>;
+  get(): Promise<SandboxSession | null>;
+  open(): Promise<SandboxSession | null>;
+  prepare(work?: SandboxPreparation): void;
+  stop(): Promise<void>;
 }
+
+export const clearSandboxRunning = (state: SandboxState | undefined): SandboxState | undefined =>
+  state?.running === undefined ? state : { session: state.session };
 
 export function markSandboxRunning<Session extends { readonly sandboxState?: SandboxState }>(
   session: Session,
   idleTimeoutMs: number | undefined,
 ): Session {
-  if (idleTimeoutMs === undefined) return session;
-  return {
-    ...session,
-    sandboxState: { session: session.sandboxState?.session ?? null, running: { idleTimeoutMs } },
-  };
+  return idleTimeoutMs === undefined
+    ? session
+    : {
+        ...session,
+        sandboxState: {
+          session: session.sandboxState?.session ?? null,
+          running: { idleTimeoutMs },
+        },
+      };
 }
 
-export function isRetiredSandboxSessionState(state: SandboxSessionState): boolean {
-  return state.providerName === undefined || state.providerName === "microsandbox";
-}
+export const isRetiredSandboxSessionState = (state: SandboxSessionState): boolean =>
+  state.providerName === undefined || state.providerName === "microsandbox";
 
-type SandboxSessionStateAdopter = (
-  state: SandboxSessionState,
-) => SandboxPreparedArtifact | undefined;
+type Adopter = (state: SandboxSessionState) => SandboxPreparedArtifact | undefined;
+type RecordedProvider = {
+  readonly implementation: SandboxProviderRuntime["implementation"];
+  readonly state: SandboxPreparedArtifact | null;
+};
+type RecordedLookup = (
+  state: SandboxPreparedArtifact | null,
+  artifact: SandboxPreparedArtifact | undefined,
+) => RecordedProvider | undefined;
 
-const adopters = new WeakMap<object, SandboxSessionStateAdopter>();
+const adopters = new WeakMap<object, Adopter>();
+const recordedLookups = new WeakMap<object, RecordedLookup>();
 
-export function withAdoptedSandboxSessionStates<Implementation extends object>(
-  implementation: Implementation,
-  adopt: SandboxSessionStateAdopter,
-): Implementation {
-  adopters.set(implementation, adopt);
-  return implementation;
+export function withAdoptedSandboxSessionStates<T extends object>(impl: T, adopt: Adopter): T {
+  adopters.set(impl, adopt);
+  return impl;
 }
 
 export function resolvePersistedSandboxSessionState(
   state: SandboxSessionState | null | undefined,
   provider: SandboxProviderRuntime | undefined,
 ): SandboxSessionState | null {
-  if (state === null || state === undefined || isRetiredSandboxSessionState(state)) return null;
+  if (state == null || isRetiredSandboxSessionState(state)) return null;
   if (provider === undefined || state.providerName === provider.providerName) return state;
   const adopted = adopters.get(provider.implementation)?.(state);
   return adopted === undefined
@@ -71,54 +89,28 @@ export function resolvePersistedSandboxSessionState(
       };
 }
 
-interface RecordedSandboxProvider {
-  readonly implementation: SandboxProviderRuntime["implementation"];
-  readonly state: SandboxPreparedArtifact | null;
-}
-
-type RecordedSandboxProviderLookup = (
-  state: SandboxPreparedArtifact | null,
-  artifact: SandboxPreparedArtifact | undefined,
-) => RecordedSandboxProvider | undefined;
-
-const recordedSandboxProviderLookups = new WeakMap<object, RecordedSandboxProviderLookup>();
-
-export function withRecordedSandboxProvider<Implementation extends object>(
-  implementation: Implementation,
-  lookup: RecordedSandboxProviderLookup,
-): Implementation {
-  recordedSandboxProviderLookups.set(implementation, lookup);
-  return implementation;
+export function withRecordedSandboxProvider<T extends object>(impl: T, lookup: RecordedLookup): T {
+  recordedLookups.set(impl, lookup);
+  return impl;
 }
 
 export async function resolveRecordedSandboxProvider(
   provider: Pick<SandboxProviderRuntime, "implementation">,
   state: SandboxPreparedArtifact | null,
   loadArtifact: () => Promise<SandboxPreparedArtifact | undefined>,
-): Promise<RecordedSandboxProvider | undefined> {
-  const lookup = recordedSandboxProviderLookups.get(provider.implementation);
-  if (lookup === undefined) return { implementation: provider.implementation, state };
-  return lookup(state, await loadArtifact());
+): Promise<RecordedProvider | undefined> {
+  const lookup = recordedLookups.get(provider.implementation);
+  return lookup === undefined
+    ? { implementation: provider.implementation, state }
+    : lookup(state, await loadArtifact());
 }
 
 export function recordedSandboxStopsIdle(
   provider: Pick<SandboxProviderRuntime, "implementation">,
   recorded: SandboxSessionState | null | undefined,
 ): boolean {
-  if (recorded === null || recorded === undefined) return true;
-  const lookup = recordedSandboxProviderLookups.get(provider.implementation);
+  if (recorded == null) return true;
+  const lookup = recordedLookups.get(provider.implementation);
   const resolved = lookup === undefined ? provider : lookup(recorded.state, undefined);
   return resolved === undefined || resolved.implementation.onSessionIdle !== undefined;
-}
-
-export type SandboxPreparation = (open: () => Promise<SandboxSession>) => Promise<void>;
-
-export interface SandboxAccess {
-  readonly environment?: SandboxEnvironmentIdentity;
-  captureState(): Promise<SandboxState>;
-  delete?(options?: SandboxDeleteOptions): Promise<void>;
-  get(): Promise<SandboxSession | null>;
-  open(): Promise<SandboxSession | null>;
-  prepare(work?: SandboxPreparation): void;
-  stop(): Promise<void>;
 }

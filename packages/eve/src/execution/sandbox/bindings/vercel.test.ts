@@ -1,5 +1,5 @@
 import { runInternalCommand, spawnBoundedCommand } from "#execution/sandbox/internal-shell.js";
-import { sandboxConnectionDisposal } from "#execution/sandbox/connection-disposal.js";
+import { sandboxConnectionDisposal } from "#execution/sandbox/transport.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";

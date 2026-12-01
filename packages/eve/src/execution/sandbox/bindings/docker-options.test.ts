@@ -4,7 +4,7 @@ import {
   createDockerSandboxOptionsHash,
   DEFAULT_DOCKER_SANDBOX_IMAGE,
   resolveDockerSandboxOptions,
-} from "#execution/sandbox/bindings/docker-options.js";
+} from "#execution/sandbox/bindings/docker.js";
 import { DEFAULT_EVE_SANDBOX_IMAGE } from "#execution/sandbox/bindings/eve-image.js";
 
 describe("resolveDockerSandboxOptions", () => {

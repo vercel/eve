@@ -1,23 +1,16 @@
 import { join, relative, resolve } from "node:path";
 
-import type { CompiledWorkspaceResourceRoot } from "#compiler/manifest.js";
-import { copyDirectoryAtomically } from "#execution/sandbox/bindings/local-provider-utils.js";
-import { createLoggingSandboxSession } from "#execution/sandbox/logging-session.js";
-import { createSandboxProviderIdentity } from "#execution/sandbox/provider-identity.js";
+import { createSandboxProviderFiles } from "#execution/sandbox/provider-files.js";
 import { createConnectionSession } from "#execution/sandbox/session.js";
-import { shellQuote } from "#execution/sandbox/shell-quote.js";
+import {
+  copyDirectoryAtomically,
+  createSandboxProviderIdentity,
+} from "#execution/sandbox/transport.js";
+import { truncateTail } from "#execution/sandbox/truncate-output.js";
+import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
+import { createAuthoredSourceRuntimeCompiledArtifactsSource } from "#internal/application/runtime-compiled-artifacts-source.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import { loadCompiledModuleMapFromAuthoredSource } from "#internal/authored-module-map-loader.js";
-import { createAuthoredSourceRuntimeCompiledArtifactsSource } from "#internal/application/runtime-compiled-artifacts-source.js";
-import type {
-  SandboxJson,
-  SandboxPrepareContext,
-  SandboxProviderRuntime,
-} from "#sandbox/provider.js";
-import type {
-  SandboxProviderFiles,
-  SandboxProviderResourceFile,
-} from "#shared/sandbox-provider.js";
 import {
   getRuntimeCompiledArtifactsSandboxAppRoot,
   type RuntimeCompiledArtifactsSource,
@@ -28,19 +21,28 @@ import {
   type ResolvedAgentGraphBundle,
   ROOT_RUNTIME_AGENT_NODE_ID,
 } from "#runtime/graph.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
+import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
-import { createSandboxProviderFiles } from "#execution/sandbox/provider-files.js";
-import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
-import type { RuntimeRegisteredSandbox } from "#runtime/sandbox/registry.js";
-import type { SandboxPreparedArtifactEntry } from "#shared/sandbox-prepared-artifacts.js";
 import { writeSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-artifacts.js";
 import { materializeWorkspaceDirectory } from "#runtime/workspace/seed-files.js";
+import type {
+  SandboxJson,
+  SandboxPrepareContext,
+  SandboxProviderRuntime,
+} from "#sandbox/provider.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
+import type { SandboxPreparedArtifactEntry } from "#shared/sandbox-prepared-artifacts.js";
+import type {
+  SandboxProviderFiles,
+  SandboxProviderResourceFile,
+} from "#shared/sandbox-provider.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import { resolveSandboxSkillRoot } from "#shared/skill-paths.js";
+
+const MAX_LOG_VALUE_LENGTH = 240;
 
 export interface SandboxPreparedArtifactStore {
   write(input: {
@@ -49,103 +51,11 @@ export interface SandboxPreparedArtifactStore {
   }): Promise<void>;
 }
 
-const diskPreparedArtifactStore: SandboxPreparedArtifactStore = {
-  async write(input) {
-    await writeSandboxPreparedArtifactsManifest(input);
-  },
-};
-
-interface PrewarmTarget {
-  readonly files: SandboxProviderFiles;
-  readonly label: string;
-  readonly nodeId: string;
-  readonly provider: SandboxProviderRuntime;
-  readonly resources: SandboxTemplateResources;
-  readonly sourceRevision: string;
-}
-
-interface NodeSandbox extends RuntimeRegisteredSandbox {
-  readonly definition: Extract<
-    RuntimeRegisteredSandbox["definition"],
-    { readonly kind: "independent" }
-  >;
-  readonly nodeId: string;
-}
-
-type SandboxProviderPrepareDispatch = (input: {
-  readonly context: SandboxPrepareContext;
-  readonly provider: SandboxProviderRuntime;
-}) => Promise<SandboxJson>;
-
-interface PrewarmSandboxesInput {
-  readonly appRoot: string;
-  readonly compileDirectoryPath: string;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  readonly graph: ResolvedAgentGraphBundle;
-  readonly log?: (message: string) => void;
-  readonly dispatch?: SandboxProviderPrepareDispatch;
-  readonly preparedArtifactStore?: SandboxPreparedArtifactStore;
-}
-
-async function prewarmSandboxes(input: PrewarmSandboxesInput): Promise<void> {
-  const targets = await collectPrewarmTargets(input);
-
-  if (targets.length === 0) {
-    return;
-  }
-
-  const preparedArtifactStore = input.preparedArtifactStore ?? diskPreparedArtifactStore;
-  const dispatch =
-    input.dispatch ??
-    (async ({ context, provider }) => await provider.implementation.prepare(context));
-
-  input.log?.(`eve: initializing ${formatSandboxTemplateCount(targets.length)}...`);
-
-  const results = await Promise.allSettled(
-    targets.map(async ({ label, nodeId, provider, ...target }) => {
-      const logProviderProgress = (message: string) => {
-        if (!shouldLogSandboxPrewarmProgress(message)) return;
-        input.log?.(`eve: sandbox template "${label}" (${provider.providerName}): ${message}`);
-      };
-      try {
-        const result = await dispatch({
-          context: createSandboxPrepareContext({
-            ...target,
-            appRoot: input.appRoot,
-            log: logProviderProgress,
-            provider,
-            storagePath: resolveSandboxCacheDirectory(input.appRoot),
-          }),
-          provider,
-        });
-        return { nodeId, provider, result };
-      } catch (error) {
-        const prewarmError = formatPrewarmFailureForEnvironment({
-          providerName: provider.providerName,
-          error,
-        });
-        input.log?.(
-          `eve: failed to initialize sandbox template "${label}" on provider "${provider.providerName}": ${toErrorMessage(prewarmError)}`,
-        );
-        throw prewarmError;
-      }
-    }),
-  );
-  const failure = results.find((result) => result.status === "rejected");
-  if (failure?.status === "rejected") throw failure.reason;
-  const entries = results.flatMap((result) =>
-    result.status === "fulfilled"
-      ? [
-          {
-            artifact: result.value.result,
-            nodeId: result.value.nodeId,
-            providerName: result.value.provider.providerName,
-          },
-        ]
-      : [],
-  );
-  await preparedArtifactStore.write({ compileDirectoryPath: input.compileDirectoryPath, entries });
-  input.log?.(`eve: initialized ${formatSandboxTemplateCount(targets.length)}.`);
+export interface SandboxTemplateResources {
+  readonly key?: string;
+  readonly path?: string;
+  readonly skills?: readonly SandboxProviderResourceFile[];
+  readonly workspace?: readonly SandboxProviderResourceFile[];
 }
 
 export async function prewarmAppSandboxes(input: {
@@ -159,7 +69,10 @@ export async function prewarmAppSandboxes(input: {
   ) => Promise<ResolvedAgentGraphBundle>;
   readonly log?: (message: string) => void;
   readonly moduleGraph?: AuthoredModuleGraph;
-  readonly dispatch?: SandboxProviderPrepareDispatch;
+  readonly dispatch?: (input: {
+    readonly context: SandboxPrepareContext;
+    readonly provider: SandboxProviderRuntime;
+  }) => Promise<SandboxJson>;
   readonly preparedArtifactStore?: SandboxPreparedArtifactStore;
 }): Promise<void> {
   const compiledArtifactsSource =
@@ -168,72 +81,118 @@ export async function prewarmAppSandboxes(input: {
   if (compiledArtifactsSource.kind !== "disk") {
     throw new Error("prewarmAppSandboxes requires disk-backed compiled artifacts.");
   }
-  const graph = await (input.loadAgentGraph ?? loadGraphFromArtifacts)({
-    compiledArtifactsSource,
-    moduleGraph: input.moduleGraph,
-  });
+  const graph = await (
+    input.loadAgentGraph ??
+    (async (args) => {
+      const [manifest, moduleMap] = await Promise.all([
+        loadCompiledManifest({ compiledArtifactsSource: args.compiledArtifactsSource }),
+        loadCompiledModuleMapFromAuthoredSource({
+          compiledArtifactsSource: args.compiledArtifactsSource,
+          moduleGraph: args.moduleGraph ?? "shared",
+        }),
+      ]);
+      return await resolveRuntimeAgentGraph({ manifest, moduleMap });
+    })
+  )({ compiledArtifactsSource, moduleGraph: input.moduleGraph });
 
-  await prewarmSandboxes({
-    appRoot: getRuntimeCompiledArtifactsSandboxAppRoot(compiledArtifactsSource) ?? input.appRoot,
-    compileDirectoryPath: resolveRuntimeCompilerArtifactPaths(compiledArtifactsSource.appRoot)
-      .compileDirectoryPath,
-    compiledArtifactsSource,
-    dispatch: input.dispatch,
-    graph,
-    log: input.log,
-    preparedArtifactStore: input.preparedArtifactStore,
-  });
-}
+  const appRoot =
+    getRuntimeCompiledArtifactsSandboxAppRoot(compiledArtifactsSource) ?? input.appRoot;
+  const { compileDirectoryPath } = resolveRuntimeCompilerArtifactPaths(
+    compiledArtifactsSource.appRoot,
+  );
+  const targets = (
+    await Promise.all(
+      [...graph.nodesByNodeId.entries()].flatMap(([nodeId, node]) => {
+        const registered = node.sandboxRegistry.sandbox;
+        if (registered.definition.kind === "parent") return [];
+        const definition = registered.definition;
+        return [
+          (async () => {
+            const agent = getResolvedRuntimeAgentNode(graph, nodeId).agent;
+            const sandboxRoot = join(
+              resolve(appRoot, relative(agent.metadata.appRoot, agent.metadata.agentRoot)),
+              "sandbox",
+            );
+            const { contentHash, logicalPath } = registered.workspaceResourceRoot;
+            const resourcePath = `${compileDirectoryPath}/${logicalPath}`;
+            const resources: SandboxTemplateResources =
+              contentHash === undefined
+                ? {}
+                : {
+                    key: contentHash,
+                    path: resourcePath,
+                    ...(await materializeWorkspaceDirectory(resourcePath)),
+                  };
+            return {
+              files: createSandboxProviderFiles(sandboxRoot),
+              label: nodeId === ROOT_RUNTIME_AGENT_NODE_ID ? "root" : nodeId,
+              nodeId,
+              provider: getSandboxEnvironmentRuntime(definition.environment),
+              resources,
+              sourceRevision: definition.revisionHash,
+            };
+          })(),
+        ];
+      }),
+    )
+  ).sort((left, right) => left.label.localeCompare(right.label));
 
-async function collectPrewarmTargets(input: {
-  readonly appRoot: string;
-  readonly compileDirectoryPath: string;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  readonly graph: ResolvedAgentGraphBundle;
-}): Promise<readonly PrewarmTarget[]> {
-  const targets: PrewarmTarget[] = [];
+  if (targets.length === 0) return;
 
-  await Promise.all(
-    collectNodeSandboxes(input.graph).map(async ({ definition, nodeId, workspaceResourceRoot }) => {
-      const agent = getResolvedRuntimeAgentNode(input.graph, nodeId).agent;
-      const sandboxRoot = join(
-        resolve(input.appRoot, relative(agent.metadata.appRoot, agent.metadata.agentRoot)),
-        "sandbox",
-      );
-      const provider = getSandboxEnvironmentRuntime(definition.environment);
-      const resources = await loadSandboxProviderResources({
-        compileDirectoryPath: input.compileDirectoryPath,
-        workspaceResourceRoot,
-      });
-      targets.push({
-        files: createSandboxProviderFiles(sandboxRoot),
-        label: formatLabel(nodeId),
-        nodeId,
-        provider,
-        resources,
-        sourceRevision: definition.revisionHash,
-      });
+  const dispatch =
+    input.dispatch ?? (({ context, provider }) => provider.implementation.prepare(context));
+  const countLabel = `${targets.length} sandbox ${targets.length === 1 ? "template" : "templates"}`;
+  input.log?.(`eve: initializing ${countLabel}...`);
+
+  const results = await Promise.allSettled(
+    targets.map(async ({ label, nodeId, provider, ...target }) => {
+      try {
+        const result = await dispatch({
+          context: createSandboxPrepareContext({
+            ...target,
+            appRoot,
+            log: (message) => {
+              if (!message.startsWith("checking ") && !message.startsWith("reusing ")) {
+                input.log?.(
+                  `eve: sandbox template "${label}" (${provider.providerName}): ${message}`,
+                );
+              }
+            },
+            provider,
+            storagePath: resolveSandboxCacheDirectory(appRoot),
+          }),
+          provider,
+        });
+        return { artifact: result, nodeId, providerName: provider.providerName };
+      } catch (error) {
+        const prewarmError =
+          Boolean(process.env.VERCEL?.trim()) && provider.providerName === "docker"
+            ? new Error(
+                `The ${provider.providerName} sandbox provider is not available when deploying on Vercel. ` +
+                  "Vercel build containers cannot run local Docker containers. " +
+                  "Use DefaultSandbox.environment() so eve selects Vercel Sandbox on Vercel, or configure " +
+                  "VercelSandbox.environment() explicitly. " +
+                  `Original ${provider.providerName} error: ${toErrorMessage(error)}`,
+                { cause: error },
+              )
+            : error;
+        input.log?.(
+          `eve: failed to initialize sandbox template "${label}" on provider "${provider.providerName}": ${toErrorMessage(prewarmError)}`,
+        );
+        throw prewarmError;
+      }
     }),
   );
-
-  return targets.sort((left, right) => left.label.localeCompare(right.label));
-}
-
-async function loadSandboxProviderResources(input: {
-  readonly compileDirectoryPath: string;
-  readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
-}): Promise<SandboxTemplateResources> {
-  const { contentHash, logicalPath } = input.workspaceResourceRoot;
-  if (contentHash === undefined) return {};
-  const path = `${input.compileDirectoryPath}/${logicalPath}`;
-  return { key: contentHash, path, ...(await materializeWorkspaceDirectory(path)) };
-}
-
-export interface SandboxTemplateResources {
-  readonly key?: string;
-  readonly path?: string;
-  readonly skills?: readonly SandboxProviderResourceFile[];
-  readonly workspace?: readonly SandboxProviderResourceFile[];
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure?.status === "rejected") throw failure.reason;
+  const entries = results.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value] : [],
+  );
+  await (input.preparedArtifactStore ?? { write: writeSandboxPreparedArtifactsManifest }).write({
+    compileDirectoryPath,
+    entries,
+  });
+  input.log?.(`eve: initialized ${countLabel}.`);
 }
 
 export function createSandboxPrepareContext(input: {
@@ -258,7 +217,22 @@ export function createSandboxPrepareContext(input: {
       const session = createConnectionSession(connection);
       if (options?.mountedAt !== undefined && resourcesPath !== undefined) {
         log("copying workspace and skills from mounted resources");
-        await copyMountedResources(session, shellQuote(options.mountedAt));
+        const quotedRoot = shellQuote(options.mountedAt);
+        const result = await session.run({
+          command: [
+            "set -e",
+            `if [ -d ${quotedRoot}/workspace ]; then cp -a ${quotedRoot}/workspace/. ${shellQuote(session.resolvePath("."))}/; fi`,
+            `if [ -d ${quotedRoot}/skills ]; then`,
+            '  mkdir -p "$HOME/.agents"',
+            '  rm -rf "$HOME/.agents/skills"',
+            '  mkdir -p "$HOME/.agents/skills"',
+            `  cp -a ${quotedRoot}/skills/. "$HOME/.agents/skills/"`,
+            "fi",
+          ].join("\n"),
+        });
+        if (result.exitCode !== 0) {
+          throw new Error(`Failed to hydrate sandbox resources: ${result.stderr || result.stdout}`);
+        }
       } else if (workspace.length > 0 || skills.length > 0) {
         log("writing workspace and skills");
         const bytes = (file: SandboxProviderResourceFile) =>
@@ -313,120 +287,101 @@ export function createSandboxPrepareContext(input: {
   };
 }
 
-async function copyMountedResources(session: SandboxSession, quotedRoot: string): Promise<void> {
-  const workspace = shellQuote(session.resolvePath("."));
-  const result = await session.run({
-    command: [
-      "set -e",
-      `if [ -d ${quotedRoot}/workspace ]; then cp -a ${quotedRoot}/workspace/. ${workspace}/; fi`,
-      `if [ -d ${quotedRoot}/skills ]; then`,
-      '  mkdir -p "$HOME/.agents"',
-      '  rm -rf "$HOME/.agents/skills"',
-      '  mkdir -p "$HOME/.agents/skills"',
-      `  cp -a ${quotedRoot}/skills/. "$HOME/.agents/skills/"`,
-      "fi",
-    ].join("\n"),
-  });
-  if (result.exitCode !== 0) {
-    throw new Error(`Failed to hydrate sandbox resources: ${result.stderr || result.stdout}`);
-  }
+export function createLoggingSandboxSession(input: {
+  readonly log?: (message: string) => void;
+  readonly session: SandboxSession;
+}): SandboxSession {
+  const { log, session } = input;
+  const formatCmd = (command: string) => {
+    const single = command.replaceAll(/\s+/g, " ").trim();
+    return single.length <= MAX_LOG_VALUE_LENGTH
+      ? single
+      : `${single.slice(0, MAX_LOG_VALUE_LENGTH - 1)}…`;
+  };
+  const formatOut = (stream: "stderr" | "stdout", output: string) => {
+    const t = truncateTail(output);
+    return t.truncated
+      ? `[${stream} truncated: showing last ${t.outputLines} of ${t.totalLines} lines]\n${t.output}`
+      : t.output;
+  };
+  return {
+    ...session,
+    async run(options) {
+      log?.(`preparation run: ${formatCmd(options.command)}`);
+      const result = await session.run(options);
+      if (result.exitCode === 1) {
+        throw new Error(
+          [
+            "Sandbox preparation failed because sandbox.run command exited with code 1:",
+            options.command,
+            "",
+            "stdout:",
+            formatOut("stdout", result.stdout),
+            "",
+            "stderr:",
+            formatOut("stderr", result.stderr),
+          ].join("\n"),
+        );
+      }
+      return result;
+    },
+    spawn: (options) => {
+      log?.(`preparation spawn: ${formatCmd(options.command)}`);
+      return session.spawn(options);
+    },
+    writeFile: (options) => {
+      log?.(`preparation write file: ${options.path}`);
+      return session.writeFile(options);
+    },
+    writeBinaryFile: (options) => {
+      log?.(`preparation write binary file: ${options.path} (${options.content.byteLength} bytes)`);
+      return session.writeBinaryFile(options);
+    },
+    writeTextFile: (options) => {
+      log?.(`preparation write text file: ${options.path} (${options.content.length} chars)`);
+      return session.writeTextFile(options);
+    },
+    writeFiles: (options) => {
+      log?.(`preparation write files: ${options.files.length} files`);
+      return session.writeFiles(options);
+    },
+    removePath: (options) => {
+      log?.(`preparation remove path: ${options.path}`);
+      return session.removePath(options);
+    },
+  };
 }
 
 function assertSandboxIdentity(value: unknown, path: string, seen: WeakSet<object>): void {
-  if (value === null || value === undefined || typeof value === "function") return;
-  if (typeof value === "string" || typeof value === "boolean") return;
-  if (typeof value === "number" && Number.isFinite(value)) return;
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "function" ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  ) {
+    return;
+  }
   const prototype = typeof value === "object" ? Object.getPrototypeOf(value) : undefined;
   const plain = Array.isArray(value) || prototype === Object.prototype || prototype === null;
   if (typeof value !== "object" || !plain) {
+    const desc =
+      typeof value === "object" && value !== null
+        ? `a ${value.constructor?.name ?? "non-plain object"}`
+        : typeof value === "number"
+          ? String(value)
+          : `a ${typeof value}`;
     throw new Error(
-      `ctx.templateKey() accepts only JSON values, plain objects, arrays, and functions, but ${path} is ${describeIdentityValue(value)}. Pass a JSON form, such as a string.`,
+      `ctx.templateKey() accepts only JSON values, plain objects, arrays, and functions, but ${path} is ${desc}. Pass a JSON form, such as a string.`,
     );
   }
-  if (seen.has(value))
+  if (seen.has(value)) {
     throw new Error(`ctx.templateKey() cannot hash a circular value at ${path}.`);
+  }
   seen.add(value);
   for (const [key, entry] of Object.entries(value)) {
     assertSandboxIdentity(entry, Array.isArray(value) ? `${path}[${key}]` : `${path}.${key}`, seen);
   }
   seen.delete(value);
-}
-
-function describeIdentityValue(value: unknown): string {
-  if (typeof value === "object" && value !== null) {
-    return `a ${value.constructor?.name ?? "non-plain object"}`;
-  }
-  return typeof value === "number" ? String(value) : `a ${typeof value}`;
-}
-
-async function loadGraphFromArtifacts(input: {
-  readonly compiledArtifactsSource: RuntimeDiskCompiledArtifactsSource;
-  readonly moduleGraph?: AuthoredModuleGraph;
-}): Promise<ResolvedAgentGraphBundle> {
-  const [manifest, moduleMap] = await Promise.all([
-    loadCompiledManifest({
-      compiledArtifactsSource: input.compiledArtifactsSource,
-    }),
-    loadCompiledModuleMapFromAuthoredSource({
-      compiledArtifactsSource: input.compiledArtifactsSource,
-      moduleGraph: input.moduleGraph ?? "shared",
-    }),
-  ]);
-
-  return await resolveRuntimeAgentGraph({
-    manifest,
-    moduleMap,
-  });
-}
-
-function collectNodeSandboxes(graph: ResolvedAgentGraphBundle): readonly NodeSandbox[] {
-  return [...graph.nodesByNodeId.entries()].flatMap(([nodeId, node]) => {
-    const registered = node.sandboxRegistry.sandbox;
-    if (registered.definition.kind === "parent") return [];
-    return [
-      {
-        ...registered,
-        definition: registered.definition,
-        nodeId,
-      },
-    ];
-  });
-}
-
-function formatLabel(nodeId: string): string {
-  return nodeId === ROOT_RUNTIME_AGENT_NODE_ID ? "root" : nodeId;
-}
-
-function formatSandboxTemplateCount(count: number): string {
-  return `${count} sandbox ${count === 1 ? "template" : "templates"}`;
-}
-
-function shouldLogSandboxPrewarmProgress(message: string): boolean {
-  return !message.startsWith("checking ") && !message.startsWith("reusing ");
-}
-
-function formatPrewarmFailureForEnvironment(input: {
-  readonly providerName: string;
-  readonly error: unknown;
-}): unknown {
-  if (!isVercelEnvironment() || !isLocalSandboxProvider(input.providerName)) {
-    return input.error;
-  }
-
-  return new Error(
-    `The ${input.providerName} sandbox provider is not available when deploying on Vercel. ` +
-      "Vercel build containers cannot run local Docker containers. " +
-      "Use DefaultSandbox.environment() so eve selects Vercel Sandbox on Vercel, or configure " +
-      "VercelSandbox.environment() explicitly. " +
-      `Original ${input.providerName} error: ${toErrorMessage(input.error)}`,
-    { cause: input.error },
-  );
-}
-
-function isVercelEnvironment(): boolean {
-  return Boolean(process.env.VERCEL?.trim());
-}
-
-function isLocalSandboxProvider(providerName: string): boolean {
-  return providerName === "docker";
 }

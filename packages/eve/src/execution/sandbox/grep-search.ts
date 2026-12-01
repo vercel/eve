@@ -1,5 +1,5 @@
 import { runInternalCommand } from "#execution/sandbox/internal-shell.js";
-import { shellQuote } from "#execution/sandbox/shell-quote.js";
+import { shellQuote } from "#shared/shell-quote.js";
 
 export interface WorkspaceSandbox {
   resolvePath(path: string): string;
@@ -9,25 +9,13 @@ export interface WorkspaceSandbox {
   }): PromiseLike<{ exitCode: number; stderr: string; stdout: string }>;
 }
 
-const DEFAULT_GREP_LIMIT = 50;
 export const MAX_GREP_LIMIT = 200;
 export const MAX_GREP_COMMAND_BYTES = 256 * 1024;
 export const MAX_GREP_LINE_BYTES = 8 * 1024;
 export const MAX_GREP_RETURN_BYTES = 64 * 1024;
-const MAX_ERROR_DETAIL_CHARS = 2_000;
-const WORKSPACE_ERR_EXIT = 64;
-const TARGET_ERR_EXIT = 65;
-const OUTSIDE_WORKSPACE_EXIT = 66;
-const WORKSPACE_ERR_PREFIX = "__eve_grep_ws_err__:";
-const TARGET_ERR_PREFIX = "__eve_grep_target_err__:";
-const OUTSIDE_WORKSPACE_PREFIX = "__eve_grep_outside__:";
-
-const REGEX_META = /[\\^$.*+?()[\]{}|]/u;
-
 export const GREP_OUTPUT_MODES = ["files_with_matches", "content", "count"] as const;
 
 type GrepOutputMode = (typeof GREP_OUTPUT_MODES)[number];
-
 interface GrepCommandInput {
   readonly contextLines: number;
   readonly glob: string | undefined;
@@ -66,19 +54,19 @@ export interface GrepToolInput {
   readonly pattern: string;
 }
 
-export function shouldUseFixedStrings(pattern: string, literal: boolean | undefined): boolean {
-  if (literal === true) return true;
-  if (literal === false) return false;
-  return !REGEX_META.test(pattern);
-}
+const DEFAULT_GREP_LIMIT = 50;
+const MAX_ERROR_DETAIL_CHARS = 2_000;
+const REGEX_META = /[\\^$.*+?()[\]{}|]/u;
+const WORKSPACE_ERR = { code: 64, prefix: "__eve_grep_ws_err__:" };
+const TARGET_ERR = { code: 65, prefix: "__eve_grep_target_err__:" };
+const OUTSIDE_ERR = { code: 66, prefix: "__eve_grep_outside__:" };
 
-export function effectiveOutputMode(outputMode: GrepOutputMode | undefined): GrepOutputMode {
-  return outputMode ?? "files_with_matches";
-}
-
-export function effectiveLimit(limit: number | undefined): number {
-  return Math.min(Math.max(1, limit ?? DEFAULT_GREP_LIMIT), MAX_GREP_LIMIT);
-}
+export const shouldUseFixedStrings = (pattern: string, literal: boolean | undefined): boolean =>
+  literal ?? !REGEX_META.test(pattern);
+export const effectiveOutputMode = (outputMode: GrepOutputMode | undefined): GrepOutputMode =>
+  outputMode ?? "files_with_matches";
+export const effectiveLimit = (limit: number | undefined): number =>
+  Math.min(Math.max(1, limit ?? DEFAULT_GREP_LIMIT), MAX_GREP_LIMIT);
 
 export function assertNoParentSegments(resolved: string, requested?: string): string {
   if (
@@ -106,25 +94,63 @@ export async function executeGrepSearch(
   }
   const workspacePath = sandbox.resolvePath("");
   const path = assertNoParentSegments(sandbox.resolvePath(input.path ?? ""), input.path);
-
   const outputMode = effectiveOutputMode(input.outputMode);
   const limit = effectiveLimit(input.limit);
-  const command = buildWorkspaceScopedSearchCommand({
-    commandInput: {
-      contextLines: input.context ?? 0,
-      glob: input.glob,
-      ignoreCase: input.ignoreCase === true,
-      limit,
-      literal: shouldUseFixedStrings(input.pattern, input.literal),
-      outputMode,
-      path,
-      pattern: input.pattern,
-    },
-    targetPath: path,
-    workspacePath,
+  const commandInput: GrepCommandInput = {
+    contextLines: input.context ?? 0,
+    glob: input.glob,
+    ignoreCase: input.ignoreCase === true,
+    limit,
+    literal: shouldUseFixedStrings(input.pattern, input.literal),
+    outputMode,
+    path,
+    pattern: input.pattern,
+  };
+  const quotedWs = shellQuote(workspacePath);
+  const lines = [
+    `if ! IFS= read -r -d '' _eve_ws < <(realpath -e -z -- ${quotedWs} 2>/dev/null) || [ -z "$_eve_ws" ]; then`,
+    `  _eve_err=$(realpath -e -z -- ${quotedWs} 2>&1)`,
+    `  printf '${WORKSPACE_ERR.prefix}%s\\n' "$_eve_err" >&2`,
+    `  exit ${WORKSPACE_ERR.code}`,
+    "fi",
+  ];
+  if (path === workspacePath) {
+    lines.push('_eve_target="$_eve_ws"');
+  } else {
+    const quotedTarget = shellQuote(path);
+    lines.push(
+      `if ! IFS= read -r -d '' _eve_target < <(realpath -e -z -- ${quotedTarget} 2>/dev/null) || [ -z "$_eve_target" ]; then`,
+      `  _eve_err=$(realpath -e -z -- ${quotedTarget} 2>&1)`,
+      `  printf '${TARGET_ERR.prefix}%s\\n' "$_eve_err" >&2`,
+      `  exit ${TARGET_ERR.code}`,
+      "fi",
+      'if [[ "$_eve_ws" != "/" && "$_eve_target" != "$_eve_ws" && "$_eve_target" != "$_eve_ws/"* ]]; then',
+      `  printf '${OUTSIDE_ERR.prefix}%s\\0%s\\0' "$_eve_ws" "$_eve_target" >&2`,
+      `  exit ${OUTSIDE_ERR.code}`,
+      "fi",
+    );
+  }
+  lines.push(formatSearchPipeline(commandInput, '"$_eve_target"'));
+
+  const result = await runInternalCommand(sandbox, {
+    signal: abortSignal,
+    command: lines.join("\n"),
   });
-  const result = await runInternalCommand(sandbox, { signal: abortSignal, command });
-  throwIfWorkspaceResolutionFailed(result);
+  if (result.exitCode === WORKSPACE_ERR.code && result.stderr.startsWith(WORKSPACE_ERR.prefix)) {
+    const detail = result.stderr.slice(WORKSPACE_ERR.prefix.length).trim() || "no command output";
+    throw new Error(
+      `sandbox workspace could not be resolved: ${detail.slice(0, MAX_ERROR_DETAIL_CHARS)}`,
+    );
+  }
+  if (result.exitCode === TARGET_ERR.code && result.stderr.startsWith(TARGET_ERR.prefix)) {
+    const detail = result.stderr.slice(TARGET_ERR.prefix.length).trim() || "no command output";
+    throw new Error(`grep path could not be resolved: ${detail.slice(0, MAX_ERROR_DETAIL_CHARS)}`);
+  }
+  if (result.exitCode === OUTSIDE_ERR.code && result.stderr.startsWith(OUTSIDE_ERR.prefix)) {
+    const [workspace, real] = result.stderr.slice(OUTSIDE_ERR.prefix.length).split("\0");
+    throw new Error(`grep path resolves outside the workspace ${workspace}: ${real}`);
+  }
+
   const commandOutput = truncateUtf8(result.stdout, MAX_GREP_COMMAND_BYTES);
   const commandTruncated = commandOutput.truncated;
   if (
@@ -148,153 +174,55 @@ export async function executeGrepSearch(
   });
 }
 
-function throwIfWorkspaceResolutionFailed(result: {
-  readonly exitCode: number;
-  readonly stderr: string;
-}): void {
-  if (result.exitCode === WORKSPACE_ERR_EXIT && result.stderr.startsWith(WORKSPACE_ERR_PREFIX)) {
-    const detail = result.stderr.slice(WORKSPACE_ERR_PREFIX.length).trim() || "no command output";
-    throw new Error(
-      `sandbox workspace could not be resolved: ${detail.slice(0, MAX_ERROR_DETAIL_CHARS)}`,
-    );
-  }
-  if (result.exitCode === TARGET_ERR_EXIT && result.stderr.startsWith(TARGET_ERR_PREFIX)) {
-    const detail = result.stderr.slice(TARGET_ERR_PREFIX.length).trim() || "no command output";
-    throw new Error(`grep path could not be resolved: ${detail.slice(0, MAX_ERROR_DETAIL_CHARS)}`);
-  }
-  if (
-    result.exitCode === OUTSIDE_WORKSPACE_EXIT &&
-    result.stderr.startsWith(OUTSIDE_WORKSPACE_PREFIX)
-  ) {
-    const [workspace, real] = result.stderr.slice(OUTSIDE_WORKSPACE_PREFIX.length).split("\0");
-    throw new Error(`grep path resolves outside the workspace ${workspace}: ${real}`);
-  }
-}
+export const buildSearchCommand = (input: GrepCommandInput): string =>
+  formatSearchPipeline(input, shellQuote(input.path));
+export const buildRipgrepCommand = (input: GrepCommandInput): string =>
+  formatRipgrepCommand(input, shellQuote(input.path));
+export const buildPosixGrepCommand = (input: GrepCommandInput): string =>
+  formatPosixGrepCommand(input, shellQuote(input.path));
 
-function buildWorkspaceScopedSearchCommand(input: {
-  readonly commandInput: GrepCommandInput;
-  readonly targetPath: string;
-  readonly workspacePath: string;
-}): string {
-  const quotedWorkspace = shellQuote(input.workspacePath);
-  const lines = [
-    `if ! IFS= read -r -d '' _eve_ws < <(realpath -e -z -- ${quotedWorkspace} 2>/dev/null) || [ -z "$_eve_ws" ]; then`,
-    `  _eve_err=$(realpath -e -z -- ${quotedWorkspace} 2>&1)`,
-    `  printf '${WORKSPACE_ERR_PREFIX}%s\\n' "$_eve_err" >&2`,
-    `  exit ${WORKSPACE_ERR_EXIT}`,
-    "fi",
-  ];
-  if (input.targetPath === input.workspacePath) {
-    lines.push('_eve_target="$_eve_ws"');
-  } else {
-    const quotedTarget = shellQuote(input.targetPath);
-    lines.push(
-      `if ! IFS= read -r -d '' _eve_target < <(realpath -e -z -- ${quotedTarget} 2>/dev/null) || [ -z "$_eve_target" ]; then`,
-      `  _eve_err=$(realpath -e -z -- ${quotedTarget} 2>&1)`,
-      `  printf '${TARGET_ERR_PREFIX}%s\\n' "$_eve_err" >&2`,
-      `  exit ${TARGET_ERR_EXIT}`,
-      "fi",
-      'if [[ "$_eve_ws" != "/" && "$_eve_target" != "$_eve_ws" && "$_eve_target" != "$_eve_ws/"* ]]; then',
-      `  printf '${OUTSIDE_WORKSPACE_PREFIX}%s\\0%s\\0' "$_eve_ws" "$_eve_target" >&2`,
-      `  exit ${OUTSIDE_WORKSPACE_EXIT}`,
-      "fi",
-    );
-  }
-  lines.push(formatSearchPipeline(input.commandInput, '"$_eve_target"'));
-  return lines.join("\n");
-}
-
-export function buildSearchCommand(input: GrepCommandInput): string {
-  return formatSearchPipeline(input, shellQuote(input.path));
-}
-
-function formatSearchPipeline(input: GrepCommandInput, targetExpression: string): string {
+function formatSearchPipeline(input: GrepCommandInput, target: string): string {
   return [
     "set -o pipefail",
     "{",
     "  if command -v rg >/dev/null 2>&1; then",
-    `    ${formatRipgrepCommand(input, targetExpression)}`,
+    `    ${formatRipgrepCommand(input, target)}`,
     "  else",
-    `    ${formatPosixGrepCommand(input, targetExpression)}`,
+    `    ${formatPosixGrepCommand(input, target)}`,
     "  fi",
     `} 2> >({ head -c ${MAX_GREP_LINE_BYTES}; cat >/dev/null; } >&2) | head -c ${MAX_GREP_COMMAND_BYTES + 1}`,
   ].join("\n");
 }
 
-export function buildRipgrepCommand(input: GrepCommandInput): string {
-  return formatRipgrepCommand(input, shellQuote(input.path));
-}
-
-function formatRipgrepCommand(input: GrepCommandInput, targetExpression: string): string {
+function formatRipgrepCommand(input: GrepCommandInput, target: string): string {
   const parts = ["rg", "--hidden", "--glob", shellQuote("!.git/*")];
-
-  if (input.ignoreCase) {
-    parts.push("--ignore-case");
+  if (input.ignoreCase) parts.push("--ignore-case");
+  if (input.literal) parts.push("--fixed-strings");
+  if (input.glob !== undefined) parts.push("--glob", shellQuote(input.glob));
+  if (input.outputMode === "files_with_matches")
+    parts.push("--files-with-matches", "--max-count", "1");
+  else if (input.outputMode === "count") parts.push("--count", "--with-filename");
+  else {
+    parts.push("--line-number", "--with-filename", "--json");
+    if (input.contextLines > 0) parts.push("--context", String(input.contextLines));
+    parts.push("--max-count", String(input.limit + 1));
   }
-  if (input.literal) {
-    parts.push("--fixed-strings");
-  }
-  if (input.glob !== undefined) {
-    parts.push("--glob", shellQuote(input.glob));
-  }
-
-  switch (input.outputMode) {
-    case "files_with_matches":
-      parts.push("--files-with-matches", "--max-count", "1");
-      break;
-    case "count":
-      parts.push("--count", "--with-filename");
-      break;
-    case "content":
-      parts.push("--line-number", "--with-filename", "--json");
-      if (input.contextLines > 0) {
-        parts.push("--context", String(input.contextLines));
-      }
-      parts.push("--max-count", String(input.limit + 1));
-      break;
-  }
-
-  parts.push("-e", shellQuote(input.pattern), targetExpression);
-  return parts.join(" ");
+  return [...parts, "-e", shellQuote(input.pattern), target].join(" ");
 }
 
-export function buildPosixGrepCommand(input: GrepCommandInput): string {
-  return formatPosixGrepCommand(input, shellQuote(input.path));
-}
-
-function formatPosixGrepCommand(input: GrepCommandInput, targetExpression: string): string {
+function formatPosixGrepCommand(input: GrepCommandInput, target: string): string {
   const parts = ["grep", "-r", "--exclude-dir=.git"];
-
-  if (input.ignoreCase) {
-    parts.push("-i");
+  if (input.ignoreCase) parts.push("-i");
+  parts.push(input.literal ? "-F" : "-E");
+  if (input.glob !== undefined) parts.push(`--include=${shellQuote(input.glob)}`);
+  if (input.outputMode === "files_with_matches") parts.push("-l");
+  else if (input.outputMode === "count") parts.push("-c", "-H");
+  else {
+    parts.push("-n", "-H", "-Z");
+    if (input.contextLines > 0) parts.push("-C", String(input.contextLines));
+    parts.push("-m", String(input.limit + 1));
   }
-  if (input.literal) {
-    parts.push("-F");
-  } else {
-    parts.push("-E");
-  }
-  if (input.glob !== undefined) {
-    parts.push(`--include=${shellQuote(input.glob)}`);
-  }
-
-  switch (input.outputMode) {
-    case "files_with_matches":
-      parts.push("-l");
-      break;
-    case "count":
-      parts.push("-c", "-H");
-      break;
-    case "content":
-      parts.push("-n", "-H", "-Z");
-      if (input.contextLines > 0) {
-        parts.push("-C", String(input.contextLines));
-      }
-      parts.push("-m", String(input.limit + 1));
-      break;
-  }
-
-  parts.push("-e", shellQuote(input.pattern), targetExpression);
-  return parts.join(" ");
+  return [...parts, "-e", shellQuote(input.pattern), target].join(" ");
 }
 
 export function processGrepOutput(input: {
@@ -316,17 +244,16 @@ export function processGrepOutput(input: {
   let truncated = input.commandTruncated === true;
 
   const appendLine = (line: string): boolean => {
-    const addedBytes = Buffer.byteLength(line) + (lines.length === 0 ? 0 : 1);
-    if (contentBytes + addedBytes > contentBudget) return false;
+    const added = Buffer.byteLength(line) + (lines.length === 0 ? 0 : 1);
+    if (contentBytes + added > contentBudget) return false;
     lines.push(line);
-    contentBytes += addedBytes;
+    contentBytes += added;
     return true;
   };
 
-  for (let index = 0; index < rawLines.length; index += 1) {
-    const rawLine = rawLines[index] ?? "";
-    if (rawLine.length === 0 && index === rawLines.length - 1) continue;
-
+  for (let i = 0; i < rawLines.length; i++) {
+    const rawLine = rawLines[i] ?? "";
+    if (rawLine.length === 0 && i === rawLines.length - 1) continue;
     if (rawLine === "--") {
       if (lines.length > 0 && !appendLine(rawLine)) {
         truncated = true;
@@ -334,13 +261,12 @@ export function processGrepOutput(input: {
       }
       continue;
     }
-
     let line = rawLine;
     let isMatch = input.outputMode !== "content";
     if (input.outputMode === "content") {
       const normalized = normalizeContentLine(
         rawLine,
-        input.commandTruncated === true && index === rawLines.length - 1,
+        input.commandTruncated === true && i === rawLines.length - 1,
       );
       if (normalized.skip) continue;
       if ((input.contextLines ?? 0) > 0 && normalized.location !== undefined) {
@@ -359,27 +285,26 @@ export function processGrepOutput(input: {
       line = normalized.line;
       isMatch = normalized.isMatch;
     }
-
     let counted = 0;
     if (input.outputMode === "count") {
-      counted = parseCountLine(line);
+      const sep = line.lastIndexOf(":");
+      const n = sep === -1 ? 0 : Number(line.slice(sep + 1));
+      counted = Number.isFinite(n) && n > 0 ? n : 0;
       if (counted === 0) continue;
     }
-
     if (returnedRows >= input.limit) {
       truncated = true;
       break;
     }
-
-    const boundedLine = truncateUtf8(line, MAX_GREP_LINE_BYTES);
-    if (boundedLine.truncated) truncated = true;
-    if (!appendLine(boundedLine.value)) {
+    const bounded = truncateUtf8(line, MAX_GREP_LINE_BYTES);
+    if (bounded.truncated) truncated = true;
+    if (!appendLine(bounded.value)) {
       truncated = true;
       break;
     }
-    returnedRows += 1;
+    returnedRows++;
     if (input.outputMode === "count") matchCount += counted;
-    else if (isMatch) matchCount += 1;
+    else if (isMatch) matchCount++;
   }
 
   if (lines.length === 0) {
@@ -391,12 +316,8 @@ export function processGrepOutput(input: {
       truncated,
     };
   }
-
-  let content = lines.join("\n");
-  if (truncated) content += notice;
-
   return {
-    content,
+    content: lines.join("\n") + (truncated ? notice : ""),
     matchCount,
     outputMode: input.outputMode,
     path: input.path,
@@ -404,14 +325,10 @@ export function processGrepOutput(input: {
   };
 }
 
-interface ContentLine {
-  isMatch: boolean;
-  line: string;
-  skip?: boolean;
-  location?: { path: string; number: number };
-}
-
-function normalizeContentLine(line: string, partial = false): ContentLine {
+function normalizeContentLine(
+  line: string,
+  partial = false,
+): { isMatch: boolean; line: string; skip?: boolean; location?: { path: string; number: number } } {
   if (line.startsWith("{")) {
     let record: unknown;
     try {
@@ -421,85 +338,70 @@ function normalizeContentLine(line: string, partial = false): ContentLine {
       throw error;
     }
     if (record !== null && typeof record === "object" && "type" in record && "data" in record) {
-      if (record.type !== "match" && record.type !== "context")
+      if (record.type !== "match" && record.type !== "context") {
         return { isMatch: false, line: "", skip: true };
+      }
       const data = record.data as {
         path: { text?: string; bytes?: string };
         lines: { text?: string; bytes?: string };
         line_number: number;
       };
-      const separator = record.type === "match" ? ":" : "-";
+      const sep = record.type === "match" ? ":" : "-";
       const content = (
         data.lines.text ?? Buffer.from(data.lines.bytes ?? "", "base64").toString("utf8")
       ).replace(/\n$/u, "");
       const path = data.path.text ?? Buffer.from(data.path.bytes ?? "", "base64").toString("utf8");
       return {
         isMatch: record.type === "match",
-        line: `${path}${separator}${data.line_number}${separator}${content}`,
+        line: `${path}${sep}${data.line_number}${sep}${content}`,
         location: { path, number: data.line_number },
       };
     }
   }
-
-  const separator = line.lastIndexOf("\0");
-  if (separator === -1) return { isMatch: false, line };
-
-  const path = line.slice(0, separator);
-  const body = line.slice(separator + 1);
+  const sep = line.lastIndexOf("\0");
+  if (sep === -1) return { isMatch: false, line };
+  const path = line.slice(0, sep);
+  const body = line.slice(sep + 1);
   const match = /^(\d+)([:-])(.*)$/u.exec(body);
-  if (match === null) return { isMatch: false, line: `${path}:${body}` };
-
-  const [, lineNumber, kind, content] = match;
-  return {
-    isMatch: kind === ":",
-    line: `${path}${kind}${lineNumber}${kind}${content}`,
-  };
+  return match === null
+    ? { isMatch: false, line: `${path}:${body}` }
+    : { isMatch: match[2] === ":", line: `${path}${match[2]}${match[1]}${match[2]}${match[3]}` };
 }
 
-function partialContentLine(line: string): ContentLine {
+function partialContentLine(line: string) {
   const type = /^\s*\{\s*"type"\s*:\s*"(match|context)"/u.exec(line)?.[1];
   if (type === undefined) return { isMatch: false, line: "", skip: true };
   const field = (name: "path" | "lines"): string | undefined => {
-    const match = new RegExp(
+    const m = new RegExp(
       `"${name}"\\s*:\\s*\\{\\s*"(text|bytes)"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`,
       "u",
     ).exec(line);
-    if (match === null) return undefined;
-    const raw = match[2]!.slice(0, MAX_GREP_LINE_BYTES);
-    for (let trim = 0; trim <= 6 && trim <= raw.length; trim += 1) {
+    if (m === null) return undefined;
+    const raw = m[2]!.slice(0, MAX_GREP_LINE_BYTES);
+    for (let trim = 0; trim <= 6 && trim <= raw.length; trim++) {
       try {
         const value: string = JSON.parse(`"${raw.slice(0, raw.length - trim)}"`);
-        return match[1] === "bytes" ? Buffer.from(value, "base64").toString("utf8") : value;
+        return m[1] === "bytes" ? Buffer.from(value, "base64").toString("utf8") : value;
       } catch {}
     }
     return undefined;
   };
-  const path = field("path") ?? "[path truncated]";
-  const preview = field("lines") ?? "[line preview truncated]";
   const number = /"line_number"\s*:\s*(\d+)/u.exec(line)?.[1];
   return {
     isMatch: type === "match",
-    line: `${path}:${number ?? "[position truncated]"}:${preview}`,
+    line: `${field("path") ?? "[path truncated]"}:${number ?? "[position truncated]"}:${field("lines") ?? "[line preview truncated]"}`,
   };
-}
-
-function parseCountLine(line: string): number {
-  const separator = line.lastIndexOf(":");
-  if (separator === -1) return 0;
-  const counted = Number(line.slice(separator + 1));
-  return Number.isFinite(counted) && counted > 0 ? counted : 0;
 }
 
 function truncateUtf8(value: string, maxBytes: number): { truncated: boolean; value: string } {
   if (Buffer.byteLength(value) <= maxBytes) return { truncated: false, value };
-
   let bytes = 0;
   let bounded = "";
-  for (const character of value) {
-    const characterBytes = Buffer.byteLength(character);
-    if (bytes + characterBytes > maxBytes) break;
-    bounded += character;
-    bytes += characterBytes;
+  for (const ch of value) {
+    const chBytes = Buffer.byteLength(ch);
+    if (bytes + chBytes > maxBytes) break;
+    bounded += ch;
+    bytes += chBytes;
   }
   return { truncated: true, value: bounded };
 }

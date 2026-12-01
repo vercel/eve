@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { stopDevelopmentSandboxResources } from "#execution/sandbox/development-cleanup.js";
+import { stopDevelopmentSandboxResources } from "#execution/sandbox/bindings/docker.js";
 
 const state = vi.hoisted(() => ({
   dockerCli: {

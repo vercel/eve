@@ -1,13 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 
-/**
- * Buffered result of one `docker …` invocation.
- *
- * `stdout` decodes the raw bytes as UTF-8 for the common text case;
- * `stdoutBytes` preserves the exact bytes for binary payloads (for
- * example reading a file out of a container via `cat`).
- */
 export interface DockerCommandResult {
   readonly exitCode: number;
   readonly stderr: string;
@@ -15,19 +8,11 @@ export interface DockerCommandResult {
   readonly stdoutBytes: Buffer;
 }
 
-/**
- * Options for one buffered {@link DockerCli.run} invocation.
- */
 export interface DockerRunOptions {
   readonly signal?: AbortSignal;
   readonly stdin?: Uint8Array;
 }
 
-/**
- * Handle to one streaming `docker …` invocation (e.g. `docker exec`).
- * Mirrors the AI SDK `Experimental_SandboxProcess` stream/wait/kill
- * shape so the sandbox engine can adapt it directly.
- */
 export interface DockerProcess {
   readonly stdin?: WritableStream<Uint8Array>;
   readonly stdout: ReadableStream<Uint8Array>;
@@ -36,15 +21,8 @@ export interface DockerProcess {
   kill(): Promise<void>;
 }
 
-/**
- * Minimal Docker CLI driver the local sandbox engine runs on. A thin
- * subprocess wrapper in production; injectable so engine logic is unit
- * testable without a Docker daemon.
- */
 export interface DockerCli {
-  /** Runs `docker <args>` to completion, buffering stdout/stderr. */
   run(args: readonly string[], options?: DockerRunOptions): Promise<DockerCommandResult>;
-  /** Spawns `docker <args>` with streaming stdout/stderr. */
   stream(
     args: readonly string[],
     options?: { readonly signal?: AbortSignal; readonly stdin?: boolean },
@@ -85,34 +63,25 @@ export class DockerDaemonUnavailableError extends Error {
 export async function assertDockerDaemonAvailable(cli: DockerCli): Promise<void> {
   const result = await cli.run(["version", "--format", "{{.Server.Version}}"]);
   if (result.exitCode !== 0) {
-    throw new DockerDaemonUnavailableError(firstLine(result.stderr) || `exit ${result.exitCode}`);
+    throw new DockerDaemonUnavailableError(
+      result.stderr.split("\n", 1)[0]?.trim() || `exit ${result.exitCode}`,
+    );
   }
 }
 
 function resolveDockerExecutable(): string {
-  const fromEnv = process.env.EVE_DOCKER_PATH?.trim();
-  return fromEnv !== undefined && fromEnv.length > 0 ? fromEnv : "docker";
+  return process.env.EVE_DOCKER_PATH?.trim() || "docker";
 }
 
 let cachedLinuxDockerAvailability: boolean | undefined;
-
 export const LINUX_DOCKER_AVAILABILITY_ENV = "EVE_DEVELOPMENT_LINUX_DOCKER_AVAILABLE";
 
 export function isLinuxDockerDaemonAvailableSync(): boolean {
-  cachedLinuxDockerAvailability ??= readAdoptedAvailability() ?? probeLinuxDockerDaemonSync();
-  return cachedLinuxDockerAvailability;
-}
-
-export function peekLinuxDockerDaemonAvailability(): boolean | undefined {
-  return cachedLinuxDockerAvailability;
-}
-
-function readAdoptedAvailability(): boolean | undefined {
-  const value = process.env[LINUX_DOCKER_AVAILABILITY_ENV];
-  return value === "1" ? true : value === "0" ? false : undefined;
-}
-
-function probeLinuxDockerDaemonSync(): boolean {
+  if (cachedLinuxDockerAvailability !== undefined) return cachedLinuxDockerAvailability;
+  const adopted = process.env[LINUX_DOCKER_AVAILABILITY_ENV];
+  if (adopted === "1" || adopted === "0") {
+    return (cachedLinuxDockerAvailability = adopted === "1");
+  }
   try {
     const result = spawnSync(resolveDockerExecutable(), ["version", "--format", "{{.Server.Os}}"], {
       encoding: "utf8",
@@ -120,36 +89,37 @@ function probeLinuxDockerDaemonSync(): boolean {
       timeout: 5_000,
       windowsHide: true,
     });
-    return result.status === 0 && result.stdout.trim().toLowerCase() === "linux";
+    return (cachedLinuxDockerAvailability =
+      result.status === 0 && result.stdout.trim().toLowerCase() === "linux");
   } catch {
-    return false;
+    return (cachedLinuxDockerAvailability = false);
   }
+}
+
+export function peekLinuxDockerDaemonAvailability(): boolean | undefined {
+  return cachedLinuxDockerAvailability;
 }
 
 export function createDockerCli(): DockerCli {
   return {
     async run(args, options = {}) {
-      throwIfAborted(options.signal);
+      if (options.signal?.aborted) {
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
       const child = spawn(resolveDockerExecutable(), args, {
         signal: options.signal,
         stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         windowsHide: true,
       });
-
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
       child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
-
-      if (options.stdin !== undefined) {
-        child.stdin?.end(options.stdin);
-      }
-
+      if (options.stdin !== undefined) child.stdin?.end(options.stdin);
       const exitCode = await new Promise<number>((resolve, reject) => {
         child.on("error", (error) => reject(adaptSpawnError(error)));
         child.on("close", (code) => resolve(code ?? 1));
       });
-
       const stdoutBytes = Buffer.concat(stdoutChunks);
       return {
         exitCode,
@@ -159,20 +129,20 @@ export function createDockerCli(): DockerCli {
       };
     },
     stream(args, options = {}) {
-      throwIfAborted(options.signal);
+      if (options.signal?.aborted) {
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
       const child = spawn(resolveDockerExecutable(), args, {
         signal: options.signal,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
       if (options.stdin !== true) child.stdin.end();
-
       const exit = new Promise<number>((resolve, reject) => {
         child.on("error", (error) => reject(adaptSpawnError(error)));
         child.on("close", (code) => resolve(code ?? 1));
       });
       exit.catch(() => {});
-
       return {
         stdin:
           options.stdin === true
@@ -180,9 +150,7 @@ export function createDockerCli(): DockerCli {
             : undefined,
         stdout: Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
         stderr: Readable.toWeb(child.stderr) as ReadableStream<Uint8Array>,
-        async wait() {
-          return { exitCode: await exit };
-        },
+        wait: async () => ({ exitCode: await exit }),
         async kill() {
           child.kill("SIGKILL");
           await exit.catch(() => {});
@@ -193,21 +161,9 @@ export function createDockerCli(): DockerCli {
 }
 
 function adaptSpawnError(error: NodeJS.ErrnoException): Error {
-  if (error.code === "ENOENT") {
-    return new DockerUnavailableError(error);
-  }
+  if (error.code === "ENOENT") return new DockerUnavailableError(error);
   if (error.code === "ABORT_ERR") {
     return new DOMException("The operation was aborted.", "AbortError");
   }
   return error;
-}
-
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) {
-    throw new DOMException("The operation was aborted.", "AbortError");
-  }
-}
-
-function firstLine(value: string): string {
-  return value.split("\n", 1)[0]?.trim() ?? "";
 }

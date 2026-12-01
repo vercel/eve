@@ -13,37 +13,23 @@ export interface ConnectionCommandOptions {
   readonly workingDirectory: string;
 }
 
-export type ConnectionCommandRunner = (
-  options: ConnectionCommandOptions,
-) => Promise<SandboxCommandResult>;
-
-export type ConnectionBoundedSpawner = (
-  options: ConnectionCommandOptions,
-) => Promise<SandboxProcess>;
-
 export interface ConnectionFastPaths {
   readonly jobsRoot?: string;
-  readonly runFast?: ConnectionCommandRunner;
-  readonly runLogin?: ConnectionCommandRunner;
+  readonly runFast?: (options: ConnectionCommandOptions) => Promise<SandboxCommandResult>;
+  readonly runLogin?: (options: ConnectionCommandOptions) => Promise<SandboxCommandResult>;
   readonly skillsRoot?: string;
-  readonly spawnBounded?: ConnectionBoundedSpawner;
+  readonly spawnBounded?: (options: ConnectionCommandOptions) => Promise<SandboxProcess>;
 }
 
 export interface InternalCommandOptions extends SandboxRunOptions {
   readonly maxOutputBytes?: number;
 }
 
-export type SessionCommandRunner = (
-  options: InternalCommandOptions,
-) => Promise<SandboxCommandResult>;
-
-export type SessionBoundedSpawner = (options: SandboxSpawnOptions) => Promise<SandboxProcess>;
-
 export interface SessionFastPaths {
   readonly jobsRoot?: string;
-  readonly runFast?: SessionCommandRunner;
+  readonly runFast?: (options: InternalCommandOptions) => Promise<SandboxCommandResult>;
   readonly skillsRoot?: string;
-  readonly spawnBounded?: SessionBoundedSpawner;
+  readonly spawnBounded?: (options: SandboxSpawnOptions) => Promise<SandboxProcess>;
 }
 
 const connectionFastPaths = new WeakMap<SandboxConnection<object>, ConnectionFastPaths>();
@@ -71,13 +57,11 @@ export function withSessionFastPaths<Session extends object>(
   return session;
 }
 
-export function getSessionJobsRoot(sandbox: object): string | undefined {
-  return sessionFastPaths.get(sandbox)?.jobsRoot;
-}
+export const getSessionJobsRoot = (sandbox: object): string | undefined =>
+  sessionFastPaths.get(sandbox)?.jobsRoot;
 
-export function getSessionSkillsRoot(sandbox: object): string | undefined {
-  return sessionFastPaths.get(sandbox)?.skillsRoot;
-}
+export const getSessionSkillsRoot = (sandbox: object): string | undefined =>
+  sessionFastPaths.get(sandbox)?.skillsRoot;
 
 export function forwardSessionFastPaths<Target extends object>(
   source: object,
@@ -86,21 +70,23 @@ export function forwardSessionFastPaths<Target extends object>(
 ): Target {
   const paths = sessionFastPaths.get(source);
   if (paths === undefined) return target;
-  if (wrapSignal === undefined) {
-    sessionFastPaths.set(target, paths);
-    return target;
-  }
-  const { jobsRoot, runFast, skillsRoot, spawnBounded } = paths;
-  sessionFastPaths.set(target, {
-    ...(jobsRoot !== undefined && { jobsRoot }),
-    ...(runFast !== undefined && {
-      runFast: (options) => runFast({ ...options, signal: wrapSignal(options.signal) }),
-    }),
-    ...(skillsRoot !== undefined && { skillsRoot }),
-    ...(spawnBounded !== undefined && {
-      spawnBounded: (options) => spawnBounded({ ...options, signal: wrapSignal(options.signal) }),
-    }),
-  });
+  sessionFastPaths.set(
+    target,
+    wrapSignal === undefined
+      ? paths
+      : {
+          ...(paths.jobsRoot !== undefined && { jobsRoot: paths.jobsRoot }),
+          ...(paths.runFast !== undefined && {
+            runFast: (options) =>
+              paths.runFast!({ ...options, signal: wrapSignal(options.signal) }),
+          }),
+          ...(paths.skillsRoot !== undefined && { skillsRoot: paths.skillsRoot }),
+          ...(paths.spawnBounded !== undefined && {
+            spawnBounded: (options) =>
+              paths.spawnBounded!({ ...options, signal: wrapSignal(options.signal) }),
+          }),
+        },
+  );
   return target;
 }
 
@@ -109,10 +95,8 @@ export async function runInternalCommand(
   options: InternalCommandOptions,
 ): Promise<SandboxCommandResult> {
   const runner = sessionFastPaths.get(sandbox)?.runFast;
-  if (runner !== undefined) {
-    return await runner(options);
-  }
-  const { maxOutputBytes: _maxOutputBytes, ...runOptions } = options;
+  if (runner !== undefined) return await runner(options);
+  const { maxOutputBytes: _, ...runOptions } = options;
   return await sandbox.run(runOptions);
 }
 
@@ -121,8 +105,7 @@ export async function spawnBoundedCommand(
   options: SandboxSpawnOptions,
 ): Promise<SandboxProcess> {
   const spawner = sessionFastPaths.get(sandbox)?.spawnBounded;
-  if (spawner !== undefined && options.stdin !== true) {
-    return await spawner(options);
-  }
-  return await sandbox.spawn(options);
+  return spawner !== undefined && options.stdin !== true
+    ? await spawner(options)
+    : await sandbox.spawn(options);
 }

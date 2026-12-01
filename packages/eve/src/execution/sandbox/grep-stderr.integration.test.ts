@@ -3,7 +3,7 @@ import { Bash } from "just-bash";
 import { describe, expect, it } from "vitest";
 
 import { buildSearchCommand, MAX_GREP_LINE_BYTES } from "#execution/sandbox/grep-search.js";
-import { shellQuote } from "#execution/sandbox/shell-quote.js";
+import { shellQuote } from "#shared/shell-quote.js";
 
 describe("grep command output channels", () => {
   it.each([0, 2])(

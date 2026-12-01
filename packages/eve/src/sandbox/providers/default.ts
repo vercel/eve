@@ -12,10 +12,10 @@ import {
   type SandboxProviderImplementation,
 } from "#public/sandbox/provider.js";
 import type { VercelSandboxCreateOptions } from "#public/sandbox/vercel-sandbox.js";
-import { withAdoptedSandboxSessionStates, withRecordedSandboxProvider } from "#sandbox/state.js";
 import { DockerSandbox } from "#sandbox/providers/docker.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
+import { withAdoptedSandboxSessionStates, withRecordedSandboxProvider } from "#sandbox/state.js";
 import { isObject } from "#shared/guards.js";
 import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
 import type {
@@ -52,31 +52,29 @@ export interface DefaultSandboxSession extends SandboxSession {
 }
 
 type SelectedProvider = "docker" | "just-bash" | "vercel";
-
 type DefaultSandboxPreparedArtifact =
   | { readonly artifact: SandboxJson; readonly provider: SelectedProvider }
   | { readonly provider: null };
-
 type DefaultSandboxSessionState = {
   readonly provider: SelectedProvider;
   readonly state: SandboxJson;
   readonly stateProtocolVersion: number;
 };
-
 type NetworkPolicyExtensions = Pick<DefaultSandboxSession, "setNetworkPolicy">;
 
 const SELECTED_PROVIDERS: readonly SelectedProvider[] = ["docker", "just-bash", "vercel"];
-
 const NO_PROVIDER_MESSAGE =
   "DefaultSandbox has no sandbox provider for this build: it did not run on Vercel, no Docker " +
   "daemon was reachable, and production builds do not fall back to just-bash. Start Docker " +
   "and rebuild, deploy to Vercel, or select a provider explicitly in your sandbox module, such " +
   "as agent/sandbox/sandbox.ts.";
-
 const JUST_BASH_NETWORK_POLICY_MESSAGE =
   'DefaultSandbox selected just-bash, which always allows network access and accepts only the "allow-all" ' +
   "network policy. Start Docker so DefaultSandbox selects it, or select VercelSandbox or " +
   "DockerSandbox explicitly.";
+
+const isSelectedProvider = (value: unknown): value is SelectedProvider =>
+  SELECTED_PROVIDERS.some((name) => name === value);
 
 /**
  * Selects Vercel Sandbox on Vercel, Docker when a daemon is reachable, and
@@ -102,31 +100,47 @@ export const DefaultSandbox: SandboxProvider<
     const provider = (name: SelectedProvider) => {
       let runtime = providers.get(name);
       if (runtime === undefined) {
-        runtime = getSandboxEnvironmentRuntime(createEnvironment(name, options));
+        const env =
+          name === "docker"
+            ? DockerSandbox.environment(options.docker ?? {})
+            : name === "just-bash"
+              ? JustBashSandbox.environment(options.justBash ?? {})
+              : VercelSandbox.environment(options.vercel ?? {});
+        runtime = getSandboxEnvironmentRuntime(env);
         providers.set(name, runtime);
       }
       return runtime;
     };
-
-    function requireProvider(name: SelectedProvider, kind: "session" | "tool-session") {
+    const requireProvider = (name: SelectedProvider, kind: "session" | "tool-session") => {
       const inner = provider(name);
       if (kind === "tool-session" && inner.implementation.toolSessions !== true) {
         throw new ToolSessionSandboxUnsupportedError(name);
       }
       return inner;
-    }
-
-    function recordedProvider(state: SandboxJson | null, artifact: SandboxJson | undefined) {
-      const recorded = isDefaultSandboxSessionState(state) ? state : null;
-      const name =
-        recorded?.provider ??
-        (isDefaultSandboxPreparedArtifact(artifact) ? artifact.provider : null);
+    };
+    const recordedProvider = (state: SandboxJson | null, artifact: SandboxJson | undefined) => {
+      const recorded =
+        isObject(state) &&
+        isSelectedProvider(state.provider) &&
+        typeof state.stateProtocolVersion === "number" &&
+        "state" in state
+          ? (state as DefaultSandboxSessionState)
+          : null;
+      const art =
+        isObject(artifact) &&
+        (artifact.provider === null ||
+          (isSelectedProvider(artifact.provider) && "artifact" in artifact))
+          ? (artifact as DefaultSandboxPreparedArtifact)
+          : undefined;
+      const name = recorded?.provider ?? art?.provider ?? null;
       if (name === null) return undefined;
       const inner = provider(name);
-      const innerState =
-        recorded?.stateProtocolVersion === inner.stateProtocolVersion ? recorded.state : null;
-      return { implementation: inner.implementation, state: innerState };
-    }
+      return {
+        implementation: inner.implementation,
+        state:
+          recorded?.stateProtocolVersion === inner.stateProtocolVersion ? recorded.state : null,
+      };
+    };
 
     const implementation: SandboxProviderImplementation<
       DefaultSandboxRuntimeOptions,
@@ -143,7 +157,13 @@ export const DefaultSandbox: SandboxProvider<
         await inner?.implementation.onSessionIdle?.(context, inner.state, idleOptions);
       },
       async prepare(context) {
-        const name = selectProvider();
+        const name: SelectedProvider | null = process.env.VERCEL?.trim()
+          ? "vercel"
+          : isLinuxDockerDaemonAvailableSync()
+            ? "docker"
+            : isEveDevEnvironment()
+              ? "just-bash"
+              : null;
         if (name === null) {
           context.log(NO_PROVIDER_MESSAGE);
           return { provider: null };
@@ -153,9 +173,16 @@ export const DefaultSandbox: SandboxProvider<
       async start(context, openOptions, artifact) {
         if (artifact.provider === null) throw new Error(NO_PROVIDER_MESSAGE);
         const inner = requireProvider(artifact.provider, context.kind);
+        if (
+          artifact.provider === "just-bash" &&
+          openOptions?.networkPolicy !== undefined &&
+          openOptions.networkPolicy !== "allow-all"
+        ) {
+          throw new Error(JUST_BASH_NETWORK_POLICY_MESSAGE);
+        }
         const result = await inner.implementation.start(
           context,
-          innerOpenOptions(artifact.provider, openOptions),
+          artifact.provider === "just-bash" ? undefined : openOptions,
           artifact.artifact,
         );
         return {
@@ -187,48 +214,17 @@ export const DefaultSandbox: SandboxProvider<
     };
 
     withRecordedSandboxProvider(implementation, recordedProvider);
-    return withAdoptedSandboxSessionStates(implementation, (record) => {
-      const name = record.providerName;
-      if (!isSelectedProvider(name)) return undefined;
-      return {
-        provider: name,
-        state: record.state,
-        stateProtocolVersion: record.stateProtocolVersion,
-      };
-    });
+    return withAdoptedSandboxSessionStates(implementation, (record) =>
+      isSelectedProvider(record.providerName)
+        ? {
+            provider: record.providerName,
+            state: record.state,
+            stateProtocolVersion: record.stateProtocolVersion,
+          }
+        : undefined,
+    );
   },
 });
-
-function selectProvider(): SelectedProvider | null {
-  if (process.env.VERCEL?.trim()) return "vercel";
-  if (isLinuxDockerDaemonAvailableSync()) return "docker";
-  return isEveDevEnvironment() ? "just-bash" : null;
-}
-
-function createEnvironment(
-  name: SelectedProvider,
-  options: Omit<DefaultSandboxEnvironmentOptions, "prepare">,
-) {
-  switch (name) {
-    case "docker":
-      return DockerSandbox.environment(options.docker ?? {});
-    case "just-bash":
-      return JustBashSandbox.environment(options.justBash ?? {});
-    case "vercel":
-      return VercelSandbox.environment(options.vercel ?? {});
-  }
-}
-
-function innerOpenOptions(
-  name: SelectedProvider,
-  options: Readonly<DefaultSandboxRuntimeOptions> | undefined,
-): Readonly<DefaultSandboxRuntimeOptions> | undefined {
-  if (name !== "just-bash") return options;
-  if (options?.networkPolicy !== undefined && options.networkPolicy !== "allow-all") {
-    throw new Error(JUST_BASH_NETWORK_POLICY_MESSAGE);
-  }
-  return undefined;
-}
 
 function withNetworkPolicy(connection: SandboxConnection<object>) {
   const extensions: object = connection.extensions ?? {};
@@ -237,34 +233,11 @@ function withNetworkPolicy(connection: SandboxConnection<object>) {
   }
   return {
     ...connection,
-    extensions: { ...extensions, setNetworkPolicy: rejectJustBashNetworkPolicy },
+    extensions: {
+      ...extensions,
+      setNetworkPolicy: async (policy: SandboxNetworkPolicy) => {
+        if (policy !== "allow-all") throw new Error(JUST_BASH_NETWORK_POLICY_MESSAGE);
+      },
+    },
   } as SandboxConnection<NetworkPolicyExtensions>;
-}
-
-async function rejectJustBashNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void> {
-  if (policy !== "allow-all") throw new Error(JUST_BASH_NETWORK_POLICY_MESSAGE);
-}
-
-function isSelectedProvider(value: unknown): value is SelectedProvider {
-  return SELECTED_PROVIDERS.some((name) => name === value);
-}
-
-function isDefaultSandboxSessionState(
-  value: SandboxJson | null,
-): value is DefaultSandboxSessionState {
-  return (
-    isObject(value) &&
-    isSelectedProvider(value.provider) &&
-    typeof value.stateProtocolVersion === "number" &&
-    "state" in value
-  );
-}
-
-function isDefaultSandboxPreparedArtifact(
-  value: SandboxJson | undefined,
-): value is DefaultSandboxPreparedArtifact {
-  return (
-    isObject(value) &&
-    (value.provider === null || (isSelectedProvider(value.provider) && "artifact" in value))
-  );
 }

@@ -18,7 +18,6 @@ export async function bashJobTaskWorkflow(
   ctx: WorkflowToolContext,
 ): Promise<BashCompletedResult> {
   "use workflow";
-
   return await runBashJobTask(handoff, ctx);
 }
 
@@ -35,29 +34,20 @@ export async function runBashJobTask(
     sessionId: run.agentContext.sandbox.sessionId,
     state: run.agentContext.sandbox.state,
   };
-  const session = ctx.session;
-
   let startedAtMs: number | undefined;
-  let attempt = 0;
-  while (!ctx.abortSignal.aborted) {
-    const polled = await pollBashJobStep(sandboxRef, session, handoff);
-    if (polled.status === "completed") {
-      return polled.result;
-    }
-    if (ctx.abortSignal.aborted) {
-      break;
-    }
+  for (let attempt = 0; !ctx.abortSignal.aborted; attempt++) {
+    const polled = await pollBashJobStep(sandboxRef, ctx.session, handoff);
+    if (polled.status === "completed") return polled.result;
+    if (ctx.abortSignal.aborted) break;
     startedAtMs ??= polled.atMs;
     if (polled.atMs - startedAtMs >= MAX_BASH_TASK_MS) {
-      return await timeoutBashJobStep(sandboxRef, session, handoff, BASH_TASK_TIMEOUT_MESSAGE);
+      return await timeoutBashJobStep(sandboxRef, ctx.session, handoff, BASH_TASK_TIMEOUT_MESSAGE);
     }
     const delayMs = POLL_INTERVALS_MS[Math.min(attempt, POLL_INTERVALS_MS.length - 1)]!;
-    attempt += 1;
-    if ((await sleepOrAbort(run.host.sleep(delayMs), ctx.abortSignal)) === "aborted") {
-      break;
-    }
+    const slept = await sleepOrAbort(run.host.sleep(delayMs), ctx.abortSignal);
+    if (slept === "aborted") break;
   }
-  await cancelBashJobStep(sandboxRef, session, handoff);
+  await cancelBashJobStep(sandboxRef, ctx.session, handoff);
   throw ctx.abortSignal.reason ?? new Error("Bash job task cancelled.");
 }
 

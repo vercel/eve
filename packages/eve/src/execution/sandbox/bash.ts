@@ -1,13 +1,11 @@
 import { randomUUID } from "node:crypto";
 
 import { bashJobTaskWorkflowReference } from "#execution/sandbox/bash-job-reference.js";
-import type { SandboxSession } from "#shared/sandbox-session.js";
 import {
   getSessionJobsRoot,
   runInternalCommand,
   spawnBoundedCommand,
 } from "#execution/sandbox/internal-shell.js";
-import { shellQuote } from "#execution/sandbox/shell-quote.js";
 import {
   capLineLength,
   MAX_LINE_LENGTH,
@@ -17,16 +15,15 @@ import {
 } from "#execution/sandbox/truncate-output.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
+import type { SandboxSession } from "#shared/sandbox-session.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import { canPromoteToTask, promoteToTask } from "#tools/task-handoff.js";
 
 export const BASH_YIELD_SECONDS = 120;
-
 export const BASH_MAX_YIELD_SECONDS = 120;
 
 const JOB_ROOT = "/tmp/.eve/jobs";
-
 const MAX_LOG_COMMAND_LENGTH = 240;
-
 const KEEP_OUTPUT_BYTES = MAX_OUTPUT_BYTES - 1;
 const KEEP_OUTPUT_LINES = MAX_OUTPUT_LINES - 1;
 const MAX_BASH_INTERNAL_OUTPUT_BYTES = MAX_OUTPUT_BYTES + 8 * 1024;
@@ -141,117 +138,77 @@ export function isBashJobHandoff(value: unknown): value is BashJobHandoff {
   return typeof directory === "string" && directory.length > 0 && Number.isInteger(pid) && pid > 0;
 }
 
+export function resolveBashYieldSeconds(yieldSeconds: number | undefined): number {
+  return yieldSeconds === undefined || !Number.isFinite(yieldSeconds)
+    ? BASH_YIELD_SECONDS
+    : Math.min(Math.max(yieldSeconds, 1), BASH_MAX_YIELD_SECONDS);
+}
+
 export async function executeBashOnSandbox(
   sandbox: SandboxSession,
   args: BashInput,
   options: BashExecutionOptions = {},
 ): Promise<BashResult> {
-  const command = formatCommand(args.command);
-  logDevelopmentSandboxCommand(`eve: starting sandbox command: ${command}`);
-  const waitSeconds = resolveBashWaitSeconds(args.timeout, options.yieldSeconds);
-  const result = await withDevelopmentSandboxProgress(command, () =>
-    runCommand(sandbox, args.command, waitSeconds, options.abortSignal, options.onTimeout),
-  );
-  logDevelopmentSandboxCommand(
-    result.status === "running"
-      ? `eve: sandbox command still running as pid ${result.pid}: ${command}`
-      : `eve: sandbox command finished (exit ${result.exitCode}): ${command}`,
-  );
+  const dev = isEveDevEnvironment();
+  const label = formatCommand(args.command);
+  if (dev) console.log(`eve: starting sandbox command: ${label}`);
+  const defaultWait = resolveBashYieldSeconds(options.yieldSeconds);
+  const waitSeconds =
+    args.timeout === undefined ||
+    !Number.isFinite(args.timeout) ||
+    args.timeout > BASH_MAX_YIELD_SECONDS
+      ? defaultWait
+      : Math.max(args.timeout, 1);
+
+  const startedAt = Date.now();
+  const timer = dev
+    ? setInterval(() => {
+        console.log(
+          `eve: waiting for sandbox command (${Math.round((Date.now() - startedAt) / 1000)}s elapsed): ${label}`,
+        );
+      }, 5_000)
+    : undefined;
+  timer?.unref?.();
+
+  let result: BashResult;
+  try {
+    result = await runCommand(
+      sandbox,
+      args.command,
+      waitSeconds,
+      options.abortSignal,
+      options.onTimeout,
+    );
+  } catch (error) {
+    if (dev) console.log(`eve: sandbox command failed: ${label}`);
+    throw error;
+  } finally {
+    clearInterval(timer);
+  }
+
+  if (dev) {
+    console.log(
+      result.status === "running"
+        ? `eve: sandbox command still running as pid ${result.pid}: ${label}`
+        : `eve: sandbox command finished (exit ${result.exitCode}): ${label}`,
+    );
+  }
   if (result.status === "running" && canPromoteToTask()) {
     const handoff: BashJobHandoff = { directory: result.outputDirectory, pid: result.pid };
+    const streams = [result.stdout, result.stderr && `[stderr]\n${result.stderr}`]
+      .filter((s) => s.length > 0)
+      .map((s) => (s.endsWith("\n") ? s : `${s}\n`))
+      .join("\n");
     return promoteToTask<BashResult>({
       handoff: { ...handoff },
       onCancel: () => cancelBashJobOnSandbox(sandbox, handoff),
-      preview: formatBashPromotionPreview(result, waitSeconds),
+      preview:
+        `${streams}Still running after ${waitSeconds}s (pid ${result.pid}, output in ${result.outputDirectory}). ` +
+        `Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.`,
       workflowId: bashJobTaskWorkflowReference.workflowId,
     });
   }
   return result;
-}
-
-export function resolveBashYieldSeconds(yieldSeconds: number | undefined): number {
-  if (yieldSeconds === undefined || !Number.isFinite(yieldSeconds)) {
-    return BASH_YIELD_SECONDS;
-  }
-  return Math.min(Math.max(yieldSeconds, 1), BASH_MAX_YIELD_SECONDS);
-}
-
-function resolveBashWaitSeconds(
-  timeout: number | undefined,
-  yieldSeconds: number | undefined,
-): number {
-  const defaultWait = resolveBashYieldSeconds(yieldSeconds);
-  if (timeout === undefined || !Number.isFinite(timeout) || timeout > BASH_MAX_YIELD_SECONDS) {
-    return defaultWait;
-  }
-  return Math.max(timeout, 1);
-}
-
-function formatBashPromotionPreview(result: BashRunningResult, waitSeconds: number): string {
-  const streams = [result.stdout, result.stderr && `[stderr]\n${result.stderr}`]
-    .filter((stream) => stream.length > 0)
-    .map((stream) => (stream.endsWith("\n") ? stream : `${stream}\n`))
-    .join("\n");
-  return (
-    `${streams}` +
-    `Still running after ${waitSeconds}s (pid ${result.pid}, output in ${result.outputDirectory}). ` +
-    `Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.`
-  );
-}
-
-function assertValidPid(pid: number): string {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    throw new RangeError(`Expected a positive integer process group id, received ${String(pid)}.`);
-  }
-  return String(pid);
-}
-
-function buildStreamReadCommands(marker: string, quotedDir: string, codeExpr: string): string[] {
-  return [
-    `out_bytes=0; out_lines=0`,
-    `if [ -f stdout ] && [ ! -L stdout ]; then out_bytes="$(($(wc -c < stdout 2>/dev/null || echo 0)))"; out_lines="$(($(wc -l < stdout 2>/dev/null || echo 0)))"; fi`,
-    `err_bytes=0; err_lines=0`,
-    `if [ -f stderr ] && [ ! -L stderr ]; then err_bytes="$(($(wc -c < stderr 2>/dev/null || echo 0)))"; err_lines="$(($(wc -l < stderr 2>/dev/null || echo 0)))"; fi`,
-    `keep=0`,
-    `[ "$out_bytes" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$out_lines" -gt ${KEEP_OUTPUT_LINES} ] || [ "$err_bytes" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$err_lines" -gt ${KEEP_OUTPUT_LINES} ] && keep=1`,
-    `printf '%s done %s %s %s %s %s %s\\n' ${marker} ${codeExpr} "$out_bytes" "$out_lines" "$err_bytes" "$err_lines" "$keep"`,
-    `[ -f stdout ] && [ ! -L stdout ] && tail -c ${MAX_OUTPUT_BYTES} stdout 2>/dev/null`,
-    `[ -f stderr ] && [ ! -L stderr ] && tail -c ${MAX_OUTPUT_BYTES} stderr >&2 2>/dev/null`,
-    `[ "$keep" -eq 0 ] && rm -rf ${quotedDir}`,
-  ];
-}
-
-function killProcessGroupShell(pid: string): string {
-  return `kill -TERM -- -${pid} 2>/dev/null; sleep 0.2; kill -KILL -- -${pid} 2>/dev/null`;
-}
-
-function streamTail(text: string, bytes: number, lines: number): StreamTail {
-  const omittedBytes = Math.max(0, bytes - Buffer.byteLength(text));
-  if (omittedBytes > 0) return { omittedBytes, text };
-  return { text, totalLines: lines + (text.length > 0 && !text.endsWith("\n") ? 1 : 0) };
-}
-
-function parseReadStreamsOutput(
-  raw: { readonly stdout: string; readonly stderr: string },
-  marker: string,
-  directory: string,
-): { readonly exitCode: number; readonly streams: BashStreams } | undefined {
-  const doneMatch = new RegExp(
-    `(?:^|\\n)${marker} done (\\d+) (\\d+) (\\d+) (\\d+) (\\d+) (\\d+)\\n`,
-  ).exec(raw.stdout);
-  if (doneMatch === null) return undefined;
-  const rawExitCode = Number(doneMatch[1]);
-  const exitCode =
-    Number.isInteger(rawExitCode) && rawExitCode >= 0 && rawExitCode <= 255 ? rawExitCode : 1;
-  const stdoutText = raw.stdout.slice(doneMatch.index + doneMatch[0].length);
-  const tails: StreamTails = {
-    stdout: streamTail(stdoutText, Number(doneMatch[2]), Number(doneMatch[3])),
-    stderr: streamTail(raw.stderr, Number(doneMatch[4]), Number(doneMatch[5])),
-  };
-  return {
-    exitCode,
-    streams: formatStreams(tails, doneMatch[6] === "1" ? directory : undefined),
-  };
 }
 
 export async function pollBashJobOnSandbox(
@@ -300,11 +257,7 @@ export async function pollBashJobOnSandbox(
     };
   }
   return {
-    result: {
-      ...parsed.streams,
-      exitCode: parsed.exitCode,
-      status: "completed",
-    },
+    result: { ...parsed.streams, exitCode: parsed.exitCode, status: "completed" },
     status: "completed",
   };
 }
@@ -344,11 +297,10 @@ export async function timeoutBashJobOnSandbox(
     });
     const parsed = parseReadStreamsOutput(raw, marker, handoff.directory);
     if (parsed !== undefined) {
-      const stderr = `${parsed.streams.stderr}${parsed.streams.stderr && !parsed.streams.stderr.endsWith("\n") ? "\n" : ""}${message}\n`;
       return {
         exitCode: 124,
         status: "completed",
-        stderr,
+        stderr: appendLine(parsed.streams.stderr, message),
         stdout: parsed.streams.stdout,
         truncated: parsed.streams.truncated,
       };
@@ -391,7 +343,13 @@ async function runCommand(
   try {
     const child = await spawnBoundedCommand(sandbox, {
       signal: controller.signal,
-      command: launchCommand(command, directory, jobId),
+      command: [
+        `if command -v bash >/dev/null 2>&1 && kill -0 "$$" 2>/dev/null; then`,
+        `  set -- ${shellQuote(directory)} ${shellQuote(command)} ${shellQuote(jobId)}`,
+        `  eval ${shellQuote(LAUNCHER)}`,
+        `fi`,
+        `eval ${shellQuote(command)}`,
+      ].join("\n"),
     });
     const finished = Promise.all([
       readTail(child.stdout),
@@ -405,6 +363,7 @@ async function runCommand(
     }));
     const done = await waitUpTo(finished, waitSeconds * 1000);
     if (done !== undefined) return completed(directory, done);
+
     const running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
     if (running === undefined) {
       const raced = await waitUpTo(finished, FALLBACK_FINISH_GRACE_MS);
@@ -417,15 +376,19 @@ async function runCommand(
         aborted = await waitUpTo(settled, FALLBACK_FINISH_GRACE_MS);
       }
       if (signal?.aborted) throw signal.reason;
+      const timeoutMsg = `Command timed out after ${waitSeconds} seconds.`;
       if (aborted !== undefined) {
+        const formatted = formatStreams({
+          stdout: aborted.stdout,
+          stderr: {
+            text: appendLine(aborted.stderr.text, timeoutMsg),
+            totalLines: ("totalLines" in aborted.stderr ? aborted.stderr.totalLines : 0) + 1,
+          },
+        });
         return {
-          ...formatStreams({
-            stdout: aborted.stdout,
-            stderr: {
-              text: `${aborted.stderr.text}${aborted.stderr.text && !aborted.stderr.text.endsWith("\n") ? "\n" : ""}Command timed out after ${waitSeconds} seconds.\n`,
-              totalLines: ("totalLines" in aborted.stderr ? aborted.stderr.totalLines : 0) + 1,
-            },
-          }),
+          stderr: formatted.stderr,
+          stdout: formatted.stdout,
+          truncated: formatted.truncated,
           exitCode: aborted.exitCode !== 0 ? aborted.exitCode : 124,
           status: "completed",
         };
@@ -433,7 +396,7 @@ async function runCommand(
       return {
         exitCode: 124,
         status: "completed",
-        stderr: `Command timed out after ${waitSeconds} seconds.\n`,
+        stderr: `${timeoutMsg}\n`,
         stdout: "",
         truncated: false,
       };
@@ -442,17 +405,16 @@ async function runCommand(
     if (onTimeout === "kill") {
       await cancelBashJobOnSandbox(
         sandbox,
-        {
-          directory: running.outputDirectory,
-          pid: running.pid,
-        },
+        { directory: running.outputDirectory, pid: running.pid },
         { keepOutputDirectory: running.truncated },
       );
-      const stderr = `${running.stderr}${running.stderr && !running.stderr.endsWith("\n") ? "\n" : ""}Command timed out after ${waitSeconds} seconds and was killed.\n`;
       return {
         exitCode: 124,
         status: "completed",
-        stderr,
+        stderr: appendLine(
+          running.stderr,
+          `Command timed out after ${waitSeconds} seconds and was killed.`,
+        ),
         stdout: running.stdout,
         truncated: running.truncated,
       };
@@ -461,16 +423,6 @@ async function runCommand(
   } finally {
     signal?.removeEventListener("abort", cancel);
   }
-}
-
-function launchCommand(command: string, directory: string, jobId: string): string {
-  return [
-    `if command -v bash >/dev/null 2>&1 && kill -0 "$$" 2>/dev/null; then`,
-    `  set -- ${shellQuote(directory)} ${shellQuote(command)} ${shellQuote(jobId)}`,
-    `  eval ${shellQuote(LAUNCHER)}`,
-    `fi`,
-    `eval ${shellQuote(command)}`,
-  ].join("\n");
 }
 
 async function claimRunningJob(
@@ -499,18 +451,23 @@ async function claimRunningJob(
   if (match === null) return undefined;
   const pid = Number(match[1]);
   const stdout = raw.stdout.slice(match.index + match[0].length);
-  const tails = {
-    stderr: {
-      omittedBytes: Math.max(0, Number(match[3]) - Buffer.byteLength(raw.stderr)),
-      text: raw.stderr,
+  const formatted = formatStreams(
+    {
+      stderr: {
+        omittedBytes: Math.max(0, Number(match[3]) - Buffer.byteLength(raw.stderr)),
+        text: raw.stderr,
+      },
+      stdout: {
+        omittedBytes: Math.max(0, Number(match[2]) - Buffer.byteLength(stdout)),
+        text: stdout,
+      },
     },
-    stdout: {
-      omittedBytes: Math.max(0, Number(match[2]) - Buffer.byteLength(stdout)),
-      text: stdout,
-    },
-  };
+    directory,
+  );
   return {
-    ...formatStreams(tails, directory),
+    stderr: formatted.stderr,
+    stdout: formatted.stdout,
+    truncated: formatted.truncated,
     message:
       `The command is still running after ${waitSeconds} seconds as process group ${pid}; this result includes its output so far. ` +
       `It keeps writing to ${directory}/stdout and ${directory}/stderr, and writes its exit code to ${directory}/exit when it finishes. ` +
@@ -542,29 +499,26 @@ async function readTail(
     if (current.length <= MAX_LINE_LENGTH)
       current += text.slice(0, MAX_LINE_LENGTH + 1 - current.length);
   };
-  const finishLine = () => {
-    const bytes = Buffer.byteLength(capLineLength(current)) + 1;
-    lines.push({ bytes, text: current });
-    keptBytes += bytes;
-    current = "";
-    newlines++;
-    while (
-      keptBytes - lines[first]!.bytes > MAX_OUTPUT_BYTES ||
-      lines.length - first > MAX_OUTPUT_LINES
-    ) {
-      keptBytes -= lines[first]!.bytes;
-      first++;
-    }
-    if (first > lines.length - first) {
-      lines.splice(0, first);
-      first = 0;
-    }
-  };
   const decode = (text: string) => {
     let start = 0;
     for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
       append(text.slice(start, end));
-      finishLine();
+      const bytes = Buffer.byteLength(capLineLength(current)) + 1;
+      lines.push({ bytes, text: current });
+      keptBytes += bytes;
+      current = "";
+      newlines++;
+      while (
+        keptBytes - lines[first]!.bytes > MAX_OUTPUT_BYTES ||
+        lines.length - first > MAX_OUTPUT_LINES
+      ) {
+        keptBytes -= lines[first]!.bytes;
+        first++;
+      }
+      if (first > lines.length - first) {
+        lines.splice(0, first);
+        first = 0;
+      }
       start = end + 1;
     }
     append(text.slice(start));
@@ -575,46 +529,31 @@ async function readTail(
     decode(decoder.decode());
   } else {
     let pending = "";
-    const push = (text: string) => {
-      pending += text;
+    for await (const chunk of stream) {
+      pending += decoder.decode(chunk, { stream: true });
       if (pending.length > JOB_TRAILER_HOLD_CHARS) {
         const flush = pending.length - JOB_TRAILER_HOLD_CHARS;
         decode(pending.slice(0, flush));
         pending = pending.slice(flush);
       }
-    };
-    for await (const chunk of stream) push(decoder.decode(chunk, { stream: true }));
+    }
     pending += decoder.decode();
     const prefix = `${JOB_TRAILER_PREFIX}${trailerJobId}:`;
     const trailerStart = pending.lastIndexOf(prefix);
     if (trailerStart !== -1 && pending.endsWith("\0")) {
       const match = /^(\d+):(\d+)\0$/u.exec(pending.slice(trailerStart + prefix.length));
       if (match !== null) {
-        jobTrailer = {
-          stderrLines: Number(match[2]),
-          stdoutLines: Number(match[1]),
-        };
+        jobTrailer = { stderrLines: Number(match[2]), stdoutLines: Number(match[1]) };
         pending = pending.slice(0, trailerStart);
       }
     }
     if (pending.length > 0) decode(pending);
   }
-  const text = [...lines.slice(first).map((line) => line.text), current].join("\n");
-  return { jobTrailer, text, totalLines: newlines + (current === "" ? 0 : 1) };
-}
-
-async function waitUpTo<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return {
+    jobTrailer,
+    text: [...lines.slice(first).map((line) => line.text), current].join("\n"),
+    totalLines: newlines + (current === "" ? 0 : 1),
+  };
 }
 
 function completed(
@@ -631,19 +570,28 @@ function completed(
     readonly stdout: StreamTail;
   },
 ): BashResult {
-  const initial = formatStreamsWithFlags({ stderr, stdout });
+  const initial = formatStreams({ stderr, stdout });
   if ((initial.truncated || initial.lineTruncated) && jobTrailer !== undefined) {
-    const adjusted: StreamTails = {
-      stdout:
-        "totalLines" in stdout
-          ? { text: stdout.text, totalLines: Math.max(stdout.totalLines, jobTrailer.stdoutLines) }
-          : stdout,
-      stderr:
-        "totalLines" in stderr
-          ? { text: stderr.text, totalLines: Math.max(stderr.totalLines, jobTrailer.stderrLines) }
-          : stderr,
+    const adjusted = formatStreams(
+      {
+        stdout:
+          "totalLines" in stdout
+            ? { text: stdout.text, totalLines: Math.max(stdout.totalLines, jobTrailer.stdoutLines) }
+            : stdout,
+        stderr:
+          "totalLines" in stderr
+            ? { text: stderr.text, totalLines: Math.max(stderr.totalLines, jobTrailer.stderrLines) }
+            : stderr,
+      },
+      directory,
+    );
+    return {
+      stderr: adjusted.stderr,
+      stdout: adjusted.stdout,
+      truncated: adjusted.truncated,
+      exitCode,
+      status: "completed",
     };
-    return { ...formatStreams(adjusted, directory), exitCode, status: "completed" };
   }
   return {
     exitCode,
@@ -654,21 +602,38 @@ function completed(
   };
 }
 
-function formatStreams(streams: StreamTails, outputDirectory?: string): BashStreams {
-  const formatted = formatStreamsWithFlags(streams, outputDirectory);
-  return {
-    stderr: formatted.stderr,
-    stdout: formatted.stdout,
-    truncated: formatted.truncated,
+function formatStreams(streams: StreamTails, outputDirectory?: string) {
+  const formatOne = (name: "stderr" | "stdout", tail: StreamTail) => {
+    const result = truncateTail(tail.text);
+    const totalLines =
+      "totalLines" in tail
+        ? tail.totalLines
+        : tail.omittedBytes === 0
+          ? result.totalLines
+          : undefined;
+    if (totalLines !== undefined && result.outputLines >= totalLines) {
+      if (result.lineTruncated && outputDirectory !== undefined) {
+        return {
+          output: `[${name} truncated: line exceeded ${MAX_LINE_LENGTH} chars; full output: ${outputDirectory}/${name}]\n${result.output}`,
+          truncated: true,
+          lineTruncated: true,
+        };
+      }
+      return { output: result.output, truncated: false, lineTruncated: result.lineTruncated };
+    }
+    const shown =
+      totalLines === undefined
+        ? `showing last ${result.outputLines} lines`
+        : `showing last ${result.outputLines} of ${totalLines} lines`;
+    const rest = outputDirectory === undefined ? "" : `; full output: ${outputDirectory}/${name}`;
+    return {
+      output: `[${name} truncated: ${shown}${rest}]\n${result.output}`,
+      truncated: true,
+      lineTruncated: result.lineTruncated,
+    };
   };
-}
-
-function formatStreamsWithFlags(
-  streams: StreamTails,
-  outputDirectory?: string,
-): BashStreams & { readonly lineTruncated: boolean } {
-  const stdout = formatStream("stdout", streams.stdout, outputDirectory);
-  const stderr = formatStream("stderr", streams.stderr, outputDirectory);
+  const stdout = formatOne("stdout", streams.stdout);
+  const stderr = formatOne("stderr", streams.stderr);
   return {
     stderr: stderr.output,
     stdout: stdout.output,
@@ -677,77 +642,87 @@ function formatStreamsWithFlags(
   };
 }
 
-function formatStream(
-  name: "stderr" | "stdout",
-  tail: StreamTail,
-  outputDirectory: string | undefined,
-): { readonly output: string; readonly truncated: boolean; readonly lineTruncated: boolean } {
-  const result = truncateTail(tail.text);
-  const totalLines =
-    "totalLines" in tail
-      ? tail.totalLines
-      : tail.omittedBytes === 0
-        ? result.totalLines
-        : undefined;
-  if (totalLines !== undefined && result.outputLines >= totalLines) {
-    if (result.lineTruncated && outputDirectory !== undefined) {
-      return {
-        output: `[${name} truncated: line exceeded ${MAX_LINE_LENGTH} chars; full output: ${outputDirectory}/${name}]\n${result.output}`,
-        truncated: true,
-        lineTruncated: true,
-      };
-    }
-    return { output: result.output, truncated: false, lineTruncated: result.lineTruncated };
+function assertValidPid(pid: number): string {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    throw new RangeError(`Expected a positive integer process group id, received ${String(pid)}.`);
   }
-  const shown =
-    totalLines === undefined
-      ? `showing last ${result.outputLines} lines`
-      : `showing last ${result.outputLines} of ${totalLines} lines`;
-  const rest = outputDirectory === undefined ? "" : `; full output: ${outputDirectory}/${name}`;
+  return String(pid);
+}
+
+function buildStreamReadCommands(marker: string, quotedDir: string, codeExpr: string): string[] {
+  return [
+    `out_bytes=0; out_lines=0`,
+    `if [ -f stdout ] && [ ! -L stdout ]; then out_bytes="$(($(wc -c < stdout 2>/dev/null || echo 0)))"; out_lines="$(($(wc -l < stdout 2>/dev/null || echo 0)))"; fi`,
+    `err_bytes=0; err_lines=0`,
+    `if [ -f stderr ] && [ ! -L stderr ]; then err_bytes="$(($(wc -c < stderr 2>/dev/null || echo 0)))"; err_lines="$(($(wc -l < stderr 2>/dev/null || echo 0)))"; fi`,
+    `keep=0`,
+    `[ "$out_bytes" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$out_lines" -gt ${KEEP_OUTPUT_LINES} ] || [ "$err_bytes" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$err_lines" -gt ${KEEP_OUTPUT_LINES} ] && keep=1`,
+    `printf '%s done %s %s %s %s %s %s\\n' ${marker} ${codeExpr} "$out_bytes" "$out_lines" "$err_bytes" "$err_lines" "$keep"`,
+    `[ -f stdout ] && [ ! -L stdout ] && tail -c ${MAX_OUTPUT_BYTES} stdout 2>/dev/null`,
+    `[ -f stderr ] && [ ! -L stderr ] && tail -c ${MAX_OUTPUT_BYTES} stderr >&2 2>/dev/null`,
+    `[ "$keep" -eq 0 ] && rm -rf ${quotedDir}`,
+  ];
+}
+
+function parseReadStreamsOutput(
+  raw: { readonly stdout: string; readonly stderr: string },
+  marker: string,
+  directory: string,
+): { readonly exitCode: number; readonly streams: BashStreams } | undefined {
+  const doneMatch = new RegExp(
+    `(?:^|\\n)${marker} done (\\d+) (\\d+) (\\d+) (\\d+) (\\d+) (\\d+)\\n`,
+  ).exec(raw.stdout);
+  if (doneMatch === null) return undefined;
+  const rawExit = Number(doneMatch[1]);
+  const exitCode = Number.isInteger(rawExit) && rawExit >= 0 && rawExit <= 255 ? rawExit : 1;
+  const tailOf = (text: string, bytes: number, lines: number): StreamTail => {
+    const omittedBytes = Math.max(0, bytes - Buffer.byteLength(text));
+    return omittedBytes > 0
+      ? { omittedBytes, text }
+      : { text, totalLines: lines + (text.length > 0 && !text.endsWith("\n") ? 1 : 0) };
+  };
+  const formatted = formatStreams(
+    {
+      stdout: tailOf(
+        raw.stdout.slice(doneMatch.index + doneMatch[0].length),
+        Number(doneMatch[2]),
+        Number(doneMatch[3]),
+      ),
+      stderr: tailOf(raw.stderr, Number(doneMatch[4]), Number(doneMatch[5])),
+    },
+    doneMatch[6] === "1" ? directory : undefined,
+  );
   return {
-    output: `[${name} truncated: ${shown}${rest}]\n${result.output}`,
-    truncated: true,
-    lineTruncated: result.lineTruncated,
+    exitCode,
+    streams: { stderr: formatted.stderr, stdout: formatted.stdout, truncated: formatted.truncated },
   };
 }
 
-async function withDevelopmentSandboxProgress<T>(
-  command: string,
-  run: () => Promise<T>,
-): Promise<T> {
-  if (!isEveDevEnvironment()) {
-    return await run();
-  }
-
-  const startedAt = Date.now();
-  const timer = setInterval(() => {
-    const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
-    logDevelopmentSandboxCommand(
-      `eve: waiting for sandbox command (${elapsedSeconds}s elapsed): ${command}`,
-    );
-  }, 5_000);
-  timer.unref?.();
-
-  try {
-    return await run();
-  } catch (error) {
-    logDevelopmentSandboxCommand(`eve: sandbox command failed: ${command}`);
-    throw error;
-  } finally {
-    clearInterval(timer);
-  }
+function killProcessGroupShell(pid: string): string {
+  return `kill -TERM -- -${pid} 2>/dev/null; sleep 0.2; kill -KILL -- -${pid} 2>/dev/null`;
 }
 
-function logDevelopmentSandboxCommand(message: string): void {
-  if (isEveDevEnvironment()) {
-    console.log(message);
+function appendLine(existing: string, line: string): string {
+  return `${existing}${existing && !existing.endsWith("\n") ? "\n" : ""}${line}\n`;
+}
+
+async function waitUpTo<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 function formatCommand(command: string): string {
   const singleLine = command.replaceAll(/\s+/g, " ").trim();
-  if (singleLine.length <= MAX_LOG_COMMAND_LENGTH) {
-    return singleLine;
-  }
-  return `${singleLine.slice(0, MAX_LOG_COMMAND_LENGTH - 1)}…`;
+  return singleLine.length <= MAX_LOG_COMMAND_LENGTH
+    ? singleLine
+    : `${singleLine.slice(0, MAX_LOG_COMMAND_LENGTH - 1)}…`;
 }
