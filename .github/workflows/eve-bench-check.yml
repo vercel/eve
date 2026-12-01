@@ -93,7 +93,7 @@ jobs:
       - name: Test runner datasets and release report format
         run: pnpm --filter @eve-internal/eve-bench run test:release
       - name: Install pinned fixture server dependencies
-        run: npm ci --prefix apps/eve-bench/datasets/data-o11n/customer-health-dossier/environment/mcp-server --ignore-scripts --no-audit --no-fund
+        run: npm ci --prefix apps/eve-bench/datasets/data-o11n/_shared/mcp-server --ignore-scripts --no-audit --no-fund
       - name: Exercise reference solutions and query contracts through HTTP
         run: pnpm --filter @eve-internal/eve-bench run test:d0-contracts
       - name: Test cancellation verifier readiness and rejection of broken implementations

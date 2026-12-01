@@ -11,10 +11,7 @@ import { readDatasetLock, syncDataset, taskDirs } from "../../src/core/dataset.t
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const datasetRoot = join(repositoryRoot, "datasets/data-o11n");
-const dependencyDir = join(
-  datasetRoot,
-  "customer-health-dossier/environment/mcp-server/node_modules",
-);
+const dependencyDir = join(datasetRoot, "_shared/mcp-server/node_modules");
 const swe = await readDatasetLock(join(repositoryRoot, "datasets/swe-lean.json"));
 const source = swe.sources.find(
   (entry) => entry.kind === "path" && entry.dir === "datasets/data-o11n",
