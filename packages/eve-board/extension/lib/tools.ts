@@ -5,24 +5,43 @@ import { always } from "eve/tools/approval";
 import { z } from "zod";
 
 import type { BoardAuthorizeAction } from "./authorize.ts";
-import { resolveBoards, selectBoard, type ResolvedBoardConfig } from "./boards.ts";
+import {
+  resolveBoards,
+  resolveSessionBoard,
+  selectBoard,
+  type ResolvedBoardConfig,
+} from "./boards.ts";
 import type { BoardChannelMetadata } from "./board-channel.ts";
+import {
+  CLAIM_LEASE_SECONDS,
+  CLAIM_WATCH_LABEL,
+  clearSessionClaim,
+  readSessionClaim,
+  settleClaim,
+  stopClaimRenewal,
+  writeSessionClaim,
+} from "./claims.ts";
 import {
   BOARD_HOLD_KIND_PATTERN,
   BOARD_TASK_NOTE_LIMIT,
+  BOARD_TASK_STATES,
   BOARD_TEXT_LIMIT,
   BOARD_NAME_PATTERN,
   BOARD_UPLOAD_LIMIT,
+  boardAllows,
   boardPostId,
   type BoardClient,
   type BoardMessage,
   type BoardSettings,
   type BoardThread,
+  type BoardThreadSummary,
   type BoardWrittenMessage,
 } from "./client.ts";
 import {
   boardClients,
+  checkQueueScope,
   checkWatchScope,
+  coversChannel,
   createWatch,
   listWatches,
   removeWatch,
@@ -33,6 +52,7 @@ import {
 import { authorOf } from "./inbound.ts";
 
 type Settings = () => BoardSettings;
+const defaultSettings: Settings = () => ({});
 
 const SHARED =
   "Board channels are shared with the team, and a channel may sync to Slack, GitHub, or Linear, so everything posted there can reach people outside the board.";
@@ -53,6 +73,11 @@ function postId(ctx: ToolContext) {
 
 function boardMetadata(ctx: Pick<ToolContext, "channel">): Partial<BoardChannelMetadata> {
   return ctx.channel.metadata as Partial<BoardChannelMetadata>;
+}
+
+function activeSessionClaim() {
+  const held = readSessionClaim();
+  return held !== null && Date.parse(held.claim.until) > Date.now() ? held : null;
 }
 
 function sessionBoard(ctx: Pick<ToolContext, "channel">): string | undefined {
@@ -95,8 +120,54 @@ function threadOrCurrent(id: string | undefined, ctx: ToolContext, targetKey: st
   return thread;
 }
 
+function replyTarget(
+  settings: Settings,
+  boardKey: string | undefined,
+  id: string | undefined,
+  ctx: ToolContext,
+): {
+  readonly board: ResolvedBoardConfig;
+  readonly client: BoardClient;
+  readonly targetId: string;
+} {
+  if (id !== undefined) {
+    const { board, client } = clientFor(settings, boardKey, ctx);
+    return { board, client, targetId: id };
+  }
+  const meta = boardMetadata(ctx);
+  if (meta.boardThread) {
+    const { board, client } = clientFor(settings, boardKey, ctx);
+    const sessionKey = meta.board || undefined;
+    if (sessionKey !== undefined && sessionKey !== board.key) {
+      throw new Error(
+        `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${board.key}".`,
+      );
+    }
+    return { board, client, targetId: meta.boardThread };
+  }
+  const held = activeSessionClaim();
+  if (held !== null) {
+    if (boardKey !== undefined && boardKey !== held.board) {
+      throw new Error(
+        `Pass the thread's \`id\`: this session holds task #${held.claim.taskId} on board "${held.board}", not "${boardKey}".`,
+      );
+    }
+    const resolved = resolveSessionBoard(settings(), held.board);
+    return {
+      board: resolved,
+      client: boardClients(resolved).model,
+      targetId: held.claim.taskId,
+    };
+  }
+  throw new Error("Pass the thread's `id`: this session didn't start from a board thread.");
+}
+
 export function holdsTask(ctx: Pick<ToolContext, "channel">): boolean {
-  return boardMetadata(ctx).boardTask != null;
+  return boardMetadata(ctx).boardTask != null || readSessionClaim() !== null;
+}
+
+export function holdsSessionTask(): boolean {
+  return readSessionClaim() !== null;
 }
 
 function heldClaim(ctx: ToolContext): string {
@@ -114,11 +185,60 @@ function heldClaim(ctx: ToolContext): string {
   return task.id;
 }
 
-function settle(
+async function settleSessionTask(
+  settings: Settings,
+  settled: "completed" | "failed" | "blocked" | "released",
+  details: { readonly result?: string; readonly reason?: string; readonly kind?: string },
+) {
+  const held = readSessionClaim();
+  if (held === null) return undefined;
+  if (Date.parse(held.claim.until) <= Date.now()) {
+    clearSessionClaim();
+    throw new Error(
+      `You no longer hold board task #${held.claim.taskId}: its claim ran out. Stop working on it.`,
+    );
+  }
+  stopClaimRenewal(held.claim.token);
+  let resolved: ResolvedBoardConfig;
+  try {
+    resolved = resolveSessionBoard(settings(), held.board);
+  } catch (error) {
+    clearSessionClaim();
+    throw error;
+  }
+  const client = boardClients(resolved).deployment;
+  const { claimLost, errorId, problem } = await settleClaim(client, held.claim, {
+    settled,
+    task: held.claim.taskId,
+    ...details,
+  });
+  if (problem !== undefined) {
+    if (claimLost) {
+      clearSessionClaim();
+      throw new Error(
+        `You no longer hold board task #${held.claim.taskId}: its claim ended before it could be ${settled}.`,
+      );
+    }
+    const verb =
+      settled === "released"
+        ? `release task #${held.claim.taskId}`
+        : `mark task #${held.claim.taskId} ${settled}`;
+    throw new Error(
+      `Couldn't ${verb} on the board (error id ${errorId ?? "unknown"}). You may still hold the claim; try again or release it.`,
+    );
+  }
+  clearSessionClaim();
+  return { settled, task: held.claim.taskId, ...details };
+}
+
+async function settle(
+  settings: Settings,
   ctx: ToolContext,
   settled: "completed" | "failed" | "blocked",
   details: { readonly result?: string; readonly reason?: string; readonly kind?: string },
 ) {
+  const result = await settleSessionTask(settings, settled, details);
+  if (result !== undefined) return result;
   return { settled, task: heldClaim(ctx), ...details };
 }
 
@@ -184,9 +304,14 @@ function summarize(message: BoardMessage) {
     ...(message.task !== undefined && {
       task: {
         blocked: message.task.blocked,
+        for: message.task.for,
         holder: message.task.claim?.actor ?? null,
+        needs: message.task.needs,
+        owner: message.task.owner,
+        reason: message.task.reason,
         result: message.task.result,
         state: message.task.state,
+        until: message.task.claim?.until ?? null,
       },
     }),
   };
@@ -324,8 +449,7 @@ export function defineBoardReplyTool(settings: Settings) {
     }),
     async execute({ board: boardKey, id, text, attach, ...post }, ctx) {
       requireContent(text, attach);
-      const { board: resolved, client: board } = clientFor(settings, boardKey, ctx);
-      const targetId = threadOrCurrent(id, ctx, resolved.key);
+      const { client: board, targetId } = replyTarget(settings, boardKey, id, ctx);
       const attachments = await uploadFiles(board, attach, ctx.getSandbox);
       return written(
         await board.reply(targetId, {
@@ -351,9 +475,9 @@ export function defineBoardNoteTool(settings: Settings) {
       text: z.string().min(1).max(BOARD_TEXT_LIMIT),
     }),
     async execute({ board: boardKey, id, text }, ctx) {
-      const { board: resolved, client: board } = clientFor(settings, boardKey, ctx);
+      const { client: board, targetId } = replyTarget(settings, boardKey, id, ctx);
       return written(
-        await board.reply(threadOrCurrent(id, ctx, resolved.key), {
+        await board.reply(targetId, {
           id: postId(ctx),
           noSync: true,
           text,
@@ -534,29 +658,29 @@ export function defineBoardCreateTaskTool(settings: Settings) {
   });
 }
 
-export function defineBoardCompleteTaskTool() {
+export function defineBoardCompleteTaskTool(settings: Settings = defaultSettings) {
   return defineTool({
     description:
       "Complete the board task you hold, with the result: what you did and the proof, such as a pull request link. Call it once the brief's check passes, as your last step.",
     inputSchema: z.object({ result: z.string().min(1).max(BOARD_TASK_NOTE_LIMIT).optional() }),
     async execute({ result }, ctx) {
-      return settle(ctx, "completed", { result });
+      return await settle(settings, ctx, "completed", { result });
     },
   });
 }
 
-export function defineBoardFailTaskTool() {
+export function defineBoardFailTaskTool(settings: Settings = defaultSettings) {
   return defineTool({
     description:
       "Give up on the board task you hold, with why. Its owner can reopen it. Use it when the task can't be done as briefed.",
     inputSchema: z.object({ reason: z.string().min(1).max(BOARD_TASK_NOTE_LIMIT) }),
     async execute({ reason }, ctx) {
-      return settle(ctx, "failed", { reason });
+      return await settle(settings, ctx, "failed", { reason });
     },
   });
 }
 
-export function defineBoardBlockTaskTool() {
+export function defineBoardBlockTaskTool(settings: Settings = defaultSettings) {
   return defineTool({
     description:
       "Hold the board task you hold for a person, with the one question they must answer: ask it in the thread with your recommendation first. Blocking ends your claim; once its owner answers and unblocks it, whoever claims it next reads the whole thread.",
@@ -569,24 +693,50 @@ export function defineBoardBlockTaskTool() {
         .describe("What the hold is for, such as `needs_input` or `awaiting_approval`."),
     }),
     async execute({ reason, kind }, ctx) {
-      return settle(ctx, "blocked", { kind, reason });
+      return await settle(settings, ctx, "blocked", { kind, reason });
+    },
+  });
+}
+
+export function defineBoardReleaseTaskTool(settings: Settings = defaultSettings) {
+  return defineTool({
+    description:
+      "Give a board task you claimed with `claim_task` back to the queue: it becomes ready again so another agent or session can claim it. Use it when you can't work on the task right now without marking it failed.",
+    inputSchema: z.object({}),
+    async execute(_input, ctx) {
+      const result = await settleSessionTask(settings, "released", {});
+      if (result !== undefined) return result;
+      if (boardMetadata(ctx).boardTask != null) {
+        throw new Error(
+          "Only tasks claimed with `claim_task` can be released; settle a watch-claimed task with `complete_task`, `block_task`, or `fail_task`.",
+        );
+      }
+      throw new Error("This session holds no board task claimed with `claim_task`.");
     },
   });
 }
 
 const log = createLogger("board.tools");
 
+interface AuthorizeDetails {
+  readonly channel?: string;
+  readonly claimChannel?: string;
+  readonly watchId?: string;
+  readonly taskId?: string;
+}
+
 async function watchAuthorizationDenial(
   board: ResolvedBoardConfig,
   action: BoardAuthorizeAction,
   ctx: ToolContext,
-  details: {
-    readonly channel?: string;
-    readonly claimChannel?: string;
-    readonly watchId?: string;
-  } = {},
+  details: AuthorizeDetails = {},
 ): Promise<string | undefined> {
   const caller = ctx.session.auth?.current ?? null;
+  const claiming = action === "claim_task";
+  const denied = claiming
+    ? "You are not authorized to claim board tasks on this agent."
+    : "You are not authorized to manage board watches on this agent.";
+  const what = claiming ? "claim board tasks with this agent" : "change this agent's board watches";
   if (board.authorize !== undefined) {
     try {
       const allowed =
@@ -599,24 +749,27 @@ async function watchAuthorizationDenial(
           ...(details.channel !== undefined && { channel: details.channel }),
           ...(details.claimChannel !== undefined && { claimChannel: details.claimChannel }),
           ...(details.watchId !== undefined && { watchId: details.watchId }),
+          ...(details.taskId !== undefined && { taskId: details.taskId }),
         })) === true;
-      return allowed ? undefined : "You are not authorized to manage board watches on this agent.";
+      return allowed ? undefined : denied;
     } catch (error) {
-      log.error("board watch authorization callback failed", {
+      log.error("board authorization callback failed", {
         action,
         board: board.key,
         error,
         errorId: crypto.randomUUID(),
       });
-      return "You are not authorized to manage board watches on this agent.";
+      return denied;
     }
   }
-  if (caller === null) {
-    return "Only a signed-in person may change this agent's board watches. Ask from a channel where you're signed in.";
+  if (caller === null || caller.principalType === "anonymous") {
+    return claiming
+      ? "Only a signed-in person or an agent schedule may claim board tasks with this agent. Ask from a channel where you're signed in."
+      : "Only a signed-in person may change this agent's board watches. Ask from a channel where you're signed in.";
   }
   if (caller.authenticator === "board-watcher") {
     if (caller.attributes.actor_kind !== "person") {
-      return "Only a person on the team may change this agent's board watches, not a synced platform user or another agent.";
+      return `Only a person on the team may ${what}, not a synced platform user or another agent.`;
     }
     const callerBoard =
       typeof caller.attributes.board_key === "string" ? caller.attributes.board_key : undefined;
@@ -624,7 +777,9 @@ async function watchAuthorizationDenial(
       (callerBoard !== undefined && callerBoard !== board.key) ||
       (callerBoard === undefined && !board.shorthand)
     ) {
-      return "Board callers may only manage watches on their own board. Configure `authorize` to allow cross-board watch management.";
+      return claiming
+        ? "Board callers may only claim tasks on their own board. Configure `authorize` to allow it across boards."
+        : "Board callers may only manage watches on their own board. Configure `authorize` to allow cross-board watch management.";
     }
   }
   return undefined;
@@ -634,11 +789,7 @@ async function assertWatchAuthorized(
   board: ResolvedBoardConfig,
   action: BoardAuthorizeAction,
   ctx: ToolContext,
-  details: {
-    readonly channel?: string;
-    readonly claimChannel?: string;
-    readonly watchId?: string;
-  } = {},
+  details: AuthorizeDetails = {},
 ): Promise<void> {
   const denial = await watchAuthorizationDenial(board, action, ctx, details);
   if (denial !== undefined) throw new Error(denial);
@@ -649,11 +800,7 @@ async function authorizingWatch(
   board: string | undefined,
   action: BoardAuthorizeAction,
   ctx: ToolContext,
-  details: {
-    readonly channel?: string;
-    readonly claimChannel?: string;
-    readonly watchId?: string;
-  } = {},
+  details: AuthorizeDetails = {},
 ) {
   const resolved = targetBoard(settings, board, ctx);
   await assertWatchAuthorized(resolved, action, ctx, details);
@@ -829,6 +976,190 @@ export function defineBoardUnwatchTool(settings: Settings) {
         routeBase: config.registrationRouteBase,
         watchChannel,
       });
+    },
+  });
+}
+
+function summarizeTask(summary: BoardThreadSummary) {
+  return {
+    ...summarize(summary.message),
+    replies: summary.replies,
+  };
+}
+
+export function defineBoardTasksTool(settings: Settings) {
+  return defineTool({
+    deferred: true,
+    description:
+      "List board tasks, oldest first, the order a queue works them in: open ones (`waiting`, `ready`, `claimed`, `blocked`) unless `state` says `all` or names one. Each shows its state, holder, owner, assignee, dependencies, result, and failure or cancel reason. Pass the returned `cursor` as `after` for the next page.",
+    inputSchema: z.object({
+      board: boardOption,
+      channel: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("A channel, or `prefix/` for a subtree. Defaults to every channel."),
+      state: z
+        .enum(["open", "all", ...BOARD_TASK_STATES])
+        .optional()
+        .describe("`open` (the default), `all`, or one state."),
+      label: z.array(z.string().min(1)).optional().describe("`key` or `key=value` filters."),
+      owner: z.string().min(1).optional().describe("Only tasks this owner made, by handle or ID."),
+      for: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Only tasks assigned to this actor, by handle or ID."),
+      needs: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Only tasks waiting on this prerequisite task ID."),
+      after: z.string().min(1).optional().describe("A `cursor` an earlier call returned."),
+      limit: z.number().int().min(1).max(100).optional(),
+    }),
+    async execute({ board: boardKey, ...query }, ctx) {
+      const page = await clientFor(settings, boardKey, ctx).client.tasks({
+        ...query,
+        limit: query.limit ?? 50,
+      });
+      return { cursor: page.cursor, tasks: page.tasks.map(summarizeTask) };
+    },
+  });
+}
+
+function activeHeldTaskId(ctx: ToolContext): string | undefined {
+  const existing = readSessionClaim();
+  if (existing !== null) {
+    if (Date.parse(existing.claim.until) > Date.now()) return existing.claim.taskId;
+    clearSessionClaim();
+  }
+  const boardTask = boardMetadata(ctx).boardTask;
+  if (boardTask != null && Date.parse(boardTask.until) > Date.now()) return boardTask.id;
+  return undefined;
+}
+
+const claimingSessions = new Set<string>();
+
+export function defineBoardClaimTaskTool(settings: Settings) {
+  return defineTool({
+    deferred: true,
+    description:
+      "Claim a ready board task so this session can work and settle it. Pass `id` to claim one task, or `channel` (with optional `label` and `from` owner principal IDs) to claim the oldest ready task from a queue; without `from`, queue claims take only this deployment's own tasks. Read the whole thread with `read` first. While you hold the task, `complete_task`, `fail_task`, `block_task`, and `release_task` are available and your claim is renewed automatically while you work. Settle or release the task before you stop.",
+    inputSchema: z.object({
+      board: boardOption,
+      id: z.string().min(1).optional().describe("A ready task's ID: its root message's ID."),
+      channel: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("A channel, or a subtree such as `work/`, to claim the oldest ready task from."),
+      label: z
+        .record(z.string(), z.string())
+        .optional()
+        .describe("With `channel`: labels a task must have, such as `{ role: 'review' }`."),
+      from: z
+        .array(z.string().min(1))
+        .optional()
+        .describe(
+          "With `channel`: owners whose tasks to take, by principal ID. Without them, only this deployment's own tasks.",
+        ),
+    }),
+    async execute({ board: boardKey, id, channel, label, from }, ctx) {
+      if (id === undefined && channel === undefined) {
+        throw new Error(
+          "Pass `id` to claim one task, or `channel` to claim the oldest ready task from a queue.",
+        );
+      }
+      if (id !== undefined && channel !== undefined) {
+        throw new Error("Pass either `id` or `channel`, not both.");
+      }
+      if (id !== undefined && (label !== undefined || from !== undefined)) {
+        throw new Error("`label` and `from` apply only when claiming from a `channel` queue.");
+      }
+      const alreadyHeld = activeHeldTaskId(ctx);
+      if (alreadyHeld !== undefined) {
+        throw new Error(
+          `This session already holds board task #${alreadyHeld}: settle it with \`complete_task\`, \`fail_task\`, \`block_task\`, or \`release_task\` before claiming another.`,
+        );
+      }
+      if (claimingSessions.has(ctx.session.id)) {
+        throw new Error("This session is already claiming a board task: claim one task at a time.");
+      }
+      claimingSessions.add(ctx.session.id);
+      try {
+        const resolved = targetBoard(settings, boardKey, ctx);
+        const { deployment, model, watchChannel } = boardClients(resolved);
+        let claimChannel = channel;
+        if (id !== undefined) {
+          const { message } = await model.thread(id, { limit: 1 });
+          claimChannel = message.channel;
+        }
+        await assertWatchAuthorized(resolved, "claim_task", ctx, {
+          ...(claimChannel !== undefined && { claimChannel }),
+          ...(id !== undefined && { taskId: id }),
+        });
+        if (channel !== undefined) {
+          checkQueueScope({ channel, from, label }, { can: resolved.can, watchChannel });
+        } else if (
+          claimChannel !== undefined &&
+          (coversChannel(watchChannel, claimChannel) ||
+            !boardAllows(resolved.can, claimChannel, "read") ||
+            !boardAllows(resolved.can, claimChannel, "label"))
+        ) {
+          throw new Error(`This agent may not claim tasks in "${claimChannel}" on the board.`);
+        }
+        const claimed =
+          id !== undefined
+            ? await model.claim(id, CLAIM_LEASE_SECONDS)
+            : await model.claimReady({
+                channel: channel!,
+                from,
+                label,
+                lease: CLAIM_LEASE_SECONDS,
+              });
+        if (claimed === null) return { claimed: false, task: null };
+        const { task, ...claim } = claimed;
+        const releaseClaim = () =>
+          deployment
+            .held(claim)
+            .release()
+            .catch(() => {});
+        const raced = activeHeldTaskId(ctx);
+        if (raced !== undefined) {
+          await releaseClaim();
+          throw new Error(
+            `This session already holds board task #${raced}: settle it with \`complete_task\`, \`fail_task\`, \`block_task\`, or \`release_task\` before claiming another.`,
+          );
+        }
+        if (
+          coversChannel(watchChannel, task.channel) ||
+          !boardAllows(resolved.can, task.channel, "read") ||
+          !boardAllows(resolved.can, task.channel, "label")
+        ) {
+          await releaseClaim();
+          throw new Error(`This agent may not claim tasks in "${task.channel}" on the board.`);
+        }
+        let returnedTask = task;
+        if (task.labels[CLAIM_WATCH_LABEL] !== undefined) {
+          try {
+            await deployment.label(task.id, { unset: [CLAIM_WATCH_LABEL] });
+          } catch (error) {
+            await releaseClaim();
+            throw error;
+          }
+          const labels = { ...task.labels };
+          delete labels[CLAIM_WATCH_LABEL];
+          returnedTask = { ...task, labels };
+        }
+        writeSessionClaim({ board: resolved.key, channel: task.channel, claim });
+        const summary = summarize(returnedTask);
+        return resolved.shorthand
+          ? { claimed: true, task: summary, until: claim.until }
+          : { board: resolved.key, claimed: true, task: summary, until: claim.until };
+      } finally {
+        claimingSessions.delete(ctx.session.id);
+      }
     },
   });
 }

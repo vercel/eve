@@ -46,7 +46,7 @@
   "scripts": {
     "build": "eve extension build && node ../../scripts/copy-package-license.mjs .",
     "test": "pnpm run test:integration",
-    "test:integration": "node --test \"test/*.test.ts\"",
+    "test:integration": "node --experimental-test-module-mocks --import ./test/setup.ts --test \"test/*.test.ts\"",
     "typecheck": "tsc"
   },
   "dependencies": {

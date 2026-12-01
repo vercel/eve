@@ -58,6 +58,19 @@ import {
   normalizeBoardRouteBase,
 } from "./route.ts";
 import {
+  CLAIM_LEASE_SECONDS,
+  CLAIM_WATCH_LABEL,
+  endClaimRenewal,
+  keepClaimInSlot,
+  renewClaimBeforeTask,
+  renewClaimDuringCall,
+  settleClaim,
+  settlementOf,
+  stopClaimRenewal,
+  type BoardSettlement,
+  type ClaimSlot,
+} from "./claims.ts";
+import {
   boardClients,
   BoardWatchConfigError,
   checkQueueScope,
@@ -66,18 +79,13 @@ import {
   type BoardWatchRecord,
 } from "./watches.ts";
 
+export { settleClaim, settlementOf, type BoardSettlement };
+
 const log = createLogger("board.channel");
 
-const CLAIM_LEASE_SECONDS = 3600;
-const RENEW_EVERY_MS = 30_000;
-const RECENT_RENEWAL_MS = 60_000;
-const SETTLE_ATTEMPTS = 3;
-const SETTLE_BACKOFF_MS = 500;
 const MAX_PULLS_PER_WAKE = 20;
 const MATCHES_PER_PULL = 10;
 const DEFAULT_MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
-const SETTLEMENTS = new Set(["completed", "failed", "blocked"]);
-const CLAIM_WATCH_LABEL = "eve-claim-watch";
 const CLAIM_EVENTS = new Set([
   "task.assigned",
   "task.created",
@@ -599,123 +607,36 @@ async function sendRecovering(
   }
 }
 
-function temporaryBoardFailure(error: unknown): boolean {
-  const status = (error as { readonly status?: unknown } | null)?.status;
-  return typeof status !== "number" || status === 429 || status >= 500;
+function stateSlot(state: BoardChannelState): ClaimSlot {
+  return {
+    get: () => state.task ?? null,
+    set: (claim) => {
+      state.task = claim;
+    },
+  };
 }
-
-function claimDue(claim: BoardClaim, now = Date.now()): boolean {
-  return Date.parse(claim.until) - now < (CLAIM_LEASE_SECONDS * 1000) / 3;
-}
-
-function renewedRecently(claim: BoardClaim, now = Date.now()): boolean {
-  return Date.parse(claim.until) - now > CLAIM_LEASE_SECONDS * 1000 - RECENT_RENEWAL_MS;
-}
-
-async function renewClaim(client: BoardClient, claim: BoardClaim): Promise<BoardClaim | null> {
-  try {
-    return { ...claim, until: await client.held(claim).renew(CLAIM_LEASE_SECONDS) };
-  } catch (error) {
-    if (boardErrorCode(error) === "claim_lost") {
-      log.warn("board task claim was lost; the agent no longer holds the task", {
-        task: claim.taskId,
-      });
-      return null;
-    }
-    logError("board task renewal failed", error, { task: claim.taskId });
-    return claim;
-  }
-}
-
-interface ClaimRenewal {
-  readonly calls: Set<string>;
-  claim: BoardClaim | null;
-  renewing: boolean;
-  timer?: ReturnType<typeof setInterval>;
-}
-
-const renewals = new Map<string, ClaimRenewal>();
 
 export function renewDuringCall(
   client: () => BoardClient,
   state: BoardChannelState,
   callId: string,
 ): void {
-  const claim = state.task;
-  if (claim == null) return;
-  const running = renewals.get(claim.token);
-  if (running !== undefined) {
-    running.calls.add(callId);
-    return;
-  }
-  const renewal: ClaimRenewal = { calls: new Set([callId]), claim, renewing: false };
-  renewal.timer = setInterval(async () => {
-    if (renewal.renewing || renewal.claim === null || !claimDue(renewal.claim)) return;
-    renewal.renewing = true;
-    try {
-      renewal.claim = await renewClaim(client(), renewal.claim);
-    } finally {
-      renewal.renewing = false;
-    }
-    if (renewal.claim === null) clearInterval(renewal.timer);
-  }, RENEW_EVERY_MS);
-  renewal.timer.unref?.();
-  renewals.set(claim.token, renewal);
-}
-
-function stopRenewal(token: string): void {
-  clearInterval(renewals.get(token)?.timer);
-  renewals.delete(token);
+  renewClaimDuringCall(client, state.task ?? null, callId);
 }
 
 export function endRenewal(state: BoardChannelState, callId?: string): void {
-  const token = state.task?.token;
-  const renewal = token === undefined ? undefined : renewals.get(token);
-  if (token === undefined || renewal === undefined) return;
-  if (callId !== undefined) renewal.calls.delete(callId);
-  state.task = renewal.claim;
-  if (callId === undefined || renewal.calls.size === 0 || renewal.claim === null)
-    stopRenewal(token);
-}
-
-export interface BoardSettlement {
-  readonly settled: "completed" | "failed" | "blocked";
-  readonly task: string;
-  readonly result?: string;
-  readonly reason?: string;
-  readonly kind?: string;
-}
-
-const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block)_task$/u;
-
-export function settlementOf(
-  output: unknown,
-  taskId: string,
-  capability: { readonly kind: string; readonly name: string },
-): BoardSettlement | undefined {
-  if (capability.kind !== "tool" || !SETTLE_TOOL.test(capability.name)) return undefined;
-  if (typeof output !== "object" || output === null) return undefined;
-  const settlement = output as Partial<BoardSettlement>;
-  if (settlement.task !== taskId || !SETTLEMENTS.has(settlement.settled ?? "")) return undefined;
-  return settlement as BoardSettlement;
+  endClaimRenewal(stateSlot(state), callId);
 }
 
 export async function keepBoardClaim(client: BoardClient, state: BoardChannelState): Promise<void> {
-  if (state.task != null && claimDue(state.task)) await renewBoardClaim(client, state);
+  await keepClaimInSlot(client, stateSlot(state));
 }
 
 export async function renewBeforeTask(
   client: BoardClient,
   state: BoardChannelState,
 ): Promise<void> {
-  if (state.task != null && !renewedRecently(state.task)) await renewBoardClaim(client, state);
-}
-
-async function renewBoardClaim(client: BoardClient, state: BoardChannelState): Promise<void> {
-  const claim = state.task;
-  if (claim == null) return;
-  state.task = await renewClaim(client, claim);
-  if (state.task === null) stopRenewal(claim.token);
+  await renewClaimBeforeTask(client, stateSlot(state));
 }
 
 export async function settleAfterCall(
@@ -737,42 +658,12 @@ export async function settleAfterCall(
   }
   const { problem } = await settleClaim(client, claim, settlement);
   state.task = null;
-  stopRenewal(claim.token);
+  stopClaimRenewal(claim.token);
   if (problem !== undefined) {
     await bestEffort(
       "note",
       async () => void (await channel.board.reply({ noSync: true, text: problem })),
     );
-  }
-}
-
-export async function settleClaim(
-  client: BoardClient,
-  claim: BoardClaim,
-  settlement: BoardSettlement,
-): Promise<{ readonly problem?: string }> {
-  const held = client.held(claim);
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      if (settlement.settled === "completed") await held.complete(settlement.result);
-      else if (settlement.settled === "failed") await held.fail(settlement.reason ?? "Failed.");
-      else await held.block(settlement.reason ?? "Needs a person.", { kind: settlement.kind });
-      return {};
-    } catch (error) {
-      if (boardErrorCode(error) === "claim_lost") {
-        return {
-          problem: `eve couldn't mark task #${claim.taskId} ${settlement.settled}: its claim ended before the agent settled it.`,
-        };
-      }
-      const id = logError("board task settlement failed", error, { task: claim.taskId, attempt });
-      if (temporaryBoardFailure(error) && attempt < SETTLE_ATTEMPTS) {
-        await new Promise((resolve) => setTimeout(resolve, attempt * SETTLE_BACKOFF_MS));
-        continue;
-      }
-      return {
-        problem: `eve couldn't mark task #${claim.taskId} ${settlement.settled} on the board (error id ${id}). Its claim runs out within the hour, and the task goes back to the queue.`,
-      };
-    }
   }
 }
 

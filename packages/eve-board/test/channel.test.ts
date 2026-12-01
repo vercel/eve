@@ -13,9 +13,11 @@ import {
   settleAfterCall,
   type BoardChannelState,
 } from "../extension/lib/board-channel.ts";
+import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
 import { createBoardClient } from "../extension/lib/client.ts";
+import { defineBoardClaimTaskTool } from "../extension/lib/tools.ts";
 import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
-import { recorder, startBoard } from "./helpers.ts";
+import { recorder, runTool, startBoard } from "./helpers.ts";
 
 const settings = () => ({ profile: "helper" });
 const client = () => createBoardClient(settings());
@@ -433,4 +435,66 @@ test("the end of a turn stops renewing even with a call still open", async (t) =
   await tick();
   assert.equal(renewalsOf(calls, task.id), 0);
   assert.notEqual(state.task, null);
+});
+
+test("release_task is never settled by the board channel for watch-claimed tasks", async () => {
+  const { as } = await startBoard();
+  const { state, task } = await claimedTask(as);
+  const { board, notes } = noteRecorder();
+
+  await settleAfterCall(client(), { board, state }, viewWithCall("c-1", "board__release_task"), {
+    callId: "c-1",
+    outcome: "completed",
+    output: { settled: "released", task: task.id },
+  });
+
+  assert.notEqual(state.task, null);
+  assert.equal((await client().thread(task.id)).message.task?.state, "claimed");
+  assert.deepEqual(notes, []);
+});
+
+test("the claims hook renews a tool-claimed task across parallel calls, clears it when lost, and recovers if its board disappears", async (t) => {
+  const { as, calls } = await startBoard({ leaseCap: 300 });
+  const { task } = await as("alice", "/tasks", { channel: "work/a", text: "Fix the cache." });
+  const tick = fakeIntervals(t);
+
+  await runTool(
+    defineBoardClaimTaskTool(settings),
+    { id: String(task.id) },
+    { callId: "cl1", channelKind: "channel:slack" },
+  );
+  const initialUntil = readSessionClaim()!.claim.until;
+  let currentSettings: Record<string, unknown> = settings();
+  const hook = createBoardClaimsHook(() => currentSettings as ReturnType<typeof settings>);
+  const events = hook.events as Record<
+    string,
+    (event: unknown, ctx: unknown) => Promise<void> | void
+  >;
+
+  await events["call.started"]!({ data: { callId: "c-1" } }, {});
+  await events["call.started"]!({ data: { callId: "c-2" } }, {});
+  await tick();
+  assert.equal(renewalsOf(calls, String(task.id)), 1);
+  await events["call.settled"]!({ data: { callId: "c-1" } }, {});
+  assert.ok(Date.parse(readSessionClaim()!.claim.until) > Date.parse(initialUntil));
+  await events["call.settled"]!({ data: { callId: "c-2" } }, {});
+
+  const heldClaim = readSessionClaim()!.claim;
+  await client().held(heldClaim).release();
+  await events["call.started"]!({ data: { callId: "c-3", taskId: "sub-1" } }, {});
+  assert.equal(readSessionClaim(), null);
+  await events["turn.settled"]!({}, {});
+
+  await runTool(
+    defineBoardClaimTaskTool(settings),
+    { id: String(task.id) },
+    { callId: "cl2", channelKind: "channel:slack" },
+  );
+  assert.notEqual(readSessionClaim(), null);
+  currentSettings = {
+    boards: { renamed: { name: "other" } },
+    profile: "helper",
+  };
+  await events["turn.started"]!({}, {});
+  assert.equal(readSessionClaim(), null);
 });
