@@ -1,5 +1,8 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
+
+import { prettyJson } from "./format.mjs";
 
 export function normalizePath(path) {
   return path.replaceAll("\\", "/");

@@ -4,6 +4,8 @@ import { join, relative, resolve } from "node:path";
 
 import { readJsonSync, writeJsonSync } from "./files.mjs";
 
+export { readJsonSync as readJson, writeJsonSync as writeJson };
+
 /** The repository root, independent of the working directory. */
 export const repoRoot = resolve(import.meta.dirname, "../..");
 
