@@ -1,6 +1,9 @@
 import { posix } from "node:path";
 
-import { setSessionTransport } from "#execution/sandbox/internal-shell.js";
+import {
+  registerSessionCommandRunner,
+  setSessionTransport,
+} from "#execution/sandbox/internal-shell.js";
 import { bufferToStream, streamToBuffer } from "#execution/sandbox/stream-utils.js";
 import { collectProcess, sandboxTransportOf } from "#execution/sandbox/transport.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
@@ -138,6 +141,21 @@ export function createConnectionSession<Extensions extends object>(
   }
   const combined = { ...extensions, ...session } as SandboxSession & Extensions;
   if (transport !== undefined) setSessionTransport(combined, transport);
+  registerSessionCommandRunner(
+    combined,
+    async (options) =>
+      await collectProcess(
+        await spawn({
+          command: options.command,
+          ...(options.env !== undefined && { env: options.env }),
+          ...(options.workingDirectory !== undefined && {
+            workingDirectory: options.workingDirectory,
+          }),
+          ...(options.signal !== undefined && { signal: options.signal }),
+        }),
+        options.maxOutputBytes,
+      ),
+  );
   return combined;
 }
 

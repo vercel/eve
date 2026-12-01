@@ -37,7 +37,6 @@ export interface SessionFastPaths {
 
 type InternalSandbox = {
   readonly run: (options: SandboxRunOptions) => PromiseLike<SandboxCommandResult>;
-  readonly spawn?: (options: SandboxSpawnOptions) => PromiseLike<SandboxProcess>;
   readonly resolvePath?: (path: string) => string;
 };
 
@@ -52,6 +51,17 @@ const boundText = (text: string, maxBytes: number): string => {
 
 const sessionFastPaths = new WeakMap<object, SessionFastPaths>();
 const sessionTransports = new WeakMap<object, SandboxTransport<object>>();
+const sessionRunners = new WeakMap<
+  object,
+  (options: InternalCommandOptions) => Promise<SandboxCommandResult>
+>();
+
+export function registerSessionCommandRunner(
+  sandbox: object,
+  run: (options: InternalCommandOptions) => Promise<SandboxCommandResult>,
+): void {
+  sessionRunners.set(sandbox, run);
+}
 
 export const getConnectionFastPaths = (
   _connection: SandboxConnection<object>,
@@ -113,46 +123,34 @@ export async function runInternalCommand(
     DEFAULT_INTERNAL_MAX_OUTPUT_BYTES,
   );
   const transport = sessionTransports.get(sandbox);
-  if (transport === undefined) {
-    const spawn = sandbox.spawn;
-    if (spawn === undefined) {
-      const result = await sandbox.run({
-        command: options.command,
-        ...(options.env !== undefined && { env: options.env }),
-        ...(options.workingDirectory !== undefined && {
-          workingDirectory: options.workingDirectory,
-        }),
-        ...(options.signal !== undefined && { signal: options.signal }),
-      });
-      return {
-        ...result,
-        stderr: boundText(result.stderr, maxOutputBytes),
-        stdout: boundText(result.stdout, maxOutputBytes),
-      };
-    }
+  if (transport !== undefined) {
     return await collectProcess(
-      await spawn({
+      await transport.exec({
         command: options.command,
         ...(options.env !== undefined && { env: options.env }),
-        ...(options.workingDirectory !== undefined && {
-          workingDirectory: options.workingDirectory,
-        }),
+        workingDirectory: workingDirectory(sandbox, options.workingDirectory),
         ...(options.signal !== undefined && { signal: options.signal }),
+        shell: "plain",
+        mode: "run",
       }),
       maxOutputBytes,
     );
   }
-  return await collectProcess(
-    await transport.exec({
-      command: options.command,
-      ...(options.env !== undefined && { env: options.env }),
-      workingDirectory: workingDirectory(sandbox, options.workingDirectory),
-      ...(options.signal !== undefined && { signal: options.signal }),
-      shell: "plain",
-      mode: "run",
+  const runner = sessionRunners.get(sandbox);
+  if (runner !== undefined) return await runner({ ...options, maxOutputBytes });
+  const result = await sandbox.run({
+    command: options.command,
+    ...(options.env !== undefined && { env: options.env }),
+    ...(options.workingDirectory !== undefined && {
+      workingDirectory: options.workingDirectory,
     }),
-    maxOutputBytes,
-  );
+    ...(options.signal !== undefined && { signal: options.signal }),
+  });
+  return {
+    ...result,
+    stderr: boundText(result.stderr, maxOutputBytes),
+    stdout: boundText(result.stdout, maxOutputBytes),
+  };
 }
 
 export async function spawnBoundedCommand(
