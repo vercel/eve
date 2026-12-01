@@ -17,6 +17,7 @@ import {
 } from "../state.js";
 import type { SetupBox } from "../step.js";
 import { detectAiGatewayResolution } from "./detect-ai-gateway.js";
+import { defineStep } from "./step-recipe.js";
 
 export interface ApplyAiGatewayCredentialDeps {
   appendEnv: typeof appendEnv;
@@ -33,23 +34,15 @@ export function applyAiGatewayCredential(
   options: ApplyAiGatewayCredentialOptions,
 ): SetupBox<SetupState, null, ResolvedAiGatewayCredentials> {
   const deps = options.deps ?? { appendEnv, runVercelEnvPull, detectAiGatewayResolution };
+  const { prompter } = options;
 
-  return {
+  return defineStep<SetupState, ResolvedAiGatewayCredentials>({
     id: "apply-ai-gateway-credential",
 
-    shouldRun(state) {
-      const { aiGateway, project } = state;
-      return (
-        aiGateway.kind === "byok" || (aiGateway.kind === "inherit" && isProjectResolved(project))
-      );
-    },
+    when: ({ aiGateway, project }) =>
+      aiGateway.kind === "byok" || (aiGateway.kind === "inherit" && isProjectResolved(project)),
 
-    async gather(): Promise<null> {
-      return null;
-    },
-
-    async perform({ state, signal }): Promise<ResolvedAiGatewayCredentials> {
-      const { prompter } = options;
+    run: async ({ state, signal }) => {
       const projectRoot = requireProjectPath(state);
       const plan = state.aiGateway;
       const linked = isProjectResolved(state.project);
@@ -62,7 +55,7 @@ export function applyAiGatewayCredential(
           apiKey: plan.apiGatewayKey,
           appendEnv: deps.appendEnv,
         });
-        options.prompter.log.success(`Wrote ${location.envKey} to ${location.envPath}`);
+        prompter.log.success(`Wrote ${location.envKey} to ${location.envPath}`);
         return { kind: "api-key", envFile: location.envFile };
       }
       if (!linked) {
@@ -87,8 +80,6 @@ export function applyAiGatewayCredential(
       return deps.detectAiGatewayResolution(projectRoot);
     },
 
-    apply(state, payload) {
-      return { ...state, aiGatewayCredentials: payload };
-    },
-  };
+    writes: (payload) => ({ aiGatewayCredentials: payload }),
+  });
 }

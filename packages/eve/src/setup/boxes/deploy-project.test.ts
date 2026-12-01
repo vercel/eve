@@ -39,15 +39,10 @@ function createDeps() {
   };
 }
 
-function headlessBox(args: {
-  deps: ReturnType<typeof createDeps>;
-  prompter?: Prompter;
-  skip?: boolean;
-}) {
+function headlessBox(args: { deps: ReturnType<typeof createDeps>; prompter?: Prompter }) {
   return deployProject({
     prompter: args.prompter ?? createPrompter(),
     deps: args.deps,
-    skip: args.skip,
     headless: true,
   });
 }
@@ -189,15 +184,6 @@ describe("deployProject box", () => {
     expect(linkOrder).toBeLessThan(reconcileOrder);
   });
 
-  it("does not reconcile the preset when the deploy is skipped", async () => {
-    const deps = createDeps();
-    const box = headlessBox({ deps, skip: true });
-
-    await runHeadless([box], pendingState(), silentSink);
-
-    expect(deps.syncHostFrameworkPreset).not.toHaveBeenCalled();
-  });
-
   it("throws the vercel-link human action headlessly when no project resolution exists", async () => {
     const deps = createDeps();
     const box = headlessBox({ deps });
@@ -293,15 +279,6 @@ describe("deployProject box", () => {
       "Deployment succeeded, but pulling Vercel environment variables did not complete.",
     );
     expect(next.deploymentPending).toBe(false);
-  });
-
-  it("is skipped when presetNoDeploy was requested", async () => {
-    const deps = createDeps();
-    const box = headlessBox({ deps, skip: true });
-
-    await runHeadless([box], pendingState(), silentSink);
-
-    expect(deps.runVercel).not.toHaveBeenCalled();
   });
 
   it("is skipped when no Vercel project is planned or linked", async () => {

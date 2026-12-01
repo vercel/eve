@@ -6,11 +6,6 @@ import { withSpinner } from "#setup/with-spinner.js";
 
 import { createRegistrySession, type RegistrySessionResult } from "./registry-session.js";
 
-type Item = RegistryCatalogItem;
-function label(item: Item): string {
-  return item.name;
-}
-
 export interface RegistryFlowDeps {
   browseRegistryCatalog: (typeof import("#cli/commands/registry.js"))["browseRegistryCatalog"];
   installRegistryItem: (typeof import("#cli/commands/registry.js"))["installRegistryItem"];
@@ -28,12 +23,6 @@ export class RegistryFlowFailedError extends Error {
   }
 }
 
-function hasSettledOutcomes(
-  result: RegistrySessionResult | undefined,
-): result is RegistrySessionResult {
-  return result !== undefined && result.outcomes.length > 0;
-}
-
 export async function runRegistryFlow(input: {
   appRoot: string;
   installRoot?: string;
@@ -42,14 +31,14 @@ export async function runRegistryFlow(input: {
   initialAddress?: string;
   skipInstall?: boolean;
   onScreen?: (input: { screen: "registry_install"; registrySelectedCount?: number }) => void;
-  onItemStart?: (item: Item, index: number, total: number) => void;
+  onItemStart?: (item: RegistryCatalogItem, index: number, total: number) => void;
   runItem?<T>(task: (signal?: AbortSignal) => Promise<T>): Promise<T>;
   deps?: Partial<RegistryFlowDeps>;
 }): Promise<{ kind: "done"; result: RegistrySessionResult } | { kind: "cancelled" }> {
   let session: ReturnType<typeof createRegistrySession> | undefined;
   try {
     const initialAddress = input.initialAddress?.trim();
-    let items: Item[];
+    let items: RegistryCatalogItem[];
     if (initialAddress !== undefined && initialAddress !== "") {
       items = [{ address: initialAddress, name: initialAddress, source: "Registry" }];
     } else {
@@ -105,23 +94,25 @@ export async function runRegistryFlow(input: {
         const run = () => (input.runItem === undefined ? install() : input.runItem(install));
         const installed = await (input.prompter.withExclusiveTerminal?.(run) ?? run());
         if (installed.setupIncomplete !== undefined) {
-          activeSession.addIncomplete(label(item), {
+          activeSession.record({
+            kind: "incomplete",
+            title: item.name,
             address: item.address,
             ...installed.setupIncomplete,
           });
         } else {
-          activeSession.add(label(item), installed.output, installed.setup);
+          activeSession.add(item.name, installed.output, installed.setup);
         }
       } catch (error) {
         input.signal?.throwIfAborted();
         if (error instanceof WizardCancelledError) {
-          activeSession.addCancellation(label(item));
+          activeSession.record({ kind: "cancelled", title: item.name });
           continue;
         }
         if (error instanceof HumanActionRequiredError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         const failureMessage = message.trim() || "Installation failed.";
-        activeSession.addFailure(label(item), failureMessage);
+        activeSession.record({ kind: "failed", title: item.name, message: failureMessage });
       }
     }
     return {
@@ -133,16 +124,14 @@ export async function runRegistryFlow(input: {
       }),
     };
   } catch (error) {
-    if (error instanceof WizardCancelledError) {
-      const settled = session?.result();
-      return hasSettledOutcomes(settled)
-        ? { kind: "done", result: { ...settled, cancelled: true } }
-        : { kind: "cancelled" };
-    }
     const settled = session?.result();
-    if (hasSettledOutcomes(settled)) {
+    if (settled !== undefined && settled.outcomes.length > 0) {
+      if (error instanceof WizardCancelledError) {
+        return { kind: "done", result: { ...settled, cancelled: true } };
+      }
       throw new RegistryFlowFailedError(error, settled);
     }
+    if (error instanceof WizardCancelledError) return { kind: "cancelled" };
     throw error;
   }
 }

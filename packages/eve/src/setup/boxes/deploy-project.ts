@@ -18,10 +18,7 @@ import {
 import { hasVercelProject, requireProjectPath, type SetupState } from "../state.js";
 import type { SetupBox } from "../step.js";
 import { syncHostFrameworkPreset } from "../vercel-project-framework.js";
-
-const VERCEL_DEPLOY_ENV: Readonly<Record<string, string>> = {
-  VERCEL_USE_EXPERIMENTAL_FRAMEWORKS: "1",
-};
+import { defineStep } from "./step-recipe.js";
 
 export interface DeployProjectDeps {
   runVercel: typeof runVercel;
@@ -33,14 +30,8 @@ export interface DeployProjectDeps {
 
 interface DeployProjectOptions {
   prompter: { log: ChannelSetupLog };
-  skip?: boolean;
-  ensureLinkedProject?: "interactive-vercel-link";
   headless?: boolean;
   deps?: DeployProjectDeps;
-}
-
-interface DeployProjectInput {
-  headless: boolean;
 }
 
 interface DeployProjectPayload {
@@ -51,7 +42,7 @@ interface DeployProjectPayload {
 
 export function deployProject(
   options: DeployProjectOptions,
-): SetupBox<SetupState, DeployProjectInput, DeployProjectPayload> {
+): SetupBox<SetupState, null, DeployProjectPayload> {
   const deps = options.deps ?? {
     runVercel,
     detectPackageManager,
@@ -59,27 +50,21 @@ export function deployProject(
     detectDeployment,
     syncHostFrameworkPreset,
   };
+  const headless = options.headless ?? false;
+  const { log } = options.prompter;
 
-  return {
+  return defineStep<SetupState, DeployProjectPayload>({
     id: "deploy-project",
 
-    shouldRun(state) {
-      if (options.skip || !state.deploymentPending) return false;
-      return hasVercelProject(state) || options.ensureLinkedProject === "interactive-vercel-link";
-    },
+    when: (state) => state.deploymentPending && hasVercelProject(state),
 
-    async gather(): Promise<DeployProjectInput> {
-      return { headless: options.headless ?? false };
-    },
-
-    async perform({ state, input, signal }): Promise<DeployProjectPayload> {
+    run: async ({ state, signal }) => {
       const projectPath = requireProjectPath(state);
-      const { log } = options.prompter;
       const onOutput = createPromptCommandOutput(log);
 
       let project = state.project;
       if (!isProjectResolved(project)) {
-        if (input.headless) {
+        if (headless) {
           throw new HumanActionRequiredError({
             kind: "vercel-link",
             command: "vercel link",
@@ -121,18 +106,13 @@ export function deployProject(
         }
       }
 
-      const deployArgs = [
-        "deploy",
-        "--prod",
-        "--yes",
-        "--logs",
-        ...(input.headless ? ["--non-interactive"] : []),
-      ];
+      const deployArgs = ["deploy", "--prod", "--yes", "--logs"];
+      if (headless) deployArgs.push("--non-interactive");
       const success = await withPhase(log, "Deploying the agent to Vercel production...", () =>
         deps.runVercel(deployArgs, {
           cwd: projectPath,
-          extraEnv: VERCEL_DEPLOY_ENV,
-          nonInteractive: input.headless,
+          extraEnv: { VERCEL_USE_EXPERIMENTAL_FRAMEWORKS: "1" },
+          nonInteractive: headless,
           onOutput,
           signal,
         }),
@@ -153,7 +133,7 @@ export function deployProject(
         () =>
           deps.runVercel(["env", "pull", "--yes"], {
             cwd: projectPath,
-            nonInteractive: input.headless,
+            nonInteractive: headless,
             onOutput,
             signal,
           }),
@@ -171,24 +151,17 @@ export function deployProject(
       } else {
         log.warning("Deployment succeeded, but eve could not verify its production URL.");
       }
-      const deployedProject = projectResolutionFromDeployResult(project, {
-        deployed: true,
-        productionUrl,
-      });
       return {
-        project: deployedProject,
+        project: projectResolutionFromDeployResult(project, { deployed: true, productionUrl }),
         deploymentPending: false,
         deploymentDependenciesInstalled: true,
       };
     },
 
-    apply(state, payload) {
-      return {
-        ...state,
-        project: payload.project,
-        deploymentPending: payload.deploymentPending,
-        deploymentDependenciesInstalled: payload.deploymentDependenciesInstalled,
-      };
-    },
-  };
+    writes: ({ project, deploymentPending, deploymentDependenciesInstalled }) => ({
+      project,
+      deploymentPending,
+      deploymentDependenciesInstalled,
+    }),
+  });
 }

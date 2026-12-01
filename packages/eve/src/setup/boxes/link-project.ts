@@ -13,6 +13,7 @@ import {
   unresolvedProject,
   type LinkProjectOperationOptions,
 } from "../vercel-project.js";
+import { defineStep } from "./step-recipe.js";
 
 export interface LinkProjectDeps {
   linkProject: typeof linkProject;
@@ -30,30 +31,19 @@ interface LinkProjectOptions {
 export function linkVercelProject(
   options: LinkProjectOptions,
 ): SetupBox<SetupState, null, ProjectResolution> {
-  const deps = options.deps ?? {
-    linkProject,
-    detectProjectResolution,
-    unresolvedProject,
-  };
+  const deps = options.deps ?? { linkProject, detectProjectResolution, unresolvedProject };
 
-  return {
+  return defineStep<SetupState, ProjectResolution>({
     id: "link-project",
 
-    shouldRun(state) {
-      return state.vercelProject.kind !== "none";
-    },
+    when: (state) => state.vercelProject.kind !== "none",
 
-    async gather(): Promise<null> {
-      return null;
-    },
-
-    async perform({ state, signal }): Promise<ProjectResolution> {
+    run: async ({ state, signal }) => {
       const plan = state.vercelProject;
       if (plan.kind === "none") {
         return deps.unresolvedProject();
       }
       const projectRoot = requireProjectPath(state);
-      const onOutput = createPromptCommandOutput(options.prompter.log);
       const linkOptions: LinkProjectOperationOptions = { signal };
       if (options.headless) linkOptions.headless = true;
       if (options.traceSampling !== undefined) linkOptions.traceSampling = options.traceSampling;
@@ -61,7 +51,7 @@ export function linkVercelProject(
         options.prompter,
         projectRoot,
         plan,
-        onOutput,
+        createPromptCommandOutput(options.prompter.log),
         linkOptions,
       );
       signal?.throwIfAborted();
@@ -84,8 +74,6 @@ export function linkVercelProject(
       return resolution;
     },
 
-    apply(state, project) {
-      return { ...state, project: mergeProjectResolution(state.project, project) };
-    },
-  };
+    writes: (project, state) => ({ project: mergeProjectResolution(state.project, project) }),
+  });
 }

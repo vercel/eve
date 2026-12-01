@@ -1,9 +1,9 @@
 import { join, resolve } from "node:path";
 
-import { byokProviderEnvVar } from "#setup/scaffold/index.js";
 import { whimsyFor } from "#setup/cli/index.js";
+import { byokProviderEnvVar } from "#setup/scaffold/index.js";
 
-import { select, text, type Asker } from "../ask.js";
+import { select, text, type Asker, type SelectOption } from "../ask.js";
 import { pathExists } from "../path-exists.js";
 import {
   detectProjectResolution,
@@ -13,11 +13,10 @@ import {
 } from "../project-resolution.js";
 import type { Prompter } from "../prompter.js";
 import type {
-  ArgsHeadlessAiGateway,
-  ArgsHeadlessProject,
   ProvisioningMode,
   ResolvedAiGateway,
   ResolvedVercelProject,
+  ResolvedVercelProjectSpec,
   SetupState,
   WiringMode,
 } from "../state.js";
@@ -35,6 +34,7 @@ import {
 } from "../vercel-project.js";
 import { withSpinner } from "../with-spinner.js";
 import type { VercelTeamRequirement } from "../vercel-project-api.js";
+import { defineStep } from "./step-recipe.js";
 
 export interface ResolveProvisioningDeps {
   requireAuth: typeof requireAuth;
@@ -54,7 +54,7 @@ export interface ResolveProvisioningOptions {
   asker: Asker;
   prompter: Prompter;
   targetDirectory?: string;
-  mode: ProvisioningMode;
+  mode?: ProvisioningMode;
   adoptExistingLink?: boolean;
   projectSelection?: "create-or-link" | "existing-only";
   teamSelectMessage?: (currentTeam: string) => string;
@@ -69,34 +69,41 @@ interface ResolvedProvisioning {
   project?: ProjectResolution;
 }
 
-interface VercelDemands {
-  connectSlugs: string[];
-}
-
-function vercelDemands(state: Readonly<SetupState>): VercelDemands {
+function planFor(
+  aiGateway: ResolvedAiGateway,
+  vercelProject: ResolvedVercelProject = { kind: "none" },
+): ResolvedProvisioning {
   return {
-    connectSlugs: state.connectionSelection
-      .filter((plan) => plan.entry.auth?.kind === "connect")
-      .map((plan) => plan.slug),
+    vercelProject,
+    aiGateway,
+    modelWiring: aiGateway.kind === "byop" ? "self" : "gateway",
   };
 }
 
-function connectClause(connectSlugs: readonly string[]): string {
-  const verb = connectSlugs.length === 1 ? "authenticates" : "authenticate";
-  return `${connectSlugs.join(", ")} ${verb} through Vercel Connect`;
+function vercelPlan(vercelProject: ResolvedVercelProjectSpec): ResolvedProvisioning {
+  return planFor({ kind: "inherit" }, vercelProject);
 }
 
-function vercelRequirements(demands: VercelDemands): string[] {
-  const reasons: string[] = [];
-  if (demands.connectSlugs.length > 0) {
-    reasons.push(connectClause(demands.connectSlugs));
-  }
-  return reasons;
+function connectSlugs(state: Readonly<SetupState>): string[] {
+  return state.connectionSelection
+    .filter((plan) => plan.entry.auth?.kind === "connect")
+    .map((plan) => plan.slug);
+}
+
+function row<T>(id: string, value: T, label: string, hint?: string): SelectOption<T> {
+  return { id, value, label, hint };
+}
+
+function projectChoices(agentName: string): SelectOption<"new" | "link">[] {
+  return [
+    row("new", "new", "Create a new project", `Name: ${agentName}`),
+    row("link", "link", "Link an existing project"),
+  ];
 }
 
 export function resolveProvisioning(
   options: ResolveProvisioningOptions,
-): SetupBox<SetupState, ResolvedProvisioning, ResolvedProvisioning> {
+): SetupBox<SetupState, null, ResolvedProvisioning> {
   const deps = options.deps ?? {
     requireAuth,
     isVercelAuthenticated,
@@ -112,7 +119,13 @@ export function resolveProvisioning(
   };
   const parent = (): string => resolve(options.targetDirectory ?? process.cwd());
 
-  async function detectAdoptableLink(
+  if (options.mode?.headless === true) {
+    throw new Error(
+      "Headless provisioning is not available here. Run `eve link --non-interactive` or the interactive flow.",
+    );
+  }
+
+  async function adoptedLink(
     state: Readonly<SetupState>,
     signal?: AbortSignal,
   ): Promise<ProjectResolution | undefined> {
@@ -123,266 +136,140 @@ export function resolveProvisioning(
       const detected = await deps.detectProjectResolution(path, { signal });
       if (!isProjectResolved(detected)) return undefined;
       const authenticated = await deps.isVercelAuthenticated(path, { signal });
-      if (!authenticated) return undefined;
-      return detected;
+      return authenticated ? detected : undefined;
     });
   }
 
-  async function plansFromFlags(
-    agentName: string,
-    projectArgs: ArgsHeadlessProject,
-    aiGatewayArgs: ArgsHeadlessAiGateway,
-    signal?: AbortSignal,
-  ): Promise<ResolvedProvisioning> {
-    if (projectArgs.skipVercel) {
-      if (aiGatewayArgs.apiKey !== undefined) {
-        return {
-          vercelProject: { kind: "none" },
-          aiGateway: { kind: "byok", apiGatewayKey: aiGatewayArgs.apiKey },
-          modelWiring: "gateway",
-        };
-      }
-      return { vercelProject: { kind: "none" }, aiGateway: { kind: "byop" }, modelWiring: "self" };
-    }
-    if (projectArgs.team === undefined || projectArgs.team.length === 0) {
-      throw new Error(
-        "Headless Vercel provisioning requires --team <slug> or --scope <slug> so the current CLI scope is not applied silently.",
-      );
-    }
-    await deps.requireAuth(parent(), undefined, { signal });
-    await deps.validateTeam(options.prompter, parent(), projectArgs.team, { signal });
-    const team = await deps.resolveTeam(parent(), projectArgs.team, { signal });
-    const aiGateway: ResolvedAiGateway =
-      aiGatewayArgs.apiKey !== undefined
-        ? { kind: "byok", apiGatewayKey: aiGatewayArgs.apiKey }
-        : { kind: "inherit" };
-    let vercelProject: ResolvedVercelProject;
-    if (projectArgs.project === undefined) {
-      vercelProject = { kind: "new", project: agentName, team };
-    } else {
-      const project = await deps.resolveProjectByNameOrId(parent(), team, projectArgs.project, {
-        signal,
-      });
-      if (project === null) {
-        throw new Error(`Vercel project "${projectArgs.project}" was not found in ${team}.`);
-      }
-      vercelProject = { kind: "existing", project, team };
-    }
-    if (vercelProject.kind === "new") {
-      await deps.assertNewProjectNameAvailable(parent(), team, vercelProject.project, { signal });
-    }
-    return { vercelProject, aiGateway, modelWiring: "gateway" };
-  }
-
-  async function promptPlans(
+  async function vercelPlans(
     state: Readonly<SetupState>,
     signal?: AbortSignal,
   ): Promise<ResolvedProvisioning> {
-    const prompter = options.prompter;
-    const agentName = state.agentName;
-    const adopted =
-      options.adoptExistingLink === false ? undefined : await detectAdoptableLink(state, signal);
-    if (adopted !== undefined) {
-      prompter.log.info(
-        "This directory is already linked to a Vercel project, so your agent will run there — " +
-          "the AI Gateway authenticates through your Vercel login.",
-      );
-      return {
-        vercelProject: { kind: "none" },
-        aiGateway: { kind: "inherit" },
-        modelWiring: "gateway",
-        project: adopted,
-      };
-    }
-    const requirements = vercelRequirements(vercelDemands(state));
-    let deployVercel = true;
-    if (requirements.length > 0) {
-      prompter.log.info(`${requirements.join(" and ")}, so your agent will run on Vercel.`);
-    } else {
-      deployVercel = await options.asker.ask(
-        select<boolean>({
-          key: "deploy",
-          message: "Where should your agent run?",
-          options: [
-            {
-              id: "vercel",
-              value: true,
-              label: "On Vercel",
-              hint: "AI Gateway, Durable Workflow, Sandbox, and more",
+    const { asker, prompter } = options;
+    await deps.requireAuth(parent(), prompter, { signal });
+    const team = await deps.pickTeam(prompter, parent(), undefined, {
+      signal,
+      selectMessage: options.teamSelectMessage,
+      teamRequirement: options.teamRequirement,
+    });
+    const choices = projectChoices(state.agentName);
+    const edited =
+      options.projectSelection !== "existing-only" && prompter.selectEditable
+        ? await prompter.selectEditable<"new" | "link">({
+            message: "Vercel project",
+            options: choices,
+            initialValue: "new",
+            editable: {
+              value: "new",
+              defaultValue: state.agentName,
+              formatHint: (value) => `Name: ${value}`,
+              validate: (value) =>
+                value.trim().length === 0 ? "Project name cannot be empty." : undefined,
             },
-            {
-              id: "local",
-              value: false,
-              label: "Locally for now",
-              hint: "run with eve dev, deploy any time later",
-            },
-          ],
-          recommended: true,
-          required: true,
+          })
+        : undefined;
+    const choice =
+      options.projectSelection === "existing-only"
+        ? "link"
+        : (edited?.value ??
+          (await asker.ask(
+            select<"new" | "link">({
+              key: "vercel-project",
+              message: "Vercel project",
+              options: choices,
+              recommended: "new",
+              required: true,
+            }),
+          )));
+    if (choice !== "new") {
+      return vercelPlan(
+        await deps.pickProject(prompter, parent(), team, {
+          allowCreateWhenEmpty: options.projectSelection !== "existing-only",
+          suggestedName: state.agentName,
+          signal,
         }),
       );
     }
+    const requestedName = edited?.kind === "edited" ? edited.text : state.agentName;
+    const project = await deps.pickNewProjectName(prompter, parent(), team, requestedName, {
+      signal,
+    });
+    return vercelPlan({ kind: "new", project, team });
+  }
 
-    if (deployVercel) {
-      await deps.requireAuth(parent(), prompter, { signal });
-      const teamOptions = {
-        signal,
-        selectMessage: options.teamSelectMessage,
-        teamRequirement: options.teamRequirement,
-      };
-      const team = await deps.pickTeam(prompter, parent(), undefined, teamOptions);
-      const projectOptions = [
-        {
-          value: "new" as const,
-          label: "Create a new project",
-          hint: `Name: ${agentName}`,
-        },
-        { value: "link" as const, label: "Link an existing project" },
-      ];
-      const editableChoice =
-        options.projectSelection !== "existing-only" && options.prompter.selectEditable
-          ? await options.prompter.selectEditable<"new" | "link">({
-              message: "Vercel project",
-              options: projectOptions,
-              initialValue: "new",
-              editable: {
-                value: "new",
-                defaultValue: agentName,
-                formatHint: (value) => `Name: ${value}`,
-                validate: (value) =>
-                  value.trim().length === 0 ? "Project name cannot be empty." : undefined,
-              },
-            })
-          : undefined;
-      const choice =
-        options.projectSelection === "existing-only"
-          ? "link"
-          : (editableChoice?.value ??
-            (await options.asker.ask(
-              select<"new" | "link">({
-                key: "vercel-project",
-                message: "Vercel project",
-                options: [
-                  {
-                    id: "new",
-                    value: "new",
-                    label: "Create a new project",
-                    hint: `Name: ${agentName}`,
-                  },
-                  { id: "link", value: "link", label: "Link an existing project" },
-                ],
-                recommended: "new",
-                required: true,
-              }),
-            )));
-      if (choice === "new") {
-        const requestedName = editableChoice?.kind === "edited" ? editableChoice.text : agentName;
-        const project = await deps.pickNewProjectName(prompter, parent(), team, requestedName, {
-          signal,
-        });
-        return {
-          vercelProject: { kind: "new", project, team },
-          aiGateway: { kind: "inherit" },
-          modelWiring: "gateway",
-        };
-      }
-      const pickedProject = await deps.pickProject(prompter, parent(), team, {
-        allowCreateWhenEmpty: options.projectSelection !== "existing-only",
-        suggestedName: agentName,
-        signal,
-      });
-      return {
-        vercelProject: pickedProject,
-        aiGateway: { kind: "inherit" },
-        modelWiring: "gateway",
-      };
-    }
-
+  async function localPlans(state: Readonly<SetupState>): Promise<ResolvedProvisioning> {
     const credential = await options.asker.ask(
       select<"api-key" | "local">({
         key: "credential",
         message: "How should your agent reach the model?",
         options: [
-          {
-            id: "api-key",
-            value: "api-key",
-            label: "Use my own AI Gateway API key",
-            hint: "AI_GATEWAY_API_KEY",
-          },
-          {
-            id: "local",
-            value: "local",
-            label: "Use my own provider API key",
-            hint: byokProviderEnvVar(state.modelId),
-          },
+          row("api-key", "api-key", "Use my own AI Gateway API key", "AI_GATEWAY_API_KEY"),
+          row("local", "local", "Use my own provider API key", byokProviderEnvVar(state.modelId)),
         ],
         recommended: "api-key",
         required: true,
       }),
     );
-    if (credential === "api-key") {
-      const apiGatewayKey = await options.asker.ask(
-        text({
-          key: "gateway-api-key",
-          message: "Enter your AI_GATEWAY_API_KEY",
-          sensitive: true,
-          environment: "AI_GATEWAY_API_KEY",
-          validate: (value) => (value.trim().length === 0 ? "API key cannot be empty." : null),
-          required: true,
-        }),
-      );
-      return {
-        vercelProject: { kind: "none" },
-        aiGateway: { kind: "byok", apiGatewayKey },
-        modelWiring: "gateway",
-      };
-    }
-    return {
-      vercelProject: { kind: "none" },
-      aiGateway: { kind: "byop" },
-      modelWiring: "self",
-    };
+    if (credential === "local") return planFor({ kind: "byop" });
+    const apiGatewayKey = await options.asker.ask(
+      text({
+        key: "gateway-api-key",
+        message: "Enter your AI_GATEWAY_API_KEY",
+        sensitive: true,
+        environment: "AI_GATEWAY_API_KEY",
+        validate: (value) => (value.trim().length === 0 ? "API key cannot be empty." : null),
+        required: true,
+      }),
+    );
+    return planFor({ kind: "byok", apiGatewayKey });
   }
 
-  return {
+  async function plans(
+    state: Readonly<SetupState>,
+    signal?: AbortSignal,
+  ): Promise<ResolvedProvisioning> {
+    const adopted =
+      options.adoptExistingLink === false ? undefined : await adoptedLink(state, signal);
+    if (adopted !== undefined) {
+      options.prompter.log.info(
+        "This directory is already linked to a Vercel project, so your agent will run there — " +
+          "the AI Gateway authenticates through your Vercel login.",
+      );
+      return { ...planFor({ kind: "inherit" }), project: adopted };
+    }
+    const connected = connectSlugs(state);
+    if (connected.length > 0) {
+      const verb = connected.length === 1 ? "authenticates" : "authenticate";
+      options.prompter.log.info(
+        `${connected.join(", ")} ${verb} through Vercel Connect, so your agent will run on Vercel.`,
+      );
+      return vercelPlans(state, signal);
+    }
+    const onVercel = await options.asker.ask(
+      select<boolean>({
+        key: "deploy",
+        message: "Where should your agent run?",
+        options: [
+          row("vercel", true, "On Vercel", "AI Gateway, Durable Workflow, Sandbox, and more"),
+          row("local", false, "Locally for now", "run with eve dev, deploy any time later"),
+        ],
+        recommended: true,
+        required: true,
+      }),
+    );
+    return onVercel ? vercelPlans(state, signal) : localPlans(state);
+  }
+
+  return defineStep<SetupState, ResolvedProvisioning>({
     id: "resolve-provisioning",
 
-    async gather({ state, signal }): Promise<ResolvedProvisioning> {
-      if (options.mode.headless) {
-        const plans = await plansFromFlags(
-          state.agentName,
-          options.mode.project,
-          options.mode.aiGateway,
-          signal,
-        );
-        if (plans.vercelProject.kind === "none") {
-          const demands = vercelDemands(state);
-          if (demands.connectSlugs.length > 0) {
-            throw new Error(
-              `${connectClause(demands.connectSlugs)}, which needs a Vercel project. Remove --skip-vercel to add ${demands.connectSlugs.length === 1 ? "it" : "them"}.`,
-            );
-          }
-        }
-        return plans;
-      }
-      return promptPlans(state, signal);
-    },
+    run: ({ state, signal }) => plans(state, signal),
 
-    async perform({ input }): Promise<ResolvedProvisioning> {
-      return input;
-    },
-
-    apply(state, payload) {
-      return {
-        ...state,
-        vercelProject: payload.vercelProject,
-        aiGateway: payload.aiGateway,
-        modelWiring: payload.modelWiring,
-        project:
-          payload.project === undefined
-            ? state.project
-            : mergeProjectResolution(state.project, payload.project),
-      };
-    },
-  };
+    writes: ({ vercelProject, aiGateway, modelWiring, project }, state) => ({
+      vercelProject,
+      aiGateway,
+      modelWiring,
+      project:
+        project === undefined ? state.project : mergeProjectResolution(state.project, project),
+    }),
+  });
 }

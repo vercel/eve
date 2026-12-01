@@ -4,6 +4,7 @@ import { getVercelAuthStatus, type VercelAuthStatus } from "#setup/vercel-projec
 
 import type { Prompter } from "../prompter.js";
 import { withSpinner } from "../with-spinner.js";
+import { spinnerStep } from "./recipe.js";
 
 export type LoginFlowResult =
   | { kind: "already" }
@@ -14,6 +15,16 @@ export type LoginFlowResult =
   | { kind: "cancelled" };
 
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
+
+const STATUS_OUTCOMES: Record<
+  VercelAuthStatus,
+  { initial: LoginFlowResult["kind"] | "continue"; confirmed: LoginFlowResult["kind"] }
+> = {
+  authenticated: { initial: "already", confirmed: "logged-in" },
+  "logged-out": { initial: "continue", confirmed: "failed" },
+  "cli-missing": { initial: "cli-missing", confirmed: "cli-missing" },
+  unavailable: { initial: "unavailable", confirmed: "unavailable" },
+};
 
 function vercelLoginUrl(text: string): string | undefined {
   return text.match(/https:\/\/vercel\.com\/oauth\/device\?[^\s]+/u)?.[0];
@@ -96,24 +107,14 @@ export async function runLoginFlow(input: {
     }
   };
 
-  const probeAuth = (): Promise<VercelAuthStatus> => deps.getVercelAuthStatus(appRoot, { signal });
+  const probeAuth = (): Promise<VercelAuthStatus> =>
+    spinnerStep(prompter, "Checking your Vercel login…", signal, () =>
+      deps.getVercelAuthStatus(appRoot, { signal }),
+    );
 
-  const initialStatus = await withSpinner(prompter, "Checking your Vercel login…", probeAuth);
-  signal?.throwIfAborted();
-  switch (initialStatus) {
-    case "authenticated":
-      if (input.force !== true) return { kind: "already" };
-      break;
-    case "cli-missing":
-      return { kind: "cli-missing" };
-    case "unavailable":
-      return { kind: "unavailable" };
-    case "logged-out":
-      break;
-    default: {
-      const exhaustive: never = initialStatus;
-      return exhaustive;
-    }
+  const initial = STATUS_OUTCOMES[await probeAuth()].initial;
+  if (initial !== "continue" && (initial !== "already" || input.force !== true)) {
+    return { kind: initial };
   }
 
   if (input.allowLogin === false) return { kind: "failed" };
@@ -122,20 +123,8 @@ export async function runLoginFlow(input: {
   if (outcome === "cancelled") return { kind: "cancelled" };
   if (!outcome) return { kind: "failed" };
 
-  const status = await withSpinner(prompter, "Confirming your Vercel login…", probeAuth);
-  signal?.throwIfAborted();
-  switch (status) {
-    case "authenticated":
-      return { kind: "logged-in" };
-    case "logged-out":
-      return { kind: "failed" };
-    case "cli-missing":
-      return { kind: "cli-missing" };
-    case "unavailable":
-      return { kind: "unavailable" };
-    default: {
-      const exhaustive: never = status;
-      return exhaustive;
-    }
-  }
+  const confirmed = await spinnerStep(prompter, "Confirming your Vercel login…", signal, () =>
+    deps.getVercelAuthStatus(appRoot, { signal }),
+  );
+  return { kind: STATUS_OUTCOMES[confirmed].confirmed };
 }

@@ -1,10 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-import { captureVercel, type VercelCaptureResult } from "#setup/primitives/index.js";
+import { describe, expect, it, vi } from "vitest";
 
 import { createFakePrompter } from "#internal/testing/fake-prompter.js";
 
-import { headlessAsker, interactiveAsker } from "../ask.js";
+import { interactiveAsker } from "../ask.js";
 import type { ProjectResolution } from "../project-resolution.js";
 import type {
   EditableSelectOptions,
@@ -13,26 +11,14 @@ import type {
   PrompterValue,
   SingleSelectOptions,
 } from "../prompter.js";
-import {
-  createDefaultSetupState,
-  type ConnectionPlan,
-  type ProvisioningMode,
-  type SetupState,
-} from "../state.js";
+import { createDefaultSetupState, type ConnectionPlan, type SetupState } from "../state.js";
 import type { OutputSink } from "../step.js";
-import { runHeadless, runInteractive } from "../runner.js";
+import { runInteractive } from "../runner.js";
 import {
   resolveProvisioning,
   type ResolveProvisioningDeps,
   type ResolveProvisioningOptions,
 } from "./resolve-provisioning.js";
-
-vi.mock("#setup/primitives/index.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("#setup/primitives/index.js")>();
-  return { ...original, captureVercel: vi.fn() };
-});
-
-const mockedCaptureVercel = vi.mocked(captureVercel);
 
 const silentSink: OutputSink = { write: () => {} };
 
@@ -89,126 +75,15 @@ function connectPlan(slug: string): ConnectionPlan {
 }
 
 function makeBox(
-  options: Omit<ResolveProvisioningOptions, "asker"> & { mode: ProvisioningMode },
+  options: Omit<ResolveProvisioningOptions, "asker">,
 ): ReturnType<typeof resolveProvisioning> {
   return resolveProvisioning({
     ...options,
-    asker: options.mode.headless ? headlessAsker() : interactiveAsker(options.prompter),
+    asker: interactiveAsker(options.prompter),
   });
 }
 
-beforeEach(() => {
-  vi.clearAllMocks();
-});
-
 describe("resolveProvisioning box", () => {
-  it("maps headless flags to project and AI Gateway plans without prompting", async () => {
-    const deps = fakeDeps();
-    const prompter = createPrompter();
-    const box = makeBox({
-      prompter,
-      targetDirectory: "/tmp/parent",
-      mode: { headless: true, project: { team: "team" }, aiGateway: {} },
-      deps,
-    });
-
-    const next = await runHeadless([box], stateWithAgentName("my-agent"), silentSink);
-
-    expect(next.vercelProject).toEqual({ kind: "new", project: "my-agent", team: "team" });
-    expect(next.aiGateway).toEqual({ kind: "inherit" });
-    expect(next.modelWiring).toBe("gateway");
-    expect(deps.requireAuth).toHaveBeenCalledWith("/tmp/parent", undefined, { signal: undefined });
-    expect(deps.validateTeam).toHaveBeenCalledWith(expect.anything(), "/tmp/parent", "team", {
-      signal: undefined,
-    });
-    expect(deps.resolveTeam).toHaveBeenCalledWith("/tmp/parent", "team", { signal: undefined });
-    expect(deps.assertNewProjectNameAvailable).toHaveBeenCalledWith(
-      "/tmp/parent",
-      "team",
-      "my-agent",
-      { signal: undefined },
-    );
-  });
-
-  it("maps headless local provider setup to byop", async () => {
-    const deps = fakeDeps();
-    const box = makeBox({
-      prompter: createPrompter(),
-      targetDirectory: "/tmp/parent",
-      mode: { headless: true, project: { skipVercel: true }, aiGateway: {} },
-      deps,
-    });
-
-    const next = await runHeadless([box], stateWithAgentName("my-agent"), silentSink);
-
-    expect(next.vercelProject).toEqual({ kind: "none" });
-    expect(next.aiGateway).toEqual({ kind: "byop" });
-    expect(next.modelWiring).toBe("self");
-    expect(deps.requireAuth).not.toHaveBeenCalled();
-  });
-
-  it("resolves a headless project name before recording the plan", async () => {
-    const deps = fakeDeps();
-    const box = makeBox({
-      prompter: createPrompter(),
-      targetDirectory: "/tmp/parent",
-      mode: {
-        headless: true,
-        project: { team: "team", project: "existing-project" },
-        aiGateway: {},
-      },
-      deps,
-    });
-
-    const next = await runHeadless([box], stateWithAgentName("my-agent"), silentSink);
-
-    expect(next.vercelProject).toEqual({
-      kind: "existing",
-      project: { projectId: "prj_existing", projectName: "existing-project" },
-      team: "team",
-    });
-    expect(deps.resolveProjectByNameOrId).toHaveBeenCalledWith(
-      "/tmp/parent",
-      "team",
-      "existing-project",
-      { signal: undefined },
-    );
-  });
-
-  it("rejects a missing headless project before recording the plan", async () => {
-    const deps = fakeDeps();
-    deps.resolveProjectByNameOrId = vi.fn(async () => null);
-    const box = makeBox({
-      prompter: createPrompter(),
-      targetDirectory: "/tmp/parent",
-      mode: {
-        headless: true,
-        project: { team: "team", project: "missing" },
-        aiGateway: {},
-      },
-      deps,
-    });
-
-    await expect(runHeadless([box], stateWithAgentName("my-agent"), silentSink)).rejects.toThrow(
-      'Vercel project "missing" was not found in team.',
-    );
-  });
-
-  it("rejects headless Vercel provisioning without an explicit team", async () => {
-    const deps = fakeDeps();
-    const box = makeBox({
-      prompter: createPrompter(),
-      targetDirectory: "/tmp/parent",
-      mode: { headless: true, project: {}, aiGateway: {} },
-      deps,
-    });
-
-    await expect(runHeadless([box], stateWithAgentName("my-agent"), silentSink)).rejects.toThrow(
-      "requires --team <slug> or --scope <slug>",
-    );
-    expect(deps.requireAuth).not.toHaveBeenCalled();
-  });
-
   it("keeps the create-or-link question for onboarding and uses the replacement name", async () => {
     const deps = fakeDeps();
     deps.pickNewProjectName = vi.fn(async () => "my-agent-2");
@@ -216,12 +91,7 @@ describe("resolveProvisioning box", () => {
     const { prompter, selectMessages } = createFakePrompter({
       single: () => answers.shift() ?? unexpectedPrompt(),
     });
-    const box = makeBox({
-      prompter,
-      targetDirectory: "/tmp/parent",
-      mode: { headless: false },
-      deps,
-    });
+    const box = makeBox({ prompter, targetDirectory: "/tmp/parent", deps });
 
     const result = await runInteractive([box], stateWithAgentName("my-agent"), silentSink);
 
@@ -252,12 +122,7 @@ describe("resolveProvisioning box", () => {
       value: opts.editable.value,
       text: "custom-project",
     });
-    const box = makeBox({
-      prompter,
-      targetDirectory: "/tmp/parent",
-      mode: { headless: false },
-      deps,
-    });
+    const box = makeBox({ prompter, targetDirectory: "/tmp/parent", deps });
 
     const result = await runInteractive([box], stateWithAgentName("my-agent"), silentSink);
 
@@ -287,7 +152,6 @@ describe("resolveProvisioning box", () => {
     const box = makeBox({
       prompter: createPrompter({ selectValues: ["vercel", "link"] }),
       targetDirectory: "/tmp/parent",
-      mode: { headless: false },
       deps,
     });
 
@@ -306,7 +170,6 @@ describe("resolveProvisioning box", () => {
     const box = makeBox({
       prompter: createPrompter({ selectValues: ["local", "api-key"], passwordValue: "sk-test" }),
       targetDirectory: "/tmp/parent",
-      mode: { headless: false },
       deps: fakeDeps(),
     });
 
@@ -323,7 +186,6 @@ describe("resolveProvisioning box", () => {
     const box = makeBox({
       prompter: createPrompter({ selectValues: ["local", "local"] }),
       targetDirectory: "/tmp/parent",
-      mode: { headless: false },
       deps: fakeDeps(),
     });
 
@@ -342,12 +204,7 @@ describe("resolveProvisioning box", () => {
       projectId: "prj_demo",
     }));
     const prompter = createPrompter();
-    const box = makeBox({
-      prompter,
-      targetDirectory: "/tmp/parent",
-      mode: { headless: false },
-      deps,
-    });
+    const box = makeBox({ prompter, targetDirectory: "/tmp/parent", deps });
     const state: SetupState = {
       ...stateWithAgentName("my-agent"),
       projectPath: { kind: "resolved", inPlace: true, path: "/tmp/parent/app" },
@@ -378,7 +235,6 @@ describe("resolveProvisioning box", () => {
     const box = makeBox({
       prompter: createPrompter({ selectValues: ["vercel", "new"] }),
       targetDirectory: "/tmp/parent",
-      mode: { headless: false },
       deps,
     });
     const state: SetupState = {
@@ -397,12 +253,7 @@ describe("resolveProvisioning box", () => {
   it("resolves to Vercel without asking when a Connect-backed connection was selected", async () => {
     const deps = fakeDeps();
     const prompter = createPrompter({ selectValues: ["new"] });
-    const box = makeBox({
-      prompter,
-      targetDirectory: "/tmp/parent",
-      mode: { headless: false },
-      deps,
-    });
+    const box = makeBox({ prompter, targetDirectory: "/tmp/parent", deps });
     const state: SetupState = {
       ...stateWithAgentName("my-agent"),
       connectionSelection: [connectPlan("linear")],
@@ -427,12 +278,7 @@ describe("resolveProvisioning box", () => {
         return selectValues.shift() ?? unexpectedPrompt();
       },
     }).prompter;
-    const box = makeBox({
-      prompter,
-      targetDirectory: "/tmp/parent",
-      mode: { headless: false },
-      deps: fakeDeps(),
-    });
+    const box = makeBox({ prompter, targetDirectory: "/tmp/parent", deps: fakeDeps() });
     const state: SetupState = { ...stateWithAgentName("my-agent"), modelId: "openai/gpt-5.5" };
 
     const result = await runInteractive([box], state, silentSink);
@@ -445,48 +291,5 @@ describe("resolveProvisioning box", () => {
       /provider API key/.test(option.label ?? ""),
     );
     expect(provider?.hint).toBe("OPENAI_API_KEY");
-  });
-
-  it("headless: refuses --skip-vercel against a Connect-backed connection selection", async () => {
-    const deps = fakeDeps();
-    const box = makeBox({
-      prompter: createPrompter(),
-      targetDirectory: "/tmp/parent",
-      mode: { headless: true, project: { skipVercel: true }, aiGateway: {} },
-      deps,
-    });
-    const state: SetupState = {
-      ...stateWithAgentName("my-agent"),
-      connectionSelection: [connectPlan("linear")],
-    };
-
-    await expect(runHeadless([box], state, silentSink)).rejects.toThrow(
-      /linear authenticates through Vercel Connect.*Remove --skip-vercel/,
-    );
-  });
-
-  it("propagates fail-fast through the flag-driven provisioning path", async () => {
-    mockedCaptureVercel.mockImplementation(async (args): Promise<VercelCaptureResult> => {
-      if (args[0] === "whoami") return { ok: true, stdout: "me" };
-      if (args[0] === "teams" && args[1] === "ls") {
-        return {
-          ok: true,
-          stdout: JSON.stringify({ teams: [{ name: "Other", slug: "other", current: true }] }),
-        };
-      }
-      return {
-        ok: false,
-        failure: { code: 1, stdout: "", stderr: "", message: "vercel exited with code 1." },
-      };
-    });
-    const box = makeBox({
-      prompter: createPrompter(),
-      targetDirectory: "/tmp/parent",
-      mode: { headless: true, project: { team: "missing" }, aiGateway: {} },
-    });
-
-    await expect(runHeadless([box], stateWithAgentName("my-agent"), silentSink)).rejects.toThrow(
-      /Team "missing" was not found/,
-    );
   });
 });

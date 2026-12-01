@@ -56,10 +56,9 @@ export async function changeAgentModelSettings(input: {
   readonly patch: AgentModelSettingsPatch;
 }): Promise<ApplyModelSettingsOutcome> {
   const { appRoot, patch } = input;
-  if (patch.model.kind === "set") {
-    const rejection = await validateModelSlug(appRoot, patch.model.value);
-    if (rejection !== null) return { kind: "rejected", message: rejection };
-  }
+  const rejection =
+    patch.model.kind === "set" ? await validateModelSlug(appRoot, patch.model.value) : null;
+  if (rejection !== null) return { kind: "rejected", message: rejection };
 
   const project = await resolveDiscoveryProject(appRoot);
   const { manifest } = await discoverAgent(project);

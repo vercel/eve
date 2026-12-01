@@ -36,12 +36,7 @@ export interface RegistrySessionResult {
 
 interface RegistrySession {
   add(title: string, output: readonly string[], setup?: RegistrySetupCompletion): void;
-  addIncomplete(
-    title: string,
-    incomplete: Omit<Extract<RegistrySessionOutcome, { kind: "incomplete" }>, "kind" | "title">,
-  ): void;
-  addFailure(title: string, message: string): void;
-  addCancellation(title: string): void;
+  record(outcome: Exclude<RegistrySessionOutcome, { kind: "installed" }>): void;
   result(deployed?: "production"): RegistrySessionResult;
   continueAfterInstall(input: {
     appRoot: string;
@@ -66,16 +61,8 @@ export function createRegistrySession(deps: RegistrySessionDeps): RegistrySessio
       deploymentRequired ||= setup.deploymentRequired === true;
     },
 
-    addIncomplete(title, incomplete) {
-      outcomes.push({ kind: "incomplete", title, ...incomplete });
-    },
-
-    addFailure(title, message) {
-      outcomes.push({ kind: "failed", title, message });
-    },
-
-    addCancellation(title) {
-      outcomes.push({ kind: "cancelled", title });
+    record(outcome) {
+      outcomes.push(outcome);
     },
 
     result,

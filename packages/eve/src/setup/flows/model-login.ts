@@ -1,19 +1,33 @@
+import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
 import { resolveModelEndpointStatus } from "#internal/resolve-model-endpoint-status.js";
 import { classifyModelRouting } from "#internal/classify-model-routing.js";
 import type { ConnectedModel } from "#shared/model-connection.js";
 import { DEFAULT_AGENT_MODEL_ID } from "#shared/default-agent-model.js";
 import { parseChatGptFastModelId } from "#shared/chatgpt-model.js";
-import { measureLoginStage, withLoginProgress } from "./model-login-progress.js";
-import { availableHelperModels } from "#internal/model-auth/available-models.js";
-import { fetchGatewayCatalog } from "../boxes/select-model.js";
-import { inspectApplication } from "#services/inspect-application.js";
+import {
+  availableDirectModels,
+  availableHelperModels,
+} from "#internal/model-auth/available-models.js";
 import {
   isModelConnection,
+  modelKeySecretName,
   readDefaultConnection,
+  readVercelSession,
   writeDefaultConnection,
+  writeModelSecret,
   type ModelConnectionSelection,
 } from "#internal/model-auth/store.js";
-import { MODEL_CONNECTION_ENV } from "#internal/model-auth/transport.js";
+import { MODEL_CONNECTION_ENV, resolveModelApiKey } from "#internal/model-auth/transport.js";
+import {
+  readVercelCliConnection,
+  refreshVercelCliConnection,
+} from "#internal/model-auth/vercel-cli.js";
+import {
+  resolveVercelSession,
+  validateVercelAccess,
+  VERCEL_MODEL_CLIENT_ID,
+} from "#internal/model-auth/vercel.js";
+import { getDefaultCodexTokenBroker } from "#public/models/openai/chatgpt/token-broker.js";
 import { parseModelHelper, MODEL_HELPERS } from "#shared/model-helper.js";
 import {
   readProviderSelection,
@@ -26,22 +40,26 @@ import {
 import type { ProviderSettings } from "#shared/provider-settings.js";
 import type { Prompter } from "#setup/prompter.js";
 import { WizardCancelledError } from "#setup/step.js";
+import { validateGatewayApiKey } from "#setup/validate-gateway-key.js";
+import { fetchGatewayCatalog } from "../boxes/select-model.js";
+import { inspectApplication } from "#services/inspect-application.js";
+import { measureLoginStage, withLoginProgress } from "./model-login-progress.js";
 import { changeValidatedAgentModel, readAuthoredModelSelection } from "./model-source-change.js";
 import { CONNECTION_OPTIONS } from "./model-login-options.js";
-import {
-  authenticateModelConnection,
-  reuseModelConnection,
-  type ValidatedModelConnection,
-} from "./model-login-connection.js";
+import { ensureChatGptAuth } from "./chatgpt-auth.js";
+import { loginVercelModel } from "./vercel-model-login.js";
+
+const ENVIRONMENT_CONNECTIONS = [
+  ["AI_GATEWAY_API_KEY", "ai-gateway-key"],
+  ["VERCEL_OIDC_TOKEN", "ai-gateway-project"],
+  ["OPENAI_API_KEY", "openai"],
+  ["ANTHROPIC_API_KEY", "anthropic"],
+] as const satisfies readonly (readonly [string, ModelConnectionSelection])[];
 
 export function environmentConnection(
   env: Record<string, string | undefined>,
 ): ModelConnectionSelection | undefined {
-  if (env.AI_GATEWAY_API_KEY?.trim()) return "ai-gateway-key";
-  if (env.VERCEL_OIDC_TOKEN?.trim()) return "ai-gateway-project";
-  if (env.OPENAI_API_KEY?.trim()) return "openai";
-  if (env.ANTHROPIC_API_KEY?.trim()) return "anthropic";
-  return undefined;
+  return ENVIRONMENT_CONNECTIONS.find(([key]) => env[key]?.trim())?.[1];
 }
 
 interface LoginModel {
@@ -53,8 +71,7 @@ async function readLoginModel(agentRoot: string): Promise<LoginModel> {
   const selection = await readAuthoredModelSelection(agentRoot);
   if (selection !== undefined)
     return { selection, external: parseModelHelper(selection) !== undefined };
-  const inspection = await inspectApplication(agentRoot);
-  const model = inspection.compiledState?.manifest.config.model;
+  const model = (await inspectApplication(agentRoot)).compiledState?.manifest.config.model;
   return {
     selection:
       model?.routing.kind === "gateway" && model.source === undefined ? model.id : undefined,
@@ -146,15 +163,15 @@ async function applyConnection(
       if (outcome.kind === "rejected") throw new Error(outcome.message);
     }
     if (settingsChanged) await writeProviderSelection(appRoot, selected, team, keySource);
-    process.env[MODEL_CONNECTION_ENV] = selected;
-    if (keySource) process.env.EVE_MODEL_KEY_SOURCE = keySource;
-    else delete process.env.EVE_MODEL_KEY_SOURCE;
-    if (team) {
-      process.env.EVE_MODEL_TEAM = team.teamId;
-      process.env.EVE_MODEL_TEAM_NAME = team.teamName;
-    } else {
-      delete process.env.EVE_MODEL_TEAM;
-      delete process.env.EVE_MODEL_TEAM_NAME;
+    const environment: Record<string, string | undefined> = {
+      [MODEL_CONNECTION_ENV]: selected,
+      EVE_MODEL_KEY_SOURCE: keySource,
+      EVE_MODEL_TEAM: team?.teamId,
+      EVE_MODEL_TEAM_NAME: team?.teamName,
+    };
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
     }
   };
   if (slug !== undefined) {
@@ -201,6 +218,12 @@ export async function runModelLogin(input: LoginInput): Promise<ModelLoginResult
     (modelPromise ??= measureLoginStage("source_inspection", () =>
       readLoginModel(input.agentRoot ?? appRoot),
     ));
+
+  const warnAndReset = (error: unknown, fallback: string): void => {
+    modelPromise = undefined;
+    signal?.throwIfAborted();
+    prompter.log.warning(error instanceof Error ? error.message : fallback);
+  };
 
   const connect = async (
     selected: ModelConnectionSelection,
@@ -281,11 +304,7 @@ export async function runModelLogin(input: LoginInput): Promise<ModelLoginResult
         const result = await connect(selected, true);
         if (result) return result;
       } catch (error) {
-        modelPromise = undefined;
-        signal?.throwIfAborted();
-        prompter.log.warning(
-          error instanceof Error ? error.message : "Could not connect automatically. Retry /login.",
-        );
+        warnAndReset(error, "Could not connect automatically. Retry /login.");
       }
     }
     let selectedFromCommand = input.selected;
@@ -303,16 +322,109 @@ export async function runModelLogin(input: LoginInput): Promise<ModelLoginResult
         const result = await connect(selected, false);
         if (result) return result;
       } catch (error) {
-        modelPromise = undefined;
         if (error instanceof WizardCancelledError) return { kind: "cancelled" };
-        signal?.throwIfAborted();
-        prompter.log.warning(
-          error instanceof Error ? error.message : "Connection failed. Retry /login.",
-        );
+        warnAndReset(error, "Connection failed. Retry /login.");
       }
     }
   } catch (error) {
     if (error instanceof WizardCancelledError) return { kind: "cancelled" };
     throw error;
   }
+}
+
+type Team = { teamId: string; teamName: string };
+
+interface ValidatedModelConnection {
+  selected: ModelConnectionSelection;
+  team?: Team;
+  availableModels?: string[];
+}
+
+async function reuseModelConnection(
+  selected: ModelConnectionSelection,
+  team: Team | undefined,
+  signal?: AbortSignal,
+): Promise<ValidatedModelConnection | undefined> {
+  switch (selected) {
+    case "chatgpt":
+      return (await getDefaultCodexTokenBroker().refreshState()).kind === "ready"
+        ? { selected }
+        : undefined;
+    case "vercel": {
+      if (!(await readVercelSession(VERCEL_MODEL_CLIENT_ID))) return undefined;
+      const session = await resolveVercelSession();
+      team ??= { teamId: session.teamId, teamName: session.teamName };
+      await validateVercelAccess(session.accessToken, team.teamId, signal);
+      return { selected, team };
+    }
+    case "vercel-cli": {
+      let cli = await readVercelCliConnection();
+      if (!cli) return undefined;
+      team ??= { teamId: cli.teamId, teamName: cli.teamId };
+      try {
+        await validateVercelAccess(cli.token, team.teamId, signal);
+      } catch {
+        signal?.throwIfAborted();
+        await refreshVercelCliConnection();
+        cli = await readVercelCliConnection();
+        if (!cli) return undefined;
+        await validateVercelAccess(cli.token, team.teamId, signal);
+      }
+      return { selected, team };
+    }
+    case "ai-gateway-project":
+      return (await getVercelOidcToken().catch(() => undefined)) ? { selected } : undefined;
+    case "ai-gateway-key": {
+      const key = await resolveModelApiKey(selected);
+      return (await validateGatewayApiKey(key, signal)).kind === "valid" ? { selected } : undefined;
+    }
+    case "openai":
+    case "anthropic":
+      return {
+        selected,
+        availableModels: await availableDirectModels(
+          selected,
+          await resolveModelApiKey(selected),
+          signal,
+        ),
+      };
+  }
+}
+
+async function authenticateModelConnection(input: {
+  selected: ModelConnectionSelection;
+  team?: Team;
+  prompter: Prompter;
+  signal?: AbortSignal;
+}): Promise<ValidatedModelConnection> {
+  const { selected, prompter, signal } = input;
+  if (selected === "vercel") {
+    return { selected, team: await loginVercelModel(prompter, signal, input.team?.teamId) };
+  }
+  if (selected === "chatgpt") {
+    await ensureChatGptAuth({ signal, log: (message) => prompter.log.info(message) });
+    return { selected };
+  }
+  if (selected === "vercel-cli" || selected === "ai-gateway-project") {
+    throw new Error("Choose a connection with /login.");
+  }
+  const label = CONNECTION_OPTIONS.find((option) => option.value === selected)!.label;
+  const key = (
+    await prompter.password({
+      message: label,
+      validate: (value) => (value.trim() ? undefined : "Enter an API key."),
+    })
+  ).trim();
+  const availableModels = await withLoginProgress(prompter, `Checking ${label}…`, async () => {
+    if (selected !== "ai-gateway-key") return availableDirectModels(selected, key, signal);
+    if ((await validateGatewayApiKey(key, signal)).kind !== "valid") {
+      throw new Error(
+        "Could not validate the Gateway key. Check the key and your connection, then retry.",
+      );
+    }
+    return undefined;
+  });
+  signal?.throwIfAborted();
+  await writeModelSecret(modelKeySecretName(selected), key);
+  return { selected, availableModels };
 }

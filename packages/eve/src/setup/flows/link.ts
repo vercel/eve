@@ -1,29 +1,19 @@
-import { interactiveAsker, withAnswers } from "../ask.js";
 import { AI_GATEWAY_API_KEY_ENV_VAR } from "../ai-gateway-api-key.js";
 import {
   hasEnvValue,
   resolveGatewayCredential,
   type GatewayCredentialResolution,
 } from "#internal/resolve-model-endpoint-status.js";
-import {
-  applyAiGatewayCredential,
-  type ApplyAiGatewayCredentialDeps,
-} from "../boxes/apply-ai-gateway-credential.js";
-import { detectAiGateway, findEnvFileWithKey } from "../boxes/detect-ai-gateway.js";
-import { linkVercelProject, type LinkProjectDeps } from "../boxes/link-project.js";
-import {
-  resolveProvisioning,
-  type ResolveProvisioningDeps,
-} from "../boxes/resolve-provisioning.js";
+import type { ApplyAiGatewayCredentialDeps } from "../boxes/apply-ai-gateway-credential.js";
+import { findEnvFileWithKey } from "../boxes/detect-ai-gateway.js";
+import type { LinkProjectDeps } from "../boxes/link-project.js";
+import type { ResolveProvisioningDeps } from "../boxes/resolve-provisioning.js";
 import { detectProjectIdentity } from "../project-resolution.js";
 import type { Prompter } from "../prompter.js";
 import { WizardCancelledError } from "../step.js";
-import { runInteractive, type AnySetupBox } from "../runner.js";
-import { snapshotSetupState, type SetupState } from "../state.js";
-import { withSpinner } from "../with-spinner.js";
 import pc from "#compiled/picocolors/index.js";
 
-import { inProjectSetupState, prompterSink } from "./in-project.js";
+import { gatewaySteps, linkStep, provisionStep, runProjectRecipe, spinnerStep } from "./recipe.js";
 
 export interface LinkFlowDeps {
   detectProjectIdentity: typeof detectProjectIdentity;
@@ -57,11 +47,9 @@ export async function runLinkFlow(input: {
     ...input.deps,
   };
 
-  const identity = await withSpinner(prompter, "Checking the current Vercel link...", async () => {
-    const detected = await deps.detectProjectIdentity(appRoot, { signal });
-    signal?.throwIfAborted();
-    return detected;
-  });
+  const identity = await spinnerStep(prompter, "Checking the current Vercel link...", signal, () =>
+    deps.detectProjectIdentity(appRoot, { signal }),
+  );
   if (identity === undefined) {
     const [gatewayKey, oidc] = await Promise.all([
       deps.findEnvFileWithKey(appRoot, AI_GATEWAY_API_KEY_ENV_VAR),
@@ -98,25 +86,21 @@ export async function runLinkFlow(input: {
     }
   }
 
-  const state = inProjectSetupState(appRoot, { kind: "unresolved" });
-  const boxes: AnySetupBox<SetupState>[] = [
-    resolveProvisioning({
-      asker: withAnswers({ deploy: "vercel" })(interactiveAsker(prompter)),
-      prompter,
-      targetDirectory: appRoot,
-      mode: { headless: false },
+  const steps = [
+    provisionStep(prompter, appRoot, {
       adoptExistingLink: false,
       projectSelection,
       teamSelectMessage: input.teamSelectMessage,
       deps: deps.resolveProvisioning,
     }),
-    linkVercelProject({ prompter, deps: deps.linkProject }),
-    detectAiGateway(),
-    applyAiGatewayCredential({ prompter, deps: deps.applyAiGatewayCredential }),
+    linkStep(prompter, { deps: deps.linkProject }),
+    ...gatewaySteps(prompter, deps.applyAiGatewayCredential),
   ];
-
-  const result = await runInteractive(boxes, state, prompterSink(prompter), {
-    snapshot: snapshotSetupState,
+  const result = await runProjectRecipe({
+    appRoot,
+    prompter,
+    project: { kind: "unresolved" },
+    steps,
     signal,
   });
   if (result.kind === "cancelled") {
@@ -134,15 +118,11 @@ export async function runLinkFlow(input: {
         "AI_GATEWAY_API_KEY). Run `vercel env pull` once the project has AI Gateway access.",
     );
   }
-  const done: LinkFlowResult = { kind: "done" };
-  const evidence: {
-    apiKeyInEnv: boolean;
-    apiKeyFile?: string;
-    oidcFile?: string;
-  } = { apiKeyInEnv: hasEnvValue(deps.env[AI_GATEWAY_API_KEY_ENV_VAR]) };
-  if (gatewayKeyFile !== undefined) evidence.apiKeyFile = gatewayKeyFile;
-  if (oidcFile !== undefined) evidence.oidcFile = oidcFile;
-  const resolution = resolveGatewayCredential(evidence);
-  if (resolution !== undefined) done.resolution = resolution;
-  return done;
+  const resolution = resolveGatewayCredential({
+    apiKeyInEnv: hasEnvValue(deps.env[AI_GATEWAY_API_KEY_ENV_VAR]),
+    apiKeyFile: gatewayKeyFile,
+    oidcFile,
+  });
+  if (resolution === undefined) return { kind: "done" };
+  return { kind: "done", resolution };
 }

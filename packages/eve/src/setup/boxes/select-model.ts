@@ -12,6 +12,12 @@ const WEB_SEARCH_TAG = "web-search";
 
 export type { GatewayCatalogModel } from "#shared/gateway-model-catalog.js";
 
+const FEATURED_MODEL_IDS: readonly string[] = [
+  DEFAULT_AGENT_MODEL_ID,
+  "anthropic/claude-opus-4.8",
+  "openai/gpt-5.5",
+];
+
 function modelOption(
   value: string,
   label: string,
@@ -20,12 +26,6 @@ function modelOption(
 ): SelectOption<string> {
   return { id: value, label, value, hint, featured: featured || undefined };
 }
-
-const FEATURED_MODEL_IDS: readonly string[] = [
-  DEFAULT_AGENT_MODEL_ID,
-  "anthropic/claude-opus-4.8",
-  "openai/gpt-5.5",
-];
 
 const FALLBACK_MODELS: SelectOption<string>[] = [
   modelOption(DEFAULT_AGENT_MODEL_ID, "GPT-6 Luna Fast", "OpenAI"),
@@ -43,7 +43,8 @@ const PROVIDER_BRANDS: Record<string, string> = {
   moonshotai: "Moonshot AI",
 };
 
-function providerLabel(provider: string): string {
+function providerLabel(id: string): string {
+  const provider = id.split("/")[0] ?? "";
   if (provider.length === 0) return "";
   return PROVIDER_BRANDS[provider] ?? provider.charAt(0).toUpperCase() + provider.slice(1);
 }
@@ -68,44 +69,33 @@ function featuredPriority(id: string): number {
   return index === -1 ? FEATURED_MODEL_IDS.length : index;
 }
 
+function compareCatalogModels(a: GatewayCatalogModel, b: GatewayCatalogModel): number {
+  return (
+    featuredPriority(a.id) - featuredPriority(b.id) ||
+    (b.released ?? Number.NEGATIVE_INFINITY) - (a.released ?? Number.NEGATIVE_INFINITY) ||
+    a.name.localeCompare(b.name) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
 export function modelOptionsFromCatalog(
   catalog: readonly GatewayCatalogModel[] | undefined,
 ): SelectOption<string>[] {
   if (catalog === undefined) return FALLBACK_MODELS;
-
   const models = catalog
     .filter(
-      (m) =>
-        m.type === "language" &&
-        (m.id === DEFAULT_AGENT_MODEL_ID || (m.tags ?? []).includes(WEB_SEARCH_TAG)),
+      (model) =>
+        model.type === "language" &&
+        (model.id === DEFAULT_AGENT_MODEL_ID || (model.tags ?? []).includes(WEB_SEARCH_TAG)),
     )
-    .map((m) => {
-      const provider = m.id.split("/")[0] ?? "";
-      return {
-        value: m.id,
-        label: m.name,
-        hint: providerLabel(provider),
-        provider,
-        released: m.released,
-      };
-    })
-    .sort((a, b) => {
-      const featuredDiff = featuredPriority(a.value) - featuredPriority(b.value);
-      if (featuredDiff !== 0) return featuredDiff;
-      const releasedDiff =
-        (b.released ?? Number.NEGATIVE_INFINITY) - (a.released ?? Number.NEGATIVE_INFINITY);
-      if (releasedDiff !== 0) return releasedDiff;
-      const labelDiff = a.label.localeCompare(b.label);
-      if (labelDiff !== 0) return labelDiff;
-      return a.value.localeCompare(b.value);
-    });
-
+    .sort(compareCatalogModels);
   if (models.length === 0) return FALLBACK_MODELS;
-  return models.map(({ value, label, hint }) => ({
-    id: value,
-    label,
-    value,
-    hint,
-    featured: FEATURED_MODEL_IDS.includes(value) || undefined,
-  }));
+  return models.map((model) =>
+    modelOption(
+      model.id,
+      model.name,
+      providerLabel(model.id),
+      FEATURED_MODEL_IDS.includes(model.id),
+    ),
+  );
 }

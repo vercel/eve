@@ -19,12 +19,6 @@ export const ALL_REASONING_LEVELS: readonly ReasoningLevel[] = [
   "xhigh",
 ];
 
-function reasoningLevels(model: GatewayCatalogModel): readonly ReasoningLevel[] {
-  return model.reasoningEfforts.filter((value): value is ReasoningLevel =>
-    ALL_REASONING_LEVELS.includes(value as ReasoningLevel),
-  );
-}
-
 export function gatewayModelCapabilities(
   catalog: readonly GatewayCatalogModel[] | undefined,
   modelId: string | null,
@@ -33,12 +27,13 @@ export function gatewayModelCapabilities(
   const model = catalog.find((entry) => entry.id === modelId);
   if (model === undefined) return undefined;
 
-  const levels = reasoningLevels(model);
-  const reasoning = (model.tags ?? []).includes("reasoning") || levels.length > 0;
+  const reasoningLevels = model.reasoningEfforts.filter((value): value is ReasoningLevel =>
+    ALL_REASONING_LEVELS.includes(value as ReasoningLevel),
+  );
   const tiers = model.pricing?.service_tiers;
   return {
-    reasoning,
-    reasoningLevels: levels,
+    reasoning: (model.tags ?? []).includes("reasoning") || reasoningLevels.length > 0,
+    reasoningLevels,
     fastMode: tiers !== undefined && Object.hasOwn(tiers, "priority"),
   };
 }

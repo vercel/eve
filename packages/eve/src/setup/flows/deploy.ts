@@ -1,13 +1,9 @@
 import { inspectApplication } from "#services/inspect-application.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
 
-import { interactiveAsker, withAnswers } from "../ask.js";
-import { deployProject, type DeployProjectDeps } from "../boxes/deploy-project.js";
-import { linkVercelProject, type LinkProjectDeps } from "../boxes/link-project.js";
-import {
-  resolveProvisioning,
-  type ResolveProvisioningDeps,
-} from "../boxes/resolve-provisioning.js";
+import type { DeployProjectDeps } from "../boxes/deploy-project.js";
+import type { LinkProjectDeps } from "../boxes/link-project.js";
+import type { ResolveProvisioningDeps } from "../boxes/resolve-provisioning.js";
 import {
   detectDeployment,
   isProjectResolved,
@@ -15,13 +11,17 @@ import {
   type ProjectResolution,
 } from "../project-resolution.js";
 import type { Prompter } from "../prompter.js";
-import { runHeadless, runInteractive, type AnySetupBox } from "../runner.js";
-import { snapshotSetupState, type SetupState } from "../state.js";
-import { withSpinner } from "../with-spinner.js";
 
-import { inProjectSetupState, prompterSink } from "./in-project.js";
 import { runInstallVercelCliFlow } from "./install-vercel-cli.js";
 import { runLoginFlow } from "./login.js";
+import {
+  deployStep,
+  linkStep,
+  provisionStep,
+  runHeadlessProjectRecipe,
+  runProjectRecipe,
+  spinnerStep,
+} from "./recipe.js";
 
 export interface DeployFlowDeps {
   detectDeployment: typeof detectDeployment;
@@ -60,19 +60,21 @@ export async function runDeployFlow(input: {
     ...input.deps,
   };
 
-  try {
-    const application = await deps.inspectApplication(appRoot);
-    const routing = application.compiledState?.manifest.config.model?.routing;
-    if (isChatGptModelRouting(routing)) {
-      return { kind: "local-model" };
-    }
-  } catch {}
+  const routing = await deps.inspectApplication(appRoot).then(
+    (application) => application.compiledState?.manifest.config.model?.routing,
+    () => undefined,
+  );
+  if (isChatGptModelRouting(routing)) return { kind: "local-model" };
 
-  const project = await withSpinner(prompter, "Checking the current Vercel link...", async () => {
-    const deployment = await deps.detectDeployment(appRoot, { signal });
-    signal?.throwIfAborted();
-    return projectResolutionFromDeployment(deployment);
-  });
+  const project = await spinnerStep(
+    prompter,
+    "Checking the current Vercel link...",
+    signal,
+    async () => {
+      const deployment = await deps.detectDeployment(appRoot, { signal });
+      return projectResolutionFromDeployment(deployment);
+    },
+  );
 
   const linked = isProjectResolved(project);
   if (!linked && !interactive) {
@@ -98,37 +100,19 @@ export async function runDeployFlow(input: {
       );
   }
 
-  const state = inProjectSetupState(appRoot, project, { deploymentPending: true });
-  const boxes: AnySetupBox<SetupState>[] = linked
-    ? [deployProject({ prompter, headless: !interactive, deps: deps.deployProject })]
+  const steps = linked
+    ? [deployStep(prompter, { headless: !interactive, deps: deps.deployProject })]
     : [
-        resolveProvisioning({
-          asker: withAnswers({ deploy: "vercel" })(interactiveAsker(prompter)),
-          prompter,
-          targetDirectory: appRoot,
-          mode: { headless: false },
-          deps: deps.resolveProvisioning,
-        }),
-        linkVercelProject({
-          prompter,
-          traceSampling: input.traceSampling,
-          deps: deps.linkProject,
-        }),
-        deployProject({ prompter, headless: !interactive, deps: deps.deployProject }),
+        provisionStep(prompter, appRoot, { deps: deps.resolveProvisioning }),
+        linkStep(prompter, { traceSampling: input.traceSampling, deps: deps.linkProject }),
+        deployStep(prompter, { headless: !interactive, deps: deps.deployProject }),
       ];
-
-  const sink = prompterSink(prompter);
+  const run = { appRoot, prompter, project, steps, seed: { deploymentPending: true }, signal };
   if (!interactive) {
-    const finalState = await runHeadless(boxes, state, sink, {
-      snapshot: snapshotSetupState,
-      signal,
-    });
+    const finalState = await runHeadlessProjectRecipe(run);
     return { kind: "deployed", productionUrl: productionUrlOf(finalState.project) };
   }
-  const result = await runInteractive(boxes, state, sink, {
-    snapshot: snapshotSetupState,
-    signal,
-  });
+  const result = await runProjectRecipe(run);
   if (result.kind === "cancelled") {
     return { kind: "cancelled" };
   }

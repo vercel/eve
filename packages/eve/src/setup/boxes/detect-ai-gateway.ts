@@ -9,15 +9,15 @@ import {
   type SetupState,
 } from "../state.js";
 import type { SetupBox } from "../step.js";
+import { defineStep } from "./step-recipe.js";
 
 const ENV_FILE_CANDIDATES = [
   AI_GATEWAY_API_KEY_ENV_FILE,
   ".env",
 ] as const satisfies readonly AiGatewayEnvFile[];
 
-function readEnvValue(line: string, key: string): string | undefined {
+function envValue(line: string, key: string): string | undefined {
   const trimmed = line.trim();
-  if (trimmed.length === 0 || trimmed.startsWith("#")) return undefined;
   if (!trimmed.startsWith(`${key}=`)) return undefined;
   const raw = trimmed.slice(key.length + 1);
   if (raw.length === 0) return undefined;
@@ -26,17 +26,12 @@ function readEnvValue(line: string, key: string): string | undefined {
   return unquoted.length === 0 ? undefined : unquoted;
 }
 
-async function hasApiKeyInFile(filePath: string, key: string): Promise<boolean> {
-  let contents: string;
+async function readTextFile(path: string): Promise<string | undefined> {
   try {
-    contents = await readFile(filePath, "utf8");
+    return await readFile(path, "utf8");
   } catch {
-    return false;
+    return undefined;
   }
-  for (const line of contents.split("\n")) {
-    if (readEnvValue(line, key) !== undefined) return true;
-  }
-  return false;
 }
 
 export async function findEnvFileWithKey(
@@ -44,9 +39,9 @@ export async function findEnvFileWithKey(
   key: string,
 ): Promise<AiGatewayEnvFile | undefined> {
   for (const fileName of ENV_FILE_CANDIDATES) {
-    if (await hasApiKeyInFile(join(projectRoot, fileName), key)) {
-      return fileName;
-    }
+    const contents = await readTextFile(join(projectRoot, fileName));
+    const found = contents?.split("\n").some((line) => envValue(line, key) !== undefined);
+    if (found) return fileName;
   }
   return undefined;
 }
@@ -62,23 +57,10 @@ export async function detectAiGatewayResolution(
 }
 
 export function detectAiGateway(): SetupBox<SetupState, null, ResolvedAiGatewayCredentials> {
-  return {
+  return defineStep<SetupState, ResolvedAiGatewayCredentials>({
     id: "detect-ai-gateway",
-
-    shouldRun(state) {
-      return state.projectPath.kind === "resolved";
-    },
-
-    async gather(): Promise<null> {
-      return null;
-    },
-
-    async perform({ state }): Promise<ResolvedAiGatewayCredentials> {
-      return detectAiGatewayResolution(requireProjectPath(state));
-    },
-
-    apply(state, payload) {
-      return { ...state, aiGatewayCredentials: payload };
-    },
-  };
+    when: (state) => state.projectPath.kind === "resolved",
+    run: ({ state }) => detectAiGatewayResolution(requireProjectPath(state)),
+    writes: (payload) => ({ aiGatewayCredentials: payload }),
+  });
 }

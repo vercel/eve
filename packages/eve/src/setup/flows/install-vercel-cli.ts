@@ -5,6 +5,7 @@ import { getVercelAuthStatus } from "#setup/vercel-project.js";
 
 import type { Prompter } from "../prompter.js";
 import { withSpinner } from "../with-spinner.js";
+import { spinnerStep } from "./recipe.js";
 
 export type InstallVercelCliResult =
   | { kind: "already" }
@@ -26,17 +27,12 @@ const defaultDeps: InstallVercelCliDeps = {
   spawnPackageManager,
 };
 
-function globalInstallArguments(kind: PackageManagerKind): string[] {
-  switch (kind) {
-    case "npm":
-      return ["install", "-g", "vercel@latest"];
-    case "yarn":
-      return ["global", "add", "vercel@latest"];
-    case "pnpm":
-    case "bun":
-      return ["add", "-g", "vercel@latest"];
-  }
-}
+const GLOBAL_INSTALL_ARGUMENTS = {
+  npm: ["install", "-g", "vercel@latest"],
+  yarn: ["global", "add", "vercel@latest"],
+  pnpm: ["add", "-g", "vercel@latest"],
+  bun: ["add", "-g", "vercel@latest"],
+} satisfies Record<PackageManagerKind, string[]>;
 
 const MAX_UPGRADE_FAILURE_LENGTH = 240;
 
@@ -70,13 +66,13 @@ export async function runInstallVercelCliFlow(input: {
   const deps: InstallVercelCliDeps = { ...defaultDeps, ...input.deps };
   const onOutput = createPromptCommandOutput(prompter.log);
 
-  const probe = async (): Promise<boolean> => {
-    const status = await deps.getVercelAuthStatus(appRoot, { signal });
-    return status !== "cli-missing";
-  };
+  const probe = async (): Promise<boolean> =>
+    (await deps.getVercelAuthStatus(appRoot, { signal })) !== "cli-missing";
 
-  if (!input.upgrade && (await withSpinner(prompter, "Checking for the Vercel CLI…", probe))) {
-    signal?.throwIfAborted();
+  if (
+    !input.upgrade &&
+    (await spinnerStep(prompter, "Checking for the Vercel CLI…", signal, probe))
+  ) {
     return { kind: "already" };
   }
   signal?.throwIfAborted();
@@ -105,7 +101,7 @@ export async function runInstallVercelCliFlow(input: {
         await deps.spawnPackageManager(
           manager.kind,
           appRoot,
-          globalInstallArguments(manager.kind),
+          GLOBAL_INSTALL_ARGUMENTS[manager.kind],
           {
             onOutput,
             signal,
@@ -122,8 +118,7 @@ export async function runInstallVercelCliFlow(input: {
       : { kind: "failed", reason: failureReason };
   }
 
-  const present = await withSpinner(prompter, "Verifying the Vercel CLI…", probe);
-  signal?.throwIfAborted();
+  const present = await spinnerStep(prompter, "Verifying the Vercel CLI…", signal, probe);
   if (present) return { kind: "installed" };
   return input.upgrade
     ? {
