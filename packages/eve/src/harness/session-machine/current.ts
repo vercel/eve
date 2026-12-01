@@ -13,12 +13,7 @@ import { checksSessionEvents } from "#shared/dev-checks.js";
 import type { SessionView as PublicSessionView } from "#protocol/session-projection/tables.js";
 import { SESSION_PROJECTION_STATE_KEY, storedProjection } from "./view.js";
 
-const LIVE_PROJECTIONS_GLOBAL_KEY = Symbol.for("eve.live-session-projections");
-type LiveProjectionsGlobal = typeof globalThis & {
-  [LIVE_PROJECTIONS_GLOBAL_KEY]?: WeakMap<ContextReader, { projection: SessionProjection }>;
-};
-const liveProjections = ((globalThis as LiveProjectionsGlobal)[LIVE_PROJECTIONS_GLOBAL_KEY] ??=
-  new WeakMap());
+const liveProjections = new WeakMap<ContextReader, { projection: SessionProjection }>();
 
 export function enterSessionProjection(
   ctx: ContextReader,

@@ -289,6 +289,23 @@ export function resolvePackageDependencyPath(specifier: string): string {
   }
 }
 
+export function resolvePackageExportPath(specifier: string): string | undefined {
+  if (specifier !== EVE_PACKAGE_NAME && !specifier.startsWith(`${EVE_PACKAGE_NAME}/`)) {
+    return undefined;
+  }
+  if (resolvePackageBuildRoot() === null) {
+    const packageRoot = tryResolvePackageRoot();
+    if (packageRoot !== undefined && isSourceCheckout(packageRoot)) {
+      return resolveSourceCheckoutExport(packageRoot, specifier);
+    }
+  }
+  try {
+    return packageRequire.resolve(specifier);
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveSourceCheckoutExport(packageRoot: string, specifier: string): string | undefined {
   if (specifier !== EVE_PACKAGE_NAME && !specifier.startsWith(`${EVE_PACKAGE_NAME}/`)) {
     return undefined;

@@ -3,9 +3,9 @@
   import { activeTurn } from "eve/events";
   import { useEveAgent, type EveMessagePart } from "eve/svelte";
 
-  import ReasoningBlock from "$lib/ReasoningBlock.svelte";
-  import StatusDot from "$lib/StatusDot.svelte";
-  import ToolBlock from "$lib/ToolBlock.svelte";
+  import ReasoningBlock from "#lib/ReasoningBlock.svelte";
+  import StatusDot from "#lib/StatusDot.svelte";
+  import ToolBlock from "#lib/ToolBlock.svelte";
 
   const agent = useEveAgent();
 

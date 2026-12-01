@@ -2,6 +2,8 @@
 title: "Workflows as Tools"
 description: "Define durable workflow tools that wait for people, webhooks, or timers without holding compute."
 url: /tools/workflows
+keywords:
+  - code mode
 ---
 
 A workflow tool is a tool whose calls can wait for a person, a webhook, or a timer without holding
@@ -77,7 +79,7 @@ continues, deploys, and returns one tool result.
   `defineDynamic` function returns, with exactly one entry point: `execute`, `task`, or `serve`.
   Defining none, or more than one, throws when the tool is defined.
 - Write the entry point inline, or reference a top-level `async function` in the same module or an
-  imported application module. `execute` and `task` can be async generators; `serve` can't.
+  imported application or extension module. `execute` and `task` can be async generators; `serve` can't.
 - Start the entry point with `"use workflow"`. A missing directive is a build error, even if another
   function in the module has one.
 - `"use step"` marks a top-level `async function` in the tool module, or any module it imports, as a
@@ -145,7 +147,7 @@ A hook's `token` resumes it. Pass a fixed `token` to `createHook` when a route m
 
 Import `WorkflowHook`, `WorkflowHookOptions`, `WorkflowWebhook`, `WorkflowWebhookOptions`, `WorkflowWebhookRequest`, `WorkflowMetadata`, and `StepMetadata` from `eve/workflow`, and `RateLimitOptions` from `eve/experimental/workflow`, for explicit types.
 
-Only these exports are public. A bare `workflow` or `workflow/*` import in an application module fails the build with an error that names these entries.
+Only these exports are public. A bare `workflow` or `workflow/*` import in an application or extension module fails the build with an error that names these entries.
 
 ## Wait for the result
 
@@ -676,8 +678,8 @@ The model supplies an async function body through the tool's `js` input. Omit `m
 call as a [task](#run-calls-as-tasks-task) that delivers its output in a `task.result` message. Set
 `mode: "execute"` to run the program in the foreground so the turn waits for the result directly.
 
-Set `tools: true` alongside `mode: "execute"` to let programs call the agent's tools, connections,
-and agents directly in the turn:
+Set `tools: true` alongside `mode: "execute"` for code mode: programs call the agent's tools,
+connections, and agents directly in the turn:
 
 ```ts title="agent/tools/workflow.ts"
 import { workflow } from "eve/tools/workflow";

@@ -18,21 +18,21 @@ const NO_SKILLS = "Available skills: none";
 
 export function formatAvailableSkillsSection(
   skills: readonly AvailableSkillDescription[],
+  options: { readonly skillRoot?: string } = {},
 ): string | null {
   if (skills.length === 0) {
     return null;
   }
 
+  const root = options.skillRoot ?? MODEL_SKILL_ROOT;
+  const fallback =
+    root === MODEL_SKILL_ROOT ? " (fallback `skills/<skill>/` when `$HOME` is unavailable)" : "";
+
   const lines = [
     "Available skills",
-    "Listed skills are available in this run. Do not claim a listed skill is inaccessible unless activation or workspace inspection actually fails.",
-    "Dynamic skill announcements replace earlier dynamic skills and override static skills with the same name. Static skills omitted from a dynamic announcement remain available.",
-    `If the user names a skill or the request clearly matches one of the descriptions below, load it with ${SKILL_TOOL_NAME}({ name }) before proceeding.`,
-    "If multiple skills match, activate the minimal set that covers the task. After activation, follow the returned instructions instead of improvising around them.",
-    "If activation fails, say so briefly and continue with the best available alternative.",
-    `Skill files live under \`${MODEL_SKILL_ROOT}/<skill>/\`, with \`skills/<skill>/\` under the workspace root as the fallback when \`$HOME\` is unavailable.`,
-    "When a loaded SKILL.md mentions sibling files such as `references/foo.md`, resolve them relative to the directory containing that specific SKILL.md.",
-    ...skills.map(formatAvailableSkillLine),
+    `Load the minimal matching skills with ${SKILL_TOOL_NAME}({ name }) when named by the user or clearly matching the task, then follow their instructions. Do not claim a listed skill is inaccessible unless loading fails.`,
+    `Files live under \`${root}/<skill>/\`${fallback}; resolve sibling references relative to that \`SKILL.md\`. Later dynamic announcements replace earlier dynamic entries and override same-named static skills; omitted static skills stay available.`,
+    ...skills.map((skill) => formatAvailableSkillLine(skill, root)),
   ];
 
   return lines.join("\n");
@@ -40,6 +40,7 @@ export function formatAvailableSkillsSection(
 
 export function dynamicSkillAnnouncements(
   dynamic: readonly CatalogSkill[],
+  options: { readonly skillRoot?: string } = {},
 ): Readonly<Record<string, Announcement>> {
   const text =
     formatAvailableSkillsSection(
@@ -50,6 +51,7 @@ export function dynamicSkillAnnouncements(
           hasFiles: path !== undefined,
           name,
         })),
+      options,
     ) ?? NO_SKILLS;
   return { [ANNOUNCEMENT_KEY]: { initial: NO_SKILLS, value: text, render: () => text } };
 }
@@ -139,12 +141,12 @@ function loadedSkills(
   return loaded;
 }
 
-function formatAvailableSkillLine(skill: AvailableSkillDescription): string {
+function formatAvailableSkillLine(skill: AvailableSkillDescription, root: string): string {
   const prefix = `- ${skill.name}: ${skill.description}`;
   if (skill.hasFiles === false) return prefix;
-  return `${prefix} (path: ${skillFilePath(skill.name)})`;
+  return `${prefix} (path: ${skillFilePath(skill.name, root)})`;
 }
 
-export function skillFilePath(name: string): string {
-  return `${MODEL_SKILL_ROOT}/${name}/SKILL.md`;
+export function skillFilePath(name: string, root: string = MODEL_SKILL_ROOT): string {
+  return `${root}/${name}/SKILL.md`;
 }

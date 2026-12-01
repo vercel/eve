@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
-import { canonicalAlternates, canonicalRoutes } from "@/lib/geistdocs/canonical";
+import { JsonLd } from "@/components/geistdocs/json-ld";
+import { canonicalAlternates, canonicalRoutes, integrationPath } from "@/lib/geistdocs/canonical";
 import { pageTitleMetadata } from "@/lib/geistdocs/metadata-title";
+import { integrationsCollectionStructuredData } from "@/lib/geistdocs/structured-data";
 import { integrations } from "@/lib/integrations/data";
 import { translations } from "@/geistdocs";
 import { Gallery, type GalleryFilter } from "./components/gallery";
@@ -16,9 +18,14 @@ export const metadata: Metadata = {
   ...titleMetadata,
   description,
   alternates: canonicalAlternates(canonicalRoutes.integrations),
-  openGraph: { ...titleMetadata.openGraph, url: canonicalRoutes.integrations },
+  openGraph: {
+    ...titleMetadata.openGraph,
+    description,
+    url: canonicalRoutes.integrations,
+  },
   twitter: {
     ...titleMetadata.twitter,
+    description,
     card: "summary_large_image",
   },
 };
@@ -51,6 +58,15 @@ const FilteredGallery = async ({
 const IntegrationsPage = ({ searchParams }: PageProps<"/[lang]/integrations">) => {
   return (
     <main className="mx-auto w-full min-w-0 max-w-[1080px] px-4 pb-32 sm:px-6">
+      <JsonLd
+        data={integrationsCollectionStructuredData({
+          description,
+          items: integrations.map(({ name, slug }) => ({
+            name,
+            pathname: integrationPath(slug),
+          })),
+        })}
+      />
       <section className="flex min-w-0 flex-col items-center px-0 pt-24 pb-12 text-center sm:px-4">
         <h1 className="text-gray-1000 text-heading-48 sm:text-heading-64">Integrations</h1>
         <p className="mt-5 max-w-2xl text-gray-900 text-lg">

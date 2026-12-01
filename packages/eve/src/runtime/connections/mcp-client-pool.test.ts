@@ -122,4 +122,24 @@ describe("McpClientPool", () => {
     expect(closeBorrowed).not.toHaveBeenCalled();
     expect(pool.size).toBe(1);
   });
+
+  it("cancels idle eviction when re-acquired and ignores duplicate releases", async () => {
+    vi.useFakeTimers();
+    const pool = new McpClientPool({ idleMs: 1_000 });
+    const linear = connection("linear");
+    const client = pool.acquire("turn-1", linear);
+    const close = spyClose(client);
+
+    await pool.release(client);
+    await pool.release(client);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(pool.acquire("turn-1", linear)).toBe(client);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(close).not.toHaveBeenCalled();
+
+    await pool.release(client);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(close).toHaveBeenCalledOnce();
+  });
 });

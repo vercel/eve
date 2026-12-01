@@ -8,6 +8,13 @@ import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = {
   metadataBase: new URL(getSiteOrigin()),
+  icons: {
+    apple: "/apple-touch-icon.png",
+  },
+  robots: {
+    index: true,
+    follow: true,
+  },
 };
 
 const NightsLayout = ({ children }: { children: React.ReactNode }) => (

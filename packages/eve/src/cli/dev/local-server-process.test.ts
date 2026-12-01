@@ -160,6 +160,99 @@ describe("createDevelopmentServer", () => {
     }
   });
 
+  it("shuts down the live child after a startup failure message", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = createDevelopmentServer("/tmp/app");
+      const started = server.start();
+      await vi.advanceTimersByTimeAsync(0);
+      child.emit("message", { type: "failed", message: "startup exploded" });
+      await expect(started).rejects.toThrow("startup exploded");
+
+      const closing = server.close();
+      expect(child.send).toHaveBeenCalledWith({ type: "shutdown" });
+      await vi.advanceTimersByTimeAsync(550);
+      expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+      await vi.advanceTimersByTimeAsync(100);
+      await closing;
+      expect(child.unref).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shuts down the live child after a spawn error", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = createDevelopmentServer("/tmp/app");
+      const started = server.start();
+      await vi.advanceTimersByTimeAsync(0);
+      child.emit("error", new Error("spawn failed"));
+      await expect(started).rejects.toThrow("spawn failed");
+
+      const closing = server.close();
+      expect(child.send).toHaveBeenCalledWith({ type: "shutdown" });
+      await vi.advanceTimersByTimeAsync(550);
+      expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+      await vi.advanceTimersByTimeAsync(100);
+      await closing;
+      expect(child.unref).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects startup and settles close when the child exits after the close budget", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = createDevelopmentServer("/tmp/app");
+      const started = server.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const closing = server.close();
+      await vi.advanceTimersByTimeAsync(DEV_SERVER_CLOSE_BUDGET_MS);
+      await expect(closing).resolves.toBeUndefined();
+      await expect(server.close()).resolves.toBeUndefined();
+
+      child.emit("exit", null, "SIGKILL");
+      await expect(started).rejects.toThrow(
+        "Development server exited during startup (null, SIGKILL).",
+      );
+      await expect(server.close()).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resolves wait when a running child exits after the close budget", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = createDevelopmentServer("/tmp/app");
+      const started = server.start();
+      await vi.advanceTimersByTimeAsync(0);
+      child.emit("message", {
+        type: "started",
+        handle: { kind: "started", appRoot: "/tmp/app", url: "http://127.0.0.1:2000" },
+      });
+      await started;
+
+      const closing = server.close();
+      await vi.advanceTimersByTimeAsync(DEV_SERVER_CLOSE_BUDGET_MS);
+      await expect(closing).resolves.toBeUndefined();
+      expect(child.unref).toHaveBeenCalledOnce();
+
+      child.emit("exit", null, "SIGKILL");
+      await expect(server.wait()).resolves.toBeUndefined();
+      await expect(server.close()).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("terminates surviving descendants after the server child exits", async () => {
     vi.useFakeTimers();
     child.pid = 4321;
@@ -190,5 +283,47 @@ describe("createDevelopmentServer", () => {
       kill.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it("rejects duplicate start calls even while environment loading is still pending", async () => {
+    const envLoading = Promise.withResolvers<void>();
+    mocks.loadEnv.mockReturnValueOnce(envLoading.promise);
+    const server = createDevelopmentServer("/tmp/app");
+
+    const first = server.start();
+    await expect(server.start()).rejects.toThrow("DevelopmentServer.start() was already called.");
+
+    const closing = server.close();
+    envLoading.resolve();
+    await expect(first).rejects.toThrow("Development server closed before startup completed.");
+    await closing;
+    expect(mocks.fork).not.toHaveBeenCalled();
+  });
+
+  it("hands off existing server handles and rejects wait on unexpected running exit", async () => {
+    const handedOff = createDevelopmentServer("/tmp/app");
+    const startedExisting = handedOff.start();
+    await vi.waitFor(() => expect(mocks.fork).toHaveBeenCalledOnce());
+    child.emit("message", {
+      type: "started",
+      handle: { kind: "existing", appRoot: "/tmp/app", url: "http://127.0.0.1:2000" },
+    });
+    await expect(startedExisting).resolves.toMatchObject({ kind: "existing" });
+    expect(child.unref).toHaveBeenCalledOnce();
+    child.emit("exit", 0, null);
+    await expect(handedOff.wait()).resolves.toBeUndefined();
+
+    const crashedChild = new FakeChild();
+    mocks.fork.mockReturnValueOnce(crashedChild);
+    const running = createDevelopmentServer("/tmp/app");
+    const started = running.start();
+    await vi.waitFor(() => expect(mocks.fork).toHaveBeenCalledTimes(2));
+    crashedChild.emit("message", {
+      type: "started",
+      handle: { kind: "started", appRoot: "/tmp/app", url: "http://127.0.0.1:2001" },
+    });
+    await started;
+    crashedChild.emit("exit", 1, null);
+    await expect(running.wait()).rejects.toThrow("Development server exited unexpectedly");
   });
 });
