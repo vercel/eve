@@ -423,7 +423,10 @@ test("mints a repository-scoped token only during execution and redacts output",
     [push.env?.GIT_CONFIG_KEY_5, push.env?.GIT_CONFIG_VALUE_5],
     ["protocol.https.allow", "always"],
   );
-  assert.match(JSON.stringify(policies[0]), /secret-token/u);
+  assert.match(
+    JSON.stringify(policies[0]),
+    new RegExp(Buffer.from("x-access-token:secret-token").toString("base64"), "u"),
+  );
   assert.equal(policies[1], "allow-all");
   assert.equal(output.stdout, "pushed [redacted]");
 });
@@ -442,6 +445,94 @@ test("leases the token to uploads.github.com the same way as api.github.com", as
   const lease = policies[0] as { allow: Record<string, unknown> };
   assert.match(JSON.stringify(lease.allow["api.github.com"]), /Bearer secret-token/u);
   assert.deepEqual(lease.allow["uploads.github.com"], lease.allow["api.github.com"]);
+});
+
+test("leases each command only the GitHub hosts and repository it needs", async () => {
+  const lease = async (input: GitHubShellInput) => {
+    const policies: NetworkPolicy[] = [];
+    await executeGitHubShell(input, CONFIG, {
+      sessionId: "session-scope",
+      async getConnectToken() {
+        return "secret-token";
+      },
+      async getSandbox() {
+        return fakeSandbox(
+          [],
+          ({ command }) => ({
+            exitCode: 0,
+            stdout: command.startsWith("realpath") ? "/workspace\0" : "/workspace",
+            stderr: "",
+          }),
+          policies,
+        );
+      },
+    });
+    const { "*": _, ...hosts } = (policies[0] as { allow: Record<string, GitHubLeaseRule[]> })
+      .allow;
+    return hosts;
+  };
+
+  const git = await lease(WRITE);
+  assert.deepEqual(Object.keys(git), ["github.com"]);
+  const path = new RegExp(git["github.com"]![0]!.match!.path!.regex, "u");
+  for (const allowed of [
+    "/vercel/internal-agents.git/info/refs",
+    "/Vercel/Internal-Agents/git-upload-pack",
+    "/vercel/internal-agents",
+  ]) {
+    assert.match(allowed, path, allowed);
+  }
+  for (const denied of [
+    "/vercel/other.git/info/refs",
+    "/vercel/internal-agents-fork.git/info/refs",
+    "/vercel/internal-agentsXgit/info/refs",
+    "/evil/vercel/internal-agents.git/info/refs",
+  ]) {
+    assert.doesNotMatch(denied, path, denied);
+  }
+  const ownerOnly = await lease({ ...WRITE, repository: "vercel" });
+  assert.equal(ownerOnly["github.com"]![0]!.match!.path!.regex, "^/[vV][eE][rR][cC][eE][lL]/");
+
+  const signedCommit = await lease({
+    ...WRITE,
+    command: "gh-signed-commit --repo vercel/internal-agents --branch b -m m",
+    workingDirectory: "/workspace",
+  });
+  assert.deepEqual(Object.keys(signedCommit), ["api.github.com"]);
+
+  const gh = await lease(CLONE);
+  assert.deepEqual(Object.keys(gh).sort(), ["api.github.com", "github.com", "uploads.github.com"]);
+  assert.equal(gh["github.com"]![0]!.match!.path, undefined);
+});
+
+test("explains a git credential outside the declared repository instead of re-authorizing", async () => {
+  const requireAuthCalls: unknown[] = [];
+  let stderr = "";
+  const run = (input: GitHubShellInput) =>
+    executeGitHubShell(
+      input,
+      { ...CONFIG, principalType: "user" as const },
+      {
+        sessionId: "session-scope-user",
+        getToken: async () => ({ token: "user-token" }),
+        requireAuth(...args) {
+          requireAuthCalls.push(args);
+          throw new Error("authorization required");
+        },
+        async getSandbox() {
+          return fakeSandbox([], () => ({ exitCode: 128, stdout: "", stderr }));
+        },
+      },
+    );
+
+  stderr = "fatal: Authentication failed for 'https://github.com/acme/other.git/'";
+  const output = await run(WRITE);
+  assert.equal(requireAuthCalls.length, 0);
+  assert.match(output.stderr, /covers only https:\/\/github\.com\/vercel\/internal-agents\./u);
+
+  stderr = "fatal: Authentication failed for 'https://github.com/Vercel/internal-agents.git/'";
+  await assert.rejects(run(WRITE), /authorization required/u);
+  assert.equal(requireAuthCalls.length, 1);
 });
 
 test("rewrites SSH GitHub remotes to HTTPS so they carry the credential", async () => {
