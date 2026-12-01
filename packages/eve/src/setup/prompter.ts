@@ -239,6 +239,9 @@ export interface PrompterStreams {
   input?: unknown;
   output?: unknown;
   escapeCancels?: boolean;
+  withExclusiveTerminal?: <T>(task: () => Promise<T>) => Promise<T>;
+  onWarning?: (text: string) => void;
+  onPromptStateChange?: (active: boolean) => void;
 }
 
 function asReadable(value: unknown): Readable | undefined {
@@ -319,7 +322,28 @@ export function createPrompter(streams: PrompterStreams = {}): Prompter {
   disableEscapeCancel();
   if (streams.escapeCancels === true) settings.aliases.set("escape", "cancel");
   let resolvedCount = 0;
-  const log = createRailLog({ colors: pc, output: outputStream });
+  const notifyWarning = streams.onWarning;
+  const notifyPromptState = streams.onPromptStateChange;
+  const railLog = createRailLog({ colors: pc, output: outputStream });
+  const log =
+    notifyWarning === undefined
+      ? railLog
+      : {
+          ...railLog,
+          warning: (text: string) => {
+            notifyWarning(text);
+            railLog.warning(text);
+          },
+        };
+
+  async function whilePrompting<T>(prompt: () => Promise<T>): Promise<T> {
+    notifyPromptState?.(true);
+    try {
+      return await prompt();
+    } finally {
+      notifyPromptState?.(false);
+    }
+  }
 
   function printNotices(notices: readonly SelectNotice[] | undefined): void {
     for (const notice of notices ?? []) {
@@ -335,7 +359,7 @@ export function createPrompter(streams: PrompterStreams = {}): Prompter {
       log.settle();
       printNotices(opts.notices);
       const result = guardCancel(
-        await textPrompt(resolvedCount, { ...opts, input, output }),
+        await whilePrompting(() => textPrompt(resolvedCount, { ...opts, input, output })),
         output,
       );
       resolvedCount += 1;
@@ -345,13 +369,15 @@ export function createPrompter(streams: PrompterStreams = {}): Prompter {
     async password(opts) {
       log.settle();
       const result = guardCancel(
-        await textPrompt(resolvedCount, {
-          message: opts.message,
-          mask: true,
-          validate: opts.validate,
-          input,
-          output,
-        }),
+        await whilePrompting(() =>
+          textPrompt(resolvedCount, {
+            message: opts.message,
+            mask: true,
+            validate: opts.validate,
+            input,
+            output,
+          }),
+        ),
         output,
       );
       resolvedCount += 1;
@@ -370,22 +396,24 @@ export function createPrompter(streams: PrompterStreams = {}): Prompter {
         process.stdout.write(formatRailLine(`${pc.dim(`${label}:`)} ${value}`, pc, process.stdout));
       }
       const result = guardCancel(
-        await runSelectComponent<T>({
-          input,
-          output,
-          message: opts.message,
-          helpText: opts.helpText,
-          options: opts.options,
-          multiple: opts.multiple === true,
-          search: opts.search ?? false,
-          searchAction: opts.multiple === true ? undefined : opts.searchAction,
-          required: opts.required ?? false,
-          placeholder: opts.placeholder,
-          defaultValue: opts.multiple === true ? undefined : opts.initialValue,
-          initialValues: opts.multiple === true ? opts.initialValues : undefined,
-          leadingRail: resolvedCount === 0 ? "white" : "green",
-          attachGuard: (prompt) => attachQuitGuard(prompt),
-        }),
+        await whilePrompting(() =>
+          runSelectComponent<T>({
+            input,
+            output,
+            message: opts.message,
+            helpText: opts.helpText,
+            options: opts.options,
+            multiple: opts.multiple === true,
+            search: opts.search ?? false,
+            searchAction: opts.multiple === true ? undefined : opts.searchAction,
+            required: opts.required ?? false,
+            placeholder: opts.placeholder,
+            defaultValue: opts.multiple === true ? undefined : opts.initialValue,
+            initialValues: opts.multiple === true ? opts.initialValues : undefined,
+            leadingRail: resolvedCount === 0 ? "white" : "green",
+            attachGuard: (prompt) => attachQuitGuard(prompt),
+          }),
+        ),
       );
       resolvedCount += 1;
       return result;
@@ -401,6 +429,7 @@ export function createPrompter(streams: PrompterStreams = {}): Prompter {
 
     note(message, title, options) {
       log.settle();
+      if (options?.tone === "warning") notifyWarning?.(message);
       const paint = options?.tone === "success" ? pc.green : pc.red;
       if (title) process.stdout.write(formatRailLine(paint(pc.bold(title)), pc, process.stdout));
       process.stdout.write(formatRailLine(paint(message), pc, process.stdout));
@@ -417,5 +446,8 @@ export function createPrompter(streams: PrompterStreams = {}): Prompter {
     },
 
     log,
+    ...(streams.withExclusiveTerminal !== undefined && {
+      withExclusiveTerminal: streams.withExclusiveTerminal,
+    }),
   };
 }

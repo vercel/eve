@@ -98,6 +98,7 @@ function muteableRenderer(
     prompterStreams: () => renderer.prompterStreams(),
     withInheritedStdio: (task) => renderer.withInheritedStdio(task),
     withExclusiveTerminal: (task) => withSuspendedRuntime?.(task) ?? task(),
+    waitForInterrupt: () => renderer.waitForInterrupt(),
   };
 }
 
@@ -108,6 +109,7 @@ function cancelledSetupResult(): TuiSetupCommandResult {
 export async function runTuiSetupCommand(
   input: TuiSetupCommandInput,
 ): Promise<TuiSetupCommandResult> {
+  const { command } = input;
   let interrupted = false;
   const controller = new AbortController();
   const warnings: string[] = [];
@@ -119,7 +121,13 @@ export async function runTuiSetupCommand(
   );
   const prompter = (
     input.createPrompter ??
-    ((target) => createSharedPrompter({ ...target.prompterStreams(), escapeCancels: true }))
+    ((target) =>
+      createSharedPrompter({
+        ...target.prompterStreams(),
+        escapeCancels: true,
+        withExclusiveTerminal: (task) => target.withExclusiveTerminal?.(task) ?? task(),
+        onWarning: (text) => warnings.push(text),
+      }))
   )(renderer);
   const stopFromOutside = () => {
     interrupted = true;
@@ -128,13 +136,53 @@ export async function runTuiSetupCommand(
   if (input.signal?.aborted === true) stopFromOutside();
   input.signal?.addEventListener("abort", stopFromOutside, { once: true });
 
-  const runRegistryItem = async <T>(task: (signal?: AbortSignal) => Promise<T>): Promise<T> =>
-    await task(controller.signal);
+  let cancelActiveRegistryItem: (() => void) | undefined;
+  const runRegistryItem = async <T>(task: (signal?: AbortSignal) => Promise<T>): Promise<T> => {
+    const itemController = new AbortController();
+    cancelActiveRegistryItem = () => itemController.abort(new WizardCancelledError());
+    try {
+      return await task(AbortSignal.any([controller.signal, itemController.signal]));
+    } finally {
+      cancelActiveRegistryItem = undefined;
+    }
+  };
+  let interrupt = renderer.waitForInterrupt();
+  const execution = renderer.withInheritedStdio(() =>
+    executeSetupCommand(input, prompter, renderer, controller.signal, runRegistryItem, warnings),
+  );
+  const outcomePromise = execution.then((value) => ({ kind: "outcome" as const, value }));
   try {
-    const outcome = await renderer.withInheritedStdio(() =>
-      executeSetupCommand(input, prompter, renderer, controller.signal, runRegistryItem, warnings),
-    );
-    return withCommandSummary(input, outcome);
+    while (true) {
+      let rearm = false;
+      try {
+        const settled = await Promise.race([
+          outcomePromise,
+          interrupt.promise.then((value) => ({ kind: "interrupt" as const, interrupt: value })),
+        ]);
+        if (settled.kind === "outcome") return withCommandSummary(input, settled.value);
+        if (
+          command === "add" &&
+          settled.interrupt === "escape" &&
+          cancelActiveRegistryItem !== undefined
+        ) {
+          cancelActiveRegistryItem();
+          rearm = true;
+        } else {
+          interrupted = true;
+          controller.abort(new WizardCancelledError());
+          const outcome = await execution;
+          return withCommandSummary(
+            input,
+            outcome.partial === true
+              ? outcome
+              : { ...outcome, ...cancelledSetupResult(), failed: undefined, summary: undefined },
+          );
+        }
+      } finally {
+        interrupt.dispose();
+      }
+      if (rearm) interrupt = renderer.waitForInterrupt();
+    }
   } finally {
     input.signal?.removeEventListener("abort", stopFromOutside);
     input.renderer.setStatus(undefined);

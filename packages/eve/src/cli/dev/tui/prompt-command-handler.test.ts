@@ -53,6 +53,7 @@ function setupFlowRenderer() {
     prompterStreams: () => ({ input: undefined, output: undefined }),
     withInheritedStdio: <T>(task: () => Promise<T>) => task(),
     withExclusiveTerminal: <T>(task: () => Promise<T>) => task(),
+    waitForInterrupt: () => ({ promise: new Promise<never>(() => {}), dispose: () => {} }),
   } satisfies SetupFlowRenderer;
 }
 

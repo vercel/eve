@@ -13,6 +13,7 @@ export function createFakeSetupFlowRenderer(
     prompterStreams: () => ({ input: undefined, output: undefined }),
     withInheritedStdio: (task) => task(),
     withExclusiveTerminal: (task) => task(),
+    waitForInterrupt: () => ({ promise: new Promise(() => {}), dispose: () => {} }),
     ...overrides,
   };
 }

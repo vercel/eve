@@ -47,7 +47,7 @@ import {
   type PromptCommandSpec,
 } from "./prompt-commands.js";
 import { renderTransientDrawer } from "./flow-drawer.js";
-import type { SetupFlowRenderer } from "./setup-flow.js";
+import type { SetupFlowInterrupt, SetupFlowRenderer } from "./setup-flow.js";
 import type {
   AssistantResponseStatsMode,
   LogDisplayMode,
@@ -323,6 +323,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #transientPanel?: (width: number) => ReturnType<typeof renderTransientDrawer>;
   #transientPanelClose?: () => void;
   #setupFlowActive = false;
+  #flowInterrupt?: (interrupt: SetupFlowInterrupt) => void;
+  #flowIdleConsumer?: (key: TerminalKey) => void;
+  #prompterActive = false;
   #flowLines: { text: string; tone: "info" | "success" | "warning" | "error" }[] = [];
   #setupAttention?: string;
   readonly #startupQueue = new MessageQueue();
@@ -345,9 +348,14 @@ export class TerminalRenderer implements AgentTUIRenderer {
     renderLine: (text, tone) => this.#renderFlowLine(text, tone),
     replaceContent: (content) => this.#replaceFlowContent(content),
     renderOutput: (text) => this.#renderFlowOutput(text),
-    prompterStreams: () => ({ input: this.#input, output: this.#output }),
+    prompterStreams: () => ({
+      input: this.#input,
+      output: this.#output,
+      onPromptStateChange: (active: boolean) => this.#setPrompterActive(active),
+    }),
     withInheritedStdio: (task) => this.#withInheritedStdio(task),
     withExclusiveTerminal: (task) => this.#withInheritedStdio(task),
+    waitForInterrupt: () => this.#waitForFlowInterrupt(),
   };
 
   readonly traceViewer: TraceViewerRenderer = {
@@ -1517,6 +1525,63 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#renderFlowLine(text, "info");
   }
 
+  #waitForFlowInterrupt(): {
+    promise: Promise<SetupFlowInterrupt>;
+    dispose(): void;
+  } {
+    let fire!: (interrupt: SetupFlowInterrupt) => void;
+    const promise = new Promise<SetupFlowInterrupt>((resolve) => {
+      fire = resolve;
+    });
+    this.#flowInterrupt = fire;
+    this.#armFlowIdleTrap();
+    return {
+      promise,
+      dispose: () => {
+        if (this.#flowInterrupt !== fire) return;
+        this.#flowInterrupt = undefined;
+        this.#disarmFlowIdleTrap();
+      },
+    };
+  }
+
+  #setPrompterActive(active: boolean): void {
+    this.#prompterActive = active;
+    if (active) {
+      this.#disarmFlowIdleTrap();
+      return;
+    }
+    this.#armFlowIdleTrap();
+  }
+
+  #armFlowIdleTrap(): void {
+    if (this.#flowInterrupt === undefined || this.#prompterActive) return;
+    if (this.#startupEditor !== undefined) return;
+    const consumer = (key: TerminalKey): void => {
+      if (key.type !== "ctrl-c" && key.type !== "escape") return;
+      if (key.type === "ctrl-c") this.#requestExit();
+      const fire = this.#flowInterrupt;
+      this.#flowInterrupt = undefined;
+      this.#disarmFlowIdleTrap();
+      fire?.(key.type);
+    };
+    this.#flowIdleConsumer = consumer;
+    this.#clearKeyFlush();
+    this.#consumeKey = consumer;
+    this.#attachInput();
+    this.#input.resume();
+    if (this.#input.isTTY) this.#input.setRawMode?.(true);
+  }
+
+  #disarmFlowIdleTrap(): void {
+    if (this.#flowIdleConsumer === undefined) return;
+    if (this.#consumeKey === this.#flowIdleConsumer) {
+      this.#detachInput();
+      if (this.#input.isTTY) this.#input.setRawMode?.(false);
+    }
+    this.#flowIdleConsumer = undefined;
+  }
+
   async #withInheritedStdio<T>(task: () => Promise<T>): Promise<T> {
     this.#stdioInherited = true;
     this.#keyBuffer = "";
@@ -1528,9 +1593,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#altScreen.enter({ cursor: "visible", mouse: false });
     if (this.#input.isTTY) this.#input.setRawMode?.(false);
     this.#input.pause();
+    this.#armFlowIdleTrap();
     try {
       return await task();
     } finally {
+      this.#disarmFlowIdleTrap();
       this.#stdioInherited = false;
       this.#altScreen.exit();
       if (this.#input.isTTY) this.#input.setRawMode?.(true);
