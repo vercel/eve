@@ -30,7 +30,7 @@ import {
   type FakeResponse,
 } from "#internal/testing/fake-docker-cli.js";
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
-import { createSandboxProviderIdentity } from "#execution/sandbox/transport.js";
+import { createSandboxProviderIdentity } from "#execution/sandbox/transport-node.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 
 const createScratchDirectory = useTemporaryDirectories();

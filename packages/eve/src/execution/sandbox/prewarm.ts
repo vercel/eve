@@ -5,7 +5,7 @@ import { createConnectionSession } from "#execution/sandbox/session.js";
 import {
   copyDirectoryAtomically,
   createSandboxProviderIdentity,
-} from "#execution/sandbox/transport.js";
+} from "#execution/sandbox/transport-node.js";
 import { truncateTail } from "#execution/sandbox/truncate-output.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { createAuthoredSourceRuntimeCompiledArtifactsSource } from "#internal/application/runtime-compiled-artifacts-source.js";

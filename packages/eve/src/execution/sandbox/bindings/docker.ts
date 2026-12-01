@@ -16,16 +16,18 @@ import {
   withDevelopmentSandboxTags,
 } from "#execution/sandbox/development-run.js";
 import {
-  BASE_RUNTIME_SETUP_SCRIPT,
-  completedProcess,
   createSandboxProviderIdentity,
-  createTransportConnection,
   LOCAL_SANDBOX_TEMPLATE_RECENT_WINDOW_MS,
   LOCAL_SANDBOX_TEMPLATE_RETAIN_COUNT,
   pathExists,
   publishDirectoryAtomically,
   scanTemplateDirectory,
   selectStaleTemplateEntries,
+} from "#execution/sandbox/transport-node.js";
+import {
+  BASE_RUNTIME_SETUP_SCRIPT,
+  completedProcess,
+  createTransportConnection,
 } from "#execution/sandbox/transport.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import type { DockerSandboxSession } from "#public/sandbox/docker.js";

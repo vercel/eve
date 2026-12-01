@@ -6,12 +6,14 @@ import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 
 import {
-  collectProcess,
-  completedProcess,
   createSandboxProviderIdentity,
-  createTransportConnection,
   publishDirectoryAtomically,
   resolveLocalProviderPath,
+} from "#execution/sandbox/transport-node.js";
+import {
+  collectProcess,
+  completedProcess,
+  createTransportConnection,
 } from "#execution/sandbox/transport.js";
 import type {
   HostSandboxEnvironmentOptions,

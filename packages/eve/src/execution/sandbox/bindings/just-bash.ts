@@ -2,10 +2,8 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import {
-  adaptMultiplexedCommandToSandboxProcess,
   copyDirectoryAtomically,
   createSandboxProviderIdentity,
-  createTransportConnection,
   LOCAL_SANDBOX_TEMPLATE_RECENT_WINDOW_MS,
   LOCAL_SANDBOX_TEMPLATE_RETAIN_COUNT,
   pathExists,
@@ -14,6 +12,10 @@ import {
   scanTemplateDirectory,
   selectStaleTemplateEntries,
   touchDirectory,
+} from "#execution/sandbox/transport-node.js";
+import {
+  adaptMultiplexedCommandToSandboxProcess,
+  createTransportConnection,
 } from "#execution/sandbox/transport.js";
 import { importOptionalEnginePackage } from "#internal/application/optional-package-import.js";
 import { loadOptionalEnginePackage } from "#internal/application/optional-package-install.js";

@@ -9,11 +9,11 @@ import {
   VERCEL_EVE_SANDBOX_IMAGE,
 } from "#execution/sandbox/bindings/eve-image.js";
 import type { ConnectionCommandOptions } from "#execution/sandbox/internal-shell.js";
+import { createSandboxProviderIdentity } from "#execution/sandbox/transport-node.js";
 import {
   adaptMultiplexedCommandToSandboxProcess,
   BASE_RUNTIME_SETUP_SCRIPT,
   completedProcess,
-  createSandboxProviderIdentity,
   createTransportConnection,
   sandboxConnectionDisposal,
 } from "#execution/sandbox/transport.js";

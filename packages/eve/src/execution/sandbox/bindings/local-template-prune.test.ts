@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { selectStaleTemplateEntries } from "#execution/sandbox/transport.js";
+import { selectStaleTemplateEntries } from "#execution/sandbox/transport-node.js";
 
 describe("selectStaleTemplateEntries", () => {
   const now = 100_000;
