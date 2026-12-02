@@ -86,9 +86,14 @@ export async function createSession(
         return openInteractions(foldEvents(emptySessionView(), events));
       },
       async close() {
-        await (await session.end({ auth })).result().catch(() => {});
-        if (ownsRuntime) {
-          await runtime.dispose();
+        try {
+          const delivery = await session.end({ auth });
+          await delivery.result().catch(() => {});
+        } catch {
+        } finally {
+          if (ownsRuntime) {
+            await runtime.dispose();
+          }
         }
       },
     };

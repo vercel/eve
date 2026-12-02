@@ -88,6 +88,7 @@ describe("in-process SessionHandle", () => {
         }
         expect(events).toContain("session.started");
         expect(events).toContain("turn.settled");
+        await (await handle.end()).result();
       } finally {
         await embedded.close();
       }
