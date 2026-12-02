@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { decodeBytesToUtf8, defineCommand, MountableFs, ReadWriteFs } from "just-bash";
+import { decodeBytesToUtf8, defineCommand, InMemoryFs, MountableFs, ReadWriteFs } from "just-bash";
 import { describe, expect, it } from "vitest";
 
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
@@ -258,6 +258,190 @@ describe("just-bash sandbox file API", () => {
       } finally {
         await first.connection.stop();
         await second.connection.stop();
+      }
+    },
+  );
+
+  it(
+    "settles follow-up writes after aborting a concurrent mutation",
+    { timeout: 10_000 },
+    async () => {
+      const appRoot = await createTemporaryCacheDirectory("abort-mutation");
+      const writeStarted = Promise.withResolvers<void>();
+      const releaseWrite = Promise.withResolvers<void>();
+      const provider = createJustBashProvider({
+        experimental: {
+          filesystem({ defaultFilesystem }) {
+            return new Proxy(defaultFilesystem, {
+              get(target, property) {
+                const value: unknown = Reflect.get(target, property, target);
+                if (typeof value !== "function") return value;
+                if (property !== "writeFile") return value.bind(target);
+                return async (
+                  path: string,
+                  content: string | Uint8Array,
+                  options?: Parameters<typeof target.writeFile>[2],
+                ) => {
+                  if (path.endsWith("/slow.txt")) {
+                    writeStarted.resolve();
+                    await releaseWrite.promise;
+                  }
+                  return await target.writeFile(path, content, options);
+                };
+              },
+            });
+          },
+        },
+      });
+      const handle = await provider.openSession({
+        appRoot,
+        sandboxName: "session-abort-mutation",
+      });
+
+      try {
+        const abortController = new AbortController();
+        const abortedWrite = executeBashOnSandbox(
+          handle.sandbox,
+          { command: "printf slow | tee slow.txt" },
+          { abortSignal: abortController.signal },
+        ).catch(() => null);
+        await writeStarted.promise;
+
+        const keepAlive = handle.sandbox.run({ command: "sleep 0.3" });
+        abortController.abort(new Error("abort concurrent write"));
+        await abortedWrite;
+        releaseWrite.resolve();
+
+        await expect(keepAlive).resolves.toMatchObject({ exitCode: 0 });
+        await expect(
+          executeBashOnSandbox(handle.sandbox, { command: "echo after > after.txt" }),
+        ).resolves.toMatchObject({ exitCode: 0, status: "completed" });
+        await expect(handle.sandbox.readTextFile({ path: "after.txt" })).resolves.toBe("after\n");
+      } finally {
+        releaseWrite.resolve();
+        await handle.connection.stop();
+      }
+    },
+  );
+
+  it(
+    "preserves InMemoryFs virtual devices and settles parallel writes on mounted filesystems",
+    { timeout: 10_000 },
+    async () => {
+      const appRoot = await createTemporaryCacheDirectory("custom-fs-devices-parallel");
+      const inMemoryProvider = createJustBashProvider({
+        experimental: {
+          filesystem() {
+            return new InMemoryFs();
+          },
+        },
+      });
+      const inMemoryHandle = await inMemoryProvider.openSession({
+        appRoot,
+        sandboxName: "session-in-memory",
+      });
+      try {
+        const result = await inMemoryHandle.sandbox.run({
+          command: "cat /proc/version && echo ok > /dev/null",
+        });
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout.trim().length).toBeGreaterThan(0);
+      } finally {
+        await inMemoryHandle.connection.stop();
+      }
+
+      const mountRoot = join(appRoot, "mounted");
+      await mkdir(mountRoot, { recursive: true });
+      const mountProvider = createJustBashProvider({
+        experimental: {
+          async filesystem({ defaultFilesystem }) {
+            await defaultFilesystem.mkdir("/mounted", { recursive: true });
+            return new MountableFs({
+              base: defaultFilesystem,
+              mounts: [
+                {
+                  filesystem: new ReadWriteFs({
+                    allowSymlinks: false,
+                    maxFileReadSize: Number.MAX_SAFE_INTEGER,
+                    root: mountRoot,
+                  }),
+                  mountPoint: "/mounted",
+                },
+              ],
+            });
+          },
+        },
+      });
+      const mountHandle = await mountProvider.openSession({
+        appRoot,
+        sandboxName: "session-mounted-parallel",
+      });
+      try {
+        const [workspaceWrite, firstMountWrite, secondMountWrite] = await Promise.all([
+          executeBashOnSandbox(mountHandle.sandbox, { command: "echo ws > ws.txt" }),
+          executeBashOnSandbox(mountHandle.sandbox, { command: "echo mnt1 > /mounted/mnt1.txt" }),
+          executeBashOnSandbox(mountHandle.sandbox, { command: "echo mnt2 > /mounted/mnt2.txt" }),
+        ]);
+        expect(workspaceWrite).toMatchObject({ exitCode: 0, status: "completed" });
+        expect(firstMountWrite).toMatchObject({ exitCode: 0, status: "completed" });
+        expect(secondMountWrite).toMatchObject({ exitCode: 0, status: "completed" });
+        await expect(mountHandle.sandbox.readTextFile({ path: "ws.txt" })).resolves.toBe("ws\n");
+        await expect(readFile(join(mountRoot, "mnt1.txt"), "utf8")).resolves.toBe("mnt1\n");
+        await expect(readFile(join(mountRoot, "mnt2.txt"), "utf8")).resolves.toBe("mnt2\n");
+      } finally {
+        await mountHandle.connection.stop();
+      }
+
+      const plainRoot = join(appRoot, "plain-object");
+      await mkdir(plainRoot, { recursive: true });
+      const plainProvider = createJustBashProvider({
+        experimental: {
+          filesystem() {
+            const inner = new ReadWriteFs({
+              allowSymlinks: true,
+              maxFileReadSize: Number.MAX_SAFE_INTEGER,
+              root: plainRoot,
+            });
+            return Object.freeze({
+              appendFile: inner.appendFile.bind(inner),
+              chmod: inner.chmod.bind(inner),
+              cp: inner.cp.bind(inner),
+              exists: inner.exists.bind(inner),
+              getAllPaths: inner.getAllPaths.bind(inner),
+              link: inner.link.bind(inner),
+              lstat: inner.lstat.bind(inner),
+              mkdir: inner.mkdir.bind(inner),
+              mv: inner.mv.bind(inner),
+              readFile: inner.readFile.bind(inner),
+              readFileBuffer: inner.readFileBuffer.bind(inner),
+              readdir: inner.readdir.bind(inner),
+              readlink: inner.readlink.bind(inner),
+              realpath: inner.realpath.bind(inner),
+              resolvePath: inner.resolvePath.bind(inner),
+              rm: inner.rm.bind(inner),
+              stat: inner.stat.bind(inner),
+              symlink: inner.symlink.bind(inner),
+              utimes: inner.utimes.bind(inner),
+              writeFile: inner.writeFile.bind(inner),
+            });
+          },
+        },
+      });
+      const plainHandle = await plainProvider.openSession({
+        appRoot,
+        sandboxName: "session-plain-object",
+      });
+      try {
+        const [firstPlain, secondPlain] = await Promise.all([
+          executeBashOnSandbox(plainHandle.sandbox, { command: "printf p1 | tee p1.txt" }),
+          executeBashOnSandbox(plainHandle.sandbox, { command: "printf p2 | tee p2.txt" }),
+        ]);
+        expect(firstPlain).toMatchObject({ exitCode: 0, status: "completed" });
+        expect(secondPlain).toMatchObject({ exitCode: 0, status: "completed" });
+        await expect(plainHandle.sandbox.readTextFile({ path: "p1.txt" })).resolves.toBe("p1");
+        await expect(plainHandle.sandbox.readTextFile({ path: "p2.txt" })).resolves.toBe("p2");
+      } finally {
+        await plainHandle.connection.stop();
       }
     },
   );
