@@ -30,6 +30,21 @@ export function createToolExecuteWithAuth<TInput>(input: ToolExecuteWithAuthInpu
       }),
       getToken: auth.getToken,
       requireAuth: auth.requireAuth,
+      step: async (_name, fn) => await fn(),
+      sleep: () => {
+        throw new Error(`Tool "${input.scope}" called ctx.sleep() outside a durable tool runner.`);
+      },
+      hook: () => {
+        throw new Error(`Tool "${input.scope}" called ctx.hook() outside a durable tool runner.`);
+      },
+      ask: () => {
+        throw new Error(`Tool "${input.scope}" called ctx.ask() outside a durable tool runner.`);
+      },
+      continueAsNew: () => {
+        throw new Error(
+          `Tool "${input.scope}" called ctx.continueAsNew() outside a durable tool runner.`,
+        );
+      },
       ...(options.approval !== undefined && {
         approval: approvalOf(options.approval.responder, auth),
       }),
