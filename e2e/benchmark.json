@@ -13,8 +13,12 @@
     { "name": "open-minimax", "id": "minimax/minimax-m3" }
   ],
   "fixtures": ["agent-tools", "agent-subagents", "agent-tasks"],
-  "mockFixtures": ["agent-tools", "agent-subagents", "agent-workflow-stress"],
-  "mockWorlds": ["local", "postgres", { "name": "vercel", "fixtures": ["agent-workflow-stress"] }],
+  "mockFixtures": ["agent-tools", "agent-subagents", "agent-workflow-stress", "agent-realistic"],
+  "mockWorlds": [
+    "local",
+    "postgres",
+    { "name": "vercel", "fixtures": ["agent-workflow-stress", "agent-realistic"] }
+  ],
   "attempts": 3,
   "mockAttempts": 5,
   "devStartup": { "runs": 4, "subjects": ["minimal"] },
