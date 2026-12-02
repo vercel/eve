@@ -14,11 +14,18 @@ export default defineDynamic(async (ctx) => {
     : undefined;
   if (!workspace || !Object.hasOwn(workspace.channels, channelId)) return null;
   const canvasId = workspace.channels[channelId];
+  const allowPrivate =
+    ctx.conversation?.audience === "private" &&
+    ctx.conversation.space?.visibility === "private" &&
+    ctx.conversation.space.id === `slack:${installationTeamId}:${channelId}`;
 
-  const text = await ctx.memo([ctx.turn.id, installationTeamId, channelId, canvasId], async () => {
-    const token = process.env[workspace.botTokenEnv];
-    if (!token) return null;
-    return await loadSlackCanvas(canvasId, token);
-  });
+  const text = await ctx.memo(
+    [ctx.turn.id, installationTeamId, channelId, canvasId, allowPrivate],
+    async () => {
+      const token = process.env[workspace.botTokenEnv];
+      if (!token) return null;
+      return await loadSlackCanvas(canvasId, token, { channelId, allowPrivate });
+    },
+  );
   return text ? defineInstructions({ content: `Slack channel guidance:\n\n${text}` }) : null;
 });

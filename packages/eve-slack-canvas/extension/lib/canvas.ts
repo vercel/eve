@@ -1,6 +1,8 @@
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import { z } from "zod";
 
+const channelShares = z.record(z.string(), z.array(z.unknown()));
+
 const fileInfo = z.object({
   ok: z.literal(true),
   file: z.object({
@@ -8,8 +10,22 @@ const fileInfo = z.object({
     url_private: z.string(),
     filetype: z.string().optional(),
     canvas_creator_id: z.string().min(1).optional(),
+    is_public: z.boolean().optional(),
+    channels: z.array(z.string()).nullish(),
+    groups: z.array(z.string()).nullish(),
+    shares: z
+      .object({
+        public: channelShares.nullish(),
+        private: channelShares.nullish(),
+      })
+      .nullish(),
   }),
 });
+
+export interface SlackCanvasAccess {
+  readonly channelId: string;
+  readonly allowPrivate: boolean;
+}
 const maxResponseBytes = 256 * 1024;
 const maxInstructionChars = 8_000;
 const ignoredTags = new Set(["form", "script", "style", "template", "title"]);
@@ -27,7 +43,11 @@ const blockTags = new Set([
   "pre",
 ]);
 
-export async function loadSlackCanvas(id: string, token: string): Promise<string | null> {
+export async function loadSlackCanvas(
+  id: string,
+  token: string,
+  access: SlackCanvasAccess,
+): Promise<string | null> {
   try {
     const infoUrl = new URL("https://slack.com/api/files.info");
     infoUrl.searchParams.set("file", id);
@@ -40,6 +60,7 @@ export async function loadSlackCanvas(id: string, token: string): Promise<string
     if (!info.success || info.data.file.id !== id) return null;
     const file = info.data.file;
     if (file.filetype !== "canvas" && !file.canvas_creator_id) return null;
+    if (!isCanvasSharedWithChannel(file, access)) return null;
     const downloadUrl = URL.parse(file.url_private);
     if (!downloadUrl || !isSlackDownloadUrl(downloadUrl)) return null;
 
@@ -50,6 +71,29 @@ export async function loadSlackCanvas(id: string, token: string): Promise<string
   } catch {
     return null;
   }
+}
+
+function isCanvasSharedWithChannel(
+  file: z.infer<typeof fileInfo>["file"],
+  access: SlackCanvasAccess,
+): boolean {
+  const isPublicInChannel =
+    file.is_public === true &&
+    isSharedInChannel(file.channels, file.shares?.public, access.channelId);
+  if (isPublicInChannel) return true;
+  if (!access.allowPrivate) return false;
+  return isSharedInChannel(file.groups, file.shares?.private, access.channelId);
+}
+
+function isSharedInChannel(
+  channels: readonly string[] | null | undefined,
+  shares: Readonly<Record<string, readonly unknown[]>> | null | undefined,
+  channelId: string,
+): boolean {
+  return (
+    channels?.includes(channelId) === true ||
+    (shares != null && Object.hasOwn(shares, channelId) && shares[channelId].length > 0)
+  );
 }
 
 function isSlackDownloadUrl(url: URL): boolean {
