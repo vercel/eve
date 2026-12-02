@@ -1622,7 +1622,7 @@ async function handleEventPost(input: {
   if (payload.kind === "app_mention" || payload.kind === "direct_message") {
     const kind = payload.kind;
     const message = slackMessageFromWebhookPayload(payload, installationTeamId);
-    if (message !== null && !isSelfAuthoredSlackMessage({ appId, botUserId }, message)) {
+    if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
       const specialized = kind === "app_mention" ? config.onAppMention : config.onDirectMessage;
       const handler = specialized ?? config.onMessage;
       if (handler !== undefined) dispatch = dispatchMessage(kind, message, handler);
@@ -1631,7 +1631,7 @@ async function handleEventPost(input: {
   }
 
   const edit = parseMessageEditEvent(envelope);
-  if (edit !== null && !isSelfAuthoredSlackMessage({ appId, botUserId }, edit.message)) {
+  if (edit !== null && !isIgnoredSlackMessage({ appId, botUserId }, edit.message)) {
     const dispatchEdit = (handler: NonNullable<SlackChannelConfig["onMessageEdited"]>) => () =>
       dispatchSlackMessage({
         ...dispatchInput(slackEditKind(edit, botUserId), edit.message),
@@ -1645,7 +1645,7 @@ async function handleEventPost(input: {
   const onMessage = config.onMessage;
   if (dispatch === null && onMessage !== undefined) {
     const message = parseMessageEvent(envelope);
-    if (message !== null && !isSelfAuthoredSlackMessage({ appId, botUserId }, message)) {
+    if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
       if (botUserId === undefined || !message.text.includes(`<@${botUserId}`)) {
         dispatch = dispatchMessage("channel_message", message, onMessage);
       }
@@ -1673,7 +1673,7 @@ async function handleEventPost(input: {
     if (
       message !== null &&
       message.author?.isBot === false &&
-      !isSelfAuthoredSlackMessage({ appId, botUserId }, message) &&
+      !isIgnoredSlackMessage({ appId, botUserId }, message) &&
       !isSlackCodeChannelOriginContext(message.raw) &&
       (botUserId === undefined || !message.text.includes(`<@${botUserId}`))
     ) {
@@ -1715,6 +1715,21 @@ function isDuplicateEvent(
   }
   markEventHandled(eventId, handledEvents);
   return false;
+}
+
+const SLACK_SYSTEM_USER_IDS: ReadonlySet<string> = new Set(["USLACK", "USLACKBOT"]);
+
+function isIgnoredSlackMessage(
+  identity: { readonly appId: string | undefined; readonly botUserId: string | undefined },
+  message: SlackMessage,
+): boolean {
+  return (
+    isSelfAuthoredSlackMessage(identity, message) || isSlackSystemUserId(message.author?.userId)
+  );
+}
+
+function isSlackSystemUserId(userId: string | undefined): boolean {
+  return userId !== undefined && SLACK_SYSTEM_USER_IDS.has(userId);
 }
 
 function isSelfAuthoredSlackMessage(

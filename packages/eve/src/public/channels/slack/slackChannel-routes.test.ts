@@ -1519,3 +1519,199 @@ describe("slackChannel message edits", () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+describe("slackChannel Slackbot system notices", () => {
+  function slackbotRequest(event: Record<string, unknown>, eventId: string): Request {
+    return signed(
+      JSON.stringify({
+        api_app_id: "A01",
+        authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+        event,
+        event_id: eventId,
+        team_id: "T01",
+        type: "event_callback",
+      }),
+    );
+  }
+
+  it.each(["USLACK", "USLACKBOT"])(
+    "drops %s direct message notices before defaults or message hooks run",
+    async (systemUserId) => {
+      const dm = (eventId: string) =>
+        slackbotRequest(
+          {
+            channel: "D01",
+            channel_type: "im",
+            text: "<@U01> deleted the canvas: *Notes*. Only a workspace admin can restore it.",
+            ts: "1700000000.000100",
+            type: "message",
+            user: systemUserId,
+          },
+          eventId,
+        );
+      const sendDefault = vi.fn();
+      const sendHooks = vi.fn();
+      const sendOnMessageOnly = vi.fn();
+      const onDirectMessage = vi.fn(() => ({ auth: null }));
+      const onMessage = vi.fn(() => ({ auth: null }));
+
+      await firePost(
+        slackChannel({ credentials: { botToken: "xoxb-test" } }),
+        dm(`EvDefault:${systemUserId}`),
+        sendDefault,
+      );
+      await firePost(
+        slackChannel({ credentials: { botToken: "xoxb-test" }, onDirectMessage, onMessage }),
+        dm(`EvHooks:${systemUserId}`),
+        sendHooks,
+      );
+      await firePost(
+        slackChannel({ credentials: { botToken: "xoxb-test" }, onMessage }),
+        dm(`EvOnMessage:${systemUserId}`),
+        sendOnMessageOnly,
+      );
+
+      expect(onDirectMessage).not.toHaveBeenCalled();
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(sendDefault).not.toHaveBeenCalled();
+      expect(sendHooks).not.toHaveBeenCalled();
+      expect(sendOnMessageOnly).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["USLACK", "USLACKBOT"])(
+    "drops %s channel messages, mentions, code-channel messages, and edits",
+    async (systemUserId) => {
+      const onAppMention = vi.fn(() => ({ auth: null }));
+      const onMessage = vi.fn(() => ({ auth: null }));
+      const onMessageEdited = vi.fn(() => ({ auth: null }));
+      const send = vi.fn();
+      const channel = slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        onAppMention,
+        onMessage,
+        onMessageEdited,
+      });
+      const codeChannel = slackChannel({
+        codeChannels: true,
+        credentials: { botToken: "xoxb-test" },
+        onAppMention,
+      });
+
+      await firePost(
+        channel,
+        slackbotRequest(
+          {
+            channel: "C01",
+            channel_type: "channel",
+            text: "System notice",
+            ts: "1700000000.000101",
+            type: "message",
+            user: systemUserId,
+          },
+          `EvChan:${systemUserId}`,
+        ),
+        send,
+      );
+      await firePost(
+        channel,
+        slackbotRequest(
+          {
+            channel: "C01",
+            text: "<@U_BOT> System notice",
+            ts: "1700000000.000102",
+            type: "app_mention",
+            user: systemUserId,
+          },
+          `EvMention:${systemUserId}`,
+        ),
+        send,
+      );
+      await firePost(
+        codeChannel,
+        slackbotRequest(
+          {
+            channel: "C01",
+            channel_type: "channel",
+            text: "System notice",
+            ts: "1700000000.000103",
+            type: "message",
+            user: systemUserId,
+          },
+          `EvCode:${systemUserId}`,
+        ),
+        send,
+      );
+      await firePost(
+        channel,
+        slackbotRequest(
+          {
+            channel: "D01",
+            channel_type: "im",
+            message: {
+              edited: { ts: "1700000000.000109", user: systemUserId },
+              text: "Updated notice",
+              thread_ts: "1700000000.000100",
+              ts: "1700000000.000104",
+              user: systemUserId,
+            },
+            previous_message: {
+              text: "System notice",
+              thread_ts: "1700000000.000100",
+              ts: "1700000000.000104",
+              user: systemUserId,
+            },
+            subtype: "message_changed",
+            ts: "1700000000.000109",
+            type: "message",
+          },
+          `EvEdit:${systemUserId}`,
+        ),
+        send,
+      );
+
+      expect(onAppMention).not.toHaveBeenCalled();
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(onMessageEdited).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("leaves Slackbot notices to an authored onEvent fallback without invoking message hooks", async () => {
+    const onDirectMessage = vi.fn(() => ({ auth: null }));
+    const onMessage = vi.fn(() => ({ auth: null }));
+    const onEvent = vi.fn();
+    const send = vi.fn();
+
+    await firePost(
+      slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        onDirectMessage,
+        onEvent,
+        onMessage,
+      }),
+      slackbotRequest(
+        {
+          channel: "D01",
+          channel_type: "im",
+          text: "<@U01> deleted the canvas: *Notes*.",
+          ts: "1700000000.000200",
+          type: "message",
+          user: "USLACK",
+        },
+        "EvOnEvent:USLACK",
+      ),
+      send,
+    );
+
+    expect(onDirectMessage).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(onEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ type: "message", user: "USLACK" }),
+    );
+  });
+});
