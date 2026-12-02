@@ -186,6 +186,7 @@ export class SessionExecution {
     } = {},
   ): Promise<TurnOutcome> {
     if (open.at === "cancel") {
+      await cancelWorkingTasks(this.input.cursor, "turn-ended");
       return {
         kind: "park",
         cancelled: true,
@@ -194,13 +195,14 @@ export class SessionExecution {
       };
     }
     const { cursor } = this.input;
+    const starts = isBetweenTurns(storedProjection(cursor.sessionState.snapshot.session.state));
     const delivery = open.at === "step" ? open.input : undefined;
     const turn = new ActiveTurn(
       this.input,
       {
         caller: options.caller,
         control: delivery?.control !== undefined,
-        principal: resolveTurnPrincipal(undefined, cursor.serializedContext),
+        principal: resolveTurnPrincipal(starts ? delivery : undefined, cursor.serializedContext),
       },
       options.control,
     );
