@@ -9,6 +9,7 @@ const LEASE_DIRECTORY_NAME = ".leases";
 const MTIME_PRECISION_MARGIN_MS = 60_000;
 const LEASE_HEARTBEAT_MS = 60_000;
 const LEASE_EXPIRY_MS = 10 * 60_000;
+const RENAME_COLLISION_CODES = new Set<string | undefined>(["EPERM", "EACCES", "EBUSY", "EEXIST"]);
 
 interface CacheLease {
   readonly host: string;
@@ -98,39 +99,21 @@ function releaseLeases(): void {
 
 function writeFileAtomically(filePath: string, code: string): void {
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
-  let renamed = false;
+  let wrote = false;
   try {
     writeFileSync(temporaryPath, code);
+    wrote = true;
+    renameSync(temporaryPath, filePath);
+  } catch (error) {
     try {
-      renameSync(temporaryPath, filePath);
-      renamed = true;
-    } catch (error) {
-      if (!isConcurrentRenameCollision(error, filePath, code)) throw error;
-    }
-  } finally {
-    if (!renamed) {
-      try {
-        unlinkSync(temporaryPath);
-      } catch {}
-    }
-  }
-}
-
-function isConcurrentRenameCollision(error: unknown, filePath: string, code: string): boolean {
-  const codeName = (error as NodeJS.ErrnoException).code;
-  if (
-    codeName !== "EPERM" &&
-    codeName !== "EACCES" &&
-    codeName !== "EBUSY" &&
-    codeName !== "EEXIST"
-  ) {
-    return false;
-  }
-  try {
-    const stats = statSync(filePath);
-    return stats.isFile() && stats.size === Buffer.byteLength(code);
-  } catch {
-    return false;
+      unlinkSync(temporaryPath);
+    } catch {}
+    if (!wrote || !RENAME_COLLISION_CODES.has((error as NodeJS.ErrnoException).code)) throw error;
+    try {
+      const stats = statSync(filePath);
+      if (stats.isFile() && stats.size === Buffer.byteLength(code)) return;
+    } catch {}
+    throw error;
   }
 }
 

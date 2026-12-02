@@ -112,7 +112,7 @@ describe("writeAuthoredModuleCacheFile", () => {
     (code) => {
       const dir = join("/", "cache", `concurrent-rename-${code}`);
       const target = join(dir, "bundle.mjs");
-      const content = "export default 'ok';\n";
+      const content = "export default 'ok ✓';\n";
       let renameAttempts = 0;
 
       state.onRename = (_from, to) => {

@@ -88,7 +88,7 @@ describe("authored-module cache", () => {
     const barrier = new SharedArrayBuffer(8);
 
     const workerScript = `
-      import { rmSync } from "node:fs";
+      import { readdirSync, rmSync } from "node:fs";
       import { pathToFileURL } from "node:url";
       import { parentPort, workerData } from "node:worker_threads";
 
@@ -100,6 +100,13 @@ describe("authored-module cache", () => {
         const expectedArrivals = (round + 1) * workerData.workers;
         if (Atomics.add(state, 0, 1) + 1 === expectedArrivals) {
           if (round >= workerData.coldRounds) {
+            try {
+              for (const name of readdirSync(workerData.cacheDirectory)) {
+                if (name.endsWith(".tmp")) {
+                  failures.push(\`round \${round - 1}: leaked temp file \${name}\`);
+                }
+              }
+            } catch {}
             rmSync(workerData.cacheDirectory, {
               force: true,
               maxRetries: 5,
@@ -111,7 +118,7 @@ describe("authored-module cache", () => {
           Atomics.notify(state, 1);
         } else {
           while (Atomics.load(state, 1) < round + 1) {
-            Atomics.wait(state, 1, Atomics.load(state, 1), 100);
+            Atomics.wait(state, 1, round, 100);
           }
         }
 
