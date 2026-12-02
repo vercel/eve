@@ -2712,10 +2712,10 @@ async function main() {
   violations.push(...(await checkRule65()));
   violations.push(...state.rule66);
   violations.push(...state.rule71);
-  for (const [file, count] of state.rule70) {
   violations.push(...state.rule72);
+  for (const [file, count] of state.rule70) {
     violations.push({
-      rule: 69,
+      rule: 70,
       file,
       message: `contains ${count} direct Vercel platform reference${count === 1 ? "" : "s"}. Route Vercel-specific reads and SDK imports through \`packages/eve/src/platform/\`.`,
     });
