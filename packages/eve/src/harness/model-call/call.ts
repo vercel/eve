@@ -248,6 +248,7 @@ export class ModelCaller {
     if (this.acceptedOutput) {
       await step.apply(discardAttempt(step.view(), { ending: "retried", runId, usage }));
       this.acceptedOutput = false;
+      this.input.generation.discardAttempt();
       await this.input.newRun();
       return;
     }
