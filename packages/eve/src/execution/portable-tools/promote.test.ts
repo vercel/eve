@@ -30,7 +30,7 @@ describe("promote-on-suspend & defineTool({ background })", () => {
     });
     expect(result.kind).toBe("promoted");
     if (result.kind === "promoted") {
-      expect(result.wait).toEqual({ kind: "sleep", key: "sleep:100#1", wakeAt: 600 });
+      expect(result.wait).toEqual({ kind: "sleep", key: "i0:sleep:100#1", wakeAt: 600 });
     }
   });
 

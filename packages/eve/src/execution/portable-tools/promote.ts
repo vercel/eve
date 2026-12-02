@@ -1,3 +1,4 @@
+import { createScopeStorage } from "#context/scope-storage.js";
 import { advanceToolRun } from "#execution/portable-tools/advance.js";
 import type {
   PortableStepOptions,
@@ -35,6 +36,8 @@ export interface PromoteGuardHost {
   readonly recordSideEffect: (operation: string) => void;
 }
 
+const stepScope = createScopeStorage<boolean>("eve.portable-step-scope");
+
 export async function runToolInlineOrPromote<TInput, TOutput>(options: {
   readonly input: TInput;
   readonly signal?: AbortSignal;
@@ -44,7 +47,6 @@ export async function runToolInlineOrPromote<TInput, TOutput>(options: {
     ctx: PortableToolContext & { readonly trackSideEffect: (operation: string) => void },
   ) => Promise<TOutput>;
 }): Promise<InlineOrPromoteResult<TOutput>> {
-  let stepDepth = 0;
   let unsteppedOperation: string | undefined;
 
   const result = await advanceToolRun<TInput, TOutput>({
@@ -57,23 +59,12 @@ export async function runToolInlineOrPromote<TInput, TOutput>(options: {
       } = {
         ...baseCtx,
         trackSideEffect(operation: string) {
-          if (stepDepth === 0 && unsteppedOperation === undefined) {
+          if (stepScope.getStore() !== true && unsteppedOperation === undefined) {
             unsteppedOperation = operation;
           }
         },
         async step<T>(name: string, fn: () => Promise<T> | T, stepOptions?: PortableStepOptions) {
-          return await baseCtx.step(
-            name,
-            async () => {
-              stepDepth += 1;
-              try {
-                return await fn();
-              } finally {
-                stepDepth -= 1;
-              }
-            },
-            stepOptions,
-          );
+          return await baseCtx.step(name, () => stepScope.run(true, () => fn()), stepOptions);
         },
       };
       return await options.execute(input, wrappedCtx);
@@ -86,15 +77,15 @@ export async function runToolInlineOrPromote<TInput, TOutput>(options: {
   if (result.kind === "failed") {
     throw result.error;
   }
-  if (unsteppedOperation !== undefined) {
-    throw new UnsteppedSideEffectError(unsteppedOperation);
-  }
   if (result.kind === "continue-as-new") {
     return {
       kind: "continue-as-new",
       nextInput: result.nextInput,
       journal: result.journal,
     };
+  }
+  if (unsteppedOperation !== undefined) {
+    throw new UnsteppedSideEffectError(unsteppedOperation);
   }
   return {
     kind: "promoted",
