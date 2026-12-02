@@ -66,27 +66,12 @@ function isSameCompiledArtifactSnapshot(
   );
 }
 
-const RUNTIME_SESSION_STORAGE_GLOBAL_KEY = Symbol.for("eve.runtime-session-storage");
-const RUNTIME_SESSION_DEFAULT_GLOBAL_KEY = Symbol.for("eve.runtime-session-default");
-
-interface RuntimeSessionGlobal {
-  [RUNTIME_SESSION_STORAGE_GLOBAL_KEY]?: AsyncLocalStorage<RuntimeSession>;
-  [RUNTIME_SESSION_DEFAULT_GLOBAL_KEY]?: RuntimeSession;
-}
-
-const globalContainer = globalThis as typeof globalThis & RuntimeSessionGlobal;
-
-if (globalContainer[RUNTIME_SESSION_STORAGE_GLOBAL_KEY] === undefined) {
-  globalContainer[RUNTIME_SESSION_STORAGE_GLOBAL_KEY] = new AsyncLocalStorage<RuntimeSession>();
-}
-
-const runtimeSessionStorage = globalContainer[RUNTIME_SESSION_STORAGE_GLOBAL_KEY];
+const runtimeSessionStorage = new AsyncLocalStorage<RuntimeSession>();
+let processDefaultSession: RuntimeSession | undefined;
 
 function resolveProcessDefaultSession(): RuntimeSession {
-  if (globalContainer[RUNTIME_SESSION_DEFAULT_GLOBAL_KEY] === undefined) {
-    globalContainer[RUNTIME_SESSION_DEFAULT_GLOBAL_KEY] = createRuntimeSession("process-default");
-  }
-  return globalContainer[RUNTIME_SESSION_DEFAULT_GLOBAL_KEY];
+  processDefaultSession ??= createRuntimeSession("process-default");
+  return processDefaultSession;
 }
 
 export function getActiveRuntimeSession(): RuntimeSession {

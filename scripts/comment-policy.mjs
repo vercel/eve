@@ -15,7 +15,7 @@ const packagesDir = join(root, "packages");
 const SOURCE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 
 const COMMENT_MESSAGE =
-  "Comment outside the public API. Comments may only be JSDoc on declarations a published package entry exports, tool directives (@ts-expect-error, oxlint-disable, /// <reference>, @__PURE__), or license notices (/*! ... */, @license, SPDX-License-Identifier). Delete it. If it states an invariant, enforce it in code instead: a named assert that throws, a type, or a guard rule.";
+  "Comment outside the public API. Comments may only be JSDoc on declarations a published package entry exports, tool directives (@ts-expect-error, oxlint-disable, /// <reference>, @__PURE__, @linux-only:), or license notices (/*! ... */, @license, SPDX-License-Identifier). Delete it. If it states an invariant, enforce it in code instead: a named assert that throws, a type, or a guard rule.";
 
 const INTERNAL_MESSAGE =
   "Comment outside the public API that carries `@internal`. Replace it with a bare `/** @internal */`: the declaration build uses that tag (stripInternal) to keep this declaration out of the published types.";
@@ -379,6 +379,12 @@ export async function collectCommentState() {
     const positions = allowed.get(path);
     const found = [];
     for (const comment of collectComments(file)) {
+      if (
+        comment.pos === 0 &&
+        path.endsWith(".integration.test.ts") &&
+        /^\/\/ @linux-only:/.test(comment.text)
+      )
+        continue;
       if (isDirective(comment.text)) continue;
       if (isJsDoc(comment.text) && positions?.has(comment.pos)) continue;
       found.push({

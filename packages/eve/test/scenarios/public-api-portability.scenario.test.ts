@@ -70,6 +70,7 @@ export default withEve(config);
         "agent/sandbox.ts": `import { DefaultSandbox, defineSandbox } from "eve/sandbox";
 import { defineSandboxProvider } from "eve/sandbox/provider";
 import { DockerSandbox } from "eve/sandbox/docker";
+import { HostSandbox } from "eve/sandbox/host";
 import { JustBashSandbox } from "eve/sandbox/just-bash";
 import { VercelSandbox } from "eve/sandbox/vercel";
 
@@ -95,6 +96,7 @@ async function verifyMutableNetworkCapability() {
 }
 void verifyMutableNetworkCapability;
 void DockerSandbox.image("ghcr.io/acme/agent:latest");
+void HostSandbox.environment({ cwd: "/tmp", inheritEnv: false }).open({ cwd: "/tmp", env: { FOO: "bar", DROP: undefined } });
 void JustBashSandbox.environment();
 
 export default defineSandbox(() => environment.open());
@@ -106,6 +108,7 @@ export default defineSandbox(() => environment.open());
       "src/public/sandbox/index.ts",
       "src/public/sandbox/provider.ts",
       "src/public/sandbox/docker.ts",
+      "src/public/sandbox/host.ts",
       "src/public/sandbox/just-bash.ts",
       "src/public/sandbox/vercel.ts",
     ],
@@ -119,6 +122,9 @@ export default defineSandbox(() => environment.open());
       },
       "./sandbox/docker": {
         types: "./dist/src/public/sandbox/docker.d.ts",
+      },
+      "./sandbox/host": {
+        types: "./dist/src/public/sandbox/host.d.ts",
       },
       "./sandbox/just-bash": {
         types: "./dist/src/public/sandbox/just-bash.d.ts",
@@ -240,6 +246,59 @@ export default defineMemory({
       },
       "./channels/eve": {
         types: "./dist/src/public/channels/eve.d.ts",
+      },
+    },
+  },
+  {
+    descriptor: {
+      files: {
+        "agent/agent.ts": `import { defineAgent, type AgentExperimentalDefinition } from "eve";
+
+const base = {
+  experimental: {} as AgentExperimentalDefinition,
+  model: "openai/gpt-5",
+};
+
+export default defineAgent({
+  ...base,
+  experimental: { ...base.experimental },
+});
+`,
+      },
+      name: "agent-experimental-public-api-portability",
+    },
+    include: ["src/index.ts"],
+    name: "lets tsc typecheck a default-exported defineAgent that spreads experimental without extra annotations",
+    packageExports: {
+      ".": {
+        types: "./dist/src/index.d.ts",
+      },
+    },
+  },
+  {
+    descriptor: {
+      files: {
+        "agent/agent.ts": `import { defineAgent, type AgentExperimentalDefinition } from "eve";
+
+const base = {
+  experimental: (Math.random() > 0.5 ? {} : undefined) as AgentExperimentalDefinition | undefined,
+  model: "openai/gpt-5",
+};
+
+const agent = defineAgent(base);
+
+export const keepsUndefined: undefined extends (typeof agent)["experimental"] ? true : false = true;
+
+export default agent;
+`,
+      },
+      name: "agent-experimental-undefined-public-api-portability",
+    },
+    include: ["src/index.ts"],
+    name: "keeps undefined in the experimental type of a defineAgent whose experimental may be undefined",
+    packageExports: {
+      ".": {
+        types: "./dist/src/index.d.ts",
       },
     },
   },

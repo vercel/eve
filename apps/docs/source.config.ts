@@ -52,7 +52,7 @@ export const docs = defineDocs({
 });
 
 const lastModifiedVersionControl: LastModifiedPluginOptions["versionControl"] =
-  process.env.VERCEL === "1" ? async () => null : "git";
+  process.env.VERCEL === "1" && process.env.VERCEL_DEEP_CLONE !== "1" ? async () => null : "git";
 
 // Keep the Geistdocs source defaults inline so Vercel builds can avoid the
 // git-backed last-modified lookup when the deployment checkout is shallow.

@@ -146,7 +146,7 @@ function runtimeOn(host: InProcessHost, config: SessionRuntimeConfig): InProcess
 
     async getLineStream(sessionId, options) {
       return options?.follow === false
-        ? readSessionRecordHistory(sessionId, options.startIndex)
+        ? readSessionRecordHistory(sessionId, options.startIndex, options.tailIndex)
         : readSessionRecords(sessionId, options?.startIndex);
     },
 

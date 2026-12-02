@@ -39,7 +39,7 @@ const agent: DefinedAgent = defineAgent({
   ...e2eAgentConfig(),
   model,
   modelContextWindowTokens: 50_000,
-  compaction: { threshold: 0.2 },
+  compaction: { threshold: 0.25 },
 });
 
 export default agent;

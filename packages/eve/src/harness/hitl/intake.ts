@@ -6,7 +6,8 @@ import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { stepCatalog } from "#definitions/step.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
-import { collectWorkflowCalls } from "#harness/coordination.js";
+import { collectPromotedTasks, collectWorkflowCalls } from "#harness/coordination.js";
+import { cancelPromotedTasks } from "#tools/task-handoff.js";
 import {
   collectProgramWorkflowCalls,
   isProgramTool,
@@ -16,6 +17,7 @@ import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-author
 import { newProgram, savePrograms, type ProgramRun } from "#harness/session-machine/programs.js";
 import { completeSignIn, runnableCalls, settle } from "#harness/session-machine/transitions.js";
 import {
+  type ApprovalAsk,
   type ApprovedCall,
   type SessionView,
   type SuspendedStep,
@@ -32,11 +34,13 @@ import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import { applyEndingSignIns, stepCallsBack } from "./sign-in-callbacks.js";
 import {
   admitAnswers,
+  askRecheckedApprovals,
   dispatch,
   approvalMemory,
   openLimit,
   queueInput,
   requireSignIn,
+  responsePolicyRequestIds,
   type RunnableCall,
   settleApprovals,
   settleLimit,
@@ -45,7 +49,7 @@ import {
 } from "./approvals.js";
 import { runApprovedCalls, signInReports } from "./approved-calls.js";
 import { getAuthorizationResults, SignInCompletedKey } from "#harness/authorization.js";
-import { publishDenial, type CallResult } from "#harness/call-executor.js";
+import { approvalAsk, publishDenial, type CallResult } from "#harness/call-executor.js";
 import { checkResponders, weighResponders } from "./responders.js";
 import {
   compactInput,
@@ -200,9 +204,17 @@ async function runApproved(
   const tasks: RuntimeWorkflowTaskRequest[] = [];
   const programs: ProgramRun[] = [];
   const denied: CallResult[] = [];
-  const local: { approvals: ApprovedCall[]; tools: HarnessToolLookup }[] = [];
+  const local: {
+    allowTaskPromotion: boolean;
+    approvals: ApprovedCall[];
+    tools: HarnessToolLookup;
+    turnId: string;
+  }[] = [];
   const claimed = new Set<string>();
+  const asks: ApprovalAsk[] = [];
+  const responseAuth: string[] = [];
   for (const [parked, approvals] of byStep) {
+    const asked = asks.length;
     const tools =
       parked.program === undefined ? await toolsOf(step) : withOwnOutputs(await toolsOf(step));
     const workflows = new Map<string, { approval: ApprovedCall; clearance: Clearance }>();
@@ -223,6 +235,12 @@ async function runApproved(
         callId: approval.call.callId,
         input: approval.call.input,
       });
+      const approvedBy = approvedClearance(step.view().projection.view, approval.call.callId);
+      if (recheck.awaitsPerson === true && approvedBy === undefined) {
+        const { callId, input, toolName } = approval.call;
+        asks.push(approvalAsk({ input, toolCallId: callId, toolName }, tool, recheck));
+        continue;
+      }
       if (recheck.denied) {
         denied.push(
           ...(
@@ -233,8 +251,7 @@ async function runApproved(
           ).settled,
         );
       } else {
-        const clearance =
-          approvedClearance(step.view().projection.view, approval.call.callId) ?? recheck.clearance;
+        const clearance = approvedBy ?? recheck.clearance;
         if (clearance === undefined)
           throw new Error(`Approved call "${approval.call.callId}" has no clearance to dispatch.`);
         if (isProgramTool(tool)) {
@@ -252,11 +269,14 @@ async function runApproved(
         workflows.set(approval.call.callId, { approval, clearance });
       }
     }
+    responseAuth.push(...responsePolicyRequestIds(tools, asks.slice(asked)));
     local.push({
+      allowTaskPromotion: parked.program === undefined,
       approvals: approvals
         .filter((approval) => tools.get(approval.call.toolName)?.workflowId === undefined)
         .map((approval) => reportingOnce(step.view(), approval, claimed)),
       tools,
+      turnId: parked.event.turnId,
     });
     if (workflows.size === 0) continue;
     if (parked.program !== undefined) {
@@ -292,6 +312,14 @@ async function runApproved(
   if (denied.length > 0) await step.apply(settle(step.view(), { results: denied }));
   if (tasks.length > 0) await step.apply(dispatch(step.view(), { tasks }));
   if (programs.length > 0) await step.apply(savePrograms(step.view(), programs));
+  if (asks.length > 0) {
+    await step.apply(
+      askRecheckedApprovals(step.view(), {
+        requests: asks,
+        responseAuthRequiredRequestIds: responseAuth,
+      }),
+    );
+  }
 
   const calls = local.flatMap(({ approvals }) => approvals);
   step.frameworkToolNames = new Set(
@@ -305,8 +333,10 @@ async function runApproved(
   const signIns = signInReports({ publish: step.publish, view: () => step.view() });
   step.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
   const groups = await Promise.allSettled(
-    local.map(async ({ approvals, tools }) => {
-      if (approvals.length === 0) return { settled: [], signIns: [] };
+    local.map(async ({ allowTaskPromotion, approvals, tools, turnId }) => {
+      if (approvals.length === 0) {
+        return { approvals: [], promotedTasks: [], settled: [], signIns: [], tools, turnId };
+      }
       const view = step.view().projection.view;
       const call = view.calls[approvals[0]!.call.callId];
       const runId = call === undefined ? undefined : callRun(view, call);
@@ -321,8 +351,9 @@ async function runApproved(
               turnId: runTurn(view, run.runId),
               isFrameworkTool: (name) => step.frameworkToolNames.has(name),
             });
-      return await runApprovedCalls({
+      const result = await runApprovedCalls({
         abortSignal: step.config.abortSignal,
+        allowTaskPromotion,
         approvalMemory: approvalMemory(step.view()),
         approvals,
         messages: step.session.history,
@@ -333,17 +364,55 @@ async function runApproved(
         tools,
         view: () => step.view(),
       });
+      return { ...result, tools, turnId };
     }),
   );
   step.ctx.delete(SignInCompletedKey);
-  const executed = groups.map((group) => {
-    if (group.status === "rejected") throw group.reason;
-    return group.value;
-  });
-  await step.apply(settle(step.view(), { results: executed.flatMap((run) => run.settled) }));
+  const fulfilled = groups.flatMap((group) => (group.status === "fulfilled" ? [group.value] : []));
+  const allPromoted = fulfilled.flatMap((run) => run.promotedTasks);
+  const rejectedGroup = groups.find((group) => group.status === "rejected");
+  if (rejectedGroup?.status === "rejected") {
+    await cancelPromotedTasks(allPromoted);
+    throw rejectedGroup.reason;
+  }
+  if (step.config.abortSignal?.aborted === true) {
+    await cancelPromotedTasks(allPromoted);
+  } else {
+    try {
+      const promotedRequests: RuntimeWorkflowTaskRequest[] = [];
+      for (const run of fulfilled) {
+        if (run.promotedTasks.length === 0) continue;
+        const promoted = collectPromotedTasks({
+          promotedTasks: run.promotedTasks,
+          session: step.session,
+          turnId: run.turnId,
+        });
+        step.session = promoted.session;
+        promotedRequests.push(...promoted.workflowRequests);
+      }
+      if (promotedRequests.length > 0) {
+        await step.apply(dispatch(step.view(), { tasks: promotedRequests }));
+      }
+    } catch (error) {
+      await cancelPromotedTasks(allPromoted);
+      throw error;
+    }
+  }
+  await step.apply(settle(step.view(), { results: fulfilled.flatMap((run) => run.settled) }));
+  const localAsks = fulfilled.flatMap((run) => run.approvals);
+  if (localAsks.length > 0) {
+    await step.apply(
+      askRecheckedApprovals(step.view(), {
+        requests: localAsks,
+        responseAuthRequiredRequestIds: fulfilled.flatMap((run) =>
+          responsePolicyRequestIds(run.tools, run.approvals),
+        ),
+      }),
+    );
+  }
   throwIfTurnAborted(step.config.abortSignal);
   const signIn = resolveInlineAuthorizationInterrupt({
-    signIns: executed.flatMap((run) => run.signIns),
+    signIns: fulfilled.flatMap((run) => run.signIns),
   });
   if (signIn === undefined) return undefined;
   const byCallId = new Map(calls.map((approval) => [approval.call.callId, approval]));

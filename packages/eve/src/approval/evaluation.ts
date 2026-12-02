@@ -61,7 +61,6 @@ export async function evaluateApproval(
   const { asked: callerOnly, value: status } = await trackSteeredAsk(() => policy(evaluated));
   const decision = approvalDecision(status);
   if (decision.awaitsPerson !== true) return decision;
-  if (recheck) return { denied: false };
   const remember = typeof status === "object" && status !== null ? asked.get(status) : undefined;
   return {
     ...decision,

@@ -1,6 +1,6 @@
 ---
 title: "CLI"
-description: "Reference for every eve CLI command."
+description: "Complete reference for eve CLI commands to initialize, run, inspect, test, evaluate, and deploy durable AI agents."
 ---
 
 The `eve` CLI scaffolds, runs, inspects, and deploys agents. Run it from the application root or any directory beneath it. Running `eve` with no command runs `eve init` outside an eve project and `eve dev` inside one.
@@ -205,6 +205,12 @@ eve build [--profile <path>] [--skip-sandbox-prewarm]
 ```
 
 Compiles and bundles the agent, prepares sandbox artifacts, writes the host output, and prints its path. When discovery fails, it prints the full diagnostics report (severity, message, source path) and the diagnostics artifact path.
+
+`eve build` doesn't type-check TypeScript, so code with a type error can build and then fail at run time. Run `tsc` before you deploy. Projects created with `eve init` include it as the `typecheck` script:
+
+```bash
+npm run typecheck && eve build
+```
 
 Pass `--skip-sandbox-prewarm` when you only need compiled output, such as before a separate typecheck. Don't deploy that output, because it might not start its configured sandbox.
 

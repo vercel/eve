@@ -1140,6 +1140,27 @@ describe("compileAgentManifest source graph", () => {
     expect(resolved.config?.model?.promptCache).toEqual({ anthropic: { ttl: "1h" } });
   });
 
+  it("records only that the agent has a compaction strategy", async () => {
+    const compiled = await compileAgentManifest(manifest(), {
+      sourceRegistries: [
+        registry([
+          {
+            logicalPath: "agent.ts",
+            loadNamespace: async () => ({
+              default: defineAgent({
+                experimental: { compaction: () => undefined },
+                model: "openai/gpt-5.5",
+                modelContextWindowTokens: 200_000,
+              }),
+            }),
+          },
+        ]),
+      ],
+    });
+
+    expect(JSON.stringify(compiled)).toContain('"compaction":true');
+  });
+
   it("classifies extension mount initialization as runtime-only", async () => {
     const discovered = manifest();
     const extensionManifest = createAgentSourceManifest({
@@ -1336,6 +1357,59 @@ describe("compileAgentManifest source graph", () => {
       ).rejects.toThrow(
         `Connection "connections/eve.ts" uses the reserved name "eve". Rename its path; ${EVE_NAMESPACE_RESERVATION}.`,
       );
+    });
+
+    it("rejects a channel and a connection of one name that both offer subscriptions, and accepts one that does not", async () => {
+      const connectionDefinition = {
+        url: "https://tracker.example/mcp",
+        description: "Tracker",
+        auth: {
+          getToken: async () => ({ token: "credential" }),
+          vercelConnect: {
+            connector: "oauth/tracker",
+            experimental_events: { createAdapter: vi.fn(), verify: vi.fn() },
+          },
+        },
+      };
+      const eventsConnection = (offersEvents: boolean) => ({
+        logicalPath: "connections/tracker.ts",
+        loadNamespace: async () => ({
+          default: offersEvents
+            ? defineMcpClientConnection({
+                ...connectionDefinition,
+                experimental: { events: { onEvent() {} } },
+              })
+            : defineMcpClientConnection(connectionDefinition),
+        }),
+      });
+      const routes = [GET("/tracker", async () => new Response("ok"))];
+      const subscribingChannel = (subscribes: boolean) => ({
+        logicalPath: "channels/tracker.ts",
+        loadNamespace: async () => ({
+          default: subscribes
+            ? defineChannel({
+                routes,
+                experimental: { subscriptions: { onEvent: () => null, catalog: [] } },
+              })
+            : defineChannel({ routes }),
+        }),
+      });
+
+      await expect(
+        compileAgentManifest(manifest(), {
+          sourceRegistries: [registry([eventsConnection(true), subscribingChannel(true)])],
+        }),
+      ).rejects.toThrow('A channel and a connection are both named "tracker"');
+      await expect(
+        compileAgentManifest(manifest(), {
+          sourceRegistries: [registry([eventsConnection(false), subscribingChannel(true)])],
+        }),
+      ).resolves.toBeDefined();
+      await expect(
+        compileAgentManifest(manifest(), {
+          sourceRegistries: [registry([eventsConnection(true), subscribingChannel(false)])],
+        }),
+      ).resolves.toBeDefined();
     });
 
     it("accepts connections outside eve's namespace, including the catalog tools' former names", async () => {

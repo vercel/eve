@@ -11,6 +11,7 @@ import { startCliLiveRow } from "#cli/ui/live-row.js";
 import { createLogger, isLogLevelEnabled } from "#internal/logging.js";
 import { formatNodeEngineOverrideWarning } from "#setup/node-engine.js";
 import {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   type PackageManagerKind,
@@ -47,6 +48,7 @@ export type ExtensionInitSetupStep =
   | "handoff";
 
 export interface ExtensionInitCommandDependencies {
+  detectDefaultPackageManager?: typeof detectDefaultPackageManager;
   detectInvokingPackageManager: typeof detectInvokingPackageManager;
   detectPackageManager: typeof detectPackageManager;
   isCodingAgentLaunch: typeof isCodingAgentLaunch;
@@ -57,6 +59,7 @@ export interface ExtensionInitCommandDependencies {
 }
 
 const defaultDependencies: ExtensionInitCommandDependencies = {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   isCodingAgentLaunch,
@@ -136,7 +139,11 @@ async function resolveScaffoldPackageManager(
   if (detected.source !== "default") {
     return detected.kind;
   }
-  return dependencies.detectInvokingPackageManager() ?? "pnpm";
+  return (
+    dependencies.detectInvokingPackageManager() ??
+    dependencies.detectDefaultPackageManager?.() ??
+    "pnpm"
+  );
 }
 
 async function scaffoldExtension(

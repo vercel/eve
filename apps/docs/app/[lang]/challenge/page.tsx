@@ -2,9 +2,11 @@ import { ArrowRight, ArrowUpRight, Plus } from "lucide-react";
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
+import { JsonLd } from "@/components/geistdocs/json-ld";
 import { eveOnX } from "@/lib/challenge/submission";
-import { canonicalAlternates } from "@/lib/geistdocs/canonical";
+import { canonicalAlternates, canonicalRoutes } from "@/lib/geistdocs/canonical";
 import { pageTitleMetadata } from "@/lib/geistdocs/metadata-title";
+import { challengeStructuredData } from "@/lib/geistdocs/structured-data";
 import { templateGalleryUrl } from "@/lib/templates/links";
 import styles from "./challenge.module.css";
 import {
@@ -27,8 +29,8 @@ const title = pageTitleMetadata(challengeTitle);
 export const metadata: Metadata = {
   ...title,
   description,
-  alternates: canonicalAlternates("/challenge"),
-  openGraph: { ...title.openGraph, description, url: "/challenge" },
+  alternates: canonicalAlternates(canonicalRoutes.challenge),
+  openGraph: { ...title.openGraph, description, url: canonicalRoutes.challenge },
   twitter: { ...title.twitter, description, card: "summary_large_image" },
 };
 
@@ -151,9 +153,45 @@ const primaryAction =
 const secondaryAction =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-gray-400 bg-background-100 px-4 text-label-14 font-medium text-gray-1000 hover:bg-gray-100";
 
+const challengeFaqEntries = [
+  {
+    question: "What counts as an entry?",
+    answer: `Any project built with the eve framework counts, including agents, extensions, integrations, and applications. Follow @eve on X, then publish a public post that tags @eve and mentions the ${challengeHeadline}. Include a short description of your project and a link to its public code repository.`,
+  },
+  {
+    question: "Do I need to record a video?",
+    answer:
+      "No. However, if you include a YouTube demo the eve team can watch, your entry gets priority in review. Show what your project does and how it works.",
+  },
+  {
+    question: "How are winners chosen?",
+    answer:
+      "The eve team will be reviewing entries and taking into consideration technical complexity, usefulness, and creativity.",
+  },
+  {
+    question: "How will winners hear from the eve team?",
+    answer: "The eve team will follow up with winners on X with details.",
+  },
+  {
+    question: "What do winners receive?",
+    answer: `Each winner will receive ${prizes}.`,
+  },
+  {
+    question: "Where can I get help?",
+    answer:
+      "The eve team is happy to help. Tag @eve on X, or start a discussion in the vercel/eve GitHub repository.",
+  },
+] as const;
+
 export default function ChallengePage() {
   return (
     <main className="w-full min-w-0 pb-24">
+      <JsonLd
+        data={challengeStructuredData({
+          faqs: challengeFaqEntries,
+          title: challengeTitle,
+        })}
+      />
       <section aria-labelledby="challenge-title" className={styles.hero}>
         <GlyphField
           brightness={0.1}

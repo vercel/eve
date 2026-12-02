@@ -148,15 +148,39 @@ export async function commitDockerTemplateImage(input: {
   return "reused";
 }
 
+const DOCKER_PULL_RETRY_DELAYS_MS = [1_000, 3_000] as const;
+
+const TRANSIENT_DOCKER_PULL_ERROR_RE =
+  /(?:\bEOF\b|unexpected EOF|connection reset|TLS handshake timeout|i\/o timeout|timeout awaiting response headers|temporary failure in name resolution|server misbehaving|received unexpected HTTP status: 5\d\d|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|toomanyrequests|429 Too Many Requests)/iu;
+
+export function isTransientDockerPullError(output: string): boolean {
+  return TRANSIENT_DOCKER_PULL_ERROR_RE.test(output);
+}
+
+async function pullDockerBaseImage(
+  cli: DockerCli,
+  image: string,
+  pullPolicy: ResolvedDockerSandboxOptions["pullPolicy"],
+  retryDelaysMs: readonly number[],
+): Promise<void> {
+  let result = await cli.run(["pull", image]);
+  for (const delayMs of retryDelaysMs) {
+    if (result.exitCode === 0) return;
+    if (!isTransientDockerPullError(`${result.stderr}\n${result.stdout}`)) break;
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (pullPolicy !== "always" && (await dockerImageExists(cli, image))) return;
+    result = await cli.run(["pull", image]);
+  }
+  expectDockerSuccess(result, `pull base image "${image}"`);
+}
+
 export async function ensureDockerBaseImage(
   cli: DockerCli,
   options: ResolvedDockerSandboxOptions,
+  retryDelaysMs: readonly number[] = DOCKER_PULL_RETRY_DELAYS_MS,
 ): Promise<void> {
   if (options.pullPolicy === "always") {
-    expectDockerSuccess(
-      await cli.run(["pull", options.image]),
-      `pull base image "${options.image}"`,
-    );
+    await pullDockerBaseImage(cli, options.image, options.pullPolicy, retryDelaysMs);
     return;
   }
 
@@ -171,7 +195,7 @@ export async function ensureDockerBaseImage(
     );
   }
 
-  expectDockerSuccess(await cli.run(["pull", options.image]), `pull base image "${options.image}"`);
+  await pullDockerBaseImage(cli, options.image, options.pullPolicy, retryDelaysMs);
 }
 
 function resolveDockerTemplateMarkersDirectory(storagePath: string): string {

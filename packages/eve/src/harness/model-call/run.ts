@@ -1,3 +1,5 @@
+import { suspendedSteps } from "#harness/session-machine/view.js";
+import { cancelPromotedTasks } from "#tools/task-handoff.js";
 import { handleStepResult } from "#harness/step/after-model.js";
 
 import { HistoryStateKey } from "#context/keys.js";
@@ -36,7 +38,7 @@ import type { StepResult } from "#harness/types.js";
 import { stepReference } from "#harness/step/context.js";
 import { ModelCaller } from "./call.js";
 import { type CredentialedModel, credentialedModel } from "./credential.js";
-import { credentialErrorIn, ModelCredentialFailure, refusesCredential } from "./errors.js";
+import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
 import { type EndsTurnTools, endsTurnTools, frameworkToolNames } from "./tools.js";
 import { reportModelCallFailure } from "./failure.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
@@ -74,6 +76,7 @@ export async function runModelStep(
   const catalog = await stepCatalog(step);
   step.frameworkToolNames = frameworkToolNames(catalog);
   const { approvalMemory } = humanInputContext(step);
+  let earlyUsageRecord: Promise<void> | undefined;
   const caller = new ModelCaller(step, prompt, {
     approvalMemory,
     catalog,
@@ -83,6 +86,14 @@ export async function runModelStep(
     newRun: async () => {
       const next = await requestRun(step, prompt);
       if (next !== undefined) throw new Error("eve couldn't request the replacement model run.");
+    },
+    onBeforeInlineCalls: (pendingUsage) => {
+      earlyUsageRecord = recordModelUsage(step, {
+        model: resolved.model,
+        pendingUsage,
+        tools: catalog.advertised.size,
+      });
+      void earlyUsageRecord.catch(() => {});
     },
     startRun: async (attempt) => await startRun(step, attempt),
     projectedMessages,
@@ -110,24 +121,24 @@ export async function runModelStep(
         step.session = changeHistory(step.session, { extend: messages });
       });
     }
-    const compactionFailed = await caller.failIfCompactionFailed();
+    const perUserModel = resolved.scoped !== undefined;
+    const compactionFailed = await caller.failIfCompactionFailed(perUserModel);
     if (compactionFailed !== undefined) return compactionFailed;
     if (generation.interrupted) return caller.steered();
-    if (resolved.scoped !== undefined && refusesCredential(error))
-      return await failModelCredential(step, "MODEL_AUTHORIZATION_FAILED", error, resolved.scoped);
-    return reportModelCallFailure(step, error, caller.takeUnkeptUsage());
+    return reportModelCallFailure(step, error, { perUserModel, usage: caller.takeUnkeptUsage() });
+  } finally {
+    await earlyUsageRecord?.catch(() => {});
   }
-
-  await recordModelUsage(step, { model: resolved.model, tools: catalog.advertised.size });
 
   let stepResult: StepResult;
   try {
+    await recordModelUsage(step, { model: resolved.model, tools: catalog.advertised.size });
     generation.check();
     stepResult = await handleStepResult(step, {
       catalog,
       durableModelPromptMessageCount:
         prompt.clientContext === undefined || prompt.clientContext.messages.length === 0
-          ? caller.modelMessages.length
+          ? caller.request.history.length
           : undefined,
       endsTurnTools: endsTurnTools(catalog, step.endsTurn),
       promptMessages: caller.request.history,
@@ -135,6 +146,15 @@ export async function runModelStep(
       result,
     });
   } catch (error) {
+    const promoted = result.promotedTasks ?? [];
+    if (promoted.length > 0) {
+      const persisted = new Set(
+        suspendedSteps(step.session.state).flatMap((entry) =>
+          entry.tasks.map((task) => task.callId),
+        ),
+      );
+      await cancelPromotedTasks(promoted.filter((task) => !persisted.has(task.callId)));
+    }
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(step.config.abortSignal);
     if (generation.interrupted) return caller.steered();
