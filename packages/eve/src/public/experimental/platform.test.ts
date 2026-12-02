@@ -136,6 +136,12 @@ describe("eve/experimental/platform self-hosting parity", () => {
       chunks: process2.chunks,
     });
     await deleteObsoleteHistoryChunks("sess-e2e", compacted.obsoleteChunkIds, process2.chunks);
+    const afterGc = await readSessionRecord({
+      sessionId: "sess-e2e",
+      head: compacted.head,
+      chunks: process2.chunks,
+    });
+    expect(afterGc.checkpoint.history).toEqual([msg("summary(turn 1)")]);
 
     await wakePortableToolActor(process2.actors, "tool:deploy:1", {
       kind: "sleep.fired",
