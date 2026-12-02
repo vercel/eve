@@ -22,6 +22,7 @@ import {
   sessionTaskTable,
 } from "#execution/tasks/session.js";
 import { taskWaitResult } from "#execution/tasks/table.js";
+import type { PendingDispatch } from "#harness/session-machine/transitions.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -292,13 +293,22 @@ export class SessionExecution {
       paused.on === "interaction"
         ? { attemptIds: new Set(paused.attemptIds), requestIds: new Set(paused.requestIds) }
         : undefined;
-    const calls = paused.on === "calls" ? await this.startCallWait(paused) : undefined;
+    const started = paused.on === "calls" ? await this.startCallWait(paused) : undefined;
+    const calls = started?.wait;
+    let pendingDispatch = started?.pending;
     let interrupted = false;
+    const flushPendingDispatch = async (): Promise<void> => {
+      if (pendingDispatch === undefined) return;
+      const pending = pendingDispatch;
+      pendingDispatch = undefined;
+      await this.publishDispatch(pending);
+    };
     while (true) {
       if (
         turn.signal.aborted ||
         pendingSessionEnd(this.input.cursor.serializedContext) !== undefined
       ) {
+        await flushPendingDispatch();
         turn.abort();
         return "cancelled";
       }
@@ -318,7 +328,15 @@ export class SessionExecution {
         return await this.withSteering(turn, {});
       }
       const runtimeResults = await calls?.ready(interrupted);
-      if (runtimeResults !== undefined) return await this.withSteering(turn, { runtimeResults });
+      if (runtimeResults !== undefined) {
+        const dispatch = pendingDispatch;
+        pendingDispatch = undefined;
+        return await this.withSteering(turn, {
+          ...(dispatch !== undefined && { pendingDispatch: dispatch }),
+          runtimeResults,
+        });
+      }
+      await flushPendingDispatch();
 
       const next = await turn.nextRuntimeEvent(calls?.timers() ?? []);
       if (next === "cancelled") return next;
@@ -344,16 +362,32 @@ export class SessionExecution {
     }
   }
 
-  private async startCallWait(
-    paused: Extract<TurnPause, { readonly on: "calls" }>,
-  ): Promise<CallWait> {
-    const dispatched = paused.dispatch ? await this.dispatchRuns() : [];
-    const wait = new CallWait(this.input, paused.callIds, dispatched);
-    await wait.answerTaskToolCalls(paused.taskToolCalls);
-    return wait;
+  private async startCallWait(paused: Extract<TurnPause, { readonly on: "calls" }>): Promise<{
+    readonly pending?: PendingDispatch;
+    readonly wait: CallWait;
+  }> {
+    const dispatched = paused.dispatch ? await this.dispatchRuns() : undefined;
+    let pending = dispatched?.pending;
+    if (
+      pending !== undefined &&
+      paused.taskToolCalls.some((call) => call.kind !== TASK_WAIT_TOOL_NAME)
+    ) {
+      await this.publishDispatch(pending);
+      pending = undefined;
+    }
+    const wait = new CallWait(this.input, paused.callIds, dispatched?.results ?? []);
+    await wait.answerTaskToolCalls(paused.taskToolCalls, paused.pausedAtMs);
+    return { pending, wait };
   }
 
-  private async dispatchRuns(): Promise<readonly RuntimeActionResult[]> {
+  private async publishDispatch(pending: PendingDispatch): Promise<void> {
+    await this.input.cursor.advance((state) => publishDispatchedCallsStep({ ...state, pending }));
+  }
+
+  private async dispatchRuns(): Promise<{
+    readonly pending?: PendingDispatch;
+    readonly results: readonly RuntimeActionResult[];
+  }> {
     const { cursor } = this.input;
     const dispatched = await cursor.advance(({ serializedContext, sessionState }) =>
       this.input.host.dispatchRuns({
@@ -365,12 +399,11 @@ export class SessionExecution {
       }),
     );
     const { executing, refused, started } = dispatched.pending;
-    if (executing.length > 0 || started.length > 0 || refused.length > 0) {
-      await cursor.advance((state) =>
-        publishDispatchedCallsStep({ ...state, pending: dispatched.pending }),
-      );
-    }
-    return dispatched.results;
+    const hasPending = executing.length > 0 || started.length > 0 || refused.length > 0;
+    return {
+      ...(hasPending && { pending: dispatched.pending }),
+      results: dispatched.results,
+    };
   }
 
   async handleWorkflowMessage(
@@ -484,9 +517,10 @@ class CallWait {
     await Promise.all(runs.map((run) => interruptWorkflowToolRun(run)));
   }
 
-  async answerTaskToolCalls(calls: readonly TaskToolCall[]): Promise<void> {
+  async answerTaskToolCalls(calls: readonly TaskToolCall[], pausedAtMs?: number): Promise<void> {
     const waits: TaskWait[] = [];
-    const startedAtMs = calls.length === 0 ? 0 : await startTaskToolCallsStep();
+    const hasWait = calls.some((call) => call.kind === TASK_WAIT_TOOL_NAME);
+    const startedAtMs = !hasWait ? 0 : (pausedAtMs ?? (await startTaskToolCallsStep()));
     for (const call of calls) {
       if (call.kind === TASK_WAIT_TOOL_NAME) {
         waits.push(startTaskWait(call, startedAtMs, this.until));
