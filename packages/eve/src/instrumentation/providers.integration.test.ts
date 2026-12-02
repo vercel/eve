@@ -28,7 +28,6 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
 describe("authored instrumentation provider dispatch", () => {
   beforeEach(() => {
     resetTestInstrumentation();
-    resetTestInstrumentation();
   });
 
   it("awaits setup in slot order while event handlers overlap", async () => {

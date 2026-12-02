@@ -139,7 +139,6 @@ describe("state a turn.started hook writes", () => {
     context.disable();
     propagation.disable();
     resetTestInstrumentation();
-    resetTestInstrumentation();
   });
 
   it("chooses the model for every call of that turn, starting with the first", async () => {

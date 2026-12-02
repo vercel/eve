@@ -31,7 +31,6 @@ const traceContext = (audience: "public" | "private" | "unknown") => ({
 describe("otel and authored provider composition", () => {
   beforeEach(() => {
     resetTestInstrumentation();
-    resetTestInstrumentation();
   });
 
   it.each([
