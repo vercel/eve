@@ -2,6 +2,41 @@ import { RetryableError } from "#compiled/@workflow/errors/index.js";
 import { errorMessage } from "#execution/sandbox/bindings/vercel-options.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
+import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
+
+const TRANSIENT_NETWORK_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EPIPE",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+export function isVercelSandboxConnectionUnhealthyError(error: unknown): boolean {
+  if (SandboxSessionGoneError.is(error)) return true;
+  for (const candidate of walkErrorChain(error)) {
+    if (candidate instanceof TypeError) return true;
+    const status = readErrorStatus(candidate);
+    if (
+      status === 404 ||
+      status === 408 ||
+      status === 410 ||
+      status === 429 ||
+      (status !== undefined && status >= 500)
+    ) {
+      return true;
+    }
+    if (
+      isObject(candidate) &&
+      typeof candidate.code === "string" &&
+      TRANSIENT_NETWORK_CODES.has(candidate.code)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function toVercelRateLimitRetryableError(
   error: unknown,

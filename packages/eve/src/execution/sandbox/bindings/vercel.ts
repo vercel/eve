@@ -44,6 +44,7 @@ import {
 } from "#execution/sandbox/bindings/vercel-create-sdk.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
 import {
+  isVercelSandboxConnectionUnhealthyError,
   isVercelSandboxMissingError,
   isVercelSandboxNameConflictError,
   isVercelSnapshotNotFoundError,
@@ -585,12 +586,14 @@ function createSessionCreateParams(
   };
 }
 
+const VERCEL_SANDBOX_REUSE_MARGIN_MS = 15_000;
+
 function isVercelSandboxReusable(sandbox: VercelSandbox): boolean {
   const session = sandbox.currentSession();
   if (session.status !== "running") return false;
   const startedAt = (session.startedAt ?? session.createdAt)?.getTime();
   if (startedAt === undefined || session.timeout === undefined) return true;
-  return startedAt + session.timeout > Date.now();
+  return startedAt + session.timeout > Date.now() + VERCEL_SANDBOX_REUSE_MARGIN_MS;
 }
 
 function createVercelConnection(
@@ -604,7 +607,9 @@ function createVercelConnection(
     try {
       return await fn();
     } catch (error) {
-      if (!disposed && signal?.aborted !== true) health.ok = false;
+      if (!disposed && signal?.aborted !== true && isVercelSandboxConnectionUnhealthyError(error)) {
+        health.ok = false;
+      }
       throw error;
     }
   };
