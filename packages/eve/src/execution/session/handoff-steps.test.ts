@@ -21,6 +21,8 @@ import { captureLogRecords } from "#internal/testing/log-records.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { AgentSandbox, SessionAgent } from "#runtime/sessions/session-agent.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
+import { VercelSandbox } from "#sandbox/providers/vercel.js";
+import { defineSandboxProvider } from "#sandbox/provider.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 
 const cancelRunMock = vi.fn();
@@ -214,6 +216,65 @@ describe("prepareSuccessorStep", () => {
 
     await expect(validate(createCheckpoint())).resolves.toEqual({ kind: "valid" });
   });
+
+  it.each([
+    [
+      "default wrapping vercel to explicit VercelSandbox",
+      () => VercelSandbox.environment({}),
+      {
+        providerName: "default",
+        state: {
+          provider: "vercel",
+          state: { sandboxName: "eve-sbx-vercel-old", version: 3 },
+          stateProtocolVersion: 1,
+        },
+        stateProtocolVersion: 1,
+      },
+    ],
+    [
+      "vercel to a custom provider",
+      () =>
+        defineSandboxProvider({
+          name: "custom",
+          environment: () => ({
+            onSessionEnd: async () => {},
+            prepare: async () => null,
+            resume: async () => {
+              throw new Error("unused");
+            },
+            start: async () => {
+              throw new Error("unused");
+            },
+          }),
+        }).environment(),
+      {
+        providerName: "vercel",
+        state: { sandboxName: "eve-sbx-vercel-old", version: 3 },
+        stateProtocolVersion: 1,
+      },
+    ],
+    [
+      "same provider with a different state protocol version",
+      () => VercelSandbox.environment({}),
+      {
+        providerName: "vercel",
+        state: { sandboxName: "eve-sbx-vercel-old", version: 3 },
+        stateProtocolVersion: 2,
+      },
+    ],
+  ])(
+    "accepts a sandbox record from another provider or protocol (%s)",
+    async (_label, createEnvironment, session) => {
+      deserializeContextMock.mockResolvedValue(
+        contextWithAgent({
+          sandbox: { definition: { environment: createEnvironment(), kind: "independent" } },
+        } as never).context,
+      );
+      readDurableSessionMock.mockReturnValue({ sandboxState: { session } });
+
+      await expect(validate(createCheckpoint())).resolves.toEqual({ kind: "valid" });
+    },
+  );
 
   it("rejects an incompatible workflow tool run with the current checkpoint version", async () => {
     deserializeContextMock.mockResolvedValue(contextWithAgent().context);

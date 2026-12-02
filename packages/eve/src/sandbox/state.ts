@@ -36,7 +36,7 @@ export function markSandboxRunning<Session extends { readonly sandboxState?: San
   };
 }
 
-export function isRetiredSandboxSessionState(state: SandboxSessionState): boolean {
+function isRetiredSandboxSessionState(state: SandboxSessionState): boolean {
   return state.providerName === undefined || state.providerName === "microsandbox";
 }
 
