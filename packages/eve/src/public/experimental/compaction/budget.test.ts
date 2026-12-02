@@ -203,7 +203,7 @@ describe("defaultCompaction() budget", () => {
   });
 
   it("compacts against the whole window when the fixed part exceeds the threshold but not the window", async () => {
-    const { call, ctx } = context({ fixedTokens: 9_500, tokens: 9_900 });
+    const { call, ctx } = context({ fixedTokens: 9_200, tokens: 9_900 });
 
     expect(await defaultCompaction()(ctx)).toBeDefined();
     expect(call).toHaveBeenCalledOnce();
