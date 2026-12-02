@@ -21,6 +21,7 @@ import {
 } from "#harness/messages.js";
 import { supersede } from "#harness/session-machine/cascade.js";
 import { isProgramCall, programsOf } from "#harness/session-machine/programs.js";
+import { stepCallIds } from "#harness/session-machine/suspended-steps.js";
 import { rowOf, type Ref } from "#protocol/session-projection/tree.js";
 import {
   applyTransition,
@@ -242,15 +243,17 @@ export async function recoverInterruptedStep(input: {
     });
   }
 
-  const stop = stopInterruptedSteps(view(), attempt);
+  const stop = stopInterruptedSteps(view(), { ...attempt, answers: input.stepInput?.answers });
   const programs = programsOf(stop.turn).map(({ callId }) => callId);
   const programCall = (callId: string) =>
     programs.some((program) => isProgramCall(program, callId));
   const asked = new Set(
-    view()
-      .turn.suspended.filter((step) => !stop.turn.suspended.includes(step))
-      .flatMap((step) => step.requests.map((request) => request.interactionId)),
+    stop.stopped.flatMap((step) => step.requests.map((request) => request.interactionId)),
   );
+  const stoppedCalls = new Set([
+    ...stop.stopped.flatMap((step) => [...stepCallIds(step)]),
+    ...stop.closedCallIds,
+  ]);
   await closeAttempt(({ family, id }, row) => {
     switch (family) {
       case "run":
@@ -258,7 +261,11 @@ export async function recoverInterruptedStep(input: {
         return introduced(row);
       case "call":
         if (row.taskId !== undefined || programs.includes(id)) return false;
-        return attempt.calls.get(id)?.started === true || (introduced(row) && !programCall(id));
+        return (
+          attempt.calls.get(id)?.started === true ||
+          stoppedCalls.has(id) ||
+          (introduced(row) && !programCall(id))
+        );
       case "interaction":
         return !view().relayedRequestIds.has(id) && (introduced(row) || asked.has(id));
       default:

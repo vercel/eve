@@ -39,6 +39,10 @@ const ALICE = {
 
 export interface InterruptedSession {
   readonly next: (label: string) => Promise<SessionStreamEvent[]>;
+  readonly until: (
+    label: string,
+    matches: (event: SessionStreamEvent) => boolean,
+  ) => Promise<SessionStreamEvent[]>;
   readonly answer: (interactionId: string, optionId: string) => Promise<void>;
   readonly send: (message: string) => Promise<void>;
   readonly cancel: () => Promise<void>;
@@ -124,6 +128,7 @@ export async function withInterruptedSession(
             ? workflow({ mode: "execute", tools: true })
             : tool.workflow
               ? defineWorkflowTool({
+                  approval: tool.approval === true ? { request: always() } : undefined,
                   description: `Run ${tool.name} for Alice.`,
                   execute: deployServiceWorkflow,
                   inputSchema: { properties: { service: { type: "string" } }, type: "object" },
@@ -184,6 +189,25 @@ export async function withInterruptedSession(
           let timer: ReturnType<typeof setTimeout> | undefined;
           const read = await Promise.race([
             stream.nextTurn(),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(
+                () =>
+                  reject(
+                    new Error(
+                      `Timed out waiting for ${label} after: ${events.map((event) => event.type).join(", ")}`,
+                    ),
+                  ),
+                60_000,
+              );
+            }),
+          ]).finally(() => clearTimeout(timer));
+          events.push(...read);
+          return read;
+        },
+        async until(label, matches) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const read = await Promise.race([
+            stream.nextUntil(matches),
             new Promise<never>((_resolve, reject) => {
               timer = setTimeout(
                 () =>

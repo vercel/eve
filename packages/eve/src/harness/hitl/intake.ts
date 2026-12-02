@@ -169,13 +169,18 @@ export async function settleHumanInput(
     steer: intake.steer,
   });
   await step.apply(settled);
-  if (callerApprovedSettled(step, settled.approved)) {
-    clearSteeredBy(step);
-  }
   const view = step.view();
   const resumed = view.turn.suspended.flatMap((parked) =>
     runnableCalls(view, parked).map((approval) => ({ approval, step: parked })),
   );
+  if (
+    callerApprovedSettled(step, [
+      ...settled.approved,
+      ...resumed.filter(({ approval }) => approval.interactionId !== undefined),
+    ])
+  ) {
+    clearSteeredBy(step);
+  }
   return {
     approved: [...settled.approved, ...resumed],
     limit: limit.limit,
