@@ -251,6 +251,54 @@ describe("ensureSandboxAccess", () => {
     expect(order).toEqual(["flaky", "broken", "broken", "later"]);
   });
 
+  it("runs onOpen checks once per opened sandbox without opening eagerly, and retries after double failure or reopen", async () => {
+    const value = fixture();
+    const access = await ensureSandboxAccess({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      nodeId: "__root__",
+      registry: value.registry,
+      sessionId: "session-on-open",
+      state: null,
+    });
+    const order: string[] = [];
+    let releaseCheck!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseCheck = resolve;
+    });
+    const check = vi.fn(async () => {
+      order.push("check-start");
+      await gate;
+      order.push("check-end");
+    });
+
+    access.onOpen?.("skills", check);
+    expect(value.create).not.toHaveBeenCalled();
+
+    const first = access.get().then(() => order.push("first"));
+    const second = access.get().then(() => order.push("second"));
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(["check-start"]);
+
+    releaseCheck();
+    await Promise.all([first, second]);
+    expect(order).toEqual(["check-start", "check-end", "first", "second"]);
+    await access.get();
+    expect(check).toHaveBeenCalledTimes(1);
+
+    await access.stop();
+    await access.get();
+    expect(check).toHaveBeenCalledTimes(2);
+
+    const broken = vi.fn(async () => {
+      throw new Error("boom");
+    });
+    access.onOpen?.("skills", broken);
+    await expect(access.get()).resolves.toBeTruthy();
+    expect(broken).toHaveBeenCalledTimes(2);
+    await expect(access.get()).resolves.toBeTruthy();
+    expect(broken).toHaveBeenCalledTimes(4);
+  });
+
   it("keeps missing production artifacts fatal without starting a sandbox", async () => {
     vi.mocked(loadSandboxPreparedArtifact).mockResolvedValueOnce(undefined);
     const value = fixture();

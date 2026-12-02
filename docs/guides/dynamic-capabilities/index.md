@@ -277,7 +277,7 @@ A skill with only `content` doesn't start a sandbox. A skill with files installs
 
 - The model call doesn't wait for the install. A tool or hook that uses the sandbox waits for it.
 - If the install fails twice in a row, eve logs a warning and retries on the next model call.
-- When the session detects a recreated sandbox, the next run reinstalls the package. A replacement made by a subagent or workflow step sharing the sandbox may go undetected, and then the files aren't rewritten until the package changes.
+- When a recreated sandbox is opened, eve reinstalls the package before tools or hooks use it.
 - Omitting `files` from a skill that stays available keeps its installed files; withdraw the skill to remove them.
 
 `deferred: true` keeps a skill out of the announcement, while leaving it discoverable through `eve__search` and loadable with `eve__skill`.
