@@ -38,14 +38,28 @@ export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#harness/call-executor.js";
 
 export interface SignInReports {
   readonly report: (call: ApprovedCall, failure?: Error | string) => Promise<void>;
-  readonly completed: (calls: readonly ApprovedCall[]) => SignInCompleted;
+  readonly completed: SignInCompleted;
 }
 
 export function signInReports(input: {
+  readonly calls: readonly ApprovedCall[];
   readonly publish: HandleEventFn;
   readonly view: () => Pick<SessionView, "projection">;
 }): SignInReports {
   const reported = new Map<string, Promise<void>>();
+  const waiters = new Map<string, Set<string>>();
+  const fallbackFailures = new Map<string, Error | string>();
+  for (const call of input.calls) {
+    for (const challenge of call.signIns ?? []) {
+      const key = signInAttemptKey(challenge);
+      let callIds = waiters.get(key);
+      if (callIds === undefined) {
+        callIds = new Set();
+        waiters.set(key, callIds);
+      }
+      callIds.add(call.call.callId);
+    }
+  }
   const settle = async (
     call: ApprovedCall,
     challenge: AuthorizationChallenge,
@@ -81,14 +95,31 @@ export function signInReports(input: {
   return {
     report: async (call, failure) => {
       await Promise.all(
-        (call.signIns ?? []).map((challenge) => reportOne(call, challenge, failure)),
+        (call.signIns ?? []).map(async (challenge) => {
+          const key = signInAttemptKey(challenge);
+          const existing = reported.get(key);
+          if (existing !== undefined) {
+            await existing;
+            return;
+          }
+          if (failure !== undefined && !fallbackFailures.has(key)) {
+            fallbackFailures.set(key, failure);
+          }
+          const remaining = waiters.get(key);
+          remaining?.delete(call.call.callId);
+          if ((remaining?.size ?? 0) > 0) return;
+          await reportOne(call, challenge, failure ?? fallbackFailures.get(key));
+        }),
       );
     },
-    completed: (calls) => async (result, failure) => {
+    completed: async (result, failure) => {
       if (result.attemptId === undefined) return;
-      for (const call of calls) {
+      for (const call of input.calls) {
         const challenge = call.signIns?.find(({ attemptId }) => attemptId === result.attemptId);
-        if (challenge !== undefined) await reportOne(call, challenge, failure);
+        if (challenge !== undefined) {
+          await reportOne(call, challenge, failure);
+          return;
+        }
       }
     },
   };
@@ -112,7 +143,10 @@ export async function runApprovedCalls(input: {
   readonly settled: readonly CallResult[];
   readonly signIns: readonly ToolSignIn[];
 }> {
-  const reportSignIns = (input.signIns ?? signInReports(input)).report;
+  const reportSignIns = (
+    input.signIns ??
+    signInReports({ calls: input.approvals, publish: input.publish, view: input.view })
+  ).report;
   const executed = await withTaskPromotionAllowed(input.allowTaskPromotion === true, () =>
     Promise.allSettled(
       input.approvals.map(async (approval): Promise<CallOutcome & { ask?: ApprovalAsk }> => {

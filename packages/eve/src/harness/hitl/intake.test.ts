@@ -1,8 +1,10 @@
 import { jsonSchema } from "ai";
 import { expect, it, vi } from "vitest";
 
+import { ConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import {
+  AuthorizationCompletionsKey,
   type AuthorizationChallenge,
   type AuthorizationResult,
   SignInCompletedKey,
@@ -110,15 +112,18 @@ function intakeStep(attemptIds: readonly string[], fails?: (event: SessionEvent)
     session: { history: [] } as Partial<HarnessSession> as HarnessSession,
     view,
   } as Partial<Step> as Step;
-  const settled = (attemptId: string) =>
-    published.filter(
-      (event) => event.type === "interaction.settled" && event.data.interactionId === attemptId,
-    ).length;
-  return { settled, step };
+  const settledEvents = (attemptId: string) =>
+    published.flatMap((event) =>
+      event.type === "interaction.settled" && event.data.interactionId === attemptId
+        ? [event.data]
+        : [],
+    );
+  const settled = (attemptId: string) => settledEvents(attemptId).length;
+  return { settled, settledEvents, step };
 }
 
-async function completeSignIn(attemptId: string): Promise<void> {
-  await loadContext().get(SignInCompletedKey)?.(completion(attemptId));
+async function completeSignIn(attemptId: string, failure?: Error): Promise<void> {
+  await loadContext().get(SignInCompletedKey)?.(completion(attemptId), failure);
 }
 
 it("settles each asking step's sign-in while its call still holds", async () => {
@@ -210,4 +215,60 @@ it("keeps the reporter for a step still running after another step's calls fail"
   expect(seenWhileHeld).toBe(1);
   expect(settled("attempt-b")).toBe(1);
   expect(step.ctx.get(SignInCompletedKey)).toBeUndefined();
+});
+
+it("reports a shared sign-in from the call that completes it, not the first call in list order", async () => {
+  const { settled, settledEvents, step } = intakeStep(["attempt-shared"]);
+  let markADone = () => {};
+  const aDone = new Promise<void>((resolve) => {
+    markADone = resolve;
+  });
+  let settledBeforeBCompleted: number | undefined;
+  const exchangeFailure = new ConnectionAuthorizationFailedError("github", {
+    message: "Authorization code was rejected.",
+    reason: "invalid_grant",
+    retryable: false,
+  });
+  catalog.tools = new Map([
+    [
+      "call-a",
+      tool("call-a", async () => {
+        queueMicrotask(markADone);
+        return "skipped-auth";
+      }),
+    ],
+    [
+      "call-b",
+      tool("call-b", async () => {
+        await aDone;
+        await new Promise((resolve) => setImmediate(resolve));
+        settledBeforeBCompleted = settled("attempt-shared");
+        await completeSignIn("attempt-shared", exchangeFailure);
+        throw exchangeFailure;
+      }),
+    ],
+  ]);
+
+  const sharedStep = parked(0);
+  await contextStorage.run(step.ctx, () =>
+    applyHumanDecisions(step, {
+      approved: [
+        { approval: call("call-a", "attempt-shared"), step: sharedStep },
+        { approval: call("call-b", "attempt-shared"), step: sharedStep },
+      ],
+      settledApprovals: false,
+    }),
+  );
+
+  expect(settledBeforeBCompleted).toBe(0);
+  expect(settledEvents("attempt-shared")).toEqual([
+    expect.objectContaining({
+      interactionId: "attempt-shared",
+      outcome: "failed",
+      reason: "invalid_grant",
+      response: { retryable: false },
+    }),
+  ]);
+  expect(step.ctx.get(SignInCompletedKey)).toBeUndefined();
+  expect(step.ctx.get(AuthorizationCompletionsKey)).toBeUndefined();
 });

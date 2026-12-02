@@ -22,7 +22,7 @@ import {
   type SessionView,
   type SuspendedStep,
 } from "#harness/session-machine/view.js";
-import { SIGN_IN_DECLINED, signInAttemptKey } from "#harness/hitl/sign-ins.js";
+import { SIGN_IN_DECLINED } from "#harness/hitl/sign-ins.js";
 import { isModelSignInName } from "#models/definition.js";
 import { signInInteractionId } from "#harness/interaction-facts.js";
 import type { Step } from "#harness/step/context.js";
@@ -48,7 +48,11 @@ import {
   withdrawUnavailable,
 } from "./approvals.js";
 import { runApprovedCalls, signInReports } from "./approved-calls.js";
-import { getAuthorizationResults, SignInCompletedKey } from "#harness/authorization.js";
+import {
+  AuthorizationCompletionsKey,
+  getAuthorizationResults,
+  SignInCompletedKey,
+} from "#harness/authorization.js";
 import { approvalAsk, publishDenial, type CallResult } from "#harness/call-executor.js";
 import { checkResponders, weighResponders } from "./responders.js";
 import {
@@ -210,7 +214,6 @@ async function runApproved(
     tools: HarnessToolLookup;
     turnId: string;
   }[] = [];
-  const claimed = new Set<string>();
   const asks: ApprovalAsk[] = [];
   const responseAuth: string[] = [];
   for (const [parked, approvals] of byStep) {
@@ -274,7 +277,7 @@ async function runApproved(
       allowTaskPromotion: parked.program === undefined,
       approvals: approvals
         .filter((approval) => tools.get(approval.call.toolName)?.workflowId === undefined)
-        .map((approval) => reportingOnce(step.view(), approval, claimed)),
+        .map((approval) => openSignIns(step.view(), approval)),
       tools,
       turnId: parked.event.turnId,
     });
@@ -330,8 +333,9 @@ async function runApproved(
     ),
   );
   if (calls.length === 0) return undefined;
-  const signIns = signInReports({ publish: step.publish, view: () => step.view() });
-  step.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
+  const signIns = signInReports({ calls, publish: step.publish, view: () => step.view() });
+  step.ctx.setVirtualContext(SignInCompletedKey, signIns.completed);
+  step.ctx.setVirtualContext(AuthorizationCompletionsKey, new Map());
   const groups = await Promise.allSettled(
     local.map(async ({ allowTaskPromotion, approvals, tools, turnId }) => {
       if (approvals.length === 0) {
@@ -366,8 +370,10 @@ async function runApproved(
       });
       return { ...result, tools, turnId };
     }),
-  );
-  step.ctx.delete(SignInCompletedKey);
+  ).finally(() => {
+    step.ctx.delete(SignInCompletedKey);
+    step.ctx.delete(AuthorizationCompletionsKey);
+  });
   const fulfilled = groups.flatMap((group) => (group.status === "fulfilled" ? [group.value] : []));
   const allPromoted = fulfilled.flatMap((run) => run.promotedTasks);
   const rejectedGroup = groups.find((group) => group.status === "rejected");
@@ -431,15 +437,11 @@ async function runApproved(
   return park(step);
 }
 
-function reportingOnce(view: SessionView, call: ApprovedCall, claimed: Set<string>): ApprovedCall {
+function openSignIns(view: SessionView, call: ApprovedCall): ApprovedCall {
   const { interactions } = view.projection.view;
-  const signIns = (call.signIns ?? []).filter((challenge) => {
-    const key = signInAttemptKey(challenge);
-    const open = interactions[signInInteractionId(challenge)]?.status === "open";
-    if (claimed.has(key) || !open) return false;
-    claimed.add(key);
-    return true;
-  });
+  const signIns = (call.signIns ?? []).filter(
+    (challenge) => interactions[signInInteractionId(challenge)]?.status === "open",
+  );
   return { ...call, signIns };
 }
 

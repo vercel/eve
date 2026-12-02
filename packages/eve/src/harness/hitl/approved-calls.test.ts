@@ -195,9 +195,9 @@ it("still reports a failed sign-in when the resumed tool runs and the token exch
 
 it("reports each group's sign-in while its call holds, with one reporter for the batch", async () => {
   const session = signInSession("attempt-a", "attempt-b");
-  const reports = signInReports(session);
   const calls = [stoppedOn("call-a", "attempt-a"), stoppedOn("call-b", "attempt-b")];
-  const completed = reports.completed(calls);
+  const reports = signInReports({ ...session, calls });
+  const completed = reports.completed;
   let release = () => {};
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -231,9 +231,9 @@ it("reports each group's sign-in while its call holds, with one reporter for the
 
 it("settles a sign-in once when two calls complete it at the same time", async () => {
   const session = signInSession("attempt-shared");
-  const reports = signInReports(session);
-  const calls = [stoppedOn("probe", "attempt-shared"), { ...approval("publish", "publish") }];
-  const completed = reports.completed(calls);
+  const calls = [stoppedOn("probe", "attempt-shared"), stoppedOn("publish", "attempt-shared")];
+  const reports = signInReports({ ...session, calls });
+  const completed = reports.completed;
   const completing = (name: string) =>
     tool(name, async () => {
       await completed(completion("attempt-shared"));
@@ -255,5 +255,56 @@ it("settles a sign-in once when two calls complete it at the same time", async (
 
   expect(session.settled("attempt-shared").map((event) => event.data)).toEqual([
     expect.objectContaining({ interactionId: "attempt-shared", outcome: "accepted" }),
+  ]);
+});
+
+it("waits until every call sharing a sign-in finishes before falling back when none completes it", async () => {
+  const session = signInSession("attempt-shared");
+  const calls = [stoppedOn("first", "attempt-shared"), stoppedOn("second", "attempt-shared")];
+  let releaseSecond = () => {};
+  const secondHeld = new Promise<void>((resolve) => {
+    releaseSecond = resolve;
+  });
+  let firstDone = () => {};
+  const waitFirst = new Promise<void>((resolve) => {
+    firstDone = resolve;
+  });
+
+  const running = runApprovedCalls({
+    abortSignal: undefined,
+    messages: [],
+    publish: session.publish,
+    view: session.view,
+    approvals: calls,
+    tools: new Map([
+      [
+        "first",
+        tool("first", async () => {
+          queueMicrotask(firstDone);
+          return "done";
+        }),
+      ],
+      [
+        "second",
+        tool("second", async () => {
+          await secondHeld;
+          throw new Error("exchange failed");
+        }),
+      ],
+    ]),
+  });
+
+  await waitFirst;
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(session.settled("attempt-shared")).toHaveLength(0);
+
+  releaseSecond();
+  await running;
+  expect(session.settled("attempt-shared").map((event) => event.data)).toEqual([
+    expect.objectContaining({
+      interactionId: "attempt-shared",
+      outcome: "failed",
+      reason: "exchange failed",
+    }),
   ]);
 });
