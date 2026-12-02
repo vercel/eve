@@ -107,7 +107,7 @@ export default defineHook({
 | Authored tool                   | `{ output, toolName, callId }`, with `output` typed as the tool's `TOutput`    |
 | Connection                      | `{ output, toolName, connectionToolName, callId }`, with `output` as `unknown` |
 
-`toolResultFrom` matches by tool definition, not name, so it also works for tools from a mounted extension. Import the tool from the extension's `./tools` export:
+`toolResultFrom` matches by tool definition, not name, so it also works for the tool object a `defineDynamic` function returns and for tools from a mounted extension. Import an extension tool from its `./tools` export:
 
 ```ts
 import { search } from "@acme/crm/tools";

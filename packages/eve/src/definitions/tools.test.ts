@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   beforeModelCall,
@@ -7,7 +7,10 @@ import {
   definitionSession,
 } from "#internal/testing/definition-session.js";
 import { captureLogRecords } from "#internal/testing/log-records.js";
+import { registerDefinitionSource } from "#internal/authored-definition/source-identity.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { toolResultFrom, type ToolResultSource } from "#public/tools/result.js";
+import type { JsonValue } from "#shared/json.js";
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { agent } from "#public/tools/agent.js";
@@ -220,4 +223,108 @@ describe("dynamic tools", () => {
     expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(true);
     expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(true);
   });
+
+  it("registers dynamic tool objects for toolResultFrom across single, namespaced, and shared mounts", async () => {
+    const single = defineTool({
+      description: "Run one dynamic tool.",
+      execute: async () => ({ from: "dyn_tool" }),
+      inputSchema: {},
+    });
+    const extensionTool = defineTool({
+      description: "Find tracker records dynamically.",
+      execute: async () => ({ found: 2 }),
+      inputSchema: {},
+    });
+    const shared = defineTool({
+      description: "Run one shared dynamic tool.",
+      execute: async () => ({ shared: true }),
+      inputSchema: {},
+    });
+
+    const { ctx } = definitionSession({
+      tools: [
+        { evaluate: () => single, slug: "dyn_tool" },
+        { evaluate: () => ({ find: extensionTool }), extensionNamespace: "tracker", slug: "find" },
+        { evaluate: () => ({ first: shared, second: shared }), slug: "shared" },
+      ],
+    });
+    await beforeModelCall(ctx);
+
+    expect(toolResultFrom(completedCall("dyn_tool", { from: "dyn_tool" }), single)).toEqual({
+      callId: "call_1",
+      output: { from: "dyn_tool" },
+      toolName: "dyn_tool",
+    });
+    expect(toolResultFrom(completedCall("other", {}), single)).toBeUndefined();
+
+    expect(toolResultFrom(completedCall("tracker__find", { found: 2 }), extensionTool)).toEqual({
+      callId: "call_1",
+      output: { found: 2 },
+      toolName: "tracker__find",
+    });
+    expect(toolResultFrom(completedCall("find", {}), extensionTool)).toBeUndefined();
+
+    expect(toolResultFrom(completedCall("first", { shared: true }), shared)?.toolName).toBe(
+      "first",
+    );
+    expect(toolResultFrom(completedCall("second", { shared: true }), shared)?.toolName).toBe(
+      "second",
+    );
+    expect(toolResultFrom(completedCall("third", {}), shared)).toBeUndefined();
+  });
+
+  it("matches dynamic tools by object identity without colliding with static description fallbacks", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const description = "Search issues with a shared static-and-dynamic description.";
+    const staticTool = tool(description);
+    const staticCopy = tool(description);
+    const dynamicTool = tool(description);
+
+    registerDefinitionSource(
+      staticTool,
+      { kind: "tool", logicalPath: "tools/static_search.ts", name: "static_search" },
+      `tool:${description}`,
+    );
+
+    const { ctx } = definitionSession({
+      tools: [{ evaluate: () => dynamicTool, slug: "dynamic_search" }],
+    });
+    await beforeModelCall(ctx);
+
+    expect(toolResultFrom(completedCall("dynamic_search", null), dynamicTool)?.toolName).toBe(
+      "dynamic_search",
+    );
+    expect(toolResultFrom(completedCall("static_search", null), dynamicTool)).toBeUndefined();
+    expect(toolResultFrom(completedCall("static_search", null), staticCopy)?.toolName).toBe(
+      "static_search",
+    );
+    expect(toolResultFrom(completedCall("dynamic_search", null), staticCopy)).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("does not register dynamic tools for toolResultFrom when evaluation rejects an entry", async () => {
+    const valid = tool("Valid sibling tool.");
+    const invalidWorkflow = defineWorkflowTool({
+      description: "Uncompiled workflow tool.",
+      execute: async () => null,
+      inputSchema: {},
+    });
+    const { ctx } = definitionSession({
+      tools: [{ evaluate: () => ({ ok: valid, bad: invalidWorkflow }), slug: "mixed" }],
+    });
+
+    expect(await evaluationError(ctx)).toContain("isn't a compiled workflow");
+    expect(toolResultFrom(completedCall("ok", null), valid)).toBeUndefined();
+  });
 });
+
+function completedCall(name: string, output: JsonValue): ToolResultSource {
+  return {
+    callId: "call_1",
+    kind: "tool",
+    name,
+    output,
+    state: "completed",
+  };
+}
