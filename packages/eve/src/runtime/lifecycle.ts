@@ -35,9 +35,10 @@ export const PROCESS_PHASES = [
           "eve reached the platform phase without a platform declaration. The generated process module must pass the declaration it imports from the platform module to bootProcess().",
         );
       }
-      selectProcessPlatform(declaration);
       const context = await declaration.context?.();
-      app.platform = createEntities(declaration, context);
+      const entities = createEntities(declaration, context);
+      selectProcessPlatform(declaration, entities);
+      app.platform = entities;
       app.declaration = declaration;
       app.context = context;
     },
@@ -72,11 +73,12 @@ export async function bootProcess(
 ): Promise<ProcessApp> {
   const app = processApp();
   const end = PROCESS_PHASES.findIndex((phase) => phase.name === through) + 1;
-  app.booting = app.booting.then(async () => {
+  const next = app.booting.then(async () => {
     for (; app.bootedPhases < end; app.bootedPhases += 1) {
       await PROCESS_PHASES[app.bootedPhases]!.run(app, input);
     }
   });
-  await app.booting;
+  app.booting = next.catch(() => {});
+  await next;
   return app;
 }
