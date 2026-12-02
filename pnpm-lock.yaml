@@ -2167,6 +2167,9 @@ importers:
       dd-trace:
         specifier: 6.24.0
         version: 6.24.0
+      devalue:
+        specifier: 6.0.3
+        version: 6.0.3
       emulate:
         specifier: 0.13.1
         version: 0.13.1
