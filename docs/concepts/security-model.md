@@ -22,7 +22,7 @@ Only shell commands execute in the sandbox. The built-in `bash`, `read_file`, `w
 
 The model sees only tool definitions and results. When the model calls a custom `charge_card` tool, its `execute` runs in the app runtime, reads `process.env.STRIPE_KEY`, calls Stripe, and returns `{ ok: true }`. The model sees only `{ ok: true }`, and the call never touches the sandbox.
 
-The [just-bash provider](../sandbox/just-bash) has a weaker boundary. Its shell is a JavaScript interpreter with a virtual filesystem inside the app runtime process, with no network isolation. Any `experimental.customCommands` you register run as host application code outside the virtual filesystem. Use a Vercel or Docker sandbox when the model runs commands you would not run in the app runtime.
+The [just-bash provider](../sandbox/just-bash) has a weaker boundary. Its shell is a JavaScript interpreter with a virtual filesystem inside the app runtime process, with no network isolation. Any `experimental.customCommands` you register run as host application code outside the virtual filesystem. The [host provider](../sandbox/host) provides no isolation at all: commands execute directly on the host filesystem, network, and OS user of the eve server. Use a Vercel or Docker sandbox when the model runs commands you would not run in the app runtime.
 
 See [Agent loop and sandbox](./execution-model-and-durability#agent-loop-and-sandbox) for how eve connects these contexts while keeping their state and lifetimes separate.
 
@@ -113,6 +113,7 @@ While `steeredBy` is set, a call the model makes cannot get the caller's identit
 | The caller's token for a user-scoped connection's tools, `ctx.getToken()`, or `ctx.requireAuth()`     | Fails with `ConnectionAuthorizationFailedError` and `reason: "turn_steered"`. |
 | A tool call on an MCP connection with `forwardPrincipal`                                              | Fails with the same error and reason.                                         |
 | Connection event subscriptions                                                                        | Fails with the same error and reason.                                         |
+| Channel event subscriptions, `eve__subscribe` and stopping one with `eve__subscription_stop`          | Fails with an error that carries the same message.                            |
 | A call to a remote agent with `forwardPrincipal`                                                      | Fails with an error that carries the same message.                            |
 | Dynamic schedule tools                                                                                | Fails with an error that carries the same message.                            |
 | Tools of a memory slot scoped with `byPrincipal`                                                      | Fails with an error that carries the same message.                            |

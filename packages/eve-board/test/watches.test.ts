@@ -15,6 +15,7 @@ import {
   type BoardRegistrationInput,
 } from "../extension/lib/client.ts";
 import {
+  defineBoardClaimTaskTool,
   defineBoardCreateTaskTool,
   defineBoardLabelTool,
   defineBoardPostTool,
@@ -662,6 +663,38 @@ test("with two claim watches covering a task, a reply reaches only the watch tha
   );
 });
 
+test("claiming a previously watch-claimed task via claim_task clears eve-claim-watch so replies do not wake the old watch", async () => {
+  const { as } = await startBoard();
+  await runTool(
+    defineBoardWatchTool(settings),
+    {
+      claim: { channel: "work/", from: ["vercel:user:alice"] },
+      instructions: "Do the task.",
+      channel: "work/",
+    },
+    { callId: "c1" },
+  );
+  const { deliveries, from } = recorder();
+  const task = (await as("alice", "/tasks", { channel: "work/a", text: "Fix the build." })).task;
+  await wakeUntil(from, () => deliveries.length > 0);
+  const watchClaim = deliveries[0]!.options.state!.task!;
+  await client().held(watchClaim).block("Need clarification.");
+  await as("alice", `/tasks/${task.id}/unblock`, {});
+
+  const slackClaim = await runTool(
+    defineBoardClaimTaskTool(settings),
+    { id: String(task.id) },
+    { callId: "cl-slack", channelKind: "channel:slack" },
+  );
+  assert.equal(slackClaim.task.labels["eve-claim-watch"], undefined);
+  assert.equal((await client().thread(task.id)).message.labels["eve-claim-watch"], undefined);
+
+  const countBeforeReply = deliveries.length;
+  await as("alice", "/messages", { re: task.id, text: "Here is the answer." });
+  await wake(from, "none");
+  assert.equal(deliveries.length, countBeforeReply);
+});
+
 const converse = { type: "converse" } as const;
 
 test("a claim watch never takes a task in a channel `can` excludes", async () => {
@@ -1124,4 +1157,28 @@ test("the extension refuses `can` patterns the board can't read and invalid `rou
   assert.equal(parses({ route: "eve/v1/board" }), false);
   assert.equal(parses({ route: "/" }), false);
   assert.equal(parses({ route: "/eve/v1/:board" }), false);
+});
+
+test("the extension refuses the removed `configurers` option instead of dropping it", () => {
+  const parse = (input: unknown) =>
+    (
+      extension.schema as {
+        safeParse(input: unknown): {
+          success: boolean;
+          error?: { issues: { message: string; path: PropertyKey[] }[] };
+        };
+      }
+    ).safeParse(input);
+  const authorize = () => true;
+  assert.equal(parse({ authorize }).success, true);
+  assert.equal(parse({ boards: { a: { name: "alpha", authorize } } }).success, true);
+
+  const topLevel = parse({ configurers: ["slack:U123"] });
+  assert.equal(topLevel.success, false);
+  assert.deepEqual(topLevel.error?.issues[0]?.path, ["configurers"]);
+  assert.match(topLevel.error?.issues[0]?.message ?? "", /use `authorize`/u);
+
+  const perBoard = parse({ boards: { a: { name: "alpha", configurers: [] } } });
+  assert.equal(perBoard.success, false);
+  assert.deepEqual(perBoard.error?.issues[0]?.path, ["boards", "a", "configurers"]);
 });

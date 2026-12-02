@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   packageManagerFromUserAgent,
   resolvePackageManager,
@@ -85,5 +86,38 @@ describe("detectInvokingPackageManager", () => {
   it("yields undefined when the variable is unset", () => {
     vi.stubEnv("npm_config_user_agent", undefined);
     expect(detectInvokingPackageManager()).toBeUndefined();
+  });
+});
+
+describe("detectDefaultPackageManager", () => {
+  const hasFiles =
+    (...files: string[]) =>
+    (candidate: string) =>
+      files.includes(candidate);
+
+  it("prefers pnpm when both pnpm and npm are on PATH", () => {
+    expect(
+      detectDefaultPackageManager({ PATH: "/bin" }, "linux", hasFiles("/bin/pnpm", "/bin/npm")),
+    ).toBe("pnpm");
+  });
+
+  it("finds pnpm in PNPM_HOME even when PATH only has npm", () => {
+    expect(
+      detectDefaultPackageManager(
+        { PATH: "/bin", PNPM_HOME: "/pnpm" },
+        "linux",
+        hasFiles("/bin/npm", "/pnpm/pnpm"),
+      ),
+    ).toBe("pnpm");
+  });
+
+  it("falls back to npm when pnpm is missing and npm is on PATH", () => {
+    expect(detectDefaultPackageManager({ PATH: "/bin" }, "linux", hasFiles("/bin/npm"))).toBe(
+      "npm",
+    );
+  });
+
+  it("returns pnpm when neither pnpm nor npm is available", () => {
+    expect(detectDefaultPackageManager({ PATH: "/bin" }, "linux", hasFiles())).toBe("pnpm");
   });
 });

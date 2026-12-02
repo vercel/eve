@@ -110,6 +110,32 @@ describe("Codex app-server client", () => {
     await expect(result).rejects.toThrow("Codex app-server is unavailable: permission denied");
     await expect(result).rejects.not.toBeInstanceOf(CodexBinaryNotFoundError);
   });
+
+  it("spawns a fresh connection after child exit or explicit restart", async () => {
+    const firstToken = jwt({ exp: NOW / 1000 + 3600 });
+    const secondToken = jwt({ exp: NOW / 1000 + 7200 });
+    const firstChild = new FakeChild({
+      statuses: [{ authMethod: "chatgpt", authToken: firstToken }],
+    });
+    const secondChild = new FakeChild({
+      statuses: [{ authMethod: "chatgpt", authToken: secondToken }],
+    });
+    const spawnProcess = vi
+      .fn()
+      .mockReturnValueOnce(firstChild.asChildProcess())
+      .mockReturnValueOnce(secondChild.asChildProcess());
+    const client = new CodexAppServerClient({ spawnProcess });
+
+    await expect(
+      client.resolveToken({ forceRefresh: false, now: () => NOW }),
+    ).resolves.toMatchObject({ token: firstToken });
+
+    client.restart();
+    await expect(
+      client.resolveToken({ forceRefresh: false, now: () => NOW }),
+    ).resolves.toMatchObject({ token: secondToken });
+    expect(spawnProcess).toHaveBeenCalledTimes(2);
+  });
 });
 
 interface RpcRequest {

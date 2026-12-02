@@ -1,0 +1,67 @@
+import { test, mock } from "node:test";
+import assert from "node:assert/strict";
+import { config, evidence, BASE } from "./fixtures.js";
+
+const c = config();
+const records = new Map<string, unknown>();
+const db = {
+  async put(key: string, value: unknown) {
+    records.set(key, value);
+  },
+  async hasRecord(key: string) {
+    return records.has(key);
+  },
+  async purge() {
+    records.clear();
+  },
+  async get() {
+    return null;
+  },
+  async list() {
+    return [];
+  },
+};
+mock.module("../../extension/lib/store.js", {
+  exports: { store: () => db, storageBackend: () => "blob" },
+});
+mock.module("../../extension/lib/agent-runs.js", {
+  exports: { readAgentRuns: async () => evidence() },
+});
+const { GitHub, Vercel } = await import("../../extension/lib/providers.js");
+let repoPermissions: Record<string, boolean> | undefined = { push: true };
+mock.method(GitHub.prototype, "api", async (path: string) => {
+  if (path.endsWith("/repos/fixture/agent")) {
+    const repo: Record<string, unknown> = { id: 1, full_name: "fixture/agent" };
+    if (repoPermissions !== undefined) repo.permissions = repoPermissions;
+    return repo;
+  }
+  if (path.includes("/git/ref/heads/")) return { object: { sha: BASE } };
+  if (path.includes("/contents/package.json"))
+    return {
+      encoding: "base64",
+      content: Buffer.from(JSON.stringify({ name: "fixture" })).toString("base64"),
+    };
+  throw new Error(`Unexpected GitHub call: ${path}`);
+});
+mock.method(Vercel.prototype, "api", async () => ({
+  id: c.project.projectId,
+  accountId: c.project.teamId,
+  link: { repoId: 1 },
+}));
+const { checkReadiness } = await import("../../extension/lib/readiness.js");
+
+test("GitHub source access verifies push authority when reported and accepts omitted permissions on app installation tokens", async () => {
+  repoPermissions = { push: true };
+  let check = (await checkReadiness(c)).find((entry) => entry.name === "GitHub source access")!;
+  assert.equal(check.status, "passed");
+  assert.match(check.reason, /reported push authority verified/);
+
+  repoPermissions = undefined;
+  check = (await checkReadiness(c)).find((entry) => entry.name === "GitHub source access")!;
+  assert.equal(check.status, "passed");
+  assert.match(check.reason, /GitHub omitted permissions/);
+
+  repoPermissions = { push: false };
+  check = (await checkReadiness(c)).find((entry) => entry.name === "GitHub source access")!;
+  assert.equal(check.status, "failed");
+});

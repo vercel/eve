@@ -1,0 +1,274 @@
+name: eve agent benchmark
+description: Run one or more harnesses against a dataset or cohort in per-trial Vercel Sandboxes or local Docker, and compare them with each other and with baselines and references resolved from the durable result store.
+inputs:
+  execution:
+    description: Execution backend, vercel-sandbox or local Docker on the calling runner
+    default: vercel-sandbox
+  prepare:
+    description: Optional trusted caller command before local execution; receives BENCHMARK_ACTION, BENCHMARK_OUTPUT, and AGENT_DIR
+    default: ""
+  harness:
+    description: Comma-separated harnesses to run as peers, for example eve,pi,opencode
+    default: eve
+  task:
+    description: Optional exact task ID
+    default: ""
+  dataset:
+    description: Runner dataset lock name
+    default: swe-lean
+  cohort:
+    description: Optional cohort selecting a dataset and subset of tasks
+    default: ""
+  eve:
+    description: "eve version for the eve harness: installed (default, uses workspace node_modules/eve), an exact published version (for example 1.5.0), or prebuilt (local execution)"
+    default: ""
+  agent-repository:
+    description: GitHub owner/repository containing the agent source (required when harness includes eve)
+    default: ""
+  agent-paths:
+    description: Agent package directory relative to the repository root (single path or 1-element JSON array)
+    default: ""
+  agent-ref:
+    description: Immutable agent source commit (required when harness includes eve)
+    default: ""
+  blob-token:
+    description: Optional Vercel Blob read-write token for the durable result store; when omitted, results are measured without stored baselines or references
+    default: ""
+  publish:
+    description: Publish complete harness results to the result store — auto (workflow_dispatch, push, and schedule events), true, or false
+    default: auto
+  template:
+    description: Optional kept template snapshot ID to reuse (vercel-sandbox only); rejected when its inputs differ
+    default: ""
+  keep-template:
+    description: Keep this run’s template snapshot for later reuse (vercel-sandbox only)
+    default: "false"
+  contenders:
+    description: "Comma-separated contenders shown in the PR comment's ranking tables (plus each dimension's winner): <harness>, <harness>@head, <harness>@baseline, or <harness>@store; empty shows every column"
+    default: ""
+  artifact-name:
+    description: Artifact name for this machine-readable result and report
+    default: eve-benchmark
+  model:
+    description: Model identifier passed to the selected harness
+    required: true
+  attempts:
+    description: Attempts per task, from 1 to 10; each task/attempt gets its own Vercel Sandbox
+    default: "1"
+  concurrency:
+    description: Maximum simultaneously active Vercel Sandboxes per job, from 1 to 16; not vCPUs or local workers
+    default: "4"
+  vcpus:
+    description: vCPUs allocated to each trial Sandbox (2 GB memory per vCPU), from 1 to 8
+    default: "4"
+  native-build:
+    description: Build task Dockerfiles instead of using pinned images
+    default: "false"
+  reasoning:
+    description: Reasoning level for eve, opencode, pi, codex, and fx (low, medium, or high)
+    default: "high"
+  gateway-key:
+    description: AI Gateway credential exposed only to benchmark execution
+    required: true
+  source-token:
+    description: Read-only token used only to fetch agent-repository; defaults to the caller repository GITHUB_TOKEN
+    default: ${{ github.token }}
+  github-token:
+    description: Token used to update the PR comment
+    required: true
+  vercel-token:
+    description: Optional Vercel access token; when omitted, exchange GitHub OIDC using the team's configured policy
+    default: ""
+  vercel-team-id:
+    description: Vercel team ID for Sandbox (identifier; repository variables are suitable)
+    default: ""
+  vercel-project-id:
+    description: Vercel project ID for Sandbox (identifier; repository variables are suitable)
+    default: ""
+  runner-revision:
+    description: Optional explicit eve-bench revision; otherwise resolved from a SHA-pinned `uses:` ref or the HEAD of a local git checkout of this action
+    default: ""
+  output:
+    description: Fresh report directory relative to the caller workspace
+    default: benchmark-results
+outputs:
+  execution-id:
+    description: Generated identifier for this benchmark invocation
+    value: ${{ steps.execution.outputs.id }}
+  report:
+    description: Markdown report path (also the job summary)
+    value: ${{ inputs.output }}/report.md
+  comment:
+    description: Compact Markdown comment path posted to the pull request
+    value: ${{ inputs.output }}/comment.md
+  results:
+    description: Uploaded JobResult, manifest, and reports
+    value: ${{ inputs.output }}
+runs:
+  using: composite
+  steps:
+    - name: Generate benchmark execution ID
+      id: execution
+      shell: bash
+      run: |
+        id="$(node -e 'console.log(crypto.randomUUID())')"
+        echo "id=$id" >> "$GITHUB_OUTPUT"
+        echo "eve-bench execution ID: $id"
+    - name: Resolve the eve-bench runner revision
+      id: runner
+      shell: bash
+      env:
+        BENCHMARK_ACTION: ${{ github.action_path }}
+        INPUT_REVISION: ${{ inputs.runner-revision }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        # Precedence: explicit input, then a SHA-pinned `uses:` ref, then the HEAD of a
+        # local git checkout of this action (lets callers track a branch such as main
+        # while results still record the exact runner commit).
+        if [[ -n "$INPUT_REVISION" ]]; then revision="$INPUT_REVISION"
+        elif [[ "$ACTION_REF" =~ ^[0-9a-f]{40}$ ]]; then revision="$ACTION_REF"
+        elif git -C "$BENCHMARK_ACTION" rev-parse --is-inside-work-tree >/dev/null 2>&1; then revision="$(git -C "$BENCHMARK_ACTION" rev-parse HEAD)"
+        else revision=""
+        fi
+        [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo 'could not resolve the eve-bench runner revision: pin the action by full commit SHA, check it out as a git repository, or pass runner-revision'; exit 1; }
+        echo "revision=$revision" >> "$GITHUB_OUTPUT"
+        echo "eve-bench runner revision: $revision"
+    - name: Validate pinned revisions and paths
+      shell: bash
+      env:
+        OUTPUT_DIR: ${{ inputs.output }}
+        INPUT_PUBLISH: ${{ inputs.publish }}
+      run: |
+        # Harness, agent source, and input combinations are validated by release/action-runner.mjs validateConfig.
+        [[ -n "$OUTPUT_DIR" && "$OUTPUT_DIR" != /* && ! "$OUTPUT_DIR" =~ ^(\./)*\.?$ && ! "$OUTPUT_DIR" =~ (^|/)\.\.(/|$) ]] || { echo 'output must be a subdirectory within the caller workspace'; exit 1; }
+        [[ "$INPUT_PUBLISH" == auto || "$INPUT_PUBLISH" == true || "$INPUT_PUBLISH" == false ]] || { echo 'publish must be auto, true, or false'; exit 1; }
+    - name: Set up Node
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: "24"
+    - name: Install eve-bench control plane
+      shell: bash
+      env:
+        BENCHMARK_ACTION: ${{ github.action_path }}
+      run: |
+        repo_root="$(cd "$BENCHMARK_ACTION/../.." && pwd)"
+        if [ -f "$repo_root/pnpm-workspace.yaml" ]; then
+          if command -v pnpm >/dev/null 2>&1; then
+            pnpm --dir "$repo_root" install --frozen-lockfile --ignore-scripts --filter @eve-internal/eve-bench...
+          else
+            npx --yes pnpm@12.21.0 --dir "$repo_root" install --frozen-lockfile --ignore-scripts --filter @eve-internal/eve-bench...
+          fi
+        elif [ -f "$BENCHMARK_ACTION/package-lock.json" ]; then
+          cd "$BENCHMARK_ACTION" && npm ci --ignore-scripts --no-audit --no-fund
+        else
+          echo "cannot install eve-bench: missing pnpm-workspace.yaml and package-lock.json" >&2
+          exit 1
+        fi
+    - name: Configure explicit Vercel token
+      if: inputs.execution == 'vercel-sandbox' && inputs.vercel-token != ''
+      shell: bash
+      env:
+        INPUT_VERCEL_TOKEN: ${{ inputs.vercel-token }}
+      run: |
+        echo "::add-mask::$INPUT_VERCEL_TOKEN"
+        printf 'VERCEL_TOKEN<<__EVE_BENCH_TOKEN__\n%s\n__EVE_BENCH_TOKEN__\n' "$INPUT_VERCEL_TOKEN" >> "$GITHUB_ENV"
+    - name: Exchange GitHub OIDC for a Vercel token
+      if: inputs.execution == 'vercel-sandbox' && inputs.vercel-token == ''
+      shell: bash
+      env:
+        BENCHMARK_ACTION: ${{ github.action_path }}
+        VERCEL_TEAM_ID: ${{ inputs.vercel-team-id }}
+      run: node "$BENCHMARK_ACTION/release/vercel-oidc-exchange.mjs" "$VERCEL_TEAM_ID"
+    - name: Run benchmark
+      id: benchmark
+      shell: bash
+      env:
+        BENCHMARK_ACTION: ${{ github.action_path }}
+        BENCHMARK_REVISION: ${{ steps.runner.outputs.revision }}
+        AI_GATEWAY_API_KEY: ${{ inputs.gateway-key }}
+        EVE_BENCH_CALLER_SOURCE_TOKEN: ${{ inputs.source-token }}
+        VERCEL_TEAM_ID: ${{ inputs.vercel-team-id }}
+        VERCEL_PROJECT_ID: ${{ inputs.vercel-project-id }}
+        INPUT_EXECUTION: ${{ inputs.execution }}
+        INPUT_EXECUTION_ID: ${{ steps.execution.outputs.id }}
+        BENCHMARK_PREPARE: ${{ inputs.prepare }}
+        INPUT_HARNESS: ${{ inputs.harness }}
+        INPUT_AGENT_REF: ${{ inputs.agent-ref }}
+        INPUT_AGENT_REPOSITORY: ${{ inputs.agent-repository }}
+        INPUT_AGENT_PATHS: ${{ inputs.agent-paths }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_DATASET: ${{ inputs.dataset }}
+        INPUT_ATTEMPTS: ${{ inputs.attempts }}
+        INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+        INPUT_VCPUS: ${{ inputs.vcpus }}
+        INPUT_NATIVE_BUILD: ${{ inputs.native-build }}
+        INPUT_REASONING: ${{ inputs.reasoning }}
+        OUTPUT_DIR: ${{ inputs.output }}
+        INPUT_EVE: ${{ inputs.eve }}
+        INPUT_TASK: ${{ inputs.task }}
+        INPUT_COHORT: ${{ inputs.cohort }}
+        INPUT_PUBLISH: ${{ inputs.publish }}
+        INPUT_TEMPLATE: ${{ inputs.template }}
+        INPUT_KEEP_TEMPLATE: ${{ inputs.keep-template }}
+        INPUT_CONTENDERS: ${{ inputs.contenders }}
+        EVE_BENCH_BLOB_READ_WRITE_TOKEN: ${{ inputs.blob-token }}
+      run: |
+        if [ -n "$EVE_BENCH_BLOB_READ_WRITE_TOKEN" ]; then echo "::add-mask::$EVE_BENCH_BLOB_READ_WRITE_TOKEN"; fi
+        args=(
+          --execution "$INPUT_EXECUTION"
+          --prepare "$BENCHMARK_PREPARE"
+          --harness "$INPUT_HARNESS"
+          --model "$INPUT_MODEL"
+          --attempts "$INPUT_ATTEMPTS"
+          --concurrency "$INPUT_CONCURRENCY"
+          --vcpus "$INPUT_VCPUS"
+          --native-build "$INPUT_NATIVE_BUILD"
+          --reasoning "$INPUT_REASONING"
+          --output "$OUTPUT_DIR"
+          --runner-revision "$BENCHMARK_REVISION"
+          --publish "$INPUT_PUBLISH"
+          --keep-template "$INPUT_KEEP_TEMPLATE"
+        )
+        args+=(--execution-id "$INPUT_EXECUTION_ID")
+        # dataset always has a default, so it is only a fallback. Every other non-empty input is
+        # forwarded as-is, and validateConfig rejects combinations that do not apply.
+        if [ -z "$INPUT_COHORT" ]; then args+=(--dataset "$INPUT_DATASET"); fi
+        if [ -n "$INPUT_COHORT" ]; then args+=(--cohort "$INPUT_COHORT"); fi
+        if [ -n "$INPUT_AGENT_REPOSITORY" ]; then args+=(--agent-repository "$INPUT_AGENT_REPOSITORY"); fi
+        if [ -n "$INPUT_AGENT_REF" ]; then args+=(--agent-ref "$INPUT_AGENT_REF"); fi
+        if [ -n "$INPUT_AGENT_PATHS" ]; then args+=(--agent-paths "$INPUT_AGENT_PATHS"); fi
+        if [ -n "$INPUT_TEMPLATE" ]; then args+=(--template "$INPUT_TEMPLATE"); fi
+        if [ -n "$INPUT_CONTENDERS" ]; then args+=(--contenders "$INPUT_CONTENDERS"); fi
+        if [ -n "$INPUT_EVE" ]; then args+=(--eve "$INPUT_EVE"); fi
+        if [ -n "$INPUT_TASK" ]; then args+=(--task "$INPUT_TASK"); fi
+        node "$BENCHMARK_ACTION/release/action-runner.mjs" "${args[@]}"
+    - name: Publish Actions summary
+      if: always()
+      shell: bash
+      env:
+        OUTPUT_DIR: ${{ inputs.output }}
+      run: |
+        if [ -f "$OUTPUT_DIR/report.md" ]; then
+          cat "$OUTPUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo 'Preparation or benchmark execution failed before a complete result was preserved.' >> "$GITHUB_STEP_SUMMARY"
+        fi
+    - name: Update bot-owned PR comment
+      if: always() && (github.event_name == 'pull_request' || github.event_name == 'issue_comment')
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        BENCHMARK_ACTION: ${{ github.action_path }}
+        OUTPUT_DIR: ${{ inputs.output }}
+      run: |
+        if [ -f "$OUTPUT_DIR/report.json" ]; then
+          node "$BENCHMARK_ACTION/release/github-publication.mjs" "$OUTPUT_DIR/report.json" "$OUTPUT_DIR/comment.md" "$GITHUB_EVENT_PATH"
+        fi
+    - name: Upload machine-readable benchmark artifact
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.output }}/
+        include-hidden-files: false
+        if-no-files-found: warn

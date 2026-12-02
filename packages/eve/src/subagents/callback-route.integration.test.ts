@@ -1,3 +1,4 @@
+// @linux-only: a remote reply hook on Workflow, behind the callback route
 import { expect, it } from "vitest";
 
 import { remoteReplyWorkflow } from "#internal/testing/remote-reply-workflow.js";

@@ -11,7 +11,12 @@ import {
   type TypedToolCall,
 } from "ai";
 
-import { AuthKey, HistoryStateKey } from "#context/keys.js";
+import {
+  AuthKey,
+  DisabledProviderToolsKey,
+  HistoryStateKey,
+  ModelMaxOutputTokensKey,
+} from "#context/keys.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { visibleSkillNotice } from "#execution/skills/instructions.js";
 import { workingTaskIds } from "#execution/tasks/model-step.js";
@@ -31,9 +36,10 @@ import {
   EmptyModelResponseError,
   ModelStreamStalledError,
   rejectsCredential,
+  isContextOverflowError,
 } from "#harness/model-call/errors.js";
 import { type ModelProfile, resolveModelProfile } from "#harness/model-profile.js";
-import { awaitsProviderToolResult } from "#harness/provider-tool-history.js";
+import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import { estimateRequestEnvelope } from "#harness/request-envelope.js";
 import { summarizeKnownError } from "#harness/semantic-errors/index.js";
 import { retryRun } from "#harness/session-machine/runs.js";
@@ -60,13 +66,16 @@ import type { StepResult } from "#harness/types.js";
 import { stepReference } from "#harness/step/context.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
 import { createLogger, logError } from "#internal/logging.js";
-import { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
+import { getInputTokenCount } from "#harness/compaction/engine.js";
+import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
+import { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import { compactedTurnInput, historyBeforeCall } from "#harness/compaction/step.js";
 import { reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import { buildGatewayAttributionHeaders, withGatewayTraceContext } from "./model.js";
 import {
   isEmptyModelResponse,
   recoverModelCall,
+  resolveMaxOutputTokens,
   rethrowNoOutputAsEmptyResponse,
 } from "./recovery.js";
 import { stepDraft, stepMessages, stepSystem } from "#definitions/step.js";
@@ -83,16 +92,22 @@ import {
 } from "#harness/call-executor.js";
 import { extractGatewayCostUsd } from "./usage.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
+import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 
 const environment = process.env.NODE_ENV ?? "unknown";
 
 const log = createLogger("harness.tool-loop");
 
 const MODEL_OUTPUT_TIMEOUT_MS = 10 * 60_000;
+const REASONING_TAIL_CHARS = 1_500;
 
 export interface ModelCallOptions {
+  readonly compactedAfterOverflow?: boolean;
   readonly disabledProviderTools?: ReadonlySet<string>;
+  readonly emptyResponseAttempts?: number;
   readonly extraSystemNote?: string;
+  readonly maxOutputTokensOverride?: number | null;
+  readonly reasoningOverride?: AgentReasoningDefinition;
   readonly retryReason?: "empty-response";
   readonly trailingUserNote?: string;
 }
@@ -105,6 +120,7 @@ interface ModelCallerInput {
   readonly approvalMemory: ApprovalMemory;
   readonly projectedMessages: HarnessModelMessage[];
   readonly newRun: () => Promise<void>;
+  readonly onBeforeInlineCalls?: (usage: Usage | undefined) => void;
   readonly renewCredential?: (rejection: unknown) => Promise<void>;
   readonly startRun: (attempt: number) => Promise<void>;
 }
@@ -120,9 +136,11 @@ export class ModelCaller {
   private system: string | readonly string[] = "";
   private unkeptUsage: Usage | undefined;
   private compactionFailure: { readonly error: unknown } | undefined;
+  private overflowPending = false;
   private attemptIndex = 0;
   private started: number | undefined;
   private acceptedOutput = false;
+  private lastMaxOutputTokens: number | undefined;
 
   private readonly step: Step;
   private readonly prompt: Prompt;
@@ -148,7 +166,14 @@ export class ModelCaller {
   }
 
   async call(): Promise<HarnessStepResult> {
-    let options: ModelCallOptions = {};
+    const modelId = stepReference(this.step).id;
+    const cachedDisabled = this.step.ctx.get(DisabledProviderToolsKey)?.[modelId];
+    const cachedMaxOutput = this.step.ctx.get(ModelMaxOutputTokensKey)?.[modelId];
+    let options: ModelCallOptions = {
+      ...(cachedDisabled !== undefined &&
+        cachedDisabled.length > 0 && { disabledProviderTools: new Set(cachedDisabled) }),
+      ...(cachedMaxOutput !== undefined && { maxOutputTokensOverride: cachedMaxOutput }),
+    };
     const diagnostics = {
       policies: [() => (this.compactionFailure === undefined ? ALLOW_RETRY : STOP_RETRY)],
       onRetry: (error: unknown) => this.prepareRetry(error),
@@ -173,8 +198,43 @@ export class ModelCaller {
           await this.prepareRetry(error);
           continue;
         }
-        const recovery = recoverModelCall(error, options, diagnostics);
+        if (
+          !options.compactedAfterOverflow &&
+          this.prompt.messages.length > 1 &&
+          !this.acceptedOutput &&
+          isContextOverflowError(error)
+        ) {
+          await this.prepareRetry(error);
+          options = { ...options, compactedAfterOverflow: true };
+          this.overflowPending = true;
+          continue;
+        }
+        const recovery = recoverModelCall(error, options, {
+          ...diagnostics,
+          attemptedMaxOutputTokens: this.lastMaxOutputTokens,
+        });
         if (recovery === undefined) throw error;
+        if (
+          recovery.disabledProviderTools !== undefined &&
+          recovery.disabledProviderTools.size > 0 &&
+          recovery.disabledProviderTools !== options.disabledProviderTools
+        ) {
+          const previous = this.step.ctx.get(DisabledProviderToolsKey) ?? {};
+          const merged = [
+            ...new Set([...(previous[modelId] ?? []), ...recovery.disabledProviderTools]),
+          ];
+          this.step.ctx.set(DisabledProviderToolsKey, { ...previous, [modelId]: merged });
+        }
+        if (
+          recovery.maxOutputTokensOverride !== undefined &&
+          recovery.maxOutputTokensOverride !== options.maxOutputTokensOverride
+        ) {
+          const previous = this.step.ctx.get(ModelMaxOutputTokensKey) ?? {};
+          this.step.ctx.set(ModelMaxOutputTokensKey, {
+            ...previous,
+            [modelId]: recovery.maxOutputTokensOverride,
+          });
+        }
         await this.prepareRetry(error);
         options = recovery;
       }
@@ -198,13 +258,15 @@ export class ModelCaller {
     await step.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
   }
 
-  async failIfCompactionFailed(): Promise<StepResult | undefined> {
+  async failIfCompactionFailed(perUserTurnModel: boolean): Promise<StepResult | undefined> {
     if (this.compactionFailure === undefined) return undefined;
     const { error } = this.compactionFailure;
-    if (error instanceof CompactionOverLimitError) {
+    if (error instanceof CompactionOverLimitError || error instanceof CompactionOverflowError) {
       return reportCompactionFailure(this.step, error);
     }
-    return reportModelCallFailure(this.step, error);
+    return reportModelCallFailure(this.step, error, {
+      perUserModel: perUserTurnModel && agentSettings(this.step).compactionModel === undefined,
+    });
   }
 
   async abandon(): Promise<readonly ModelMessage[]> {
@@ -305,12 +367,18 @@ export class ModelCaller {
         model: this.input.model,
         renew: this.input.renewCredential,
         promptMessages: withClientContext(prompt),
+        request: {
+          instructions: this.framing(options, this.request.nonSystemMessages).instructions,
+          tools,
+        },
         requestEnvelopeTokens: this.requestEnvelopeTokens,
+        ...(this.overflowPending && { overflow: true as const }),
       });
     } catch (error) {
       this.compactionFailure = { error };
       throw error;
     }
+    this.overflowPending = false;
     if (compacted === undefined) return tools;
     compactPrompt(step, prompt, compacted);
     const turnInput = compactedTurnInput(prompt.messages);
@@ -364,9 +432,23 @@ export class ModelCaller {
       profile: this.profile,
       session: step.session,
     });
+    const compaction = step.session.compaction;
+    const estimatedInputTokens = getInputTokenCount(
+      this.request.history,
+      compaction,
+      this.requestEnvelopeTokens,
+      compaction.requestEnvelopeTokens,
+    );
+    const maxOutputTokens = resolveMaxOutputTokens(
+      stepReference(step).contextWindowTokens,
+      estimatedInputTokens,
+      options.maxOutputTokensOverride,
+    );
+    this.lastMaxOutputTokens = maxOutputTokens;
     const settings = {
       headers: this.attributionHeaders,
       instructions,
+      ...(maxOutputTokens !== undefined && { maxOutputTokens }),
       model: withUniqueCallIds(
         withGatewayTraceContext(
           model,
@@ -394,7 +476,8 @@ export class ModelCaller {
       onStepEnd: hooks.onStepEnd,
       onStepStart: hooks.onStepStart,
       prepareStep: hooks.prepareStep,
-      reasoning: stepReference(step).reasoning ?? agentSettings(step).reasoning,
+      reasoning:
+        options.reasoningOverride ?? stepReference(step).reasoning ?? agentSettings(step).reasoning,
       runtimeContext,
       stopWhen: isStepCount(1),
       telemetry: attempt?.telemetry,
@@ -482,10 +565,22 @@ export class ModelCaller {
     const { finishReason } = stepResult;
     if (finishReason !== "stop" && finishReason !== "tool-calls") return NO_INLINE_CALLS;
     const { step } = this;
+    let notifiedInlineUsage = false;
     const results = await executeInlineCalls({
       abortSignal: this.input.generation.signal,
       approvalMemory: this.input.approvalMemory,
-      beforeExecute: () => this.input.generation.protectToolExecution(),
+      beforeExecute: () => {
+        this.input.generation.protectToolExecution();
+        if (!notifiedInlineUsage) {
+          notifiedInlineUsage = true;
+          this.input.onBeforeInlineCalls?.(
+            runUsageOf({
+              costUsd: extractGatewayCostUsd(stepResult.providerMetadata),
+              usage: stepResult.usage,
+            }),
+          );
+        }
+      },
       excludedCallIds: options.excludedCallIds ?? new Set(),
       messages,
       modelCallId: stepResult.callId,
@@ -515,8 +610,36 @@ function assertUsableResponse(
     extractToolResultCallIds(responseMessages).size === 0 &&
     !options.hasInlineResults
   ) {
-    throw new EmptyModelResponseError();
+    throw new EmptyModelResponseError({
+      finishReason: stepResult.finishReason,
+      reasoningTail: extractReasoningTail(stepResult, responseMessages),
+    });
   }
+}
+
+function extractReasoningTail(
+  stepResult: HarnessStepResult,
+  responseMessages: Parameters<typeof extractToolResultCallIds>[0],
+): string | undefined {
+  const chunks: string[] = [];
+  for (const part of stepResult.content ?? []) {
+    if (part.type === "reasoning" && typeof part.text === "string" && part.text.length > 0) {
+      chunks.push(part.text);
+    }
+  }
+  if (chunks.length === 0) {
+    for (const message of responseMessages) {
+      if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+      for (const part of message.content) {
+        if (part.type === "reasoning" && typeof part.text === "string" && part.text.length > 0) {
+          chunks.push(part.text);
+        }
+      }
+    }
+  }
+  const combined = chunks.join("\n").trim();
+  if (combined.length === 0) return undefined;
+  return combined.length <= REASONING_TAIL_CHARS ? combined : combined.slice(-REASONING_TAIL_CHARS);
 }
 
 function isAbortError(error: unknown): boolean {

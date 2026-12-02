@@ -88,6 +88,14 @@ describe("summarizeKnownError (catalog table)", () => {
       id: "gateway-free-tier-model-restricted",
     },
     {
+      title: "gateway policy refusal by upstream type",
+      error: gatewayUpstreamBillingError(
+        "no_providers_available",
+        "Your team (acme-test) has restricted access to this provider.",
+      ),
+      id: "gateway-policy-refused",
+    },
+    {
       title: "gateway free-tier model rate limit",
       error: named(
         "GatewayInvalidRequestError",

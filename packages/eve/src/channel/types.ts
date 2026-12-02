@@ -3,6 +3,7 @@ import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 
 import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
 import type { SessionInboxAddress } from "#execution/session-inbox/address.js";
 import type { CancelTurnResult as ProtocolCancelTurnResult } from "#protocol/cancel-turn.js";
 import type {
@@ -412,6 +413,10 @@ export interface RunHandle {
   readonly claimedContinuation?: boolean;
 }
 
+export interface LineStreamOptions extends SessionStreamOptions {
+  readonly tailIndex?: Promise<number>;
+}
+
 export interface Runtime {
   createSession(input: RunInput): Promise<RunHandle>;
 
@@ -433,12 +438,13 @@ export interface Runtime {
     options?: SessionStreamOptions,
   ): Promise<ReadableStream<SessionStreamEvent>>;
 
-  getLineStream(
-    sessionId: string,
-    options?: SessionStreamOptions,
-  ): Promise<ReadableStream<unknown>>;
+  getLineStream(sessionId: string, options?: LineStreamOptions): Promise<ReadableStream<unknown>>;
 
   getStreamTailIndex(sessionId: string): Promise<number>;
+
+  getStreamTailInfo?(sessionId: string): Promise<SessionStreamTailInfo>;
+
+  getStreamVersion?(sessionId: string): Promise<string | undefined>;
 
   readChildBinding?(
     sessionId: string,

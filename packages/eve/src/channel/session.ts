@@ -1,4 +1,5 @@
 import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
 import type { SessionReader } from "#shared/session.js";
 import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
@@ -12,6 +13,7 @@ import {
 } from "#channel/delivery-metadata.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type {
+  LineStreamOptions,
   SessionStreamOptions,
   SessionControlOptions,
   Runtime,
@@ -21,7 +23,7 @@ import type {
   TurnCaller,
 } from "#channel/types.js";
 import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/types.js";
-import { serializeFilePartsInMessage } from "#channel/send-input.js";
+import { prepareSessionHistory, serializeFilePartsInMessage } from "#channel/send-input.js";
 import type { SessionAuth } from "#context/keys.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import {
@@ -34,7 +36,7 @@ import {
 } from "#context/keys.js";
 import { type Answer, type StrictAnswers, parseAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
-import { type SessionHistoryMessage, validateSessionHistory } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { toChannelLocalContinuationToken } from "#shared/continuation-token.js";
 import { attachClientContext, readClientContext } from "#internal/client-context.js";
 
@@ -62,8 +64,10 @@ export interface Session extends SessionReader {
 
 export interface InternalSession extends Session {
   getChildBinding?(childSessionId: string): Promise<RemoteChildBinding | undefined>;
-  getLineStream(options?: SessionStreamOptions): Promise<ReadableStream<unknown>>;
+  getLineStream(options?: LineStreamOptions): Promise<ReadableStream<unknown>>;
   getStreamTailIndex(): Promise<number>;
+  getStreamTailInfo?(): Promise<SessionStreamTailInfo>;
+  getStreamVersion?(): Promise<string | undefined>;
   hasRunnableOwner(): Promise<boolean>;
 }
 
@@ -158,7 +162,7 @@ export function createSession(
       const caller = sessionCallbackToTurnCaller(
         (options as InternalSessionDeliveryOptions).callback,
       );
-      const history = validateSessionHistory(options.history);
+      const history = prepareSessionHistory(options.history);
       const payload = attachClientContext<{
         context?: readonly string[];
         history?: readonly SessionHistoryMessage[];
@@ -264,11 +268,17 @@ export function createSession(
         },
       };
     },
-    async getLineStream(options?: SessionStreamOptions) {
+    async getLineStream(options?: LineStreamOptions) {
       return runtime.getLineStream(id, options);
     },
     async getStreamTailIndex() {
       return runtime.getStreamTailIndex(id);
+    },
+    ...(runtime.getStreamTailInfo !== undefined && {
+      getStreamTailInfo: () => runtime.getStreamTailInfo!(id),
+    }),
+    async getStreamVersion() {
+      return await runtime.getStreamVersion?.(id);
     },
     async hasRunnableOwner() {
       return (await runtime.hasRunnableOwner?.(id)) ?? true;

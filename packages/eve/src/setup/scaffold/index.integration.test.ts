@@ -297,10 +297,10 @@ describe("ensureChannel", () => {
     expect(packageJson).not.toContain('"better-auth"');
     expect(packageJson).not.toContain('"@opentelemetry/api"');
     expect(packageJson).toContain('"next": "16.2.6"');
-    expect(packageJson).toContain('"shiki": "3.23.0"');
-    expect(packageJson).toContain('"@shikijs/core": "3.23.0"');
-    expect(packageJson).toContain('"@shikijs/engine-javascript": "3.23.0"');
-    expect(packageJson).toContain('"@shikijs/engine-oniguruma": "3.23.0"');
+    expect(packageJson).toContain('"shiki": "4.6.0"');
+    expect(packageJson).toContain('"@shikijs/core": "4.6.0"');
+    expect(packageJson).toContain('"@shikijs/engine-javascript": "4.6.0"');
+    expect(packageJson).toContain('"@shikijs/engine-oniguruma": "4.6.0"');
     expect(packageJson).toContain('"build:eve": "eve build"');
     expect(packageJson).toContain('"dev": "next dev"');
     expect(packageJson).toContain('"dev:eve": "eve dev"');
@@ -1183,6 +1183,8 @@ describe("scaffoldBaseProject", () => {
     expect(agentsMd).toContain("eve deploy --non-interactive --yes");
     expect(agentsMd).toContain("Use eve to link and deploy Vercel projects");
     expect(agentsMd).toContain("Run the validation the task requests");
+    const gitignore = (await readFile(join(projectRoot, ".gitignore"), "utf8")).split("\n");
+    expect(gitignore.indexOf("!.env.example")).toBeGreaterThan(gitignore.indexOf(".env*"));
     const vercelignore = await readFile(join(projectRoot, ".vercelignore"), "utf8");
     for (const entry of [".env*", ".eve", ".output", ".nitro", "dist"]) {
       expect(vercelignore.split("\n")).toContain(entry);

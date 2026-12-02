@@ -2,8 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import { type ContextAccessor, type ContextKey, resolveKey } from "#context/key.js";
 import { LocalDevRequestKey, type LocalDevRequestProvenance } from "#context/keys.js";
-
-const EVE_CONTEXT_STORAGE_KEY = Symbol.for("eve.context-storage");
+import { eveGlobal } from "#shared/eve-global.js";
 
 export interface AlsContext extends ContextAccessor {
   readonly localDevRequest?: LocalDevRequestProvenance;
@@ -93,17 +92,7 @@ interface ContextScope {
   readonly values?: ReadonlyMap<symbol, unknown>;
 }
 
-type AlsContextStorageGlobal = typeof globalThis & {
-  [EVE_CONTEXT_STORAGE_KEY]?: AsyncLocalStorage<ContextScope>;
-};
-
-const globalContextStorage = globalThis as AlsContextStorageGlobal;
-
-if (globalContextStorage[EVE_CONTEXT_STORAGE_KEY] === undefined) {
-  globalContextStorage[EVE_CONTEXT_STORAGE_KEY] = new AsyncLocalStorage<ContextScope>();
-}
-
-const storage = globalContextStorage[EVE_CONTEXT_STORAGE_KEY];
+const storage = eveGlobal("eve.context-storage", () => new AsyncLocalStorage<ContextScope>());
 export const contextStorage = {
   getStore: (): AlsContext | undefined => storage.getStore()?.context,
   run: <T>(context: AlsContext, fn: () => T): T => storage.run({ context }, fn),

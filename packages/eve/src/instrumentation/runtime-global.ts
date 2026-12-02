@@ -1,25 +1,20 @@
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
 
 const INSTRUMENTATION_RUNTIME_KEY = Symbol.for("eve.instrumentation-runtime");
-
-type InstrumentationGlobal = typeof globalThis & {
-  [INSTRUMENTATION_RUNTIME_KEY]?: InstrumentationRuntime;
-};
-
-const globalRuntime = globalThis as InstrumentationGlobal;
+const store = globalThis as { [INSTRUMENTATION_RUNTIME_KEY]?: InstrumentationRuntime };
 
 export function registerInstrumentationRuntime(
   runtime: InstrumentationRuntime,
 ): InstrumentationRuntime {
-  const existing = globalRuntime[INSTRUMENTATION_RUNTIME_KEY];
+  const existing = store[INSTRUMENTATION_RUNTIME_KEY];
   if (existing !== undefined) {
     existing.otelSettings = runtime.otelSettings;
     return existing;
   }
-  globalRuntime[INSTRUMENTATION_RUNTIME_KEY] = runtime;
+  store[INSTRUMENTATION_RUNTIME_KEY] = runtime;
   return runtime;
 }
 
 export function getInstrumentationRuntime(): InstrumentationRuntime | undefined {
-  return globalRuntime[INSTRUMENTATION_RUNTIME_KEY];
+  return store[INSTRUMENTATION_RUNTIME_KEY];
 }

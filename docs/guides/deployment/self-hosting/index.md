@@ -3,7 +3,7 @@ title: "Self-Host eve"
 description: "Run an eve agent as a Node service on your own infrastructure, and choose the Workflow world and sandbox it uses."
 ---
 
-Self-host eve by running the Node server that `eve build` produces on your own servers, container platform, or behind your own reverse proxy. The server runs every session as a durable workflow, so conversations, human approvals, and subagent work survive process restarts. eve backs that durability with a [Workflow world](/docs/guides/deployment/workflow-worlds) and runs shell and file tools in a [sandbox](/docs/sandbox). Both have self-hosted defaults, and you can replace either one without changing your agent's behavior.
+Self-host eve by running the Node server that `eve build` produces on your own servers, container platform, or behind your own reverse proxy. The server runs every session as a durable workflow, so conversations, human approvals, and subagent work survive process restarts. eve backs that durability with a [Workflow world](/docs/guides/deployment/workflow-worlds) and runs shell and file tools in a [sandbox](/docs/sandbox). Both have self-hosted defaults, and you can replace either one without changing your agent's behavior. If you are starting a new project, scaffold it first with `eve init <name>` (`--non-interactive` in scripts or coding agents) so you have the standard `package.json`, `tsconfig.json`, starter `agent/` files, and `AGENTS.md`; see [Getting Started](/docs/getting-started).
 
 ## What a self-hosted deployment needs
 

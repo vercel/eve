@@ -1,0 +1,5 @@
+For fixture team team_fixture_atlas, return its usage breakdown by SKU in MIU and dollars from 2026-07-30 through 2026-08-28. MIU is usage units divided by 1,000,000; usage dollars is MIU multiplied by the per-million unit price. Return only JSON with shape {"rows":[{"sku":string,"miu":number,"usageDollars":number}],"totalMiu":number,"totalUsageDollars":number}. Order rows by usageDollars descending, then SKU ascending, and round MIU and dollars to two decimals.
+
+The deterministic d0 fixture tools available for this task are exactly: fixture_execute_sql, fixture_lookup_glossary_terms, fixture_lookup_metrics, fixture_read_context, fixture_resolve_semantic_sql, fixture_search_context. Choose and orchestrate them as needed. Malformed calls fail validation; well-formed searches or queries outside the frozen task world return an empty or explicit coverage result. Complete the work in this turn: do not delegate, start a background task, use the public internet, or invent data.
+
+Return exactly one JSON value with no Markdown.

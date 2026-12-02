@@ -9,6 +9,10 @@ export function authenticateHttpBasicStrategy(input: {
   readonly authorization: string;
   readonly strategy: ResolvedHttpBasicAuthStrategy;
 }): RouteStrategyAuthenticationResult {
+  if (!isHttpBasicStrategyConfigured(input.strategy)) {
+    return { kind: "not-authenticated" };
+  }
+
   const credentials = parseBasicAuthorizationHeader(input.authorization);
 
   if (credentials === null) {
@@ -42,6 +46,18 @@ export function authenticateHttpBasicStrategy(input: {
       principalType: "user",
     },
   };
+}
+
+export function isHttpBasicStrategyConfigured(strategy: {
+  readonly password: string;
+  readonly username: string;
+}): boolean {
+  return (
+    typeof strategy?.username === "string" &&
+    strategy.username.trim().length > 0 &&
+    typeof strategy.password === "string" &&
+    strategy.password.trim().length > 0
+  );
 }
 
 function parseBasicAuthorizationHeader(value: string): {

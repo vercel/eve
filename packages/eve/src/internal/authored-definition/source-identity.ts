@@ -1,3 +1,5 @@
+import { eveGlobal } from "#shared/eve-global.js";
+
 type DefinitionSourceKind = "connection" | "tool";
 
 type DefinitionSourceEntry = {
@@ -23,19 +25,14 @@ export type RegisteredDefinitionSource =
   | { readonly kind: "ambiguous" };
 
 const DEFINITION_KEY = Symbol.for("eve.definition-source-key");
-const RESOLVED_REGISTRY_SYMBOL = Symbol.for("eve.resolved-definition-sources");
-const FALLBACK_REGISTRY_SYMBOL = Symbol.for("eve.fallback-definition-sources");
-
-type RegistryGlobal = typeof globalThis & {
-  [RESOLVED_REGISTRY_SYMBOL]?: WeakMap<object, DefinitionSource>;
-  [FALLBACK_REGISTRY_SYMBOL]?: Map<string, FallbackDefinitionSource>;
-};
-
-const registryContainer = globalThis as RegistryGlobal;
-registryContainer[RESOLVED_REGISTRY_SYMBOL] ??= new WeakMap();
-registryContainer[FALLBACK_REGISTRY_SYMBOL] ??= new Map();
-const resolvedSources = registryContainer[RESOLVED_REGISTRY_SYMBOL];
-const fallbackSources = registryContainer[FALLBACK_REGISTRY_SYMBOL];
+const resolvedSources = eveGlobal(
+  "eve.resolved-definition-sources",
+  () => new WeakMap<object, DefinitionSource>(),
+);
+const fallbackSources = eveGlobal(
+  "eve.fallback-definition-sources",
+  () => new Map<string, FallbackDefinitionSource>(),
+);
 
 export function stampDefinitionKey(definition: object, key: string): void {
   Object.defineProperty(definition, DEFINITION_KEY, { configurable: true, value: key });

@@ -1,0 +1,19 @@
+schema_version = "1.4"
+
+[task]
+name = "author-006-custom-channel"
+
+[agent]
+timeout_sec = 900
+
+[verifier]
+timeout_sec = 600
+shared_graders = true
+
+[environment]
+build_timeout_sec = 600
+cpus = 2
+memory_mb = 4096
+allow_internet = true
+setup_script = "setup.sh"
+subject_eve = true

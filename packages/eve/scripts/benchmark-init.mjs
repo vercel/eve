@@ -14,10 +14,11 @@ if (process.platform !== "linux" && process.platform !== "darwin")
 const RUN_TIMEOUT_MS = 5 * 60_000;
 const PROJECT_NAME = "my-agent";
 const PROMPT_GLYPH = "❯";
+const ONBOARDING_MARKER = "Esc back";
+const INSTALL_END_MARKERS = ["Initializing Git", "Starting agent…"];
 const MARKERS = {
   download: "Creating agent",
   installStart: "Installing dependencies",
-  installEnd: "Initializing Git",
   created: "Created an",
 };
 const PROBE_TIMEOUT_MS = 5000;
@@ -109,6 +110,7 @@ for (let run = 1; run <= runs; run++) {
   for (const name of HOME_ENV) delete env[name];
   const seen = {};
   let log = "";
+  let onboardingDismissedAt;
   const start = performance.now();
   const child = spawnInTerminal(
     ["npx", "--yes", "--package", tarball, "--", "eve", "init", PROJECT_NAME],
@@ -138,12 +140,30 @@ for (let run = 1; run <= runs; run++) {
       }
     }
     if (
-      seen.created !== undefined &&
-      seen.prompt === undefined &&
-      log.slice(log.indexOf(MARKERS.created)).includes(PROMPT_GLYPH)
+      onboardingDismissedAt === undefined &&
+      seen.created === undefined &&
+      log.includes(ONBOARDING_MARKER)
     ) {
-      seen.prompt = now;
-      promptSeen();
+      onboardingDismissedAt = log.length;
+      child.stdin.write("\x1b");
+    }
+    if (seen.installStart !== undefined && seen.installEnd === undefined) {
+      const afterInstall = log.slice(log.indexOf(MARKERS.installStart));
+      if (INSTALL_END_MARKERS.some((text) => afterInstall.includes(text))) {
+        seen.installEnd = now;
+      }
+    }
+    if (seen.prompt === undefined) {
+      const promptStart =
+        onboardingDismissedAt !== undefined
+          ? onboardingDismissedAt
+          : seen.created !== undefined
+            ? log.indexOf(MARKERS.created)
+            : -1;
+      if (promptStart !== -1 && log.slice(promptStart).includes(PROMPT_GLYPH)) {
+        seen.prompt = now;
+        promptSeen();
+      }
     }
   });
   child.stderr.on("data", (data) => {

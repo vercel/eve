@@ -1,3 +1,4 @@
+// @linux-only: session edge cases; compiled from memory; Workflow + in-process cells
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { DeliverPayload, SessionAuthContext, SessionParent } from "#channel/types.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
@@ -1442,7 +1443,7 @@ describe("approvals off the happy path", () => {
 describe("models that fail", () => {
   it.each([
     { delegated: false, attempts: 1, outcome: "completed" },
-    { delegated: true, attempts: 2, outcome: "failed" },
+    { delegated: true, attempts: 4, outcome: "failed" },
   ] as const)(
     "handles an empty stop response with delegated=$delegated",
     async ({ delegated, attempts, outcome }) => {

@@ -71,15 +71,18 @@ overrides:
   "dompurify@<3.4.17": "3.4.17"
   "turndown@<7.2.5": "7.2.5"
   "zod@>=4.0.0 <4.6.6": "4.6.7"
+  "@modelcontextprotocol/sdk@<1.32.0": "1.32.2"
+  "@sveltejs/kit@>=2.42.0 <3.1.1": "3.4.1"
   # eve ships one vendored Zod (packages/eve/scripts/vendor-compiled/zod.mjs).
   # @vercel/cli-config, which @vercel/oidc uses, pins its own Zod 4 release,
   # and the vendor build fails on a second copy.
   "@vercel/cli-config>zod": "catalog:"
-  # @vercel/connect peers on eve. Inside packages/eve that peer cannot resolve
-  # to the workspace package, so pnpm pulls a published eve from npm instead.
-  # Since pnpm 12.9, `pnpm update` re-resolves that peer to the workspace
-  # version, which is unpublished on release PRs and fails the install.
-  "@vercel/connect>eve": "workspace:*"
+  # Third-party packages such as @vercel/connect and capable-kit peer on eve.
+  # Without an override, pnpm can resolve those peers to a published eve from
+  # npm when the importer does not link the workspace package. Since pnpm 12.9,
+  # `pnpm update` re-resolves that peer to the workspace version, which is
+  # unpublished on release PRs and fails the install.
+  eve: "workspace:*"
 
 minimumReleaseAge: 2880 # 2 days
 

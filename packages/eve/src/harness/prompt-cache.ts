@@ -1,6 +1,7 @@
 import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
 
 import type { ModelProfile } from "#harness/model-profile.js";
+import { isObject } from "#shared/guards.js";
 
 const ANTHROPIC_CACHE_MARKERS = Object.freeze({
   "5m": Object.freeze({
@@ -40,11 +41,61 @@ export function omitGatewayAutoCaching(
   providerOptions: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
   const gateway = providerOptions.gateway;
-  if (gateway === null || typeof gateway !== "object" || Array.isArray(gateway)) {
+  if (!isObject(gateway)) {
     return { ...providerOptions };
   }
-  const { caching, ...rest } = gateway as Record<string, unknown>;
+  const { caching, ...rest } = gateway;
   return { ...providerOptions, gateway: caching === "auto" ? rest : gateway };
+}
+
+const OPENAI_CACHE_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "promptCacheKey",
+  "promptCacheOptions",
+  "promptCacheRetention",
+]);
+const VERTEX_CACHE_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "cacheControl",
+  "cache_control",
+  "cachedContent",
+]);
+const PROMPT_CACHE_OPTION_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["anthropic", new Set(["cacheControl", "cache_control"])],
+  ["azure", OPENAI_CACHE_OPTION_KEYS],
+  ["bedrock", new Set(["cachePoint"])],
+  ["gateway", new Set(["cacheAnchorMessageIndex", "cacheTtl", "cache_ttl"])],
+  ["google", new Set(["cachedContent"])],
+  ["googleVertex", VERTEX_CACHE_OPTION_KEYS],
+  ["openai", OPENAI_CACHE_OPTION_KEYS],
+  ["vertex", VERTEX_CACHE_OPTION_KEYS],
+]);
+
+export function omitPromptCaching(
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
+): Record<string, unknown> | undefined {
+  if (providerOptions === undefined) return undefined;
+
+  let changed = false;
+  const result: Record<string, unknown> = {};
+  for (const [namespace, value] of Object.entries(providerOptions)) {
+    const keys = PROMPT_CACHE_OPTION_KEYS.get(namespace);
+    if (keys === undefined || !isObject(value)) {
+      result[namespace] = value;
+      continue;
+    }
+    const entries = Object.entries(value);
+    const kept = entries.filter(
+      ([key, entry]) =>
+        !keys.has(key) && !(namespace === "gateway" && key === "caching" && entry === "auto"),
+    );
+    if (kept.length === entries.length) {
+      result[namespace] = value;
+      continue;
+    }
+    changed = true;
+    if (kept.length > 0) result[namespace] = Object.fromEntries(kept);
+  }
+  if (!changed) return providerOptions;
+  return Object.keys(result).length === 0 ? undefined : result;
 }
 
 export function applyLastToolCacheBreakpoint(tools: ToolSet, cache: AnthropicCache): ToolSet {
@@ -53,10 +104,22 @@ export function applyLastToolCacheBreakpoint(tools: ToolSet, cache: AnthropicCac
     return tools;
   }
 
+  let targetIndex = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const tool = entries[i]?.[1] as Record<string, unknown> | undefined;
+    if (tool?.type !== "provider") {
+      targetIndex = i;
+      break;
+    }
+  }
+  if (targetIndex === -1) {
+    return tools;
+  }
+
   const result: Record<string, unknown> = {};
   for (let i = 0; i < entries.length; i++) {
     const [name, tool] = entries[i] as [string, Record<string, unknown>];
-    if (i === entries.length - 1) {
+    if (i === targetIndex) {
       const existingProviderOptions =
         tool.providerOptions !== undefined && typeof tool.providerOptions === "object"
           ? (tool.providerOptions as Record<string, unknown>)
@@ -118,14 +181,35 @@ export function applyConversationCacheControl(
     };
   };
 
-  mark(out.length - 1);
+  let lastCacheable = -1;
+  for (let i = out.length - 1; i >= 0; i--) {
+    const candidate = out[i];
+    if (candidate !== undefined && !isNonCacheableAssistantMessage(candidate)) {
+      lastCacheable = i;
+      break;
+    }
+  }
+  if (lastCacheable === -1) {
+    return out;
+  }
 
-  for (let i = out.length - 2; i >= 0; i--) {
-    if (out[i]?.role === "assistant") {
+  mark(lastCacheable);
+
+  for (let i = lastCacheable - 1; i >= 0; i--) {
+    const candidate = out[i];
+    if (candidate?.role === "assistant" && !isNonCacheableAssistantMessage(candidate)) {
       mark(i);
       break;
     }
   }
 
   return out;
+}
+
+function isNonCacheableAssistantMessage(message: ModelMessage): boolean {
+  if (message.role !== "assistant") return false;
+  if (!Array.isArray(message.content) || message.content.length === 0) return false;
+  return message.content.every(
+    (part) => part.type === "reasoning" || (part.type === "text" && part.text.length === 0),
+  );
 }

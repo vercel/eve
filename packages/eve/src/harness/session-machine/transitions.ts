@@ -305,7 +305,10 @@ export function startDispatchedCalls(view: SessionView, pending: PendingDispatch
     ...pending.executing.map(({ callId, clearedBy }) => callStarted(callId, { clearedBy })),
     ...pending.started.flatMap((task) => startTask(view, task, introducedTasks).events),
     ...pending.refused.map(({ policy, result }) =>
-      callSettledFrom(result, { cause: { policy }, rejected: true }),
+      callSettledFrom(result, {
+        cause: { policy },
+        rejected: view.projection.view.calls[result.callId]?.status !== "running",
+      }),
     ),
   ]);
 }
@@ -330,10 +333,12 @@ export function startTask(
       },
     });
   }
-  events.push({
-    type: "call.started",
-    data: defined({ callId: task.callId, taskId: task.taskId, clearedBy: task.clearedBy }),
-  });
+  if (view.projection.view.calls[task.callId]?.status !== "running") {
+    events.push({
+      type: "call.started",
+      data: defined({ callId: task.callId, taskId: task.taskId, clearedBy: task.clearedBy }),
+    });
+  }
   return unchanged(view, events);
 }
 
@@ -665,6 +670,7 @@ export function awaitSignIns(
   input: {
     readonly stopped: readonly StoppedCall[];
     readonly challenges: readonly AuthorizationChallenge[];
+    readonly requester?: SuspendedStep["requester"];
   },
 ): SuspendedStep {
   const ids = stepCallIds(step);
@@ -688,6 +694,8 @@ export function awaitSignIns(
   return {
     ...step,
     messages: withoutResults(step.messages, callIds),
+    ...(step.requester === undefined &&
+      input.requester !== undefined && { requester: input.requester }),
     approved: [...(step.approved ?? []).filter((call) => !callIds.has(call.call.callId)), ...calls],
   };
 }
@@ -751,17 +759,17 @@ export function completeSignIn(
   const reportedByCalls = new Set(callSignIns(view.turn).map(signInAttemptKey));
   return unchanged(
     view,
-    input.completions
-      .filter((challenge) => !reportedByCalls.has(signInAttemptKey(challenge)))
-      .flatMap((challenge) =>
-        signInCallbackFacts(
-          tables,
-          challenge,
-          challenge.attemptId !== undefined && input.declined.has(challenge.attemptId)
-            ? { outcome: "declined", reason: SIGN_IN_DECLINED, retryable: false }
-            : { outcome: "accepted" },
-        ),
-      ),
+    input.completions.flatMap((challenge) => {
+      const declined = challenge.attemptId !== undefined && input.declined.has(challenge.attemptId);
+      if (!declined && reportedByCalls.has(signInAttemptKey(challenge))) return [];
+      return signInCallbackFacts(
+        tables,
+        challenge,
+        declined
+          ? { outcome: "declined", reason: SIGN_IN_DECLINED, retryable: false }
+          : { outcome: "accepted" },
+      );
+    }),
   );
 }
 
