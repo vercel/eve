@@ -8,6 +8,7 @@ const DEVELOPMENT_WORKER_SHUTDOWN_TIMEOUT_MS = 15_000;
 export interface EveDevRunnerInput {
   readonly entry: string;
   readonly name: string;
+  readonly output?: "stderr" | "stdout";
   readonly workerData: Readonly<Record<string, unknown>>;
 }
 
@@ -16,12 +17,22 @@ export class EveDevRunner extends NodeWorkerEnvRunner {
   readonly terminated = this.#terminated.promise;
 
   constructor(input: EveDevRunnerInput) {
+    const isSource = import.meta.url.endsWith(".ts");
+    const data: Record<string, unknown> = { entry: input.entry, ...input.workerData };
+    if (isSource) {
+      data.eveNodeWorkerEntry = resolvePackageCompiledFilePath(
+        "src/compiled/env-runner/node-worker.js",
+      );
+    }
+    if (input.output === "stderr") {
+      data.eveOutput = "stderr";
+    }
     super({
-      data: { entry: input.entry, ...input.workerData },
+      data,
       name: input.name,
-      workerEntry: import.meta.url.endsWith(".ts")
-        ? resolvePackageCompiledFilePath("src/compiled/env-runner/node-worker.js")
-        : fileURLToPath(new URL("./dev-worker-entry.js", import.meta.url)),
+      workerEntry: fileURLToPath(
+        new URL(isSource ? "./dev-worker-entry.ts" : "./dev-worker-entry.js", import.meta.url),
+      ),
     });
   }
 

@@ -50,8 +50,10 @@ export interface AuthoredSourceWatcherHandle {
 
 export async function startAuthoredSourceWatcher(input: {
   coordinator: DevelopmentAuthoredRebuildCoordinator;
+  log?: (message: string) => void;
   preparedHost: PreparedDevelopmentApplicationHost;
 }): Promise<AuthoredSourceWatcherHandle> {
+  const log = input.log ?? ((message: string) => console.log(message));
   let currentHost = input.preparedHost;
   let closed = false;
   let queue: Promise<void> = Promise.resolve();
@@ -94,7 +96,7 @@ export async function startAuthoredSourceWatcher(input: {
         pendingChangedPaths.clear();
         const previousHost = currentHost;
         if (!silent && changeEvents.length > 0) {
-          console.log(formatChangeDetectedLogLine(previousHost.appRoot, changeEvents));
+          log(formatChangeDetectedLogLine(previousHost.appRoot, changeEvents));
         }
 
         try {
@@ -103,9 +105,9 @@ export async function startAuthoredSourceWatcher(input: {
 
           if (!silent) {
             if (result.kind === "structural") {
-              console.log(STRUCTURAL_RELOAD_LOG_LINE);
+              log(STRUCTURAL_RELOAD_LOG_LINE);
             } else {
-              console.log(AUTHORED_ARTIFACTS_UPDATED_LOG_LINE);
+              log(AUTHORED_ARTIFACTS_UPDATED_LOG_LINE);
             }
           }
 

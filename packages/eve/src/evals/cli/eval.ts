@@ -159,6 +159,7 @@ export async function runEvalCommand(
       devServer = createDevelopmentServer(appRoot, {
         developmentExtensions: noDevelopmentExtensions(),
         host: "127.0.0.1",
+        output: "stderr",
         port: 0,
       });
       const started = await devServer.start();

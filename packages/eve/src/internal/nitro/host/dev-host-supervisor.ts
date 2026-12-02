@@ -60,6 +60,7 @@ export class DevHostSupervisor implements DevHostSwitch {
   readonly #listeners = new Set<{ beginClose(): Promise<void>; destroySockets(): void }>();
   readonly #logger: DevServerLogger;
   readonly #manager = new RunnerManager();
+  readonly #output?: "stderr" | "stdout";
   readonly #workers = new Set<Worker>();
   #active: Worker | undefined;
   #activeChange: PromiseWithResolvers<void> | undefined;
@@ -73,8 +74,12 @@ export class DevHostSupervisor implements DevHostSwitch {
   #spare: Spare | undefined;
   #workerCount = 0;
 
-  constructor(logger: DevServerLogger = console) {
+  constructor(
+    logger: DevServerLogger = console,
+    options?: { readonly output?: "stderr" | "stdout" },
+  ) {
     this.#logger = logger;
+    this.#output = options?.output;
     this.#manager.onClose(() => this.#restartAfterCrash());
   }
 
@@ -278,6 +283,7 @@ export class DevHostSupervisor implements DevHostSwitch {
     const runner = new EveDevRunner({
       entry: record.host.entry,
       name: `eve-dev-${String(this.#workerCount++)}`,
+      output: this.#output,
       workerData: record.host.workerData,
     });
     const worker: Worker = {

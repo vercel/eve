@@ -8,9 +8,13 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 
 import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import {
+  useTemporaryAppRoots,
+  useTemporaryDirectories,
+} from "#internal/testing/use-temporary-app-roots.js";
 
 const PAYLOAD_SIZE = 2_000_000;
+const createAppRoot = useTemporaryAppRoots();
 const createScratchDirectory = useTemporaryDirectories();
 
 it("writes the complete JSON report to piped stdout", async () => {
@@ -23,7 +27,12 @@ it("writes the complete JSON report to piped stdout", async () => {
 
   try {
     const address = server.address() as AddressInfo;
-    const result = await runEvalCli(appRoot, `http://127.0.0.1:${address.port}`);
+    const result = await runEvalCli(appRoot, [
+      "eval",
+      "--json",
+      "--url",
+      `http://127.0.0.1:${address.port}`,
+    ]);
 
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stderr).toBe("");
@@ -50,13 +59,80 @@ it.each([
 
   try {
     const address = server.address() as AddressInfo;
-    const result = await runEvalCli(appRoot, `http://127.0.0.1:${address.port}`, mode);
+    const result = await runEvalCli(
+      appRoot,
+      ["eval", "--json", "--url", `http://127.0.0.1:${address.port}`],
+      mode,
+    );
 
     expect(result.exitCode, result.stderr).toBe(0);
   } finally {
     await closeServer(server);
   }
 });
+
+it("keeps local eval --strict --json stdout valid JSON when tools log or use sandboxes", async () => {
+  const { appRoot } = await createAppRoot("eve-eval-json-sandbox-", {
+    files: {
+      "package.json": `${JSON.stringify({ dependencies: { eve: "*" }, name: "eval-json-sandbox-test", private: true, type: "module" })}\n`,
+      "agent/instructions.md": "You are a helpful assistant.\n",
+      "agent/sandbox/sandbox.ts": [
+        'import { defineSandbox } from "eve/sandbox";',
+        'import { JustBashSandbox } from "eve/sandbox/just-bash";',
+        "export const environment = JustBashSandbox.environment();",
+        "export default defineSandbox(() => environment.open());",
+        "",
+      ].join("\n"),
+      "agent/agent.ts": [
+        'import { defineAgent } from "eve";',
+        'import { mockModel } from "eve/evals";',
+        'console.log("agent-module-loaded");',
+        "export default defineAgent({",
+        "  model: mockModel({",
+        "    respond: ({ toolResults }) =>",
+        "      toolResults.length === 0",
+        '        ? { toolCalls: [{ name: "bash", input: { command: "printf sandbox-ok" } }] }',
+        '        : "ok",',
+        "  }),",
+        "});",
+        "",
+      ].join("\n"),
+      "evals/evals.config.ts": [
+        'import { defineEvalConfig } from "eve/evals";',
+        "export default defineEvalConfig({});",
+        "",
+      ].join("\n"),
+      "evals/smoke.eval.ts": [
+        'import { defineEval } from "eve/evals";',
+        "export default defineEval({",
+        "  async test(t) {",
+        '    await t.send("Hello");',
+        "    t.succeeded();",
+        '    t.calledTool("bash", { count: 1, output: /sandbox-ok/ });',
+        "  },",
+        "});",
+        "",
+      ].join("\n"),
+    },
+  });
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await runEvalCli(appRoot, ["eval", "--strict", "--json"], "collect", 30_000);
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    const report = JSON.parse(result.stdout) as {
+      failed: number;
+      passed: number;
+      results: [{ id: string; verdict: string }];
+    };
+    expect(report.passed).toBe(1);
+    expect(report.failed).toBe(0);
+    expect(report.results[0]).toMatchObject({ id: "smoke", verdict: "passed" });
+    expect(result.stderr).toContain("agent-module-loaded");
+    expect(result.stderr).toContain("eve: initializing 1 sandbox template...");
+    expect(result.stderr).toContain("eve: starting sandbox command: printf sandbox-ok");
+  }
+}, 60_000);
 
 async function createEvalApp(appRoot: string): Promise<void> {
   await mkdir(join(appRoot, "agent"), { recursive: true });
@@ -106,16 +182,27 @@ function createEvalTargetServer(): Server {
 
 async function runEvalCli(
   appRoot: string,
-  targetUrl: string,
+  args: readonly string[],
   stdoutMode: "collect" | "close-early" | "closed" = "collect",
+  timeoutMs = 10_000,
 ): Promise<{ exitCode: number | null; stderr: string; stdout: string }> {
   const cliEntrypointUrl = new URL("../../../dist/src/cli/run.js", import.meta.url).href;
+  const runnerDir = await createScratchDirectory("eve-eval-json-runner-");
+  const runnerPath = join(runnerDir, "run.mjs");
   const closeStdout =
-    stdoutMode === "closed" ? 'const { closeSync } = await import("node:fs"); closeSync(1);' : "";
-  const script = `${closeStdout} const { runCli } = await import(${JSON.stringify(cliEntrypointUrl)}); await runCli(["eval", "--json", "--url", ${JSON.stringify(targetUrl)}]);`;
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], {
+    stdoutMode === "closed" ? 'import { closeSync } from "node:fs";\ncloseSync(1);\n' : "";
+  await writeFile(
+    runnerPath,
+    `${closeStdout}const { runCli } = await import(${JSON.stringify(cliEntrypointUrl)});\nawait runCli(${JSON.stringify(args)});\n`,
+  );
+  const child = spawn(process.execPath, [runnerPath], {
     cwd: appRoot,
-    env: { ...process.env, EVE_EVAL_AUTH_TOKEN: "test-token" },
+    env: {
+      ...process.env,
+      EVE_EVAL_AUTH_TOKEN: "test-token",
+      EVE_TELEMETRY_DISABLED: "1",
+      NODE_ENV: "development",
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -132,7 +219,7 @@ async function runEvalCli(
     const timeout = setTimeout(() => {
       child.kill("SIGKILL");
       reject(new Error("eve eval did not exit after stdout closed"));
-    }, 10_000);
+    }, timeoutMs);
     child.once("error", (error) => {
       clearTimeout(timeout);
       reject(error);
