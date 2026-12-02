@@ -335,7 +335,10 @@ function resolveRepoInfo(config: BraintrustReporterConfig): {
   if (config.repoInfo === null) return { repoInfo: null, gitMetadataSettings: { collect: "none" } };
   if (config.repoInfo !== undefined) return { repoInfo: config.repoInfo };
   const git = resolveLocalGitMetadata(config.cwd ?? process.cwd());
-  return { repoInfo: git.sha ? { commit: git.sha, branch: git.branch } : null };
+  if (git.sha) return { repoInfo: { commit: git.sha, branch: git.branch } };
+  return config.cwd === undefined
+    ? { repoInfo: null }
+    : { repoInfo: null, gitMetadataSettings: { collect: "none" } };
 }
 
 function resolveExperimentMetadata(

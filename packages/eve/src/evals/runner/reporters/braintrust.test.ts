@@ -456,6 +456,17 @@ describe("braintrustReporter", () => {
     );
   });
 
+  it("disables SDK git collection when a configured cwd has no git metadata", async () => {
+    gitMocks.resolveLocalGitMetadata.mockReturnValue({});
+    const reporter = braintrustReporter(makeConfig({ cwd: "/tmp/not-a-repo" }));
+    await reporter.onRunStart([makeEval()], makeTarget());
+
+    expect(gitMocks.resolveLocalGitMetadata).toHaveBeenCalledWith("/tmp/not-a-repo");
+    expect(braintrustMocks.init).toHaveBeenCalledWith(
+      expect.objectContaining({ repoInfo: null, gitMetadataSettings: { collect: "none" } }),
+    );
+  });
+
   it("reads git metadata from process.cwd() by default", async () => {
     const reporter = braintrustReporter(makeConfig());
     await reporter.onRunStart([makeEval()], makeTarget());
