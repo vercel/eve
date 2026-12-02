@@ -1,7 +1,9 @@
 import {
-  truncateCardBodyText,
+  SLACK_BLOCK_KIT_PLAIN_TEXT_MAX_LENGTH,
   SLACK_SECTION_TEXT_MAX_LENGTH,
+  truncateCardBodyText,
   truncateContainerTitle,
+  truncateMessageText,
   truncateModalTitle,
   truncatePlainText,
   truncateSectionText,
@@ -52,6 +54,11 @@ const HITL_CODE_CHANNEL_ROUTE_PREFIX = `${ANSWER_ACTION_PREFIX}code:`;
 export type SlackHitlRoute = SlackSessionTarget;
 
 const RADIO_SELECT_OPTION_LIMIT = 6;
+const OPTION_DETAIL_PREFIX = "• ";
+const OPTION_DETAIL_NEWLINE_PREFIX = "\n• ";
+const OPTION_DETAIL_SEPARATOR = " — ";
+const OPTION_DETAIL_MAX_BLOCKS = 4;
+const OPTION_DETAIL_LABEL_MAX_LENGTH = 1000;
 const BUTTON_ACTION_ID_RE = /^(?:(?<kind>tool-approval):)?(?<requestId>.+):button:\d+$/u;
 const TOOL_INPUT_PREFIX = "*Tool input*\n```\n";
 const TOOL_INPUT_SUFFIX = "\n```";
@@ -216,17 +223,20 @@ export function renderInteractionBlocks(
     request.request.allowFreeform === true || !options || options.length === 0;
 
   if (options && options.length > 0 && request.request.display === "select") {
-    const widget: Record<string, unknown> =
-      options.length <= RADIO_SELECT_OPTION_LIMIT
-        ? { type: "radio_buttons", action_id: actionId, options: options.map(buildOption) }
-        : {
-            type: "static_select",
-            action_id: actionId,
-            options: options.map(buildOption),
-            placeholder: { type: "plain_text", text: "Choose an option" },
-          };
+    const isDropdown = options.length > RADIO_SELECT_OPTION_LIMIT;
+    const widget: Record<string, unknown> = isDropdown
+      ? {
+          type: "static_select",
+          action_id: actionId,
+          options: options.map(buildOption),
+          placeholder: { type: "plain_text", text: "Choose an option" },
+        }
+      : { type: "radio_buttons", action_id: actionId, options: options.map(buildOption) };
+    const optionDetails = renderOptionDetailBlocks(options, isDropdown);
     const initial = options.find((option) => option.id === request.request.initialOptionId);
-    if (initial === undefined) return [prompt, ...details, { type: "actions", elements: [widget] }];
+    if (initial === undefined) {
+      return [prompt, ...details, ...optionDetails, { type: "actions", elements: [widget] }];
+    }
     widget.initial_option = buildOption(initial);
     const use = buildCardButton(
       { id: initial.id, label: `${USE_LABEL_PREFIX}${initial.label}`, style: "primary" },
@@ -236,6 +246,7 @@ export function renderInteractionBlocks(
     return [
       prompt,
       ...details,
+      ...optionDetails,
       {
         type: "actions",
         block_id: `${USE_BLOCK_PREFIX}${request.interactionId}`,
@@ -246,9 +257,10 @@ export function renderInteractionBlocks(
 
   if (options && options.length > 0) {
     const input = renderToolInputPreviewBlock(request);
+    const optionDetails = renderOptionDetailBlocks(options, true);
     return input === undefined
-      ? [renderInteractionCardBlock(request, actionId)]
-      : [renderApprovalContainerBlock(request, actionId, input)];
+      ? [renderInteractionCardBlock(request, actionId), ...optionDetails]
+      : [renderApprovalContainerBlock(request, actionId, input), ...optionDetails];
   }
 
   if (acceptsFreeform) {
@@ -279,7 +291,7 @@ export function renderInteractionPostParts(
   route?: SlackHitlRoute,
 ): SlackInteractionCardParts {
   const blocks = renderInteractionBlocks(request, route);
-  return { controls: { blocks, text: escapeSlackText(request.request.prompt) } };
+  return { controls: { blocks, text: formatInteractionFallbackText(request) } };
 }
 
 export type HitlFreeformModalMetadata = SlackSessionTarget & {
@@ -463,6 +475,119 @@ function renderInteractionDetailBlocks(request: Interaction): BlockKitBlock[] {
   return details === undefined
     ? []
     : [{ type: "section", text: { type: "mrkdwn", text: details } }];
+}
+
+function needsOptionDetail(option: SlackInteractionOption, descriptionsHidden: boolean): boolean {
+  const descriptionLength = option.description?.trim().length ? option.description.length : 0;
+  return (
+    option.label.length > SLACK_BLOCK_KIT_PLAIN_TEXT_MAX_LENGTH ||
+    (descriptionsHidden
+      ? descriptionLength > 0
+      : descriptionLength > SLACK_BLOCK_KIT_PLAIN_TEXT_MAX_LENGTH)
+  );
+}
+
+function moreOptionsNotice(hidden: number): string {
+  return `\n+${hidden} more option${hidden === 1 ? "" : "s"}`;
+}
+
+function formatOptionDetailEntry(
+  option: SlackInteractionOption,
+  maxLength: number,
+): { readonly description?: string; readonly label: string } {
+  const rawLabel = option.label.trim().length > 0 ? option.label : option.id.trim() || '""';
+  const rawDescription =
+    option.description !== undefined && option.description.trim().length > 0
+      ? option.description
+      : undefined;
+  if (rawDescription === undefined) {
+    return { label: truncateWithEllipsis(rawLabel, maxLength) };
+  }
+  if (rawLabel.length + OPTION_DETAIL_SEPARATOR.length + rawDescription.length <= maxLength) {
+    return { description: rawDescription, label: rawLabel };
+  }
+  const labelCap = Math.min(
+    OPTION_DETAIL_LABEL_MAX_LENGTH,
+    Math.max(0, maxLength - OPTION_DETAIL_SEPARATOR.length - "...".length),
+  );
+  const label = truncateWithEllipsis(rawLabel, labelCap);
+  const descriptionBudget = Math.max(0, maxLength - label.length - OPTION_DETAIL_SEPARATOR.length);
+  const description = truncateWithEllipsis(rawDescription, descriptionBudget);
+  return description.length > 0 ? { description, label } : { label };
+}
+
+function renderOptionDetailBlocks(
+  options: readonly SlackInteractionOption[],
+  descriptionsHidden: boolean,
+): BlockKitBlock[] {
+  const detailed = options.filter((option) => needsOptionDetail(option, descriptionsHidden));
+  if (detailed.length === 0) return [];
+
+  const blocks: BlockKitBlock[] = [];
+  let elements: RichTextElement[] = [];
+  let length = 0;
+
+  const flush = (): void => {
+    if (elements.length === 0) return;
+    blocks.push(richText([{ type: "rich_text_section", elements }]));
+    elements = [];
+    length = 0;
+  };
+
+  for (let index = 0; index < detailed.length; index += 1) {
+    const remainingAfter = detailed.length - index - 1;
+    const onLastBlock = blocks.length === OPTION_DETAIL_MAX_BLOCKS - 1;
+    const noticeReserve =
+      onLastBlock && remainingAfter > 0 ? moreOptionsNotice(remainingAfter).length : 0;
+    const maxSingleLength =
+      SLACK_SECTION_TEXT_MAX_LENGTH - OPTION_DETAIL_PREFIX.length - noticeReserve;
+    const entry = formatOptionDetailEntry(detailed[index]!, maxSingleLength);
+    const entryLength =
+      entry.label.length +
+      (entry.description === undefined
+        ? 0
+        : OPTION_DETAIL_SEPARATOR.length + entry.description.length);
+    const prefix = elements.length === 0 ? OPTION_DETAIL_PREFIX : OPTION_DETAIL_NEWLINE_PREFIX;
+    const needed = prefix.length + entryLength;
+
+    if (elements.length > 0 && length + needed + noticeReserve > SLACK_SECTION_TEXT_MAX_LENGTH) {
+      if (onLastBlock) {
+        elements.push({
+          ...plainText(moreOptionsNotice(detailed.length - index)),
+          style: { italic: true },
+        });
+        flush();
+        return blocks;
+      }
+      flush();
+      index -= 1;
+      continue;
+    }
+
+    elements.push(plainText(prefix), { ...plainText(entry.label), style: { bold: true } });
+    if (entry.description !== undefined) {
+      elements.push(plainText(OPTION_DETAIL_SEPARATOR), plainText(entry.description));
+    }
+    length += needed;
+  }
+
+  flush();
+  return blocks;
+}
+
+function formatInteractionFallbackText(request: Interaction): string {
+  const prompt = escapeSlackText(request.request.prompt);
+  const options = request.request.options;
+  if (!options || !options.some((option) => needsOptionDetail(option, true))) {
+    return truncateMessageText(prompt);
+  }
+  const lines = options.map((option) => {
+    const label = escapeSlackText(option.label);
+    return option.description !== undefined && option.description.trim().length > 0
+      ? `- ${label}: ${escapeSlackText(option.description)}`
+      : `- ${label}`;
+  });
+  return truncateMessageText(`${prompt}\n${lines.join("\n")}`);
 }
 
 type RichTextElement = Record<string, unknown>;
