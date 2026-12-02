@@ -51,7 +51,11 @@ export function createSandboxEnvironmentHarness<
     );
   }
 
-  function sessionContext(appRoot: string, sandboxName: string): SandboxSessionContext {
+  function sessionContext(
+    appRoot: string,
+    sandboxName: string,
+    storagePath?: string,
+  ): SandboxSessionContext {
     return {
       kind: isToolSessionId(sandboxName) ? "tool-session" : "session",
       resolveProjectPath: (path) => resolve(appRoot, path),
@@ -60,7 +64,7 @@ export function createSandboxEnvironmentHarness<
         id: sandboxName,
         turn: { id: "test-turn", sequence: 0 },
       },
-      storagePath: appRoot,
+      storagePath: storagePath ?? appRoot,
     };
   }
 
@@ -74,10 +78,11 @@ export function createSandboxEnvironmentHarness<
         readonly appRoot: string;
         readonly sandboxName: string;
         readonly state: State | null;
+        readonly storagePath?: string;
       } & Partial<SandboxSessionEndOptions>,
     ): Promise<void> {
       await implementation.onSessionEnd(
-        sessionContext(input.appRoot, input.sandboxName),
+        sessionContext(input.appRoot, input.sandboxName, input.storagePath),
         input.state,
         {
           signal: input.signal,
@@ -148,10 +153,11 @@ export function createSandboxEnvironmentHarness<
       readonly options?: Options;
       readonly prepared?: Artifact;
       readonly sandboxName: string;
+      readonly storagePath?: string;
     }) {
       const artifact = await resolveArtifact(input);
       const { connection, state } = await implementation.start(
-        sessionContext(input.appRoot, input.sandboxName),
+        sessionContext(input.appRoot, input.sandboxName, input.storagePath),
         input.options ?? options,
         artifact,
       );

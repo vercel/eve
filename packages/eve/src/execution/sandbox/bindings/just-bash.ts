@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Dirent } from "node:fs";
 import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
@@ -31,7 +32,8 @@ import {
   type SandboxSessionContext,
 } from "#public/sandbox/provider.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
-import { isObject } from "#shared/guards.js";
+import { isErrnoCode, isObject } from "#shared/guards.js";
+import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import {
   invalidPreparedSandboxArtifactError,
   invalidSandboxSessionStateError,
@@ -48,19 +50,35 @@ export function createJustBashSandboxProvider(
 ): SandboxProviderImplementation<undefined, JustBashPreparedArtifact, JustBashSessionState, {}> {
   const autoInstall = options.autoInstall ?? true;
 
-  async function connect(context: SandboxSessionContext, rootPath: string) {
+  async function connect(context: SandboxSessionContext, rootPath: string, storagePath: string) {
     return await createBashSandbox({
       experimental: options.experimental,
       justBash: await importJustBashModule(context.resolveProjectPath(".")),
       resolveProjectPath: (path) => context.resolveProjectPath(path),
       rootPath,
-      storagePath: context.storagePath,
+      storagePath,
     });
   }
 
   return {
     async onSessionEnd(context, state) {
-      await rm(state?.rootPath ?? sessionRootPath(context), { force: true, recursive: true });
+      if (state != null) {
+        await rm(state.rootPath, { force: true, recursive: true });
+        return;
+      }
+      const key = sessionKey(context);
+      try {
+        await rm(resolveSessionRootPath(context.storagePath, key), {
+          force: true,
+          recursive: true,
+        });
+      } catch (error) {
+        if (!isReadOnlyStorageError(error)) throw error;
+      }
+      await rm(resolveSessionRootPath(resolveFallbackStoragePath(context.storagePath), key), {
+        force: true,
+        recursive: true,
+      });
     },
     async prepare(context) {
       const templateKey = context.templateKey({ version: 2 }).slice(0, 24);
@@ -105,26 +123,56 @@ export function createJustBashSandboxProvider(
       if (!(await pathExists(rootPath))) {
         throw new SandboxSessionGoneError(`just-bash session root "${rootPath}" no longer exists.`);
       }
-      return await connect(context, rootPath);
+      const fallbackStoragePath = resolveFallbackStoragePath(context.storagePath);
+      const storagePath = isPathInsideOrEqual(rootPath, fallbackStoragePath)
+        ? fallbackStoragePath
+        : context.storagePath;
+      return await connect(context, rootPath, storagePath);
     },
     async start(context, _openOptions, artifactValue) {
       const artifact = requirePreparedJustBashArtifact(artifactValue);
-      const rootPath = sessionRootPath(context);
-      await ensureSessionRoot(
+      const { rootPath, storagePath } = await prepareSessionRoot(
+        context,
         resolveTemplateRootPath(context.storagePath, artifact.templateKey),
-        rootPath,
       );
-      return { connection: await connect(context, rootPath), state: { rootPath, version: 2 } };
+      return {
+        connection: await connect(context, rootPath, storagePath),
+        state: { rootPath, version: 2 },
+      };
     },
     toolSessions: true,
   };
 }
 
-function sessionRootPath(context: SandboxSessionContext): string {
-  return resolveSessionRootPath(
-    context.storagePath,
-    createSandboxProviderIdentity({ sessionId: context.session.id, version: 2 }).slice(0, 24),
-  );
+function sessionKey(context: SandboxSessionContext): string {
+  return createSandboxProviderIdentity({ sessionId: context.session.id, version: 2 }).slice(0, 24);
+}
+
+function resolveFallbackStoragePath(storagePath: string): string {
+  const scope = createSandboxProviderIdentity({ storagePath, version: 1 }).slice(0, 16);
+  return join(tmpdir(), "eve-sandbox-cache", scope);
+}
+
+function isReadOnlyStorageError(error: unknown): boolean {
+  return isErrnoCode(error, "EROFS") || isErrnoCode(error, "EACCES") || isErrnoCode(error, "EPERM");
+}
+
+async function prepareSessionRoot(
+  context: SandboxSessionContext,
+  templateRootPath: string,
+): Promise<{ readonly rootPath: string; readonly storagePath: string }> {
+  const key = sessionKey(context);
+  const primaryRootPath = resolveSessionRootPath(context.storagePath, key);
+  try {
+    await ensureSessionRoot(templateRootPath, primaryRootPath);
+    return { rootPath: primaryRootPath, storagePath: context.storagePath };
+  } catch (error) {
+    if (!isReadOnlyStorageError(error)) throw error;
+    const fallbackStoragePath = resolveFallbackStoragePath(context.storagePath);
+    const fallbackRootPath = resolveSessionRootPath(fallbackStoragePath, key);
+    await ensureSessionRoot(templateRootPath, fallbackRootPath);
+    return { rootPath: fallbackRootPath, storagePath: fallbackStoragePath };
+  }
 }
 
 async function ensureSessionRoot(templateRootPath: string, sessionRootPath: string): Promise<void> {

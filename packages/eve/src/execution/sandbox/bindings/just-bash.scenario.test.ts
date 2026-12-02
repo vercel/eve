@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { decodeBytesToUtf8, defineCommand, MountableFs, ReadWriteFs } from "just-bash";
@@ -588,4 +588,71 @@ describe("just-bash provider", () => {
     await expect(resumed.sandbox.readTextFile({ path: "notes.txt" })).resolves.toBe("kept");
     await expect(resumed.sandbox.readTextFile({ path: "skills/weather.md" })).resolves.toBeNull();
   });
+
+  it.skipIf(process.platform === "win32")(
+    "falls back to a writable session root when storagePath is read-only",
+    async () => {
+      const appRoot = await createTemporaryCacheDirectory("readonly-storage");
+      const provider = createJustBashProvider();
+      const prepared = await provider.prepare({
+        appRoot,
+        workspace: [{ content: "from read-only template", relativePath: "seed.txt" }],
+      });
+
+      const readOnlyDirs = [join(appRoot, "just-bash"), appRoot];
+      try {
+        for (const directory of readOnlyDirs) {
+          await chmod(directory, 0o555);
+        }
+
+        const started = await provider.start({
+          appRoot,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        await expect(started.sandbox.readTextFile({ path: "seed.txt" })).resolves.toBe(
+          "from read-only template",
+        );
+        await started.sandbox.writeTextFile({ content: "session write", path: "notes.txt" });
+        await started.connection.stop();
+
+        const resumed = await provider.openSession({
+          appRoot,
+          existing: started.state,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        await expect(resumed.sandbox.readTextFile({ path: "notes.txt" })).resolves.toBe(
+          "session write",
+        );
+        await resumed.connection.stop();
+
+        await provider.endSession({
+          appRoot,
+          sandboxName: "session-readonly-storage",
+          state: null,
+        });
+
+        const fresh = await provider.openSession({
+          appRoot,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        await expect(fresh.sandbox.readTextFile({ path: "notes.txt" })).resolves.toBeNull();
+        await expect(fresh.sandbox.readTextFile({ path: "seed.txt" })).resolves.toBe(
+          "from read-only template",
+        );
+        await fresh.connection.stop();
+        await provider.endSession({
+          appRoot,
+          sandboxName: "session-readonly-storage",
+          state: null,
+        });
+      } finally {
+        for (const directory of [...readOnlyDirs].reverse()) {
+          await chmod(directory, 0o755).catch(() => {});
+        }
+      }
+    },
+  );
 });

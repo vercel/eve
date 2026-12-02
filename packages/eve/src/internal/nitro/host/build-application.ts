@@ -30,6 +30,7 @@ import { createHostSpec } from "#internal/nitro/host/host-spec.js";
 import {
   isForwardedVercelServiceRoute,
   normalizeVercelServiceOutput,
+  stageVercelSandboxTemplates,
 } from "#internal/nitro/host/vercel-output.js";
 import { emitVercelAgentSummary } from "#internal/nitro/host/build-vercel-agent-summary.js";
 import { emitConnectManifest } from "#internal/external-resources.js";
@@ -52,6 +53,7 @@ import { resolveDiscoveryProject } from "#discover/project.js";
 import { resolveEveServicePrefixByRoot } from "#internal/vercel/vercel-service-config-operations.js";
 import { parseVercelServicesConfig } from "#internal/vercel/vercel-services-config.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
 import { isObject } from "#shared/guards.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
@@ -355,6 +357,17 @@ async function buildApplicationInWorkspace(
     if (servicePrefix !== undefined) {
       await measureBuildPhase(profiler, "vercel.functions.normalize", () =>
         normalizeVercelServiceOutput(workspace.publication.output.stagedDir, spec.routes),
+      );
+    }
+    if (isVercelBuild && !options.skipSandboxPrewarm) {
+      await measureBuildPhase(profiler, "vercel.sandbox-templates.stage", () =>
+        stageVercelSandboxTemplates({
+          appRoot: preparedHost.appRoot,
+          outputDir: workspace.publication.output.stagedDir,
+          sandboxPreparedArtifactsPath: resolveRuntimeCompilerArtifactPaths(
+            workspace.compiler.rootDir,
+          ).sandboxPreparedArtifactsPath,
+        }),
       );
     }
     const vercelServiceOutput = options.vercelServiceOutput;
