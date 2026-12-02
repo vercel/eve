@@ -9,22 +9,48 @@ interface ExtensionExternalDependencyMount {
 
 export function resolveExtensionExternalDependencyPaths(
   mounts: readonly ExtensionExternalDependencyMount[],
+  options?: { readonly appRoot?: string },
 ): Record<string, string> {
   const resolvedPaths: Record<string, string> = {};
-  for (const [dependency, anchors] of collectDependencyAnchors(mounts)) {
-    for (const anchor of anchors) {
-      try {
-        resolvedPaths[dependency] = resolveDependencyEntry(dependency, anchor);
-        break;
-      } catch {}
-    }
-    if (resolvedPaths[dependency] === undefined) {
+  for (const [dependency, sourceRoots] of collectDependencySourceRoots(mounts)) {
+    const resolved = tryResolveExtensionExternalDependency(dependency, {
+      appRoot: options?.appRoot,
+      sourceRoots,
+    });
+    if (resolved === undefined) {
       throw new Error(
         `Cannot resolve extension external dependency "${dependency}" from its mounted extension package.`,
       );
     }
+    resolvedPaths[dependency] = resolved;
   }
   return resolvedPaths;
+}
+
+export function tryResolveExtensionExternalDependency(
+  dependency: string,
+  input: { readonly appRoot?: string; readonly sourceRoots: readonly string[] },
+): string | undefined {
+  const anchors = input.sourceRoots.map((sourceRoot) =>
+    join(safeRealpath(sourceRoot), "_manifest.json"),
+  );
+  if (input.appRoot !== undefined) {
+    anchors.push(join(safeRealpath(input.appRoot), "package.json"));
+  }
+  for (const anchor of anchors) {
+    try {
+      return resolveDependencyEntry(dependency, anchor);
+    } catch {}
+  }
+  return undefined;
+}
+
+function safeRealpath(targetPath: string): string {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return resolve(targetPath);
+  }
 }
 
 function resolveDependencyEntry(dependency: string, anchor: string): string {
@@ -82,16 +108,16 @@ function stringValue(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function collectDependencyAnchors(
+function collectDependencySourceRoots(
   mounts: readonly ExtensionExternalDependencyMount[],
 ): Map<string, string[]> {
-  const dependencyAnchors = new Map<string, string[]>();
+  const dependencySourceRoots = new Map<string, string[]>();
   for (const mount of mounts) {
     for (const dependency of mount.externalDependencies) {
-      const anchors = dependencyAnchors.get(dependency) ?? [];
-      anchors.push(join(realpathSync(mount.sourceRoot), "_manifest.json"));
-      dependencyAnchors.set(dependency, anchors);
+      const sourceRoots = dependencySourceRoots.get(dependency) ?? [];
+      sourceRoots.push(mount.sourceRoot);
+      dependencySourceRoots.set(dependency, sourceRoots);
     }
   }
-  return dependencyAnchors;
+  return dependencySourceRoots;
 }

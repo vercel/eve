@@ -15,8 +15,14 @@ import { describe, expect, it } from "vitest";
 
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
 import { compileAgent } from "#compiler/compile-agent.js";
+import {
+  EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
+  EXTENSION_COMPATIBILITY_MANIFEST_KIND,
+  EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
+} from "#compiler/extension-compatibility.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import { createWorld } from "#compiled/@workflow/world-local/index.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
@@ -1092,5 +1098,110 @@ describe("development runtime artifact snapshots", () => {
     ).toBe(false);
     const snapshotMountPath = join(snapshot.runtimeAppRoot, "node_modules", "@repo", "nested");
     await expect(realpath(snapshotMountPath)).resolves.toBe(await realpath(packageRoot));
+  });
+
+  it("stages extensions with uninstalled optional peer externals and mounts them when installed in the host", async () => {
+    const workspaceRoot = await createScratchDirectory("eve-dev-runtime-optional-ext-");
+    const appRoot = join(workspaceRoot, "app");
+    const agentRoot = join(appRoot, "agent");
+    const extPackageRoot = join(workspaceRoot, "packages", "adapter");
+    const extDistRoot = join(extPackageRoot, "dist", "extension");
+    const requiredPkgRoot = join(extPackageRoot, "node_modules", "required-ext");
+
+    await mkdir(join(agentRoot, "extensions"), { recursive: true });
+    await mkdir(extDistRoot, { recursive: true });
+    await mkdir(requiredPkgRoot, { recursive: true });
+    await mkdir(join(appRoot, "node_modules", "@acme"), { recursive: true });
+
+    await writeFile(
+      join(appRoot, "package.json"),
+      JSON.stringify({
+        name: "optional-ext-app",
+        type: "module",
+        dependencies: { "@acme/adapter": "workspace:*" },
+      }),
+    );
+    await writeFile(
+      join(agentRoot, "agent.ts"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4-mini" });\n',
+    );
+    await writeFile(join(agentRoot, "instructions.md"), "Test agent.\n");
+    await writeFile(
+      join(agentRoot, "extensions", "adapter.ts"),
+      'export { default } from "@acme/adapter";\n',
+    );
+    await writeFile(
+      join(extPackageRoot, "package.json"),
+      JSON.stringify({
+        name: "@acme/adapter",
+        type: "module",
+        exports: { ".": "./dist/extension/extension.mjs" },
+        dependencies: { "required-ext": "1.0.0" },
+        peerDependencies: { "optional-driver": "^1.0.0" },
+        peerDependenciesMeta: { "optional-driver": { optional: true } },
+        eve: { extension: { dist: "dist/extension" } },
+      }),
+    );
+    await writeFile(
+      join(extDistRoot, "_manifest.json"),
+      JSON.stringify({
+        kind: EXTENSION_COMPATIBILITY_MANIFEST_KIND,
+        formatVersion: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
+        builtWithEve: resolveInstalledPackageInfo().version,
+        contractMajor: EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
+        build: { externalDependencies: ["optional-driver", "required-ext"] },
+      }),
+    );
+    await writeFile(
+      join(extDistRoot, "extension.mjs"),
+      'import { defineExtension } from "eve/extension";\nexport default defineExtension();\n',
+    );
+    await writeFile(
+      join(requiredPkgRoot, "package.json"),
+      JSON.stringify({ name: "required-ext", version: "1.0.0", type: "module", main: "index.js" }),
+    );
+    await writeFile(join(requiredPkgRoot, "index.js"), "export const required = true;\n");
+    await symlink(extPackageRoot, join(appRoot, "node_modules", "@acme", "adapter"), "junction");
+
+    const withoutOptional = await compileAgent({ startPath: appRoot });
+    const snapshotWithoutOptional = await stageDevelopmentRuntimeArtifactsSnapshot(withoutOptional);
+    expect(withoutOptional.manifest.extensionMounts[0]?.externalDependencies).toEqual([
+      "required-ext",
+    ]);
+    expect(withoutOptional.manifest.config.build?.externalDependencies).toEqual(["required-ext"]);
+    await expect(
+      realpath(join(snapshotWithoutOptional.runtimeAppRoot, "node_modules", "required-ext")),
+    ).resolves.toBe(await realpath(requiredPkgRoot));
+    expect(
+      existsSync(join(snapshotWithoutOptional.runtimeAppRoot, "node_modules", "optional-driver")),
+    ).toBe(false);
+
+    const optionalPkgRoot = join(appRoot, "node_modules", "optional-driver");
+    await mkdir(optionalPkgRoot, { recursive: true });
+    await writeFile(
+      join(optionalPkgRoot, "package.json"),
+      JSON.stringify({
+        name: "optional-driver",
+        version: "1.0.0",
+        type: "module",
+        main: "index.js",
+      }),
+    );
+    await writeFile(join(optionalPkgRoot, "index.js"), "export const optional = true;\n");
+
+    const withOptional = await compileAgent({ startPath: appRoot });
+    expect(withOptional.manifest.extensionMounts[0]?.externalDependencies).toEqual([
+      "optional-driver",
+      "required-ext",
+    ]);
+    expect(withOptional.manifest.config.build?.externalDependencies).toEqual([
+      "optional-driver",
+      "required-ext",
+    ]);
+
+    const snapshotWithOptional = await stageDevelopmentRuntimeArtifactsSnapshot(withOptional);
+    await expect(
+      realpath(join(snapshotWithOptional.runtimeAppRoot, "node_modules", "optional-driver")),
+    ).resolves.toBe(await realpath(optionalPkgRoot));
   });
 });
