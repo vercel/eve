@@ -2,6 +2,7 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { expect } from "vitest";
 import { z } from "zod";
+import type { PrincipalPolicy, SessionAuthContext } from "#channel/types.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
@@ -40,7 +41,13 @@ const ALICE = {
 export interface InterruptedSession {
   readonly next: (label: string) => Promise<SessionStreamEvent[]>;
   readonly answer: (interactionId: string, optionId: string) => Promise<void>;
-  readonly send: (message: string) => Promise<void>;
+  readonly send: (
+    message: string,
+    options?: {
+      readonly auth?: SessionAuthContext | null;
+      readonly principalPolicy?: PrincipalPolicy;
+    },
+  ) => Promise<void>;
   readonly cancel: () => Promise<void>;
   readonly events: () => readonly SessionStreamEvent[];
   readonly interrupted: () => number;
@@ -48,9 +55,18 @@ export interface InterruptedSession {
 }
 
 export interface InterruptedSessionOptions {
+  readonly initialAuth?: SessionAuthContext;
   readonly tools: readonly {
     readonly name: string;
     readonly approval?: boolean;
+    readonly execute?: (ctx: {
+      readonly session: {
+        readonly auth: {
+          readonly current: SessionAuthContext | null;
+          readonly steeredBy?: readonly SessionAuthContext[];
+        };
+      };
+    }) => unknown | Promise<unknown>;
     readonly program?: true;
     readonly workflow?: true;
   }[];
@@ -131,8 +147,9 @@ export async function withInterruptedSession(
               : defineTool({
                   approval: tool.approval === true ? { request: always() } : undefined,
                   description: `Run ${tool.name} for Alice.`,
-                  execute: () => {
+                  execute: async (_input, ctx) => {
                     ran.push(tool.name);
+                    if (tool.execute !== undefined) return await tool.execute(ctx);
                     return { done: tool.name };
                   },
                   inputSchema: z.object({}).passthrough(),
@@ -152,7 +169,11 @@ export async function withInterruptedSession(
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         serializedContext: {
-          ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
+          ...buildSerializedContext({
+            auth: { ...(options.initialAuth ?? ALICE) },
+            channelKind: "http",
+            continuationToken,
+          }),
           "eve.capabilities": { requestInput: true },
         },
       },
@@ -199,12 +220,16 @@ export async function withInterruptedSession(
           events.push(...read);
           return read;
         },
-        async send(message) {
+        async send(message, sendOptions) {
+          const auth = sendOptions && "auth" in sendOptions ? sendOptions.auth : ALICE;
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
-            auth: ALICE,
+            ...(auth !== undefined && { auth }),
             delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
             kind: "send",
             payload: { message },
+            ...(sendOptions?.principalPolicy !== undefined && {
+              principalPolicy: sendOptions.principalPolicy,
+            }),
           });
         },
       });

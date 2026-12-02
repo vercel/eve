@@ -240,6 +240,7 @@ async function runSessionStepBody(
   let durableSession = readDurableSession(input.sessionState);
   const ctx = await deserializeContext(input.serializedContext);
   enterSessionProjection(ctx, durableSession.state);
+  const checkpointProjection = currentProjection(ctx);
   const orphaned = await readOrphanedLines({
     sessionId: durableSession.sessionId,
     position: nextLinePosition(ctx),
@@ -312,13 +313,13 @@ async function runSessionStepBody(
   const previousAuth = ctx.get(AuthKey);
   const previousSteeredBy = ctx.get(SteeredByKey);
   const hadInitiator = ctx.has(InitiatorAuthKey);
-  const initialEmissionState = turnPosition(currentProjection(ctx));
-  const startedBetweenTurns = isBetweenTurns(currentProjection(ctx));
+  const initialEmissionState = turnPosition(checkpointProjection);
+  const startedBetweenTurns = isBetweenTurns(checkpointProjection);
   const hasMessagePayload =
     delivery?.payloads.some((payload) => payload.message !== undefined) === true;
   const hasOpenApproval =
     !startedBetweenTurns &&
-    openRequests(currentProjection(ctx).view).some((row) => row.request.kind === "approval");
+    openRequests(checkpointProjection.view).some((row) => row.request.kind === "approval");
   const deferCallerSteeredClear =
     hasOpenApproval &&
     hasMessagePayload &&
@@ -620,7 +621,12 @@ async function runSessionStepBody(
       await contextStorage.run(ctx, () => publish(received));
     };
 
-    if (delivery !== undefined && resolved === undefined && startedBetweenTurns) {
+    if (
+      delivery !== undefined &&
+      resolved === undefined &&
+      startedBetweenTurns &&
+      isBetweenTurns(currentProjection(ctx))
+    ) {
       await publishAdmission(buildRuntimeIdentity(agent)).catch(ignoreTurnCancellation);
       await instrumentation?.flush();
       const aliased = saveSessionProjection(
