@@ -1,0 +1,248 @@
+---
+title: "MCP Channel"
+description: "Publish an eve agent as an MCP server with auth support."
+---
+
+The MCP channel publishes your agent as an MCP server, so clients such as Claude Code can hand it long-running work. It lives in `agent/channels/mcp.ts`. Clients start and follow that work with four tools: `agent_start`, `agent_get`, `agent_update`, and `agent_cancel`. The channel can also [publish the agent's tools](/docs/channels/mcp/publishing#publish-the-agents-tools) for clients to call directly, and [its skills](/docs/channels/mcp/publishing#publish-the-agents-skills) for clients to read.
+
+Use an [MCP connection](/docs/connections/mcp) instead when your eve agent needs to call someone else's MCP server. To let agents that speak the Agent2Agent protocol delegate work instead, use the [A2A channel](/docs/channels/a2a).
+
+## Configure the channel
+
+Create `agent/channels/mcp.ts`. `auth` is required, even during development.
+
+```ts title="agent/channels/mcp.ts"
+import { localDev } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+export default mcpChannel({
+  auth: localDev(), // required; replace before you deploy
+});
+```
+
+`localDev()` accepts a stand-in local user under `eve dev` or `vercel dev`, and rejects every request in production. It checks the running environment, not the hostname, so an `eve start` production process rejects requests from localhost too. Replace it with one of the [production auth modes](#interactive-oauth) before you deploy.
+
+### Routes
+
+The Streamable HTTP endpoint serves `GET`, `POST`, and `DELETE` at `/eve/v1/mcp`. Set `route` to publish it elsewhere:
+
+```ts title="agent/channels/mcp.ts"
+import { localDev } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+export default mcpChannel({
+  auth: localDev(),
+  route: "/mcp",
+});
+```
+
+## Invoke the agent
+
+MCP clients receive four tools:
+
+| Tool           | Input                         | Purpose                                                            |
+| -------------- | ----------------------------- | ------------------------------------------------------------------ |
+| `agent_start`  | `{ message }`                 | Start work and immediately return an invocation ID.                |
+| `agent_get`    | `{ invocationId }`            | Read the invocation's complete current state.                      |
+| `agent_update` | `{ invocationId, responses }` | Answer every open question or approval in the invocation together. |
+| `agent_cancel` | `{ invocationId }`            | Ask unfinished work to stop.                                       |
+
+`initialize` and `server/discover` also return `instructions` that describe these tools to the connecting model.
+
+`agent_start` creates one eve session and returns once eve has saved the request. Keep its `invocationId`, and call `agent_get` until the invocation finishes. While the status is `working`, wait at least `pollAfterMs` between calls.
+
+The invocation's `status` is one of:
+
+| `status`                 | What to do                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `working`                | Keep polling. The optional `statusMessage` says what the agent is doing: a running tool's [activity label](/docs/tools/options#label-tool-activity) or name, the latest heading or sentence of the model's reasoning, `Thinking...`, or `Writing a reply...`. Reasoning appears as the model wrote it, so show it only to people who can see the agent's work. |
+| `input_required`         | Show each entry in `interactions`, keyed by `interactionId`. Send all the answers in one `agent_update`, one `{ interactionId, optionId?, text? }` per entry. It returns the current state.                                                                                                                                                                    |
+| `authorization_required` | Show each sign-in in `interactions`: its `signIn` URL, user code, or instructions. The invocation resumes on its own after the sign-in; keep polling.                                                                                                                                                                                                          |
+| `completed`              | Read the optional `result`, the final assistant message. The turn and any [tasks](/docs/tools/workflows/tasks-and-delegation#run-calls-as-tasks-task) it started have finished.                                                                                                                                                                                |
+| `failed`                 | Read the structured `error`.                                                                                                                                                                                                                                                                                                                                   |
+| `cancelled`              | The work stopped.                                                                                                                                                                                                                                                                                                                                              |
+
+A tool result with `isError: true` means eve rejected the call, so fix the call. A `failed` status means the call succeeded and the work failed, so report it. Rejected calls carry `structuredContent.error` with a stable `code`, a short `message`, and `retryable`:
+
+| `code`          | Meaning                                                                      | `retryable` |
+| --------------- | ---------------------------------------------------------------------------- | ----------- |
+| `invalid_input` | An argument was rejected, for example an oversized `message`.                | `false`     |
+| `not_found`     | The invocation does not exist, has expired, or belongs to another caller.    | `false`     |
+| `conflict`      | The invocation is not in the expected state; read it with `agent_get` first. | `true`      |
+| `internal`      | eve failed; `errorId` correlates with server logs. No details are exposed.   | `false`     |
+
+Limits: the MCP request body is 1 MiB, `message` 64 KiB, each response `text` 16 KiB (both in UTF-8 bytes), and one `agent_update` 64 responses. Oversized bodies get a JSON-RPC `413`, and oversized fields fail input validation before any work starts.
+
+Tool arguments may contain at most 10,000 array elements and object members in total, including nested collections. Larger inputs return `isError: true` before the tool runs.
+
+### Durability guarantees
+
+- Once `agent_start` returns, the work survives restarts and redeploys. Only `agent_cancel` stops it. A dropped connection, client restart, or closed MCP session doesn't.
+- `agent_start` isn't idempotent. If its response is lost, a second call starts a second invocation, so ask the user before you start again.
+- `agent_update` answers one set of open requests. Re-sending accepted answers returns the current state. Different answers for a set that was already answered return `conflict`.
+- `agent_cancel` asks the work to stop, so it can race with completion. Poll `agent_get` until the status is `cancelled`, `completed`, or `failed`, not only `cancelled`.
+
+## Invocation ownership
+
+Every MCP operation checks `auth` again. With an authenticated policy, an invocation belongs to the caller who started it, and knowing its ID isn't enough. Bearer tokens aren't stored with the invocation or forwarded to the agent's tools.
+
+With `none()`, every caller is the same anonymous user, so the random invocation ID works like a password. Anyone who has it can read, answer, or cancel the invocation until workflow retention expires. Keep it out of logs and URLs. Responses include `expiresAt` when the workflow backend reports a retention deadline.
+
+## Options
+
+| Option              | Default                       | What it does                                                                                                     |
+| ------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `auth`              | Required                      | One auth strategy or an ordered array. Use `none()` for public access.                                           |
+| `route`             | `/eve/v1/mcp`                 | Path of the MCP endpoint.                                                                                        |
+| `agent`             | `true`                        | Serves the `agent_*` tools and their instructions.                                                               |
+| `tools`             | `false`                       | Also [publishes the agent's tools](/docs/channels/mcp/publishing#publish-the-agents-tools).                      |
+| `skills`            | `false`                       | Also [publishes the agent's skills](/docs/channels/mcp/publishing#publish-the-agents-skills).                    |
+| `trustedForwarders` | Refuses the header with `403` | Lets a [router name the user](/docs/channels/mcp/publishing#forwarded-principals) that a published tool runs as. |
+| `plainHttp`         | `"loopback"`                  | When a plain HTTP request is accepted; see [HTTP security](#http-security).                                      |
+
+## Interactive OAuth
+
+To have an MCP client open a sign-in flow, configure eve as an OAuth protected resource. Wrap the access-token verifier in `oauthResource()`:
+
+```ts title="agent/channels/mcp.ts"
+import { oauthResource, oidc } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+const issuer = "https://auth.example.com";
+const resource = "https://agent.example.com/eve/v1/mcp";
+
+const authenticateRequest = oidc({
+  issuer,
+  audiences: [resource],
+});
+
+export default mcpChannel({
+  auth: oauthResource(authenticateRequest, {
+    issuer,
+    resource,
+    scopes: ["agent:invoke"],
+  }),
+});
+```
+
+The `issuer` must issue tokens the wrapped verifier accepts. `scopes` tells clients what to request. The verifier still checks the signature, expiration, audience, and scopes.
+
+`oauthResource()` adds protected-resource metadata to an `AuthFn`. `mcpChannel()` then publishes discovery and adds `resource_metadata` to Bearer challenges. eve doesn't run an authorization server: client registration, consent, token issuance, and authorization-server metadata belong to the identity provider.
+
+Most hosted MCP clients, such as Claude, ChatGPT, and Grok, register themselves through Dynamic Client Registration ([RFC 7591](https://www.rfc-editor.org/rfc/rfc7591)) the first time a user connects. Choose an issuer that supports it, or pre-register each client. If registration fails, the client stops before it reaches eve.
+
+### Verify the bearer token yourself
+
+Use a custom `AuthFn` when token verification needs application-specific logic:
+
+```ts title="agent/channels/mcp.ts"
+import { extractBearerToken, oauthResource, verifyOidc } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+const issuer = "https://auth.example.com";
+const resource = "https://agent.example.com/eve/v1/mcp";
+
+async function verifyToken(request: Request) {
+  const token = extractBearerToken(request.headers.get("authorization"));
+  const result = await verifyOidc(token, {
+    audiences: [resource],
+    issuer,
+  });
+
+  return result.ok ? result.sessionAuth : null;
+}
+
+export default mcpChannel({
+  auth: oauthResource(verifyToken, {
+    issuer,
+    resource,
+    scopes: ["agent:invoke"],
+  }),
+});
+```
+
+`verifyOidc()` checks the token signature and claims against the issuer's discovery document. Return `sessionAuth` to accept the request; that caller then owns the invocation. Return `null` to pass to the next strategy. When no strategy accepts, eve returns `401`.
+
+You can wrap any strategy in `oauthResource()`, including `vercelOidc()`, as long as the advertised authorization server issues tokens it accepts. `vercelOidc()` alone is Vercel workload identity and offers no interactive login.
+
+### Protected-resource metadata
+
+eve derives the metadata path from the full MCP resource identifier, per RFC 9728:
+
+| MCP resource                           | Protected-resource metadata                                                 |
+| -------------------------------------- | --------------------------------------------------------------------------- |
+| `https://agent.example.com/eve/v1/mcp` | `https://agent.example.com/.well-known/oauth-protected-resource/eve/v1/mcp` |
+| `https://agent.example.com/mcp`        | `https://agent.example.com/.well-known/oauth-protected-resource/mcp`        |
+
+Set `resource` when the request doesn't show the public resource identifier, as behind a gateway or proxy that changes the origin or path. Set `metadataPath` to serve discovery at another path:
+
+```ts
+oauthResource(verifyToken, {
+  issuer,
+  metadataPath: "/.well-known/custom-resource",
+  resource: "https://agent.example.com/eve/v1/mcp",
+  scopes: ["agent:invoke"],
+});
+```
+
+The metadata endpoint serves cross-origin `GET`, `HEAD`, and `OPTIONS` requests, so browser-hosted clients can find the authorization server.
+
+## Other authentication modes
+
+`mcpChannel()` accepts the same auth strategies as other eve channels: Basic auth, HMAC or ECDSA JWTs, generic OIDC, Vercel OIDC, and custom `AuthFn` policies. Pass one, or an ordered array. Without `oauthResource()`, they offer no interactive login, so configure credentials in the MCP client directly.
+
+A request without accepted credentials gets a Bearer challenge. The challenge has `error="invalid_token"` when the request sent a Bearer token that every strategy rejected. For a verified caller without the needed scopes, throw `ForbiddenError` with an `error="insufficient_scope"` Bearer challenge. The channel keeps that challenge and adds the protected-resource metadata URL.
+
+For how strategies are tried in order, see [Authentication](/docs/guides/auth-and-route-protection).
+
+### Public access
+
+Use `none()` to expose the MCP endpoint without authentication:
+
+```ts title="agent/channels/mcp.ts"
+import { none } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+export default mcpChannel({
+  auth: none(),
+});
+```
+
+Anyone can then invoke the agent. See [Invocation ownership](#invocation-ownership) for what an invocation ID then allows. For a public demo, prefer [Interactive OAuth](#interactive-oauth) so each caller owns their invocations.
+
+## HTTP security
+
+The MCP endpoint checks each request before authentication:
+
+- Remote endpoints require HTTPS. By default, HTTP is accepted only on loopback.
+- `Host` must match the request URL.
+- Browser protocol requests must have an exact same-origin `Origin`.
+
+When eve runs behind a proxy, or serves callers on a private network, `plainHttp` accepts plain HTTP from more places:
+
+| `plainHttp`         | Accepts plain HTTP                                                             |
+| ------------------- | ------------------------------------------------------------------------------ |
+| `"loopback"`        | Only from a loopback host, such as a local `eve dev`.                          |
+| `"forwarded-https"` | Also when `X-Forwarded-Proto` is `https`, from a proxy that terminates TLS.    |
+| `"allow"`           | From any host, for a network kept private some other way, such as one cluster. |
+
+Any client can send `X-Forwarded-Proto`, so use `"forwarded-https"` only when every request passes through a proxy that sets it. eve reads the header's first value as the client's, so the outermost proxy must overwrite `X-Forwarded-Proto` and `X-Forwarded-Port`, not append to them. Under it, the OAuth metadata and challenges advertise the `https` URL the client used, on the port `X-Forwarded-Port` names when the proxy sends it. The `Host` and `Origin` checks apply under every setting.
+
+Only the metadata endpoint allows cross-origin requests. For a browser application, put a same-origin backend or authenticated server-side proxy in front of the MCP endpoint.
+
+The endpoint serves MCP `2026-07-28` and stateless `2025-11-25` Streamable HTTP, with no MCP transport session in either.
+
+## Troubleshooting
+
+| What you see                                                                                    | What to do                                                                                                                                      |
+| ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mcpChannel requires auth. Use none() for explicit public access.`                              | Set `auth`. Use `none()` only when the endpoint should be public.                                                                               |
+| `mcpChannel publishes nothing with agent, tools, and skills all false. Enable one.`             | Turn on at least one of `agent`, `tools`, or `skills`.                                                                                          |
+| `Sandbox provider "<name>" cannot keep a sandbox between invokeTool calls` on a keyed tool call | Use Vercel Sandbox, just-bash, or a custom provider with `toolSessions: true` for [tool sessions](/docs/channels/mcp/publishing#tool-sessions). |
+
+## What to read next
+
+- [Publish Tools and Skills over MCP](/docs/channels/mcp/publishing): Expose an agent's tools and skills to external MCP clients through the MCP channel.
+- [Authentication](/docs/guides/auth-and-route-protection): configure inbound route authentication
+- [MCP connections](/docs/connections/mcp): let an eve agent call another MCP server
+- [Sessions, runs & streaming](/docs/concepts/sessions-runs-and-streaming): the sessions behind invocations

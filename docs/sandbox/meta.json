@@ -8,6 +8,7 @@
     "host",
     "just-bash",
     "custom-providers",
-    "troubleshooting"
+    "troubleshooting",
+    "custom-provider-lifecycle"
   ]
 }

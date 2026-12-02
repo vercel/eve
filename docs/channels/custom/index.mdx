@@ -1,0 +1,214 @@
+---
+title: "Custom Channels"
+description: "Author custom HTTP and WebSocket channels with routes, events, subscriptions, metadata, continuation tokens, and file uploads."
+---
+
+A custom channel connects your own HTTP or WebSocket endpoint to your agent. Each one is a file under `agent/channels/` that default-exports `defineChannel(...)` from `eve/channels`. Use one for an internal webhook, a WebSocket client, or a platform eve has no channel for. A custom channel can host a conversation or pass incoming events to another channel.
+
+## File location and identity
+
+Custom channels live in `agent/channels/` at the root agent or in an [extension](/docs/extensions) mounted there. Local subagents don't declare channels.
+
+The file stem is the channel id, so `agent/channels/internal-webhook.ts` is addressed as `internal-webhook`. Hooks, instrumentation, and `delivery.admitted.data.source.channel` identify it as `channel:<name>`, including channels that only declare routes. Use `isChannel(ctx.channel, importedChannel)` from `eve/channels` to match a channel in a hook.
+
+## Define a channel
+
+Declare routes, and pass the platform's conversation ID to `from(...)` in each one. A message to a new ID starts a session; later messages to the same ID continue it:
+
+```ts title="agent/channels/support.ts"
+import { defineChannel, POST } from "eve/channels";
+
+export default defineChannel({
+  routes: [
+    // required: one or more routes; put custom routes under /eve/v1/<namespace>/*
+    POST("/eve/v1/support/threads/:threadId/messages", async (request, { from, params }) => {
+      const body = await request.json();
+      // from(address) names the conversation; the same address reaches the same session
+      const delivery = await from(params.threadId).send(body.message, { auth: null });
+      return Response.json(delivery, { status: 202 });
+    }),
+  ],
+});
+```
+
+A route's `path` is its app URL, without an automatic channel-name prefix. Put custom channel routes under `/eve/v1/<your-channel>/...` so eve forwards them everywhere—standalone deployments, `eve/next`, Vercel services, and named workspace mounts (`/eve/<name>/v1/<your-channel>/...`). eve reserves its own `/eve/v1/` namespaces (`session`, `health`, `info`, `callback`, `connections`, `hooks`, `dev`) and rejects collisions at compile time. A standalone eve server also serves routes outside `/eve/v1/*`; behind `eve/next` or as a Vercel service, [route them to the eve service](/docs/guides/deployment/vercel#compose-agents-with-other-vercel-services) yourself. When a channel registers its own webhook or callback path with a third party, pass its route to `publicRoutePath("/eve/v1/support")` from `eve/channels` so named mounts and custom prefixes are applied automatically.
+
+A request with a method that its path doesn't declare gets `405 Method Not Allowed`, with an `Allow` header that lists the methods the path declares. `HEAD` works differently: a path answers it only through a route you declare with `HEAD()`. A `HEAD` request to a path that declares `GET` but not `HEAD` gets `405`, and the `GET` handler doesn't run. A `HEAD` request to a path with neither route gets `404`.
+
+Each route handler receives:
+
+- `from(address)` binds `send`, `respond`, `cancel`, `compact`, `clear`, and `end` to an address: your channel's ID for one conversation, such as a thread ID. See [Continuation tokens](/docs/channels/custom/routing-and-advanced#continuation-tokens).
+- `resolveSession(address)` returns the session that currently uses an address.
+- `attachSession(sessionId)` returns a handle for one session ID, without a lookup.
+- `to(channel, target).send(message, options)` hands work to another authored channel.
+- `experimental.subscriptions.emit(event, input, { id, data })` delivers an occurrence to sessions subscribed to that event name and input. See [Let sessions subscribe to events](/docs/channels/custom/sessions-and-events#let-sessions-subscribe-to-events).
+- `params`, `waitUntil`, and `requestIp` provide request metadata and lifetime control.
+- `describe()`, `invokeTool()`, `listSkillFiles()`, and `readSkill()` describe the agent and run its tools without a conversation. See [Describe the agent and run tools directly](#describe-the-agent-and-run-tools-directly).
+
+`params` values are percent-decoded, except `%2F` and `%5C`: those stay encoded, so a parameter never contains a `/` or `\` that the request path didn't have. Decode them in your handler if it expects them.
+
+This fuller version adds commands, a stream route, and an event handler:
+
+```ts title="agent/channels/support.ts"
+import { defineChannel, GET, POST } from "eve/channels";
+
+export default defineChannel({
+  routes: [
+    POST("/eve/v1/support/threads/:threadId/messages", async (request, { from, params }) => {
+      const body = await request.json();
+      const source = from(params.threadId);
+
+      if (body.message === "/new") {
+        return Response.json(await source.end({ reason: "User requested /new" }));
+      }
+
+      const delivery = await source.send(body.message, { auth: null });
+      return Response.json(delivery, { status: 202 });
+    }),
+
+    POST("/eve/v1/support/threads/:threadId/cancel", async (_request, { from, params }) =>
+      Response.json(await from(params.threadId).cancel()),
+    ),
+    POST("/eve/v1/support/threads/:threadId/compact", async (_request, { from, params }) =>
+      Response.json(await from(params.threadId).compact()),
+    ),
+    POST("/eve/v1/support/threads/:threadId/clear", async (_request, { from, params }) =>
+      Response.json(await from(params.threadId).clear()),
+    ),
+
+    GET(
+      "/eve/v1/support/sessions/:sessionId/stream",
+      async (request, { attachSession, params }) => {
+        const iterator = attachSession(params.sessionId)
+          .stream({ signal: request.signal })
+          [Symbol.asyncIterator]();
+        // This custom event-NDJSON route is not the built-in eve/client wire endpoint.
+        // Read before sending headers so stranded-session errors reach the route.
+        const first = await iterator.next();
+        let firstPending = true;
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            const next = firstPending ? first : await iterator.next();
+            firstPending = false;
+            if (next.done) controller.close();
+            else controller.enqueue(encoder.encode(JSON.stringify(next.value) + "\n"));
+          },
+          async cancel() {
+            await iterator.return?.();
+          },
+        });
+        return new Response(stream, {
+          headers: { "content-type": "application/x-ndjson; charset=utf-8" },
+        });
+      },
+    ),
+  ],
+
+  events: {
+    "content.completed"(event, ctx) {
+      if (event.data.phase === "reply") console.log(ctx.session.id, event.data.value);
+    },
+  },
+});
+```
+
+Event handlers receive `(event, ctx)`. The event has `type`, `data`, and `scope` (the turn or call it belongs to). Handlers run after eve records the event, so they can't change it.
+
+- `ctx.session.id` identifies the session.
+- `ctx.position` locates the event on the stream, and `ctx.view` is a read-only snapshot of the session at that point.
+- `ctx.channel` is the channel's own context. `ctx.channel.continuation.token` is the address that `from()`, `resolveSession()`, and `alias()` accept, without eve's prefixes. `alias()` adds another address.
+- `ctx.waitUntil(promise)` lets the turn continue while `promise` settles. See [Run platform calls in the background](#run-platform-calls-in-the-background).
+
+For session state in channel event handlers, query `ctx.view` with selectors from `eve/events` instead of reconstructing it yourself. See [Session views & selectors](/docs/concepts/session-views-and-selectors).
+
+One stream line can hold several events. Use `committed(line, ctx)` to update a status or card once per line instead of once per event. It runs after the line's event handlers, with `line.facts`, `line.position`, and the line's snapshot at `ctx.view`.
+
+Handle `interaction.settled` to remove a question or approval you posted once it ends, whether it was answered, withdrawn, or interrupted. Match by `interactionId` and check its `outcome`.
+
+#### Run platform calls in the background
+
+The turn waits for each event handler to return before it goes on. A handler that calls your platform, such as a typing indicator before a model call, delays the turn by that round trip. When the turn doesn't depend on the call, pass its promise to `ctx.waitUntil()` and return:
+
+```ts title="agent/channels/chat.ts"
+events: {
+  "model.started"(_event, ctx) {
+    ctx.waitUntil(showTyping(ctx.session.id));
+  },
+},
+```
+
+`showTyping` stands in for your platform call.
+
+- eve waits for the promise before the step that ran the handler ends, or, inside a model call, before that call ends, including when the turn is cancelled. The work never outlives the sandbox or session it uses, and changes it makes to `ctx.channel.state` are saved with the step. `session.ended` is the exception: the session is over, so nothing is saved after it.
+- If the promise rejects, eve logs the error and the turn continues.
+- eve stops waiting after 30 seconds and logs a warning naming the event, and the step goes on without the promise. Don't count on changes it makes after that: a later save in the same step may keep them, or they may be lost.
+- Later handlers, hooks, and the model don't wait for the promise. Work that must happen in order with later events, such as posting a reply after the typing indicator, belongs in the handler itself, or the handler for the later event must wait for it.
+- Call `ctx.waitUntil()` while the handler runs. A call after the step ended logs a warning, and eve doesn't wait for that promise.
+
+The Slack channel shows its status this way at the start of a turn and of each model call.
+
+### Describe the agent and run tools directly
+
+A route handler can also describe the agent and run its tools without a conversation, as the [MCP channel](/docs/channels/mcp) does:
+
+- `describe()` returns the agent's name and description, the tools a caller can run outside a turn, and the agent's skills. Tools carry their JSON schemas, skills carry `name` and `description`, and both are sorted by name.
+- `invokeTool(name, input, { auth, key })` runs one of those tools as `auth` outside any conversation.
+- `listSkillFiles(skill)` resolves to the skill's regular files, each with its `path` under the skill root and `size` in bytes, sorted by path. It rejects a skill the agent doesn't have.
+- `readSkill(skill, path?)` resolves to one skill file's raw bytes as a `Uint8Array`; decode text yourself, for example with `new TextDecoder().decode(bytes)`. `path` is relative to the skill root, such as `references/api.md`; omit it to read `SKILL.md`. It rejects absolute paths, paths with `.`, `..`, or empty segments, files the skill doesn't list, and files over 512 KiB.
+
+`describe()` carries no skill file contents, paths, config, or inspection detail, so a channel can publish it to callers. It leaves out tools that need a turn: framework tools, workflow and provider tools, and tools without `execute`. It also leaves out tools and skills that dynamic resolvers or subagents add.
+
+`invokeTool()` runs no model, turn, or workflow run. Authored state starts from its initial value and isn't kept. It returns one of these outcomes:
+
+- `"completed"` with output.
+- `"failed"` with an error, including for invalid input.
+- `"rejected"` with a reason, including for approval or sign-in requirements, because a direct call can't pause for a person.
+
+Omit `key` to give each call its own session and delete any sandbox the tool opens when the call ends. Pass a `key` of 1 to 512 characters to share a session ID and sandbox across calls from the same `auth` identity. Keyed calls need Vercel Sandbox, just-bash, or a custom provider that sets `toolSessions: true`. They also need an authenticated `auth`; a keyed call without one is `denied`. See [MCP tool sessions](/docs/channels/mcp/publishing#tool-sessions). When a trusted forwarder passes `auth` for someone else, pass the forwarder identity your route verified as `forwardedBy`. It's part of the session, so one user reached through two forwarders gets two sessions.
+
+A direct call doesn't go through the AI SDK. AI SDK telemetry integrations registered with `registerTelemetry()` from `ai` in an `agent/instrumentation/*.ts` module receive `onToolExecutionStart` and `onToolExecutionEnd` only for conversation tool calls. eve traces a direct call itself, with an `execute_tool` span under the caller's trace. Instrumentation also receives `call.requested` and `call.settled`. Over MCP, the caller's trace comes from the request's `_meta` trace context (see [Trace context](/docs/channels/mcp/publishing#trace-context)).
+
+## Operation semantics
+
+- `cancel` asks the running turn to stop. Confirm it with `turn.settled` and
+  `outcome: "cancelled"`; the session accepts another message afterward.
+- `compact` summarizes model context without adding a user message. The stream
+  shows `context.started`, then `context.settled` with `kind: "compaction"`.
+- `clear` cancels the running turn and every working task, then removes
+  model-message history in place. It keeps the system prompt, skills, tools,
+  state, limits, addresses, and session sandbox.
+- `end` ends the current session for good. A later `send()` to the address creates
+  a new session; a fixed `Session` handle still points at the ended ID.
+
+Control operations never create a session. Unknown or inactive targets throw
+`SessionNotActiveError`. A cancel with nothing to stop ends with `outcome: "ignored"`. Authenticate and deduplicate command webhooks before
+calling `end`, because a delayed duplicate can end a newer session at the same address.
+
+## Retried deliveries
+
+After verifying a webhook, pass its stable event ID as `idempotencyKey`. Reuse the key
+when retrying a failed or timed-out send:
+
+```ts
+const session = await from(conversationId).send(message, {
+  auth,
+  idempotencyKey: providerEventId,
+});
+```
+
+Channel and fixed-session `send()` and `respond()` accept `idempotencyKey`, as does the Chat SDK bridge. A key has 1–256 characters and identifies one message or answer; prefix IDs with the provider or event type if they can overlap.
+
+Reusing a remembered key ignores the new input, even if the message changed. It returns a new receipt whose result is `ignored`, and doesn't repeat the original reply. Use `result()` to read how a send ended. Each session remembers its last 1,024 keys. An older key runs again, and so does a key reused after the session ends or in another session. All replicas must use the same Workflow World.
+
+Await `send()` before acknowledging a webhook when the provider allows it, because acknowledging sooner can lose work. Keys don't make tool calls, outbound posts, or work done before `send()` exactly once.
+
+## What to read next
+
+- [Custom Channel Sessions, Uploads, and Subscriptions](/docs/channels/custom/sessions-and-events): Use channel session handles, handle file uploads, and let sessions subscribe to custom channel events.
+- [Custom Channel Routing, Metadata, and Advanced Patterns](/docs/channels/custom/routing-and-advanced): Configure cross-channel hand-off, CORS, WebSocket routes, channel metadata, continuation tokens, and route wrapping.
+- [Channels overview](/docs/channels)
+- [Dynamic capabilities](/docs/guides/dynamic-capabilities)
+- [Auth & route protection](/docs/guides/auth-and-route-protection)
+- [Durable cross-channel notifications](/docs/patterns/durable-cross-channel-notifications): deliver a provider message without starting an agent turn
+- [Universal Commerce Protocol (UCP)](/docs/protocols/ucp): serve a UCP profile from a custom channel

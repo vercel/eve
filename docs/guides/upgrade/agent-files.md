@@ -34,7 +34,7 @@ Replace connection auth's `credentialOwner` with `principalType: "app" | "user"`
 
 ## Rename `compaction.thresholdPercent`
 
-Rename the field and keep its value. Despite its old name, the value was always a fraction from `0` through `1`, not a percentage, so `0.7` stays `0.7`. The default stays `0.9`. See [Compaction](/docs/agent-config#compaction).
+Rename the field and keep its value. Despite its old name, the value was always a fraction from `0` through `1`, not a percentage, so `0.7` stays `0.7`. The default stays `0.9`. See [Compaction](/docs/agent-config/runtime#compaction).
 
 ```ts
 export default defineAgent({
@@ -49,7 +49,7 @@ To turn off the token-usage limit, including one inherited from a parent agent, 
 
 - Remove `approvalKey` and reads of `ApprovalContext.approvedTools`. When the decision depends on the tool's input, write an `approval` policy instead. `once()` remembers the latest approval or denial of each tool for the rest of the session. A custom policy that wraps `once()` must return its decision unchanged, or the remembered answer is neither reused nor recorded. See [Tool approvals](/docs/human-in-the-loop).
 - Export the built-in tool definitions `askQuestion`, `noReply`, and `sleep` directly instead of calling `askQuestion()`, `noReply()`, or `sleep()`.
-- `grep` lists matching files by default. Set `outputMode: "content"` when the caller needs the matching lines. See [Built-in tools](/docs/concepts/built-in-tools#grep).
+- `grep` lists matching files by default. Set `outputMode: "content"` when the caller needs the matching lines. See [Built-in tools](/docs/concepts/built-in-tools/runtime-and-opt-in#grep).
 
 ## Replace `agentWithModel`
 
@@ -70,7 +70,7 @@ A string entry is the description, and its key is the AI Gateway model ID. See [
 
 ## Keep tool names unique across static and dynamic tools
 
-A static tool keeps its name when a dynamic tool returns the same name, and eve logs an error for the dynamic tool. To change a tool for some sessions only, define it only in the dynamic file, and return the usual version to the other sessions. See [Dynamic tool conflicts](/docs/guides/dynamic-capabilities#conflicts).
+A static tool keeps its name when a dynamic tool returns the same name, and eve logs an error for the dynamic tool. To change a tool for some sessions only, define it only in the dynamic file, and return the usual version to the other sessions. See [Dynamic tool conflicts](/docs/dynamic-configuration/tools-skills-instructions#conflicts).
 
 ## Choose one sandbox layout and install your tools
 

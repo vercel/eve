@@ -17,7 +17,7 @@ To save cost, a [decision model](../guides/decide) filters messages clearly not 
 | Cost        | One small decision call            | A full turn: instructions, tools, and history |
 | When unsure | Lets the message through           | Calls `no_reply`                              |
 
-`onMessage` routes these messages with `status: "deferred"`, so Slack shows no status until the agent acts. `guidance` explains why each message reached it. The agent can reply or call [`no_reply`](../concepts/built-in-tools#no_reply) to end the turn without posting.
+`onMessage` routes these messages with `status: "deferred"`, so Slack shows no status until the agent acts. `guidance` explains why each message reached it. The agent can reply or call [`no_reply`](/docs/concepts/built-in-tools/runtime-and-opt-in#no_reply) to end the turn without posting.
 
 ## Teach the agent when to speak
 
@@ -206,7 +206,7 @@ Before wiring the handler, configure the Slack app to receive unmentioned messag
 - For private channels, also subscribe to `message.groups` and add `groups:history`.
 - Invite the app to each channel in `watchedChannels`.
 
-See [Reply without a mention](../channels/slack#reply-without-a-mention) for where to set these permissions.
+See [Reply without a mention](/docs/channels/slack/ambient-replies#reply-without-a-mention) for where to set these permissions.
 
 The handler filters replies in threads with an active session and messages in watched channels. Mentions, DMs, and code channel messages bypass the filter.
 
@@ -261,9 +261,9 @@ export default slackChannel({
 });
 ```
 
-[`ctx.isSubscribed()`](../channels/slack/reference#continue-conversations-without-repeated-mentions) checks whether the thread has an active eve session. [`threadContext`](../channels/slack/reference#load-prior-thread-messages) gives the agent earlier replies, so it can join a conversation partway through.
+[`ctx.isSubscribed()`](/docs/channels/slack/threads-and-turns#continue-conversations-without-repeated-mentions) checks whether the thread has an active eve session. [`threadContext`](/docs/channels/slack/threads-and-turns#load-prior-thread-messages) gives the agent earlier replies, so it can join a conversation partway through.
 
-Keep `guidance` and `context` limited to text you wrote. Never put message text or profile names in them. See [Status and guidance](../channels/slack/reference#status-and-guidance).
+Keep `guidance` and `context` limited to text you wrote. Never put message text or profile names in them. See [Status and guidance](/docs/channels/slack/message-hooks#status-and-guidance).
 
 To run without a decision model, remove the two `if (await skip...) return null;` lines. Each accepted unmentioned message then starts or joins an agent turn.
 

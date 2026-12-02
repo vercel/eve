@@ -10,6 +10,9 @@
     "default-harness",
     "built-in-tools",
     "context-control",
-    "security-model"
+    "security-model",
+    "session-stream-events",
+    "session-stream-lifecycle",
+    "session-controls"
   ]
 }

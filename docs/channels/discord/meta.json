@@ -1,4 +1,4 @@
 {
   "title": "Discord",
-  "pages": ["reference"]
+  "pages": ["reference", "gateway-relay"]
 }

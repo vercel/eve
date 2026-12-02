@@ -204,4 +204,4 @@ The Agent Card is CORS-readable and cacheable: responses carry `Cache-Control`, 
 - `ListTasks` lists one context at a time; it requires `contextId`.
 - A context runs one task at a time, and doesn't queue new ones; see [How tasks map to eve sessions](#how-tasks-map-to-eve-sessions). Two new tasks sent to one context at the same moment, before either response, can end up in one turn.
 - A `TASK_STATE_SUBMITTED` task can't be cancelled until it starts; `CancelTask` returns `TaskNotCancelableError`.
-- A task is one eve turn. A [task](../tools/workflows#run-calls-as-tasks-task) the agent starts in the background, and any prompt it opens after the turn ends, isn't part of the A2A task.
+- A task is one eve turn. A [task](/docs/tools/workflows/tasks-and-delegation#run-calls-as-tasks-task) the agent starts in the background, and any prompt it opens after the turn ends, isn't part of the A2A task.

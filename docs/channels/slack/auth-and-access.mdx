@@ -1,0 +1,140 @@
+---
+title: "Slack Auth and Access Control"
+description: "Identify Slack callers, restrict who can invoke the agent, and use Slack action tokens."
+---
+
+Identity and access controls for the [Slack channel](/docs/channels/slack/reference).
+
+## Add sender names and emails
+
+Slack user ids identify every sender without a lookup. When the agent should also know who someone is, enable `messageContext.users`:
+
+```ts
+import { slackChannel } from "eve/channels/slack";
+import { connectSlackCredentials } from "@vercel/connect/eve";
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  messageContext: { users: { email: true } },
+});
+```
+
+eve looks up each human sender with `users.info` and adds `display_name` and `real_name` to their `<sender>` block, plus `email` with `email: true`. Set `name: false` with `email: true` to add emails only. Thread context replies get the same fields. The triggering author is also written to `message.author` (`fullName`, `displayName`, `email`) and to the `full_name` and `email` attributes of [`defaultSlackAuth`](#restrict-who-can-invoke-the-agent), so a hook can gate on them. Mentions and DMs are looked up before `onAppMention` or `onDirectMessage` runs. Other channel messages are looked up only once a hook delivers them, so their hooks see the unresolved author.
+
+`users: true` adds names only. Results are cached in memory per workspace and user for an hour, and a failed lookup is retried after a minute. A lookup that fails or takes longer than two seconds is left out, and the message is still delivered. To use your own cache, pass `resolve`; `next()` is eve's uncached `users.info` call:
+
+```ts
+import { slackChannel } from "eve/channels/slack";
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { profileCache } from "../lib/profile-cache";
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  messageContext: {
+    users: {
+      email: true,
+      resolve: async ({ userId, teamId }, next) => {
+        const key = `${teamId}:${userId}`;
+        const cached = await profileCache.get(key);
+        if (cached) return cached;
+        const profile = await next();
+        await profileCache.set(key, profile);
+        return profile;
+      },
+    },
+  },
+});
+```
+
+`teamId` is the workspace whose installation received the message, so key caches on it. `messageContext.users` adds the `users:read` scope to the app manifest, and `users:read.email` with `email: true`; reinstall the Slack app after enabling it. It is off by default because names and emails then reach model context, session history, and traces.
+
+## Restrict who can invoke the agent
+
+A valid Slack signature proves that Slack sent the event, not that the sender should reach your agent. Check the user and conversation in every inbound handler before returning auth. This matters most in Slack Connect channels, where external users can post:
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { defaultSlackAuth, slackChannel, type SlackMessage } from "eve/channels/slack";
+
+const allowedConversations = new Set(["C01234567", "D01234567"]);
+const allowedUsers = new Set(["U01234567"]);
+
+function isAllowedUser(message: SlackMessage) {
+  const userId = message.author?.userId;
+  return Boolean(userId && allowedUsers.has(userId));
+}
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  onAppMention(ctx, message) {
+    if (!isAllowedUser(message) || !allowedConversations.has(message.channelId)) {
+      return null;
+    }
+    return { auth: defaultSlackAuth(message, ctx) };
+  },
+  onDirectMessage(ctx, message) {
+    if (!isAllowedUser(message) || !allowedConversations.has(message.channelId)) {
+      return null;
+    }
+    return { auth: defaultSlackAuth(message, ctx) };
+  },
+  onAnswers(ctx, submission) {
+    if (!allowedUsers.has(submission.user.id) || !allowedConversations.has(ctx.slack.channelId)) {
+      return null;
+    }
+    return { auth: ctx.defaultAuth };
+  },
+});
+```
+
+- Override every enabled inbound handler, because an omitted `onDirectMessage` keeps eve's default DM behavior.
+- Apply the same policy in `onAnswers`, so someone who can't start a turn can't resume one by clicking an approval button.
+- If access depends on organization membership, resolve it from Slack's shared-channel and user data.
+- Keep authorization checks in sensitive tools too. The allowlist controls who starts a turn; tool checks control what that user may read or change.
+
+`defaultSlackAuth` and `ctx.defaultAuth` identify a person as `slack:<team>:<user>`. `<team>` is the app installation workspace when Slack reports one, otherwise the event's team. A Slack Connect user keeps one identity, and one connection sign-in, across messages and button clicks. See [Identify Slack callers](#identify-slack-callers) for every field of that auth.
+
+`onAnswers` runs when someone clicks an approval or question control, before the session resumes:
+
+- Return `{ auth }` to accept the answer.
+- Return `null` or throw to reject it and keep the request and its controls open.
+- `ctx.defaultAuth` identifies the person who clicked but doesn't authorize them.
+- Without `onAnswers`, Slack accepts every answer with the clicking user's auth.
+
+While `onAnswers` or `approvalChannel` is set, only the Slack controls answer a pending request. A message typed in the thread or DM reaches the agent as a new message under the [turn policy](/docs/channels/slack/threads-and-turns#control-overlapping-turns). With the default `"steer"` policy, it withdraws an open question.
+
+Post sensitive requests in conversations limited to the intended approvers. Re-check `ctx.session.auth.current` in a sensitive tool before it changes anything.
+
+## Identify Slack callers
+
+`defaultSlackAuth` and `ctx.defaultAuth` return the same auth for a message and for a button click. Tools see it as `ctx.session.auth.current`, and approval policies see it as `request.principal` and `response.principal`:
+
+| Field           | Value                                                                                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `authenticator` | `"slack-webhook"`                                                                                                                               |
+| `issuer`        | `"slack:<team>"`, or `"slack"` when Slack reports no team                                                                                       |
+| `principalId`   | `"slack:<team>:<user>"`, or `"slack:<team>:bot:<user>"` for a bot                                                                               |
+| `principalType` | `"user"`, or `"service"` for a bot                                                                                                              |
+| `attributes`    | `user_id`, `channel_id`, and `author_type` (`"user"` or `"bot"`), plus `team_id`, `thread_ts`, `user_name`, `full_name`, and `email` when known |
+
+Match `principalId` against an allowlist to authorize specific people, and check `authenticator` and `principalType` to accept only people in Slack.
+
+## Use Slack's action token
+
+Slack sends an `action_token` with mentions and DMs. The [Real-time Search API](https://docs.slack.dev/apis/web-api/real-time-search-api) needs it to search for the person who wrote the message with a bot token. eve reads it into `message.actionToken`, including the copy Slack nests under `assistant_thread`, and `defaultSlackAuth` adds it to the turn's auth as the `action_token` attribute. With the default hooks, or a hook that returns `defaultSlackAuth`, a tool reads it without any channel code:
+
+```ts title="agent/tools/search_slack.ts"
+import { defineTool } from "eve/tools";
+import { z } from "zod";
+
+export default defineTool({
+  description: "Search public Slack channels for the person asking.",
+  inputSchema: z.object({ query: z.string() }),
+  async execute({ query }, ctx) {
+    const actionToken = ctx.session.auth.current?.attributes.action_token;
+    // Pass `actionToken` and `query` to `assistant.search.context` with the bot token.
+  },
+});
+```
+
+Each message carries its own token, and Slack rejects a token once it expires. Slack also rejects a token sent with another app's bot token, so a remote agent that receives it with a forwarded principal can't search with it.

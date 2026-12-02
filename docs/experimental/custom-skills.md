@@ -45,7 +45,7 @@ The mount name prefixes everything. Mounted as `skills`, the agent gets:
 | `skills__remove`   | Deletes skills with every version. Asks for approval. Deferred.                                    |
 | `skills__manage`   | A skill with the lifecycle rules, which the model loads before changing skills. Needs a scope.     |
 
-Deferred tools stay out of the tool list until the model finds them with [`eve__search`](/docs/concepts/built-in-tools#eve__search-eve__tool-and-eve__skill), so the extension adds three tools to every request.
+Deferred tools stay out of the tool list until the model finds them with [`eve__search`](/docs/concepts/built-in-tools/runtime-and-opt-in#eve__search-eve__tool-and-eve__skill), so the extension adds three tools to every request.
 
 People's skills load as `skills__<name>`, or `skills__channel_<name>` for shared ones, so they can't shadow the agent's own skills or each other. Keep the mount name short: a loadable skill name is at most 64 characters, so with the default 40-character skill names, the mount name has 14.
 
@@ -99,7 +99,7 @@ export default customSkills({
 });
 ```
 
-Then hide the tools: import each one from `eve/experimental/extensions/custom-skills`, the entry that carries this mount's configuration, and return it from [`defineDynamic`](/docs/guides/dynamic-capabilities#dynamic-tools) in a same-named file. Repeat for `list`, `publish`, `read`, `remove`, and `set_mode`:
+Then hide the tools: import each one from `eve/experimental/extensions/custom-skills`, the entry that carries this mount's configuration, and return it from [`defineDynamic`](/docs/dynamic-configuration/tools-skills-instructions#dynamic-tools) in a same-named file. Repeat for `list`, `publish`, `read`, `remove`, and `set_mode`:
 
 ```ts title="agent/extensions/skills/tools/create.ts"
 import { create } from "eve/experimental/extensions/custom-skills";
@@ -134,7 +134,7 @@ export default customSkills({
 
 `defaultSkillApproval` asks before publishing, rolling back, or removing, and before anything goes live in a shared scope. A personal first version and a personal mode change run without asking, and a draft never asks. A shared change is refused when its approval card, at most 3,000 characters including the skill's description, can't show it in full, so whoever approves reads everything.
 
-`approval.response` is an eve [approval response policy](/docs/human-in-the-loop#authorizing-approval-responses) that decides who may answer. By default, only the person who asked can approve a change, personal or shared. To have someone else approve shared changes, or only admins, check `response.principal` in your own policy.
+`approval.response` is an eve [approval response policy](/docs/tools/human-in-the-loop-internals#authorizing-approval-responses) that decides who may answer. By default, only the person who asked can approve a change, personal or shared. To have someone else approve shared changes, or only admins, check `response.principal` in your own policy.
 
 The tools check their change again when they run, against the state their approval rule judged. If the skills changed in the meantime, the change fails and the model tries again; a first version that now needs approval nobody gave is saved as a draft instead.
 

@@ -1,0 +1,164 @@
+---
+title: "Interactive OAuth for Connections"
+description: "Configure interactive per-user OAuth via Vercel Connect or a self-hosted OAuth provider."
+---
+
+Interactive OAuth setup for [eve connections](/docs/connections).
+
+## Interactive OAuth via Vercel Connect
+
+[Vercel Connect](https://vercel.com/docs/connect) lets each end-user sign in to an OAuth server in their own browser. The `connect()` helper from `@vercel/connect/eve` handles consent, encrypted token storage, and refresh through eve's sign-in flow.
+
+Create and attach the connector from the Vercel project that will use it:
+
+```bash
+npm install @vercel/connect
+vercel link
+vercel connect create <service> --name <name>
+vercel connect attach <connector-uid> --yes
+vercel env pull
+```
+
+Pass the connector UID that `vercel connect create` returns to `connect("<connector-uid>")`. The `--name` display name isn't the UID. The service identifier for `vercel connect create` depends on the provider, and can differ from the MCP URL or OpenAPI base URL.
+
+```ts title="agent/connections/linear.ts"
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.linear.app/mcp",
+  description: "Linear workspace: issues, projects, cycles, and comments.",
+  auth: connect("linear/myagent"), // per-user by default
+  // for one shared credential, use:
+  // auth: connect({ connector: "linear/myagent", principalType: "app" }),
+});
+```
+
+eve gets the current user's token before each tool call. If that user hasn't signed in yet, eve sends an `interaction.opened` event with `request.kind: "sign-in"`. The turn continues after the OAuth callback completes.
+
+`eve__search` never asks for sign-in. When a server refuses to list tools without a token, search shows the connection as one result named after it, such as `linear`. Calling that name or any of its tools asks for sign-in. See [When eve asks for sign-in](/docs/connections/mcp#when-eve-asks-for-sign-in).
+
+A sign-in keeps the turn open until the user connects, the turn is cancelled, or the user sends another message. That message steers the turn: the sign-in ends as `withdrawn`, and the model reads the message next. Messages from other people in a shared thread wait until the turn ends. A completed sign-in continues the turn as the person who started it.
+
+When a local subagent at any depth needs sign-in, the root session's channel gets it as the parent's own `interaction.opened`. Completing it continues the child, and the parent's turn continues under the same `turnId` after the subagent returns.
+
+A model defined with [`defineModel`](/docs/agent-config#run-the-model-on-each-persons-credential) opens the same sign-in before its model call, with the turn as the subject, and the turn continues after the callback.
+
+The channel that creates or continues the session must authenticate a real user. For a web app, configure `agent/channels/eve.ts` to map your app session to `principalType: "user"`. Platform channels' built-in auth maps the sender to a user.
+
+With `principalType: "app"`, the service acts as the agent, and nobody is asked to sign in. If the connector isn't installed or can't issue an app token, the tool call fails and doesn't retry, so an operator can fix the connector. See [Authentication](/docs/guides/auth-and-route-protection) to identify the caller in your HTTP channel.
+
+## Self-hosted interactive OAuth
+
+To run your own OAuth without Vercel Connect, use `defineInteractiveAuthorization` from `eve/connections`. eve creates a callback URL and pauses the turn until the token comes back, even across restarts and redeploys. The factory always sets `principalType: "user"`.
+
+```ts title="agent/connections/linear.ts"
+import {
+  ConnectionAuthorizationRequiredError,
+  defineInteractiveAuthorization,
+  defineMcpClientConnection,
+} from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.linear.app/mcp",
+  description: "Linear workspace.",
+  auth: defineInteractiveAuthorization<{ verifier: string }>({
+    // Runs before every tool call. Return a token to run the tool;
+    // throw `ConnectionAuthorizationRequiredError` to ask the user to sign in.
+    getToken: async ({ principal }) => {
+      const token = await loadStoredToken(principal);
+      if (!token) throw new ConnectionAuthorizationRequiredError("linear");
+      return { token };
+    },
+    // Return the `challenge` the user sees and an optional `resume` value.
+    // eve saves `resume` until the callback arrives.
+    startAuthorization: async ({ callbackUrl }) => {
+      const verifier = makePkceVerifier();
+      return {
+        challenge: { url: buildAuthorizeUrl(callbackUrl, verifier) },
+        resume: { verifier },
+      };
+    },
+    // Runs on the provider's redirect. `resume` is `{ verifier } | undefined`;
+    // `callback.params` holds the provider's query or body params.
+    // Save the token so `getToken` finds it on later calls.
+    completeAuthorization: async ({ principal, resume, callback }) => {
+      const token = await exchangeCode(resume!.verifier, callback.params.code!);
+      await saveStoredToken(principal, token);
+      return { token };
+    },
+  }),
+});
+```
+
+eve doesn't store tokens for you, including the token `completeAuthorization` returns. Save it there, or let your OAuth provider keep it, and read it in `getToken`. If `getToken` can't find it on a later call, eve asks the user to sign in again.
+
+Provide both `startAuthorization` and `completeAuthorization`, or neither. One alone is a definition error. The `challenge` fields appear in `request.signIn` on the sign-in's `interaction.opened` event:
+
+| Field          | Purpose                                                                        |
+| -------------- | ------------------------------------------------------------------------------ |
+| `url`          | The authorize URL for redirect or device flows.                                |
+| `userCode`     | The device code, for device flows.                                             |
+| `instructions` | The call to action when there's no URL.                                        |
+| `displayName`  | The provider name channels show on the sign-in prompt, such as `"Salesforce"`. |
+
+Omit `resume` when the provider keeps flow state on its server.
+
+`displayName` set on the `auth` definition, such as `auth: { ...connect("salesforce/myagent"), displayName: "Salesforce" }`, wins over the challenge's value. When neither is set, channels title-case the connection name.
+
+The callback URL never carries `VERCEL_AUTOMATION_BYPASS_SECRET`, because the user's browser and the provider both see it. Behind [Deployment Protection](https://vercel.com/docs/deployment-protection), the person signing in must pass Vercel Authentication or a [Deployment Protection Exception](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/deployment-protection-exceptions).
+
+### Signaling authorization state
+
+Throw these error classes from `eve/connections` in `getToken` or `completeAuthorization`:
+
+- `ConnectionAuthorizationRequiredError(connectionName)`: the user must sign in. Throw it from `getToken` to send an `interaction.opened` event with `request.kind: "sign-in"`.
+- `ConnectionAuthorizationFailedError(connectionName, { reason?, retryable? })`: sign-in failed. `reason` is a stable code, such as `"access_denied"`. It appears as the reason on the sign-in's `interaction.settled` event and on the failed tool result. Traces record it as `agent.connection.authorization.reason` on the failed sign-in's `agent.approval` span and on the failed call's `execute_tool` span, next to `eve.connection.name`. A reason that isn't a code, such as an error message, stays off the span.
+
+Omit `retryable` to allow retries. Set it to `false` when retrying can't help, such as when the user denies access. `interaction.settled` then carries `response.retryable: false`. Later calls in the same turn that need the same grant for the same user fail without asking again. The next turn asks again.
+
+A sign-in that ends without being completed, such as one cancelled because the user sent a new message while it was open, works the same way. Later calls in that turn that need the same grant fail with `reason: "sign_in_cancelled"` and tell the model to say the action needs that access. The next turn asks again.
+
+A turn a schedule started never asks for a sign-in, because no one asked for the work and the prompt would repeat on every firing. Calls that need one fail with `reason: "sign_in_unavailable"`, and the model is told to say the action needs that access. A scheduled send into an existing conversation counts as scheduled too.
+
+```ts
+import { ConnectionAuthorizationFailedError } from "eve/connections";
+
+throw new ConnectionAuthorizationFailedError("linear", {
+  reason: "access_denied",
+  retryable: false,
+});
+```
+
+To narrow a caught error, use `isConnectionAuthorizationRequiredError(err)` and `isConnectionAuthorizationFailedError(err)`. They match on `err.name`, so they work after bundling, where `instanceof` can fail.
+
+### Handling a revoked token mid-call
+
+`getToken` runs only before a tool call, so a grant revoked during the call shows up as a `401` inside your `execute`. A plain throw keeps the cached token. Call `ctx.requireAuth(provider)` instead, so eve drops the token and asks the user to sign in again.
+
+```ts title="agent/tools/list_issues.ts"
+import { connect } from "@vercel/connect/eve";
+import { defineTool } from "eve/tools";
+import { z } from "zod";
+
+const linearAuth = connect("linear/myagent");
+
+export default defineTool({
+  description: "List open Linear issues.",
+  inputSchema: z.object({}),
+  async execute(_input, ctx) {
+    const { token } = await ctx.getToken(linearAuth);
+    const res = await fetch("https://api.linear.app/graphql", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    // The grant was revoked after getToken ran: ask the user to sign in
+    // again instead of returning a dead-token error to the model.
+    if (res.status === 401) ctx.requireAuth(linearAuth);
+    return await res.json();
+  },
+});
+```
+
+### Authorization and approval together
+
+A tool can require both sign-in (`auth`) and human approval. Approval runs before `execute`, so the user sees **approve, then sign in**. eve keeps a granted approval, so the turn doesn't ask for approval again after sign-in.

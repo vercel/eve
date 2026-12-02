@@ -140,7 +140,7 @@ By default the channel streams. It posts a message and edits it as text arrives 
 
 Set `streaming: false` for surfaces that send one message per turn or can't edit messages, such as email and WhatsApp. The reply then posts once, when the turn completes.
 
-Where the adapter supports typing indicators, the channel shows `Working…` when a turn starts. On each tool call, it shows the call's [label](/docs/tools#label-tool-activity) or readable name, except for `eve__task_wait`, `eve__task_cancel`, and tools with `label: false`.
+Where the adapter supports typing indicators, the channel shows `Working…` when a turn starts. On each tool call, it shows the call's [label](/docs/tools/options#label-tool-activity) or readable name, except for `eve__task_wait`, `eve__task_cancel`, and tools with `label: false`.
 
 ## Optional capabilities degrade gracefully
 
@@ -252,7 +252,7 @@ Every other attachment reaches the agent as a short note, so the agent still kno
 
 Audio attachments, such as voice notes, reach the model as a file label, not as sound. To answer them, give the agent a transcription tool; see [Voice notes](/docs/patterns/voice-notes).
 
-See [File uploads](/docs/channels/custom#file-uploads) for how eve prepares remote file URLs before the model call.
+See [File uploads](/docs/channels/custom/sessions-and-events#file-uploads) for how eve prepares remote file URLs before the model call.
 
 ## Audience
 

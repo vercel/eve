@@ -1,0 +1,148 @@
+---
+title: "TypeScript API Reference"
+description: "The define* helpers, the runtime ctx, and where each one is imported from."
+---
+
+The `eve` package's public surface is the `define*` helpers you author with, the `ctx` they receive at runtime, and the import path for each. The package's export map defines the full contract; anything not reachable through an exported subpath is internal.
+
+To move an existing application from an earlier release, follow [Upgrade to 1.0](/docs/guides/upgrade).
+
+Identity comes from the filesystem, not a field you set. A tool at `agent/tools/get_weather.ts` is `get_weather`, and a connection at `agent/connections/linear.ts` is `linear`, so no definition carries a `name` or `id`.
+
+Most files import a helper and default-export the result:
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({ model: "anthropic/claude-opus-5.5" });
+```
+
+```ts title="agent/tools/get_weather.ts"
+import { defineTool } from "eve/tools";
+import { z } from "zod";
+
+export default defineTool({
+  description: "Get the weather for a city.",
+  inputSchema: z.object({ city: z.string() }),
+  async execute({ city }, ctx) {
+    return { city, condition: "Sunny" };
+  },
+});
+```
+
+## Integration dependencies
+
+Install the packages for each integration entry you import. Most are optional peers of eve, so other entries don't need them. `@vercel/connect` isn't a peer of eve, so your package manager won't flag an unsupported version. Install the version in the table below; `eve init` and eve's connection and channel setup add a supported one for you.
+
+| Entry                                                         | Required integration packages                         |
+| ------------------------------------------------------------- | ----------------------------------------------------- |
+| `eve/react`                                                   | `react` 19 (and its React typings in TypeScript apps) |
+| `eve/vue`                                                     | `vue` 3.5 or later in v3                              |
+| `eve/svelte`                                                  | `svelte` 5                                            |
+| `eve/solid`                                                   | `solid-js` 2                                          |
+| `eve/next`                                                    | `next` 16 and `react` 19                              |
+| `eve/sveltekit`, `eve/tanstack`                               | `vite` 8.3.1 or later in v8                           |
+| `eve/nuxt`                                                    | `@nuxt/kit` 4 and `@nuxt/schema` 4                    |
+| Chat SDK, Linq, and Photon channels                           | `chat` 4.42 or later in v4                            |
+| `eve/channels/linq`                                           | Also `@linqapp/sdk` 0.47.1 or later in v0.47          |
+| `eve/sandbox/just-bash`, `eve/experimental/sandbox/just-bash` | `just-bash` 3.6 or later in v3                        |
+| `@vercel/connect/eve` with eve connections                    | `@vercel/connect` 2.7.0 or later in v2                |
+
+Connections with `experimental.events` require a static Connect auth provider with its events bridge.
+SDK-backed handles use the SDK classes installed in your app, not copies bundled with eve.
+
+The AI SDK is a required peer and has its own Zod peer requirement. To type the results of
+`client.info()` and `client.health()`, import `AgentInfoResult`, its entry types (such as
+`AgentInfoToolEntry`), and `HealthResult` from `eve/client`.
+
+## The define\* helpers
+
+| Helper                                                | Import from                                                             | Authored at                                                                            | Guide                                                     |
+| ----------------------------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `defineAgent`                                         | `eve`                                                                   | `agent/agent.ts`                                                                       | [agent.ts](/docs/agent-config)                            |
+| `defineTool`                                          | `eve/tools`                                                             | `agent/tools/<name>.ts`                                                                | [Tools](/docs/tools)                                      |
+| `defineWorkflowTool`                                  | `eve/tools`                                                             | `agent/tools/<name>.ts`                                                                | [Workflow tools](/docs/tools/workflows)                   |
+| `defineDynamic`                                       | `eve`, `eve/tools`, `eve/skills`, `eve/instructions`, `eve/connections` | dynamic model or subagent `agent.ts`; `agent/{tools,skills,instructions,connections}/` | [Dynamic capabilities](/docs/guides/dynamic-capabilities) |
+| `defineMcpClientConnection`                           | `eve/connections`                                                       | `agent/connections/<name>.ts`                                                          | [MCP connections](/docs/connections/mcp)                  |
+| `defineOpenAPIConnection`                             | `eve/connections`                                                       | `agent/connections/<name>.ts`                                                          | [OpenAPI connections](/docs/connections/openapi)          |
+| `defineChannel`                                       | `eve/channels`                                                          | `agent/channels/<name>.ts`                                                             | [Custom channels](/docs/channels/custom)                  |
+| `eveChannel`, `slackChannel`, and the other platforms | `eve/channels/<platform>`                                               | `agent/channels/<platform>.ts`                                                         | [Channels](/docs/channels)                                |
+| `defineSkill`                                         | `eve/skills`                                                            | `agent/skills/<name>.ts`                                                               | [Skills](/docs/skills)                                    |
+| `defineInstructions`                                  | `eve/instructions`                                                      | `agent/instructions.ts`                                                                | [Instructions](/docs/instructions)                        |
+| `defineMemory`, `defineMemoryProvider`                | `eve/memory`                                                            | `agent/memory.ts` or `agent/memory/<slot>.ts`                                          | [Memory](/docs/memory)                                    |
+| `defineHook`                                          | `eve/hooks`                                                             | `agent/hooks/<slug>.ts`                                                                | [Hooks](/docs/guides/hooks)                               |
+| `defineSchedule`                                      | `eve/schedules`                                                         | `agent/schedules/<name>.ts`                                                            | [Schedules](/docs/schedules)                              |
+| `defineState`                                         | `eve/context`                                                           | tools, hooks, lifecycle                                                                | [Session context](/docs/guides/session-context)           |
+| `defineSandbox`                                       | `eve/sandbox`                                                           | `agent/sandbox.ts` or `agent/sandbox/sandbox.ts`                                       | [Sandbox](/docs/sandbox)                                  |
+| `defineParentSandbox`                                 | `eve/sandbox`                                                           | `agent/subagents/<name>/sandbox.ts`                                                    | [Sandbox](/docs/sandbox#share-a-parent-sandbox)           |
+| `defineSandboxProvider`                               | `eve/sandbox/provider`                                                  | custom sandbox provider modules                                                        | [Custom providers](/docs/sandbox/custom-providers)        |
+| `defineInstrumentation`                               | `eve/instrumentation`                                                   | `agent/instrumentation/<name>.ts`                                                      | [Instrumentation](/docs/observability/instrumentation)    |
+| `otel`, `otelIntegration`                             | `eve/instrumentation/otel`                                              | `agent/instrumentation/<destination>.ts`                                               | [OpenTelemetry](/docs/observability/otel)                 |
+| `defineRemoteAgent`                                   | `eve`                                                                   | `agent/subagents/<id>/agent.ts`                                                        | [Remote agents](/docs/guides/remote-agents)               |
+| `defineEval`                                          | `eve/evals`                                                             | `evals/*.eval.ts`                                                                      | [Evals](/docs/evals)                                      |
+| `defineEvalConfig`                                    | `eve/evals`                                                             | `evals/evals.config.ts`                                                                | [Evals](/docs/evals)                                      |
+| `mockModel`                                           | `eve/evals`                                                             | Deterministic fixture agent models                                                     | [Evals](/docs/evals)                                      |
+| `useEveAgent`                                         | `eve/react`, `eve/vue`, `eve/svelte`, `eve/solid`                       | frontend                                                                               | [Frontend](/docs/guides/frontend)                         |
+
+Tool-wide helpers and types such as `defineTool`, `defineWorkflowTool`, `defineDynamic`, `disableTool`, and `ToolLabelDefinition` come from `eve/tools`. Built-in tool definitions use their own subpaths; see [Built-in tools](/docs/concepts/built-in-tools):
+
+- Reusable definitions such as `bash` and `glob` from `eve/tools/<name>`.
+- `webSearch` from `eve/tools/web_search`, `agentRouter` from `eve/tools/agent_router`, `sleep` from `eve/tools/sleep`, and `noReply` from `eve/tools/no_reply`.
+- Approval policies and types from `eve/tools/approval`.
+
+The route verbs `GET`/`HEAD`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`/`WS` and `disableRoute` come from `eve/channels`, and the channel auth helpers `localDev`/`vercelOidc`/`placeholderAuth` from `eve/channels/auth`.
+
+`eve` exports `AgentReasoningDefinition` for `defineAgent({ reasoning })`, `AgentLimitsDefinition` for `defineAgent({ limits })`, and `AgentWorkflowDefinition`, `AgentWorkflowRetentionDefinition`, and `AgentWorkflowWorldDefinition` for `defineAgent({ experimental: { workflow } })`. `WebSearchToolInput` and `WebSearchProvider` are exported from `eve/tools/web_search`.
+
+`webSearch({ provider })` selects `"exa"`, `"parallel"`, `"browserbase"`, `"tako"`, or `"native"` for AI Gateway search with the Gateway model's credentials. `"native"` uses the model vendor's own search for OpenAI, Anthropic, and Gemini 3 and later models. Other Gateway models get no search unless you set `fallback` to `"exa"`, `"parallel"`, `"browserbase"`, or `"tako"`. Direct provider models keep their native search implementation when supported. See [Built-in tools](/docs/concepts/built-in-tools#web_search) for setup and provider behavior.
+
+`defineInstructions` accepts `{ content: string, role?: "system" | "user" }`; omit `role` for `"system"`. Dynamic instructions use `defineDynamic(ctx => defineInstructions(...))` or return `null`.
+
+Dynamic connections use `defineDynamic(ctx => value)`, returning one MCP or OpenAPI connection definition, a map, or `null`. Functions read the saved session context and can load conversation history with `ctx.messages()`. Set `instanceKey` to a stable, non-secret account or tenant identifier. eve rejects a pending sign-in callback when its resolved connection instance changes. See [Dynamic capabilities](/docs/guides/dynamic-capabilities).
+
+## Authored module lifecycle
+
+eve evaluates TypeScript definition modules at build time to validate the agent, at most once per agent. The resolved definition decides whether the module also loads at runtime:
+
+| When it loads       | Authored definitions                                                                                                                                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Compile only        | Static instructions and skills, prompt-form TypeScript schedules, static Gateway or default agent config, provider-managed web search, Workflow SDK configuration, fully shadowed channels, and a child sandbox that selects its parent's sandbox |
+| Compile and runtime | Dynamic instructions, skills, tools, models, and subagents; executable tools; effective channels; connections; hooks; memory; handler schedules; direct-provider models; independent sandboxes; and remote subagents                              |
+| Runtime only        | Instrumentation modules and extension mount initialization                                                                                                                                                                                        |
+
+The deployed runtime doesn't import a compile-only module; for example, a static `instructions.ts` runs only at build time. A compile-and-runtime module runs at build time and again in each runtime process. Keep module top-level work deterministic, and put request- or session-specific work in runtime callbacks.
+
+These load rules apply to definition modules, not their ordinary imports. A helper that a tool imports stays runtime code even if static instructions also import it.
+
+### Asset imports
+
+Authored modules may import relative non-code assets from anywhere inside their project package, including outside `agent/`:
+
+```ts title="agent/tools/read_template.ts"
+import icon from "../../assets/icon.png";
+import template from "../../prompts/template.txt?raw";
+```
+
+`?raw` embeds any file as UTF-8 text, including code files such as `.json` and files without an extension, such as a `Dockerfile`. Other non-code asset imports produce a data URL with an inferred media type. Compilation, local development, and production builds use the same resolution behavior.
+
+A workspace package bundled from TypeScript source can import its own assets the same way. Each import may reach files inside the project package or the importing module's package. eve rejects imports that escape both, so package those files with the application or the workspace package.
+
+## Stability policy
+
+eve follows [semantic versioning](https://semver.org/). A stable API changes incompatibly only in a major release, and a deprecated stable API keeps working until the next major release. Minor releases add backward-compatible features, and patch releases fix bugs.
+
+The `exports` field in eve's `package.json` lists every entry point. `eve/experimental/*` and `eve/internal/*` have no compatibility promise. Neither do `experimental` fields in stable definitions, such as `defineAgent({ experimental })`, connection `experimental.events`, channel `experimental.subscriptions`, and `JustBashSandbox.environment({ experimental })`. The CLI setup wizard is not a public authoring API.
+
+Event union types name today's values. A release can add event types, outcomes, and request kinds under the [stream evolution rules](/docs/concepts/session-stream-events#what-a-later-release-can-add) without a breaking change, so keep a default branch when you switch on them.
+
+Values eve passes into code you implement can also gain members in a minor release. Examples are a sandbox provider's `onSessionEnd()` `reason`, the provider context's `kind`, and `SandboxNetworkRule` variants. Handle unknown values with a default branch instead of switching exhaustively. Context objects eve passes to your handlers, such as `ChannelEventContext`, can gain required members the same way, so a test fixture that builds one by hand may need to add them.
+
+`eve/channels/chat-sdk`, `eve/channels/linq`, and `eve/channels/photon` expose types from the `chat` package (Chat SDK v4) as part of their contract. A future breaking `chat` major can require a matching eve major release.
+
+## What to read next
+
+- [Runtime Context and Entry Points](/docs/reference/typescript-api/context-and-imports): Reference for runtime ctx accessors and eve package subpath imports.
+- [Direct Provider and ChatGPT Subscription Models](/docs/reference/typescript-api/provider-models): Configure direct AI SDK providers and ChatGPT subscription models in eve.
+- [`agent.ts`](/docs/agent-config): the agent config these helpers configure
+- [Tools](/docs/tools): `defineTool`, the most-used helper
+- [Agent Files](/docs/reference/agent-files): where each define\* lives on disk

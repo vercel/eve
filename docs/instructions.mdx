@@ -59,11 +59,11 @@ A dynamic user instruction joins the conversation history only when its content 
 
 See [Dynamic capabilities](./guides/dynamic-capabilities) for examples and failure behavior.
 
-A session that replaced a [stranded session](./concepts/execution-model-and-durability#what-a-replacement-session-receives) can receive the earlier conversation. In a user-role instruction, read the earlier session's stream with `sessions.attach()` and `transcriptOf()`, memoized by that session's ID.
+A session that replaced a [stranded session](/docs/concepts/execution-model-and-durability/stranded-sessions#what-a-replacement-session-receives) can receive the earlier conversation. In a user-role instruction, read the earlier session's stream with `sessions.attach()` and `transcriptOf()`, memoized by that session's ID.
 
 ## History controls and prompt caching
 
-[Compaction](./concepts/sessions-runs-and-streaming#compact-clear-and-end) and clear rewrite the conversation history. When the rewrite removes a user-role instruction, as a clear or a summary does, eve adds it again before the next model call. A compaction that only shortens old tool results keeps it, so it isn't added twice. System-role instructions remain, because they are outside history.
+[Compaction](/docs/concepts/session-controls#compact-clear-and-end) and clear rewrite the conversation history. When the rewrite removes a user-role instruction, as a clear or a summary does, eve adds it again before the next model call. A compaction that only shortens old tool results keeps it, so it isn't added twice. System-role instructions remain, because they are outside history.
 
 Keep system-role content stable and ahead of frequently changing context when you can, so providers can reuse the prompt prefix. Cache behavior and billing depend on the provider, and eve doesn't promise a cache hit.
 

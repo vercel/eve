@@ -38,7 +38,7 @@ export default githubChannel({
 
 `enqueue` must enforce a unique constraint on `key`, for example with `INSERT ... ON CONFLICT DO NOTHING`, because channel event handlers run at least once.
 
-A channel's `events` handlers run only for sessions that started on that channel. On built-in channels, an authored handler replaces the built-in handler for the same event key. Use an event without a built-in handler, or reproduce the behavior you replace. See [Hooks](../guides/hooks#scope-side-effects-to-a-channel) for the rules.
+A channel's `events` handlers run only for sessions that started on that channel. On built-in channels, an authored handler replaces the built-in handler for the same event key. Use an event without a built-in handler, or reproduce the behavior you replace. See [Hooks](/docs/guides/hooks/patterns#scope-side-effects-to-a-channel) for the rules.
 
 ## Claim and deliver pending rows
 
@@ -108,4 +108,4 @@ An error that proves the provider did not accept the request is safe to retry. A
 
 Do not mark an ambiguous row complete only to prevent a duplicate. That can lose a notification the provider never accepted.
 
-If the destination should run the agent rather than receive a notification, use [`ctx.to(...).send(...)`](../channels/custom#cross-channel-hand-off), which creates or resumes a session and runs the model.
+If the destination should run the agent rather than receive a notification, use [`ctx.to(...).send(...)`](/docs/channels/custom/routing-and-advanced#cross-channel-hand-off), which creates or resumes a session and runs the model.

@@ -92,7 +92,7 @@ export default eveChannel({
 
 Both projects can authenticate, but only the eval runner can replace tools. `vercelSubject` matches production only; pass `environment: "*"` to include all environments. Only the target's server configuration grants the permission, after token verification. A request can't grant it, and users don't inherit a project's grant.
 
-Custom authenticators can return the same `allowToolStubs: true` after verifying the caller. See [authentication and route protection](../guides/auth-and-route-protection#tool-replacement-permission) for the grant rules and a local development example.
+Custom authenticators can return the same `allowToolStubs: true` after verifying the caller. See [authentication and route protection](/docs/guides/auth-and-route-protection/identity-and-tools#tool-replacement-permission) for the grant rules and a local development example.
 
 eve checks the permission only when it creates the session. Later requests use normal channel authentication, so anyone your channel admits to the session can use its stubs. Isolate sessions with your session-access policy, or use a separate eval deployment of the same agent code.
 
@@ -258,7 +258,7 @@ Use the qualified operation name, such as `linear__list_issues` or `researcher/l
 
 A stubbed connection must still be reachable, because eve lists the connection's tools to validate the operation and its arguments.
 
-A rule names the tool itself, whether the model calls it directly or through [`eve__tool`](/docs/concepts/built-in-tools#eve__search-eve__tool-and-eve__skill). The model uses `eve__tool` for deferred tools and connection operations. A call through `eve__tool` matches by the name and `input` of the tool it reaches. `eve__search`, `eve__tool`, and `eve__skill` can't be stubbed.
+A rule names the tool itself, whether the model calls it directly or through [`eve__tool`](/docs/concepts/built-in-tools/runtime-and-opt-in#eve__search-eve__tool-and-eve__skill). The model uses `eve__tool` for deferred tools and connection operations. A call through `eve__tool` matches by the name and `input` of the tool it reaches. `eve__search`, `eve__tool`, and `eve__skill` can't be stubbed.
 
 Tools the model provider runs, such as provider-hosted web search, can't be stubbed. A search tool in your own agent can.
 

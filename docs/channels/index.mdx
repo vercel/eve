@@ -19,13 +19,13 @@ Every channel runs the same agent, so tools and instructions need no channel-spe
 
 The agent doesn't have to reply where an event arrived. A webhook, for example, can start a conversation in a team chat without replying to the webhook's source.
 
-Use a [cross-channel hand-off](/docs/channels/custom#cross-channel-hand-off) when the conversation belongs elsewhere. The destination channel handles the session, replies, and follow-up messages. To post a notification without running the agent, use the platform's API instead.
+Use a [cross-channel hand-off](/docs/channels/custom/routing-and-advanced#cross-channel-hand-off) when the conversation belongs elsewhere. The destination channel handles the session, replies, and follow-up messages. To post a notification without running the agent, use the platform's API instead.
 
 ## Audience
 
 When a channel creates a session, it sets the session's audience: `public`, `private`, or `unknown`. The audience controls what traces capture, not who may call the channel. Each channel decides from what it knows about the conversation, and falls back to `unknown`.
 
-Route auth decides who may call the channel and identifies the caller. See [Auth & route protection](/docs/guides/auth-and-route-protection) for caller types and authorization. See the [default eve HTTP channel](/docs/channels/eve#audience) for its mapping, or [custom channels](/docs/channels/custom#conversation-audience) to classify your own.
+Route auth decides who may call the channel and identifies the caller. See [Auth & route protection](/docs/guides/auth-and-route-protection) for caller types and authorization. See the [default eve HTTP channel](/docs/channels/eve/customization#audience) for its mapping, or [custom channels](/docs/channels/custom/routing-and-advanced#conversation-audience) to classify your own.
 
 ## Spaces
 
@@ -62,7 +62,7 @@ A space has a stable `id`, namespaced by platform and workspace so it is unique 
 | Photon   | The iMessage chat: `imessage:<chat>`.                                                              | None                   |
 | Chat SDK | The adapter's channel: `<adapter>:<channel>`.                                                      | None                   |
 
-A session started with `receive()` reports a space only when its target names the workspace, such as Slack's `installationTeamId` or Teams' `tenantId`, so it never reports a different space than the conversations already in that place. Discord sessions started with `receive()` report none, and so do Chat SDK sessions started from a thread ID whose adapter can't tell DMs apart. Other built-in channels report no space. A [custom channel](/docs/channels/custom#conversation-space) reports its own. Like the audience, the space is fixed when the session is created, and a local subagent inherits its parent's.
+A session started with `receive()` reports a space only when its target names the workspace, such as Slack's `installationTeamId` or Teams' `tenantId`, so it never reports a different space than the conversations already in that place. Discord sessions started with `receive()` report none, and so do Chat SDK sessions started from a thread ID whose adapter can't tell DMs apart. Other built-in channels report no space. A [custom channel](/docs/channels/custom/routing-and-advanced#conversation-space) reports its own. Like the audience, the space is fixed when the session is created, and a local subagent inherits its parent's.
 
 A space identifies a place, not who may act there. Check the caller in `ctx.session.auth.current` before you let them change data that everyone in the space shares.
 

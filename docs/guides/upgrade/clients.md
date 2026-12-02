@@ -127,4 +127,4 @@ To turn off automatic reconnects, replace `streamReconnectPolicy: { reconnect: f
 - To admit another credential, return `principalType: "service"` or `allowAgentInfo: true` from its eve channel authenticator. `allowAgentInfo: false` denies a caller that would otherwise qualify.
 - The client reads an enum value it doesn't know as `"unrecognized"`. Handle that value when you switch on fields such as `mode` or `sourceKind`. Fields named `kind` gain values only with a new agent-info version.
 
-`eve eval` against a deployment also needs an operator credential. See [Agent info access](/docs/guides/auth-and-route-protection#agent-info-access).
+`eve eval` against a deployment also needs an operator credential. See [Agent info access](/docs/guides/auth-and-route-protection/identity-and-tools#agent-info-access).

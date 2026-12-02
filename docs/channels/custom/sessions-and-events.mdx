@@ -1,0 +1,316 @@
+---
+title: "Custom Channel Sessions, Uploads, and Subscriptions"
+description: "Use channel session handles, handle file uploads, and let sessions subscribe to custom channel events."
+---
+
+Session operations, file uploads, and event subscriptions for [custom channels](/docs/channels/custom).
+
+## Channel operations and session handles
+
+Channel operations reach whichever session currently uses the address. `create()` and `send()` create a session when no session uses it. When two sends to a new address race, one session takes the address, eve forwards the other message to it, and both handles name that session. If the address keeps changing owners during the race, `create()` or `send()` throws `SessionNotActiveError` with `code: "session_not_ready"` and delivers nothing. Retry the call.
+
+```ts
+const source = from(threadId);
+
+const delivery = await source.send("Hello", { auth });
+const result = await delivery.result();
+await source.respond(answers, { auth });
+await source.cancel({ turnId });
+await source.compact();
+await source.clear();
+await source.end({ reason: "Start over" });
+
+const currentSession = await resolveSession(threadId);
+```
+
+When another eve version built the session at an address, the session is [stranded](/docs/guides/deployment/self-hosted-operations#recover-a-stranded-session). `send()` ends it and starts one fresh session, even for concurrent sends. The message becomes the fresh session's first turn, which can read recent text from the earlier conversation. A `respond()` call, or a `deliver()` with input responses, throws `SessionStrandedError` because a fresh session has no request to answer. The stranded session stays in place.
+
+`Session` from `eve/sessions` is fixed to one session ID and never creates, follows, or finds a replacement. `Delivery`, `DeliveryResult`, `SessionReader`, stream and read options, and `SessionNotActiveError` also come from `eve/sessions`, not `eve/channels`.
+
+Each accepted operation returns a `Delivery` receipt that you can read more than once. Call `stream({ signal })` for its events, or `result({ signal })` for a summary once it finishes, with its `outcome` and failure `error`. Aborting a read doesn't cancel the operation or other readers.
+
+```ts
+const session = attachSession(sessionId);
+
+await session.send("Follow up", { auth });
+await session.respond(answers, { auth });
+await session.cancel({ turnId });
+await session.compact();
+await session.clear();
+await session.end({ reason: "Retire this session" });
+for await (const event of session.stream({ startIndex: 12 })) render(event);
+```
+
+Attaching does no lookup; the first operation reports whether the ID is active. A following `stream()` rejects on its first read when the session doesn't exist or its history has expired. A route can read once before sending headers, as the example above does, to answer with an error status.
+
+For a stranded session, `Session.send()`, `Session.respond()`, and a following `Session.stream()` throw `SessionStrandedError` from `eve/channels` and send nothing. `stream({ follow: false })` still reads the recorded history up to the current tail. `error.owner.eveVersion` names the eve release that built the session, when recorded. Call `end()` to retire the stranded session, then start a new one:
+
+```ts
+import { SessionStrandedError } from "eve/channels";
+
+try {
+  await attachSession(sessionId).send(text, { auth });
+} catch (error) {
+  if (!SessionStrandedError.is(error)) throw error;
+  await attachSession(sessionId).end({ reason: "Session was stranded by an upgrade" });
+}
+```
+
+`respond()` accepts exact response literals. Validate responses already widened to `Answer[]`, for example decoded from a platform payload, with `parseAnswers`; the validated type carries that proof across channel wrappers:
+
+```ts
+import { parseAnswers } from "eve/client";
+
+const answers = parseAnswers(decodedResponses);
+await source.respond(answers, { auth });
+```
+
+Message sends use the channel's `turnPolicy`, which defaults to `"steer"`; see [Overlapping messages](/docs/channels#overlapping-messages). A steering policy's `principal`, which defaults to `"match"`, controls whether another signed-in person's message can join a running turn. A sent message can interrupt the model before your `deliver` hook runs. Filter events before `send(...)` when they should never interrupt the model.
+
+Every `send()` and `respond()` passes its `state` option to the channel's `deliver(payload, channel)` hook as `payload.state`, including sends to an existing session. Use it for per-message values such as a message's author. The hook decides what to merge into `channel.state`; eve seeds `channel.state` from `state` only when `send()` creates the session.
+
+The payload is `ChannelDelivery<TState>` from `eve/channels`: `auth`, `message`, `answers`, `context`, `outputSchema`, `answerText`, and `state?: Partial<TState>`. `payload.auth` is the authenticated sender of this delivery, while `channel.session.auth.current` stays the running turn's caller. The hook's return value decides what reaches the session:
+
+- Return nothing to keep it unchanged.
+- Return a replacement with `message`, `answers`, `context`, `outputSchema`, or `answerText` to change it. Other fields, including `state`, are not accepted; change saved state through `channel.state`. A replacement without `answerText` keeps the delivery's.
+- Return `{}` to ignore it.
+
+The `state` you pass to `defineChannel(...)` is the starting value of every session's `channel.state`, and must be plain JSON-like data. eve restores any top-level field from it that a session's state is missing, so a field you add in a later deploy also appears in existing sessions, including in `context(state)` and event handlers. A field you `delete` comes back the same way; to clear one, set it to `null` or `undefined`. eve doesn't merge nested objects: a saved object replaces the starting object whole.
+
+```ts
+import { defineChannel } from "eve/channels";
+
+export default defineChannel({
+  state: { author: "" },
+  deliver(payload) {
+    const author = payload.state?.author;
+    if (author && typeof payload.message === "string") {
+      return { ...payload, message: `${author}: ${payload.message}` };
+    }
+  },
+  routes: [/* your routes */],
+});
+```
+
+Set `turnPolicy: "queue"` on `defineChannel(...)` when messages should wait for the active turn to finish, or override one send:
+
+```ts
+export default defineChannel({
+  turnPolicy: "queue",
+  routes: [
+    POST("/messages", async (request, { from }) => {
+      const body = await request.json();
+      await from(body.threadId).send(body.message, {
+        auth: null,
+        turnPolicy: "steer",
+      });
+      return new Response(null, { status: 202 });
+    }),
+  ],
+});
+```
+
+The same override works on fixed `Session.send(...)` and cross-channel `to(...).send(...)`. `respond(...)` never joins a running turn; it sends only the answers it names. Use `cancel()` to stop work without a replacement message.
+
+### Typed answers
+
+When a turn waits on an approval or a question, a message whose text matches an option answers it; see [Human-in-the-loop](/docs/tools/human-in-the-loop-internals#follow-up-messages). If your channel wraps what the person wrote before the model reads it, such as with their name, pass the bare text as `answerText`. The pending request resolves against `answerText`, and the model still reads the wrapped `message`:
+
+```ts
+await from(body.threadId).send(`${body.author}: ${body.text}`, {
+  answerText: body.text,
+  auth: null,
+});
+```
+
+A channel that can only show text should show one request at a time, the one a typed reply answers. Read it from the session with `nextPrompt(view)` from `eve/events`, for example in a `committed` handler, and show it again whenever it changes:
+
+```ts
+import { defineChannel } from "eve/channels";
+import { nextPrompt } from "eve/events";
+
+export default defineChannel({
+  state: { shown: null as string | null },
+  events: {
+    async committed(_line, { channel, view }) {
+      const prompt = nextPrompt(view);
+      if (prompt === undefined || prompt.interactionId === channel.state.shown) return;
+      channel.state.shown = prompt.interactionId;
+      const options = (prompt.request.options ?? []).map(
+        (option, index) => `${index + 1}. ${option.label}`,
+      );
+      // postToThread stands in for your platform's send call.
+      await postToThread([prompt.request.prompt, ...options].join("\n"));
+    },
+  },
+  routes: [/* your routes */],
+});
+```
+
+A reply of `1`, an option's label, or its ID answers the request. Showing a different request than `nextPrompt(view)` returns makes a reply answer one the person didn't see.
+
+## File uploads
+
+`from(address).send()` and `Session.send()` accept `MessageContent`: a string, or an array mixing text and file parts:
+
+```ts
+await from(continuationToken).send(
+  [
+    { type: "text", text: body.message },
+    { type: "file", data: imageBytes, mediaType: "image/png" },
+  ],
+  { auth },
+);
+```
+
+For files behind authenticated URLs, as on Slack, put a `URL` object in the file part's `data` and declare `fetchFile` on the channel config:
+
+```ts
+defineChannel({
+  fetchFile(url) {
+    if (!url.startsWith("https://files.slack.com/")) return null;
+    return fetch(url, { headers: { authorization: `Bearer ${token}` } })
+      .then((r) => r.arrayBuffer())
+      .then((b) => ({ bytes: Buffer.from(b) }));
+  },
+
+  routes: [
+    POST("/webhook", async (req, { from }) => {
+      await from(continuationToken).send(
+        [
+          { type: "text", text: message.text },
+          ...message.attachments.map((a) => ({
+            type: "file" as const,
+            data: new URL(a.url),
+            mediaType: a.mediaType,
+          })),
+        ],
+        {
+          auth,
+          state,
+        },
+      );
+    }),
+  ],
+});
+```
+
+If `fetchFile` throws, eve replaces that attachment with a model-visible note and continues the turn. To tell the model why, throw `attachmentError` from `eve/channels`:
+
+```ts
+import { attachmentError } from "eve/channels";
+
+async function fetchUpload(url: string) {
+  const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  if (response.status === 413) {
+    throw attachmentError("The file is over 100 MB. Ask for a smaller file.");
+  }
+  return Buffer.from(await response.arrayBuffer());
+}
+```
+
+The model then reads `Attachment report.pdf could not be retrieved: The file is over 100 MB. Ask for a smaller file.` The message reaches the model as written. Keep it to details the person can act on, such as a size limit or a missing permission. Never include URLs, tokens, or upstream response text. Pass the original error as `attachmentError(message, { cause })` to keep it in operator logs. Any other thrown error becomes a generic note, with the original in operator logs.
+
+`fetchFile` receives the URL as a string (its `href`), so the example matches with `url.startsWith(...)`. A string with a URL scheme in `data`, such as `https://...` or `myapp-file:abc`, works the same as a `URL` object. The second argument carries the channel's `state` and the attachment's `session`, so a resolver can check a file against the caller in `session.auth`.
+
+Return bytes to save the file to the sandbox. Return `null` for a URL your channel doesn't resolve, and eve downloads a public `https:` URL itself. eve's downloads have these limits:
+
+- 25 MB by default, with a 30-second timeout.
+- No private or reserved addresses.
+- At most 10 URLs per message, fetched one at a time.
+
+Any other URL, or a failed download, reaches the model as a note. The model provider never fetches an attachment, so a link that expires or needs credentials can't fail later model calls.
+
+Set `uploadPolicy` on `defineChannel` to cap what eve saves for the channel, for example `uploadPolicy: { maxBytes: 10 * 1024 * 1024, allowedMediaTypes: ["image/*", "application/pdf"] }`. eve checks every saved file, including its own downloads, by its actual bytes and detected media type. A violating file reaches the model as a note. Omit `uploadPolicy` to rely on your `fetchFile` checks, with eve's own downloads capped at 25 MB.
+
+See [Inbound attachments](/docs/sandbox#inbound-attachments) for the shared storage, size, and provider-input behavior.
+
+## Let sessions subscribe to events
+
+A channel can let an active session subscribe to future events, such as a build finishing or a webhook arriving. Define `experimental.subscriptions.catalog` and `onEvent`, and optionally `onSubscribe`, on `defineChannel` and call `experimental.subscriptions.emit` from your route handler when an event arrives. This API is experimental and can change in any release.
+
+```ts title="agent/channels/builds.ts"
+import { defineChannel, POST } from "eve/channels";
+import { z } from "zod";
+
+export default defineChannel({
+  experimental: {
+    subscriptions: {
+      catalog: () => [
+        {
+          name: "build.finished",
+          description: "A build of a project succeeded.",
+          inputSchema: z.strictObject({
+            project: z.string().describe("The project name in lowercase."),
+          }),
+        },
+      ],
+      onSubscribe({ auth, subscription }) {
+        if (auth === null) throw new Error("Sign in to watch builds.");
+        if (!canWatch(auth, String(subscription.input.project)))
+          throw new Error(`You may not watch ${String(subscription.input.project)}.`);
+      },
+      onEvent({ event, auth }) {
+        if (auth === null) return null;
+        return `Build ${event.id} (${event.name}): ${JSON.stringify(event.data)}`;
+      },
+    },
+  },
+  routes: [
+    POST("/builds", async (req, { experimental }) => {
+      const build = await req.json();
+      if (build.status === "finished") {
+        await experimental.subscriptions.emit(
+          "build.finished",
+          { project: String(build.project).toLowerCase() },
+          { id: build.id, data: { status: build.status } },
+        );
+      }
+      return Response.json({ ok: true });
+    }),
+  ],
+});
+```
+
+When at least one channel defines `experimental.subscriptions`, or a connection enables `experimental.events`, eve exposes `eve__subscribe` and `eve__subscription_stop` to the root agent, with `eve__search` to find events. Subagents do not get them. A channel and a connection that both offer subscriptions cannot share a name, and the build fails if they do. `eve__subscribe` takes `{ source, event, input, ttlMs }`, where `source` is a channel name or an [MCP connection](/docs/connections/mcp) name. Subscriptions are durable and outlast the turn that created them.
+
+`experimental.subscriptions.catalog` is required. It is the list of the channel's events, or a function that returns the list or a promise of it, so a channel can read its events from a service. Each event has a `name`, a `description`, and an `inputSchema` for its `input`, a [Zod](https://zod.dev) schema or any other schema that eve tools accept. eve calls a function `catalog` when the model searches, subscribes, or when a route emits. The model finds the events with `eve__search` (`subscriptions__<channel>__`), which shows each `input` as JSON Schema, and `eve__subscribe` rejects any other event name with the closest names and checks `input` against the schema. `defineChannel` throws when `experimental.subscriptions` has no `catalog`:
+
+```ts
+experimental: {
+  subscriptions: {
+    catalog: () => [
+      {
+        name: "build.finished",
+        description: "A build of a project succeeded.",
+        inputSchema: z.strictObject({
+          project: z.string().describe("The project name in lowercase."),
+        }),
+      },
+    ],
+    onEvent: ({ event }) => `Build ${event.id}: ${event.name}`,
+  },
+},
+```
+
+`canWatch` stands for your own check of what `auth` may watch.
+
+`onSubscribe` runs when the model calls `eve__subscribe`, as the subscribing session, before eve holds the subscription. It receives `{ auth, sessionId, subscription: { channelName, event, input } }`. Throw to deny: the message becomes the tool's error, which the model reads. Return `{ input }` to subscribe to a narrower scope than the model asked for, and return nothing to accept the request. A returned `input` goes through the channel's input schema again.
+
+`onEvent` runs once per matching subscription per occurrence inside the subscriber's context. It receives `{ auth, sessionId, event, subscription }`.
+
+`onEvent` decides what reaches the subscribing session:
+
+- Return a non-empty `string` to queue that message on the session.
+- Return `null` to drop the occurrence for that subscription.
+
+Any other return value, including `undefined`, `false`, `true`, and `""`, fails the delivery with an error that names the channel.
+
+Key behaviors to plan around:
+
+- `emit(event, input, { id, data })` matches subscriptions with the exact same `event` name and canonical `input`. `{ project: "Web" }` and `{ project: "web" }` do not match, so normalize case in `emit` and tell the model the case to use in the agent's instructions. One route call can emit the same event under multiple scopes. `emit` resolves to `true` when at least one subscription matches and `false` when nobody is subscribed, so a webhook with no subscribers still succeeds. It throws when `event` is not one of the events `catalog` lists or `input` does not match that event's `inputSchema`, so a misspelled event name fails loudly instead of reporting `false`. It also throws when the host cannot hold subscriptions, such as a local run outside a deployed agent.
+- Each subscription remembers the last 256 event IDs it received, so a redelivered occurrence reaches it once. Subscriptions to the same `(event, input)` are separate and each keeps its own list. `ttlMs` accepts `120000` (2 minutes) through `31536000000` (365 days), or `null` until stopped. When the subscribing session ends, whether it finishes, is ended, expires, or fails, eve retires every subscription that session made, for channels and connections alike, and closes each connection subscription upstream.
+- Without `onSubscribe`, any session of the agent can subscribe to any scope the channel emits, and `onEvent` is the only check. Define `onSubscribe` to check `auth` and `subscription.input` whenever a subscriber should not read every scope the channel can emit. `onSubscribe` runs once, when the session subscribes, so `onEvent` is still the place to react to a change in what the subscriber may read.
+- Deliveries are queued (`turnPolicy: "queue"`) under the `auth` snapshot the session held when it subscribed, never the webhook caller's identity. Stored `auth` is not revalidated on each delivery, so check `auth` and `subscription.input` inside `onEvent` whenever a channel can receive events for resources a subscriber should not read.
+- A delivered event never steers a running turn. Even while the subscribing session is waiting on a sign-in, an approval, or a question, the event waits for the turn to end and runs as the next turn.
+- Redeploying updated `onEvent` logic takes effect on the next event, including for existing subscriptions.

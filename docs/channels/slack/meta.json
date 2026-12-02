@@ -1,4 +1,13 @@
 {
   "title": "Slack",
-  "pages": ["reference"]
+  "pages": [
+    "reference",
+    "message-hooks",
+    "auth-and-access",
+    "threads-and-turns",
+    "delivery-and-hitl",
+    "advanced",
+    "rendering",
+    "ambient-replies"
+  ]
 }

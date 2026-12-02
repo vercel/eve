@@ -1,0 +1,288 @@
+---
+title: "Slack Advanced Patterns"
+description: "Serve Slack code channels, handle extra Events API callbacks, render cards, start proactive sessions, and call Slack APIs."
+---
+
+Advanced Slack channel integrations built on the [Slack channel reference](/docs/channels/slack/reference).
+
+## Serve Slack code channels
+
+A [Slack code channel](https://docs.slack.dev/ai/slack-code) is a Slack channel dedicated to one agent task. With `codeChannels: true`, people work with the agent in the channel without mentioning it. Every message reaches the agent, the whole channel shares one conversation, Slack shows whether the agent is working or waiting on someone, and anyone can stop it from Slack:
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  codeChannels: true,
+});
+```
+
+Code channels need extra Slack app permissions. With `codeChannels` set, the generated app manifest includes them. With Vercel Connect, turn on **Code Channels** in the connector's settings, which adds the `code_channels:manage` scope and the `message.session` and `agent_session_stopped` events. Then add `groups:read` and `mpim:read` under **Bot Scopes**.
+
+Without `codeChannels`, eve treats a code channel like any other channel.
+
+### Open a code channel from a thread
+
+You can give the agent a tool that calls `openCodeChannel()` so it can move multi-step work out of a thread. The new code channel starts with the conversation so far, and the original thread stays available for quick follow-ups:
+
+```ts title="agent/tools/open_code_channel.ts"
+import { openCodeChannel } from "eve/channels/slack";
+import { defineTool } from "eve/tools";
+import { z } from "zod";
+import slack from "../channels/slack";
+
+export default defineTool({
+  description: [
+    "Move this Slack conversation into a new code channel for multi-step work: code changes, builds, tests, pull requests, investigations, or long output.",
+    "Answer in place when one message answers the request. Call it once per request; Slack links the new channel here, so afterward reply in one short sentence at most.",
+    "If it returns unavailable or Slack refuses, continue here and say why; don't retry.",
+  ].join(" "),
+  inputSchema: z.object({
+    message: z
+      .string()
+      .describe("The task and where to start. The channel sees the conversation so far."),
+    name: z.string().max(80).describe("A short title, such as `Fix the flaky login test`."),
+  }),
+  async execute({ message, name }, ctx) {
+    return await openCodeChannel(ctx, slack, message, { name });
+  },
+});
+```
+
+- Slack links the new channel in the original thread and invites the person who asked. A private conversation opens a private code channel.
+- Omit `name` to let Slack name the channel from the message.
+- Outside Slack or inside a code channel, `openCodeChannel()` returns `{ status: "unavailable", reason }` and the model continues in the thread.
+- When Slack refuses, such as for a Slack Connect conversation, disabled code channels, or a missing scope, it throws Slack's error for the model to relay.
+- Like every [`ctx.to()`](/docs/tools/options#start-channel-sessions-ctxto), it works only in a tool on the root agent.
+
+For full control, skip the helper and send to the Slack channel with a `codeChannel` target. `codeChannel` takes the origin message's `originTs`, its thread's `originThreadTs`, and an optional `name`. Pass `history` to start the session with earlier messages:
+
+```ts
+const { channelId, threadTs } = ctx.channel.metadata;
+if (typeof channelId !== "string" || typeof threadTs !== "string") {
+  return { status: "unavailable" };
+}
+await ctx
+  // Opens the channel from the thread's root message.
+  .to(slack, { channelId, codeChannel: { originThreadTs: threadTs, originTs: threadTs } })
+  .send(task, {
+    auth: ctx.session.auth.current,
+    idempotencyKey: `${ctx.session.id}:${ctx.callId}`,
+  });
+```
+
+A route, schedule, or `onEvent` handler can open a code channel the same way, from any message the app can see.
+
+### Open a code channel from a message hook
+
+To open a code channel on every request without the model deciding, call `ctx.openCodeChannel()` in `onAppMention`, `onDirectMessage`, or `onMessage`. Send the first message to the returned session and return `null` so the original thread doesn't also answer:
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { defaultSlackAuth, slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  codeChannels: true,
+  async onAppMention(ctx, message) {
+    // Messages in the code channel reach its session as usual.
+    if (ctx.slack.codeChannel) return { auth: defaultSlackAuth(message, ctx) };
+    const codeChannel = await ctx.openCodeChannel({ name: message.text.slice(0, 80) });
+    await codeChannel.send(message.text);
+    return null;
+  },
+});
+```
+
+`ctx.openCodeChannel()` copies no conversation by default. Pass `history` to `send` to include earlier messages. It throws without `codeChannels: true`, inside a code channel, and when Slack refuses to create the channel.
+
+### How eve serves code channels
+
+- **Replies.** The agent replies top-level, or in a thread when someone writes in one. Any member can message it.
+- **Status.** Slack shows `processing` while the agent works, `suspended` while it waits on a person, and `active` otherwise. Stopping the session in Slack cancels the running turn.
+- **Hooks.** Messages without a mention go to `onMessage`, else `onAppMention`, else the default handler, so mention filters apply in code channels too. Check `ctx.slack.codeChannel`, or `channel.state.codeChannel` in [renderers](/docs/channels/slack/rendering#customize-rendering), to tell code channel messages apart.
+- **Proactive sends.** Target a code channel's session with `{ channelId, codeChannel: true }` or `slackCodeChannelContinuationToken(channelId)`.
+- **Channels opened from Slack.** A code channel opened from Slack's UI starts without the original conversation. Open it with [`openCodeChannel()`](#open-a-code-channel-from-a-thread) to carry the conversation over.
+- **Repeat opens.** Each person gets one code channel per message, so a retried tool call reaches the same channel.
+- **Detection.** If eve can't look the channel up with Slack's `conversations.info`, it serves the channel per thread and retries a minute later.
+
+## Other Events API callbacks
+
+`onEvent(ctx, event)` receives raw Slack events that no message hook handles, such as `reaction_added`, `team_join`, or `channel_created`. Call `ctx.send(message, { target, auth, ...options })` any number of times to start turns. It takes the same options as [`to().send()`](/docs/channels/custom/routing-and-advanced#cross-channel-hand-off):
+
+- `title` sets the run title without changing the message.
+- `history` adds prior conversation; see [Start from prior history](/docs/channels/eve/customization#start-from-prior-history).
+- `idempotencyKey` makes a retried send reach the same session once.
+- Each call returns a receipt with the `sessionId`.
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { slackChannel } from "eve/channels/slack";
+
+const onboardingChannels = ["C0123ABC", "C0456DEF"];
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  async onEvent(ctx, event) {
+    if (event.type !== "team_join") return;
+
+    await Promise.all(
+      onboardingChannels.map((channelId) =>
+        ctx.send(
+          `A user joined the Slack workspace. Onboard them from this event:\n${JSON.stringify(event)}`,
+          {
+            target: { channelId },
+            auth: null,
+          },
+        ),
+      ),
+    );
+  },
+});
+```
+
+The webhook request stays open while an awaited handler runs; use `ctx.waitUntil(promise)` for work that runs after it. `ctx.slack.request(operation, body)` calls the Slack Web API, and `ctx.envelope` carries `team_id`, `event_id`, and `event_time`.
+
+An event isn't tied to one thread, so pass the target to each operation:
+
+```ts
+const target = { channelId, threadTs };
+
+await ctx.send("Follow up", { auth: null, target });
+await ctx.respond(answers, { auth: null, target });
+await ctx.cancel({ target, turnId });
+await ctx.compact({ target });
+await ctx.clear({ target });
+await ctx.end({ reason: "Start over", target });
+const session = await ctx.resolveSession({ target });
+```
+
+A [code channel](#serve-slack-code-channels)'s session spans all its threads. Target it with `{ channelId, codeChannel: true }` in every operation except `send`.
+
+`onEvent` receives JSON `event_callback` requests only, not URL verification, slash commands, or interactive payloads. Add each event and its OAuth scope to the Slack app's Event Subscriptions.
+
+## Cards
+
+Build typed message layouts with the card builders from `eve/channels/slack`, or pass raw Slack blocks as `{ blocks, text }`. Cards are plain data, not JSX components.
+
+| Builders                                | Use                                          |
+| --------------------------------------- | -------------------------------------------- |
+| `Card`, `CardText`, `CardLink`          | Build a card with text and links.            |
+| `Section`, `Divider`, `Image`           | Group content, separate it, or add an image. |
+| `Fields`, `Field`, `Table`              | Display labeled values or tabular data.      |
+| `Actions`, `Button`, `LinkButton`       | Group action buttons and links.              |
+| `Select`, `SelectOption`, `RadioSelect` | Add fixed-choice controls inside `Actions`.  |
+
+For example, post a review link from a message hook:
+
+```ts title="agent/channels/slack.ts"
+import { Actions, Card, CardText, LinkButton, slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  async onAppMention(ctx) {
+    await ctx.thread.post({
+      card: Card({
+        title: "Review ready",
+        children: [
+          CardText("Alice's draft is ready for review."),
+          Actions([LinkButton({ label: "Open draft", url: "https://example.com/draft" })]),
+        ],
+      }),
+      fallbackText: "Alice's draft is ready for review.",
+    });
+    return null;
+  },
+});
+```
+
+- Handle your own button and select callbacks in `onInteraction`. For eve's approval and question controls, use the [HITL helpers](/docs/channels/slack/rendering#render-and-decode-hitl-controls-yourself).
+- `thread.post({ card })` converts the card with `cardToBlocks(card)`, and with `cardToFallbackText(card)` unless you pass `fallbackText`.
+- Message cards don't support modals, text inputs, or external selects. For a custom modal, send native Slack view data with `ctx.slack.request("views.open", ...)`.
+
+## Proactive sessions
+
+Start a Slack conversation from a [webhook on another channel](/docs/channels/custom/routing-and-advanced#cross-channel-hand-off), a [schedule](/docs/schedules#handler-form-run), or a [tool](/docs/tools/options#start-channel-sessions-ctxto). To copy a conversation into a new thread or someone's DMs, see [Fork conversations into a new thread](/docs/patterns/fork-conversations-into-new-threads). Pass `{ channelId }` as the target to start a new thread whose first message is the agent's first post. Optional target fields:
+
+| Field                | Use                                                                                                                                                            |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `threadTs`           | Continue an existing thread.                                                                                                                                   |
+| `initialMessage`     | Post a thread root before the agent runs: `{ markdown }`, `{ text }`, `{ blocks, text? }`, or `{ card, fallbackText? }`. Not with `threadTs` or `codeChannel`. |
+| `installationTeamId` | Select the app installation workspace for a function-form bot token.                                                                                           |
+| `codeChannel`        | Open a [code channel](#open-a-code-channel-from-a-thread) from a message in `channelId` and start the session there. Needs `codeChannels: true`.               |
+| `audience`           | Set the destination's visibility. Defaults to `unknown`.                                                                                                       |
+
+A send with an `idempotencyKey` and no `threadTs` or `initialMessage` picks the new thread's session from the key. A retry with the same key then reaches the same session instead of starting a second thread. Two different sends that reuse a key land in the same thread, and the second is ignored. Use a key that identifies the message across every sender to this channel, not only across retries of one sender.
+
+`initialMessage` takes the same inputs as `thread.post`, including cards and optional files. eve posts the root message, then uploads files into its thread. A retried proactive send repeats the root post and its uploads, so don't use it as an exactly-once notification. For example, start a thread with a Markdown root:
+
+```ts title="agent/channels/slack.ts"
+import { slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  async onEvent(ctx, event) {
+    if (event.type !== "team_join") return;
+    await ctx.send("Prepare a welcome message for the new teammate.", {
+      auth: null,
+      target: {
+        channelId: "C0123ABC",
+        initialMessage: { markdown: "A new teammate joined. Preparing their welcome." },
+      },
+    });
+  },
+});
+```
+
+The agent's replies appear under the root. Teammates continue the session by mentioning the app in the thread. To accept replies without a mention, [configure `onMessage` and its subscriptions](/docs/channels/slack/threads-and-turns#continue-conversations-without-repeated-mentions).
+
+To post without an agent turn, use `ctx.thread.post(...)` in an inbound handler, `ctx.channel.thread.post(...)` in a renderer, or [`callSlackApi(...)`](#slack-api-calls-outside-a-handler) elsewhere.
+
+## Slack API calls outside a handler
+
+Inbound handlers call the Slack Web API with `ctx.slack.request(operation, body)`, and a [renderer](/docs/channels/slack/rendering#customize-rendering)'s event handlers use `ctx.channel.slack.request(...)`. Elsewhere, such as in a schedule, call `callSlackApi`:
+
+```ts
+import { callSlackApi } from "eve/channels/slack";
+import { connectSlackCredentials } from "@vercel/connect/eve";
+
+const { botToken } = connectSlackCredentials("slack/my-agent");
+const response = await callSlackApi({
+  api: { apiBaseUrl: process.env.SLACK_API_BASE_URL },
+  botToken,
+  context: { teamId: "T0123456789" },
+  operation: "reactions.get",
+  body: { channel: "C0123456789", timestamp: "1712345678.000100", full: true },
+});
+if (!response.ok) throw new Error(String(response.error));
+```
+
+- `callSlackApi` passes `context` to a function-form token.
+- It form-encodes the body, because some methods, such as `conversations.replies`, reject JSON.
+- It takes the same [`api`](#point-the-channel-at-a-different-slack-api-host) option as the channel. An `undefined` base keeps Slack's own hosts.
+- `resolveSlackBotToken` returns the bearer token as a string.
+
+## Point the channel at a different Slack API host
+
+```ts
+slackChannel({
+  api: {
+    apiBaseUrl: "https://slack-simulator.example/api/slack",
+    fetch: (input, init) => {
+      const headers = new Headers(init?.headers);
+      headers.set("x-vercel-protection-bypass", process.env.SLACK_SIMULATOR_BYPASS_SECRET ?? "");
+      return fetch(input, { ...init, headers });
+    },
+    fileBaseUrl: "https://slack-simulator.example/files",
+  },
+  credentials: { botToken: process.env.SLACK_BOT_TOKEN },
+});
+```
+
+| Field         | Default                  | What it does                                                                                                           |
+| ------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `apiBaseUrl`  | `https://slack.com/api/` | The base that Web API method names resolve against.                                                                    |
+| `fileBaseUrl` | `apiBaseUrl`             | A host whose file downloads get the bot token, alongside `files.slack.com` and Enterprise Grid file URLs.              |
+| `fetch`       | Global `fetch`           | Carries requests to the configured bases' origins only. With no base set, it carries all Slack traffic, as for a test. |
+
+Other public `https:` file URLs download without the token. Both bases must be absolute `http:` or `https:` URLs without a query string or fragment, or `slackChannel()` throws. A missing trailing slash is added. A header that `api.fetch` adds, such as the simulator's bypass secret above, never reaches `files.slack.com` or other hosts Slack names.

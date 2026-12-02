@@ -101,7 +101,7 @@ The package must export a default factory or `createWorld()` function. It reads 
 
 Install a world built against the same `@workflow/*` major version as your eve release, currently `5.x`. eve checks the world's `@workflow/core` or `@workflow/world` dependency at startup, and fails with the version to install when the major versions differ.
 
-See [Workflow Worlds](https://workflow-sdk.dev/worlds) for the Workflow SDK abstraction, and [agent.ts](../../agent-config#workflow-world) for the configuration field.
+See [Workflow Worlds](https://workflow-sdk.dev/worlds) for the Workflow SDK abstraction, and [agent.ts](/docs/agent-config/workflow-and-retention#workflow-world) for the configuration field.
 
 ## Set the Workflow spec version
 

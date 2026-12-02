@@ -67,7 +67,7 @@ For a session from eve 0.81.1 through 0.83, an idle resumable task, such as a su
 
 When a session moves, eve compacts its earlier conversation. The model continues from a summary, and the stored transcript stays intact. Remembered tool approvals and usage limits start over, so people may be asked to approve a tool again.
 
-On worlds without deployment routing, follow the [stranded-session recovery guidance](/docs/concepts/execution-model-and-durability#stranded-sessions).
+On worlds without deployment routing, follow the [stranded-session recovery guidance](/docs/concepts/execution-model-and-durability/stranded-sessions#stranded-sessions).
 
 ## Verify the upgrade
 
@@ -80,7 +80,7 @@ On worlds without deployment routing, follow the [stranded-session recovery guid
 7. Call `client.info()` with an operator credential if your tooling uses it.
 8. Test proactive Slack messages and durable workflow waits your project defines.
 
-Review [run-data retention](/docs/agent-config#run-data-retention) before you rely on a finished transcript staying readable. Outside development, the default trace policy for private and unknown-audience sessions requests deletion when the session ends; whether data is deleted depends on the backend.
+Review [run-data retention](/docs/agent-config/workflow-and-retention#run-data-retention) before you rely on a finished transcript staying readable. Outside development, the default trace policy for private and unknown-audience sessions requests deletion when the session ends; whether data is deleted depends on the backend.
 
 ## Troubleshooting
 
@@ -107,6 +107,6 @@ Remote agent calls use protocol 3. While you upgrade deployments one at a time, 
 - Callers and remote agents on different protocols can still exchange results.
 - Calls to or from eve 0.66 through 0.68 fail at the start with `REMOTE_AGENT_PROTOCOL_MISMATCH`. Upgrade both deployments.
 
-See [Upgrading callers and remote agents](/docs/guides/remote-agents#upgrading-callers-and-remote-agents).
+See [Upgrading callers and remote agents](/docs/guides/remote-agents/protocol#upgrading-callers-and-remote-agents).
 
-If the caller is protected by Vercel Deployment Protection and the remote agent is in another project, its callbacks need two settings. On the caller, configure Trusted Sources to admit the remote's project and environment. On the remote deployment, list the caller's origins in `EVE_CALLBACK_TRUSTED_ORIGINS`. Callback URLs don't carry the caller's deployment protection bypass secret. See [How remote dispatch and callbacks work](/docs/guides/remote-agents#how-remote-dispatch-and-callbacks-work).
+If the caller is protected by Vercel Deployment Protection and the remote agent is in another project, its callbacks need two settings. On the caller, configure Trusted Sources to admit the remote's project and environment. On the remote deployment, list the caller's origins in `EVE_CALLBACK_TRUSTED_ORIGINS`. Callback URLs don't carry the caller's deployment protection bypass secret. See [How remote dispatch and callbacks work](/docs/guides/remote-agents/protocol#how-remote-dispatch-and-callbacks-work).

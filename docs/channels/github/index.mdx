@@ -165,7 +165,7 @@ By default, approvals and questions post as a comment prompt, since GitHub comme
 
 ## Start conversations proactively
 
-Send to the GitHub channel from a [schedule](/docs/schedules#handler-form-run) or [another channel](/docs/channels/custom#cross-channel-hand-off). The target needs `owner`, `repo`, and either `issueNumber` or `pullRequestNumber`:
+Send to the GitHub channel from a [schedule](/docs/schedules#handler-form-run) or [another channel](/docs/channels/custom/routing-and-advanced#cross-channel-hand-off). The target needs `owner`, `repo`, and either `issueNumber` or `pullRequestNumber`:
 
 ```ts title="agent/schedules/weekly-triage.ts"
 import { defineSchedule } from "eve/schedules";

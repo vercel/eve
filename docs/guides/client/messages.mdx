@@ -51,7 +51,7 @@ control methods, and raw HTTP requests are not retried.
 | Error                        | When                                                                                                                                |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `SessionNotActiveError`      | Unknown or terminal session, thrown immediately (`retryable: false`), or the `session_not_ready` retry expired (`retryable: true`). |
-| `ClientSessionStrandedError` | [Stranded](../../concepts/execution-model-and-durability#stranded-sessions) session.                                                |
+| `ClientSessionStrandedError` | [Stranded](/docs/concepts/execution-model-and-durability/stranded-sessions#stranded-sessions) session.                              |
 
 `ClientSessionStrandedError` is a `ClientError` with `code: "session_stranded"` and, when recorded,
 the `eveVersion` that built the session. It is never retried, and the client never creates a
@@ -64,7 +64,7 @@ The typed errors `eve/client` throws (`ClientError` and its subclasses, `Session
 `HealthResponseError`, and `AgentInfoResponseError`) extend `EveError` and have a stable snake_case
 `code`: `SessionNotActiveError` uses `session_not_active` or `session_not_ready`; `ClientError` carries
 the response's code (such as `session_stranded` or `session_expired`), or `http_error` when the
-response had none. `SessionStore` and [`useEveAgent`](../frontend/use-eve-agent#errors) report a
+response had none. `SessionStore` and [`useEveAgent`](/docs/guides/frontend/use-eve-agent/advanced#errors) report a
 turn or session that failed on the server as `TurnFailedError` (`turn_failed`, with `turnId`) or
 `SessionFailedError` (`session_failed`). Their `name` is the recorded code, and `info` holds the
 recorded `ErrorInfo`. Narrow with the static `is()` of the class you expect instead of

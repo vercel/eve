@@ -1,5 +1,5 @@
 {
   "title": "Connections",
   "defaultOpen": false,
-  "pages": ["mcp", "openapi"]
+  "pages": ["mcp", "openapi", "oauth", "mcp-events"]
 }

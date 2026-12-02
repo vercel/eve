@@ -42,8 +42,8 @@ the conversation whether it needs an agent's answer now. The
 [turn rule](#turns-wait-for-their-tasks) guarantees the answer reaches the model before the turn
 ends.
 
-See [Run calls as tasks](/docs/tools/workflows#run-calls-as-tasks-task) for writing a `task` body
-and [Resumable tasks](/docs/tools/workflows#resumable-tasks-serve) for `serve` bodies,
+See [Run calls as tasks](/docs/tools/workflows/tasks-and-delegation#run-calls-as-tasks-task) for writing a `task` body
+and [Resumable tasks](/docs/tools/workflows/tasks-and-delegation#resumable-tasks-serve) for `serve` bodies,
 `receive()`, and `ctx.reply()`.
 
 ## Order work that depends on a result
@@ -51,7 +51,7 @@ and [Resumable tasks](/docs/tools/workflows#resumable-tasks-serve) for `serve` b
 Because agent calls are tasks, the model decides when to wait for them. An instruction such as
 "publish only after the review approves" holds only as long as the model follows it. When an order
 must always hold, write a workflow tool that runs the first step through
-[`ctx.agent`](/docs/tools/workflows#delegate-work-ctxagent) and then acts. Don't expose the side
+[`ctx.agent`](/docs/tools/workflows/tasks-and-delegation#delegate-work-ctxagent) and then acts. Don't expose the side
 effect as a separate tool:
 
 ```ts title="agent/tools/publish_reviewed_notes.ts"
@@ -108,7 +108,7 @@ A workflow tool body receives its signals from its context or, in a `serve` body
   first still wins, so branch on `status`, not on the signal.
 
 After a steering message, the call ends with what the body returns. See
-[Stop early for a new message](/docs/tools/workflows#stop-early-for-a-new-message). A
+[Stop early for a new message](/docs/tools/workflows/human-and-channels#stop-early-for-a-new-message). A
 question in an `execute` call lapses once the conversation moves on, as `ask_question`'s does. A
 question in a task stays open:
 
@@ -126,7 +126,7 @@ async execute({ service }, ctx) {
 ```
 
 The provided `sleep` tool races its timer against the signal; see the example in
-[Stop early for a new message](/docs/tools/workflows#stop-early-for-a-new-message).
+[Stop early for a new message](/docs/tools/workflows/human-and-channels#stop-early-for-a-new-message).
 
 ## What the model sees
 
@@ -214,7 +214,7 @@ question is answered or sign-in completes.
 `send(...).result()` waits through task work for the final reply, but stops at a question or sign-in
 with `status: "awaiting-input"`. Answer through `respond()`; see
 [Aggregate a turn](/docs/guides/client/streaming#aggregate-a-turn).
-[Slack](/docs/channels/slack/reference#task-card) also shows task activity.
+[Slack](/docs/channels/slack/delivery-and-hitl#task-card) also shows task activity.
 
 A steering message sent with `turnPolicy: "steer"` (the default) ends an `eve__task_wait`. It also
 aborts the `abortSignal` of any `execute` call the turn waits on,
@@ -266,8 +266,8 @@ The stream carries the model's `eve__task_wait` and `eve__task_cancel` calls as 
 `call.requested` tool calls, so evals can assert on them. The `eve dev` terminal UI, channel
 activity such as Slack's status line, and ACP clients leave those calls out. The terminal UI shows
 each task's start and end instead. See
-[Sessions, runs, and streaming](/docs/concepts/sessions-runs-and-streaming#task-facts) and
-[Follow a subagent](/docs/guides/client/streaming#follow-a-subagent).
+[Sessions, runs, and streaming](/docs/concepts/session-stream-lifecycle#task-facts) and
+[Follow a subagent](/docs/guides/client/subagent-streaming#follow-a-subagent).
 
 ## Ownership and limits
 
@@ -281,7 +281,7 @@ each task's start and end instead. See
   Anonymous callers share one identity. eve doesn't check which caller started a task. In a session with several people, such as a
   shared Slack thread, the model working for one person can continue or `eve__task_cancel` another
   person's task. A continued `serve` task keeps the state its body built for earlier calls.
-  [Key per-caller data on the caller's identity](/docs/tools/workflows#resumable-tasks-serve) and enforce
+  [Key per-caller data on the caller's identity](/docs/tools/workflows/tasks-and-delegation#resumable-tasks-serve) and enforce
   per-person access inside the tool.
 - **Working tasks.** A session runs at most 32 working tasks at once. An idle resumable task doesn't
   count, and a call that makes it work again does.

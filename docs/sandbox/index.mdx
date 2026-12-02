@@ -96,11 +96,11 @@ export default defineSandbox(async ({ session }) => {
 Make initialization safe to repeat, because it can run more than once against the same sandbox:
 
 - A subagent that shares the sandbox opens it before the parent does.
-- A [workflow step](/docs/tools/workflows#use-the-session-sandbox-in-a-step) opens it before the session records it.
+- A [workflow step](/docs/tools/workflows/advanced#use-the-session-sandbox-in-a-step) opens it before the session records it.
 - The first turn of a prewarmed session opens it while prewarming is still starting it.
 - A previous initialization failed.
 
-A [prewarmed session](/docs/guides/frontend/use-eve-agent#prewarming), for example from `useEveAgent({ prewarm: true })`, runs the selector before the first message. The selector sees `session.auth` from the request that created the session. eve keeps the sandbox options and `defineState()` values from that run, even when the first message's `onMessage` hook returns a different identity. In an agent whose clients prewarm, don't derive either from `session.auth`.
+A [prewarmed session](/docs/guides/frontend/use-eve-agent/advanced#prewarming), for example from `useEveAgent({ prewarm: true })`, runs the selector before the first message. The selector sees `session.auth` from the request that created the session. eve keeps the sandbox options and `defineState()` values from that run, even when the first message's `onMessage` hook returns a different identity. In an agent whose clients prewarm, don't derive either from `session.auth`.
 
 ## Prepare a reusable environment
 
@@ -225,10 +225,10 @@ export default defineSandbox(() => environment.open());
 - eve never starts or resumes a sandbox to stop it. A later turn resumes the sandbox only if it uses it, so a longer window lets a follow-up turn reuse the running sandbox.
 - A process that the `defineSandbox()` definition started, such as a local server, doesn't come back after the stop, because resuming the sandbox doesn't run the definition again. Start the process again from the tool that needs it, or set `idleTimeoutMs: false` to keep it running.
 - Only the session that owns the sandbox stops it. A subagent that shares its parent's sandbox doesn't.
-- A [prewarmed session's](/docs/guides/frontend/use-eve-agent#prewarming) sandbox stops if no message arrives within the window. With `0`, prewarming doesn't start the sandbox.
+- A [prewarmed session's](/docs/guides/frontend/use-eve-agent/advanced#prewarming) sandbox stops if no message arrives within the window. With `0`, prewarming doesn't start the sandbox.
 - The provider's own timeout still applies, including during a turn.
 
-Vercel Sandbox and Docker stop idle sandboxes, and `DefaultSandbox.environment()` takes `idleTimeoutMs` at its top level. just-bash has no compute to stop. A [custom provider](/docs/sandbox/custom-providers#onsessionidle) stops idle sandboxes when it implements `onSessionIdle()`.
+Vercel Sandbox and Docker stop idle sandboxes, and `DefaultSandbox.environment()` takes `idleTimeoutMs` at its top level. just-bash has no compute to stop. A [custom provider](/docs/sandbox/custom-provider-lifecycle#onsessionidle) stops idle sandboxes when it implements `onSessionIdle()`.
 
 ## Lifecycle
 

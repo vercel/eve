@@ -1,0 +1,5 @@
+{
+  "title": "Execution Model and Durability",
+  "defaultOpen": false,
+  "pages": ["stranded-sessions"]
+}

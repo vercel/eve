@@ -58,7 +58,7 @@ ends first, the read rejects, even when the session has ended. That event arrive
 finishes (`handled`) or pauses for an approval, question, or sign-in (`awaiting-input`). See
 [authorization pauses](#authorization-pauses).
 
-A turn that waits on its [tasks](/docs/tools/workflows#run-calls-as-tasks-task) stays open, and
+A turn that waits on its [tasks](/docs/tools/workflows/tasks-and-delegation#run-calls-as-tasks-task) stays open, and
 `result()` keeps reading to its final reply; text written before the wait is narration. When a
 call asks a question, such as a workflow tool's `ctx.ask()`, `result()` returns
 `status: "awaiting-input"` with the question in `interactions`. Answer it with `respond()`, which
@@ -150,7 +150,7 @@ For the complete catalog, see [Sessions, runs & streaming](../../concepts/sessio
 
 During `call.input`, the conversation's `tool` part has `state: "streaming"` and accumulates raw, possibly incomplete JSON in `inputText`. `call.requested` replaces it with the validated `input`.
 
-A call to a tool that runs as a [task](/docs/tools/workflows#run-calls-as-tasks-task) starts with a `call.started` that carries its `taskId`. It ends later with its own `call.settled`, and the model receives that result in its history.
+A call to a tool that runs as a [task](/docs/tools/workflows/tasks-and-delegation#run-calls-as-tasks-task) starts with a `call.started` that carries its `taskId`. It ends later with its own `call.settled`, and the model receives that result in its history.
 
 File parts in `delivery.consumed.data.parts` never include raw bytes or internal sandbox paths. They include `url` only for `http(s)` URLs; an inline file reports its `size` instead.
 
@@ -266,73 +266,6 @@ and `snapshot.session.streamIndex` is the line a live reader continues from.
 The returned `session` is the handle's full `ClientSessionState`, including the
 opaque `inbox` value. Save it as is to restore the conversation later.
 
-## Follow a subagent
-
-A delegated subagent reports progress on its own child session. The parent stream announces each one with `child.opened`, whether a subagent tool or a [workflow tool](/docs/tools/workflows#delegate-work-ctxagent)'s `ctx.agent` opened it. Pass the event to `agent()` on the parent's handle to get the child's handle, then follow it with `stream()`:
-
-```ts
-import { endsTurn } from "eve/client";
-
-const session = client.sessions.attach(parentSessionId);
-const { events } = await session.snapshot();
-const opened = events.find((event) => event.type === "child.opened");
-
-if (opened?.type === "child.opened") {
-  const child = session.agent(opened);
-  for await (const event of child.stream()) {
-    console.log(child.name, event.type);
-    if (endsTurn(event)) break;
-  }
-}
-```
-
-Pass the event as you received it, including its position, because the parent's server checks that line before it returns child history. Cached events and their `stream` strings grant no access to another session or destination.
-
-- Local children are read only after verifying the recorded relationship on the same deployment.
-- Remote children use the parent deployment's proxy and the remote agent's authored `auth` and `headers`. The browser never needs the remote URL or its credentials. Foreign redirects are not followed.
-
-To read a deeper child, pass its `child.opened` event to `child.agent(opened)`. Each hop verifies its own relationship, including through remote proxies, and fails instead of attaching by ID when the relationship is unsupported or unavailable. Paths are limited to eight hops.
-
-The child has its own cursor, starting at `0`, and reading it never advances the parent's `streamIndex`. Pass `startIndex` to resume, `follow: false` for a bounded read, and `signal` to detach. A child waits for more input after it answers. To read only the current turn, stop at the turn's end with `endsTurn`. A remote child on an earlier agent protocol still returns its result, but its descendant reader reports unsupported history.
-
-## Observe nested traces without a framework
-
-Use `SessionStore` when you want eve to track nested conversations for you instead of managing readers yourself:
-
-```ts
-import { SessionStore } from "eve/client";
-
-const store = new SessionStore({
-  baseUrl: "https://agent.example.com",
-  initialSession: { sessionId, streamIndex: 0 },
-  followAgents: true,
-  followWhile: () => false,
-});
-const stop = store.observe();
-const unsubscribe = store.subscribe(() => {
-  for (const child of Object.values(store.snapshot.agents)) {
-    if (child.observation.status === "not-followed") continue;
-    console.log(child.observation.key, child.observation.position, child.observation.caughtUp);
-  }
-});
-
-try {
-  await store.resume(); // Root catch-up only; descendants progress through subscriptions.
-  await new Promise<void>((resolve) => setTimeout(resolve, 5_000)); // Bounded capture window.
-} finally {
-  unsubscribe();
-  stop(); // Abort observation, not accepted execution.
-}
-```
-
-Creating a store doesn't start any reads. `observe()` starts observation and returns a cleanup function that is safe to call more than once. Observation is reference-counted, so it stops after every caller cleans up. Streaming the root also starts following children, and framework bindings start observation on mount. While observation is active, admitted children keep refreshing even after `followWhile` closes the root stream. No call waits for the whole tree to catch up.
-
-`followAgents: true` recursively follows all eligible recorded children within fixed depth, admission, and request limits. A predicate such as `({ depth }) => depth === 1` selects only immediate children. See [child agents](../frontend/use-eve-agent#child-agents) for limits, states, and cursor semantics. Each child conversation shows the child's whole session. Use the parent's call results, not the child's messages, as the outcome of a call.
-
-When the signed-in user or tenant changes, stop the old observation and create a new store. Token callbacks run again for each request without changing the observation key. For a cross-origin browser connection, expose `x-eve-observation-key` in the channel's CORS configuration alongside the stream version and tail headers.
-
-To archive nested conversations, save their messages and each child's position in your own versioned format. `SessionView` is opaque and isn't an archive format. Children can advance while the root position stays the same. A failed observation keeps its last recorded data, so don't replace an existing archive with an empty failed read.
-
 ## Abort a request
 
 Pass an `AbortSignal` to `send()` to abort submission, and to `stream()` or `result()` to abort a read. Aborting only detaches the client and never stops server-side work. To stop the active turn, call `session.cancel()` and watch for `turn.settled` with `outcome: "cancelled"`.
@@ -360,6 +293,7 @@ sending the message again.
 
 ## What to read next
 
+- [Follow Subagents and Nested Traces](/docs/guides/client/subagent-streaming): Stream a child subagent from the client SDK and observe nested traces without a UI framework.
 - [Messages](./messages): the send APIs that create streams
 - [Continuations](./continuations): how stream cursors are persisted
 - [Output schema](./output-schema): read a `content.completed` with `kind: "result"`

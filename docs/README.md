@@ -4,31 +4,31 @@ This folder documents eve as a framework (npm package `eve`, CLI binary `eve`). 
 
 ## Find the page for your task
 
-| To do this                                               | Read this                                                                        |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Create a project with `eve init`, or check file layout   | [Getting Started](./getting-started.mdx)                                         |
-| Set the model, reasoning, or other agent-wide config     | [Agents](./agent-config.md)                                                      |
-| Change what the agent does and how it behaves            | [Instructions](./instructions.mdx)                                               |
-| Give the agent a typed capability it can call            | [Tools](./tools/index.mdx)                                                       |
-| Require approval, or ask the user something mid-turn     | [Human in the Loop](./tools/human-in-the-loop.md)                                |
-| Call an external HTTP API or MCP server                  | [Connections](./connections/index.mdx)                                           |
-| Add a messaging surface (Slack, Discord, iMessage, …)    | [Channels](./channels/index.mdx)                                                 |
-| Expose your own HTTP route as a conversation surface     | [Custom Channels](./channels/custom.mdx)                                         |
-| Package a procedure the agent loads only when it applies | [Skills](./skills.mdx)                                                           |
-| Carry state across turns, or shape what the model sees   | [State](./concepts/state.md), [Context Control](./concepts/context-control.md)   |
-| Run commands or untrusted code in isolation              | [Sandboxes](./sandbox/index.mdx)                                                 |
-| Answer voice notes and other audio attachments           | [Voice Notes](./patterns/voice-notes.md)                                         |
-| Delegate work to a specialist child agent                | [Subagents](./subagents/index.mdx)                                               |
-| Run work on a recurring schedule                         | [Schedules](./schedules.mdx)                                                     |
-| Install an existing integration instead of writing one   | [Add Integrations](./install-integrations.mdx)                                   |
-| Build a coding agent, or compare eve benchmarks          | [Code Extension](./code-extension.mdx)                                           |
-| Link a Vercel project and deploy to production           | [Deploy to Vercel](./guides/deployment/vercel.mdx)                               |
-| Self-host, or compare hosting strategies                 | [Deployment](./guides/deployment/index.md)                                       |
-| Keep the deployed bundle small and cold starts fast      | [Keep the bundle small](./guides/deployment/index.md#keep-the-bundle-small)      |
-| Authorize routes, sessions, and per-user access          | [Authentication](./guides/auth-and-route-protection.md)                          |
-| Build a web UI, or stream a session to a client          | [Client SDK](./guides/client/index.mdx), [Frontend](./guides/frontend/index.mdx) |
-| Test the agent's behavior                                | [Evals](./evals/index.mdx)                                                       |
-| Look up a CLI command or an exported type                | [CLI](./reference/cli/index.md), [TypeScript API](./reference/typescript-api.md) |
+| To do this                                               | Read this                                                                              |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Create a project with `eve init`, or check file layout   | [Getting Started](./getting-started.mdx)                                               |
+| Set the model, reasoning, or other agent-wide config     | [Agents](./agent-config/index.md)                                                      |
+| Change what the agent does and how it behaves            | [Instructions](./instructions.mdx)                                                     |
+| Give the agent a typed capability it can call            | [Tools](./tools/index.mdx)                                                             |
+| Require approval, or ask the user something mid-turn     | [Human in the Loop](./tools/human-in-the-loop.md)                                      |
+| Call an external HTTP API or MCP server                  | [Connections](./connections/index.mdx)                                                 |
+| Add a messaging surface (Slack, Discord, iMessage, …)    | [Channels](./channels/index.mdx)                                                       |
+| Expose your own HTTP route as a conversation surface     | [Custom Channels](./channels/custom/index.mdx)                                         |
+| Package a procedure the agent loads only when it applies | [Skills](./skills.mdx)                                                                 |
+| Carry state across turns, or shape what the model sees   | [State](./concepts/state.md), [Context Control](./concepts/context-control.md)         |
+| Run commands or untrusted code in isolation              | [Sandboxes](./sandbox/index.mdx)                                                       |
+| Answer voice notes and other audio attachments           | [Voice Notes](./patterns/voice-notes.md)                                               |
+| Delegate work to a specialist child agent                | [Subagents](./subagents/index.mdx)                                                     |
+| Run work on a recurring schedule                         | [Schedules](./schedules.mdx)                                                           |
+| Install an existing integration instead of writing one   | [Add Integrations](./install-integrations.mdx)                                         |
+| Build a coding agent, or compare eve benchmarks          | [Code Extension](./code-extension.mdx)                                                 |
+| Link a Vercel project and deploy to production           | [Deploy to Vercel](./guides/deployment/vercel.mdx)                                     |
+| Self-host, or compare hosting strategies                 | [Deployment](./guides/deployment/index.md)                                             |
+| Keep the deployed bundle small and cold starts fast      | [Keep the bundle small](./guides/deployment/index.md#keep-the-bundle-small)            |
+| Authorize routes, sessions, and per-user access          | [Authentication](./guides/auth-and-route-protection/index.md)                          |
+| Build a web UI, or stream a session to a client          | [Client SDK](./guides/client/index.mdx), [Frontend](./guides/frontend/index.mdx)       |
+| Test the agent's behavior                                | [Evals](./evals/index.mdx)                                                             |
+| Look up a CLI command or an exported type                | [CLI](./reference/cli/index.md), [TypeScript API](./reference/typescript-api/index.md) |
 
 ## Legal and safeguards
 
@@ -47,8 +47,8 @@ Unless you configure stricter controls, eve agents may operate with permissive s
 For a full picture rather than a single task, read in this order:
 
 1. [Getting Started](./getting-started.mdx)
-2. [Agents](./agent-config.md)
-3. [TypeScript API Reference](./reference/typescript-api.md)
+2. [Agents](./agent-config/index.md)
+3. [TypeScript API Reference](./reference/typescript-api/index.md)
 4. [Context Control](./concepts/context-control.md)
 5. [Skills](./skills.mdx)
 6. [Tools](./tools/index.mdx)
@@ -61,7 +61,7 @@ For a full picture rather than a single task, read in this order:
 13. [Subagents](./subagents/index.mdx)
 14. [Schedules](./schedules.mdx)
 15. [Evals](./evals/index.mdx)
-16. [Authentication](./guides/auth-and-route-protection.md)
+16. [Authentication](./guides/auth-and-route-protection/index.md)
 17. [Deployment](./guides/deployment/index.md)
 18. [CLI](./reference/cli/index.md)
 

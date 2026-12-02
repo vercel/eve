@@ -138,7 +138,7 @@ export default photon.tapbackTool();
 
 The model calls it with a standard tapback, such as `{ "tapback": "love" }`, or any single emoji, such as `{ "tapback": "🎉" }`. eve reacts to the latest message someone sent in the conversation. A standard tapback's own emoji, such as `👍`, sends that tapback.
 
-The model can send a tapback alongside a reply; to let a tapback be the whole answer, also add [`no_reply`](/docs/concepts/built-in-tools#no_reply). Subagents don't receive the tool. In a session from another channel, such as web chat, or before anyone has sent a message, the call returns an error to the model.
+The model can send a tapback alongside a reply; to let a tapback be the whole answer, also add [`no_reply`](/docs/concepts/built-in-tools/runtime-and-opt-in#no_reply). Subagents don't receive the tool. In a session from another channel, such as web chat, or before anyone has sent a message, the call returns an error to the model.
 
 ### Answer approvals with a tapback
 

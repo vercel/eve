@@ -185,6 +185,6 @@ An approval pauses the session, and the pause survives restarts and redeploys. A
 - `POST /eve/v1/session/:sessionId`, including `answers`;
 - `GET /eve/v1/session/:sessionId/stream`.
 
-By default, only the caller whose turn requested the call can approve or cancel it. To change who may respond, add an [approval response policy](/docs/human-in-the-loop#authorizing-approval-responses). The policy receives the responder as `response.principal` and the requester as `request.principal`. It runs for both Approve and Cancel.
+By default, only the caller whose turn requested the call can approve or cancel it. To change who may respond, add an [approval response policy](/docs/tools/human-in-the-loop-internals#authorizing-approval-responses). The policy receives the responder as `response.principal` and the requester as `request.principal`. It runs for both Approve and Cancel.
 
 For a four-eyes workflow, where a different person or role must approve, branch on `response.decision`. Allow `deny` so the requester can still cancel the call. For `approve`, reject a `response.principal` that matches `request.principal`, and check the responder's role.

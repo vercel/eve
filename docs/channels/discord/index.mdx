@@ -77,7 +77,7 @@ Answering DMs, mentions, and thread replies like a regular Discord bot takes som
 <TabsWithChildren groupId="vercel" ariaLabel="How credentials are managed" tabs={["Vercel Connect", "Self-managed"]}>
 <TabContent order={1}>
 
-When you choose DMs, mentions, and threads, setup adds `gateway: {}` to the channel and writes the relay as a [Vercel Daemon](/docs/channels/discord/reference#run-the-relay-as-a-vercel-daemon) in `daemon/`. The relay signs its requests with your project's Vercel OIDC token, so the agent and relay share no secret:
+When you choose DMs, mentions, and threads, setup adds `gateway: {}` to the channel and writes the relay as a [Vercel Daemon](/docs/channels/discord/gateway-relay#run-the-relay-as-a-vercel-daemon) in `daemon/`. The relay signs its requests with your project's Vercel OIDC token, so the agent and relay share no secret:
 
 ```ts title="agent/channels/discord.ts"
 import { connectDiscordCredentials } from "@vercel/connect/eve";
@@ -120,7 +120,7 @@ await runDiscordGatewayRelay({
 });
 ```
 
-See [Run the relay outside Vercel](/docs/channels/discord/reference#run-the-relay-outside-vercel) for a Dockerfile and restart policy.
+See [Run the relay outside Vercel](/docs/channels/discord/gateway-relay#run-the-relay-outside-vercel) for a Dockerfile and restart policy.
 
 </TabContent>
 </TabsWithChildren>
@@ -139,7 +139,7 @@ By default, approvals and option questions appear as buttons, `display: "select"
 
 ## Start conversations proactively
 
-Start a session from a [schedule](/docs/schedules#handler-form-run) or [another channel](/docs/channels/custom#cross-channel-hand-off) with a `channelId` target. Proactive sends need a bot token, which Connect or `DISCORD_BOT_TOKEN` supplies:
+Start a session from a [schedule](/docs/schedules#handler-form-run) or [another channel](/docs/channels/custom/routing-and-advanced#cross-channel-hand-off) with a `channelId` target. Proactive sends need a bot token, which Connect or `DISCORD_BOT_TOKEN` supplies:
 
 ```ts title="agent/schedules/standup.ts"
 import { defineSchedule } from "eve/schedules";

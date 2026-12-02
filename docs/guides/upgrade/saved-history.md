@@ -61,7 +61,7 @@ Replace your own status tracking as a whole instead of layering it on `SessionSt
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | Custom stream followers, reconnect loops, and optimistic-send state    | `useEveAgent` or `SessionStore`                                                                              |
 | Hook or session state that mirrors turns, calls, tasks, or models      | `ctx.view` and selectors from `eve/events`                                                                   |
-| Folds over raw events for status, replies, timing, usage, or cursors   | The queries in [Use eve's answers](/docs/guides/frontend/use-eve-agent#use-eves-answers)                     |
+| Folds over raw events for status, replies, timing, usage, or cursors   | The queries in [Use eve's answers](/docs/guides/frontend/use-eve-agent/advanced#use-eves-answers)            |
 | Hand-written finite stream readers and history scanners                | `session.stream({ follow: false })` or `session.snapshot()`                                                  |
 | Conversions from `Interaction` to a custom request shape and back      | Native `Interaction` values and the channel's interaction rendering                                          |
 | Code that retires Slack approval cards and sign-in messages eve posted | Remove it; eve updates those Slack messages. Check each channel's docs before removing code for other cards. |
@@ -74,7 +74,7 @@ Keep code that enforces your own rules. That includes archive storage and cursor
 ### Attribute results to the right message
 
 - **Bind each outcome to its delivery.** Use `delivery.result()` or that delivery's own turn, not the session's latest turn or every event after a polling cursor. Otherwise a queued or concurrent turn can claim another turn's output.
-- **Follow child sessions by link.** For a child session that several calls reuse, follow the `child.sent` links from a call, for example with `agentCallActivity(state, callId)` from `eve/client`. Don't count `delivery.consumed` on the child's stream, because answers to the child's questions are deliveries too. See [Child agents](/docs/guides/frontend/use-eve-agent#child-agents).
+- **Follow child sessions by link.** For a child session that several calls reuse, follow the `child.sent` links from a call, for example with `agentCallActivity(state, callId)` from `eve/client`. Don't count `delivery.consumed` on the child's stream, because answers to the child's questions are deliveries too. See [Child agents](/docs/guides/frontend/use-eve-agent/advanced#child-agents).
 - **Identify runs by ID.** A steering message adds a run to the same turn. A model retry before any output reuses its run ID, but a retry after output starts a new run with a new ID. Use `turn.started` for once-per-turn work, and `runId` with `turnId` for a specific run.
 - **Treat acceptance as admission.** When an outcome is unconfirmed, read it again instead of resending after a timeout. Use `operationId` for create requests you retry; see [the eve channel](/docs/channels/eve).
 - **Read payloads by their documented shape.** `turn.settled.data.reply` lists the reply's part IDs, not its text. Use `reply(ctx.view, turnId)` in hooks and channels, or `messages` in the frontend.

@@ -103,7 +103,7 @@ See [Human-in-the-loop prompts](/docs/guides/frontend#human-in-the-loop-prompts)
 
 ## Cancel, end, and resume
 
-Pass `prewarm: true` to create the session on mount and after `newSession()`. Omit it to create the session on the first send. The composable keeps the session stream open across turns. See [Prewarming](./use-eve-agent#prewarming) for creation and failure behavior, and [Stream lifetime](./use-eve-agent#stream-lifetime) for connection behavior.
+Pass `prewarm: true` to create the session on mount and after `newSession()`. Omit it to create the session on the first send. The composable keeps the session stream open across turns. See [Prewarming](/docs/guides/frontend/use-eve-agent/advanced#prewarming) for creation and failure behavior, and [Stream lifetime](/docs/guides/frontend/use-eve-agent/advanced#stream-lifetime) for connection behavior.
 
 Call `cancel()` to stop the turn on the server; the composable stays attached until the turn ends. Offer it while `activeTurn(view.value)` from `eve/events` returns a turn, because `status` reports outstanding work and is `"idle"` while a turn waits only on a person. Disposing the component only disconnects its local stream, and the turn keeps running on the server.
 
@@ -121,7 +121,7 @@ Pass `clientContext` to `send()` or `respond()`, or use `prepareSend` to add con
 
 ## Lifecycle callbacks
 
-Pass `onEvent`, `onError`, `onFinish`, or `onSessionChange` to react to events, errors, finished turns, and session changes. See [Lifecycle callbacks](./use-eve-agent#lifecycle-callbacks) for when each one fires and how optimistic messages behave.
+Pass `onEvent`, `onError`, `onFinish`, or `onSessionChange` to react to events, errors, finished turns, and session changes. See [Lifecycle callbacks](/docs/guides/frontend/use-eve-agent/advanced#lifecycle-callbacks) for when each one fires and how optimistic messages behave.
 
 ## Derive your own state
 

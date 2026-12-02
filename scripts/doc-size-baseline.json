@@ -1,33 +1,5 @@
 {
   "_description": "Ratcheting byte-size baseline for pre-existing docs/ files over MAX_DOC_BYTES (20,000 bytes). Existing entries may only shrink or be removed via `node ./scripts/check-doc-size.mjs --ratchet`; never raise a baseline or add new files.",
   "maxBytes": 20000,
-  "files": {
-    "agent-config.md": 39694,
-    "channels/board.mdx": 24591,
-    "channels/custom.mdx": 50269,
-    "channels/discord/reference.mdx": 30864,
-    "channels/eve.mdx": 32290,
-    "channels/mcp.mdx": 30513,
-    "channels/slack/index.mdx": 22102,
-    "channels/slack/reference.mdx": 95084,
-    "concepts/built-in-tools.md": 32475,
-    "concepts/execution-model-and-durability.mdx": 31409,
-    "concepts/sessions-runs-and-streaming.md": 48157,
-    "connections/index.mdx": 29286,
-    "connections/mcp.mdx": 24305,
-    "dynamic-configuration/index.md": 23163,
-    "dynamic-schedules.mdx": 33619,
-    "extensions/index.md": 23350,
-    "guides/auth-and-route-protection.md": 30909,
-    "guides/client/streaming.mdx": 20127,
-    "guides/frontend/use-eve-agent/index.mdx": 32531,
-    "guides/hooks.md": 21142,
-    "guides/remote-agents.md": 20561,
-    "reference/cli/index.md": 42085,
-    "reference/typescript-api.md": 39254,
-    "sandbox/custom-providers.mdx": 20467,
-    "tools/human-in-the-loop.md": 28606,
-    "tools/index.mdx": 30850,
-    "tools/workflows.mdx": 59652
-  }
+  "files": {}
 }

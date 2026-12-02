@@ -25,7 +25,7 @@ three things:
    model saw, into the text messages the new session should have access to.
 3. **Start the forked session.** Call `ctx.to(channel, target).send(...)` with a first message and
    the selected messages as `history`, the same call a route makes for a
-   [cross-channel hand-off](../channels/custom#cross-channel-hand-off). The channel's `receive` hook
+   [cross-channel hand-off](/docs/channels/custom/routing-and-advanced#cross-channel-hand-off). The channel's `receive` hook
    maps the target to a new thread and session, and the message runs the fork's first turn.
 
 ## Fork into a new Slack thread
@@ -79,7 +79,7 @@ different channel, pass that channel's id instead; the app must be a member of i
 
 People continue the fork under the channel's usual rules. By default, a reply in a channel thread
 reaches the agent only when it mentions the app. See
-[Continue conversations without repeated mentions](../channels/slack/reference#continue-conversations-without-repeated-mentions)
+[Continue conversations without repeated mentions](/docs/channels/slack/threads-and-turns#continue-conversations-without-repeated-mentions)
 to follow replies in an active thread.
 
 ### Fork into direct messages
@@ -117,7 +117,7 @@ channel uses Vercel Connect, pass the connector's `botToken` resolver to `callSl
 In the DM, the agent's first reply becomes a thread root, and replies in that thread continue the
 fork. A new top-level DM starts a separate session. The built-in Slack DM handler answers without
 a mention, and needs the `message.im` event and the `im:history` scope; see
-[Message hooks](../channels/slack/reference#message-hooks).
+[Message hooks](/docs/channels/slack/message-hooks#message-hooks).
 
 ## What the new session sees
 
@@ -127,7 +127,7 @@ message that asked for the fork. It leaves out tool calls, files, and reasoning.
 also carries eve's context messages, such as request context and recalled memory, and a tool can't
 tell them apart from the conversation yet, so the fork sees them too. The fork's agent can repeat
 anything in the copied history, so only fork into a channel whose members may see that
-conversation, including a DM's. See [Start from prior history](../channels/eve#start-from-prior-history) for how history
+conversation, including a DM's. See [Start from prior history](/docs/channels/eve/customization#start-from-prior-history) for how history
 joins a session.
 
 After the fork, the original conversation and the fork are separate sessions:

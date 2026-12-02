@@ -36,7 +36,7 @@ export default defineSchedule({
 });
 ```
 
-A markdown-form schedule runs the agent on the prompt and discards the reply. The agent can still call tools, write to backends, and log. The session has no channel, so it can't ask a person for input or receive a follow-up message. A tool that needs approval fails the session instead of waiting. After the turn ends, the session stays open until its [session timeout](./agent-config#runtime-limits) ends it. To retire a scheduled session immediately, call `ctx.end()` in a hook. See [End the session from a hook](/docs/guides/hooks#end-the-session-from-a-hook).
+A markdown-form schedule runs the agent on the prompt and discards the reply. The agent can still call tools, write to backends, and log. The session has no channel, so it can't ask a person for input or receive a follow-up message. A tool that needs approval fails the session instead of waiting. After the turn ends, the session stays open until its [session timeout](/docs/agent-config/runtime#runtime-limits) ends it. To retire a scheduled session immediately, call `ctx.end()` in a hook. See [End the session from a hook](/docs/guides/hooks/patterns#end-the-session-from-a-hook).
 
 ## `defineSchedule`
 
@@ -101,11 +101,11 @@ export default defineSchedule({
 });
 ```
 
-`to(channel, target).send(message, { auth, ...options })` starts a session on that channel. It takes the same [options](./channels/custom#cross-channel-hand-off) as a route handler's `ctx.to(...)` handle.
+`to(channel, target).send(message, { auth, ...options })` starts a session on that channel. It takes the same [options](/docs/channels/custom/routing-and-advanced#cross-channel-hand-off) as a route handler's `ctx.to(...)` handle.
 
 The `auth` option sets which identity the session runs as. `appAuth` is the app's own identity (`{ authenticator: "app", principalId: "eve:app", principalType: "runtime" }`), for work the agent does for itself. When scheduled work needs a user's grants, pass that user's auth instead. The session still records that a schedule started it.
 
-Every run sends the agent's reply to the channel. To skip a run with nothing to report, check in the handler before you call `send`. When only the agent can tell, add the opt-in [`no_reply`](/docs/concepts/built-in-tools#no_reply) tool and ask the agent to call it, so the run posts nothing.
+Every run sends the agent's reply to the channel. To skip a run with nothing to report, check in the handler before you call `send`. When only the agent can tell, add the opt-in [`no_reply`](/docs/concepts/built-in-tools/runtime-and-opt-in#no_reply) tool and ask the agent to call it, so the run posts nothing.
 
 A handler-form session can pause and wait like any other session, for example while a Slack thread waits for a reply.
 
@@ -132,7 +132,7 @@ export default defineSchedule({
 });
 ```
 
-`sessions.end()` finishes a live session with `outcome: "completed"`. It also retires [stranded sessions](./concepts/execution-model-and-durability#stranded-sessions) (recording `outcome: "failed"` with `error.code: "session_stranded"`) and handed-off sessions whose original Vercel deployment was deleted (recording no terminal event). Built-in channel renderers such as Slack post nothing in any of these cases: live sessions end `completed`, and stranded or deleted-deployment retirements skip channel `session.ended` handlers.
+`sessions.end()` finishes a live session with `outcome: "completed"`. It also retires [stranded sessions](/docs/concepts/execution-model-and-durability/stranded-sessions#stranded-sessions) (recording `outcome: "failed"` with `error.code: "session_stranded"`) and handed-off sessions whose original Vercel deployment was deleted (recording no terminal event). Built-in channel renderers such as Slack post nothing in any of these cases: live sessions end `completed`, and stranded or deleted-deployment retirements skip channel `session.ended` handlers.
 
 ### Detect the app principal
 

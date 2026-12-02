@@ -1,0 +1,5 @@
+{
+  "title": "Custom Channels",
+  "defaultOpen": false,
+  "pages": ["sessions-and-events", "routing-and-advanced"]
+}

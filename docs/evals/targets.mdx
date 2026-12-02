@@ -62,7 +62,7 @@ Set `EVE_EVAL_AUTH_TOKEN` to send that bearer token instead, for targets that do
     EVE_EVAL_OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
 ```
 
-`/eve/v1/info` requires an operator credential by default, such as Vercel OIDC or a credential that authenticates as `principalType: "service"`. The eve channel can instead grant `allowAgentInfo: true` to a specific eval caller. See [Agent info access](../guides/auth-and-route-protection#agent-info-access). A `403` stops the run before any eval starts.
+`/eve/v1/info` requires an operator credential by default, such as Vercel OIDC or a credential that authenticates as `principalType: "service"`. The eve channel can instead grant `allowAgentInfo: true` to a specific eval caller. See [Agent info access](/docs/guides/auth-and-route-protection/identity-and-tools#agent-info-access). A `403` stops the run before any eval starts.
 
 `t.target.fetch(path, init)` sends these same credentials.
 

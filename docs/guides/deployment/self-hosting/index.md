@@ -95,7 +95,7 @@ eve remote connect --url https://your_agent.example.com
 
 eve runs the sandbox in Docker when `eve build` can reach a Docker daemon, and records that choice in the build.
 
-A session starts its sandbox when a tool, a file attachment, or a skill's supporting files need it, and early when a client [prewarms](/docs/guides/frontend/use-eve-agent#prewarming) the session. Sessions, approvals, subagents, schedules, and authored tools that don't call `ctx.getSandbox()` work without a sandbox. Without one, a file attachment reaches the model as a text note instead of a file.
+A session starts its sandbox when a tool, a file attachment, or a skill's supporting files need it, and early when a client [prewarms](/docs/guides/frontend/use-eve-agent/advanced#prewarming) the session. Sessions, approvals, subagents, schedules, and authored tools that don't call `ctx.getSandbox()` work without a sandbox. Without one, a file attachment reaches the model as a text note instead of a file.
 
 To run sandboxes elsewhere, or when the build cannot reach Docker, select a provider in your sandbox module:
 

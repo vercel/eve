@@ -25,7 +25,7 @@ export default otel({
 
 `otel({ tracePolicy })` sets the most content any OTel destination can receive. No destination can add back content it excludes. It doesn't affect instrumentation files created with `defineInstrumentation()`. See [Audience](/docs/channels#audience) for how channels classify the conversation passed to this policy.
 
-The same capture decision sets the session's default [Workflow run-data retention](/docs/agent-config#run-data-retention):
+The same capture decision sets the session's default [Workflow run-data retention](/docs/agent-config/workflow-and-retention#run-data-retention):
 
 - Allowing both inputs and outputs keeps the World's default retention.
 - Dropping the trace or excluding either direction deletes stored payloads and streams when the run ends.
@@ -123,7 +123,7 @@ export default otel({
 ```
 
 Keep the instrumented package external so Node.js module hooks can intercept
-it. Add `pg` to your agent's [build configuration](/docs/agent-config#other-defineagent-fields):
+it. Add `pg` to your agent's [build configuration](/docs/agent-config/workflow-and-retention#other-defineagent-fields):
 
 ```ts title="agent/agent.ts"
 import { defineAgent } from "eve";
