@@ -31,6 +31,7 @@ export interface DeploymentScope {
 
 export interface Deployment {
   environment(): DeploymentEnvironment | undefined;
+  isLocalDevelopment?(): boolean;
   deploymentId(): string | undefined;
   host(): string | undefined;
   scope(): DeploymentScope | undefined;
