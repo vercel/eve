@@ -334,81 +334,105 @@ describe("classifyModelCallError", () => {
     expect(classifyModelCallError(err)).toBe("terminal");
   });
 
-  it.each([
-    { title: "an error frame before any output", body: { type: "error", error: cyberPolicyBody } },
-    { title: "an HTTP 400", body: { error: cyberPolicyBody } },
-  ])("returns recoverable when OpenAI refuses a prompt as $title", ({ body }) => {
-    const err = new APICallError({
-      message: cyberPolicyBody.message,
-      url: "https://api.openai.com/v1/responses",
-      requestBodyValues: {},
-      statusCode: 400,
-      responseBody: JSON.stringify(body),
-      data: body,
-      isRetryable: false,
-    });
-
-    expect(classifyModelCallError(err)).toBe("recoverable");
-  });
+  const invalidPromptMessage =
+    "Invalid prompt: your prompt was flagged as potentially violating our usage policy.";
+  const azureUrl = "https://example.openai.azure.com/openai/deployments/gpt/chat/completions";
+  const azureContentFilterBody = {
+    error: {
+      code: "content_filter",
+      innererror: { code: "ResponsibleAIPolicyViolation" },
+      message: "The response was filtered",
+      param: "prompt",
+      status: 400,
+      type: null,
+    },
+  };
 
   it.each([
     {
+      title: "OpenAI cyber_policy error frame before any output",
+      message: cyberPolicyBody.message,
+      body: { type: "error", error: cyberPolicyBody },
+    },
+    {
+      title: "OpenAI cyber_policy HTTP 400",
+      message: cyberPolicyBody.message,
+      body: { error: cyberPolicyBody },
+    },
+    {
       title: "OpenAI invalid_prompt HTTP 400",
-      url: "https://api.openai.com/v1/responses",
-      message: "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+      message: invalidPromptMessage,
       body: {
         error: {
           code: "invalid_prompt",
-          message:
-            "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+          message: invalidPromptMessage,
           type: "invalid_request_error",
         },
       },
     },
     {
       title: "OpenAI invalid_prompt response.failed frame before any output",
-      url: "https://api.openai.com/v1/responses",
-      message: "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+      message: invalidPromptMessage,
       body: {
         type: "response.failed",
         response: {
           error: {
             code: "invalid_prompt",
-            message:
-              "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+            message: invalidPromptMessage,
+          },
+        },
+      },
+    },
+    {
+      title: "OpenAI bio_policy response.failed frame marked retryable by @ai-sdk/openai",
+      message: "This content was flagged for possible biological risk.",
+      statusCode: 500,
+      isRetryable: true,
+      body: {
+        type: "response.failed",
+        response: {
+          error: {
+            code: "bio_policy",
+            message: "This content was flagged for possible biological risk.",
           },
         },
       },
     },
     {
       title: "Azure OpenAI content_filter HTTP 400",
-      url: "https://example.openai.azure.com/openai/deployments/gpt/chat/completions",
-      message: "The response was filtered",
-      body: {
-        error: {
-          code: "content_filter",
-          innererror: { code: "ResponsibleAIPolicyViolation" },
-          message: "The response was filtered",
-          param: "prompt",
-          status: 400,
-          type: null,
-        },
-      },
+      url: azureUrl,
+      message: azureContentFilterBody.error.message,
+      body: azureContentFilterBody,
+    },
+    {
+      title: "Azure OpenAI content_filter stream frame marked retryable by @ai-sdk/openai",
+      url: azureUrl,
+      message: azureContentFilterBody.error.message,
+      statusCode: 500,
+      isRetryable: true,
+      body: azureContentFilterBody,
     },
   ])(
-    "returns recoverable when the provider refuses a prompt with $title",
-    ({ url, message, body }) => {
+    "returns recoverable without retrying when the provider refuses a prompt with $title",
+    ({
+      url = "https://api.openai.com/v1/responses",
+      message,
+      body,
+      statusCode = 400,
+      isRetryable = false,
+    }) => {
       const err = new APICallError({
         message,
         url,
         requestBodyValues: {},
-        statusCode: 400,
+        statusCode,
         responseBody: JSON.stringify(body),
         data: body,
-        isRetryable: false,
+        isRetryable,
       });
 
       expect(classifyModelCallError(err)).toBe("recoverable");
+      expect(summarizeKnownError(err)?.tags).toContain("refused");
     },
   );
 
