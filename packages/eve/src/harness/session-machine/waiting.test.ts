@@ -339,4 +339,96 @@ describe("announceWaiting", () => {
       type: "delivery.settled",
     });
   });
+
+  it("keeps waiting on the session while a task-owned interaction's response is still submitted", () => {
+    const taskStarted: SessionEvent[] = [
+      callRequested,
+      {
+        data: { kind: "tool", name: "fanout", startedBy: { callId: "c_1" }, taskId: "t_1" },
+        type: "task.started",
+      },
+      { data: { callId: "c_1", taskId: "t_1" }, scope: { turnId }, type: "call.started" },
+      modelSettled,
+    ];
+    const firstBudget: SessionEvent = {
+      data: {
+        interactionId: "worker_1:0:limit:usage:0",
+        origin: { interactionId: "worker_1:0:limit:usage:0", sessionId: "worker_1" },
+        request: { kind: "budget", prompt: "Continue?" },
+        subject: { callId: "c_1" },
+      },
+      type: "interaction.opened",
+    };
+    const secondBudget: SessionEvent = {
+      data: {
+        interactionId: "worker_2:0:limit:usage:0",
+        origin: { interactionId: "worker_2:0:limit:usage:0", sessionId: "worker_2" },
+        request: { kind: "budget", prompt: "Continue?" },
+        subject: { callId: "c_1" },
+      },
+      type: "interaction.opened",
+    };
+    const initial = viewOf(started, taskStarted, [firstBudget]);
+    const initialPaused = announceWaiting(viewOf(started, taskStarted), initial);
+    const consumed: SessionEvent[] = [
+      { data: { deliveryId: "d_2" }, type: "delivery.admitted" },
+      {
+        data: { deliveryId: "d_2", parts: [], turnId },
+        scope: { turnId },
+        type: "delivery.consumed",
+      },
+    ];
+    const submitted: SessionEvent[] = [
+      {
+        data: {
+          deliveryId: "d_2",
+          interactionId: "worker_1:0:limit:usage:0",
+          responseId: "r_1",
+          value: { optionId: "approve" },
+        },
+        type: "response.submitted",
+      },
+    ];
+    const beforeSecond = viewOf(
+      started,
+      taskStarted,
+      [firstBudget],
+      initialPaused,
+      consumed,
+      submitted,
+    );
+    const afterSecond = viewOf(
+      started,
+      taskStarted,
+      [firstBudget],
+      initialPaused,
+      consumed,
+      submitted,
+      [secondBudget],
+    );
+    expect(waiting(afterSecond, turnId)).toEqual({ on: "session" });
+    expect(announceWaiting(beforeSecond, afterSecond)).toEqual([]);
+
+    const admitted = viewOf(
+      started,
+      taskStarted,
+      [firstBudget],
+      initialPaused,
+      consumed,
+      submitted,
+      [secondBudget],
+      [{ data: { responseId: "r_1" }, type: "response.admitted" }],
+    );
+    expect(waiting(admitted, turnId)).toMatchObject({
+      interactions: [{ interactionId: "worker_2:0:limit:usage:0" }],
+      on: "interaction",
+    });
+    expect(announceWaiting(afterSecond, admitted)).toEqual([
+      {
+        data: { awaiting: [{ interactionId: "worker_2:0:limit:usage:0" }], turnId },
+        type: "turn.paused",
+      },
+      { data: { deliveryId: "d_2", outcome: "awaiting-input", turnId }, type: "delivery.settled" },
+    ]);
+  });
 });

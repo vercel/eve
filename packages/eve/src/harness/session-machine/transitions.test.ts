@@ -962,6 +962,32 @@ describe("routing answers", () => {
     expect(accepted(session, events)).toEqual([]);
   });
 
+  it("admits and settles a refused answer delivery with its reason", () => {
+    const session = waitingTurn();
+    const { events } = routeAnswer(viewOf(session), {
+      decided: [],
+      deliveries: [
+        {
+          deliveryId: "d-stale",
+          refused: { reason: 'Interaction "approval-0" is already settled.' },
+        },
+      ],
+      forwarded: [],
+    });
+
+    expect(events).toEqual([
+      { data: { deliveryId: "d-stale" }, type: "delivery.admitted" },
+      {
+        data: {
+          deliveryId: "d-stale",
+          outcome: "refused",
+          reason: 'Interaction "approval-0" is already settled.',
+        },
+        type: "delivery.settled",
+      },
+    ]);
+  });
+
   it("admits a forwarded answer once the asker admits it, while its batch waits", () => {
     const parent = runningCall();
     const mirrored = withPublished(

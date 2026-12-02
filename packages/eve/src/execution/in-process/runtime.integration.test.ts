@@ -1,4 +1,5 @@
 // @linux-only: in-process host semantics
+import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
@@ -6,8 +7,10 @@ import { defineDynamic } from "#dynamic/definition.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
 import { defineAgent } from "#public/definitions/agent.js";
+import { APPROVE_OPTION_ID } from "#shared/input.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
+import { defineWorkflowTool, type WorkflowToolContext } from "#tools/workflow-definition.js";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
@@ -595,5 +598,268 @@ describe("deliveries made back to back", () => {
     expect(
       texts.filter((text) => text.includes(LATER_MESSAGE) && text.includes("approve")),
     ).toEqual([]);
+  });
+});
+
+async function parallelWorkersTask(_input: Record<string, never>, ctx: WorkflowToolContext) {
+  const [first, second] = await Promise.all([
+    ctx
+      .agent("agent")
+      .send("worker:first", { signal: ctx.abortSignal })
+      .then((response) => response.result()),
+    ctx
+      .agent("agent")
+      .send("worker:second", { signal: ctx.abortSignal })
+      .then((response) => response.result()),
+  ]);
+  return { first: first.reply, second: second.reply };
+}
+Object.assign(parallelWorkersTask, { workflowId: "in-process-test:parallel-workers" });
+
+type BudgetStreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
+type BudgetStreamPart =
+  BudgetStreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
+
+function budgetStreamResult(
+  chunks: readonly (
+    | { readonly type: "text"; readonly text: string }
+    | {
+        readonly type: "tool-call";
+        readonly input: string;
+        readonly toolCallId: string;
+        readonly toolName: string;
+      }
+  )[],
+  inputTokens: number,
+): BudgetStreamResult {
+  const finishReason = chunks.some((chunk) => chunk.type === "tool-call") ? "tool-calls" : "stop";
+  const parts: BudgetStreamPart[] = chunks.flatMap((chunk): BudgetStreamPart[] =>
+    chunk.type === "text"
+      ? [
+          { id: "answer", type: "text-start" },
+          { delta: chunk.text, id: "answer", type: "text-delta" },
+          { id: "answer", type: "text-end" },
+        ]
+      : [{ ...chunk, type: "tool-call" }],
+  );
+  return {
+    stream: simulateReadableStream({
+      chunks: [
+        { type: "stream-start", warnings: [] },
+        ...parts,
+        {
+          finishReason: { raw: undefined, unified: finishReason },
+          type: "finish",
+          usage: {
+            inputTokens: {
+              cacheRead: undefined,
+              cacheWrite: undefined,
+              noCache: inputTokens,
+              total: inputTokens,
+            },
+            outputTokens: {
+              reasoning: undefined,
+              text: 1,
+              total: 1,
+            },
+          },
+        },
+      ] satisfies BudgetStreamPart[],
+    }),
+  };
+}
+
+describe("relayed budget prompts from a task workflow tool", () => {
+  it("refuses a duplicate response to an already-settled relayed budget prompt instead of hanging", async () => {
+    let calls = 0;
+    let releaseSecondWorker!: () => void;
+    const holdSecondWorker = new Promise<void>((resolve) => {
+      releaseSecondWorker = resolve;
+    });
+    const fanoutModel = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt }) => {
+          const serialized = JSON.stringify(prompt);
+          if (serialized.includes("worker:")) {
+            const notes = prompt.reduce(
+              (count, message) =>
+                count +
+                (message.role === "tool"
+                  ? message.content.filter((part) => part.type === "tool-result").length
+                  : 0),
+              0,
+            );
+            if (notes >= 1) {
+              return budgetStreamResult(
+                [
+                  {
+                    text: serialized.includes("worker:first") ? "first-ok" : "second-ok",
+                    type: "text",
+                  },
+                ],
+                60,
+              );
+            }
+            calls += 1;
+            return budgetStreamResult(
+              [
+                {
+                  input: JSON.stringify({
+                    worker: serialized.includes("worker:first") ? "first" : "second",
+                  }),
+                  toolCallId: `note-${calls}`,
+                  toolName: "record_note",
+                  type: "tool-call",
+                },
+              ],
+              60,
+            );
+          }
+          if (prompt.some((message) => message.role === "tool")) {
+            return budgetStreamResult([{ text: "Both workers finished.", type: "text" }], 1);
+          }
+          calls += 1;
+          return budgetStreamResult(
+            [
+              {
+                input: "{}",
+                toolCallId: `fanout-${calls}`,
+                toolName: "parallel_workers",
+                type: "tool-call",
+              },
+            ],
+            1,
+          );
+        },
+        modelId: "in-process-relayed-budget",
+        provider: "eve-test",
+      }),
+    );
+
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          limits: { sessionUsage: ({ window }) => window.inputTokens === 60 },
+          model: defineDynamic(() => ({ model: fanoutModel, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "in-process-relayed-budget",
+      },
+      modules: [
+        {
+          loadNamespace: async () => ({
+            default: defineWorkflowTool({
+              description: "Run two workers in parallel.",
+              inputSchema: {},
+              task: parallelWorkersTask as never,
+            }),
+          }),
+          logicalPath: "tools/parallel_workers.ts",
+        },
+        {
+          loadNamespace: async () => ({
+            default: defineTool({
+              description: "Record a note.",
+              execute: async (input: { worker?: string }) => {
+                if (input.worker === "second") await holdSecondWorker;
+                return { ok: true };
+              },
+              inputSchema: { properties: { worker: { type: "string" } }, type: "object" },
+            }),
+          }),
+          logicalPath: "tools/record_note.ts",
+        },
+      ],
+    });
+
+    await test.run(async () => {
+      const runtime = createTestInProcessRuntime(
+        { compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource() },
+        { disposeGraceMs: 100 },
+      );
+      runtime.registerWorkflow("in-process-test:parallel-workers", parallelWorkersTask as never);
+      try {
+        const alice = address(runtime, "alice-relayed-budget");
+        const initial = await alice.send("Run parallel workers.", { auth: null });
+        const firstResult = await initial.result();
+        expect(firstResult.status).toBe("awaiting-input");
+        const firstPromptId = firstResult.interactions[0]?.interactionId;
+        expect(firstPromptId).toBeDefined();
+
+        releaseSecondWorker();
+        const secondOpened = await firstEvent(
+          runtime,
+          initial.sessionId,
+          (event) =>
+            event.type === "interaction.opened" &&
+            event.data.interactionId !== firstPromptId &&
+            event.data.request.kind === "budget",
+          10_000,
+        );
+        expect(secondOpened?.type).toBe("interaction.opened");
+        const secondPromptId =
+          secondOpened?.type === "interaction.opened" ? secondOpened.data.interactionId : "";
+
+        const approvedFirst = await alice.respond(
+          [{ interactionId: firstPromptId!, optionId: APPROVE_OPTION_ID }],
+          { auth: null },
+        );
+        const afterFirst = await approvedFirst.result();
+        expect(afterFirst.status).toBe("awaiting-input");
+        const firstSettled = await firstEvent(
+          runtime,
+          initial.sessionId,
+          (event) =>
+            event.type === "interaction.settled" && event.data.interactionId === firstPromptId,
+          10_000,
+        );
+        expect(firstSettled).toBeDefined();
+
+        const duplicate = await alice.respond(
+          [{ interactionId: firstPromptId!, optionId: APPROVE_OPTION_ID }],
+          { auth: null },
+        );
+        const duplicateAbort = new AbortController();
+        const duplicateTimer = setTimeout(
+          () => duplicateAbort.abort(new Error("duplicate respond() hung")),
+          2_000,
+        );
+        let duplicateResult;
+        try {
+          duplicateResult = await duplicate.result({ signal: duplicateAbort.signal });
+        } finally {
+          clearTimeout(duplicateTimer);
+        }
+        expect(duplicateResult).toMatchObject({
+          error: { code: "DELIVERY_REFUSED" },
+          outcome: "refused",
+          status: "failed",
+        });
+
+        const approvedSecond = await alice.respond(
+          [{ interactionId: secondPromptId, optionId: APPROVE_OPTION_ID }],
+          { auth: null },
+        );
+        expect(await approvedSecond.result()).toMatchObject({
+          outcome: "handled",
+          reply: "Both workers finished.",
+          status: "completed",
+        });
+
+        const staleAfterTurn = await alice.respond(
+          [{ interactionId: secondPromptId, optionId: APPROVE_OPTION_ID }],
+          { auth: null },
+        );
+        expect(await staleAfterTurn.result()).toMatchObject({
+          error: { code: "DELIVERY_REFUSED" },
+          outcome: "refused",
+          status: "failed",
+        });
+        expect(await violations(runtime, initial.sessionId)).toEqual([]);
+      } finally {
+        releaseSecondWorker();
+        await runtime.dispose();
+      }
+    });
   });
 });

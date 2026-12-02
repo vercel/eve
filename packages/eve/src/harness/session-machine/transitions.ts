@@ -580,6 +580,7 @@ export function routeAnswer(
       readonly source?: DeliverySource;
       readonly consumed?: { readonly turnId: string; readonly parts: readonly UserPart[] };
       readonly continues?: true;
+      readonly refused?: { readonly reason: string };
     }[];
     readonly forwarded: readonly ResponseSubmittedData[];
     readonly decided: readonly {
@@ -641,7 +642,15 @@ export function routeAnswer(
       !admitted.has(delivery.deliveryId)
     )
       continue;
-    events.push(deliveryApplied(delivery.deliveryId));
+    events.push(
+      delivery.refused === undefined
+        ? deliveryApplied(delivery.deliveryId)
+        : fact("delivery.settled", {
+            deliveryId: delivery.deliveryId,
+            outcome: "refused",
+            reason: delivery.refused.reason,
+          }),
+    );
   }
   return input.relays === undefined
     ? unchanged(view, events)

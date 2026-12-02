@@ -122,4 +122,46 @@ describe("routeDeliverPayload", () => {
     });
     expect(routed.parentAction).toMatchObject({ kind: "cancel-turn" });
   });
+
+  it("refuses already-settled relayed and budget answers while keeping settled own approvals for the parent", () => {
+    const settled = (interactionId: string): SessionEvent => ({
+      data: { interactionId, outcome: "accepted" },
+      scope: { turnId: "turn_0" },
+      type: "interaction.settled",
+    });
+    const session = withPublished(createSession(), [
+      ...started,
+      opened("child-1:0:limit:usage:0", { kind: "budget", prompt: "Continue?" }, true),
+      settled("child-1:0:limit:usage:0"),
+      opened("child-approval", { kind: "approval", prompt: "Run?" }, true),
+      settled("child-approval"),
+      opened("own-approval", { kind: "approval", prompt: "Deploy?" }, false),
+      settled("own-approval"),
+    ]);
+
+    const staleRelayed = routeDeliverPayload({
+      payload: {
+        answers: [
+          { interactionId: "child-1:0:limit:usage:0", optionId: "approve" },
+          { interactionId: "child-approval", optionId: "approve" },
+        ],
+      },
+      state: session.state,
+    });
+    expect(staleRelayed.forChildren).toEqual([]);
+    expect(staleRelayed.forSelf).toBeUndefined();
+    expect(staleRelayed.refused).toEqual([
+      { interactionId: "child-1:0:limit:usage:0", optionId: "approve" },
+      { interactionId: "child-approval", optionId: "approve" },
+    ]);
+
+    const staleOwnApproval = routeDeliverPayload({
+      payload: { answers: [{ interactionId: "own-approval", optionId: "approve" }] },
+      state: session.state,
+    });
+    expect(staleOwnApproval.refused).toEqual([]);
+    expect(staleOwnApproval.forSelf).toEqual({
+      answers: [{ interactionId: "own-approval", optionId: "approve" }],
+    });
+  });
 });

@@ -185,13 +185,24 @@ export function waiting(view: SessionView, turnId: string): Waiting | undefined 
   const open = openWork(view, { turnId });
   if (open.runs.length > 0 || open.changes.length > 0) return { on: "session" };
   const signingIn = new Set(
-    open.interactions.flatMap((row) =>
+    openInteractions(view).flatMap((row) =>
       "responseId" in row.subject ? [row.subject.responseId] : [],
     ),
   );
+  const responseTurn = (response: ResponseRow): string | undefined => {
+    const owned = ownerOf(view, { family: "response", id: response.responseId }, "turn");
+    if (owned !== undefined) return owned;
+    const deliveryTurn = view.deliveries[response.deliveryId]?.turnId;
+    if (deliveryTurn !== undefined) return deliveryTurn;
+    const asked = view.interactions[response.interactionId];
+    return asked === undefined ? undefined : subjectTurn(view, asked);
+  };
   if (
-    open.responses.some(
-      (response) => response.status === "submitted" && !signingIn.has(response.responseId),
+    Object.values(view.responses).some(
+      (response) =>
+        response.status === "submitted" &&
+        !signingIn.has(response.responseId) &&
+        responseTurn(response) === turnId,
     )
   )
     return { on: "session" };
@@ -516,11 +527,13 @@ export function openWork(
     });
   const answering = new Set(
     ref !== "session" && ref.family === "turn"
-      ? Object.values(view.responses).flatMap((response) =>
-          ownerOf(view, { family: "response", id: response.responseId }, "turn") === ref.id
+      ? Object.values(view.responses).flatMap((response) => {
+          const owned = ownerOf(view, { family: "response", id: response.responseId }, "turn");
+          const asked = view.interactions[response.interactionId];
+          return owned === ref.id || (asked !== undefined && subjectTurn(view, asked) === ref.id)
             ? [response.deliveryId]
-            : [],
-        )
+            : [];
+        })
       : [],
   );
   const deliveries = [
