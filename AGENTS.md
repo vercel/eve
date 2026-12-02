@@ -69,7 +69,7 @@ pnpm lint               # oxlint (auto-fixes)
 pnpm fmt                # oxfmt
 pnpm guard:invariants   # mechanical code-invariant checks (runs in CI)
 pnpm guard:docs-budget  # fixes and internal changes don't grow docs (pre-commit and CI)
-pnpm docs:check         # docs frontmatter and nav validation
+pnpm docs:check         # docs frontmatter, nav, and 20 KB per-page size guard
 
 pnpm test               # unit + integration
 pnpm test:unit          # unit tests (<3s)
@@ -102,7 +102,12 @@ CI.
 
 1. **Docs is priority #1.** Agents read your docs before they ever touch your
    product. If the docs are incomplete or ambiguous, the agent is lost before it
-   starts.
+   starts. Keep each Markdown page under `docs/` at or below **20,000 bytes**
+   (~5,000 tokens; enforced by `scripts/check-doc-size.mjs`) so coding agents
+   can read a page in a single tool call without hitting harness output
+   truncation or disk-spill limits. Split larger topics into focused pages;
+   pre-existing oversized files in `scripts/doc-size-baseline.json` may not
+   grow.
 
 2. **Authentication is the biggest friction point.** Auth is where agent runs
    stall most often: hidden prerequisites, unset keys, and OAuth flows that
