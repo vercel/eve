@@ -90,7 +90,7 @@ export async function activateSubagentActor(options: {
     }
 
     while (queue.length > 0) {
-      const next = queue.shift()!;
+      const next = queue[0]!;
       state = {
         ...state,
         status: "running",
@@ -105,6 +105,7 @@ export async function activateSubagentActor(options: {
           callId: next.callId,
           prompt: next.prompt,
         });
+        queue.shift();
         state = {
           ...state,
           childSessionId: started.childSessionId,
@@ -120,6 +121,7 @@ export async function activateSubagentActor(options: {
           prompt: next.prompt,
           steer: next.steer,
         });
+        queue.shift();
         state = {
           ...state,
           status: "idle",
