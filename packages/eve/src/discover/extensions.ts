@@ -19,6 +19,8 @@ import {
 
 const DISCOVER_EXTENSION_MOUNT_UNRESOLVED = "discover/extension-mount-unresolved";
 
+const DISCOVER_EXTENSION_MOUNT_SUBPATH_UNSUPPORTED = "discover/extension-mount-subpath-unsupported";
+
 export const DISCOVER_EXTENSION_MOUNT_AMBIGUOUS = "discover/extension-mount-ambiguous";
 
 export const DISCOVER_EXTENSION_MOUNT_MISSING_DECLARATION =
@@ -212,13 +214,13 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
-  const packageRoot = await resolvePackageRoot({
+  const resolvedPackage = await resolvePackageRoot({
     source: input.source,
     appRoot: input.appRoot,
     mountDirectory: dirname(mountPath),
     specifier,
   });
-  if (packageRoot === null) {
+  if (resolvedPackage === null) {
     return {
       diagnostics: [
         createDiscoverErrorDiagnostic({
@@ -230,6 +232,7 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
+  const { packageRoot, subpath } = resolvedPackage;
   const manifestPath = join(packageRoot, "package.json");
   let pkg: { name?: unknown; eve?: { extension?: unknown; builtInExtensions?: unknown } };
   try {
@@ -246,10 +249,7 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
-  const builtInExtension = parseBuiltInExtensionPackageRoots(
-    pkg.eve?.builtInExtensions,
-    packageSpecifierSubpath(specifier),
-  );
+  const builtInExtension = parseBuiltInExtensionPackageRoots(pkg.eve?.builtInExtensions, subpath);
   const extension = builtInExtension ?? parseExtensionPackageRoots(pkg.eve?.extension);
   if (extension === null) {
     return {
@@ -263,7 +263,25 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
-  const packageName = typeof pkg.name === "string" && pkg.name.length > 0 ? pkg.name : specifier;
+  const packageName =
+    typeof pkg.name === "string" && pkg.name.length > 0
+      ? pkg.name
+      : (resolvedPackage.packageName ?? specifier);
+
+  if (builtInExtension === null && subpath !== ".") {
+    return {
+      diagnostics: [
+        createDiscoverErrorDiagnostic({
+          code: DISCOVER_EXTENSION_MOUNT_SUBPATH_UNSUPPORTED,
+          message:
+            `Extension mount "${input.mount.logicalPath}" cannot mount subpath "${specifier}" from package "${packageName}". ` +
+            `Import the extension from its package root and pass any configuration in this mount file, ` +
+            `e.g. \`import ext from "<extension-package>"; export default ext({ ... })\`.`,
+          sourcePath: mountPath,
+        }),
+      ],
+    };
+  }
 
   return {
     location: {
@@ -286,25 +304,34 @@ async function resolvePackageRoot(input: {
   readonly appRoot: string;
   readonly mountDirectory: string;
   readonly specifier: string;
-}): Promise<string | null> {
+}): Promise<{
+  readonly packageRoot: string;
+  readonly subpath: string;
+  readonly packageName?: string;
+} | null> {
   if (input.specifier.startsWith(".")) {
     const target = resolve(input.mountDirectory, input.specifier);
-    return (await hasPackageJson(input.source, target)) ? target : null;
+    return (await hasPackageJson(input.source, target))
+      ? { packageRoot: target, subpath: "." }
+      : null;
   }
 
   if (isAbsolute(input.specifier)) {
-    return (await hasPackageJson(input.source, input.specifier)) ? input.specifier : null;
+    return (await hasPackageJson(input.source, input.specifier))
+      ? { packageRoot: input.specifier, subpath: "." }
+      : null;
   }
 
-  const packageSubpath = bareSpecifierPackagePath(input.specifier);
-  if ((await readPackageJsonName(input.source, input.appRoot)) === packageSubpath) {
-    return resolve(input.appRoot);
+  const packageName = bareSpecifierPackagePath(input.specifier);
+  const subpath = packageSpecifierSubpath(input.specifier, packageName);
+  if ((await readPackageJsonName(input.source, input.appRoot)) === packageName) {
+    return { packageRoot: resolve(input.appRoot), subpath, packageName };
   }
   let current = resolve(input.appRoot);
   while (true) {
-    const candidate = join(current, "node_modules", packageSubpath);
+    const candidate = join(current, "node_modules", packageName);
     if (await hasPackageJson(input.source, candidate)) {
-      return candidate;
+      return { packageRoot: candidate, subpath, packageName };
     }
     const parent = dirname(current);
     if (parent === current) {
@@ -314,8 +341,8 @@ async function resolvePackageRoot(input: {
   }
 }
 
-function packageSpecifierSubpath(specifier: string): string {
-  const subpath = specifier.slice(bareSpecifierPackagePath(specifier).length);
+function packageSpecifierSubpath(specifier: string, packageName: string): string {
+  const subpath = specifier.slice(packageName.length);
   return subpath.length === 0 ? "." : `.${subpath}`;
 }
 
