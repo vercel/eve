@@ -135,10 +135,10 @@ describe("estimateTokens", () => {
     const signature = "s".repeat(12_000);
     const toolCall = (providerOptions?: SharedV4ProviderOptions) => ({
       input: { pattern: "todo" },
+      providerOptions,
       toolCallId: "call-1",
       toolName: "grep",
       type: "tool-call" as const,
-      ...(providerOptions === undefined ? {} : { providerOptions }),
     });
     const withSignatures: ModelMessage = {
       content: [
