@@ -61,18 +61,14 @@ export async function serveAgentTool(
       continue;
     }
     if (!turn.signal.aborted) {
-      if (event.result.status === "failed") {
-        throw new Error(
-          `The agent's turn failed: ${event.result.error.message}\nThis task has ended; to retry, call ${ctx.toolName} without taskId.`,
-        );
-      }
+      const reply = turnReply(event.result, ctx.toolName);
       const following = receive();
       if (following !== next) {
         turn = sendToAgent(agent, await next);
         next = following;
         continue;
       }
-      ctx.reply(event.result.reply ?? "");
+      ctx.reply(reply);
     }
     turn = sendToAgent(agent, await next);
     next = receive();
@@ -98,21 +94,32 @@ export async function agentModelsServeWorkflow(
       continue;
     }
     if (!turn.signal.aborted) {
-      if (event.result.status === "failed") {
-        throw new Error(
-          `The agent's turn failed: ${event.result.error.message}\nThis task has ended; to retry, call ${ctx.toolName} without taskId.`,
-        );
-      }
+      const reply = turnReply(event.result, ctx.toolName);
       const following = receive();
       if (following !== next) {
         turn = sendToModelAgent(agent, await next, model);
         next = following;
         continue;
       }
-      ctx.reply(event.result.reply ?? "");
+      ctx.reply(reply);
     }
     turn = sendToModelAgent(agent, await next, model);
     next = receive();
+  }
+}
+
+function turnReply(result: AgentMessageResult, toolName: string): string {
+  switch (result.status) {
+    case "completed":
+      return result.reply ?? "";
+    case "failed":
+      throw new Error(
+        `The agent's turn failed: ${result.error.message}\nThis task has ended; to retry, call ${toolName} without taskId.`,
+      );
+    case "cancelled":
+      throw new Error(
+        `The agent's turn was cancelled before it finished, so it has no result.\nThis task has ended; to retry, call ${toolName} without taskId.`,
+      );
   }
 }
 

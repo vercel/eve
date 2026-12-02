@@ -324,6 +324,57 @@ describe("runJsProgram", () => {
     });
   });
 
+  it("reports a cancelled child turn as a failed ctx.agent() call", async () => {
+    mocks.runWorkflowProgramStep
+      .mockResolvedValueOnce({
+        continuation,
+        pending: [pending],
+        progress: [],
+        status: "interrupted",
+      })
+      .mockResolvedValueOnce({
+        logs: [],
+        progress: [],
+        result: "caught",
+        status: "completed",
+      });
+    const cancelledAgent = vi.fn(() => ({
+      send: async () => ({
+        result: async () => ({
+          data: undefined,
+          reply: undefined,
+          sessionEnded: false,
+          status: "cancelled" as const,
+        }),
+      }),
+    }));
+
+    const cancelledCtx = {
+      abortSignal: new AbortController().signal,
+      agent: cancelledAgent,
+      agents: { researcher: { description: "Researches topics" } },
+      ask,
+      callId: "workflow-call",
+    } as never;
+
+    await expect(runJsProgram("return 1", cancelledCtx, options)).resolves.toBe("caught");
+    expect(mocks.runWorkflowProgramStep).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        resume: expect.objectContaining({
+          resolutions: [
+            {
+              interruptionId: "interrupt-1",
+              value: {
+                error: 'Agent "researcher" was cancelled before completing.',
+                status: "failed",
+              },
+            },
+          ],
+        }),
+      }),
+    );
+  });
+
   it("reports completed-call warning, call summary, and capped console logs when the program fails", async () => {
     mocks.runWorkflowProgramStep
       .mockResolvedValueOnce({

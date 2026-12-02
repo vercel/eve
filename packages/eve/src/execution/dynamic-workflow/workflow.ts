@@ -145,6 +145,9 @@ async function callProgramAgent(
   if (result.status === "failed") {
     throw new Error(`Agent "${call.target}" failed to handle the message: ${result.error.message}`);
   }
+  if (result.status === "cancelled") {
+    throw new Error(`Agent "${call.target}" was cancelled before completing.`);
+  }
   const output = outputSchema !== undefined ? (result.data ?? null) : (result.reply ?? null);
   const bytes = new TextEncoder().encode(JSON.stringify(output)).byteLength;
   if (bytes > WORKFLOW_PROGRAM_MAX_AGENT_OUTPUT_BYTES) {
