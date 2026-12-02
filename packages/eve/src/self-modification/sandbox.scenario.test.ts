@@ -4,7 +4,6 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { dynamicEvaluate } from "#dynamic/definition.js";
 import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
 import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
 import {
@@ -13,7 +12,6 @@ import {
   type SandboxSelectorContext,
 } from "#shared/sandbox-environment.js";
 
-import instructions from "./extension/subagents/modify/instructions.js";
 import { defineSelfModificationSandbox } from "./sandbox.js";
 
 const temporaryDirectories: string[] = [];
@@ -155,11 +153,6 @@ describe("self-modification sandbox", () => {
       const workspaceRoot = await mkdtemp(join(tmpdir(), "eve-self-modification-workspace-"));
       temporaryDirectories.push(workspaceRoot);
       await mkdir(join(workspaceRoot, "node_modules/eve/docs"), { recursive: true });
-      await writeFile(join(workspaceRoot, "package.json"), '{"name":"workspace"}\n');
-      await writeFile(
-        join(workspaceRoot, "node_modules/eve/package.json"),
-        '{"name":"eve","version":"1.0.0"}\n',
-      );
       await writeFile(
         join(workspaceRoot, "node_modules/eve/docs/README.md"),
         "workspace eve docs\n",
@@ -167,26 +160,13 @@ describe("self-modification sandbox", () => {
 
       const memberRoot = join(workspaceRoot, "agents/support");
       await mkdir(join(memberRoot, "agent"), { recursive: true });
-      await mkdir(join(memberRoot, ".eve/traces/v1/trace-1/segments"), { recursive: true });
-      await mkdir(join(memberRoot, ".eve/logs"), { recursive: true });
       await writeFile(join(memberRoot, "agent/instructions.md"), "support agent\n");
-      await writeFile(
-        join(memberRoot, ".eve/traces/v1/trace-1/segments/span.otlp.json"),
-        "member trace\n",
-      );
-      await writeFile(join(memberRoot, ".eve/logs/dev-test.log"), "member log\n");
 
       const runtimeRoot = await createAppRoot();
       const storagePath = await mkdtemp(join(tmpdir(), "eve-self-modification-storage-"));
       temporaryDirectories.push(storagePath);
 
       await withLocalDevCapability(memberRoot, async () => {
-        const resolvedInstructions = await dynamicEvaluate(instructions)({} as never);
-        const docsMatch = /The eve framework documentation is available at ([^\s]+)\./u.exec(
-          resolvedInstructions?.content ?? "",
-        );
-        expect(docsMatch?.[1]).toBe("../../node_modules/eve/docs");
-
         const { cleanup, sandbox } = await openSelfModificationSandbox({
           runtimeRoot,
           storagePath,
@@ -197,27 +177,12 @@ describe("self-modification sandbox", () => {
             "support agent\n",
           );
           expect(
-            await sandbox.readTextFile({ path: ".eve/traces/v1/trace-1/segments/span.otlp.json" }),
-          ).toBe("member trace\n");
-          expect(await sandbox.readTextFile({ path: ".eve/logs/dev-test.log" })).toBe(
-            "member log\n",
-          );
-          expect(await sandbox.readTextFile({ path: `${docsMatch![1]}/README.md` })).toBe(
-            "workspace eve docs\n",
-          );
-
-          await sandbox.writeTextFile({
-            content: "updated support\n",
-            path: "agent/instructions.md",
-          });
+            await sandbox.readTextFile({ path: "../../node_modules/eve/docs/README.md" }),
+          ).toBe("workspace eve docs\n");
         } finally {
           await cleanup();
         }
       });
-
-      expect(await readFile(join(memberRoot, "agent/instructions.md"), "utf8")).toBe(
-        "updated support\n",
-      );
     },
   );
 

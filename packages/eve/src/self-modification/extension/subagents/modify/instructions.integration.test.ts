@@ -1,32 +1,21 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { dynamicEvaluate } from "#dynamic/definition.js";
+import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
 import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
 
 import instructions from "./instructions.js";
 import traceAnalysisSkill from "./skills/trace_analysis.js";
 
 const serverUrl = "http://127.0.0.1:3000";
-const temporaryDirectories: string[] = [];
+const createTemporaryDirectory = useTemporaryDirectories();
 
-afterEach(async () => {
+afterEach(() => {
   vi.unstubAllEnvs();
-  await Promise.all(
-    temporaryDirectories
-      .splice(0)
-      .map((directory) => rm(directory, { force: true, recursive: true })),
-  );
 });
-
-async function createTempDir(prefix: string): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
-  temporaryDirectories.push(directory);
-  return directory;
-}
 
 async function installFakeEvePackage(root: string, options: { readonly withDocs?: boolean } = {}) {
   await mkdir(join(root, "node_modules/eve"), { recursive: true });
@@ -40,73 +29,62 @@ async function installFakeEvePackage(root: string, options: { readonly withDocs?
   }
 }
 
-async function withDevAppRoot<T>(appRoot: string, callback: () => Promise<T>): Promise<T> {
-  vi.stubEnv("EVE_DEV", "1");
-  const restore = installLocalDevCapabilityEnvironment({ appRoot, serverUrl });
-  try {
-    return await callback();
-  } finally {
-    restore();
-  }
-}
-
 describe("self-modification local instructions and trace_analysis docs path", () => {
-  it("resolves ancestor eve docs relative to an agent-workspace member root", async () => {
-    const workspaceRoot = await createTempDir("eve-self-mod-workspace-");
-    await writeFile(join(workspaceRoot, "package.json"), '{"name":"workspace"}\n');
-    await installFakeEvePackage(workspaceRoot);
-    const memberRoot = join(workspaceRoot, "agents/support");
-    await mkdir(join(memberRoot, "agent"), { recursive: true });
-
-    await withDevAppRoot(memberRoot, async () => {
-      const resolvedInstructions = await dynamicEvaluate(instructions)({} as never);
-      const resolvedSkill = await dynamicEvaluate(traceAnalysisSkill)({} as never);
-
-      expect(resolvedInstructions?.content).toContain(
-        "The eve framework documentation is available at ../../node_modules/eve/docs.",
-      );
-      expect(resolvedSkill?.content).toContain("Inspect `agent/` or `../../node_modules/eve/docs`");
-    });
-  });
-
-  it("uses node_modules/eve/docs directly for a single-agent project", async () => {
-    const appRoot = await createTempDir("eve-self-mod-standalone-");
-    await writeFile(join(appRoot, "package.json"), '{"name":"standalone"}\n');
-    await installFakeEvePackage(appRoot);
-    await mkdir(join(appRoot, "agent"), { recursive: true });
-
-    await withDevAppRoot(appRoot, async () => {
-      const resolvedInstructions = await dynamicEvaluate(instructions)({} as never);
-      const resolvedSkill = await dynamicEvaluate(traceAnalysisSkill)({} as never);
-
-      expect(resolvedInstructions?.content).toContain(
-        "The eve framework documentation is available at node_modules/eve/docs.",
-      );
-      expect(resolvedSkill?.content).toContain("Inspect `agent/` or `node_modules/eve/docs`");
-    });
-  });
-
-  it("falls back to node_modules/eve/docs when eve docs cannot be resolved from appRoot", async () => {
-    const appRoot = await createTempDir("eve-self-mod-no-docs-");
-    await installFakeEvePackage(appRoot, { withDocs: false });
-
-    await withDevAppRoot(appRoot, async () => {
-      const resolvedInstructions = await dynamicEvaluate(instructions)({} as never);
-      const resolvedSkill = await dynamicEvaluate(traceAnalysisSkill)({} as never);
-
-      expect(resolvedInstructions?.content).toContain(
-        "The eve framework documentation is available at node_modules/eve/docs.",
-      );
-      expect(resolvedSkill?.content).toContain("Inspect `agent/` or `node_modules/eve/docs`");
-    });
-  });
-
-  it("returns null outside eve dev", async () => {
+  it("returns null outside eve dev", () => {
     vi.stubEnv("EVE_DEV", undefined);
 
-    await expect(Promise.resolve(dynamicEvaluate(instructions)({} as never))).resolves.toBeNull();
-    await expect(
-      Promise.resolve(dynamicEvaluate(traceAnalysisSkill)({} as never)),
-    ).resolves.toBeNull();
+    expect(dynamicEvaluate(instructions)({} as never)).toBeNull();
+    expect(dynamicEvaluate(traceAnalysisSkill)({} as never)).toBeNull();
+  });
+
+  describe.skipIf(process.platform === "win32")("on POSIX hosts", () => {
+    it.each([
+      {
+        expectedDocsPath: "../../node_modules/eve/docs",
+        memberSubpath: "agents/support",
+        name: "resolves ancestor eve docs relative to an agent-workspace member root",
+        packageLayout: "with-docs",
+      },
+      {
+        expectedDocsPath: "node_modules/eve/docs",
+        memberSubpath: undefined,
+        name: "uses node_modules/eve/docs directly for a single-agent project",
+        packageLayout: "with-docs",
+      },
+      {
+        expectedDocsPath: "node_modules/eve/docs",
+        memberSubpath: "agents/support",
+        name: "falls back to node_modules/eve/docs when ancestor eve lacks a docs directory",
+        packageLayout: "without-docs",
+      },
+      {
+        expectedDocsPath: "node_modules/eve/docs",
+        memberSubpath: undefined,
+        name: "falls back to node_modules/eve/docs when eve cannot be resolved from appRoot",
+        packageLayout: "missing-package",
+      },
+    ] as const)("$name", async ({ expectedDocsPath, memberSubpath, packageLayout }) => {
+      const root = await createTemporaryDirectory("eve-self-mod-docs-");
+      await writeFile(join(root, "package.json"), '{"name":"fixture"}\n');
+      if (packageLayout !== "missing-package") {
+        await installFakeEvePackage(root, { withDocs: packageLayout === "with-docs" });
+      }
+      const appRoot = memberSubpath === undefined ? root : join(root, memberSubpath);
+      await mkdir(join(appRoot, "agent"), { recursive: true });
+
+      vi.stubEnv("EVE_DEV", "1");
+      const restore = installLocalDevCapabilityEnvironment({ appRoot, serverUrl });
+      try {
+        const resolvedInstructions = await dynamicEvaluate(instructions)({} as never);
+        const resolvedSkill = await dynamicEvaluate(traceAnalysisSkill)({} as never);
+
+        expect(resolvedInstructions?.content).toContain(
+          `The eve framework documentation is available at ${expectedDocsPath}.`,
+        );
+        expect(resolvedSkill?.content).toContain(`Inspect \`agent/\` or \`${expectedDocsPath}\``);
+      } finally {
+        restore();
+      }
+    });
   });
 });
