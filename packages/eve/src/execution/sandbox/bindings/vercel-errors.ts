@@ -19,6 +19,8 @@ export function isVercelSandboxConnectionUnhealthyError(error: unknown): boolean
     if (candidate instanceof TypeError) return true;
     const status = readErrorStatus(candidate);
     if (
+      status === 401 ||
+      status === 403 ||
       status === 404 ||
       status === 408 ||
       status === 410 ||

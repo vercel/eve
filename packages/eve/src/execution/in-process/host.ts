@@ -264,7 +264,7 @@ export function createInProcessHost(
       inboxes.closeAll();
       await Promise.all(running.values());
       await mcpClientPool.closeIdle();
-      await sandboxConnectionPool.closeIdle();
+      sandboxConnectionPool.clear();
       mcpToolCatalogCache.clear();
       timers.dispose();
       for (const release of releases.splice(0)) release();

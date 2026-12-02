@@ -142,4 +142,19 @@ describe("McpClientPool", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(close).toHaveBeenCalledOnce();
   });
+
+  it("evicts an overdue idle client by wall clock even if its timer has not fired", async () => {
+    let now = 1_000;
+    const pool = new McpClientPool({ idleMs: 500, now: () => now });
+    const linear = connection("linear");
+    const first = pool.acquire("s1", linear);
+    const close = spyClose(first);
+
+    await pool.release(first);
+    now += 600;
+    const second = pool.acquire("s1", linear);
+
+    expect(second).not.toBe(first);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+  });
 });

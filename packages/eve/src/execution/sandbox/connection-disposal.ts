@@ -23,14 +23,6 @@ export function withSandboxConnectionDisposal<Connection extends SandboxConnecti
   return connection;
 }
 
-export function withSandboxConnectionPooling<Connection extends SandboxConnection>(
-  connection: Connection,
-  pooling: SandboxConnectionPooling<Connection>,
-): Connection {
-  poolings.set(connection, pooling as SandboxConnectionPooling);
-  return connection;
-}
-
 export function sandboxConnectionDisposal(
   connection: SandboxConnection,
 ): (() => Promise<void>) | undefined {

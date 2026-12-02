@@ -1,17 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
-import { AuthKey, SandboxKey, SessionIdKey, type Session } from "#context/keys.js";
+import { AuthKey, SandboxKey, SessionIdKey } from "#context/keys.js";
 import { withContextScope } from "#context/run-step.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
-import {
-  withSandboxConnectionDisposal,
-  withSandboxConnectionPooling,
-} from "#execution/sandbox/connection-disposal.js";
+import { withSandboxConnectionDisposal } from "#execution/sandbox/connection-disposal.js";
 import {
   SandboxConnectionPool,
   sandboxConnectionPool,
+  type SandboxConnectionPoolScope,
 } from "#execution/sandbox/connection-pool.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
 import type { HarnessSessionBase } from "#harness/types.js";
@@ -28,12 +26,13 @@ vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: vi.fn(async () => null),
 }));
 
+const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
+
 function createTestSandboxProvider(
   options: {
     readonly closable?: boolean;
     readonly failRun?: () => Error | undefined;
     readonly idleTimeoutMs?: number;
-    readonly isReusable?: () => boolean;
     readonly poolable?: boolean;
   } = {},
 ) {
@@ -51,28 +50,22 @@ function createTestSandboxProvider(
     if (!closable) {
       const base = mockSandbox({ stop: stopSpy }).connection;
       return poolable
-        ? withSandboxConnectionPooling(base, {
-            isReusable: options.isReusable,
-            reopen: () => base,
-          })
+        ? withSandboxConnectionDisposal(base, async () => {}, { reopen: () => base })
         : base;
     }
     const health = { ok: true };
     const createScoped = (): SandboxConnection => {
       let disposed = false;
       const { connection } = mockSandbox({ stop: stopSpy });
-      const checkScope = () => {
-        if (disposed) {
-          throw new Error(
-            "This sandbox handle belongs to a finished execution scope. Call ctx.getSandbox() in the current scope.",
-          );
-        }
-      };
       const scoped: SandboxConnection = {
         ...connection,
         close: closeSpy,
         spawn: async (spawnOptions) => {
-          checkScope();
+          if (disposed) {
+            throw new Error(
+              "This sandbox handle belongs to a finished execution scope. Call ctx.getSandbox() in the current scope.",
+            );
+          }
           const failure = options.failRun?.();
           if (failure !== undefined) {
             health.ok = false;
@@ -88,12 +81,7 @@ function createTestSandboxProvider(
           await disposeSpy();
           await closeSpy();
         },
-        poolable
-          ? {
-              isReusable: () => health.ok && options.isReusable?.() !== false,
-              reopen: () => createScoped(),
-            }
-          : undefined,
+        poolable ? { isReusable: () => health.ok, reopen: () => createScoped() } : undefined,
       );
     };
     return createScoped();
@@ -115,11 +103,9 @@ function createTestSandboxProvider(
       },
     }),
   });
-
   const environment = provider.environment(
     options.idleTimeoutMs === undefined ? undefined : { idleTimeoutMs: options.idleTimeoutMs },
   );
-  const selector = defineSandbox(async () => await environment.open());
   const registry: RuntimeSandboxRegistry = {
     sandbox: {
       definition: {
@@ -127,14 +113,13 @@ function createTestSandboxProvider(
         kind: "independent",
         logicalPath: "agent/sandbox.ts",
         revisionHash: "hash",
-        selector,
+        selector: defineSandbox(async () => await environment.open()),
         sourceId: "sandbox",
         sourceKind: "module",
       },
       workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
     },
   };
-
   return {
     closeSpy,
     disposeSpy,
@@ -147,41 +132,34 @@ function createTestSandboxProvider(
   };
 }
 
-function makeSession(principalId = "alice", sessionId = "session-1", turn = 1): Session {
-  const auth = {
-    attributes: {},
-    authenticator: "slack",
-    principalId,
-    principalType: "user" as const,
-  };
-  return {
-    auth: { current: auth, initiator: auth },
+function openAccess(
+  registry: RuntimeSandboxRegistry,
+  pool: SandboxConnectionPoolScope,
+  state: SandboxState | null,
+  sessionId = "session-1",
+) {
+  return ensureSandboxAccess({
+    compiledArtifactsSource,
+    nodeId: "__root__",
+    pool,
+    registry,
     sessionId,
-    turn: { id: `turn_${turn}`, sequence: turn },
-  };
+    state,
+  });
 }
 
 describe("SandboxConnectionPool", () => {
   afterEach(async () => {
-    vi.useRealTimers();
-    await sandboxConnectionPool.closeIdle();
+    sandboxConnectionPool.clear();
     await shutdownActiveSandboxConnections();
   });
 
   it("reuses a warm sandbox across steps while fencing and disposing each step handle on release", async () => {
     const fixture = createTestSandboxProvider({ idleTimeoutMs: 60_000 });
     const pool = new SandboxConnectionPool({ idleMs: 1_000 });
-    const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-    const poolScope = { authScope: "alice", pool };
+    const alice = { authScope: "alice", pool };
 
-    const step1 = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state: null,
-    });
+    const step1 = await openAccess(fixture.registry, alice, null);
     const sandbox1 = (await step1.get())!;
     const state1 = await step1.captureState();
     await step1.release();
@@ -193,259 +171,48 @@ describe("SandboxConnectionPool", () => {
       /finished execution scope/,
     );
 
-    const step2 = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state: state1,
+    const step2 = await openAccess(fixture.registry, alice, state1);
+    await expect((await step2.get())!.run({ command: "echo fresh" })).resolves.toMatchObject({
+      exitCode: 0,
     });
-    const sandbox2 = (await step2.get())!;
-    await expect(sandbox2.run({ command: "echo fresh" })).resolves.toMatchObject({ exitCode: 0 });
     await step2.release();
-
     expect(fixture.resumeSpy).not.toHaveBeenCalled();
     expect(fixture.disposeSpy).toHaveBeenCalledTimes(2);
 
-    const differentCaller = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: { authScope: "bob", pool },
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state: state1,
-    });
-    await differentCaller.get();
-    await differentCaller.release();
-
+    const bob = await openAccess(fixture.registry, { authScope: "bob", pool }, state1);
+    await bob.get();
+    await bob.release();
     expect(fixture.resumeSpy).toHaveBeenCalledOnce();
-
-    await pool.closeIdle();
-    expect(pool.size).toBe(0);
   });
 
-  it("keeps same-step reuse working after stop() without double-releasing sibling leases", async () => {
+  it("keeps same-step reuse working after stop() without disturbing sibling handles", async () => {
     const fixture = createTestSandboxProvider({ idleTimeoutMs: 60_000 });
     const pool = new SandboxConnectionPool({ idleMs: 10_000 });
-    const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-    const poolScope = { authScope: "alice", pool };
+    const scope = { authScope: "alice", pool };
 
-    const step1 = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state: null,
-    });
+    const step1 = await openAccess(fixture.registry, scope, null);
     const sandbox1 = (await step1.open())!;
     const state = await step1.captureState();
 
-    const sibling = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state,
-    });
-    await sibling.get();
+    const sibling = await openAccess(fixture.registry, scope, state);
+    const siblingSandbox = (await sibling.get())!;
 
     await step1.stop();
     await expect(sandbox1.run({ command: "echo after-stop" })).resolves.toMatchObject({
       exitCode: 0,
     });
     expect(fixture.disposeSpy).not.toHaveBeenCalled();
+    expect(pool.size).toBe(0);
 
     await step1.release();
-    expect(fixture.disposeSpy).toHaveBeenCalledOnce();
-    await expect(sibling.release()).resolves.toBeUndefined();
-    expect(pool.size).toBe(0);
+    await expect(siblingSandbox.run({ command: "echo sibling" })).resolves.toMatchObject({
+      exitCode: 0,
+    });
+    await sibling.release();
+    expect(fixture.disposeSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("evicts idle connections after idleMs and skips reuse when state shows sandbox was stopped idle", async () => {
-    vi.useFakeTimers();
-    const fixture = createTestSandboxProvider({ idleTimeoutMs: 60_000 });
-    const pool = new SandboxConnectionPool({ idleMs: 500 });
-    const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-    const poolScope = { authScope: "alice", pool };
-
-    const step1 = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state: null,
-    });
-    await step1.get();
-    const runningState = await step1.captureState();
-    await step1.release();
-    expect(pool.size).toBe(1);
-
-    const stoppedState: SandboxState = { session: runningState.session };
-    const afterIdleStop = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state: stoppedState,
-    });
-    await afterIdleStop.get();
-    expect(fixture.resumeSpy).toHaveBeenCalledOnce();
-
-    await afterIdleStop.release();
-    await vi.advanceTimersByTimeAsync(500);
-    expect(pool.size).toBe(0);
-  });
-
-  it("preserves shutdown tracking for non-closable sandboxes when a step rolls back", async () => {
-    const fixture = createTestSandboxProvider({ closable: false });
-    const pool = new SandboxConnectionPool({ idleMs: 10_000 });
-    const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-    const poolScope = { authScope: "alice", pool };
-
-    const step1 = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-non-closable",
-      state: null,
-    });
-    await step1.get();
-    step1.markUnhealthy?.();
-    await step1.release();
-
-    expect(pool.size).toBe(0);
-    await shutdownActiveSandboxConnections();
-    expect(fixture.stopSpy).toHaveBeenCalledOnce();
-  });
-
-  it("discards pooled handles on markUnhealthy (rollback), stopIdle, and end", async () => {
-    const fixture = createTestSandboxProvider({ idleTimeoutMs: 60_000 });
-    const pool = new SandboxConnectionPool({ idleMs: 10_000 });
-    const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-    const poolScope = { authScope: "alice", pool };
-
-    const step1 = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state: null,
-    });
-    await step1.get();
-    const state = await step1.captureState();
-    step1.markUnhealthy?.();
-    await step1.release();
-    expect(pool.size).toBe(0);
-
-    const step2 = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state,
-    });
-    await step2.get();
-    await step2.release();
-    expect(pool.size).toBe(1);
-
-    const stopIdleStep = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state,
-    });
-    await stopIdleStep.stopIdle({ signal: new AbortController().signal });
-    expect(pool.size).toBe(0);
-
-    const step3 = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state,
-    });
-    await step3.get();
-    await step3.release();
-    expect(pool.size).toBe(1);
-
-    const endStep = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-1",
-      state,
-    });
-    await endStep.end("completed");
-    expect(fixture.onSessionEnd).toHaveBeenCalledOnce();
-    expect(pool.size).toBe(0);
-  });
-
-  it("integrates with sandboxProvider across withContextScope steps and discards on step failure", async () => {
-    const fixture = createTestSandboxProvider({ idleTimeoutMs: 60_000 });
-    const agent = fromCompiledBundle({
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-      graph: {
-        root: {
-          agent: { config: { name: "test-agent" }, connections: [], definitions: [] },
-          nodeId: "__root__",
-          sandboxRegistry: fixture.registry,
-        },
-      },
-    } as never);
-    const session1 = makeSession("alice", "sess-provider", 1);
-    const makeCtx = () => {
-      const ctx = new ContextContainer();
-      ctx.set(AuthKey, session1.auth.current);
-      ctx.set(SessionIdKey, session1.sessionId);
-      ctx.set(SessionAgentKey, agent);
-      ctx.set(ChannelKey, { kind: "slack" } as never);
-      return ctx;
-    };
-
-    const ctx1 = makeCtx();
-    const { session: afterStep1 } = await withContextScope(
-      ctx1,
-      {} as HarnessSessionBase,
-      async (s) => {
-        await ctx1.require(SandboxKey).get();
-        return { result: undefined, session: s };
-      },
-    );
-    const savedState = afterStep1.sandboxState;
-    expect(fixture.startSpy).toHaveBeenCalledOnce();
-    expect(sandboxConnectionPool.size).toBe(1);
-
-    const ctx2 = makeCtx();
-    await withContextScope(ctx2, { sandboxState: savedState } as HarnessSessionBase, async (s) => {
-      await ctx2.require(SandboxKey).get();
-      return { result: undefined, session: s };
-    });
-    expect(fixture.resumeSpy).not.toHaveBeenCalled();
-    expect(sandboxConnectionPool.size).toBe(1);
-
-    const ctx3 = makeCtx();
-    await expect(
-      withContextScope(ctx3, { sandboxState: savedState } as HarnessSessionBase, async () => {
-        await ctx3.require(SandboxKey).get();
-        throw new Error("step failed");
-      }),
-    ).rejects.toThrow("step failed");
-    expect(sandboxConnectionPool.size).toBe(0);
-  });
-
-  it("evicts handles on Fluid freeze/thaw without waiting for timers, on tool errors, and skips non-opted-in providers", async () => {
+  it("evicts on wall-clock freeze/thaw expiry, idle-stopped state, tool errors, and skips non-opted-in providers", async () => {
     let now = 1_000;
     let shouldFail: Error | undefined;
     const fixture = createTestSandboxProvider({
@@ -453,33 +220,24 @@ describe("SandboxConnectionPool", () => {
       idleTimeoutMs: 60_000,
     });
     const pool = new SandboxConnectionPool({ idleMs: 500, now: () => now });
-    const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-    const poolScope = { authScope: "alice", pool };
+    const scope = { authScope: "alice", pool };
 
-    const step1 = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-thaw",
-      state: null,
-    });
+    const step1 = await openAccess(fixture.registry, scope, null);
     await step1.get();
-    const state = await step1.captureState();
+    const runningState = await step1.captureState();
     await step1.release();
-    expect(pool.size).toBe(1);
+
+    const afterIdleStop = await openAccess(fixture.registry, scope, {
+      session: runningState.session,
+    });
+    await afterIdleStop.get();
+    expect(fixture.resumeSpy).toHaveBeenCalledOnce();
+    await afterIdleStop.release();
 
     now += 600;
-    const afterThaw = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-thaw",
-      state,
-    });
+    const afterThaw = await openAccess(fixture.registry, scope, runningState);
     const sandbox = (await afterThaw.get())!;
-    expect(fixture.resumeSpy).toHaveBeenCalledOnce();
+    expect(fixture.resumeSpy).toHaveBeenCalledTimes(2);
 
     shouldFail = new Error("sandbox died externally");
     await expect(sandbox.run({ command: "echo hi" })).rejects.toThrow("sandbox died externally");
@@ -487,36 +245,61 @@ describe("SandboxConnectionPool", () => {
     expect(pool.size).toBe(0);
 
     shouldFail = undefined;
-    const recovered = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: fixture.registry,
-      sessionId: "session-thaw",
-      state,
-    });
+    const recovered = await openAccess(fixture.registry, scope, runningState);
     await recovered.get();
-    expect(fixture.resumeSpy).toHaveBeenCalledTimes(2);
+    expect(fixture.resumeSpy).toHaveBeenCalledTimes(3);
     await recovered.release();
 
     const optOut = createTestSandboxProvider({ idleTimeoutMs: 60_000, poolable: false });
-    const unpooled = await ensureSandboxAccess({
-      compiledArtifactsSource,
-      nodeId: "__root__",
-      pool: poolScope,
-      registry: optOut.registry,
-      sessionId: "session-opt-out",
-      state: null,
-    });
+    const unpooled = await openAccess(optOut.registry, scope, null, "session-opt-out");
     await unpooled.get();
     await unpooled.release();
     expect(pool.size).toBe(1);
   });
 
-  it("ignores ephemeral auth.attributes changes when scoping sandboxProvider pool keys", async () => {
+  it("discards pooled entries on rollback, stopIdle, and end while keeping non-closable shutdown tracking", async () => {
+    const closable = createTestSandboxProvider({ idleTimeoutMs: 60_000 });
+    const pool = new SandboxConnectionPool({ idleMs: 10_000 });
+    const scope = { authScope: "alice", pool };
+
+    const step1 = await openAccess(closable.registry, scope, null);
+    await step1.get();
+    const state = await step1.captureState();
+    step1.markUnhealthy?.();
+    await step1.release();
+    expect(pool.size).toBe(0);
+
+    const step2 = await openAccess(closable.registry, scope, state);
+    await step2.get();
+    await step2.release();
+    await (
+      await openAccess(closable.registry, scope, state)
+    ).stopIdle({
+      signal: new AbortController().signal,
+    });
+    expect(pool.size).toBe(0);
+
+    const step3 = await openAccess(closable.registry, scope, state);
+    await step3.get();
+    await step3.release();
+    await (await openAccess(closable.registry, scope, state)).end("completed");
+    expect(closable.onSessionEnd).toHaveBeenCalledOnce();
+    expect(pool.size).toBe(0);
+
+    const nonClosable = createTestSandboxProvider({ closable: false });
+    const ncStep = await openAccess(nonClosable.registry, scope, null, "session-nc");
+    await ncStep.get();
+    ncStep.markUnhealthy?.();
+    await ncStep.release();
+    expect(pool.size).toBe(0);
+    await shutdownActiveSandboxConnections();
+    expect(nonClosable.stopSpy).toHaveBeenCalledOnce();
+  });
+
+  it("integrates with sandboxProvider, ignores ephemeral auth.attributes, and discards on step failure", async () => {
     const fixture = createTestSandboxProvider({ idleTimeoutMs: 60_000 });
     const agent = fromCompiledBundle({
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      compiledArtifactsSource,
       graph: {
         root: {
           agent: { config: { name: "test-agent" }, connections: [], definitions: [] },
@@ -525,7 +308,6 @@ describe("SandboxConnectionPool", () => {
         },
       },
     } as never);
-
     const makeCtx = (requestNonce: string) => {
       const ctx = new ContextContainer();
       ctx.set(AuthKey, {
@@ -534,7 +316,7 @@ describe("SandboxConnectionPool", () => {
         principalId: "alice",
         principalType: "user",
       });
-      ctx.set(SessionIdKey, "sess-attrs");
+      ctx.set(SessionIdKey, "sess-provider");
       ctx.set(SessionAgentKey, agent);
       ctx.set(ChannelKey, { kind: "slack" } as never);
       return ctx;
@@ -549,6 +331,8 @@ describe("SandboxConnectionPool", () => {
         return { result: undefined, session: s };
       },
     );
+    expect(fixture.startSpy).toHaveBeenCalledOnce();
+    expect(sandboxConnectionPool.size).toBe(1);
 
     const ctx2 = makeCtx("req-2");
     await withContextScope(
@@ -560,6 +344,18 @@ describe("SandboxConnectionPool", () => {
       },
     );
     expect(fixture.resumeSpy).not.toHaveBeenCalled();
-    expect(sandboxConnectionPool.size).toBe(1);
+
+    const ctx3 = makeCtx("req-3");
+    await expect(
+      withContextScope(
+        ctx3,
+        { sandboxState: afterStep1.sandboxState } as HarnessSessionBase,
+        async () => {
+          await ctx3.require(SandboxKey).get();
+          throw new Error("step failed");
+        },
+      ),
+    ).rejects.toThrow("step failed");
+    expect(sandboxConnectionPool.size).toBe(0);
   });
 });
