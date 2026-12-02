@@ -11,6 +11,7 @@ import { startCliLiveRow } from "#cli/ui/live-row.js";
 import { createLogger, isLogLevelEnabled } from "#internal/logging.js";
 import { formatNodeEngineOverrideWarning } from "#setup/node-engine.js";
 import {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   type PackageManagerKind,
@@ -47,6 +48,7 @@ export type ExtensionInitSetupStep =
   | "handoff";
 
 export interface ExtensionInitCommandDependencies {
+  detectDefaultPackageManager?: typeof detectDefaultPackageManager;
   detectInvokingPackageManager: typeof detectInvokingPackageManager;
   detectPackageManager: typeof detectPackageManager;
   isCodingAgentLaunch: typeof isCodingAgentLaunch;
@@ -57,6 +59,7 @@ export interface ExtensionInitCommandDependencies {
 }
 
 const defaultDependencies: ExtensionInitCommandDependencies = {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   isCodingAgentLaunch,
@@ -67,7 +70,6 @@ const defaultDependencies: ExtensionInitCommandDependencies = {
 };
 
 const CURRENT_DIRECTORY_PROJECT_NAME = ".";
-/** Same override env as agent `eve init` so CI can pin the eve package specifier. */
 export const EVE_INIT_PACKAGE_SPEC_ENV = "EVE_INIT_PACKAGE_SPEC";
 
 const initLog = createLogger("extension-init");
@@ -137,7 +139,11 @@ async function resolveScaffoldPackageManager(
   if (detected.source !== "default") {
     return detected.kind;
   }
-  return dependencies.detectInvokingPackageManager() ?? "pnpm";
+  return (
+    dependencies.detectInvokingPackageManager() ??
+    dependencies.detectDefaultPackageManager?.() ??
+    "pnpm"
+  );
 }
 
 async function scaffoldExtension(
@@ -219,10 +225,6 @@ function resolveInitEvePackageOverride(): EvePackageContract | undefined {
   };
 }
 
-/**
- * Creates a new eve extension package. Same install/git flow as agent `eve init`,
- * but always create-only and prints next steps instead of starting `eve dev`.
- */
 export async function runExtensionInitCommand(
   logger: ExtensionInitCliLogger,
   parentDirectory: string,
@@ -231,7 +233,6 @@ export async function runExtensionInitCommand(
   trackStep?: (step: ExtensionInitSetupStep) => void,
 ): Promise<void> {
   trackStep?.("resolve_target");
-  // Coding agent with no target: print a setup guide, same gate as agent init.
   if (target === undefined && (await dependencies.isCodingAgentLaunch())) {
     logger.log(initExtensionInstructions());
     return;

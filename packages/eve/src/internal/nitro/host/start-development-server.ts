@@ -2,25 +2,26 @@ import { handleDevelopmentModelCredentialRequest } from "#internal/model-auth/de
 import { EVE_DEV_ENV_FLAG } from "#internal/application/optional-package-install.js";
 import { defaultDevelopmentExtensions } from "#compiler/development-extensions.js";
 
-import {
-  createDevelopmentBuilds,
-  type DevelopmentBuilds,
-} from "#internal/nitro/host/dev-build-host.js";
-import { DrainedNitroDevServer } from "#internal/nitro/host/drained-nitro-dev-server.js";
+import { createDevelopmentBuilds } from "#internal/nitro/host/dev-build-host.js";
+import { DevHostSupervisor } from "#internal/nitro/host/dev-host-supervisor.js";
 import type { AuthoredSourceWatcherHandle } from "#internal/nitro/host/dev-authored-source-watcher.js";
 import { removeDevelopmentHostWorkspace } from "#internal/nitro/host/dev-host-workspace.js";
 import { createDevelopmentAuthoredRebuildCoordinator } from "#internal/nitro/host/dev-authored-rebuild-coordinator.js";
 import {
   EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH,
+  EVE_HEALTH_ROUTE_PATH,
   EVE_DEV_RUNTIME_ARTIFACTS_RESUME_ROUTE_PATH,
   EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
   EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH,
 } from "#protocol/routes.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
-import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
+import {
+  DevelopmentServerState,
+  type DevelopmentServerRecord,
+} from "#internal/nitro/host/dev-server-state.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isLoopbackServerUrl } from "#shared/network-address.js";
-import { readDevelopmentRuntimeArtifactsRevision } from "#services/dev-client/runtime-artifacts.js";
+import { readDevelopmentServerId } from "#services/dev-client/runtime-artifacts.js";
 import { handleDevRuntimeArtifactsRequest } from "#internal/nitro/routes/dev-runtime-artifacts.js";
 import {
   pruneLocalSandboxTemplatesInBackground,
@@ -35,12 +36,11 @@ import type {
   DevelopmentServerHandle,
   DevelopmentServerOptions,
   StartedDevelopmentServer,
-  PreparedDevelopmentApplicationHost,
 } from "#internal/nitro/host/types.js";
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import {
-  DEFAULT_DEVELOPMENT_SERVER_PORT,
-  MAX_DEVELOPMENT_SERVER_PORT_ATTEMPTS,
+  readDevelopmentServerEnvironmentPort,
+  resolveDevelopmentServerPorts,
 } from "#internal/nitro/host/ports.js";
 import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
 import { detectPackageManager, type PackageManagerKind } from "#setup/package-manager.js";
@@ -50,7 +50,7 @@ import {
   activateDevelopmentGeneration,
   discardDevelopmentGeneration,
 } from "#internal/nitro/development-generation.js";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   createDevelopmentWorkflowWorld,
   installWorkflowLocalQueueEnvironment,
@@ -62,60 +62,21 @@ import {
   normalizeDevelopmentServerClientUrl,
 } from "#internal/nitro/host/dev-server-url.js";
 
-const MAX_ALLOWED_DEVELOPMENT_SERVER_PORT = 65_535;
 const DEVELOPMENT_SERVER_READINESS_TIMEOUT_MS = 1_000;
-const PORT_ENV = "PORT";
 
 export { normalizeDevelopmentServerClientUrl };
 
-async function isDevelopmentServerReady(serverUrl: string): Promise<boolean> {
+async function isRecordedServerRunning(record: DevelopmentServerRecord): Promise<boolean> {
   return (
-    (await readDevelopmentRuntimeArtifactsRevision({
-      serverUrl,
+    (await readDevelopmentServerId({
+      serverUrl: record.url,
       timeoutMs: DEVELOPMENT_SERVER_READINESS_TIMEOUT_MS,
-    })) !== undefined
+    })) === record.id
   );
 }
 
 function isAddressInUseError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error && error.code === "EADDRINUSE";
-}
-
-type NitroDevelopmentServer = DrainedNitroDevServer;
-
-function resolveDevelopmentServerPort(port: number | string | undefined): number {
-  const resolvedPort =
-    typeof port === "string" ? Number(port) : (port ?? DEFAULT_DEVELOPMENT_SERVER_PORT);
-
-  if (
-    !Number.isInteger(resolvedPort) ||
-    resolvedPort < 0 ||
-    resolvedPort > MAX_ALLOWED_DEVELOPMENT_SERVER_PORT
-  ) {
-    throw new Error(
-      `Invalid development server port "${String(port)}". Expected an integer between 0 and ${MAX_ALLOWED_DEVELOPMENT_SERVER_PORT}.`,
-    );
-  }
-
-  return resolvedPort;
-}
-
-function readEnvironmentPort(): number | undefined {
-  const raw = process.env[PORT_ENV];
-
-  if (raw === undefined || raw.trim() === "") {
-    return undefined;
-  }
-
-  const parsed = Number(raw);
-
-  if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_ALLOWED_DEVELOPMENT_SERVER_PORT) {
-    throw new Error(
-      `Invalid ${PORT_ENV} environment variable "${raw}". Expected an integer between 0 and ${MAX_ALLOWED_DEVELOPMENT_SERVER_PORT}.`,
-    );
-  }
-
-  return parsed;
 }
 
 async function detectDevelopmentCommandPackageManager(
@@ -156,37 +117,13 @@ async function createDevelopmentServerAlreadyRunningError(
   );
 }
 
-function resolveDevelopmentServerPorts(input: {
-  readonly port: number | string | undefined;
-  readonly retryOnAddressInUse: boolean;
-}): readonly [number, ...number[]] {
-  const resolvedPort = resolveDevelopmentServerPort(input.port);
-
-  if (resolvedPort === 0 || !input.retryOnAddressInUse) {
-    return [resolvedPort];
-  }
-
-  const ports: number[] = [];
-
-  for (let offset = 0; offset < MAX_DEVELOPMENT_SERVER_PORT_ATTEMPTS; offset += 1) {
-    const candidate = resolvedPort + offset;
-
-    if (candidate > 65_535) {
-      break;
-    }
-
-    ports.push(candidate);
-  }
-
-  return ports as [number, ...number[]];
-}
-
 function addDevelopmentControlHandler(input: {
   readonly appRoot: string;
-  readonly devServer: DrainedNitroDevServer;
+  readonly devServer: DevHostSupervisor;
   readonly getWatcher: () => AuthoredSourceWatcherHandle | undefined;
   readonly workflowWorld: ParentDevelopmentWorkflowWorld | undefined;
   readonly transportSecret: string;
+  readonly serverId: string;
 }): void {
   input.devServer.setControlHandler(async (request) => {
     const credentialResponse = await handleDevelopmentModelCredentialRequest(request, {
@@ -200,7 +137,7 @@ function addDevelopmentControlHandler(input: {
     }
     const url = new URL(request.url);
     if (url.pathname === EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH && request.method === "GET") {
-      return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot });
+      return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot, serverId: input.serverId });
     }
     const isSuspendRequest =
       url.pathname === EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH && request.method === "POST";
@@ -226,57 +163,30 @@ function addDevelopmentControlHandler(input: {
     }
     if (isResumeRequest) {
       await watcher.resume(leaseId!, { silent: url.searchParams.get("silent") === "1" });
-      return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot });
+      return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot, serverId: input.serverId });
     }
     if (url.searchParams.get("force") === "1") {
       await watcher.rebuild();
     } else {
       await watcher.flush();
     }
-    return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot });
+    return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot, serverId: input.serverId });
   });
 }
 
-async function closeDevelopmentServerResources(input: {
-  readonly appRoot: string;
-  readonly authoredSourceWatcher: AuthoredSourceWatcherHandle | undefined;
-  readonly builds: DevelopmentBuilds;
-  readonly devServer: NitroDevelopmentServer | undefined;
-  readonly developmentSandboxRunId: string;
-  readonly workflowWorld: ParentDevelopmentWorkflowWorld | undefined;
-}): Promise<{ readonly errors: readonly unknown[]; readonly listenerClosed: boolean }> {
-  const errors: unknown[] = [];
-  const attempt = async (operation: () => Promise<void>): Promise<boolean> => {
-    try {
-      await operation();
-      return true;
-    } catch (error) {
-      errors.push(error);
-      return false;
-    }
-  };
-
-  // Before the watcher, which waits for an in-flight rebuild: that rebuild's
-  // build process exits, so the rebuild fails instead of finishing first.
-  input.builds.close();
-  const authoredSourceWatcher = input.authoredSourceWatcher;
-  if (authoredSourceWatcher !== undefined) {
-    await attempt(() => authoredSourceWatcher.close());
+async function disposeCollectingErrors(cleanup: AsyncDisposableStack): Promise<unknown[]> {
+  try {
+    await cleanup.disposeAsync();
+    return [];
+  } catch (error) {
+    return collectDisposalErrors(error);
   }
-  const workflowWorld = input.workflowWorld;
-  if (workflowWorld !== undefined) {
-    await attempt(() => workflowWorld.close());
-  }
-  const devServer = input.devServer;
-  const listenerClosed = devServer === undefined ? true : await attempt(() => devServer.close());
-  await attempt(() =>
-    stopDevelopmentSandboxResources({
-      devRunId: input.developmentSandboxRunId,
-      log: (message) => console.warn(`[eve:dev] ${message}`),
-    }),
-  );
+}
 
-  return { errors, listenerClosed };
+function collectDisposalErrors(error: unknown): unknown[] {
+  return error instanceof SuppressedError
+    ? [...collectDisposalErrors(error.suppressed), error.error]
+    : [error];
 }
 
 function createDevelopmentServerCleanupError(errors: readonly unknown[]): Error | undefined {
@@ -308,7 +218,7 @@ function createDevelopmentServerStartupCleanupError(
 }
 
 async function listenForDevelopmentServer(input: {
-  readonly devServer: NitroDevelopmentServer;
+  readonly devServer: DevHostSupervisor;
   readonly host: string;
   readonly port: number | string | undefined;
   readonly retryOnAddressInUse: boolean;
@@ -352,7 +262,6 @@ async function listenForDevelopmentServer(input: {
 
 interface DevelopmentServerStartResult {
   readonly handle: DevelopmentServerHandle;
-  /** Teardown for a server this process owns; undefined when attached to an existing owner. */
   readonly close: (() => Promise<void>) | undefined;
 }
 
@@ -360,16 +269,13 @@ async function startNitroDevelopmentServer(
   rootDir: string,
   options: DevelopmentServerOptions,
 ): Promise<DevelopmentServerStartResult> {
-  // Marks this process tree as an `eve dev` session so runtime features
-  // that must never run in production (for example auto-installing
-  // optional sandbox engine packages) can gate on it.
   process.env[EVE_DEV_ENV_FLAG] ??= "1";
 
   const developmentExtensions = options.developmentExtensions ?? defaultDevelopmentExtensions();
   const project = await resolveDiscoveryProject(rootDir);
   await loadDevelopmentEnvironmentFiles(project.appRoot);
 
-  const environmentPort = readEnvironmentPort();
+  const environmentPort = readDevelopmentServerEnvironmentPort();
   const requestedPort = options.port ?? environmentPort;
   const hasExplicitServerConfiguration =
     options.resume === true ||
@@ -378,34 +284,58 @@ async function startNitroDevelopmentServer(
     options.port !== undefined ||
     environmentPort !== undefined;
   const state = new DevelopmentServerState(project);
-  const existingServerUrl = await state.read();
+  const existingRecord = await state.read();
 
   if (
-    existingServerUrl !== undefined &&
-    isLoopbackServerUrl(existingServerUrl) &&
-    (await isDevelopmentServerReady(existingServerUrl))
+    existingRecord !== undefined &&
+    isLoopbackServerUrl(existingRecord.url) &&
+    (await isRecordedServerRunning(existingRecord))
   ) {
     if (options.existing === "attach-if-unconfigured" && !hasExplicitServerConfiguration) {
       return {
-        handle: { kind: "existing", appRoot: project.appRoot, url: existingServerUrl },
+        handle: { kind: "existing", appRoot: project.appRoot, url: existingRecord.url },
         close: undefined,
       };
     }
-    throw await createDevelopmentServerAlreadyRunningError(project.appRoot, existingServerUrl);
+    throw await createDevelopmentServerAlreadyRunningError(project.appRoot, existingRecord.url);
   }
+  await state.remove();
+  const serverId = randomUUID();
 
+  const cleanup = new AsyncDisposableStack();
   const previousDevelopmentSandboxRunId = process.env[EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV];
   const developmentSandboxRunId = createDevelopmentSandboxRunId();
   process.env[EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV] = developmentSandboxRunId;
-  const builds = createDevelopmentBuilds();
-  const build = builds.begin();
-  let devServer: NitroDevelopmentServer | undefined;
+  cleanup.defer(() => restoreDevelopmentSandboxRunId(previousDevelopmentSandboxRunId));
+  let listenerClosed = true;
+  cleanup.defer(async () => {
+    if (listenerClosed) {
+      const current = await state.read().catch(() => undefined);
+      if (current?.id === serverId) {
+        await state.remove().catch(() => {});
+      }
+    }
+  });
   let restoreLocalDevCapabilityEnvironment: (() => void) | undefined;
   let restoreWorkflowLocalQueueEnvironment: (() => void) | undefined;
   let restoreWorkflowTransportEnvironment: (() => void) | undefined;
-  let workflowWorld: ParentDevelopmentWorkflowWorld | undefined;
+  cleanup.defer(() => {
+    restoreWorkflowLocalQueueEnvironment?.();
+    restoreWorkflowTransportEnvironment?.();
+    restoreLocalDevCapabilityEnvironment?.();
+  });
+  cleanup.defer(
+    async () =>
+      await stopDevelopmentSandboxResources({
+        devRunId: developmentSandboxRunId,
+        log: (message) => console.warn(`[eve:dev] ${message}`),
+      }),
+  );
+  const builds = createDevelopmentBuilds();
+  const build = builds.begin();
+  cleanup.defer(() => build.close());
+  cleanup.defer(() => builds.close());
   let authoredSourceWatcher: AuthoredSourceWatcherHandle | undefined;
-  let preparedDevelopmentHost: PreparedDevelopmentApplicationHost | undefined;
   let initialGenerationPublished = false;
   let initialWorkspaceTransferred = false;
 
@@ -415,36 +345,50 @@ async function startNitroDevelopmentServer(
       () => build.prepare({ appRoot: project.appRoot, developmentExtensions }),
       options.onBootProgress,
     );
-    preparedDevelopmentHost = preparedHost;
+    cleanup.defer(async () => {
+      if (!initialWorkspaceTransferred) {
+        await removeDevelopmentHostWorkspace(preparedHost.workspace);
+      }
+    });
+    cleanup.defer(async () => {
+      if (!initialGenerationPublished) {
+        await discardDevelopmentGeneration(preparedHost.generation);
+      }
+    });
     pruneLocalSandboxTemplatesInBackground(preparedHost.appRoot);
-    devServer = new DrainedNitroDevServer();
-    const activeDevServer = devServer;
+    const devServer = new DevHostSupervisor();
+    cleanup.defer(async () => {
+      try {
+        await devServer.close();
+      } catch (error) {
+        listenerClosed = false;
+        throw error;
+      }
+    });
     const workflowTransportSecret = randomBytes(32).toString("base64url");
-    activeDevServer.setClientAddressSecret(workflowTransportSecret);
+    devServer.setClientAddressSecret(workflowTransportSecret);
     restoreWorkflowTransportEnvironment = installWorkflowTransportEnvironment(
       project.appRoot,
       workflowTransportSecret,
     );
-    workflowWorld = createDevelopmentWorkflowWorld({
+    const workflowWorld = createDevelopmentWorkflowWorld({
       appRoot: project.appRoot,
       preparedHost,
       resume: options.resume,
       transportSecret: workflowTransportSecret,
     });
-    const localWorkflowWorld = workflowWorld;
+    if (workflowWorld !== undefined) {
+      cleanup.defer(async () => await workflowWorld.close());
+    }
     const onRuntimePruned =
-      localWorkflowWorld === undefined
-        ? undefined
-        : () => localWorkflowWorld.reconcileExpiredRuns();
-    // Parent-owned control routes must answer before the World starts: queue
-    // redelivery begins at start(), and a delivery's World calls would
-    // otherwise fall through to the worker and 404.
+      workflowWorld === undefined ? undefined : () => workflowWorld.reconcileExpiredRuns();
     addDevelopmentControlHandler({
       appRoot: project.appRoot,
-      devServer: activeDevServer,
+      devServer: devServer,
       getWatcher: () => authoredSourceWatcher,
       workflowWorld,
       transportSecret: workflowTransportSecret,
+      serverId,
     });
     const hostname = options.host ?? DEFAULT_DEVELOPMENT_SERVER_HOST;
     const retryOnAddressInUse = requestedPort === undefined;
@@ -452,7 +396,7 @@ async function startNitroDevelopmentServer(
       "binding port",
       () =>
         listenForDevelopmentServer({
-          devServer: activeDevServer,
+          devServer: devServer,
           host: hostname,
           port: requestedPort,
           retryOnAddressInUse,
@@ -466,8 +410,6 @@ async function startNitroDevelopmentServer(
 
     const serverUrl = normalizeDevelopmentServerClientUrl(server.url);
     restoreWorkflowLocalQueueEnvironment = installWorkflowLocalQueueEnvironment(serverUrl);
-    // Published before the first worker is created, so every runtime generation
-    // inherits it: workers copy `process.env` at construction.
     restoreLocalDevCapabilityEnvironment = installLocalDevCapabilityEnvironment({
       appRoot: project.appRoot,
       serverUrl,
@@ -477,34 +419,37 @@ async function startNitroDevelopmentServer(
       async () => {
         const payload = await build.buildHost(preparedHost);
         build.close();
+        await activateDevelopmentGeneration({
+          appRoot: preparedHost.appRoot,
+          generation: preparedHost.generation,
+        });
+        initialGenerationPublished = true;
         const workspace = preparedHost.workspace;
         initialWorkspaceTransferred = true;
-        await activeDevServer.replaceWorker({
+        await devServer.swapTo({
           dispose: async () => await removeDevelopmentHostWorkspace(workspace),
           entry: payload.entry,
           workerData: payload.workerData,
         });
-        await activateDevelopmentGeneration({
-          appRoot: preparedHost.appRoot,
-          generation: preparedHost.generation,
-          onRuntimePruned,
-        });
-        initialGenerationPublished = true;
       },
       options.onBootProgress,
     );
-    activeDevServer.prepareSpareWorker();
+    devServer.prepareSpare();
+    void fetch(new URL(EVE_HEALTH_ROUTE_PATH, serverUrl))
+      .then(async (response) => await response.body?.cancel())
+      .catch(() => undefined);
     await workflowWorld?.start();
 
     const rebuildCoordinator = await createDevelopmentAuthoredRebuildCoordinator({
       builds,
       developmentExtensions,
-      devServer: activeDevServer,
+      devServer: devServer,
       initialHost: preparedHost,
       onRuntimePruned,
     });
+    cleanup.defer(async () => await rebuildCoordinator.close());
 
-    authoredSourceWatcher = await devBootPhase(
+    const watcher = await devBootPhase(
       "starting file watcher",
       async () => {
         const { startAuthoredSourceWatcher } =
@@ -516,42 +461,21 @@ async function startNitroDevelopmentServer(
       },
       options.onBootProgress,
     );
-    await state.write(serverUrl);
-    const restoreWorkflowLocalQueueEnvironmentOnClose = restoreWorkflowLocalQueueEnvironment;
-    if (restoreWorkflowLocalQueueEnvironmentOnClose === undefined) {
-      throw new Error("Workflow local queue environment was not initialized.");
-    }
-
-    const authoredSourceWatcherOnClose = authoredSourceWatcher;
-    const devServerOnClose = devServer;
-    const workflowWorldOnClose = workflowWorld;
-    const restoreWorkflowTransportEnvironmentOnClose = restoreWorkflowTransportEnvironment;
-    const restoreLocalDevCapabilityEnvironmentOnClose = restoreLocalDevCapabilityEnvironment;
+    authoredSourceWatcher = watcher;
+    cleanup.defer(async () => {
+      builds.close();
+      await watcher.close();
+    });
+    await state.write({ url: serverUrl, pid: process.pid, id: serverId });
+    const owned = cleanup.move();
     let closePromise: Promise<void> | undefined;
     const close = (): Promise<void> => {
       closePromise ??= (async () => {
-        const cleanup = await closeDevelopmentServerResources({
-          appRoot: project.appRoot,
-          authoredSourceWatcher: authoredSourceWatcherOnClose,
-          builds,
-          devServer: devServerOnClose,
-          developmentSandboxRunId,
-          workflowWorld: workflowWorldOnClose,
-        });
-        if (cleanup.listenerClosed) {
-          await state.remove().catch(() => {});
-        }
-
-        try {
-          const cleanupError = createDevelopmentServerCleanupError(cleanup.errors);
-          if (cleanupError !== undefined) {
-            throw cleanupError;
-          }
-        } finally {
-          restoreWorkflowLocalQueueEnvironmentOnClose();
-          restoreWorkflowTransportEnvironmentOnClose?.();
-          restoreLocalDevCapabilityEnvironmentOnClose?.();
-          restoreDevelopmentSandboxRunId(previousDevelopmentSandboxRunId);
+        const cleanupError = createDevelopmentServerCleanupError(
+          await disposeCollectingErrors(owned),
+        );
+        if (cleanupError !== undefined) {
+          throw cleanupError;
         }
       })();
       return closePromise;
@@ -561,37 +485,7 @@ async function startNitroDevelopmentServer(
       close,
     };
   } catch (error) {
-    const cleanup = await closeDevelopmentServerResources({
-      appRoot: project.appRoot,
-      authoredSourceWatcher,
-      builds,
-      devServer,
-      developmentSandboxRunId,
-      workflowWorld,
-    });
-    build.close();
-    const cleanupErrors = [...cleanup.errors];
-    if (preparedDevelopmentHost !== undefined && !initialGenerationPublished) {
-      await discardDevelopmentGeneration(preparedDevelopmentHost.generation).catch(
-        (cleanupError) => {
-          cleanupErrors.push(cleanupError);
-        },
-      );
-    }
-    if (preparedDevelopmentHost !== undefined && !initialWorkspaceTransferred) {
-      await removeDevelopmentHostWorkspace(preparedDevelopmentHost.workspace).catch(
-        (cleanupError) => {
-          cleanupErrors.push(cleanupError);
-        },
-      );
-    }
-    restoreWorkflowLocalQueueEnvironment?.();
-    restoreWorkflowTransportEnvironment?.();
-    restoreLocalDevCapabilityEnvironment?.();
-    if (cleanup.listenerClosed) {
-      await state.remove().catch(() => {});
-    }
-    restoreDevelopmentSandboxRunId(previousDevelopmentSandboxRunId);
+    const cleanupErrors = await disposeCollectingErrors(cleanup);
     if (cleanupErrors.length > 0) {
       throw createDevelopmentServerStartupCleanupError(error, cleanupErrors);
     }
@@ -599,19 +493,6 @@ async function startNitroDevelopmentServer(
   }
 }
 
-/**
- * Creates a development server for an eve application. Call `start()` to boot an
- * owned Nitro server or attach to a running owner, and `close()` to tear down a
- * server this instance started. `close()` waits for an in-progress `start()`,
- * resolves after failed-start cleanup, and is a no-op when it attached to an
- * existing owner or was never started.
- *
- * Authored schedules are never registered with Nitro's cron scheduler in dev
- * mode. To fire one authored schedule on demand, `POST` the dev-only
- * `/eve/v1/dev/schedules/:scheduleId` route — the handler returns
- * `{ scheduleId, sessionIds }` so callers can subscribe to the existing
- * per-session stream route.
- */
 export function createDevelopmentServer(
   rootDir: string,
   options?: DevelopmentServerOptions & { existing?: "reject" },

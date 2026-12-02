@@ -1,0 +1,43 @@
+{
+  "name": "swe-lean",
+  "version": "v4",
+  "sources": [
+    {
+      "category": "terminal",
+      "kind": "git",
+      "url": "https://github.com/harbor-framework/terminal-bench-2-1.git",
+      "commit": "12b7565679ce5006230b820666353673a133db93",
+      "tasks": [
+        "tasks/sanitize-git-repo",
+        "tasks/db-wal-recovery",
+        "tasks/write-compressor",
+        "tasks/path-tracing-reverse",
+        "tasks/headless-terminal",
+        "tasks/feal-linear-cryptanalysis",
+        "tasks/model-extraction-relu-logits",
+        "tasks/configure-git-webserver",
+        "tasks/adaptive-rejection-sampler",
+        "tasks/large-scale-text-editing",
+        "tasks/largest-eigenval",
+        "tasks/llm-inference-batching-scheduler",
+        "tasks/financial-document-processor",
+        "tasks/custom-memory-heap-crash",
+        "tasks/feal-differential-cryptanalysis",
+        "tasks/kv-store-grpc",
+        "tasks/mailman",
+        "tasks/regex-log",
+        "tasks/sparql-university",
+        "tasks/sqlite-with-gcov",
+        "tasks/polyglot-c-py",
+        "tasks/dna-assembly",
+        "tasks/dna-insert"
+      ]
+    },
+    {
+      "category": "orchestration",
+      "kind": "path",
+      "dir": "datasets/data-o11n",
+      "tasks": ["customer-health-dossier", "customer-sku-breakdown", "growth-driver-diagnosis"]
+    }
+  ]
+}

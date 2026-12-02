@@ -1,3 +1,4 @@
+import { sourcesOf } from "#discover/manifest.js";
 import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -40,16 +41,6 @@ const EXTENSION_COMPATIBILITY_MANIFEST = JSON.stringify({
   contractMajor: 0,
 });
 
-/**
- * Disk-fixture cases covered by the original `test/discover-agent.integration.test.ts`
- * (the `weather-agent`, `sandbox-agent`, and `extension-agent` fixtures) have
- * been intentionally dropped from this file: they assert that discovery
- * produces the expected manifest when run against a real committed fixture
- * tree, which is a scenario-tier concern. The equivalent end-to-end
- * coverage lives under `test/scenarios/compile-agent.scenario.test.ts`.
- * Every authored-grammar rule exercised by those disk cases is covered
- * here against an in-memory {@link buildMemoryAgentProject} tree.
- */
 describe("discoverAgent (memory)", () => {
   it.each(["agent", "extension"] as const)(
     "excludes colocated tests from %s definitions and local subagents",
@@ -116,7 +107,7 @@ describe("discoverAgent (memory)", () => {
     });
 
     expect(flatResult.diagnostics).toEqual([]);
-    expect(flatResult.manifest.memories).toEqual([
+    expect(sourcesOf(flatResult.manifest, "memory")).toEqual([
       {
         logicalPath: "memory.ts",
         slot: "memory",
@@ -125,7 +116,7 @@ describe("discoverAgent (memory)", () => {
       },
     ]);
     expect(namedResult.diagnostics).toEqual([]);
-    expect(namedResult.manifest.memories).toEqual([
+    expect(sourcesOf(namedResult.manifest, "memory")).toEqual([
       {
         logicalPath: "memory/profile.ts",
         slot: "profile",
@@ -159,7 +150,7 @@ describe("discoverAgent (memory)", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(
       expect.arrayContaining([DISCOVER_MEMORY_NAME_INVALID, DISCOVER_MEMORY_SLOT_AMBIGUOUS]),
     );
-    expect(result.manifest.memories).toEqual([]);
+    expect(sourcesOf(result.manifest, "memory")).toEqual([]);
   });
 
   it("discovers single-file schedules in both module and markdown forms with recursive nesting", async () => {
@@ -196,7 +187,7 @@ describe("discoverAgent (memory)", () => {
       logicalPath: "agent.mjs",
       sourceId: "agent.mjs",
     });
-    expect(result.manifest.instructions).toEqual([
+    expect(sourcesOf(result.manifest, "instructions")).toEqual([
       {
         definition: {
           content: "You are a precise assistant.",
@@ -207,14 +198,14 @@ describe("discoverAgent (memory)", () => {
         sourceId: "instructions.md",
       },
     ]);
-    expect(result.manifest.channels).toEqual([
+    expect(sourcesOf(result.manifest, "channel")).toEqual([
       {
         sourceKind: "module",
         logicalPath: "channels/slack.mjs",
         sourceId: "channels/slack.mjs",
       },
     ]);
-    expect(result.manifest.schedules).toEqual([
+    expect(sourcesOf(result.manifest, "schedule")).toEqual([
       {
         definition: {
           cron: "*/15 * * * *",
@@ -251,12 +242,12 @@ describe("discoverAgent (memory)", () => {
         sourceId: "lib/weather/client.js",
       },
     ]);
-    expect(result.manifest.sandbox).toEqual({
+    expect(sourcesOf(result.manifest, "sandbox")[0]).toEqual({
       sourceKind: "module",
       logicalPath: "sandbox/sandbox.mjs",
       sourceId: "sandbox/sandbox.mjs",
     });
-    expect(result.manifest.tools).toEqual([
+    expect(sourcesOf(result.manifest, "tool")).toEqual([
       {
         sourceKind: "module",
         logicalPath: "tools/get_weather.mjs",
@@ -282,7 +273,7 @@ describe("discoverAgent (memory)", () => {
       DISCOVER_DEPRECATED_SYSTEM_SLOT,
     ]);
     expect(result.diagnostics[0]?.severity).toBe("warning");
-    expect(result.manifest.instructions).toEqual([
+    expect(sourcesOf(result.manifest, "instructions")).toEqual([
       {
         definition: {
           content: "You are a precise assistant.",
@@ -311,7 +302,7 @@ describe("discoverAgent (memory)", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
       DISCOVER_DEPRECATED_SYSTEM_SLOT,
     ]);
-    expect(result.manifest.instructions).toEqual([
+    expect(sourcesOf(result.manifest, "instructions")).toEqual([
       {
         sourceKind: "module",
         logicalPath: "system.ts",
@@ -335,7 +326,7 @@ describe("discoverAgent (memory)", () => {
     });
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.manifest.instructions).toEqual([
+    expect(sourcesOf(result.manifest, "instructions")).toEqual([
       {
         definition: {
           content: "Preferred instructions.",
@@ -362,7 +353,7 @@ describe("discoverAgent (memory)", () => {
     });
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.manifest.instructions).toEqual([
+    expect(sourcesOf(result.manifest, "instructions")).toEqual([
       {
         definition: {
           content: "Uppercase instructions.",
@@ -391,7 +382,7 @@ describe("discoverAgent (memory)", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
       DISCOVER_REQUIRED_INSTRUCTIONS_MISSING,
     ]);
-    expect(result.manifest.instructions).toEqual([]);
+    expect(sourcesOf(result.manifest, "instructions")).toEqual([]);
   });
 
   it("emits a slot collision when both .ts and .md schedules share a name", async () => {
@@ -412,7 +403,7 @@ describe("discoverAgent (memory)", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toContain(
       DISCOVER_SLOT_COLLISION,
     );
-    expect(result.manifest.schedules).toEqual([]);
+    expect(sourcesOf(result.manifest, "schedule")).toEqual([]);
   });
 
   it("emits an unsupported-file diagnostic for non-module/non-markdown leaves under schedules/", async () => {
@@ -457,9 +448,9 @@ describe("discoverAgent (memory)", () => {
       DISCOVER_MODULE_SLOT_COLLISION,
       DISCOVER_MODULE_SLOT_COLLISION,
     ]);
-    expect(result.manifest.instructions).toEqual([]);
+    expect(sourcesOf(result.manifest, "instructions")).toEqual([]);
     expect(result.manifest.configModule).toBeUndefined();
-    expect(result.manifest.tools).toEqual([]);
+    expect(sourcesOf(result.manifest, "tool")).toEqual([]);
   });
 
   it("accepts an empty connections/ directory without diagnostics", async () => {
@@ -477,7 +468,7 @@ describe("discoverAgent (memory)", () => {
     });
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.manifest.connections).toEqual([]);
+    expect(sourcesOf(result.manifest, "connection")).toEqual([]);
   });
 
   it("reports an invalid schedules root that is not a directory", async () => {
@@ -497,7 +488,7 @@ describe("discoverAgent (memory)", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
       DISCOVER_SCHEDULES_DIRECTORY_INVALID,
     ]);
-    expect(result.manifest.schedules).toEqual([]);
+    expect(sourcesOf(result.manifest, "schedule")).toEqual([]);
   });
 
   it("reports an invalid sandbox root that is not a directory", async () => {
@@ -517,7 +508,7 @@ describe("discoverAgent (memory)", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toContain(
       DISCOVER_SANDBOX_DIRECTORY_INVALID,
     );
-    expect(result.manifest.sandbox).toBeNull();
+    expect(sourcesOf(result.manifest, "sandbox")).toEqual([]);
   });
 
   it("reports an invalid lib root that is not a directory", async () => {
@@ -585,7 +576,7 @@ describe("discoverAgent (memory)", () => {
       DISCOVER_UNSUPPORTED_DIRECTORY,
       DISCOVER_UNSUPPORTED_DIRECTORY,
     ]);
-    expect(result.manifest.instructions).toEqual([
+    expect(sourcesOf(result.manifest, "instructions")).toEqual([
       {
         definition: {
           content: "You are a precise assistant.",
@@ -613,7 +604,7 @@ describe("discoverAgent (memory)", () => {
     });
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.manifest.instructions).toEqual([
+    expect(sourcesOf(result.manifest, "instructions")).toEqual([
       {
         definition: {
           content: "You are a precise assistant.",
@@ -665,7 +656,7 @@ describe("discoverAgent (memory)", () => {
       result.diagnostics.find((diagnostic) => diagnostic.code === DISCOVER_TOOL_NAME_INVALID)
         ?.message,
     ).toMatch(/"123_invalid"/);
-    expect(result.manifest.tools).toEqual([]);
+    expect(sourcesOf(result.manifest, "tool")).toEqual([]);
   });
 
   it("accepts authored tool filenames with kebab-case", async () => {
@@ -684,7 +675,7 @@ describe("discoverAgent (memory)", () => {
     });
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.manifest.tools).toEqual([
+    expect(sourcesOf(result.manifest, "tool")).toEqual([
       {
         sourceKind: "module",
         logicalPath: "tools/get-weather.ts",
@@ -709,7 +700,7 @@ describe("discoverAgent (memory)", () => {
     });
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.manifest.tools).toEqual([
+    expect(sourcesOf(result.manifest, "tool")).toEqual([
       {
         sourceKind: "module",
         logicalPath: "tools/lookup_customer.ts",
@@ -735,7 +726,7 @@ describe("discoverAgent (memory)", () => {
     });
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.manifest.hooks.map((entry) => entry.logicalPath)).toEqual([
+    expect(sourcesOf(result.manifest, "hook").map((entry) => entry.logicalPath)).toEqual([
       "hooks/auth/guard.ts",
       "hooks/auth/prepare.ts",
       "hooks/audit.ts",
@@ -759,7 +750,7 @@ describe("discoverAgent (memory)", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toContain(
       DISCOVER_HOOK_NAME_INVALID,
     );
-    expect(result.manifest.hooks).toEqual([]);
+    expect(sourcesOf(result.manifest, "hook")).toEqual([]);
   });
 
   it("discovers extension mounts as flat module sources keyed by the mount namespace", async () => {
@@ -923,10 +914,10 @@ describe("discoverAgent (memory)", () => {
     expect(mount.namespace).toBe("crm");
     expect(mount.specifier).toBe("@acme/crm");
     expect(mount.packageName).toBe("@acme/crm");
-    expect(mount.manifest.tools).toEqual([
+    expect(sourcesOf(mount.manifest, "tool")).toEqual([
       { sourceKind: "module", logicalPath: "tools/search.ts", sourceId: "tools/search.ts" },
     ]);
-    expect(mount.manifest.instructions.map((entry) => entry.logicalPath)).toEqual([
+    expect(sourcesOf(mount.manifest, "instructions").map((entry) => entry.logicalPath)).toEqual([
       "instructions/policy.md",
     ]);
     expect(mount.manifest.resolvedExtensions).toEqual([]);
@@ -1041,7 +1032,7 @@ describe("discoverAgent (memory)", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toContain(
       DISCOVER_EXTENSION_MEMORY_UNSUPPORTED,
     );
-    expect(result.manifest.resolvedExtensions[0]?.manifest.memories).toEqual([]);
+    expect(sourcesOf(result.manifest.resolvedExtensions[0]!.manifest, "memory")).toEqual([]);
   });
 
   it("reports an unresolved mount when the extension package is missing", async () => {
@@ -1099,14 +1090,11 @@ describe("discoverAgent (memory)", () => {
     const mount = result.manifest.resolvedExtensions[0]!;
     expect(mount.namespace).toBe("crm");
     expect(mount.specifier).toBe("@acme/crm");
-    expect(mount.manifest.tools).toEqual([
+    expect(sourcesOf(mount.manifest, "tool")).toEqual([
       { sourceKind: "module", logicalPath: "tools/search.ts", sourceId: "tools/search.ts" },
     ]);
-    // A directory mount always carries an overrides manifest (the mount dir is
-    // itself an agent-shaped source); with no override slots authored it is
-    // empty and composes to nothing.
     expect(mount.overrides?.agentRoot).toBe(resolve(project.agentRoot, "extensions", "crm"));
-    expect(mount.overrides?.tools).toEqual([]);
+    expect(sourcesOf(mount.overrides!, "tool")).toEqual([]);
   });
 
   it("carries a directory-mount override slot that shadows the extension's contribution", async () => {
@@ -1136,18 +1124,12 @@ describe("discoverAgent (memory)", () => {
 
     expect(result.diagnostics).toEqual([]);
     const mount = result.manifest.resolvedExtensions[0]!;
-    // The extension's own tree still carries its `search` tool from the package.
-    expect(mount.manifest.tools).toEqual([
+    expect(sourcesOf(mount.manifest, "tool")).toEqual([
       { sourceKind: "module", logicalPath: "tools/search.ts", sourceId: "tools/search.ts" },
     ]);
-    // The consumer's override slot is discovered as an agent-shaped source so
-    // the compiler can compose it under `crm__search` with consumer priority.
-    expect(mount.overrides?.tools).toEqual([
+    expect(sourcesOf(mount.overrides!, "tool")).toEqual([
       { sourceKind: "module", logicalPath: "tools/search.ts", sourceId: "tools/search.ts" },
     ]);
-    // The override manifest is rooted at the mount directory — that root is
-    // what rebases the override's module to the consumer's file, not the
-    // extension package.
     expect(mount.overrides?.agentRoot).toBe(resolve(project.agentRoot, "extensions", "crm"));
   });
 
@@ -1177,7 +1159,6 @@ describe("discoverAgent (memory)", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toContain(
       DISCOVER_EXTENSION_MOUNT_AMBIGUOUS,
     );
-    // The ambiguous namespace is dropped from both forms rather than resolved.
     expect(result.manifest.resolvedExtensions).toEqual([]);
     expect(
       result.manifest.extensions.some((entry) => entry.logicalPath.startsWith("extensions/crm")),
@@ -1236,7 +1217,7 @@ describe("discoverAgent (memory)", () => {
     });
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.manifest.tools).toContainEqual(
+    expect(sourcesOf(result.manifest, "tool")).toContainEqual(
       expect.objectContaining({ logicalPath: "tools/crm__search.ts" }),
     );
     expect(result.manifest.subagents).toContainEqual(
@@ -1415,7 +1396,7 @@ describe("discoverAgent (memory)", () => {
     });
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.manifest.resolvedExtensions[0]?.manifest.schedules).toMatchObject([
+    expect(sourcesOf(result.manifest.resolvedExtensions[0]!.manifest, "schedule")).toMatchObject([
       {
         logicalPath: "schedules/sweep.md",
         sourceId: "schedules/sweep.md",
@@ -1434,8 +1415,6 @@ describe("discoverAgent (memory)", () => {
         "node_modules/@acme/crm/extension/_manifest.json": EXTENSION_COMPATIBILITY_MANIFEST,
         "node_modules/@acme/crm/extension/extension.ts": "export default {};\n",
         "node_modules/@acme/crm/extension/tools/search.ts": "export default {};\n",
-        // The mounted extension itself tries to mount another extension — not
-        // supported yet, so discovery must reject it rather than drop it.
         "node_modules/@acme/crm/extension/extensions/inner.ts":
           'export { default } from "@acme/inner";\n',
       },
@@ -1479,7 +1458,6 @@ describe("discoverAgent (memory)", () => {
       },
       agentFiles: {
         "extensions/crm.ts": 'export { default } from "@acme/crm";\n',
-        // Not a `crm__` prefix, so it is a normal consumer tool.
         "tools/crm_helper.ts": "export default {};\n",
         "instructions.md": "You are a precise assistant.",
       },

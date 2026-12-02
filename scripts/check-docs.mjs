@@ -13,10 +13,9 @@
  *
  *   2. For roots whose ordering is driven by `meta.json` (i.e. /docs),
  *      every site-page markdown file must be reachable from the sidebar nav
- *      — either listed by slug in an ancestor `meta.json#pages`, covered
- *      by a `"..."` token in that array, or explicitly allowed as a
- *      footer-only page. Otherwise the page renders at its URL but never
- *      appears in the sidebar (easy to miss in review).
+ *      — either listed by slug in an ancestor `meta.json#pages` or covered
+ *      by a `"..."` token in that array. Otherwise the page renders at its
+ *      URL but never appears in the sidebar (easy to miss in review).
  *
  * Files intentionally not part of the site (the top-level engineer-facing
  * README.md in each root) are skipped via isExcluded().
@@ -25,25 +24,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const ROOTS = [
-  {
-    label: "docs",
-    dir: resolve(fileURLToPath(new URL("../docs", import.meta.url))),
-    requireSidebarCoverage: true,
-    requiredFrontmatter: ["title", "description"],
-  },
-];
+const DEFAULT_DOCS_DIR = resolve(fileURLToPath(new URL("../docs", import.meta.url)));
 
-const SIDEBAR_EXEMPT_PAGES = new Set([
-  // Linked from the global footer instead of the docs sidebar.
-  "responsible-use.md",
-]);
-
-// Only the top-level README.md is excluded. Nested READMEs (e.g.
-// channels/README.md) are site pages and must carry a `url:` frontmatter
-// override, validated below.
+// Only the top-level README.md is excluded. Directory landing pages should use
+// `index.md` / `index.mdx` so their rendered URL matches their filesystem path.
 const isExcluded = (relPath) => relPath === "README.md";
-const isSidebarExempt = (relPath) => SIDEBAR_EXEMPT_PAGES.has(relPath);
 
 function walkMarkdown(dir) {
   const out = [];
@@ -123,8 +108,8 @@ function collectNavReferences(rootDir) {
 }
 
 function isCoveredByNav(relPath, nav) {
-  // relPath looks like "foo.md", "tools/human-in-the-loop.mdx",
-  // "channels/index.md". We map to the slug form meta.json uses.
+  // relPath looks like "foo.md", "human-in-the-loop.md",
+  // "channels/index.mdx". We map to the slug form meta.json uses.
   const slug = relPath.replace(/\.mdx?$/, "");
 
   // Direct match: slug listed in an ancestor meta.json pages[].
@@ -148,17 +133,67 @@ function isCoveredByNav(relPath, nav) {
   return false;
 }
 
-const failures = [];
-let validatedCount = 0;
+function filesystemRoute(relPath) {
+  const slug = relPath.replace(/\.mdx?$/, "").replace(/(^|\/)index$/, "");
+  return `/${slug}`.replace(/\/+$/, "") || "/";
+}
 
-for (const root of ROOTS) {
-  const allFiles = walkMarkdown(root.dir);
-  const nav = root.requireSidebarCoverage ? collectNavReferences(root.dir) : null;
+function renderedUrl(relPath, source) {
+  const override = parseFrontmatter(source)?.url;
+  const route = override || filesystemRoute(relPath);
+  return `/docs${route === "/" ? "" : route}`.replace(/\/$/, "");
+}
+
+function resolveFilesystemDoc(rootDir, absSourcePath, target, isSite) {
+  const basePath = isSite
+    ? resolve(rootDir, target.slice("/docs/".length))
+    : resolve(dirname(absSourcePath), target);
+  const candidates = [
+    basePath,
+    `${basePath}.md`,
+    `${basePath}.mdx`,
+    `${basePath}/index.md`,
+    `${basePath}/index.mdx`,
+  ];
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    if (!statSync(candidate).isFile()) continue;
+    const rel = relative(rootDir, candidate).split("\\").join("/");
+    if (!rel.startsWith("..")) return rel;
+  }
+  return null;
+}
+
+function stripFencedCodeBlocks(source) {
+  return source.replace(/^```[\s\S]*?^```/gm, "");
+}
+
+function extractInternalLinks(source) {
+  const targets = [];
+  const linkRe = /\]\((\s*[^)]+?)\s*\)/g;
+  let m;
+  while ((m = linkRe.exec(source)) !== null) {
+    targets.push(m[1].trim());
+  }
+  const jsxHrefRe = /\bhref=["']([^"']+)["']/g;
+  const proseOnly = stripFencedCodeBlocks(source);
+  while ((m = jsxHrefRe.exec(proseOnly)) !== null) {
+    targets.push(m[1].trim());
+  }
+  return targets;
+}
+
+export function validateDocs(rootDir = DEFAULT_DOCS_DIR, options = {}) {
+  const { checkChannelHub = true, checkReadme = true } = options;
+  const failures = [];
+  let validatedCount = 0;
+
+  const allFiles = walkMarkdown(rootDir);
+  const nav = collectNavReferences(rootDir);
 
   for (const absPath of allFiles) {
-    const relPath = relative(root.dir, absPath).split("\\").join("/");
+    const relPath = relative(rootDir, absPath).split("\\").join("/");
     if (isExcluded(relPath)) continue;
-    if (root.include && !root.include(relPath)) continue;
 
     validatedCount += 1;
     const source = readFileSync(absPath, "utf8");
@@ -166,82 +201,100 @@ for (const root of ROOTS) {
 
     if (!fm) {
       failures.push({
-        root: root.label,
+        root: "docs",
         file: relPath,
         issue: "no frontmatter block (expected `---` ... `---` at top)",
       });
       continue;
     }
-    for (const field of root.requiredFrontmatter) {
+    for (const field of ["title", "description"]) {
       if (fm[field]) continue;
       failures.push({
-        root: root.label,
+        root: "docs",
         file: relPath,
         issue: `frontmatter missing \`${field}\``,
       });
     }
-    if (nav && !isSidebarExempt(relPath) && !isCoveredByNav(relPath, nav)) {
+    if (fm.url) {
+      const normalizedOverride = fm.url.replace(/\/+$/, "") || "/";
+      const expectedRoute = filesystemRoute(relPath);
+      if (normalizedOverride !== expectedRoute) {
+        failures.push({
+          root: "docs",
+          file: relPath,
+          issue: `frontmatter \`url: ${fm.url}\` diverges from filesystem path \`docs/${relPath}\` (expected \`${expectedRoute}\`); move the file or align its URL so bundled \`node_modules/eve/docs/\` links resolve on disk`,
+        });
+      }
+    }
+    if (!isCoveredByNav(relPath, nav)) {
       failures.push({
-        root: root.label,
+        root: "docs",
         file: relPath,
         issue:
           "not referenced in any meta.json#pages and not covered by a `...` wildcard — page would be orphaned from the sidebar",
       });
     }
   }
-}
 
-// 3. Internal links resolve. Every relative (./ ../) or site-absolute (/docs/)
-//    markdown link in a doc page must point at a rendered doc URL or folder.
-//    fumadocs renders broken links as dead clicks; CI should catch them.
-function renderedUrl(relPath, source) {
-  const slug = relPath.replace(/\.mdx?$/, "").replace(/(^|\/)index$/, "");
-  const override = parseFrontmatter(source)?.url;
-  const route = override || `/${slug}`;
-  return `/docs${route}`.replace(/\/$/, "");
-}
-
-function checkLinks(rootDir) {
-  const files = walkMarkdown(rootDir);
-  const renderedUrls = new Set();
-  for (const abs of files) {
+  // 3. Internal links resolve on both the docs site and the bundled filesystem.
+  //    Every relative (./ ../) or site-absolute (/docs/) link in a doc page
+  //    must resolve to a rendered doc URL AND to the exact same markdown file
+  //    under docs/ so coding agents reading node_modules/eve/docs/ never hit
+  //    dead paths.
+  const urlToRelPath = new Map();
+  for (const abs of allFiles) {
     const rel = relative(rootDir, abs).split("\\").join("/");
     if (isExcluded(rel)) continue;
     const source = readFileSync(abs, "utf8");
-    renderedUrls.add(renderedUrl(rel, source));
+    urlToRelPath.set(renderedUrl(rel, source), rel);
   }
-  const linkRe = /\]\((\s*[^)]+?)\s*\)/g;
-  for (const abs of files) {
+
+  for (const abs of allFiles) {
     const rel = relative(rootDir, abs).split("\\").join("/");
     if (isExcluded(rel)) continue;
     const source = readFileSync(abs, "utf8");
     const sourceUrl = renderedUrl(rel, source);
-    let m;
-    while ((m = linkRe.exec(source)) !== null) {
-      let target = m[1].trim();
-      if (!target) continue;
-      // Only validate doc-internal links.
-      const isRel = target.startsWith("./") || target.startsWith("../");
-      const isSite = target.startsWith("/docs/") || target === "/docs";
-      if (!isRel && !isSite) continue; // external, mailto, #anchor, bare /eve/* runtime route, etc.
-      target = target.split("#")[0].split("?")[0];
-      if (!target) continue; // pure in-page anchor
+    for (const rawTarget of extractInternalLinks(source)) {
+      if (!rawTarget) continue;
+      const isRel = rawTarget.startsWith("./") || rawTarget.startsWith("../");
+      const isSite = rawTarget.startsWith("/docs/") || rawTarget === "/docs";
+      if (!isRel && !isSite) continue;
+      const target = rawTarget.split("#")[0].split("?")[0];
+      if (!target || target === "/docs") continue;
+
       const resolvedUrl = new URL(target, `https://eve.dev${sourceUrl}`).pathname
         .replace(/\/$/, "")
         .replace(/\.mdx?$/, "");
-      if (resolvedUrl === "/docs") continue; // docs root / index
-      if (renderedUrls.has(resolvedUrl)) continue;
-      failures.push({
-        root: "docs",
-        file: rel,
-        issue: `broken internal link → \`${m[1].trim()}\` (resolves to \`${resolvedUrl}\`, no such page)`,
-      });
+      const siteRelPath = resolvedUrl === "/docs" ? null : (urlToRelPath.get(resolvedUrl) ?? null);
+      const fsRelPath = resolveFilesystemDoc(rootDir, abs, target, isSite);
+
+      if (resolvedUrl !== "/docs" && !siteRelPath) {
+        failures.push({
+          root: "docs",
+          file: rel,
+          issue: `broken internal link → \`${rawTarget}\` (resolves to \`${resolvedUrl}\`, no such page)`,
+        });
+        continue;
+      }
+      if (!fsRelPath) {
+        failures.push({
+          root: "docs",
+          file: rel,
+          issue: `broken filesystem link → \`${rawTarget}\` (resolves on site to \`${resolvedUrl}\`, but no matching file exists on disk relative to \`docs/${rel}\`; use a canonical \`/docs/...\` path or align the target file path)`,
+        });
+        continue;
+      }
+      if (siteRelPath && fsRelPath !== siteRelPath) {
+        failures.push({
+          root: "docs",
+          file: rel,
+          issue: `ambiguous internal link → \`${rawTarget}\` resolves to \`docs/${fsRelPath}\` on disk but \`${resolvedUrl}\` (\`docs/${siteRelPath}\`) on the docs site; use a canonical \`/docs/...\` link`,
+        });
+      }
     }
   }
-}
 
-function checkMetaReferences(rootDir) {
-  const visit = (dir) => {
+  const visitMeta = (dir) => {
     const meta = loadMetaJson(dir);
     if (meta && Array.isArray(meta.pages)) {
       for (const entry of meta.pages) {
@@ -272,85 +325,92 @@ function checkMetaReferences(rootDir) {
 
     for (const entry of readdirSync(dir)) {
       const full = resolve(dir, entry);
-      if (statSync(full).isDirectory()) visit(full);
+      if (statSync(full).isDirectory()) visitMeta(full);
     }
   };
+  visitMeta(rootDir);
 
-  visit(rootDir);
-}
+  if (checkReadme) {
+    const readmePath = resolve(rootDir, "README.md");
+    if (existsSync(readmePath)) {
+      const source = readFileSync(readmePath, "utf8");
+      const linkRe = /\]\((\s*[^)]+?)\s*\)/g;
+      let match;
+      while ((match = linkRe.exec(source)) !== null) {
+        const target = match[1].trim().split("#")[0].split("?")[0];
+        if (!target || target.startsWith("/") || /^[a-z]+:/i.test(target)) continue;
+        if (existsSync(resolve(dirname(readmePath), target))) continue;
 
-function checkRepositoryMarkdownLinks(absPath) {
-  const source = readFileSync(absPath, "utf8");
-  const linkRe = /\]\((\s*[^)]+?)\s*\)/g;
-  let match;
-
-  while ((match = linkRe.exec(source)) !== null) {
-    const target = match[1].trim().split("#")[0].split("?")[0];
-    if (!target || target.startsWith("/") || /^[a-z]+:/i.test(target)) continue;
-    if (existsSync(resolve(dirname(absPath), target))) continue;
-
-    failures.push({
-      root: "docs",
-      file: relative(ROOTS[0].dir, absPath),
-      issue: `broken repository link → \`${match[1].trim()}\``,
-    });
-  }
-}
-
-function checkChannelHubLinks(rootDir) {
-  const hubPath = resolve(rootDir, "channels/overview.mdx");
-  const source = readFileSync(hubPath, "utf8");
-  const linkedRoutes = new Set();
-  const linkRe = /\]\((\s*[^)]+?)\s*\)/g;
-  let match;
-
-  while ((match = linkRe.exec(source)) !== null) {
-    const target = match[1].trim().split("#")[0].split("?")[0];
-    if (!target || (!target.startsWith("./") && !target.startsWith("/docs/"))) continue;
-    linkedRoutes.add(new URL(target, "https://eve.dev/docs/channels/overview").pathname);
+        failures.push({
+          root: "docs",
+          file: relative(rootDir, readmePath),
+          issue: `broken repository link → \`${match[1].trim()}\``,
+        });
+      }
+    }
   }
 
-  const meta = loadMetaJson(resolve(rootDir, "channels"));
-  for (const slug of meta?.pages ?? []) {
-    if (typeof slug !== "string" || slug === "overview") continue;
-    const expected = `/docs/channels/${slug}`;
-    if (linkedRoutes.has(expected)) continue;
+  if (checkChannelHub) {
+    const hubPath = resolve(rootDir, "channels/index.mdx");
+    if (existsSync(hubPath)) {
+      const source = readFileSync(hubPath, "utf8");
+      const linkedRoutes = new Set();
+      const linkRe = /\]\((\s*[^)]+?)\s*\)/g;
+      let match;
 
-    failures.push({
-      root: "docs",
-      file: "channels/overview.mdx",
-      issue: `channel hub does not link to canonical child route \`${expected}\``,
-    });
+      while ((match = linkRe.exec(source)) !== null) {
+        const target = match[1].trim().split("#")[0].split("?")[0];
+        if (!target || (!target.startsWith("./") && !target.startsWith("/docs/"))) continue;
+        linkedRoutes.add(new URL(target, "https://eve.dev/docs/channels").pathname);
+      }
+
+      const meta = loadMetaJson(resolve(rootDir, "channels"));
+      for (const slug of meta?.pages ?? []) {
+        if (typeof slug !== "string") continue;
+        const expected = `/docs/channels/${slug}`;
+        if (linkedRoutes.has(expected)) continue;
+
+        failures.push({
+          root: "docs",
+          file: "channels/index.mdx",
+          issue: `channel hub does not link to canonical child route \`${expected}\``,
+        });
+      }
+    }
   }
+
+  return { failures, validatedCount };
 }
 
-checkLinks(ROOTS[0].dir);
-checkMetaReferences(ROOTS[0].dir);
-checkRepositoryMarkdownLinks(resolve(ROOTS[0].dir, "README.md"));
-checkChannelHubLinks(ROOTS[0].dir);
+if (fileURLToPath(import.meta.url) === resolve(process.argv[1] ?? "")) {
+  const { failures, validatedCount } = validateDocs();
 
-if (failures.length === 0) {
-  process.stdout.write(
-    `[docs:check] ok — ${validatedCount} file${validatedCount === 1 ? "" : "s"} validated.\n`,
+  if (failures.length === 0) {
+    process.stdout.write(
+      `[docs:check] ok — ${validatedCount} file${validatedCount === 1 ? "" : "s"} validated.\n`,
+    );
+    process.exit(0);
+  }
+
+  process.stderr.write("[docs:check] FAIL\n\n");
+  for (const { root, file, issue } of failures) {
+    process.stderr.write(`  ${root}/${file}\n    → ${issue}\n\n`);
+  }
+  process.stderr.write(
+    [
+      "Every site-page markdown file under /docs must:",
+      "  1. Start with frontmatter containing `title` and `description`.",
+      "  2. Be reachable from the sidebar nav via an ancestor meta.json —",
+      '     either listed by slug in `pages[]`, or covered by a `"..."`',
+      "     wildcard entry.",
+      "  3. Keep its filesystem path aligned with its rendered URL and use",
+      "     internal links that resolve to the same page on both eve.dev and",
+      "     bundled `node_modules/eve/docs/`.",
+      "",
+      "Files intentionally kept off the site (engineer-facing READMEs, etc.)",
+      "should be excluded by updating isExcluded() in scripts/check-docs.mjs.",
+      "",
+    ].join("\n"),
   );
-  process.exit(0);
+  process.exit(1);
 }
-
-process.stderr.write("[docs:check] FAIL\n\n");
-for (const { root, file, issue } of failures) {
-  process.stderr.write(`  ${root}/${file}\n    → ${issue}\n\n`);
-}
-process.stderr.write(
-  [
-    "Every site-page markdown file under /docs must:",
-    "  1. Start with frontmatter containing `title` and `description`.",
-    "  2. Be reachable from the sidebar nav via an ancestor meta.json —",
-    '     either listed by slug in `pages[]`, or covered by a `"..."`',
-    "     wildcard entry, unless explicitly allowed as footer-only.",
-    "",
-    "Files intentionally kept off the site (engineer-facing READMEs, etc.)",
-    "should be excluded by updating isExcluded() in scripts/check-docs.mjs.",
-    "",
-  ].join("\n"),
-);
-process.exit(1);

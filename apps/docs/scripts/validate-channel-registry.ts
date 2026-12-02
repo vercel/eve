@@ -52,6 +52,7 @@ const setupKindsByCatalogSlug: Readonly<Record<string, string>> = {
   linq: "linq",
   photon: "photon",
   teams: "teams",
+  telegram: "telegram",
 };
 
 const adapterDependenciesByCatalogSlug: Readonly<Record<string, string>> = {
@@ -103,6 +104,7 @@ const nonStreamingCatalogSlugs = new Set([
   "chat-sdk-sendblue",
   "chat-sdk-whatsapp",
   "chat-sdk-x",
+  "chat-sdk-zernio",
 ]);
 
 const docsRoot = join(import.meta.dirname, "..");

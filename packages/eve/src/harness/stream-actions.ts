@@ -1,7 +1,6 @@
 import type { RuntimeActionRequestProjection } from "#harness/action-presentation.js";
-import { callRequested, callStarted } from "#harness/call-facts.js";
+import { requestProviderCalls } from "#harness/session-machine/calls.js";
 import type { HarnessEmitFn } from "#harness/types.js";
-import type { SessionEvent } from "#protocol/session-event.js";
 
 interface ActionEventCoordinates {
   readonly runId?: string;
@@ -14,7 +13,6 @@ interface ProviderStreamActionBatch {
   observe(action: RuntimeActionRequestProjection): void;
 }
 
-/** Batches provider-managed calls that arrive in one streamed model response. */
 export function createProviderStreamActionBatch(input: {
   readonly emitFn: HarnessEmitFn;
   readonly state: ActionEventCoordinates;
@@ -35,13 +33,17 @@ export function createProviderStreamActionBatch(input: {
 
     const actions = [...pendingActions.values()];
     pendingActions.clear();
-    // The provider runs these as it streams: each is requested and started in one commit.
     const runId = input.state.runId ?? `${input.state.turnId}.run`;
-    const commit: SessionEvent[] = actions.flatMap(({ action, presentationLabel }) => [
-      callRequested({ action, owner: { runId }, label: presentationLabel }),
-      callStarted(action.callId, { clearedBy: { policy: "provider" } }),
-    ]);
-    await input.emitFn(commit);
+    await input.emitFn(
+      requestProviderCalls(
+        actions.map(({ action, presentationLabel, hidden }) => ({
+          action,
+          owner: { runId },
+          label: presentationLabel,
+          hidden,
+        })),
+      ),
+    );
   };
 
   const scheduleFlush = (): void => {

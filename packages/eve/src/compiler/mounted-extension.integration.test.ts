@@ -1,13 +1,13 @@
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { declared } from "#runtime/types.js";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { compileAgent } from "#compiler/compile-agent.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { dynamicEvaluate, type DynamicSentinel } from "#dynamic/definition.js";
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
+import { compiledOf, ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import { loadCompiledModuleMapFromAuthoredSource } from "#internal/authored-module-map-loader.js";
 import { bundleAuthoredModuleMapForGeneration } from "#internal/authored-module-loader.js";
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
@@ -26,10 +26,6 @@ function compatibilityManifest(): string {
   });
 }
 
-/**
- * Compiles the app and hydrates the module map from authored source, the
- * `eve eval` / `eve dev` path.
- */
 async function compileRuntimeGraph(appRoot: string) {
   await compileAgent({ startPath: appRoot });
   const compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(appRoot);
@@ -40,11 +36,6 @@ async function compileRuntimeGraph(appRoot: string) {
   return { graph: await resolveRuntimeAgentGraph({ manifest, moduleMap }), manifest, moduleMap };
 }
 
-/**
- * Runs the `eve eval` / `eve dev` path: the module map is hydrated from authored
- * source, so the extension-scope plugin must bind config across separately-bundled
- * mount and tool modules. Deterministic guard for the config-binding regression.
- */
 describe("mounted extension via authored-source loader", () => {
   it("binds independent config for duplicate mounts, authored subagents, and loaded application graphs", async () => {
     const app = await createAppRoot("eve-independent-extension-config-", {
@@ -240,30 +231,45 @@ describe("mounted extension via authored-source loader", () => {
           'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
         "agent/instructions.md": "Work with the available tools.",
         "agent/extensions/one.mjs":
-          'import code from "eve/extensions/code"; export default code({ worker: { model: "openai/gpt-5.4", reasoning: "high" } });',
+          'import code from "eve/extensions/code"; export default code({ vercel: { connector: "vercel/one" } });',
         "agent/extensions/two.mjs":
-          'import code from "eve/extensions/code"; export default code({ worker: { model: "openai/gpt-5.4", reasoning: "low" } });',
+          'import code from "eve/extensions/code"; export default code({ vercel: { connector: "vercel/two" } });',
       },
     });
     const { manifest, moduleMap } = await compileRuntimeGraph(app.appRoot);
-    const workers = ["one", "two"].map((name) =>
-      manifest.subagents.find((subagent) => subagent.name === `${name}__worker`)!,
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    vi.stubEnv(
+      "VERCEL_OIDC_TOKEN",
+      `e30.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.sig`,
     );
-    expect(workers[0]?.owner).toMatchObject({ mountId: "extensions/one" });
-    // Each mounted worker reads its own extension configuration.
-    const reasoningOf = (map: typeof moduleMap, worker: (typeof workers)[number]) => {
-      if (!("config" in worker.agent)) throw new Error("Expected a worker config.");
-      const definition = map.nodes[worker.nodeId]!.modules[worker.agent.config.source.sourceId]!
-        .default as { model: DynamicSentinel<{ reasoning: string }, object> };
-      return (dynamicEvaluate(definition.model)({}) as { reasoning: string }).reasoning;
-    };
-    const reasoning = workers.map((worker) => reasoningOf(moduleMap, worker));
-    expect(reasoning).toEqual(["high", "low"]);
-    const second = await loadCompiledModuleMapFromAuthoredSource({
-      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
-    });
-    const secondReasoning = workers.map((worker) => reasoningOf(second, worker));
-    expect(secondReasoning).toEqual(["high", "low"]);
+    vi.stubEnv("VERCEL_OIDC_TOKEN_FILE", "");
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    try {
+      const authenticate = (map: typeof moduleMap, mount: string) => {
+        const hook = compiledOf(manifest, "hook").find(
+          (entry) => entry.slug === `${mount}__authenticate`,
+        )!;
+        const definition = map.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules[hook.sourceId]!
+          .default as {
+          events: Record<string, (event: unknown, ctx: object) => Promise<void>>;
+        };
+        return definition.events["turn.started"]!({}, { getSandbox: async () => ({}) });
+      };
+      const second = await loadCompiledModuleMapFromAuthoredSource({
+        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
+      });
+      for (const map of [moduleMap, second]) {
+        await expect(authenticate(map, "one")).rejects.toThrow(
+          'Connect token request failed for "vercel/one": offline',
+        );
+        await expect(authenticate(map, "two")).rejects.toThrow(
+          'Connect token request failed for "vercel/two": offline',
+        );
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps state independent across mounts and context restoration", async () => {
@@ -458,7 +464,6 @@ describe("mounted extension via authored-source loader", () => {
         "node_modules/@acme/crm/extension/_manifest.json": compatibilityManifest(),
         "node_modules/@acme/crm/extension/extension.mjs": [
           'import { defineExtension } from "eve/extension";',
-          // Minimal pass-through Standard Schema — this scenario tests binding, not validation.
           "const config = { '~standard': { version: 1, vendor: 'scenario', validate: (value) => ({ value }) } };",
           "export default defineExtension({ config });",
           "",
@@ -488,11 +493,6 @@ describe("mounted extension via authored-source loader", () => {
   });
 });
 
-/**
- * A no-config extension (`defineExtension()`, no schema) mounted with a bare
- * re-export — no factory call. Proves config is optional end to end through the
- * dev/eval loader.
- */
 describe("mounted extension without config", () => {
   it("composes and runs a no-config extension mounted via re-export", async () => {
     const app = await createAppRoot("eve-mounted-extension-no-config-", {
@@ -538,6 +538,57 @@ describe("mounted extension without config", () => {
   });
 });
 
+describe("mounted extension schedule collections", () => {
+  it("mount-prefixes a path-derived collection name and keeps an explicit id verbatim", async () => {
+    const collection = (id?: string) =>
+      [
+        'import { defineDynamicSchedules } from "eve/schedules";',
+        'import { inMemoryScheduleProvider } from "eve/schedules/testing";',
+        "const inputSchema = { '~standard': { version: 1, vendor: 'test', validate: value => ({ value }) } };",
+        `export default defineDynamicSchedules({ ${id === undefined ? "" : `id: ${JSON.stringify(id)}, `}provider: inMemoryScheduleProvider(), inputSchema, auth: () => null, run: async () => {} });`,
+      ].join("\n");
+    const app = await createAppRoot("eve-mounted-extension-schedule-collections-", {
+      files: {
+        "agent/agent.mjs":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
+        "agent/instructions.md": "You are a precise assistant.",
+        "agent/extensions/crm.mjs": 'export { default } from "@acme/crm";',
+        "node_modules/@acme/crm/package.json": JSON.stringify({
+          name: "@acme/crm",
+          type: "module",
+          eve: { extension: { source: "source", dist: "extension" } },
+          exports: { ".": "./extension/extension.mjs" },
+        }),
+        "node_modules/@acme/crm/extension/_manifest.json": compatibilityManifest(),
+        "node_modules/@acme/crm/extension/extension.mjs":
+          'import { defineExtension } from "eve/extension";\nexport default defineExtension();',
+        "node_modules/@acme/crm/extension/schedules/requests.mjs": collection(),
+        "node_modules/@acme/crm/extension/schedules/workflows.mjs": collection("crm-workflows"),
+      },
+    });
+
+    const { graph, manifest } = await compileRuntimeGraph(app.appRoot);
+    expect(
+      manifest.scheduleCollections.map(({ logicalPath, name }) => [logicalPath, name]),
+    ).toEqual([
+      ["schedules/crm__requests.mjs", "crm__requests"],
+      ["schedules/crm__workflows.mjs", "crm-workflows"],
+    ]);
+    expect(declared(graph.root.agent, "schedules").map(({ name }) => name)).toEqual([
+      "crm__requests",
+      "crm-workflows",
+    ]);
+
+    await writeFile(
+      join(app.appRoot, "agent/extensions/other.mjs"),
+      'export { default } from "@acme/crm";',
+    );
+    await expect(compileAgent({ startPath: app.appRoot })).rejects.toThrow(
+      'Schedule collections "schedules/crm__workflows.mjs" and "schedules/other__workflows.mjs" both resolve to the name "crm-workflows".',
+    );
+  });
+});
+
 describe("mounted extension with an unsupported capability contract", () => {
   it("fails compilation when the distribution requires an unsupported generation", async () => {
     const app = await createAppRoot("eve-mounted-extension-incompatible-", {
@@ -573,12 +624,6 @@ describe("mounted extension with an unsupported capability contract", () => {
   });
 });
 
-/**
- * The directory mount form with a co-located override slot. The extension's own
- * tools compose and bind config, while a consumer override of the same name
- * shadows the extension's contribution. Runs through the dev/eval authored-source
- * loader to exercise directory discovery and override precedence deterministically.
- */
 describe("mounted extension via directory form with override", () => {
   it("binds base config and lets a co-located override shadow or disable a tool", async () => {
     const app = await createAppRoot("eve-mounted-extension-directory-override-", {
@@ -591,7 +636,6 @@ describe("mounted extension via directory form with override", () => {
           'export default crm({ apiKey: "sk-dir" });',
           "",
         ].join("\n"),
-        // Co-located override: shadows the extension's own crm_status.
         "agent/extensions/crm/tools/crm_status.mjs": [
           'import { defineTool } from "eve/tools";',
           "export default defineTool({",
@@ -603,13 +647,11 @@ describe("mounted extension via directory form with override", () => {
           "});",
           "",
         ].join("\n"),
-        // Co-located override: opts out of the extension's own crm_legacy.
         "agent/extensions/crm/tools/crm_legacy.mjs": [
           'import { disableTool } from "eve/tools";',
           "export default disableTool();",
           "",
         ].join("\n"),
-        // Co-located override: opts out of the extension's dynamic crm_pulse.
         "agent/extensions/crm/tools/crm_pulse.mjs": [
           'import { disableTool } from "eve/tools";',
           "export default disableTool();",
@@ -695,7 +737,7 @@ describe("mounted extension via directory form with override", () => {
     const legacy = graph.root.agent.tools.find((entry) => entry.name === "crm__crm_legacy");
     expect(legacy).toBeUndefined();
 
-    const pulse = graph.root.agent.dynamicToolResolvers.find(
+    const pulse = declared(graph.root.agent, "tool").find(
       (resolver) => resolver.slug === "crm__crm_pulse",
     );
     expect(pulse).toBeUndefined();
@@ -865,8 +907,6 @@ describe("nested extension mounts", () => {
     const generated = (await import(`${moduleMapPath}?test=nested-config`)) as {
       default: typeof moduleMap;
     };
-    // Each nested mount reads the configuration of the mounts that contributed its subagent,
-    // through every level of nesting.
     for (const [mount, label] of [
       ["outer", "from-outer"],
       ["second", "from-second"],

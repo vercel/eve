@@ -6,7 +6,7 @@ import {
   isAuthoredTestPath,
   SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS,
 } from "#discover/filesystem.js";
-import type { AgentSourceManifest } from "#discover/manifest.js";
+import { type AgentSourceManifest, sourcesOf } from "#discover/manifest.js";
 import {
   bundleExtensionDistributionGraph,
   type ExtensionDistributionGraphEntry,
@@ -14,7 +14,6 @@ import {
 import { emitExtensionDeclarations } from "#internal/nitro/host/extension-declarations.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 
-/** Emits the runnable, agent-shaped tree and its package entrypoints into staging. */
 export async function emitExtensionDistribution(input: {
   readonly appRoot: string;
   readonly declarationModule: ModuleSourceRef;
@@ -83,18 +82,13 @@ export async function emitExtensionDistribution(input: {
 function collectExtensionResourceRoots(manifest: AgentSourceManifest): string[] {
   return [
     ...manifest.sandboxWorkspaces.map((workspace) => workspace.sourcePath),
-    ...manifest.skills.flatMap((skill) =>
+    ...sourcesOf(manifest, "skill").flatMap((skill) =>
       skill.sourceKind === "skill-package" ? [skill.rootPath] : [],
     ),
     ...manifest.subagents.flatMap((subagent) => collectExtensionResourceRoots(subagent.manifest)),
   ];
 }
 
-/**
- * Thrown when publishing failed and the prior output could not be moved back.
- * The prior output survives at {@link preservedOutputPath}; callers must not
- * delete the transaction directory that contains it.
- */
 export class ExtensionOutputRestoreError extends Error {
   readonly preservedOutputPath: string;
 
@@ -108,7 +102,6 @@ export class ExtensionOutputRestoreError extends Error {
   }
 }
 
-/** Atomically publishes a staged extension output, restoring the prior tree on failure. */
 export async function replaceExtensionBuildOutput(input: {
   readonly outDir: string;
   readonly stagedOutDir: string;
@@ -236,7 +229,7 @@ async function createDistributionEntries(input: {
     await stageRuntimeBarrel({
       barrelPath: join(barrelRoot, "tools.mjs"),
       name: "tools/index",
-      reexports: input.manifest.tools.map((tool) => ({
+      reexports: sourcesOf(input.manifest, "tool").map((tool) => ({
         name: toolExportName(tool.logicalPath),
         path: join(input.sourceRoot, tool.logicalPath),
       })),
@@ -279,7 +272,7 @@ async function emitDeclarationBarrels(input: {
   });
   await writeDeclarationBarrel({
     path: join(input.stagedOutDir, "tools", "index.d.ts"),
-    reexports: input.manifest.tools.map((tool) => ({
+    reexports: sourcesOf(input.manifest, "tool").map((tool) => ({
       name: toolExportName(tool.logicalPath),
       specifier: relativeImport(
         join(input.stagedOutDir, "tools"),

@@ -1,0 +1,5 @@
+{
+  "dataset": "swe-lean",
+  "description": "Four fast, non-saturated pinned Terminal-Bench 2.1 tasks from swe-lean for quick terminal feedback.",
+  "tasks": ["sanitize-git-repo", "regex-log", "db-wal-recovery", "sparql-university"]
+}

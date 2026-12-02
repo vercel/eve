@@ -7,8 +7,9 @@
     "build": "eve build",
     "dev": "eve dev",
     "start": "eve start",
-    "typecheck": "eve build --skip-sandbox-prewarm && tsc",
-    "test:e2e": "eve eval --strict"
+    "typecheck": "tsc",
+    "test:e2e": "eve eval --strict",
+    "e2e:postgres": "node ../../../scripts/run-e2e-postgres.mjs"
   },
   "dependencies": {
     "@eve-e2e/config": "workspace:*",
@@ -21,6 +22,7 @@
     "typescript": "catalog:"
   },
   "e2e": {
-    "modelMatrix": "full"
+    "modelMatrix": "full",
+    "modelSuiteEvals": "all"
   }
 }

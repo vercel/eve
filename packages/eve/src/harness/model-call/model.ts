@@ -1,19 +1,16 @@
 import { gateway, type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from "ai";
 
-import type { CompactionConfig, HarnessSession, ToolLoopHarnessConfig } from "#harness/types.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import { contextStorage } from "#context/container.js";
-import { getEffectiveModelSelection } from "#reactions/kinds/model.js";
+import type { KernelConfig } from "#harness/types.js";
+import type { ModelChoice } from "#definitions/model.js";
+import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
+import { evaluateStepModel, stepModel, type ValueRun } from "#definitions/step.js";
+import type { Step } from "#harness/step/context.js";
 import type { ModelProfile } from "#harness/model-profile.js";
 import { appendPackageUserAgent } from "#internal/user-agent.js";
 
-/**
- * Builds AI Gateway app attribution headers, including eve's User-Agent product token, for a
- * Gateway-routed model. Direct-provider models receive no Gateway-specific headers.
- */
 export function buildGatewayAttributionHeaders(
   profile: ModelProfile,
-  runtimeIdentity: ToolLoopHarnessConfig["runtimeIdentity"],
+  runtimeIdentity: KernelConfig["runtimeIdentity"],
 ): Record<string, string> | undefined {
   if (!profile.gateway) return undefined;
 
@@ -27,7 +24,6 @@ export function buildGatewayAttributionHeaders(
   return headers;
 }
 
-/** Injects the active model-call context when a Gateway request reaches the provider boundary. */
 export function withGatewayTraceContext(
   model: LanguageModel,
   profile: ModelProfile,
@@ -49,75 +45,21 @@ export function withGatewayTraceContext(
   return wrapLanguageModel({ model: gatewayModel, middleware });
 }
 
-export async function resolveEffectiveRuntimeModel(input: {
-  readonly config: ToolLoopHarnessConfig;
-  readonly ctx: ReturnType<typeof contextStorage.getStore>;
-  readonly session: HarnessSession;
-}): Promise<{
-  readonly model: LanguageModel;
-  readonly session: HarnessSession;
+export async function resolveEffectiveRuntimeModel(
+  step: Step,
+  run?: ValueRun,
+): Promise<{
+  readonly choice: ModelChoice;
+  readonly model: RuntimeModel;
 }> {
-  if (input.ctx === undefined) {
-    const reference = input.session.agent.modelReference;
-    if (reference === undefined) {
-      throw new Error("Dynamic model selection is unavailable outside an eve runtime context.");
-    }
-    return {
-      model: await input.config.resolveModel(reference),
-      session: input.session,
-    };
-  }
-
-  const selected = getEffectiveModelSelection(input.ctx);
-
-  if (selected === null) {
+  const choice = run === undefined ? await stepModel(step) : await evaluateStepModel(step, run);
+  if (choice === undefined) {
     throw new Error(
       "The dynamic model returned no model, so there's none to call. Return a model from its render or record.",
     );
   }
-
   return {
-    model:
-      selected.model !== undefined
-        ? selected.model
-        : await input.config.resolveModel(selected.reference),
-    session: updateSessionModelReference(input.session, selected.reference),
-  };
-}
-
-function updateSessionModelReference(
-  session: HarnessSession,
-  modelReference: RuntimeModelReference,
-): HarnessSession {
-  if (session.agent.modelReference === modelReference) return session;
-  return {
-    ...session,
-    agent: {
-      ...session.agent,
-      modelReference,
-    },
-    compaction: updateCompactionThresholdForModelReference({
-      compaction: session.compaction,
-      modelReference,
-    }),
-  };
-}
-
-function updateCompactionThresholdForModelReference(input: {
-  readonly compaction: CompactionConfig;
-  readonly modelReference: RuntimeModelReference;
-}): CompactionConfig {
-  if (input.modelReference.contextWindowTokens === undefined) {
-    return input.compaction;
-  }
-
-  return {
-    ...input.compaction,
-    threshold: Math.max(
-      1,
-      Math.floor(
-        input.modelReference.contextWindowTokens * (input.compaction.thresholdPercent ?? 0.9),
-      ),
-    ),
+    choice,
+    model: choice.model ?? (await step.config.resolveModel(choice.reference)),
   };
 }

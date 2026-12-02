@@ -1,20 +1,15 @@
 import { stripLogicalPathExtension } from "#discover/filesystem.js";
 import { normalizeToolDefinition } from "#internal/authored-definition/schema-backed.js";
-import type { ToolSourceRef } from "#discover/manifest.js";
-import type { CompiledToolDefinition, CompiledDynamicToolDefinition } from "#compiler/manifest.js";
+import type { ModuleSourceRef } from "#shared/source-ref.js";
+import type { CompiledDefinition, CompiledToolDefinition } from "#compiler/manifest.js";
 import {
+  compiledDefinition,
   loadModuleBackedDefinition,
   type ModuleBackedDefinitionLoadOptions,
 } from "#compiler/normalize-helpers.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
+import { WEB_SEARCH_TOOL_DESCRIPTION } from "#tools/provided/web-search.js";
 
-/**
- * Compiled tool entry produced from one authored `tools/*.ts` file.
- *
- * Either a real tool definition, a `disabled` marker that removes the
- * named framework default during graph resolution, or a dynamic tool
- * resolver that produces tools at runtime.
- */
 export type CompiledToolEntry =
   | { readonly kind: "tool"; readonly definition: CompiledToolDefinition }
   | { readonly kind: "disabled"; readonly name: string }
@@ -22,23 +17,11 @@ export type CompiledToolEntry =
       readonly definition: CompiledToolDefinition;
       readonly kind: "web-search-tool";
     }
-  | { readonly kind: "dynamic-tool"; readonly definition: CompiledDynamicToolDefinition };
+  | { readonly kind: "dynamic"; readonly definition: CompiledDefinition };
 
-/**
- * Compiles one authored tool module into the normalized tool entry
- * stored on the compiled agent manifest.
- *
- * The tool name is derived from the file path under `tools/` with the
- * extension stripped and any path separators flattened to dashes
- * (e.g. `tools/billing/refund.ts` → `"billing-refund"`). Path separators
- * cannot reach the model — most providers reject `/` in tool names — so
- * tools are the one path-derived primitive that flattens nested
- * directories into a slug-safe single segment. Authored `name` fields
- * are rejected by the normalizer.
- */
 export async function compileToolEntry(
   _agentRoot: string,
-  source: ToolSourceRef,
+  source: ModuleSourceRef,
   options: ModuleBackedDefinitionLoadOptions,
 ): Promise<CompiledToolEntry> {
   const entry = normalizeToolDefinition(
@@ -54,7 +37,6 @@ export async function compileToolEntry(
     .replace(/^tools\//, "")
     .replaceAll("/", "-");
 
-  // Checked before a disabled tool returns: a runtime tool can't be disabled either.
   const reservation = eveNamespaceReservation(toolName);
   if (reservation !== undefined) {
     throw new Error(
@@ -78,8 +60,7 @@ export async function compileToolEntry(
           availability: [],
           handling: { kind: "provider-tool", ...entry.selection },
         },
-        description:
-          "Search the web for real-time information. Use this to find up-to-date information about current events, recent developments, or topics that may have changed since the knowledge cutoff.",
+        description: WEB_SEARCH_TOOL_DESCRIPTION,
         exportName: source.exportName,
         hasExecute: false,
         hasModelOutputProjection: false,
@@ -95,16 +76,7 @@ export async function compileToolEntry(
   }
 
   if (entry.kind === "dynamic-tool") {
-    return {
-      kind: "dynamic-tool",
-      definition: {
-        exportName: source.exportName,
-        logicalPath: source.logicalPath,
-        slug: toolName,
-        sourceId: source.sourceId,
-        sourceKind: "module",
-      },
-    };
+    return { definition: compiledDefinition("tool", source, toolName), kind: "dynamic" };
   }
 
   const { workflow } = entry.definition;

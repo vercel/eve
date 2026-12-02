@@ -91,8 +91,8 @@ describe("discoverSkills (memory)", () => {
       createAgentSourceManifest({
         agentRoot: project.agentRoot,
         appRoot: project.appRoot,
-        skills: result.skills,
-      }).skills,
+        sources: result.skills,
+      }).sources,
     ).toEqual(result.skills);
   });
 
@@ -150,8 +150,6 @@ describe("discoverSkills (memory)", () => {
   });
 
   it("reports used-frontmatter validation failures while accepting unmodeled frontmatter", async () => {
-    // Frontmatter that eve does not model must not block importing a shared
-    // SKILL.md from another runtime.
     const project = buildMemoryAgentProject({
       agentFiles: {
         "skills/bad-skill/SKILL.md": ["---", "description: 42", "---", "Broken frontmatter."].join(

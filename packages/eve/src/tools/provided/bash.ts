@@ -1,22 +1,31 @@
 import {
+  BASH_MAX_YIELD_SECONDS,
   BASH_YIELD_SECONDS,
   executeBashOnSandbox,
+  resolveBashYieldSeconds,
   type BashInput,
 } from "#execution/sandbox/bash.js";
-import { frameworkTool } from "./framework-tool.js";
+import { frameworkTool, promotesToTask } from "./framework-tool.js";
+import { toolOutput, type ToolModelOutput } from "#tools/model-output.js";
 import { toolLabel } from "#tools/tool-label.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
+/** Input to the provided `bash` tool: the command to run and how long to wait for it. */
 export interface BashToolInput {
   command: string;
+  /**
+   * Seconds to wait. Explicit values up to 120 kill the command on expiry;
+   * omitting it or passing > 120 waits up to 120s then continues in a background task.
+   */
+  timeout?: number;
 }
 
 /**
- * Output of the provided `bash` tool. A command that finishes within 30
- * seconds is `completed`. A longer command keeps running in the sandbox as
- * process group `pid` and returns `running` with its output so far; it keeps
- * writing `stdout`, `stderr`, and finally `exit` files in `outputDirectory`.
+ * Output of the provided `bash` tool. Commands that finish in time or expire
+ * under an explicit `timeout` up to 120s return `completed` (exit 124 on
+ * timeout). Longer commands promote to a background task during a turn, or
+ * return `running` with `pid` and `outputDirectory` outside a promotable turn.
  */
 export type BashToolOutput =
   | {
@@ -36,21 +45,27 @@ export type BashToolOutput =
       truncated: boolean;
     };
 
-/**
- * Input schema for the provided `bash` tool.
- */
-export const BASH_INPUT_SCHEMA = defineJsonSchema<BashToolInput>({
-  type: "object",
-  properties: {
-    command: { type: "string", description: "The shell command to execute." },
-  },
-  required: ["command"],
-  additionalProperties: false,
-});
+export interface BashToolOptions {
+  readonly yieldSeconds?: number;
+}
 
-/**
- * Output schema for the provided `bash` tool.
- */
+function createBashInputSchema(yieldSeconds: number) {
+  return defineJsonSchema<BashToolInput>({
+    type: "object",
+    properties: {
+      command: { type: "string", description: "The shell command to execute." },
+      timeout: {
+        type: "number",
+        description: `Seconds to wait. Explicit values up to ${BASH_MAX_YIELD_SECONDS} kill on expiry; omit or pass >${BASH_MAX_YIELD_SECONDS} to wait up to ${yieldSeconds}s then continue as a background task.`,
+      },
+    },
+    required: ["command"],
+    additionalProperties: false,
+  });
+}
+
+export const BASH_INPUT_SCHEMA = createBashInputSchema(BASH_YIELD_SECONDS);
+
 export const BASH_OUTPUT_SCHEMA = defineJsonSchema<BashToolOutput>({
   oneOf: [
     {
@@ -82,26 +97,76 @@ export const BASH_OUTPUT_SCHEMA = defineJsonSchema<BashToolOutput>({
   ],
 });
 
+export function createBashTool(
+  options: BashToolOptions = {},
+): ToolDefinition<BashToolInput, BashToolOutput> {
+  const yieldSeconds = resolveBashYieldSeconds(options.yieldSeconds);
+  return frameworkTool(
+    defineTool({
+      label: { start: (input) => toolLabel("Run", input.command) },
+      description: `Execute a shell command in the workspace. Pass an explicit \`timeout\` (up to ${BASH_MAX_YIELD_SECONDS}s) to kill on expiry, or omit / pass >${BASH_MAX_YIELD_SECONDS}s to wait up to ${yieldSeconds}s then continue as a background task whose result arrives on completion. Returns stdout, then any stderr under \`[stderr]\` (or \`(no output)\`); non-zero exits end with \`[exit code: N]\`.`,
+      execute: promotesToTask(async (input, ctx) => {
+        const bashInput = input as BashInput;
+        const onTimeout =
+          bashInput.timeout !== undefined &&
+          Number.isFinite(bashInput.timeout) &&
+          bashInput.timeout <= BASH_MAX_YIELD_SECONDS
+            ? "kill"
+            : "background";
+        return await executeBashOnSandbox(await ctx.getSandbox(), bashInput, {
+          abortSignal: ctx.abortSignal,
+          onTimeout,
+          yieldSeconds,
+        });
+      }),
+      inputSchema:
+        yieldSeconds === BASH_YIELD_SECONDS
+          ? BASH_INPUT_SCHEMA
+          : createBashInputSchema(yieldSeconds),
+      outputSchema: BASH_OUTPUT_SCHEMA,
+      toModelOutput: bashModelOutput,
+    }),
+  );
+}
+
 /**
- * Framework-owned executors stay statically imported so hosted server bundles
- * can trace and rewrite them into deployable output chunks.
- *
- * These modules are only used by the Nitro-hosted runtime path. Their deeper
- * sandbox dependencies remain lazily loaded inside the execution layer, so the
- * top-level import here does not force those backends to initialize eagerly.
+ * Framework-provided `bash` tool for running shell commands in the agent's sandbox.
  */
-export const bash: ToolDefinition<BashToolInput, BashToolOutput> = frameworkTool(
-  defineTool({
-    label: { start: (input) => toolLabel("Run", input.command) },
-    description: `Execute a shell command in the shared workspace environment. A command still running after ${BASH_YIELD_SECONDS} seconds keeps running in the background and returns status "running" with its output so far and how to check on or stop it.`,
-    async execute(input, ctx) {
-      return await executeBashOnSandbox(await ctx.getSandbox(), input as BashInput, {
-        abortSignal: ctx.abortSignal,
-      });
-    },
-    inputSchema: BASH_INPUT_SCHEMA,
-    outputSchema: BASH_OUTPUT_SCHEMA,
-  }),
-);
+export const bash: ToolDefinition<BashToolInput, BashToolOutput> = createBashTool();
+
+const BASH_OUTPUT_KEYS = new Set([
+  "exitCode",
+  "message",
+  "outputDirectory",
+  "pid",
+  "status",
+  "stderr",
+  "stdout",
+  "truncated",
+]);
+
+function bashModelOutput(output: unknown): ToolModelOutput {
+  if (typeof output === "string") return toolOutput.text(output);
+  if (!isBashResult(output)) return toolOutput.json(output);
+  const text = [output.stdout, output.stderr && `[stderr]\n${output.stderr}`]
+    .filter((stream) => stream.length > 0)
+    .map((stream) => (stream.endsWith("\n") ? stream : `${stream}\n`))
+    .join("\n");
+  if (output.status === "running") return toolOutput.text(`${text}${output.message}`);
+  if (output.exitCode !== 0) return toolOutput.errorText(`${text}[exit code: ${output.exitCode}]`);
+  return toolOutput.text(text === "" ? "(no output)" : text);
+}
+
+function isBashResult(output: unknown): output is BashToolOutput {
+  if (typeof output !== "object" || output === null) return false;
+  const value = output as Record<string, unknown>;
+  return (
+    Object.keys(value).every((key) => BASH_OUTPUT_KEYS.has(key)) &&
+    typeof value.stdout === "string" &&
+    typeof value.stderr === "string" &&
+    ((value.status === "completed" && typeof value.exitCode === "number") ||
+      (value.status === "running" && typeof value.message === "string"))
+  );
+}
 
 export default bash;

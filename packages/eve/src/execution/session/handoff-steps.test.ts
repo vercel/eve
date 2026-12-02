@@ -4,9 +4,13 @@ import { trace } from "#compiled/@opentelemetry/api/index.js";
 
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import { IncompatibleStateLayoutError } from "#context/serialize.js";
-import { SESSION_CHECKPOINT_VERSION, type SessionCheckpoint } from "#execution/session/handoff.js";
+import {
+  SESSION_CHECKPOINT_VERSION,
+  type SessionCheckpoint,
+} from "#execution/session/checkpoint.js";
 import {
   prepareSuccessorStep,
+  signalSessionAnchorStep,
   signalSessionOwnerActivationStep,
   startSuccessorStep,
   sendSessionHandoverPartStep,
@@ -14,10 +18,12 @@ import {
 } from "#execution/session/handoff-steps.js";
 import { positionState } from "#internal/testing/session-machine.js";
 import { captureLogRecords } from "#internal/testing/log-records.js";
-import { BundleKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import type { AgentSandbox, SessionAgent } from "#runtime/sessions/session-agent.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 
+const cancelRunMock = vi.fn();
 const deserializeContextMock = vi.fn();
 const readDurableSessionMock = vi.fn();
 const setAttributesMock = vi.fn();
@@ -106,6 +112,7 @@ vi.mock("#execution/durable-session-read.js", async (importOriginal) => ({
 }));
 vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
   ...(await importOriginal()),
+  cancelRun: (...args: unknown[]) => cancelRunMock(...args),
   getRun: (...args: unknown[]) => getRunMock(...args),
   getHookByToken: (...args: unknown[]) => getHookByTokenMock(...args),
   getWorld: () => getWorldMock(),
@@ -116,6 +123,17 @@ vi.mock("#execution/workflow-runtime.js", async (importOriginal) => ({
   startWorkflowOnDeployment: (...args: unknown[]) => startWorkflowOnDeploymentMock(...args),
 }));
 
+function contextWithAgent(registry?: AgentSandbox["registry"]) {
+  const agent: Pick<SessionAgent, "sandbox"> = {
+    sandbox: async () =>
+      registry === undefined
+        ? undefined
+        : { registry, template: { compiledArtifactsSource: { kind: "bundled" } } },
+  };
+  const get = vi.fn((key: unknown) => (key === SessionAgentKey ? agent : undefined));
+  return { context: { get }, get };
+}
+
 const SOURCE_TOKENS = ["eve:session:session-1", "channel:alias"];
 
 describe("prepareSuccessorStep", () => {
@@ -124,14 +142,14 @@ describe("prepareSuccessorStep", () => {
   });
 
   it("hydrates the target bundle and durable state, then records this owner", async () => {
-    const require = vi.fn();
-    deserializeContextMock.mockResolvedValue({ require });
+    const { context, get } = contextWithAgent();
+    deserializeContextMock.mockResolvedValue(context);
     readDurableSessionMock.mockReturnValue({});
     const checkpoint = createCheckpoint();
 
     await expect(validate(checkpoint)).resolves.toEqual({ kind: "valid" });
 
-    expect(require).toHaveBeenCalledWith(BundleKey);
+    expect(get).toHaveBeenCalledWith(SessionAgentKey);
     expect(readDurableSessionMock).toHaveBeenCalledWith(checkpoint.sessionState);
     expect(setAttributesMock).toHaveBeenCalledWith(
       expect.objectContaining({ "$eve.session": "session-1" }),
@@ -144,7 +162,7 @@ describe("prepareSuccessorStep", () => {
     ["another run now holds an alias", ["run-a", "run-other"], "source-gone"],
     ["an address is no longer held", ["run-a", undefined], "source-gone"],
   ] as const)("checks the source still holds its addresses: %s", async (_name, holders, kind) => {
-    deserializeContextMock.mockResolvedValue({ require: vi.fn() });
+    deserializeContextMock.mockResolvedValue(contextWithAgent().context);
     readDurableSessionMock.mockReturnValue({});
     getHookByTokenMock.mockImplementation(async (token: string) => {
       const runId = holders[token.includes("channel:alias") ? 1 : 0];
@@ -154,7 +172,6 @@ describe("prepareSuccessorStep", () => {
 
     await expect(
       prepareSuccessorStep({
-        handoffVersion: 3,
         migration: { kind: "current", checkpoint: createCheckpoint() },
         sessionId: "session-1",
         source: { hookTokens: SOURCE_TOKENS, runId: "run-a" },
@@ -163,12 +180,11 @@ describe("prepareSuccessorStep", () => {
     expect(getHookByTokenMock.mock.calls.map(([token]) => token)).toEqual(
       SOURCE_TOKENS.map(sessionInboxHookToken),
     );
-    // Ingress reads the recorded owner version, so only a successor that will claim records it.
     expect(setAttributesMock).toHaveBeenCalledTimes(kind === "valid" ? 1 : 0);
   });
 
   it("ignores a sandbox record saved before the provider redesign", async () => {
-    deserializeContextMock.mockResolvedValue({ require: vi.fn() });
+    deserializeContextMock.mockResolvedValue(contextWithAgent().context);
     readDurableSessionMock.mockReturnValue({
       sandboxState: {
         initialized: true,
@@ -181,16 +197,11 @@ describe("prepareSuccessorStep", () => {
 
   it("accepts a sandbox record DefaultSandbox saved under the provider it picked", async () => {
     const environment = DefaultSandbox.environment();
-    deserializeContextMock.mockResolvedValue({
-      require: () => ({
-        graph: {
-          root: {
-            sandboxRegistry: { sandbox: { definition: { environment, kind: "independent" } } },
-          },
-        },
-        nodeId: "__root__",
-      }),
-    });
+    deserializeContextMock.mockResolvedValue(
+      contextWithAgent({
+        sandbox: { definition: { environment, kind: "independent" } },
+      } as never).context,
+    );
     readDurableSessionMock.mockReturnValue({
       sandboxState: {
         session: {
@@ -205,7 +216,7 @@ describe("prepareSuccessorStep", () => {
   });
 
   it("rejects an incompatible workflow tool run with the current checkpoint version", async () => {
-    deserializeContextMock.mockResolvedValue({ require: vi.fn() });
+    deserializeContextMock.mockResolvedValue(contextWithAgent().context);
     readDurableSessionMock.mockReturnValue({
       state: {
         "eve.work": {
@@ -232,9 +243,9 @@ describe("prepareSuccessorStep", () => {
 
     await expect(
       prepareSuccessorStep({
-        handoffVersion: 3,
         migration: { kind: "incompatible", detail },
         sessionId: "session-1",
+        source: NO_ADDRESSES,
       }),
     ).resolves.toEqual({ kind: "incompatible", reason: "checkpoint-version" });
     expect(deserializeContextMock).not.toHaveBeenCalled();
@@ -370,18 +381,136 @@ describe("signalSessionOwnerActivationStep", () => {
     resumeHookMock.mockRejectedValue(new HookNotFoundError("owner-1:handoff:0"));
     await expect(
       signalSessionOwnerActivationStep({
-        activation: { kind: "active" },
+        activation: { error: "boot failed", kind: "failed", payloads: [] },
         token: "owner-1:handoff:0",
       }),
     ).resolves.toBeUndefined();
   });
 });
 
+describe("signalSessionAnchorStep", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getWorldMock.mockResolvedValue({});
+  });
+
+  function runKeyError(reason: string) {
+    return Object.assign(
+      new Error(
+        `Failed to fetch run key for wrun_anchor (deployment dpl_old): HTTP 404 Not Found — {"error":{"code":"not_found","message":"${reason}"}}`,
+      ),
+      { name: "RunKeyFetchError", status: 404 },
+    );
+  }
+
+  it("cancels the anchor derived from token when resumeHook hits a deleted deployment without sessionId", async () => {
+    const world = { name: "mock-world" };
+    getWorldMock.mockResolvedValue(world);
+    resumeHookMock.mockRejectedValue(runKeyError("Deployment not found."));
+    cancelRunMock.mockResolvedValue(undefined);
+
+    await expect(
+      signalSessionAnchorStep({
+        result: { output: "" },
+        token: "wrun_anchor:anchor",
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(cancelRunMock).toHaveBeenCalledWith(world, "wrun_anchor", {
+      cancelReason: "Session ended: its deployment was retired",
+    });
+  });
+
+  it("cancels a sealed-box anchor whose encryption key returns Deployment not found", async () => {
+    const world = {
+      getEncryptionKeyForRun: vi.fn().mockRejectedValue(runKeyError("Deployment not found.")),
+    };
+    getWorldMock.mockResolvedValue(world);
+    resumeHookMock.mockResolvedValue({
+      resumeContext: { deploymentId: "dpl_old" },
+      runId: "wrun_anchor",
+    });
+    cancelRunMock.mockRejectedValue(
+      Object.assign(new Error("already cancelled"), { name: "EntityConflictError" }),
+    );
+
+    await expect(
+      signalSessionAnchorStep({
+        result: { output: "" },
+        sessionId: "wrun_anchor",
+        token: "wrun_anchor:anchor",
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(world.getEncryptionKeyForRun).toHaveBeenCalledWith("wrun_anchor", {
+      deploymentId: "dpl_old",
+    });
+    expect(cancelRunMock).toHaveBeenCalledWith(world, "wrun_anchor", {
+      cancelReason: "Session ended: its deployment was retired",
+    });
+  });
+
+  it("rethrows non-deleted-deployment 404 errors from resumeHook", async () => {
+    resumeHookMock.mockRejectedValue(runKeyError("Project not found."));
+
+    await expect(
+      signalSessionAnchorStep({
+        result: { output: "" },
+        sessionId: "wrun_anchor",
+        token: "wrun_anchor:anchor",
+      }),
+    ).rejects.toThrow("Project not found.");
+    expect(cancelRunMock).not.toHaveBeenCalled();
+  });
+
+  it("returns cleanly when the anchor hook is already gone", async () => {
+    resumeHookMock.mockRejectedValue(new HookNotFoundError("wrun_anchor:anchor"));
+
+    await expect(
+      signalSessionAnchorStep({
+        result: { output: "" },
+        sessionId: "wrun_anchor",
+        token: "wrun_anchor:anchor",
+      }),
+    ).resolves.toBeUndefined();
+    expect(cancelRunMock).not.toHaveBeenCalled();
+  });
+
+  it("falls back to world.runs.get for deploymentId and hook.runId when resumeContext and sessionId are absent", async () => {
+    const world = {
+      getEncryptionKeyForRun: vi.fn().mockRejectedValue(runKeyError("Deployment not found.")),
+      runs: {
+        get: vi.fn().mockResolvedValue({ deploymentId: "dpl_from_run", runId: "wrun_anchor" }),
+      },
+    };
+    getWorldMock.mockResolvedValue(world);
+    resumeHookMock.mockResolvedValue({ runId: "wrun_anchor" });
+    cancelRunMock.mockResolvedValue(undefined);
+
+    await expect(
+      signalSessionAnchorStep({
+        result: { output: "" },
+        token: "custom-anchor-token",
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(world.runs.get).toHaveBeenCalledWith("wrun_anchor", { resolveData: "none" });
+    expect(world.getEncryptionKeyForRun).toHaveBeenCalledWith("wrun_anchor", {
+      deploymentId: "dpl_from_run",
+    });
+    expect(cancelRunMock).toHaveBeenCalledWith(world, "wrun_anchor", {
+      cancelReason: "Session ended: its deployment was retired",
+    });
+  });
+});
+
+const NO_ADDRESSES = { hookTokens: [], runId: "run-a" };
+
 function validate(checkpoint: SessionCheckpoint) {
   return prepareSuccessorStep({
-    handoffVersion: 3,
     migration: { kind: "current", checkpoint },
     sessionId: "session-1",
+    source: NO_ADDRESSES,
   });
 }
 

@@ -26,6 +26,10 @@ export const nav = [
     href: templateGalleryUrl,
   },
   {
+    label: "Benchmarks",
+    href: "/benchmarks",
+  },
+  {
     label: "Changelog",
     href: "/changelog",
   },
@@ -45,6 +49,12 @@ export const suggestions = [
 export const agent = {
   links: [
     {
+      label: "Benchmarks",
+      href: "/benchmarks.md",
+      description:
+        "Latest stock eve harness benchmarks across OpenAI and Anthropic models and eve authoring benchmarks as Markdown.",
+    },
+    {
       label: "Changelog",
       href: "/changelog.md",
       description: "eve release notes as Markdown, with links to older releases.",
@@ -53,7 +63,7 @@ export const agent = {
   product: {
     name: "eve",
     description:
-      "A filesystem-first, Apache-2.0 framework for building durable backend AI agents that run on Vercel or your own infrastructure. eve is currently in beta.",
+      "A filesystem-first, Apache-2.0 framework for building durable backend AI agents that run on Vercel or your own infrastructure.",
     category: "Agent framework",
     audience: ["developers building AI agents", "teams running agents on any infrastructure"],
     useCases: [

@@ -1,4 +1,5 @@
 import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
 import type { SessionReader } from "#shared/session.js";
 import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
@@ -12,6 +13,7 @@ import {
 } from "#channel/delivery-metadata.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type {
+  LineStreamOptions,
   SessionStreamOptions,
   SessionControlOptions,
   Runtime,
@@ -20,8 +22,8 @@ import type {
   TurnPolicy,
   TurnCaller,
 } from "#channel/types.js";
-import { controlCommand, DEFAULT_TURN_POLICY } from "#channel/types.js";
-import { serializeFilePartsInMessage } from "#channel/send-input.js";
+import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/types.js";
+import { prepareSessionHistory, serializeFilePartsInMessage } from "#channel/send-input.js";
 import type { SessionAuth } from "#context/keys.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import {
@@ -30,10 +32,11 @@ import {
   ContinuationTokenKey,
   InitiatorAuthKey,
   SessionIdKey,
+  SteeredByKey,
 } from "#context/keys.js";
 import { type Answer, type StrictAnswers, parseAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
-import { type SessionHistoryMessage, validateSessionHistory } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { toChannelLocalContinuationToken } from "#shared/continuation-token.js";
 import { attachClientContext, readClientContext } from "#internal/client-context.js";
 
@@ -61,13 +64,13 @@ export interface Session extends SessionReader {
 
 export interface InternalSession extends Session {
   getChildBinding?(childSessionId: string): Promise<RemoteChildBinding | undefined>;
-  getLineStream(options?: SessionStreamOptions): Promise<ReadableStream<unknown>>;
+  getLineStream(options?: LineStreamOptions): Promise<ReadableStream<unknown>>;
   getStreamTailIndex(): Promise<number>;
-  /** Whether a run that can still execute owns the session; `true` when the runtime can't tell. */
+  getStreamTailInfo?(): Promise<SessionStreamTailInfo>;
+  getStreamVersion?(): Promise<string | undefined>;
   hasRunnableOwner(): Promise<boolean>;
 }
 
-/** HTTP framing and conformance readers operate on framework-created handles. */
 export function internalSession(session: Session): InternalSession {
   return session as InternalSession;
 }
@@ -102,11 +105,13 @@ export interface SessionSendOptions {
   readonly outputSchema?: JsonObject;
   /** Workflow run title for a session this send starts. Defaults to one derived from the message. */
   readonly title?: string;
-  /** How the message treats a running turn. */
+  /**
+   * How the message treats a running turn. `{ mode: "steer", principal }` also decides what it
+   * does to a turn that runs as someone else. Replaces the channel's `turnPolicy` as a whole.
+   */
   readonly turnPolicy?: TurnPolicy;
 }
 
-// A record, so adding a field to SessionSendOptions fails to compile until it's listed here.
 const SESSION_SEND_OPTION_FIELDS: Record<keyof SessionSendOptions, true> = {
   auth: true,
   context: true,
@@ -121,10 +126,6 @@ const SESSION_SEND_OPTION_KEYS = Object.keys(
   SESSION_SEND_OPTION_FIELDS,
 ) as readonly (keyof SessionSendOptions)[];
 
-/**
- * Copies only the {@link SessionSendOptions} fields and validates the key. Callers can pass wider
- * objects, which must not carry internal send fields such as `callback` across a channel boundary.
- */
 export function toSessionSendOptions(options: SessionSendOptions): SessionSendOptions {
   validateDeliveryIdempotencyKey(options.idempotencyKey);
   const picked: Partial<Record<keyof SessionSendOptions, unknown>> = {};
@@ -140,14 +141,15 @@ export type SessionRespondOptions = SessionDeliveryOptions;
 interface InternalSessionDeliveryOptions extends SessionDeliveryOptions {
   readonly inbox?: string;
   readonly callback?: SessionCallback;
-  /** The delivery's id, when the request names it (`deliveryIdForIdempotencyKey`). */
   readonly deliveryId?: string;
 }
 
 export function createSession(
   id: string,
   runtime: Runtime,
-  metadata: Partial<ChannelDeliverySource> & { readonly turnPolicy?: TurnPolicy } = {},
+  metadata: Partial<ChannelDeliverySource> & {
+    readonly turnPolicy?: TurnPolicy;
+  } = {},
 ): InternalSession {
   return {
     id,
@@ -160,7 +162,7 @@ export function createSession(
       const caller = sessionCallbackToTurnCaller(
         (options as InternalSessionDeliveryOptions).callback,
       );
-      const history = validateSessionHistory(options.history);
+      const history = prepareSessionHistory(options.history);
       const payload = attachClientContext<{
         context?: readonly string[];
         history?: readonly SessionHistoryMessage[];
@@ -177,7 +179,7 @@ export function createSession(
         kind: "send" as const,
         payload,
         requestId: metadata.requestId,
-        turnPolicy: options.turnPolicy ?? metadata.turnPolicy ?? DEFAULT_TURN_POLICY,
+        ...storedTurnPolicy(options.turnPolicy ?? metadata.turnPolicy ?? DEFAULT_TURN_POLICY),
         title: options.title,
       };
       const result = await runtime.dispatchSession({
@@ -248,14 +250,35 @@ export function createSession(
       const result = await runtime.dispatchSession({ command, sessionId: id });
       return commandDelivery(runtime, result, command.deliveryId, { follow: false });
     },
-    async *stream(options?: SessionStreamOptions) {
-      yield* await runtime.getEventStream(id, options);
+    stream(options?: SessionStreamOptions) {
+      return {
+        [Symbol.asyncIterator]() {
+          let reader: Promise<ReadableStreamDefaultReader<SessionStreamEvent>> | undefined;
+          return {
+            async next() {
+              reader ??= runtime.getEventStream(id, options).then((stream) => stream.getReader());
+              const result = await (await reader).read();
+              return result.done ? { done: true, value: undefined } : result;
+            },
+            async return() {
+              await (await reader?.catch(() => undefined))?.cancel();
+              return { done: true, value: undefined };
+            },
+          };
+        },
+      };
     },
-    async getLineStream(options?: SessionStreamOptions) {
+    async getLineStream(options?: LineStreamOptions) {
       return runtime.getLineStream(id, options);
     },
     async getStreamTailIndex() {
       return runtime.getStreamTailIndex(id);
+    },
+    ...(runtime.getStreamTailInfo !== undefined && {
+      getStreamTailInfo: () => runtime.getStreamTailInfo!(id),
+    }),
+    async getStreamVersion() {
+      return await runtime.getStreamVersion?.(id);
     },
     async hasRunnableOwner() {
       return (await runtime.hasRunnableOwner?.(id)) ?? true;
@@ -266,10 +289,11 @@ export function createSession(
   };
 }
 
-/** Builds an I/O-free factory for fixed session-ID handles. */
 export function createAttachSessionFn(
   runtime: Runtime,
-  metadata: Partial<ChannelDeliverySource> & { readonly turnPolicy?: TurnPolicy } = {},
+  metadata: Partial<ChannelDeliverySource> & {
+    readonly turnPolicy?: TurnPolicy;
+  } = {},
 ): (sessionId: string) => Session {
   return (sessionId) => createSession(sessionId, runtime, metadata);
 }
@@ -283,7 +307,6 @@ function createDelivery(metadata: Partial<ChannelDeliverySource>, deliveryId?: s
   return deliveryId === undefined ? delivery : { ...delivery, deliveryId };
 }
 
-/** Live metadata and routing authority stay separate, including when auth changes mid-step. */
 export function buildChannelContext(accessor: ContextAccessor): ChannelContext {
   return {
     session: {
@@ -291,9 +314,11 @@ export function buildChannelContext(accessor: ContextAccessor): ChannelContext {
         return accessor.get(SessionIdKey) ?? "";
       },
       get auth(): SessionAuth {
+        const steeredBy = accessor.get(SteeredByKey);
         return {
           current: accessor.get(AuthKey) ?? null,
           initiator: accessor.get(InitiatorAuthKey) ?? null,
+          ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
         };
       },
     },
@@ -328,7 +353,7 @@ function namespaceContinuationToken(currentToken: string, rawToken: string): str
   return `${currentToken.slice(0, separatorIndex + 1)}${rawToken}`;
 }
 
-/** @internal Converts validated public callback metadata into runtime turn routing. */
+/** @internal */
 export function sessionCallbackToTurnCaller(
   callback: SessionCallback | undefined,
 ): TurnCaller | undefined {

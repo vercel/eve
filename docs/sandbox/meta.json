@@ -2,10 +2,10 @@
   "title": "Sandbox",
   "defaultOpen": false,
   "pages": [
-    "index",
     "default",
     "vercel",
     "docker",
+    "host",
     "just-bash",
     "custom-providers",
     "troubleshooting"

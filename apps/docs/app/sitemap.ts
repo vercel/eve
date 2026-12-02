@@ -45,6 +45,9 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     sources: [
       { pathname: canonicalRoutes.home },
       { pathname: canonicalRoutes.benchmarks },
+      { pathname: canonicalRoutes.challenge },
+      { pathname: canonicalRoutes.changelog },
+      { pathname: canonicalRoutes.eves },
       ...docs,
       { pathname: canonicalRoutes.integrations },
       ...integrations.map(({ slug }) => ({ pathname: integrationPath(slug) })),

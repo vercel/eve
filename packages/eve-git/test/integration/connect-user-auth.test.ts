@@ -13,8 +13,6 @@ import {
 
 const USER = { type: "user" as const, id: "U123", issuer: "https://slack.com" };
 const CONNECTION = { url: "" };
-// Connect matches a user grant to the exact details it was consented with, so
-// repository details would require a separate sign-in for every repository.
 const PARAMS: ConnectTokenParams = {
   subject: { type: "user", id: "U123", issuer: "https://slack.com" },
 };
@@ -89,6 +87,23 @@ test("requests the caller's token and sign-in without repository details", async
 });
 
 test("maps Connect errors to eve authorization errors", async () => {
+  const noChallenge = connectUserAuthorization(
+    "github/acme-bot",
+    client({
+      async startAuthorization() {
+        return { request: "r", verifier: "v", url: "" };
+      },
+    }).value,
+  );
+  await assert.rejects(
+    noChallenge.startAuthorization({
+      principal: USER,
+      connection: CONNECTION,
+      callbackUrl: "https://agent.example/callback",
+    }),
+    { name: "ConnectionAuthorizationFailedError", reason: "missing_challenge", retryable: false },
+  );
+
   const missingGrant = connectUserAuthorization(
     "github/acme-bot",
     client({
@@ -107,7 +122,7 @@ test("maps Connect errors to eve authorization errors", async () => {
       callbackUrl: "https://agent.example/callback",
       callback: { params: {}, method: "GET" },
     }),
-    { name: "ConnectionAuthorizationFailedError" },
+    { name: "ConnectionAuthorizationFailedError", message: /Ask again for a new sign-in link/ },
   );
 
   const notInstalled = connectUserAuthorization(

@@ -5,43 +5,33 @@ import type {
   InternalToolDefinition,
   InternalToolLabelDefinition,
   ToolExecuteOptions,
+  ToolModelOutputContext,
 } from "#tools/definition.js";
 import type { JsonValue } from "#shared/json.js";
 import type { PreparedToolBehavior } from "#tools/behavior.js";
+import type { WorkflowProgramOptions } from "#tools/workflow-program-input.js";
 
-/**
- * Unified harness-owned tool definition.
- */
 export interface HarnessToolDefinition {
+  readonly agentApprovalIncluded?: boolean;
   readonly availableInSubagents?: boolean;
-  readonly label?: InternalToolLabelDefinition;
+  readonly label?: InternalToolLabelDefinition | false;
   readonly behavior?: PreparedToolBehavior;
-  /** Kept out of the model's tool list; the model reaches it through `eve__search` and `eve__tool`. */
   readonly deferred?: boolean;
   readonly description: string;
-  /** A successful call ends the turn without a final reply; see `ToolDefinition.endsTurn`. */
   readonly endsTurn?: InternalToolDefinition["endsTurn"];
   readonly execute?: (input: any, options: ToolExecuteOptions) => any;
-  /** Optional JSON input substituted when this tool starts its workflow body. */
   readonly executeInput?: (input: unknown) => JsonValue;
   readonly frameworkTool?: boolean;
   readonly frameworkAction?: "task-cancel" | "task-wait";
+  readonly interactionOnly?: boolean;
+  readonly promotesToTask?: boolean;
   readonly inputSchema: FlexibleSchema;
   readonly name: string;
   readonly approval?: Approval;
   readonly outputSchema?: FlexibleSchema;
-  /**
-   * Advertise this tool only to the root session, hiding it from subagent
-   * sessions. Set on the injected `agent` self-delegation tool so children
-   * cannot delegate recursively. Absent means visible everywhere.
-   */
   readonly rootOnly?: boolean;
-  readonly toModelOutput?: (output: unknown) => unknown;
-  /**
-   * The version of a dynamically sourced entry the model was offered. A call made from one
-   * version runs only while the entry still has it.
-   */
+  readonly toModelOutput?: (output: unknown, ctx: ToolModelOutputContext) => unknown;
   readonly version?: string;
-  /** Present when this tool starts an associated durable workflow. */
   readonly workflowId?: string;
+  readonly workflowProgram?: WorkflowProgramOptions;
 }

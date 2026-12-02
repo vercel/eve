@@ -5,34 +5,22 @@ import type { CompileAgentResult } from "#compiler/compile-agent.js";
 import { prepareAuthoredRuntimeModules } from "#internal/authored-runtime-modules.js";
 import { writeMaterializedAuthoredModules } from "#internal/materialized-authored-modules.js";
 import {
-  activateDevelopmentRuntimeArtifactsSnapshotTransaction,
+  activateDevelopmentRuntimeArtifactsSnapshot,
   pruneDevelopmentRuntimeArtifactsSnapshots,
   stageDevelopmentRuntimeArtifactsSnapshot,
-  type DevelopmentRuntimeArtifactsActivation,
   type DevelopmentRuntimeArtifactsSnapshot,
 } from "#internal/nitro/dev-runtime-artifacts.js";
-import { isPathInsideOrEqual } from "#internal/nitro/dev-runtime-source-snapshot-local-roots.js";
+import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 export interface DevelopmentGeneration extends DevelopmentRuntimeArtifactsSnapshot {
   readonly authoredWorkflowModules?: AuthoredWorkflowModules;
   readonly fingerprint: string;
-  /** Identity of the authored sources the workflow driver and step registrations are built from. */
   readonly workflowSourceFingerprint?: string;
 }
-
-interface DevelopmentGenerationPruneState {
-  requested: boolean;
-  reconciliationPending: boolean;
-  running: Promise<void> | undefined;
-  onRuntimePruned?: () => Promise<void>;
-}
-
-const developmentGenerationPruneStates = new Map<string, DevelopmentGenerationPruneState>();
 
 export async function stageDevelopmentGeneration(
   compileResult: CompileAgentResult,
 ): Promise<DevelopmentGeneration> {
-  // Drain both operations before discarding a failed candidate's snapshot.
   const [preparation, staging] = await Promise.allSettled([
     prepareAuthoredRuntimeModules({
       appRoot: compileResult.project.appRoot,
@@ -64,8 +52,6 @@ export async function stageDevelopmentGeneration(
       ...snapshot,
       authoredWorkflowModules: prepared.authoredWorkflowModules,
       fingerprint: materialized.fingerprint,
-      // The watcher covers the agent root; shared modules imported from elsewhere
-      // in the package, such as a workspace's root lib/, need their own entries.
       sourceWatchPaths: [
         ...(snapshot.sourceWatchPaths ?? []),
         ...prepared.sourceModules.filter(
@@ -92,39 +78,11 @@ export async function stageDevelopmentGeneration(
 export async function activateDevelopmentGeneration(input: {
   readonly appRoot: string;
   readonly generation: DevelopmentGeneration;
-  readonly onRuntimePruned?: () => Promise<void>;
 }): Promise<void> {
-  const activation = await activateDevelopmentGenerationTransaction(input);
-  activation.commit();
-}
-
-export async function activateDevelopmentGenerationTransaction(input: {
-  readonly appRoot: string;
-  readonly generation: DevelopmentGeneration;
-  readonly onRuntimePruned?: () => Promise<void>;
-}): Promise<DevelopmentRuntimeArtifactsActivation> {
-  const activation = await activateDevelopmentRuntimeArtifactsSnapshotTransaction({
+  await activateDevelopmentRuntimeArtifactsSnapshot({
     appRoot: input.appRoot,
     snapshot: input.generation,
   });
-  let settled = false;
-  return {
-    commit() {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      activation.commit();
-      requestDevelopmentGenerationPrune(input.appRoot, input.onRuntimePruned);
-    },
-    async rollback() {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      await activation.rollback();
-    },
-  };
 }
 
 export async function discardDevelopmentGeneration(
@@ -133,62 +91,171 @@ export async function discardDevelopmentGeneration(
   await rm(generation.snapshotRoot, { force: true, recursive: true });
 }
 
-function requestDevelopmentGenerationPrune(
-  appRoot: string,
-  onRuntimePruned: (() => Promise<void>) | undefined,
-): void {
-  const state: DevelopmentGenerationPruneState = developmentGenerationPruneStates.get(appRoot) ?? {
-    requested: false,
-    reconciliationPending: false,
-    running: undefined,
-  };
-  developmentGenerationPruneStates.set(appRoot, state);
-  state.requested = true;
-  state.onRuntimePruned = onRuntimePruned;
-  if (state.running === undefined) {
-    startDevelopmentGenerationPruning(appRoot, state);
+type PrunerState =
+  | { readonly status: "idle"; readonly reconciliationPending: boolean }
+  | {
+      readonly status: "running";
+      readonly queued: boolean;
+      readonly reconciliationPending: boolean;
+      readonly task: Promise<void>;
+    }
+  | {
+      readonly status: "closing";
+      readonly reconciliationPending: boolean;
+      readonly task: Promise<void>;
+    }
+  | { readonly status: "closed" };
+
+type PrunerEvent =
+  | { readonly type: "request"; readonly task?: Promise<void> }
+  | { readonly type: "prune-succeeded"; readonly removed: boolean }
+  | { readonly type: "prune-failed" }
+  | { readonly type: "reconcile-succeeded" }
+  | { readonly type: "pass-completed" }
+  | { readonly type: "close" };
+
+function transitionPruner(state: PrunerState, event: PrunerEvent): PrunerState {
+  switch (event.type) {
+    case "request":
+      switch (state.status) {
+        case "idle":
+          if (event.task === undefined) {
+            throw new Error("Starting the development generation pruner requires a task promise.");
+          }
+          return {
+            status: "running",
+            queued: false,
+            reconciliationPending: state.reconciliationPending,
+            task: event.task,
+          };
+        case "running":
+          return { ...state, queued: true };
+        case "closing":
+        case "closed":
+          return state;
+      }
+    case "prune-succeeded":
+      switch (state.status) {
+        case "running":
+        case "closing":
+          return {
+            ...state,
+            reconciliationPending: state.reconciliationPending || event.removed,
+          };
+        case "idle":
+        case "closed":
+          throw new Error(
+            `Cannot record development generation prune result in "${state.status}" state.`,
+          );
+      }
+    case "prune-failed":
+      switch (state.status) {
+        case "running":
+        case "closing":
+          return { ...state, reconciliationPending: true };
+        case "idle":
+        case "closed":
+          throw new Error(
+            `Cannot record development generation prune failure in "${state.status}" state.`,
+          );
+      }
+    case "reconcile-succeeded":
+      switch (state.status) {
+        case "running":
+        case "closing":
+          return { ...state, reconciliationPending: false };
+        case "idle":
+        case "closed":
+          throw new Error(
+            `Cannot record development generation reconciliation in "${state.status}" state.`,
+          );
+      }
+    case "pass-completed":
+      switch (state.status) {
+        case "running":
+          return state.queued
+            ? { ...state, queued: false }
+            : { status: "idle", reconciliationPending: state.reconciliationPending };
+        case "closing":
+          return { status: "closed" };
+        case "idle":
+        case "closed":
+          throw new Error(
+            `Cannot complete development generation prune pass in "${state.status}" state.`,
+          );
+      }
+    case "close":
+      switch (state.status) {
+        case "idle":
+          return { status: "closed" };
+        case "running":
+          return {
+            status: "closing",
+            reconciliationPending: state.reconciliationPending,
+            task: state.task,
+          };
+        case "closing":
+        case "closed":
+          return state;
+      }
   }
 }
 
-function startDevelopmentGenerationPruning(
-  appRoot: string,
-  state: DevelopmentGenerationPruneState,
-): void {
-  state.running = (async () => {
-    while (state.requested) {
-      state.requested = false;
-      const onRuntimePruned = state.onRuntimePruned;
-      let removedSnapshots: boolean;
+export function createDevelopmentGenerationPruner(input: {
+  readonly appRoot: string;
+  readonly onRuntimePruned?: () => Promise<void>;
+}): DevelopmentGenerationPruner {
+  let state: PrunerState = { status: "idle", reconciliationPending: false };
+
+  const run = async (): Promise<void> => {
+    while (true) {
+      let pruned = false;
       try {
-        removedSnapshots = await pruneDevelopmentRuntimeArtifactsSnapshots({ appRoot });
+        const removed = await pruneDevelopmentRuntimeArtifactsSnapshots({ appRoot: input.appRoot });
+        state = transitionPruner(state, { type: "prune-succeeded", removed });
+        pruned = true;
       } catch (error) {
-        // A failed prune may already have removed some snapshots.
-        state.reconciliationPending ||= onRuntimePruned !== undefined;
-        throw error;
+        state = transitionPruner(state, { type: "prune-failed" });
+        console.warn(`[eve:dev] failed to prune runtime generations: ${String(error)}`);
       }
-      state.reconciliationPending ||= removedSnapshots && onRuntimePruned !== undefined;
-      try {
-        if (state.reconciliationPending && onRuntimePruned !== undefined) {
-          await onRuntimePruned();
-          state.reconciliationPending = false;
+      if (
+        pruned &&
+        (state.status === "running" || state.status === "closing") &&
+        state.reconciliationPending &&
+        input.onRuntimePruned !== undefined
+      ) {
+        try {
+          await input.onRuntimePruned();
+          state = transitionPruner(state, { type: "reconcile-succeeded" });
+        } catch (error) {
+          console.warn(`[eve:dev] failed to reconcile expired Workflow runs: ${String(error)}`);
         }
-      } catch (error) {
-        console.warn(`[eve:dev] failed to reconcile expired Workflow runs: ${String(error)}`);
       }
+      state = transitionPruner(state, { type: "pass-completed" });
+      if (state.status !== "running") return;
     }
-  })()
-    .catch((error) => {
-      console.warn(`[eve:dev] failed to prune runtime generations: ${String(error)}`);
-    })
-    .finally(() => {
-      state.running = undefined;
-      if (state.requested) {
-        startDevelopmentGenerationPruning(appRoot, state);
-      } else if (!state.reconciliationPending) {
-        developmentGenerationPruneStates.delete(appRoot);
-      } else {
-        // Retry failed cleanup on the next activation, even if its prune is a no-op.
-        state.onRuntimePruned = undefined;
+  };
+
+  return {
+    request() {
+      if (state.status === "idle") {
+        const done = Promise.withResolvers<void>();
+        state = transitionPruner(state, { type: "request", task: done.promise });
+        void run().finally(done.resolve);
+        return;
       }
-    });
+      state = transitionPruner(state, { type: "request" });
+    },
+    async close() {
+      state = transitionPruner(state, { type: "close" });
+      if (state.status === "closing") {
+        await state.task;
+      }
+    },
+  };
+}
+
+export interface DevelopmentGenerationPruner {
+  request(): void;
+  close(): Promise<void>;
 }

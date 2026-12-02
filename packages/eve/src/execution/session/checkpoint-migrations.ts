@@ -1,50 +1,122 @@
-import { SESSION_CHECKPOINT_VERSION, type SessionCheckpoint } from "#execution/session/handoff.js";
+import {
+  SESSION_CHECKPOINT_VERSION,
+  type SessionCheckpoint,
+} from "#execution/session/checkpoint.js";
 import {
   importPreV27Checkpoint,
   isPreV27CheckpointVersion,
   type PreV27Checkpoint,
 } from "#execution/session/pre-v27-checkpoint.js";
 import { CheckpointRefusal, refuse } from "#execution/session/checkpoint-refusal.js";
+import { REACTIONS_STATE_KEY } from "#definitions/continuation.js";
 import { isObject } from "#shared/guards.js";
+import type { JsonValue } from "#shared/json.js";
 import {
   DELIVERY_IDEMPOTENCY_WINDOW,
   MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH,
 } from "#channel/delivery-idempotency.js";
 
-/**
- * Oldest checkpoint a successor upgrades in place: the first that writes v27 session events.
- * Older ones, from an owner before v27, are imported instead (`pre-v27-checkpoint.ts`): their
- * stream's lines, projection, and private records of running work changed shape together, so the
- * successor also folds their stream before it continues.
- */
 export const MIN_SESSION_CHECKPOINT_VERSION = 18;
 
 export type SessionCheckpointMigration =
   | { readonly kind: "current"; readonly checkpoint: SessionCheckpoint }
-  /** A checkpoint from an owner before v27, still without the projection its stream holds. */
   | { readonly kind: "pre-v27"; readonly imported: PreV27Checkpoint }
-  /** An owner before v27 still runs work for the session; a later delivery can move it. */
   | { readonly kind: "busy"; readonly detail: string }
   | { readonly kind: "incompatible"; readonly detail: string };
 
 type CheckpointRecord = Record<string, unknown>;
 
-/**
- * One pure upgrade per checkpoint version, keyed by the version it reads. Bumping
- * `SESSION_CHECKPOINT_VERSION` within v27 adds the step from the previous version: a successor
- * accepts its predecessors' checkpoints back to {@link MIN_SESSION_CHECKPOINT_VERSION}. A step
- * refuses state the current build cannot continue, such as work still in flight; the owner then
- * keeps the session.
- */
 const CHECKPOINT_UPGRADES: Readonly<
   Record<number, (checkpoint: CheckpointRecord) => CheckpointRecord>
-> = {};
+> = {
+  18: (checkpoint) => withDefinitionRecords(withoutStoredPrompt(checkpoint)),
+};
 
-/**
- * Upgrades a checkpoint written by an older eve build to the current shape.
- * Pure, so the session workflow can run it before validation. Newer
- * checkpoints and those older than eve 0.69 are incompatible.
- */
+const OFFERED_CATALOG_TOOLS_KEY = "eve.offeredCatalogTools";
+const HISTORY_STATE_KEY = "eve.historyState";
+const CATALOG_SLOT = "eve.catalog";
+
+function withDefinitionRecords(checkpoint: CheckpointRecord): CheckpointRecord {
+  const context = checkpoint.serializedContext;
+  if (!isObject(context)) return checkpoint;
+  const {
+    [OFFERED_CATALOG_TOOLS_KEY]: offered,
+    [REACTIONS_STATE_KEY]: reactions,
+    ...rest
+  } = context;
+  const { appended, ...state } = isObject(reactions) ? reactions : {};
+  if (offered === undefined && appended === undefined) return checkpoint;
+  const slots = isObject(state.slots) ? state.slots : {};
+  const latest = isObject(state.latest) ? state.latest : {};
+  const catalog = offeredCatalogTools(offered);
+  const held = heldInstructions(appended, slots, checkpoint.history);
+  const history = isObject(rest[HISTORY_STATE_KEY]) ? rest[HISTORY_STATE_KEY] : {};
+  return {
+    ...checkpoint,
+    serializedContext: {
+      ...rest,
+      [REACTIONS_STATE_KEY]: {
+        ...state,
+        latest,
+        slots: {
+          ...(catalog !== undefined && {
+            [CATALOG_SLOT]: {
+              digest: "",
+              since: typeof latest["*"] === "number" ? latest["*"] : 0,
+              value: catalog,
+            },
+          }),
+          ...slots,
+        },
+      },
+      ...(held.length > 0 && {
+        [HISTORY_STATE_KEY]: {
+          ...history,
+          announcements: { ...Object.fromEntries(held), ...(history.announcements as object) },
+        },
+      }),
+    },
+  };
+}
+
+function heldInstructions(
+  appended: unknown,
+  slots: CheckpointRecord,
+  history: unknown,
+): [string, string][] {
+  const said = new Set(
+    (Array.isArray(history) ? history : []).flatMap((message) =>
+      isObject(message) && message.kind === "context.instruction" ? [message.content] : [],
+    ),
+  );
+  return Object.entries(isObject(appended) ? appended : {}).flatMap(([id, digest]) => {
+    const slot = slots[id];
+    const value = isObject(slot) && isObject(slot.value) ? slot.value : {};
+    return typeof digest === "string" && value.role === "user" && said.has(value.content)
+      ? [[id, digest] as [string, string]]
+      : [];
+  });
+}
+
+function offeredCatalogTools(offered: unknown): Record<string, JsonValue> | undefined {
+  if (!isObject(offered)) return undefined;
+  const tools = {
+    connections: offered.connections === true,
+    searchableSkills: offered.searchableSkills === true,
+    skills: offered.skills === true,
+    tools: offered.tools === true,
+  };
+  return Object.values(tools).includes(true) ? tools : undefined;
+}
+
+function withoutStoredPrompt(checkpoint: CheckpointRecord): CheckpointRecord {
+  const state = checkpoint.sessionState;
+  if (!isObject(state) || !isObject(state.snapshot) || !isObject(state.snapshot.session))
+    return checkpoint;
+  const { agent: _agent, ...session } = state.snapshot.session;
+  return { ...checkpoint, sessionState: { ...state, snapshot: { ...state.snapshot, session } } };
+}
+
 export function migrateSessionCheckpoint(checkpoint: unknown): SessionCheckpointMigration {
   if (!isObject(checkpoint)) return { kind: "incompatible", detail: "checkpoint is not an object" };
   const { version } = checkpoint;
@@ -52,10 +124,11 @@ export function migrateSessionCheckpoint(checkpoint: unknown): SessionCheckpoint
     const result = importPreV27Checkpoint({ ...checkpoint, version });
     if (result.kind !== "pre-v27") return result;
     const { imported } = result;
-    if (!isCurrentCheckpoint(imported.checkpoint)) {
+    const upgraded = withDefinitionRecords(imported.checkpoint);
+    if (!isCurrentCheckpoint(upgraded)) {
       return { kind: "incompatible", detail: `checkpoint version ${version} is incomplete` };
     }
-    return { kind: "pre-v27", imported: { ...imported, checkpoint: imported.checkpoint } };
+    return { kind: "pre-v27", imported: { ...imported, checkpoint: upgraded } };
   }
   if (
     typeof version !== "number" ||

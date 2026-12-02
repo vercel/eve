@@ -1,9 +1,13 @@
+// @linux-only: tool stub replay on Workflow
 import { jsonSchema } from "ai";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
-import { toolStubProvider } from "#context/providers/tool-stubs.js";
+import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
+import { toolStubPlayback } from "#execution/tool-stub-host.js";
+import { workflowToolStubs } from "#execution/workflow-host/tool-stubs.js";
 import { appendTaskContext } from "#execution/tasks/model-step.js";
 import { toolCallModelOutput } from "#harness/tool-call-io.js";
+import { toolModelOutputContext } from "#harness/tool-model-output.js";
 import {
   createTask,
   readTaskTable,
@@ -122,7 +126,6 @@ describe("durable tool stub playback", () => {
             callIds: ["lookup"],
             outcome: { status: "completed", output: "raw" },
           });
-          // Reload the saved task result before processing its output in the next turn.
           const session = JSON.parse(
             JSON.stringify(
               writeTaskTable(
@@ -138,13 +141,11 @@ describe("durable tool stub playback", () => {
             auth: { current: null, initiator: null },
           });
           await contextStorage.run(context, async () => {
-            context.set(
-              ToolStubsKey,
-              reportingFails ? { ...scope, token: "unavailable-playback" } : scope,
-            );
+            const served = reportingFails ? { ...scope, token: "unavailable-playback" } : scope;
+            context.set(ToolStubsKey, served);
             context.setVirtualContext(
-              toolStubProvider.key,
-              toolStubProvider.create(context)!.value,
+              ToolStubPlaybackKey,
+              toolStubPlayback(workflowToolStubs, served),
             );
             const outputError = new Error("Invalid output.");
             const definition = {
@@ -164,6 +165,7 @@ describe("durable tool stub playback", () => {
             const delivered = await appendTaskContext({
               session,
               messages: [],
+              outputContext: toolModelOutputContext,
               tools: new Map([["lookup", definition]]),
             });
             expect(JSON.stringify(delivered.messages)).toContain("raw");

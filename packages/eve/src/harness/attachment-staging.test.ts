@@ -1,7 +1,6 @@
 import type { FilePart, ModelMessage, UserContent } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChannelAdapterContext } from "#channel/adapter.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey } from "#context/keys.js";
 import { decodeSandboxRef, isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
@@ -10,7 +9,6 @@ import { type MockSandbox, mockSandbox } from "#internal/testing/mocks/mock-sand
 import {
   hydrateSandboxAttachments,
   moveToolResultFilesToUserMessages,
-  stageAttachmentsForAdapter,
   stageAttachmentsToSandbox,
   stageToolResultMedia,
 } from "#harness/attachment-staging.js";
@@ -18,21 +16,14 @@ import {
 const UTF8 = new TextEncoder();
 const ATTACHMENTS_PATH_PATTERN = /^\/workspace\/\.eve\/attachments\/[0-9a-f]{16}\//;
 
-/**
- * Minimal {@link ChannelAdapterContext} for tests that never encounter
- * an attachment ref. Backed by an empty {@link ContextContainer} so
- * any accidental ref will fail the `ChannelKey` lookup inside staging
- * and surface as a clear `missing-adapter` error instead of silently
- * succeeding.
- */
-const STUB_ADAPTER_CTX: ChannelAdapterContext = {
-  ctx: new ContextContainer(),
-  state: {},
-  session: {
-    id: "",
-    auth: { current: null, initiator: null },
-  },
-};
+function stageInSandbox(
+  sandbox: MockSandbox,
+  content: string | UserContent,
+): Promise<string | UserContent> {
+  const ctx = new ContextContainer();
+  ctx.set(SandboxKey, sandbox.access);
+  return contextStorage.run(ctx, () => stageAttachmentsToSandbox(content));
+}
 
 function findWrite(
   sandbox: ReturnType<typeof mockSandbox>,
@@ -41,14 +32,10 @@ function findWrite(
   return sandbox.writes.find((write) => write.path.endsWith(filenameSuffix));
 }
 
-describe("stageAttachmentsForAdapter", () => {
+describe("stageAttachmentsToSandbox", () => {
   it("passes plain-string messages through unchanged and never touches the sandbox", async () => {
     const sandbox = mockSandbox();
-    const result = await stageAttachmentsForAdapter(
-      "summarize this",
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    );
+    const result = await stageInSandbox(sandbox, "summarize this");
 
     expect(result).toBe("summarize this");
     expect(sandbox.writes).toHaveLength(0);
@@ -63,21 +50,13 @@ describe("stageAttachmentsForAdapter", () => {
       { data, filename: "quarterly.csv", mediaType: "text/csv", type: "file" },
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as UserContent;
+    const staged = (await stageInSandbox(sandbox, content)) as UserContent;
 
     expect(staged).toHaveLength(2);
     expect(staged[0]).toEqual({ type: "text", text: "summarize this csv" });
     const filePart = staged[1] as FilePart;
     expect(filePart.type).toBe("file");
-    // mediaType is preserved in parallel with the ref so AI SDK
-    // consumers still see the expected shape.
     expect(filePart.mediaType).toBe("text/csv");
-    // data is an eve-sandbox: ref URL (NOT raw bytes) — the key
-    // invariant the refactor establishes.
     expect(isSandboxRefUrl(filePart.data)).toBe(true);
     const ref = decodeSandboxRef(filePart.data as URL);
     expect(ref.mediaType).toBe("text/csv");
@@ -102,11 +81,7 @@ describe("stageAttachmentsForAdapter", () => {
       },
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as UserContent;
+    const staged = (await stageInSandbox(sandbox, content)) as UserContent;
     const filePart = staged[0] as FilePart;
 
     expect(filePart.filename?.endsWith("/passwd")).toBe(true);
@@ -126,11 +101,7 @@ describe("stageAttachmentsForAdapter", () => {
       },
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as UserContent;
+    const staged = (await stageInSandbox(sandbox, content)) as UserContent;
     const filePart = staged[0] as FilePart;
 
     expect(filePart.filename?.endsWith("/weird_name_.txt")).toBe(true);
@@ -146,11 +117,7 @@ describe("stageAttachmentsForAdapter", () => {
       },
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as UserContent;
+    const staged = (await stageInSandbox(sandbox, content)) as UserContent;
     const filePart = staged[0] as FilePart;
 
     expect(filePart.filename).toMatch(/\/attachments\/[0-9a-f]{16}\/file-[0-9a-f]{16}$/);
@@ -164,18 +131,10 @@ describe("stageAttachmentsForAdapter", () => {
       { data: dataUrl, filename: "report.csv", mediaType: "text/csv", type: "file" },
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as UserContent;
+    const staged = (await stageInSandbox(sandbox, content)) as UserContent;
     const filePart = staged[0] as FilePart;
 
     expect(filePart.filename?.endsWith("/report.csv")).toBe(true);
-    // Post-staging `data` is the sandbox ref — not the bytes — so
-    // `session.history` never carries the raw payload across step
-    // boundaries. The bytes are written into the sandbox and
-    // rehydrated by the tool loop right before the model call.
     expect(isSandboxRefUrl(filePart.data)).toBe(true);
     const ref = decodeSandboxRef(filePart.data as URL);
     expect(ref.size).toBe(Buffer.byteLength(payload, "utf8"));
@@ -196,15 +155,9 @@ describe("stageAttachmentsForAdapter", () => {
       { data: base64, filename: "plain.txt", mediaType: "text/plain", type: "file" },
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as UserContent;
+    const staged = (await stageInSandbox(sandbox, content)) as UserContent;
     const filePart = staged[0] as FilePart;
 
-    // Post-staging, `data` is the sandbox ref URL; the decoded bytes
-    // live in the sandbox, not on the message.
     expect(isSandboxRefUrl(filePart.data)).toBe(true);
 
     const written = sandbox.writes[0]?.content as Buffer;
@@ -225,14 +178,9 @@ describe("stageAttachmentsForAdapter", () => {
       },
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as UserContent;
+    const staged = (await stageInSandbox(sandbox, content)) as UserContent;
     const filePart = staged[0] as FilePart;
 
-    // Same URL, no re-write, no re-fetch.
     expect(filePart.data).toBe(existingRef);
     expect(sandbox.writes).toHaveLength(0);
   });
@@ -251,7 +199,7 @@ describe("stageAttachmentsForAdapter", () => {
       { data: uint8Bytes, filename: "u8.bin", mediaType: "application/octet-stream", type: "file" },
     ];
 
-    await stageAttachmentsForAdapter(content, sandbox.session, STUB_ADAPTER_CTX);
+    await stageInSandbox(sandbox, content);
 
     const ab = findWrite(sandbox, "ab.bin")?.content as Buffer;
     const u8 = findWrite(sandbox, "u8.bin")?.content as Buffer;
@@ -267,11 +215,7 @@ describe("stageAttachmentsForAdapter", () => {
       { data: bytes, filename: "b.txt", mediaType: "text/plain", type: "file" },
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as UserContent;
+    const staged = (await stageInSandbox(sandbox, content)) as UserContent;
     const first = staged[0] as FilePart;
     const second = staged[1] as FilePart;
 
@@ -289,11 +233,7 @@ describe("stageAttachmentsForAdapter", () => {
       { type: "image", mediaType: "image/png", image: new Uint8Array([1, 2, 3]) },
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as Exclude<UserContent, string>;
+    const staged = (await stageInSandbox(sandbox, content)) as Exclude<UserContent, string>;
 
     expect(staged[0]).toEqual({ type: "text", text: "hi" });
     expect(staged[1]?.type).toBe("image");
@@ -303,16 +243,10 @@ describe("stageAttachmentsForAdapter", () => {
   it("falls back to application/octet-stream in the ref when mediaType is absent on the FilePart", async () => {
     const sandbox = mockSandbox();
     const content: UserContent = [
-      // mediaType omitted — the ref's `type` param still has to be
-      // populated because decodeSandboxRef rejects empty strings.
       { data: Buffer.from("bytes", "utf8"), filename: "x.bin", type: "file" } as FilePart,
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as UserContent;
+    const staged = (await stageInSandbox(sandbox, content)) as UserContent;
     const filePart = staged[0] as FilePart;
 
     expect(isSandboxRefUrl(filePart.data)).toBe(true);
@@ -322,11 +256,6 @@ describe("stageAttachmentsForAdapter", () => {
   });
 
   it("resolves authored paths through the sandbox so backend-specific workspace roots are honored", async () => {
-    // The runtime's real Vercel sandbox backend rewrites /workspace/...
-    // to /vercel/sandbox/workspace/..., matching what read_file and bash
-    // see. The mock sandbox does not itself rewrite (it anchors relative
-    // paths under /workspace/), so this test pins the expected format
-    // to make regressions in the staging path visible.
     const sandbox = mockSandbox();
     const content: UserContent = [
       {
@@ -337,34 +266,12 @@ describe("stageAttachmentsForAdapter", () => {
       },
     ];
 
-    const staged = (await stageAttachmentsForAdapter(
-      content,
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as UserContent;
+    const staged = (await stageInSandbox(sandbox, content)) as UserContent;
     const filePart = staged[0] as FilePart;
 
     expect(filePart.filename).toMatch(ATTACHMENTS_PATH_PATTERN);
   });
-});
 
-function unresumableSandboxContext(): ContextContainer {
-  const ctx = new ContextContainer();
-  ctx.set(SandboxKey, {
-    captureState: async () => ({ session: null }),
-    get: async () => {
-      throw new Error('docker session "ses_1" is no longer available to resume.');
-    },
-    open: async () => {
-      throw new Error('docker session "ses_1" is no longer available to resume.');
-    },
-    prepare() {},
-    stop: async () => {},
-  });
-  return ctx;
-}
-
-describe("stageAttachmentsToSandbox", () => {
   it("replaces an inbound file with a note when the sandbox cannot be resumed", async () => {
     const staged = await contextStorage.run(unresumableSandboxContext(), () =>
       stageAttachmentsToSandbox([
@@ -384,6 +291,22 @@ describe("stageAttachmentsToSandbox", () => {
     ]);
   });
 });
+
+function unresumableSandboxContext(): ContextContainer {
+  const ctx = new ContextContainer();
+  ctx.set(SandboxKey, {
+    captureState: async () => ({ session: null }),
+    get: async () => {
+      throw new Error('docker session "ses_1" is no longer available to resume.');
+    },
+    open: async () => {
+      throw new Error('docker session "ses_1" is no longer available to resume.');
+    },
+    prepare() {},
+    stop: async () => {},
+  });
+  return ctx;
+}
 
 describe("stageToolResultMedia", () => {
   it("preserves a remote tool-result file without resuming a sandbox", async () => {
@@ -418,8 +341,6 @@ describe("stageToolResultMedia", () => {
     expect(staged).toEqual(messages);
   });
 
-  // #4839: a throw here escapes the step after its model call and tools ran,
-  // so the step retries and replays them.
   it("replaces a returned file with a note when the sandbox cannot be resumed", async () => {
     const ctx = unresumableSandboxContext();
     const toolResult = (value: unknown) =>
@@ -455,8 +376,6 @@ describe("stageToolResultMedia", () => {
     ]);
   });
 
-  // #4839: a sandbox that opens but rejects the write (a cached handle to a
-  // dead VM, a sandbox past its timeout) throws out of the step the same way.
   it("replaces a returned file with a note when the sandbox rejects the write", async () => {
     const sandbox = mockSandbox();
     const ctx = new ContextContainer();
@@ -503,8 +422,6 @@ describe("stageToolResultMedia", () => {
   });
 });
 
-// Each test hydrates under its own session id, so bytes cached by one test
-// never satisfy another.
 describe("hydrateSandboxAttachments", () => {
   function sessionContext(sessionId: string, sandbox: MockSandbox): ContextContainer {
     const ctx = new ContextContainer();
@@ -517,13 +434,8 @@ describe("hydrateSandboxAttachments", () => {
     return contextStorage.run(ctx, () => hydrateSandboxAttachments([{ content, role: "user" }]));
   }
 
-  // Staged outside any session, as by another process: nothing is cached.
   async function stageElsewhere(sandbox: MockSandbox, file: FilePart): Promise<FilePart> {
-    const [staged] = (await stageAttachmentsForAdapter(
-      [file],
-      sandbox.session,
-      STUB_ADAPTER_CTX,
-    )) as FilePart[];
+    const [staged] = (await stageInSandbox(sandbox, [file])) as FilePart[];
     return staged!;
   }
 
@@ -585,7 +497,6 @@ describe("hydrateSandboxAttachments", () => {
       png("private.png", pngBytes(32, 32, 64)),
     );
 
-    // Bob's sandbox never held the file, so only a cache hit could inline it.
     const hydrated = await hydrate(sessionContext("ses_bob", mockSandbox()), [image]);
 
     expect(hydrated[0]?.content).toEqual([fileNotFound(image)]);
@@ -617,7 +528,6 @@ describe("hydrateSandboxAttachments", () => {
     const sandbox = mockSandbox();
     const bytes = pngBytes(32, 32, 64);
     const image = await stageElsewhere(sandbox, png("logo.png", bytes));
-    // Same size, different bytes: only the content address can tell them apart.
     await sandbox.session.writeBinaryFile({
       content: Buffer.alloc(bytes.byteLength, 0x41),
       path: image.filename!,

@@ -2,6 +2,8 @@
 title: "Workflows as Tools"
 description: "Define durable workflow tools that wait for people, webhooks, or timers without holding compute."
 url: /tools/workflows
+keywords:
+  - code mode
 ---
 
 A workflow tool is a tool whose calls can wait for a person, a webhook, or a timer without holding
@@ -73,10 +75,11 @@ continues, deploys, and returns one tool result.
 
 ### Rules
 
-- Default-export `defineWorkflowTool({ ... })` with exactly one entry point: `execute`, `task`, or
-  `serve`. Defining none, or more than one, throws when the tool is defined.
+- Default-export `defineWorkflowTool({ ... })`, or assign it to a top-level `const` that a
+  `defineDynamic` function returns, with exactly one entry point: `execute`, `task`, or `serve`.
+  Defining none, or more than one, throws when the tool is defined.
 - Write the entry point inline, or reference a top-level `async function` in the same module or an
-  imported application module. `execute` and `task` can be async generators; `serve` can't.
+  imported application or extension module. `execute` and `task` can be async generators; `serve` can't.
 - Start the entry point with `"use workflow"`. A missing directive is a build error, even if another
   function in the module has one.
 - `"use step"` marks a top-level `async function` in the tool module, or any module it imports, as a
@@ -88,13 +91,16 @@ continues, deploys, and returns one tool result.
   in the body. Both use eve's bundled Workflow SDK, so your app needs no `workflow` dependency. See
   [Workflow imports](#workflow-imports).
 - The tool's input must be a JSON object.
-- Workflow bodies are for static tools under `agent/tools/`, not tools a `defineDynamic` function
-  returns. `"use workflow"` in `defineTool`, a bare tool object, a channel handler, or a schedule
+- A `defineDynamic` function can return a workflow tool that a top-level `const` holds; see
+  [Return a workflow tool](/docs/guides/dynamic-capabilities#return-a-workflow-tool).
+  `"use workflow"` in `defineTool`, a bare tool object, a channel handler, or a schedule
   handler fails the build. To start a session from a channel or schedule, use the
   [channel operations](/docs/channels/custom#channel-operations-and-session-handles) or
   [schedule handler](/docs/schedules#handler-form-run) APIs.
-- Workflow imports resolve `paths` aliases from `tsconfig.json` or `jsconfig.json`, including in a
-  workspace package. An [agent workspace](/docs/concepts/project-structure#several-root-agents)
+- Workflow imports resolve `paths` aliases from your package's own `tsconfig.json` or
+  `jsconfig.json`, including configs it extends. Source in a workspace package uses that package's
+  own config. eve doesn't search parent directories for a config. An
+  [agent workspace](/docs/concepts/project-structure#several-root-agents)
   member can import workflow and step modules from the shared root package, such as `lib/`. An
   unresolved workflow import fails the build and names the missing import.
 
@@ -108,7 +114,9 @@ The context depends on where your code runs:
 
 Call `ctx.agent()` and `ctx.ask()` and read `ctx.agents` in the workflow body. Pass a step only the
 serializable values it needs. Call `getSandbox`, `getToken`, `requireAuth`, and `to` in a step, because
-the workflow body throws when it calls them. Ordinary tools, channel handlers, and schedule handlers
+the workflow body throws when it calls them. A step can't read or update
+[`defineState`](/docs/concepts/state#update-state-from-a-workflow-tool) state; return the value and
+save it from a `call.settled` hook. Ordinary tools, channel handlers, and schedule handlers
 don't receive `agent`, `agents`, or `ask`. Import `WorkflowStepToolContext` from `eve/tools` to type
 step helpers.
 
@@ -121,22 +129,25 @@ import { createHook, sleep } from "eve/workflow";
 import { resumeHook } from "eve/workflow/api";
 ```
 
-| Export                                 | Entry              | What it does                                                                                                                                                                             |
-| -------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `createHook<T>({ token?, metadata? })` | `eve/workflow`     | Returns a `WorkflowHook<T>`. Await it for the next payload, or iterate it with `for await`. `metadata` is JSON stored with the hook.                                                     |
-| `createWebhook({ respondWith? })`      | `eve/workflow`     | Returns a `WorkflowWebhook` whose `url` resumes it with the incoming `Request`. With `respondWith: "manual"`, answer each `WorkflowWebhookRequest` with `request.respondWith(response)`. |
-| `sleep(duration)`                      | `eve/workflow`     | Waits for a duration such as `"1h"` or a number of milliseconds, or until a `Date`.                                                                                                      |
-| `getWorkflowMetadata()`                | `eve/workflow`     | Returns the run's `workflowName`, `workflowRunId`, `workflowStartedAt`, and `url`.                                                                                                       |
-| `FatalError`, `RetryableError`         | `eve/workflow`     | Throw `FatalError` to fail without a retry. Throw `RetryableError`, with an optional `{ retryAfter }`, to retry a step.                                                                  |
-| `start(workflow, args)`                | `eve/workflow/api` | Starts a `"use workflow"` function on the agent's own workflow queue and deployment. It takes no options; omit `args` when the function takes none.                                      |
-| `getRun(runId)`                        | `eve/workflow/api` | Returns a `WorkflowRun<T>` with `runId`, `status`, `returnValue`, and `cancel()`. `start` returns the same type.                                                                         |
-| `resumeHook(token, payload)`           | `eve/workflow/api` | Sends a payload to the hook with that token.                                                                                                                                             |
+| Export                                 | Entry                       | What it does                                                                                                                                                                             |
+| -------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createHook<T>({ token?, metadata? })` | `eve/workflow`              | Returns a `WorkflowHook<T>`. Await it for the next payload, or iterate it with `for await`. `metadata` is JSON stored with the hook.                                                     |
+| `createWebhook({ respondWith? })`      | `eve/workflow`              | Returns a `WorkflowWebhook` whose `url` resumes it with the incoming `Request`. With `respondWith: "manual"`, answer each `WorkflowWebhookRequest` with `request.respondWith(response)`. |
+| `sleep(duration)`                      | `eve/workflow`              | Waits for a duration such as `"1h"` or a number of milliseconds, or until a `Date`.                                                                                                      |
+| `getWorkflowMetadata()`                | `eve/workflow`              | Returns the run's `workflowName`, `workflowRunId`, `workflowStartedAt`, and `url`.                                                                                                       |
+| `getStepMetadata()`                    | `eve/workflow`              | Inside a `"use step"` function, returns the step's `stepId`, which stays the same across retries, its `attempt` (from 1), and `maxAttempts`.                                             |
+| `FatalError`, `RetryableError`         | `eve/workflow`              | Throw `FatalError` to fail without a retry. Throw `RetryableError`, with an optional `{ retryAfter }`, to retry a step.                                                                  |
+| `rateLimit(options)`                   | `eve/experimental/workflow` | Waits for a slot under a rate limit shared across runs (`{ key, limit, period, maxWait?, burst? }`). Requires a spec 10 run.                                                             |
+| `RateLimitMaxWaitError`                | `eve/experimental/workflow` | Thrown by `rateLimit()` when no slot is available within `maxWait`. Check `RateLimitMaxWaitError.is(error)` in a `catch` block.                                                          |
+| `start(workflow, args)`                | `eve/workflow/api`          | Starts a `"use workflow"` function on the agent's own workflow queue and deployment. It takes no options; omit `args` when the function takes none.                                      |
+| `getRun(runId)`                        | `eve/workflow/api`          | Returns a `WorkflowRun<T>` with `runId`, `status`, `returnValue`, and `cancel()`. `start` returns the same type.                                                                         |
+| `resumeHook(token, payload)`           | `eve/workflow/api`          | Sends a payload to the hook with that token.                                                                                                                                             |
 
-A hook's `token` resumes it. Pass a fixed `token` to `createHook` when a route must find the hook later. `await hook.getConflict()` registers the hook before you hand out its token, and resolves to the run that already holds the token, or `null`. Call `dispose()`, or declare the hook with `using`, to release the token.
+A hook's `token` resumes it. Pass a fixed `token` to `createHook` when a route must find the hook later. Don't start a token with `eve:`, because eve uses that prefix for its own hooks, and its callback routes deliver to some of them without authentication. `await hook.getConflict()` registers the hook before you hand out its token, and resolves to `{ runId }` for the run that already holds the token, or `null`. Call `dispose()`, or declare the hook with `using`, to release the token.
 
-Import `WorkflowHook`, `WorkflowHookOptions`, `WorkflowWebhook`, `WorkflowWebhookOptions`, `WorkflowWebhookRequest`, and `WorkflowMetadata` from `eve/workflow` for explicit types.
+Import `WorkflowHook`, `WorkflowHookOptions`, `WorkflowWebhook`, `WorkflowWebhookOptions`, `WorkflowWebhookRequest`, `WorkflowMetadata`, and `StepMetadata` from `eve/workflow`, and `RateLimitOptions` from `eve/experimental/workflow`, for explicit types.
 
-Only these exports are public. A bare `workflow` or `workflow/*` import in an application module fails the build with an error that names these entries.
+Only these exports are public. A bare `workflow` or `workflow/*` import in an application or extension module fails the build with an error that names these entries.
 
 ## Wait for the result
 
@@ -167,6 +178,47 @@ async *execute(input, ctx) {
 
 The tool call stays pending until the answer arrives and the body returns. An ordinary Promise or
 Node.js timer inside a step doesn't pause the workflow or survive a restart.
+
+## End the turn after the call
+
+Set `endsTurn` on an `execute` tool when the call's result is the whole answer, such as a form the
+user fills in on the client with [`ctx.ask`](#ask-a-human-ctxask). The turn ends without another
+model call and without a reply once the call's result arrives:
+
+```ts title="agent/tools/refund_form.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { z } from "zod";
+
+export default defineWorkflowTool({
+  description: "Open a refund form and end your turn when the user submits it.",
+  inputSchema: z.object({ invoiceId: z.string() }),
+  async execute({ invoiceId }, ctx) {
+    "use workflow";
+    const answer = await ctx.ask({
+      prompt: `Refund invoice ${invoiceId}?`,
+      display: "confirmation",
+      options: [
+        { id: "refund", label: "Refund", style: "primary" },
+        { id: "cancel", label: "Cancel" },
+      ],
+    });
+    return {
+      invoiceId,
+      outcome: answer.status === "answered" ? answer.optionId : undefined,
+    };
+  },
+  // declare after execute so TypeScript infers `output`
+  endsTurn: (output) => output.outcome !== undefined,
+});
+```
+
+The function receives the call's output: the body's return value, or its last yield when the body
+returns nothing. Otherwise `endsTurn` works as it does on
+[`defineTool`](/docs/tools#end-the-turn-after-a-tool-call), including when eve ignores it. Only an
+`execute` entry point accepts it; `task` and `serve` reject it.
+
+A message the user sends while the call waits still gets a reply: it withdraws the open question,
+the body returns without an `outcome`, and the function returns `false`.
 
 ## Run calls as tasks: `task`
 
@@ -321,6 +373,7 @@ const answer = await ctx.ask(
     title?: string,
     display?: "confirmation" | "select" | "text",
     options?: { id: string; label: string; description?: string; style?: "primary" | "danger" | "default" }[],
+    initialOptionId?: string, // preselects this option when display is "select"
     allowFreeform?: boolean,
   },
   { signal?: AbortSignal },
@@ -339,6 +392,25 @@ on `ctx.ask`.
 | `answered`    | The person picked an option (`optionId`) or typed a reply (`text`).                                                                                                                                                                  |
 | `cancelled`   | The question was withdrawn before anyone answered, because `signal` or the call's `abortSignal` aborted or a `serve` body replied to the call. The stream reports `interaction.settled` as `withdrawn`, so clients stop offering it. |
 | `unavailable` | The session cannot ask for input, such as a scheduled run. `ctx.ask` returns this immediately.                                                                                                                                       |
+
+Set `initialOptionId` to preselect an option you already expect, such as the team inferred from the
+thread:
+
+```ts
+const answer = await ctx.ask({
+  prompt: "Which team owns this incident?",
+  display: "select",
+  options: teams.map((team) => ({ id: team.id, label: team.name })),
+  initialOptionId: inferredTeam.id,
+});
+```
+
+Only `display: "select"` uses `initialOptionId`, and there it must match one of the `options` ids,
+or `ctx.ask` throws a `TypeError` before it asks anyone. Slack, Discord, Microsoft Teams, and the `eve dev`
+terminal UI preselect the option, and ACP clients receive it as the form field's `default`. Other
+channels show the options without a preselection.
+On Slack and Discord, a **Use** button submits the preselected option, because those platforms send
+nothing when a person keeps the current selection.
 
 A plain follow-up message answers the question when it is the only one open. The message must match
 an option, or the question must allow free text. Answer a question from a subagent with a structured
@@ -596,20 +668,53 @@ JavaScript program at runtime:
 ```ts title="agent/tools/workflow.ts"
 import { workflow } from "eve/tools/workflow";
 
-export default workflow({ maxSubagents: 20 });
+export default workflow({
+  maxSubagents: 20, // 1–128; omit for 100
+  mode: "task", // "task" (default) or "execute"
+});
 ```
 
-The model supplies an async function body through the tool's `js` input. Each call runs as a
-[task](#run-calls-as-tasks-task), so the program's return value reaches the model in a
-`task.result` message.
+The model supplies an async function body through the tool's `js` input. Omit `mode` to run each
+call as a [task](#run-calls-as-tasks-task) that delivers its output in a `task.result` message. Set
+`mode: "execute"` to run the program in the foreground so the turn waits for the result directly.
 
-The program can only call `ctx.agent(name, { message, outputSchema? })`. It sends the message to a
-new session with that agent, and resolves to the reply or, when `outputSchema` is set, to the
-structured value. The program can call subagents hidden with `tool: false` or a same-named
-`disableTool()` file, so list their path-derived names in the tool description or agent
-instructions:
+Set `tools: true` alongside `mode: "execute"` for code mode: programs call the agent's tools,
+connections, and agents directly in the turn:
+
+```ts title="agent/tools/workflow.ts"
+import { workflow } from "eve/tools/workflow";
+
+export default workflow({
+  maxSubagents: 20,
+  mode: "execute",
+  tools: true,
+});
+```
+
+Inside a `tools: true` program, call any callable tool, connection tool, or agent as
+`await tools.<name>(input)` (use `tools["name"](input)` when the name isn't a JavaScript
+identifier), find unlisted tools with `await search({ query })`, or use
+`await ctx.agent(name, { message, outputSchema? })` as an alias for agent calls (passing `model`
+when the target tool declares it, such as `agent({ models })`). Programs
+read each tool's raw return value rather than its `toModelOutput` projection, validate outputs
+against declared `outputSchema` definitions (throwing a catchable `InvalidToolOutput` error on
+mismatch), pause cleanly for batched `Promise.all` approvals or connection sign-ins, replay settled
+calls without re-running them after step interruptions, and stop early if a steering message
+arrives. Each program may make up to 1,024 total calls and `maxSubagents` agent calls, and cannot
+call tools that end the turn, `serve` tools, or another `workflow()` tool.
+
+Without `tools: true`, inside the function body, `ctx` exposes the workflow runtime's capabilities:
+
+| Member                                                                              | Behavior                                                                                                                    |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.agents`                                                                        | Frozen map of callable `{ [name]: { description } }` agents, including agents hidden with `tool: false` or `disableTool()`. |
+| `ctx.agent(name, { message, outputSchema?, files? })`                               | Starts a new child session and resolves to the reply or structured value. Supports `https://` `files`.                      |
+| `ctx.ask({ prompt, title?, display?, options?, allowFreeform?, initialOptionId? })` | Asks the user on the session's channel and resolves to their answer.                                                        |
+| `ctx.sleep(seconds)`                                                                | Pauses up to 1 year without holding compute and resolves to `{ waitedSeconds }`.                                            |
+| `ctx.progress(update)`                                                              | Emits a JSON-serializable progress report while the workflow runs.                                                          |
 
 ```js
+await ctx.progress({ stage: "triage", agents: Object.keys(ctx.agents) });
 const [triage, review] = await Promise.all([
   ctx.agent("ticket-triage", { message: JSON.stringify(tickets) }),
   ctx.agent("ticket-review", { message: JSON.stringify(tickets) }),
@@ -617,32 +722,43 @@ const [triage, review] = await Promise.all([
 return { triage, review };
 ```
 
-Omit `maxSubagents` to allow `100` agent calls; set an integer from `1` through `128`. The program
-can't use the workflow context, session state, credentials, imports, or ordinary tools. Each
-`ctx.agent` call starts a new child session, so a program can't continue a child from an earlier
-call. Agent authorization, questions, approvals, and cancellation work as they do for sessions an
-authored workflow tool opens with `ctx.agent`.
+The program can't read session state, credentials, imports, or ordinary tools. Each `ctx.agent` call
+starts a new child session, so a program can't continue a child from an earlier call. Agent
+authorization, questions, approvals, and cancellation match sessions opened by authored workflow
+tools.
 
-The program continues after every pending call in the current batch finishes, so `Promise.all`
-supports fan-out followed by fan-in. A `ctx.agent` call still pending when the program returns
-fails the workflow, such as one never awaited or one that loses a `Promise.race` or `Promise.any`.
+`console.log`, `console.info`, `console.warn`, `console.error`, and `console.debug` capture output
+up to 64 KiB. When the program logs nothing, the tool returns the program's value directly. When it
+logs output, the tool returns `{ result, logs }`.
 
-A failed child turn, an invalid call, or a call over the `maxSubagents` budget throws a catchable
-`WorkflowProgramAgentError` at that `ctx.agent` call. The error message names the cause.
+The program resumes after every pending call in the current batch finishes, so `Promise.all`
+supports fan-out followed by fan-in. Await every `ctx.agent`, `ctx.ask`, `ctx.sleep`, and
+`ctx.progress` call before returning; leaving a call pending, such as the loser of `Promise.race` or
+`Promise.any`, fails the workflow.
 
-The return value and each `ctx.agent` input pass through `JSON.stringify`, so a `Date` becomes a
-string, and functions and `undefined` members drop. A return value that converts to nothing, such
-as `undefined`, becomes `null`.
+A failed child turn, an invalid `ctx.agent` call, or a call over `maxSubagents` throws a catchable
+`WorkflowProgramAgentError`. Invalid `ctx.ask`, `ctx.sleep`, or `ctx.progress` calls throw a
+catchable `WorkflowProgramError`. Uncaught errors report the line number, note when earlier calls
+already completed, and attach up to 4,000 characters of console output.
 
-| Limit                                     | Value      |
-| ----------------------------------------- | ---------- |
-| Return value or `ctx.agent` input as JSON | 1 MiB      |
-| Child reply as JSON                       | 4 MiB      |
-| Program source                            | 256 KiB    |
-| JavaScript time per start or resume       | 30 seconds |
-| Total time per start or resume            | 5 minutes  |
+Return values and call inputs pass through `JSON.stringify`, so a `Date` becomes a string and
+functions or `undefined` properties drop. Returning `undefined` yields `null`. Results over
+10,000 estimated tokens are truncated to their head and tail when shown to the model.
 
-Time spent waiting for child agents does not count toward either time limit.
+| Limit                                   | Value                    |
+| --------------------------------------- | ------------------------ |
+| Return value or call input as JSON      | 1 MiB                    |
+| Child reply as JSON                     | 4 MiB                    |
+| Continuation state while waiting        | 8 MiB                    |
+| Program source                          | 256 KiB                  |
+| Captured console output                 | 64 KiB                   |
+| `ctx.progress` per update / per step    | 16 KiB / 64 KiB (64 max) |
+| Model-facing result before truncation   | 10,000 estimated tokens  |
+| JavaScript CPU time per start or resume | 30 seconds               |
+| Wall-clock time per start or resume     | 5 minutes                |
+
+Time spent waiting for child agents, human answers, or `ctx.sleep` does not count toward either time
+limit.
 
 ## Start channel sessions: `ctx.to`
 
@@ -870,7 +986,8 @@ async function prepareInput(ctx: WorkflowStepToolContext, input: { value: string
 - The session removes the sandbox when it ends, even when only a step opened it. A step still
   running at that point can open the sandbox again, and nothing removes the new one.
 - When the eve server shuts down, it stops the sandboxes its sessions opened, but not one that only
-  a step opened. With Docker, that container keeps running until the session ends or you stop it.
+  a step opened. With Docker, that container keeps running until the session
+  [goes idle](/docs/sandbox#stop-an-idle-sandbox) or ends, or you stop it.
 - A step can use the sandbox while the session's turns use it, as subagents that share a sandbox
   do. Give each one its own files to write.
 - Steps run at least once and retry after a failure, so make sandbox writes safe to repeat. Write
@@ -978,13 +1095,18 @@ for it. A task doesn't hold the turn. See [Stop early for a new message](#stop-e
 for `steer` messages.
 
 Errors follow the SDK. A thrown error in a step retries per the step's policy; `FatalError` does
-not. An error that escapes the body fails the tool call.
+not. Errors crossing from a step preserve their class, so workflow code can use
+`instanceof FatalError` or `instanceof RetryableError`. When retries are exhausted, the SDK throws a `FatalError`
+with the original error in `cause`. `RetryableError` accepts `{ retryAfter }` as a duration
+string, a number of milliseconds, or a `Date`; its `retryAfter` property is the resolved retry date.
+The default delay is one second. An error that escapes the body fails the tool call.
 
 An interrupted dispatch can start a second run for the same call, and both runs may execute. Use an
 application idempotency key for side effects that must happen only once.
 
 The workflow id comes from the entry point's module path and function name. Inline entry points use
-the tool module and the name `execute`, `task`, or `serve`. Imported ones use their declaring module
-and name. Renaming or moving that function creates a new workflow. Runs in flight finish on the
+the tool module and the name `execute`, `task`, or `serve`. For a tool that a top-level `const`
+holds, the name also carries the `const`, such as `escalate$execute`. Imported ones use their
+declaring module and name. Renaming or moving that function creates a new workflow. Runs in flight finish on the
 deployment that started them. A run that resumes on a deployment without its tool fails with an
 error naming the missing workflow.

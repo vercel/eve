@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { StoredLine, UserPart } from "#protocol/session-events/envelope.js";
-import { turnInput } from "#reactions/turn.js";
+import { turnInput } from "#definitions/turn.js";
 import {
   emptySessionView,
   emptyPreviews,
@@ -23,7 +23,6 @@ import {
 const at = "2026-10-09T00:00:00.000Z";
 const spent = { inputTokens: 10, outputTokens: 2 };
 
-/** One turn: the message `deliveryId` asks, a run that replies, and its usage. */
 function turnLines(
   index: number,
   options: { readonly opensSession?: boolean; readonly parts?: readonly UserPart[] } = {},
@@ -242,7 +241,6 @@ describe("the shared fold", () => {
     const view = folded(lines);
     expect(view.turns.turn_0).toMatchObject({ outcome: "completed", status: "settled" });
     expect(view.deliveries.d_0).toMatchObject({ outcome: "handled", status: "settled" });
-    // Rows say where they began and ended, so a reader can order a close against an opening.
     expect(view.turns.turn_0).toMatchObject({ closedAt: 3, endedAt: at, introducedAt: 1 });
     expect(view.runs.run_0).toMatchObject({ closedAt: 2, introducedAt: 1 });
     expect(reply(view, "turn_0").map((part) => part.value)).toEqual(["Reply 0."]);
@@ -336,9 +334,24 @@ describe("the shared fold", () => {
     });
     const answered = folded([opening!, request!, interim!, resumed(true)]);
     expect(reply(answered, "turn_0").map((part) => part.value)).toEqual(["Done."]);
-    // A step that resumes after the tasks and writes nothing leaves the answer the turn gave.
     const quiet = folded([opening!, request!, interim!, resumed(false)]);
     expect(reply(quiet, "turn_0").map((part) => part.value)).toEqual(["Reply 0."]);
+  });
+
+  it("answers a turn with a reply the turn wrote itself, over its run's", () => {
+    const [opening, request, answered] = turnLines(0, { opensSession: true });
+    const own: StoredLine = {
+      at,
+      facts: [
+        {
+          data: { kind: "text", partId: "p_own", phase: "reply", value: "Mine." },
+          scope: { turnId: "turn_0" },
+          type: "content.completed",
+        },
+      ],
+    };
+    const view = folded([opening!, request!, answered!, own]);
+    expect(reply(view, "turn_0").map((part) => part.value)).toEqual(["Mine."]);
   });
 
   it("records a run's current attempt, each retry's start moving it on", () => {
@@ -392,7 +405,6 @@ describe("the shared fold", () => {
     ];
     const view = folded(lines, "operational");
 
-    // Only what the latest line touched survives; the session's usage still counts every turn.
     expect(Object.keys(view.turns)).toEqual(["turn_20"]);
     expect(Object.keys(view.runs).length).toBeLessThanOrEqual(1);
     expect(Object.keys(view.parts)).toEqual(["p_20"]);
@@ -590,7 +602,6 @@ describe("the shared fold", () => {
     const lines: StoredLine[] = [
       admitted!,
       started!,
-      // A run's reply can span commits, as text and then a file the agent sends would.
       part("p_text", "text"),
       part("p_file", "file"),
       {

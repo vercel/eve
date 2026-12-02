@@ -1,0 +1,14 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "tags": ["ci"]
+    },
+    "test:integration": {
+      "dependsOn": ["build"]
+    },
+    "test:scenario": {
+      "dependsOn": ["$TURBO_EXTENDS$", "build"]
+    }
+  }
+}

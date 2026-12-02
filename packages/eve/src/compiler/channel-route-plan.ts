@@ -9,7 +9,12 @@ import {
   createChannelRouteShadowedDiagnostic,
   type CompilerDiagnostic,
 } from "#compiler/diagnostics.js";
-import { HOST_HTTP_INVENTORY } from "#framework/host-inventory.js";
+import {
+  findReservedEveNamespaceCollision,
+  HOST_HTTP_INVENTORY,
+  isRootEveChannel,
+} from "#framework/host-inventory.js";
+import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 
 export function createCompiledChannelRoutePlan(input: {
   readonly bindings: Readonly<Record<string, AgentModuleBinding>>;
@@ -26,6 +31,19 @@ export function createCompiledChannelRoutePlan(input: {
     if (reserved !== undefined) {
       throw new Error(
         `compile/reserved-route-collision: ${channel.method} ${channel.urlPath} overlaps reserved ${reserved.method} ${reserved.path}.`,
+      );
+    }
+    const namespaceCollision = findReservedEveNamespaceCollision(channel.urlPath, {
+      allowEveProtocol: isRootEveChannel(channel, input.sources[channel.sourceId]?.owner.kind),
+    });
+    if (namespaceCollision !== undefined) {
+      if (namespaceCollision.kind === "dynamic") {
+        throw new Error(
+          `compile/reserved-route-collision: ${channel.method} ${channel.urlPath} uses a dynamic segment in the reserved "${EVE_ROUTE_PREFIX}/<namespace>" position. Put custom routes under a static namespace such as "${EVE_ROUTE_PREFIX}/<your-channel>/...".`,
+        );
+      }
+      throw new Error(
+        `compile/reserved-route-collision: ${channel.method} ${channel.urlPath} uses reserved eve namespace "${EVE_ROUTE_PREFIX}/${namespaceCollision.namespace}". Put custom routes under "${EVE_ROUTE_PREFIX}/<your-channel>/...".`,
       );
     }
     const winner = effective.find((candidate) => routesOverlap(channel, candidate));
@@ -61,6 +79,7 @@ export function createCompiledChannelRoutePlan(input: {
     );
   }
 
+  rejectWebSocketParameterMismatches(effective);
   const preflight = derivePreflights(effective);
   return {
     effective: Object.freeze(effective),
@@ -125,6 +144,28 @@ function derivePreflights(
   return preflights;
 }
 
+function rejectWebSocketParameterMismatches(effective: readonly CompiledChannelDefinition[]): void {
+  for (const websocket of effective.filter((route) => route.method === "WEBSOCKET")) {
+    const pattern = normalizeRoutePattern(websocket.urlPath);
+    const get = effective.find(
+      (route) => route.method === "GET" && normalizeRoutePattern(route.urlPath) === pattern,
+    );
+    if (get === undefined) continue;
+    const getNames = parameterNames(get.urlPath);
+    const websocketNames = parameterNames(websocket.urlPath);
+    if (getNames.join("/") === websocketNames.join("/")) continue;
+    throw new Error(
+      `compile/channel-websocket-params-mismatch: GET ${get.urlPath} and WS ${websocket.urlPath} match the same requests but name their parameters differently (${getNames.join(", ")} vs ${websocketNames.join(", ")}). One handler serves both, so rename the parameters in one route to match the other.`,
+    );
+  }
+}
+
+function parameterNames(path: string): string[] {
+  return splitRoute(path)
+    .filter(isParameter)
+    .map((segment) => segment.replace(/^:|^\[|\]$/g, ""));
+}
+
 function routesOverlap(
   left: { readonly method: string; readonly urlPath: string },
   right: { readonly method: string; readonly path?: string; readonly urlPath?: string },
@@ -151,7 +192,7 @@ function routePatternsOverlap(left: string, right: string): boolean {
   );
 }
 
-function normalizeRoutePattern(path: string): string {
+export function normalizeRoutePattern(path: string): string {
   return splitRoute(path)
     .map((segment) => (isParameter(segment) ? ":" : segment))
     .join("/");

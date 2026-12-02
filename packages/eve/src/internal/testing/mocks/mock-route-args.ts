@@ -1,14 +1,14 @@
 import type { RouteHandlerArgs } from "#channel/routes.js";
 
-/** The agent route args, for tests whose routes never call them. */
 export function mockAgentRouteArgs(): Pick<
   RouteHandlerArgs,
-  "describe" | "invokeTool" | "listSkillFiles" | "readSkill"
+  "describe" | "experimental" | "invokeTool" | "listSkillFiles" | "readSkill"
 > {
   return {
     describe: async () => {
       throw new Error("describe() is unavailable in this test.");
     },
+    experimental: { subscriptions: { emit: async () => false } },
     invokeTool: async () => {
       throw new Error("invokeTool() is unavailable in this test.");
     },

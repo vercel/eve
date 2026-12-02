@@ -1,3 +1,4 @@
+// @linux-only: approval answer weighing
 import { jsonSchema } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -6,8 +7,8 @@ import type { ApprovalResponsePolicy } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { createToolLoopHarness } from "#harness/tool-loop.js";
-import type { HarnessSession, HarnessStepInput, ToolLoopHarnessConfig } from "#harness/types.js";
+import { createTestKernel, type TestKernelConfig } from "#internal/testing/kernel.js";
+import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import {
   createApprovalContext,
   textStreamResult,
@@ -17,8 +18,6 @@ import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import { createProjectionRecorder } from "#internal/testing/session-projection-recorder.js";
 import { eachEvent, parkedSteps } from "#internal/testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-
-vi.mock("#runtime/attributes/emit.js", () => ({ setEveAttributes: vi.fn(async () => {}) }));
 
 function gated(name: string, response?: ApprovalResponsePolicy): HarnessToolDefinition {
   return {
@@ -31,7 +30,6 @@ function gated(name: string, response?: ApprovalResponsePolicy): HarnessToolDefi
   };
 }
 
-/** A harness whose model calls every tool in `tools` in one step, then replies. */
 function setup(tools: readonly HarnessToolDefinition[]) {
   const events: SessionEvent[] = [];
   const model = new MockLanguageModelV4({
@@ -51,7 +49,8 @@ function setup(tools: readonly HarnessToolDefinition[]) {
     provider: "eve-integration-mock",
   });
   const recorder = createProjectionRecorder();
-  const config: ToolLoopHarnessConfig = {
+  const config: TestKernelConfig = {
+    agent: { model: { id: "approval-model" } },
     capabilities: { requestInput: true },
     handleEvent: eachEvent(async (event) => {
       recorder.record(event);
@@ -61,12 +60,7 @@ function setup(tools: readonly HarnessToolDefinition[]) {
     tools: new Map(tools.map((tool) => [tool.name, tool])),
   };
   const session: HarnessSession = {
-    agent: {
-      modelReference: { id: "approval-model" },
-      system: "Help Alice ship her release.",
-      tools: [],
-    },
-    compaction: { recentWindowSize: 10, threshold: 100_000 },
+    compaction: {},
     continuationToken: "http:approval-answers",
     history: [],
     sessionId: "approval-answers",
@@ -75,8 +69,7 @@ function setup(tools: readonly HarnessToolDefinition[]) {
   const sandbox = mockSandbox();
   ctx.set(SandboxKey, sandbox.access);
   const step = (current: HarnessSession, input?: HarnessStepInput) =>
-    contextStorage.run(ctx, () => createToolLoopHarness(config)(current, input));
-  /** The approval the step asked for `toolName`'s call. */
+    contextStorage.run(ctx, () => createTestKernel(config)(current, recorder.admit(input)));
   const approvalOf = (toolName: string): string => {
     const opened = events.find(
       (event) =>
@@ -147,7 +140,6 @@ describe("approval answers (real AI SDK)", () => {
     expect(prompt.indexOf("First, check")).toBeLessThan(prompt.indexOf("Then, notify"));
   });
 
-  // #4817: a second press of the same Approve reaches the pass that authorizes the first.
   it("authorizes a pending approval when a duplicate answer joins its pass", async () => {
     const response = vi.fn<ApprovalResponsePolicy>(() => ({ status: "allowed" }));
     const deploy = gated("deploy", response);
@@ -208,8 +200,6 @@ describe("approval answers (real AI SDK)", () => {
     expect(parkedSteps(result.session)).toEqual([]);
   });
 
-  // A responder's later answer to the same approval revises their unweighed earlier ones, so the
-  // response policy runs once per person and approval, however many answers they send.
   it("weighs only each responder's latest unweighed answer to an approval", async () => {
     const response = vi.fn<ApprovalResponsePolicy>(() => ({ status: "allowed" }));
     const deploy = gated("deploy", response);
@@ -259,7 +249,6 @@ describe("approval answers (real AI SDK)", () => {
     expect(parkedSteps(result.session)).toEqual([]);
   });
 
-  // #4817: an answer the approval can't take is refused with why, and the approval stays open.
   it.each([
     {
       answer: { optionId: "bogus" },
@@ -317,7 +306,6 @@ describe("approval answers (real AI SDK)", () => {
         },
       ],
     });
-    // A response policy decides the Cancel in the pass the answer schedules.
     if (responsePolicy) result = await fixture.step(result.session);
 
     expect(deploy.execute).not.toHaveBeenCalled();

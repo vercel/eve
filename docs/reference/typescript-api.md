@@ -5,7 +5,7 @@ description: "The define* helpers, the runtime ctx, and where each one is import
 
 The `eve` package's public surface is the `define*` helpers you author with, the `ctx` they receive at runtime, and the import path for each. The package's export map defines the full contract; anything not reachable through an exported subpath is internal.
 
-For changes to an existing application, follow [Prepare for 1.0](../guides/prepare-for-1-0).
+To move an existing application from an earlier release, follow [Upgrade to 1.0](../guides/upgrade).
 
 Identity comes from the filesystem, not a field you set. A tool at `agent/tools/get_weather.ts` is `get_weather`, and a connection at `agent/connections/linear.ts` is `linear`, so no definition carries a `name` or `id`.
 
@@ -32,20 +32,21 @@ export default defineTool({
 
 ## Integration dependencies
 
-Install the packages for each integration entry you import. They are optional peers of eve, so other entries don't need them.
+Install the packages for each integration entry you import. Most are optional peers of eve, so other entries don't need them. `@vercel/connect` isn't a peer of eve, so your package manager won't flag an unsupported version. Install the version in the table below; `eve init` and eve's connection and channel setup add a supported one for you.
 
 | Entry                                                         | Required integration packages                         |
 | ------------------------------------------------------------- | ----------------------------------------------------- |
 | `eve/react`                                                   | `react` 19 (and its React typings in TypeScript apps) |
 | `eve/vue`                                                     | `vue` 3.5 or later in v3                              |
 | `eve/svelte`                                                  | `svelte` 5                                            |
+| `eve/solid`                                                   | `solid-js` 2                                          |
 | `eve/next`                                                    | `next` 16 and `react` 19                              |
 | `eve/sveltekit`, `eve/tanstack`                               | `vite` 8.3.1 or later in v8                           |
 | `eve/nuxt`                                                    | `@nuxt/kit` 4 and `@nuxt/schema` 4                    |
 | Chat SDK, Linq, and Photon channels                           | `chat` 4.42 or later in v4                            |
 | `eve/channels/linq`                                           | Also `@linqapp/sdk` 0.47.1 or later in v0.47          |
 | `eve/sandbox/just-bash`, `eve/experimental/sandbox/just-bash` | `just-bash` 3.6 or later in v3                        |
-| `@vercel/connect/eve` with eve connections                    | `@vercel/connect` 2.5.2 or later in v2                |
+| `@vercel/connect/eve` with eve connections                    | `@vercel/connect` 2.7.0 or later in v2                |
 
 Connections with `experimental.events` require a static Connect auth provider with its events bridge.
 SDK-backed handles use the SDK classes installed in your app, not copies bundled with eve.
@@ -65,7 +66,7 @@ The AI SDK is a required peer and has its own Zod peer requirement. To type the 
 | `defineMcpClientConnection`                           | `eve/connections`                                                       | `agent/connections/<name>.ts`                                                          | [MCP connections](../connections/mcp)                  |
 | `defineOpenAPIConnection`                             | `eve/connections`                                                       | `agent/connections/<name>.ts`                                                          | [OpenAPI connections](../connections/openapi)          |
 | `defineChannel`                                       | `eve/channels`                                                          | `agent/channels/<name>.ts`                                                             | [Custom channels](../channels/custom)                  |
-| `eveChannel`, `slackChannel`, and the other platforms | `eve/channels/<platform>`                                               | `agent/channels/<platform>.ts`                                                         | [Channels](../channels/overview)                       |
+| `eveChannel`, `slackChannel`, and the other platforms | `eve/channels/<platform>`                                               | `agent/channels/<platform>.ts`                                                         | [Channels](/docs/channels)                             |
 | `defineSkill`                                         | `eve/skills`                                                            | `agent/skills/<name>.ts`                                                               | [Skills](../skills)                                    |
 | `defineInstructions`                                  | `eve/instructions`                                                      | `agent/instructions.ts`                                                                | [Instructions](../instructions)                        |
 | `defineMemory`, `defineMemoryProvider`                | `eve/memory`                                                            | `agent/memory.ts` or `agent/memory/<slot>.ts`                                          | [Memory](../memory)                                    |
@@ -78,10 +79,10 @@ The AI SDK is a required peer and has its own Zod peer requirement. To type the 
 | `defineInstrumentation`                               | `eve/instrumentation`                                                   | `agent/instrumentation/<name>.ts`                                                      | [Instrumentation](../observability/instrumentation)    |
 | `otel`, `otelIntegration`                             | `eve/instrumentation/otel`                                              | `agent/instrumentation/<destination>.ts`                                               | [OpenTelemetry](../observability/otel)                 |
 | `defineRemoteAgent`                                   | `eve`                                                                   | `agent/subagents/<id>/agent.ts`                                                        | [Remote agents](../guides/remote-agents)               |
-| `defineEval`                                          | `eve/evals`                                                             | `evals/*.eval.ts`                                                                      | [Evals](../evals/overview)                             |
-| `defineEvalConfig`                                    | `eve/evals`                                                             | `evals/evals.config.ts`                                                                | [Evals](../evals/overview)                             |
-| `mockModel`                                           | `eve/evals`                                                             | Deterministic fixture agent models                                                     | [Evals](../evals/overview)                             |
-| `useEveAgent`                                         | `eve/react`, `eve/vue`, `eve/svelte`                                    | frontend                                                                               | [Frontend](../guides/frontend/overview)                |
+| `defineEval`                                          | `eve/evals`                                                             | `evals/*.eval.ts`                                                                      | [Evals](/docs/evals)                                   |
+| `defineEvalConfig`                                    | `eve/evals`                                                             | `evals/evals.config.ts`                                                                | [Evals](/docs/evals)                                   |
+| `mockModel`                                           | `eve/evals`                                                             | Deterministic fixture agent models                                                     | [Evals](/docs/evals)                                   |
+| `useEveAgent`                                         | `eve/react`, `eve/vue`, `eve/svelte`, `eve/solid`                       | frontend                                                                               | [Frontend](/docs/guides/frontend)                      |
 
 Tool-wide helpers and types such as `defineTool`, `defineWorkflowTool`, `defineDynamic`, `disableTool`, and `ToolLabelDefinition` come from `eve/tools`. Built-in tool definitions use their own subpaths; see [Built-in tools](../concepts/built-in-tools):
 
@@ -93,7 +94,7 @@ The route verbs `GET`/`HEAD`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`/`WS` and `d
 
 `eve` exports `AgentReasoningDefinition` for `defineAgent({ reasoning })`, `AgentLimitsDefinition` for `defineAgent({ limits })`, and `AgentWorkflowDefinition`, `AgentWorkflowRetentionDefinition`, and `AgentWorkflowWorldDefinition` for `defineAgent({ experimental: { workflow } })`. `WebSearchToolInput` and `WebSearchProvider` are exported from `eve/tools/web_search`.
 
-`webSearch({ provider })` selects `"exa"`, `"parallel"`, `"browserbase"`, or `"native"` for AI Gateway search with the Gateway model's credentials. `"native"` uses the model vendor's own search for OpenAI, Anthropic, and Gemini 3 and later models. Other Gateway models get no search unless you set `fallback` to `"exa"`, `"parallel"`, or `"browserbase"`. Direct provider models keep their native search implementation when supported. See [Built-in tools](../concepts/built-in-tools#web_search) for setup and provider behavior.
+`webSearch({ provider })` selects `"exa"`, `"parallel"`, `"browserbase"`, `"tako"`, or `"native"` for AI Gateway search with the Gateway model's credentials. `"native"` uses the model vendor's own search for OpenAI, Anthropic, and Gemini 3 and later models. Other Gateway models get no search unless you set `fallback` to `"exa"`, `"parallel"`, `"browserbase"`, or `"tako"`. Direct provider models keep their native search implementation when supported. See [Built-in tools](../concepts/built-in-tools#web_search) for setup and provider behavior.
 
 `defineInstructions` accepts `{ content: string, role?: "system" | "user" }`; omit `role` for `"system"`. Dynamic instructions use `defineDynamic(ctx => defineInstructions(...))` or return `null`.
 
@@ -143,7 +144,7 @@ Tool definitions accept these options:
 - `availableInSubagents: false` restricts the tool to top-level root sessions.
 - `deferred: true` keeps the tool out of the model's tool list. The model finds it with `eve__search` and calls it with `eve__tool`; see [Tools](../tools#keep-a-tool-out-of-the-tool-list).
 
-`defineTool` definitions accept `endsTurn: true`, or a function that receives the `execute` output, to end the turn without a reply after a successful call; see [Tools](../tools#end-the-turn-after-a-tool-call).
+`defineTool` definitions accept `endsTurn: true`, or a function that receives the `execute` output, to end the turn without a reply after a successful call; see [Tools](../tools#end-the-turn-after-a-tool-call). `defineWorkflowTool` definitions accept the same option on an `execute` entry point, not on `task` or `serve`; see [Workflows as tools](../tools/workflows#end-the-turn-after-the-call).
 
 Authored workflow bodies also receive `ctx.agents`, a map that describes the agents the workflow can call. It stays the same across workflow replays. `ctx.agent(name)` returns an `AgentSession` whose `send(message, options?)` resolves to a response with `result()`. The `agent` entry is a copy of the root agent, and its description is empty when the root omits `description`. See [Workflows as tools](../tools/workflows#delegate-work-ctxagent) for the workflow-only context.
 
@@ -151,55 +152,60 @@ Type the context in a `"use step"` helper as `WorkflowStepToolContext`, which ex
 
 ## Imports at a glance
 
-| Import                                                                            | Holds                                                                                                             |
-| --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `eve`                                                                             | `defineAgent`, `defineRemoteAgent`, `defineDynamic`, agent config types, `TokenUsage`                             |
-| `eve/tools`                                                                       | `defineTool`, `defineWorkflowTool`, `defineDynamic`, `disableTool`, tool types                                    |
-| `eve/tools/{bash,read_file,write_file,web_fetch,glob,grep}`                       | Individual reusable tool definitions                                                                              |
-| `eve/tools/approval`                                                              | Approval types and `auto`, `always`, `once`, `never`                                                              |
-| `eve/tools/ask_question`                                                          | Opt-in `askQuestion` tool definition                                                                              |
-| `eve/tools/web_search`                                                            | Provider-managed `webSearch` configuration                                                                        |
-| `eve/tools/workflow`                                                              | Runtime-generated `workflow` tool factory                                                                         |
-| `eve/tools/sleep`                                                                 | Opt-in durable `sleep` tool                                                                                       |
-| `eve/tools/no_reply`                                                              | Opt-in `noReply` tool definition                                                                                  |
-| [`eve/workflow`](../tools/workflows#workflow-imports)                             | Durable `createHook`, `createWebhook`, `sleep`, `FatalError`, `RetryableError`, `getWorkflowMetadata`, hook types |
-| [`eve/workflow/api`](../tools/workflows#workflow-imports)                         | `start`, `getRun`, `resumeHook`, `WorkflowRun`, and `WorkflowRunStatus` for routes and steps                      |
-| `eve/connections`                                                                 | `defineMcpClientConnection`, `defineOpenAPIConnection`, `defineDynamic`                                           |
-| `eve/channels`                                                                    | `defineChannel`, `disableRoute`, route verbs, `isChannel`, channel metadata types                                 |
-| `eve/channels/eve`                                                                | `eveChannel`                                                                                                      |
-| `eve/channels/auth`                                                               | `localDev`, `vercelOidc`, `placeholderAuth`                                                                       |
-| `eve/channels/{slack,discord,teams,telegram,twilio,github}`                       | platform channel factories                                                                                        |
-| `eve/hooks`                                                                       | `defineHook`                                                                                                      |
-| `eve/schedules`                                                                   | `defineSchedule`                                                                                                  |
-| `eve/skills`                                                                      | `defineSkill`, `defineDynamic`                                                                                    |
-| `eve/instructions`                                                                | `defineInstructions`, `defineDynamic`                                                                             |
-| `eve/memory`                                                                      | `defineMemory`, `defineMemoryProvider`, provider and lifecycle types                                              |
-| `eve/memory/scope`                                                                | `byPrincipal` and memory scope helpers                                                                            |
-| `eve/memory/file`                                                                 | `fileMemory`, `inMemory`, and the conditional document backend contract                                           |
-| `eve/memory/file/vercel`                                                          | `vercelBlob` and Vercel Blob backend options                                                                      |
-| `eve/context`                                                                     | `defineState`, session and state types                                                                            |
-| `eve/sandbox`                                                                     | `defineSandbox`, `defineParentSandbox`, `DefaultSandbox`, and sandbox session and network policy types            |
-| [`eve/sandbox/provider`](../sandbox/custom-providers)                             | `defineSandboxProvider`, provider errors, `SANDBOX_AGENT_ENV`, and connection and lifecycle types                 |
-| [`eve/sandbox/docker`](../sandbox/docker)                                         | `DockerSandbox` and Docker environment and session types                                                          |
-| [`eve/sandbox/vercel`](../sandbox/vercel)                                         | `VercelSandbox` and Vercel environment, session, and mount types                                                  |
-| [`eve/sandbox/just-bash`](../sandbox/just-bash)                                   | `JustBashSandbox` and just-bash environment types                                                                 |
-| `eve/instrumentation`                                                             | `defineInstrumentation`, `disableInstrumentation`, `InstrumentationEvent<K>`, lifecycle provider types            |
-| `eve/instrumentation/otel`                                                        | `otel`, `otelIntegration`, `localTraces`, `agentRuns`, OpenTelemetry policy, span processor, and exporter types   |
-| `eve/local-dev`                                                                   | `getLocalDevCapability`, `LocalDevCapability`                                                                     |
-| [`eve/models`](../guides/decide)                                                  | Automatic model selection with `auto`, `EveLanguageModel`                                                         |
-| `eve/models/openai`                                                               | `openai`, `chatgpt`                                                                                               |
-| `eve/models/anthropic`                                                            | `anthropic`                                                                                                       |
-| [`eve/ai`](../guides/decide#decide-inside-a-tool)                                 | Standalone `decide`                                                                                               |
-| `eve/evals`                                                                       | `defineEval`, `defineEvalConfig`, `mockModel`, eval types                                                         |
-| `eve/evals/expect`                                                                | `includes`, `equals`, `matches`, `similarity`                                                                     |
-| `eve/evals/reporters`                                                             | `braintrustReporter`, `junitReporter`, `EvalReporter`                                                             |
-| `eve/evals/loaders`                                                               | `loadJson`, `loadYaml`                                                                                            |
-| `eve/react`, `eve/vue`, `eve/svelte`                                              | `useEveAgent`                                                                                                     |
-| `eve/next`, `eve/nuxt`, `eve/sveltekit`, `eve/tanstack`                           | framework bundler plugins                                                                                         |
-| [`eve/client`](../guides/client/overview)                                         | `Client`, `ClientSession`, health and agent-info schemas, `EveError` and the typed client errors                  |
-| [`eve/sessions`](../guides/client/messages#reusable-delivery-reads)               | `Delivery`, `DeliveryResult`, read options, `SessionReader`, `Session`, `EveError`, and `SessionNotActiveError`   |
-| [`eve/events`](../concepts/sessions-runs-and-streaming#query-session-state)       | Event types, opaque `SessionView`, immutable observations, and query/fold functions                               |
-| [`eve/server`](../concepts/sessions-runs-and-streaming#read-a-session-in-process) | `sessions`, for reading session streams in process                                                                |
+| Import                                                                            | Holds                                                                                                                                |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `eve`                                                                             | `defineAgent`, `defineRemoteAgent`, `defineDynamic`, agent config types, `TokenUsage`                                                |
+| `eve/tools`                                                                       | `defineTool`, `defineWorkflowTool`, `defineDynamic`, `disableTool`, tool types                                                       |
+| `eve/tools/{bash,read_file,write_file,edit_file,web_fetch,glob,grep}`             | Individual reusable tool definitions                                                                                                 |
+| `eve/tools/approval`                                                              | Approval types and `auto`, `always`, `once`, `never`                                                                                 |
+| `eve/tools/ask_question`                                                          | Opt-in `askQuestion` tool definition                                                                                                 |
+| `eve/tools/web_search`                                                            | Provider-managed `webSearch` configuration                                                                                           |
+| `eve/tools/workflow`                                                              | Runtime-generated `workflow` tool factory                                                                                            |
+| `eve/tools/sleep`                                                                 | Opt-in durable `sleep` tool                                                                                                          |
+| `eve/tools/no_reply`                                                              | Opt-in `noReply` tool definition                                                                                                     |
+| [`eve/workflow`](../tools/workflows#workflow-imports)                             | Durable `createHook`, `createWebhook`, `sleep`, `FatalError`, `RetryableError`, `getWorkflowMetadata`, `getStepMetadata`, hook types |
+| [`eve/experimental/workflow`](../tools/workflows#workflow-imports)                | Experimental `rateLimit`, `RateLimitOptions`, and `RateLimitMaxWaitError` for shared cross-run rate limits                           |
+| [`eve/workflow/api`](../tools/workflows#workflow-imports)                         | `start`, `getRun`, `resumeHook`, `WorkflowRun`, and `WorkflowRunStatus` for routes and steps                                         |
+| `eve/connections`                                                                 | `defineMcpClientConnection`, `defineOpenAPIConnection`, `defineDynamic`                                                              |
+| `eve/channels`                                                                    | `defineChannel`, `disableRoute`, route verbs, `isChannel`, channel metadata types                                                    |
+| `eve/channels/eve`                                                                | `eveChannel`, `MAX_MESSAGE_PARTS`                                                                                                    |
+| `eve/channels/auth`                                                               | `localDev`, `vercelOidc`, `placeholderAuth`                                                                                          |
+| `eve/channels/{slack,discord,teams,telegram,twilio,github}`                       | platform channel factories                                                                                                           |
+| `eve/hooks`                                                                       | `defineHook`                                                                                                                         |
+| `eve/schedules`                                                                   | `defineSchedule`, `isScheduleAuth`, and [`defineDynamicSchedules`, `schedules`, and `byPrincipal`](../dynamic-schedules)             |
+| `eve/schedules/testing`                                                           | `inMemoryScheduleProvider` for testing dynamic schedules                                                                             |
+| `eve/schedules/vercel`                                                            | `vercelScheduleProvider` for running dynamic schedules on Vercel                                                                     |
+| `eve/skills`                                                                      | `defineSkill`, `defineDynamic`                                                                                                       |
+| `eve/instructions`                                                                | `defineInstructions`, `defineDynamic`                                                                                                |
+| `eve/memory`                                                                      | `defineMemory`, `defineMemoryProvider`, provider and lifecycle types                                                                 |
+| `eve/memory/scope`                                                                | `byPrincipal` and memory scope helpers                                                                                               |
+| `eve/memory/file`                                                                 | `fileMemory`, `inMemory`, and the conditional document backend contract                                                              |
+| `eve/memory/file/vercel`                                                          | `vercelBlob` and Vercel Blob backend options                                                                                         |
+| `eve/context`                                                                     | `defineState`, session and state types                                                                                               |
+| [`eve/experimental/compaction`](../experimental/compaction)                       | `defaultCompaction`, `withoutInjected`, and the `CompactionStrategy`, `CompactionContext` and `Below` types                          |
+| `eve/sandbox`                                                                     | `defineSandbox`, `defineParentSandbox`, `DefaultSandbox`, and sandbox session and network policy types                               |
+| [`eve/sandbox/provider`](../sandbox/custom-providers)                             | `defineSandboxProvider`, provider errors, `SANDBOX_AGENT_ENV`, and connection and lifecycle types                                    |
+| [`eve/sandbox/docker`](../sandbox/docker)                                         | `DockerSandbox` and Docker environment and session types                                                                             |
+| [`eve/sandbox/host`](../sandbox/host)                                             | `HostSandbox` and host environment and runtime options                                                                               |
+| [`eve/sandbox/vercel`](../sandbox/vercel)                                         | `VercelSandbox` and Vercel environment, session, and mount types                                                                     |
+| [`eve/sandbox/just-bash`](../sandbox/just-bash)                                   | `JustBashSandbox` and just-bash environment types                                                                                    |
+| `eve/instrumentation`                                                             | `defineInstrumentation`, `disableInstrumentation`, `InstrumentationEvent<K>`, lifecycle provider types                               |
+| `eve/instrumentation/otel`                                                        | `otel`, `otelIntegration`, `localTraces`, `agentRuns`, OpenTelemetry policy, span processor, and exporter types                      |
+| `eve/local-dev`                                                                   | `getLocalDevCapability`, `LocalDevCapability`                                                                                        |
+| [`eve/models`](../guides/decide)                                                  | `auto`, `defineModel`, `DefinedModel`, `ModelDefinition`, `EveLanguageModel`                                                         |
+| `eve/models/openai`                                                               | `openai`, `chatgpt`                                                                                                                  |
+| `eve/models/anthropic`                                                            | `anthropic`                                                                                                                          |
+| [`eve/ai`](../guides/decide#decide-inside-a-tool)                                 | Standalone `decide`                                                                                                                  |
+| `eve/evals`                                                                       | `defineEval`, `defineEvalConfig`, `mockModel`, eval types                                                                            |
+| `eve/evals/expect`                                                                | `includes`, `equals`, `matches`, `similarity`                                                                                        |
+| `eve/evals/reporters`                                                             | `braintrustReporter`, `junitReporter`, `EvalReporter`                                                                                |
+| `eve/evals/loaders`                                                               | `loadJson`, `loadYaml`                                                                                                               |
+| `eve/react`, `eve/vue`, `eve/svelte`, `eve/solid`                                 | `useEveAgent`                                                                                                                        |
+| `eve/next`, `eve/nuxt`, `eve/sveltekit`, `eve/tanstack`                           | framework bundler plugins                                                                                                            |
+| [`eve/client`](/docs/guides/client)                                               | `Client`, `ClientSession`, `MAX_MESSAGE_PARTS`, health and agent-info schemas, `EveError`, typed errors                              |
+| [`eve/sessions`](../guides/client/messages#reusable-delivery-reads)               | `Delivery`, `DeliveryResult`, read options, `SessionReader`, `Session`, `EveError`, and `SessionNotActiveError`                      |
+| [`eve/events`](/docs/concepts/session-views-and-selectors)                        | Event types, opaque `SessionView`, immutable observations, and query/fold functions                                                  |
+| [`eve/server`](../concepts/sessions-runs-and-streaming#read-a-session-in-process) | `sessions` (`attach`, `end`, `prewarm`), `SessionEndOptions`, `PrewarmSessionResult` for in-process session control                  |
 
 Exported types ship from the entry point that owns them, such as `ToolDefinition` and `ToolContext` from `eve/tools`. Import event and view types from `eve/events`, `SessionContext` and `HistoryMessage` from `eve/context`, and assertion types and `ToolStub` from `eve/evals`. Frontend hook entries also export the types their hooks return.
 
@@ -209,13 +215,15 @@ Types for reading sent messages and sessions live in `eve/sessions`; client fact
 
 ## Stability policy
 
-The `exports` field in eve's `package.json` lists every entry point. `eve/experimental/*` and `eve/internal/*` have no compatibility promise. Neither do `experimental` fields in stable definitions, such as `defineAgent({ experimental })`, connection `experimental.events`, and `JustBashSandbox.environment({ experimental })`. The CLI setup wizard is not a public authoring API.
+eve follows [semantic versioning](https://semver.org/). A stable API changes incompatibly only in a major release, and a deprecated stable API keeps working until the next major release. Minor releases add backward-compatible features, and patch releases fix bugs.
+
+The `exports` field in eve's `package.json` lists every entry point. `eve/experimental/*` and `eve/internal/*` have no compatibility promise. Neither do `experimental` fields in stable definitions, such as `defineAgent({ experimental })`, connection `experimental.events`, channel `experimental.subscriptions`, and `JustBashSandbox.environment({ experimental })`. The CLI setup wizard is not a public authoring API.
 
 Event union types name today's values. A release can add event types, outcomes, and request kinds under the [stream evolution rules](../concepts/sessions-runs-and-streaming#what-a-later-release-can-add) without a breaking change, so keep a default branch when you switch on them.
 
-Values eve passes into code you implement can also gain members in a minor release. Examples are a sandbox provider's `onSessionEnd()` `reason`, the provider context's `kind`, and `SandboxNetworkRule` variants. Handle unknown values with a default branch instead of switching exhaustively.
+Values eve passes into code you implement can also gain members in a minor release. Examples are a sandbox provider's `onSessionEnd()` `reason`, the provider context's `kind`, and `SandboxNetworkRule` variants. Handle unknown values with a default branch instead of switching exhaustively. Context objects eve passes to your handlers, such as `ChannelEventContext`, can gain required members the same way, so a test fixture that builds one by hand may need to add them.
 
-`eve/channels/chat-sdk`, `eve/channels/linq`, and `eve/channels/photon` expose types from the `chat` package (Chat SDK v4) as part of their contract. A future breaking `chat` major can require a matching eve change.
+`eve/channels/chat-sdk`, `eve/channels/linq`, and `eve/channels/photon` expose types from the `chat` package (Chat SDK v4) as part of their contract. A future breaking `chat` major can require a matching eve major release.
 
 ## Direct provider models
 

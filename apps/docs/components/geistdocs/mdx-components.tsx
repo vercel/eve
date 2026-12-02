@@ -1,3 +1,4 @@
+import { Mermaid } from "@vercel/geistdocs/components/mermaid";
 import { createMdxComponents } from "@vercel/geistdocs/mdx";
 import { File, Files, Folder } from "fumadocs-ui/components/files";
 import { Step, Steps } from "fumadocs-ui/components/steps";
@@ -5,7 +6,9 @@ import { Flag } from "lucide-react";
 import type { MDXComponents } from "mdx/types";
 import Link from "next/link";
 import { AgentRuntimeDiagram } from "./agent-runtime-diagram";
-import { EveCodeBenchmark } from "./eve-code-benchmark";
+import { AmbientListeningFlow } from "./ambient-listening-flow";
+import { EveBenchmark } from "./eve-benchmark";
+import { TabsWithChildren } from "./synced-tabs";
 import {
   Capabilities,
   Capability,
@@ -31,12 +34,15 @@ const localComponents: MDXComponents = {
   Files,
   Flag,
   Folder,
+  Mermaid,
   AgentRuntimeDiagram,
+  AmbientListeningFlow,
   Capabilities,
   Capability,
-  EveCodeBenchmark,
+  EveBenchmark,
   Step,
   Steps,
+  TabsWithChildren,
   TemplateCard,
   TemplateCards,
   UseCaseSummaries,

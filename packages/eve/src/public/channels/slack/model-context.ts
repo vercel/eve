@@ -2,6 +2,7 @@ import type { SlackThreadMessage } from "#public/channels/slack/api.js";
 import type { SlackInboundContext } from "#public/channels/slack/inbound.js";
 import { slackMrkdwnToGfm } from "#public/channels/slack/mrkdwn.js";
 import type { SlackUserInfo } from "#public/channels/slack/user-info.js";
+import { diffLines } from "#shared/line-diff.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 
 interface SlackModelMessageInput {
@@ -10,28 +11,25 @@ interface SlackModelMessageInput {
   readonly content: string;
   readonly isMentioned?: boolean;
   readonly senderId?: string;
-  /** Present only with `messageContext.users`. */
   readonly senderInfo?: SlackUserInfo;
   readonly senderType: "agent" | "bot" | "unknown" | "user";
   readonly teamId?: string;
   readonly threadTs: string;
   readonly ts: string;
+  readonly editLines?: readonly string[];
+  readonly guidance?: string;
 }
 
-/**
- * Renders one Slack message with its metadata grouped into `<sender>`,
- * `<bot>`, and `<thread>` blocks of the same model-visible message. Slack user
- * ids are stable and require no profile lookup, so they remain the canonical
- * speaker identity; looked-up profile fields only add to them.
- */
 function formatSlackModelMessage(input: SlackModelMessageInput): string {
   const info = input.senderInfo;
   const botLines = [
     ...(input.botUserId ? [`id: ${input.botUserId}`] : []),
     ...(input.isMentioned !== undefined ? [`mentioned: ${input.isMentioned}`] : []),
   ];
+  const tag = input.editLines === undefined ? "slack_message" : "slack_message_edit";
+  const guidance = input.guidance?.trim();
   return [
-    "<slack_message>",
+    `<${tag}>`,
     "<sender>",
     `type: ${input.senderType}`,
     ...(input.senderId ? [`id: ${input.senderId}`] : []),
@@ -46,32 +44,82 @@ function formatSlackModelMessage(input: SlackModelMessageInput): string {
     `thread_ts: ${input.threadTs}`,
     `message_ts: ${input.ts}`,
     "</thread>",
+    ...(input.editLines ?? []),
+    ...(guidance ? ["<guidance>", neutralizeBlockTags(guidance), "</guidance>"] : []),
     "<content>",
-    input.content,
+    neutralizeBlockTags(input.content),
     "</content>",
-    "</slack_message>",
+    `</${tag}>`,
   ].join("\n");
 }
 
-// Profile fields are user-controlled; keep them from forging extra metadata lines.
 function oneLine(value: string): string {
-  return value.replace(/[\r\n]+/gu, " ");
+  return neutralizeBlockTags(value.replace(/[\r\n]+/gu, " "));
 }
 
-/** Renders the triggering inbound Slack message as one attributed block. */
+const BLOCK_TAG =
+  /<(?=\s*\/?\s*(?:slack_message_edit|slack_message|slack_thread_context|sender|bot|thread|edit|diff|guidance|content)\b)/giu;
+
+function neutralizeBlockTags(value: string): string {
+  return value.replace(BLOCK_TAG, "&lt;");
+}
+
 export function formatSlackInboundMessage(
   context: SlackInboundContext,
-  message: { readonly text: string; readonly ts: string },
+  message: InboundMessageInput,
 ): string {
+  return formatSlackModelMessage(inboundModelMessage(context, message));
+}
+
+export function formatSlackInboundMessageEdit(
+  context: SlackInboundContext,
+  edit: InboundMessageInput & {
+    readonly previousText: string | undefined;
+    readonly editedTs: string;
+  },
+): string {
+  const content = slackModelContent(edit.text);
+  const diff =
+    edit.previousText === undefined
+      ? undefined
+      : changedLines(slackModelContent(edit.previousText), content);
+  const reason =
+    edit.previousText === undefined
+      ? "unavailable, Slack did not include the text before the edit"
+      : "omitted, the message is too long to compare";
+  return formatSlackModelMessage({
+    ...inboundModelMessage(context, edit),
+    content,
+    editLines: [
+      "<edit>",
+      `edited_ts: ${edit.editedTs}`,
+      ...(diff === undefined ? [`diff: ${reason}`] : []),
+      "</edit>",
+      ...(diff === undefined ? [] : ["<diff>", neutralizeBlockTags(diff), "</diff>"]),
+    ],
+  });
+}
+
+interface InboundMessageInput {
+  readonly text: string;
+  readonly ts: string;
+  readonly guidance?: string;
+}
+
+function inboundModelMessage(
+  context: SlackInboundContext,
+  message: InboundMessageInput,
+): SlackModelMessageInput {
   const senderInfo: SlackUserInfo = {
     ...(context.displayName && { displayName: context.displayName }),
     ...(context.fullName && { realName: context.fullName }),
     ...(context.email && { email: context.email }),
   };
-  return formatSlackModelMessage({
+  return {
     botUserId: context.botUserId,
     channelId: context.channelId,
     content: slackModelContent(message.text),
+    guidance: message.guidance,
     isMentioned: context.isMentioned,
     senderId: context.userId || undefined,
     senderInfo,
@@ -79,7 +127,15 @@ export function formatSlackInboundMessage(
     teamId: context.teamId,
     threadTs: context.threadTs,
     ts: message.ts,
-  });
+  };
+}
+
+function changedLines(before: string, after: string): string | undefined {
+  return diffLines(before.split("\n"), after.split("\n"))
+    ?.flatMap(({ kind, text }) =>
+      kind === undefined ? [] : [`${kind === "added" ? "+" : "-"}${text}`],
+    )
+    .join("\n");
 }
 
 function slackModelContent(input: string): string {
@@ -99,10 +155,6 @@ function slackModelContent(input: string): string {
   return markdown;
 }
 
-/**
- * Renders fetched Slack replies as explicitly attributed background context.
- * Returns `undefined` when there are no messages to add to the turn.
- */
 export function formatSlackThreadContext(
   messages: readonly SlackThreadMessage[],
   users?: ReadonlyMap<string, SlackUserInfo>,
@@ -137,11 +189,6 @@ function slackThreadSenderType(message: SlackThreadMessage): SlackModelMessageIn
   return "unknown";
 }
 
-/**
- * Maps fetched thread replies to seeded session history. This app's own replies become assistant
- * turns; everyone else stays an attributed user message. Slack shows rendered output, so assistant
- * turns approximate what the model said.
- */
 export function slackThreadSessionHistory(
   messages: readonly SlackThreadMessage[],
   users?: ReadonlyMap<string, SlackUserInfo>,

@@ -7,8 +7,9 @@
     "build": "eve build",
     "dev": "eve dev",
     "start": "eve start",
-    "typecheck": "eve build --skip-sandbox-prewarm && tsc",
+    "typecheck": "tsc",
     "test:e2e": "eve eval --strict",
+    "e2e:postgres": "node ../../../scripts/run-e2e-postgres.mjs",
     "test:unit": "vitest run --config vitest.config.ts"
   },
   "dependencies": {

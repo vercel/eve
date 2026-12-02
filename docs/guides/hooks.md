@@ -27,7 +27,9 @@ The hook's name is its path without the extension: `agent/hooks/audit.ts` is `"a
 
 The `events` map keys each handler by event type, and `*` matches every event. Any event in [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming) works, such as `session.started`, `turn.settled`, `content.completed`, and `call.settled`. Progress events (`content.delta`, `call.input`, and `call.progress`) reach only handlers keyed on their exact type, never `*`.
 
-Handlers can call external services, cancel the running turn, and [continue a finished turn](#continue-a-turn-from-a-hook) with a new message. They can't add text to the model's context. To add model context at runtime, use `defineDynamic` and `defineInstructions` in `agent/instructions/`.
+Handlers can call external services, [cancel the running turn](#cancel-the-running-turn-from-a-hook), [continue a finished turn](#continue-a-turn-from-a-hook), and [end the session](#end-the-session-from-a-hook). They can't add text to the model's context. To add model context at runtime, use `defineDynamic` and `defineInstructions` in `agent/instructions/`.
+
+Import the SDK clients that a handler calls inside the handler, not at the top of the file. See [Keep the bundle small](/docs/guides/deployment#keep-the-bundle-small).
 
 ## Hook structure and context
 
@@ -53,33 +55,19 @@ interface HookBaseContext extends SessionContext {
   readonly occurrence: { readonly idempotencyKey: string; readonly abortSignal: AbortSignal };
   readonly memo: Memo;
   cancel(reason?: string): void;
+  end(reason?: string): void;
 }
 ```
 
 - `ctx.turn` is the latest turn, including one that ended, or `null` before the first turn.
 - `ctx.now` is the time eve recorded the event.
 - `ctx.memo(key, fn)` follows the [dynamic-value memo rules](./dynamic-capabilities#memo-rules).
-- `ctx.view` is a read-only snapshot of the session, taken with the event. Read what changed from the event and where things stand from the view. On `call.settled`, `call(ctx.view, event.data.callId)` from `eve/events` returns the call's name, kind, input, output, and state.
+- `ctx.view` is a read-only snapshot of the session, taken with the event. Read what changed from the event; for session state, use selectors from `eve/events` on `ctx.view` instead of reconstructing it yourself. On `call.settled`, `call(ctx.view, event.data.callId)` returns the call's name, kind, input, output, and state. See [Session views & selectors](/docs/concepts/session-views-and-selectors).
 - Hooks don't receive the assembled conversation history.
 
 For `task.started`, `task.ended`, and `child.opened`, `ctx.session.id` is the session that started the task or opened the child session, even when the event arrives between turns. These hooks can call `ctx.getSandbox()` on that session, and their state and sandbox changes carry into its next turn.
 
-A hook can stop the session's sandbox at a point you choose:
-
-```ts title="agent/hooks/stop-after-turn.ts"
-import { defineHook } from "eve/hooks";
-
-export default defineHook({
-  events: {
-    async "turn.settled"(_event, ctx) {
-      const sandbox = await ctx.getSandbox();
-      await sandbox.stop();
-    },
-  },
-});
-```
-
-Every built-in sandbox backend stops the compute but keeps the session and its filesystem. On Vercel, the sandbox starts again on its next use. A failed stop follows the normal [hook failure behavior](#what-happens-when-a-hook-throws).
+eve stops an idle session's sandbox on its own, without starting it to stop it. Set `idleTimeoutMs` on the sandbox environment to choose when; see [Stop an idle sandbox](/docs/sandbox#stop-an-idle-sandbox).
 
 ### Narrowing tool results
 
@@ -165,13 +153,47 @@ eve handles each recorded line of the stream in this order:
 1. Write. The line is saved to the session stream.
 2. Channel. The channel's handler runs for each event.
 3. Hooks. Typed handlers run first, then `*` handlers. Return values are ignored.
-4. Cancellation. A cancel requested with `ctx.cancel()` takes effect after the handlers return.
+4. Hook actions. Requests from `ctx.cancel()` and `ctx.end()` take effect after the handlers return.
 
 Hooks run after the line is saved, so a hook that throws can't corrupt the stream. [Dynamic functions](./dynamic-capabilities) don't subscribe to events; they run before each model call.
 
+The turn waits for a line's hooks before it continues. A `turn.started` hook finishes before the turn's first model call, so [state](../concepts/state) it writes is what the turn's dynamic functions, tools, and [OpenTelemetry `runtimeContext`](../observability/otel#add-runtime-context) read. This lets a hook decide something once per turn, such as a model rollout keyed on the session, and every model call of the turn use it:
+
+```ts title="agent/lib/turn-model.ts"
+import { defineState } from "eve/context";
+
+export const turnModel = defineState("my-agent.turn-model", () => "openai/gpt-5.4-mini");
+```
+
+```ts title="agent/hooks/choose-model.ts"
+import { defineHook } from "eve/hooks";
+import { modelForSession } from "../lib/rollout";
+import { turnModel } from "../lib/turn-model";
+
+export default defineHook({
+  events: {
+    async "turn.started"(_event, ctx) {
+      const model = await modelForSession(ctx.session.id);
+      turnModel.update(() => model);
+    },
+  },
+});
+```
+
+```ts title="agent/agent.ts"
+import { defineAgent, defineDynamic } from "eve";
+import { turnModel } from "./lib/turn-model";
+
+export default defineAgent({
+  model: defineDynamic(() => turnModel.get()),
+});
+```
+
+A message that steers a running turn doesn't start a new turn, so the hook doesn't run again until the next one.
+
 ## What happens when a hook throws
 
-An unhandled error fails the running turn before its next model call, or when the turn would end. Between turns, eve only logs the error. Catch errors from optional audit or metrics work if the turn should continue. To stop without a failure, call [`ctx.cancel(reason?)`](#cancel-the-running-turn-from-a-hook).
+An unhandled error fails the running turn before its next model call, or when the turn would end. Between turns, eve only logs the error. Catch errors from optional audit or metrics work if the turn should continue. To stop without a failure, call [`ctx.cancel(reason?)`](#cancel-the-running-turn-from-a-hook) or [`ctx.end(reason?)`](#end-the-session-from-a-hook).
 
 eve doesn't retry a failed hook or undo the state changes and side effects it made before the error. Handle retries or compensation inside the hook. Runtime failures outside the handler, such as context setup or saving state, still propagate.
 
@@ -240,7 +262,7 @@ export default githubChannel({
 });
 ```
 
-On a built-in channel, your handler replaces the channel's default handler for the same event key. Check the channel page before you override events that send replies, progress, errors, or prompts for human input. The [Slack channel](/docs/channels/slack#customize-rendering) takes renderers instead: a renderer keeps Slack's default by calling `next()` and replaces it by skipping `next`.
+On a built-in channel, your handler replaces the channel's default handler for the same event key. Check the channel page before you override events that send replies, progress, errors, or prompts for human input. The [Slack channel](/docs/channels/slack/reference#customize-rendering) takes renderers instead: a renderer keeps Slack's default by calling `next()` and replaces it by skipping `next`.
 
 To check the channel inside a global hook, use `isChannel` from `eve/channels`, not `ctx.channel.kind`. The kind comes from the file path: `agent/channels/github.ts` reports `channel:github`, so `ctx.channel.kind === "github"` never matches. `isChannel` works for every channel, including route-only channels without event handlers:
 
@@ -299,6 +321,40 @@ A turn can be continued when it completed, or when the same hook cancelled it, s
 
 `ctx.continue()` returns `{ queued: true }`, or `{ queued: false, reason }` when it can't continue the turn: `not-completed`, `already-queued`, `auth-conflict` (another hook's continuation acts for a different sender), or `not-settled` (a `*` handler on another event).
 
+## End the session from a hook
+
+Call `ctx.end(reason?)` from any hook event to permanently retire the session, as [`session.end()`](./client/streaming) does. For example, end a one-shot or job session once its turn finishes:
+
+```ts title="agent/hooks/end-after-turn.ts"
+import { defineHook } from "eve/hooks";
+
+export default defineHook({
+  events: {
+    "turn.settled"(event, ctx) {
+      if (event.data.outcome !== "completed") return;
+      ctx.end("Job completed.");
+    },
+  },
+});
+```
+
+On `turn.settled`, `delivery.settled`, or between turns (such as `context.settled`), the event's remaining handlers run first. Then eve retires the session ahead of any queued follow-up messages:
+
+- eve tears down child sessions and the sandbox, calling `onSessionEnd` with `reason: "completed"`.
+- eve records `session.ended` with `outcome: "completed"` and `cause: { hook }` naming the hook.
+- eve closes the session stream and releases its channel addresses.
+
+During a running or opening turn (such as `session.started`, `delivery.admitted`, `turn.started`, `model.settled`, `call.settled`, or `turn.paused`), eve stops the turn before its next model call. The turn ends with `outcome: "cancelled"` and eve cancels working tasks. Then eve retires the session with `session.ended`, `outcome: "completed"`, and `cause: { hook }`.
+
+Rules for `ctx.end()`:
+
+- It returns `void` because the session ends after the event's handlers return.
+- It retires the session ahead of any queued follow-up messages and drops any pending `ctx.continue()` continuation on the same turn.
+- It does nothing on `session.ended`.
+- Repeated calls act once; the first hook sets `cause: { hook }`.
+- Call it before the handler's promise resolves. A call after the handler returns throws.
+- A handler that calls `ctx.end()` and then throws fails the turn instead (or logs between turns) without ending the session.
+
 ## Subagent isolation
 
 A subagent can have its own `agent/hooks/` directory. Its hooks run only for the subagent's turns and see only its context. Parent hooks don't run for subagent turns.
@@ -316,6 +372,7 @@ While the parent's turn waits on that child, the relayed request makes it wait f
 | ----------------------------------------------- | ---------------------------------------------- |
 | Watch runtime events (audit, metrics, alerting) | `events.<type>` (or a channel handler)         |
 | Start the next turn after one finishes          | `ctx.continue()` from `events["turn.settled"]` |
+| Permanently retire the session                  | `ctx.end()` from any event handler             |
 | Give the model structured input on demand       | a tool                                         |
 | Add model context at runtime                    | `defineDynamic` with `defineInstructions`      |
 | Subscribe to platform-specific events           | a channel handler                              |

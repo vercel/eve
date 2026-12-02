@@ -1,6 +1,6 @@
 ---
 title: "Built-in Tools"
-description: "The default and opt-in tools eve provides, including glob, grep, and sleep."
+description: "The default and opt-in tools eve provides, including bash, file tools, glob, grep, and sleep."
 ---
 
 Built-in tools are framework tools eve provides: a default set every agent gets, and opt-in tools you add with one file. Each occupies the same `agent/tools/<name>.ts` slot you would author yourself, so an authored definition replaces it and `disableTool()` removes it. For custom tools, see [Tools](../tools).
@@ -36,22 +36,13 @@ eve add tool/bash
 export { default } from "eve/tools/bash";
 ```
 
-`bash` waits up to 30 seconds for a command. A command that finishes in time returns `status: "completed"` with `exitCode`, `stdout`, `stderr`, and `truncated`. A command that is still running keeps running in the sandbox as its own process group and returns `status: "running"` with:
+`bash` waits up to 120 seconds by default (leaving room within the Vercel Functions time limit). Passing an explicit `timeout` up to 120 seconds kills the command on expiry (exit code 124) with any partial output; omitting `timeout` or passing a value above 120 promotes a still-running command to a background [task](/docs/tools/tasks) after 120 seconds.
 
-- `pid`: the process group id
-- `outputDirectory`: a directory under `/tmp/.eve/jobs/`
-- `stdout`, `stderr`, and `truncated`: the output so far
-- `message`: instructions for the model
+A command that finishes in time returns `status: "completed"` with `exitCode`, `stdout`, `stderr`, and `truncated`. A promoted command keeps running in its own process group under `/tmp/.eve/jobs/` (up to 30 minutes before being killed with exit code 124 and its final output tail) and delivers its final result in `<task_result>` when it finishes, or stops its process group when cancelled via `eve__task_cancel` or turn cancellation.
 
-The command writes to `stdout` and `stderr` files in `outputDirectory`, and its exit code to an `exit` file when it finishes. The model checks on or stops it with shell commands in later `bash` calls, so the tool's approval policy applies to them:
+The model reads the result as plain text: `stdout`, then any `stderr` after a `[stderr]` line, or `(no output)` when the command printed nothing. Each stream keeps its last 2,000 lines or 50 KB. A line longer than 2,000 characters keeps its start and ends with `[truncated]`. A stream with lines left out starts with a note naming the saved file under `/tmp/.eve/jobs/` when job files are available (`just-bash` has no background processes and stops commands on expiry). A command that exits non-zero ends with `[exit code: N]` and reaches the model as an error result. Channels and hooks receive `status: "completed"` (or `status: "running"` when `bash` runs outside a promotable turn step, such as in a code-mode program).
 
-```sh
-tail /tmp/.eve/jobs/3f9a1c2e/stdout   # latest output
-cat /tmp/.eve/jobs/3f9a1c2e/exit      # exit code, once the command has finished
-kill -- -4312                         # stop the command's whole process group
-```
-
-The command runs across turns until it exits, the model stops it, or the sandbox stops, and its output files last until the sandbox stops. Cancelling a turn stops a command that hasn't yet returned `running`. The `just-bash` provider has no background processes, so it runs every command to completion.
+A message that arrives while `bash` waits reaches the model after the foreground wait returns. Output files last until the sandbox stops.
 
 Override its description, approval policy, or executor by wrapping the exported definition:
 
@@ -68,6 +59,12 @@ export default defineTool({
   },
 });
 ```
+
+A wrapper that spreads `bash` keeps its `timeout` input. If the wrapper supplies its own `execute` or input schema, forward `timeout` to `bash.execute` or remove it from the schema. Return the value from `bash.execute` directly when a command may promote to a background task: inside a turn it can return an internal task handoff rather than a `BashToolOutput` object.
+
+The wrapper also keeps the plain-text view through the spread `toModelOutput`. If your `execute` returns a string, the model sees that text. Any other completed shape, including a `bash` result with extra fields, reaches the model as JSON; set your own [`toModelOutput`](../tools#shape-what-the-model-sees-with-tomodeloutput) to change that.
+
+To keep a large result out of the model's context, set [`offloadContent`](../tools#keep-large-results-out-of-context-with-offloadcontent) as the wrapper's `toModelOutput`. `bash` already saves long output under `/tmp/.eve/jobs/`, so it doesn't need it.
 
 Disable only `bash`:
 
@@ -86,7 +83,7 @@ export default disableTool();
 
 It detects images and PDFs from their bytes, so the filename extension doesn't matter.
 
-It accepts absolute paths, paths relative to the workspace root where `bash` commands start, and paths beginning with `$HOME/`. Results and errors name the resolved absolute path.
+It accepts absolute paths, paths relative to the workspace root where `bash` commands start, and paths beginning with `~/` or `$HOME/`. Results and errors name the resolved absolute path.
 
 ```sh
 eve add tool/read_file
@@ -118,7 +115,7 @@ export default disableTool();
 
 ### `write_file`
 
-`write_file` writes complete files in the sandbox. It enforces read-before-write and stale-read detection, and accepts the same paths as `read_file`.
+`write_file` writes complete files in the sandbox, creating missing parent directories and overwriting existing files. It accepts the same paths as `read_file`.
 
 ```sh
 eve add tool/write_file
@@ -141,7 +138,7 @@ export default defineTool({
     const sandbox = await ctx.getSandbox();
     const notes = `${sandbox.resolvePath("notes")}/`;
     if (
-      input.filePath.startsWith("$HOME") ||
+      /^(?:\$HOME|~)/.test(input.filePath) ||
       !sandbox.resolvePath(input.filePath).startsWith(notes)
     ) {
       throw new Error("write_file is limited to the notes directory");
@@ -154,6 +151,42 @@ export default defineTool({
 Disable it:
 
 ```ts title="agent/tools/write_file.ts"
+import { disableTool } from "eve/tools";
+
+export default disableTool();
+```
+
+`edit_file` also changes existing files. If you disable or wrap `write_file` to limit writes, do the same for `edit_file`.
+
+### `edit_file`
+
+`edit_file` edits one sandbox file by exact text replacement. To add it back after `defaultTools: false`:
+
+```sh
+eve add tool/edit_file
+```
+
+```ts title="agent/tools/edit_file.ts"
+export { default } from "eve/tools/edit_file";
+```
+
+The model passes `path` and `edits`, a list of `{ oldText, newText }` replacements. Each `oldText` must match exactly one region of the file as it was before the call, and replacements must not overlap. When no exact match exists, `edit_file` ignores trailing whitespace and treats smart quotes, Unicode dashes, and special spaces as their ASCII forms. The file keeps its byte order mark, and every line gets the file's first line ending, so a CRLF file stays CRLF. `edit_file` rejects files that are not valid UTF-8.
+
+Relative paths resolve against the workspace root, and `~` or `$HOME` resolves to the sandbox's home directory. A failed edit changes nothing, and its error names the problem, such as a missing or ambiguous `oldText`. The model reads `Successfully replaced N block(s) in <path>.`, and channels and hooks get `{ path, replacements }` on `call.settled`.
+
+Customize it by wrapping the framework definition:
+
+```ts title="agent/tools/edit_file.ts"
+import { defineTool } from "eve/tools";
+import { always } from "eve/tools/approval";
+import { editFile } from "eve/tools/edit_file";
+
+export default defineTool({ ...editFile, approval: always() });
+```
+
+Disable it:
+
+```ts title="agent/tools/edit_file.ts"
 import { disableTool } from "eve/tools";
 
 export default disableTool();
@@ -200,7 +233,7 @@ export default disableTool();
 
 ### `web_search`
 
-`web_search` uses provider-managed web search and appears only for supported model providers. AI Gateway models use Exa unless you set `provider`; direct provider models use their native search.
+`web_search` uses provider-managed web search and appears only for supported model providers. AI Gateway models use Parallel unless you set `provider`; direct provider models use their native search.
 
 ```sh
 eve add tool/web_search
@@ -209,7 +242,7 @@ eve add tool/web_search
 ```ts title="agent/tools/web_search.ts"
 import { webSearch } from "eve/tools/web_search";
 
-export default webSearch({ provider: "exa" });
+export default webSearch({ provider: "parallel" });
 ```
 
 Choose another AI Gateway search provider:
@@ -217,7 +250,7 @@ Choose another AI Gateway search provider:
 ```ts title="agent/tools/web_search.ts"
 import { webSearch } from "eve/tools/web_search";
 
-export default webSearch({ provider: "parallel" });
+export default webSearch({ provider: "exa" });
 ```
 
 Select Browserbase Search in the same slot:
@@ -229,6 +262,16 @@ export default webSearch({ provider: "browserbase" });
 ```
 
 Browserbase Search requires a [Gateway model ID](../agent-config#set-the-model). AI Gateway runs the search with `AI_GATEWAY_API_KEY` or Vercel project OIDC credentials, so no `BROWSERBASE_API_KEY` is needed. See [Browserbase Search on AI Gateway](https://vercel.com/docs/ai-gateway/models-and-providers/web-search#using-browserbase-search).
+
+Select Tako Search to search the web and Tako's knowledge graph of structured data in one call:
+
+```ts title="agent/tools/web_search.ts"
+import { webSearch } from "eve/tools/web_search";
+
+export default webSearch({ provider: "tako" });
+```
+
+Results include web pages and Tako data cards. Each card names its sources and links an embeddable chart. The model chooses the search effort and whether to return a card's rows in the result. Deep searches and card rows cost more than a fast search, so say in your agent instructions when to use them. Tako Search requires a [Gateway model ID](../agent-config#set-the-model). AI Gateway runs the search with its usual credentials, so no Tako API key is needed. See [Tako Search on AI Gateway](https://vercel.com/docs/ai-gateway/models-and-providers/web-search#using-tako-search).
 
 Select the model vendor's own hosted search for a model routed through AI Gateway:
 
@@ -252,7 +295,7 @@ eve picks the search tool from the requested model. A call that AI Gateway's `mo
 
 Anthropic web search runs only on Anthropic's own API. AI Gateway tries another host when Amazon Bedrock or Google Vertex AI rejects the tool. If no host accepts it, eve retries the step without `web_search`.
 
-Set `fallback` to give models without native search a provider that works with any Gateway model (`"exa"`, `"parallel"`, or `"browserbase"`):
+Set `fallback` to give models without native search a provider that works with any Gateway model (`"exa"`, `"parallel"`, `"browserbase"`, or `"tako"`):
 
 ```ts title="agent/tools/web_search.ts"
 import { webSearch } from "eve/tools/web_search";
@@ -311,25 +354,38 @@ eve add tool/agent
 export { default } from "eve/tools/agent";
 ```
 
-To let the model choose an AI Gateway model for each root-copy task, export `agentWithModel` from the same slot:
+To let the model run a root-copy task on another model, call `agent({ models })` and list the models it may choose:
 
 ```ts title="agent/tools/agent.ts"
-export { agentWithModel as default } from "eve/tools/agent";
+import { agent } from "eve/tools/agent";
+import { anthropic } from "@ai-sdk/anthropic";
+
+export default agent({
+  models: {
+    "openai/gpt-6-sol": "Difficult reasoning and engineering tasks",
+    "openai/gpt-6-luna": "Routine tasks where fast completion matters",
+    haiku: {
+      model: anthropic("claude-haiku-5"),
+      description: "Cheap lookups and short summaries",
+      reasoning: "low",
+    },
+  },
+});
 ```
 
-`agentWithModel` is a separate workflow tool that calls `ctx.agent("agent", { model })`; the default `agent` tool has no `model` parameter. It accepts:
+`models` takes the same entries as [`auto()`](../guides/decide#choose-from-gateway-models). A string entry is the description, and its key is the AI Gateway model ID. An object entry holds the model, an AI Gateway model ID or an AI SDK model, with its description and optional `reasoning`, `modelContextWindowTokens`, and `modelOptions`. The tool then accepts:
 
 ```ts
 {
   message: string;
-  model: string; // AI Gateway model id for the child session
+  model?: "openai/gpt-6-sol" | "openai/gpt-6-luna" | "haiku"; // one of the keys
   taskId?: string;
 }
 ```
 
-It otherwise behaves like the default tool, and `taskId` continues the same root-copy session. The selected model applies to every turn in that session, so a continuation must repeat the original model; start a new task to use another. Because the parent model picks the value, use this tool only when it may choose any model your AI Gateway credentials and policies allow.
+The model sees each key with its description and can choose only those keys. A call without `model` runs on the root agent's model, the same as the default tool; with a dynamic model such as `auto()`, the copy chooses again. `agent()` with no `models` is the default tool, with no `model` input. The selected model applies to every turn of the task's session. A continuation can omit `model` or repeat the original one; start a new task to use another. Copies and declared subagents never get this tool.
 
-An authored `agent/tools/agent.ts` replaces the framework tool. Re-export the default definition, export `agentWithModel`, export another tool such as `agentRouter()`, or disable the slot. `agentRouter()` runs each call as a [task](/docs/tools/workflows#run-calls-as-tasks-task), which adds `eve__task_wait` and `eve__task_cancel`:
+An authored `agent/tools/agent.ts` replaces the framework tool. Re-export the default definition, export `agent({ models })`, export another tool such as `agentRouter()`, or disable the slot. `agentRouter()` runs each call as a [task](/docs/tools/workflows#run-calls-as-tasks-task), which adds `eve__task_wait` and `eve__task_cancel`:
 
 ```ts title="agent/tools/agent.ts"
 import { disableTool } from "eve/tools";
@@ -339,11 +395,11 @@ export default disableTool();
 
 ### `eve__search`, `eve__tool`, and `eve__skill`
 
-The catalog tools let the model reach what isn't in its tool list. `eve__search` finds tools defined with `deferred: true`, agents defined with `tool: "deferred"`, every tool from the agent's [connections](../connections), and deferred [skills](../skills). `eve__tool` calls a deferred tool, agent, or connection tool by name, and `eve__skill` loads a skill, deferred or not. There is no add command; eve adds each one when the session has something it reaches, even when `defaultTools` is `false`:
+The catalog tools let the model reach what isn't in its tool list. `eve__search` finds tools defined with `deferred: true`, agents defined with `tool: "deferred"`, every tool from the agent's [connections](../connections), and deferred [skills](../skills), and the events a session can subscribe to. `eve__tool` calls a deferred tool, agent, or connection tool by name, and `eve__skill` loads a skill, deferred or not. There is no add command; eve adds each one when the session has something it reaches, even when `defaultTools` is `false`:
 
 - `eve__tool` comes with anything it can call: a deferred tool or agent, or a connection.
 - `eve__skill` comes with any skill, so an agent whose only catalog entries are listed skills gets `eve__skill` alone.
-- `eve__search` comes with anything it could find: whatever `eve__tool` can call, plus deferred skills.
+- `eve__search` comes with anything it could find: whatever `eve__tool` can call, plus deferred skills and subscribable events.
 - A session with none of these gets no catalog tools.
 
 Declared entries count from the session's first step, and an entry a dynamic resolver returns counts from the step where it first appears. A resolver in `agent/tools/` that returns only non-deferred tools adds no catalog tools. Once a session has a catalog tool, it keeps it, even after a resolver stops returning the entry that brought it.
@@ -352,10 +408,11 @@ Declared entries count from the session's first step, and an entry a dynamic res
 
 `eve__search({ query, limit? })` returns the best matches, up to `limit` (default 10, at most 50). `query` is required and must contain a word. It isn't a regular expression, and eve ignores characters that can't appear in a name, such as a leading `^`.
 
-| Match          | Fields                                                                                     | Use with     |
-| -------------- | ------------------------------------------------------------------------------------------ | ------------ |
-| Tool           | `tool` name, `description`, and a TypeScript `signature` rendered from its schemas         | `eve__tool`  |
-| Deferred skill | `skill` name, `description`, and the `path` of its `SKILL.md` when it has supporting files | `eve__skill` |
+| Match          | Fields                                                                                     | Use with         |
+| -------------- | ------------------------------------------------------------------------------------------ | ---------------- |
+| Tool           | `tool` name, `description`, and a TypeScript `signature` rendered from its schemas         | `eve__tool`      |
+| Deferred skill | `skill` name, `description`, and the `path` of its `SKILL.md` when it has supporting files | `eve__skill`     |
+| Event          | `source`, `event` name, `description`, and a `signature` of the `eve__subscribe` call      | `eve__subscribe` |
 
 A very long signature drops its property descriptions before any property name. Next to `results`, `searched` counts the entries the query covered, and `remaining` counts the matches past `limit`. A connection behind sign-in counts as its one sign-in result, and an unavailable connection counts as none.
 
@@ -368,6 +425,8 @@ Tools and skills rank together, in tiers:
 5. Keyword matches in names, parameters, and descriptions. One-letter and filler words such as `a` and `the` don't count unless the query has nothing else.
 
 A query whose first word contains `__` searches one namespace: everything before its last `__`, without trailing underscores. `eve__search` keeps names under `<namespace>__` and anything named exactly the namespace, such as a connection's sign-in entry, then ranks them by the whole query. `eve__search({ query: "linear__" })` returns only the `linear` connection's tools, or its sign-in result. Connections that can't own names in that namespace don't appear in `unavailable`. A namespace that matches nothing fails with the closest connection names.
+
+Event results name a channel or an MCP connection that offers subscriptions. `eve__search({ query: "subscriptions__github__" })` lists one source's events, and words such as `github check suite` rank them with everything else. A channel's events come from its `catalog`, which `eve__search` reads, calling it if it is a function, only when a search covers that channel. A channel whose `catalog` function fails appears under `unavailable`, and matches from everything else still return. An MCP connection's events come from its server's `events/list`, which `eve__search` calls only when a search covers that connection.
 
 `eve__search` never asks the user to sign in. A connection whose server won't list its tools until sign-in appears as one result named after the connection, such as `linear`. A connection whose tools fail to load, or take longer than 10 seconds, appears under `unavailable`. Its `error` reads, for example, `"crm" did not list its tools within 10s. Try again later.` Matches from everything else still return. An `eve__tool` call on that connection's tools fails with the same error.
 
@@ -392,14 +451,22 @@ It never names a deferred entry, so deferred entries stay out of context until `
 
 #### Reserved `eve` names
 
-The tools eve adds itself live in the `eve` namespace: `eve__search`, `eve__tool`, `eve__skill`, `eve__task_wait`, `eve__task_cancel`, and `eve__reply`. No tool, subagent, skill, connection, or extension mount, static or dynamic, may be named `eve` or start with `eve__`. The compiler rejects an authored tool, skill, connection, or mount with such a name, such as `agent/tools/eve__search.ts`. eve rejects an authored subagent when the agent loads, and a dynamic entry when its resolver returns it. Any other name is free, including `search` and `execute`.
+The tools eve adds itself live in the `eve` namespace: `eve__search`, `eve__tool`, `eve__skill`, `eve__task_wait`, `eve__task_cancel`, `eve__reply`, `eve__subscribe`, and `eve__subscription_stop`. No tool, subagent, skill, connection, or extension mount, static or dynamic, may be named `eve` or start with `eve__`. The compiler rejects an authored tool, skill, connection, or mount with such a name, such as `agent/tools/eve__search.ts`. eve rejects an authored subagent when the agent loads, and a dynamic entry when its resolver returns it. Any other name is free, including `search` and `execute`.
 
 ### `eve__task_wait` and `eve__task_cancel`
 
-eve adds `eve__task_wait` and `eve__task_cancel` when the agent has a tool that runs its calls as [tasks](/docs/tools/tasks). These are the built-in `agent` tool, declared subagents, remote agents, `agentRouter()`, the `workflow` tool, and authored workflow tools that define `task(input, ctx)` or `serve(receive, ctx)`. There is no add command.
+eve adds `eve__task_wait` and `eve__task_cancel` when the agent has a tool that runs or promotes calls as [tasks](/docs/tools/tasks) (the built-in `agent` and `bash` tools, declared subagents, remote agents, `agentRouter()`, the `workflow` tool, or authored `task`/`serve` workflow tools). Task guidance is appended once the session starts its first task. There is no add command.
 
 - `eve__task_wait({ timeoutSeconds? })` waits until any task has a result, a new message arrives, or `timeoutSeconds` pass. It returns at once when a result is already waiting. The turn stays running, not paused, because `turn.paused` only reports approvals, questions, and other requests for input. Results arrive in a `<task_result>` message right after it returns. Waiting never stops a task.
 - `eve__task_cancel({ taskId })` stops a task's current work and says so. When the task already finished or is an idle [resumable task](/docs/tools/workflows#resumable-tasks-serve), it says the task had no work to stop. An id that names no task fails with `UNKNOWN_TASK`. Cancelling an agent task ends it; other resumable tasks stay available after a cancel.
+
+### `eve__subscribe` and `eve__subscription_stop`
+
+eve adds these two tools to the root agent when a channel defines `experimental.subscriptions` (`catalog` and `onEvent`) or an MCP connection enables `experimental.events`, and adds `eve__search` with them so the model can find the events. Subagents do not get them. A channel and a connection that both offer subscriptions cannot share a name, and the build fails if they do.
+
+- `eve__subscribe({ source, event, input, ttlMs })` subscribes the session to future events from a channel or connection. The tool's description and schema name no sources or events and do not change with their number, so a channel with hundreds of events adds nothing to each step. The model finds event names and each event's `input` with [`eve__search`](#eve__search). An event the source does not emit fails with the closest event names. See [Let sessions subscribe to events](/docs/channels/custom#let-sessions-subscribe-to-events) and [MCP connection events](/docs/connections/mcp).
+  Approvals, hooks, and traces see every subscription as a call to `eve__subscribe`. For a connection's subscription the connection's approval policy applies.
+- `eve__subscription_stop({ id })` ends a subscription. For a connection's subscription it runs through the connection's approval policy.
 
 Review these tools before production use. Disable, wrap, restrict, or require approval for any tool that can access the filesystem, network, shell, or sensitive data.
 
@@ -449,7 +516,7 @@ export default defineTool({
 
 ### `grep`
 
-`grep` searches sandbox file contents with a regular expression. It searches the workspace root unless the model passes a directory or file inside the workspace. The code extension's `code__grep` tool behaves the same. Add it:
+`grep` searches sandbox file contents with a regular expression. It searches the workspace root unless the model passes a directory or file inside the workspace. Add it:
 
 ```sh
 eve add tool/grep
@@ -489,7 +556,7 @@ import { noReply } from "eve/tools/no_reply";
 export default noReply;
 ```
 
-`no_reply` is a `defineTool` tool with [`endsTurn: true`](/docs/tools#end-the-turn-after-a-tool-call), so the turn ends only when no other tool runs in the same step. Only root sessions receive it. Slack clears the thread status when the turn completes.
+`no_reply` is a `defineTool` tool with [`endsTurn: true`](/docs/tools#end-the-turn-after-a-tool-call), so the turn ends once it succeeds, after any other tool calls in the same step settle. Only root sessions receive it. Slack clears the thread status when the turn completes.
 
 Without `no_reply`, a root session also accepts an empty model reply with `finishReason: "stop"` and completes the turn without a final message. Use `no_reply` to record an explicit choice to stay quiet, with a reason. Delegated sessions retry an empty reply once and report a failure if it stays empty, so the caller can act on it.
 

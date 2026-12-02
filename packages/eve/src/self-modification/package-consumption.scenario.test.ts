@@ -1,11 +1,13 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
+
+import { ensureScenarioEveTarballPath } from "#internal/testing/scenario-app.js";
 
 import { DEPLOYED_SELF_MODIFICATION_CONFIG_PATH, renderSelfModificationConfig } from "./setup.js";
 
@@ -38,26 +40,6 @@ async function run(
   }
 }
 
-async function pack(
-  packageDirectory: string,
-  destination: string,
-  prefix: string,
-): Promise<string> {
-  await run(
-    "pnpm",
-    ["pack", "--config.ignore-scripts=true", "--pack-destination", destination],
-    packageDirectory,
-  );
-  const tarball = (await readdir(destination)).find(
-    (entry) => entry.startsWith(`${prefix}-`) && entry.endsWith(".tgz"),
-  );
-
-  if (tarball === undefined) {
-    throw new Error(`Expected a ${prefix}-*.tgz tarball in ${destination}.`);
-  }
-  return join(destination, tarball);
-}
-
 async function writeAppFile(
   appRoot: string,
   relativePath: string,
@@ -85,31 +67,31 @@ describe("packed package consumption", () => {
       access(
         join(
           packageRoot,
-          "dist/src/self-modification/extension/subagents/agent/skills/trace_analysis.js",
+          "dist/src/self-modification/extension/subagents/modify/skills/trace_analysis.js",
         ),
       ),
       access(
         join(
           packageRoot,
-          "dist/src/self-modification/extension/subagents/agent/tools/edit_file.js",
+          "dist/src/self-modification/extension/subagents/modify/tools/search_registry.js",
         ),
       ),
       access(
         join(
           packageRoot,
-          "dist/src/self-modification/extension/subagents/agent/tools/inspect_trace.js",
+          "dist/src/self-modification/extension/subagents/modify/tools/inspect_trace.js",
         ),
       ),
       access(
         join(
           packageRoot,
-          "dist/src/self-modification/extension/subagents/agent/tools/inspect_trace_spans.js",
+          "dist/src/self-modification/extension/subagents/modify/tools/inspect_trace_spans.js",
         ),
       ),
       access(
         join(
           packageRoot,
-          "dist/src/self-modification/extension/subagents/agent/tools/search_traces.js",
+          "dist/src/self-modification/extension/subagents/modify/tools/search_traces.js",
         ),
       ),
     ]);
@@ -124,12 +106,10 @@ describe("packed package consumption", () => {
 
     const root = await mkdtemp(join(tmpdir(), "eve-self-modification-package-"));
     temporaryRoots.push(root);
-    const tarballsRoot = join(root, "tarballs");
     const appRoot = join(root, "app");
-    await mkdir(tarballsRoot, { recursive: true });
     await mkdir(appRoot, { recursive: true });
 
-    const eveTarball = await pack(packageRoot, tarballsRoot, "eve");
+    const eveTarball = await ensureScenarioEveTarballPath();
     await writeAppFile(
       appRoot,
       "package.json",
@@ -142,7 +122,6 @@ describe("packed package consumption", () => {
           dependencies: {
             "@vercel/connect": "2.2.0",
             eve: `file:${eveTarball}`,
-            "just-bash": "3.1.0",
           },
         },
         null,
@@ -191,8 +170,13 @@ import { createAgentSourceManifest } from "./node_modules/eve/dist/src/discover/
 
 const manifest = createAgentSourceManifest({ agentId: "packed-dev", agentRoot: "/virtual/agent", appRoot: "/virtual" });
 const compiled = await compileAgentManifest(manifest, { developmentExtensions: defaultDevelopmentExtensions() });
-const subagent = compiled.subagents.find((entry) => entry.name === "self-modification__agent");
-if (compiled.subagents.length !== 1 || subagent === undefined || !subagent.agent.tools.some((tool) => tool.name === "edit_file")) {
+const subagent = compiled.subagents.find((entry) => entry.name === "self__modify");
+if (
+  compiled.subagents.length !== 1 ||
+  subagent === undefined ||
+  !subagent.agent.tools.some((tool) => tool.name === "edit_file" && tool.sourceId.startsWith("eve:defaults:")) ||
+  !subagent.agent.tools.some((tool) => tool.name === "search_registry" && !tool.sourceId.startsWith("eve:defaults:"))
+) {
   throw new Error("Packed eve did not discover the bundled self-modification extension.");
 }
 `,
@@ -208,8 +192,8 @@ import { compileAgentManifest } from "./node_modules/eve/dist/src/compiler/norma
 const discovered = await discoverAgent({ appRoot: process.cwd(), agentRoot: process.cwd() + "/agent" });
 assert.deepEqual(discovered.diagnostics.filter((entry) => entry.severity === "error"), []);
 const compiled = await compileAgentManifest(discovered.manifest);
-assert.deepEqual(compiled.subagents.map((entry) => entry.name), ["self-modification-remote__agent"]);
-const slugs = compiled.subagents[0].agent.dynamicTools.map((tool) => tool.slug);
+assert.deepEqual(compiled.subagents.map((entry) => entry.name), ["self-modification-remote__modify"]);
+const slugs = compiled.subagents[0].agent.definitions.filter((entry) => entry.kind === "tool").map((tool) => tool.slug);
 assert.ok(slugs.includes("publish") && slugs.includes("registry_add"));
 `,
     );

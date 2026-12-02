@@ -8,6 +8,7 @@ import type { Session } from "#channel/session.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { ChannelMethod } from "#public/definitions/channel.js";
+import type { EmitChannelEventFn } from "#shared/channel-subscriptions.js";
 import type { AgentDescription, AgentSkillFileDescription } from "#channel/agent-description.js";
 
 type WebSocketHeaders = Headers | readonly (readonly [string, string])[] | Record<string, string>;
@@ -29,8 +30,24 @@ export interface RouteHandlerArgs<TState = undefined> {
    * on the returned handle; the target channel owns its address and initial state.
    */
   readonly to: CrossChannelToFn;
-  /** Path parameters matched for the current route. */
+  /**
+   * Path parameters matched for the current route, percent-decoded except
+   * `%2F` and `%5C`, which stay encoded so a parameter never gains a path
+   * separator.
+   */
   params: Readonly<Record<string, string>>;
+  /** Experimental. These fields can change in a minor release. */
+  readonly experimental: {
+    readonly subscriptions: {
+      /**
+       * Hands one occurrence of `event` to every session subscribed to it with an equal `input`.
+       * `occurrence.id` makes a redelivery of the same occurrence reach each subscriber once.
+       * Resolves `true` when at least one subscription holds it and `false` when nobody is
+       * subscribed. Throws when the host cannot hold subscriptions.
+       */
+      readonly emit: EmitChannelEventFn;
+    };
+  };
   /** Keeps background work alive after the route returns its response. */
   waitUntil: (task: Promise<unknown>) => void;
   /** Best-effort client IP reported by the host, or `null` when unavailable. */
@@ -52,8 +69,8 @@ export interface RouteHandlerArgs<TState = undefined> {
    * Reads one file of a compiled skill as raw bytes. `path` is relative to
    * the skill root and defaults to its `SKILL.md`. Rejects paths that are
    * absolute or contain `.`, `..`, or empty segments, files the skill does
-   * not list, and files over 512 KiB. Production builds ship skill files as
-   * server assets, so they count toward the deployed function's size.
+   * not list, and files over 512 KiB. Production builds embed skill files in
+   * the server bundle, so they count toward the deployed function's size.
    */
   readSkill(skill: string, path?: string): Promise<Uint8Array>;
   /** Runs one of the agent's tools as `auth`, outside any conversation. */
@@ -64,20 +81,8 @@ export interface SendPayload {
   readonly message?: MessageContent;
   readonly [key: string]: unknown;
   readonly answers?: readonly Answer[];
-  /**
-   * Context strings contributed by the channel. eve appends each entry
-   * as a `role: "user"` message to `session.history` before the delivery
-   * message and persists it across the session.
-   */
   readonly context?: readonly string[];
-  /**
-   * Prior conversation added as user and assistant turns before this
-   * delivery's `context` and message.
-   */
   readonly history?: readonly SessionHistoryMessage[];
-  /**
-   * Run-scoped JSON schema the turn's result must match.
-   */
   readonly outputSchema?: JsonObject;
 }
 

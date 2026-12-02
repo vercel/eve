@@ -2,31 +2,24 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { createLogger } from "#internal/logging.js";
 import { classifyModelCallError } from "#harness/model-call/errors.js";
-import { decide, type Policy, type Restriction } from "#reactions/policy.js";
+import { summarizeKnownError } from "#harness/semantic-errors/index.js";
+import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
+import { walkCauseChain } from "#shared/errors.js";
+import { isObject } from "#shared/guards.js";
+import { decide, type Policy, type Restriction } from "#shared/restriction.js";
 
 const log = createLogger("harness.tool-loop");
-/**
- * Max attempts (1 original + N retries) for transient model-call
- * failures before the harness gives up and falls back to the
- * recoverable/terminal emission path. Kept small on purpose — every
- * attempt costs a round-trip plus prompt tokens, and the dominant
- * use case (429 / 502) clears quickly or not at all.
- */
-const MODEL_CALL_MAX_ATTEMPTS = 3;
+const MODEL_CALL_MAX_ATTEMPTS = 5;
 
-/**
- * Base delay (ms) between model-call retries. Doubled each attempt,
- * plus a small random jitter to avoid thundering-herd behavior when
- * a provider incident clears.
- */
+const GATEWAY_STREAM_TIMEOUT_MAX_ATTEMPTS = 2;
+
 const MODEL_CALL_RETRY_BASE_DELAY_MS = 500;
+const MODEL_CALL_RETRY_MAX_DELAY_MS = 30_000;
 
-/** Whether a failed model call is tried again, and how long to wait first. */
 export type RetryDecision =
   | { readonly retry: false }
   | { readonly retry: true; readonly delayMs: number };
 
-/** A failed attempt: which one it was, and what it threw. */
 export interface RetryQuestion {
   readonly attempt: number;
   readonly error: unknown;
@@ -34,32 +27,72 @@ export interface RetryQuestion {
 
 export type RetryPolicy = Policy<RetryQuestion, RetryDecision>;
 
-/** A policy's answer when it has no objection to a retry, or when it stops one. */
 export const ALLOW_RETRY: RetryDecision = { delayMs: 0, retry: true };
 export const STOP_RETRY: RetryDecision = { retry: false };
 
-/** Any policy stops a retry; the longest wait any asks for is the wait. */
 const retryLaw: Restriction<RetryDecision> = {
   meet: (a, b) =>
     !a.retry ? a : !b.retry ? b : { delayMs: Math.max(a.delayMs, b.delayMs), retry: true },
   open: ALLOW_RETRY,
 };
 
-// eve's own policies: only transient failures retry, a few times, backing off with jitter.
 const BUILT_IN: readonly RetryPolicy[] = [
   ({ error }) => (classifyModelCallError(error) === "retry" ? ALLOW_RETRY : STOP_RETRY),
   ({ attempt }) => (attempt < MODEL_CALL_MAX_ATTEMPTS ? ALLOW_RETRY : STOP_RETRY),
-  ({ attempt }) => ({
-    delayMs: MODEL_CALL_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1) + Math.floor(Math.random() * 250),
-    retry: true,
-  }),
+  ({ attempt, error }) =>
+    attempt >= GATEWAY_STREAM_TIMEOUT_MAX_ATTEMPTS &&
+    summarizeKnownError(error)?.id === "gateway-stream-timeout"
+      ? STOP_RETRY
+      : ALLOW_RETRY,
+  ({ attempt, error }) => {
+    const backoff = Math.min(
+      MODEL_CALL_RETRY_MAX_DELAY_MS,
+      MODEL_CALL_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1) + Math.floor(Math.random() * 250),
+    );
+    const retryAfter = extractRetryAfterMs(error);
+    return {
+      delayMs:
+        retryAfter !== undefined
+          ? Math.min(MODEL_CALL_RETRY_MAX_DELAY_MS, Math.max(backoff, retryAfter))
+          : backoff,
+      retry: true,
+    };
+  },
 ];
 
-/**
- * Retries `fn` while eve's retry policies and the caller's `policies` all allow it, waiting the
- * longest any asks for. Rethrows the last error once one stops it. `onRetry` hears each decision
- * to retry, before the wait.
- */
+function extractRetryAfterMs(error: unknown): number | undefined {
+  for (const candidate of walkCauseChain(error)) {
+    if (!isObject(candidate)) continue;
+    const headers = candidate.responseHeaders;
+    if (!isObject(headers)) continue;
+    const msHeader = readHeader(headers, "retry-after-ms");
+    if (msHeader !== undefined) {
+      const parsed = Number(msHeader);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    const secHeader = readHeader(headers, "retry-after");
+    if (secHeader !== undefined) {
+      const seconds = Number(secHeader);
+      if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds * 1_000);
+      const timestamp = Date.parse(secHeader);
+      if (Number.isFinite(timestamp)) {
+        const delta = timestamp - Date.now();
+        if (delta > 0) return delta;
+      }
+    }
+  }
+  return undefined;
+}
+
+function readHeader(headers: Record<string, unknown>, name: string): string | undefined {
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === name && typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
 export async function runModelCallWithRetries<T>(
   fn: () => Promise<T>,
   diag: {
@@ -76,6 +109,7 @@ export async function runModelCallWithRetries<T>(
     try {
       return await fn();
     } catch (error) {
+      throwIfSessionStreamDead(error);
       signal?.throwIfAborted();
       const decision = decide(retryLaw, policies, { attempt, error });
       if (!decision.retry) throw error;

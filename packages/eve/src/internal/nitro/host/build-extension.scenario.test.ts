@@ -16,8 +16,6 @@ import {
   tryReadExtensionBuildConfig,
 } from "#internal/nitro/host/build-extension.js";
 
-// `buildExtensionPackage` transforms a multi-entry graph with rolldown and emits
-// declarations with TypeScript, so these publishing-contract checks are scenario tier.
 async function createExtensionPackage(pkg?: Record<string, unknown>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "eve-ext-scenario-"));
   const evePackageRoot = dirname(createRequire(import.meta.url).resolve("eve/package.json"));
@@ -117,7 +115,6 @@ describe("extension build output", () => {
     const index = await readFile(join(outDir, "index.mjs"), "utf8");
     expect(index).toMatch(/from\s+["']\.\/extension\/extension\.mjs["']/);
 
-    // `eve/*` stays external so the mount resolves to the consumer's eve.
     const extensionModule = await readFile(join(outDir, "extension", "extension.mjs"), "utf8");
     expect(extensionModule).toMatch(/from\s+["']eve\/extension["']/);
 
@@ -286,6 +283,35 @@ export const next = () => ++count;
       /import\(["']eve\/hooks["']\)\.HookDefinition<["']call\.settled["']>/,
     );
     expect(declaration).not.toContain("protocol/message");
+  });
+
+  it("emits portable declarations for a subagent with an inline approval policy", async () => {
+    const root = await createExtensionPackage();
+    const subagentRoot = join(root, "extension", "subagents", "reviewer");
+    await mkdir(subagentRoot, { recursive: true });
+    await writeFile(
+      join(subagentRoot, "agent.ts"),
+      [
+        'import { defineAgent } from "eve";',
+        "",
+        "export default defineAgent({",
+        '  description: "Review changes.",',
+        '  model: "openai/gpt-5.4",',
+        '  approval: (ctx) => (ctx.toolName === "bash" ? "user-approval" : undefined),',
+        "});",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const config = await tryReadExtensionBuildConfig(root);
+    const outDir = await buildExtensionPackage(root, config!);
+
+    const declaration = await readFile(
+      join(outDir, "extension", "subagents", "reviewer", "agent.d.ts"),
+      "utf8",
+    );
+    expect(declaration).toMatch(/import\(["']eve["']\)\.ApprovalContext/);
+    expect(declaration).not.toContain("approval/definition");
   });
 
   it("copies data files and stamps only the extension capabilities in use", async () => {
@@ -517,5 +543,73 @@ export default { description: invalid, async execute() { return {}; } };
       exports?: Record<string, unknown>;
     };
     expect(pkg.exports?.["."]).toEqual({ types: "./dist/index.d.ts", default: "./dist/index.mjs" });
+  });
+
+  it("preserves workflow and step directives in dist output and enforces eve/workflow imports", async () => {
+    const root = await createExtensionPackage();
+    await mkdir(join(root, "extension", "lib"), { recursive: true });
+    await writeFile(
+      join(root, "extension", "lib", "jobs.ts"),
+      `export async function pollJob(id: string): Promise<{ id: string; done: true }> {
+  "use step";
+  return { id, done: true };
+}
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "extension", "tools", "generate.ts"),
+      `import { defineWorkflowTool } from "eve/tools";
+import { sleep } from "eve/workflow";
+import { pollJob } from "../lib/jobs";
+
+export default defineWorkflowTool({
+  description: "Generate a video.",
+  inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  async task({ id }: { id: string }) {
+    "use workflow";
+    await sleep("1ms");
+    return await pollJob(id);
+  },
+});
+`,
+      "utf8",
+    );
+    const config = await tryReadExtensionBuildConfig(root);
+    const outDir = await buildExtensionPackage(root, config!);
+
+    const generateOutput = await readFile(
+      join(outDir, "extension", "tools", "generate.mjs"),
+      "utf8",
+    );
+    const jobsOutput = await readFile(join(outDir, "extension", "lib", "jobs.mjs"), "utf8");
+    expect(generateOutput).toContain('"use workflow"');
+    expect(generateOutput).toContain('from "eve/workflow"');
+    expect(generateOutput).toMatch(/async function task\(/);
+    expect(jobsOutput).toContain('"use step"');
+    expect(await readFile(join(outDir, "extension", "tools", "generate.d.ts"), "utf8")).toContain(
+      "export default",
+    );
+
+    await writeFile(
+      join(root, "extension", "tools", "generate.ts"),
+      `import { defineWorkflowTool } from "eve/tools";
+import { sleep } from "workflow";
+
+export default defineWorkflowTool({
+  description: "Generate a video.",
+  inputSchema: { type: "object", properties: {} },
+  async task() {
+    "use workflow";
+    await sleep("1ms");
+    return { done: true };
+  },
+});
+`,
+      "utf8",
+    );
+    await expect(buildExtensionPackage(root, config!)).rejects.toThrow(
+      /Import from `eve\/workflow` \(or `eve\/workflow\/api`\)/,
+    );
   });
 });

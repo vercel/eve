@@ -1,7 +1,8 @@
 import { eventsOf } from "#harness/publication.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { ProgressOf } from "#protocol/session-events/facts.js";
-import type { HarnessEmitFn } from "#harness/types.js";
+import type { Progress, ProgressOf } from "#protocol/session-events/facts.js";
+import { isProgressType } from "#protocol/session-events/catalog.js";
+import type { HarnessEmitFn, SessionPublication } from "#harness/types.js";
 
 type AppendStreamEvent = ProgressOf<"content.delta"> | ProgressOf<"call.input">;
 
@@ -12,27 +13,17 @@ interface PendingEmission {
   deltaCharacters: number;
   deltaParts?: string[];
   event: SessionEvent;
-  /** A commit of several events, emitted together and never merged. */
-  commit?: readonly SessionEvent[];
+  publication?: SessionPublication;
   messages?: readonly import("ai").ModelMessage[];
   sourceEvents: number;
 }
 
 interface OrderedStreamEmitter {
   closeAndDrain(): Promise<void>;
-  /** Emits one streamed event, merged with adjacent deltas, or one commit, which is a barrier. */
   emit: HarnessEmitFn;
   readonly failureSignal: AbortSignal;
 }
 
-/**
- * Decouples model-stream consumption from the durable event sink while
- * preserving FIFO dispatch. Adjacent append events and same-call tool partials
- * waiting behind the active write are folded together; every other event
- * remains an ordering barrier.
- * Coalescing before the durable writer keeps one Workflow chunk per emitted
- * event, so event-count reconnect cursors remain aligned with chunk indexes.
- */
 export function createOrderedStreamEmitter(
   emitFn: HarnessEmitFn,
   options: { readonly maxPendingEvents?: number } = {},
@@ -83,7 +74,7 @@ export function createOrderedStreamEmitter(
       settleCapacityWaiters();
 
       try {
-        await emitFn(next.commit ?? materializeEvent(next), next.messages);
+        await emitFn(next.publication ?? (materializeEvent(next) as Progress), next.messages);
       } catch (error) {
         if (!failed) {
           failure = error;
@@ -138,7 +129,7 @@ export function createOrderedStreamEmitter(
       if (event === undefined) return;
       if (events.length > 1) {
         pending.push({
-          commit: events,
+          publication,
           deltaCharacters: 0,
           event,
           messages,
@@ -156,13 +147,14 @@ export function createOrderedStreamEmitter(
       const delta = appendDelta(event);
       if (
         last === undefined ||
-        last.commit !== undefined ||
+        last.publication !== undefined ||
         !mergeAdjacentEmissions(last, event, messages)
       ) {
         pending.push({
           deltaCharacters: delta?.length ?? 0,
           event,
           messages,
+          ...(!isProgressType(event.type) && { publication }),
           sourceEvents: 1,
         });
       } else {
@@ -202,7 +194,6 @@ function mergeAdjacentEmissions(
     ) {
       return false;
     }
-    // The first record announces the entity; merged deltas keep its announcement.
     left.deltaParts ??= [appendDelta(left.event)];
     left.deltaParts.push(appendDelta(right));
     left.messages = messages;

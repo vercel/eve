@@ -1,3 +1,4 @@
+import { transition } from "#harness/session-machine/commit.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { ModelMessage } from "ai";
 import {
@@ -6,20 +7,26 @@ import {
   rememberDecision,
 } from "#approval/evaluation.js";
 
+import { pendingApprovals } from "./approval-prompt.js";
 import type { ResponderCheck } from "./responders.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";
-import { signInAttemptKey, supersededChallenges, withSignIns } from "./sign-ins.js";
-import { renderPendingApprovalsSnippet } from "#harness/hitl/approval-prompt.js";
+import {
+  signInAttemptKey,
+  supersededChallenges,
+  waitingSignIn,
+  withSignIns,
+  type CallsBack,
+} from "./sign-ins.js";
 import {
   failedCall,
   resolveApprovalOutcome,
   TOOL_EXECUTION_DENIED_MESSAGE,
   unavailableToolMessage,
 } from "#harness/approval-outcome.js";
-import { coalesceTurnInputs, createFrameworkUserMessage } from "#harness/messages.js";
+import { coalesceTurnInputs } from "#harness/messages.js";
 import { limitDecision, type LimitAsk } from "#harness/hitl/budget-request.js";
-import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
+import type { HarnessStepInput, HarnessToolLookup, SubmittedAnswer } from "#harness/types.js";
 import { callSettledFrom } from "#harness/call-facts.js";
 import {
   approvalOpened,
@@ -65,25 +72,6 @@ import {
   type SessionView,
 } from "#harness/session-machine/view.js";
 
-// The session's human-in-the-loop rules. Each reads the session and returns what changed; the
-// step runs them in order and parks once, when none of them leaves anything to run.
-//
-// A model step asks for the approvals its calls need (`askApprovals`). Answers are admitted as
-// they arrive and stand, revisable, as response rows (`admitAnswers`); a step's approvals settle
-// together once each has one, or when a message steers past them (`settleApprovals`). An
-// exhausted budget asks to continue (`requestLimit`, `settleLimit`), and a sign-in stops the
-// calls that need it (`requireSignIn`). Nothing here pauses the turn: the step does, from what
-// is still open.
-
-// ---------------------------------------------------------------------------
-// Asking
-// ---------------------------------------------------------------------------
-
-/**
- * A model response made calls that need a person's approval. The response waits in a suspended
- * step, beside any runtime calls it made. The approvals are asked now, or once the step's tasks
- * finish (`openDeferredApprovals`).
- */
 export function askApprovals(
   view: SessionView,
   input: {
@@ -91,18 +79,18 @@ export function askApprovals(
     readonly messages: readonly ModelMessage[];
     readonly requests: readonly ApprovalAsk[];
     readonly tasks: readonly RuntimeWorkflowTaskRequest[];
+    readonly endsTurn?: SuspendedStep["endsTurn"];
+    readonly program?: SuspendedStep["program"];
     readonly responseAuthRequiredRequestIds?: readonly string[];
     readonly requester?: SuspendedStep["requester"];
   },
 ): Transition {
-  // Every anonymous caller shares one synthetic identity, so an anonymous requester can't be told
-  // apart from another anonymous responder: record none.
   const requester = input.requester?.principalType === "anonymous" ? null : input.requester;
-  // Results of work resumed in this step stay ahead of the notice; the rest waits for approval.
   const pendingStart = input.messages.findIndex((message) => message.role !== "tool");
   const committed = pendingStart === -1 ? input.messages : input.messages.slice(0, pendingStart);
-  const snippet = renderPendingApprovalsSnippet(input.requests);
   const turn = suspend(view.turn, {
+    ...(input.endsTurn === true && { endsTurn: true }),
+    ...(input.program !== undefined && { program: input.program }),
     event: input.event,
     messages: input.messages.slice(committed.length),
     requester,
@@ -110,39 +98,72 @@ export function askApprovals(
     responseAuthRequiredRequestIds: input.responseAuthRequiredRequestIds,
     tasks: input.tasks,
   });
-  return {
-    commit: [
-      ...committed,
-      ...(snippet === undefined ? [] : [createFrameworkUserMessage("context.state", snippet)]),
-    ],
+  return transition({
+    history: { append: committed },
     events: input.tasks.length > 0 ? [] : input.requests.map((ask) => approvalOpened(ask)),
     turn,
-  };
-}
-
-/** A step that parked approvals beside its tasks asks for them once the tasks finish. */
-export function openDeferredApprovals(view: SessionView): Transition {
-  const tables = view.projection.view;
-  const events = view.turn.suspended.flatMap((step) =>
-    step.tasks.length === 0 ||
-    runningTasks(step).length > 0 ||
-    step.requests.some((request) => tables.interactions[request.interactionId] !== undefined)
-      ? []
-      : step.requests.map((ask) => approvalOpened(ask)),
-  );
-  return { events, turn: view.turn };
-}
-
-/** The step's approvals nobody has settled: open, or not asked yet. */
-export function pendingApprovals(view: SessionView, step: SuspendedStep): readonly ApprovalAsk[] {
-  const tables = view.projection.view;
-  return step.requests.filter((request) => {
-    const row = tables.interactions[request.interactionId];
-    return row === undefined || row.status === "open";
   });
 }
 
-/** Approved workflow and agent calls join the runs their requesting steps wait on. */
+export function askRecheckedApprovals(
+  view: SessionView,
+  input: {
+    readonly requests: readonly ApprovalAsk[];
+    readonly responseAuthRequiredRequestIds: readonly string[];
+  },
+): Transition {
+  const events: SessionEvent[] = [];
+  const suspended = view.turn.suspended.map((step) => {
+    const calls = stepCallIds(step);
+    const asks = input.requests.filter((ask) => calls.has(ask.call.callId));
+    if (asks.length === 0) return step;
+    if (runningTasks(step).length === 0) events.push(...asks.map(approvalOpened));
+    const asked = new Set(asks.map((ask) => ask.interactionId));
+    const responseAuth = input.responseAuthRequiredRequestIds.filter((id) => asked.has(id));
+    const rest = withoutApproved(step, new Set(asks.map((ask) => ask.call.callId)));
+    return {
+      ...rest,
+      requests: [...rest.requests, ...asks],
+      ...(responseAuth.length > 0 && {
+        responseAuthRequiredRequestIds: [
+          ...(rest.responseAuthRequiredRequestIds ?? []),
+          ...responseAuth,
+        ],
+      }),
+    };
+  });
+  return transition({
+    events,
+    turn: { ...view.turn, suspended },
+  });
+}
+
+export function responsePolicyRequestIds(
+  tools: HarnessToolLookup,
+  requests: readonly ApprovalAsk[],
+): readonly string[] {
+  return requests
+    .filter((ask) => {
+      const approval = tools.get(ask.call.toolName)?.approval;
+      return (
+        approval !== undefined && typeof approval !== "function" && approval.response !== undefined
+      );
+    })
+    .map((ask) => ask.interactionId);
+}
+
+export function openDeferredApprovals(view: SessionView): Transition {
+  const tables = view.projection.view;
+  const events = view.turn.suspended.flatMap((step) =>
+    runningTasks(step).length > 0
+      ? []
+      : step.requests
+          .filter((request) => tables.interactions[request.interactionId] === undefined)
+          .map(approvalOpened),
+  );
+  return transition({ events, turn: view.turn });
+}
+
 export function dispatch(
   view: SessionView,
   input: { readonly tasks: readonly RuntimeWorkflowTaskRequest[] },
@@ -154,12 +175,11 @@ export function dispatch(
     const dispatched = withoutApproved(step, new Set(tasks.map((task) => task.callId)));
     return { ...dispatched, tasks: [...step.tasks, ...tasks] };
   });
-  return { events: [], turn: { ...view.turn, suspended } };
+  return transition({ events: [], turn: { ...view.turn, suspended } });
 }
 
-/** Turn input the turn can't take yet waits, unreceived, for a later step. */
 export function queueInput(view: SessionView, input: HarnessStepInput | undefined): Transition {
-  return { events: [], turn: withQueued(view.turn, input) };
+  return transition({ events: [], turn: withQueued(view.turn, input) });
 }
 
 function withQueued(turn: TurnState, queued: HarnessStepInput | undefined): TurnState {
@@ -170,15 +190,6 @@ function withQueued(turn: TurnState, queued: HarnessStepInput | undefined): Turn
   };
 }
 
-// ---------------------------------------------------------------------------
-// Admitting answers
-// ---------------------------------------------------------------------------
-
-/**
- * A delivery's answers reach the session: each is submitted once, and stands, admitted, once
- * its responder may answer. An answer a response policy still weighs stays submitted. What a
- * responder may not do refuses their delivery, with why.
- */
 export function admitAnswers(
   view: SessionView,
   input: {
@@ -195,8 +206,6 @@ export function admitAnswers(
   }
   for (const responseId of check.admit) responses.admit(responseId);
   const refusal = check.refused.map(({ reason }) => reason).join("\n");
-  // The step's input can join an earlier delivery whose answer waits for the rest of its batch:
-  // only the deliveries that carried a refused answer, and haven't settled, are refused.
   const refusedIds = new Set(check.refused.map(({ responseId }) => responseId));
   const carriers = (delivery?.answers ?? [])
     .filter(({ responseId }) => refusedIds.has(responseId))
@@ -212,14 +221,13 @@ export function admitAnswers(
       data: { deliveryId, outcome: "refused", reason: refusal },
       type: "delivery.settled",
     }));
-  return {
+  return transition({
     events: [...responses.facts(), ...refused],
     responders: check.weigh,
     turn: view.turn,
-  };
+  });
 }
 
-/** The answer that stands for each open interaction: its latest admitted response. */
 function standingAnswers(tables: PublicView): ReadonlyMap<string, ResponseRow> {
   const standing = new Map<string, ResponseRow>();
   const rows = Object.values(tables.responses).sort((a, b) => a.introducedAt - b.introducedAt);
@@ -237,23 +245,11 @@ function responseOf(interactionId: string, row: ResponseRow | undefined): Answer
   return response;
 }
 
-// ---------------------------------------------------------------------------
-// Settling approvals
-// ---------------------------------------------------------------------------
-
-/** A call cleared to run now, with the step that asked, whose tools it runs with. */
 export interface RunnableCall {
   readonly approval: ApprovedCall;
   readonly step: SuspendedStep;
 }
 
-/**
- * A step's approvals settle together, once each has a standing answer. A message steers past
- * them instead: the answers given stand, and the approvals nobody answered are withdrawn.
- * Approved calls are returned to run; denied ones get their denial as a result.
- * A request that asked to be remembered records the decision. `answered` says a step settled on
- * its answers rather than a message.
- */
 export function settleApprovals(
   view: SessionView,
   input: {
@@ -342,8 +338,6 @@ export function settleApprovals(
     }
     return { ...step, messages };
   });
-  // Decisions settled together apply in the order people gave them, and the latest one stands.
-  // Answers in one delivery share a position and can't be ordered, so a denial among them stands.
   const declinedLast = (decision: (typeof decisions)[number]) =>
     decision.outcome === "declined" ? 1 : 0;
   const remembered = decisions
@@ -352,23 +346,19 @@ export function settleApprovals(
       (memory, decision) => rememberDecision(memory, decision.request, decision.outcome),
       view.turn.remembered,
     );
-  return {
+  return transition({
     answered,
     approved,
     events: [...responses.facts(), ...events],
     turn: { ...view.turn, remembered, suspended },
-  };
+  });
 }
 
-/**
- * Approvals whose tool went away: no answer can run their calls, so nobody needs them anymore.
- * Each call fails, and the model reads why.
- */
 export function withdrawUnavailable(
   view: SessionView,
   input: {
     readonly interactionIds: readonly string[];
-    readonly searchable: (request: ApprovalAsk) => boolean;
+    readonly searchable: boolean;
   },
 ): Transition {
   const tables = view.projection.view;
@@ -380,7 +370,7 @@ export function withdrawUnavailable(
     for (const request of pendingApprovals(view, step)) {
       if (!gone.has(request.interactionId)) continue;
       const { callId, toolName } = request.call;
-      const message = unavailableToolMessage(toolName, input.searchable(request));
+      const message = unavailableToolMessage(toolName, input.searchable);
       const failed = failedCall({ callId, message, toolName });
       messages = withResult(messages, failed.part);
       responses.closeOthers(request.interactionId, undefined);
@@ -391,7 +381,10 @@ export function withdrawUnavailable(
     }
     return messages === step.messages ? step : { ...step, messages };
   });
-  return { events: [...responses.facts(), ...events], turn: { ...view.turn, suspended } };
+  return transition({
+    events: [...responses.facts(), ...events],
+    turn: { ...view.turn, suspended },
+  });
 }
 
 export function approvalMemory(view: SessionView): ApprovalMemory {
@@ -405,14 +398,8 @@ export function approvalMemory(view: SessionView): ApprovalMemory {
   };
 }
 
-// ---------------------------------------------------------------------------
-// The budget prompt
-// ---------------------------------------------------------------------------
-
-/** Why an answer to the budget prompt that is neither Continue nor Stop doesn't count. */
 const INVALID_BUDGET_ANSWER = "The budget prompt takes Continue or Stop.";
 
-/** The budget prompt the session waits on, with the turn it asked in, if any. */
 export function openLimit(
   view: SessionView,
 ): { readonly row: InteractionRow; readonly turnId?: string } | undefined {
@@ -424,22 +411,14 @@ export function openLimit(
   return row === undefined ? undefined : { row, turnId: interactionOwner(tables, row).turnId };
 }
 
-/**
- * The session spent its budget: it asks whether to continue instead of calling the model.
- * `settleLimit` grants a fresh budget or declines it.
- */
 export function requestLimit(view: SessionView, ask: LimitAsk): Transition {
   const { turnId } = turnPosition(view.projection);
-  return {
+  return transition({
     events: [interactionOpened({ ...ask, subject: { turnId } })],
     turn: view.turn,
-  };
+  });
 }
 
-/**
- * The budget prompt settles on its standing answer: Continue grants a fresh budget, and Stop
- * declines it. Any other answer is refused, and the prompt stays open for another.
- */
 export function settleLimit(view: SessionView): Transition & {
   readonly limit?: { readonly granted: boolean };
 } {
@@ -455,16 +434,16 @@ export function settleLimit(view: SessionView): Transition & {
     answer === undefined ||
     response === undefined
   )
-    return { events: [], turn: view.turn };
+    return transition({ events: [], turn: view.turn });
   const responses = responseLedger(tables);
   const granted = limitDecision(response);
   if (granted === undefined) {
     responses.settle(answer.responseId, "refused", INVALID_BUDGET_ANSWER);
-    return { events: responses.facts(), turn: view.turn };
+    return transition({ events: responses.facts(), turn: view.turn });
   }
   responses.settle(answer.responseId, "applied");
   responses.closeOthers(interactionId, answer.responseId);
-  return {
+  return transition({
     events: [
       ...responses.facts(),
       interactionSettled(interactionId, granted.granted ? "accepted" : "declined", {
@@ -474,17 +453,9 @@ export function settleLimit(view: SessionView): Transition & {
     ],
     limit: granted,
     turn: view.turn,
-  };
+  });
 }
 
-// ---------------------------------------------------------------------------
-// Sign-ins
-// ---------------------------------------------------------------------------
-
-/**
- * The held turn moves on, steered: the sign-ins it waits on are withdrawn, including a
- * responder's for one of its approvals, and the calls that waited for them fail with `reason`.
- */
 export function withdrawSignIns(view: SessionView, reason: string): Transition {
   const tables = view.projection.view;
   const waiting = view.turn.suspended.flatMap((step) =>
@@ -504,21 +475,17 @@ export function withdrawSignIns(view: SessionView, reason: string): Transition {
       failedCall({ callId: call.callId, message: reason, toolName: call.toolName }),
     ),
   });
-  return { ...settled, events: [...events, ...settled.events], signIns: [] };
+  return transition({ ...settled, events: [...events, ...settled.events], signIns: [] });
 }
 
-/**
- * Work needs a sign-in. The calls that need it stop and wait in their steps; an attempt it
- * replaces fails; and each sign-in is asked for and recorded. The turn holds until every sign-in
- * calls back, and then the stopped calls run. Input that waited on a responder's sign-in stays
- * queued for it.
- */
 export function requireSignIn(
   view: SessionView,
   input: {
     readonly challenges: readonly AuthorizationChallenge[];
     readonly calls?: readonly StoppedCall[];
+    readonly callsBack?: CallsBack;
     readonly queued?: HarnessStepInput;
+    readonly requester?: SuspendedStep["requester"];
   },
 ): Transition {
   const { turnId } = turnPosition(view.projection);
@@ -526,30 +493,27 @@ export function requireSignIn(
   const opening = input.challenges.filter(
     (challenge) => tables.interactions[signInInteractionId(challenge)] === undefined,
   );
-  // A call a sign-in stopped stays open in its step and runs once the sign-in completes, so its
-  // settlement reports how the sign-in came out (`callSignInsSettled`).
+  const superseded = new Set(
+    supersededChallenges(view.signIns, input.challenges)
+      .map(signInInteractionId)
+      .filter((interactionId) => tables.interactions[interactionId]?.status === "open"),
+  );
   const events: SessionEvent[] = [
-    // A newer attempt replaces the one it supersedes.
-    ...supersededChallenges(view.signIns, input.challenges).flatMap((superseded) => {
-      const interactionId = signInInteractionId(superseded);
-      return tables.interactions[interactionId]?.status === "open"
-        ? [
-            interactionSettled(interactionId, "abandoned", {
-              reason: "Superseded by a newer authorization attempt.",
-            }),
-          ]
-        : [];
-    }),
-    ...opening.map((challenge) =>
-      signInOpened(challenge, {
-        // A responder's sign-in is about their answer; any other holds the turn.
+    ...[...superseded].map((interactionId) =>
+      interactionSettled(interactionId, "abandoned", {
+        reason: "Superseded by a newer authorization attempt.",
+      }),
+    ),
+    ...opening.map((challenge) => {
+      const opened = signInOpened(challenge, {
         subject:
           challenge.candidateId !== undefined &&
           tables.responses[challenge.candidateId] !== undefined
             ? { responseId: challenge.candidateId }
             : { turnId },
-      }),
-    ),
+      });
+      return { ...opened, data: waitingSignIn(tables, opened.data, input.callsBack, superseded) };
+    }),
   ];
   const turn = withQueued(view.turn, input.queued);
   const signIns = withSignIns(view.signIns, input.challenges);
@@ -558,26 +522,19 @@ export function requireSignIn(
     calls === undefined
       ? turn.suspended
       : turn.suspended.map((step) =>
-          awaitSignIns(step, { challenges: input.challenges, stopped: calls }),
+          awaitSignIns(step, {
+            challenges: input.challenges,
+            requester: input.requester,
+            stopped: calls,
+          }),
         );
-  return { events, signIns, turn: { ...turn, suspended } };
+  return transition({ events, signIns, turn: { ...turn, suspended } });
 }
 
-// ---------------------------------------------------------------------------
-// The response ledger
-// ---------------------------------------------------------------------------
-
-/**
- * The responses a commit records: each answer submitted once, its checks, and how it settled.
- * Revising an admitted answer abandons the one it replaces; an interaction that settles
- * withdraws the open answers that didn't decide it.
- */
 interface ResponseLedger {
-  /** Records answers not seen yet; one to a request nobody can answer anymore is dropped. */
   submit(answers: readonly SubmittedAnswer[]): void;
   admit(responseId: string): void;
   settle(responseId: string, outcome: ResponseOutcome, reason?: string): void;
-  /** Settles every other open answer to an interaction that `decidedBy` settles. */
   closeOthers(interactionId: string, decidedBy: string | undefined): void;
   facts(): SessionEvent[];
 }
@@ -591,8 +548,6 @@ function responseLedger(tables: PublicView): ResponseLedger {
     for (const answer of answers) {
       const { deliveryId, interactionId, optionId, responseId, text } = answer;
       if (status.has(responseId)) continue;
-      // An answer to a request nobody can answer anymore introduces nothing: it was converted
-      // or dropped before it got here.
       if (tables.interactions[interactionId]?.status !== "open") continue;
       fresh.set(responseId, answer);
       status.set(responseId, "submitted");

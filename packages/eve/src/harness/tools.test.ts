@@ -1,3 +1,4 @@
+import { mintClearance } from "#harness/clearance.js";
 import { asSchema, type JSONSchema7, jsonSchema, type LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -72,14 +73,15 @@ async function resolveApproval(
   };
   const ctx = new ContextContainer();
   ctx.set(SessionKey, activeSession);
-  return contextStorage.run(ctx, () =>
-    decideApproval(definition, {
+  return contextStorage.run(ctx, async () => {
+    const { clearance: _clearance, ...decision } = await decideApproval(definition, {
       abortSignal: options.abortSignal,
       approvalMemory: options.approvalMemory,
       callId: "call_1",
       input,
-    }),
-  );
+    });
+    return decision;
+  });
 }
 
 async function executeSdkTool(input: {
@@ -90,11 +92,13 @@ async function executeSdkTool(input: {
   readonly toolInput?: unknown;
 }): Promise<unknown> {
   if (!isRunnableTool(input.tool)) throw new TypeError("Missing runnable test tool.");
-  return await invokeTool(input.tool, input.toolInput ?? {}, {
-    abortSignal: input.abortSignal,
-    messages: input.messages ?? [],
-    toolCallId: input.toolCallId ?? "call_1",
-  });
+  const toolCallId = input.toolCallId ?? "call_1";
+  return await invokeTool(
+    input.tool,
+    input.toolInput ?? {},
+    { abortSignal: input.abortSignal, messages: input.messages ?? [], toolCallId },
+    mintClearance(toolCallId),
+  );
 }
 
 async function projectSdkToolOutput(input: {
@@ -200,7 +204,12 @@ describe("buildToolSet", () => {
     await contextStorage.run(ctx, async () => {
       const definition = tools.get("stream_progress");
       if (!isRunnableTool(definition)) throw new TypeError("Missing runnable test tool.");
-      const output = invokeTool(definition, {}, { messages: [], toolCallId: "call_stream" });
+      const output = invokeTool(
+        definition,
+        {},
+        { messages: [], toolCallId: "call_stream" },
+        mintClearance("call_stream"),
+      );
       expect(isAsyncIterable(output)).toBe(true);
 
       const values: unknown[] = [];
@@ -361,9 +370,6 @@ describe("buildToolSet", () => {
   });
 
   it("hands the AI SDK only its own schema type, whatever produced the tool schema", async () => {
-    // The AI SDK converts and parses Zod-vendored schemas with the app's own
-    // Zod copy. Handing it anything but its own `Schema` lets a mismatched
-    // copy crash mid-stream, so every source is lowered first.
     const remote = {
       anyOf: [{ required: ["page_id"] }, { required: ["title"] }],
       patternProperties: { "^x-": { type: "string" } },
@@ -447,9 +453,6 @@ describe("buildToolSet", () => {
   });
 
   it("omits tools whose name is in disabledProviderTools", () => {
-    // The harness recovery path lists tools to drop after an AI Gateway
-    // fallback provider rejected them. `buildToolSet` must honor the
-    // list so the retry call does not re-send the offending tool.
     const tools: HarnessToolMap = new Map<string, HarnessToolDefinition>([
       [
         "web_search",
@@ -593,6 +596,49 @@ describe("buildToolSet", () => {
       tools,
     });
     expect(direct.web_search).toMatchObject({ id: "openai.web_search" });
+  });
+
+  it("injects Tako search with its Gateway schemas", async () => {
+    const tools: HarnessToolMap = new Map([
+      [
+        "web_search",
+        {
+          behavior: {
+            availability: [],
+            handling: { kind: "provider-tool", provider: "tako" },
+          },
+          description: "Search.",
+          inputSchema: jsonSchema({}),
+          name: "web_search",
+        },
+      ],
+    ]);
+    const result = await buildToolSetWithProviderTools({
+      profile: resolveModelProfile("openai/gpt-5.4"),
+      describe: describeTool,
+      tools,
+    });
+    const search = result.web_search!;
+    expect(search).toMatchObject({ type: "provider", id: "gateway.tako_search", args: {} });
+    expect(search.execute).toBeUndefined();
+    await expect(
+      asSchema(search.outputSchema!).validate?.({
+        request_id: "search-1",
+        cards: [
+          {
+            title: "Intel Revenue",
+            webpage_url: "https://tako.com/card/abc/",
+            content: {
+              content_format: "csv",
+              data: "date,revenue\n2025-12-31,13.7",
+              total_rows: 1,
+              truncated: false,
+            },
+          },
+        ],
+        web_results: [{ title: "Example Domain", url: "https://example.com" }],
+      }),
+    ).resolves.toMatchObject({ success: true });
   });
 
   it("omits provider-managed web_search when no provider backend is available", async () => {
@@ -935,7 +981,6 @@ describe("buildToolSet", () => {
         ],
       ]);
     const perTool = once();
-    /** What the session remembers once Alice accepts the prompt `once()` asked for bash. */
     const acceptedOnce = async (pending = false): Promise<ApprovalMemory> => {
       const asked = (await resolveApproval(bashWith(perTool), "bash", {})) as ApprovalDecision;
       const key = asked.remember!.key;
@@ -972,7 +1017,6 @@ describe("buildToolSet", () => {
     });
 
     it("reads once() imported from a separate copy of eve's modules", async () => {
-      // Bundled authored tools can load eve/tools/approval apart from the harness's copy.
       const approvalMemory = await acceptedOnce();
       vi.resetModules();
       const copy = await import("#tools/approval/policies.js");
@@ -1046,7 +1090,6 @@ describe("buildToolSet", () => {
             key,
           });
         const asked = (await resolveApproval(lookupWith(forged), "lookup", {})) as ApprovalDecision;
-        // Settlement records an accepted decision under exactly the key the request carried.
         const approvalMemory: ApprovalMemory = {
           pending: [],
           remembered: {

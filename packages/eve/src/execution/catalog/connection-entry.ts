@@ -1,10 +1,3 @@
-/**
- * A connection's catalog entries. `<connection>__<tool>` calls one of its
- * tools: it applies the connection's approval under the entry's name and runs
- * an approved call only against the connection instance it was approved for.
- * The connection's own name signs the user in, so its tools become listable.
- */
-
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import {
   resolveApprovalPolicy,
@@ -17,7 +10,11 @@ import {
   type ApprovalStatus,
   type ConnectionToolAnnotations,
 } from "#approval/definition.js";
-import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
+import { withAgentApproval } from "#approval/agent.js";
+import {
+  isConnectionAuthorizationFailedError,
+  isConnectionAuthorizationRequiredError,
+} from "#connections/errors.js";
 import { connectionToolName } from "#connections/ownership.js";
 import { loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
@@ -41,6 +38,7 @@ import { defineJsonSchema, refineJsonSchema } from "#tools/schema.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 
 import {
+  authorizationRequired,
   completeConnectionSignIn,
   listConnectionTools,
   listingFailureMessage,
@@ -49,56 +47,125 @@ import {
 import { closestNames } from "./rank.js";
 import { connectionToolSignature } from "./signatures.js";
 
-/** Bounds approval pins; an evicted pin rejects its call rather than letting it run. */
 const MAX_APPROVAL_PINS = 50;
 
 const CONNECTION_CHANGED_MESSAGE =
   "The connection for this tool call changed or is unavailable. Request a new tool call and approval.";
 
-/**
- * Connection instance each parked call was sent for approval against or
- * stopped for sign-in on, keyed by call id. When the call runs after a person
- * approves it or the sign-in completes, it runs only if its connection still
- * resolves to that instance; a changed instance or a missing pin (the map is
- * bounded) rejects it.
- */
 const ConnectionApprovalPinsKey = new ContextKey<Readonly<Record<string, string>>>(
   "eve.connectionApprovalPins",
 );
 
-/** The pin for a connection's instance; one without an id still gets a pin. */
 function instanceKey(connection: ResolvedConnectionDefinition): string {
   return connection.instanceId ?? "";
 }
 
-/** No instance id matches this, so the call fails when it runs. */
 const CHANGED_INSTANCE = "\u0000changed";
 
-/** The entry for one tool of one connection instance in `registry`. */
+export async function connectionToolOutputSchema(
+  registry: ConnectionRegistry,
+  connections: readonly ResolvedConnectionDefinition[],
+  fullToolName: string,
+): Promise<
+  { readonly protocol: "mcp" | "openapi"; readonly schema: Record<string, unknown> } | undefined
+> {
+  for (const connection of connections) {
+    const prefix = connectionToolName(connection.connectionName, "");
+    if (fullToolName.length <= prefix.length || !fullToolName.startsWith(prefix)) continue;
+    const bareName = fullToolName.slice(prefix.length);
+    const client = registry.getClient(connection.connectionName);
+    let tools: readonly ConnectionToolMetadata[];
+    try {
+      tools = await listToolMetadata(connection, client);
+    } catch {
+      return undefined;
+    }
+    const found = tools.find((entry) => entry.name === bareName);
+    return found?.outputSchema === undefined
+      ? undefined
+      : { protocol: connection.protocol, schema: found.outputSchema };
+  }
+  return undefined;
+}
+
 export function connectionEntry(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
   toolName: string,
+  agentApproval?: ApprovalPolicy,
 ): HarnessToolDefinition {
   const label = `${displayProperName(connection.connectionName)}: ${displayTitle(toolName)}`;
+  const approval = withAgentApproval(agentApproval, connection.approval);
   return {
-    approval: connectionApproval(registry, connection, toolName),
+    approval: connectionApproval(connection, approval, () =>
+      toolAnnotations(registry, connection, toolName),
+    ),
     deferred: true,
     description: "",
     execute: (input: unknown, options: ToolExecuteOptions) =>
-      callConnectionTool(registry, connection, toolName, input, options),
-    // Checked before approval, so no one is asked to approve a call that cannot run.
+      callConnectionTool(registry, connection, toolName, input, options, approval !== undefined),
     inputSchema: refineJsonSchema({}, (input) => checkInput(registry, connection, toolName, input)),
     label: { start: () => label },
     name: connectionToolName(connection.connectionName, toolName),
-    toModelOutput: connectionToolModelOutput,
+    toModelOutput: connectionModelOutput(connection),
   };
 }
 
-/**
- * The entry for a connection's own name: it signs the user in when listing the
- * connection's tools needs that, then points the model at `eve__search`.
- */
+function connectionModelOutput(
+  connection: ResolvedConnectionDefinition,
+): NonNullable<HarnessToolDefinition["toModelOutput"]> {
+  const custom = connection.toolCall?.toModelOutput;
+  if (custom === undefined) return connectionToolModelOutput;
+  return (output, ctx) => custom(output, { ...ctx, defaultModelOutput: connectionToolModelOutput });
+}
+
+export function connectionEventActionApproval(
+  connection: ResolvedConnectionDefinition,
+  agentApproval?: ApprovalPolicy,
+): Approval | undefined {
+  return connectionApproval(
+    connection,
+    withAgentApproval(agentApproval, connection.approval),
+    async () => undefined,
+  );
+}
+
+export async function runConnectionEventAction(
+  registry: ConnectionRegistry,
+  connection: ResolvedConnectionDefinition,
+  action: string,
+  input: unknown,
+  options: ToolExecuteOptions,
+  agentApproval?: ApprovalPolicy,
+): Promise<unknown> {
+  releaseApprovalPin(options.toolCallId, connection);
+  const session = await completeConnectionSignIn(registry, connection);
+  const actions = session.client.eventActions;
+  if (actions === undefined) throw new Error("Unknown subscription for this caller.");
+  try {
+    return await withConnectionApproval(
+      connection.connectionName,
+      options.approval?.responder,
+      () =>
+        actions.execute(action, input, {
+          abortSignal: options.abortSignal,
+          callId: options.toolCallId,
+        }),
+    );
+  } catch (error) {
+    if (!isConnectionAuthorizationRequiredError(error)) throw error;
+    const required = authorizationRequired(connection.connectionName, session, error);
+    if ("failure" in required) throw new Error(required.failure);
+    const signal = await session.auth.handleError(required.error, required.authorization);
+    if (
+      (connection.approval !== undefined || agentApproval !== undefined) &&
+      isAuthorizationSignal(signal)
+    )
+      pinApprovedInstance(options.toolCallId, connection);
+    return signal;
+  }
+}
+
 export function connectionSignInEntry(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
@@ -116,10 +183,6 @@ export function connectionSignInEntry(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Execution
-// ---------------------------------------------------------------------------
-
 async function connect(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
@@ -132,7 +195,6 @@ async function connect(
   }
   const displayName = displayProperName(connection.connectionName);
   const search = `${SEARCH_TOOL_NAME}({ query: "${connection.connectionName}__" })`;
-  // A listable connection may not need sign-in at all, so only a sign-in this call completed counts.
   return session.scoped !== undefined && session.auth.isJustAuthorized(session.scoped)
     ? `Signed in to ${displayName}. Find the ${displayName} tools with ${search}.`
     : `The ${displayName} tools are available. Find them with ${search}.`;
@@ -144,11 +206,11 @@ async function callConnectionTool(
   toolName: string,
   rawInput: unknown,
   options: ToolExecuteOptions,
+  gated: boolean,
 ): Promise<unknown> {
   releaseApprovalPin(options.toolCallId, connection);
   const result = await runConnectionTool(registry, connection, toolName, rawInput, options);
-  // The call runs again after the sign-in, and its approval recheck expects a pin.
-  if (connection.approval !== undefined && isAuthorizationSignal(result)) {
+  if (gated && isAuthorizationSignal(result)) {
     pinApprovedInstance(options.toolCallId, connection);
   }
   return result;
@@ -164,29 +226,22 @@ async function runConnectionTool(
   const session = await completeConnectionSignIn(registry, connection);
   const { auth, client, scoped } = session;
   const listing = await listConnectionTools(connection, session);
-  if ("failure" in listing) throw new Error(listing.failure);
+  if ("failure" in listing) {
+    if (isConnectionAuthorizationFailedError(listing.error)) throw listing.error;
+    throw new Error(listing.failure);
+  }
   if ("authorization" in listing) {
     return await auth.handleError(listing.error, listing.authorization);
   }
-  // Validation may have run before a sign-in made the tools listable.
-  const isEventAction = client.eventActions?.ownsName(toolName) === true;
-  const modelInput = withoutProvidedArguments(connection, rawInput, !isEventAction);
+  const modelInput = withoutProvidedArguments(connection, rawInput);
   const checked = await checkCall(connection, listing.tools, toolName, modelInput);
   if ("issues" in checked) throw new Error(issuesMessage(checked.issues));
   const { input, tool } = checked;
 
   let raw: unknown;
   try {
-    // Only the call itself sees the approver; the listing above stays the requester's.
     const approved = <T>(fn: () => T) =>
       withConnectionApproval(connection.connectionName, options.approval?.responder, fn);
-    if (isEventAction)
-      return await approved(() =>
-        client.eventActions!.execute(tool.name, input, {
-          abortSignal: options.abortSignal,
-          callId: options.toolCallId,
-        }),
-      );
     raw = await approved(() =>
       executeWithDeadline(connection.connectionName, client, tool.name, input, options),
     );
@@ -200,14 +255,8 @@ async function runConnectionTool(
   return result.value;
 }
 
-/** How long a connection may take to answer a tool call before the call fails. */
 const CALL_TIMEOUT_MS = 5 * 60_000;
 
-/**
- * Runs a connection tool call under the turn's signal and a
- * {@link CALL_TIMEOUT_MS} deadline, so a server that never answers can't hold
- * the turn. The deadline aborts the client's request, which then rejects.
- */
 async function executeWithDeadline(
   connectionName: string,
   client: ConnectionClient,
@@ -245,16 +294,11 @@ async function checkInput(
   try {
     tools = await listToolMetadata(connection, client);
   } catch (error) {
-    // Only the call itself can start the sign-in that makes its tools listable.
     if (isConnectionAuthorizationRequiredError(error)) return { value: input };
     return { issues: [{ message: listingFailureMessage(connection.connectionName, error) }] };
   }
-  const remote = client.eventActions?.ownsName(toolName) !== true;
-  const modelInput = withoutProvidedArguments(connection, input, remote);
+  const modelInput = withoutProvidedArguments(connection, input);
   const checked = await checkCall(connection, tools, toolName, modelInput);
-  // The call validates this value again when it runs. Defaults are filled only there,
-  // because a filled default its own schema rejects, such as Pydantic's `null` for
-  // `x: str = None`, would fail that second check.
   return "issues" in checked ? { issues: checked.issues } : { value: modelInput };
 }
 
@@ -262,19 +306,16 @@ type CallCheck =
   | { readonly input: JsonObject; readonly tool: ConnectionToolMetadata }
   | { readonly issues: readonly StandardSchemaV1.Issue[] };
 
-/** Provided values replace these keys at execution, so a model value for one is dropped, not rejected. */
 function withoutProvidedArguments(
   connection: ResolvedConnectionDefinition,
   input: unknown,
-  remote: boolean,
 ): Record<string, unknown> {
-  const provided = remote ? (connection.toolCall?.providedArguments ?? {}) : {};
+  const provided = connection.toolCall?.providedArguments ?? {};
   return Object.fromEntries(
     Object.entries(isObject(input) ? input : {}).filter(([key]) => !Object.hasOwn(provided, key)),
   );
 }
 
-/** The tool a call runs and its input with schema defaults filled in, or why it cannot run. */
 async function checkCall(
   connection: ResolvedConnectionDefinition,
   tools: readonly ConnectionToolMetadata[],
@@ -297,7 +338,6 @@ async function checkCall(
   };
 }
 
-/** The issues as one error message, each led by the path it is about. */
 function issuesMessage(issues: readonly StandardSchemaV1.Issue[]): string {
   return issues
     .map(({ message, path = [] }) => {
@@ -325,29 +365,15 @@ function unknownToolMessage(
   return `Connection "${connectionName}" has no tool named "${toolName}".${hint}`;
 }
 
-// ---------------------------------------------------------------------------
-// Approval
-// ---------------------------------------------------------------------------
-
-/**
- * The connection's approval, pinned to this connection instance. The response
- * phase exists only when the connection defines one; without it, the pin is
- * checked when the approved call runs.
- */
 function connectionApproval(
-  registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
-  toolName: string,
+  approval: Approval | undefined,
+  annotations: () => Promise<ConnectionToolAnnotations | undefined>,
 ): Approval | undefined {
-  const { approval } = connection;
   if (approval === undefined) return undefined;
   const policy = resolveApprovalPolicy(approval);
   const request = async (context: ApprovalContext) =>
-    requestApproval(
-      connection,
-      policy,
-      withToolAnnotations(context, await toolAnnotations(registry, connection, toolName)),
-    );
+    requestApproval(connection, policy, withToolAnnotations(context, await annotations()));
   if (typeof approval === "function") return request;
   const response = approval.response;
   return {
@@ -366,12 +392,9 @@ async function requestApproval(
   policy: ApprovalPolicy,
   context: ApprovalContext,
 ): Promise<ApprovalStatus> {
-  // Denying here would drop the call without a result, so the approved call
-  // runs and fails in execution instead, where the failure is reported.
   if (isApprovalRecheck(context) && !matchesApprovalPin(context.callId, connection)) {
     markApprovalPinChanged(context.callId);
   }
-  // Preserve result identity for the approval evaluator's private metadata.
   const status = await policy(context);
   if (!isApprovalRecheck(context) && approvalDecision(status).awaitsPerson === true) {
     pinApprovedInstance(context.callId, connection);
@@ -379,7 +402,6 @@ async function requestApproval(
   return status;
 }
 
-/** What the server declared about `toolName`, or nothing when it declared none or can't list. */
 async function toolAnnotations(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
@@ -389,7 +411,6 @@ async function toolAnnotations(
     const tools = await listToolMetadata(connection, registry.getClient(connection.connectionName));
     return tools.find((tool) => tool.name === toolName)?.annotations;
   } catch {
-    // Input validation already reported a listing failure; a sign-in the call needs comes later.
     return undefined;
   }
 }
@@ -413,7 +434,6 @@ async function authorizeApprovalResponse(
   return await response(context);
 }
 
-/** Records the instance a parked call was first sent for approval against or stopped on. */
 function pinApprovedInstance(callId: string, connection: ResolvedConnectionDefinition): void {
   const ctx = loadContext();
   if (ctx.get(ConnectionApprovalPinsKey)?.[callId] !== undefined) return;
@@ -425,7 +445,6 @@ function pinApprovedInstance(callId: string, connection: ResolvedConnectionDefin
   );
 }
 
-/** Fails closed: a parked call whose pin is missing counts as changed. */
 function matchesApprovalPin(callId: string, connection: ResolvedConnectionDefinition): boolean {
   const pinned = loadContext().get(ConnectionApprovalPinsKey)?.[callId];
   return pinned !== undefined && pinned === instanceKey(connection);
@@ -438,7 +457,6 @@ function markApprovalPinChanged(callId: string): void {
   }));
 }
 
-/** Consumes the call's approval pin, rejecting the call if its connection changed. */
 function releaseApprovalPin(callId: string, connection: ResolvedConnectionDefinition): void {
   const ctx = loadContext();
   const pins = ctx.get(ConnectionApprovalPinsKey);

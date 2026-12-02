@@ -16,15 +16,17 @@ import {
   findBlockingWorkflowToolRun,
   removeBlockingWorkflowToolRuns,
 } from "#harness/workflow-tool-runs.js";
-import { normalizeToolModelOutput } from "#harness/tool-model-output.js";
+import { normalizeToolModelOutput, toolModelOutputContext } from "#harness/tool-model-output.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { commitCallEntry, isTaskTool } from "#execution/tasks/model-step.js";
+import { commitCallEntry, commitTask, isTaskTool } from "#execution/tasks/model-step.js";
+import type { PromotedTaskCall } from "#tools/task-handoff.js";
+import { requireClearance, type Clearance } from "#harness/clearance.js";
+import { admitWorkflowTask } from "#harness/workflow-admission.js";
 import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
 type ToolResultPart = Extract<ToolResponsePart, { type: "tool-result" }>;
 
-/** Rejects a batch before any result or side effect can bind ambiguously by call id. */
 export function assertUniqueCoordinationCallIds(
   requests: readonly { readonly callId: string }[],
 ): void {
@@ -37,10 +39,6 @@ export function assertUniqueCoordinationCallIds(
   }
 }
 
-/**
- * Forgets the workflow runs whose results arrived. Nobody can answer what a finished run asked,
- * so its relayed requests are returned for the machine to withdraw.
- */
 export function forgetFinishedRuns(
   session: HarnessSession,
   results: readonly RuntimeActionResult[],
@@ -60,15 +58,14 @@ export function forgetFinishedRuns(
   return { requestIds, session: next };
 }
 
-/** Each runtime result as the model reads it, beside the result the stream reports. */
 export async function runtimeResultCalls(
   results: readonly RuntimeActionResult[],
   tools: HarnessToolLookup | undefined,
+  programCalls: ReadonlySet<string> = new Set(),
 ): Promise<{ readonly part: ToolResultPart; readonly result: RuntimeActionResult }[]> {
   const settled: { part: ToolResultPart; result: RuntimeActionResult }[] = [];
   for (const result of results) {
     switch (result.kind) {
-      // A skill load is always an `eve__skill` call in history.
       case "load-skill-result":
         settled.push({
           part: toolResult(result, SKILL_TOOL_NAME, toToolResultOutput(result)),
@@ -86,7 +83,9 @@ export async function runtimeResultCalls(
           part: toolResult(
             result,
             result.toolName,
-            await projectToolResultOutput(result, tools?.get(result.toolName)),
+            programCalls.has(result.callId)
+              ? toToolResultOutput(result)
+              : await projectToolResultOutput(result, tools?.get(result.toolName)),
           ),
           result,
         });
@@ -105,12 +104,8 @@ function toolResult(
   return { output, toolCallId: result.callId, toolName, type: "tool-result" };
 }
 
-/**
- * Turns a step's workflow tool calls into workflow runs, committing a task
- * record for each call that starts a task. Task tool calls stay in the
- * response alone: the session reads them from there.
- */
 export function collectWorkflowCalls(input: {
+  readonly clearances: Readonly<Record<string, Clearance>>;
   readonly session: HarnessSession;
   readonly toolCalls: readonly CoordinationToolCall[];
   readonly tools: HarnessToolLookup;
@@ -124,6 +119,10 @@ export function collectWorkflowCalls(input: {
   for (const toolCall of input.toolCalls) {
     const definition = input.tools.get(toolCall.toolName);
     if (isTaskTool(definition)) continue;
+    const clearance = input.clearances[toolCall.toolCallId];
+    if (clearance === undefined)
+      throw new Error(`Call "${toolCall.toolCallId}" has no clearance to dispatch.`);
+    requireClearance(clearance, toolCall.toolCallId);
     const committed = commitCallEntry(session, {
       callId: toolCall.toolCallId,
       definition,
@@ -136,27 +135,68 @@ export function collectWorkflowCalls(input: {
     });
     session = committed.session;
     workflowRequests.push(
-      createCoordinationRequestFromToolCall({
-        entry: committed.entry,
-        input: committed.input,
-        toolCall,
-        tools: input.tools,
-      }),
+      admitWorkflowTask(
+        createCoordinationRequestFromToolCall({
+          entry: committed.entry,
+          input: committed.input,
+          toolCall,
+          tools: input.tools,
+        }),
+        clearance,
+      ),
     );
   }
   return { session, workflowRequests };
 }
 
-/** The parts of a model tool call that coordination turns into a runtime request. */
+export function collectPromotedTasks(input: {
+  readonly promotedTasks: readonly PromotedTaskCall[];
+  readonly session: HarnessSession;
+  readonly turnId: string;
+}): {
+  readonly session: HarnessSession;
+  readonly workflowRequests: readonly RuntimeWorkflowTaskRequest[];
+} {
+  let { session } = input;
+  const workflowRequests: RuntimeWorkflowTaskRequest[] = [];
+  for (const promoted of input.promotedTasks) {
+    requireClearance(promoted.clearance, promoted.callId);
+    const resolvedInput = resolveToolCallInputObject(promoted.input, {
+      callId: promoted.callId,
+      toolName: promoted.toolName,
+    });
+    const committed = commitTask(
+      session,
+      { callId: promoted.callId, toolName: promoted.toolName, turnId: input.turnId },
+      "task",
+      resolvedInput,
+    );
+    session = committed.session;
+    workflowRequests.push(
+      admitWorkflowTask(
+        {
+          callId: promoted.callId,
+          entry: committed.entry,
+          executeInput: promoted.handoff,
+          input: committed.input,
+          kind: "workflow-task",
+          ...(promoted.preview !== undefined && { preview: promoted.preview }),
+          toolName: promoted.toolName,
+          workflowId: promoted.workflowId,
+        },
+        promoted.clearance,
+      ),
+    );
+  }
+  return { session, workflowRequests };
+}
+
 export interface CoordinationToolCall {
   readonly input: unknown;
   readonly toolCallId: string;
   readonly toolName: string;
 }
 
-/**
- * Projects one AI SDK tool call into the eve runtime-action contract.
- */
 export function createRuntimeActionRequestFromToolCall(input: {
   readonly toolCall: CoordinationToolCall;
   readonly tools: HarnessToolLookup;
@@ -197,10 +237,6 @@ export function createRuntimeActionRequestFromToolCall(input: {
   return definition?.workflowId === undefined ? action : markRuntimeWorkflowToolAction(action);
 }
 
-/**
- * Projects one workflow tool call into a workflow run request. The input is
- * the tool's own, without anything eve added to its model input.
- */
 export function createCoordinationRequestFromToolCall(input: {
   readonly entry: WorkflowToolCallEntry;
   readonly input: JsonObject;
@@ -222,15 +258,6 @@ export function createCoordinationRequestFromToolCall(input: {
   };
 }
 
-/**
- * Coerces an AI SDK tool-call `input` into the runtime-action `JsonObject`
- * contract, throwing a `TypeError` (with the original as `cause`) that names
- * the offending tool when the payload is not a JSON object.
- *
- * String inputs are parsed as JSON first: the model protocol carries tool
- * arguments as text, and provider-executed tool calls can surface that raw
- * string — or an empty string when the model sends no arguments.
- */
 export function resolveToolCallInputObject(
   value: unknown,
   context: { readonly callId: string; readonly toolName: string },
@@ -246,9 +273,6 @@ export function resolveToolCallInputObject(
   try {
     return parseJsonObject(typeof value === "string" ? JSON.parse(value) : value);
   } catch (error) {
-    // This module is bundled into the workflow driver body, which cannot
-    // import the logger, so enrich the error (and keep the original as
-    // `cause`) for whatever catch site does the logging.
     const detail = error instanceof Error ? error.message : String(error);
     throw new TypeError(
       `Failed to parse tool-call arguments for "${context.toolName}" (${context.callId}): ${detail}`,
@@ -257,12 +281,10 @@ export function resolveToolCallInputObject(
   }
 }
 
-/** Errors bypass `toModelOutput`, as they do for local execution. */
 async function projectToolResultOutput(
   result: Extract<RuntimeActionResult, { kind: "tool-result" }>,
   definition: HarnessToolDefinition | undefined,
 ): Promise<ToolResultPart["output"]> {
-  // A task tool's call result is its receipt; `toModelOutput` projects the task's result.
   if (
     result.isError === true ||
     definition?.toModelOutput === undefined ||
@@ -272,7 +294,10 @@ async function projectToolResultOutput(
   }
   return await observeToolOutput(result.toolName, [{ callId: result.callId }], async () =>
     normalizeToolModelOutput({
-      output: await definition.toModelOutput!(result.output),
+      output: await definition.toModelOutput!(
+        result.output,
+        toolModelOutputContext(result.toolName, result.callId),
+      ),
       toolCallId: result.callId,
       toolName: result.toolName,
     }),
@@ -284,7 +309,6 @@ function toToolResultOutput(result: RuntimeActionResult): ToolResultPart["output
     return { type: result.isError === true ? "error-text" : "text", value: result.output };
   return {
     type: result.isError === true ? "error-json" : "json",
-    // Runtime results are already JSON; detach them for the SDK's mutable message types.
     value: structuredClone(result.output) as JSONValue,
   };
 }

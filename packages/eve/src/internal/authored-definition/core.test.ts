@@ -148,6 +148,37 @@ describe("normalizeAgentDefinition", () => {
     ).toThrow('Rename "compaction.thresholdPercent" to "compaction.threshold"');
   });
 
+  it("keeps an experimental compaction strategy, and rejects what isn't one", () => {
+    const fn = () => undefined;
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", experimental: { compaction: fn } },
+        FAILURE_MESSAGE,
+      ).experimental,
+    ).toEqual({ compaction: fn });
+    for (const compaction of [
+      "defaultCompaction",
+      { compact: () => undefined },
+      { fallback: () => undefined, strategy: () => undefined },
+    ]) {
+      expect(() =>
+        normalizeAgentDefinition(
+          { model: "openai/gpt-5.4", experimental: { compaction } },
+          FAILURE_MESSAGE,
+        ),
+      ).toThrow('"experimental.compaction" must be a compaction strategy');
+    }
+  });
+
+  it("rejects a strategy set under the stable compaction key", () => {
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", compaction: { compact: () => undefined } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(/Unknown key "compact"/);
+  });
+
   it("accepts agent limits and keeps the session usage function", () => {
     const sessionUsage = ({ window }: { window: { inputTokens: number } }) =>
       window.inputTokens >= 1_000;
@@ -402,6 +433,30 @@ describe("normalizeAgentDefinition", () => {
 });
 
 describe("normalizeScheduleDefinition", () => {
+  it.each(["", "  ", "Mars/Olympus", "+01:00", 42])(
+    "rejects invalid schedule timezone %j",
+    (timezone) => {
+      expect(() =>
+        normalizeScheduleDefinition(
+          { cron: "0 13 * * *", timezone, content: "Send a digest." },
+          "schedules/digest.ts:",
+        ),
+      ).toThrow(/schedules\/digest\.ts:.*IANA timezone/);
+    },
+  );
+
+  it.each([
+    ["america/los_angeles", "America/Los_Angeles"],
+    [" utc ", "UTC"],
+  ])("canonicalizes schedule timezone %j", (timezone, expected) => {
+    expect(
+      normalizeScheduleDefinition(
+        { cron: "0 13 * * *", timezone, content: "Send a digest." },
+        "schedules/digest.ts:",
+      ),
+    ).toMatchObject({ timezone: expected });
+  });
+
   it.each(["approval", "needsApproval"])("rejects the removed %s field", (field) => {
     expect(() =>
       normalizeScheduleDefinition(

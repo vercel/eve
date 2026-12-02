@@ -1,16 +1,44 @@
-/**
- * Framework state announced to the model as an append-only `context.state`
- * message. The harness appends a message only when `value` differs from the
- * last value it announced for the same key, so the cached prompt prefix never
- * changes. Compaction clears the record, which makes the next announcement a
- * fresh baseline.
- */
+import { createHash } from "node:crypto";
+import type { ModelMessage } from "ai";
+
+import type { HistoryState } from "#context/keys.js";
+import type { UserMessageKind } from "#harness/messages.js";
+
 export interface Announcement {
-  /** Canonical state. Only a changed value produces a message. */
   readonly value: string;
-  /**
-   * Renders the message for `value`. `previous` is the last announced value,
-   * or `undefined` for a baseline.
-   */
-  render(previous: string | undefined): string;
+  render(previous: string | undefined): string | undefined;
+  readonly initial?: string;
+  readonly metadata?: Record<string, unknown>;
+  readonly kind?: Extract<UserMessageKind, "context.instruction" | "context.state">;
+}
+
+export function announcementDigest(kind: unknown, content: unknown): string {
+  return createHash("sha256")
+    .update(JSON.stringify([kind, content]))
+    .digest("base64url")
+    .slice(0, 22);
+}
+
+export function keptAnnouncements(
+  state: HistoryState,
+  history: readonly ModelMessage[],
+): HistoryState {
+  const held = new Set(
+    history.flatMap((message) =>
+      message.role === "user"
+        ? [announcementDigest((message as { readonly kind?: unknown }).kind, message.content)]
+        : [],
+    ),
+  );
+  const kept = Object.entries(state.messages ?? {}).filter(([, digest]) => held.has(digest));
+  if (kept.length === 0) return {};
+  return {
+    announcements: Object.fromEntries(
+      kept.flatMap(([key]) => {
+        const value = state.announcements?.[key];
+        return value === undefined ? [] : [[key, value]];
+      }),
+    ),
+    messages: Object.fromEntries(kept),
+  };
 }

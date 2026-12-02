@@ -1,4 +1,5 @@
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { declared } from "#runtime/types.js";
 import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
 
@@ -23,14 +24,9 @@ import { loadCompiledManifest } from "../../src/runtime/loaders/manifest.js";
 import { resolveRuntimeAgentGraph } from "../../src/runtime/resolve-agent-graph.js";
 import { loadResolvedModuleExport } from "../../src/runtime/resolve-helpers.js";
 
-// Scenario tier: building the extension package spawns tsc for declarations.
 const createAppRoot = useTemporaryAppRoots();
 const createScratchDirectory = useTemporaryDirectories();
 
-/**
- * Compiles the app and hydrates the module map from authored source, the
- * `eve eval` / `eve dev` path.
- */
 async function compileRuntimeGraph(appRoot: string) {
   await compileAgent({ startPath: appRoot });
   const compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(appRoot);
@@ -185,12 +181,6 @@ const EXT_TREE: Readonly<Record<string, string>> = {
   ].join("\n"),
 };
 
-/**
- * Builds a TypeScript-authored extension and returns exactly the package's
- * publishable files: package.json plus the complete dist tree. No author source
- * is placed under the consumer's node_modules, so the consumer must discover
- * and normalize the emitted agent-shaped distribution.
- */
 async function buildInstalledExtensionFiles(
   tree: Readonly<Record<string, string>> = EXT_TREE,
 ): Promise<Record<string, string>> {
@@ -384,7 +374,7 @@ describe("mounted extension installed under node_modules", () => {
       readFile(join(skillsResourceRoot, "crm__research", "references", "checklist.md"), "utf8"),
     ).resolves.toBe("# Checklist\n");
 
-    const dynamicTools = graph.root.agent.dynamicToolResolvers.find(
+    const dynamicTools = declared(graph.root.agent, "tool").find(
       (resolver) => resolver.slug === "crm__dynamic",
     );
     const producedTools = (await dynamicTools?.evaluate({} as never)) as {
@@ -392,7 +382,7 @@ describe("mounted extension installed under node_modules", () => {
     };
     await expect(producedTools.quote.execute({}, {})).resolves.toEqual({ apiKey: "sk-installed" });
 
-    const dynamicSkills = graph.root.agent.dynamicSkillResolvers.find(
+    const dynamicSkills = declared(graph.root.agent, "skill").find(
       (resolver) => resolver.slug === "crm__oncall",
     );
     const producedSkills = (await dynamicSkills?.evaluate({} as never)) as {
@@ -400,7 +390,7 @@ describe("mounted extension installed under node_modules", () => {
     };
     expect(producedSkills.escalation.content).toContain("Page the on-call.");
 
-    const dynamicInstructions = graph.root.agent.dynamicInstructionsResolvers.find(
+    const dynamicInstructions = declared(graph.root.agent, "instructions").find(
       (resolver) => resolver.slug === "crm__dynamic",
     );
     const producedInstructions = (await dynamicInstructions?.evaluate({} as never)) as {
@@ -424,7 +414,6 @@ describe("mounted extension installed under node_modules", () => {
         "});",
         "",
       ].join("\n");
-    // A helper outside the extension source shared by two tools is emitted to `dist/_chunks`.
     const extensionFiles = await buildInstalledExtensionFiles({
       "extension/extension.ts": EXT_TREE["extension/extension.ts"]!,
       "lib/api-key.ts": [

@@ -56,7 +56,6 @@ interface RenderedNodeScope {
   readonly nodeId: string;
 }
 
-/** Generates the authoritative module-map artifact from required bindings. */
 export function createCompiledModuleMapSource(input: CreateCompiledModuleMapSourceInput): string {
   const moduleMapDirectory = dirnameFilesystemPath(input.moduleMapPath);
   const importSpecifierStyle = input.importSpecifierStyle ?? "relative";
@@ -106,7 +105,7 @@ export function createCompiledModuleMapSource(input: CreateCompiledModuleMapSour
         usesProgrammaticLoader = true;
         return {
           bindingName,
-          initializer: `await loadProgrammaticModule(${JSON.stringify(binding.backing)}, ${renderProgrammaticDependencies(binding.backing.dependencies, bindingNames)})`,
+          initializer: `await loadProgrammaticModule(${JSON.stringify(binding.backing)})`,
           sourceId,
         };
       }),
@@ -145,7 +144,6 @@ export function createCompiledModuleMapSource(input: CreateCompiledModuleMapSour
   ].join("\n");
 }
 
-/** Loads the same binding set used by generated maps without fabricating descriptors. */
 export async function createProgrammaticCompiledModuleMap(
   manifest: CompiledAgentManifest,
   registries: readonly AgentSourceRegistry[],
@@ -173,7 +171,6 @@ export async function createProgrammaticCompiledModuleMap(
   return { nodes };
 }
 
-/** Returns one compiled node's finalized runtime entries, including remote config modules. */
 export function collectRuntimeModuleBindingsForManifest(
   manifest: CompiledAgentNodeManifest | CompiledAgentResources,
 ): readonly BoundModule[] {
@@ -213,34 +210,12 @@ function orderBoundModules(
       const dependency = bySourceId.get(mount);
       if (dependency !== undefined) visit(dependency);
     }
-    if (module.binding.backing.kind === "programmatic") {
-      for (const dependencySourceId of Object.values(module.binding.backing.dependencies ?? {})) {
-        const dependency = bySourceId.get(dependencySourceId);
-        if (dependency === undefined) {
-          throw new Error(
-            `Programmatic binding "${module.sourceId}" depends on missing binding "${dependencySourceId}".`,
-          );
-        }
-        visit(dependency);
-      }
-    }
     visiting.delete(module.sourceId);
     visited.add(module.sourceId);
     ordered.push(module);
   };
   for (const module of modules) visit(module);
   return ordered;
-}
-
-function renderProgrammaticDependencies(
-  dependencies: Readonly<Record<string, string>> | undefined,
-  bindingNames: ReadonlyMap<string, string>,
-): string {
-  const entries = Object.entries(dependencies ?? {});
-  if (entries.length === 0) return "Object.freeze({})";
-  return `Object.freeze({ ${entries
-    .map(([alias, sourceId]) => `${JSON.stringify(alias)}: ${bindingNames.get(sourceId)!}`)
-    .join(", ")} })`;
 }
 
 function collectBoundNodeScopes(manifest: CompiledAgentManifest): readonly BoundNodeScope[] {

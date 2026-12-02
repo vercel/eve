@@ -1,9 +1,14 @@
-import type { CompiledAgentDefinition } from "#compiler/manifest.js";
+import type {
+  CompiledAgentDefinition,
+  CompiledScheduleCollectionDefinition,
+} from "#compiler/manifest.js";
 import type {
   FinalizedNodeSourceState,
   PhaseOneNodeSourceState,
 } from "#compiler/node-source-state.js";
+import { deriveMemorySlot } from "#compiler/normalize-definitions.js";
 import { canonicalSourceSlot, composeAgentModuleCandidates } from "#compiler/source-graph.js";
+import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
 
 export function applyAgentToolPolicy(
   phaseOne: PhaseOneNodeSourceState,
@@ -30,8 +35,22 @@ export function applyAgentToolPolicy(
 export function canDisableToolWithoutSelectedSource(
   state: FinalizedNodeSourceState,
   toolName: string,
+  scheduleCollections: readonly CompiledScheduleCollectionDefinition[],
 ): boolean {
-  return state.projected.subagents.some((entry) => entry.source.subagentId === toolName);
+  return (
+    state.projected.subagents.some((entry) => entry.source.subagentId === toolName) ||
+    scheduleCollections.some((collection) => scheduleCollectionToolSlot(collection) === toolName) ||
+    state.orderedCandidates.some(
+      (candidate) =>
+        candidate.backing.kind !== "resource" && memoryToolName(candidate.logicalPath) === toolName,
+    )
+  );
+}
+
+function memoryToolName(logicalPath: string): string | undefined {
+  const slot = canonicalSourceSlot(logicalPath);
+  if (slot === "memory" || slot.startsWith("memory/")) return deriveMemorySlot(logicalPath);
+  return undefined;
 }
 
 export function applyDefaultToolPolicy(

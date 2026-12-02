@@ -1,8 +1,10 @@
-import type { TextStreamPart, ToolSet } from "ai";
+import { jsonSchema, type TextStreamPart, type ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
 
-import { commitCallEntry, taskSystemMessages } from "#execution/tasks/model-step.js";
-import { readTaskTable } from "#execution/tasks/table.js";
+import { appendTaskContext, commitCallEntry } from "#execution/tasks/model-step.js";
+import { readTaskTable, writeTaskTable } from "#execution/tasks/table.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { toolModelOutputContext } from "#harness/tool-model-output.js";
 import { emitStreamContent } from "#harness/emission.js";
 import { eachEvent } from "#internal/testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -10,29 +12,28 @@ import type { HarnessSession } from "#harness/types.js";
 import { subagentTool } from "#internal/testing/catalog-fixtures.js";
 
 const session: HarnessSession = {
-  agent: { modelReference: { id: "test-model" }, system: "", tools: [] },
-  compaction: { recentWindowSize: 10, threshold: 100_000 },
+  compaction: {},
   continuationToken: "http:test-session",
   history: [],
   sessionId: "test-session",
 };
 
-// Some models fill an optional string with "" instead of omitting it (#4819).
-it("starts a new task for an agent call whose taskId is empty", () => {
-  const committed = commitCallEntry(session, {
-    callId: "call-1",
-    definition: subagentTool("researcher"),
-    input: { message: "Find the March incidents.", taskId: "" },
-    toolName: "researcher",
-    turnId: "turn_0",
-  });
+it.each(["", "undefined", "null"])(
+  "starts a new task for an agent call whose taskId is %j",
+  (taskId) => {
+    const committed = commitCallEntry(session, {
+      callId: "call-1",
+      definition: subagentTool("researcher"),
+      input: { message: "Find the March incidents.", taskId },
+      toolName: "researcher",
+      turnId: "turn_0",
+    });
 
-  const [task] = readTaskTable(committed.session.state).tasks;
-  expect(committed.entry).toEqual({ entryPoint: "serve", taskId: task?.id });
-  expect(committed.input).toEqual({ message: "Find the March incidents." });
-});
-
-import { FINAL_REPLY_TASK_SYSTEM_BLOCK, TASK_SYSTEM_BLOCK } from "#execution/tasks/render.js";
+    const [task] = readTaskTable(committed.session.state).tasks;
+    expect(committed.entry).toEqual({ entryPoint: "serve", taskId: task?.id });
+    expect(committed.input).toEqual({ message: "Find the March incidents." });
+  },
+);
 
 describe("text beside a task wait", () => {
   it.each([
@@ -91,19 +92,42 @@ describe("text beside a task wait", () => {
   );
 });
 
-describe("taskSystemMessages", () => {
-  it("lets a person hear that work is underway, and has a child or schedule wait instead", () => {
-    expect(taskSystemMessages(true, false)).toEqual([
-      { content: TASK_SYSTEM_BLOCK, role: "system" },
-    ]);
-    expect(taskSystemMessages(true, true)).toEqual([
-      { content: FINAL_REPLY_TASK_SYSTEM_BLOCK, role: "system" },
-    ]);
-    expect(TASK_SYSTEM_BLOCK).toContain("If the person should hear from you now");
-    expect(FINAL_REPLY_TASK_SYSTEM_BLOCK).toContain("Only your final reply reaches your caller");
-  });
+describe("task results projected by toModelOutput", () => {
+  it("gives each reply of a resumable task its own call id", async () => {
+    const calls = (callId: string) => [{ callId, turnId: "turn_0" }];
+    const table = writeTaskTable(session, {
+      tasks: [
+        {
+          calls: [],
+          id: "lookup-1",
+          kind: "tool",
+          name: "lookup",
+          results: [
+            { calls: calls("call-a"), output: "first", status: "completed" },
+            { calls: calls("call-b"), output: "second", status: "completed" },
+          ],
+          resumable: true,
+        },
+      ],
+    });
+    const seen: string[] = [];
+    const definition: HarnessToolDefinition = {
+      description: "lookup",
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "lookup",
+      toModelOutput: (output, ctx) => {
+        seen.push(ctx.callId);
+        return { type: "text", value: String(output) };
+      },
+    };
 
-  it("says nothing about tasks when the session offers none", () => {
-    expect(taskSystemMessages(false, false)).toEqual([]);
+    await appendTaskContext({
+      messages: [],
+      outputContext: toolModelOutputContext,
+      session: table,
+      tools: new Map([["lookup", definition]]),
+    });
+
+    expect(seen).toEqual(["call-a", "call-b"]);
   });
 });

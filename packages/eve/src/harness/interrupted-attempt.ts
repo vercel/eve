@@ -2,21 +2,15 @@ import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/m
 import type { CallOutcome } from "#protocol/session-events/families/call.js";
 import type { JsonValue } from "#shared/json.js";
 
-/**
- * A step's earlier attempt can publish and then be interrupted before its checkpoint. Its retry
- * runs the step again from that checkpoint, and the model reads which calls the attempt may have
- * run, so it decides what to call again.
- */
-
-/** What an interrupted attempt published about one call. */
 export interface InterruptedCall {
   readonly name: string;
   readonly input?: JsonValue;
   readonly started: boolean;
   readonly outcome?: CallOutcome;
+  readonly output?: JsonValue;
+  readonly error?: string;
 }
 
-/** What the model reads of a call an interrupted attempt published, by what it published. */
 export function interruptedCallResult(call: InterruptedCall | undefined): string {
   switch (call?.outcome) {
     case "completed":
@@ -32,17 +26,17 @@ export function interruptedCallResult(call: InterruptedCall | undefined): string
   }
 }
 
-const MAX_NOTED_CALLS = 20;
+export const MAX_NOTED_CALLS = 20;
 const MAX_NOTED_INPUT_LENGTH = 500;
 
-/** Which calls the attempt started, so the model decides what to run again. None: no note. */
 export function interruptedAttemptNote(
   calls: ReadonlyMap<string, InterruptedCall>,
 ): HarnessModelMessage | undefined {
   const started = [...calls.values()].filter((call) => call.started && call.name !== "");
   if (started.length === 0) return undefined;
   const lines = started.slice(0, MAX_NOTED_CALLS).map((call) => {
-    const input = call.input === undefined ? "" : ` ${truncate(JSON.stringify(call.input))}`;
+    const input =
+      call.input === undefined ? "" : ` ${truncateNotedInput(JSON.stringify(call.input))}`;
     return `- ${call.name}${input}: ${interruptedCallResult(call)}`;
   });
   if (started.length > MAX_NOTED_CALLS) {
@@ -58,7 +52,7 @@ export function interruptedAttemptNote(
   );
 }
 
-function truncate(text: string): string {
+export function truncateNotedInput(text: string): string {
   return text.length <= MAX_NOTED_INPUT_LENGTH
     ? text
     : `${text.slice(0, MAX_NOTED_INPUT_LENGTH)}… (truncated)`;

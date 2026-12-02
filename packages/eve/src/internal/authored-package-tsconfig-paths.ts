@@ -1,18 +1,20 @@
+import { realpathSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import type { Plugin } from "rolldown";
+
 import { type ParseError, parse as parseJsonc } from "#compiled/jsonc-parser/index.js";
-
-type RolldownResolveResult = {
-  readonly id: string;
-};
-
-type RolldownResolveContext = {
-  resolve(
-    source: string,
-    importer: string | undefined,
-    options: { kind: string; skipSelf: boolean },
-  ): Promise<RolldownResolveResult | null>;
-};
+import { resolvePackageRoot } from "#internal/application/package.js";
+import { isNodeModulesPath } from "#internal/authored-package-boundary.js";
+import {
+  exclude,
+  type FilterExpression,
+  id,
+  importerId,
+  include,
+  packageModulesRegex,
+} from "#internal/bundler/filters.js";
+import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 type PackageTsConfigPaths = {
   readonly baseDirectory: string;
@@ -32,32 +34,39 @@ const NON_PACKAGE_IMPORT_FILTER = /^(?:\.|\/|[A-Za-z]:[\\/]|node:|data:|file:)/;
 const packageTsConfigPathsCache = new Map<string, Promise<PackageTsConfigPaths | undefined>>();
 const nearestPackageRootCache = new Map<string, Promise<string | undefined>>();
 
-/**
- * Resolves tsconfig `paths` for authored source imported from linked
- * workspace packages. Rolldown handles the root app tsconfig; this only
- * fills the package-local config gap for sources outside the app root.
- */
 export function createAuthoredPackageTsConfigPathsPlugin(input: {
   appPackageRoot: string;
+  authoredSourceOnly?: boolean;
   extensions: readonly string[];
-}): Record<string, unknown> {
+  handlesInstalledModule?: (path: string) => boolean;
+  importerFilter?: FilterExpression;
+}): Plugin {
   const probeStat = createCachedStatProbe();
+  const eveModule =
+    input.authoredSourceOnly === true
+      ? packageModulesRegex(realpathSync.native(resolvePackageRoot()))
+      : undefined;
 
   return {
     name: "eve-package-tsconfig-paths",
     resolveId: {
-      filter: {
-        id: {
-          exclude: NON_PACKAGE_IMPORT_FILTER,
-        },
-      },
-      async handler(
-        this: RolldownResolveContext,
-        source: string,
-        importer: string | undefined,
-        options: { kind: string },
-      ) {
-        if (importer === undefined || !isPackageImport(source)) {
+      filter:
+        eveModule === undefined
+          ? { id: { exclude: NON_PACKAGE_IMPORT_FILTER } }
+          : [
+              exclude(id(NON_PACKAGE_IMPORT_FILTER)),
+              exclude(importerId(eveModule)),
+              ...(input.importerFilter === undefined ? [] : [include(input.importerFilter)]),
+            ],
+      async handler(source, importer, options) {
+        if (
+          importer === undefined ||
+          !isPackageImport(source) ||
+          eveModule?.test(importer) === true ||
+          (input.authoredSourceOnly === true &&
+            isNodeModulesPath(importer) &&
+            input.handlesInstalledModule?.(importer) !== true)
+        ) {
           return undefined;
         }
 
@@ -325,13 +334,4 @@ function isPackageImport(source: string): boolean {
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isPathInsideOrEqual(path: string, directory: string): boolean {
-  const resolvedPath = resolve(path);
-  const resolvedDirectory = resolve(directory);
-
-  return (
-    resolvedPath === resolvedDirectory || resolvedPath.startsWith(`${resolvedDirectory}${sep}`)
-  );
 }

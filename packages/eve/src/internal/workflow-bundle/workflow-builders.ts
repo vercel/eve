@@ -1,7 +1,13 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { PROGRAM_AGENT_CALL_WORKFLOW_NAME } from "#execution/code-mode/agent-call-reference.js";
+import { BASH_JOB_TASK_WORKFLOW_NAME } from "#execution/sandbox/bash-job-reference.js";
 import { STABLE_WORKFLOW_NAMES } from "#execution/stable-workflow-names.js";
+import {
+  EXTENSION_CHUNK_DIRECTORY,
+  type WorkflowExtensionMount,
+} from "#internal/bundler/extension-mount-plugin.js";
 import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
 import { AGENT_TOOL_SERVE_WORKFLOW_NAME } from "#runtime/subagents/workflow-reference.js";
 import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-bundle/authored-workflow-directives.js";
@@ -56,7 +62,10 @@ export async function applyWorkflowTransform(
   stableWorkflowNames: ReadonlySet<string> = new Set([
     ...STABLE_WORKFLOW_NAMES,
     AGENT_TOOL_SERVE_WORKFLOW_NAME,
+    BASH_JOB_TASK_WORKFLOW_NAME,
+    PROGRAM_AGENT_CALL_WORKFLOW_NAME,
   ]),
+  extensionMount?: WorkflowExtensionMount,
 ): Promise<{
   code: string;
   workflowManifest: WorkflowManifest;
@@ -74,22 +83,22 @@ export async function applyWorkflowTransform(
     mode === "metadata",
   );
 
-  if (
-    absolutePath !== undefined &&
-    isAuthoredApplicationModule(absolutePath, resolvedProjectRoot)
-  ) {
+  const authoredTarget =
+    absolutePath === undefined
+      ? undefined
+      : resolveAuthoredWorkflowTarget(absolutePath, resolvedProjectRoot, extensionMount);
+
+  if (authoredTarget !== undefined) {
     const prepared =
       mode === false
         ? undefined
-        : await prepareAuthoredWorkflowDirectives({ filePath: absolutePath, source });
-    // Ids derive from the app root so the driver bundle (built from eve's
-    // package directory) and the server bundle (built from the app) agree.
+        : await prepareAuthoredWorkflowDirectives({ filePath: absolutePath!, source });
     return transformWorkflowDirectives({
       authored: true,
       authorizeSteps: true,
-      filename: authoredRelativePath(absolutePath, resolvedProjectRoot),
+      filename: authoredTarget.filename,
       mode: prepared?.hasDirectives === true ? mode : false,
-      moduleSpecifier: authoredModuleIdBase(absolutePath, resolvedProjectRoot),
+      moduleSpecifier: authoredTarget.moduleSpecifier,
       source: prepared?.source ?? source,
       stableModuleSpecifier: undefined,
       stableWorkflowNames,
@@ -97,7 +106,6 @@ export async function applyWorkflowTransform(
   }
 
   return transformWorkflowDirectives({
-    // The test harness authors workflow tools inside eve's own package.
     authorizeSteps: isPackageTestFixtureModule(absoluteFilename),
     filename,
     mode,
@@ -108,19 +116,49 @@ export async function applyWorkflowTransform(
   });
 }
 
+function resolveAuthoredWorkflowTarget(
+  absolutePath: string,
+  appRoot: string,
+  extensionMount: WorkflowExtensionMount | undefined,
+): { readonly filename: string; readonly moduleSpecifier: string } | undefined {
+  if (extensionMount !== undefined && isAbsolute(absolutePath)) {
+    const normalizedPath = toRealPath(absolutePath).replace(/\\/g, "/");
+    const realRoot = toRealPath(extensionMount.sourceRoot);
+    const bases: readonly (readonly [string, string])[] = [
+      [realRoot, ""],
+      [join(dirname(realRoot), EXTENSION_CHUNK_DIRECTORY), "(chunks)"],
+    ];
+    for (const [root, suffix] of bases) {
+      const normalizedRoot = root.replace(/\\/g, "/").replace(/\/$/, "");
+      if (normalizedPath.startsWith(`${normalizedRoot}/`)) {
+        const rel = normalizedPath.slice(normalizedRoot.length + 1);
+        const prefix = `@eve-mount/[${extensionMount.mountId}]${suffix}/`;
+        return {
+          filename: `${prefix}${rel}`,
+          moduleSpecifier: `${prefix}${stripJavaScriptExtension(rel)}`,
+        };
+      }
+    }
+  }
+  if (isAuthoredApplicationModule(absolutePath, appRoot)) {
+    return {
+      filename: authoredRelativePath(absolutePath, appRoot),
+      moduleSpecifier: authoredModuleIdBase(absolutePath, appRoot),
+    };
+  }
+  return undefined;
+}
+
 function isPackageTestFixtureModule(absolutePath: string): boolean {
   return absolutePath.replace(/\\/g, "/").includes("/src/internal/testing/");
 }
 
 export function isAuthoredApplicationModule(absolutePath: string, appRoot: string): boolean {
-  // Bundler virtual ids such as `\0rolldown/runtime.js` would otherwise resolve against the cwd.
   if (!isAbsolute(absolutePath)) return false;
   const normalizedRoot = toRealPath(appRoot).replace(/\\/g, "/").replace(/\/$/, "");
   const normalizedPath = toRealPath(absolutePath).replace(/\\/g, "/");
   if (isInNodeModules(normalizedPath)) return false;
   if (!normalizedPath.startsWith(`${normalizedRoot}/`)) {
-    // An app root without its own package.json, such as a workspace member,
-    // shares the enclosing package, so that package's other modules are application code.
     const appPackageRoot = findPackageRoot(normalizedRoot);
     if (appPackageRoot === null || findPackageRoot(dirname(normalizedPath)) !== appPackageRoot) {
       return false;
@@ -153,8 +191,6 @@ function findPackageRoot(directory: string): string | null {
   return packageRoot;
 }
 
-// Bundlers hand back real paths while configuration carries the spelled
-// path (for example macOS `/var` → `/private/var`); compare like with like.
 function toRealPath(path: string): string {
   try {
     return realpathSync(path);
@@ -249,10 +285,6 @@ function resolveModuleSpecifier(
   }
 
   const subpath = resolveExportSubpath(filePath, pkg);
-  // The default specifier is version-stamped for normal workflow/step
-  // ids; the stable variant drops the `@<pkg.version>` suffix so
-  // {@link STABLE_WORKFLOW_NAMES} functions emit cross-deployment
-  // routable ids.
   const base = subpath ? `${pkg.name}${subpath}` : pkg.name;
 
   return {
@@ -303,9 +335,7 @@ function findPackageJson(filePath: string): PackageInfo | null {
           }
           return result;
         }
-      } catch {
-        // Continue searching ancestors.
-      }
+      } catch {}
     }
 
     dir = dirname(dir);
@@ -409,9 +439,7 @@ function getProjectDependencies(projectRoot: string): Set<string> {
           }
         }
       }
-    } catch {
-      // Ignore invalid package metadata.
-    }
+    } catch {}
   }
 
   projectDepsCache.set(projectRoot, deps);

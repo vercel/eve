@@ -1,44 +1,18 @@
 import { stripLogicalPathExtension } from "#discover/filesystem.js";
 import type { InstructionsSourceRef } from "#discover/manifest.js";
 import { normalizeInstructionsDefinition } from "#internal/authored-definition/core.js";
-import type {
-  CompiledDynamicInstructionsDefinition,
-  CompiledInstructionsDefinition,
-} from "#compiler/manifest.js";
+import type { CompiledDefinition, CompiledInstructionsDefinition } from "#compiler/manifest.js";
 import {
+  dynamicDefinition,
   loadModuleBackedDefinition,
   requireModuleBackedDefinitionLoadOptions,
   type SourceDefinitionCompileOptions,
 } from "#compiler/normalize-helpers.js";
-import { assertDynamicSentinelKeys, isDynamicSentinel } from "#dynamic/definition.js";
 
-/**
- * Compiled instructions entry produced from one authored `instructions/*`
- * file or flat `instructions.{md,ts,...}`.
- *
- * Either a static instructions definition or a dynamic resolver that
- * produces model messages at runtime.
- */
 type CompiledInstructionsEntry =
   | { readonly kind: "instructions"; readonly definition: CompiledInstructionsDefinition }
-  | {
-      readonly kind: "dynamic-instructions";
-      readonly definition: CompiledDynamicInstructionsDefinition;
-    };
+  | { readonly kind: "dynamic"; readonly definition: CompiledDefinition };
 
-/**
- * Compiles one authored instructions prompt source (markdown or
- * module-backed `defineInstructions`) into the normalized shape consumed
- * by the runtime.
- *
- * Module-backed static instructions sources execute once at build time —
- * the resulting content is captured into the compiled manifest. There is
- * no per-session re-evaluation at runtime.
- *
- * Module-backed dynamic instructions (exporting `defineDynamic`) are
- * classified and their event names recorded; the resolver runs at
- * runtime.
- */
 export async function compileInstructionsEntry(
   _agentRoot: string,
   source: InstructionsSourceRef,
@@ -71,21 +45,9 @@ export async function compileInstructionsEntry(
     source,
   });
 
-  if (isDynamicSentinel(exportValue)) {
-    const message = `Expected the instructions export "${source.exportName ?? "default"}" from "${source.logicalPath}" to match the public eve shape.`;
-    assertDynamicSentinelKeys(exportValue, message);
-    const slug = stripLogicalPathExtension(source.logicalPath).replace(/^instructions\//, "");
-    return {
-      kind: "dynamic-instructions",
-      definition: {
-        exportName: source.exportName,
-        logicalPath: source.logicalPath,
-        slug,
-        sourceId: source.sourceId,
-        sourceKind: "module",
-      },
-    };
-  }
+  const slug = stripLogicalPathExtension(source.logicalPath).replace(/^instructions\//, "");
+  const dynamic = dynamicDefinition("instructions", source, exportValue, slug);
+  if (dynamic !== undefined) return { definition: dynamic, kind: "dynamic" };
 
   const definition = normalizeInstructionsDefinition(
     exportValue,

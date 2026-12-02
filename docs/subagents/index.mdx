@@ -23,7 +23,7 @@ export default defineAgent({
 Use a subagent to give a task to a specialist with a different prompt or tools, or to run independent work in parallel. eve also has two other kinds:
 
 - The [built-in `agent` tool](#the-built-in-agent-tool) starts a copy of the root agent that shares its sandbox and tools.
-- A [remote agent](./guides/remote-agents) is a separately deployed eve agent, with its own configuration and authentication.
+- A [remote agent](/docs/guides/remote-agents) is a separately deployed eve agent, with its own configuration and authentication.
 
 ## Declared subagents
 
@@ -36,7 +36,7 @@ A declared subagent uses the same `defineAgent` helper as the root agent. Its na
 }
 ```
 
-Each call runs as a [task](./tools/tasks). The parent keeps working, and the child's final reply arrives as the task's result. If the child fails, the call fails. When one action must wait for a subagent's result, such as publishing only after a review, [run both from one workflow tool](./tools/tasks#order-work-that-depends-on-a-result).
+Each call runs as a [task](/docs/tools/tasks). The parent keeps working, and the child's final reply arrives as the task's result. If the child fails, the call fails. When one action must wait for a subagent's result, such as publishing only after a review, [run both from one workflow tool](/docs/tools/tasks#order-work-that-depends-on-a-result).
 
 Rules:
 
@@ -55,13 +55,13 @@ To choose how the parent model sees the subagent, set `tool` in its `agent.ts`:
 
 A tool file with the same name, such as `agent/tools/researcher.ts`, collides with the subagent and fails the build. To wrap the subagent in your own tool, set the subagent's `tool: false` and author the tool; `ctx.agent("researcher", ...)` still reaches the subagent. To hide it completely, export `disableTool()` from that path instead. When a dynamic subagent and a dynamic tool collide, eve logs the collision and skips that result.
 
-A mounted extension can add subagents from its `extension/subagents/` directory, named with the mount's namespace: mounting an extension as `crm` adds its `reviewer` as `crm__reviewer`. See [Extensions](./extensions#add-a-subagent). An extension mounted under `subagents/<name>/extensions/` adds its tools, skills, and instructions only to that subagent:
+A mounted extension can add subagents from its `extension/subagents/` directory, named with the mount's namespace: mounting an extension as `crm` adds its `reviewer` as `crm__reviewer`. See [Extensions](/docs/extensions#add-a-subagent). An extension mounted under `subagents/<name>/extensions/` adds its tools, skills, and instructions only to that subagent:
 
 ```ts title="agent/subagents/researcher/extensions/search.ts"
 export { default } from "@acme/research-search";
 ```
 
-Local `eve dev` also adds the bundled `self-modification__agent` subagent. Production builds don't include it. See [Self-Modification](/docs/guides/self-modification).
+Local `eve dev` also adds the bundled `self__modify` subagent. Production builds don't include it. See [Self-Modification](/docs/guides/self-modification).
 
 ### Vercel workspace peers
 
@@ -91,7 +91,7 @@ export default defineWorkspaceAgent({
 });
 ```
 
-An explicit transport replaces the default completely, and the peer's channel authentication must accept its credentials. Set `forwardPrincipal: true` only when the peer trusts the caller to pass along the user's identity; see [Remote agents](./guides/remote-agents#forward-the-callers-identity).
+An explicit transport replaces the default completely, and the peer's channel authentication must accept its credentials. Set `forwardPrincipal: true` only when the peer trusts the caller to pass along the user's identity; see [Remote agents](/docs/guides/remote-agents#forward-the-callers-identity).
 
 `defineWorkspaceAgent` and its `WorkspaceAgentDefinition` and `WorkspaceAgentTransport` types are experimental and have no compatibility promise. The `agents/<name>/` workspace layout and the `eve/vercel` integration are stable.
 
@@ -125,7 +125,7 @@ export default defineAgent({
 });
 ```
 
-See [Dynamic capabilities](./guides/dynamic-capabilities#dynamic-subagents) for when eve runs the function and what happens when it fails.
+See [Dynamic capabilities](/docs/guides/dynamic-capabilities#dynamic-subagents) for when eve runs the function and what happens when it fails.
 
 ## The isolation boundary
 
@@ -144,7 +144,7 @@ A declared subagent inherits nothing from the root agent. It has only what you p
 | Channels     | Root only                           | Root only                              |
 | Schedules    | Root only                           | Root only                              |
 
-To share a procedure between subagents, package the skill in a [workspace extension](./extensions#use-an-extension-in-a-workspace) and mount it in each. Share typed helpers through `lib/`.
+To share a procedure between subagents, package the skill in a [workspace extension](/docs/extensions#use-an-extension-in-a-workspace) and mount it in each. Share typed helpers through `lib/`.
 
 The parent passes only the `message` to a child. Don't include sensitive data unless the child's tools, connections, sandbox, and telemetry are fit for it. Delegation isn't an approval boundary: protect sensitive tools with `approval`, connection approval, or route and session authorization wherever they can be called.
 
@@ -156,15 +156,15 @@ After it answers, a child waits with its conversation intact. To continue it in 
 - **Cancel:** call `eve__task_cancel` with the `taskId`, or cancel the turn that called the child. Start a new task to delegate again.
 - **Find a child:** a `[Tasks]` note in the conversation lists working and idle tasks by `taskId` and tool.
 
-Each message runs with the sender's auth. eve shuts down each child when the parent session ends or the task is cancelled. Shutdown is best effort: an unreachable child can keep running. For [remote agents](./guides/remote-agents), continuing and shutting down a child need both deployments to run an eve version that supports them.
+Each message runs with the sender's auth. eve shuts down each child when the parent session ends or the task is cancelled. Shutdown is best effort: an unreachable child can keep running. For [remote agents](/docs/guides/remote-agents), continuing and shutting down a child need both deployments to run an eve version that supports them.
 
-See [Tasks](./tools/tasks) for how the model waits for, corrects, and cancels tasks.
+See [Tasks](/docs/tools/tasks) for how the model waits for, corrects, and cancels tasks.
 
 ## What the parent sees
 
 The subagent tool's description is the subagent's `description`, plus a note that the child doesn't see the conversation and that `taskId` continues a task. The model, approvals, logs, and evals all use the tool's name, such as `researcher` or `crm__reviewer`.
 
-To require structured output, call the child from an authored workflow tool with [`ctx.agent(name)`](./tools/workflows#delegate-work-ctxagent) and pass `outputSchema` to `send()`.
+To require structured output, call the child from an authored workflow tool with [`ctx.agent(name)`](/docs/tools/workflows#delegate-work-ctxagent) and pass `outputSchema` to `send()`.
 
 Approvals, questions, and sign-ins from a child appear on the parent session, so the parent's channel can prompt for them. On text-only channels, typing an option of the first open prompt, such as `approve` or `deny`, answers that prompt; each message answers one prompt. A tool approval stays open until the child accepts the answer, because the child's approval policy decides who may answer.
 
@@ -178,9 +178,9 @@ Each child has its own session and stream. The parent stream records:
 | `interaction.opened` / `interaction.settled` | A child's approval, question, or sign-in opened or finished. `origin` names the child.   |
 | `call.settled`                               | The call finished, with the child's reply as `output` or the failure as `error.message`. |
 
-Later calls with the same `taskId` reach the same child without another `child.opened`, so match calls to a child by `taskId`. To follow a child's progress from a client, pass its `child.opened` event to [`session.agent()`](./guides/client/streaming#follow-a-subagent) and call `stream()`. For a remote child, the stream is proxied and authenticated by the parent. Channels that show activity list a child's tool calls under its progress item, on a best-effort basis.
+Later calls with the same `taskId` reach the same child without another `child.opened`, so match calls to a child by `taskId`. To follow a child's progress from a client, pass its `child.opened` event to [`session.agent()`](/docs/guides/client/streaming#follow-a-subagent) and call `stream()`. For a remote child, the stream is proxied and authenticated by the parent. Channels that show activity list a child's tool calls under its progress item, on a best-effort basis.
 
-A child's model calls retry temporary provider failures up to three times. A retry repeats only the failed model call; earlier tool results and sandbox work stay. With [Workflow checkpoint batching](./agent-config#workflow-checkpoint-batching), a retry can also repeat the tool calls in the current batch. When retries run out, the call fails once.
+A child's model calls retry temporary provider failures up to three times. A retry repeats only the failed model call; earlier tool results and sandbox work stay. With [Workflow checkpoint batching](/docs/agent-config#workflow-checkpoint-batching), a retry can also repeat the tool calls in the current batch. When retries run out, the call fails once.
 
 ## The built-in `agent` tool
 
@@ -188,7 +188,7 @@ The root session gets an `agent` tool by default. It starts a copy of the root a
 
 A copy uses the root's instructions, connections, auth, tools (except `agent`), and sandbox, so the root sees its file writes immediately. It starts with an empty conversation and state. Several copies can run at once, so give parallel copies separate files to write.
 
-Only the root session has `agent`: copies and declared subagents can't call it. To run a copy on another model, call it from a workflow with [`ctx.agent("agent", { model })`](./tools/workflows#delegate-work-ctxagent), or offer the [`agentWithModel` tool](./concepts/built-in-tools#agent), which adds a `model` input.
+Only the root session has `agent`: copies and declared subagents can't call it. To run a copy on another model, call it from a workflow with [`ctx.agent("agent", { model })`](/docs/tools/workflows#delegate-work-ctxagent), or export [`agent({ models })`](/docs/concepts/built-in-tools#agent) from `agent/tools/agent.ts`, which lets the model choose one of the models you list.
 
 To turn the tool off, set `tool: false` on the root agent:
 
@@ -205,8 +205,8 @@ You can also export `disableTool()` from `agent/tools/agent.ts`, or author your 
 
 ## When to split
 
-Create a subagent when a task needs a different prompt or role, fewer tools, or its own sandbox. When the agent keeps its role and needs only an optional procedure, use a [skill](./skills) instead.
+Create a subagent when a task needs a different prompt or role, fewer tools, or its own sandbox. When the agent keeps its role and needs only an optional procedure, use a [skill](/docs/skills) instead.
 
 ## What to read next
 
-- [Remote agents](./guides/remote-agents): call another eve deployment as a subagent.
+- [Remote agents](/docs/guides/remote-agents): call another eve deployment as a subagent.

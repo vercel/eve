@@ -2,20 +2,21 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { AuthoredWorkflowModules } from "#internal/workflow-bundle/builder-support.js";
-import type { CompileMetadata } from "#compiler/artifacts.js";
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
-import { stringifyEsmImportSpecifier } from "#internal/application/import-specifier.js";
-import { modelMetadataSchema, type ModelMetadata } from "#internal/model-catalog.js";
+import { compiledAgentManifestSchema } from "#compiler/manifest-schema.js";
+import {
+  stringifyEsmImportSpecifier,
+  stringifyNitroDataImportSpecifier,
+} from "#internal/application/import-specifier.js";
+import { modelMetadataSchema } from "#internal/model-catalog.js";
+import type { BundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import {
   resolvePackageCompiledFilePath,
   resolvePackageSourceFilePath,
 } from "#internal/application/package.js";
 import { buildPackageUserAgent } from "#internal/user-agent.js";
 import type { AgentWorkflowWorldDefinition } from "#shared/agent-definition.js";
-import {
-  sandboxPreparedArtifactsManifestSchema,
-  type SandboxPreparedArtifactsManifest,
-} from "#shared/sandbox-prepared-artifacts.js";
+import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts.js";
 import {
   prepareAuthoredRuntimeModules,
   type PreparedAuthoredRuntimeModules,
@@ -36,40 +37,16 @@ export interface GeneratedInstrumentationLayout {
   readonly slots: readonly string[];
 }
 
-/**
- * Paths to the generated compiled-artifacts files shared by Nitro and the
- * vendored workflow bundles for one application.
- */
 export interface GeneratedCompiledArtifactsFiles {
   readonly authoredWorkflowModules?: AuthoredWorkflowModules;
-  /**
-   * Shared bundled-artifacts bootstrap installed by Nitro and vendored
-   * workflow handlers.
-   */
   bootstrapPath: string;
-  /** Nitro plugin that installs the selected vendored Workflow world. */
   workflowWorldPluginPath: string;
-  /**
-   * Optional Nitro plugin that imports prepared instrumentation runtime
-   * entries when present.
-   */
   instrumentationPluginPath?: string;
-  /** Layout identity used by dev plugin selection and structural fingerprinting. */
   instrumentationLayout?: GeneratedInstrumentationLayout;
-  /**
-   * Absolute paths to prepared provider modules. Nitro uses these to preserve
-   * each module's side effects during packaging.
-   */
   instrumentationSourcePaths?: readonly string[];
+  hostBundledPackageRoots?: readonly string[];
 }
 
-/**
- * Writes the generated compiled-artifacts bootstrap module.
- *
- * The bootstrap self-installs bundled artifacts on import and exports a
- * default function so it can be used directly as a Nitro plugin — no
- * separate plugin wrapper file is needed.
- */
 export async function writeCompiledArtifactsFiles(input: {
   compileResult: CompileAgentResult;
   defaultWorkflowWorld: BuiltInWorkflowWorldTarget;
@@ -79,29 +56,21 @@ export async function writeCompiledArtifactsFiles(input: {
   const moduleMapPath = join(input.outDir, "compiled-artifacts-module-map.mjs");
   const instrumentationPluginPath = join(input.outDir, "compiled-artifacts-instrumentation.mjs");
   const workflowWorldPluginPath = join(input.outDir, "compiled-artifacts-workflow-world.mjs");
-  const sandboxPreparedArtifacts = sandboxPreparedArtifactsManifestSchema.parse(
-    JSON.parse(await readFile(input.compileResult.paths.sandboxPreparedArtifactsPath, "utf8")),
-  );
-  const modelMetadata = modelMetadataSchema.parse(
-    JSON.parse(await readFile(input.compileResult.paths.modelMetadataPath, "utf8")),
-  );
+  const dataPath = await writeCompiledArtifactsData(input);
   const prepared = await prepareAuthoredRuntimeModules({
     appRoot: input.compileResult.project.appRoot,
     manifest: input.compileResult.manifest,
     moduleMapPath: input.compileResult.paths.moduleMapPath,
+    hostBundled: true,
   });
 
-  await mkdir(input.outDir, { recursive: true });
   await writeFile(moduleMapPath, prepared.moduleMapCode);
   await writeFile(
     bootstrapPath,
     createCompiledArtifactsBootstrapSource({
-      compileResult: input.compileResult,
+      dataPath,
       installModulePath: resolvePackageSourceFilePath("src/runtime/loaders/bundled-artifacts.ts"),
-      metadata: input.compileResult.metadata,
-      modelMetadata,
       moduleMapImportPath: moduleMapPath,
-      sandboxPreparedArtifacts,
     }),
   );
   await writeFile(
@@ -116,6 +85,7 @@ export async function writeCompiledArtifactsFiles(input: {
   const generatedArtifacts: GeneratedCompiledArtifactsFiles = {
     authoredWorkflowModules: prepared.authoredWorkflowModules,
     bootstrapPath,
+    hostBundledPackageRoots: prepared.hostBundledPackageRoots,
     workflowWorldPluginPath,
   };
 
@@ -136,6 +106,31 @@ export async function writeCompiledArtifactsFiles(input: {
     instrumentationSourcePathsOf(instrumentationLayout);
 
   return generatedArtifacts;
+}
+
+export async function writeCompiledArtifactsData(input: {
+  compileResult: CompileAgentResult;
+  outDir: string;
+}): Promise<string> {
+  const dataPath = join(input.outDir, "compiled-artifacts-data.json");
+  const sandboxPreparedArtifacts = sandboxPreparedArtifactsManifestSchema.parse(
+    JSON.parse(await readFile(input.compileResult.paths.sandboxPreparedArtifactsPath, "utf8")),
+  );
+  const modelMetadata = modelMetadataSchema.parse(
+    JSON.parse(await readFile(input.compileResult.paths.modelMetadataPath, "utf8")),
+  );
+
+  await mkdir(input.outDir, { recursive: true });
+  await writeFile(
+    dataPath,
+    JSON.stringify({
+      manifest: compiledAgentManifestSchema.parse(input.compileResult.manifest),
+      metadata: input.compileResult.metadata,
+      modelMetadata,
+      sandboxPreparedArtifacts,
+    } satisfies Omit<BundledCompiledArtifacts, "moduleMap">),
+  );
+  return dataPath;
 }
 
 async function writePreparedInstrumentation(input: {
@@ -159,10 +154,6 @@ function instrumentationSourcePathsOf(layout: InstrumentationLayout): readonly s
   return Object.values(layout.modulePathsBySlot);
 }
 
-// The dev host's Nitro inputs outlive any single generation, so nothing
-// written here may point into authored source or a prunable snapshot: the
-// bootstrap references no authored module, and the instrumentation bundle is
-// copied out of the generation into the stable host directory.
 export async function writeDevelopmentCompiledArtifactsFiles(input: {
   readonly authoredWorkflowModules?: AuthoredWorkflowModules;
   readonly compileResult: CompileAgentResult;
@@ -225,11 +216,6 @@ function generatedInstrumentationLayout(
   return { kind: "directory", slots: Object.keys(layout.modulePathsBySlot) };
 }
 
-/**
- * Copies each materialized instrumentation bundle out of the prunable
- * generation and into the stable dev-host directory, returning the layout in
- * terms of the copies.
- */
 async function copyMaterializedInstrumentation(input: {
   readonly instrumentation: MaterializedInstrumentation;
   readonly outDir: string;
@@ -256,56 +242,24 @@ function createDevelopmentCompiledArtifactsBootstrapSource(agentName: string): s
     "",
     `installEveWorkflowQueueNamespace(${JSON.stringify(agentName)});`,
     "",
-    "export default function installDevelopmentCompiledArtifactsPlugin() {}",
-    "",
   ].join("\n");
 }
 
-export function createCompiledArtifactsBootstrapSource(input: {
-  compileResult: CompileAgentResult;
+function createCompiledArtifactsBootstrapSource(input: {
+  dataPath: string;
   installModulePath: string;
-  metadata: CompileMetadata;
-  modelMetadata: ModelMetadata;
   moduleMapImportPath: string;
-  sandboxPreparedArtifacts: SandboxPreparedArtifactsManifest;
 }): string {
-  const agentName = input.compileResult.manifest.config.name;
-
   return [
     "// Generated by eve. Do not edit by hand.",
+    `import data from ${stringifyNitroDataImportSpecifier("text", input.dataPath)};`,
     `import moduleMap from ${stringifyEsmImportSpecifier(input.moduleMapImportPath)};`,
     `import { installBundledCompiledArtifacts } from ${stringifyEsmImportSpecifier(input.installModulePath)};`,
     `import { installEveWorkflowQueueNamespace } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/internal/workflow/queue-namespace.ts"))};`,
     "",
-    `installEveWorkflowQueueNamespace(${JSON.stringify(agentName)});`,
-    "",
-    `const metadata = ${JSON.stringify(input.metadata, null, 2)};`,
-    "",
-    `const manifest = ${JSON.stringify(input.compileResult.manifest, null, 2)};`,
-    "",
-    `const sandboxPreparedArtifacts = ${JSON.stringify(input.sandboxPreparedArtifacts, null, 2)};`,
-    "",
-    `const modelMetadata = ${JSON.stringify(input.modelMetadata)};`,
-    "",
-    "export { moduleMap };",
-    "",
-    "export function installCompiledArtifactsBootstrap() {",
-    "  installBundledCompiledArtifacts({",
-    "    manifest,",
-    "    metadata,",
-    "    modelMetadata,",
-    "    moduleMap,",
-    "    sandboxPreparedArtifacts,",
-    "  });",
-    "}",
-    "",
-    "installCompiledArtifactsBootstrap();",
-    "",
-    "// Default export satisfies the Nitro plugin contract so this file",
-    "// can be used directly as a Nitro plugin without a separate wrapper.",
-    "export default function installCompiledArtifactsPlugin() {",
-    "  // Already installed on import above.",
-    "}",
+    "const artifacts = JSON.parse(data);",
+    "installEveWorkflowQueueNamespace(artifacts.manifest.config.name);",
+    "installBundledCompiledArtifacts({ ...artifacts, moduleMap });",
     "",
   ].join("\n");
 }
@@ -315,20 +269,11 @@ function resolveInstallWorldImportSpecifier(): string {
 }
 
 interface WorkflowWorldWiring {
-  /** Import specifier for the `workflowWorldModule` namespace import. */
   readonly moduleImportSpecifier: string;
-  /** Extra import lines the construction source depends on. */
   readonly extraImportLines: readonly string[];
-  /** Statement that assigns `workflowWorld`. */
   readonly createWorldSource: string;
 }
 
-/**
- * Per-world wiring for the generated workflow-world plugin. The pieces
- * co-vary and must stay together: a world constructed through an explicit
- * `createWorld(config)` call must not import `createWorldFromModule`, and
- * only the vendored local World needs the data-directory resolver import.
- */
 function resolveWorkflowWorldWiring(packageName: string): WorkflowWorldWiring {
   if (packageName === "@workflow/world-local") {
     const dataDirectoryImportSpecifier = stringifyEsmImportSpecifier(
@@ -337,24 +282,23 @@ function resolveWorkflowWorldWiring(packageName: string): WorkflowWorldWiring {
     const deliveryTimeoutsImportSpecifier = stringifyEsmImportSpecifier(
       resolvePackageSourceFilePath("src/internal/workflow/local-world-delivery-timeouts.ts"),
     );
-    const deliveryAuthImportSpecifier = stringifyEsmImportSpecifier(
-      resolvePackageSourceFilePath("src/internal/workflow/local-world-delivery-auth.ts"),
+    const queueAuthImportSpecifier = stringifyEsmImportSpecifier(
+      resolvePackageSourceFilePath("src/internal/workflow/local-world-queue-auth.ts"),
     );
     const moduleImportSpecifier = resolvePackageCompiledFilePath(
       `src/compiled/${packageName}/index.js`,
     );
     const importLines = `
 import { applyLocalWorkflowWorldDeliveryTimeoutDefaults } from ${deliveryTimeoutsImportSpecifier};
-import { authenticateLocalWorkflowDeliveries } from ${deliveryAuthImportSpecifier};
+import { assertLocalWorkflowQueueAuthEnforced } from ${queueAuthImportSpecifier};
 import { resolveLocalWorkflowWorldDataDirectory } from ${dataDirectoryImportSpecifier};`.trimStart();
     const createWorldSource = `
+assertLocalWorkflowQueueAuthEnforced();
 applyLocalWorkflowWorldDeliveryTimeoutDefaults();
-const workflowWorld = authenticateLocalWorkflowDeliveries(
-  await workflowWorldModule.createWorld({
-    dataDir: resolveLocalWorkflowWorldDataDirectory(process.cwd()),
-    recoverActiveRuns: false,
-  }),
-);`.trimStart();
+const workflowWorld = await workflowWorldModule.createWorld({
+  dataDir: resolveLocalWorkflowWorldDataDirectory(process.cwd()),
+  recoverActiveRuns: true,
+});`.trimStart();
     return {
       moduleImportSpecifier,
       extraImportLines: importLines.split("\n"),
@@ -363,22 +307,16 @@ const workflowWorld = authenticateLocalWorkflowDeliveries(
   }
 
   if (packageName === "@workflow/world-vercel") {
-    const defaultsImportSpecifier = stringifyEsmImportSpecifier(
-      resolvePackageSourceFilePath("src/internal/workflow/vercel-world-defaults.ts"),
-    );
     const moduleImportSpecifier = resolvePackageCompiledFilePath(
       `src/compiled/${packageName}/index.js`,
     );
     const createWorldSource = `
 const workflowWorld = await workflowWorldModule.createWorld({
   headers: { "User-Agent": ${JSON.stringify(buildPackageUserAgent())} },
-});
-applyVercelWorkflowWorldDefaults(workflowWorld);`.trimStart();
+});`.trimStart();
     return {
       moduleImportSpecifier,
-      extraImportLines: [
-        `import { applyVercelWorkflowWorldDefaults } from ${defaultsImportSpecifier};`,
-      ],
+      extraImportLines: [],
       createWorldSource,
     };
   }
@@ -414,20 +352,9 @@ export function createWorkflowWorldPluginSource(input: {
     wiring.createWorldSource,
     `await installWorkflowWorld({ packageName: ${JSON.stringify(input.configuredWorld)}, world: workflowWorld });`,
     "",
-    "export default function installWorkflowWorldPlugin() {}",
-    "",
   ].join("\n");
 }
 
-/**
- * Generates the dev worker's Workflow World wiring. Configs that resolve to
- * the vendored local World get the parent RPC client so run state survives
- * worker replacement; any other World is instantiated inside the worker
- * unchanged, because eve does not own its lifetime. The selection predicate
- * is shared with the parent's world creation — a worker wired for the RPC
- * client fails every World call unless the parent created a World to serve
- * it.
- */
 export function createDevelopmentWorkflowWorldPluginSource(input: {
   compiledArtifactsBootstrapPath: string;
   configuredWorld: AgentWorkflowWorldDefinition | undefined;
@@ -449,18 +376,9 @@ export function createDevelopmentWorkflowWorldPluginSource(input: {
     "",
     "await installWorkflowWorld({ world: createDevelopmentWorkflowWorld() });",
     "",
-    "export default function installDevelopmentWorkflowWorldPlugin() {}",
-    "",
   ].join("\n");
 }
 
-/**
- * Generates the Nitro plugin that registers the authored instrumentation.
- *
- * Registers one provider per file in slot order, awaiting each `setup` so a
- * provider cannot miss an event published while it is still starting up, then
- * builds the one OpenTelemetry pipeline their declarations add up to.
- */
 function createInstrumentationPluginSource(input: {
   agentName: string;
   layout: InstrumentationLayout;

@@ -22,10 +22,12 @@ import {
   EarlierRemoteCallerKey,
   SessionCallbackKey,
   SessionTitleKey,
+  SteeredByKey,
   TraceRootKey,
 } from "#context/keys.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
-import { BundleKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
 import { readConversationId } from "#shared/conversation-identity.js";
@@ -33,22 +35,19 @@ import { buildConversationContext } from "#channel/conversation-context.js";
 import { ConversationContextKey } from "#shared/conversation-context.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 
-/**
- * Builds the bootstrap {@link ContextContainer} for one run.
- */
 export function buildRunContext(input: {
+  readonly agent: SessionAgent;
   readonly agentSessionRuntimeOverrides?: AgentSessionRuntimeOverrides;
-  readonly bundle: CompiledBundle;
   readonly dynamicSubagentAgentConfig?: DynamicSubagentAgentConfig;
   readonly run: RunInput;
 }): ContextContainer {
-  const { bundle, run } = input;
+  const { agent, run } = input;
   const ctx = new ContextContainer();
   const auth: SessionAuthContext | null = run.auth;
   const conversationId = readConversationId(run.conversationId);
   if (conversationId !== undefined) ctx.set(ConversationIdKey, conversationId);
 
-  ctx.set(BundleKey, bundle);
+  ctx.set(SessionAgentKey, agent);
   setChannelContext(ctx, run.adapter, { channelName: run.channelName });
   ctx.set(
     ConversationContextKey,
@@ -76,6 +75,7 @@ export function buildRunContext(input: {
     run.schedule?.occurrenceId ?? contextStorage.getStore()?.get(OccurrenceIdKey);
   if (occurrenceId !== undefined) ctx.set(OccurrenceIdKey, occurrenceId);
   ctx.set(AuthKey, auth);
+  if (run.steeredBy !== undefined && run.steeredBy.length > 0) ctx.set(SteeredByKey, run.steeredBy);
   if (run.toolStubs !== undefined) ctx.set(ToolStubsKey, run.toolStubs);
   if (run.initiatorAuth !== undefined || run.input.message !== undefined) {
     ctx.set(InitiatorAuthKey, run.initiatorAuth ?? auth);

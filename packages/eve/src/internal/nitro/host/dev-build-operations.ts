@@ -1,4 +1,5 @@
-import { createDevelopmentApplicationNitro } from "#internal/nitro/host/create-application-nitro.js";
+import { createHostNitro } from "#internal/nitro/host/create-host-nitro.js";
+import { createHostSpec } from "#internal/nitro/host/host-spec.js";
 import type {
   DevelopmentHostBuild,
   DevelopmentPrepareInput,
@@ -7,7 +8,6 @@ import { buildDevelopmentHostCandidate } from "#internal/nitro/host/dev-host-can
 import { prepareDevelopmentApplicationHost } from "#internal/nitro/host/prepare-application-host.js";
 import type { PreparedDevelopmentApplicationHost } from "#internal/nitro/host/types.js";
 
-/** Compiles the agent and stages a candidate generation in its own host workspace. */
 export async function prepareDevelopmentBuild(
   input: DevelopmentPrepareInput,
 ): Promise<PreparedDevelopmentApplicationHost> {
@@ -19,10 +19,15 @@ export async function prepareDevelopmentBuild(
   });
 }
 
-/** Builds the Nitro host for a prepared candidate and returns its worker entry. */
 export async function buildDevelopmentHost(
   host: PreparedDevelopmentApplicationHost,
 ): Promise<DevelopmentHostBuild> {
-  const nitro = await createDevelopmentApplicationNitro(host);
+  const nitro = await createHostNitro(
+    createHostSpec(
+      host,
+      { kind: "development" },
+      { buildDir: host.workspace.nitroBuildDir, outputDir: host.workspace.nitroOutputDir },
+    ),
+  );
   return await buildDevelopmentHostCandidate({ host, nitro });
 }

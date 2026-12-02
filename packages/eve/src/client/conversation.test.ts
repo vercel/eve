@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { call, interaction, turn } from "#protocol/session-projection/public-view.js";
+import {
+  call,
+  interaction,
+  reply,
+  showsActivity,
+  turn,
+} from "#protocol/session-projection/public-view.js";
 import { Conversation, conversationOf } from "#client/conversation.js";
 import type { EveMessagePart, EveToolPart } from "#client/message-types.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -63,7 +69,6 @@ function approval(interactionId: string, origin?: InteractionOrigin): SessionEve
   };
 }
 
-/** Folds events as a client receives them, one line each. */
 function observe(events: readonly SessionEvent[], conversation = new Conversation()) {
   const start = conversation.view.position;
   events.forEach((event, index) => conversation.observe(stampTestEvent(event, start + index)));
@@ -143,6 +148,32 @@ describe("the conversation", () => {
     ).toEqual(["Checking.", "call_0", "Done."]);
   });
 
+  it("shows a call and a reply the turn made without a model run in the turn's message", () => {
+    const own = { turnId };
+    const conversation = observe([
+      ...started.filter((event) => event.type !== "model.requested"),
+      { data: { ...requested.data, owner: own }, scope: own, type: "call.requested" },
+      { data: { callId: "call_0" }, scope: own, type: "call.started" },
+      { data: { callId: "call_0", outcome: "completed" }, scope: own, type: "call.settled" },
+      {
+        data: { kind: "text", partId: "p_0", phase: "reply", value: "Deployed." },
+        scope: own,
+        type: "content.completed",
+      },
+      {
+        data: { outcome: "completed", reply: ["p_0"], turnId },
+        scope: own,
+        type: "turn.settled",
+      },
+    ]);
+    expect(
+      assistantParts(conversation).map((part) =>
+        part.type === "text" ? part.text : part.type === "tool" ? part.callId : part.type,
+      ),
+    ).toEqual(["call_0", "Deployed."]);
+    expect(reply(conversation.state.view, turnId).map((part) => part.value)).toEqual(["Deployed."]);
+  });
+
   it("shows what still streams as previews, until its fact completes it", () => {
     const conversation = observe([
       ...started,
@@ -198,6 +229,53 @@ describe("the conversation", () => {
       output: { done: 2 },
       state: "completed",
     });
+  });
+
+  it("marks a call whose tool set label: false, so showsActivity leaves its part out", () => {
+    const hidden = observe([
+      ...started,
+      {
+        data: {
+          callId: "call_0",
+          capability: { hidden: true, kind: "tool", name: "react" },
+          input: { emoji: "eyes" },
+          owner: { runId },
+        },
+        scope,
+        type: "call.requested",
+      },
+    ]);
+    expect(tool(hidden)).toMatchObject({ hidden: true, name: "react" });
+    expect(showsActivity(tool(hidden)!)).toBe(false);
+    expect(tool(observe([...started, requested]))).not.toHaveProperty("hidden");
+  });
+
+  it("names the call a nested call runs inside, and keeps parts in stream order", () => {
+    const nested = (callId: string): SessionEvent => ({
+      data: {
+        callId,
+        capability: { kind: "tool", name: "read_file" },
+        input: {},
+        owner: { callId: "call_0" },
+      },
+      scope,
+      type: "call.requested",
+    });
+    const conversation = observe([
+      ...started,
+      requested,
+      nested("call_0/1"),
+      text("p_0", "Reading."),
+      nested("call_0/2"),
+    ]);
+    expect(
+      assistantParts(conversation).map((part) =>
+        part.type === "tool" ? [part.callId, part.parentCallId] : part.type,
+      ),
+    ).toEqual([["call_0", undefined], ["call_0/1", "call_0"], "text", ["call_0/2", "call_0"]]);
+    expect(tool(conversation)).not.toHaveProperty("parentCallId");
+    expect(call(conversation.state.view, "call_0/1")?.parentCallId).toBe("call_0");
+    expect(call(conversation.state.view, "call_0")).not.toHaveProperty("parentCallId");
   });
 
   it("leaves out a call a retry replaced", () => {
@@ -353,7 +431,6 @@ describe("the conversation", () => {
   });
 
   it("shows an admitted answer from another client while its prompt stays open", () => {
-    // Another tab, or this one before a reload, approved; the batch still waits on the rest.
     const conversation = observe([
       ...started,
       requested,
@@ -418,7 +495,6 @@ describe("the conversation", () => {
       { data: { callId: "call_0", outcome: "completed" }, scope, type: "call.settled" },
     ]);
     const before = conversation.state.messages[1];
-    // Until eve consumes it, the message shows where it was sent: after what the turn has done.
     conversation.setSubmissions([{ id: "s_0", message: "Use staging.", turnId }]);
     const echoId = conversation.state.messages.at(-1)?.id;
     const shown = () =>
@@ -447,7 +523,6 @@ describe("the conversation", () => {
       ],
       conversation,
     );
-    // The turn goes on below the message, and what it did before keeps its place and identity.
     expect(shown()).toEqual([
       "user: Deploy it.",
       "assistant: call_0",
@@ -547,7 +622,6 @@ describe("the conversation", () => {
       "user: Use staging.",
       "assistant: Done.",
     ]);
-    // Imported messages name no turn, so the turn's reply never streams into one.
     expect(messages[0]?.metadata).toEqual({
       historyId: "app-1",
       imported: true,
@@ -555,8 +629,113 @@ describe("the conversation", () => {
     });
     expect(messages[1]?.metadata).toEqual({ imported: true, status: "complete" });
     expect(new Set(messages.map((message) => message.id)).size).toBe(messages.length);
-    // The delivery's row keeps no copy of the history its fact carried.
     expect(conversation.view.deliveries.d_0).not.toHaveProperty("history");
+  });
+
+  it("renders structured imported tool parts without populating live call rows", () => {
+    const conversation = new Conversation();
+    const events: readonly SessionEvent[] = [
+      { data: {}, type: "session.started" },
+      { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+      {
+        data: { cause: { deliveryId: "d_0" }, follows: null, turnId },
+        scope: { turnId },
+        type: "turn.started",
+      },
+      {
+        data: {
+          deliveryId: "d_0",
+          history: [
+            {
+              id: "u1",
+              parts: [
+                { text: "Is T-1 open?", type: "text" },
+                {
+                  filename: "contract.pdf",
+                  mediaType: "application/pdf",
+                  size: 1024,
+                  type: "file",
+                  url: "https://example.com/contract.pdf",
+                },
+              ],
+              role: "user",
+              text: "Is T-1 open?",
+            },
+            {
+              id: "a1",
+              parts: [
+                { text: "Checking T-1.", type: "text" },
+                {
+                  input: { id: "T-1" },
+                  name: "lookup_ticket",
+                  output: { status: "open" },
+                  type: "tool",
+                },
+                { error: "Timed out", name: "list_notes", type: "tool" },
+                { text: "T-1 is open.", type: "text" },
+              ],
+              role: "assistant",
+              text: "Checking T-1.\nT-1 is open.",
+            },
+          ],
+          parts: [{ kind: "text", text: "Thanks." }],
+          turnId,
+        },
+        scope: { turnId },
+        type: "delivery.consumed",
+      },
+    ];
+    for (const [index, event] of events.entries()) {
+      conversation.observe(stampTestEvent(event, index));
+    }
+
+    expect(conversation.state.messages[0]).toEqual({
+      id: "d_0:imported:0",
+      metadata: { historyId: "u1", imported: true, status: "complete" },
+      parts: [
+        { state: "done", text: "Is T-1 open?", type: "text" },
+        {
+          filename: "contract.pdf",
+          mediaType: "application/pdf",
+          size: 1024,
+          type: "file",
+          url: "https://example.com/contract.pdf",
+        },
+      ],
+      role: "user",
+    });
+    expect(conversation.state.messages[1]).toEqual({
+      id: "d_0:imported:1",
+      metadata: { historyId: "a1", imported: true, status: "complete" },
+      parts: [
+        { state: "done", stepIndex: 0, text: "Checking T-1.", type: "text" },
+        {
+          callId: "d_0:imported:1:tool:1",
+          input: { id: "T-1" },
+          kind: "tool",
+          label: "Lookup ticket",
+          name: "lookup_ticket",
+          output: { status: "open" },
+          state: "completed",
+          stepIndex: 0,
+          type: "tool",
+        },
+        {
+          callId: "d_0:imported:1:tool:2",
+          error: { code: "tool_error", message: "Timed out" },
+          input: {},
+          kind: "tool",
+          label: "List notes",
+          name: "list_notes",
+          state: "failed",
+          stepIndex: 0,
+          type: "tool",
+        },
+        { state: "done", stepIndex: 1, text: "T-1 is open.", type: "text" },
+      ],
+      role: "assistant",
+    });
+    expect(Object.keys(conversation.view.calls)).toEqual([]);
   });
 
   it("shows only the turns of the current conversation", () => {
@@ -620,12 +799,10 @@ describe("the conversation", () => {
       );
 
     const conversation = observe([...exchange("1", null, "Q1"), ...exchange("2", "turn_1", "Q2")]);
-    // A change that selects an earlier turn hides the turns after it, which stay in the view.
     observe(contextChange("c_1", { turnId: "turn_1" }), conversation);
     expect(shown(conversation)).toEqual(["user: Q1", "assistant: Re: Q1"]);
     expect(conversation.view.turns).toHaveProperty("turn_2");
 
-    // The next turn continues from the selected one.
     observe(exchange("3", "turn_1", "Q2 again"), conversation);
     expect(shown(conversation)).toEqual([
       "user: Q1",
@@ -634,7 +811,6 @@ describe("the conversation", () => {
       "assistant: Re: Q2 again",
     ]);
 
-    // A clear hides everything before it; a message this client sent still shows.
     observe(contextChange("c_2", null), conversation);
     conversation.setSubmissions([{ id: "local_0", message: "Q4", turnId: "turn_3" }]);
     expect(shown(conversation)).toEqual(["user: Q4"]);

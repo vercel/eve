@@ -1,7 +1,6 @@
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Nitro } from "nitro/types";
 
 import type {
   DevelopmentServerHandle,
@@ -33,31 +32,15 @@ const mocks = vi.hoisted(() => {
   };
   const devServer = {
     close: vi.fn(async () => undefined),
-    discardCandidate: vi.fn(async () => undefined),
     listen: vi.fn(() => listenerServer),
-    prepareSpareWorker: vi.fn(),
-    recycleWorker: vi.fn(async () => undefined),
-    replaceWorker: vi.fn(async () => undefined),
+    prepareSpare: vi.fn(),
     setClientAddressSecret: vi.fn(),
     setControlHandler: vi.fn(),
-    upgrade: vi.fn(async (_req: unknown, _socket: unknown, _head: unknown) => undefined),
-    waitForActiveRunner: vi.fn(async () => undefined),
+    swapTo: vi.fn(async () => undefined),
   };
+  const closeRebuildCoordinator = vi.fn(async () => undefined);
   const files = new Map<string, string>();
-  const devHandlers: Nitro["options"]["devHandlers"] = [];
-  const nitro = {
-    close: vi.fn(async () => undefined),
-    options: {
-      buildDir: "/tmp/eve-test/.eve/nitro",
-      devServer: {
-        hostname: "127.0.0.1",
-        port: 0,
-      },
-      experimental: {},
-      features: {},
-      devHandlers,
-    },
-  };
+  const nitro = { close: vi.fn(async () => undefined) };
 
   return {
     authoredSourceWatcher,
@@ -68,10 +51,12 @@ const mocks = vi.hoisted(() => {
         workerData: {},
       };
     }),
+    closeRebuildCoordinator,
     createDevelopmentAuthoredRebuildCoordinator: vi.fn(async () => ({
+      close: closeRebuildCoordinator,
       rebuild: vi.fn(),
     })),
-    createDevelopmentApplicationNitro: vi.fn(async () => nitro),
+    createHostNitro: vi.fn(async () => nitro),
     createDevServer: vi.fn(function createDevServerMock() {
       return devServer;
     }),
@@ -135,11 +120,6 @@ const mocks = vi.hoisted(() => {
       appRoot: "/tmp/eve-test",
       layout: "nested" as const,
     })),
-    resolveNitroCompiledArtifactsSource: vi.fn(() => ({
-      appRoot: "/tmp/eve-test/.eve/dev-runtime-test",
-      kind: "disk" as const,
-      moduleMapLoaderPath: "/tmp/eve-package/authored-module-map-loader.ts",
-    })),
     startAuthoredSourceWatcher: vi.fn(async () => authoredSourceWatcher),
     writeFile: vi.fn(async (path: string, value: string) => {
       if (
@@ -160,8 +140,8 @@ vi.mock("node:fs/promises", () => ({
   writeFile: mocks.writeFile,
 }));
 
-vi.mock("./drained-nitro-dev-server.js", () => ({
-  DrainedNitroDevServer: mocks.createDevServer,
+vi.mock("./dev-host-supervisor.js", () => ({
+  DevHostSupervisor: mocks.createDevServer,
 }));
 
 vi.mock("./dev-host-candidate.js", () => ({
@@ -185,9 +165,11 @@ vi.mock("#internal/nitro/development-generation.js", () => ({
   discardDevelopmentGeneration: mocks.discardDevelopmentGeneration,
 }));
 
-vi.mock("./create-application-nitro.js", () => ({
-  createDevelopmentApplicationNitro: mocks.createDevelopmentApplicationNitro,
+vi.mock("./create-host-nitro.js", () => ({
+  createHostNitro: mocks.createHostNitro,
 }));
+
+vi.mock("./host-spec.js", () => ({ createHostSpec: () => ({}) }));
 
 vi.mock("./dev-authored-source-watcher.js", () => ({
   startAuthoredSourceWatcher: mocks.startAuthoredSourceWatcher,
@@ -199,10 +181,6 @@ vi.mock("./prepare-application-host.js", () => ({
 
 vi.mock("#discover/project.js", () => ({
   resolveDiscoveryProject: mocks.resolveDiscoveryProject,
-}));
-
-vi.mock("#internal/nitro/host/artifacts-config.js", () => ({
-  createDevelopmentGenerationArtifactsSource: () => mocks.resolveNitroCompiledArtifactsSource(),
 }));
 
 vi.mock("#execution/sandbox/bindings/local.js", () => ({
@@ -222,6 +200,10 @@ function readStateRecord(
 ): Record<string, unknown> | undefined {
   const raw = mocks.files.get(path);
   return raw === undefined ? undefined : (JSON.parse(raw) as Record<string, unknown>);
+}
+
+function startedRecord(url: string) {
+  return { url, pid: process.pid, id: expect.any(String) };
 }
 
 function seedStateRecord(
@@ -260,14 +242,8 @@ function createDeferred<T>(): {
   };
 }
 
-/** The owned-server shape the suite asserted against before `close()` moved onto `DevelopmentServer`. */
 type StartedTestServer = DevelopmentServerHandle & { close(): Promise<void> };
 
-/**
- * Adapts `createDevelopmentServer().start()` back into the handle-plus-`close()`
- * shape these tests assert against, so each call exercises the real factory,
- * `start()`, and `close()` while keeping the call sites terse.
- */
 async function loadStartDevelopmentServer(): Promise<
   (rootDir: string, options?: DevelopmentServerOptions) => Promise<StartedTestServer>
 > {
@@ -308,33 +284,28 @@ describe("normalizeDevelopmentServerClientUrl", () => {
   });
 });
 
+function stateProbes() {
+  return (mocks.fetch.mock.calls as unknown[][]).filter(
+    ([url]) => !String(url).endsWith("/eve/v1/health"),
+  );
+}
+
 describe("createDevelopmentServer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.fetch.mockImplementation(async () => Response.json({ revision: "test" }));
+    mocks.fetch.mockImplementation(async () =>
+      Response.json({ revision: "test", serverId: readStateRecord()?.id }),
+    );
     mocks.authoredSourceWatcher.close.mockResolvedValue(undefined);
     mocks.authoredSourceWatcher.flush.mockResolvedValue(undefined);
     mocks.authoredSourceWatcher.rebuild.mockResolvedValue(undefined);
     mocks.devServer.close.mockResolvedValue(undefined);
-    mocks.nitro.close.mockResolvedValue(undefined);
     mocks.stopDevelopmentSandboxResources.mockResolvedValue(undefined);
     vi.stubGlobal("fetch", mocks.fetch);
     delete process.env.WORKFLOW_LOCAL_BASE_URL;
     delete process.env.PORT;
     delete process.env.EVE_DEVELOPMENT_SANDBOX_RUN_ID;
     mocks.files.clear();
-    mocks.devServer.upgrade = vi.fn(
-      async (_req: unknown, _socket: unknown, _head: unknown) => undefined,
-    );
-    Object.assign(mocks.nitro.options, {
-      devHandlers: [],
-      experimental: {},
-      features: {},
-    });
-    Object.assign(mocks.nitro.options.devServer, {
-      hostname: "127.0.0.1",
-      port: undefined,
-    });
     Object.assign(mocks.listenerServer, {
       url: "http://localhost:2000/",
     });
@@ -357,7 +328,7 @@ describe("createDevelopmentServer", () => {
     const server = await startDevelopmentServer("/tmp/eve-test");
 
     expect(mocks.prepareDevelopmentApplicationHost).toHaveBeenCalledWith("/tmp/eve-test", {
-      developmentExtensions: { enabled: ["self-modification"] },
+      developmentExtensions: { enabled: ["self"] },
     });
     expect(mocks.pruneLocalSandboxTemplatesInBackground).toHaveBeenCalledWith("/tmp/eve-test");
     expect(mocks.createParentDevelopmentWorkflowWorld).toHaveBeenCalledWith(
@@ -401,9 +372,6 @@ describe("createDevelopmentServer", () => {
 
     const server = await startDevelopmentServer("/tmp/eve-test");
 
-    // Explicit "local" resolves to the same vendored world as an absent
-    // config; the worker plugin wires the parent RPC client for it, so the
-    // parent must create the World that serves those calls.
     expect(mocks.createParentDevelopmentWorkflowWorld).toHaveBeenCalledOnce();
     await server.close();
   });
@@ -432,9 +400,6 @@ describe("createDevelopmentServer", () => {
 
   it("uses Eve's default port when no port is requested", async () => {
     const startDevelopmentServer = await loadStartDevelopmentServer();
-    Object.assign(mocks.nitro.options.devServer, {
-      port: 3000,
-    });
 
     const server = await startDevelopmentServer("/tmp/eve-test");
 
@@ -466,9 +431,6 @@ describe("createDevelopmentServer", () => {
     const addressInUseError = Object.assign(new Error("Address already in use"), {
       code: "EADDRINUSE",
     });
-    Object.assign(mocks.nitro.options.devServer, {
-      hostname: undefined,
-    });
     Object.assign(mocks.listenerServer, {
       url: "http://127.0.0.1:2001/",
     });
@@ -497,7 +459,7 @@ describe("createDevelopmentServer", () => {
     const server = await startDevelopmentServer("/tmp/eve-test");
 
     const record = readStateRecord();
-    expect(record).toEqual({ url: "http://localhost:2000/" });
+    expect(record).toEqual(startedRecord("http://localhost:2000/"));
 
     await server.close();
 
@@ -520,7 +482,10 @@ describe("createDevelopmentServer", () => {
     const response = await callControlHandler("http://localhost/eve/v1/dev/runtime-artifacts");
 
     if (!(response instanceof Response)) throw new Error("Expected a Response.");
-    await expect(response.json()).resolves.toEqual({ revision: "/tmp/eve-test" });
+    await expect(response.json()).resolves.toEqual({
+      revision: "/tmp/eve-test",
+      serverId: expect.any(String),
+    });
     expect(mocks.authoredSourceWatcher.flush).not.toHaveBeenCalled();
     expect(mocks.authoredSourceWatcher.rebuild).not.toHaveBeenCalled();
 
@@ -532,7 +497,7 @@ describe("createDevelopmentServer", () => {
     const server = await startDevelopmentServer("/tmp/eve-test");
 
     const handlerOrder = mocks.devServer.setControlHandler.mock.invocationCallOrder[0];
-    const workerOrder = mocks.devServer.replaceWorker.mock.invocationCallOrder[0];
+    const workerOrder = mocks.devServer.swapTo.mock.invocationCallOrder[0];
     const startOrder = mocks.worldInstance.start.mock.invocationCallOrder[0];
     expect(handlerOrder).toBeDefined();
     expect(workerOrder).toBeDefined();
@@ -541,6 +506,35 @@ describe("createDevelopmentServer", () => {
     expect(workerOrder ?? Infinity).toBeLessThan(startOrder ?? 0);
 
     await server.close();
+  });
+
+  it("publishes the first generation before the first worker serves requests", async () => {
+    const startDevelopmentServer = await loadStartDevelopmentServer();
+    mocks.devServer.swapTo.mockImplementationOnce(async () => {
+      expect(mocks.activateDevelopmentGeneration).toHaveBeenCalledWith({
+        appRoot: "/tmp/eve-test",
+        generation: expect.objectContaining({
+          snapshotRoot: "/tmp/eve-test/.eve/dev-runtime/snapshots/test",
+        }),
+      });
+    });
+
+    const server = await startDevelopmentServer("/tmp/eve-test");
+
+    expect(mocks.devServer.swapTo).toHaveBeenCalledOnce();
+    expect(mocks.fetch).toHaveBeenCalledWith(new URL("/eve/v1/health", "http://localhost:2000/"));
+    await server.close();
+  });
+
+  it("keeps the published first generation when the first worker fails readiness", async () => {
+    const startDevelopmentServer = await loadStartDevelopmentServer();
+    mocks.devServer.swapTo.mockRejectedValueOnce(new Error("worker failed"));
+
+    await expect(startDevelopmentServer("/tmp/eve-test")).rejects.toThrow("worker failed");
+
+    expect(mocks.discardDevelopmentGeneration).not.toHaveBeenCalled();
+    expect(mocks.removeDevelopmentHostWorkspace).not.toHaveBeenCalled();
+    expect(mocks.devServer.close).toHaveBeenCalledOnce();
   });
 
   it("forwards persisted workflow deliveries while the file watcher starts", async () => {
@@ -595,7 +589,10 @@ describe("createDevelopmentServer", () => {
     expect(mocks.authoredSourceWatcher.rebuild).toHaveBeenCalledOnce();
     expect(mocks.authoredSourceWatcher.flush).not.toHaveBeenCalled();
     if (!(response instanceof Response)) throw new Error("Expected a Response.");
-    await expect(response.json()).resolves.toEqual({ revision: "/tmp/eve-test" });
+    await expect(response.json()).resolves.toEqual({
+      revision: "/tmp/eve-test",
+      serverId: expect.any(String),
+    });
 
     await server.close();
   });
@@ -619,9 +616,31 @@ describe("createDevelopmentServer", () => {
     await expect(server.close()).rejects.toThrow("watcher close failed");
 
     expect(mocks.devServer.close).toHaveBeenCalledOnce();
-    expect(mocks.nitro.close).toHaveBeenCalledOnce();
     expect(mocks.stopDevelopmentSandboxResources).toHaveBeenCalledOnce();
     expect(readStateRecord()).toBeUndefined();
+  });
+
+  it("stops generation pruning before the workflow World closes", async () => {
+    const startDevelopmentServer = await loadStartDevelopmentServer();
+    const server = await startDevelopmentServer("/tmp/eve-test");
+
+    await server.close();
+
+    const pruningStopped = mocks.closeRebuildCoordinator.mock.invocationCallOrder[0];
+    const worldClosed = mocks.worldInstance.close.mock.invocationCallOrder[0];
+    expect(pruningStopped).toBeDefined();
+    expect(pruningStopped ?? Infinity).toBeLessThan(worldClosed ?? 0);
+  });
+
+  it("keeps a newer server's state record when an older server closes", async () => {
+    const startDevelopmentServer = await loadStartDevelopmentServer();
+    const server = await startDevelopmentServer("/tmp/eve-test");
+    const newer = { url: "http://localhost:3000/", pid: process.pid + 1, id: "newer-server" };
+    seedStateRecord(newer);
+
+    await server.close();
+
+    expect(readStateRecord()).toEqual(newer);
   });
 
   it("keeps the state record when the listener fails to close", async () => {
@@ -631,9 +650,65 @@ describe("createDevelopmentServer", () => {
 
     await expect(server.close()).rejects.toThrow("listener close failed");
 
-    expect(mocks.nitro.close).toHaveBeenCalledOnce();
     expect(mocks.stopDevelopmentSandboxResources).toHaveBeenCalledOnce();
-    expect(readStateRecord()).toEqual({ url: "http://localhost:2000/" });
+    expect(readStateRecord()).toEqual(startedRecord("http://localhost:2000/"));
+  });
+
+  it("reports every resource that fails to close, in teardown order", async () => {
+    const startDevelopmentServer = await loadStartDevelopmentServer();
+    const server = await startDevelopmentServer("/tmp/eve-test");
+    const watcherError = new Error("watcher close failed");
+    const listenerError = new Error("listener close failed");
+    mocks.authoredSourceWatcher.close.mockRejectedValueOnce(watcherError);
+    mocks.devServer.close.mockRejectedValueOnce(listenerError);
+
+    const error = await server.close().catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(error).toMatchObject({
+      errors: [watcherError, listenerError],
+      message: "Multiple development-server resources failed to close.",
+    });
+    expect(process.env.EVE_DEVELOPMENT_SANDBOX_RUN_ID).toBeUndefined();
+  });
+
+  it("discards the unpublished generation and host workspace when the first build fails", async () => {
+    const startDevelopmentServer = await loadStartDevelopmentServer();
+    mocks.buildDevelopmentHostCandidate.mockRejectedValueOnce(new Error("bundle failed"));
+
+    await expect(startDevelopmentServer("/tmp/eve-test")).rejects.toThrow("bundle failed");
+
+    expect(mocks.discardDevelopmentGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ snapshotRoot: "/tmp/eve-test/.eve/dev-runtime/snapshots/test" }),
+    );
+    expect(mocks.removeDevelopmentHostWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({ rootDir: "/tmp/eve-test/.eve/dev-hosts/test" }),
+    );
+    expect(mocks.devServer.close).toHaveBeenCalledOnce();
+    expect(mocks.worldInstance.close).toHaveBeenCalledOnce();
+    expect(mocks.stopDevelopmentSandboxResources).toHaveBeenCalledOnce();
+    expect(readStateRecord()).toBeUndefined();
+    expect(process.env.WORKFLOW_LOCAL_BASE_URL).toBeUndefined();
+    expect(process.env.EVE_DEV_WORKFLOW_TRANSPORT_SECRET).toBeUndefined();
+    expect(process.env.EVE_DEVELOPMENT_SANDBOX_RUN_ID).toBeUndefined();
+  });
+
+  it("reports the startup error first when startup cleanup also fails", async () => {
+    const startDevelopmentServer = await loadStartDevelopmentServer();
+    const startupError = new Error("bundle failed");
+    const cleanupError = new Error("snapshot busy");
+    mocks.buildDevelopmentHostCandidate.mockRejectedValueOnce(startupError);
+    mocks.discardDevelopmentGeneration.mockRejectedValueOnce(cleanupError);
+
+    const error = await startDevelopmentServer("/tmp/eve-test").catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(error).toMatchObject({
+      cause: startupError,
+      errors: [startupError, cleanupError],
+      message: "bundle failed Cleanup also failed.",
+    });
+    expect(mocks.removeDevelopmentHostWorkspace).toHaveBeenCalledOnce();
   });
 
   it("closes the server when its state record cannot be written", async () => {
@@ -643,8 +718,9 @@ describe("createDevelopmentServer", () => {
     await expect(startDevelopmentServer("/tmp/eve-test")).rejects.toThrow("disk full");
 
     expect(mocks.devServer.close).toHaveBeenCalledOnce();
-    expect(mocks.nitro.close).toHaveBeenCalledOnce();
     expect(readStateRecord()).toBeUndefined();
+    expect(mocks.discardDevelopmentGeneration).not.toHaveBeenCalled();
+    expect(mocks.removeDevelopmentHostWorkspace).not.toHaveBeenCalled();
   });
 
   it("does not start when the state record cannot be read", async () => {
@@ -655,12 +731,12 @@ describe("createDevelopmentServer", () => {
 
     await expect(startDevelopmentServer("/tmp/eve-test")).rejects.toThrow("permission denied");
 
-    expect(mocks.createDevelopmentApplicationNitro).not.toHaveBeenCalled();
+    expect(mocks.createHostNitro).not.toHaveBeenCalled();
   });
 
   it("reports a healthy recorded server when starting another server", async () => {
     const startDevelopmentServer = await loadStartDevelopmentServer();
-    seedStateRecord({ url: "http://localhost:2000/" });
+    seedStateRecord({ url: "http://localhost:2000/", pid: 4242, id: "recorded" });
 
     await expect(startDevelopmentServer("/tmp/eve-test")).rejects.toThrow(
       [
@@ -668,7 +744,7 @@ describe("createDevelopmentServer", () => {
         "To connect to the existing instance, run: pnpm exec eve remote connect --url http://localhost:2000/",
       ].join("\n"),
     );
-    expect(mocks.createDevelopmentApplicationNitro).not.toHaveBeenCalled();
+    expect(mocks.createHostNitro).not.toHaveBeenCalled();
   });
 
   it("reuses the active server recorded for the same app root when requested", async () => {
@@ -676,8 +752,6 @@ describe("createDevelopmentServer", () => {
 
     const owner = await startDevelopmentServer("/tmp/eve-test");
     const ownerSandboxRunId = process.env.EVE_DEVELOPMENT_SANDBOX_RUN_ID;
-    // A real attaching TUI is a separate process and does not inherit the
-    // owner's internally installed listener port.
     delete process.env.PORT;
     const attached = await startDevelopmentServer("/tmp/eve-test", {
       existing: "attach-if-unconfigured",
@@ -685,7 +759,7 @@ describe("createDevelopmentServer", () => {
 
     expect(attached.kind).toBe("existing");
     expect(attached.url).toBe(owner.url);
-    expect(mocks.createDevelopmentApplicationNitro).toHaveBeenCalledOnce();
+    expect(mocks.createHostNitro).toHaveBeenCalledOnce();
     expect(mocks.fetch).toHaveBeenCalledWith(new URL("/eve/v1/dev/runtime-artifacts", owner.url), {
       redirect: "error",
       signal: expect.any(AbortSignal),
@@ -694,7 +768,7 @@ describe("createDevelopmentServer", () => {
 
     expect(mocks.devServer.close).not.toHaveBeenCalled();
     expect(process.env.EVE_DEVELOPMENT_SANDBOX_RUN_ID).toBe(ownerSandboxRunId);
-    expect(readStateRecord()).toEqual({ url: "http://localhost:2000/" });
+    expect(readStateRecord()).toEqual(startedRecord("http://localhost:2000/"));
 
     await owner.close();
     expect(process.env.EVE_DEVELOPMENT_SANDBOX_RUN_ID).toBeUndefined();
@@ -705,8 +779,6 @@ describe("createDevelopmentServer", () => {
 
     const owner = createDevelopmentServer("/tmp/eve-test");
     await owner.start();
-    // A real attaching TUI is a separate process and does not inherit the
-    // owner's internally installed listener port.
     delete process.env.PORT;
 
     const attaching = createDevelopmentServer("/tmp/eve-test", {
@@ -717,10 +789,8 @@ describe("createDevelopmentServer", () => {
 
     mocks.devServer.close.mockClear();
     await attaching.close();
-    // The attaching instance owns nothing, so close() is a no-op: it neither
-    // closes the listener nor disturbs the owner's published state.
     expect(mocks.devServer.close).not.toHaveBeenCalled();
-    expect(readStateRecord()).toEqual({ url: "http://localhost:2000/" });
+    expect(readStateRecord()).toEqual(startedRecord("http://localhost:2000/"));
 
     await owner.close();
   });
@@ -776,31 +846,31 @@ describe("createDevelopmentServer", () => {
   it("does not attach when PORT explicitly configures the endpoint", async () => {
     const startDevelopmentServer = await loadStartDevelopmentServer();
     process.env.PORT = "2000";
-    seedStateRecord({ url: "http://localhost:2000/" });
+    seedStateRecord({ url: "http://localhost:2000/", pid: 4242, id: "recorded" });
 
     await expect(
       startDevelopmentServer("/tmp/eve-test", { existing: "attach-if-unconfigured" }),
     ).rejects.toThrow("A dev server is already running for this eve agent.");
-    expect(mocks.createDevelopmentApplicationNitro).not.toHaveBeenCalled();
+    expect(mocks.createHostNitro).not.toHaveBeenCalled();
     expect(mocks.fetch).toHaveBeenCalledOnce();
   });
 
   it("rejects reuse when the requested environment port conflicts", async () => {
     const startDevelopmentServer = await loadStartDevelopmentServer();
     process.env.PORT = "2001";
-    seedStateRecord({ url: "http://localhost:2000/" });
+    seedStateRecord({ url: "http://localhost:2000/", pid: 4242, id: "recorded" });
 
     await expect(
       startDevelopmentServer("/tmp/eve-test", { existing: "attach-if-unconfigured" }),
     ).rejects.toThrow("A dev server is already running for this eve agent.");
-    expect(mocks.createDevelopmentApplicationNitro).not.toHaveBeenCalled();
+    expect(mocks.createHostNitro).not.toHaveBeenCalled();
     expect(mocks.fetch).toHaveBeenCalledOnce();
   });
 
   it("overwrites an unhealthy state record", async () => {
     const startDevelopmentServer = await loadStartDevelopmentServer();
     mocks.fetch.mockResolvedValue(new Response(null, { status: 503 }));
-    seedStateRecord({ url: "http://localhost:2000/" });
+    seedStateRecord({ url: "http://localhost:2000/", pid: 4242, id: "recorded" });
 
     const server = await startDevelopmentServer("/tmp/eve-test", {
       existing: "attach-if-unconfigured",
@@ -813,23 +883,23 @@ describe("createDevelopmentServer", () => {
         signal: expect.any(AbortSignal),
       },
     );
-    expect(mocks.fetch).toHaveBeenCalledOnce();
-    expect(mocks.createDevelopmentApplicationNitro).toHaveBeenCalledOnce();
-    expect(readStateRecord()).toEqual({ url: "http://localhost:2000/" });
+    expect(stateProbes()).toHaveLength(1);
+    expect(mocks.createHostNitro).toHaveBeenCalledOnce();
+    expect(readStateRecord()).toEqual(startedRecord("http://localhost:2000/"));
 
     await server.close();
   });
 
   it("does not probe a non-loopback URL from persisted state", async () => {
     const startDevelopmentServer = await loadStartDevelopmentServer();
-    seedStateRecord({ url: "http://192.168.1.20:2000/" });
+    seedStateRecord({ url: "http://192.168.1.20:2000/", pid: 4242, id: "recorded" });
 
     const server = await startDevelopmentServer("/tmp/eve-test", {
       existing: "attach-if-unconfigured",
     });
 
-    expect(mocks.fetch).not.toHaveBeenCalled();
-    expect(mocks.createDevelopmentApplicationNitro).toHaveBeenCalledOnce();
+    expect(stateProbes()).toEqual([]);
+    expect(mocks.createHostNitro).toHaveBeenCalledOnce();
 
     await server.close();
   });
@@ -839,7 +909,7 @@ describe("createDevelopmentServer", () => {
     const otherAppRoot = "/tmp/other-eve-test";
 
     seedStateRecord(
-      { url: "http://127.0.0.1:2999/" },
+      { url: "http://127.0.0.1:2999/", pid: 4242, id: "recorded" },
       join(otherAppRoot, ".eve", "dev-server-state.v1.json"),
     );
 
@@ -848,7 +918,7 @@ describe("createDevelopmentServer", () => {
     });
 
     expect(server.url).toBe("http://localhost:2000/");
-    expect(mocks.createDevelopmentApplicationNitro).toHaveBeenCalledOnce();
+    expect(mocks.createHostNitro).toHaveBeenCalledOnce();
 
     if (server.kind !== "started") {
       throw new Error("Expected to start the server for the requested app root.");
@@ -859,13 +929,42 @@ describe("createDevelopmentServer", () => {
   it("overwrites a stale dev server record", async () => {
     const startDevelopmentServer = await loadStartDevelopmentServer();
     mocks.fetch.mockResolvedValue(new Response(null, { status: 503 }));
-    seedStateRecord({ url: "http://localhost:2000/" });
+    seedStateRecord({ url: "http://localhost:2000/", pid: 4242, id: "recorded" });
 
     const server = await startDevelopmentServer("/tmp/eve-test");
 
-    expect(readStateRecord()).toEqual({ url: "http://localhost:2000/" });
+    expect(readStateRecord()).toEqual(startedRecord("http://localhost:2000/"));
 
     await server.close();
+  });
+
+  it("starts when another eve server answers on the recorded port", async () => {
+    const startDevelopmentServer = await loadStartDevelopmentServer();
+    mocks.fetch.mockResolvedValue(
+      Response.json({ revision: "test", serverId: "another-servers-id" }),
+    );
+    seedStateRecord({ url: "http://localhost:2000/", pid: 4242, id: "recorded" });
+
+    const server = await startDevelopmentServer("/tmp/eve-test");
+
+    expect(mocks.createHostNitro).toHaveBeenCalledOnce();
+    expect(readStateRecord()).toEqual(startedRecord("http://localhost:2000/"));
+    expect(readStateRecord()?.id).not.toBe("recorded");
+
+    await server.close();
+  });
+
+  it("deletes a stale record before binding, so a failed start leaves none", async () => {
+    const startDevelopmentServer = await loadStartDevelopmentServer();
+    mocks.fetch.mockResolvedValue(new Response(null, { status: 503 }));
+    seedStateRecord({ url: "http://localhost:2000/", pid: 4242, id: "recorded" });
+    mocks.devServer.listen.mockImplementationOnce(() => {
+      throw new Error("bind failed");
+    });
+
+    await expect(startDevelopmentServer("/tmp/eve-test")).rejects.toThrow("bind failed");
+
+    expect(readStateRecord()).toBeUndefined();
   });
 
   it("normalizes wildcard IPv4 listener URLs before exposing them to the REPL or workflow", async () => {

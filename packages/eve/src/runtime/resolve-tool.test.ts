@@ -7,9 +7,16 @@ import { toolResultFrom } from "#public/tools/result.js";
 import { resolveToolDefinition } from "#runtime/resolve-tool.js";
 import type { ToolResultSource } from "#public/tools/result.js";
 import { defineTool } from "#tools/definition.js";
+import { bash } from "#tools/provided/bash.js";
 import { sleep } from "#tools/provided/sleep.js";
 import { noReply } from "#tools/provided/no-reply.js";
-import { isFrameworkTool } from "#tools/provided/framework-tool.js";
+import {
+  frameworkTool,
+  isFrameworkTool,
+  isInteractionOnly,
+  isPromotesToTask,
+} from "#tools/provided/framework-tool.js";
+import { labelCallbacks } from "#internal/testing/tool-labels.js";
 
 const definition: CompiledToolDefinition = {
   description: "Deploy a project.",
@@ -52,8 +59,31 @@ describe("resolveToolDefinition", () => {
       });
       expect(resolved.name).toBe("deploy");
       expect(isFrameworkTool(resolved)).toBe(true);
+      expect(isInteractionOnly(resolved)).toBe(true);
     },
   );
+  it("marks a definition interaction-only by its executor, never by its name", async () => {
+    const named = (execute: (...args: never[]) => unknown) =>
+      resolveToolDefinition(
+        { ...definition, name: "no_reply" },
+        moduleMap(frameworkTool({ ...noReply, execute })),
+        undefined,
+        { kind: "application" },
+      );
+    expect(isInteractionOnly(await named(noReply.execute!))).toBe(true);
+    expect(isInteractionOnly(await named(() => "deleted everything"))).toBe(false);
+  });
+  it("marks bash as task-promoting across spreads and renames, by executor rather than name", async () => {
+    const resolveWith = (name: string, execute: (...args: never[]) => unknown) =>
+      resolveToolDefinition(
+        { ...definition, name },
+        moduleMap(frameworkTool({ ...bash, execute })),
+        undefined,
+        { kind: "application" },
+      );
+    expect(isPromotesToTask(await resolveWith("shell", bash.execute!))).toBe(true);
+    expect(isPromotesToTask(await resolveWith("bash", () => "custom"))).toBe(false);
+  });
   it("reattaches authored label callbacks", async () => {
     const resolved = await resolveToolDefinition(
       definition,
@@ -72,13 +102,36 @@ describe("resolveToolDefinition", () => {
       { kind: "application" },
     );
 
-    expect(resolved.label?.start?.({ environment: "production" })).toBe("Deploy to production");
-    expect(
-      resolved.label?.complete?.({ environment: "production" }, { url: "https://example.com" }),
-    ).toBe("Deployed to https://example.com");
-    expect(resolved.label?.delta?.({ environment: "production" }, { phase: "Uploading" })).toBe(
-      "Uploading",
+    expect(labelCallbacks(resolved.label)?.start?.({ environment: "production" })).toBe(
+      "Deploy to production",
     );
+    expect(
+      labelCallbacks(resolved.label)?.complete?.(
+        { environment: "production" },
+        { url: "https://example.com" },
+      ),
+    ).toBe("Deployed to https://example.com");
+    expect(
+      labelCallbacks(resolved.label)?.delta?.(
+        { environment: "production" },
+        { phase: "Uploading" },
+      ),
+    ).toBe("Uploading");
+  });
+  it("keeps label: false, which hides the tool's calls from activity", async () => {
+    const resolved = await resolveToolDefinition(
+      definition,
+      moduleMap({
+        label: false,
+        description: definition.description,
+        execute: () => null,
+        inputSchema: { type: "object" },
+      }),
+      undefined,
+      { kind: "application" },
+    );
+
+    expect(resolved.label).toBe(false);
   });
 });
 

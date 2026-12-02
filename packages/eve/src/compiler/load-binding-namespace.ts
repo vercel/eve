@@ -17,13 +17,10 @@ export type CompiledBindingNamespaceLoader = (
 
 export interface ExtensionCompileMount {
   readonly mountId: string;
+  readonly sourceRoot?: string;
   readonly entry?: NonNullable<AuthoredModuleLoadOptions["extension"]>["entry"];
 }
 
-/**
- * Filesystem mounts enclosing `mountId`, outermost first. Extension subagents live at
- * `<mountId>/subagents/<id>`, so a nested mount id extends its enclosing mount ids.
- */
 function ancestorMountEntries(mounts: ReadonlyMap<string, ExtensionCompileMount>, mountId: string) {
   return [...mounts.values()]
     .filter((mount) => mount.entry !== undefined && mountId.startsWith(`${mount.mountId}/`))
@@ -31,12 +28,7 @@ function ancestorMountEntries(mounts: ReadonlyMap<string, ExtensionCompileMount>
     .map((mount) => ({ ...mount.entry!, mountId: mount.mountId }));
 }
 
-/** Loads one node's selected bindings with dependency ordering and per-phase caching. */
 export function createCompiledBindingNamespaceLoader(input: {
-  /**
-   * Selected app root; application modules stamp Workflow ids relative to it. Required so
-   * no caller silently falls back to the package root, which differs in workspace members.
-   */
   readonly appRoot: string | undefined;
   readonly bindings?: Readonly<Record<string, AgentModuleBinding>>;
   readonly graph?: AuthoredModuleGraph;
@@ -76,7 +68,6 @@ export function createCompiledBindingNamespaceLoader(input: {
         appRoot: input.appRoot,
         binding,
         graph: input.graph,
-        loadDependency: (dependencySourceId) => load(dependencySourceId, nextLineage),
         registries: input.registries,
         mounts: input.mounts,
         evaluationId: input.evaluationId,
@@ -93,7 +84,6 @@ async function loadCompiledBindingNamespace(input: {
   readonly appRoot: string | undefined;
   readonly binding: AgentModuleBinding;
   readonly graph?: AuthoredModuleGraph;
-  readonly loadDependency: CompiledBindingNamespaceLoader;
   readonly mounts?: ReadonlyMap<string, ExtensionCompileMount>;
   readonly evaluationId?: string;
   readonly registries: readonly AgentSourceRegistry[];
@@ -110,6 +100,7 @@ async function loadCompiledBindingNamespace(input: {
         ? undefined
         : {
             mountId,
+            sourceRoot: mount?.sourceRoot,
             evaluationId: input.evaluationId,
             entry: mount?.entry,
             ancestors:
@@ -122,21 +113,12 @@ async function loadCompiledBindingNamespace(input: {
       graph: input.graph,
     });
   }
-  const dependencyNamespaces = Object.fromEntries(
-    await Promise.all(
-      Object.entries(input.binding.backing.dependencies ?? {}).map(
-        async ([alias, sourceId]) => [alias, await input.loadDependency(sourceId)] as const,
-      ),
-    ),
-  );
   return await loadProgrammaticModuleNamespace({
     backing: input.binding.backing,
-    dependencyNamespaces,
     registries: input.registries,
   });
 }
 
-/** Derives the owning mount for state handles in an extension module. */
 export function resolveExtensionBindingMountId(binding: AgentModuleBinding): string | undefined {
   return binding.owner.kind === "extension" ? binding.owner.mountId : undefined;
 }

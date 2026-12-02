@@ -1,10 +1,13 @@
-import type { LanguageModel } from "ai";
-import { isFrameworkTool } from "#tools/provided/framework-tool.js";
+import {
+  isFrameworkTool,
+  isInteractionOnly,
+  isPromotesToTask,
+} from "#tools/provided/framework-tool.js";
 
 import type { Runtime, SessionCapabilities } from "#channel/types.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ExecutionInstrumentation } from "#instrumentation/runtime.js";
-import { createToolLoopHarness } from "#harness/tool-loop.js";
+import { createKernel } from "#harness/kernel.js";
 import type { HandleEventFn, HarnessToolMap, StepFn } from "#harness/types.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#internal/logging.js";
@@ -12,6 +15,7 @@ import type { RuntimeIdentity } from "#protocol/session-events/families/session.
 import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
 import {
   resolveRuntimeModelReference,
+  type RuntimeModel,
   type RuntimeModelResolutionScope,
 } from "#runtime/agent/resolve-model.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
@@ -29,63 +33,40 @@ import {
   resolveWebSearchActivityLabel,
   WEB_SEARCH_TOOL_NAME,
 } from "#harness/provider-tool-schemas.js";
-import type { ToolLoopHarnessConfig } from "#harness/types.js";
+import type { KernelConfig } from "#harness/types.js";
 
 const log = createLogger("execution.node-step");
 
-/**
- * Factory that creates a {@link Runtime} for the given compiled
- * artifacts source and optional node id. Matches the signature of
- * `createWorkflowRuntime`, so callers pass the constructor directly —
- * no wrapper needed.
- */
-type CreateRuntime = (config: {
+export type CreateRuntime = (config: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly nodeId?: string;
 }) => Runtime;
 
-/**
- * Input for building a harness step for one resolved runtime node.
- */
 interface CreateExecutionNodeStepInput {
   readonly steeringSignal?: AbortSignal;
-  /** Cancellation signal forwarded to the tool-loop harness. */
   readonly abortSignal?: AbortSignal;
-  /**
-   * Session-level capabilities propagated from the runtime, so
-   * capability-gated behavior tracks the current run.
-   */
   readonly capabilities?: SessionCapabilities;
-  /** Runs only a context clear and returns to the parked session. */
   readonly clearOnly?: boolean;
-  /** Runs only a forced context compaction and returns to the parked session. */
   readonly compactOnly?: boolean;
-  readonly controlDelivery?: ToolLoopHarnessConfig["controlDelivery"];
-  /**
-   * Runtime constructor used by the subagent tool executor to start
-   * delegated child runs on the same workflow runtime as the parent.
-   */
+  readonly controlDelivery?: KernelConfig["controlDelivery"];
   readonly createRuntime: CreateRuntime;
   readonly handleEvent?: HandleEventFn;
-  readonly signInCompletions?: ToolLoopHarnessConfig["signInCompletions"];
-  readonly typedAnswers?: ToolLoopHarnessConfig["typedAnswers"];
+  readonly signInCompletions?: KernelConfig["signInCompletions"];
+  readonly typedAnswers?: KernelConfig["typedAnswers"];
   readonly instrumentation: ExecutionInstrumentation | undefined;
-  readonly titleAttributeWrite?: ToolLoopHarnessConfig["titleAttributeWrite"];
+  readonly setAttributes?: KernelConfig["setAttributes"];
   readonly modelResolutionScope: RuntimeModelResolutionScope;
+  readonly agent: RuntimeAgentIdentity;
   readonly node: ResolvedRuntimeAgentNode;
-  readonly sessionUsageLimit?: ToolLoopHarnessConfig["sessionUsageLimit"];
+  readonly sessionUsageLimit?: KernelConfig["sessionUsageLimit"];
 }
 
-/**
- * Builds a harness step for one resolved runtime node using the execution-owned
- * tool, sandbox, and subagent wiring.
- */
 export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): StepFn {
   const resolveModel = createRuntimeModelResolver(input.modelResolutionScope);
   const tools = createNodeHarnessTools({ node: input.node });
   const instrumentation = input.instrumentation;
   const sessionInstrumentation = instrumentation?.prepareExecution();
-  const step = createToolLoopHarness({
+  const step = createKernel({
     steeringSignal: input.steeringSignal,
     abortSignal: input.abortSignal,
     capabilities: input.capabilities,
@@ -97,10 +78,10 @@ export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): St
     signInCompletions: input.signInCompletions,
     typedAnswers: input.typedAnswers,
     resolveModel,
-    runtimeIdentity: buildRuntimeIdentity(input.node),
+    runtimeIdentity: buildRuntimeIdentity(input.agent),
     sessionUsageLimit: input.sessionUsageLimit,
     tools,
-    titleAttributeWrite: input.titleAttributeWrite,
+    setAttributes: input.setAttributes,
   });
   if (instrumentation === undefined) return step;
   return async (session, stepInput) => {
@@ -112,16 +93,17 @@ export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): St
   };
 }
 
-/**
- * Builds a {@link RuntimeIdentity} from the resolved runtime agent node
- * and the current eve package installation.
- */
-export function buildRuntimeIdentity(node: ResolvedRuntimeAgentNode): RuntimeIdentity {
+export interface RuntimeAgentIdentity {
+  readonly id: string;
+  readonly name?: string;
+}
+
+export function buildRuntimeIdentity(agent: RuntimeAgentIdentity): RuntimeIdentity {
   const packageInfo = resolveInstalledPackageInfo();
 
   const identity: RuntimeIdentity = {
-    agentId: node.turnAgent.id,
-    agentName: node.agent.config?.name,
+    agentId: agent.id,
+    agentName: agent.name,
     eveVersion: packageInfo.version,
   };
 
@@ -145,17 +127,10 @@ export function buildRuntimeIdentity(node: ResolvedRuntimeAgentNode): RuntimeIde
 
 function createRuntimeModelResolver(
   scope: RuntimeModelResolutionScope,
-): (modelReference: Parameters<typeof resolveRuntimeModelReference>[0]) => Promise<LanguageModel> {
+): (modelReference: Parameters<typeof resolveRuntimeModelReference>[0]) => Promise<RuntimeModel> {
   return (modelReference) => resolveRuntimeModelReference(modelReference, scope);
 }
 
-/**
- * Resolves unified {@link HarnessToolDefinition}s from the node's registries.
- *
- * For authored tools: copies all lifecycle fields from the resolved definition.
- * Prepared workflow-backed tools share the workflow-tool harness path.
- * Tools without `execute` (provider-managed) get entries with schema but no execute.
- */
 export function createNodeHarnessTools(input: {
   readonly node: ResolvedRuntimeAgentNode;
 }): HarnessToolMap {
@@ -198,7 +173,6 @@ function resolveHarnessToolDefinition(input: {
   }
 
   if (registeredTool === null) {
-    // Declared on the graph but absent from the registry (failed import, renamed export).
     log.warn("declared tool is not registered — omitting from toolset", {
       toolName: input.tool.name,
       nodeId: input.node.nodeId,
@@ -239,23 +213,18 @@ function createRegisteredHarnessToolDefinition(input: {
     }),
     frameworkTool: isFrameworkTool(def) || def.owner.kind === "framework",
     inputSchema: def.inputSchema ?? UNSPECIFIED_INPUT_SCHEMA,
+    ...(isInteractionOnly(def) && { interactionOnly: true }),
+    ...(isPromotesToTask(def) && { promotesToTask: true }),
     name: def.name,
     approval: def.approval,
     outputSchema: def.outputSchema,
     rootOnly: input.rootOnly,
     toModelOutput: def.toModelOutput,
+    ...(def.workflowProgram !== undefined && { workflowProgram: def.workflowProgram }),
   };
   return definition;
 }
 
-/**
- * Selects the harness-facing `execute` for one authored tool.
- *
- * - Source-backed tools are wrapped by {@link createToolExecuteWithAuth},
- *   which builds a token-aware context. Providers passed to
- *   `ctx.getToken(provider)` use tool-qualified auth scopes.
- * - Tools without `execute` (provider-managed) stay `undefined`.
- */
 function resolveAuthoredExecute(input: {
   readonly rawExecute: ResolvedToolDefinition["execute"];
   readonly scope: string;

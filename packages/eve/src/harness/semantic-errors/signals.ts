@@ -1,35 +1,20 @@
 import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 
-/**
- * The structural facts extracted from one throwable on a cause chain.
- * Rules match on these fields only — never on live objects — so the
- * same rule works for real Errors and for plain-object shapes that
- * crossed a workflow step boundary (structured clone strips prototypes
- * but keeps own fields).
- */
 export interface ErrorLink {
   readonly name?: string;
   readonly message: string;
-  /** Node/undici style error code (`ECONNREFUSED`, `EADDRINUSE`, …). */
   readonly code?: string;
   readonly statusCode?: number;
-  /** Gateway error body discriminator (`rate_limit_exceeded`, …). */
   readonly type?: string;
-  /**
-   * Structured remediation authored at the throw site (eve's own error
-   * classes carry it as an own property, so it survives structured
-   * clone). Pass-through rules surface it as the summary hint.
-   */
   readonly hint?: string;
+  readonly bodyMessage?: string;
 }
 
-/** The full cause chain of a throwable, outermost first. */
 export interface ErrorSignals {
   readonly chain: readonly ErrorLink[];
 }
 
-/** Projects a throwable into the flat signals the rule engine matches on. */
 export function extractErrorSignals(error: unknown): ErrorSignals {
   const chain: ErrorLink[] = [];
   for (const candidate of walkCauseChain(error)) {
@@ -40,14 +25,16 @@ export function extractErrorSignals(error: unknown): ErrorSignals {
     if (typeof candidate.name === "string" && candidate.name.length > 0) {
       link.name = candidate.name;
     }
-    if (typeof candidate.code === "string" && candidate.code.length > 0) {
-      link.code = candidate.code;
-    }
+    const bodies = readProviderErrorBodies(candidate);
+    const code = readErrorField(candidate, bodies, "code");
+    if (code !== undefined) link.code = code;
     if (typeof candidate.statusCode === "number") {
       link.statusCode = candidate.statusCode;
     }
-    const type = readGatewayType(candidate);
+    const type = readErrorField(candidate, bodies, "type");
     if (type !== undefined) link.type = type;
+    const bodyMessage = bodies.map((body) => readBodyField(body, "message")).find(Boolean);
+    if (bodyMessage !== undefined) link.bodyMessage = bodyMessage;
     if (typeof candidate.hint === "string" && candidate.hint.length > 0) {
       link.hint = candidate.hint;
     }
@@ -56,27 +43,37 @@ export function extractErrorSignals(error: unknown): ErrorSignals {
   return { chain };
 }
 
-function readGatewayType(candidate: Record<string, unknown>): string | undefined {
-  if (typeof candidate.type === "string" && candidate.type.length > 0) {
-    return candidate.type;
-  }
-
-  const dataType = readGatewayTypeFromBody(candidate.data);
-  if (dataType !== undefined) return dataType;
-
-  if (typeof candidate.responseBody !== "string") return undefined;
+function readProviderErrorBodies(candidate: Record<string, unknown>): readonly unknown[] {
+  if (typeof candidate.responseBody !== "string") return [candidate.data];
   try {
-    return readGatewayTypeFromBody(JSON.parse(candidate.responseBody));
+    return [candidate.data, JSON.parse(candidate.responseBody)];
   } catch {
-    return undefined;
+    return [candidate.data];
   }
 }
 
-function readGatewayTypeFromBody(value: unknown): string | undefined {
+function readErrorField(
+  candidate: Record<string, unknown>,
+  bodies: readonly unknown[],
+  field: "code" | "type",
+): string | undefined {
+  const own = candidate[field];
+  if (typeof own === "string" && own.length > 0) return own;
+
+  for (const body of bodies) {
+    const value = readBodyField(body, field);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function readBodyField(value: unknown, field: "code" | "message" | "type"): string | undefined {
   if (!isObject(value)) return undefined;
   const nestedError = value.error;
-  if (isObject(nestedError) && typeof nestedError.type === "string") {
-    return nestedError.type.length > 0 ? nestedError.type : undefined;
+  if (isObject(nestedError) && typeof nestedError[field] === "string") {
+    const nested = nestedError[field];
+    return nested.length > 0 ? nested : undefined;
   }
-  return typeof value.type === "string" && value.type.length > 0 ? value.type : undefined;
+  const top = value[field];
+  return typeof top === "string" && top.length > 0 ? top : undefined;
 }

@@ -3,10 +3,8 @@
   "pages": [
     "deployment",
     "auth-and-route-protection",
-    "instrumentation",
     "hooks",
     "session-context",
-    "dynamic-capabilities",
     "remote-agents",
     "dev-tui",
     "frontend",

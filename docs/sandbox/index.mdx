@@ -3,7 +3,7 @@ title: "Sandbox"
 description: "Configure the isolated filesystem and command environment used by an eve agent."
 ---
 
-The sandbox is the isolated filesystem and command environment of an eve agent. Each agent has one, and the built-in `bash`, `read_file`, and `write_file` tools run in it. Define it in `agent/sandbox.ts`, or omit the file to let eve select an environment automatically.
+The sandbox is the isolated filesystem and command environment of an eve agent. Each agent has one, and the built-in `bash`, `read_file`, `write_file`, and `edit_file` tools run in it. Define it in `agent/sandbox.ts`, or omit the file to let eve select an environment automatically.
 
 ## Define an environment
 
@@ -25,7 +25,7 @@ export default defineSandbox(() => environment.open());
 - Put the file at `agent/sandbox/sandbox.ts` when the agent also has [workspace seeds](#managed-workspace-and-skills) or a Docker `Dockerfile` in `agent/sandbox/`. When the `agent/sandbox/` folder exists, put the definition there. A root `agent/sandbox.ts` beside that folder is a build error.
 - `environment.open()` starts the sandbox for the current session.
 - The selector runs until it succeeds once. After that, later workflow steps and process restarts resume the same sandbox without running the selector again.
-- Commands start and relative paths resolve from the workspace root, `/workspace` on every built-in provider.
+- Commands start and relative paths resolve from the workspace root: `/workspace` on Vercel, Docker, and just-bash, or the configured host directory on [Host Sandbox](/docs/sandbox/host).
 
 ## Use the sandbox
 
@@ -71,6 +71,7 @@ The environment you pass must match the one configured for the current sandbox.
 | [Default](/docs/sandbox/default)     | Vercel Sandbox on Vercel, Docker when reachable, and just-bash in development.              |
 | [Vercel](/docs/sandbox/vercel)       | Persistent Vercel Sandboxes, prepared snapshots, domain network policies, and Drive mounts. |
 | [Docker](/docs/sandbox/docker)       | Local containers from the default image, an existing OCI image, or a Dockerfile.            |
+| [Host](/docs/sandbox/host)           | Direct host filesystem and shell access without container or VM isolation.                  |
 | [just-bash](/docs/sandbox/just-bash) | A pure-JavaScript shell and virtual filesystem without native process isolation.            |
 
 `DefaultSandbox` accepts only `autoInstall` and `prepare` for just-bash. Use the [experimental options](/docs/sandbox/just-bash#experimental-options) of `JustBashSandbox.environment()` from `eve/sandbox/just-bash` for custom commands or filesystems.
@@ -194,7 +195,40 @@ The model keeps seeing attachments from earlier turns. Each call sends the same 
 
 ## Custom providers
 
-To run sandboxes on a backend eve doesn't ship, define a provider with `defineSandboxProvider()` from `eve/sandbox/provider`. It implements a connection to one sandbox (`spawn`, `readFile`, `writeFiles`, `removePath`, and `stop`) and the methods `prepare`, `start`, `resume`, and `onSessionEnd`. See [Custom sandbox providers](/docs/sandbox/custom-providers) for a complete example.
+To run sandboxes on a backend eve doesn't ship, define a provider with `defineSandboxProvider()` from `eve/sandbox/provider`. It implements a connection to one sandbox (`spawn`, `readFile`, `writeFiles`, `removePath`, and `stop`) and the methods `prepare`, `start`, `resume`, and `onSessionEnd`, and optionally `onSessionIdle` to stop idle sandboxes. See [Custom sandbox providers](/docs/sandbox/custom-providers) for a complete example.
+
+## Stop an idle sandbox
+
+eve stops a session's sandbox once the session has been idle for the environment's `idleTimeoutMs`, 5 minutes by default. Files persist, running processes end, and the next turn that uses the sandbox resumes it.
+
+```ts title="agent/sandbox.ts"
+import { defineSandbox } from "eve/sandbox";
+import { VercelSandbox } from "eve/sandbox/vercel";
+
+export const environment = VercelSandbox.environment({
+  // optional: how long the sandbox keeps running after the session goes idle
+  idleTimeoutMs: 0,
+});
+
+export default defineSandbox(() => environment.open());
+```
+
+| `idleTimeoutMs` | Result                                                      |
+| --------------- | ----------------------------------------------------------- |
+| Omitted         | The sandbox stops 5 minutes after the session goes idle.    |
+| `0`             | The sandbox stops as soon as the session goes idle.         |
+| `false`         | eve never stops it, and the provider's own timeout applies. |
+
+- A session is idle when it has no open turn, no running task, and no queued message. A turn waiting for an approval or an answer is still open.
+- With `0`, the sandbox keeps running between queued messages and into a turn that a hook starts with `ctx.continue()`.
+- The window starts when the session goes idle, or when its sandbox starts if that comes later. A new turn ends the window.
+- eve never starts or resumes a sandbox to stop it. A later turn resumes the sandbox only if it uses it, so a longer window lets a follow-up turn reuse the running sandbox.
+- A process that the `defineSandbox()` definition started, such as a local server, doesn't come back after the stop, because resuming the sandbox doesn't run the definition again. Start the process again from the tool that needs it, or set `idleTimeoutMs: false` to keep it running.
+- Only the session that owns the sandbox stops it. A subagent that shares its parent's sandbox doesn't.
+- A [prewarmed session's](/docs/guides/frontend/use-eve-agent#prewarming) sandbox stops if no message arrives within the window. With `0`, prewarming doesn't start the sandbox.
+- The provider's own timeout still applies, including during a turn.
+
+Vercel Sandbox and Docker stop idle sandboxes, and `DefaultSandbox.environment()` takes `idleTimeoutMs` at its top level. just-bash has no compute to stop. A [custom provider](/docs/sandbox/custom-providers#onsessionidle) stops idle sandboxes when it implements `onSessionIdle()`.
 
 ## Lifecycle
 
@@ -203,6 +237,7 @@ Each session's sandbox persists across turns and deployments while the provider 
 | Event                                                                                                          | Result                                                                                                          |
 | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `sandbox.stop()`                                                                                               | Compute stops and files persist. The next access resumes it.                                                    |
+| The session stays idle for `idleTimeoutMs`                                                                     | Compute stops and files persist, as with `sandbox.stop()`. See [Stop an idle sandbox](#stop-an-idle-sandbox).   |
 | `sandbox.delete()`                                                                                             | The sandbox and its files are deleted. The next `ctx.getSandbox()` runs the selector again for a fresh sandbox. |
 | The native sandbox is gone on resume, such as after a removed container or deleted just-bash session directory | The session continues in a fresh sandbox, without the lost files.                                               |
 | The session's sandbox came from another provider or state version, such as after you change providers          | The session continues in a fresh sandbox. eve doesn't delete the old one.                                       |
