@@ -378,8 +378,23 @@ export async function startInProcessHttpServer(
           maxDepth: 32,
           maxNodes: 20_000,
         });
-        if (violation !== null) {
-          return Response.json({ error: `history ${violation}`, ok: false }, { status: 400 });
+        if (violation === "prototype") {
+          return Response.json(
+            { error: "history cannot contain prototype keys.", ok: false },
+            { status: 400 },
+          );
+        }
+        if (violation === "complexity") {
+          return Response.json(
+            { error: "history exceeds the nesting or complexity limit.", ok: false },
+            { status: 400 },
+          );
+        }
+        if (violation === "size") {
+          return Response.json(
+            { error: "history exceeds the maximum size of 512 KiB.", ok: false },
+            { status: 400 },
+          );
         }
       }
       let history: ReturnType<typeof validateSessionHistory>;
@@ -833,7 +848,19 @@ async function serveNodeRequest(
           aborted = true;
           break;
         }
-        res.write(next.value);
+        if (!res.write(next.value)) {
+          await new Promise<void>((resolveDrain) => {
+            const finish = () => {
+              res.off("drain", finish);
+              res.off("close", finish);
+              res.off("error", finish);
+              resolveDrain();
+            };
+            res.once("drain", finish);
+            res.once("close", finish);
+            res.once("error", finish);
+          });
+        }
       }
     } finally {
       if (aborted) {

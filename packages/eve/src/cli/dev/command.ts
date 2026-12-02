@@ -563,7 +563,14 @@ export function registerDevelopmentCommand(input: {
         await tuiStartup?.shutdown();
       }
       await closeServer();
-      lifecycle.dispose({ keepBackstop: lifecycle.signal.aborted && !startSettled });
+      const interruptedStartup = lifecycle.signal.aborted && !startSettled;
+      const stopSignal = interruptedStartup
+        ? await Promise.race([lifecycle.stopped, Promise.resolve(undefined)])
+        : undefined;
+      lifecycle.dispose({ keepBackstop: interruptedStartup });
+      if (stopSignal !== undefined) {
+        process.exit(stopSignal === "SIGINT" ? 130 : 143);
+      }
     }
   });
 }

@@ -239,7 +239,8 @@ export function createInProcessDevelopmentServer(
         const boundAddress = preboundServer.address();
         const boundPort =
           boundAddress !== null && typeof boundAddress === "object" ? boundAddress.port : bindPort;
-        const boundUrl = `http://${bindHost}:${boundPort}`;
+        const controlHost = bindHost === "0.0.0.0" || bindHost === "::" ? "127.0.0.1" : bindHost;
+        const boundUrl = `http://${controlHost}:${boundPort}`;
         const previousBaseUrl = process.env.WORKFLOW_LOCAL_BASE_URL;
         const previousPort = process.env.PORT;
         const previousEveDev = process.env.EVE_DEV;
