@@ -488,7 +488,7 @@ function keyHint(
     suffix = `  ${c.red(`${theme.glyph.error} API key is not valid`)}`;
   }
 
-  const rail = `${theme.glyph.elbow} `;
+  const rail = `${c.dim(theme.glyph.elbow)} `;
   const placeholder = phase.editor.text.length === 0 ? "type your key" : undefined;
   const cursorLine = placeholder === undefined ? display : { text: placeholder, cursor: 0 };
   const inputWidth = Math.max(1, maxHintWidth - visibleLength(`${rail}${suffix}`));
