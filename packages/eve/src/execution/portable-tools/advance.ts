@@ -35,6 +35,7 @@ export function createInitialToolJournal(iteration = 0): PortableToolJournal {
     version: PORTABLE_TOOL_JOURNAL_VERSION,
     iteration,
     steps: {},
+    sleepDeadlines: {},
     completedSleeps: {},
     resolvedHooks: {},
     resolvedAsks: {},
@@ -52,22 +53,31 @@ export function applyToolWakeEvent(
         ...journal,
         completedSleeps: { ...journal.completedSleeps, [event.key]: true },
       };
-    case "retry.fired":
-      return journal;
+    case "retry.fired": {
+      const existing = journal.steps[event.key];
+      if (existing === undefined) return journal;
+      return {
+        ...journal,
+        steps: {
+          ...journal.steps,
+          [event.key]: { ...existing, nextRetryAt: undefined },
+        },
+      };
+    }
     case "hook.received":
       return {
         ...journal,
-        resolvedHooks: { ...journal.resolvedHooks, [event.key]: event.payload },
+        resolvedHooks: { ...journal.resolvedHooks, [event.key]: { value: event.payload } },
       };
     case "ask.answered":
       return {
         ...journal,
-        resolvedAsks: { ...journal.resolvedAsks, [event.key]: event.answer },
+        resolvedAsks: { ...journal.resolvedAsks, [event.key]: { value: event.answer } },
       };
     case "agent.completed":
       return {
         ...journal,
-        resolvedAgents: { ...journal.resolvedAgents, [event.key]: event.output },
+        resolvedAgents: { ...journal.resolvedAgents, [event.key]: { value: event.output } },
       };
   }
 }
@@ -85,12 +95,14 @@ export async function advanceToolRun<TInput, TOutput>(
 ): Promise<AdvanceToolRunResult<TOutput>> {
   const baseJournal = options.journal ?? createInitialToolJournal();
   const steps: Record<string, PortableStepEntry> = { ...baseJournal.steps };
+  const sleepDeadlines: Record<string, number> = { ...baseJournal.sleepDeadlines };
+  const inFlightSteps: Promise<unknown>[] = [];
   const now = options.now ?? (() => Date.now());
   const signal = options.signal ?? new AbortController().signal;
 
   const counters = new Map<string, number>();
   const nextKey = (namespace: string, label: string): string => {
-    const id = `${namespace}:${label}`;
+    const id = `i${baseJournal.iteration}:${namespace}:${label}`;
     const count = (counters.get(id) ?? 0) + 1;
     counters.set(id, count);
     return `${id}#${count}`;
@@ -99,6 +111,7 @@ export async function advanceToolRun<TInput, TOutput>(
   const snapshotJournal = (): PortableToolJournal => ({
     ...baseJournal,
     steps: { ...steps },
+    sleepDeadlines: { ...sleepDeadlines },
   });
 
   const ctx: PortableToolContext = {
@@ -116,51 +129,71 @@ export async function advanceToolRun<TInput, TOutput>(
       if (existing?.status === "failed") {
         throw new Error(existing.errorMessage ?? `Step "${name}" failed.`);
       }
+      if (
+        existing?.status === "retrying" &&
+        existing.nextRetryAt !== undefined &&
+        now() < existing.nextRetryAt
+      ) {
+        throw new SuspendToolRunSignal({
+          kind: "retry-step",
+          key,
+          wakeAt: existing.nextRetryAt,
+          attempt: existing.attempts,
+        });
+      }
       const attempt = (existing?.attempts ?? 0) + 1;
       const maxRetries = stepOptions?.retries ?? 0;
       const backoffMs = stepOptions?.backoffMs ?? 1_000;
-      try {
-        const value = await fn();
-        steps[key] = { key, status: "completed", value, attempts: attempt };
-        return value;
-      } catch (caught) {
-        const error = caught instanceof Error ? caught : new Error(String(caught));
-        if (attempt <= maxRetries) {
+      const run = (async () => {
+        try {
+          const value = await fn();
+          steps[key] = { key, status: "completed", value, attempts: attempt };
+          return value;
+        } catch (caught) {
+          const error = caught instanceof Error ? caught : new Error(String(caught));
+          if (attempt <= maxRetries) {
+            const wakeAt = now() + backoffMs * attempt;
+            steps[key] = {
+              key,
+              status: "retrying",
+              errorMessage: error.message,
+              attempts: attempt,
+              nextRetryAt: wakeAt,
+            };
+            throw new SuspendToolRunSignal({
+              kind: "retry-step",
+              key,
+              wakeAt,
+              attempt,
+            });
+          }
           steps[key] = {
             key,
-            status: "retrying",
+            status: "failed",
             errorMessage: error.message,
             attempts: attempt,
           };
-          throw new SuspendToolRunSignal({
-            kind: "retry-step",
-            key,
-            wakeAt: now() + backoffMs * attempt,
-            attempt,
-          });
+          throw error;
         }
-        steps[key] = {
-          key,
-          status: "failed",
-          errorMessage: error.message,
-          attempts: attempt,
-        };
-        throw error;
-      }
+      })();
+      inFlightSteps.push(run);
+      return await run;
     },
     async sleep(ms: number): Promise<void> {
       const key = nextKey("sleep", String(ms));
       if (baseJournal.completedSleeps[key] === true) return;
+      const wakeAt = sleepDeadlines[key] ?? now() + Math.max(0, ms);
+      sleepDeadlines[key] = wakeAt;
       throw new SuspendToolRunSignal({
         kind: "sleep",
         key,
-        wakeAt: now() + Math.max(0, ms),
+        wakeAt,
       });
     },
     async hook<T = unknown>(token: string): Promise<T> {
       const key = nextKey("hook", token);
       if (Object.hasOwn(baseJournal.resolvedHooks, key)) {
-        return baseJournal.resolvedHooks[key] as T;
+        return baseJournal.resolvedHooks[key]!.value as T;
       }
       throw new SuspendToolRunSignal({
         kind: "hook",
@@ -171,7 +204,7 @@ export async function advanceToolRun<TInput, TOutput>(
     async ask<T = unknown>(request: unknown): Promise<T> {
       const key = nextKey("ask", "prompt");
       if (Object.hasOwn(baseJournal.resolvedAsks, key)) {
-        return baseJournal.resolvedAsks[key] as T;
+        return baseJournal.resolvedAsks[key]!.value as T;
       }
       throw new SuspendToolRunSignal({
         kind: "ask",
@@ -182,7 +215,7 @@ export async function advanceToolRun<TInput, TOutput>(
     async agent<T = unknown>(request: unknown): Promise<T> {
       const key = nextKey("agent", "call");
       if (Object.hasOwn(baseJournal.resolvedAgents, key)) {
-        return baseJournal.resolvedAgents[key] as T;
+        return baseJournal.resolvedAgents[key]!.value as T;
       }
       throw new SuspendToolRunSignal({
         kind: "agent",
@@ -199,6 +232,9 @@ export async function advanceToolRun<TInput, TOutput>(
     const output = await options.handler(options.input, ctx);
     return { kind: "done", output, journal: snapshotJournal() };
   } catch (caught) {
+    if (inFlightSteps.length > 0) {
+      await Promise.allSettled(inFlightSteps);
+    }
     if (caught instanceof SuspendToolRunSignal) {
       return { kind: "suspend", wait: caught.wait, journal: snapshotJournal() };
     }

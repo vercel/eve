@@ -11,16 +11,22 @@ export interface PortableStepEntry {
   readonly value?: unknown;
   readonly errorMessage?: string;
   readonly attempts: number;
+  readonly nextRetryAt?: number;
+}
+
+export interface PortableResolvedValue {
+  readonly value?: unknown;
 }
 
 export interface PortableToolJournal {
   readonly version: typeof PORTABLE_TOOL_JOURNAL_VERSION;
   readonly iteration: number;
   readonly steps: Readonly<Record<string, PortableStepEntry>>;
+  readonly sleepDeadlines: Readonly<Record<string, number>>;
   readonly completedSleeps: Readonly<Record<string, true>>;
-  readonly resolvedHooks: Readonly<Record<string, unknown>>;
-  readonly resolvedAsks: Readonly<Record<string, unknown>>;
-  readonly resolvedAgents: Readonly<Record<string, unknown>>;
+  readonly resolvedHooks: Readonly<Record<string, PortableResolvedValue>>;
+  readonly resolvedAsks: Readonly<Record<string, PortableResolvedValue>>;
+  readonly resolvedAgents: Readonly<Record<string, PortableResolvedValue>>;
 }
 
 export type PortableWait =
