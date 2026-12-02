@@ -28,6 +28,7 @@ import {
   type TaskRunCommands,
   type TaskTable,
 } from "#execution/tasks/table.js";
+import { renderUnknownTaskError } from "#execution/tasks/render.js";
 import { ignoreGoneTarget } from "#execution/tasks/workflow-target.js";
 import { usageSince } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -129,15 +130,29 @@ export async function applyTaskRunMessage(
       ({ table, spend } = countTaskRunUsage(table, taskId, message));
       const outcome = toOutcome(message);
       const record = findTask(table, taskId);
-      const settled = settleRemainingTaskCalls(table, taskId, outcome);
-      settles.push(...taskSettled(record, settled.settled, outcome));
+      let settledTable: TaskTable;
+      if (message.callIds !== undefined && outcome.status === "completed") {
+        const answered = settleTaskCalls(table, { callIds: message.callIds, outcome, taskId });
+        settles.push(...taskSettled(record, answered.settled, outcome));
+        const unreceivedOutcome: TaskOutcome = {
+          error: renderUnknownTaskError(taskId, record?.name ?? message.from.toolName),
+          status: "failed",
+        };
+        const unreceived = settleRemainingTaskCalls(answered.table, taskId, unreceivedOutcome);
+        settles.push(...taskSettled(record, unreceived.settled, unreceivedOutcome));
+        settledTable = unreceived.table;
+      } else {
+        const settled = settleRemainingTaskCalls(table, taskId, outcome);
+        settles.push(...taskSettled(record, settled.settled, outcome));
+        settledTable = settled.table;
+      }
       if (spend !== undefined)
         settles.push(spent([...settles], message.from.callId, spend, taskId));
       spend = undefined;
       const requestIds = runRequestIds(session, message.from.runId);
       withdraws.push((view) => finishRun(view, { requestIds, taskId }));
       settles.push((view) => endTask(view, { outcome, taskId }));
-      table = finishTaskRun(settled.table, taskId, message.from.runId);
+      table = finishTaskRun(settledTable, taskId, message.from.runId);
       break;
     }
   }

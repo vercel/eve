@@ -1348,6 +1348,58 @@ describe("continueRemoteAgentSession", () => {
         'Remote agent "research" continue-session request failed with HTTP 400. The receiver may support forwarded principals only on session creation; upgrade it before retrying.',
     });
   });
+
+  it.each(["session_not_active", "session_stranded"] as const)(
+    "fails without retrying when the remote session rejects continuation with %s",
+    async (code) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(Response.json({ code, ok: false }, { status: 409 })),
+      );
+
+      await expect(
+        continueRemoteAgentSession({
+          auth: null,
+          callback: {
+            callId: "call-next",
+            subagentName: "research",
+            token: "parent-inbox",
+            url: "https://caller.example.com/eve/v1/callback/parent-inbox",
+          },
+          message: "follow up",
+          remote: createRemoteAgent(),
+          sessionId: "remote-session",
+        }),
+      ).rejects.toBeInstanceOf(NonRetryableError);
+    },
+  );
+
+  it("keeps transient 409 session_not_ready conflicts retryable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({ code: "session_not_ready", ok: false }, { status: 409 }),
+        ),
+    );
+
+    const error = await continueRemoteAgentSession({
+      auth: null,
+      callback: {
+        callId: "call-next",
+        subagentName: "research",
+        token: "parent-inbox",
+        url: "https://caller.example.com/eve/v1/callback/parent-inbox",
+      },
+      message: "follow up",
+      remote: createRemoteAgent(),
+      sessionId: "remote-session",
+    }).catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(NonRetryableError);
+  });
 });
 
 describe("cancelRemoteAgentTurn", () => {

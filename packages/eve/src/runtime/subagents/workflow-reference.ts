@@ -2,6 +2,7 @@ import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
 import type { PreparedToolHandling } from "#tools/behavior.js";
 
 export const AGENT_TOOL_SERVE_WORKFLOW_NAME = "agentToolServeWorkflow";
+export const AGENT_MODELS_SERVE_WORKFLOW_NAME = "agentModelsServeWorkflow";
 
 export const agentToolServeWorkflowReference = {
   workflowId: `workflow//${EVE_PACKAGE_NAME}//${AGENT_TOOL_SERVE_WORKFLOW_NAME}`,

@@ -52,6 +52,7 @@ export interface WorkflowToolRunRequestMessage {
 }
 
 export interface WorkflowToolRunOutcomeMessage {
+  readonly callIds?: readonly string[];
   readonly from: WorkflowToolRunRef;
   readonly result: WorkflowToolRunOutcome;
   readonly usage?: TokenUsage;
@@ -161,13 +162,25 @@ export type WorkflowBodyCommand =
   | { readonly kind: "end"; readonly reason: string }
   | { readonly kind: "interrupt" };
 
-export type WorkflowToolRunControlMessage = WorkflowBodyCommand | WorkflowToolRunAskDecision;
+export interface WorkflowToolRunAgentSessionEnded {
+  readonly kind: "agent-session-ended";
+  readonly sessionId: string;
+  readonly sessionKey: string;
+}
+
+export type WorkflowToolRunControlMessage =
+  | WorkflowBodyCommand
+  | WorkflowToolRunAskDecision
+  | WorkflowToolRunAgentSessionEnded;
 
 export function isWorkflowToolRunControlMessage(
   value: unknown,
 ): value is WorkflowToolRunControlMessage {
   if (typeof value !== "object" || value === null) return false;
-  const { call, kind, reason, requestId, response } = value as Record<string, unknown>;
+  const { call, kind, reason, requestId, response, sessionId, sessionKey } = value as Record<
+    string,
+    unknown
+  >;
   switch (kind) {
     case "interrupt":
       return true;
@@ -180,6 +193,8 @@ export function isWorkflowToolRunControlMessage(
       return typeof requestId === "string" && isWorkflowToolRunAnswer(response);
     case "withdrawn":
       return typeof requestId === "string";
+    case "agent-session-ended":
+      return typeof sessionId === "string" && typeof sessionKey === "string";
     default:
       return false;
   }
