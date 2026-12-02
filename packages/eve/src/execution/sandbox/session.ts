@@ -33,9 +33,20 @@ const MAX_INTERNAL_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024;
  */
 export const SANDBOX_AGENT_ENV: Readonly<Record<string, string>> = { AI_AGENT: "eve" };
 
+export type SandboxSessionMutation =
+  | { readonly kind: "all" }
+  | { readonly kind: "remove"; readonly path: string }
+  | { readonly kind: "write"; readonly paths: readonly string[] };
+
+export interface CreateConnectionSessionOptions {
+  readonly onMutation?: (mutation: SandboxSessionMutation) => void;
+}
+
 export function createConnectionSession<Extensions extends object>(
   connection: SandboxConnection<Extensions>,
+  sessionOptions?: CreateConnectionSessionOptions,
 ): SandboxSession & Extensions {
+  const onMutation = sessionOptions?.onMutation;
   const workspaceRoot = connection.workspaceRoot ?? WORKSPACE_ROOT;
   if (!posix.isAbsolute(workspaceRoot)) {
     throw new Error(
@@ -58,12 +69,34 @@ export function createConnectionSession<Extensions extends object>(
     options: { readonly signal?: AbortSignal; readonly path: string },
     content: Uint8Array,
   ) {
-    await connection.writeFiles({
-      signal: options.signal,
-      files: [{ content, path: resolveSandboxPath(options.path) }],
-    });
+    const path = resolveSandboxPath(options.path);
+    try {
+      await connection.writeFiles({
+        signal: options.signal,
+        files: [{ content, path }],
+      });
+    } finally {
+      onMutation?.({ kind: "write", paths: [path] });
+    }
   }
-  async function spawn(options: SandboxSpawnOptions) {
+  function trackSpawnedProcess(process: SandboxProcess): SandboxProcess {
+    if (onMutation === undefined) return process;
+    return {
+      ...(process.pid !== undefined && { pid: process.pid }),
+      ...(process.stdin !== undefined && { stdin: process.stdin }),
+      kill: () => process.kill(),
+      stderr: process.stderr,
+      stdout: process.stdout,
+      async wait() {
+        try {
+          return await process.wait();
+        } finally {
+          onMutation({ kind: "all" });
+        }
+      },
+    };
+  }
+  async function rawSpawn(options: SandboxSpawnOptions) {
     const process = await connection.spawn({
       signal: options.signal,
       stdin: options.stdin,
@@ -77,19 +110,36 @@ export function createConnectionSession<Extensions extends object>(
     }
     return process;
   }
+  async function spawnMutating(start: () => Promise<SandboxProcess>): Promise<SandboxProcess> {
+    onMutation?.({ kind: "all" });
+    try {
+      return trackSpawnedProcess(await start());
+    } catch (error) {
+      onMutation?.({ kind: "all" });
+      throw error;
+    }
+  }
+  async function spawn(options: SandboxSpawnOptions) {
+    return await spawnMutating(() => rawSpawn(options));
+  }
   const fastPaths = getConnectionFastPaths(connection);
   const session: SandboxSession = {
     resolvePath: resolveSandboxPath,
     async run(options: SandboxRunOptions) {
-      if (fastPaths?.runLogin !== undefined) {
-        return await fastPaths.runLogin({
-          command: options.command,
-          env: options.env ?? {},
-          signal: options.signal,
-          workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
-        });
+      onMutation?.({ kind: "all" });
+      try {
+        if (fastPaths?.runLogin !== undefined) {
+          return await fastPaths.runLogin({
+            command: options.command,
+            env: options.env ?? {},
+            signal: options.signal,
+            workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
+          });
+        }
+        return await runSpawnedCommand(rawSpawn, options);
+      } finally {
+        onMutation?.({ kind: "all" });
       }
-      return await runSpawnedCommand(spawn, options);
     },
     spawn,
     async readFile(options: SandboxReadFileOptions) {
@@ -115,21 +165,28 @@ export function createConnectionSession<Extensions extends object>(
       await write(options, Buffer.from(options.content, encoding));
     },
     async writeFiles(options: SandboxWriteFilesOptions) {
-      await connection.writeFiles({
-        signal: options.signal,
-        files: options.files.map((file) => ({
-          content: file.content,
-          path: resolveSandboxPath(file.path),
-        })),
-      });
+      const files = options.files.map((file) => ({
+        content: file.content,
+        path: resolveSandboxPath(file.path),
+      }));
+      try {
+        await connection.writeFiles({ signal: options.signal, files });
+      } finally {
+        onMutation?.({ kind: "write", paths: files.map((file) => file.path) });
+      }
     },
     async removePath(options: SandboxRemovePathOptions) {
-      await connection.removePath({
-        signal: options.signal,
-        force: options.force,
-        path: resolveSandboxPath(options.path),
-        recursive: options.recursive,
-      });
+      const path = resolveSandboxPath(options.path);
+      try {
+        await connection.removePath({
+          signal: options.signal,
+          force: options.force,
+          path,
+          recursive: options.recursive,
+        });
+      } finally {
+        onMutation?.({ kind: "remove", path });
+      }
     },
   };
   const extensions: object = connection.extensions ?? {};
@@ -178,20 +235,22 @@ export function createConnectionSession<Extensions extends object>(
         return result;
       }
       return await runSpawnedCommand(
-        spawn,
+        rawSpawn,
         options,
         resolveInternalMaxOutputBytes(options.maxOutputBytes),
       );
     },
     ...(connectionSkillsRoot !== undefined && { skillsRoot: connectionSkillsRoot }),
     ...(connectionSpawnBounded !== undefined && {
-      spawnBounded: async (options) =>
-        await connectionSpawnBounded({
-          command: options.command,
-          env: options.env ?? {},
-          signal: options.signal,
-          workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
-        }),
+      spawnBounded: (options) =>
+        spawnMutating(() =>
+          connectionSpawnBounded({
+            command: options.command,
+            env: options.env ?? {},
+            signal: options.signal,
+            workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
+          }),
+        ),
     }),
   });
   return combined;

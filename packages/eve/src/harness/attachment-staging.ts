@@ -24,6 +24,11 @@ import {
 import { createPublicDownloads, type PublicDownloads } from "#internal/attachments/public-link.js";
 import { deserializeUrlFilePart, isSerializedUrlFilePart } from "#internal/attachments/url-refs.js";
 import {
+  cacheRefBytes,
+  readCachedRefBytes,
+  readRefCacheVersion,
+} from "#internal/attachments/sandbox-ref-cache.js";
+import {
   decodeSandboxRef,
   encodeSandboxRef,
   inlinesSandboxRefAsBytes,
@@ -41,11 +46,6 @@ const UNSAFE_FILENAME_CHARS = /[^\w.-]+/g;
 const SHA_PREFIX_LENGTH = 16;
 
 const DEFAULT_MEDIA_TYPE = "application/octet-stream";
-
-const CACHED_REF_BYTES_LIMIT = 64 * 1024 * 1024;
-
-const cachedRefBytes = new Map<string, Buffer>();
-let cachedRefBytesTotal = 0;
 
 const MEDIA_TYPE_EXTENSIONS: Readonly<Record<string, string>> = {
   "application/pdf": ".pdf",
@@ -172,14 +172,28 @@ export async function hydrateSandboxAttachments(
 
 type SandboxRefReader = (ref: SandboxRef) => Promise<Uint8Array | null>;
 
+function sandboxCacheScope(
+  access: SandboxAccess | undefined,
+  sessionId: string | undefined,
+): string | undefined {
+  return access?.sessionId ?? sessionId;
+}
+
+function sandboxCacheGeneration(access: SandboxAccess | undefined): string | null {
+  return access?.currentGeneration?.() ?? null;
+}
+
 function sandboxRefReader(
   access: SandboxAccess | undefined,
   sessionId: string | undefined,
 ): SandboxRefReader {
   let sandbox: Promise<SandboxSession | null> | undefined;
+  const scope = sandboxCacheScope(access, sessionId);
   return async (ref) => {
-    const key = cacheKey(sessionId, ref);
-    const cached = key === undefined ? undefined : readCachedRefBytes(key);
+    const cached =
+      scope === undefined
+        ? undefined
+        : readCachedRefBytes(scope, sandboxCacheGeneration(access), ref);
     if (cached !== undefined) return cached;
     if (access === undefined) {
       throw new Error(
@@ -187,36 +201,14 @@ function sandboxRefReader(
           "Hydration must run inside a step scope with the framework sandbox provider installed.",
       );
     }
+    const version = readRefCacheVersion();
     sandbox ??= activeSandbox(access);
     const bytes = await readSandboxRefBytes(ref, await sandbox);
-    if (bytes !== null && key !== undefined) cacheRefBytes(key, bytes);
+    if (bytes !== null && scope !== undefined) {
+      cacheRefBytes(scope, sandboxCacheGeneration(access), ref, bytes, version);
+    }
     return bytes;
   };
-}
-
-function cacheKey(sessionId: string | undefined, ref: SandboxRef): string | undefined {
-  if (sessionId === undefined) return undefined;
-  return JSON.stringify([sessionId, ref.path, ref.size, ref.mediaType]);
-}
-
-function readCachedRefBytes(key: string): Buffer | undefined {
-  const bytes = cachedRefBytes.get(key);
-  if (bytes !== undefined) {
-    cachedRefBytes.delete(key);
-    cachedRefBytes.set(key, bytes);
-  }
-  return bytes;
-}
-
-function cacheRefBytes(key: string, bytes: Uint8Array): void {
-  if (bytes.byteLength > CACHED_REF_BYTES_LIMIT || cachedRefBytes.has(key)) return;
-  cachedRefBytes.set(key, Buffer.from(bytes));
-  cachedRefBytesTotal += bytes.byteLength;
-  for (const [oldestKey, oldest] of cachedRefBytes) {
-    if (cachedRefBytesTotal <= CACHED_REF_BYTES_LIMIT) break;
-    cachedRefBytes.delete(oldestKey);
-    cachedRefBytesTotal -= oldest.byteLength;
-  }
 }
 
 async function activeSandbox(access: SandboxAccess | undefined): Promise<SandboxSession | null> {
@@ -567,8 +559,12 @@ async function writeSandboxRef(
   const authored = `${ATTACHMENTS_ROOT}/${sha}/${safeFilename(filename, sha, mediaType)}`;
   await sandbox.writeBinaryFile({ content: bytes, path: authored });
   const ref = { ...readMediaMetadata(bytes, mediaType), path: sandbox.resolvePath(authored) };
-  const key = cacheKey(contextStorage.getStore()?.get(SessionIdKey), ref);
-  if (key !== undefined && inlinesSandboxRefAsBytes(ref)) cacheRefBytes(key, bytes);
+  const store = contextStorage.getStore();
+  const access = store?.get(SandboxKey);
+  const scope = sandboxCacheScope(access, store?.get(SessionIdKey));
+  if (scope !== undefined && inlinesSandboxRefAsBytes(ref)) {
+    cacheRefBytes(scope, sandboxCacheGeneration(access), ref, bytes);
+  }
   return ref;
 }
 

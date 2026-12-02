@@ -14,7 +14,15 @@ import {
   untrackActiveSandboxConnection,
 } from "#execution/sandbox/active-connections.js";
 import { sandboxConnectionDisposal } from "#execution/sandbox/connection-disposal.js";
-import { createConnectionSession } from "#execution/sandbox/session.js";
+import {
+  createConnectionSession,
+  type SandboxSessionMutation,
+} from "#execution/sandbox/session.js";
+import {
+  evictCachedRefPath,
+  evictCachedRefPaths,
+  evictCachedRefsForScope,
+} from "#internal/attachments/sandbox-ref-cache.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import {
@@ -135,6 +143,7 @@ export async function ensureSandboxAccess(
       async captureState() {
         return captured();
       },
+      currentGeneration: () => null,
       async end() {},
       idleTimeoutMs,
       async get() {
@@ -145,6 +154,7 @@ export async function ensureSandboxAccess(
       },
       prepare() {},
       async release() {},
+      sessionId: input.sessionId,
       async settle() {},
       async stop() {},
       async stopIdle() {},
@@ -303,6 +313,7 @@ export async function ensureSandboxAccess(
           providerName: persisted.providerName,
           sessionId: input.sessionId,
         });
+        evictCachedRefsForScope(input.sessionId);
         persisted = null;
       }
     }
@@ -408,6 +419,7 @@ export async function ensureSandboxAccess(
     forgetOpened();
     stopped = undefined;
     untrackActiveSandboxConnection({ providerName, sessionId: input.sessionId });
+    evictCachedRefsForScope(input.sessionId);
     persisted = null;
     running = false;
   }
@@ -430,10 +442,12 @@ export async function ensureSandboxAccess(
   return {
     environment: ownerDefinition.kind === "independent" ? ownerDefinition.environment : undefined,
     idleTimeoutMs,
+    sessionId: input.sessionId,
     async captureState() {
       if (opening !== undefined) await opening;
       return captured();
     },
+    currentGeneration: () => persisted?.generation ?? null,
     async delete(deleteOptions) {
       if (input.ownsSandbox === false)
         throw new Error("Only the owning session can delete this sandbox.");
@@ -456,13 +470,17 @@ export async function ensureSandboxAccess(
       });
       const provider = getSandboxEnvironmentRuntime(activeDefinition().environment);
       const recorded = await recordedProvider(provider);
-      await recorded?.implementation.onSessionEnd(
-        providerContext("sandbox-cleanup"),
-        recorded.state,
-        {
-          reason,
-        },
-      );
+      try {
+        await recorded?.implementation.onSessionEnd(
+          providerContext("sandbox-cleanup"),
+          recorded.state,
+          {
+            reason,
+          },
+        );
+      } finally {
+        evictCachedRefsForScope(input.sessionId);
+      }
       forgetSandbox(provider.providerName);
     },
     async get() {
@@ -533,9 +551,18 @@ export async function ensureSandboxAccess(
     state: SandboxJson,
   ): Promise<OpenedSandbox> {
     const dispose = sandboxConnectionDisposal(connection);
+    const onMutation = (mutation: SandboxSessionMutation) => {
+      if (mutation.kind === "all") {
+        evictCachedRefsForScope(input.sessionId);
+      } else if (mutation.kind === "remove") {
+        evictCachedRefPath(input.sessionId, mutation.path);
+      } else {
+        evictCachedRefPaths(input.sessionId, mutation.paths);
+      }
+    };
     let session: SandboxSession;
     try {
-      session = createConnectionSession(connection);
+      session = createConnectionSession(connection, { onMutation });
     } catch (error) {
       await dispose?.().catch(() => undefined);
       await connection.close?.().catch((closeError: unknown) => {
@@ -557,10 +584,14 @@ export async function ensureSandboxAccess(
           await dispose?.();
           await close();
         } finally {
-          await provider.implementation.onSessionEnd(context, state, {
-            signal: options?.signal,
-            reason: "deleted",
-          });
+          try {
+            await provider.implementation.onSessionEnd(context, state, {
+              signal: options?.signal,
+              reason: "deleted",
+            });
+          } finally {
+            evictCachedRefsForScope(input.sessionId);
+          }
         }
       },
       providerName: provider.providerName,
