@@ -51,10 +51,11 @@ export function createActorsSessionHost(input: ActorsSessionHostInput): SessionH
       if (remaining > 0) await delay(remaining);
     },
     async record(write) {
+      const observedSeq = input.getObservedSeq();
       const written = await writeSessionRecord({
         sessionId: input.sessionId,
         generation: input.activation.generation,
-        throughSeq: input.getObservedSeq(),
+        throughSeq: observedSeq,
         open: write.open,
         handedOn: write.handedOn,
         previous: latestHead,
@@ -70,7 +71,7 @@ export function createActorsSessionHost(input: ActorsSessionHostInput): SessionH
       });
       await input.activation.checkpoint({
         state: written.head,
-        consumedThrough: input.getObservedSeq(),
+        consumedThrough: observedSeq,
       });
       latestHead = written.head;
       if (written.obsoleteChunkIds.length > 0) {

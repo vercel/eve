@@ -76,7 +76,7 @@ export function createStoreDurableHost(options: StoreDurableHostOptions): Durabl
     async cancelRun(runId, reason) {
       await options.actors.deliver(runId, {
         kind: "cancel",
-        payload: { reason },
+        payload: { kind: "cancel", reason },
       });
     },
     lineStore,

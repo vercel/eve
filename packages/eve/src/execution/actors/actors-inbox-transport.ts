@@ -39,7 +39,7 @@ export function createActorsInboxTransport<TState>(
       return error instanceof TakenOverError;
     },
     ownerRunId() {
-      return `${activation.actorId}:gen:${activation.generation}`;
+      return activation.actorId;
     },
   };
 }
