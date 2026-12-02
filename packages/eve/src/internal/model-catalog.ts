@@ -120,29 +120,70 @@ export function lookupCatalogModelBySlug(
   return null;
 }
 
+const BUILTIN_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
+  "amazon-bedrock": "bedrock",
+  "google.vertex": "vertex",
+  googleVertex: "vertex",
+};
+
 export function lookupCatalogModelByProviderModelId(
   catalog: ModelCatalog,
   provider: string,
   providerModelId: string,
 ): ModelCatalogEntry | null {
-  const baseProvider = provider.split(".")[0]!;
-  const resolvedProvider = catalog.providerAliases[baseProvider] ?? baseProvider;
   const normalizedModelId = normalizeCatalogModelId(providerModelId);
 
-  for (const model of catalog.models) {
-    for (const entry of model.providers) {
-      const contextWindowTokens = contextWindowOf(entry);
-      if (
-        contextWindowTokens !== null &&
-        entry.provider === resolvedProvider &&
-        normalizeCatalogModelId(entry.providerModelId) === normalizedModelId
-      ) {
-        return { contextWindowTokens, slug: model.slug };
+  for (const resolvedProvider of resolveCatalogProviders(catalog, provider)) {
+    for (const model of catalog.models) {
+      for (const entry of model.providers) {
+        const contextWindowTokens = contextWindowOf(entry);
+        if (
+          contextWindowTokens !== null &&
+          entry.provider === resolvedProvider &&
+          normalizeCatalogModelId(entry.providerModelId) === normalizedModelId
+        ) {
+          return { contextWindowTokens, slug: model.slug };
+        }
       }
     }
   }
 
   return null;
+}
+
+function resolveCatalogProviders(catalog: ModelCatalog, provider: string): readonly string[] {
+  const segments = provider.split(".");
+  const baseProvider = segments[0]!;
+  const qualifiedProvider = segments.length >= 2 ? `${baseProvider}.${segments[1]!}` : undefined;
+  const candidates: string[] = [];
+  const add = (value: string | undefined): void => {
+    if (value !== undefined && !candidates.includes(value)) {
+      candidates.push(value);
+    }
+  };
+
+  if (qualifiedProvider !== undefined) {
+    add(
+      readProviderAlias(catalog.providerAliases, qualifiedProvider) ??
+        readProviderAlias(BUILTIN_PROVIDER_ALIASES, qualifiedProvider),
+    );
+  }
+  const baseAlias = readProviderAlias(catalog.providerAliases, baseProvider);
+  if (baseAlias !== undefined) {
+    add(baseAlias);
+  } else {
+    add(readProviderAlias(BUILTIN_PROVIDER_ALIASES, baseProvider));
+    add(baseProvider);
+  }
+
+  return candidates;
+}
+
+function readProviderAlias(
+  aliases: Readonly<Record<string, string>>,
+  provider: string,
+): string | undefined {
+  return Object.hasOwn(aliases, provider) ? aliases[provider] : undefined;
 }
 
 function contextWindowOf(provider: CatalogModelProvider): number | null {
