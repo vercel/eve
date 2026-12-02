@@ -56,6 +56,7 @@ export function applyToolWakeEvent(
     case "retry.fired": {
       const existing = journal.steps[event.key];
       if (existing === undefined) return journal;
+      if (event.attempt !== undefined && event.attempt !== existing.attempts) return journal;
       return {
         ...journal,
         steps: {
@@ -232,8 +233,9 @@ export async function advanceToolRun<TInput, TOutput>(
     const output = await options.handler(options.input, ctx);
     return { kind: "done", output, journal: snapshotJournal() };
   } catch (caught) {
-    if (inFlightSteps.length > 0) {
-      await Promise.allSettled(inFlightSteps);
+    while (inFlightSteps.length > 0) {
+      const batch = inFlightSteps.splice(0);
+      await Promise.allSettled(batch);
     }
     if (caught instanceof SuspendToolRunSignal) {
       return { kind: "suspend", wait: caught.wait, journal: snapshotJournal() };

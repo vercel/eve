@@ -63,7 +63,7 @@ async function resolveWait(
       return { kind: "sleep.fired", key: wait.key };
     case "retry-step":
       await driver.sleepUntil(wait.wakeAt);
-      return { kind: "retry.fired", key: wait.key };
+      return { kind: "retry.fired", key: wait.key, attempt: wait.attempt };
     case "hook":
       return { kind: "hook.received", key: wait.key, payload: await driver.awaitHook(wait.token) };
     case "ask":

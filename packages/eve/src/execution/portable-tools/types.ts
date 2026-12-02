@@ -43,7 +43,7 @@ export type PortableWait =
 
 export type PortableToolWakeEvent =
   | { readonly kind: "sleep.fired"; readonly key: string }
-  | { readonly kind: "retry.fired"; readonly key: string }
+  | { readonly kind: "retry.fired"; readonly key: string; readonly attempt?: number }
   | { readonly kind: "hook.received"; readonly key: string; readonly payload: unknown }
   | { readonly kind: "ask.answered"; readonly key: string; readonly answer: unknown }
   | { readonly kind: "agent.completed"; readonly key: string; readonly output: unknown };
