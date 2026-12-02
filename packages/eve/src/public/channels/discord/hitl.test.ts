@@ -7,6 +7,7 @@ import {
   deriveModalAnswers,
   isDiscordFreeformComponent,
   renderInteractionComponents,
+  renderPendingInteractionComponents,
 } from "#public/channels/discord/hitl.js";
 import type {
   DiscordComponentInteraction,
@@ -161,5 +162,38 @@ describe("deriveModalAnswers", () => {
     expect(deriveModalAnswers(interaction)).toEqual([
       { interactionId: "call_1", text: "freeform answer" },
     ]);
+  });
+});
+
+describe("renderPendingInteractionComponents", () => {
+  it("disables select and button rows while updating the clicked control placeholder", () => {
+    const existing = renderInteractionComponents(
+      request({
+        display: "select",
+        initialOptionId: "billing",
+        options: [
+          { id: "billing", label: "Billing" },
+          { id: "platform", label: "Platform" },
+        ],
+      }),
+    );
+    const selectId = (existing[0] as { components: Array<{ custom_id: string }> }).components[0]!
+      .custom_id;
+
+    const pending = renderPendingInteractionComponents({
+      answers: [{ interactionId: "call_1", optionId: "platform" }],
+      customId: selectId,
+      existingComponents: existing,
+    }) as Array<{ components: Array<Record<string, unknown>> }>;
+
+    expect(pending[0]!.components[0]).toMatchObject({
+      custom_id: selectId,
+      disabled: true,
+      placeholder: "Submitting…",
+    });
+    expect(pending[1]!.components[0]).toMatchObject({
+      disabled: true,
+      label: "Use Billing",
+    });
   });
 });
