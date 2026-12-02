@@ -62,13 +62,16 @@ export async function recordModelUsage(
   input: {
     readonly model: LanguageModel;
     readonly pendingUsage?: Usage;
+    readonly previousUsage?: TokenUsage;
     readonly tools: number;
+    readonly turnId?: string;
   },
 ): Promise<void> {
   const { setAttributes } = step.config;
   if (setAttributes === undefined) return;
-  const base = turnUsage(step.view().projection.view, step.position().turnId);
+  const base = turnUsage(step.view().projection.view, input.turnId ?? step.position().turnId);
   const usage = input.pendingUsage === undefined ? base : addTokenUsage(base, input.pendingUsage);
+  if (input.previousUsage !== undefined && sameUsage(usage, input.previousUsage)) return;
   const attributes = {
     "$eve.model": gatewayModelId(input.model),
     "$eve.input_tokens": usage.inputTokens,
@@ -79,4 +82,14 @@ export async function recordModelUsage(
     "$eve.tool_count": input.tools,
   };
   await setAttributes(attributes);
+}
+
+function sameUsage(a: TokenUsage, b: TokenUsage): boolean {
+  return (
+    a.inputTokens === b.inputTokens &&
+    a.outputTokens === b.outputTokens &&
+    a.cacheReadTokens === b.cacheReadTokens &&
+    a.cacheWriteTokens === b.cacheWriteTokens &&
+    a.costUsd === b.costUsd
+  );
 }

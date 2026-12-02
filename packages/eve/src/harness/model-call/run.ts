@@ -43,6 +43,7 @@ import { type EndsTurnTools, endsTurnTools, frameworkToolNames } from "./tools.j
 import { reportModelCallFailure } from "./failure.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
 import { recordModelUsage } from "./usage.js";
+import { turnUsage } from "#harness/session-usage.js";
 
 export interface ModelResponse {
   readonly catalog: StepCatalog;
@@ -76,6 +77,11 @@ export async function runModelStep(
   const catalog = await stepCatalog(step);
   step.frameworkToolNames = frameworkToolNames(catalog);
   const { approvalMemory } = humanInputContext(step);
+  const turnId = activeTurnId(step.position());
+  const usageBefore =
+    step.config.setAttributes === undefined
+      ? undefined
+      : turnUsage(step.view().projection.view, turnId);
   let earlyUsageRecord: Promise<void> | undefined;
   const caller = new ModelCaller(step, prompt, {
     approvalMemory,
@@ -101,14 +107,16 @@ export async function runModelStep(
   });
 
   let result: HarnessStepResult;
+  let called = false;
   try {
     result = await caller.call();
+    called = true;
   } catch (error) {
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(step.config.abortSignal);
     const credentialError = credentialErrorIn(error);
     if (credentialError !== undefined) {
-      if (generation.interrupted) return caller.steered();
+      if (generation.interrupted) return await caller.steered();
       if (credentialError instanceof ModelCredentialFailure)
         return await failModelCredential(
           step,
@@ -123,12 +131,20 @@ export async function runModelStep(
     }
     const compactionFailed = await caller.failIfCompactionFailed();
     if (compactionFailed !== undefined) return compactionFailed;
-    if (generation.interrupted) return caller.steered();
+    if (generation.interrupted) return await caller.steered();
     if (resolved.scoped !== undefined && refusesCredential(error))
       return await failModelCredential(step, "MODEL_AUTHORIZATION_FAILED", error, resolved.scoped);
-    return reportModelCallFailure(step, error, caller.takeUnkeptUsage());
+    return await reportModelCallFailure(step, error, caller.takeUnkeptUsage());
   } finally {
     await earlyUsageRecord?.catch(() => {});
+    if (!called && usageBefore !== undefined) {
+      await recordModelUsage(step, {
+        model: resolved.model,
+        previousUsage: usageBefore,
+        tools: catalog.advertised.size,
+        turnId,
+      }).catch(() => {});
+    }
   }
 
   let stepResult: StepResult;

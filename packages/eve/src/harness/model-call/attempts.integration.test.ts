@@ -290,12 +290,44 @@ describe("run attributes", () => {
       }),
     );
   });
+
+  it("tags the turn's run with what a discarded failing answer spent", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const setAttributes = vi.fn(async () => {});
+    await createTestKernel({
+      agent: { model: { id: "m" } },
+      handleEvent: async () => {},
+      resolveModel: async () =>
+        new MockLanguageModelV3({ doStream: async () => billedEmpty("content-filter") }),
+      setAttributes,
+      tools: new Map(),
+    })(
+      {
+        compaction: {},
+        continuationToken: "http:failed-attributes",
+        history: [],
+        sessionId: "failed-attributes",
+      },
+      { message: "Alice asks for the weekly summary." },
+    );
+
+    expect(setAttributes).toHaveBeenCalledTimes(1);
+    expect(setAttributes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        "$eve.cache_read_tokens": 2_000,
+        "$eve.cost_usd": 0.05,
+        "$eve.input_tokens": 12_000,
+        "$eve.output_tokens": 300,
+      }),
+    );
+  });
 });
 
 describe("a failed model call", () => {
   it("keeps the person's message in history", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const events: SessionEvent[] = [];
+    const setAttributes = vi.fn(async () => {});
     const message = "Alice asks for the weekly summary.";
     const result = await createTestKernel({
       agent: { model: { id: "m" } },
@@ -314,6 +346,7 @@ describe("a failed model call", () => {
             });
           },
         }),
+      setAttributes,
       tools: new Map(),
     })(
       {
@@ -325,6 +358,7 @@ describe("a failed model call", () => {
       { message },
     );
 
+    expect(setAttributes).not.toHaveBeenCalled();
     expect(events.find((event) => event.type === "model.settled")).toMatchObject({
       data: { outcome: "failed" },
     });

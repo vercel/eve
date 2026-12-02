@@ -234,6 +234,87 @@ describe("compaction summary call", () => {
     ]);
   });
 
+  it("counts a blank automatic compaction summary in session usage, attributes, and limits", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const blankSummary = vi.fn(async () =>
+      streamOf([
+        { type: "stream-start", warnings: [] },
+        {
+          finishReason: { raw: undefined, unified: "content-filter" },
+          providerMetadata: { gateway: { cost: "0.02" } },
+          type: "finish",
+          usage: {
+            inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 120, total: 120 },
+            outputTokens: { reasoning: 0, text: 0, total: 0 },
+          },
+        },
+      ]),
+    );
+    const setAttributes = vi.fn(async () => {});
+    const events: SessionEvent[] = [];
+    const history: HarnessModelMessage[] = [
+      { content: "Earlier notes. ".repeat(2_000), kind: "user", role: "user" },
+      { content: "Noted.", role: "assistant" },
+    ];
+    const kernel = createTestKernel({
+      agent: { model: { contextWindowTokens: 2_000, id: "summary-model" }, thresholdPercent: 1 },
+      handleEvent: async (publication) => void events.push(...eventsOf(publication)),
+      resolveModel: async () => new MockLanguageModelV3({ doStream: blankSummary }),
+      sessionUsageLimit: ({ total }) => total.inputTokens >= 100,
+      setAttributes,
+      tools: new Map(),
+    });
+
+    const result = await kernel(
+      {
+        compaction: {},
+        continuationToken: "http:auto-blank-summary",
+        history,
+        sessionId: "auto-blank-summary",
+      },
+      { message: "Please continue." },
+    );
+
+    expect(blankSummary).toHaveBeenCalledOnce();
+    expect(result.next).toBeNull();
+    expect(result.session.history.slice(0, 2)).toEqual(history);
+    expect(events.filter((event) => event.type === "context.settled")).toMatchObject([
+      { data: { outcome: "failed" } },
+    ]);
+    expect(events.find((event) => event.type === "turn.settled")).toMatchObject({
+      data: { outcome: "failed", error: { code: "MODEL_CALL_FAILED" } },
+    });
+    expect(events.filter((event) => event.type === "usage.recorded")).toMatchObject([
+      { data: { usage: { costUsd: 0.02, inputTokens: 120, outputTokens: 0 } } },
+    ]);
+    expect(sessionUsage(result.session)).toMatchObject({
+      costUsd: 0.02,
+      inputTokens: 120,
+      outputTokens: 0,
+    });
+    expect(takeSessionUsageDelta(result.session).delta).toMatchObject({
+      costUsd: 0.02,
+      inputTokens: 120,
+      outputTokens: 0,
+    });
+    expect(setAttributes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        "$eve.cost_usd": 0.02,
+        "$eve.input_tokens": 120,
+        "$eve.output_tokens": 0,
+      }),
+    );
+
+    events.length = 0;
+    const followUp = await kernel(result.session, { message: "Try again." });
+
+    expect(blankSummary).toHaveBeenCalledOnce();
+    expect(followUp.next).toEqual({ done: true, output: "" });
+    expect(events.find((event) => event.type === "session.ended")).toMatchObject({
+      data: { error: { code: "SESSION_USAGE_LIMIT_REACHED" }, outcome: "failed" },
+    });
+  });
+
   it("disables prompt caching and cache routing on standalone compaction calls", async () => {
     const gatewayCalls: Array<Record<string, unknown> | undefined> = [];
     const gatewayModel = new MockLanguageModelV3({
