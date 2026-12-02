@@ -1,4 +1,4 @@
-export const GH_SIGNED_COMMIT_VERSION = "4";
+export const GH_SIGNED_COMMIT_VERSION = "5";
 
 export const GH_SIGNED_COMMIT_SOURCE = String.raw`#!/usr/bin/env node
 const { execFileSync } = require("node:child_process");
@@ -98,9 +98,10 @@ function stagedChanges() {
     const path = tokens[index + 1];
     if (!status || !path) throw new Error("unexpected staged diff output");
     if (status === "A" || status === "M" || status === "T") {
-      // FileAddition carries no mode, so it cannot express every index entry safely.
-      if (newMode !== "100644" || (oldMode !== "000000" && oldMode !== "100644")) {
-        throw new Error("cannot safely publish " + JSON.stringify(path) + " (mode " + oldMode + " -> " + newMode + "); gh-signed-commit only adds or updates non-executable regular files. Use native git commit -S with a configured signing key and git push for executable files, symlinks, submodules, or mode changes. Your staged changes are preserved.");
+      const addsRegularFile = oldMode === "000000" && newMode === "100644";
+      const keepsRegularMode = oldMode === newMode && (newMode === "100644" || newMode === "100755");
+      if (!addsRegularFile && !keepsRegularMode) {
+        throw new Error("cannot safely publish " + JSON.stringify(path) + " (mode " + oldMode + " -> " + newMode + "); gh-signed-commit adds non-executable regular files and edits regular files without changing their mode. Use native git commit -S with a configured signing key and git push for new executable files, symlinks, submodules, or mode changes. Commits made through the REST Git data API with a user token are not signed, so without a signing key, ask a person to make this change. Your staged changes are preserved.");
       }
       additions.push({ path, contents: git("show", ":0:" + path).toString("base64") });
     } else if (status === "D") deletions.push({ path });

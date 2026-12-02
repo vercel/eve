@@ -49,7 +49,8 @@ globalThis.fetch = async (url, init = {}) => {
     for (const { path: file } of input.fileChanges.deletions) git(["update-index", "-z", "--index-info"], { env, input: "0 " + "0".repeat(40) + "\t" + file + "\0" });
     for (const { path: file, contents } of input.fileChanges.additions) {
       const blob = git(["hash-object", "-w", "--stdin"], { input: Buffer.from(contents, "base64") });
-      git(["update-index", "--add", "--cacheinfo", "100644," + blob + "," + file], { env });
+      const mode = git(["ls-files", "--stage", "--", file], { env }).split(" ")[0] || "100644";
+      git(["update-index", "--add", "--cacheinfo", mode + "," + blob + "," + file], { env });
     }
     const oid = git(["commit-tree", git(["write-tree"], { env }), "-p", input.expectedHeadOid, "-m", input.message.headline]);
     git(["update-ref", "refs/heads/" + input.branch.branchName, oid, input.expectedHeadOid]);
@@ -119,10 +120,23 @@ test("publishes literal stage-like paths and safely deletes non-regular entries"
   assert.equal(await readFile(join(work, "untracked.txt"), "utf8"), "preserve me\n");
 });
 
+test("edits an executable file and keeps its mode", async () => {
+  await writeFile(join(work, "existing.sh"), "#!/bin/sh\nexit 1\n");
+  await git(work, "add", "existing.sh");
+  const expectedTree = await git(work, "write-tree");
+
+  const { stdout } = await publish();
+
+  assert.equal(await git(remote, "rev-parse", "feature^{tree}"), expectedTree);
+  assert.match(await git(remote, "ls-tree", "feature", "existing.sh"), /^100755 /u);
+  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+  assert.equal(await git(work, "status", "--porcelain"), "");
+});
+
 for (const kind of [
   "new executable",
   "mode change",
-  "executable edit",
+  "dropped executable bit",
   "new symlink",
   "type change",
   "submodule",
@@ -135,9 +149,9 @@ for (const kind of [
     } else if (kind === "mode change") {
       path = "file.txt";
       await chmod(join(work, path), 0o755);
-    } else if (kind === "executable edit") {
+    } else if (kind === "dropped executable bit") {
       path = "existing.sh";
-      await writeFile(join(work, path), "#!/bin/sh\nexit 1\n");
+      await chmod(join(work, path), 0o644);
     } else if (kind === "new symlink") {
       await symlink("file.txt", join(work, path));
     } else if (kind === "type change") {
