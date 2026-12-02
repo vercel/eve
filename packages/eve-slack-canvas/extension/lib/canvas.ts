@@ -29,19 +29,7 @@ export interface SlackCanvasAccess {
 const maxResponseBytes = 256 * 1024;
 const maxInstructionChars = 8_000;
 const ignoredTags = new Set(["form", "script", "style", "template", "title"]);
-const blockTags = new Set([
-  "blockquote",
-  "div",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "li",
-  "p",
-  "pre",
-]);
+const blockTags = new Set(["blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "p", "pre"]);
 
 export async function loadSlackCanvas(
   id: string,
@@ -116,24 +104,17 @@ async function fetchText(
     await response.body?.cancel();
     throw new Error("Slack did not return a readable response.");
   }
-  const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let bytes = 0;
   let text = "";
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) return text + decoder.decode();
-      bytes += chunk.value.byteLength;
-      if (bytes > maxResponseBytes) {
-        await reader.cancel();
-        throw new Error("Slack response exceeded the canvas byte limit.");
-      }
-      text += decoder.decode(chunk.value, { stream: true });
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    if (bytes > maxResponseBytes) {
+      throw new Error("Slack response exceeded the canvas byte limit.");
     }
-  } finally {
-    reader.releaseLock();
+    text += decoder.decode(chunk, { stream: true });
   }
+  return text + decoder.decode();
 }
 
 function canvasText(node: DefaultTreeAdapterTypes.Node, depth = 0): string {
