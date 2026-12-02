@@ -3,9 +3,15 @@ import { stageToolResultMedia } from "#harness/attachment-staging.js";
 import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
 
 import type { StepResult } from "#harness/types.js";
-import { FINAL_OUTPUT_BESIDE_PENDING_CALLS } from "#harness/final-output.js";
+import { FINAL_OUTPUT_BESIDE_PENDING_CALLS, FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { createFrameworkUserMessage, resolveAssistantStepText } from "#harness/messages.js";
+import {
+  anchorToTurn,
+  createFrameworkUserMessage,
+  type HarnessModelMessage,
+  resolveAssistantStepText,
+  turnAnchorOf,
+} from "#harness/messages.js";
 import type { HarnessStepResult } from "#harness/step-hooks.js";
 import {
   appendMissingToolResultMessages,
@@ -16,6 +22,7 @@ import type { EndsTurnTools } from "#harness/model-call/tools.js";
 import type { JsonValue } from "#shared/json.js";
 import { failTurnForEffect, type Step, stepReference } from "#harness/step/context.js";
 import { complete, fail, suspendStep } from "#harness/session-machine/transitions.js";
+import { activeTurnId } from "#harness/session-machine/view.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
 import { collectPromotedTasks, collectWorkflowCalls } from "#harness/coordination.js";
@@ -219,10 +226,30 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
     });
     return { next: step.runStep, session: step.session };
   }
+  if (
+    !delivered &&
+    !endsTurn &&
+    step.session.outputSchema !== undefined &&
+    result.finishReason !== "length"
+  ) {
+    const turnId = activeTurnId(step.position());
+    if (
+      countMissingFinalOutputRetries(step.session.history, turnId) <
+      MAX_MISSING_FINAL_OUTPUT_RETRIES
+    ) {
+      step.session = changeHistory(step.session, {
+        append: [
+          anchorToTurn(createFrameworkUserMessage("execution.retry", FINAL_OUTPUT_MISSING), turnId),
+        ],
+      });
+      return { next: step.runStep, session: step.session };
+    }
+  }
   return settleTurn(step, { result, stepOutput: endsTurn ? null : stepOutput });
 }
 
 const MAX_LENGTH_CONTINUATIONS = 3;
+const MAX_MISSING_FINAL_OUTPUT_RETRIES = 2;
 
 const LENGTH_CONTINUATION_PROMPT =
   "Your previous response reached the output length limit before finishing. Continue directly from where it stopped and take the next tool call or complete your reply. Do not repeat completed work and do not mention this notice.";
@@ -237,6 +264,24 @@ function countTrailingLengthContinuations(history: readonly ModelMessage[]): num
       continue;
     }
     break;
+  }
+  return count;
+}
+
+function countMissingFinalOutputRetries(
+  history: readonly HarnessModelMessage[],
+  turnId: string,
+): number {
+  let count = 0;
+  for (const message of history) {
+    if (
+      message.role === "user" &&
+      message.kind === "execution.retry" &&
+      message.content === FINAL_OUTPUT_MISSING &&
+      turnAnchorOf(message) === turnId
+    ) {
+      count++;
+    }
   }
   return count;
 }
