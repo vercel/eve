@@ -10,7 +10,7 @@ This folder documents eve as a framework (npm package `eve`, CLI binary `eve`). 
 | Set the model, reasoning, or other agent-wide config     | [Agents](./agent-config.md)                                                      |
 | Change what the agent does and how it behaves            | [Instructions](./instructions.mdx)                                               |
 | Give the agent a typed capability it can call            | [Tools](./tools/index.mdx)                                                       |
-| Require approval, or ask the user something mid-turn     | [Human in the Loop](./tools/human-in-the-loop.md)                                |
+| Require approval, or ask the user something mid-turn     | [Human in the Loop](./human-in-the-loop.md)                                      |
 | Call an external HTTP API or MCP server                  | [Connections](./connections/index.mdx)                                           |
 | Add a messaging surface (Slack, Discord, iMessage, …)    | [Channels](./channels/index.mdx)                                                 |
 | Expose your own HTTP route as a conversation surface     | [Custom Channels](./channels/custom.mdx)                                         |

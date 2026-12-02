@@ -1,7 +1,6 @@
 ---
 title: "OpenTelemetry"
 description: "Configure OpenTelemetry destinations, content capture, and third-party exports."
-url: "/observability/otel"
 ---
 
 eve emits OpenTelemetry traces for agent turns, and `eve dev` records them locally by default. Configure OpenTelemetry with files under `agent/instrumentation/`: `otel()` for process-wide settings, and `otelIntegration()` for each third-party destination.
