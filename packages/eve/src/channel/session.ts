@@ -69,6 +69,7 @@ export interface InternalSession extends Session {
   getStreamTailInfo?(): Promise<SessionStreamTailInfo>;
   getStreamVersion?(): Promise<string | undefined>;
   hasRunnableOwner(): Promise<boolean>;
+  ownedBy(auth: SessionAuthContext | null): Promise<boolean>;
 }
 
 export function internalSession(session: Session): InternalSession {
@@ -282,6 +283,9 @@ export function createSession(
     },
     async hasRunnableOwner() {
       return (await runtime.hasRunnableOwner?.(id)) ?? true;
+    },
+    async ownedBy(auth) {
+      return (await runtime.ownsSession?.(id, auth)) ?? false;
     },
     async getChildBinding(childSessionId: string) {
       return await runtime.readChildBinding?.(id, childSessionId);
