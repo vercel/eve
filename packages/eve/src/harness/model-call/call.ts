@@ -401,7 +401,10 @@ export class ModelCaller {
         (estimateTokens(this.request.history) - estimateTokens(this.prompt.messages)),
     );
     generation.begin();
-    this.modelMessages = await hydrateSandboxAttachments(this.request.nonSystemMessages);
+    this.modelMessages = await hydrateSandboxAttachments(
+      this.request.nonSystemMessages,
+      this.profile,
+    );
     if (this.profile.filesOutsideToolResults) {
       this.modelMessages = moveToolResultFilesToUserMessages(this.modelMessages);
     }

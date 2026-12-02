@@ -61,7 +61,7 @@ import {
   gatewayModelId,
   type TokenUsageDelta,
 } from "#harness/model-call/usage.js";
-import { modelIdentity, resolveModelProfile } from "#harness/model-profile.js";
+import { type ModelProfile, modelIdentity, resolveModelProfile } from "#harness/model-profile.js";
 import { markUsageReported, NO_USAGE } from "#harness/session-usage.js";
 import { addTokenUsage } from "#shared/token-usage-math.js";
 import { controlDeliveryFor } from "#harness/session-machine/transitions.js";
@@ -271,7 +271,10 @@ async function decideHistory(
       let called: Awaited<ReturnType<typeof executor.run>>;
       try {
         called = await executor.run({
-          messages: await hydrateSandboxAttachments(request.messages as HarnessModelMessage[]),
+          messages: await hydrateSandboxAttachments(
+            request.messages as HarnessModelMessage[],
+            executor.profile,
+          ),
           providerOptions: request.providerOptions,
           system,
         });
@@ -519,6 +522,7 @@ async function modelExecutor(
   source: CallSource,
 ): Promise<{
   readonly modelId: string;
+  readonly profile: ModelProfile;
   run(prompt: ModelRequest): ReturnType<typeof streamCompactionCall>;
 }> {
   const { config, session } = step;
@@ -608,7 +612,7 @@ async function modelExecutor(
       }
     }
   };
-  return { modelId: gatewayModelId(model) ?? "unknown", run };
+  return { modelId: gatewayModelId(model) ?? "unknown", profile, run };
 }
 
 function mergeProviderOptions(

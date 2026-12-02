@@ -83,4 +83,83 @@ describe("tool-result media staging", () => {
     expect(history).toContain("Returned file chart.png (image/png) could not be stored.");
     expect(history).not.toContain("iVBORw0KGgo=");
   });
+
+  const samplePdf = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n");
+  const samplePng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0s0AAAAASUVORK5CYII=",
+    "base64",
+  );
+
+  it.each([
+    ["ollama.chat", "gpt-oss:20b", false],
+    ["openai-compatible", "llama3", false],
+    ["anthropic.messages", "claude-sonnet-5", true],
+    ["openai.chat", "gpt-5", true],
+  ] as const)(
+    "hydrates PDF attachments for %s (%s) with inline=%s while keeping images inline",
+    async (provider, modelId, expectsInlinePdf) => {
+      const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () => ({
+        stream: convertArrayToReadableStream([
+          { id: "t1", type: "text-start" },
+          { delta: "Done.", id: "t1", type: "text-delta" },
+          { id: "t1", type: "text-end" },
+          { finishReason: { unified: "stop", raw: undefined }, type: "finish", usage },
+        ]),
+      }));
+      const step = createTestKernel({
+        agent: { model: { id: `${provider}/${modelId}` } },
+        handleEvent: foldingHandler(),
+        resolveModel: async () => new MockLanguageModelV4({ doStream, modelId, provider }),
+        tools: new Map(),
+      });
+      const sandbox = mockSandbox();
+      const ctx = new ContextContainer();
+      ctx.set(SandboxKey, sandbox.access);
+      const session = withOpenTurn(
+        {
+          compaction: {},
+          continuationToken: `http:pdf-${provider}`,
+          history: [],
+          sessionId: `pdf-${provider}`,
+        },
+        { sequence: 1, turnId: `turn-${provider}` },
+      );
+      enterSessionProjection(ctx, session.state);
+
+      await contextStorage.run(ctx, () =>
+        step(session, {
+          message: [
+            { text: "Summarize these files.", type: "text" },
+            { data: samplePdf, filename: "survey.pdf", mediaType: "application/pdf", type: "file" },
+            { data: samplePng, filename: "chart.png", mediaType: "image/png", type: "file" },
+            {
+              data: Buffer.from("id,name\n1,alpha\n"),
+              filename: "data.csv",
+              mediaType: "text/csv",
+              type: "file",
+            },
+          ],
+        }),
+      );
+
+      expect(doStream).toHaveBeenCalledOnce();
+      const prompt = doStream.mock.calls[0]![0].prompt;
+      const userParts = prompt
+        .filter((message) => message.role === "user")
+        .flatMap((message) => message.content);
+      const textParts = userParts.filter((part) => part.type === "text").map((part) => part.text);
+      const fileMediaTypes = userParts
+        .filter((part) => part.type === "file")
+        .map((part) => part.mediaType);
+
+      expect(textParts.some((text) => text.includes("survey.pdf (application/pdf)"))).toBe(true);
+      expect(textParts.some((text) => text.includes("data.csv (text/csv)"))).toBe(true);
+      expect(fileMediaTypes).toContain("image/png");
+      if (expectsInlinePdf) {
+        expect(fileMediaTypes).toContain("application/pdf");
+      } else {
+        expect(fileMediaTypes).not.toContain("application/pdf");
+      }
+    },
+  );
 });

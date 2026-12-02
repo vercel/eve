@@ -11,6 +11,7 @@ export interface ModelProfile {
   readonly anthropicCache: { readonly ttl: AnthropicPromptCacheTtl } | undefined;
   readonly filesOutsideToolResults: boolean;
   readonly googleSearchDropsTools: boolean;
+  readonly inlinePdf: boolean;
 }
 
 export function modelIdentity(model: LanguageModel): {
@@ -37,6 +38,7 @@ export function resolveModelProfile(
       filesOutsideToolResults: false,
       gateway: true,
       googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
+      inlinePdf: true,
       provider: vendor,
     };
   }
@@ -49,8 +51,23 @@ export function resolveModelProfile(
     filesOutsideToolResults: provider.endsWith(".chat") || provider.includes("openai-compatible"),
     gateway: false,
     googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
+    inlinePdf: supportsInlinePdf(provider, topLevelProvider),
     provider: topLevelProvider,
   };
+}
+
+const CHAT_COMPLETIONS_PDF_PROVIDERS: ReadonlySet<string> = new Set([
+  "anthropic",
+  "azure",
+  "google",
+  "openai",
+  "vertex",
+]);
+
+function supportsInlinePdf(provider: string, topLevelProvider: string): boolean {
+  if (provider.includes("openai-compatible") || topLevelProvider === "ollama") return false;
+  if (provider.endsWith(".chat")) return CHAT_COMPLETIONS_PDF_PROVIDERS.has(topLevelProvider);
+  return true;
 }
 
 const PRE_GEMINI_3_MODEL =
