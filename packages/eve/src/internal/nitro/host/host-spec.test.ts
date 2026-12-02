@@ -171,15 +171,16 @@ afterEach(() => {
 
 describe("createHostSpec", () => {
   it.each([
-    [undefined, VERCEL, false],
+    [undefined, VERCEL, true],
+    ["0", VERCEL, false],
     ["true", VERCEL, false],
     ["1", DEVELOPMENT, false],
     ["1", VERCEL, true],
   ] as const)(
-    "opts into inline delivery only in production with %s",
+    "applies the production inline delivery default with %s",
     async (flag, mode, expected) => {
       vi.stubEnv("WORKFLOW_INLINE_DELIVERY", flag);
-      expect(spec(await compileAgent(), mode).inlineWorkflowDelivery).toBe(expected);
+      expect(spec(await compileAgent(), mode).runtime.inlineWorkflowDelivery).toBe(expected);
     },
   );
 

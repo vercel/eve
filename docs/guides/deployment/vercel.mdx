@@ -144,13 +144,13 @@ Vercel configures these services from the build output:
 - **Vercel Schedules**: runs authored [schedules](../../schedules#on-vercel) through a private function
 - **Vercel Sandbox**: runs sandbox sessions selected by the default sandbox environment
 
-## Opt into inline Workflow delivery
+## Inline Workflow delivery
 
-Set `WORKFLOW_INLINE_DELIVERY=1` in the project environment for both builds and runtime, then rebuild and deploy. Eligible workflow starts and hook resumes can execute their first delivery in the calling request. Other deliveries use the queue.
+Production eve hosts enable inline Workflow delivery by default, without an environment setting. Eligible workflow starts and hook resumes can execute their first delivery in the calling request. Other deliveries use the queue.
 
 Only one eligible inline attempt is allowed per request. Additional starts or resumes, including child runs, use the queue because request observability associates one Workflow run with a request. A failed or refused hold does not restore the attempt.
 
-Unset the variable to keep delivery queued. Set it to `0` at runtime to disable inline delivery; rebuild without `1` to remove the caller-bundle import. Development builds use queued delivery.
+Set `WORKFLOW_INLINE_DELIVERY=0` at runtime to disable inline delivery. Set it to `0` when building to omit the caller-bundle import; rebuild without `0` to restore the default. Development builds use queued delivery.
 
 ## Verify the deployment
 

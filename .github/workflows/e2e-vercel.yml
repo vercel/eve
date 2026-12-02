@@ -85,7 +85,6 @@ jobs:
       # read this to run more at once against a deployment.
       EVE_E2E_EVAL_CONCURRENCY: "8"
       EVE_E2E_MODEL: mock
-      WORKFLOW_INLINE_DELIVERY: ${{ matrix.name == 'agent-basic-runtime' && '1' || '0' }}
       EVE_EVAL_JUNIT_DIR: ${{ github.workspace }}/.junit
       VERCEL_USE_EXPERIMENTAL_FRAMEWORKS: "1"
 
@@ -191,7 +190,6 @@ jobs:
             pnpm exec eve build --profile "$EVE_BUILD_PROFILE"
           DEPLOYMENT_URL="$(vercel deploy --prebuilt --yes --target=preview \
             --env "EVE_E2E_MODEL=$EVE_E2E_MODEL" \
-            --env "WORKFLOW_INLINE_DELIVERY=$WORKFLOW_INLINE_DELIVERY" \
             "${image_env_args[@]}" \
             "${token_args[@]}" | tail -n 1)"
 

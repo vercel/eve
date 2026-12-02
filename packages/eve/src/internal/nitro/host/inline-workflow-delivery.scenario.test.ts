@@ -1,147 +1,246 @@
+import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { HeldQueueMessage, QueueHandler, World } from "#compiled/@workflow/world/index.js";
+import { resolvePackageRoot } from "#internal/application/package.js";
 import { buildApplication } from "#internal/nitro/host/build-application.js";
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
-import { getRun, getWorld, setWorld } from "#internal/workflow/runtime.js";
 
-interface HostedServer {
-  fetch(
-    request: Request,
-    context: { waitUntil(promise: Promise<unknown>): void },
-  ): Promise<Response>;
+interface QueueCall {
+  readonly runId: string;
+  readonly queueName: string;
+  readonly held: boolean;
 }
 
+interface ProbePhase {
+  readonly status: number;
+  readonly runIds: string[];
+  readonly calls: QueueCall[];
+  readonly runtimeFlag: string | undefined;
+}
+
+interface RuntimeProbe {
+  readonly enabled: {
+    readonly initial: ProbePhase;
+    readonly optedOut: ProbePhase;
+    readonly result: { readonly marker: string; readonly childRunId: string } | null;
+  };
+  readonly disabled: {
+    readonly initial: ProbePhase;
+  };
+}
+
+const execFileAsync = promisify(execFile);
 const createAppRoot = useTemporaryAppRoots();
+const PROBE_RESULT_PREFIX = "EVE_INLINE_RESULT ";
+const HOST_PROBE_SOURCE = String.raw`
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [runtimePath, enabledRoot, enabledOutput, disabledRoot, disabledOutput] = process.argv.slice(1);
+const { getRun, getWorld, setWorld } = await import(pathToFileURL(runtimePath).href);
 const requestContextKey = Symbol.for("@vercel/request-context");
+
+async function probeHost(appRoot, outputDir, runtimeFlag, exerciseRuntimeOptOut) {
+  if (runtimeFlag === undefined) delete process.env.WORKFLOW_INLINE_DELIVERY;
+  else process.env.WORKFLOW_INLINE_DELIVERY = runtimeFlag;
+  process.env.WORKFLOW_LOCAL_DATA_DIR = join(appRoot, ".workflow-data");
+  const { default: server } = await import(
+    pathToFileURL(join(outputDir, "functions", "__server.func", "index.mjs")).href
+  );
+  const health = await server.fetch(new Request("https://example.com/eve/v1/health"), {
+    waitUntil() {},
+  });
+  if (health.status !== 200) throw new Error("Host failed its health check: " + health.status);
+  const baseWorld = await getWorld();
+  const calls = [];
+  const consumed = [];
+  const waiting = [];
+  let requestContext;
+  const previousContext = globalThis[requestContextKey];
+  const holdWorld = {
+    ...baseWorld,
+    capabilities: { ...baseWorld.capabilities, experimental_queueHold: true },
+    async queue(name, message, options) {
+      const runId = message.runId;
+      const held = options?.experimental_hold !== undefined;
+      calls.push({ runId, queueName: name, held });
+      const messageId = "msg_inline_" + calls.length;
+      return {
+        messageId,
+        ...(held && {
+          experimental_hold: {
+            status: "held",
+            messageId,
+            leaseExpiresAt: new Date(Date.now() + 30_000),
+            consume(handler) {
+              const pending = Promise.resolve().then(async () => {
+                await handler(message, {
+                  queueName: name,
+                  messageId,
+                  attempt: 1,
+                  deliveryCount: 1,
+                  requestId: "eve-inline-request",
+                  invocationStartedAt: Date.now(),
+                });
+              });
+              consumed.push(pending);
+              return pending;
+            },
+            async release() {},
+          },
+        }),
+      };
+    },
+  };
+  setWorld(holdWorld);
+  globalThis[requestContextKey] = { get: () => requestContext };
+  const send = () => {
+    requestContext = { waitUntil: (promise) => waiting.push(promise) };
+    return server.fetch(new Request("https://example.com/inline-probe"), requestContext);
+  };
+  const settle = async () => {
+    let count;
+    do {
+      count = consumed.length + waiting.length;
+      await Promise.all([...consumed, ...waiting]);
+    } while (count !== consumed.length + waiting.length);
+  };
+  try {
+    const response = await send();
+    const runIds = await response.json();
+    await settle();
+    const initial = {
+      status: response.status,
+      runIds,
+      calls: [...calls],
+      runtimeFlag: process.env.WORKFLOW_INLINE_DELIVERY,
+    };
+    const held = initial.calls.filter((call) => call.held);
+    const result = held.length === 1 ? await getRun(held[0].runId).returnValue : null;
+    let optedOut;
+    if (exerciseRuntimeOptOut) {
+      process.env.WORKFLOW_INLINE_DELIVERY = "0";
+      const offset = calls.length;
+      const response = await send();
+      const runIds = await response.json();
+      await settle();
+      optedOut = {
+        status: response.status,
+        runIds,
+        calls: calls.slice(offset),
+        runtimeFlag: process.env.WORKFLOW_INLINE_DELIVERY,
+      };
+    }
+    return { initial, optedOut, result };
+  } finally {
+    globalThis[requestContextKey] = previousContext;
+    setWorld(baseWorld);
+    await baseWorld.close?.();
+  }
+}
+
+const enabled = await probeHost(enabledRoot, enabledOutput, undefined, true);
+const disabled = await probeHost(disabledRoot, disabledOutput, "1", false);
+console.log("EVE_INLINE_RESULT " + JSON.stringify({ enabled, disabled }));
+process.exit(0);
+`;
 
 afterEach(() => vi.unstubAllEnvs());
 
+async function buildProbeApplication(flag: "0" | undefined) {
+  const { appRoot } = await createAppRoot("eve-inline-workflow-", {
+    files: {
+      "agent/agent.ts": [
+        'import { defineAgent } from "eve";',
+        'export default defineAgent({ model: "openai/gpt-5.4-mini", experimental: { workflow: { world: "local" } } });',
+      ].join("\n"),
+      "agent/instructions.md": "Reply briefly.\n",
+      "agent/tools/probe.ts": [
+        'import { defineWorkflowTool } from "eve/tools";',
+        'import { run } from "../../lib/run";',
+        'export default defineWorkflowTool({ description: "Run the probe", inputSchema: {}, execute: run });',
+      ].join("\n"),
+      "agent/channels/probe.ts": [
+        'import { defineChannel, GET } from "eve/channels";',
+        'import { start } from "eve/workflow/api";',
+        'import { run } from "../../lib/run";',
+        'export default defineChannel({ routes: [GET("/inline-probe", async () => {',
+        "  const runs = await Promise.all([start(run), start(run)]);",
+        "  return Response.json(runs.map(({ runId }) => runId));",
+        "})] });",
+      ].join("\n"),
+      "lib/run.ts": [
+        'import { mark } from "./step";',
+        'export async function run() { "use workflow"; return mark(); }',
+        'export async function child() { "use workflow"; return "child"; }',
+      ].join("\n"),
+      "lib/step.ts": [
+        'import { start } from "eve/workflow/api";',
+        'import { child } from "./run";',
+        'export async function mark() { "use step"; return { marker: "eve-inline", childRunId: (await start(child)).runId }; }',
+      ].join("\n"),
+    },
+  });
+  vi.stubEnv("WORKFLOW_INLINE_DELIVERY", flag);
+  vi.stubEnv("WORKFLOW_LOCAL_DATA_DIR", join(appRoot, ".workflow-data"));
+  vi.stubEnv("VERCEL", "1");
+  vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
+  const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
+  return { appRoot, outputDir };
+}
+
+function expectQueued(phase: ProbePhase) {
+  expect(phase.status).toBe(200);
+  expect(phase.runIds).toHaveLength(2);
+  expect(new Set(phase.runIds).size).toBe(2);
+  expect(phase.calls.map((call) => call.runId).sort()).toEqual([...phase.runIds].sort());
+  expect(phase.calls.map((call) => call.held)).toEqual([false, false]);
+}
+
 describe("inline Workflow delivery", () => {
-  it("runs one delivery in the caller bundle, queues siblings and children, and supports runtime opt-out", async () => {
-    const { appRoot } = await createAppRoot("eve-inline-workflow-", {
-      files: {
-        "agent/agent.ts": [
-          'import { defineAgent } from "eve";',
-          'export default defineAgent({ model: "openai/gpt-5.4-mini", experimental: { workflow: { world: "local" } } });',
-        ].join("\n"),
-        "agent/instructions.md": "Reply briefly.\n",
-        "agent/tools/probe.ts": [
-          'import { defineWorkflowTool } from "eve/tools";',
-          'import { run } from "../../lib/run";',
-          'export default defineWorkflowTool({ description: "Run the probe", inputSchema: {}, execute: run });',
-        ].join("\n"),
-        "agent/channels/probe.ts": [
-          'import { defineChannel, GET } from "eve/channels";',
-          'import { start } from "eve/workflow/api";',
-          'import { run } from "../../lib/run";',
-          'export default defineChannel({ routes: [GET("/inline-probe", async () => {',
-          "  const runs = await Promise.all([start(run), start(run)]);",
-          "  return Response.json(runs.map(({ runId }) => runId));",
-          "})] });",
-        ].join("\n"),
-        "lib/run.ts": [
-          'import { mark } from "./step";',
-          'export async function run() { "use workflow"; return mark(); }',
-          'export async function child() { "use workflow"; return "child"; }',
-        ].join("\n"),
-        "lib/step.ts": [
-          'import { start } from "eve/workflow/api";',
-          'import { child } from "./run";',
-          'export async function mark() { "use step"; return { marker: "eve-inline", childRunId: (await start(child)).runId }; }',
-        ].join("\n"),
-      },
-    });
-
-    vi.stubEnv("WORKFLOW_INLINE_DELIVERY", "1");
-    vi.stubEnv("WORKFLOW_LOCAL_DATA_DIR", join(appRoot, ".workflow-data"));
-    vi.stubEnv("VERCEL", "1");
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
-    const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_eve_inline_workflow");
-    const server = (
-      (await import(
-        pathToFileURL(join(outputDir, "functions", "__server.func", "index.mjs")).href
-      )) as { default: HostedServer }
-    ).default;
-    await server.fetch(new Request("https://example.com/eve/v1/health"), { waitUntil() {} });
-    const baseWorld = await getWorld();
-    const calls: { runId: string; held: boolean }[] = [];
-    const consumed: Promise<void>[] = [];
-    const waiting: Promise<unknown>[] = [];
-    let requestContext: { waitUntil(promise: Promise<unknown>): void } | undefined;
-    const globals = globalThis as Record<symbol, unknown>;
-    const previousContext = globals[requestContextKey];
-    const holdWorld: World = {
-      ...baseWorld,
-      capabilities: { ...baseWorld.capabilities, experimental_queueHold: true },
-      async queue(name, message, options) {
-        const runId = (message as { runId: string }).runId;
-        const held = options?.experimental_hold !== undefined;
-        calls.push({ runId, held });
-        const messageId = `msg_inline_${calls.length}` as HeldQueueMessage["messageId"];
-        return {
-          messageId,
-          ...(held && {
-            experimental_hold: {
-              status: "held" as const,
-              messageId,
-              leaseExpiresAt: new Date(Date.now() + 30_000),
-              consume(handler: QueueHandler) {
-                const pending = Promise.resolve().then(async () => {
-                  await handler(message, {
-                    queueName: name,
-                    messageId,
-                    attempt: 1,
-                    deliveryCount: 1,
-                    requestId: "eve-inline-request",
-                    invocationStartedAt: Date.now(),
-                  });
-                });
-                consumed.push(pending);
-                return pending;
-              },
-              async release() {},
-            },
-          }),
-        };
-      },
+  it("defaults to one inline attempt and keeps runtime and build opt-outs effective with warm handlers", async () => {
+    const enabled = await buildProbeApplication(undefined);
+    const disabled = await buildProbeApplication("0");
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      VERCEL_DEPLOYMENT_ID: "dpl_eve_inline_workflow",
     };
-    setWorld(holdWorld);
-    globals[requestContextKey] = { get: () => requestContext };
-    const send = () => {
-      requestContext = { waitUntil: (promise) => waiting.push(promise) };
-      return server.fetch(new Request("https://example.com/inline-probe"), requestContext);
-    };
-
-    try {
-      const response = await send();
-      expect(response.status).toBe(200);
-      const runIds = (await response.json()) as string[];
-      expect(runIds).toHaveLength(2);
-      const held = calls.filter((call) => call.held);
-      expect(held).toHaveLength(1);
-      expect(runIds).toContain(held[0]!.runId);
-      await Promise.all(consumed);
-      await Promise.all(waiting);
-      const result = await getRun<{ marker: string; childRunId: string }>(held[0]!.runId)
-        .returnValue;
-      expect(result.marker).toBe("eve-inline");
-      expect(calls.find((call) => call.runId === result.childRunId)?.held).toBe(false);
-      expect(calls).toHaveLength(3);
-
-      vi.stubEnv("WORKFLOW_INLINE_DELIVERY", "0");
-      const optedOut = await send();
-      expect(optedOut.status).toBe(200);
-      expect(await optedOut.json()).toHaveLength(2);
-      expect(calls.slice(3).map((call) => call.held)).toEqual([false, false]);
-    } finally {
-      globals[requestContextKey] = previousContext;
-      setWorld(baseWorld);
-      await baseWorld.close?.();
-    }
+    delete env.WORKFLOW_INLINE_DELIVERY;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        HOST_PROBE_SOURCE,
+        join(resolvePackageRoot(), "dist", "src", "internal", "workflow", "runtime.js"),
+        enabled.appRoot,
+        enabled.outputDir,
+        disabled.appRoot,
+        disabled.outputDir,
+      ],
+      { env, timeout: 30_000 },
+    );
+    const resultLine = stdout.split("\n").find((line) => line.startsWith(PROBE_RESULT_PREFIX));
+    expect(resultLine).toBeDefined();
+    const report = JSON.parse(resultLine!.slice(PROBE_RESULT_PREFIX.length)) as RuntimeProbe;
+    const initial = report.enabled.initial;
+    expect(initial.status).toBe(200);
+    expect(initial.runIds).toHaveLength(2);
+    expect(new Set(initial.runIds).size).toBe(2);
+    const held = initial.calls.filter((call) => call.held);
+    expect(held).toHaveLength(1);
+    expect(initial.runIds).toContain(held[0]!.runId);
+    expect(report.enabled.result?.marker).toBe("eve-inline");
+    expect(
+      initial.calls.find((call) => call.runId === report.enabled.result?.childRunId)?.held,
+    ).toBe(false);
+    expect(initial.calls).toHaveLength(3);
+    expectQueued(report.enabled.optedOut);
+    expectQueued(report.disabled.initial);
+    expect(report.disabled.initial.runtimeFlag).toBe("0");
+    expect(report.disabled.initial.calls[0]?.queueName).toBe(initial.calls[0]?.queueName);
   }, 120_000);
 });

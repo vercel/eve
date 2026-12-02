@@ -47,7 +47,6 @@ export interface HostSpec {
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly externals: ExternalsPolicy;
   readonly instrumented: boolean;
-  readonly inlineWorkflowDelivery: boolean;
   readonly preset: "vercel" | undefined;
   readonly routes: HostRouteTable;
   readonly runtime: HostRuntime;
@@ -113,7 +112,6 @@ export function createHostSpec(
     extensionOverridePaths: extensionOverridePaths(manifest),
     externals: createExternalsPolicy({ development, manifest, preset }),
     instrumented,
-    inlineWorkflowDelivery: !development && process.env.WORKFLOW_INLINE_DELIVERY === "1",
     locations: {
       appRoot,
       buildDir: dirs.buildDir,
@@ -129,6 +127,7 @@ export function createHostSpec(
     preset,
     routes,
     runtime: {
+      inlineWorkflowDelivery: !development && (process.env.WORKFLOW_INLINE_DELIVERY ?? "1") === "1",
       localTracing: development && !instrumented,
       workflowSandbox: hasWorkflowProgram(manifest),
     },
