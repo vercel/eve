@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { compileAgent } from "../../src/compiler/compile-agent.js";
 import { writeCompiledArtifactsFiles } from "../../src/internal/application/compiled-artifacts.js";
 import { resolvePackageSourceFilePath } from "../../src/internal/application/package.js";
+import { resetTestInstrumentation } from "../../src/internal/testing/reset-test-realm.js";
 import { useTemporaryAppRoots } from "../../src/internal/testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
@@ -23,9 +24,7 @@ describe("writeCompiledArtifactsFiles", () => {
   afterEach(() => {
     delete (globalThis as Record<string, unknown>).__eveInstrumentationLoaded;
     delete (globalThis as Record<string, unknown>).__eveProviderSetups;
-    delete (globalThis as Record<symbol, unknown>)[
-      Symbol.for("eve.harness-instrumentation-providers")
-    ];
+    resetTestInstrumentation();
   });
 
   it("writes instrumentation into a dedicated Nitro plugin instead of inlining it", async () => {
