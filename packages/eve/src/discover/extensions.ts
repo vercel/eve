@@ -309,16 +309,10 @@ async function resolvePackageRoot(input: {
   readonly subpath: string;
   readonly packageName?: string;
 } | null> {
-  if (input.specifier.startsWith(".")) {
+  if (input.specifier.startsWith(".") || isAbsolute(input.specifier)) {
     const target = resolve(input.mountDirectory, input.specifier);
     return (await hasPackageJson(input.source, target))
       ? { packageRoot: target, subpath: "." }
-      : null;
-  }
-
-  if (isAbsolute(input.specifier)) {
-    return (await hasPackageJson(input.source, input.specifier))
-      ? { packageRoot: input.specifier, subpath: "." }
       : null;
   }
 

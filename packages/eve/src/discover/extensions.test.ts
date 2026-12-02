@@ -156,14 +156,14 @@ describe("locateExtensionMountPackage", () => {
           message: expect.stringContaining(specifier),
         }),
       ]);
-      expect(result.diagnostics[0]?.message).toContain(packageName);
+      expect(result.diagnostics[0]?.message).toContain(`package "${packageName}"`);
       expect(result.diagnostics[0]?.message).not.toContain(`from "${packageName}"`);
     },
   );
 
   it.each([
     { label: "relative", specifier: "../../../../packages/crm" },
-    { label: "absolute", specifier: resolve("/repo/packages/crm") },
+    { label: "absolute", specifier: "/repo/packages/crm" },
   ])("resolves a $label package-directory mount", async ({ specifier }) => {
     const appRoot = resolve("/repo/apps/agent");
     const agentRoot = join(appRoot, "agent");
@@ -221,7 +221,7 @@ describe("locateExtensionMountPackage", () => {
       expect.objectContaining({
         code: "discover/extension-package-invalid",
         severity: "error",
-        sourcePath: join(packageRoot, "package.json"),
+        sourcePath: resolve(packageRoot, "package.json"),
       }),
     ]);
   });
