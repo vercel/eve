@@ -46,6 +46,10 @@ function inboxCounterKey(actorId: string): string {
   return `actors/${actorId}/inbox-seq`;
 }
 
+function inboxNotifyKey(actorId: string): string {
+  return `actors/${actorId}/inbox-notify`;
+}
+
 function inboxPrefix(actorId: string): string {
   return `actors/${actorId}/inbox/`;
 }
@@ -56,6 +60,10 @@ function inboxItemKey(actorId: string, seq: number): string {
 
 function streamCounterKey(actorId: string): string {
   return `actors/${actorId}/stream-seq`;
+}
+
+function streamNotifyKey(actorId: string): string {
+  return `actors/${actorId}/stream-notify`;
 }
 
 function streamPrefix(actorId: string): string {
@@ -146,34 +154,61 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
     const keys = await storage.list(prefix);
     const matching = keys.filter((key) => parseSeqFromKey(key, prefix) > afterIndex);
     if (matching.length === 0) return [];
-    const loaded = await Promise.all(matching.map((key) => storage.get(key)));
+    const contiguous: string[] = [];
+    let expectedIndex = afterIndex + 1;
+    for (const key of matching) {
+      if (parseSeqFromKey(key, prefix) !== expectedIndex) break;
+      contiguous.push(key);
+      expectedIndex += 1;
+    }
+    if (contiguous.length === 0) return [];
+    const loaded = await Promise.all(contiguous.map((key) => storage.get(key)));
     const lines: Uint8Array[] = [];
     for (const raw of loaded) {
-      if (raw !== undefined) lines.push(raw);
+      if (raw === undefined) break;
+      lines.push(raw);
     }
     return lines;
   }
 
-  function waitForKeyChange(keys: readonly string[], signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) return Promise.resolve();
-    if (storage.subscribe === undefined) {
-      return delay(pollIntervalMs, signal).catch(() => undefined);
+  function armKeyChange(
+    keys: readonly string[],
+    signal?: AbortSignal,
+  ): { readonly wait: () => Promise<void>; readonly cancel: () => void } {
+    if (signal?.aborted) {
+      return { wait: () => Promise.resolve(), cancel: () => {} };
     }
-    return new Promise<void>((resolve) => {
-      let settled = false;
-      const unsubscribes: (() => void)[] = [];
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        for (const unsubscribe of unsubscribes) unsubscribe();
-        signal?.removeEventListener("abort", done);
-        resolve();
+    if (storage.subscribe === undefined) {
+      return {
+        wait: () => delay(pollIntervalMs, signal).catch(() => undefined),
+        cancel: () => {},
       };
-      for (const key of keys) {
-        unsubscribes.push(storage.subscribe!(key, done));
-      }
-      signal?.addEventListener("abort", done, { once: true });
-    });
+    }
+    let fired = false;
+    let resolveWait: (() => void) | undefined;
+    const unsubscribes: (() => void)[] = [];
+    const cleanup = () => {
+      for (const unsubscribe of unsubscribes.splice(0)) unsubscribe();
+      signal?.removeEventListener("abort", onEvent);
+    };
+    const onEvent = () => {
+      fired = true;
+      cleanup();
+      resolveWait?.();
+    };
+    for (const key of keys) {
+      unsubscribes.push(storage.subscribe(key, onEvent));
+    }
+    signal?.addEventListener("abort", onEvent, { once: true });
+    return {
+      wait: () =>
+        fired || signal?.aborted
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              resolveWait = resolve;
+            }),
+      cancel: cleanup,
+    };
   }
 
   return {
@@ -188,7 +223,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
         deliveredAt: envelope.deliveredAt ?? now(),
       };
       await storage.put(inboxItemKey(actorId, item.seq), encodeValue(item));
-      await storage.put(inboxCounterKey(actorId), encodeValue(counter));
+      await storage.put(inboxNotifyKey(actorId), encodeValue(item.seq));
       return { seq: item.seq };
     },
 
@@ -239,13 +274,21 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
         async *watchInbox(afterSeq, signal) {
           let cursor = afterSeq;
           while (!signal.aborted) {
+            const armed = armKeyChange([inboxNotifyKey(actorId)], signal);
             const batch = await readInboxAfter(actorId, cursor);
-            for (const item of batch) {
-              cursor = item.seq;
-              yield item;
+            if (batch.length > 0) {
+              armed.cancel();
+              for (const item of batch) {
+                cursor = item.seq;
+                yield item;
+              }
+              continue;
             }
-            if (signal.aborted) return;
-            await waitForKeyChange([inboxCounterKey(actorId)], signal);
+            if (signal.aborted) {
+              armed.cancel();
+              return;
+            }
+            await armed.wait();
           }
         },
         async flushLines(lines) {
@@ -261,7 +304,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
               storage.put(streamItemKey(actorId, startSeq + offset + 1), line),
             ),
           );
-          await storage.put(streamCounterKey(actorId), encodeValue(counter));
+          await storage.put(streamNotifyKey(actorId), encodeValue(counter.nextSeq));
           await assertGeneration(actorId, myGeneration);
         },
         async checkpoint(input: ActorCheckpointInput<TState>) {
@@ -314,13 +357,19 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
       let cursor = tailOptions?.afterIndex ?? 0;
       const signal = tailOptions?.signal;
       while (!signal?.aborted) {
+        const armed = armKeyChange([streamNotifyKey(actorId), headKey(actorId)], signal);
         const batch = await readStreamAfter(actorId, cursor);
-        for (const line of batch) {
-          cursor += 1;
-          yield line;
+        if (batch.length > 0) {
+          armed.cancel();
+          for (const line of batch) {
+            cursor += 1;
+            yield line;
+          }
+          continue;
         }
         const head = decodeValue<StoredActorHead>(await storage.get(headKey(actorId)));
         if (head?.status === "completed") {
+          armed.cancel();
           const finalBatch = await readStreamAfter(actorId, cursor);
           for (const line of finalBatch) {
             cursor += 1;
@@ -328,8 +377,11 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
           }
           return;
         }
-        if (signal?.aborted) return;
-        await waitForKeyChange([streamCounterKey(actorId), headKey(actorId)], signal);
+        if (signal?.aborted) {
+          armed.cancel();
+          return;
+        }
+        await armed.wait();
       }
     },
 
