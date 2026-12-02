@@ -150,4 +150,62 @@ describe("chunked SessionRecord", () => {
     expect(recovered.recovery?.kind).toBe("cancel-open-turn");
     expect(recovered.checkpoint.history).toEqual([msg("hello")]);
   });
+
+  it("preserves URL and Uint8Array attachments in history chunks and coalesces past maxHistoryChunks", async () => {
+    const chunks = createInMemoryHistoryChunkStore();
+    const attachmentMsg: HarnessModelMessage = {
+      role: "user",
+      content: [
+        { type: "file", mediaType: "image/png", data: new URL("https://example.com/a.png") },
+        { type: "file", mediaType: "application/octet-stream", data: new Uint8Array([9, 8, 7]) },
+      ],
+    } as never;
+
+    const first = await writeSessionRecord({
+      sessionId: "sess-serde",
+      generation: 1,
+      throughSeq: 1,
+      checkpoint: makeCheckpoint([attachmentMsg]),
+      chunks,
+      maxHistoryChunks: 2,
+    });
+    const second = await writeSessionRecord({
+      sessionId: "sess-serde",
+      generation: 2,
+      throughSeq: 2,
+      previous: first.head,
+      checkpoint: makeCheckpoint([attachmentMsg, msg("two")]),
+      chunks,
+      maxHistoryChunks: 2,
+    });
+    expect(second.head.historyChunks).toHaveLength(2);
+
+    const coalesced = await writeSessionRecord({
+      sessionId: "sess-serde",
+      generation: 3,
+      throughSeq: 3,
+      previous: second.head,
+      checkpoint: makeCheckpoint([attachmentMsg, msg("two"), msg("three")]),
+      chunks,
+      maxHistoryChunks: 2,
+    });
+    expect(coalesced.head.historyChunks).toHaveLength(1);
+    expect(coalesced.obsoleteChunkIds).toHaveLength(2);
+    await deleteObsoleteHistoryChunks("sess-serde", coalesced.obsoleteChunkIds, chunks);
+
+    const loaded = await readSessionRecord({
+      sessionId: "sess-serde",
+      head: coalesced.head,
+      chunks,
+    });
+    const firstMessage = loaded.checkpoint.history[0];
+    expect(firstMessage?.role).toBe("user");
+    const parts = Array.isArray(firstMessage?.content)
+      ? (firstMessage.content as readonly { data: unknown }[])
+      : [];
+    expect(parts[0]!.data).toBeInstanceOf(URL);
+    expect((parts[0]!.data as URL).href).toBe("https://example.com/a.png");
+    expect(parts[1]!.data).toBeInstanceOf(Uint8Array);
+    expect([...(parts[1]!.data as Uint8Array)]).toEqual([9, 8, 7]);
+  });
 });

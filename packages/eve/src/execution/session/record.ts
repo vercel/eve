@@ -2,11 +2,12 @@ import type { SessionCheckpoint } from "#execution/session/checkpoint.js";
 import { migrateSessionCheckpoint } from "#execution/session/checkpoint-migrations.js";
 import type { HandedOn } from "#execution/session/handed-on.js";
 import { OPEN_TURN_SCHEMA_VERSION, type OpenTurn } from "#execution/session/open-turn.js";
+import { decodeWireBytes, encodeWireBytes } from "#execution/session/wire-codec.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { utf8Bytes, utf8String } from "#shared/bytes.js";
 import { sha256Hex } from "#shared/digest.js";
 
 export const SESSION_RECORD_VERSION = 1 as const;
+export const MAX_HISTORY_CHUNKS = 32;
 
 export interface HistoryChunkRef {
   readonly id: string;
@@ -26,6 +27,7 @@ export interface SessionRecordHead {
   readonly version: typeof SESSION_RECORD_VERSION;
   readonly generation: number;
   readonly throughSeq: number;
+  readonly nextChunkSeq?: number;
   readonly timeoutDeadline?: number;
   readonly openVersion?: number;
   readonly open?: OpenTurn;
@@ -44,6 +46,7 @@ export interface WriteSessionRecordInput {
   readonly timeoutDeadline?: number;
   readonly handedOn?: readonly HandedOn[];
   readonly chunks: HistoryChunkStore;
+  readonly maxHistoryChunks?: number;
 }
 
 export interface WriteSessionRecordResult {
@@ -74,6 +77,8 @@ export async function writeSessionRecord(
 ): Promise<WriteSessionRecordResult> {
   const { history, ...checkpointMeta } = input.checkpoint;
   const previousChunks = input.previous?.historyChunks ?? [];
+  const maxChunks = input.maxHistoryChunks ?? MAX_HISTORY_CHUNKS;
+  let nextChunkSeq = input.previous?.nextChunkSeq ?? previousChunks.length;
   const writtenChunkIds: string[] = [];
   let nextChunks: HistoryChunkRef[];
   let obsoleteChunkIds: string[];
@@ -84,30 +89,45 @@ export async function writeSessionRecord(
     history.length >= previousCount &&
     prefixMatches(history, previousChunks);
 
-  if (canReusePrefix) {
+  const needsCoalesce =
+    canReusePrefix && history.length > previousCount && previousChunks.length >= maxChunks;
+
+  if (canReusePrefix && !needsCoalesce) {
     nextChunks = [...previousChunks];
     obsoleteChunkIds = [];
     if (history.length > previousCount) {
       const delta = history.slice(previousCount);
-      const ref = await writeChunk(input.sessionId, delta, input.chunks);
+      nextChunkSeq += 1;
+      const ref = await writeChunk(
+        input.sessionId,
+        `g${input.generation}-c${nextChunkSeq}`,
+        delta,
+        input.chunks,
+      );
       nextChunks.push(ref);
       writtenChunkIds.push(ref.id);
     }
   } else {
     nextChunks = [];
     if (history.length > 0) {
-      const ref = await writeChunk(input.sessionId, history, input.chunks);
+      nextChunkSeq += 1;
+      const ref = await writeChunk(
+        input.sessionId,
+        `g${input.generation}-c${nextChunkSeq}`,
+        history,
+        input.chunks,
+      );
       nextChunks.push(ref);
       writtenChunkIds.push(ref.id);
     }
-    const kept = new Set(nextChunks.map((ref) => ref.id));
-    obsoleteChunkIds = previousChunks.map((ref) => ref.id).filter((id) => !kept.has(id));
+    obsoleteChunkIds = previousChunks.map((ref) => ref.id);
   }
 
   const head: SessionRecordHead = {
     version: SESSION_RECORD_VERSION,
     generation: input.generation,
     throughSeq: input.throughSeq,
+    nextChunkSeq,
     ...(input.timeoutDeadline !== undefined && { timeoutDeadline: input.timeoutDeadline }),
     ...(input.open !== undefined && {
       openVersion: OPEN_TURN_SCHEMA_VERSION,
@@ -147,7 +167,7 @@ export async function readSessionRecord(input: {
       if (bytes === undefined) {
         throw new Error(`Missing history chunk "${ref.id}" for session "${input.sessionId}".`);
       }
-      return JSON.parse(utf8String(bytes)) as HarnessModelMessage[];
+      return decodeWireBytes<HarnessModelMessage[]>(bytes);
     }),
   );
 
@@ -204,13 +224,12 @@ export function createInMemoryHistoryChunkStore(): HistoryChunkStore & {
 
 async function writeChunk(
   sessionId: string,
+  id: string,
   messages: readonly HarnessModelMessage[],
   chunks: HistoryChunkStore,
 ): Promise<HistoryChunkRef> {
-  const encoded = JSON.stringify(messages);
-  const bytes = utf8Bytes(encoded);
+  const bytes = encodeWireBytes(messages);
   const digest = sha256Hex(bytes);
-  const id = digest.slice(0, 24);
   await chunks.put(historyChunkKey(sessionId, id), bytes);
   return { id, count: messages.length, digest };
 }
@@ -223,7 +242,7 @@ function prefixMatches(
   for (const ref of chunks) {
     const slice = history.slice(offset, offset + ref.count);
     if (slice.length !== ref.count) return false;
-    if (sha256Hex(JSON.stringify(slice)) !== ref.digest) return false;
+    if (sha256Hex(encodeWireBytes(slice)) !== ref.digest) return false;
     offset += ref.count;
   }
   return true;
