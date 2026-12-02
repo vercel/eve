@@ -81,12 +81,14 @@ export class SessionStateCursor {
 
   private async flushRecord(): Promise<void> {
     if (this.record === undefined) return;
-    const handedOn = this.handedOnSince.splice(0);
+    const count = this.handedOnSince.length;
+    const handedOn = this.handedOnSince.slice(0, count);
     await this.record({
       values: this.values,
       open: this.openTurn,
       handedOn,
     });
+    this.handedOnSince.splice(0, count);
   }
 
   async advance<T extends SessionStateTransition>(
