@@ -17,6 +17,7 @@ import {
   parseBuiltInExtensionPackageRoots,
   parseExtensionPackageRoots,
 } from "#shared/extension-package-contract.js";
+import { isObject } from "#shared/guards.js";
 
 const DISCOVER_EXTENSION_MOUNT_UNRESOLVED = "discover/extension-mount-unresolved";
 
@@ -158,14 +159,13 @@ export async function locateExtensionMount(input: {
     };
   }
 
-  const externalDependencies = await resolveActiveExtensionExternalDependencies({
-    appRoot: input.appRoot,
-    distRoot: location.distRoot,
-    externalDependencies: compatibility.build?.externalDependencies ?? [],
-    optionalDependencies: location.optionalDependencies,
-    packageRoot: location.packageRoot,
-    source: input.source,
-  });
+  const externalDependencies = await resolveActiveExtensionExternalDependencies(
+    input.source,
+    location.distRoot,
+    input.appRoot,
+    compatibility.build?.externalDependencies ?? [],
+    location.optionalDependencies,
+  );
 
   return {
     location: {
@@ -283,30 +283,19 @@ export async function locateExtensionMountPackage(input: {
 
   const packageName = typeof pkg.name === "string" && pkg.name.length > 0 ? pkg.name : specifier;
 
-  const packageLocation: {
-    namespace: string;
-    specifier: string;
-    packageName: string;
-    packageRoot: string;
-    authoredSourceRoot?: string;
-    builtIn: boolean;
-    distRoot: string;
-    optionalDependencies: ReadonlySet<string>;
-  } = {
-    namespace,
-    specifier,
-    packageName,
-    packageRoot,
-    builtIn: builtInExtension !== null,
-    distRoot: resolve(packageRoot, extension.dist),
-    optionalDependencies: collectOptionalPackageDependencies(pkg),
-  };
-  if (extension.source !== undefined) {
-    packageLocation.authoredSourceRoot = resolve(packageRoot, extension.source);
-  }
-
   return {
-    location: packageLocation,
+    location: {
+      namespace,
+      specifier,
+      packageName,
+      packageRoot,
+      ...(extension.source === undefined
+        ? {}
+        : { authoredSourceRoot: resolve(packageRoot, extension.source) }),
+      builtIn: builtInExtension !== null,
+      distRoot: resolve(packageRoot, extension.dist),
+      optionalDependencies: collectOptionalPackageDependencies(pkg),
+    },
     diagnostics: [],
   };
 }
@@ -333,49 +322,29 @@ async function resolvePackageRoot(input: {
   return await findInstalledPackageInAncestors(input.source, input.appRoot, packageSubpath);
 }
 
-async function resolveActiveExtensionExternalDependencies(input: {
-  readonly appRoot: string;
-  readonly distRoot: string;
-  readonly externalDependencies: readonly string[];
-  readonly optionalDependencies: ReadonlySet<string>;
-  readonly packageRoot: string;
-  readonly source: ProjectSource;
-}): Promise<readonly string[]> {
+async function resolveActiveExtensionExternalDependencies(
+  source: ProjectSource,
+  distRoot: string,
+  appRoot: string,
+  externalDependencies: readonly string[],
+  optionalDependencies: ReadonlySet<string>,
+): Promise<readonly string[]> {
   const active: string[] = [];
-  for (const dependency of input.externalDependencies) {
-    if (
-      !input.optionalDependencies.has(dependency) ||
-      (await isExtensionExternalDependencyInstalled(input, dependency))
-    ) {
+  for (const dependency of externalDependencies) {
+    if (!optionalDependencies.has(dependency)) {
+      active.push(dependency);
+      continue;
+    }
+    const installed =
+      source.kind === "disk"
+        ? tryResolveExtensionExternalDependency(dependency, [distRoot, appRoot]) !== undefined
+        : (await findInstalledPackageInAncestors(source, distRoot, dependency)) !== null ||
+          (await findInstalledPackageInAncestors(source, appRoot, dependency)) !== null;
+    if (installed) {
       active.push(dependency);
     }
   }
   return active;
-}
-
-async function isExtensionExternalDependencyInstalled(
-  input: {
-    readonly appRoot: string;
-    readonly distRoot: string;
-    readonly packageRoot: string;
-    readonly source: ProjectSource;
-  },
-  dependency: string,
-): Promise<boolean> {
-  if (input.source.kind === "disk") {
-    return (
-      tryResolveExtensionExternalDependency(dependency, {
-        appRoot: input.appRoot,
-        sourceRoots: [input.distRoot],
-      }) !== undefined
-    );
-  }
-  for (const startDir of [input.distRoot, input.packageRoot, input.appRoot]) {
-    if ((await findInstalledPackageInAncestors(input.source, startDir, dependency)) !== null) {
-      return true;
-    }
-  }
-  return false;
 }
 
 async function findInstalledPackageInAncestors(
@@ -403,33 +372,25 @@ function collectOptionalPackageDependencies(pkg: {
   readonly peerDependencies?: unknown;
   readonly peerDependenciesMeta?: unknown;
 }): ReadonlySet<string> {
-  const required = new Set(recordKeys(pkg.dependencies));
-  const optional = new Set<string>();
-  for (const name of recordKeys(pkg.optionalDependencies)) {
-    if (!required.has(name)) {
-      optional.add(name);
-    }
-  }
-  const peerMeta = isObjectRecord(pkg.peerDependenciesMeta) ? pkg.peerDependenciesMeta : undefined;
-  for (const name of recordKeys(pkg.peerDependencies)) {
-    const entry = peerMeta?.[name];
-    if (isObjectRecord(entry) && entry.optional === true) {
-      if (!required.has(name)) {
-        optional.add(name);
+  const optional = new Set(
+    isObject(pkg.optionalDependencies) ? Object.keys(pkg.optionalDependencies) : [],
+  );
+  const dependencies = isObject(pkg.dependencies) ? pkg.dependencies : undefined;
+  const peerMeta = isObject(pkg.peerDependenciesMeta) ? pkg.peerDependenciesMeta : undefined;
+  if (isObject(pkg.peerDependencies)) {
+    for (const name of Object.keys(pkg.peerDependencies)) {
+      const entry =
+        peerMeta !== undefined && Object.hasOwn(peerMeta, name) ? peerMeta[name] : undefined;
+      if (isObject(entry) && entry.optional === true) {
+        if (dependencies === undefined || !Object.hasOwn(dependencies, name)) {
+          optional.add(name);
+        }
+      } else {
+        optional.delete(name);
       }
-    } else {
-      optional.delete(name);
     }
   }
   return optional;
-}
-
-function recordKeys(value: unknown): string[] {
-  return isObjectRecord(value) ? Object.keys(value) : [];
-}
-
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function packageSpecifierSubpath(specifier: string): string {

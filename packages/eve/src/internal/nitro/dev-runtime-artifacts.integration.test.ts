@@ -5,6 +5,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rm,
   symlink,
   utimes,
   writeFile,
@@ -1137,8 +1138,11 @@ describe("development runtime artifact snapshots", () => {
         type: "module",
         exports: { ".": "./dist/extension/extension.mjs" },
         dependencies: { "required-ext": "1.0.0" },
-        peerDependencies: { "optional-driver": "^1.0.0" },
-        peerDependenciesMeta: { "optional-driver": { optional: true } },
+        peerDependencies: { "optional-driver": "^1.0.0", "optional-subpath": "^1.0.0" },
+        peerDependenciesMeta: {
+          "optional-driver": { optional: true },
+          "optional-subpath": { optional: true },
+        },
         eve: { extension: { dist: "dist/extension" } },
       }),
     );
@@ -1149,7 +1153,7 @@ describe("development runtime artifact snapshots", () => {
         formatVersion: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
         builtWithEve: resolveInstalledPackageInfo().version,
         contractMajor: EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
-        build: { externalDependencies: ["optional-driver", "required-ext"] },
+        build: { externalDependencies: ["optional-driver", "optional-subpath", "required-ext"] },
       }),
     );
     await writeFile(
@@ -1189,13 +1193,28 @@ describe("development runtime artifact snapshots", () => {
     );
     await writeFile(join(optionalPkgRoot, "index.js"), "export const optional = true;\n");
 
+    const optionalSubpathRoot = join(appRoot, "node_modules", "optional-subpath");
+    await mkdir(optionalSubpathRoot, { recursive: true });
+    await writeFile(
+      join(optionalSubpathRoot, "package.json"),
+      JSON.stringify({
+        name: "optional-subpath",
+        version: "1.0.0",
+        type: "module",
+        exports: { "./client": "./client.js" },
+      }),
+    );
+    await writeFile(join(optionalSubpathRoot, "client.js"), "export const subpath = true;\n");
+
     const withOptional = await compileAgent({ startPath: appRoot });
     expect(withOptional.manifest.extensionMounts[0]?.externalDependencies).toEqual([
       "optional-driver",
+      "optional-subpath",
       "required-ext",
     ]);
     expect(withOptional.manifest.config.build?.externalDependencies).toEqual([
       "optional-driver",
+      "optional-subpath",
       "required-ext",
     ]);
 
@@ -1203,5 +1222,13 @@ describe("development runtime artifact snapshots", () => {
     await expect(
       realpath(join(snapshotWithOptional.runtimeAppRoot, "node_modules", "optional-driver")),
     ).resolves.toBe(await realpath(optionalPkgRoot));
+    await expect(
+      realpath(join(snapshotWithOptional.runtimeAppRoot, "node_modules", "optional-subpath")),
+    ).resolves.toBe(await realpath(optionalSubpathRoot));
+
+    await rm(requiredPkgRoot, { recursive: true, force: true });
+    await expect(stageDevelopmentRuntimeArtifactsSnapshot(withOptional)).rejects.toThrow(
+      'Cannot resolve extension external dependency "required-ext" from its mounted extension package.',
+    );
   });
 });

@@ -134,19 +134,28 @@ describe("locateExtensionMountPackage", () => {
         [`${agentRoot}/extensions/adapter.ts`]: 'export { default } from "@acme/adapter";\n',
         [`${packageRoot}/package.json`]: JSON.stringify({
           name: "@acme/adapter",
-          dependencies: { "@acme/required": "1.0.0" },
+          dependencies: {
+            "@acme/required": "1.0.0",
+            "@acme/optional-overriding-dep": "1.0.0",
+            "@acme/dep-and-optional-peer": "1.0.0",
+          },
           optionalDependencies: {
             "@acme/optional-installed": "1.0.0",
             "@acme/optional-missing": "1.0.0",
+            "@acme/optional-overriding-dep": "1.0.0",
+            "@acme/optional-and-required-peer": "1.0.0",
           },
           peerDependencies: {
             "@acme/required-peer": "^1.0.0",
             "@acme/optional-peer-installed": "^1.0.0",
             "@acme/optional-peer-missing": "^1.0.0",
+            "@acme/dep-and-optional-peer": "^1.0.0",
+            "@acme/optional-and-required-peer": "^1.0.0",
           },
           peerDependenciesMeta: {
             "@acme/optional-peer-installed": { optional: true },
             "@acme/optional-peer-missing": { optional: true },
+            "@acme/dep-and-optional-peer": { optional: true },
           },
           eve: { extension: { dist: "dist/extension" } },
         }),
@@ -163,6 +172,9 @@ describe("locateExtensionMountPackage", () => {
               "@acme/optional-missing",
               "@acme/optional-peer-installed",
               "@acme/optional-peer-missing",
+              "@acme/optional-overriding-dep",
+              "@acme/dep-and-optional-peer",
+              "@acme/optional-and-required-peer",
             ],
           },
         }),
@@ -191,6 +203,8 @@ describe("locateExtensionMountPackage", () => {
       "@acme/required-peer",
       "@acme/optional-installed",
       "@acme/optional-peer-installed",
+      "@acme/dep-and-optional-peer",
+      "@acme/optional-and-required-peer",
     ]);
   });
 });
