@@ -736,7 +736,7 @@ describe("Slack input request cards", () => {
     const { answer, ask, blocksOf, calls } = harness();
     await ask({
       ...freeformQuestion,
-      request: { ...freeformQuestion.request, prompt: "Scope & <!here>?" },
+      request: { ...freeformQuestion.request, prompt: "Scope for **billing** & <!here>?" },
     });
 
     await answer("q_scope", { text: "<!channel> & <@U1>" });
@@ -746,7 +746,7 @@ describe("Slack input request cards", () => {
     expect(blocksOf(update)).toEqual([
       {
         text: {
-          text: "Scope &amp; &lt;!here&gt;?\n:white_check_mark: *&lt;!channel&gt; &amp; &lt;@U1&gt;* by <@U_BOB>",
+          text: "Scope for *billing* &amp; &lt;!here&gt;?\n:white_check_mark: *&lt;!channel&gt; &amp; &lt;@U1&gt;* by <@U_BOB>",
           type: "mrkdwn",
         },
         type: "section",

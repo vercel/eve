@@ -379,6 +379,52 @@ describe("renderInteractionBlocks", () => {
     expect(section.text.text).toBe(prompt);
   });
 
+  it("converts GFM formatting to Slack mrkdwn while keeping code, links, and control sequences safe", () => {
+    const prompt = [
+      "## Clarification",
+      "Update **app.ts**, **`config.ts`**, and ~~legacy.ts~~; keep `**glob**` literal.",
+      "See [https://trusted.example](https://evil.example) & <!channel>.",
+      "```md",
+      "## Not a heading",
+      "**not bold**",
+      "```",
+    ].join("\n");
+    const expected = [
+      "*Clarification*",
+      "Update *app.ts*, *`config.ts`*, and ~legacy.ts~; keep `**glob**` literal.",
+      "See [https://trusted.example](https://evil.example) &amp; &lt;!channel&gt;.",
+      "```md",
+      "## Not a heading",
+      "**not bold**",
+      "```",
+    ].join("\n");
+
+    const freeform = makeRequest({ prompt });
+    const [freeformSection] = renderInteractionBlocks(freeform) as [{ text: { text: string } }];
+    expect(freeformSection.text.text).toBe(expected);
+    expect(renderInteractionPostParts(freeform).controls.text).toBe(expected);
+
+    const [selectSection] = renderInteractionBlocks(
+      makeRequest({
+        display: "select",
+        options: [{ id: "a", label: "A" }],
+        prompt: "Pick **option** for `**glob**`?",
+      }),
+    ) as [{ text: { text: string } }];
+    expect(selectSection.text.text).toBe("Pick *option* for `**glob**`?");
+
+    const [card] = renderInteractionBlocks(
+      makeRequest({
+        options: [
+          { id: "yes", label: "Yes" },
+          { id: "no", label: "No" },
+        ],
+        prompt: "Update **config.ts**?",
+      }),
+    ) as [{ body: { text: string } }];
+    expect(card.body.text).toBe("Update *config.ts*?");
+  });
+
   it("renders a radio_buttons widget for select-display requests with ≤6 options", () => {
     const blocks = renderInteractionBlocks(
       makeRequest({
@@ -607,6 +653,29 @@ describe("buildFreeformModalView", () => {
     expect(view.title).toEqual({ type: "plain_text", text: "Ship A & B <now>?" });
     expect((view.blocks as Array<{ text?: { text?: string } }>)[0]?.text?.text).toBe(
       "Ship A &amp; B &lt;now&gt;?",
+    );
+  });
+
+  it("converts GFM formatting in the modal prompt section while staying idempotent on mrkdwn", () => {
+    const metadata = {
+      continuationToken: "slack:C01:1.0",
+      channelId: "C01",
+      threadTs: "1.0",
+      messageTs: "1.1",
+      requestId: "call_abc",
+    };
+    const fromGfm = buildFreeformModalView({
+      metadata,
+      prompt:
+        "## Clarification\nUpdate **app.ts** and `**glob**` &amp; [docs](https://example.com)?",
+    });
+    const expected =
+      "*Clarification*\nUpdate *app.ts* and `**glob**` &amp; [docs](https://example.com)?";
+    expect((fromGfm.blocks as Array<{ text?: { text?: string } }>)[0]?.text?.text).toBe(expected);
+
+    const fromMrkdwn = buildFreeformModalView({ metadata, prompt: expected });
+    expect((fromMrkdwn.blocks as Array<{ text?: { text?: string } }>)[0]?.text?.text).toBe(
+      expected,
     );
   });
 

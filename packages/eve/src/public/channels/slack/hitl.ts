@@ -8,6 +8,10 @@ import {
 } from "#public/channels/slack/limits.js";
 import { escapeSlackText, unescapeSlackText } from "#compiled/@chat-adapter/slack/format.js";
 import type { BlockKitBlock } from "#public/channels/slack/blocks.js";
+import {
+  formatSlackPromptMrkdwn,
+  gfmFormattingToSlackMrkdwn,
+} from "#public/channels/slack/mrkdwn.js";
 import type { SlackInteractionCardParts } from "#public/channels/slack/renderers.js";
 import { type Answer, parseAnswer, type ValidatedAnswer } from "#shared/input.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
@@ -205,7 +209,10 @@ export function renderInteractionBlocks(
   route?: SlackHitlRoute,
 ): BlockKitBlock[] {
   const prompt = {
-    text: { text: truncateSectionText(escapeSlackText(request.request.prompt)), type: "mrkdwn" },
+    text: {
+      text: truncateSectionText(formatSlackPromptMrkdwn(request.request.prompt)),
+      type: "mrkdwn",
+    },
     type: "section",
   };
   const details = renderInteractionDetailBlocks(request);
@@ -279,7 +286,7 @@ export function renderInteractionPostParts(
   route?: SlackHitlRoute,
 ): SlackInteractionCardParts {
   const blocks = renderInteractionBlocks(request, route);
-  return { controls: { blocks, text: escapeSlackText(request.request.prompt) } };
+  return { controls: { blocks, text: formatSlackPromptMrkdwn(request.request.prompt) } };
 }
 
 export type HitlFreeformModalMetadata = SlackSessionTarget & {
@@ -298,7 +305,15 @@ export function buildFreeformModalView(input: {
 }): Record<string, unknown> {
   const title = input.prompt ? truncateModalTitle(unescapeSlackText(input.prompt)) : "Your answer";
   const promptBlocks = input.prompt
-    ? [{ type: "section", text: { type: "mrkdwn", text: truncateSectionText(input.prompt) } }]
+    ? [
+        {
+          type: "section",
+          text: {
+            type: "mrkdwn",
+            text: truncateSectionText(gfmFormattingToSlackMrkdwn(input.prompt)),
+          },
+        },
+      ]
     : [];
   return {
     type: "modal",
@@ -368,11 +383,16 @@ function renderInteractionCardBlock(
   request: Interaction,
   actionId: string,
 ): Record<string, unknown> {
+  const formattedPrompt = formatSlackPromptMrkdwn(request.request.prompt);
+  const bodyText =
+    !formattedPrompt.includes("\n") && !formattedPrompt.includes("*")
+      ? `*${formattedPrompt}*`
+      : formattedPrompt;
   const card: Record<string, unknown> = {
     type: "card",
     body: {
       type: "mrkdwn",
-      text: truncateCardBodyText(`*${escapeSlackText(request.request.prompt)}*`),
+      text: truncateCardBodyText(bodyText),
       verbatim: false,
     },
     actions: cardButtonOptions(request).map((opt, index) => buildCardButton(opt, actionId, index)),
