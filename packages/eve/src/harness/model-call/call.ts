@@ -258,13 +258,15 @@ export class ModelCaller {
     await step.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
   }
 
-  async failIfCompactionFailed(): Promise<StepResult | undefined> {
+  async failIfCompactionFailed(perUserTurnModel: boolean): Promise<StepResult | undefined> {
     if (this.compactionFailure === undefined) return undefined;
     const { error } = this.compactionFailure;
     if (error instanceof CompactionOverLimitError || error instanceof CompactionOverflowError) {
       return reportCompactionFailure(this.step, error);
     }
-    return reportModelCallFailure(this.step, error);
+    return reportModelCallFailure(this.step, error, {
+      perUserModel: perUserTurnModel && agentSettings(this.step).compactionModel === undefined,
+    });
   }
 
   async abandon(): Promise<readonly ModelMessage[]> {
