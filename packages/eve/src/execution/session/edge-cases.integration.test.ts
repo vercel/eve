@@ -64,7 +64,6 @@ vi.setConfig({ testTimeout: 90_000 });
 
 afterEach(() => {
   resetTestInstrumentation();
-  resetTestInstrumentation();
 });
 
 const HEARD_TYPES = [

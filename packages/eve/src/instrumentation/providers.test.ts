@@ -38,7 +38,6 @@ describe("registerInstrumentationProvider", () => {
   beforeEach(() => {
     vi.unstubAllEnvs();
     resetTestInstrumentation();
-    resetTestInstrumentation();
   });
 
   it("registers a provider under its slot", async () => {
@@ -141,7 +140,6 @@ describe("seedInstrumentationProviders", () => {
   beforeEach(() => {
     vi.unstubAllEnvs();
     resetTestInstrumentation();
-    resetTestInstrumentation();
     vi.stubEnv("EVE_TRACES", "off");
     vi.stubEnv("VERCEL_ENV", undefined);
     vi.stubEnv(DEVELOPMENT_WORKER_APP_ROOT_ENV, "/tmp/eve-seed-test");
@@ -221,7 +219,6 @@ describe("finalizeInstrumentationProviders", () => {
 
   beforeEach(() => {
     vi.unstubAllEnvs();
-    resetTestInstrumentation();
     resetTestInstrumentation();
   });
 
