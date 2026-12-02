@@ -425,7 +425,7 @@ function publicInvocationFailure(
 }
 
 function vercelDeploymentId(): string | undefined {
-  return processPlatformNow().deployment.deploymentId();
+  return processPlatformNow().deployment.invocationData?.()?.vercelDeploymentId;
 }
 
 function conflict(message: string): AgentInvocationMutationResult {

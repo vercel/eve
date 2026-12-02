@@ -31,7 +31,6 @@ import {
 import { HttpError } from "#channel/http-error.js";
 import { isLoopbackHostname } from "#shared/network-address.js";
 
-const vercelOidcLog = createLogger("auth.vercel-oidc");
 const httpBasicLog = createLogger("auth.http-basic");
 
 /**
