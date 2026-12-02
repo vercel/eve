@@ -39,7 +39,7 @@ export async function checkReadiness(
       key = `doctor:${randomUUID()}`;
     await db.put(key, { probe: true }, -1);
     const before = await db.hasRecord(key);
-    await db.purge();
+    await db.purge({ recordsOnly: true });
     const after = await db.hasRecord(key);
     if (!before || after) throw new Error("Retention deletion not observed");
     return `${storageBackend(c)}: authenticated write/read and physical expiry deletion verified in this instance's namespace`;
