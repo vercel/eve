@@ -1,9 +1,10 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
 import type { Plugin } from "rolldown";
 
 import { escapeRegex, prefixRegex } from "#internal/bundler/filters.js";
+import { parseWithRolldownAst } from "#internal/bundler/rolldown.js";
 
 const MOUNT_QUERY = "?eve-mount=";
 const MOUNT_BIND_PREFIX = "\0eve-mount-bind:";
@@ -91,6 +92,131 @@ function isExtensionDeclarationFile(canonicalFilePath: string, canonicalRoot: st
   );
 }
 
+interface ModuleAstNode {
+  readonly type: string;
+  readonly body?: readonly ModuleAstNode[];
+  readonly computed?: boolean;
+  readonly declaration?: ModuleAstNode | null;
+  readonly exportKind?: string;
+  readonly exported?: ModuleAstNode;
+  readonly importKind?: string;
+  readonly imported?: ModuleAstNode;
+  readonly local?: ModuleAstNode;
+  readonly name?: string;
+  readonly object?: ModuleAstNode;
+  readonly property?: ModuleAstNode;
+  readonly source?: { readonly value?: unknown } | null;
+  readonly specifiers?: readonly ModuleAstNode[];
+  readonly value?: unknown;
+}
+
+function astIdentifierOrLiteralName(node: ModuleAstNode | undefined): string | undefined {
+  if (node === undefined) return undefined;
+  if (node.type === "Identifier" && typeof node.name === "string") return node.name;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  return undefined;
+}
+
+function findReexportedBindingOrigin(
+  program: ModuleAstNode,
+  exportName: string,
+): { readonly source: string; readonly importedName: string } | undefined {
+  const body = program.body;
+  if (!Array.isArray(body)) return undefined;
+  const imports = new Map<string, { readonly source: string; readonly importedName: string }>();
+  const namespaceImports = new Map<string, string>();
+  for (const statement of body) {
+    if (
+      statement.type !== "ImportDeclaration" ||
+      statement.importKind === "type" ||
+      typeof statement.source?.value !== "string"
+    ) {
+      continue;
+    }
+    const source = statement.source.value;
+    for (const specifier of statement.specifiers ?? []) {
+      if (specifier.importKind === "type") continue;
+      const localName = astIdentifierOrLiteralName(specifier.local);
+      if (localName === undefined) continue;
+      if (specifier.type === "ImportDefaultSpecifier") {
+        imports.set(localName, { source, importedName: "default" });
+      } else if (specifier.type === "ImportSpecifier") {
+        const importedName = astIdentifierOrLiteralName(specifier.imported);
+        if (importedName !== undefined) {
+          imports.set(localName, { source, importedName });
+        }
+      } else if (specifier.type === "ImportNamespaceSpecifier") {
+        namespaceImports.set(localName, source);
+      }
+    }
+  }
+  for (const statement of body) {
+    if (statement.type === "ExportDefaultDeclaration" && exportName === "default") {
+      const declaration = statement.declaration;
+      if (declaration?.type === "Identifier" && typeof declaration.name === "string") {
+        return imports.get(declaration.name);
+      }
+      if (
+        declaration?.type === "MemberExpression" &&
+        declaration.computed !== true &&
+        declaration.object?.type === "Identifier" &&
+        typeof declaration.object.name === "string"
+      ) {
+        const source = namespaceImports.get(declaration.object.name);
+        const importedName = astIdentifierOrLiteralName(declaration.property);
+        if (source !== undefined && importedName !== undefined) {
+          return { source, importedName };
+        }
+      }
+      return undefined;
+    }
+    if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") {
+      continue;
+    }
+    for (const specifier of statement.specifiers ?? []) {
+      if (specifier.exportKind === "type") continue;
+      if (astIdentifierOrLiteralName(specifier.exported) !== exportName) continue;
+      const localName = astIdentifierOrLiteralName(specifier.local);
+      if (localName === undefined) continue;
+      if (typeof statement.source?.value === "string") {
+        return { source: statement.source.value, importedName: localName };
+      }
+      return imports.get(localName);
+    }
+  }
+  return undefined;
+}
+
+function programHasDefaultExport(program: ModuleAstNode): boolean {
+  const body = program.body;
+  if (!Array.isArray(body)) return true;
+  let hasEsmValueExport = false;
+  for (const statement of body) {
+    if (statement.type === "ExportDefaultDeclaration") {
+      return true;
+    }
+    if (statement.type === "ExportAllDeclaration" && statement.exportKind !== "type") {
+      hasEsmValueExport = true;
+      continue;
+    }
+    if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") {
+      continue;
+    }
+    if (statement.declaration != null) {
+      hasEsmValueExport = true;
+      continue;
+    }
+    for (const specifier of statement.specifiers ?? []) {
+      if (specifier.exportKind === "type") continue;
+      hasEsmValueExport = true;
+      if (astIdentifierOrLiteralName(specifier.exported) === "default") {
+        return true;
+      }
+    }
+  }
+  return !hasEsmValueExport;
+}
+
 export function createExtensionMountPlugin(
   mounts: readonly Mount[],
   overridePaths: ReadonlyMap<string, string> = new Map(),
@@ -119,6 +245,77 @@ export function createExtensionMountPlugin(
     [...overridePaths].map(([path, id]) => [canonical(path), byId.get(id)]),
   );
   const packageEntryPaths = new Set<string>();
+  const handleFilesByRoot = new Map<string, Promise<ReadonlySet<string>>>();
+  const defaultExportByFile = new Map<string, Promise<boolean>>();
+  const resolveHandleFiles = (
+    canonicalRoot: string,
+    resolveImport: (
+      source: string,
+      importer: string,
+    ) => Promise<{ readonly id: string; readonly external?: boolean | string } | null>,
+  ): Promise<ReadonlySet<string>> => {
+    let cached = handleFilesByRoot.get(canonicalRoot);
+    if (cached !== undefined) return cached;
+    cached = (async () => {
+      const files = new Set<string>();
+      let entries: string[];
+      try {
+        entries = readdirSync(canonicalRoot);
+      } catch {
+        return files;
+      }
+      const declarationNames = entries
+        .filter((entry) => EXTENSION_DECLARATION_BASENAME.test(entry))
+        .sort();
+      for (const name of declarationNames) {
+        const visited = new Set<string>();
+        let currentPath = canonical(join(canonicalRoot, name));
+        let exportName = "default";
+        while (!visited.has(`${currentPath}\0${exportName}`)) {
+          visited.add(`${currentPath}\0${exportName}`);
+          files.add(currentPath);
+          let sourceText: string;
+          try {
+            sourceText = readFileSync(currentPath, "utf8");
+          } catch {
+            break;
+          }
+          const program = (await parseWithRolldownAst(currentPath, sourceText)) as ModuleAstNode;
+          const origin = findReexportedBindingOrigin(program, exportName);
+          if (origin === undefined) break;
+          const resolved = await resolveImport(origin.source, currentPath);
+          if (resolved === null || Boolean(resolved.external) || resolved.id.startsWith("\0")) {
+            break;
+          }
+          const nextPath = canonical(resolved.id);
+          if (!isExtensionModule(nextPath, canonicalRoot)) break;
+          currentPath = nextPath;
+          exportName = origin.importedName;
+        }
+      }
+      return files;
+    })();
+    handleFilesByRoot.set(canonicalRoot, cached);
+    return cached;
+  };
+  const targetHasDefaultExport = (filePath: string): Promise<boolean> => {
+    const key = canonical(filePath);
+    let cached = defaultExportByFile.get(key);
+    if (cached !== undefined) return cached;
+    cached = (async () => {
+      if (filePath.endsWith(".json")) return true;
+      let sourceText: string;
+      try {
+        sourceText = readFileSync(filePath, "utf8");
+      } catch {
+        return true;
+      }
+      const program = (await parseWithRolldownAst(filePath, sourceText)) as ModuleAstNode;
+      return programHasDefaultExport(program);
+    })();
+    defaultExportByFile.set(key, cached);
+    return cached;
+  };
   const loadFilter = bindHandles
     ? [new RegExp(escapeRegex(MOUNT_QUERY)), prefixRegex(MOUNT_BIND_PREFIX)]
     : new RegExp(escapeRegex(MOUNT_QUERY));
@@ -195,7 +392,14 @@ export function createExtensionMountPlugin(
         (inherited !== undefined &&
           importerPath !== undefined &&
           packageEntryPaths.has(importerPath));
-      const tagTarget = (
+      const isHandleFile = async (filePath: string, canonicalRoot: string): Promise<boolean> => {
+        if (isExtensionDeclarationFile(filePath, canonicalRoot)) return true;
+        const handleFiles = await resolveHandleFiles(canonicalRoot, (specifier, from) =>
+          this.resolve(specifier, from, { skipSelf: true, kind: "import-statement" }),
+        );
+        return handleFiles.has(filePath);
+      };
+      const tagTarget = async (
         targetMount: (typeof roots)[number],
         isSourceSpecifier: boolean,
         preserveSideEffects: boolean,
@@ -204,7 +408,12 @@ export function createExtensionMountPlugin(
         if (
           bindHandles &&
           !isBindBypassImporter &&
-          (isSourceSpecifier || isExtensionDeclarationFile(path, targetMount.root))
+          (isSourceSpecifier || (await isHandleFile(path, targetMount.root))) &&
+          !(
+            inherited === targetMount.mountId &&
+            importerPath !== undefined &&
+            (await isHandleFile(importerPath, targetMount.root))
+          )
         ) {
           return {
             id: `${MOUNT_BIND_PREFIX}${encodeURIComponent(targetMount.mountId)}:${resolved.id}`,
@@ -221,7 +430,7 @@ export function createExtensionMountPlugin(
           (fromMountBind && packageEntryPaths.has(path)) ||
           (!override && isExtensionModule(path, mount.root)))
       ) {
-        return tagTarget(mount, sourceMount !== undefined, false);
+        return await tagTarget(mount, sourceMount !== undefined, false);
       }
       if (override) return resolved;
       if (mount === undefined && (importer === undefined || importer.startsWith("\0"))) {
@@ -236,7 +445,7 @@ export function createExtensionMountPlugin(
             .sort((left, right) => right.mountId.length - left.mountId.length)[0] ??
           (owners.length === 1 ? owners[0] : undefined);
         if (owner !== undefined)
-          return tagTarget(owner, false, fromMountBind || isMountDeclaration);
+          return await tagTarget(owner, false, fromMountBind || isMountDeclaration);
         return fromMountBind || isMountDeclaration
           ? { id: resolved.id, moduleSideEffects: "no-treeshake" as const }
           : resolved;
@@ -250,11 +459,11 @@ export function createExtensionMountPlugin(
           `Import "${source}" from "${importer}" refers to multiple extension mounts (${candidates.map((owner) => owner.mountId).join(", ")}). Import it from an owned mount or contribution instead.`,
         );
       }
-      return candidates.length === 1 ? tagTarget(candidates[0]!, false, false) : undefined;
+      return candidates.length === 1 ? await tagTarget(candidates[0]!, false, false) : undefined;
     },
     load: {
       filter: { id: loadFilter },
-      handler(id: string) {
+      async handler(id: string) {
         if (bindHandles && id.startsWith(MOUNT_BIND_PREFIX)) {
           const rest = id.slice(MOUNT_BIND_PREFIX.length);
           const separator = rest.indexOf(":");
@@ -284,10 +493,10 @@ export function createExtensionMountPlugin(
             }
           }
           const targetSpecifier = JSON.stringify(tagExtensionMountId(targetFile, mountId));
-          lines.push(
-            `export * from ${targetSpecifier};`,
-            `export { default } from ${targetSpecifier};`,
-          );
+          lines.push(`export * from ${targetSpecifier};`);
+          if (await targetHasDefaultExport(targetFile)) {
+            lines.push(`export { default } from ${targetSpecifier};`);
+          }
           return {
             code: `${lines.join("\n")}\n`,
             moduleSideEffects: "no-treeshake" as const,

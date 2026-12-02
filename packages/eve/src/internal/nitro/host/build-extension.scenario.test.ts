@@ -125,6 +125,89 @@ describe("extension build output", () => {
     );
   });
 
+  it("keeps the extension declaration in extension.mjs when it shares a module with tools", async () => {
+    const root = await createExtensionPackage();
+    await mkdir(join(root, "src"), { recursive: true });
+    await writeFile(
+      join(root, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          module: "esnext",
+          moduleResolution: "bundler",
+          skipLibCheck: true,
+          types: [],
+        },
+        include: ["extension/**/*.ts", "src/**/*.ts"],
+      }),
+      "utf8",
+    );
+    await writeFile(
+      join(root, "src", "schema.ts"),
+      `export const SHARED_TAG = "crm-shared";
+export const config: {
+  readonly "~standard": {
+    readonly version: 1;
+    readonly vendor: string;
+    readonly types?: {
+      readonly input: { readonly name?: string };
+      readonly output: { readonly name: string };
+    };
+    readonly validate: (value: unknown) => { readonly value: { readonly name: string } };
+  };
+} = {
+  "~standard": {
+    version: 1,
+    vendor: "test",
+    validate: (value: unknown) => {
+      const record = (value ?? {}) as Record<string, unknown>;
+      return { value: { name: typeof record.name === "string" ? record.name : "DEFAULT" } };
+    },
+  },
+};
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "extension", "extension.ts"),
+      `import { defineExtension } from "eve/extension";
+import { config } from "../src/schema";
+export default defineExtension({ config });
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "extension", "tools", "crm_search.ts"),
+      `import extension from "../extension";
+import { SHARED_TAG } from "../../src/schema";
+export default {
+  description: "Search the CRM.",
+  async execute() {
+    return { name: extension.config.name, tag: SHARED_TAG };
+  },
+};
+`,
+      "utf8",
+    );
+
+    const config = await tryReadExtensionBuildConfig(root);
+    const outDir = await buildExtensionPackage(root, config!);
+
+    const index = await readFile(join(outDir, "index.mjs"), "utf8");
+    expect(index).toMatch(/from\s+["']\.\/extension\/extension\.mjs["']/);
+
+    const extensionModule = await readFile(join(outDir, "extension", "extension.mjs"), "utf8");
+    expect(extensionModule).toMatch(/from\s+["']eve\/extension["']/);
+
+    const toolModule = await readFile(join(outDir, "extension", "tools", "crm_search.mjs"), "utf8");
+    expect(toolModule).toMatch(/from\s+["']\.\.\/extension\.mjs["']/);
+
+    const exportedIndex = (await import(pathToFileURL(join(outDir, "index.mjs")).href)) as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(exportedIndex).sort()).toEqual(["crm", "default"]);
+  });
+
   it("retains explicitly imported test modules without a tsconfig", async () => {
     const root = await createExtensionPackage();
     await rm(join(root, "tsconfig.json"));
