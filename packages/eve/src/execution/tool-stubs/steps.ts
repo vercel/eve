@@ -85,22 +85,35 @@ async function requestStub(scope: StubScope, request: StubRequest): Promise<Stub
   }
 }
 
+function isMissingWorkflowWorld(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message.includes("@workflow/core createWorld()") ||
+      error.message.includes("can only be called inside a workflow"))
+  );
+}
+
 export async function readStubFailure(sessionId: string): Promise<string | undefined> {
-  const run = getRun(sessionId);
-  const stream = run.getReadable<string>({ namespace: STUB_FAILURE_NAMESPACE });
-  if ((await stream.getTailIndex()) < 0) {
-    await stream.cancel();
-    const status = await run.status;
-    return status === "failed" || status === "cancelled"
-      ? "Tool stub session failed before verification."
-      : undefined;
-  }
-  const reader = stream.getReader();
   try {
-    return (await reader.read()).value;
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
+    const run = getRun(sessionId);
+    const stream = run.getReadable<string>({ namespace: STUB_FAILURE_NAMESPACE });
+    if ((await stream.getTailIndex()) < 0) {
+      await stream.cancel();
+      const status = await run.status;
+      return status === "failed" || status === "cancelled"
+        ? "Tool stub session failed before verification."
+        : undefined;
+    }
+    const reader = stream.getReader();
+    try {
+      return (await reader.read()).value;
+    } finally {
+      await reader.cancel();
+      reader.releaseLock();
+    }
+  } catch (error) {
+    if (isMissingWorkflowWorld(error)) return undefined;
+    throw error;
   }
 }
 
@@ -113,19 +126,24 @@ export async function failStubSessionStep(sessionId: string): Promise<void> {
 }
 
 export async function readMatchedStubRules(sessionId: string): Promise<readonly string[]> {
-  const stream = getRun(sessionId).getReadable<string>({ namespace: STUB_MATCHES_NAMESPACE });
-  const tail = await stream.getTailIndex();
-  const reader = stream.getReader();
-  const ids = new Set<string>();
   try {
-    for (let index = 0; index <= tail; index++) {
-      const { done, value } = await reader.read();
-      if (done) throw new Error("Tool stub match records ended unexpectedly.");
-      ids.add(value);
+    const stream = getRun(sessionId).getReadable<string>({ namespace: STUB_MATCHES_NAMESPACE });
+    const tail = await stream.getTailIndex();
+    const reader = stream.getReader();
+    const ids = new Set<string>();
+    try {
+      for (let index = 0; index <= tail; index++) {
+        const { done, value } = await reader.read();
+        if (done) throw new Error("Tool stub match records ended unexpectedly.");
+        ids.add(value);
+      }
+      return [...ids];
+    } finally {
+      await reader.cancel();
+      reader.releaseLock();
     }
-    return [...ids];
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
+  } catch (error) {
+    if (isMissingWorkflowWorld(error)) return [];
+    throw error;
   }
 }

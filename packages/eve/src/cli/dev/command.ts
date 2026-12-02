@@ -56,22 +56,20 @@ async function loadDevelopmentTuiStartupModule() {
 }
 
 async function loadStartHost(): Promise<NonNullable<DevelopmentCommandRuntime["startHost"]>> {
-  return (await import("#cli/dev/local-server-process.js")).createDevelopmentServer;
+  return (await import("#cli/dev/in-process-dev.js")).createInProcessDevelopmentServer;
 }
 
 async function runOnboardingWhileServerStarts(input: {
   readonly applicationRoot: string;
   readonly onOnboardingStep: (event: EveCliSetupStepEvent) => void;
-  readonly started: Promise<{ readonly handle: { readonly url: string } | undefined }>;
+  readonly started?: Promise<{ readonly handle: { readonly url: string } | undefined }>;
   readonly signal: AbortSignal;
   readonly startup: DevelopmentTuiStartup;
 }): Promise<StartupOnboardingResult> {
-  const [{ runStartupOnboarding }, { withDevelopmentServerPaused }, { findEveProjectContext }] =
-    await Promise.all([
-      import("#cli/dev/tui/startup-onboarding.js"),
-      import("./run-interactive-ui.js"),
-      import("#internal/project-context.js"),
-    ]);
+  const [{ runStartupOnboarding }, { findEveProjectContext }] = await Promise.all([
+    import("#cli/dev/tui/startup-onboarding.js"),
+    import("#internal/project-context.js"),
+  ]);
   const projectContext = await findEveProjectContext(input.applicationRoot);
   return await runStartupOnboarding({
     startup: input.startup,
@@ -80,11 +78,15 @@ async function runOnboardingWhileServerStarts(input: {
       projectContext?.kind === "workspace-member" ? projectContext.member.appRoot : undefined,
     onOnboardingStep: input.onOnboardingStep,
     signal: input.signal,
-    withExclusiveTerminal: async (task) => {
-      const { handle } = await input.started;
-      if (handle === undefined) throw new Error("eve dev stopped before setup finished.");
-      return await withDevelopmentServerPaused(handle.url, task);
-    },
+    withExclusiveTerminal:
+      input.started === undefined
+        ? async (task) => await task()
+        : async (task) => {
+            const { withDevelopmentServerPaused } = await import("./run-interactive-ui.js");
+            const { handle } = await input.started!;
+            if (handle === undefined) throw new Error("eve dev stopped before setup finished.");
+            return await withDevelopmentServerPaused(handle.url, task);
+          },
   });
 }
 
@@ -324,6 +326,87 @@ export function registerDevelopmentCommand(input: {
         : undefined;
 
     try {
+      const tryInProcess =
+        runtime.startHost === undefined &&
+        mode === "tui" &&
+        options.port === undefined &&
+        options.host === undefined &&
+        options.url === undefined;
+      if (tryInProcess) {
+        const { createInProcessDevelopmentServer } = await import("./in-process-dev.js");
+        const inProcessServer = createInProcessDevelopmentServer(applicationContext.root, {
+          existing: "attach-if-unconfigured",
+          interactiveClient: true,
+          ...(options.defaultExtensions === false
+            ? { developmentExtensions: noDevelopmentExtensions() }
+            : {}),
+        });
+        const started = await inProcessServer.start();
+        try {
+          let onboardingOpened = false;
+          const reportOnboardingEnded = (result: StartupOnboardingResult | undefined) => {
+            if (!onboardingOpened) return;
+            const outcome = result?.outcome;
+            telemetry.trackSetupTerminal({
+              flow: "onboarding",
+              step: "model_provider",
+              result:
+                result === undefined || outcome?.cancelled
+                  ? "cancelled"
+                  : outcome?.failed === true
+                    ? "error"
+                    : "completed",
+            });
+          };
+          const startup = await tuiStartupPromise;
+          tuiStartup = startup;
+          const startupOnboarding =
+            options.onboarded === true
+              ? { outcome: undefined, reported: true as const }
+              : options.onboard === true && startup !== undefined
+                ? await runOnboardingWhileServerStarts({
+                    applicationRoot: applicationContext.root,
+                    onOnboardingStep: (event) => {
+                      onboardingOpened = true;
+                      telemetry.trackSetupStep(event);
+                    },
+                    signal: lifecycle.signal,
+                    startup,
+                  })
+                : undefined;
+          if (lifecycle.signal.aborted) {
+            reportOnboardingEnded(startupOnboarding);
+            await tuiStartup?.shutdown();
+            return;
+          }
+          const runTui =
+            runtime.runDevelopmentTui ?? (await import("#cli/dev/tui/tui.js")).runDevelopmentTui;
+          await runTui({
+            ...resolveTuiDisplayOptions(options),
+            ...(started.kind === "started" && {
+              createSession: () => inProcessServer.createSession(),
+              initialAgentInfo: inProcessServer.initialAgentInfo,
+              readAgentInfo: () => inProcessServer.readAgentInfo(),
+            }),
+            initialInput: options.input,
+            lifecycle,
+            onboard: options.onboard === true,
+            onBootProgress,
+            startup,
+            startupOnboarding,
+            target: {
+              kind: "local",
+              serverUrl: started.url,
+              workspaceRoot: applicationContext.root,
+            },
+          });
+          reportOnboardingEnded(startupOnboarding);
+          return;
+        } finally {
+          await inProcessServer.close();
+        }
+      }
+
       const startHost = runtime.startHost ?? (await loadStartHost());
       server = startHost(applicationContext.root, {
         ...(options.defaultExtensions === false

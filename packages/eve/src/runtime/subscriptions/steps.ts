@@ -156,6 +156,13 @@ export async function retireSessionSubscriptionsStep(input: {
   readonly sessionId: string;
 }): Promise<void> {
   "use step";
+  const inProcess = (globalThis as Record<PropertyKey, unknown>)[
+    Symbol.for("eve.in-process-subscriptions")
+  ] as { readonly retireSession?: (sessionId: string) => Promise<void> } | undefined;
+  if (inProcess?.retireSession !== undefined) {
+    await inProcess.retireSession(input.sessionId);
+    return;
+  }
   try {
     await resumeKey(SESSION_KEY_SOURCE, input.sessionId, { kind: "retire" });
   } catch (error) {

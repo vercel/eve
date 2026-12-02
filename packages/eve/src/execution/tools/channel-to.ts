@@ -22,16 +22,30 @@ export function createToolChannelTo(input: {
     }
     return {
       async send(message, options) {
-        const bundle = (await input.loadAgent()).compiled;
-        if (bundle === undefined) {
+        const agent = await input.loadAgent();
+        const targets =
+          agent.crossChannelTargets ??
+          (agent.compiled !== undefined
+            ? toCrossChannelTargets(agent.compiled.graph.root.channels)
+            : undefined);
+        if (targets === undefined) {
           throw new Error(
             "ctx.to() reaches the channels of an agent compiled from files; an agent this process holds has none.",
           );
         }
-        const to = createCrossChannelToFn(
-          input.createRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
-          toCrossChannelTargets(bundle.graph.root.channels),
-        );
+        const runtime =
+          agent.crossChannelRuntime ??
+          (agent.compiled !== undefined
+            ? input.createRuntime({
+                compiledArtifactsSource: agent.compiled.compiledArtifactsSource,
+              })
+            : undefined);
+        if (runtime === undefined) {
+          throw new Error(
+            "ctx.to() reaches the channels of an agent compiled from files; an agent this process holds has none.",
+          );
+        }
+        const to = createCrossChannelToFn(runtime, targets);
         return await contextStorage.run(new ContextContainer(), () =>
           to(channel, target).send(message, options),
         );

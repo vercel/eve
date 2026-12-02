@@ -557,7 +557,8 @@ export function resolveRemoteAgentForAction(input: {
 }
 
 export async function resolveRemoteAgentStreamHeaders(input: {
-  readonly bundle: CompiledRuntimeAgentBundle;
+  readonly bundle?: CompiledRuntimeAgentBundle;
+  readonly subagentRegistry?: RuntimeSubagentRegistry;
   readonly name: string;
   readonly resolverId?: string;
   readonly url: string;
@@ -567,9 +568,16 @@ export async function resolveRemoteAgentStreamHeaders(input: {
     return {};
   }
 
-  const nodes = new Set([input.bundle.graph.root, ...input.bundle.graph.nodesByNodeId.values()]);
-  for (const node of nodes) {
-    const { dynamicNodeIds, dynamicResolvers } = node.subagentRegistry;
+  const registries =
+    input.bundle !== undefined
+      ? [...new Set([input.bundle.graph.root, ...input.bundle.graph.nodesByNodeId.values()])].map(
+          (node) => node.subagentRegistry,
+        )
+      : input.subagentRegistry !== undefined
+        ? [input.subagentRegistry]
+        : [];
+  for (const subagentRegistry of registries) {
+    const { dynamicNodeIds, dynamicResolvers } = subagentRegistry;
     if (dynamicNodeIds.has(input.resolverId)) {
       if (input.dynamicBinding === undefined) return {};
       return await resolveRemoteAgentRequestHeaders(
@@ -581,7 +589,7 @@ export async function resolveRemoteAgentStreamHeaders(input: {
         }),
       );
     }
-    const definition = node.subagentRegistry.subagentsByNodeId.get(input.resolverId)?.definition;
+    const definition = subagentRegistry.subagentsByNodeId.get(input.resolverId)?.definition;
     if (definition === undefined) continue;
     if (
       definition.kind !== "remote" ||
