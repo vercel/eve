@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 
 import type { DiscoverDiagnostic, DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 import { normalizeLogicalPath } from "#discover/filesystem.js";
 import type { AgentSourceManifest } from "#discover/manifest.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { toErrorMessage } from "#shared/errors.js";
 import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import {
   COMPILE_METADATA_KIND,
@@ -14,9 +15,11 @@ import {
 } from "#compiler/artifact-contract.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import {
+  createCompileFailureDiagnostic,
   projectDiscoverDiagnostic,
   summarizeCompilerDiagnostics,
   type CompilerDiagnostic,
+  type CompilerDiagnosticSource,
 } from "#compiler/diagnostics.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
 import { createCompiledModuleMapSource } from "#compiler/module-map.js";
@@ -55,12 +58,20 @@ export interface CompilerArtifactLocations {
   readonly writeRoot: string;
 }
 
+export interface FailedCompilerArtifacts {
+  readonly diagnostics: CompilerDiagnostic[];
+  readonly message: string;
+  readonly paths: CompilerArtifactPaths;
+  readonly summary: DiscoverDiagnosticsSummary;
+}
+
 interface WriteCompilerArtifactsInput {
   appRoot: string;
   developmentExtensions?: DevelopmentExtensionSelection;
   artifactLocations: CompilerArtifactLocations;
   diagnostics: readonly DiscoverDiagnostic[];
   manifest: AgentSourceManifest;
+  onFailure?: (failure: FailedCompilerArtifacts) => void;
 }
 
 interface WriteCompilerArtifactsResult {
@@ -175,11 +186,42 @@ export async function writeCompilerArtifacts(
   if ((await modelCatalog.loadModelMetadata()).fetchedAt === null) {
     diagnostics.push(createModelMetadataUnavailableDiagnostic(paths.modelMetadataPath));
   }
-  const compiled = await compileAgentManifestWithModuleGraph(input.manifest, {
-    developmentExtensions: input.developmentExtensions,
-    diagnostics,
-    modelCatalog,
-  });
+  let failureSource: CompilerDiagnosticSource | undefined;
+  let compiled: Awaited<ReturnType<typeof compileAgentManifestWithModuleGraph>>;
+  try {
+    compiled = await compileAgentManifestWithModuleGraph(input.manifest, {
+      developmentExtensions: input.developmentExtensions,
+      diagnostics,
+      modelCatalog,
+      onFailureSource: (source) => {
+        failureSource ??= source;
+      },
+    });
+  } catch (error) {
+    const message = toErrorMessage(error);
+    diagnostics.push(
+      createCompileFailureDiagnostic({
+        message,
+        source: failureSource ?? {
+          nodeId: ROOT_COMPILED_AGENT_NODE_ID,
+          sourcePath: input.manifest.agentRoot,
+        },
+      }),
+    );
+    const diagnosticsArtifact = createCompilerDiagnosticsArtifact(diagnostics);
+    await writeFailedCompilerArtifacts({
+      diagnosticsArtifactJson: serializeArtifactJson(diagnosticsArtifact),
+      discoveryManifestJson: serializeArtifactJson(input.manifest),
+      paths,
+    });
+    input.onFailure?.({
+      diagnostics: diagnosticsArtifact.diagnostics,
+      message,
+      paths,
+      summary: diagnosticsArtifact.summary,
+    });
+    throw error;
+  }
   const compiledManifest = await materializeWorkspaceResources({
     compileDirectoryPath: paths.compileDirectoryPath,
     manifest: compiled.manifest,
@@ -244,6 +286,25 @@ function createModelMetadataUnavailableDiagnostic(modelMetadataPath: string): Co
     severity: "warning",
     sources: [{ nodeId: ROOT_COMPILED_AGENT_NODE_ID, sourcePath: modelMetadataPath }],
   };
+}
+
+async function writeFailedCompilerArtifacts(input: {
+  readonly diagnosticsArtifactJson: string;
+  readonly discoveryManifestJson: string;
+  readonly paths: CompilerArtifactPaths;
+}): Promise<void> {
+  await mkdir(input.paths.discoveryDirectoryPath, {
+    recursive: true,
+  });
+  await Promise.all([
+    writeFile(input.paths.diagnosticsPath, input.diagnosticsArtifactJson),
+    writeFile(input.paths.discoveryManifestPath, input.discoveryManifestJson),
+    rm(input.paths.compiledManifestPath, { force: true }),
+    rm(input.paths.compileMetadataPath, { force: true }),
+    rm(input.paths.moduleMapPath, { force: true }),
+    rm(input.paths.modelMetadataPath, { force: true }),
+    rm(input.paths.sandboxPreparedArtifactsPath, { force: true }),
+  ]);
 }
 
 function createContentHash(content: string): string {

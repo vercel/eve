@@ -1,9 +1,8 @@
 import {
-  CompileAgentError,
+  compileAgentForInspection,
   type CompileAgentResult,
-  compileAgent,
+  type FailedCompileAgentResult,
 } from "#compiler/compile-agent.js";
-import { DiscoveryProjectResolutionError } from "#discover/project.js";
 import { type ApplicationInfo, getApplicationInfo } from "#internal/application/paths.js";
 import {
   EVE_SESSION_ROUTE_PATH,
@@ -20,38 +19,25 @@ export interface ApplicationInspectionMessaging {
 export interface ApplicationInspection {
   readonly application: ApplicationInfo;
   readonly compiledState: CompileAgentResult | null;
+  readonly compileFailure?: FailedCompileAgentResult;
   readonly messaging: ApplicationInspectionMessaging;
 }
 
 export async function inspectApplication(appRoot: string): Promise<ApplicationInspection> {
-  const compiledState = await loadCompiledApplicationState(appRoot);
-  const application = getApplicationInfo(compiledState?.project.appRoot ?? appRoot);
+  const inspected = await compileAgentForInspection({ startPath: appRoot });
+  const compiledState = inspected.kind === "compiled" ? inspected.result : null;
+  const compileFailure = inspected.kind === "compile-failed" ? inspected.failure : undefined;
+  const resolvedAppRoot =
+    compiledState?.project.appRoot ?? compileFailure?.project.appRoot ?? appRoot;
 
   return {
-    application,
+    application: getApplicationInfo(resolvedAppRoot),
     compiledState,
+    ...(compileFailure !== undefined && { compileFailure }),
     messaging: {
       createSessionRoutePath: EVE_SESSION_ROUTE_PATH,
       sessionMessagesRoutePattern: EVE_SESSION_ROUTE_PATTERN,
       streamRoutePattern: EVE_SESSION_STREAM_ROUTE_PATTERN,
     },
   };
-}
-
-async function loadCompiledApplicationState(appRoot: string): Promise<CompileAgentResult | null> {
-  try {
-    return await compileAgent({
-      startPath: appRoot,
-    });
-  } catch (error) {
-    if (error instanceof CompileAgentError) {
-      return error.result;
-    }
-
-    if (error instanceof DiscoveryProjectResolutionError) {
-      return null;
-    }
-
-    throw error;
-  }
 }

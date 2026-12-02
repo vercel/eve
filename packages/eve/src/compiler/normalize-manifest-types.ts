@@ -1,4 +1,4 @@
-import type { CompilerDiagnostic } from "#compiler/diagnostics.js";
+import type { CompilerDiagnostic, CompilerDiagnosticSource } from "#compiler/diagnostics.js";
 import type {
   AgentModuleCandidate,
   AgentSourceLayer,
@@ -13,6 +13,7 @@ export interface CompileAgentManifestOptions {
   readonly developmentExtensions?: DevelopmentExtensionSelection;
   readonly diagnostics?: CompilerDiagnostic[];
   readonly modelCatalog?: CompiledRuntimeModelCatalogLoader;
+  readonly onFailureSource?: (source: CompilerDiagnosticSource) => void;
   readonly sourceRegistries?: readonly AgentSourceRegistry[];
 }
 

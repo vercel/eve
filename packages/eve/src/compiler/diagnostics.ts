@@ -21,7 +21,7 @@ const compilerDiagnosticSourceSchema = z
     "Compiler diagnostic source must identify a logical, compiled, or physical source.",
   );
 
-type CompilerDiagnosticSource = z.infer<typeof compilerDiagnosticSourceSchema>;
+export type CompilerDiagnosticSource = z.infer<typeof compilerDiagnosticSourceSchema>;
 
 export const compilerDiagnosticSchema = z
   .object({
@@ -66,6 +66,22 @@ export function createChannelRouteShadowedDiagnostic(input: {
   };
 }
 
+const EXPLICIT_COMPILE_DIAGNOSTIC_CODE = /^(compile\/[a-z0-9-]+):/u;
+
+export function createCompileFailureDiagnostic(input: {
+  readonly message: string;
+  readonly source: CompilerDiagnosticSource;
+}): CompilerDiagnostic {
+  const message = input.message.length > 0 ? input.message : "Agent compilation failed.";
+  const code = EXPLICIT_COMPILE_DIAGNOSTIC_CODE.exec(message)?.[1] ?? "compile/module-load-failed";
+  return {
+    code,
+    message,
+    severity: "error",
+    sources: [input.source],
+  };
+}
+
 export function summarizeCompilerDiagnostics(
   diagnostics: readonly CompilerDiagnostic[],
 ): DiscoverDiagnosticsSummary {
@@ -78,7 +94,7 @@ export function summarizeCompilerDiagnostics(
   return { errors, warnings };
 }
 
-function toDiagnosticSource(
+export function toDiagnosticSource(
   nodeId: string,
   source: AgentSourceDescriptor,
 ): CompilerDiagnosticSource {
