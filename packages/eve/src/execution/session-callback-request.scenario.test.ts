@@ -41,6 +41,7 @@ describe("postSessionCallbackRequest destination guard", () => {
   afterEach(() => {
     received.length = 0;
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   afterAll(async () => {
@@ -92,5 +93,38 @@ describe("postSessionCallbackRequest destination guard", () => {
     expect(delivered.status).toBe(202);
     await expect(delivered.text()).resolves.toBe("accepted");
     expect(received).toEqual([JSON.stringify({ kind: "session.completed" })]);
+  });
+
+  it("enforces socket lookup and delivers POST callbacks under Bun without calling global fetch", async () => {
+    const globalFetchSpy = vi.fn(() => {
+      throw new Error("global fetch must not run under Bun");
+    });
+    vi.stubGlobal("Bun", {});
+    vi.stubGlobal("fetch", globalFetchSpy);
+    vi.stubEnv("EVE_DEV", "1");
+
+    dnsMocks.addresses = [{ address: "10.0.0.5", family: 4 }];
+    await expect(
+      postSessionCallbackRequest({
+        body: { kind: "session.completed" },
+        logFailures: false,
+        url: `http://callback.example.test:${String(port)}/eve/v1/callback/token`,
+      }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("must not target localhost, private"),
+      name: "FatalError",
+    });
+    expect(received).toEqual([]);
+
+    dnsMocks.addresses = [{ address: "127.0.0.1", family: 4 }];
+    const delivered = await postSessionCallbackRequest({
+      body: { kind: "session.completed" },
+      url: `http://callback.example.test:${String(port)}/eve/v1/callback/token`,
+    });
+
+    expect(delivered.status).toBe(202);
+    await expect(delivered.text()).resolves.toBe("accepted");
+    expect(received).toEqual([JSON.stringify({ kind: "session.completed" })]);
+    expect(globalFetchSpy).not.toHaveBeenCalled();
   });
 });

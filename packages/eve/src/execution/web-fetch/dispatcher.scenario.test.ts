@@ -1,15 +1,23 @@
 import { constants } from "node:crypto";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import {
   createServer as createTlsServer,
   getCACertificates,
   setDefaultCACertificates,
+  type TLSSocket,
 } from "node:tls";
+import { gzipSync } from "node:zlib";
 
 import { Agent, Dispatcher1Wrapper } from "undici";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createPublicDispatcher, fetchWithDispatcher } from "#execution/public-destination.js";
+import {
+  createPublicDispatcher,
+  fetchWithDispatcher,
+  readBoundedResponse,
+  UnsafeDestinationError,
+} from "#execution/public-destination.js";
 
 const LOCALHOST = {
   cert: `-----BEGIN CERTIFICATE-----
@@ -120,6 +128,158 @@ describe("undici dispatcher compatibility", () => {
       server.close();
       process.setUncaughtExceptionCaptureCallback(null);
       setDefaultCACertificates(defaultCertificates);
+    }
+  });
+});
+
+describe("Bun public-destination transport", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("connects over HTTPS via node:https with SNI, Host verification, and gzip decompression without calling global fetch", async () => {
+    const defaultCertificates = getCACertificates("default");
+    setDefaultCACertificates([...defaultCertificates, LOCALHOST.cert]);
+    const globalFetchSpy = vi.fn(() => {
+      throw new Error("global fetch must not run under Bun");
+    });
+    vi.stubGlobal("Bun", {});
+    vi.stubGlobal("fetch", globalFetchSpy);
+
+    const server = createHttpsServer(LOCALHOST, (request, response) => {
+      const servername = (request.socket as TLSSocket).servername;
+      response.writeHead(200, {
+        "content-encoding": "gzip",
+        "content-type": "text/plain",
+        "x-host": request.headers.host ?? "",
+        "x-sni": typeof servername === "string" ? servername : "",
+      });
+      response.end(gzipSync("compressed over tls"));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Expected an ephemeral TCP listener.");
+    }
+
+    const dispatcher = await createPublicDispatcher({ allowLoopback: true });
+    try {
+      const rawResponse = await fetchWithDispatcher(`https://localhost:${address.port}/page`, {
+        dispatcher,
+        redirect: "manual",
+      });
+      const response = await readBoundedResponse(rawResponse, 1024);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-sni")).toBe("localhost");
+      expect(response.headers.get("x-host")).toBe(`localhost:${address.port}`);
+      await expect(response.text()).resolves.toBe("compressed over tls");
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await dispatcher.close();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error === undefined ? resolve() : reject(error)));
+      });
+      setDefaultCACertificates(defaultCertificates);
+    }
+  });
+
+  it("blocks disallowed DNS resolutions before connecting and enforces redirect error mode", async () => {
+    const defaultCertificates = getCACertificates("default");
+    setDefaultCACertificates([...defaultCertificates, LOCALHOST.cert]);
+    const globalFetchSpy = vi.fn(() => {
+      throw new Error("global fetch must not run under Bun");
+    });
+    vi.stubGlobal("Bun", {});
+    vi.stubGlobal("fetch", globalFetchSpy);
+
+    let hits = 0;
+    const server = createHttpsServer(LOCALHOST, (_request, response) => {
+      hits += 1;
+      response.writeHead(302, { location: "https://example.com/next" });
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Expected an ephemeral TCP listener.");
+    }
+
+    const blockedDispatcher = await createPublicDispatcher({ allowLoopback: false });
+    const allowLoopbackDispatcher = await createPublicDispatcher({ allowLoopback: true });
+    try {
+      await expect(
+        fetchWithDispatcher(`https://localhost:${address.port}/secret`, {
+          dispatcher: blockedDispatcher,
+          redirect: "manual",
+        }),
+      ).rejects.toBeInstanceOf(UnsafeDestinationError);
+      expect(hits).toBe(0);
+
+      await expect(
+        fetchWithDispatcher(`https://localhost:${address.port}/redirect`, {
+          dispatcher: allowLoopbackDispatcher,
+          redirect: "error",
+        }),
+      ).rejects.toBeInstanceOf(TypeError);
+      expect(hits).toBe(1);
+      expect(globalFetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await blockedDispatcher.close();
+      await allowLoopbackDispatcher.close();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error === undefined ? resolve() : reject(error)));
+      });
+      setDefaultCACertificates(defaultCertificates);
+    }
+  });
+
+  it("aborts in-flight requests and body streams when AbortSignal fires", async () => {
+    vi.stubGlobal("Bun", {});
+    vi.stubGlobal("fetch", () => {
+      throw new Error("global fetch must not run under Bun");
+    });
+
+    const server = createServer((request, response) => {
+      if (request.url === "/hang") {
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/plain" });
+      response.write("first-chunk");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Expected an ephemeral TCP listener.");
+    }
+
+    const dispatcher = await createPublicDispatcher({ allowLoopback: true });
+    try {
+      const preHeaderAbort = new AbortController();
+      const pending = fetchWithDispatcher(`http://127.0.0.1:${address.port}/hang`, {
+        dispatcher,
+        signal: preHeaderAbort.signal,
+      });
+      setTimeout(() => preHeaderAbort.abort(new Error("cancelled-before-headers")), 20);
+      await expect(pending).rejects.toThrow("cancelled-before-headers");
+
+      const midStreamAbort = new AbortController();
+      const response = await fetchWithDispatcher(`http://127.0.0.1:${address.port}/stream`, {
+        dispatcher,
+        signal: midStreamAbort.signal,
+      });
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toBe("first-chunk");
+      const nextRead = reader.read();
+      midStreamAbort.abort(new Error("cancelled-mid-stream"));
+      await expect(nextRead).rejects.toThrow("cancelled-mid-stream");
+    } finally {
+      await dispatcher.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error === undefined ? resolve() : reject(error)));
+      });
     }
   });
 });
