@@ -79,9 +79,8 @@ export async function reportModelCallFailure(
       : rejection !== null
         ? { errorId, message: toErrorMessage(error), name: rejection.name, ...diagnostics }
         : { ...formatError(error, errorId), ...diagnostics };
-  const terminal =
-    !refusesOnlyTheCaller(error, options.perUserModel) &&
-    classifyModelCallError(error) === "terminal";
+  const refusedOnlyTheCaller = refusesOnlyTheCaller(error, options.perUserModel);
+  const terminal = !refusedOnlyTheCaller && classifyModelCallError(error) === "terminal";
   if (terminal && summary !== null) {
     log.error(`${summary.name}: ${summary.message}`, { ...coordinates, hint: summary.hint });
   } else {
