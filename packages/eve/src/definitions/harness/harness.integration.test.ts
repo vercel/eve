@@ -318,4 +318,65 @@ describe("defineHarness stages end-to-end", () => {
     expect(toolResultText).toContain("eve__tool reaches no entry named");
     expect(toolResultText).toContain("secret_action");
   });
+
+  it("composes stacked compact stages via below() and commits checked history", async () => {
+    const calls: LanguageModelV4CallOptions[] = [];
+    const order: string[] = [];
+    const model = captureModel(calls, (_options, index) =>
+      index === 0
+        ? toolCallStreamResult({ input: "{}", toolCallId: "c1", toolName: "ping" })
+        : textStreamResult("after compaction"),
+    );
+
+    const runtime = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          experimental: {
+            harness: defineHarness([
+              {
+                compact: async (ctx, below) => {
+                  order.push(`outer:${ctx.history.length}`);
+                  if (ctx.history.length < 3) return undefined;
+                  return await below();
+                },
+                tools: {
+                  ping: defineTool({
+                    description: "Produce verbose output.",
+                    execute: async () => "verbose tool output",
+                    inputSchema: {},
+                  }),
+                },
+              },
+              {
+                compact: async (ctx) => {
+                  order.push(`inner:${ctx.history.length}`);
+                  if (ctx.history.length < 3) return undefined;
+                  return [
+                    {
+                      content: "Harness compacted checkpoint.",
+                      kind: "context.compaction",
+                      role: "user",
+                    },
+                  ];
+                },
+              },
+            ]),
+          },
+          model: defineDynamicModel(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "harness-compact",
+      },
+    });
+
+    await runtime.run(async () => {
+      const reply = await runSingleTurn("turn one", "http:harness-compact");
+      expect(reply).toBe("after compaction");
+    });
+
+    expect(order).toEqual(["outer:1", "outer:3", "inner:3", "outer:1"]);
+    expect(calls).toHaveLength(2);
+    expect(JSON.stringify(calls[1]?.prompt)).toContain("Harness compacted checkpoint.");
+    expect(JSON.stringify(calls[1]?.prompt)).not.toContain("verbose tool output");
+  });
 });

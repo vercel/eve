@@ -40,7 +40,7 @@ export async function sessionHarness(ctx: Pick<ContextReader, "get">): Promise<H
   return { layers, naked: layers.some((layer) => layer.definition.extends === false) };
 }
 
-export type StageName = "model" | "tools" | "instructions" | "context" | "request";
+export type StageName = "model" | "tools" | "instructions" | "context" | "request" | "compact";
 
 export function hasStage(stack: HarnessStack, stage: StageName): boolean {
   return stack.layers.some((layer) => typeof layer.definition[stage] === "function");
@@ -55,7 +55,7 @@ function stageFn<C, T>(value: unknown): StageFn<C, T> | undefined {
 export async function runStage<C, T>(
   stack: HarnessStack,
   stage: StageName,
-  ctx: () => C,
+  ctx: () => C | Promise<C>,
   bottom: () => Promise<T>,
 ): Promise<T> {
   const functions = stack.layers.flatMap((layer) => {
@@ -63,7 +63,7 @@ export async function runStage<C, T>(
     return fn === undefined ? [] : [{ fn, label: layer.label }];
   });
   if (functions.length === 0) return await bottom();
-  const made = ctx();
+  const made = await ctx();
   const below = (index: number): (() => Promise<T>) => {
     let result: Promise<T> | undefined;
     return () =>
