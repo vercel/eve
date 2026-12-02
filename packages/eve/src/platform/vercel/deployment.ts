@@ -1,4 +1,5 @@
 import type { Deployment, DeploymentRevision } from "#platform/entities.js";
+import { isVercelEnvironment } from "#platform/vercel/environment.js";
 import { resolveVercelProjectIdFromEnvironment } from "#platform/vercel/project.js";
 
 function readTrimmed(name: string): string | undefined {
@@ -40,6 +41,7 @@ export const vercelDeployment = {
       ? environment
       : undefined;
   },
+  isLocalDevelopment: () => isVercelEnvironment() && process.env.VERCEL_ENV === "development",
   deploymentId: () => readTrimmed("VERCEL_DEPLOYMENT_ID"),
   invocationData(): Readonly<Record<string, string>> {
     const deploymentId =

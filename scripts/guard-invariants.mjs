@@ -244,12 +244,12 @@
  *             to a published workspace version passes on `main` (where that
  *             version exists on npm) but breaks release PRs when `pnpm update`
  *             tries to fetch the bumped, unpublished version from npm.
- *   rule 69 (platform) — Vercel platform knowledge lives in
+ *   rule 70 — Vercel platform knowledge lives in
  *             `packages/eve/src/platform/`, not in general framework code:
  *             outside `src/platform/` and the explicit CLI/setup/extension/
  *             Vercel-entry allowlists, files may not read `VERCEL*` env vars or
  *             import `#platform/vercel/*` or vendored `@vercel/*` platform SDKs.
- *   rule 70 — Outside `packages/eve/src/platform/`, eve depends only on the
+ *   rule 71 — Outside `packages/eve/src/platform/`, eve depends only on the
  *             platform contract (`#platform/entities.js` and its capability
  *             modules), plus `#platform/build-output.js` and `#platform/types.js`
  *             in `src/internal/nitro/host/`.
@@ -257,7 +257,7 @@
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
  * may only shrink (as offenders are removed) — they may never grow.
- * Rules 67, 68, 69, and 70 have no baseline.
+ * Rules 67, 68, 69, 70, and 71 have no baseline.
  */
 import { glob, readFile, readdir, lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -422,8 +422,8 @@ async function scanRepo(state) {
     checkRule47(posix, lines, state.rule47);
     checkRule50(posix, lines, state.rule50);
     checkRule51(posix, content, lines, state.rule51);
-    checkRule69(posix, content, state.rule69);
-    checkRule70(posix, lines, state.rule70);
+    checkRule70(posix, content, state.rule70);
+    checkRule71(posix, lines, state.rule71);
     if (posix.startsWith("packages/tracing/src/")) {
       for (const [index, line] of lines.entries()) {
         const imports = [...line.matchAll(/(?:from\s+|import\s*\()(["'])([^"']+)\1/g)];
@@ -1337,7 +1337,7 @@ const VERCEL_ENV_READ_RE = /\benv\.VERCEL\w*|["']VERCEL(?:_[A-Z0-9]+)*["']/g;
 const VERCEL_PLATFORM_IMPORT_RE =
   /["'](?:#compiled\/@vercel\/(?!agent-runs\/|otel\/)[^"']+|[^"']*(?:#|\/)platform\/vercel\/[^"']+)["']/g;
 
-function checkRule69(posixPath, content, current) {
+function checkRule70(posixPath, content, current) {
   if (!posixPath.startsWith("packages/eve/src/") || posixPath.endsWith(".test.ts")) return;
   if (VERCEL_PLATFORM_ACCESS_DIRS.some((dir) => posixPath.startsWith(dir))) return;
   if (VERCEL_PLATFORM_ACCESS_FILES.has(posixPath)) return;
@@ -1363,7 +1363,7 @@ const PLATFORM_CONTRACT_MODULES = new Set([
 const PLATFORM_BUILD_HOST_DIR = "packages/eve/src/internal/nitro/host/";
 const PLATFORM_BUILD_HOST_MODULES = new Set(["#platform/build-output.js", "#platform/types.js"]);
 
-function checkRule70(posixPath, lines, violations) {
+function checkRule71(posixPath, lines, violations) {
   if (!posixPath.startsWith(EVE_SRC) || posixPath.startsWith(`${EVE_SRC}platform/`)) return;
   if (posixPath.endsWith(".test.ts")) return;
   for (const [index, line] of lines.entries()) {
@@ -2275,7 +2275,7 @@ async function checkRule38NoNestedEveBuild() {
  * @param {Set<string>} workspacePackageNames
  * @returns {Promise<Violation[]>}
  */
-async function checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames) {
+async function checkRule70WorkspacePackagesNotFromRegistry(workspacePackageNames) {
   const content = await readFile(join(REPO_ROOT, "pnpm-lock.yaml"), "utf8");
   /** @type {Violation[]} */
   const violations = [];
@@ -2512,8 +2512,8 @@ async function main() {
     rule63: /** @type {Violation[]} */ ([]),
     rule64: /** @type {Violation[]} */ ([]),
     rule66: /** @type {Violation[]} */ ([]),
-    rule69: /** @type {Map<string, number>} */ (new Map()),
-    rule70: /** @type {Violation[]} */ ([]),
+    rule70: /** @type {Map<string, number>} */ (new Map()),
+    rule71: /** @type {Violation[]} */ ([]),
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -2649,8 +2649,8 @@ async function main() {
   violations.push(...state.rule64);
   violations.push(...(await checkRule65()));
   violations.push(...state.rule66);
-  violations.push(...state.rule70);
-  for (const [file, count] of state.rule69) {
+  violations.push(...state.rule71);
+  for (const [file, count] of state.rule70) {
     violations.push({
       rule: 69,
       file,
@@ -2663,7 +2663,7 @@ async function main() {
   }
 
   violations.push(...(await checkComments()));
-  violations.push(...(await checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames)));
+  violations.push(...(await checkRule70WorkspacePackagesNotFromRegistry(workspacePackageNames)));
 
   if (violations.length === 0) {
     process.stdout.write("[eve:guard:invariants] ok — all mechanical lints passed.\n");

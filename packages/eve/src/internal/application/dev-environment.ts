@@ -21,7 +21,10 @@ export function isEveDevEnvironment(): boolean {
 }
 
 export function isLocalDevelopmentServer(): boolean {
-  if (processPlatformNow().deployment.environment() === "development") {
+  const deployment = processPlatformNow().deployment;
+  if (deployment.isLocalDevelopment !== undefined) {
+    if (deployment.isLocalDevelopment()) return true;
+  } else if (deployment.environment() === "development") {
     return true;
   }
   return isEveDevEnvironment();
