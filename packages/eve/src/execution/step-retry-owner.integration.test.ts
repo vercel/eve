@@ -8,6 +8,7 @@ import { textStreamResult, toolCallStreamResult } from "#internal/testing/approv
 import { withInterruptedSession } from "#internal/testing/interrupted-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
+import type { ToolContext } from "#tools/definition.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -292,14 +293,36 @@ const REPRO_ALICE = {
   principalType: "user" as const,
 };
 
-it("recovers a new caller's interrupted turn-starting step and accepts that caller's steering follow-up", async () => {
-  const toolStarted = Promise.withResolvers<void>();
-  const releaseTool = Promise.withResolvers<void>();
-  const seenAuth: {
+function authRecorder() {
+  const seen: {
     readonly authenticator: string | undefined;
     readonly caller: string | null;
     readonly steeredBy: readonly string[] | undefined;
   }[] = [];
+  const record = (ctx: ToolContext) => {
+    seen.push({
+      authenticator: ctx.session.auth.current?.authenticator,
+      caller: ctx.session.auth.current?.principalId ?? null,
+      steeredBy: ctx.session.auth.steeredBy?.map((person) => person.principalId),
+    });
+  };
+  return {
+    checkTool: {
+      execute: (ctx: ToolContext) => {
+        record(ctx);
+        return { ok: true };
+      },
+      name: "check",
+    },
+    record,
+    seen,
+  };
+}
+
+it("recovers a new caller's interrupted turn-starting step and accepts that caller's steering follow-up", async () => {
+  const toolStarted = Promise.withResolvers<void>();
+  const releaseTool = Promise.withResolvers<void>();
+  const auth = authRecorder();
 
   await withInterruptedSession(
     "retry-new-caller-steering",
@@ -333,28 +356,14 @@ it("recovers a new caller's interrupted turn-starting step and accepts that call
       tools: [
         {
           execute: async (ctx) => {
-            seenAuth.push({
-              authenticator: ctx.session.auth.current?.authenticator,
-              caller: ctx.session.auth.current?.principalId ?? null,
-              steeredBy: ctx.session.auth.steeredBy?.map((person) => person.principalId),
-            });
+            auth.record(ctx);
             toolStarted.resolve();
             await releaseTool.promise;
             return { waited: true };
           },
           name: "slow_wait",
         },
-        {
-          execute: (ctx) => {
-            seenAuth.push({
-              authenticator: ctx.session.auth.current?.authenticator,
-              caller: ctx.session.auth.current?.principalId ?? null,
-              steeredBy: ctx.session.auth.steeredBy?.map((person) => person.principalId),
-            });
-            return { ok: true };
-          },
-          name: "check",
-        },
+        auth.checkTool,
       ],
     },
     async (session) => {
@@ -363,8 +372,11 @@ it("recovers a new caller's interrupted turn-starting step and accepts that call
 
       await session.send("run slow tool for Alice", { auth: REPRO_ALICE });
       await toolStarted.promise;
-      await session.send("follow-up from Alice", { auth: REPRO_ALICE });
-      releaseTool.resolve();
+      try {
+        await session.send("follow-up from Alice", { auth: REPRO_ALICE });
+      } finally {
+        releaseTool.resolve();
+      }
 
       const second = await session.next("Alice's steered turn");
       expect(ofType(second, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
@@ -381,7 +393,7 @@ it("recovers a new caller's interrupted turn-starting step and accepts that call
     },
   );
 
-  expect(seenAuth).toEqual([
+  expect(auth.seen).toEqual([
     { authenticator: "repro", caller: "alice", steeredBy: undefined },
     { authenticator: "repro", caller: "alice", steeredBy: undefined },
     { authenticator: "repro", caller: "bob", steeredBy: undefined },
@@ -389,10 +401,7 @@ it("recovers a new caller's interrupted turn-starting step and accepts that call
 });
 
 it("uses the new caller's auth when a retain-policy turn-starting step reruns", async () => {
-  const seenAuth: {
-    readonly caller: string | null;
-    readonly steeredBy: readonly string[] | undefined;
-  }[] = [];
+  const auth = authRecorder();
 
   await withInterruptedSession(
     "retry-retain-new-caller",
@@ -410,19 +419,7 @@ it("uses the new caller's auth when a retain-policy turn-starting step reruns", 
         }
         return textStreamResult("Hello Bob.");
       },
-      tools: [
-        { name: "work" },
-        {
-          execute: (ctx) => {
-            seenAuth.push({
-              caller: ctx.session.auth.current?.principalId ?? null,
-              steeredBy: ctx.session.auth.steeredBy?.map((person) => person.principalId),
-            });
-            return { ok: true };
-          },
-          name: "check",
-        },
-      ],
+      tools: [{ name: "work" }, auth.checkTool],
     },
     async (session) => {
       const first = await session.next("Bob's turn");
@@ -435,16 +432,13 @@ it("uses the new caller's auth when a retain-policy turn-starting step reruns", 
     },
   );
 
-  expect(seenAuth).toEqual([{ caller: "alice", steeredBy: undefined }]);
+  expect(auth.seen).toEqual([{ authenticator: "repro", caller: "alice", steeredBy: undefined }]);
 });
 
 it("keeps the running turn's caller when a mid-turn retain-policy steering step settles before losing completion", async () => {
   const toolStarted = Promise.withResolvers<void>();
   const releaseTool = Promise.withResolvers<void>();
-  const seenAuth: {
-    readonly caller: string | null;
-    readonly steeredBy: readonly string[] | undefined;
-  }[] = [];
+  const auth = authRecorder();
 
   await withInterruptedSession(
     "retry-retain-midturn-settled",
@@ -471,22 +465,16 @@ it("keeps the running turn's caller when a mid-turn retain-policy steering step 
           },
           name: "hold",
         },
-        {
-          execute: (ctx) => {
-            seenAuth.push({
-              caller: ctx.session.auth.current?.principalId ?? null,
-              steeredBy: ctx.session.auth.steeredBy?.map((person) => person.principalId),
-            });
-            return { ok: true };
-          },
-          name: "check",
-        },
+        auth.checkTool,
       ],
     },
     async (session) => {
       await toolStarted.promise;
-      await session.send("Bob chimes in", { auth: REPRO_BOB, principalPolicy: "retain" });
-      releaseTool.resolve();
+      try {
+        await session.send("Bob chimes in", { auth: REPRO_BOB, principalPolicy: "retain" });
+      } finally {
+        releaseTool.resolve();
+      }
 
       const first = await session.next("Alice's steered turn");
       expect(ofType(first, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
@@ -498,5 +486,5 @@ it("keeps the running turn's caller when a mid-turn retain-policy steering step 
     },
   );
 
-  expect(seenAuth).toEqual([{ caller: "alice", steeredBy: undefined }]);
+  expect(auth.seen).toEqual([{ authenticator: "repro", caller: "alice", steeredBy: undefined }]);
 });

@@ -25,7 +25,7 @@ import { defineAgent } from "#public/definitions/agent.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { workflow } from "#public/tools/workflow.js";
 import { always } from "#tools/approval/policies.js";
-import { defineTool } from "#tools/definition.js";
+import { defineTool, type ToolContext } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
@@ -59,14 +59,7 @@ export interface InterruptedSessionOptions {
   readonly tools: readonly {
     readonly name: string;
     readonly approval?: boolean;
-    readonly execute?: (ctx: {
-      readonly session: {
-        readonly auth: {
-          readonly current: SessionAuthContext | null;
-          readonly steeredBy?: readonly SessionAuthContext[];
-        };
-      };
-    }) => unknown | Promise<unknown>;
+    readonly execute?: (ctx: ToolContext) => unknown | Promise<unknown>;
     readonly program?: true;
     readonly workflow?: true;
   }[];
