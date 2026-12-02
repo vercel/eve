@@ -142,12 +142,12 @@ another copy. Unkeyed records accumulate for the session and count toward
 model context. The `id` also identifies the record in
 [instrumentation](../observability/instrumentation).
 
-By default, `supersede: "hide"` removes older versions when a keyed recall changes.
-Set `supersede: "append"` on `defineMemory()` to append the changed record without
-rewriting the earlier prompt, so providers can reuse its cached prefix. eve tells
-the model to use only the latest version of each record. Older versions still count
-toward model context until compaction succeeds. Use `"hide"` when eve must
-remove the old recall block immediately.
+By default, eve removes older versions when a keyed recall changes, except before
+signed thinking blocks where removing earlier context invalidates signatures. Set
+`supersede: "append"` on `defineMemory()` to always append changed records for
+prompt cache reuse until compaction succeeds; eve tells the model to use the
+latest version. Set `supersede: "hide"` only when eve must remove older blocks
+immediately (which can fail on models with signed thinking).
 
 ### Tools
 
@@ -174,9 +174,9 @@ same scope.
 eve recalls before the first model call of each turn, and again when the
 session's caller changes. Recalled messages stay outside history, so
 compaction never summarizes them. When compaction summarizes a turn, that
-turn's recalled messages move to just after the summary. For `supersede: "append"`
-slots, successful compaction keeps only the latest version of each keyed record.
-Unkeyed records survive compaction.
+turn's recalled messages move to just after the summary. Successful compaction
+keeps only the latest version of each retained keyed record. Unkeyed records
+survive compaction.
 
 Before compaction rewrites history, eve calls `capture["compaction.requested"]`
 and waits for it, so a provider can keep detail the summary will lose.

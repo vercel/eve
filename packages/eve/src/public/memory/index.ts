@@ -202,9 +202,9 @@ export interface MemoryDefinition {
   readonly provider: MemoryProvider;
   readonly scope: MemoryScopeDefinition;
   /**
-   * How to show changed recalls with the same `id`. `"hide"` (the default) removes older versions.
-   * `"append"` keeps them in the prompt for cache reuse until compaction succeeds. The model is
-   * told to use the latest version. Identical content adds nothing in either mode.
+   * How to show changed recalls with the same `id`. By default eve removes older versions unless
+   * signed reasoning follows them, pruning retained copies on compaction. `"append"` always keeps
+   * them for cache reuse; `"hide"` always removes them. Identical content adds nothing either way.
    */
   readonly supersede?: "hide" | "append";
 }

@@ -46,10 +46,12 @@ import {
   slotValueOf,
   writeSlot,
 } from "#definitions/state.js";
+import { anchorPositions } from "#definitions/messages.js";
 import { effectiveModelId } from "#definitions/model.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
 import { toolsDefinition } from "#definitions/tools.js";
 import type { MemoryToolsContext } from "#public/memory/index.js";
+import { isNonEmptyString, isObject } from "#shared/guards.js";
 import { isBrandedToolEntry } from "#tools/dynamic.js";
 import { recordMemoryToolStore } from "#tracing/eve/agent-memory-instrumentation.js";
 
@@ -68,6 +70,7 @@ export function bindMemoryInstrumentation(
 export function memoryDefinition(memory: ResolvedMemoryDefinition): Definition {
   const id = `memory:${memory.slot}:recall`;
   const append = memory.supersede === "append";
+  const allowPrune = memory.supersede !== "hide";
   return {
     contribute: (ctx) => ({
       context: async () => {
@@ -88,15 +91,23 @@ export function memoryDefinition(memory: ResolvedMemoryDefinition): Definition {
           );
           if (recalled === null) return null;
           const messages = validateMemoryRecallResult(recalled.result as never, memory.slot);
-          const recalls = accumulate(previous ?? null, recalled, messages, append);
+          const lockedTurns =
+            memory.supersede === undefined
+              ? lockedTurnsBeforeSignedReasoning(
+                  evaluation.history,
+                  (previous as Recalls | null | undefined)?.batches ?? [],
+                  recalled.turnId,
+                )
+              : undefined;
+          const recalls = accumulate(previous ?? null, recalled, messages, append, lockedTurns);
           return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
         });
         return (slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
           ({ messages, turnId }) =>
-            messages.map(({ content, id }) => ({
+            messages.map(({ content, id, labeled }) => ({
               message: createFrameworkUserMessage(
                 "memory.load",
-                append && id !== undefined
+                (append || labeled === true) && id !== undefined
                   ? `Memory record ${memory.slot}/${id}. Use only the latest version of this record.\n\n${content}`
                   : content,
               ),
@@ -116,7 +127,7 @@ export function memoryDefinition(memory: ResolvedMemoryDefinition): Definition {
               ]
             : [],
         ),
-        ...(append &&
+        ...(allowPrune &&
         committed(ctx, "context.settled").some(
           ({ data }) => data.kind === "compaction" && data.outcome === "completed",
         )
@@ -309,6 +320,7 @@ interface RecallRecord {
 interface RecalledMessage {
   readonly content: string;
   readonly id?: string;
+  readonly labeled?: true;
 }
 
 interface RecallBatch {
@@ -327,47 +339,104 @@ export function accumulate(
   recalled: RecallRecord,
   messages: readonly NormalizedMemoryRecallMessage[],
   append = false,
+  lockedTurns?: ReadonlySet<string>,
 ): Recalls {
   const earlier = previous as Recalls | null;
-  const kept =
+  const sameRun =
     earlier?.batches !== undefined &&
     earlier.cleared === recalled.cleared &&
-    earlier.scope === recalled.scope
-      ? earlier.batches.filter(({ turnId }) => turnId !== recalled.turnId)
-      : [];
+    earlier.scope === recalled.scope;
+  if (lockedTurns?.has(recalled.turnId)) {
+    return sameRun ? earlier : { batches: [], cleared: recalled.cleared, scope: recalled.scope };
+  }
+  const kept = sameRun ? earlier.batches.filter(({ turnId }) => turnId !== recalled.turnId) : [];
   const live = new Map<string, string>();
   for (const batch of kept) {
     for (const message of batch.messages) {
       if (message.id !== undefined) live.set(message.id, message.content);
     }
   }
+  const lockedIds =
+    !append && lockedTurns !== undefined && lockedTurns.size > 0
+      ? new Set(
+          kept.flatMap((batch) =>
+            lockedTurns.has(batch.turnId)
+              ? batch.messages.flatMap(({ id }) => (id === undefined ? [] : [id]))
+              : [],
+          ),
+        )
+      : undefined;
   const added: RecalledMessage[] = messages
     .filter(({ content, itemKey }) => itemKey === undefined || live.get(itemKey) !== content)
     .map(({ content, itemKey }) =>
-      itemKey === undefined ? { content } : { content, id: itemKey },
+      itemKey === undefined
+        ? { content }
+        : lockedIds?.has(itemKey)
+          ? { content, id: itemKey, labeled: true as const }
+          : { content, id: itemKey },
     );
   if (added.length > 0) kept.push({ messages: added, turnId: recalled.turnId });
   return {
-    batches: append ? kept : latestBatches(kept),
+    batches: append ? kept : latestBatches(kept, lockedTurns),
     cleared: recalled.cleared,
     scope: recalled.scope,
   };
 }
 
-function latestBatches(batches: readonly RecallBatch[]): RecallBatch[] {
+function latestBatches(
+  batches: readonly RecallBatch[],
+  lockedTurns?: ReadonlySet<string>,
+): RecallBatch[] {
   const seen = new Set<string>();
   const latest: RecallBatch[] = [];
   for (let i = batches.length - 1; i >= 0; i--) {
     const batch = batches[i]!;
+    const locked = lockedTurns?.has(batch.turnId) === true;
     const messages = batch.messages.filter(({ id }) => {
       if (id === undefined) return true;
-      if (seen.has(id)) return false;
+      if (seen.has(id)) return locked;
       seen.add(id);
       return true;
     });
     if (messages.length > 0) latest.push({ ...batch, messages });
   }
   return latest.reverse();
+}
+
+function lockedTurnsBeforeSignedReasoning(
+  history: readonly ModelMessage[] | undefined,
+  batches: readonly RecallBatch[],
+  currentTurnId: string,
+): ReadonlySet<string> | undefined {
+  if (history === undefined || history.length === 0) return undefined;
+  let lastSignedIndex = -1;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    if (hasSignedReasoning(history[i]!)) {
+      lastSignedIndex = i;
+      break;
+    }
+  }
+  if (lastSignedIndex === -1) return undefined;
+  const { anchored, positionOf } = anchorPositions(history);
+  const locked = new Set<string>();
+  for (const { turnId } of batches) {
+    if (positionOf(turnId) <= lastSignedIndex) locked.add(turnId);
+  }
+  const currentAt = anchored.get(currentTurnId);
+  if (currentAt !== undefined && currentAt <= lastSignedIndex) locked.add(currentTurnId);
+  return locked.size === 0 ? undefined : locked;
+}
+
+function hasSignedReasoning(message: ModelMessage): boolean {
+  if (message.role !== "assistant" || !Array.isArray(message.content)) return false;
+  return message.content.some((part) => {
+    if (part.type !== "reasoning" || !isObject(part.providerOptions)) return false;
+    return Object.values(part.providerOptions).some(
+      (options) =>
+        isObject(options) &&
+        (isNonEmptyString(options.signature) || isNonEmptyString(options.redactedData)),
+    );
+  });
 }
 
 function pruneRecalls(ctx: ContextContainer, id: string): void {

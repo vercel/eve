@@ -1,4 +1,5 @@
 // @linux-only: model request assembly; compiled from memory
+import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
@@ -8,11 +9,16 @@ import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
+import {
+  textStreamResult,
+  toolCallStreamResult,
+  usage as mockUsage,
+} from "#internal/testing/approval-resume.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { readStoredTurnState } from "#internal/testing/session-test-helpers.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineInstructions } from "#public/instructions/index.js";
+import { fileMemory, inMemory } from "#public/memory/file/index.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 import { defineSkill } from "#public/skills/index.js";
 import { defineDynamic as defineDynamicConnection } from "#public/definitions/connections/dynamic.js";
@@ -339,6 +345,165 @@ describe("what eve sends the model", () => {
         expect(afterCompaction).not.toContain("Project owner: Alice.");
         expect(afterCompaction.match(/Project owner: Bob\./g)).toHaveLength(1);
         expect(afterCompaction).toContain("Project archived on Friday.");
+      }),
+    );
+  });
+
+  it("preserves recalled memory before signed thinking blocks under default supersede and prunes on compaction", async () => {
+    const signedPrefixes = new Map<string, string>();
+    const mismatches: string[] = [];
+    const signedStream = (
+      signature: string,
+      body:
+        | { readonly kind: "text"; readonly text: string }
+        | {
+            readonly input: string;
+            readonly kind: "tool";
+            readonly toolCallId: string;
+            readonly toolName: string;
+          },
+    ): ReturnType<typeof textStreamResult> => ({
+      stream: simulateReadableStream({
+        chunks: [
+          { type: "stream-start", warnings: [] },
+          { id: "think", type: "reasoning-start" },
+          { delta: "Considering memory.", id: "think", type: "reasoning-delta" },
+          {
+            id: "think",
+            providerMetadata: { anthropic: { signature } },
+            type: "reasoning-end",
+          },
+          ...(body.kind === "text"
+            ? [
+                { id: "answer", type: "text-start" as const },
+                { delta: body.text, id: "answer", type: "text-delta" as const },
+                { id: "answer", type: "text-end" as const },
+              ]
+            : [
+                {
+                  input: body.input,
+                  toolCallId: body.toolCallId,
+                  toolName: body.toolName,
+                  type: "tool-call" as const,
+                },
+              ]),
+          {
+            finishReason: {
+              raw: undefined,
+              unified: body.kind === "tool" ? ("tool-calls" as const) : ("stop" as const),
+            },
+            type: "finish",
+            usage: mockUsage,
+          },
+        ],
+      }),
+    });
+
+    const { calls, model } = recordingModel((options, n) => {
+      const promptText = JSON.stringify(options.prompt);
+      if (promptText.includes("CHECKPOINT")) return textStreamResult("Language summary.");
+      for (let i = 0; i < options.prompt.length; i += 1) {
+        const message = options.prompt[i]!;
+        if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+        for (const part of message.content) {
+          if (part.type !== "reasoning") continue;
+          const anthropic = part.providerOptions?.anthropic;
+          const signature =
+            anthropic && typeof anthropic === "object" && "signature" in anthropic
+              ? anthropic.signature
+              : undefined;
+          if (typeof signature !== "string") continue;
+          const expected = signedPrefixes.get(signature);
+          const actual = JSON.stringify(options.prompt.slice(0, i));
+          if (expected !== actual) {
+            mismatches.push(`call ${n} message ${i} signature ${signature}`);
+          }
+        }
+      }
+      const signature = `sig-${n}`;
+      signedPrefixes.set(signature, JSON.stringify(options.prompt));
+      const last = options.prompt.at(-1);
+      const lastText = JSON.stringify(last);
+      if (lastText.includes("Seed Spanish")) {
+        return signedStream(signature, {
+          input: JSON.stringify({ text: "Prefers Spanish." }),
+          kind: "tool",
+          toolCallId: "call-seed",
+          toolName: "notes__save_memory",
+        });
+      }
+      if (lastText.includes("Save French")) {
+        return signedStream(signature, {
+          input: JSON.stringify({ text: "Prefers French." }),
+          kind: "tool",
+          toolCallId: "call-save-french",
+          toolName: "notes__save_memory",
+        });
+      }
+      if (lastText.includes("Check preferences")) {
+        return signedStream(signature, {
+          input: JSON.stringify({}),
+          kind: "tool",
+          toolCallId: "call-check",
+          toolName: "check_status",
+        });
+      }
+      return signedStream(signature, { kind: "text", text: "Noted." });
+    });
+
+    const backend = inMemory();
+    const test = await createTestRuntime({
+      agent: { definition: dynamicModel(model), name: "layout-memory-signed-thinking" },
+      modules: [
+        mod(
+          "memory/notes.ts",
+          defineMemory({
+            provider: fileMemory({ backend }),
+            scope: "alice",
+          }),
+        ),
+        mod(
+          "tools/check_status.ts",
+          defineTool({
+            description: "Return status.",
+            execute: async () => ({ ok: true }),
+            inputSchema: {},
+          }),
+        ),
+      ],
+    });
+    await test.run(() =>
+      onWorkflow(async (runtime) => {
+        const seed = address(runtime, "layout-memory-signed-seed");
+        await (await seed.send("Seed Spanish.", { auth: null })).result();
+
+        const agent = address(runtime, "layout-memory-signed-main");
+        const send = async (text: string) => (await agent.send(text, { auth: null })).result();
+        const turn0 = await send("Hello.");
+        const turn0Prompt = calls.at(-1)!.prompt;
+        await send("Save French.");
+        await send("Check preferences.");
+        const turn2Step2Prompt = calls.at(-1)!.prompt;
+
+        expect(mismatches).toEqual([]);
+        expect(turn2Step2Prompt.slice(0, turn0Prompt.length)).toEqual(turn0Prompt);
+        const turn2Users = JSON.stringify(
+          turn2Step2Prompt.filter((message) => message.role === "user"),
+        );
+        expect(turn2Users).toContain("0: Prefers Spanish.");
+        expect(turn2Users).toContain("1: Prefers French.");
+        expect(turn2Users).toContain("Use only the latest version of this record.");
+
+        await runtime.dispatchSession({
+          command: { deliveryId: "layout-memory-signed-compact", kind: "compact" },
+          sessionId: turn0.sessionId,
+        });
+        await send("Confirm preferences.");
+        const afterCompaction = JSON.stringify(
+          calls.at(-1)!.prompt.filter((message) => message.role === "user"),
+        );
+        expect(afterCompaction.match(/# Persistent memories for notes/g)).toHaveLength(1);
+        expect(afterCompaction).toContain("1: Prefers French.");
       }),
     );
   });
