@@ -249,6 +249,59 @@ export default defineMemory({
       },
     },
   },
+  {
+    descriptor: {
+      files: {
+        "agent/agent.ts": `import { defineAgent, type AgentExperimentalDefinition } from "eve";
+
+const base = {
+  experimental: {} as AgentExperimentalDefinition,
+  model: "openai/gpt-5",
+};
+
+export default defineAgent({
+  ...base,
+  experimental: { ...base.experimental },
+});
+`,
+      },
+      name: "agent-experimental-public-api-portability",
+    },
+    include: ["src/index.ts"],
+    name: "lets tsc typecheck a default-exported defineAgent that spreads experimental without extra annotations",
+    packageExports: {
+      ".": {
+        types: "./dist/src/index.d.ts",
+      },
+    },
+  },
+  {
+    descriptor: {
+      files: {
+        "agent/agent.ts": `import { defineAgent, type AgentExperimentalDefinition } from "eve";
+
+const base = {
+  experimental: (Math.random() > 0.5 ? {} : undefined) as AgentExperimentalDefinition | undefined,
+  model: "openai/gpt-5",
+};
+
+const agent = defineAgent(base);
+
+export const keepsUndefined: undefined extends (typeof agent)["experimental"] ? true : false = true;
+
+export default agent;
+`,
+      },
+      name: "agent-experimental-undefined-public-api-portability",
+    },
+    include: ["src/index.ts"],
+    name: "keeps undefined in the experimental type of a defineAgent whose experimental may be undefined",
+    packageExports: {
+      ".": {
+        types: "./dist/src/index.d.ts",
+      },
+    },
+  },
 ];
 
 describe("public API declaration portability", () => {

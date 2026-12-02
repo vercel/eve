@@ -176,7 +176,6 @@
           "estimateRatio": 0.0006345177664974619,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 4,
-          "lastStage": "tail",
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
@@ -184,6 +183,7 @@
               "requestEnvelopeTokens": 1497
             }
           },
+          "recentRewrite": true,
           "requestEnvelopeTokens": 1497
         },
         "continuationToken": "http:layout-memory",
