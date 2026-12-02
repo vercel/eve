@@ -1,9 +1,25 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  ConnectionAuthorizationFailedError,
+  ConnectionAuthorizationRequiredError,
+} from "#connections/errors.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { AuthKey, SessionIdKey } from "#context/keys.js";
+import {
+  CallbackBaseUrlKey,
+  isAuthorizationSignal,
+  PendingAuthorizationResultKey,
+  SignInCompletedKey,
+} from "#harness/authorization.js";
+import {
+  createAuthorizationExecution,
   resolveAuthorizationCallbackUrl,
+  type ScopedAuthorization,
   stampChallengeDisplayName,
+  withScopedAuthorizationCompletions,
 } from "#runtime/connections/scoped-authorization.js";
+import { serializeContext } from "#context/serialize.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
 
 function interactiveAuth(
@@ -96,5 +112,245 @@ describe("resolveAuthorizationCallbackUrl", () => {
         callbackUrl,
       }),
     ).toBe(callbackUrl);
+  });
+});
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, reject, resolve };
+}
+
+function userAuth(principalId: string) {
+  return {
+    attributes: {},
+    authenticator: "test-idp",
+    issuer: "test-idp",
+    principalId,
+    principalType: "user" as const,
+  };
+}
+
+describe("parallel completion of a shared sign-in", () => {
+  function setupParallelSignIn(input: {
+    readonly callbackParams?: Readonly<Record<string, string>>;
+    readonly completeAuthorization: () => Promise<TokenResult>;
+    readonly instanceId?: string;
+    readonly onReport?: () => Promise<void>;
+  }) {
+    const ctx = new ContextContainer();
+    const alice = userAuth("alice");
+    ctx.set(AuthKey, alice);
+    ctx.set(SessionIdKey, "session-parallel");
+    ctx.set(CallbackBaseUrlKey, "https://agent.example.com");
+    const report = vi.fn(async () => {
+      await input.onReport?.();
+    });
+    ctx.setVirtualContext(SignInCompletedKey, report);
+    ctx.set(PendingAuthorizationResultKey, [
+      {
+        attemptId: "attempt-1",
+        callback: { method: "GET", params: input.callbackParams ?? { code: "oauth-code" } },
+        hookUrl: "https://agent.example.com/callback",
+        ...(input.instanceId !== undefined && { instanceId: input.instanceId }),
+        name: "weather",
+        principal: { attributes: {}, id: "alice", issuer: "test-idp", type: "user" },
+      },
+    ]);
+
+    const getToken = vi.fn(async (): Promise<TokenResult> => {
+      throw new ConnectionAuthorizationRequiredError("weather");
+    });
+    const startAuthorization = vi.fn(async ({ callbackUrl }: { callbackUrl: string }) => ({
+      challenge: { url: `https://idp.example/auth?cb=${callbackUrl}` },
+    }));
+    const completeAuthorization = vi.fn(input.completeAuthorization);
+    const scoped: ScopedAuthorization = {
+      authorization: {
+        completeAuthorization,
+        getToken,
+        principalType: "user",
+        startAuthorization,
+      },
+      connection: { url: "" },
+      ...(input.instanceId !== undefined && { instanceId: input.instanceId }),
+      scope: "weather",
+    };
+
+    return { completeAuthorization, ctx, getToken, report, scoped, startAuthorization };
+  }
+
+  it("lets parallel calls share one async token exchange without opening a second sign-in", async () => {
+    const exchange = deferred<TokenResult>();
+    const settlement = deferred();
+    const events: string[] = [];
+    const { completeAuthorization, ctx, getToken, report, scoped, startAuthorization } =
+      setupParallelSignIn({
+        completeAuthorization: async () => {
+          events.push("exchange:start");
+          const token = await exchange.promise;
+          events.push("exchange:end");
+          return token;
+        },
+        onReport: async () => {
+          events.push("report:start");
+          await settlement.promise;
+          events.push("report:end");
+        },
+      });
+
+    const firstExec = createAuthorizationExecution();
+    const secondExec = createAuthorizationExecution();
+
+    await contextStorage.run(ctx, async () => {
+      const first = firstExec.run(async () => {
+        const token = await firstExec.getToken(scoped);
+        events.push("first:resolved");
+        return token;
+      });
+      const second = secondExec.run(async () => {
+        const token = await secondExec.getToken(scoped);
+        events.push("second:resolved");
+        return token;
+      });
+
+      exchange.resolve({ token: "fresh-token" });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(events).toEqual(["exchange:start", "exchange:end", "report:start"]);
+
+      settlement.resolve();
+      const [firstResult, secondResult] = await Promise.all([first, second]);
+
+      expect(isAuthorizationSignal(firstResult)).toBe(false);
+      expect(isAuthorizationSignal(secondResult)).toBe(false);
+      expect(firstResult).toEqual({ token: "fresh-token" });
+      expect(secondResult).toEqual({ token: "fresh-token" });
+      expect(completeAuthorization).toHaveBeenCalledTimes(1);
+      expect(getToken).not.toHaveBeenCalled();
+      expect(startAuthorization).not.toHaveBeenCalled();
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(firstExec.isJustAuthorized(scoped)).toBe(true);
+      expect(secondExec.isJustAuthorized(scoped)).toBe(true);
+    });
+  });
+
+  it.each<{
+    readonly callbackParams: Readonly<Record<string, string>>;
+    readonly completeAuthorization: () => Promise<TokenResult>;
+    readonly expectedMessage: string;
+    readonly expectedReason: string | undefined;
+    readonly label: string;
+  }>([
+    {
+      callbackParams: { error: "access_denied" },
+      completeAuthorization: async () => ({ token: "unused" }),
+      expectedMessage: 'Sign-in to "weather" was declined.',
+      expectedReason: "access_denied",
+      label: "declined sign-in",
+    },
+    {
+      callbackParams: { code: "oauth-code" },
+      completeAuthorization: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        throw new Error("token endpoint 502");
+      },
+      expectedMessage: "token endpoint 502",
+      expectedReason: undefined,
+      label: "failed code exchange",
+    },
+  ])(
+    "propagates the owner's error to parallel waiters on $label without opening a second sign-in",
+    async ({ callbackParams, completeAuthorization, expectedMessage, expectedReason }) => {
+      const { ctx, getToken, report, scoped, startAuthorization } = setupParallelSignIn({
+        callbackParams,
+        completeAuthorization,
+      });
+
+      const firstExec = createAuthorizationExecution();
+      const secondExec = createAuthorizationExecution();
+
+      await contextStorage.run(ctx, async () => {
+        const [first, second] = await Promise.allSettled([
+          firstExec.run(() => firstExec.getToken(scoped)),
+          secondExec.run(() => secondExec.getToken(scoped)),
+        ]);
+
+        expect(first.status).toBe("rejected");
+        expect(second.status).toBe("rejected");
+        if (first.status !== "rejected" || second.status !== "rejected") return;
+        expect(first.reason).toBe(second.reason);
+        expect((first.reason as Error).message).toBe(expectedMessage);
+        if (expectedReason !== undefined) {
+          expect(first.reason).toBeInstanceOf(ConnectionAuthorizationFailedError);
+          expect((first.reason as ConnectionAuthorizationFailedError).reason).toBe(expectedReason);
+        }
+        expect(getToken).not.toHaveBeenCalled();
+        expect(startAuthorization).not.toHaveBeenCalled();
+        expect(report).toHaveBeenCalledTimes(1);
+      });
+    },
+  );
+
+  it("never shares an in-flight completion with a different principal or instance", async () => {
+    const exchange = deferred<TokenResult>();
+    const { ctx, scoped, startAuthorization } = setupParallelSignIn({
+      completeAuthorization: () => exchange.promise,
+      instanceId: "inst-a",
+    });
+
+    const aliceExec = createAuthorizationExecution();
+    const bobExec = createAuthorizationExecution();
+    const otherInstanceExec = createAuthorizationExecution();
+
+    await contextStorage.run(ctx, async () => {
+      const aliceCall = aliceExec.run(() => aliceExec.getToken(scoped));
+      const bobResult = await bobExec.run(() =>
+        bobExec.getToken({ ...scoped, boundResponder: userAuth("bob") }),
+      );
+      const otherInstanceResult = await otherInstanceExec.run(() =>
+        otherInstanceExec.getToken({ ...scoped, instanceId: "inst-b" }),
+      );
+
+      expect(isAuthorizationSignal(bobResult)).toBe(true);
+      expect(isAuthorizationSignal(otherInstanceResult)).toBe(true);
+      expect(startAuthorization).toHaveBeenCalledTimes(2);
+
+      exchange.resolve({ token: "alice-token" });
+      expect(await aliceCall).toEqual({ token: "alice-token" });
+    });
+  });
+
+  it("retains a settled failure for staggered calls in one batch without serializing it or blocking a later retry", async () => {
+    const { ctx, scoped, startAuthorization } = setupParallelSignIn({
+      completeAuthorization: async () => {
+        throw new Error("token endpoint 502");
+      },
+    });
+
+    await contextStorage.run(ctx, async () => {
+      await withScopedAuthorizationCompletions(ctx, async () => {
+        const firstExec = createAuthorizationExecution();
+        await expect(firstExec.run(() => firstExec.getToken(scoped))).rejects.toThrow(
+          "token endpoint 502",
+        );
+
+        expect(serializeContext(ctx)["eve.scopedAuthorizationCompletions"]).toBeUndefined();
+
+        const staggeredExec = createAuthorizationExecution();
+        await expect(staggeredExec.run(() => staggeredExec.getToken(scoped))).rejects.toThrow(
+          "token endpoint 502",
+        );
+        expect(startAuthorization).not.toHaveBeenCalled();
+      });
+
+      const retryExec = createAuthorizationExecution();
+      const retrySignal = await retryExec.run(() => retryExec.getToken(scoped));
+      expect(isAuthorizationSignal(retrySignal)).toBe(true);
+      expect(startAuthorization).toHaveBeenCalledTimes(1);
+    });
   });
 });
