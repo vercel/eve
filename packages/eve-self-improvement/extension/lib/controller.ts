@@ -734,46 +734,42 @@ function boundOutputs(
   const priority = new Set(
     checks.filter((check) => check.status !== "passed").map((check) => check.name),
   );
-  const score = (name: string) =>
-    name === "actual candidate diff" ? 0 : priority.has(name) ? 1 : 2;
-  const ordered = outputs
-    .map((output, index) => ({ output, index }))
-    .sort((a, b) => score(a.output.name) - score(b.output.name) || a.index - b.index);
-  let remaining = 80_000;
   const kept: {
     index: number;
     output: Awaited<ReturnType<typeof inspectCandidate>>["outputs"][number];
   }[] = [];
-  for (const { output, index } of ordered) {
-    const isDiff = output.name === "actual candidate diff";
+  const checkOutputs: {
+    index: number;
+    output: Awaited<ReturnType<typeof inspectCandidate>>["outputs"][number];
+  }[] = [];
+  let diffBytes = 0;
+  for (const [index, output] of outputs.entries()) {
+    if (output.name === "actual candidate diff") {
+      kept.push({ index, output });
+      diffBytes += Buffer.byteLength(JSON.stringify(output)) + 1;
+    } else {
+      checkOutputs.push({ index, output });
+    }
+  }
+  const orderedChecks = checkOutputs.sort(
+    (a, b) =>
+      Number(!priority.has(a.output.name)) - Number(!priority.has(b.output.name)) ||
+      a.index - b.index,
+  );
+  let remaining = Math.max(0, Math.min(80_000, 120_000 - diffBytes));
+  for (const { output, index } of orderedChecks) {
     const text =
-      !isDiff && output.text.length > 2000
+      output.text.length > 2000
         ? `${output.text.slice(0, 1800)}\n[Truncated; inspect the check run for full logs.]`
         : output.text;
     const bounded = { ...output, text };
     const bytes = Buffer.byteLength(JSON.stringify(bounded)) + 1;
     if (bytes > remaining) {
-      if (isDiff) {
-        const available = Math.max(0, remaining - 200);
-        const trimmed = {
-          ...output,
-          text:
-            available > 0
-              ? `${output.text.slice(0, available)}\n[Truncated; inspect the PR diff for full evidence.]`
-              : "",
-        };
-        const trimmedBytes = Buffer.byteLength(JSON.stringify(trimmed)) + 1;
-        if (trimmedBytes <= remaining) {
-          kept.push({ index, output: trimmed });
-          remaining -= trimmedBytes;
-        }
-      } else {
-        const summary = { ...output, text: "" };
-        const summaryBytes = Buffer.byteLength(JSON.stringify(summary)) + 1;
-        if (summaryBytes <= remaining) {
-          kept.push({ index, output: summary });
-          remaining -= summaryBytes;
-        }
+      const summary = { ...output, text: "" };
+      const summaryBytes = Buffer.byteLength(JSON.stringify(summary)) + 1;
+      if (summaryBytes <= remaining) {
+        kept.push({ index, output: summary });
+        remaining -= summaryBytes;
       }
       continue;
     }

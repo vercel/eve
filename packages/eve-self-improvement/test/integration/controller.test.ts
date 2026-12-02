@@ -704,3 +704,38 @@ test("partial observation windows in prepare still surface concrete tool failure
   assert.equal(active.experiment!.finding.metric, "failure");
   assert.equal(JSON.parse(result.payload!).source.observationsComplete, false);
 });
+
+test("candidate diffs over 80KB with newlines, escapes and multibyte text stay verbatim or fail closed", async () => {
+  const unit = '+const note = "日本語\\\\line";\n';
+  const largeDiff = unit.repeat(2600);
+  assert.ok(Buffer.byteLength(JSON.stringify(largeDiff)) > 90_000);
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+  });
+  inspectionChecks = [{ name: "failing-ci", status: "failed", reason: "Test failed" }];
+  inspectionOutputs = [
+    ...Array.from({ length: 40 }, (_, i) => ({
+      name: `passing-ci-${i}`,
+      text: "verbose log\n".repeat(400),
+    })),
+    { name: "failing-ci", text: "AssertionError: boom" },
+    { name: "actual candidate diff", text: largeDiff },
+  ];
+  const result = await advance(active.lease);
+  assert.equal(result.action, "review");
+  assert.ok(Buffer.byteLength(result.payload!) < 200_000);
+  const parsed = JSON.parse(result.payload!);
+  const diffOutput = parsed.outputs.find(
+    (output: { name: string; text: string }) => output.name === "actual candidate diff",
+  );
+  assert.equal(diffOutput?.text, largeDiff, "Candidate diff must never be truncated or omitted");
+
+  const oversizedDiff = unit.repeat(6000);
+  assert.ok(Buffer.byteLength(JSON.stringify(oversizedDiff)) > 200_000);
+  inspectionOutputs = [{ name: "actual candidate diff", text: oversizedDiff }];
+  await assert.rejects(advance(active.lease), /Review evidence exceeds bounded model context/);
+});
