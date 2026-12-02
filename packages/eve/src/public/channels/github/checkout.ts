@@ -161,7 +161,7 @@ async function resolveCheckoutDescriptor(
   }
   const installationId = input.installationId ?? undefined;
   if (!hasGitHubInstallationAuth({ credentials: input.credentials, installationId })) {
-    throw new Error("GitHub checkout requires a GitHub App installation id.");
+    throw new Error("GitHub checkout requires a GitHub App installation id or installation token.");
   }
 
   const pullRequestNumber = input.pullRequestNumber ?? null;

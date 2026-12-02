@@ -214,6 +214,8 @@ describe("GitHub checkout", () => {
         owner: "acme",
         repo: "private-web",
       }),
-    ).rejects.toThrow("GitHub checkout requires a GitHub App installation id.");
+    ).rejects.toThrow(
+      "GitHub checkout requires a GitHub App installation id or installation token.",
+    );
   });
 });

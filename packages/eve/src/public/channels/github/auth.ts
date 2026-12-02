@@ -183,12 +183,9 @@ export async function createGitHubAppJwt(input: {
 
 export function hasGitHubInstallationAuth(input: {
   readonly credentials?: GitHubChannelCredentials;
-  readonly installationId?: number | null;
+  readonly installationId?: number;
 }): boolean {
-  return (
-    input.credentials?.installationToken !== undefined ||
-    (input.installationId !== undefined && input.installationId !== null)
-  );
+  return input.credentials?.installationToken !== undefined || input.installationId !== undefined;
 }
 
 export async function resolveGitHubInstallationToken(input: {

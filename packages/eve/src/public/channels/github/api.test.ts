@@ -185,7 +185,7 @@ describe("GitHub API helpers", () => {
     const fetchMock = vi.fn((url: Request | URL | string, init?: RequestInit) => {
       if (String(url).endsWith("/app/installations/321/access_tokens")) {
         return Promise.resolve(
-          jsonResponse({ expires_at: "2099-06-01T01:00:00Z", token: "ghs_minted" }),
+          jsonResponse({ expires_at: "2000-01-01T00:00:00Z", token: "ghs_minted" }),
         );
       }
       const authorization = new Headers(init?.headers).get("authorization");
