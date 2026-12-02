@@ -148,6 +148,37 @@ describe("normalizeAgentDefinition", () => {
     ).toThrow('Rename "compaction.thresholdPercent" to "compaction.threshold"');
   });
 
+  it("keeps an experimental compaction strategy, and rejects what isn't one", () => {
+    const fn = () => undefined;
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", experimental: { compaction: fn } },
+        FAILURE_MESSAGE,
+      ).experimental,
+    ).toEqual({ compaction: fn });
+    for (const compaction of [
+      "defaultCompaction",
+      { compact: () => undefined },
+      { fallback: () => undefined, strategy: () => undefined },
+    ]) {
+      expect(() =>
+        normalizeAgentDefinition(
+          { model: "openai/gpt-5.4", experimental: { compaction } },
+          FAILURE_MESSAGE,
+        ),
+      ).toThrow('"experimental.compaction" must be a compaction strategy');
+    }
+  });
+
+  it("rejects a strategy set under the stable compaction key", () => {
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", compaction: { compact: () => undefined } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(/Unknown key "compact"/);
+  });
+
   it("accepts agent limits and keeps the session usage function", () => {
     const sessionUsage = ({ window }: { window: { inputTokens: number } }) =>
       window.inputTokens >= 1_000;
