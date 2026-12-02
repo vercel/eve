@@ -15,6 +15,7 @@ import {
   followsToolResults,
   frameworkMessageKindForStepInput,
   type HarnessModelMessage,
+  markEphemeral,
   normalizeMessage,
   userContentOf,
   TOOL_RESULT_BOUNDARY,
@@ -133,7 +134,7 @@ export async function prepareTurnInput(
   const clientContext = readClientContext(input);
   const ephemeral =
     (clientContext ?? storedClientContext?.messages)?.map((content) =>
-      createFrameworkUserMessage("context.instruction", content),
+      markEphemeral(createFrameworkUserMessage("context.instruction", content)),
     ) ?? [];
   const imported = await stageHistoryAttachments(
     createImportedHistoryMessages(input?.history ?? [], step.session.history),

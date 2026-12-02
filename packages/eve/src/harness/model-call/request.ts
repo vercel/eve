@@ -1,7 +1,11 @@
 import type { ModelMessage, SystemModelMessage } from "ai";
 
 import type { HistoryState } from "#context/keys.js";
-import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
+import {
+  createFrameworkUserMessage,
+  type HarnessModelMessage,
+  markEphemeral,
+} from "#harness/messages.js";
 import type { ModelProfile } from "#harness/model-profile.js";
 import { applySystemCacheBreakpoint } from "#harness/prompt-cache.js";
 
@@ -51,5 +55,7 @@ export function withTrailingUserNote(
   messages: readonly ModelMessage[],
   note?: string,
 ): ModelMessage[] {
-  return note ? [...messages, createFrameworkUserMessage("execution.retry", note)] : [...messages];
+  return note
+    ? [...messages, markEphemeral(createFrameworkUserMessage("execution.retry", note))]
+    : [...messages];
 }

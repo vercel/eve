@@ -7,6 +7,7 @@ import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.
 import { takeDeferredMessage } from "#harness/hitl/index.js";
 import { eventsOf } from "#harness/publication.js";
 import { cascade } from "#harness/session-machine/cascade.js";
+import { attachClientContext } from "#internal/client-context.js";
 import { createTestKernel } from "#internal/testing/kernel.js";
 import type { HarnessSession, StepResult } from "#harness/types.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
@@ -207,6 +208,29 @@ describe("input while a provider result is still to come", () => {
       last: localResult,
       system: expect.arrayContaining([expect.stringContaining("was not delivered")]),
     });
+  });
+
+  it("carries turn client context in instructions so the request still ends on the local tool result", async () => {
+    const run = deferredHarness([[searchResult, ...reply]]);
+    const first = await run.runStep(
+      run.session,
+      attachClientContext({ message: start }, ["Client page: /settings"]),
+    );
+    if (typeof first.next !== "function") throw new TypeError("Expected the turn to continue.");
+    await untilStopped(await first.next(first.session));
+
+    const [firstCall, secondCall] = run.prompts();
+    expect(firstCall?.at(-1)).toMatchObject({
+      content: [{ text: "Client page: /settings", type: "text" }],
+      role: "user",
+    });
+    expect(secondCall?.at(-1)).toMatchObject(localResult);
+    expect(
+      secondCall?.some(
+        (message) =>
+          message.role === "system" && message.content.includes("Client page: /settings"),
+      ),
+    ).toBe(true);
   });
 });
 

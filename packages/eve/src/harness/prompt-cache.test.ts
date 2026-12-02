@@ -1,8 +1,10 @@
 import type { ModelMessage, ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
 
+import { createFrameworkUserMessage, markEphemeral } from "#harness/messages.js";
 import {
   applyConversationCacheControl,
+  applyDurableTailCacheBreakpoint,
   applyLastToolCacheBreakpoint,
   applySystemCacheBreakpoint,
   mergeGatewayAutoCaching,
@@ -395,6 +397,83 @@ describe("applyConversationCacheControl", () => {
 
     expect((out[1] as { providerOptions?: unknown }).providerOptions).toEqual(marker);
     expect((out[2] as { providerOptions?: unknown }).providerOptions).toBeUndefined();
+  });
+
+  it("skips trailing ephemeral messages and marks the last durable message instead", () => {
+    const messages: ModelMessage[] = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "yo" },
+      { role: "user", content: "follow up" },
+      markEphemeral(createFrameworkUserMessage("context.instruction", "Client page: /a")),
+      markEphemeral(createFrameworkUserMessage("context.instruction", "Filter: open")),
+    ];
+
+    const out = applyConversationCacheControl(messages, fiveMinutes);
+
+    expect(out.map((message) => message.providerOptions)).toEqual([
+      undefined,
+      marker,
+      marker,
+      undefined,
+      undefined,
+    ]);
+  });
+});
+
+describe("applyDurableTailCacheBreakpoint", () => {
+  it("marks the last cacheable durable message ahead of trailing ephemeral messages", () => {
+    const messages: ModelMessage[] = [
+      { role: "user", content: "first" },
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolCallId: "1", toolName: "lookup", input: {} }],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "1",
+            toolName: "lookup",
+            output: { type: "text", value: "found" },
+          },
+        ],
+      },
+      markEphemeral(createFrameworkUserMessage("context.instruction", "Client page: /a")),
+      markEphemeral(createFrameworkUserMessage("context.instruction", "Filter: open")),
+    ];
+
+    const out = applyDurableTailCacheBreakpoint(messages, fiveMinutes);
+
+    expect(out.map((message) => message.providerOptions)).toEqual([
+      undefined,
+      undefined,
+      marker,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("skips a non-cacheable assistant message immediately before the ephemeral tail", () => {
+    const messages: ModelMessage[] = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: [{ type: "reasoning", text: "thinking" }] },
+      markEphemeral(createFrameworkUserMessage("context.instruction", "Client page: /a")),
+    ];
+
+    const out = applyDurableTailCacheBreakpoint(messages, fiveMinutes);
+
+    expect(out.map((message) => message.providerOptions)).toEqual([marker, undefined, undefined]);
+  });
+
+  it("leaves prompts without trailing ephemeral messages or durable messages untouched", () => {
+    const durableOnly: ModelMessage[] = [{ role: "user", content: "hi" }];
+    const ephemeralOnly: ModelMessage[] = [
+      markEphemeral(createFrameworkUserMessage("context.instruction", "Client page: /a")),
+    ];
+
+    expect(applyDurableTailCacheBreakpoint(durableOnly, fiveMinutes)).toEqual(durableOnly);
+    expect(applyDurableTailCacheBreakpoint(ephemeralOnly, fiveMinutes)).toEqual(ephemeralOnly);
   });
 });
 

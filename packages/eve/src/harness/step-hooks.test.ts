@@ -3,6 +3,7 @@ import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConversationIdKey } from "#context/keys.js";
+import { createFrameworkUserMessage, markEphemeral } from "#harness/messages.js";
 import { resolveModelProfile } from "#harness/model-profile.js";
 import { buildStepHooks } from "#harness/step-hooks.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -268,5 +269,59 @@ describe("buildStepHooks", () => {
     });
     expect(prepared?.providerOptions).toEqual({ openai: { promptCacheKey: expect.any(String) } });
     expect(prepared?.messages?.[0]?.providerOptions).toBeUndefined();
+  });
+
+  it("marks the last durable message before trailing ephemeral context on Gateway Anthropic auto-caching", async () => {
+    const fiveMinutes = {
+      anthropic: { cacheControl: { type: "ephemeral" } },
+      bedrock: { cachePoint: { type: "default" } },
+    };
+    const ephemeral = markEphemeral(
+      createFrameworkUserMessage("context.instruction", "Client page: /settings"),
+    );
+    const prepare = (
+      model: LanguageModel,
+      providerOptions?: Parameters<typeof buildStepHooks>[0]["model"]["providerOptions"],
+    ) =>
+      buildStepHooks({
+        model: { id: typeof model === "string" ? model : model.modelId, providerOptions },
+        profile: resolveModelProfile(model),
+        session: createSession(),
+      }).prepareStep({
+        messages: [{ content: "Hello.", role: "user" }, ephemeral],
+        model,
+        instructions: undefined,
+        initialInstructions: undefined,
+        initialMessages: [],
+        responseMessages: [],
+        runtimeContext: {},
+        toolsContext: {},
+        experimental_sandbox: undefined,
+        stepNumber: 0,
+        steps: [],
+      });
+
+    const gatewayAuto = await prepare("anthropic/claude-sonnet-4-5");
+    expect(gatewayAuto?.providerOptions).toEqual({
+      gateway: { cacheAnchorMessageIndex: 0, caching: "auto", sessionId: "session-test" },
+    });
+    expect(gatewayAuto?.messages?.map((message) => message.providerOptions)).toEqual([
+      fiveMinutes,
+      undefined,
+    ]);
+
+    const optedOut = await prepare("anthropic/claude-sonnet-4-5", {
+      gateway: { caching: false },
+    });
+    expect(optedOut?.messages?.map((message) => message.providerOptions)).toEqual([
+      undefined,
+      undefined,
+    ]);
+
+    const nonAnthropic = await prepare("openai/gpt-5");
+    expect(nonAnthropic?.messages?.map((message) => message.providerOptions)).toEqual([
+      undefined,
+      undefined,
+    ]);
   });
 });

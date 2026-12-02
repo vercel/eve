@@ -3,7 +3,6 @@ import type { HarnessSession, SessionStateMap } from "#harness/types.js";
 const TURN_CLIENT_CONTEXT_STATE_KEY = "eve.harness.turnClientContext";
 
 interface TurnClientContextState {
-  readonly insertionIndex: number;
   readonly messages: readonly string[];
   readonly turnId: string;
 }

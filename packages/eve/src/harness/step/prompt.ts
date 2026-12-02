@@ -7,11 +7,12 @@ import {
   createFrameworkUserMessage,
   followsToolResults,
   type HarnessModelMessage,
+  markEphemeral,
   normalizeModelMessages,
-  turnAnchorOf,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
 import { hasUnansweredToolCall } from "#harness/model-call/response.js";
+import { awaitsProviderToolResult } from "#harness/provider-tool-history.js";
 import { repairToolHistory } from "#harness/tool-history-repair.js";
 import {
   getTurnClientContextState,
@@ -47,18 +48,9 @@ async function settleHistory(
   const repaired = repairToolHistory({
     endsRequest: turn.messages.length === 0,
     messages: step.session.history,
-    insertionIndex: turn.storedClientContext?.insertionIndex,
   });
-  let session = changeHistory(step.session, { repaired: repaired.messages });
+  let session = changeHistory(step.session, { repaired });
   const messages = [...session.history];
-  if (turn.storedClientContext !== undefined && repaired.insertionIndex !== undefined) {
-    const storedClientContext = {
-      ...turn.storedClientContext,
-      insertionIndex: repaired.insertionIndex,
-    };
-    turn = { ...turn, storedClientContext };
-    session = setTurnClientContextState(session, storedClientContext);
-  }
   if (!hasUnansweredToolCall(messages)) {
     const taskContext = await appendTaskContext({
       messages,
@@ -93,7 +85,7 @@ export async function previewPrompt(step: Step, turn: TurnInput): Promise<Prepar
   const messages = validateHarnessModelMessages(settled.messages);
   return {
     ...settled,
-    clientContext: turnClientContext(messages, settled.turn),
+    clientContext: turnClientContext(settled.turn),
     messages: withTurnInput(messages, settled.turn),
   };
 }
@@ -103,13 +95,9 @@ interface PreparedPrompt extends Prompt {
   readonly turn: TurnInput;
 }
 
-function turnClientContext(
-  messages: readonly HarnessModelMessage[],
-  turn: TurnInput,
-): ClientContext | undefined {
+function turnClientContext(turn: TurnInput): ClientContext | undefined {
   if (turn.clientContext === undefined) return turn.storedClientContext;
   return {
-    insertionIndex: turn.storedClientContext?.insertionIndex ?? messages.length,
     messages: turn.clientContext,
     turnId: turn.turnId,
   };
@@ -130,41 +118,21 @@ export function withClientContext(
   messages: readonly HarnessModelMessage[] = prompt.messages,
 ): HarnessModelMessage[] {
   const { clientContext } = prompt;
-  if (clientContext === undefined || clientContext.messages.length === 0) return [...messages];
-  let insertionIndex = Math.min(Math.max(0, clientContext.insertionIndex), messages.length);
-  while (insertionIndex < messages.length && isAnnouncement(messages[insertionIndex]!)) {
-    insertionIndex += 1;
+  if (
+    clientContext === undefined ||
+    clientContext.messages.length === 0 ||
+    awaitsProviderToolResult(messages)
+  ) {
+    return [...messages];
   }
   return [
-    ...messages.slice(0, insertionIndex),
+    ...messages,
     ...clientContext.messages.map((content) =>
-      createFrameworkUserMessage("context.instruction", content),
+      markEphemeral(createFrameworkUserMessage("context.instruction", content)),
     ),
-    ...messages.slice(insertionIndex),
   ];
-}
-
-function isAnnouncement(message: HarnessModelMessage): boolean {
-  return (
-    message.role === "user" &&
-    (message.kind === "context.state" || message.kind === "context.instruction") &&
-    turnAnchorOf(message) === undefined
-  );
 }
 
 export function projectPrompt(prompt: Prompt): HarnessModelMessage[] {
   return validateHarnessModelMessages(normalizeModelMessages(withClientContext(prompt)));
-}
-
-export function compactPrompt(step: Step, prompt: Prompt, messages: HarnessModelMessage[]): void {
-  const { clientContext } = prompt;
-  if (clientContext !== undefined) {
-    const tail = Math.max(0, prompt.messages.length - clientContext.insertionIndex);
-    prompt.clientContext = {
-      ...clientContext,
-      insertionIndex: Math.max(0, messages.length - tail),
-    };
-    step.session = setTurnClientContextState(step.session, prompt.clientContext);
-  }
-  prompt.messages = messages;
 }

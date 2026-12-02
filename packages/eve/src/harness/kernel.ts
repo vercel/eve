@@ -223,7 +223,7 @@ async function turnInput(
   if (intake.opensTurn) {
     const failed = await openTurn(step, {
       deliveries,
-      input: [...turn.ephemeral, ...turn.messages],
+      input: [...turn.messages, ...turn.ephemeral],
       message,
     });
     if (failed !== undefined) return { ended: failed } as Ended;

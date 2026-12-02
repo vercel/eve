@@ -24,6 +24,7 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { ModelProfile } from "#harness/model-profile.js";
 import {
   applyConversationCacheControl,
+  applyDurableTailCacheBreakpoint,
   mergeGatewayAutoCaching,
   omitGatewayAutoCaching,
 } from "#harness/prompt-cache.js";
@@ -80,23 +81,27 @@ export function buildStepHooks(input: StepHooksInput): StepHooks {
 
   const prepareStep: PrepareStepFunction<ToolSet> = async ({ messages }) => {
     const { profile } = input;
-    const stepResult: NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>> = {
-      messages: profile.anthropicCache
-        ? applyConversationCacheControl(messages, profile.anthropicCache)
-        : messages,
-    };
-
     const providerOptions = resolveCallProviderOptions({
       auth: input.auth ?? contextStorage.getStore()?.get(AuthKey) ?? null,
       profile,
       providerOptions: input.model.providerOptions,
       session,
     });
+    const stepResult: NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>> = {
+      messages: profile.anthropicCache
+        ? applyConversationCacheControl(messages, profile.anthropicCache)
+        : messages,
+    };
+
     if (profile.gateway && profile.anthropicCache === undefined) {
-      stepResult.providerOptions = mergeGatewayAutoCaching(
-        providerOptions,
-        profile.provider,
-      ) as NonNullable<typeof stepResult.providerOptions>;
+      const gatewayProviderOptions = mergeGatewayAutoCaching(providerOptions, profile.provider);
+      stepResult.providerOptions = gatewayProviderOptions as NonNullable<
+        typeof stepResult.providerOptions
+      >;
+      const gateway = gatewayProviderOptions.gateway as Record<string, unknown> | undefined;
+      if (profile.provider === "anthropic" && gateway?.caching === "auto") {
+        stepResult.messages = applyDurableTailCacheBreakpoint(messages, { ttl: "5m" });
+      }
     } else if (providerOptions !== undefined) {
       stepResult.providerOptions = (
         profile.gateway ? omitGatewayAutoCaching(providerOptions) : providerOptions

@@ -36,11 +36,10 @@ function call(
 }
 
 describe("client context", () => {
-  it("sits after the turn's announcements, so later steps and turns keep the prompt cached", () => {
+  it("sits after all durable messages, so later steps and turns keep the durable prefix cached", () => {
     const earlier = [input("Earlier.", "turn_0"), said("Sure.")];
     const hello = input("Hello.", "turn_1");
     const clientContext = {
-      insertionIndex: earlier.length,
       messages: ["Client page: /settings"],
       turnId: "turn_1",
     };
@@ -76,14 +75,19 @@ describe("client context", () => {
       "Earlier.",
       "Sure.",
       "Answer in one sentence.",
-      "Client page: /settings",
       "Hello.",
+      "Client page: /settings",
     ]);
-    expect(second.view.slice(0, first.view.length)).toEqual(first.view);
-    expect(next.view.slice(0, 3)).toEqual(first.view.slice(0, 3));
+    expect(second.view.slice(0, 4)).toEqual(first.view.slice(0, 4));
+    expect(texts(second.view.slice(4))).toEqual([
+      toolCall.content,
+      toolResult.content,
+      "Client page: /settings",
+    ]);
+    expect(next.view.slice(0, 6)).toEqual(second.view.slice(0, 6));
   });
 
-  it("stays ahead of a compaction checkpoint", () => {
+  it("sits after a compaction checkpoint and continuation", () => {
     const compacted: HarnessModelMessage[] = [
       createFrameworkUserMessage("context.compaction", "Summary of our conversation so far:"),
       said("Alice asked about settings."),
@@ -91,15 +95,80 @@ describe("client context", () => {
     ];
 
     const view = projectPrompt({
-      clientContext: { insertionIndex: 0, messages: ["Client page: /settings"], turnId: "turn_1" },
+      clientContext: { messages: ["Client page: /settings"], turnId: "turn_1" },
       messages: compacted,
     });
 
     expect(texts(view)).toEqual([
-      "Client page: /settings",
       "Summary of our conversation so far:",
       "Alice asked about settings.",
       "Continue.",
+      "Client page: /settings",
     ]);
+  });
+
+  it("keeps turn 1's durable prompt prefix identical at the start of turn 2", () => {
+    const firstQuestion = input("First question.", "turn_1");
+    const turn1 = projectPrompt({
+      clientContext: {
+        messages: ["Client page: /dashboard"],
+        turnId: "turn_1",
+      },
+      messages: [firstQuestion],
+    });
+    const secondQuestion = input("Second question.", "turn_2");
+    const turn2 = projectPrompt({
+      clientContext: {
+        messages: ["Client page: /billing"],
+        turnId: "turn_2",
+      },
+      messages: [firstQuestion, said("First answer."), secondQuestion],
+    });
+
+    expect(texts(turn1)).toEqual(["First question.", "Client page: /dashboard"]);
+    expect(texts(turn2).slice(0, 1)).toEqual(texts(turn1).slice(0, 1));
+    expect(texts(turn2)).toEqual([
+      "First question.",
+      "First answer.",
+      "Second question.",
+      "Client page: /billing",
+    ]);
+  });
+
+  it("does not trail a local tool result while a provider-executed tool result is awaited", () => {
+    const awaiting: HarnessModelMessage[] = [
+      input("Search tools.", "turn_1"),
+      {
+        content: [
+          { input: {}, toolCallId: "local_1", toolName: "bash", type: "tool-call" },
+          {
+            input: { query: "weather" },
+            providerExecuted: true,
+            toolCallId: "srv_1",
+            toolName: "tool_search",
+            type: "tool-call",
+          },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "text", value: "ok" },
+            toolCallId: "local_1",
+            toolName: "bash",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+
+    const view = projectPrompt({
+      clientContext: { messages: ["Client page: /settings"], turnId: "turn_1" },
+      messages: awaiting,
+    });
+
+    expect(view).toEqual(awaiting);
   });
 });

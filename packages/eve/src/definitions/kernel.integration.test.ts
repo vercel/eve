@@ -789,7 +789,7 @@ describe("reactions", () => {
     expect(log.filter((entry) => entry === "read:AGENTS.md")).toEqual(["read:AGENTS.md"]);
   }, 60_000);
 
-  it("places a turn's client context after the user-role instruction that turn announces", async () => {
+  it("places a turn's client context after the user-role instruction and turn input", async () => {
     const log: string[] = [];
     const prompts: LanguageModelV4Prompt[] = [];
     const model = markMockModel(
@@ -853,8 +853,8 @@ describe("reactions", () => {
     const users = prompts[0]!.filter((message) => message.role === "user").map(textOf);
     expect(users.slice(-3)).toEqual([
       expect.stringContaining(POLICY),
-      expect.stringContaining("Client page: /settings"),
       "Hello.",
+      expect.stringContaining("Client page: /settings"),
     ]);
   }, 60_000);
 

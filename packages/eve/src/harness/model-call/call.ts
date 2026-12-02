@@ -45,12 +45,7 @@ import { retryRun } from "#harness/session-machine/runs.js";
 import { discardAttempt } from "#harness/session-machine/transitions.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
 import type { Step } from "#harness/step/context.js";
-import {
-  compactPrompt,
-  projectPrompt,
-  type Prompt,
-  withClientContext,
-} from "#harness/step/prompt.js";
+import { projectPrompt, type Prompt, withClientContext } from "#harness/step/prompt.js";
 import {
   buildStepHooks,
   emitStepActions,
@@ -324,10 +319,15 @@ export class ModelCaller {
 
   private framing(options: ModelCallOptions, messages: readonly ModelMessage[]) {
     const note = options.trailingUserNote;
-    const asSystem = note !== undefined && awaitsProviderToolResult(messages);
-    const extraSystemNote = asSystem
-      ? [options.extraSystemNote, note].filter((part) => part !== undefined).join("\n\n")
-      : options.extraSystemNote;
+    const deferTailToSystem = awaitsProviderToolResult(messages);
+    const clientNotes = deferTailToSystem ? (this.prompt.clientContext?.messages ?? []) : [];
+    const asSystem = note !== undefined && deferTailToSystem;
+    const extraSystemNote =
+      asSystem || clientNotes.length > 0
+        ? [options.extraSystemNote, ...(asSystem ? [note] : []), ...clientNotes]
+            .filter((part) => part !== undefined)
+            .join("\n\n")
+        : options.extraSystemNote;
     return {
       instructions: modelInstructions({
         extraSystemNote,
@@ -369,7 +369,7 @@ export class ModelCaller {
       throw error;
     }
     if (compacted === undefined) return tools;
-    compactPrompt(step, prompt, compacted);
+    prompt.messages = compacted;
     const turnInput = compactedTurnInput(prompt.messages);
     this.turnMessages =
       turnInput === undefined ? this.input.turnMessages : [...this.input.turnMessages, turnInput];
@@ -400,7 +400,7 @@ export class ModelCaller {
       throw error;
     }
     if (compacted === undefined) return false;
-    compactPrompt(step, prompt, compacted);
+    prompt.messages = compacted;
     const turnInput = compactedTurnInput(prompt.messages);
     this.turnMessages =
       turnInput === undefined ? this.input.turnMessages : [...this.input.turnMessages, turnInput];

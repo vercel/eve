@@ -6,12 +6,10 @@ import { withResult } from "#harness/session-machine/suspended-steps.js";
 
 export function repairToolHistory(input: {
   readonly messages: readonly ModelMessage[];
-  readonly insertionIndex?: number;
   readonly endsRequest?: boolean;
-}): { messages: ModelMessage[]; insertionIndex: number | undefined } {
+}): ModelMessage[] {
   const closed = closeProviderCalls(input.messages, input.endsRequest === true);
   let messages = [...closed];
-  let insertionIndex = input.insertionIndex;
   const protectedIds = new Set(extractToolResultCallIds(messages));
   const seen = new Set<string>();
   for (const message of messages) {
@@ -28,8 +26,7 @@ export function repairToolHistory(input: {
     if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
     for (const call of message.content) {
       if (call.type !== "tool-call" || protectedIds.has(call.toolCallId)) continue;
-      const callIndex = messages.indexOf(message);
-      const repaired = withResult(messages, {
+      messages = withResult(messages, {
         type: "tool-result",
         toolCallId: call.toolCallId,
         toolName: call.toolName,
@@ -39,16 +36,9 @@ export function repairToolHistory(input: {
             "The previous attempt ended without a recorded result; execution outcome is unknown; verify external state before repeating side effects.",
         },
       });
-      if (
-        insertionIndex !== undefined &&
-        repaired.length > messages.length &&
-        callIndex < insertionIndex
-      )
-        insertionIndex++;
-      messages = repaired;
     }
   }
-  return { messages, insertionIndex };
+  return messages;
 }
 
 function closeProviderCalls(messages: readonly ModelMessage[], endsRequest: boolean) {

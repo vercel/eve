@@ -185,6 +185,7 @@ export function createFrameworkUserMessage(
 }
 
 const TURN_ANCHOR_KEY = "eve.turn";
+const EPHEMERAL_MESSAGE_KEY = "eve.ephemeral";
 
 export function anchorToTurn<T extends UserModelMessage>(message: T, turnId: string): T {
   return { ...message, metadata: { ...message.metadata, [TURN_ANCHOR_KEY]: turnId } };
@@ -194,6 +195,15 @@ export function turnAnchorOf(message: HarnessModelMessage): string | undefined {
   if (message.role !== "user") return undefined;
   const turnId = message.metadata?.[TURN_ANCHOR_KEY];
   return typeof turnId === "string" ? turnId : undefined;
+}
+
+export function markEphemeral<T extends UserModelMessage>(message: T): T {
+  return { ...message, metadata: { ...message.metadata, [EPHEMERAL_MESSAGE_KEY]: true } };
+}
+
+export function isEphemeralMessage(message: ModelMessage): boolean {
+  if (!isUserModelMessage(message)) return false;
+  return message.metadata?.[EPHEMERAL_MESSAGE_KEY] === true;
 }
 
 export function isUserMessageKind(value: unknown): value is UserMessageKind {

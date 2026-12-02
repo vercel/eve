@@ -90,7 +90,6 @@ describe("saved tool history", () => {
         ),
         {
           turnId: "retry-turn",
-          insertionIndex: partial ? 2 : 1,
           messages: ["Client context"],
         },
       );
@@ -100,19 +99,22 @@ describe("saved tool history", () => {
         partial ? [sibling, unknownResult] : [unknownResult],
       );
       const prompt = doStream.mock.calls[0]![0].prompt;
-      const contextIndex = prompt.findIndex(
+      const callIndex = prompt.findIndex(
         (message) =>
-          message.role === "user" &&
-          message.content.some((part) => part.type === "text" && part.text === "Client context"),
+          message.role === "assistant" &&
+          Array.isArray(message.content) &&
+          message.content.some(
+            (part) => part.type === "tool-call" && part.toolCallId === call.toolCallId,
+          ),
       );
-      expect(contextIndex).toBeGreaterThan(0);
-      expect(prompt[contextIndex - 1]).toMatchObject({
+      expect(callIndex).toBeGreaterThanOrEqual(0);
+      expect(prompt[callIndex + 1]).toMatchObject({
         role: "tool",
         content: expect.arrayContaining([expect.objectContaining({ toolCallId: call.toolCallId })]),
       });
-      expect(prompt[contextIndex + 1]).toMatchObject({
+      expect(prompt.at(-1)).toMatchObject({
         role: "user",
-        content: [{ type: "text", text: "What happened?" }],
+        content: [{ type: "text", text: "Client context" }],
       });
       const next = await run(first.session);
       expect(doStream).toHaveBeenCalledTimes(2);
@@ -175,10 +177,7 @@ describe("saved tool history", () => {
       ];
     }
     const original = structuredClone(messages);
-    expect(repairToolHistory({ messages, insertionIndex: 1 })).toEqual({
-      messages: original,
-      insertionIndex: 1,
-    });
+    expect(repairToolHistory({ messages })).toEqual(original);
     expect(messages).toEqual(original);
   });
 });

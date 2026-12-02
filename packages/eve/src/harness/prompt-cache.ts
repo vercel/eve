@@ -1,5 +1,6 @@
 import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
 
+import { isEphemeralMessage } from "#harness/messages.js";
 import type { ModelProfile } from "#harness/model-profile.js";
 import { isObject } from "#shared/guards.js";
 
@@ -166,44 +167,72 @@ export function applyConversationCacheControl(
   }
 
   const out = [...messages];
-
-  const mark = (index: number): void => {
-    const message = out[index];
-    if (message === undefined) {
-      return;
-    }
-    out[index] = {
-      ...message,
-      providerOptions: {
-        ...message.providerOptions,
-        ...ANTHROPIC_CACHE_MARKERS[cache.ttl],
-      },
-    };
-  };
-
-  let lastCacheable = -1;
-  for (let i = out.length - 1; i >= 0; i--) {
-    const candidate = out[i];
-    if (candidate !== undefined && !isNonCacheableAssistantMessage(candidate)) {
-      lastCacheable = i;
-      break;
-    }
-  }
+  const lastCacheable = lastCacheableDurableIndex(out, out.length - 1);
   if (lastCacheable === -1) {
     return out;
   }
 
-  mark(lastCacheable);
+  markMessage(out, lastCacheable, cache);
 
   for (let i = lastCacheable - 1; i >= 0; i--) {
     const candidate = out[i];
-    if (candidate?.role === "assistant" && !isNonCacheableAssistantMessage(candidate)) {
-      mark(i);
+    if (
+      candidate?.role === "assistant" &&
+      !isEphemeralMessage(candidate) &&
+      !isNonCacheableAssistantMessage(candidate)
+    ) {
+      markMessage(out, i, cache);
       break;
     }
   }
 
   return out;
+}
+
+export function applyDurableTailCacheBreakpoint(
+  messages: readonly ModelMessage[],
+  cache: AnthropicCache,
+): ModelMessage[] {
+  if (messages.length === 0 || !isEphemeralMessage(messages[messages.length - 1]!)) {
+    return [...messages];
+  }
+
+  const target = lastCacheableDurableIndex(messages, messages.length - 2);
+  if (target === -1) {
+    return [...messages];
+  }
+
+  const out = [...messages];
+  markMessage(out, target, cache);
+  return out;
+}
+
+function lastCacheableDurableIndex(messages: readonly ModelMessage[], startIndex: number): number {
+  for (let i = startIndex; i >= 0; i--) {
+    const candidate = messages[i];
+    if (
+      candidate !== undefined &&
+      !isEphemeralMessage(candidate) &&
+      !isNonCacheableAssistantMessage(candidate)
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function markMessage(out: ModelMessage[], index: number, cache: AnthropicCache): void {
+  const message = out[index];
+  if (message === undefined) {
+    return;
+  }
+  out[index] = {
+    ...message,
+    providerOptions: {
+      ...message.providerOptions,
+      ...ANTHROPIC_CACHE_MARKERS[cache.ttl],
+    },
+  };
 }
 
 function isNonCacheableAssistantMessage(message: ModelMessage): boolean {
