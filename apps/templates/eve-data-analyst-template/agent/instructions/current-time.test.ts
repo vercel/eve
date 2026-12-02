@@ -9,6 +9,9 @@ import { currentTimeInstructions, describeCurrentTime } from "./current-time";
 const createJsonMemo = (): DynamicContext["memo"] => {
   const stored = new Map<string, string>();
   return async (key, fn) => {
+    if (Array.isArray(key) && key.includes(undefined)) {
+      throw new Error("Memo array keys cannot contain undefined.");
+    }
     const cacheKey = JSON.stringify(key);
     let serialized = stored.get(cacheKey);
     if (serialized === undefined) {
@@ -16,6 +19,9 @@ const createJsonMemo = (): DynamicContext["memo"] => {
         abortSignal: new AbortController().signal,
         idempotencyKey: `memo:${cacheKey}`,
       });
+      if (value instanceof Date) {
+        throw new TypeError("Memo values must be plain JSON values.");
+      }
       serialized = JSON.stringify(value);
       stored.set(cacheKey, serialized);
     }
@@ -85,6 +91,10 @@ describe(currentTimeInstructions, () => {
     vi.stubEnv("ANALYST_TIMEZONE", "UTC");
     const sentinel = currentTimeInstructions();
     const memo = createJsonMemo();
+    const preTurn = await evaluateDynamic(
+      sentinel,
+      dynamicContext(memo, null, new Date("2026-10-01T02:25:00.000Z"))
+    );
     const first = await evaluateDynamic(
       sentinel,
       dynamicContext(memo, "turn_0", new Date("2026-10-01T02:30:00.000Z"))
@@ -103,6 +113,13 @@ describe(currentTimeInstructions, () => {
         "Current date and time: 2026-10-01T02:30:00.000Z (UTC). Reporting time zone: UTC; local time there: 2026-10-01 02:30 (Thursday).",
       role: "user",
     });
+    expect(preTurn).toEqual(
+      defineInstructions({
+        content:
+          "Current date and time: 2026-10-01T02:25:00.000Z (UTC). Reporting time zone: UTC; local time there: 2026-10-01 02:25 (Thursday).",
+        role: "user",
+      })
+    );
     expect(first).toEqual(expectedFirst);
     expect(sameTurn).toEqual(expectedFirst);
     expect(nextTurn).toEqual(
