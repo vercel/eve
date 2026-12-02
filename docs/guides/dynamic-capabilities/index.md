@@ -1,7 +1,6 @@
 ---
 title: "Dynamic Capabilities"
 description: "Compute models, subagents, connections, tools, skills, and instructions from the session with defineDynamic."
-url: /guides/dynamic-capabilities
 ---
 
 `defineDynamic(fn)` builds a model, subagent, connection, tool, skill, or instructions from the caller, the conversation, or external data. The function returns the definition, or `null` to leave it out. Import `defineDynamic` from `eve` or from the entry point of what you define, such as `eve/tools`.

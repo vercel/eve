@@ -1,7 +1,6 @@
 ---
 title: "Human-in-the-Loop"
 description: "Pause a run for a person — gate a tool on approval or have the agent ask a question — and resume durably when they answer."
-url: /human-in-the-loop
 ---
 
 Human-in-the-loop (HITL) is any point where the agent pauses and waits for a person. Two things cause a pause:
@@ -246,7 +245,7 @@ export default defineTool({
 The `response` policy receives:
 
 - `request`: the call's `interactionId`, `callId`, `toolName`, and typed `toolInput`. `request.principal` is the signed-in user whose turn requested the call, or `null` for an unauthenticated or anonymous caller. It is fixed when the approval opens, even if other people continue the session.
-- `response`: the submitted `decision` (`"approve"` or `"deny"`) and the responder's `principal` from your route or channel. `principal` has `principalId`, `principalType`, `authenticator`, and `attributes`.
+- `response`: the submitted `decision` (`"approve"` or `"deny"`) and the responder's `principal` from your route or channel. `principal` has `principalId`, `principalType`, `authenticator`, and `attributes`. The channel that receives the answer sets these fields; for Slack, see [Identify Slack callers](/docs/channels/slack/reference#identify-slack-callers).
 - `session`: read-only `id`, `initiator`, `parent`, and `turn`.
 - `auth`: `getToken(provider, options?)` and `requireAuth(provider, options?)` for the responder, for checks that depend on a provider identity or permission. If the responder must sign in, eve waits for sign-in and then runs the policy again.
 
