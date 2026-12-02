@@ -84,7 +84,7 @@ export async function readAgentRuns(
   c: Config,
   window: Window,
   request: typeof fetch = fetch,
-  maxPages = 25,
+  maxPages = 100,
 ): Promise<Evidence> {
   if (
     !Number.isSafeInteger(window.from) ||

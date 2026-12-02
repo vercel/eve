@@ -7,7 +7,7 @@ import { rankFindings, summarizeUsage } from "./analyze.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { allPassed } from "./gates.js";
 import { createHostedRunner } from "./hosted.js";
-import { boundFeedback, GitHub, Vercel } from "./providers.js";
+import { boundFeedback, errorSummary, GitHub, Vercel } from "./providers.js";
 import {
   inspectCandidate,
   markReady,
@@ -121,9 +121,12 @@ export async function prepare(
   hmacSecret(c);
   const active = await db.acquire(`${ctx.session.id}:${ctx.callId}`);
   if (!active) return { action: "done", report: reportFor(null, "already-running") };
+  let stage = "purge";
   try {
     await db.purge();
+    stage = "bindings";
     await bindings(c);
+    stage = "release-monitor";
 
     if (active.experiment?.status === "shipped" && active.experiment.release?.deployment)
       await db.put("release:last", active.experiment);
@@ -200,14 +203,21 @@ export async function prepare(
       await db.release(active.lease);
       return { action: "done", report: existing };
     }
+    stage = "agent-runs";
     const end = Math.floor(Date.now() / 1000) - 120;
     const evidence = await readAgentRuns(c, { from: end - 86400, to: end });
+    stage = "observations";
     const observations = await db.observations((end - 86400) * 1000, end * 1000);
-    evidence.observations = observations.complete ? observations.values : [];
+    evidence.observations = observations.values;
     evidence.observationsComplete = observations.complete && observations.values.length > 0;
     if (!observations.complete) {
-      evidence.reasons.push("Turn telemetry query was truncated");
+      evidence.reasons.push(
+        observations.values.length > 0
+          ? "Turn telemetry query was partial or truncated"
+          : "Turn telemetry query was truncated",
+      );
     }
+    stage = "rank-and-save";
     const findings = rankFindings(evidence);
     const base = await new GitHub(c).main();
     let selected;
@@ -284,7 +294,8 @@ export async function prepare(
         })),
       }),
     };
-  } catch {
+  } catch (error) {
+    console.error("[self-improvement] prepare failed:", { stage, error: errorSummary(error) });
     await db.release(active.lease);
     return {
       action: "done",
@@ -578,6 +589,7 @@ export async function advance(lease: Lease): Promise<Action> {
           await save(c, active);
           return { action: "done", lease };
         }
+        if (c.policy.mode !== "ship") return { action: "done", lease };
         intent.startedAt = Date.now();
         intent.attempts++;
         await save(c, active);
@@ -658,14 +670,21 @@ export async function advance(lease: Lease): Promise<Action> {
     await save(c, active);
     return { action: "review", lease, payload: evidence };
   }
-  const main = await git.main();
-  if (main !== candidate.base && e.verifiedHead === candidate.head) {
-    e.baseUpdate = { expectedHead: candidate.head, base: main, startedAt: Date.now(), attempts: 1 };
-    await save(c, active);
-    await git.api(`/repos/${git.repo}/pulls/${candidate.pr}/update-branch`, "PUT", {
-      expected_head_sha: candidate.head,
-    });
-    return { action: "wait", lease };
+  if (c.policy.mode === "ship") {
+    const main = await git.main();
+    if (main !== candidate.base && e.verifiedHead === candidate.head) {
+      e.baseUpdate = {
+        expectedHead: candidate.head,
+        base: main,
+        startedAt: Date.now(),
+        attempts: 1,
+      };
+      await save(c, active);
+      await git.api(`/repos/${git.repo}/pulls/${candidate.pr}/update-branch`, "PUT", {
+        expected_head_sha: candidate.head,
+      });
+      return { action: "wait", lease };
+    }
   }
   const ready =
     e.verifiedHead === candidate.head &&
@@ -676,10 +695,17 @@ export async function advance(lease: Lease): Promise<Action> {
     e.status = "review";
     e.reason = "Awaiting exact-head checks, review resolution or missing executable evidence";
     await save(c, active);
+    const proposalSettled =
+      c.policy.mode !== "ship" &&
+      e.verifiedHead === candidate.head &&
+      e.reviewedDigest === e.reviewDigest &&
+      e.checks.every((check) => check.status === "passed" || check.name === "up-to-date branch");
     return {
-      action: e.checks.some((check) => check.status === "failed" || check.status === "unavailable")
-        ? "done"
-        : "wait",
+      action:
+        proposalSettled ||
+        e.checks.some((check) => check.status === "failed" || check.status === "unavailable")
+          ? "done"
+          : "wait",
       lease,
     };
   }
@@ -701,17 +727,73 @@ export async function advance(lease: Lease): Promise<Action> {
   await save(c, active);
   return { action: "wait", lease };
 }
+function boundOutputs(
+  outputs: Awaited<ReturnType<typeof inspectCandidate>>["outputs"],
+  checks: Check[],
+): Awaited<ReturnType<typeof inspectCandidate>>["outputs"] {
+  const priority = new Set(
+    checks.filter((check) => check.status !== "passed").map((check) => check.name),
+  );
+  const score = (name: string) =>
+    name === "actual candidate diff" ? 0 : priority.has(name) ? 1 : 2;
+  const ordered = outputs
+    .map((output, index) => ({ output, index }))
+    .sort((a, b) => score(a.output.name) - score(b.output.name) || a.index - b.index);
+  let remaining = 80_000;
+  const kept: {
+    index: number;
+    output: Awaited<ReturnType<typeof inspectCandidate>>["outputs"][number];
+  }[] = [];
+  for (const { output, index } of ordered) {
+    const isDiff = output.name === "actual candidate diff";
+    const text =
+      !isDiff && output.text.length > 2000
+        ? `${output.text.slice(0, 1800)}\n[Truncated; inspect the check run for full logs.]`
+        : output.text;
+    const bounded = { ...output, text };
+    const bytes = Buffer.byteLength(JSON.stringify(bounded)) + 1;
+    if (bytes > remaining) {
+      if (isDiff) {
+        const available = Math.max(0, remaining - 200);
+        const trimmed = {
+          ...output,
+          text:
+            available > 0
+              ? `${output.text.slice(0, available)}\n[Truncated; inspect the PR diff for full evidence.]`
+              : "",
+        };
+        const trimmedBytes = Buffer.byteLength(JSON.stringify(trimmed)) + 1;
+        if (trimmedBytes <= remaining) {
+          kept.push({ index, output: trimmed });
+          remaining -= trimmedBytes;
+        }
+      } else {
+        const summary = { ...output, text: "" };
+        const summaryBytes = Buffer.byteLength(JSON.stringify(summary)) + 1;
+        if (summaryBytes <= remaining) {
+          kept.push({ index, output: summary });
+          remaining -= summaryBytes;
+        }
+      }
+      continue;
+    }
+    kept.push({ index, output: bounded });
+    remaining -= bytes;
+  }
+  return kept.sort((a, b) => a.index - b.index).map((entry) => entry.output);
+}
 function reviewPayload(
   candidate: NonNullable<Experiment["candidate"]>,
   inspection: Awaited<ReturnType<typeof inspectCandidate>>,
   checks: Check[] = [],
 ): string {
+  const combinedChecks = [...checks, ...inspection.checks];
   const payload = JSON.stringify({
     kind: "review",
     candidate,
-    checks: [...checks, ...inspection.checks],
+    checks: combinedChecks,
     feedback: boundFeedback(inspection.feedback),
-    outputs: inspection.outputs,
+    outputs: boundOutputs(inspection.outputs, combinedChecks),
   });
   if (Buffer.byteLength(payload) > 200_000)
     throw new Error(

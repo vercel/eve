@@ -1,6 +1,15 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { config, experiment, candidate, evidence, BASE, HEAD, MERGED } from "./fixtures.js";
+import {
+  config,
+  experiment,
+  candidate,
+  evidence,
+  observation,
+  BASE,
+  HEAD,
+  MERGED,
+} from "./fixtures.js";
 import type { Active, Experiment, ReviewFeedback } from "../../extension/lib/types.js";
 
 const c = config();
@@ -18,6 +27,8 @@ let monitorStatus: Experiment["status"] = "shipped";
 let failJournal = false;
 let prState: Record<string, unknown> = { state: "open", draft: false };
 let inspectionChecks: Experiment["checks"] = [];
+let inspectionOutputs: { name: string; text: string; url?: string }[] = [];
+let observationWindow: { complete: boolean; values: unknown[] } = { complete: false, values: [] };
 let sandboxChecks: Experiment["checks"] = [];
 let previewChecks: Experiment["checks"] = [];
 let verified: string[] = [];
@@ -33,7 +44,7 @@ const db = {
     return [];
   },
   async observations() {
-    return { complete: false, values: [] };
+    return structuredClone(observationWindow);
   },
   async acquire() {
     return structuredClone(active);
@@ -78,7 +89,7 @@ mock.module("../../extension/lib/review.js", {
     ...review,
     inspectCandidate: async () => ({
       checks: inspectionChecks,
-      outputs: [],
+      outputs: structuredClone(inspectionOutputs),
       feedback,
       pr: prState,
     }),
@@ -166,6 +177,8 @@ function reset(e: Experiment) {
   failJournal = false;
   prState = { state: "open", draft: false };
   inspectionChecks = [];
+  inspectionOutputs = [];
+  observationWindow = { complete: false, values: [] };
   sandboxChecks = [];
   previewChecks = [];
   verified = [];
@@ -608,4 +621,86 @@ test("incomplete feedback cannot start a new deployment while resuming a merged 
   assert.deepEqual(writes, []);
   assert.equal(active.experiment!.release!.deployStartedAt, undefined);
   assert.match(active.experiment!.reason!, /omitted|truncated/i);
+});
+
+test("proposal mode does not loop on update-branch when main advances", async (t) => {
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  c.policy.mode = "propose";
+  inspectionChecks = [{ name: "up-to-date branch", status: "pending", reason: "Main moved" }];
+  const apiCalls: string[] = [];
+  t.mock.method(GitHub.prototype, "api", async (path: string) => {
+    apiCalls.push(path);
+    return { id: 1, full_name: "fixture/agent" };
+  });
+  t.mock.method(GitHub.prototype, "main", async () => MERGED);
+  const result = await advance(active.lease);
+  assert.equal(result.action, "done");
+  assert.equal(
+    apiCalls.some((path) => path.includes("update-branch")),
+    false,
+  );
+  assert.equal(active.experiment!.baseUpdate, undefined);
+});
+
+test("oversized check-run outputs stay bounded inside reviewPayload while preserving diff and failures", async () => {
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+  });
+  inspectionChecks = [
+    { name: "failing-ci", status: "failed", reason: "Test failed" },
+    { name: "passing-ci", status: "passed", reason: "Passed" },
+  ];
+  inspectionOutputs = [
+    ...Array.from({ length: 60 }, (_, i) => ({
+      name: `passing-ci-${i}`,
+      text: "verbose passing log line\n".repeat(400),
+    })),
+    { name: "failing-ci", text: "AssertionError: expected 1 to equal 2" },
+    { name: "actual candidate diff", text: "modified agent/tool.ts\n@@ -1 +1 @@\n-old\n+fixed" },
+  ];
+  const result = await advance(active.lease);
+  assert.equal(result.action, "review");
+  assert.ok(Buffer.byteLength(result.payload!) < 200_000);
+  const parsed = JSON.parse(result.payload!);
+  assert.ok(
+    parsed.outputs.some(
+      (output: { name: string; text: string }) =>
+        output.name === "actual candidate diff" && output.text.includes("+fixed"),
+    ),
+  );
+  assert.ok(
+    parsed.outputs.some(
+      (output: { name: string; text: string }) =>
+        output.name === "failing-ci" && output.text.includes("AssertionError"),
+    ),
+  );
+});
+
+test("partial observation windows in prepare still surface concrete tool failures", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  observationWindow = {
+    complete: false,
+    values: [
+      observation(1, { target: "search", outcome: "failed" }),
+      observation(2, { target: "search", outcome: "failed" }),
+    ],
+  };
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const result = await prepare(ctx);
+  assert.equal(result.action, "analyze");
+  assert.equal(active.experiment!.finding.target, "search");
+  assert.equal(active.experiment!.finding.metric, "failure");
+  assert.equal(JSON.parse(result.payload!).source.observationsComplete, false);
 });
