@@ -4,14 +4,11 @@ import type { HarnessStepResult } from "#harness/step-hooks.js";
 import { turnUsage } from "#harness/session-usage.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import type { Step } from "#harness/step/context.js";
+import type { Usage } from "#protocol/session-events/envelope.js";
+import { addTokenUsage } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
-/** What one model call reported spending; a field it didn't report is absent. */
 export type TokenUsageDelta = Partial<TokenUsage>;
-/**
- * The model's gateway id, or `undefined` for a model without a string `provider`, such as a
- * test double, so a missing field never throws into the tool loop.
- */
 export function gatewayModelId(model: LanguageModel): string | undefined {
   try {
     return formatLanguageModelGatewayId(model);
@@ -60,19 +57,18 @@ function readGatewayMetadata(
   return gateway && typeof gateway === "object" && !Array.isArray(gateway) ? gateway : undefined;
 }
 
-/**
- * Tags the turn's workflow run with the model and what the turn's runs have spent, which their
- * `usage.recorded` facts record. Each model step is its own workflow step and attributes are
- * last-write-wins, so the latest total is what reaches the dashboard. Best-effort: tagging never
- * breaks the loop.
- */
 export async function recordModelUsage(
   step: Step,
-  input: { readonly model: LanguageModel; readonly tools: number },
+  input: {
+    readonly model: LanguageModel;
+    readonly pendingUsage?: Usage;
+    readonly tools: number;
+  },
 ): Promise<void> {
   const { setAttributes } = step.config;
   if (setAttributes === undefined) return;
-  const usage = turnUsage(step.view().projection.view, step.position().turnId);
+  const base = turnUsage(step.view().projection.view, step.position().turnId);
+  const usage = input.pendingUsage === undefined ? base : addTokenUsage(base, input.pendingUsage);
   const attributes = {
     "$eve.model": gatewayModelId(input.model),
     "$eve.input_tokens": usage.inputTokens,

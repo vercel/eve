@@ -1,3 +1,4 @@
+import { forwardSessionFastPaths } from "#execution/sandbox/internal-shell.js";
 import type { SessionContext } from "#context/session-context.js";
 import type { SandboxEnvironmentIdentity } from "#shared/sandbox-environment.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
@@ -7,12 +8,6 @@ import type { ContextReader } from "#context/key.js";
 import { SandboxKey, SessionKey } from "#context/keys.js";
 import { ConversationContextKey } from "#shared/conversation-context.js";
 
-/**
- * Builds a {@link SessionContext} from the active ALS scope.
- *
- * Must be called inside a harness step (active `contextStorage.run`).
- * Throws when called outside an ALS scope.
- */
 export function buildCallbackContext(): SessionContext {
   const ctx = loadContext();
   const session = ctx.require(SessionKey);
@@ -33,9 +28,6 @@ export function buildCallbackContext(): SessionContext {
   };
 }
 
-/**
- * `ctx.getSandbox()` over a context's sandbox access: the session's sandbox, started on first use.
- */
 export function sandboxOf(ctx: Pick<ContextReader, "get">): SessionContext["getSandbox"] {
   return ((environment?: SandboxEnvironmentIdentity): Promise<RuntimeSandboxSession> => {
     const access = ctx.get(SandboxKey);
@@ -71,7 +63,7 @@ export function withRuntimeSandboxLifecycle<Session extends SandboxSession>(
   deleteSandbox: RuntimeSandboxSession["delete"],
   stop: () => Promise<void>,
 ): Session & Pick<RuntimeSandboxSession, "delete" | "stop"> {
-  return new Proxy(Object.create(null) as object, {
+  const wrapped = new Proxy(Object.create(null) as object, {
     get(_proxyTarget, property) {
       if (property === "delete") return deleteSandbox;
       if (property === "stop") return stop;
@@ -92,4 +84,5 @@ export function withRuntimeSandboxLifecycle<Session extends SandboxSession>(
       return [...new Set([...Reflect.ownKeys(sandbox), "delete", "stop"])];
     },
   }) as Session & Pick<RuntimeSandboxSession, "delete" | "stop">;
+  return forwardSessionFastPaths(sandbox, wrapped);
 }

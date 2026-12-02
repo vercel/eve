@@ -207,10 +207,10 @@
  *             helpers. eve declares what it builds with, such as `rolldown`,
  *             and hands it to Nitro through `deps.paths`.
  *   rule 65 — Entries that browser bundles import (`eve/client`, `eve/react`,
- *             `eve/vue`, `eve/svelte`, `eve/events`, `eve/internal/legacy-events`)
- *             never reach a Node builtin through their value imports. One
- *             import of a server module from a shared one breaks every client
- *             bundle that loads the entry.
+ *             `eve/vue`, `eve/svelte`, `eve/solid`, `eve/events`,
+ *             `eve/internal/legacy-events`) never reach a Node builtin through
+ *             their value imports. One import of a server module from a shared
+ *             one breaks every client bundle that loads the entry.
  *   rule 66 — The host-neutral core doesn't import Workflow: the session
  *             loop (`execution/session/{program,turn,active-turn,state-cursor,
  *             input-queue,next-input}.ts`), the turn step, owner boot,
@@ -227,10 +227,28 @@
  *             `import()`s count, including ones split across lines. Workflow
  *             reaches these modules through their host ports and the host
  *             registry. Only direct imports are checked.
+ *   rule 67 — Source under `packages/` carries comments only as JSDoc on
+ *             declarations users can see: what a published package entry
+ *             exports, plus the types those declarations refer to. Tool
+ *             directives (`@ts-expect-error`, `oxlint-disable`,
+ *             `/// <reference>`, `@__PURE__`) and license notices (`/*!`,
+ *             `@license`, `SPDX-License-Identifier`) are allowed anywhere. Anything
+ *             else drifts from the code it describes; an invariant belongs in
+ *             code that throws when it breaks (a named assert, a type, or a
+ *             guard rule). See `scripts/comment-policy.mjs`.
+ *   rule 68 — Every export of a published package entry has JSDoc. Users
+ *             read these docs in their editor and in the generated API
+ *             reference.
+ *   rule 69 — No workspace package resolves from the npm registry in
+ *             `pnpm-lock.yaml`. A third-party peer dependency that falls back
+ *             to a published workspace version passes on `main` (where that
+ *             version exists on npm) but breaks release PRs when `pnpm update`
+ *             tries to fetch the bumped, unpublished version from npm.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
  * may only shrink (as offenders are removed) — they may never grow.
+ * Rules 67 and 68 have no baseline.
  */
 import { glob, readFile, readdir, lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -238,6 +256,7 @@ import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load as loadYaml } from "js-yaml";
 import { parseSummary } from "./changeset-format.mjs";
+import { checkComments } from "./comment-policy.mjs";
 import { checkPublicExports } from "./public-exports.mjs";
 
 const require = createRequire(import.meta.url);
@@ -1007,6 +1026,7 @@ const BROWSER_ENTRIES = [
   "packages/eve/src/react/index.ts",
   "packages/eve/src/vue/index.ts",
   "packages/eve/src/svelte/index.ts",
+  "packages/eve/src/solid/index.ts",
   "packages/eve/src/public/events/index.ts",
   "packages/eve/src/internal/legacy-events.ts",
 ];
@@ -1755,10 +1775,10 @@ function checkRule28(posix, lines, violations) {
 const CHANGESET_DIR = ".changeset";
 
 /**
+ * @param {Set<string>} workspacePackageNames
  * @returns {Promise<Violation[]>}
  */
-async function checkRule29ChangesetPackageNames() {
-  const workspacePackageNames = await readWorkspacePackageNames();
+async function checkRule29ChangesetPackageNames(workspacePackageNames) {
   const changesetPath = join(REPO_ROOT, CHANGESET_DIR);
   /** @type {Violation[]} */
   const violations = [];
@@ -2158,6 +2178,54 @@ async function checkRule38NoNestedEveBuild() {
   return violations;
 }
 
+// ---------- Rule 69: no workspace package resolved from npm in pnpm-lock.yaml ----------
+
+/**
+ * @param {Set<string>} workspacePackageNames
+ * @returns {Promise<Violation[]>}
+ */
+async function checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames) {
+  const content = await readFile(join(REPO_ROOT, "pnpm-lock.yaml"), "utf8");
+  /** @type {Violation[]} */
+  const violations = [];
+  const lines = content.split(/\r?\n/);
+  let inPackages = false;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    if (line === "packages:") {
+      inPackages = true;
+      continue;
+    }
+    if (inPackages && line.length > 0 && !line.startsWith(" ")) {
+      inPackages = false;
+      continue;
+    }
+    if (!inPackages || !line.startsWith("  ") || line.startsWith("   ")) continue;
+
+    const rest = line.slice(2);
+    const keyPart = rest.replace(/:\s*(?:\{\})?\s*$/, "");
+    if (keyPart === rest) continue;
+
+    const rawKey = keyPart.replace(/^['"]|['"]$/g, "");
+    const atIdx = rawKey.indexOf("@", 1);
+    if (atIdx <= 0) continue;
+
+    const name = rawKey.slice(0, atIdx);
+    const ref = rawKey.slice(atIdx + 1);
+    if (!workspacePackageNames.has(name) || ref.startsWith("file:")) continue;
+
+    violations.push({
+      rule: 69,
+      file: "pnpm-lock.yaml",
+      line: idx + 1,
+      message: `workspace package "${name}" resolved from npm as "${rawKey}". Third-party peer dependencies that resolve to a published workspace version pass on main but break release PRs when \`pnpm update\` tries to fetch the unpublished next version. Map "${name}" to \`workspace:*\` under \`overrides\` in pnpm-workspace.yaml and regenerate pnpm-lock.yaml.`,
+    });
+  }
+
+  return violations;
+}
+
 /**
  * @returns {Promise<Set<string>>}
  */
@@ -2421,7 +2489,8 @@ async function main() {
   violations.push(...state.rule28);
 
   // Rule 29
-  violations.push(...(await checkRule29ChangesetPackageNames()));
+  const workspacePackageNames = await readWorkspacePackageNames();
+  violations.push(...(await checkRule29ChangesetPackageNames(workspacePackageNames)));
 
   // Rule 30
   violations.push(...(await checkRule30VendoredCompiledPackageJson()));
@@ -2491,6 +2560,9 @@ async function main() {
   for (const issue of await checkPublicExports()) {
     violations.push({ rule: 55, ...issue });
   }
+
+  violations.push(...(await checkComments()));
+  violations.push(...(await checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames)));
 
   if (violations.length === 0) {
     process.stdout.write("[eve:guard:invariants] ok — all mechanical lints passed.\n");

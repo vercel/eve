@@ -1,5 +1,3 @@
-/** TypeScript signatures for catalog entries, rendered from the schemas each call sees. */
-
 import { connectionToolName } from "#connections/ownership.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
@@ -9,12 +7,8 @@ import {
   serializeOutputSchema,
   type ToolSchemaSource,
 } from "#tools/schema.js";
-import { renderToolSignature } from "#tools/signature.js";
+import { isIdentifier, renderOutputType, renderToolSignature } from "#tools/signature.js";
 
-/**
- * An agent entry's signature, from the schemas the model would see for it.
- * A caller that already converted the input schema passes it in.
- */
 export function entrySignature(
   definition: HarnessToolDefinition,
   inputSchema = serializeInputSchema(definition.inputSchema as ToolSchemaSource),
@@ -26,7 +20,6 @@ export function entrySignature(
   });
 }
 
-/** A connection tool's signature under its full name. */
 export function connectionToolSignature(
   connection: ResolvedConnectionDefinition,
   tool: ConnectionToolMetadata,
@@ -36,4 +29,14 @@ export function connectionToolSignature(
     name: connectionToolName(connection.connectionName, tool.name),
     outputSchema: tool.outputSchema,
   });
+}
+
+export function programOutputNote(definition: HarnessToolDefinition): string | undefined {
+  const type = renderOutputType(
+    serializeOutputSchema(definition.outputSchema as ToolSchemaSource | undefined),
+  );
+  if (type === undefined) return undefined;
+  const { name } = definition;
+  const tool = isIdentifier(name) ? `tools.${name}` : `tools[${JSON.stringify(name)}]`;
+  return `In workflow programs, ${tool}(input) resolves to: ${type}`;
 }

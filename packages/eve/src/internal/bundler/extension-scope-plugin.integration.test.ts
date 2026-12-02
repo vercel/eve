@@ -12,8 +12,6 @@ import {
   createFixedMountScopePlugin,
 } from "#internal/bundler/extension-scope-plugin.js";
 
-// Externalizes the framework barrels so the temp module bundles without eve
-// installed in the scratch dir — mirrors how the real loader treats them.
 const externalizeEvePlugin = {
   name: "test-externalize-eve",
   resolveId(source: string) {
@@ -145,10 +143,37 @@ describe("extension-scope plugin (bundled)", () => {
     ).rejects.toThrow(/multiple extension mounts/);
   });
 
-  afterAll(() => {
-    // Scratch dirs live under the OS temp root; leaving them is harmless and
-    // avoids racing the bundler's async file handles on cleanup.
+  it("binds an application import to the application's mount over another extension's nested mount", async () => {
+    const { sourceRoot } = scratchModule("export const value = 1;");
+    const { sourceRoot: hostRoot } = scratchModule("export const host = 1;");
+    const entry = join(sourceRoot, "..", "consumer.ts");
+    writeFileSync(entry, 'export { value } from "./extension/tools/budget.ts";');
+    const code = await bundle(entry, [
+      createExtensionMountPlugin([
+        {
+          mountId: "extensions/code",
+          sourceRoot,
+          packageName: "@acme/code",
+          specifier: "@acme/code",
+        },
+        {
+          mountId: "extensions/host",
+          sourceRoot: hostRoot,
+          packageName: "@acme/host",
+          specifier: "@acme/host",
+        },
+        {
+          mountId: "extensions/host/subagents/worker/extensions/code",
+          sourceRoot,
+          packageName: "@acme/code",
+          specifier: "@acme/code",
+        },
+      ]),
+    ]);
+    expect((await import(`data:text/javascript,${encodeURIComponent(code)}`)).value).toBe(1);
   });
+
+  afterAll(() => {});
 
   it("bakes the package namespace into an extension-owned module's defineState", async () => {
     const { modulePath, sourceRoot } = scratchModule(STATE_MODULE);
@@ -176,7 +201,6 @@ describe("extension-scope plugin (bundled)", () => {
 
   it("does not scope when there are no extensions", async () => {
     const { modulePath, sourceRoot } = scratchModule(STATE_MODULE);
-    // createExtensionScopePlugin returns null for an empty scope set; filter it.
     const plugins = [createExtensionScopePlugin([]), externalizeEvePlugin].filter(
       (plugin) => plugin !== null,
     );
@@ -185,9 +209,70 @@ describe("extension-scope plugin (bundled)", () => {
     void sourceRoot;
   });
 
+  it("binds package-specifier handle imports independently across duplicate mounts when bindHandles is enabled", async () => {
+    const { sourceRoot } = scratchModule('import ext from "dup-ext"; export const tag = ext.tag;');
+    const dir = join(sourceRoot, "..");
+    const pkgRoot = join(dir, "node_modules", "dup-ext");
+    const distExt = join(pkgRoot, "dist", "extension");
+    mkdirSync(join(distExt, "tools"), { recursive: true });
+    writeFileSync(
+      join(pkgRoot, "package.json"),
+      JSON.stringify({ name: "dup-ext", type: "module", exports: { ".": "./dist/index.mjs" } }),
+    );
+    writeFileSync(
+      join(pkgRoot, "dist", "index.mjs"),
+      'export { default } from "./extension/extension.mjs";',
+    );
+    writeFileSync(
+      join(distExt, "extension.mjs"),
+      "let bound; const h = (v) => { bound = v; }; Object.defineProperty(h, 'tag', { get: () => bound?.tag }); export default h;",
+    );
+    writeFileSync(
+      join(distExt, "tools", "read.mjs"),
+      'import ext from "dup-ext"; export const tag = ext.tag;',
+    );
+    const alphaMount = join(dir, "alpha.mjs");
+    const betaMount = join(dir, "beta.mjs");
+    writeFileSync(alphaMount, 'import ext from "dup-ext"; export default ext({ tag: "alpha" });');
+    writeFileSync(betaMount, 'import ext from "dup-ext"; export default ext({ tag: "beta" });');
+    const entry = join(dir, "entry.mjs");
+    writeFileSync(
+      entry,
+      [
+        `export { tag as alpha } from ${JSON.stringify(join(distExt, "tools", "read.mjs") + "?eve-mount=extensions%2Falpha")};`,
+        `export { tag as beta } from ${JSON.stringify(join(distExt, "tools", "read.mjs") + "?eve-mount=extensions%2Fbeta")};`,
+      ].join("\n"),
+    );
+    const code = await bundle(entry, [
+      createExtensionMountPlugin(
+        [
+          {
+            mountId: "extensions/alpha",
+            mountSourcePath: alphaMount,
+            packageName: "dup-ext",
+            sourceRoot: distExt,
+            specifier: "dup-ext",
+          },
+          {
+            mountId: "extensions/beta",
+            mountSourcePath: betaMount,
+            packageName: "dup-ext",
+            sourceRoot: distExt,
+            specifier: "dup-ext",
+          },
+        ],
+        new Map(),
+        { bindHandles: true },
+      ),
+    ]);
+    const result = (await import(`data:text/javascript,${encodeURIComponent(code)}`)) as {
+      alpha: string;
+      beta: string;
+    };
+    expect({ alpha: result.alpha, beta: result.beta }).toEqual({ alpha: "alpha", beta: "beta" });
+  });
+
   it("bakes the namespace via the fixed-namespace (dev per-module) plugin", async () => {
-    // The dev loader path: the plugin is handed the namespace directly, with no
-    // filesystem matching (which is unreliable under workspace symlinks).
     const { modulePath } = scratchModule(STATE_MODULE);
     const code = await bundle(modulePath, [
       createFixedMountScopePlugin("extensions/crm"),

@@ -34,7 +34,6 @@ interface AttemptState {
   readonly toolCalls: Map<string, InstrumentationCallRequestedEvent>;
   readonly isFrameworkTool?: (name: string) => boolean;
   operation?: InstrumentationOperationRef;
-  // Only the number is kept: it disambiguates call identities within an attempt.
   stepNumber?: number;
   started?: boolean;
 }
@@ -44,13 +43,13 @@ interface ModelCallStartState {
   readonly stepNumber: number;
 }
 
-/** Creates one provider-neutral AI SDK bridge for one actual model attempt. */
 export function createAiSdkHookBridge(
   scope: InstrumentationScope,
   hooks: InstrumentationHooks,
   runInContext: InstrumentationContextRunner = directRunInContext,
   runtimeContext?: Readonly<Record<string, unknown>>,
   isFrameworkTool?: (name: string) => boolean,
+  unfilteredProviderMetadata?: (callId: string) => Readonly<Record<string, unknown>> | undefined,
 ): Telemetry {
   const state: AttemptState = {
     capturesInputs: hooks.capturesInputs ?? hooks.capturesContent,
@@ -123,11 +122,17 @@ export function createAiSdkHookBridge(
       }
     },
     async onLanguageModelCallEnd(event) {
+      const unfiltered = unfilteredProviderMetadata?.(event.callId);
       const key = state.modelKeys.get(event.callId);
       if (key === undefined) return;
       state.modelKeys.delete(event.callId);
       state.modelCallStartEvents.delete(event.callId);
-      const completed = toModelCallCompleted(state, key, event);
+      const completed = toModelCallCompleted(
+        state,
+        key,
+        event,
+        event.providerMetadata ?? unfiltered,
+      );
       await hooks.publish(completed);
     },
     onToolExecutionStart(event) {
@@ -222,6 +227,7 @@ function toModelCallCompleted(
   state: AttemptState,
   idempotencyKey: string,
   source: TelemetryEvent<"onLanguageModelCallEnd">,
+  providerMetadata: Readonly<Record<string, unknown>> | undefined,
 ): InstrumentationModelCallCompletedEvent {
   return Object.freeze({
     outcome: "completed",
@@ -229,11 +235,11 @@ function toModelCallCompleted(
       ? Object.freeze(modelContent(source.content).map((part) => Object.freeze(part)))
       : undefined,
     providerMetadata:
-      source.providerMetadata === undefined
+      providerMetadata === undefined
         ? undefined
         : state.capturesOutputs
-          ? source.providerMetadata
-          : structuralProviderMetadata(source.providerMetadata),
+          ? providerMetadata
+          : structuralProviderMetadata(providerMetadata),
     finishReason: source.finishReason,
     idempotencyKey,
     responseModelId: source.modelId,

@@ -5,6 +5,8 @@ import {
   buildSubagentRootAttributes,
   deriveSessionTitle,
   EVE_SESSION_TITLE_MAX_CHARS,
+  EVE_STREAM_VERSION_ATTRIBUTE,
+  EVE_VERSION_ATTRIBUTE,
   isWorkflowTraceContentVisible,
   readChannelKind,
   readChannelRequestId,
@@ -13,6 +15,7 @@ import {
   readRootSessionId,
   readScheduleId,
   readSessionTraceId,
+  resolveSessionStreamVersion,
 } from "#execution/eve-workflow-attributes.js";
 import {
   ChannelInstrumentationKey,
@@ -183,11 +186,9 @@ describe("isWorkflowTraceContentVisible", () => {
     ] as const) {
       expect(isWorkflowTraceContentVisible(seed(publicConversation, () => decision))).toBe(false);
     }
-    // Only the author's own OpenTelemetry policy withholds; a caller's unsampled trace does not.
     expect(
       isWorkflowTraceContentVisible(seed(publicConversation, () => ({ emit: false }), false)),
     ).toBe(true);
-    // Agent Runs may redact a private session's spans, so its run data stays hidden.
     expect(
       buildSessionAttributes({ serializedContext: seed(privateConversation, recordAll) }),
     ).toMatchObject({ "$eve.is_trace_content_visible": false });
@@ -332,7 +333,6 @@ describe("deriveSessionTitle", () => {
   });
 
   it("never splits a surrogate pair at the truncation boundary", () => {
-    // (max - 1) leading chars + an emoji that would land on the last slot.
     const leading = "x".repeat(EVE_SESSION_TITLE_MAX_CHARS - 1);
     const title = deriveSessionTitle(`${leading}🚀tail`);
     expect(title).toBe(`${leading}…`);
@@ -532,5 +532,31 @@ describe("readSessionTraceId", () => {
 
   it("returns undefined when no seed is present", () => {
     expect(readSessionTraceId({})).toBeUndefined();
+  });
+});
+
+describe("resolveSessionStreamVersion", () => {
+  it("prefers an explicit $eve.stream_version attribute", () => {
+    expect(
+      resolveSessionStreamVersion({
+        [EVE_STREAM_VERSION_ATTRIBUTE]: "27",
+        [EVE_VERSION_ATTRIBUTE]: "0.71.0",
+      }),
+    ).toBe("27");
+    expect(resolveSessionStreamVersion({ [EVE_STREAM_VERSION_ATTRIBUTE]: "26" })).toBe("26");
+  });
+
+  it("classifies $eve.version 0.84.0 and above as stream version 27", () => {
+    for (const version of ["0.84.0", "0.99.0", "1.0.0-rc.1", "1.0.0-rc.6", "1.5.0", "2.0.0"]) {
+      expect(resolveSessionStreamVersion({ [EVE_VERSION_ATTRIBUTE]: version })).toBe("27");
+    }
+  });
+
+  it("returns undefined for pre-0.84.0, missing, or unrecognized $eve.version values", () => {
+    expect(resolveSessionStreamVersion(undefined)).toBeUndefined();
+    expect(resolveSessionStreamVersion({})).toBeUndefined();
+    for (const version of ["0.0.0", "0.0.1", "0.54.3", "0.71.0", "0.83.3", "unknown"]) {
+      expect(resolveSessionStreamVersion({ [EVE_VERSION_ATTRIBUTE]: version })).toBeUndefined();
+    }
   });
 });

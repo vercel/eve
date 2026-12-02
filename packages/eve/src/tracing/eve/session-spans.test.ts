@@ -21,6 +21,7 @@ import {
   recordPublishedLine,
 } from "#harness/session-machine/current.js";
 import { ConnectionAuthorizationFailedError } from "#connections/errors.js";
+import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
   createInstrumentationHooks,
@@ -39,10 +40,8 @@ import { createAgentOtelInstrumentation } from "#tracing/eve/agent-otel-provider
 import { isOtelDeclaration, type TraceCapturePolicy } from "#tracing/eve/otel-declaration.js";
 import { eveOutputMapping } from "#tracing/eve/profile.js";
 
-/**
- * The spans a session exports, from its committed lines through eve's own OTel provider: the
- * path production takes, with no hand-built instrumentation events in between.
- */
+type MockModelSettings = NonNullable<ConstructorParameters<typeof MockLanguageModelV3>[0]>;
+
 function session(
   tracePolicy: TraceCapturePolicy = () => ({ emit: true, recordInputs: true, recordOutputs: true }),
   deliveryInput?: DeliverHookPayload,
@@ -104,43 +103,45 @@ function session(
     })!;
   const handle = handleFor(false);
   const relayHandle = handleFor(true);
+  const callModel = async (
+    doGenerate: MockModelSettings["doGenerate"],
+    step?: { runId: string; stepIndex: number },
+  ) => {
+    const scope = attemptScopeOf(
+      { channelAudience: audience, functionId: "weather", sessionId: "s", ...child },
+      { attempt: 0, runId: "run_compaction", turnId: "turn_0", ...step },
+    );
+    await generateText({
+      maxRetries: 0,
+      model: new MockLanguageModelV3({ doGenerate }),
+      prompt: "Summarize Alice's conversation so far.",
+      telemetry: {
+        integrations: [
+          createAiSdkHookBridge(scope, hooks, otel.runInContext, {
+            "eve.compaction.request": "summary",
+          }),
+        ],
+        isEnabled: true,
+      },
+    });
+  };
   return {
     commit: (...facts: SessionEvent[]) => contextStorage.run(ctx, () => handle(commitOf(facts))),
-    /** Commits as a step that relays an exchange for a child session or a workflow run. */
     relay: (...facts: SessionEvent[]) =>
       contextStorage.run(ctx, () => relayHandle(commitOf(facts))),
-    /** Runs a tool's `execute` the way the AI SDK bridge does, inside its call's span. */
     runTool: otel.runInContext,
-    /** Runs a compaction's summary call for the turn, as its run outside any step reports it. */
-    async summarize(summary: string) {
-      const scope = attemptScopeOf(
-        { channelAudience: audience, functionId: "weather", sessionId: "s", ...child },
-        { attempt: 0, runId: "run_compaction", turnId: "turn_0" },
-      );
-      await generateText({
-        model: new MockLanguageModelV3({
-          doGenerate: async () => ({
-            content: [{ text: summary, type: "text" }],
-            finishReason: { raw: undefined, unified: "stop" },
-            providerMetadata: { gateway: { cost: "0.0042" } },
-            usage: {
-              inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1200, total: 1200 },
-              outputTokens: { reasoning: 0, text: 80, total: 80 },
-            },
-            warnings: [],
-          }),
-        }),
-        prompt: "Summarize Alice's conversation so far.",
-        telemetry: {
-          integrations: [
-            createAiSdkHookBridge(scope, hooks, otel.runInContext, {
-              "eve.compaction.request": "summary",
-            }),
-          ],
-          isEnabled: true,
+    callModel,
+    summarize: (summary: string) =>
+      callModel(async () => ({
+        content: [{ text: summary, type: "text" }],
+        finishReason: { raw: undefined, unified: "stop" },
+        providerMetadata: { gateway: { cost: "0.0042" } },
+        usage: {
+          inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1200, total: 1200 },
+          outputTokens: { reasoning: 0, text: 80, total: 80 },
         },
-      });
-    },
+        warnings: [],
+      })),
     async spans(): Promise<readonly ReadableSpan[]> {
       await provider.forceFlush();
       return exporter.getFinishedSpans();
@@ -194,7 +195,6 @@ const approval = (callId: string): SessionEvent =>
 const turnSettled = (data: Record<string, unknown>): SessionEvent =>
   ({ data: { turnId: "turn_0", ...data }, scope: turn, type: "turn.settled" }) as SessionEvent;
 
-/** Each span as `name outcome`, indented under its parent; `!` marks an error status. */
 function tree(spans: readonly ReadableSpan[]): string[] {
   const ids = new Set(spans.map((span) => span.spanContext().spanId));
   const children = new Map<string | undefined, ReadableSpan[]>();
@@ -448,7 +448,6 @@ describe("a session's spans, from its committed lines", () => {
         "invoke_agent weather completed",
         "  agent.approval approved",
       ]);
-      // Public scopes name a model run, and none has started.
       expect(heard).toEqual([]);
     },
   );
@@ -456,7 +455,6 @@ describe("a session's spans, from its committed lines", () => {
   it.each([
     ["a failure's reason code", "failed", "access_denied", "access_denied"],
     ["a failure's error message", "failed", "Calendar said: token abc123 is invalid", undefined],
-    // Alice sent a new message, so the sign-in ended without anyone refusing it.
     ["a withdrawal's reason", "withdrawn", "superseded-by-message", undefined],
   ])("records an authorization reason for %s", async (_, outcome, reason, recorded) => {
     const { commit, spans } = session();
@@ -501,7 +499,6 @@ describe("a session's spans, from its committed lines", () => {
     );
     await commit(...opening);
     await commit(requested("call_gh", "code__gh"));
-    // A turn a schedule started can't ask Alice to sign in, so the call fails without a prompt.
     const refused = new ConnectionAuthorizationFailedError("github", {
       message: "Alice has no GitHub token in this run.",
       reason: "sign_in_unavailable",
@@ -610,13 +607,67 @@ describe("a session's spans, from its committed lines", () => {
     },
   );
 
+  it("names the task an agent call started or continued, but not the child session", async () => {
+    const { commit, spans } = session(() => ({
+      emit: true,
+      recordInputs: false,
+      recordOutputs: false,
+    }));
+    const agentCall = (callId: string) =>
+      ({
+        data: {
+          callId,
+          capability: { kind: "agent", name: "billing", remote: true },
+          input: {},
+          owner: run,
+        },
+        scope: run,
+        type: "call.requested",
+      }) as SessionEvent;
+    const started = (callId: string) =>
+      ({ data: { callId, taskId: "task_1" }, scope: run, type: "call.started" }) as SessionEvent;
+    const sent = (callId: string) =>
+      ({
+        data: { callId, childDeliveryId: `d_${callId}`, sessionId: "child_billing" },
+        type: "child.sent",
+      }) as SessionEvent;
+    await commit(...opening);
+    await commit(agentCall("call_start"), started("call_start"));
+    await commit(
+      {
+        data: {
+          name: "billing",
+          owner: { callId: "call_start" },
+          sessionId: "child_billing",
+          stream: "s",
+        },
+        type: "child.opened",
+      } as SessionEvent,
+      sent("call_start"),
+    );
+    await commit(settled("call_start", { outcome: "completed", output: "started" }));
+    await commit(agentCall("call_again"), started("call_again"));
+    await commit(sent("call_again"));
+    await commit(settled("call_again", { outcome: "completed", output: "sent" }));
+    await commit(turnSettled({ outcome: "completed" }));
+
+    const exported = await spans();
+    expect(
+      exported
+        .filter((span) => span.attributes["agent.action.kind"] === "remote-agent-call")
+        .map((span) => [span.attributes["gen_ai.tool.call.id"], span.attributes["agent.task.id"]]),
+    ).toEqual([
+      ["call_start", "task_1"],
+      ["call_again", "task_1"],
+    ]);
+    expect(JSON.stringify(exported.map((span) => span.attributes))).not.toContain("child_billing");
+  });
+
   it("records who approved a call on its approval and tool spans, the id only as the turn's principal", async () => {
     for (const { audience, records, id, outcome = "accepted" } of [
       { audience: "public", records: true, id: "slack:T1:U2" },
       { audience: "public", records: false, id: undefined },
-      // An explicit policy records a private conversation's content, but never principal ids.
       { audience: "private", records: true, id: undefined },
-      // A denied call never runs, so only its approval names who denied it.
       { audience: "public", records: true, id: "slack:T1:U2", outcome: "declined" },
     ] as const) {
       const { commit, spans } = session(
@@ -680,7 +731,6 @@ describe("a session's spans, from its committed lines", () => {
     const exported = await spans();
     expect(tree(exported)).toEqual([
       "invoke_agent weather cancelled",
-      // The cancel stopped the step on purpose, so it ends without an error (#5025).
       "  agent.step",
       "    execute_tool weather failed !",
       "    execute_tool deploy cancelled !",
@@ -688,6 +738,59 @@ describe("a session's spans, from its committed lines", () => {
     ]);
     const failed = exported.find((span) => span.name === "execute_tool weather");
     expect(failed?.attributes["error.type"]).toBe("TOOL_FAILED");
+  });
+
+  it("records no exception for a tool the turn's cancellation stops", async () => {
+    const scopes = new Map<string, InstrumentationScope>();
+    const { commit, runTool, spans } = session(undefined, undefined, undefined, undefined, [
+      {
+        name: "scopes",
+        events: { "call.requested": (event) => void scopes.set(event.callId, event.scope) },
+      },
+    ]);
+    await commit(...opening);
+    await commit(requested("call_weather", "weather"));
+    const cancelled = new TurnCancelledError();
+    await expect(
+      runTool(
+        {
+          callId: "call_weather",
+          idempotencyKey: "tool:call_weather",
+          scope: scopes.get("call_weather")!,
+          toolName: "weather",
+          type: "tool.call",
+        },
+        () => Promise.reject(cancelled),
+      ),
+    ).rejects.toBe(cancelled);
+    await commit(turnSettled({ outcome: "cancelled" }));
+
+    const tool = (await spans()).find((span) => span.name === "execute_tool weather");
+    expect(tool?.attributes["agent.action.outcome"]).toBe("cancelled");
+    expect(tool?.events.map((event) => event.name)).not.toContain("exception");
+  });
+
+  it("records no exception for a model call the turn's cancellation stops", async () => {
+    const { callModel, commit, spans } = session();
+    await commit(...opening);
+    const cancelled = new TurnCancelledError();
+    await expect(callModel(() => Promise.reject(cancelled))).rejects.toBe(cancelled);
+    await commit(turnSettled({ outcome: "cancelled" }));
+
+    const model = (await spans()).find((span) => span.name === "chat mock-model-id");
+    expect(model?.status.code).toBe(0);
+    expect(model?.events.map((event) => event.name)).not.toContain("exception");
+  });
+
+  it("records an exception for a model call that fails", async () => {
+    const { callModel, commit, spans } = session();
+    await commit(...opening);
+    const failure = new Error("The provider is unavailable.");
+    await expect(callModel(() => Promise.reject(failure))).rejects.toBe(failure);
+    await commit(turnSettled({ outcome: "failed" }));
+
+    const model = (await spans()).find((span) => span.name === "chat mock-model-id");
+    expect(model?.events.map((event) => event.name)).toContain("exception");
   });
 
   it("exports a compaction's summary call during a turn as a model span under the turn", async () => {
@@ -715,10 +818,45 @@ describe("a session's spans, from its committed lines", () => {
       "gen_ai.usage.input_tokens": 1200,
       "gen_ai.usage.output_tokens": 80,
     });
-    // The summary's prompt and reply are not the conversation's, so the turn doesn't take them.
     const invocation = exported.find((span) => span.name === "invoke_agent weather");
     expect(invocation?.attributes["gen_ai.input.messages"]).toBeUndefined();
     expect(invocation?.attributes["gen_ai.output.messages"]).toBeUndefined();
+  });
+
+  it("puts a step's generation id on its model call span as well as the step", async () => {
+    const { callModel, commit, spans } = session();
+    await commit(...opening);
+    await callModel(
+      async () => ({
+        content: [{ text: "Sunny in Oslo.", type: "text" }],
+        finishReason: { raw: undefined, unified: "stop" },
+        providerMetadata: { gateway: { cost: "0.0042", generationId: "gen_oslo" } },
+        usage: {
+          inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1200, total: 1200 },
+          outputTokens: { reasoning: 0, text: 80, total: 80 },
+        },
+        warnings: [],
+      }),
+      { runId: "run_0", stepIndex: 0 },
+    );
+    await commit(
+      {
+        data: { outcome: "completed", runId: "run_0" },
+        scope: run,
+        type: "model.settled",
+      } as SessionEvent,
+      turnSettled({ outcome: "completed" }),
+    );
+
+    const exported = await spans();
+    const step = exported.find((span) => span.name === "agent.step");
+    const model = exported.find((span) => span.name === "chat mock-model-id");
+    expect(model?.parentSpanContext?.spanId).toBe(step?.spanContext().spanId);
+    expect(step?.attributes).toMatchObject({
+      "gen_ai.generation.id": "gen_oslo",
+      "gen_ai.usage.cost": 0.0042,
+    });
+    expect(model?.attributes["gen_ai.generation.id"]).toBe("gen_oslo");
   });
 
   it("fails the step a failed turn's end cuts short", async () => {
@@ -754,8 +892,6 @@ describe("a session's spans, from its committed lines", () => {
   it.each(["production", "preview"] as const)(
     "openinstinct exports metadata, not private profile or conversation bodies in %s",
     async (environment) => {
-      // Widen only for TypeScript: the standalone template is outside this package's rootDir.
-      // Vite sees a literal import after stripping the type assertion.
       const authored: { default: unknown } = await import(
         "../../../../../apps/templates/openinstinct/agent/instrumentation/otel.ts" as string
       );
@@ -814,7 +950,6 @@ describe("a session's spans, from its committed lines", () => {
 
 describe("a child session's turn span", () => {
   const caller = { spanId: "c".repeat(16), traceFlags: 1, traceId: "a".repeat(32) };
-  // A propagated traceparent arrives as a remote span context.
   const remoteCaller = { ...caller, isRemote: true };
   const parentLineage = {
     callId: "call_ask",

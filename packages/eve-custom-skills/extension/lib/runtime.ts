@@ -1,4 +1,5 @@
 import { vercelBlob } from "eve/memory/file/vercel";
+import type { DynamicContext } from "eve/skills";
 
 import extension from "../extension.ts";
 import { documentRepository } from "./document-repository.ts";
@@ -24,12 +25,10 @@ function repositoryFor(config: Config): SkillRepository | null {
   return backend ? documentRepository({ backend, namespace: config.namespace }) : null;
 }
 
-/** This mount's config. Each mount binds its own, even when two mount this extension. */
 export function skillConfig(): Config {
   return extension.config;
 }
 
-/** The lifecycle bound to this mount's config, or null when storage is missing. */
 export function skillLifecycle(): SkillLifecycle | null {
   const config = skillConfig();
   if (!lifecycles.has(config)) {
@@ -50,9 +49,16 @@ export function requireSkillLifecycle(): SkillLifecycle {
   return lifecycle;
 }
 
-export async function skillScopes(ctx: SkillScopeContext): Promise<readonly SkillScope[]> {
+export async function skillScopes(
+  ctx: Omit<SkillScopeContext, "turn"> & { readonly turn?: { readonly id: string } | null },
+): Promise<readonly SkillScope[]> {
   const scopes = await (skillConfig().scopes ?? defaultScopes)({
-    session: { id: ctx.session.id, auth: ctx.session.auth },
+    session: {
+      id: ctx.session.id,
+      auth: ctx.session.auth,
+      ...(ctx.session.parent !== undefined && { parent: ctx.session.parent }),
+    },
+    ...(ctx.turn != null && { turn: { id: ctx.turn.id } }),
     ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
   });
   const names = new Set<string>();
@@ -81,19 +87,17 @@ export async function skillScopes(ctx: SkillScopeContext): Promise<readonly Skil
 export interface ScopeSkills {
   readonly scope: SkillScope;
   readonly skills: readonly StoredSkill[];
-  /** The scope's skills couldn't be read this turn, such as during a storage outage. */
   readonly unavailable?: true;
 }
 
 const MAX_CACHED_TURNS = 32;
+const MAX_MEMO_BYTES = 768 * 1024;
 const turnCaches = new WeakMap<SkillLifecycle, Map<string, Promise<ScopeSkills[]>>>();
 
 async function readTurnSkills(
   lifecycle: SkillLifecycle,
   scopes: readonly SkillScope[],
 ): Promise<ScopeSkills[]> {
-  // One scope's storage failing, such as a Blob outage or a corrupt catalog, skips that
-  // scope's skills for the turn instead of failing the turn.
   return Promise.all(
     scopes.map(async (scope): Promise<ScopeSkills> => {
       try {
@@ -109,24 +113,26 @@ async function readTurnSkills(
   );
 }
 
-/**
- * The live skills for this turn, by scope in precedence order. The skill and
- * instruction resolvers both run before every model call; this shares one
- * read per turn, mount, and scope set between them. A scope whose skills can't
- * be read is marked `unavailable` for the turn, and the next turn reads again.
- */
-export async function loadTurnSkills(
-  ctx: SkillScopeContext & { readonly turnId?: string },
-): Promise<ScopeSkills[]> {
-  const lifecycle = skillLifecycle();
-  if (!lifecycle) return [];
-  const scopes = await skillScopes(ctx);
-  if (scopes.length === 0) return [];
-  if (!ctx.turnId) return readTurnSkills(lifecycle, scopes);
+function scopeSignature(scopes: readonly SkillScope[]) {
+  return scopes.map(({ key, name, label, shared, loadPrefix }) => [
+    key,
+    name,
+    label,
+    shared,
+    loadPrefix ?? null,
+  ]);
+}
 
+function cachedTurnSkills(
+  lifecycle: SkillLifecycle,
+  sessionId: string,
+  turnId: string,
+  scopes: readonly SkillScope[],
+  signature: ReturnType<typeof scopeSignature>,
+): Promise<ScopeSkills[]> {
   let cache = turnCaches.get(lifecycle);
   if (!cache) turnCaches.set(lifecycle, (cache = new Map()));
-  const key = JSON.stringify([ctx.session.id, ctx.turnId, scopes.map(({ key }) => key)]);
+  const key = JSON.stringify([sessionId, turnId, signature]);
   const cached = cache.get(key);
   if (cached) return cached;
   const pending = readTurnSkills(lifecycle, scopes);
@@ -140,4 +146,33 @@ export async function loadTurnSkills(
     cache.delete(oldest);
   }
   return pending;
+}
+
+export async function loadMemoizedTurnSkills<T extends NonNullable<unknown>>(
+  ctx: Pick<DynamicContext, "session" | "conversation" | "turn" | "memo">,
+  project: (scopes: readonly ScopeSkills[]) => T,
+): Promise<T> {
+  const lifecycle = skillLifecycle();
+  if (!lifecycle) return project([]);
+  const scopes = await skillScopes(ctx);
+  if (scopes.length === 0) return project([]);
+  if (ctx.turn === null) return project(await readTurnSkills(lifecycle, scopes));
+
+  const turnId = ctx.turn.id;
+  const signature = scopeSignature(scopes);
+  const loaded = () => cachedTurnSkills(lifecycle, ctx.session.id, turnId, scopes, signature);
+  let uncached: T | undefined;
+  const memoized = await ctx.memo<T | null>([turnId, signature], async () => {
+    const turnSkills = await loaded();
+    const value = project(turnSkills);
+    uncached = value;
+    if (
+      turnSkills.some((scope) => scope.unavailable === true) ||
+      Buffer.byteLength(JSON.stringify(value)) > MAX_MEMO_BYTES
+    ) {
+      return null;
+    }
+    return value;
+  });
+  return memoized ?? uncached ?? project(await loaded());
 }

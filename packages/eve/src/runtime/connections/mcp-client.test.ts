@@ -11,12 +11,12 @@ import type { SessionContext } from "#context/session-context.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionCallbackContext } from "#shared/connection-types.js";
 import { withConnectionApproval } from "#runtime/connections/approval-scope.js";
+import { passesToolFilter } from "#runtime/connections/tool-filter.js";
 import { ConnectionAuthorizationTokensKey } from "#runtime/connections/authorization-tokens.js";
 import {
   isMcpAuthChallengeResult,
   isMcpAuthRequiredError,
   McpConnectionClient,
-  passesToolFilter,
   resolveHeaders,
 } from "#runtime/connections/mcp-client.js";
 
@@ -231,7 +231,6 @@ describe("McpConnectionClient", () => {
     });
     const sent = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
     try {
-      // Approved calls in one step run in parallel, in one context.
       await contextStorage.run(ctxWithAuth(userAuth("alice")), async () => {
         await new McpConnectionClient(connection).connect();
         const fetch: typeof globalThis.fetch = createMCPClient.mock.calls[0]![0].transport.fetch;
@@ -489,6 +488,103 @@ describe("McpConnectionClient authorization recovery", () => {
     expect(err).toBe(forbidden);
   });
 
+  it("stops being reusable after a failure other than authorization, until closed", async () => {
+    const client = {
+      close: vi.fn(),
+      listTools: vi.fn().mockRejectedValue(new Error("HTTP 404 session not found")),
+      toolsFromDefinitions: vi.fn(),
+    };
+    createMCPClient.mockResolvedValue(client);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    expect(mcpClient.reusable).toBe(true);
+    await mcpClient.getToolMetadata().catch(() => undefined);
+    expect(mcpClient.reusable).toBe(false);
+
+    await mcpClient.close();
+    expect(mcpClient.reusable).toBe(true);
+  });
+
+  function mcpClientError(message: string, code?: number) {
+    return Object.assign(new Error(message), { code, name: "MCPClientError" });
+  }
+
+  function clientWhoseToolFails(error: Error) {
+    return {
+      close: vi.fn(),
+      listTools: vi.fn().mockResolvedValue({
+        tools: [{ name: "do_thing", description: "", inputSchema: {} }],
+      }),
+      toolsFromDefinitions: vi.fn().mockReturnValue({
+        do_thing: { execute: vi.fn().mockRejectedValue(error) },
+      }),
+    };
+  }
+
+  it("stops being reusable when its transport drops without an HTTP status", async () => {
+    createMCPClient.mockResolvedValue(
+      clientWhoseToolFails(mcpClientError("MCP SSE Transport Error: Not connected")),
+    );
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    await mcpClient.executeTool("do_thing", {}, { callId: "call-1" }).catch(() => undefined);
+
+    expect(mcpClient.reusable).toBe(false);
+  });
+
+  it("stays reusable when the server answers with a JSON-RPC error", async () => {
+    createMCPClient.mockResolvedValue(
+      clientWhoseToolFails(mcpClientError("Invalid params", -32602)),
+    );
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    await mcpClient.executeTool("do_thing", {}, { callId: "call-1" }).catch(() => undefined);
+
+    expect(mcpClient.reusable).toBe(true);
+  });
+
+  it("stays reusable when the caller aborts the tool call", async () => {
+    createMCPClient.mockResolvedValue(clientWhoseToolFails(mcpClientError("Request was aborted")));
+    const abort = new AbortController();
+    abort.abort();
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    await mcpClient
+      .executeTool("do_thing", {}, { abortSignal: abort.signal, callId: "call-1" })
+      .catch(() => undefined);
+
+    expect(mcpClient.reusable).toBe(true);
+  });
+
+  it("stays reusable when the model names a tool the server does not have", async () => {
+    const client = {
+      close: vi.fn(),
+      listTools: vi.fn().mockResolvedValue({ tools: [] }),
+      toolsFromDefinitions: vi.fn().mockReturnValue({}),
+    };
+    createMCPClient.mockResolvedValue(client);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    await mcpClient.executeTool("missing", {}, { callId: "call-1" }).catch(() => undefined);
+
+    expect(mcpClient.reusable).toBe(true);
+  });
+
+  it("stays reusable after an authorization failure, which already resets it", async () => {
+    const client = {
+      close: vi.fn(),
+      listTools: vi.fn().mockRejectedValue(unauthorized()),
+      toolsFromDefinitions: vi.fn(),
+    };
+    createMCPClient.mockResolvedValue(client);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    await mcpClient.getToolMetadata().catch(() => undefined);
+
+    expect(client.close).toHaveBeenCalled();
+    expect(mcpClient.reusable).toBe(true);
+  });
+
   it("maps a 401 from executeTool into ConnectionAuthorizationRequiredError", async () => {
     const client = {
       close: vi.fn(),
@@ -524,8 +620,6 @@ describe("McpConnectionClient authorization recovery", () => {
     await contextStorage.run(ctx, async () => {
       const err = await mcpClient.getToolMetadata().catch((e) => e);
       expect(isConnectionAuthorizationRequiredError(err)).toBe(true);
-      // The bearer was cached during connect() and must be evicted on 401
-      // so the re-authorization retry does not reuse the dead token.
       expect(ctx.get(ConnectionAuthorizationTokensKey)?.test).toEqual({});
     });
   });
@@ -542,7 +636,6 @@ describe("McpConnectionClient without a token yet", () => {
     });
   }
 
-  /** An authorization that has no token until `signIn()` is called. */
   function pendingSignIn() {
     let token: string | undefined;
     const evict = vi.fn();
@@ -620,7 +713,6 @@ describe("McpConnectionClient without a token yet", () => {
     expect(err.message).toBe(
       'Connection "test" requires authorization (the server requires sign-in).',
     );
-    // There was no bearer to evict.
     expect(auth.evict).not.toHaveBeenCalled();
   });
 
@@ -690,7 +782,6 @@ describe("McpConnectionClient without a token yet", () => {
       }),
     );
 
-    // Eviction needs a runtime scope.
     const err = await contextStorage.run(ctxWithAuth(null), () =>
       client.executeTool("protected_tool", {}, { callId: "c1" }).catch((e) => e),
     );
@@ -1001,8 +1092,6 @@ describe("resolveHeaders with an active context (principal resolution + cache)",
   });
 
   it("throws ConnectionAuthorizationFailedError (principal_required) for user-typed connections without any active context", async () => {
-    // No contextStorage.run wrapper here — this mirrors ad-hoc CLI /
-    // unit-test use where the session plumbing has not been set up.
     const connection = makeConnection({
       authorization: {
         getToken: async () => ({ token: "never-read" }),

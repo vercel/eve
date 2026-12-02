@@ -12,26 +12,18 @@ import {
   type ModuleBackedDefinitionLoadOptions,
 } from "#compiler/normalize-helpers.js";
 
-/**
- * Compiles one authored channel module into the normalized channel
- * entries stored on the compiled agent manifest.
- *
- * Recognizes the `disableRoute()` sentinel and emits a `disabled`
- * entry so the runtime can short-circuit channel registration without
- * losing the source path for diagnostics.
- *
- * Authored channels are always `CompiledChannel` values (from
- * `defineChannel`). Each route in the channel's `routes` array becomes
- * a separate compiled channel entry. The channel name is derived from
- * the filesystem path; the URL path comes from the route's `path` field.
- */
 export async function compileChannelDefinition(
   _agentRoot: string,
   source: ModuleSourceRef,
   options: ModuleBackedDefinitionLoadOptions,
 ): Promise<
   | { readonly kind: "disabled"; readonly name: string }
-  | { readonly definitions: readonly CompiledChannelDefinition[]; readonly kind: "channel" }
+  | {
+      readonly definitions: readonly CompiledChannelDefinition[];
+      readonly kind: "channel";
+      readonly name: string;
+      readonly offersSubscriptions: boolean;
+    }
 > {
   const rawValue = await loadModuleBackedDefinition({
     binding: options.binding,
@@ -77,6 +69,8 @@ export async function compileChannelDefinition(
       vercelConnect: extractVercelConnectMetadata(buildMetadata?.externalCredentials),
     })),
     kind: "channel",
+    name: channelName,
+    offersSubscriptions: definition.onEvent !== undefined,
   };
 }
 

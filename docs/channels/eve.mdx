@@ -95,7 +95,7 @@ curl -X POST https://<deployment>/eve/v1/session/wrun_A \
   -d '{"answers":[{"interactionId":"req_A","optionId":"approve"}]}'
 ```
 
-A follow-up message joins the running turn by default; see [Overlapping messages](/docs/channels#overlapping-messages). Set `turnPolicy: "queue"` on `eveChannel(...)` to make follow-ups wait for running turns to finish. `answers` only answer the requests they name.
+A follow-up message joins the running turn by default. Set `turnPolicy: "queue"` on `eveChannel(...)` to make follow-ups wait for running turns to finish. Set `turnPolicy: { mode: "steer", principal }` on `eveChannel(...)` to let a message from someone other than the running turn's caller join it. A request body's `turnPolicy` is `"steer"` or `"queue"`. It cannot set `principal`, and a request that steers keeps the channel's `principal`. See [Overlapping messages](/docs/channels#overlapping-messages). `answers` only answer the requests they name.
 
 | Session state                | Response                                                                                         |
 | ---------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -104,7 +104,7 @@ A follow-up message joins the running turn by default; see [Overlapping messages
 
 ### Send files
 
-A message can mix text and file parts. A file part's `data` is base64, a `data:` URL, or a URL:
+A message can mix text and file parts, up to 64 in total. A longer message returns `400 Bad Request`; combine text parts or send fewer files. Import `MAX_MESSAGE_PARTS` from `eve/channels/eve` or `eve/client` instead of hard-coding the limit. A file part's `data` is base64, a `data:` URL, or a URL:
 
 ```bash
 curl -X POST https://<deployment>/eve/v1/session/wrun_A \
@@ -306,6 +306,28 @@ export default eveChannel({
 
 `onMessage` must return an auth result, so every accepted message starts or continues a session. Return `title` alongside `auth` to set the session title. It applies when the message creates the session, or is the first message to one created without a message.
 
+### Refuse a message
+
+To refuse a message, throw an [`HttpError`](../guides/auth-and-route-protection#the-ordered-auth-walk) from `onMessage`. eve answers with that error's status and creates no session and sends no message. Any other thrown error answers `500`. Use it for checks that need both the caller and the message, such as a per-user rate limit:
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel, defaultEveAuth } from "eve/channels/eve";
+import { TooManyRequestsError, vercelOidc } from "eve/channels/auth";
+
+import { isOverRateLimit } from "../lib/rate-limit";
+
+export default eveChannel({
+  auth: [vercelOidc()],
+  async onMessage(ctx) {
+    const auth = defaultEveAuth(ctx);
+    if (await isOverRateLimit(auth)) throw new TooManyRequestsError({ retryAfter: 60 });
+    return { auth };
+  },
+});
+```
+
+The client receives `429` with `retry-after: 60` and `{ "ok": false, "code": "rate_limited", "error": "Too many requests. Try again later." }`. Answers to approvals and questions skip `onMessage`, so this check doesn't block them. A retry with the same `idempotencyKey` runs `onMessage` again, so it counts against the limit too.
+
 ### Turn context
 
 `context` strings are saved as user messages in session history. For context that applies to one turn only, return `clientContext`. It replaces the request's [`clientContext`](../guides/client/messages) for every model call in the turn and isn't kept in session history.
@@ -332,6 +354,7 @@ export default eveChannel({
 - The returned value has the request's `ClientContextValue` shape, exported from `eve/channels/eve`: a string, an array of strings, or a JSON object.
 - eve labels client-supplied entries `Client context:` for the model. Returned context is sent without the label.
 - `onMessage` runs only for requests with a message. An answer keeps the context its request sent.
+- Return `turnPolicy` from `onMessage` to replace the channel's and request's `turnPolicy` for that message, such as `{ mode: "steer", principal: "retain" }`. Read `ctx.eve.turnPolicy` to inspect the mode (`"steer"` or `"queue"`) the client requested.
 
 ### Start from prior history
 
@@ -371,13 +394,57 @@ The client then resumes the session by id, for example with `useEveAgent({ initi
 
 `send()` accepts the same `history` option and adds the entries right before that message and its `context`, whether it creates or continues the session. The eve channel's `onMessage` can return `history` too, which applies to every message it's returned for.
 
-Each entry has a `role` of `"user"` or `"assistant"`, non-empty `text`, and an optional `id` unique within the call. eve rejects an entry with any other field, so map your stored messages to these fields. Invalid history throws an `InvalidSessionHistoryError`, exported from `eve/channels`, naming the entry and the broken rule. eve doesn't cap entries or text, so trim long conversations in your route. Tool calls, files, and reasoning are not supported.
+Each entry has a `role` of `"user"` or `"assistant"`, an optional `id` unique within the call, and either non-empty `text` or a non-empty `parts` array. eve rejects unknown fields, so map stored messages to the contract. Invalid history throws `InvalidSessionHistoryError`, exported from `eve/channels`, naming the entry and the broken rule. eve doesn't cap entries or text on server calls, so trim long conversations in your route. Reasoning isn't supported.
+
+Use `parts` on a user entry to include file attachments (using the same `{ type: "file", mediaType, filename?, data }` shape as `send()`), and on an assistant entry to include completed tool exchanges in order alongside text:
+
+```ts
+const history = [
+  {
+    role: "user",
+    parts: [
+      { type: "text", text: "What are the payment terms in this contract?" },
+      {
+        type: "file",
+        mediaType: "application/pdf",
+        filename: "contract.pdf",
+        data: "https://example.com/contract.pdf",
+      },
+    ],
+  },
+  {
+    role: "assistant",
+    parts: [
+      {
+        type: "tool",
+        name: "lookup_account",
+        input: { id: "A-1" },
+        output: { tier: "enterprise" },
+      },
+      {
+        type: "tool",
+        name: "list_amendments",
+        input: { id: "A-1" },
+        error: "The amendments service timed out.",
+      },
+      {
+        type: "text",
+        text: "The contract sets Net 30 for enterprise account A-1, but amendments didn't load.",
+      },
+    ],
+  },
+];
+```
+
+Each user `{ type: "file" }` part resolves through the channel's `fetchFile` hook or eve's public HTTPS download (sharing one 10-download limit across the imported history) and stages into the sandbox like an uploaded message file, enforcing the channel's `uploadPolicy`. `delivery.consumed` records only file metadata (`mediaType`, `filename`, `size`, and public `url` when present) and never writes inline bytes or internal ref schemes to the stream.
+
+Each assistant `{ type: "tool" }` part takes a `name` (1 to 64 ASCII letters, digits, underscores, or dashes), an optional JSON object `input` that defaults to `{}`, and either `output` (any JSON value) or non-empty `error`. Consecutive `tool` parts group into one parallel step; a `text` part right before a `tool` part joins that step as narration, and a `text` part after a `tool` part follows its result. Tool-only steps need no placeholder text. eve runs no tool, approval, hook, or `toModelOutput` for imported calls, and emits no `call.*` events for them.
 
 eve never accepts `history` from a client request body. Resolve it on the server and authorize the caller against the stored conversation.
 
-The stream records the entries in `data.history` on the `delivery.consumed` of the message that brought them. History from `create()` is recorded with the first accepted message. When one turn takes in several messages, the model reads all their history first. `transcriptOf()` from `eve/client` returns entries in that order as `{ role, text }` messages you can pass back as `history` to branch a session.
+The stream records the entries in `data.history` on the `delivery.consumed` of the message that brought them (keeping `text` populated alongside `parts` when structured parts are supplied). History from `create()` is recorded with the first accepted message. When one turn takes in several messages, the model reads all their history first. `transcriptOf()` from `eve/client` returns text entries in that order as `{ role, text }` messages you can pass back as `history` to branch a session.
 
-Frontend `messages` show imported entries before their message, with `metadata.imported` set and your `id` in `metadata.historyId`. Imported messages have no `metadata.turnId`, so a turn's reply never streams into one. Their message ids stay unique even when a later call reuses an `id`. Compaction, `clear()`, and handoffs treat them like any other history.
+Frontend `messages` show imported entries before their message, with `metadata.imported` set and your `id` in `metadata.historyId`. Structured `parts` render as text, file attachments, and completed or failed tool parts in order. Imported messages have no `metadata.turnId`, so a turn's reply never streams into one. Their message ids stay unique even when a later call reuses an `id`. Compaction, `clear()`, and handoffs treat them like any other history.
 
 ## Replace or disable the defaults
 

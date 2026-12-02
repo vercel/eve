@@ -77,7 +77,6 @@ describe("development generation staging", () => {
       ...createGeneration("parallel"),
       sourceWatchPaths: ["/tmp/app/package.json"],
     });
-    // The watcher already covers the agent root, so only shared modules outside it are added.
     expect(await result).toMatchObject({
       fingerprint: "ready",
       sourceWatchPaths: ["/tmp/app/package.json", "/tmp/lib/run.ts"],
@@ -216,5 +215,35 @@ describe("development generation pruner", () => {
     } finally {
       warning.mockRestore();
     }
+  });
+
+  it("ignores requests after closing while idle and shares concurrent close waits", async () => {
+    const idlePruner = createDevelopmentGenerationPruner({ appRoot: "/tmp/app-idle-close" });
+    await idlePruner.close();
+    idlePruner.request();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.prune).not.toHaveBeenCalled();
+
+    const pruning = Promise.withResolvers<boolean>();
+    mocks.prune.mockReturnValueOnce(pruning.promise);
+    const runningPruner = createDevelopmentGenerationPruner({
+      appRoot: "/tmp/app-concurrent-close",
+    });
+    runningPruner.request();
+
+    let resolved = 0;
+    const firstClose = runningPruner.close().then(() => {
+      resolved += 1;
+    });
+    const secondClose = runningPruner.close().then(() => {
+      resolved += 1;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(resolved).toBe(0);
+
+    pruning.resolve(false);
+    await Promise.all([firstClose, secondClose]);
+    expect(resolved).toBe(2);
+    expect(mocks.prune).toHaveBeenCalledOnce();
   });
 });

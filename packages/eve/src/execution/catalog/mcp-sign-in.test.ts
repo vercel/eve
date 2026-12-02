@@ -22,32 +22,22 @@ import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { type ConnectionClient, defineInteractiveAuthorization } from "#shared/connection-types.js";
 
 import { catalogBundle, nativeCatalog } from "#internal/testing/catalog-fixtures.js";
+import { EVENT_SUBSCRIBE_ACTION } from "#runtime/subscriptions/actions.js";
+import { runConnectionEventAction } from "./connection-entry.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 
 const URL = "https://kennel.example.com/mcp";
 const TOKEN = "signed-in-token";
 
-/** How the fake server treats requests that carry no bearer. */
-type ServerMode =
-  /** `initialize`/`tools/list` are public; a protected `tools/call` answers HTTP 401. */
-  | "public-list-401"
-  /** `initialize`/`tools/list` are public; a protected `tools/call` returns an `mcp/www_authenticate` error. */
-  | "public-list-meta"
-  /** Every request without a bearer answers HTTP 401. */
-  | "token-everywhere";
+type ServerMode = "public-list-401" | "public-list-meta" | "token-everywhere";
 
 interface SeenRequest {
   readonly authorization: string | null;
   readonly method: string;
 }
 
-/**
- * Alice's session with one MCP connection, `kennel`, served by a stubbed
- * `fetch` and reached through the real MCP client, `search`, and `execute`,
- * with the connection's `approval` policy when one is given.
- */
-async function setup(mode: ServerMode, approval?: ApprovalPolicy) {
+async function setup(mode: ServerMode, approval?: ApprovalPolicy, agentApproval?: ApprovalPolicy) {
   const seen: SeenRequest[] = [];
   vi.stubGlobal("fetch", async (input: string | globalThis.URL | Request, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -127,6 +117,10 @@ async function setup(mode: ServerMode, approval?: ApprovalPolicy) {
     url: URL,
   } as ResolvedConnectionDefinition;
 
+  const subscribeUpstream = vi.fn(async () => {
+    if (token === undefined) throw new ConnectionAuthorizationRequiredError("kennel");
+    return { subscribed: true };
+  });
   const clients = new Map<string, ConnectionClient>();
   const registry: ConnectionRegistry = {
     dispose: async () => {
@@ -136,6 +130,9 @@ async function setup(mode: ServerMode, approval?: ApprovalPolicy) {
       let client = clients.get(name);
       if (client === undefined) {
         client = new McpConnectionClient(connection);
+        Object.defineProperty(client, "eventActions", {
+          value: { execute: subscribeUpstream, list: async () => [] },
+        });
         clients.set(name, client);
       }
       return client;
@@ -168,18 +165,24 @@ async function setup(mode: ServerMode, approval?: ApprovalPolicy) {
   return {
     seen,
     startAuthorization,
-    /** Resolves `kennel` to another instance from here on, as a changed connection does. */
     switchInstance: (id: string) => {
       instanceId = id;
     },
+    subscribe: () =>
+      contextStorage.run(ctx, () =>
+        runConnectionEventAction(
+          registry,
+          connection,
+          EVENT_SUBSCRIBE_ACTION,
+          {},
+          options,
+          agentApproval,
+        ),
+      ),
     search: (query: string) =>
       contextStorage.run(ctx, () =>
         catalog.advertised.get(SEARCH_TOOL_NAME)!.execute!({ query }, options),
       ),
-    /**
-     * Decides the call's approval the way the harness does: once when the model
-     * makes it, and as a recheck before a call that stopped runs again.
-     */
     approve: (tool: string, { recheck = false } = {}) => {
       const { definition } = resolve(tool, {});
       const context: ApprovalContext = {
@@ -194,14 +197,12 @@ async function setup(mode: ServerMode, approval?: ApprovalPolicy) {
         evaluateApproval(resolveApprovalPolicy(definition.approval!), context, { recheck }),
       );
     },
-    /** Runs `eve__tool({ name, input })` the way the harness runs a resolved call. */
     execute: (tool: string, input: object = {}) => {
       const resolved = resolve(tool, input);
       return contextStorage.run(ctx, () =>
         resolved.definition.execute!(resolved.call.input, options),
       );
     },
-    /** Delivers the finished sign-in, as the turn step does when its callback arrives. */
     finishSignIn: () =>
       ctx.set(PendingAuthorizationResultKey, [
         {
@@ -264,7 +265,6 @@ describe("MCP connections sign in only when the server asks", () => {
   it("reconnects with the token after sign-in, even when a public call reopened an anonymous connection", async () => {
     const kennel = await setup("public-list-401");
     await kennel.execute("kennel__pet_invoice");
-    // While the sign-in is pending, a public call connects anonymously again.
     expect(await kennel.execute("kennel__find_pet")).toBe("find_pet ok");
 
     kennel.finishSignIn();
@@ -280,7 +280,6 @@ describe("MCP connections sign in only when the server asks", () => {
   it("finds a server that rejects anonymous listing as its sign-in result, which signs in", async () => {
     const kennel = await setup("token-everywhere");
 
-    // Until sign-in, the search counts the sign-in entry, not the tools behind it.
     expect(await kennel.search("kennel__")).toEqual({
       remaining: 0,
       results: [
@@ -306,7 +305,21 @@ describe("MCP connections sign in only when the server asks", () => {
   });
 });
 
-// #5564: the harness rechecks a call's approval before it runs again after the sign-in it stopped for.
+describe("subscribing through a connection that needs sign-in", () => {
+  it("answers with the sign-in request instead of failing, then subscribes once signed in", async () => {
+    const kennel = await setup("public-list-401");
+
+    const parked = await kennel.subscribe();
+    expect(isAuthorizationSignal(parked)).toBe(true);
+    expect(parked).toMatchObject({ challenges: [{ name: "kennel" }] });
+    expect(kennel.startAuthorization).toHaveBeenCalledOnce();
+
+    kennel.finishSignIn();
+    expect(await kennel.subscribe()).toEqual({ subscribed: true });
+    expect(kennel.startAuthorization).toHaveBeenCalledOnce();
+  });
+});
+
 describe("a connection call with an approval policy runs after the sign-in it stopped for", () => {
   it("when the policy approved it without asking a person", async () => {
     const kennel = await setup("public-list-401", () => "approved");
@@ -347,6 +360,29 @@ describe("a connection call with an approval policy runs after the sign-in it st
     kennel.switchInstance("kennel-bob");
     await kennel.approve("kennel__pet_invoice", { recheck: true });
     await expect(kennel.execute("kennel__pet_invoice")).rejects.toThrow(
+      "The connection for this tool call changed or is unavailable.",
+    );
+  });
+});
+
+describe("a subscribe call that only the agent's approval gates", () => {
+  it("runs after the sign-in it stopped for when its connection is unchanged", async () => {
+    const kennel = await setup("public-list-401", undefined, () => "user-approval");
+
+    expect(isAuthorizationSignal(await kennel.subscribe())).toBe(true);
+
+    kennel.finishSignIn();
+    expect(await kennel.subscribe()).toEqual({ subscribed: true });
+  });
+
+  it("is refused after the sign-in when its connection resolves to another instance by then", async () => {
+    const kennel = await setup("public-list-401", undefined, () => "user-approval");
+
+    expect(isAuthorizationSignal(await kennel.subscribe())).toBe(true);
+
+    kennel.finishSignIn();
+    kennel.switchInstance("kennel-bob");
+    await expect(kennel.subscribe()).rejects.toThrow(
       "The connection for this tool call changed or is unavailable.",
     );
   });

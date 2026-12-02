@@ -23,18 +23,16 @@ import { defineTool } from "#tools/definition.js";
 import { attachToolBehavior, readToolBehavior } from "#tools/behavior.js";
 import { agent as agentTool } from "#tools/framework/agent.js";
 
-// What eve sends the model, and what a session stores, for representative agents: the oracle for
-// changes to how a model call is assembled. These compare normalized prompts and tool names,
-// not full provider requests or object key order; stored state records the checkpoint shape.
-// Run with `-u` to accept a deliberate change, and review the golden diff.
-
 type Respond = (
   options: LanguageModelV4CallOptions,
   n: number,
 ) => ReturnType<typeof textStreamResult>;
 
 function recordingModel(respond: Respond) {
-  const calls: { readonly prompt: unknown; readonly tools: readonly string[] }[] = [];
+  const calls: {
+    readonly prompt: LanguageModelV4CallOptions["prompt"];
+    readonly tools: readonly string[];
+  }[] = [];
   const model = markMockModel(
     new MockLanguageModelV4({
       doStream: async (options) => {
@@ -69,14 +67,9 @@ const dynamicModel = (model: unknown) =>
     model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
   } as never);
 
-/**
- * Replaces generated values with stable placeholders, numbered by first appearance, so two runs
- * compare equal: ids, times, digests, durations.
- */
 function normalize(value: unknown): unknown {
   const seen = new Map<string, string>();
   const placeholder = (kind: string, raw: string) => {
-    // Times collide within a millisecond, so numbering them would vary run to run.
     if (kind === "time") return "<time>";
     const key = `${kind}:${raw}`;
     if (!seen.has(key))
@@ -118,7 +111,6 @@ function normalize(value: unknown): unknown {
   return visit(value, "");
 }
 
-/** The state the session's last turn step stored, with generated values replaced. */
 async function storedState(sessionId: string): Promise<unknown> {
   return normalize(await readStoredTurnState(sessionId));
 }
@@ -270,6 +262,87 @@ describe("what eve sends the model", () => {
     );
   });
 
+  it("keeps the prompt prefix when memory changes and prunes only after successful compaction", async () => {
+    const { calls, model } = recordingModel((options) =>
+      textStreamResult(
+        JSON.stringify(options.prompt).includes("CHECKPOINT") ? "Project summary." : "Noted.",
+      ),
+    );
+    let failCompaction = true;
+    const test = await createTestRuntime({
+      agent: { definition: dynamicModel(model), name: "layout-memory-append" },
+      modules: [
+        mod(
+          "memory/project.ts",
+          defineMemory({
+            scope: "team",
+            supersede: "append",
+            provider: defineMemoryProvider({
+              capture: {
+                "compaction.requested": async () => {
+                  if (failCompaction) throw new Error("Could not capture project history.");
+                },
+              },
+              recall: {
+                "turn.started": async ({ turn }) => {
+                  if (turn.sequence > 2) return null;
+                  return {
+                    messages:
+                      turn.sequence === 0
+                        ? [
+                            { id: "owner", content: "Project owner: Alice." },
+                            { content: "Project archived on Friday." },
+                          ]
+                        : [{ id: "owner", content: "Project owner: Bob." }],
+                  };
+                },
+              },
+            }),
+          }),
+        ),
+      ],
+    });
+    await test.run(() =>
+      onWorkflow(async (runtime) => {
+        const agent = address(runtime, "layout-memory-append");
+        const send = async (text: string) => (await agent.send(text, { auth: null })).result();
+        const first = await send("Who owns the project?");
+        const original = calls.at(-1)!.prompt;
+        await send("Who is responsible now?");
+        const updated = calls.at(-1)!.prompt;
+        expect(updated.slice(0, original.length)).toEqual(original);
+        const memory = (prompt: typeof updated) =>
+          JSON.stringify(prompt.filter(({ role }) => role === "user"));
+        const updates = Array.from(
+          memory(updated).matchAll(
+            /Memory record (\S+)\. Use only the latest version of this record\..*?Project owner: (Alice|Bob)\./g,
+          ),
+        );
+        expect(updates.map((match) => match[2])).toEqual(["Alice", "Bob"]);
+        expect(updates[1]?.[1]).toBe(updates[0]?.[1]);
+
+        const compact = (deliveryId: string) =>
+          runtime.dispatchSession({
+            command: { deliveryId, kind: "compact" },
+            sessionId: first.sessionId,
+          });
+        await compact("layout-memory-append-failed");
+        await send("Can you confirm the owner?");
+        const afterFailure = memory(calls.at(-1)!.prompt);
+        expect(afterFailure).toContain("Project owner: Alice.");
+        expect(afterFailure.match(/Project owner: Bob\./g)).toHaveLength(1);
+
+        failCompaction = false;
+        await compact("layout-memory-append-completed");
+        await send("Review the project details.");
+        const afterCompaction = memory(calls.at(-1)!.prompt);
+        expect(afterCompaction).not.toContain("Project owner: Alice.");
+        expect(afterCompaction.match(/Project owner: Bob\./g)).toHaveLength(1);
+        expect(afterCompaction).toContain("Project archived on Friday.");
+      }),
+    );
+  });
+
   it.each([false, true])(
     "reports a background task's listing and result to the dynamic model and its call (failed evaluation: %s)",
     async (failEvaluation) => {
@@ -321,7 +394,6 @@ describe("what eve sends the model", () => {
                 ...agentTool,
                 toModelOutput: (output: unknown) => {
                   projections.push(output);
-                  // A second projection of this delivery would produce different prompt text.
                   return {
                     type: "text" as const,
                     value:
@@ -341,7 +413,6 @@ describe("what eve sends the model", () => {
         ],
       });
       await test.run(async () => {
-        // Background tasks run as durable runs, which only the Workflow host offers.
         const runtime = createWorkflowRuntime({
           compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
         });

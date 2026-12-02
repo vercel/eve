@@ -1,6 +1,6 @@
 ---
 title: "CLI"
-description: "Reference for every eve CLI command."
+description: "Complete reference for eve CLI commands to initialize, run, inspect, test, evaluate, and deploy durable AI agents."
 ---
 
 The `eve` CLI scaffolds, runs, inspects, and deploys agents. Run it from the application root or any directory beneath it. Running `eve` with no command runs `eve init` outside an eve project and `eve dev` inside one.
@@ -206,6 +206,12 @@ eve build [--profile <path>] [--skip-sandbox-prewarm]
 
 Compiles and bundles the agent, prepares sandbox artifacts, writes the host output, and prints its path. When discovery fails, it prints the full diagnostics report (severity, message, source path) and the diagnostics artifact path.
 
+`eve build` doesn't type-check TypeScript, so code with a type error can build and then fail at run time. Run `tsc` before you deploy. Projects created with `eve init` include it as the `typecheck` script:
+
+```bash
+npm run typecheck && eve build
+```
+
 Pass `--skip-sandbox-prewarm` when you only need compiled output, such as before a separate typecheck. Don't deploy that output, because it might not start its configured sandbox.
 
 Bundles preserve custom Node.js resolution conditions from `--conditions`, `-C`, or `NODE_OPTIONS`, so compilation and the bundle resolve each package to the same export. For example, `NODE_OPTIONS="--conditions=react-server" eve build` selects the `react-server` export of packages that publish one.
@@ -287,6 +293,27 @@ Starts a local development server and terminal UI. To connect the UI to an exist
 Bundled development extensions mount without adding files to your project; pass `--no-default-extensions` to disable them. See [Self-Modification](/docs/guides/self-modification).
 
 A fresh `eve init` opens the TUI and reuses an available model connection or opens `/login`; chat needs no Vercel project, channels, or integrations. Use `/model` to change models and settings, and `/add` to install an addition. `--input` text stays editable in the prompt. See [Terminal UI](/docs/guides/dev-tui) for credential precedence and login options.
+
+### Run without the UI
+
+With `--no-ui`, or when the terminal isn't a TTY, `eve dev` prints one line after it compiles the agent, builds the dev bundle, and starts accepting requests:
+
+```text
+[DEV] ready at http://127.0.0.1:2000
+```
+
+It is the last startup line. Wait for it instead of sleeping for a fixed time. If startup fails, `eve dev` exits with a non-zero code without printing it. Stop the server by sending `SIGINT` or `SIGTERM` to its process ID:
+
+```bash
+eve dev --no-ui > eve-dev.log 2>&1 &
+pid=$!
+until grep -q '^\[DEV\] ready at ' eve-dev.log; do
+  kill -0 "$pid" 2>/dev/null || { cat eve-dev.log; exit 1; }
+  sleep 0.5
+done
+# send requests to the URL on the ready line
+kill "$pid"
+```
 
 ### Local development lifecycle
 

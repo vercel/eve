@@ -1,23 +1,21 @@
-import { realpathSync } from "node:fs";
+import { isAbsolute, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { resolvePackageRoot } from "#internal/application/package.js";
+import { resolvePackageExportPath, resolvePackageRoot } from "#internal/application/package.js";
+import { canonicalizePath } from "#internal/bundler/extension-mount-plugin.js";
 import { exactRegex } from "#internal/bundler/filters.js";
 import {
   type CheckedBundle,
   checkExternalDependencyOutput,
 } from "#internal/nitro/host/external-dependency-output-check.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
+import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 const QUERY_SUFFIX = String.raw`(?:[?#].*)?$`;
 
-// Nitro installs `unstorage` or `db0` on demand for these; eve's host
-// configures neither and never lets Nitro install a package.
 const NITRO_DATA_RUNTIME_RE = /^nitro\/(?:database|kv|storage)$/;
 
-// eve's bundler loads Rolldown lazily; a hosted server never bundles, so eve's
-// import must not make Nitro trace Rolldown and its native binding. Other
-// importers keep their Rolldown.
 const PRUNED_ROLLDOWN_ID = "\0eve-pruned-rolldown";
 const ROLLDOWN_RE = /^rolldown(?:\/.*)?$/;
 const PRUNED_ROLLDOWN_SOURCE =
@@ -36,12 +34,11 @@ const OPTIONAL_ENGINE_INSTALL_SOURCE_RE = new RegExp(
 
 const PRUNED_LOCAL_SANDBOX_ID = "\0eve-pruned-local-sandbox-providers";
 const PRUNED_LOCAL_SANDBOX_PROVIDER_ID = "\0eve-pruned-local-sandbox-provider-constructors";
-const LOCAL_BINDING_SOURCE_RE = /[/\\]bindings[/\\](?:docker|just-bash|local)\.(?:js|ts)$/;
+const LOCAL_BINDING_SOURCE_RE = /[/\\]bindings[/\\](?:docker|host|just-bash|local)\.(?:js|ts)$/;
 const LOCAL_PROVIDER_SOURCE_RE =
-  /(?:^|[/\\#])sandbox[/\\]providers[/\\](?:docker|just-bash)\.(?:js|ts)$/;
-// Filters see ids with a query; the handlers strip it before matching exactly.
+  /(?:^|[/\\#])sandbox[/\\]providers[/\\](?:docker|host|just-bash)\.(?:js|ts)$/;
 const LOCAL_SANDBOX_SOURCE_FILTER = new RegExp(
-  String.raw`(?:[/\\]bindings[/\\](?:docker|just-bash|local)|(?:^|[/\\#])sandbox[/\\]providers[/\\](?:docker|just-bash))\.(?:js|ts)` +
+  String.raw`(?:[/\\]bindings[/\\](?:docker|host|just-bash|local)|(?:^|[/\\#])sandbox[/\\]providers[/\\](?:docker|host|just-bash))\.(?:js|ts)` +
     QUERY_SUFFIX,
 );
 
@@ -64,19 +61,21 @@ const PRUNED_LOCAL_SANDBOX_PROVIDER_SOURCE = [
   '  throw new Error("Local sandbox providers are pruned from hosted server bundles.");',
   "}",
   'export const DockerSandbox = { name: "docker", environment: pruned, dockerfile: pruned, image: pruned };',
+  'export const HostSandbox = { name: "host", environment: pruned };',
   'export const JustBashSandbox = { name: "just-bash", environment: pruned };',
   "",
 ].join("\n");
 
-// Every export of `execution/sandbox/bindings/local.ts` must exist here.
 const PRUNED_LOCAL_SANDBOX_SOURCE = [
   "function pruned() {",
   '  throw new Error("Local sandbox providers are pruned from hosted server bundles.");',
   "}",
   "export const createDockerSandboxProvider = pruned;",
+  "export const createHostSandboxProvider = pruned;",
   "export const createJustBashSandboxProvider = pruned;",
   'export const DOCKER_PROVIDER_NAME = "docker";',
   'export const DOCKER_TEMPLATE_IMAGE_REPOSITORY = "eve-sandbox-template";',
+  'export const HOST_PROVIDER_NAME = "host";',
   'export const JUST_BASH_PROVIDER_NAME = "just-bash";',
   "export const isLinuxDockerDaemonAvailableSync = () => false;",
   "export const pruneDockerSandboxTemplates = pruned;",
@@ -87,25 +86,27 @@ const PRUNED_LOCAL_SANDBOX_SOURCE = [
   "",
 ].join("\n");
 
+const NITRO_TRACED_ID_RE = /^nitro:traced\/\d+\/(.+)$/u;
+const EVE_PACKAGE_SPECIFIER_RE = new RegExp(`^${EVE_PACKAGE_NAME}(?:/[^?#]*)?$`, "u");
+
 function stripQuery(id: string): string {
   return id.split(/[?#]/u, 1)[0] ?? id;
 }
 
-/**
- * Applies the externals policy's module substitutions to the hosted graph and
- * checks configured externals against the written output:
- *
- * - development-only sandbox preparation, the optional engine installer only
- *   it uses, and eve's own Rolldown import become stubs in production;
- * - local sandbox providers (Docker, just-bash) become stubs when the hosted
- *   build cannot reach them, so default selection never retains local engines;
- * - optional engines the app did not configure stay plain, untraced externals,
- *   so a resolvable but unrequested install adds nothing to the output and the
- *   lazy runtime import fails at first use with an install error;
- * - configured externals are checked against the written output;
- * - Nitro's storage and database runtimes are rejected, so no import can make
- *   Nitro install their drivers.
- */
+export function resolveCanonicalAbsolutePath(id: string): string | undefined {
+  if (id.startsWith("\0")) return undefined;
+  const raw = stripQuery(id);
+  const path = raw.startsWith("file://") ? fileURLToPath(raw) : raw;
+  return isAbsolute(path) ? canonicalizePath(path) : undefined;
+}
+
+export function isInsidePackageOwnFiles(canonicalPath: string, packageRoot: string): boolean {
+  return (
+    isPathInsideOrEqual(canonicalPath, packageRoot) &&
+    !relative(packageRoot, canonicalPath).split(/[\\/]/u).includes("node_modules")
+  );
+}
+
 export function createHostedGraphPlugin(input: {
   readonly appRoot: string;
   readonly externals: ExternalsPolicy;
@@ -114,11 +115,16 @@ export function createHostedGraphPlugin(input: {
   const pruneDevelopment = externals.pruneDevelopmentRuntime;
   const pruneSandbox = externals.pruneSandboxProviders;
   const untracedExternals = new Set(externals.untracedExternals);
-  const evePackageRoot = pruneDevelopment ? realpathSync(resolvePackageRoot()) : undefined;
+  const evePackageRoot = pruneDevelopment ? canonicalizePath(resolvePackageRoot()) : undefined;
   const resolveFilter = [
     NITRO_DATA_RUNTIME_RE,
     ...(pruneDevelopment
-      ? [DEVELOPMENT_LAZY_PREWARM_SOURCE_RE, OPTIONAL_ENGINE_INSTALL_SOURCE_RE, ROLLDOWN_RE]
+      ? [
+          DEVELOPMENT_LAZY_PREWARM_SOURCE_RE,
+          OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
+          ROLLDOWN_RE,
+          EVE_PACKAGE_SPECIFIER_RE,
+        ]
       : []),
     ...(pruneSandbox ? [LOCAL_SANDBOX_SOURCE_FILTER] : []),
     ...[...untracedExternals].map((packageName) => exactRegex(packageName)),
@@ -143,10 +149,9 @@ export function createHostedGraphPlugin(input: {
   const plugin: HostedGraphPlugin = {
     name: "eve:hosted-graph",
     resolveId: {
-      // Ahead of Nitro's externals hook, which would otherwise trace these.
       order: "pre",
       filter: { id: resolveFilter },
-      handler(source, importer) {
+      async handler(source, importer) {
         if (NITRO_DATA_RUNTIME_RE.test(source)) {
           throw new Error(
             `"${source}" is not available in eve agents: eve's server does not configure Nitro storage or databases. Keep data in agent state or memory (https://eve.dev/docs/concepts/state), or use your database's own client.`,
@@ -173,11 +178,17 @@ export function createHostedGraphPlugin(input: {
         if (pruneSandbox && LOCAL_BINDING_SOURCE_RE.test(stripQuery(source))) {
           return PRUNED_LOCAL_SANDBOX_ID;
         }
+        if (evePackageRoot !== undefined && EVE_PACKAGE_SPECIFIER_RE.test(source)) {
+          const resolved = await this.resolve?.(source, importer, { skipSelf: true });
+          if (resolved !== undefined && resolved !== null && !resolved.external) {
+            return null;
+          }
+          return resolvePackageExportPath(source) ?? null;
+        }
         return null;
       },
     },
   };
-  // Optional hooks attach only when they have work, so no filter is ever empty.
   if (loadFilter.length > 0) {
     plugin.load = {
       filter: { id: loadFilter },
@@ -210,6 +221,11 @@ export function createHostedGraphPlugin(input: {
       },
     };
   }
+  if (evePackageRoot !== undefined) {
+    plugin.generateBundle = (_outputOptions, bundle) => {
+      assertNoExternalEvePackageImports(bundle, evePackageRoot);
+    };
+  }
   if (externals.checkedExternals.length > 0) {
     plugin.writeBundle = async (outputOptions, bundle) => {
       await checkExternalDependencyOutput({
@@ -223,12 +239,53 @@ export function createHostedGraphPlugin(input: {
   return plugin;
 }
 
+function assertNoExternalEvePackageImports(bundle: CheckedBundle, evePackageRoot: string): void {
+  const leaked: string[] = [];
+  for (const output of Object.values(bundle)) {
+    if (output.type !== "chunk") continue;
+    for (const specifier of [...output.imports, ...output.dynamicImports]) {
+      if (isExternalEvePackageImport(specifier, evePackageRoot)) {
+        leaked.push(`${output.fileName} -> ${specifier}`);
+      }
+    }
+  }
+  if (leaked.length > 0) {
+    const unique = [...new Set(leaked)].sort();
+    throw new Error(
+      `Production host left ${unique.length} external eve package import(s) that must be bundled:\n` +
+        unique.map((entry) => `  - ${entry}`).join("\n"),
+    );
+  }
+}
+
+function isExternalEvePackageImport(specifier: string, evePackageRoot: string): boolean {
+  const unwrapped = NITRO_TRACED_ID_RE.exec(specifier)?.[1] ?? specifier;
+  if (unwrapped.startsWith(".")) return false;
+  const raw = stripQuery(unwrapped);
+  if (raw === EVE_PACKAGE_NAME || raw.startsWith(`${EVE_PACKAGE_NAME}/`)) return true;
+  const canonical = resolveCanonicalAbsolutePath(raw);
+  return canonical !== undefined && isInsidePackageOwnFiles(canonical, evePackageRoot);
+}
+
+interface HostedGraphResolveContext {
+  readonly resolve?: (
+    source: string,
+    importer?: string,
+    options?: { readonly skipSelf?: boolean },
+  ) => Promise<{ readonly external?: boolean | string; readonly id?: string } | null>;
+}
+
 interface HostedGraphPlugin {
   readonly name: string;
+  generateBundle?(outputOptions: unknown, bundle: CheckedBundle): void;
   resolveId: {
     readonly order: "pre";
     readonly filter: { readonly id: RegExp[] };
-    handler(source: string, importer?: string): string | { external: true; id: string } | null;
+    handler(
+      this: HostedGraphResolveContext,
+      source: string,
+      importer?: string,
+    ): Promise<string | { external: true; id: string } | null>;
   };
   load?: {
     readonly filter: { readonly id: RegExp[] };

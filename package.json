@@ -6,8 +6,7 @@
   "homepage": "https://eve.dev/",
   "type": "module",
   "scripts": {
-    "benchmark": "pnpm --filter @eve-internal/benchmarks benchmark",
-    "benchmark:publish": "node apps/benchmarks/publish.mjs",
+    "benchmark": "pnpm --filter @eve-internal/eve-bench bench",
     "build": "turbo run build --filter='./packages/*'",
     "build:compiled": "turbo run build:compiled --filter=eve",
     "build:eve": "turbo run build --filter=eve",
@@ -19,12 +18,19 @@
     "check:sandbox-image-tag": "node ./scripts/sandbox-image-tag.mjs --check",
     "check:template-files": "node ./scripts/sync-template-files.mjs --check",
     "check:templates": "node ./scripts/check-template-compatibility.mjs",
+    "check:templates:1": "node ./scripts/check-template-compatibility.mjs --shard=1/6",
+    "check:templates:2": "node ./scripts/check-template-compatibility.mjs --shard=2/6",
+    "check:templates:3": "node ./scripts/check-template-compatibility.mjs --shard=3/6",
+    "check:templates:4": "node ./scripts/check-template-compatibility.mjs --shard=4/6",
+    "check:templates:5": "node ./scripts/check-template-compatibility.mjs --shard=5/6",
+    "check:templates:6": "node ./scripts/check-template-compatibility.mjs --shard=6/6",
     "dev": "node ./scripts/dev.mjs",
     "docs:check": "node ./scripts/check-docs.mjs && node ./scripts/check-doc-snippets.mjs && node ./scripts/check-doc-mdx.mjs",
     "fix:deps": "syncpack fix-mismatches && syncpack format",
     "fmt": "oxfmt",
     "guard:fixtures": "node ./scripts/guard-test-fixtures.mjs",
     "guard:invariants": "node ./scripts/guard-invariants.mjs",
+    "guard:docs-budget": "node ./scripts/check-docs-budget.mjs",
     "lint": "oxlint --fix",
     "prepare": "node ./scripts/install-git-hooks.mjs",
     "release": "pnpm build && node ./scripts/assert-changeset-publish-packages.mjs && changeset publish",
@@ -38,6 +44,7 @@
     "test:integration": "turbo run test:integration",
     "test:public-types": "turbo run test:public-types --filter=eve",
     "test:scenario": "turbo run test:scenario",
+    "test:scripts": "node --test .github/scripts/*.test.mjs scripts/hitl-state-readers.test.mjs scripts/changeset-format.test.mjs scripts/check-docs.test.mjs scripts/package-changelog.test.mjs scripts/public-exports.test.mjs scripts/vercelignore.test.mjs",
     "test:tui": "turbo run test:tui --filter=eve",
     "test:unit": "turbo run test:unit",
     "typecheck": "turbo run typecheck",
@@ -59,5 +66,5 @@
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.17.0"
+  "packageManager": "pnpm@12.21.0"
 }

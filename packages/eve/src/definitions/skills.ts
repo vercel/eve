@@ -1,3 +1,4 @@
+import type { AgentSourceOwner } from "#compiler/source-graph.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import {
@@ -19,7 +20,10 @@ import {
   writeSkillPackageToSandbox,
 } from "#shared/skill-package.js";
 import { formatAvailableSkillsSection, skillFilePath } from "#execution/skills/instructions.js";
+import { announcementDigest } from "#harness/announcements.js";
+import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import { MODEL_HOST_SKILL_ROOT, MODEL_SKILL_ROOT } from "#shared/skill-paths.js";
 import { slotsOf, slotValueOf } from "#definitions/state.js";
 import { namedEntries, type EntryKind } from "./named.js";
 import {
@@ -30,14 +34,25 @@ import {
   SECTION_ORDER,
 } from "./definition.js";
 
-/**
- * The agent's own skills: each joins the call's skills, after the dynamic ones, which take a name
- * from them; the ones that aren't deferred are listed in eve's default prompt, as the call has
- * them.
- */
+export function owningSandboxProviderOf(container: Pick<ContextReader, "get">): string | undefined {
+  const bundle = compiledBundleOf(container);
+  if (bundle === undefined) return undefined;
+  const registered = bundle.graph?.root?.sandboxRegistry?.sandbox;
+  const sandbox =
+    registered != null ? owningSandboxDefinition(registered) : bundle.resolvedAgent?.sandbox;
+  return sandbox?.kind === "independent" ? sandbox.environment.provider : undefined;
+}
+
+export function modelSkillRootOf(container: Pick<ContextReader, "get">): string {
+  return owningSandboxProviderOf(container) === "host" ? MODEL_HOST_SKILL_ROOT : MODEL_SKILL_ROOT;
+}
+
 export const skills: Definition = {
   contribute: ({ container }) => {
-    const own = compiledBundleOf(container)?.resolvedAgent.skills ?? [];
+    const bundle = compiledBundleOf(container);
+    const own = bundle?.resolvedAgent.skills ?? [];
+    const nodeId = bundle?.nodeId ?? null;
+    const skillRoot = modelSkillRootOf(container);
     return {
       tools: () => ({
         skills: new Map(
@@ -48,7 +63,15 @@ export const skills: Definition = {
               description: skill.description,
               markdown: skill.content,
               name: skill.name,
-              path: skillFilePath(skill.name),
+              path: skillFilePath(skill.name, skillRoot),
+              provenance:
+                skill.owner === undefined
+                  ? undefined
+                  : {
+                      identity: skill.sourceId,
+                      revision: announcementDigest("skill", skill.content),
+                      scope: staticSkillScope(skill.owner, nodeId),
+                    },
             },
           ]),
         ),
@@ -58,6 +81,7 @@ export const skills: Definition = {
           const names = new Set(own.map(({ name }) => name));
           const listed = skillsSection(
             [...(await draft.tools()).skills.values()].filter(({ name }) => names.has(name)),
+            skillRoot,
           );
           return [...(await draft.system()), ...(listed === undefined ? [] : [listed])];
         },
@@ -68,77 +92,84 @@ export const skills: Definition = {
   label: "the agent's skills",
 };
 
-/** The listing of `skills` in eve's default prompt: those that aren't deferred. */
+function staticSkillScope(owner: AgentSourceOwner, nodeId: string | null): string {
+  switch (owner.kind) {
+    case "application":
+      return JSON.stringify([owner.kind, nodeId]);
+    case "extension":
+      return JSON.stringify([owner.kind, nodeId, owner.mountId, owner.packageName]);
+    case "framework":
+      return JSON.stringify([owner.kind, nodeId, owner.feature]);
+  }
+}
+
 function skillsSection(
   skills: readonly {
     readonly name: string;
     readonly description: string;
     readonly deferred?: boolean;
   }[],
+  skillRoot: string,
 ): Section | undefined {
   const listed = formatAvailableSkillsSection(
     skills
       .filter((skill) => skill.deferred !== true)
       .map(({ description, name }) => ({ description, name })),
+    { skillRoot },
   );
   return listed === null
     ? undefined
     : section("eve.skills", listed, { order: SECTION_ORDER.skills });
 }
 
-/**
- * A `defineDynamic()` in `agent/skills/`: one skill named after the file, or a map of them. It
- * keeps what the model sees: each skill's name, description, markdown, and a revision of its
- * files, and each joins the call's skills. The files themselves are built again wherever a
- * sandbox needs them, not stored.
- */
 export function skillDefinition(resolver: ResolvedDynamicDefinition<"skill">): Definition {
   const id = skillId(resolver);
   const evaluate = authoredEvaluate(resolver.evaluate);
   return {
-    contribute: (ctx) => ({
-      tools: async () => {
-        const kept = await ctx.keep(async (evaluation) => {
-          const skills = namedEntries(resolver, await evaluate(evaluation), SKILLS).map(
-            ({ entry, name }) =>
-              normalizeSkillPackage({ ...(entry as SkillPackageDefinition), name }),
+    contribute: (ctx) => {
+      const skillRoot = modelSkillRootOf(ctx.container);
+      return {
+        tools: async () => {
+          const kept = await ctx.keep(async (evaluation) => {
+            const skills = namedEntries(resolver, await evaluate(evaluation), SKILLS).map(
+              ({ entry, name }) =>
+                normalizeSkillPackage({ ...(entry as SkillPackageDefinition), name }),
+            );
+            if (skills.length === 0) return null;
+            const withFiles = skills.filter((skill) => skill.files.length > 1);
+            return {
+              value: parseJsonValue(skills.map(toDurableSkill)),
+              ...(withFiles.length > 0 && { live: withFiles }),
+            };
+          });
+          const own = slotValueOf<readonly DurableDynamicSkillMetadata[] | null>(
+            kept?.value ?? null,
           );
-          if (skills.length === 0) return null;
-          const withFiles = skills.filter((skill) => skill.files.length > 1);
           return {
-            value: parseJsonValue(skills.map(toDurableSkill)),
-            ...(withFiles.length > 0 && { live: withFiles }),
+            skills: new Map(
+              (own ?? []).map((skill) => [
+                skill.name,
+                {
+                  deferred: skill.deferred === true,
+                  description: skill.description,
+                  markdown: stripSkillFrontmatter(skill.markdown),
+                  name: skill.name,
+                  path:
+                    skill.revision === undefined ? undefined : skillFilePath(skill.name, skillRoot),
+                  source: id,
+                },
+              ]),
+            ),
           };
-        });
-        const own = slotValueOf<readonly DurableDynamicSkillMetadata[] | null>(kept?.value ?? null);
-        return {
-          skills: new Map(
-            (own ?? []).map((skill) => [
-              skill.name,
-              {
-                deferred: skill.deferred === true,
-                description: skill.description,
-                markdown: stripSkillFrontmatter(skill.markdown),
-                name: skill.name,
-                path: skill.revision === undefined ? undefined : skillFilePath(skill.name),
-                source: id,
-              },
-            ]),
-          ),
-        };
-      },
-    }),
+        },
+      };
+    },
     id,
     install: syncDynamicSkillFiles,
     label: resolver.logicalPath,
   };
 }
 
-/**
- * Each dynamic skill definition's kept skills, read by kind, for writing their files: when two
- * name the same skill, the first keeps it, as it does in the call, so the sandbox holds the files
- * of the skill whose metadata the model sees.
- */
 function ownedSkills(ctx: Pick<ContextReader, "get">): {
   readonly id: string;
   readonly live?: unknown;
@@ -168,16 +199,6 @@ function ownedSkills(ctx: Pick<ContextReader, "get">): {
   });
 }
 
-/**
- * Queues the writes of skills with supporting files, so the model call never waits for the
- * sandbox; anything that uses the sandbox waits for them. A package already written at its
- * revision to the same sandbox is skipped, and a session with nothing to write or withdraw never
- * touches the sandbox.
- *
- * Files are removed only when no slot holds a skill by that name anymore. A skill that stops
- * returning supporting files keeps them, since the sandbox may already provide them, for example
- * from its snapshot.
- */
 export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void> {
   const access = ctx.get(SandboxKey);
   if (access === undefined) return;
@@ -196,7 +217,6 @@ export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void
       if (skill.revision === undefined) continue;
       desired.set(skill.name, skill.revision);
       const files = rendered.get(skill.name)?.files;
-      // A package this step couldn't build again waits for the next model call.
       if (files === undefined) continue;
       packages.set(skill.name, {
         description: skill.description,
@@ -206,20 +226,15 @@ export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void
       });
     }
   }
-  // Markdown-only skills never need a sandbox.
   if (desired.size === 0 && Object.keys(ctx.get(DynamicSkillSandboxKey) ?? {}).length === 0) {
     return;
   }
 
   access.prepare(async (open) => {
-    // Read when the work runs: earlier work queued in this step may have changed it. The written
-    // record, not the slots, finds withdrawn files: a skill that went markdown-only has no
-    // revision left, but its files are still there.
     const written = ctx.get(DynamicSkillSandboxKey) ?? {};
     const identity = sandboxIdentity(await access.captureState());
     const mark = (name: string) => `${identity}#${desired.get(name) ?? ""}`;
     const withdrawn = Object.keys(written).filter((name) => !kept.has(name));
-    // Files written to another sandbox aren't in this one to remove.
     const stale = withdrawn.filter(
       (name) => identity !== null && written[name]?.startsWith(`${identity}#`) === true,
     );
@@ -242,10 +257,8 @@ export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void
     for (const name of pending) {
       const skill = packages.get(name);
       if (skill === undefined) continue;
-      // Forget the package first so a failed write is redone by the next model call.
       delete next[name];
       ctx.set(DynamicSkillSandboxKey, { ...next });
-      // Replace the directory so files omitted from the new revision disappear.
       await removeSkillPackageFromSandbox({ name, sandbox });
       await writeSkillPackageToSandbox({ sandbox, skill });
       const current = sandboxIdentity(await access.captureState());
@@ -273,13 +286,10 @@ function toDurableSkill(skill: MaterializableSkillPackage): DurableDynamicSkillM
     -readonly [K in keyof DurableDynamicSkillMetadata]: DurableDynamicSkillMetadata[K];
   } = { markdown: skill.content, description: skill.description, name: skill.name };
   if (skill.deferred === true) durable.deferred = true;
-  // A package's files are built again where a sandbox needs them; the slot keeps their revision.
   if (skill.files.length > 1) durable.revision = skillPackageRevision(skill);
   return durable;
 }
 
-// The whole persisted record, including the generation `start()` sets: provider state alone
-// repeats when a gone sandbox is recreated under the same name.
 function sandboxIdentity(state: SandboxState): string | null {
   return state.session === null ? null : JSON.stringify(state.session);
 }

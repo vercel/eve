@@ -9,11 +9,14 @@ import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import type { CompiledModuleBinding } from "#compiler/source-graph.js";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
 import { collectRuntimeModuleBindingsForManifest } from "#compiler/module-map.js";
-import { HOST_HTTP_INVENTORY } from "#framework/host-inventory.js";
+import {
+  findReservedEveNamespaceCollision,
+  HOST_HTTP_INVENTORY,
+  isRootEveChannel,
+} from "#framework/host-inventory.js";
 
 type CompiledNode = CompiledAgentNodeManifest | CompiledAgentResources;
 
-/** Validates invariants that cannot be expressed by the serialized Zod shape. */
 export function validateCompiledAgentManifest(manifest: CompiledAgentManifest): void {
   const nodes = new Map<string, CompiledNode>([[ROOT_COMPILED_AGENT_NODE_ID, manifest]]);
   for (const subagent of manifest.subagents) {
@@ -81,7 +84,6 @@ function validateSubagentTree(
   }
 }
 
-/** Validates exact module-map parity with the manifest's required binding tables. */
 export function validateCompiledModuleMap(
   manifest: CompiledAgentManifest,
   moduleMap: CompiledModuleMap,
@@ -123,7 +125,6 @@ export function validateCompiledModuleMap(
   }
 }
 
-/** Validates one node's bindings, composition, and route-plan integrity. */
 export function validateCompiledAgentResources(
   node: CompiledNode,
   options: {
@@ -321,6 +322,13 @@ function validateChannelRoutePlan(node: CompiledNode): void {
     );
     if (reserved !== undefined) {
       fail(`effective route ${route.method} ${route.urlPath} overlaps reserved host route`);
+    }
+    const binding = node.bindings[route.sourceId];
+    const namespaceCollision = findReservedEveNamespaceCollision(route.urlPath, {
+      allowEveProtocol: isRootEveChannel(route, binding?.owner.kind),
+    });
+    if (namespaceCollision !== undefined) {
+      fail(`effective route ${route.method} ${route.urlPath} overlaps reserved eve namespace`);
     }
   }
   for (const route of node.channelRoutes.shadowed) {

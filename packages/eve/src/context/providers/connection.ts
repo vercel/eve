@@ -1,4 +1,6 @@
+import { SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { mcpClientPool } from "#runtime/connections/mcp-client-pool.js";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
 import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -10,14 +12,18 @@ export const connectionProvider: FrameworkContextProvider<ConnectionRegistry> = 
   key: ConnectionRegistryKey,
 
   create(ctx, _session) {
-    // Dynamic connection definitions install theirs into this registry beside these.
     const connections = ctx.get(SessionAgentKey)?.connections();
-    return connections === undefined
-      ? undefined
-      : { value: new ConnectionRegistryImpl(connections) };
+    if (connections === undefined) return undefined;
+    const session = ctx.get(SessionKey);
+    const sharing =
+      session === undefined
+        ? undefined
+        : {
+            pool: mcpClientPool,
+            scope: JSON.stringify([session.sessionId, session.turn.sequence, session.auth]),
+          };
+    return { value: new ConnectionRegistryImpl(connections, sharing) };
   },
 
-  // Each step builds its own registry, so its clients must close with the
-  // step or every step leaks one remote MCP session (#4379).
   dispose: (registry) => registry.dispose(),
 };

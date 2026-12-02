@@ -1,5 +1,12 @@
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
-import { resolvePackageSourceDirectoryPath } from "#internal/application/package.js";
+import { dirname, join } from "node:path";
+
+import type { CompiledAgentManifest, CompiledExtensionMount } from "#compiler/manifest.js";
+import {
+  canonicalizePath,
+  EXTENSION_CHUNK_DIRECTORY,
+  parseExtensionMountId,
+} from "#internal/bundler/extension-mount-plugin.js";
+import { escapeRegex } from "#internal/bundler/filters.js";
 import {
   collectHostTracedDependencies,
   OPTIONAL_ENGINE_PACKAGES_BY_BACKEND_NAME,
@@ -7,20 +14,15 @@ import {
 
 const LOCAL_SANDBOX_BACKEND_NAMES = new Set([
   "docker",
+  "host",
   ...Object.keys(OPTIONAL_ENGINE_PACKAGES_BY_BACKEND_NAME),
 ]);
 
-/** How the host build treats packages it does not bundle, computed once per build. */
 export interface ExternalsPolicy {
-  /** Packages Nitro externalizes and traces into production output, beyond its own database. */
   readonly traceDeps: readonly string[];
-  /** Imports kept external and untraced: optional engines the app did not configure. */
   readonly untracedExternals: readonly string[];
-  /** Configured externals whose resolution from the written output is checked. */
   readonly checkedExternals: readonly string[];
-  /** Stubs local sandbox providers out of hosted output. */
   readonly pruneSandboxProviders: boolean;
-  /** Stubs development-only sandbox preparation out of production output. */
   readonly pruneDevelopmentRuntime: boolean;
 }
 
@@ -52,24 +54,49 @@ export function createExternalsPolicy(input: {
   return {
     checkedExternals: production ? configuredExternals : [],
     pruneDevelopmentRuntime: production,
-    // On Vercel, `DefaultSandbox.environment()` records Vercel Sandbox, so
-    // local providers are reachable only when the app configured one.
     pruneSandboxProviders:
       input.preset === "vercel" &&
       ![...backendNames].some((backendName) => LOCAL_SANDBOX_BACKEND_NAMES.has(backendName)),
-    // Nitro externalizes without tracing in dev.
     traceDeps: production ? collectHostTracedDependencies(manifest) : [],
     untracedExternals,
   };
 }
 
-/** Modules Nitro must bundle rather than externalize. */
-export function createHostNoExternals(stepTargets: readonly string[]): string[] {
+function exactPackageSpecifierRegex(specifier: string): RegExp {
+  return new RegExp(`^${escapeRegex(specifier)}(?:[?#]|$)`);
+}
+
+export function createHostNoExternals(
+  stepTargets: readonly string[],
+  extensionMounts: readonly CompiledExtensionMount[] = [],
+): (string | RegExp)[] {
+  const seenSpecifiers = new Set<string>();
+  const specifierPatterns: RegExp[] = [];
+  const addSpecifier = (specifier: string) => {
+    if (seenSpecifiers.has(specifier)) return;
+    seenSpecifiers.add(specifier);
+    specifierPatterns.push(exactPackageSpecifierRegex(specifier));
+  };
+  const mountPaths = extensionMounts.flatMap((mount) => {
+    addSpecifier(mount.specifier);
+    const canonicalRoot = canonicalizePath(mount.sourceRoot);
+    const entries = [
+      `${mount.sourceRoot}/`,
+      `${join(dirname(mount.sourceRoot), EXTENSION_CHUNK_DIRECTORY)}/`,
+      `${canonicalRoot}/`,
+      `${join(dirname(canonicalRoot), EXTENSION_CHUNK_DIRECTORY)}/`,
+    ];
+    if (mount.programmaticImport !== undefined) {
+      addSpecifier(mount.programmaticImport.specifier);
+      entries.push(mount.programmaticImport.entryPath);
+    }
+    return entries;
+  });
   return [
-    // Nitro bundled eve's execution sources while they were a scan directory.
-    // Externalized, dev would load them natively beside the bundled copies of
-    // the eve modules they import.
-    `${resolvePackageSourceDirectoryPath("src/execution")}/`,
-    ...stepTargets,
+    ...new Set([
+      ...stepTargets.map((target) => parseExtensionMountId(target).filePath),
+      ...mountPaths,
+    ]),
+    ...specifierPatterns,
   ];
 }

@@ -1,3 +1,4 @@
+import { type CompactionStrategy, compactionStrategy } from "#shared/compaction-strategy.js";
 import type {
   CompiledAgentNodeManifest,
   CompiledAgentResources,
@@ -24,18 +25,12 @@ import type {
 import type { AgentToolExposure, SessionUsageLimit } from "#shared/agent-definition.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 
-/**
- * Input for resolving one compiled authored agent into a runtime-owned model.
- */
 interface ResolveAgentInput {
   manifest: CompiledAgentNodeManifest | CompiledAgentResources;
   moduleMap: CompiledModuleMap;
   nodeId?: string;
 }
 
-/**
- * Resolves the core authored agent path from compiled artifacts.
- */
 export async function resolveAgent(input: ResolveAgentInput): Promise<ResolvedAgent> {
   const resolvedSkills = input.manifest.skills.map((skill) => ({
     ...skill,
@@ -117,10 +112,10 @@ export async function resolveAgent(input: ResolveAgentInput): Promise<ResolvedAg
 
 interface AgentConfigFunctions {
   readonly approval?: ApprovalPolicy;
+  readonly compact?: CompactionStrategy;
   readonly sessionUsage?: SessionUsageLimit | false;
 }
 
-/** Loads the authored functions the manifest can only mark: `limits.sessionUsage` and `approval`. */
 async function loadAgentConfigFunctions(
   manifest: CompiledAgentNodeManifest,
   moduleMap: CompiledModuleMap,
@@ -134,7 +129,13 @@ async function loadAgentConfigFunctions(
       'The compiled agent marks an "approval" policy but has no agent config module.',
     );
   }
-  if ((sessionUsage !== true && !approval) || source === undefined) {
+  const compact = manifest.config.experimental?.compaction === true;
+  if (compact && source === undefined) {
+    throw new Error(
+      'The compiled agent marks an "experimental.compaction" strategy but has no agent config module.',
+    );
+  }
+  if ((sessionUsage !== true && !approval && !compact) || source === undefined) {
     return sessionUsage === false ? { sessionUsage: false } : {};
   }
   const definition = await loadResolvedModuleExport({
@@ -147,14 +148,21 @@ async function loadAgentConfigFunctions(
     definition,
     `Expected the authored agent config export "${source.exportName ?? "default"}" from "${source.logicalPath}" to match the public eve shape.`,
   );
-  // A gate the manifest promises but the module no longer has would fail open; refuse to start.
   if (approval && authored.approval === undefined) {
     throw new Error(
       `The compiled agent marks an "approval" policy, but "${source.logicalPath}" no longer exports one. Rebuild the agent.`,
     );
   }
+  const compaction = authored.experimental?.compaction;
+  if (compact && compaction === undefined) {
+    throw new Error(
+      `The compiled agent marks an "experimental.compaction" strategy, but "${source.logicalPath}" no longer exports one. Rebuild the agent.`,
+    );
+  }
   return {
     ...(approval && { approval: authored.approval }),
+    ...(compaction !== undefined &&
+      compact && { compact: compactionStrategy(compaction, "experimental.compaction") }),
     sessionUsage: sessionUsage === false ? false : authored.limits?.sessionUsage,
   };
 }
@@ -199,7 +207,7 @@ function requireCompiledSourceOwner(
 
 function createResolvedAgentConfig(
   manifest: CompiledAgentNodeManifest,
-  { approval, sessionUsage }: AgentConfigFunctions,
+  { approval, compact, sessionUsage }: AgentConfigFunctions,
 ): NonNullable<ResolvedAgent["config"]> {
   const config: {
     approval?: ApprovalPolicy;
@@ -263,6 +271,7 @@ function createResolvedAgentConfig(
 
   if (manifest.config.experimental !== undefined) {
     config.experimental = {
+      ...(compact !== undefined && { compaction: compact }),
       workflow:
         manifest.config.experimental.workflow === undefined
           ? undefined
@@ -306,10 +315,12 @@ function createResolvedAgentConfig(
             id: model.id,
             contextWindowTokens: model.contextWindowTokens,
             promptCache: model.promptCache,
+            maxOutputTokens: model.maxOutputTokens,
             providerOptions: model.providerOptions,
           }
         : {
             contextWindowTokens: model.contextWindowTokens,
+            maxOutputTokens: model.maxOutputTokens,
             id: model.id,
             promptCache: model.promptCache,
             providerOptions: model.providerOptions,
@@ -323,11 +334,6 @@ function createResolvedAgentConfig(
   };
 }
 
-/**
- * The names the agent's tool files take, selected or disabled: an eve feature that offers tools
- * under one of them, such as a memory slot's, yields to the file. eve's own built-in tools aren't
- * the agent's files, so a slot named like one still offers its tools beside it.
- */
 function toolFileNames(
   manifest: CompiledAgentNodeManifest | CompiledAgentResources,
 ): ReadonlySet<string> {
@@ -344,7 +350,6 @@ function toolFileNames(
   ]);
 }
 
-/** The names of the tool files that export `disableTool()`. */
 export function disabledToolNames(
   manifest: Pick<CompiledAgentResources, "sourceComposition">,
 ): readonly string[] {

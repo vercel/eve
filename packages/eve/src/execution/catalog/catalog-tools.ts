@@ -1,13 +1,9 @@
-/**
- * eve's catalog tools: `eve__search` finds entries, `eve__tool` routes to deferred entries and
- * connection tools, and `eve__skill` routes to the skill loader.
- */
-
 import { connectionToolName } from "#connections/ownership.js";
 import type { OfferedCatalogTools } from "#context/keys.js";
 import type { Route, RouteMiss, ToolEntry } from "#definitions/definition.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { programCallKind } from "#harness/program-calls.js";
 import {
   CALL_TOOL_NAME,
   SEARCH_TOOL_NAME,
@@ -20,7 +16,8 @@ import { isObject } from "#shared/guards.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
 import { closestNames } from "./rank.js";
-import { createSearchTool } from "./search.js";
+import { createSearchTool, type SearchOutput } from "./search.js";
+import { subscriptionSources, subscriptionTools } from "./subscription-tools.js";
 import { entrySignature } from "./signatures.js";
 import { unknownSkillMessage } from "./skills.js";
 import type { Callable } from "./step-catalog.js";
@@ -32,36 +29,90 @@ const LISTED_SKILL_DESCRIPTION =
   "Load a skill's instructions when the request clearly matches one of your listed skills or the user asks for it, then follow them.";
 const SEARCHABLE_SKILL_DESCRIPTION = `Load a skill's instructions when the request clearly matches a listed skill or one ${SEARCH_TOOL_NAME} found, or the user asks for it, then follow them.`;
 
-/**
- * The catalog tools what the step can run reaches: `eve__tool` a deferred tool or agent, or a
- * connection; `eve__skill` any skill; and `eve__search` anything it could find, which is whatever
- * `eve__tool` calls plus deferred skills. What a step reaches includes what its dynamic resolvers
- * returned, so a resolver that returns only listed tools adds none.
- */
+export function programEntry(
+  callable: Callable,
+  name: string,
+): { readonly entry: HarnessToolDefinition } | { readonly issue: string } {
+  if (name === SEARCH_TOOL_NAME) {
+    return { issue: `"${name}" can't be called from a program; use search({ query }).` };
+  }
+  const direct = { issue: `"${name}" is in your tool list; call it directly.` };
+  if (eveNamespaceReservation(name) !== undefined) return direct;
+  const entry = callable.get(name);
+  if (entry === undefined) {
+    return { issue: unknownEntryMessage(name, callable, "search({ query })") };
+  }
+  if (!callableByName(entry)) return direct;
+  if (entry.endsTurn !== undefined && entry.endsTurn !== false) {
+    return { issue: `"${name}" ends your turn, so a program can't call it; call it directly.` };
+  }
+  const kind = programCallKind(entry);
+  if (kind === "serve") {
+    return {
+      issue: `"${name}" keeps a task open between calls, which a program can't hold; call it directly.`,
+    };
+  }
+  if (kind === "program") {
+    return {
+      issue: `"${name}" runs a workflow program, which a program can't nest. Call tools or agents directly from this program, or call "${name}" directly.`,
+    };
+  }
+  return { entry };
+}
+
+export function programInputIssue(
+  callable: Callable,
+  entry: HarnessToolDefinition,
+  message: string,
+): string {
+  return isConnectionTool(entry.name, callable.connections)
+    ? message
+    : `${message}\nSignature: ${entrySignature(entry)}`;
+}
+
+export async function programSearch(callable: Callable, input: unknown): Promise<SearchOutput> {
+  const skills = [...callable.skills.values()].filter((skill) => skill.deferred);
+  const tool = createSearchTool({
+    deferred: [...callable.deferred.values()],
+    describe: callable.describe,
+    reach: {
+      connections: callable.connections.length > 0,
+      skills: skills.length > 0,
+      subscriptions: false,
+      tools: callable.connections.length > 0 || callable.deferred.size > 0,
+    },
+    registry: callable.registry,
+    skills,
+    subscriptions: { channels: [], connections: [] },
+  });
+  return (await tool.execute!(input ?? {}, undefined as never)) as SearchOutput;
+}
+
 export function catalogReach(callable: Callable): OfferedCatalogTools {
   const skills = [...callable.skills.values()];
   const connections = callable.connections.length > 0;
+  const sources = subscriptionSources(callable);
   return {
     connections,
     searchableSkills: skills.some((skill) => skill.deferred),
     skills: skills.length > 0,
+    subscriptions: sources.channels.length > 0 || sources.connections.length > 0,
     tools: connections || callable.deferred.size > 0,
   };
 }
 
-/** The catalog tools `offered` names, over what `callable` runs, in the order the model sees them. */
 export function catalogTools(
   callable: Callable,
   offered: OfferedCatalogTools,
   announcements: {
-    /** What `eve__search` reaches. */
     readonly catalog: Readonly<Record<string, Announcement>>;
-    /** The skills `eve__skill` loads that the prompt doesn't list. */
     readonly skills: Readonly<Record<string, Announcement>>;
   },
 ): ReadonlyMap<string, ToolEntry> {
-  const search = offered.tools || offered.searchableSkills;
+  const search = offered.tools || offered.searchableSkills || offered.subscriptions;
+  const subscription = subscriptionTools(callable);
   const listed = new Set([
+    ...subscription.keys(),
     ...(search ? [SEARCH_TOOL_NAME] : []),
     ...(offered.tools ? [CALL_TOOL_NAME] : []),
     ...(offered.skills ? [SKILL_TOOL_NAME] : []),
@@ -76,14 +127,17 @@ export function catalogTools(
         reach: {
           connections: offered.connections,
           skills: offered.searchableSkills,
+          subscriptions: offered.subscriptions,
           tools: offered.tools,
         },
         registry: callable.registry,
         skills: [...callable.skills.values()].filter((skill) => skill.deferred),
+        subscriptions: subscriptionSources(callable),
       }),
     });
   }
   if (offered.tools) tools.set(CALL_TOOL_NAME, callRoute(callable, listed, offered));
+  for (const [name, entry] of subscription) tools.set(name, entry);
   if (offered.skills) {
     tools.set(SKILL_TOOL_NAME, {
       ...skillRoute(callable, listed, offered),
@@ -93,7 +147,6 @@ export function catalogTools(
   return tools;
 }
 
-/** A route the model sees as `name`. */
 function routeEntry(name: string, description: string, route: Route): ToolEntry {
   return {
     definition: {
@@ -106,7 +159,6 @@ function routeEntry(name: string, description: string, route: Route): ToolEntry 
   };
 }
 
-/** `eve__tool({ name, input })`: the call to `name` with `input`. */
 function callRoute(
   callable: Callable,
   listed: ReadonlySet<string>,
@@ -117,7 +169,6 @@ function callRoute(
     : CALL_TOOL_DESCRIPTION;
   return routeEntry(CALL_TOOL_NAME, description, {
     explain: (entry, issues) =>
-      // A connection tool's validation reports its own signature; every other entry gets one here.
       isConnectionTool(entry.name, callable.connections)
         ? issues
         : [...issues, { message: `Signature: ${entrySignature(entry)}` }],
@@ -139,7 +190,6 @@ function callRoute(
     target: (input) => {
       const name = targetName(input);
       if (name === undefined) return miss(`Name the tool to call.`);
-      // Naming a tool in the tool list says to call it directly rather than that it doesn't exist.
       if (listed.has(name)) return miss(`"${name}" is in your tool list; call it directly.`);
       const entry = callable.get(name);
       if (entry === undefined) return miss(unknownEntryMessage(name, callable));
@@ -149,7 +199,6 @@ function callRoute(
   });
 }
 
-/** `eve__skill({ name })`: the call that loads skill `name`. */
 function skillRoute(
   callable: Callable,
   listed: ReadonlySet<string>,
@@ -192,7 +241,6 @@ function skillRoute(
   });
 }
 
-/** The entry an `eve__tool` or `eve__skill` input names, if it names one. */
 function targetName(input: unknown): string | undefined {
   return isObject(input) && typeof input.name === "string" ? input.name : undefined;
 }
@@ -201,13 +249,6 @@ function miss(issue: string): RouteMiss {
   return { issue, path: "name" };
 }
 
-/**
- * Whether `eve__tool` runs `definition`: a deferred entry, or a listed tool eve
- * runs itself. A model that routes a listed tool through `eve__tool` then gets
- * the same result as a direct call instead of a wasted step; nothing it reads
- * says this works. The tools in eve's reserved namespace, and tools a provider
- * or client runs, stay direct-only.
- */
 function callableByName(definition: HarnessToolDefinition): boolean {
   return (
     definition.deferred === true ||
@@ -225,7 +266,11 @@ function isConnectionTool(
   );
 }
 
-function unknownEntryMessage(name: string, callable: Callable): string {
+function unknownEntryMessage(
+  name: string,
+  callable: Callable,
+  search: string = SEARCH_TOOL_NAME,
+): string {
   if (callable.skills.has(name)) {
     return `"${name}" is a skill; load it with ${SKILL_TOOL_NAME}({ name: "${name}" }).`;
   }
@@ -237,6 +282,6 @@ function unknownEntryMessage(name: string, callable: Callable): string {
   const hint =
     suggestions.length > 0
       ? ` Closest tools: ${suggestions.join(", ")}.`
-      : ` Find tools with ${SEARCH_TOOL_NAME}.`;
+      : ` Find tools with ${search}.`;
   return `No tool named "${name}".${hint}`;
 }

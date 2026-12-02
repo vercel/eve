@@ -3,16 +3,19 @@ import type { JSONValue } from "ai";
 import { z } from "#compiled/zod/index.js";
 import { createLogger } from "#internal/logging.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
+import { loadContext } from "#context/container.js";
+import { ContextKey } from "#context/key.js";
+import { SandboxKey } from "#context/keys.js";
 import type { ToolModelOutputPart } from "#tools/definition.js";
+import {
+  defaultToolModelOutput,
+  WARN_ONCE,
+  type ToolModelOutputContext,
+  type WarnOnceContext,
+} from "#tools/model-output.js";
 import { formatValidationError } from "#runtime/validation.js";
 import { withToolOutputSerializationError } from "#harness/tool-output-serialization.js";
 
-/**
- * A validated {@link ToolModelOutput} in the AI SDK's expected shape:
- * `json` values are proven JSON-serializable, `content` arrays are
- * mutable, and file URLs are parsed `URL`s so the value is assignable to
- * the SDK's `ToolResultOutput`.
- */
 export type ToolModelOutputValue =
   | { readonly type: "json"; readonly value: JSONValue }
   | { readonly type: "text"; readonly value: string }
@@ -30,17 +33,38 @@ type ToolModelOutputValuePart =
       readonly filename?: string;
     };
 
+export interface ToolModelOutputContextOptions {
+  readonly sandboxOutlivesCall?: boolean;
+}
+
+export function toolModelOutputContext(
+  toolName: string,
+  callId: string,
+  options: ToolModelOutputContextOptions = {},
+): ToolModelOutputContext & WarnOnceContext {
+  const sandboxOutlivesCall = options.sandboxOutlivesCall ?? true;
+  return {
+    callId,
+    defaultModelOutput: defaultToolModelOutput,
+    getSandbox: async () =>
+      sandboxOutlivesCall ? ((await loadContext().get(SandboxKey)?.get()) ?? undefined) : undefined,
+    toolName,
+    [WARN_ONCE]: (id, message, fields) => {
+      const context = loadContext();
+      const seen = context.get(WarnedKey) ?? [];
+      if (seen.includes(id)) return;
+      context.set(WarnedKey, [...seen, id]);
+      log.warn(message, { toolName, ...fields });
+    },
+  };
+}
+
 const log = createLogger("harness.tool-model-output");
 
-/**
- * Content-part file payloads above this decoded size warn. Matches the
- * attachment pipeline's inline-image hydration cap: unlike sandbox-ref
- * attachments, a content part is baked into persisted history and
- * re-sent on every subsequent model call, so large payloads compound.
- */
+const WarnedKey = new ContextKey<readonly string[]>("eve.toolModelOutput.warned");
+
 const CONTENT_FILE_WARN_BYTES = 3 * 1024 * 1024;
 
-/** File-data tags the AI SDK accepts but eve does not support yet. */
 const UNSUPPORTED_FILE_DATA_TAGS = new Set(["reference", "text"]);
 
 const toolModelOutputPartSchema = z.discriminatedUnion("type", [
@@ -63,11 +87,6 @@ const toolModelOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("content"), value: z.array(toolModelOutputPartSchema).min(1) }),
 ]);
 
-/**
- * Validates a tool output as JSON at one of the serialization boundaries,
- * normalizing top-level `undefined` to `null`. Throws
- * `ToolOutputSerializationError` on non-JSON-serializable values.
- */
 export function normalizeToolJsonOutput(input: {
   readonly boundary: "execute" | "toModelOutput";
   readonly output: unknown;
@@ -82,12 +101,6 @@ export function normalizeToolJsonOutput(input: {
   });
 }
 
-/**
- * Single funnel for authored `toModelOutput` results. Validates the
- * eve-owned {@link ToolModelOutput} union and returns it in the AI SDK's
- * expected shape; every rejection throws `ToolOutputSerializationError`
- * at the `toModelOutput` boundary.
- */
 export function normalizeToolModelOutput(input: {
   readonly output: unknown;
   readonly toolCallId?: string;
@@ -142,11 +155,6 @@ function normalizeContentPart(
   return { ...part, data: { type: "url", url: parseFileUrl(part.data.url) } };
 }
 
-/**
- * Only `https:` URLs are accepted: the provider fetches them, and eve's
- * own attachment refs use internal schemes that must never be authored.
- * The error names only the scheme, since presigned URLs carry credentials.
- */
 function parseFileUrl(value: string): URL {
   const url = URL.canParse(value) ? new URL(value) : undefined;
   if (url?.protocol !== "https:") {
@@ -158,15 +166,6 @@ function parseFileUrl(value: string): URL {
   return url;
 }
 
-/**
- * Asserts every file part's `data` is the supported form, covering the two
- * author mistakes the schema cannot explain well: raw bytes (which
- * `JSON.stringify` would corrupt silently at the durable boundary — the
- * #497 failure class), and AI SDK `FileData` tags eve does not support
- * yet. On a `Uint8Array` the schema would report a missing `data.type`
- * key; the real fix is to base64-encode. Everything structural is left to
- * the schema.
- */
 function assertSupportedFilePartData(output: unknown): void {
   if (output === null || typeof output !== "object") return;
   const candidate = output as { readonly type?: unknown; readonly value?: unknown };

@@ -76,8 +76,6 @@ describe("batchSpanProcessor", () => {
     expect(batchIndexes(exporter.batches)).toStrictEqual([[1, 2], [3]]);
   });
 
-  // An exporter that has stopped draining is already losing telemetry; taking
-  // the agent's memory with it would turn that into an outage.
   it("drops spans past the queue limit rather than growing without bound", async () => {
     const exporter = recordingExporter();
     const processor = batchSpanProcessor(exporter, {
@@ -244,6 +242,19 @@ describe("batchSpanProcessor", () => {
     await processor.shutdown();
     processor.onEnd(span(2));
     await processor.forceFlush();
+
+    expect(batchIndexes(exporter.batches)).toStrictEqual([[1]]);
+    expect(shutdown).toHaveBeenCalledOnce();
+  });
+
+  it("is idempotent across concurrent and repeated shutdown calls", async () => {
+    const exporter = recordingExporter();
+    const shutdown = vi.spyOn(exporter, "shutdown");
+    const processor = batchSpanProcessor(exporter, { scheduledDelayMillis: 60_000 });
+
+    processor.onEnd(span(1));
+    await Promise.all([processor.shutdown(), processor.shutdown()]);
+    await processor.shutdown();
 
     expect(batchIndexes(exporter.batches)).toStrictEqual([[1]]);
     expect(shutdown).toHaveBeenCalledOnce();

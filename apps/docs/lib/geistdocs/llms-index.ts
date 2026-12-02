@@ -41,6 +41,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Build a Memory Provider](${EVE_ORIGIN}/docs/memory/custom-provider.md): Implement the recall, capture, and tools contract for any store or memory service.
 - [Subagents](${EVE_ORIGIN}/docs/subagents.md): Delegate work to copies of the root agent or declared specialists.
 - [Schedules](${EVE_ORIGIN}/docs/schedules.md): Run prompts or handlers on a cron cadence.
+- [Dynamic Schedules](${EVE_ORIGIN}/docs/dynamic-schedules.md): Create and manage creator-owned runtime schedules; includes updates, approvals, and local delivery.
 - [Hooks](${EVE_ORIGIN}/docs/guides/hooks.md): Subscribe to runtime stream events.
 - [Dynamic Capabilities](${EVE_ORIGIN}/docs/guides/dynamic-capabilities.md): Resolve models, tools, skills, subagents, and instructions at runtime.
 - [Evals](${EVE_ORIGIN}/docs/evals.md): Define repeatable scored checks and run them with \`eve eval\`.
@@ -58,6 +59,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Next.js](${EVE_ORIGIN}/docs/guides/frontend/nextjs.md): Mount eve routes and use the React client in Next.js.
 - [Nuxt](${EVE_ORIGIN}/docs/guides/frontend/nuxt.md): Mount eve routes and use the Vue client in Nuxt.
 - [SvelteKit](${EVE_ORIGIN}/docs/guides/frontend/sveltekit.md): Mount eve routes and use the Svelte client in SvelteKit.
+- [Solid](${EVE_ORIGIN}/docs/guides/frontend/use-eve-agent-solid.md): Mount eve routes with \`eveVite()\` and use the Solid client in Solid 2 apps.
 - [TanStack Start](${EVE_ORIGIN}/docs/guides/frontend/tanstack.md): Mount eve routes and use the React client in TanStack Start.
 - [Vite](${EVE_ORIGIN}/docs/guides/frontend/vite.md): Mount eve routes in any other Vite app.
 - [Client SDK](${EVE_ORIGIN}/docs/guides/client.md): Call an eve app from scripts, services, tests, or custom UIs.
@@ -79,10 +81,6 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Multi-Tenant Outbound Auth](${EVE_ORIGIN}/docs/patterns/multi-tenant-auth.md): Select tenant-scoped credentials for tools and connections.
 - [Multi-Tenant Approvals](${EVE_ORIGIN}/docs/patterns/multi-tenant-approvals.md): Apply tenant policy to authored and connection tools.
 
-## Experimental
-
-- [Dynamic Schedules](${EVE_ORIGIN}/docs/experimental/dynamic-schedules.md): Create and manage creator-owned runtime schedules with the experimental API; includes updates, approvals, and local delivery.
-
 ## API Reference and Discovery
 
 - [Agent Files](${EVE_ORIGIN}/docs/reference/agent-files.md): Look up filesystem slots, path-derived names, and discovery rules.
@@ -95,6 +93,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 
 ## Optional
 
+- [Benchmarks](${EVE_ORIGIN}/benchmarks.md): Compare stock eve against peer coding agent harnesses across OpenAI and Anthropic models and review eve authoring benchmarks.
 - [Changelog](${EVE_ORIGIN}/changelog.md): Read eve release notes, including breaking changes and fixes. Follow the next-page links for older releases.
 - [Integrations](${EVE_ORIGIN}/integrations): Browse official channels, connections, extensions, and observability integrations.
 - [Templates](${templateGalleryUrl}): Browse eve example projects on Vercel.

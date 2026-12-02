@@ -10,7 +10,11 @@ import { noDevelopmentExtensions } from "#compiler/development-extensions.js";
 import type { DevelopmentServer, DevelopmentServerOptions } from "#internal/nitro/host/types.js";
 
 import { createDevBootProgressReporter } from "./boot-progress.js";
-import { EVE_INIT_INPUT_ENV, type DevelopmentCliOptions } from "./command-options.js";
+import {
+  EVE_INIT_INPUT_ENV,
+  EVE_INIT_QUEUED_INPUT_ENV,
+  type DevelopmentCliOptions,
+} from "./command-options.js";
 import { runInteractiveDevelopmentUi } from "./run-interactive-ui.js";
 import type { DevelopmentTuiStartup } from "./tui/startup.js";
 import type { StartupOnboardingResult } from "./tui/startup-onboarding.js";
@@ -123,7 +127,6 @@ function addTerminalDisplayOptions(command: Command): Command {
     .option("--logs <mode>", "Log severity: none | error | warn | debug | all", parseLogsMode);
 }
 
-/** Registers an interactive client for existing eve agents. */
 export function registerRemoteCommands(input: {
   applicationContext: CliApplicationContext;
   logger: DevelopmentCommandLogger;
@@ -245,7 +248,6 @@ export function registerRemoteCommands(input: {
   );
 }
 
-/** Registers the local development server command. */
 export function registerDevelopmentCommand(input: {
   applicationContext: CliApplicationContext;
   logger: DevelopmentCommandLogger;
@@ -272,16 +274,20 @@ export function registerDevelopmentCommand(input: {
     const interactive = hasInteractiveTerminal();
     const mode = resolveDevUiMode({ options, interactive });
     const initInput = process.env[EVE_INIT_INPUT_ENV];
+    const initQueuedInput = parseInitQueuedInput(process.env[EVE_INIT_QUEUED_INPUT_ENV]);
     delete process.env[EVE_INIT_INPUT_ENV];
-    if (options.onboarded === true && initInput !== undefined && mode !== "headless") {
-      options.input ??= initInput;
-    }
+    delete process.env[EVE_INIT_QUEUED_INPUT_ENV];
+    const carryInitInput = options.onboarded === true && mode !== "headless";
+    if (carryInitInput && initInput !== undefined) options.input ??= initInput;
     telemetry.trackDevContext({ target: "local", ui: mode });
     if (mode === "headless") logger.log(eveCliBanner());
     if (options.input !== undefined && mode === "headless") {
       throw new InvalidArgumentError("--input requires the interactive UI.");
     }
-    const buildProgress = mode === "tui" ? startCliLiveRow(logger, { elapsed: true }) : undefined;
+    const buildProgress =
+      mode === "tui" && options.onboarded !== true
+        ? startCliLiveRow(logger, { elapsed: true })
+        : undefined;
     const onBootProgress = createDevBootProgressReporter(buildProgress);
     buildProgress?.update("Starting your agent");
 
@@ -308,10 +314,10 @@ export function registerDevelopmentCommand(input: {
             const startup = await module.startDevelopmentTuiStartup({
               appRoot: applicationContext.root,
               initialInput: options.input,
+              queuedInput: carryInitInput ? initQueuedInput : undefined,
               onExitRequest: lifecycle.requestStop,
               ...resolveTuiDisplayOptions(options),
             });
-            // The rest of the TUI loads while the server boots, off the prompt's path.
             void import("#cli/dev/tui/tui.js").catch(() => undefined);
             return startup;
           })
@@ -333,12 +339,8 @@ export function registerDevelopmentCommand(input: {
         server.start().then((handle) => ({ handle })),
         lifecycle.stopped.then(() => ({ handle: undefined })),
       ]);
-      // Fresh-agent onboarding needs only the project files until it saves, so the person
-      // picks a provider and signs in while the server boots. A server that fails to start
-      // or exits while onboarding is open ends it, like a stop does.
       const stopOnboarding = new AbortController();
       const startedServer: DevelopmentServer & { wait?: () => Promise<void> } = server;
-      // Only a server this command owns can exit under onboarding; an attached one outlives it.
       const ownedServerExited = started.then(({ handle }) =>
         handle?.kind === "started" && startedServer.wait !== undefined
           ? startedServer.wait()
@@ -348,7 +350,6 @@ export function registerDevelopmentCommand(input: {
         () => stopOnboarding.abort(),
         () => stopOnboarding.abort(),
       );
-      // The runner reports how onboarding ended; when eve dev ends first, it's reported here.
       let onboardingOpened = false;
       const reportOnboardingEnded = (result: StartupOnboardingResult | undefined) => {
         if (!onboardingOpened) return;
@@ -386,7 +387,6 @@ export function registerDevelopmentCommand(input: {
         tuiStartupPromise,
         startupOnboardingPromise,
       ]).catch(async (error: unknown) => {
-        // Let onboarding unwind off the terminal before the startup screen shuts down.
         stopOnboarding.abort();
         reportOnboardingEnded(
           await Promise.race([
@@ -406,21 +406,10 @@ export function registerDevelopmentCommand(input: {
         return;
       }
       if (startupOnboardingPromise !== undefined && stopOnboarding.signal.aborted) {
-        // The server exited while onboarding was open, which stopped the startup screen.
         reportOnboardingEnded(startupOnboarding);
         await tuiStartup?.shutdown();
         await ownedServerExited;
         return;
-      }
-
-      if (mode !== "tui") {
-        logger.log(
-          renderCliTaggedLine(theme, {
-            message: `server listening at ${handle.url}`,
-            tag: "dev",
-            tone: "success",
-          }),
-        );
       }
 
       if (mode === "headless") {
@@ -433,6 +422,13 @@ export function registerDevelopmentCommand(input: {
             }),
           );
         }
+        logger.log(
+          renderCliTaggedLine(theme, {
+            message: `ready at ${handle.url}`,
+            tag: "dev",
+            tone: "success",
+          }),
+        );
 
         await waitForServerOrStop(server, lifecycle);
         return;
@@ -466,4 +462,15 @@ export function registerDevelopmentCommand(input: {
       lifecycle.dispose();
     }
   });
+}
+
+function parseInitQueuedInput(value: string | undefined): string[] | undefined {
+  if (value === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (Array.isArray(parsed) && parsed.every((message) => typeof message === "string")) {
+      return parsed;
+    }
+  } catch {}
+  return undefined;
 }

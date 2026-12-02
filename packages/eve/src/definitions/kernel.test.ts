@@ -58,7 +58,6 @@ function written(line: number, type = "turn.started", data: object = {}, progres
 
 type Evaluate = (ctx: DynamicContext) => unknown;
 
-/** A session whose bundle declares one dynamic tool definition, and optionally hooks and more. */
 function session(
   evaluate: Evaluate,
   hooks: readonly { readonly slug: string; readonly events: object }[] = [],
@@ -72,6 +71,7 @@ function session(
       graph: { nodesByNodeId: new Map() },
       nodeId: "root",
       resolvedAgent: {
+        channels: [],
         definitions: [
           ...hooks.map((hook) => ({ ...hook, kind: "hook", logicalPath: `hooks/${hook.slug}.ts` })),
           ...instructions.map((fn, index) => ({
@@ -103,12 +103,10 @@ function session(
   return ctx;
 }
 
-/** Runs a commit's reactions inside the session's context, which hooks read. */
 async function commit(ctx: ContextContainer, input: Parameters<typeof runEffects>[1]) {
   await contextStorage.run(ctx, async () => await runEffects(ctx, input));
 }
 
-/** Evaluates the values before a model call, inside the session's context. */
 async function beforeCall(ctx: ContextContainer, conversation: readonly ModelMessage[] = []) {
   return await contextStorage.run(ctx, async () => await evaluateValues(ctx, { conversation }));
 }
@@ -120,7 +118,6 @@ const countTool = (count: unknown) =>
     inputSchema: {},
   });
 
-/** A definition whose memo, keyed by the conversation's length, logs each run. */
 function counted(runs: unknown[], evaluations: unknown[] = []): Evaluate {
   return async (ctx) => {
     const length = (await ctx.messages()).length;
@@ -136,7 +133,6 @@ function counted(runs: unknown[], evaluations: unknown[] = []): Evaluate {
 
 const noTools: Evaluate = () => null;
 
-// A projection whose session started and whose turn-1 is running.
 const turnRunning = (ctx: ContextContainer) => {
   const projection = initialSessionProjection();
   foldLine(
@@ -467,7 +463,6 @@ describe("evaluateValues", () => {
   });
 
   it("caps one scope's stored memo map, digest keys included, at 4 MB across failed evaluations", async () => {
-    // Four results just under a quarter of the cap fit by value alone; their keys push the map over.
     const row = "x".repeat(MEMOS_CAP / 4 - 14);
     const perRow = session(async (ctx) => {
       for (let index = 0; index < 4; index += 1) await ctx.memo(["row", index], () => row);
@@ -547,7 +542,6 @@ describe("evaluateValues", () => {
     const taken = async () => await announcedNext(ctx);
 
     expect(await taken()).toHaveLength(1);
-    // The same content, evaluated again, adds nothing.
     expect(await taken()).toEqual([]);
     brief = "Tomorrow's brief.";
     expect(await taken()).toHaveLength(1);
@@ -603,6 +597,7 @@ describe("runEffects", () => {
     await commit(ctx, { written: written(1) });
 
     expect(() => later!.cancel()).toThrow("after its handler settled");
+    expect(() => later!.end()).toThrow("after its handler settled");
     await expect(later!.memo("late", () => null)).rejects.toThrow("after its evaluation settled");
   });
 
@@ -694,7 +689,6 @@ describe("runEffects", () => {
       { data: { outcome: "completed", turnId: "turn-1" }, type: "turn.settled" },
     ];
 
-    // A session whose turn-1 settled, and a hook that continued it.
     async function continued() {
       const ctx = session(noTools, [
         {
@@ -714,7 +708,6 @@ describe("runEffects", () => {
       );
       enterSessionProjectionAt(ctx, projection);
       await commit(ctx, { written: written(1, "turn.settled", settledFacts[1]!.data) });
-      // The delivery carries what the hook passed, and no sender; intake adds the note.
       const { continuation } = readDefinitionsState(ctx);
       expect(continuation?.turnId).toBe("turn-1");
       expect(continuation?.delivery).toMatchObject({
@@ -738,7 +731,6 @@ describe("runEffects", () => {
         },
       ]);
       ctx.set(ChannelKey, { kind: "http" } as never);
-      // Alice cancelled turn-1 through `session.cancel()`, so no hook stopped it.
       const cancelled = { outcome: "cancelled", turnId: "turn-1" };
       const projection = initialSessionProjection();
       foldLine(
@@ -816,6 +808,77 @@ describe("runEffects", () => {
         }),
       });
       expect(readDefinitionsState(ctx).continuation?.turnId).toBe("turn-1");
+    });
+
+    it("ends the session, cancels an active or opening turn, drops continuations, and ignores failures", async () => {
+      const active = session(noTools, [
+        hook("first", { "*": (_event, ctx) => ctx.end("Job finished.") }),
+        hook("second", { "*": (_event, ctx) => ctx.end("Too late.") }),
+      ]);
+      turnRunning(active);
+      const cancels: unknown[] = [];
+      await commit(active, {
+        cancelTurn: (cancel) => cancels.push(cancel),
+        written: written(1),
+      });
+      expect(cancels).toEqual([{ hook: "hooks/first.ts", reason: "Job finished." }]);
+      expect(readDefinitionsState(active).sessionEnd).toEqual({ hook: "first" });
+
+      const opening = session(noTools, [
+        hook("gate", { "session.started": (_event, ctx) => ctx.end("Blocked.") }),
+      ]);
+      const openingCancels: unknown[] = [];
+      await commit(opening, {
+        cancelBeforeTurn: (cancel) => openingCancels.push(cancel),
+        written: written(1, "session.started"),
+      });
+      expect(openingCancels).toEqual([{ hook: "hooks/gate.ts", reason: "Blocked." }]);
+      expect(readDefinitionsState(opening).sessionEnd).toEqual({ hook: "gate" });
+
+      const both = session(noTools, [
+        {
+          events: {
+            "turn.settled": (_event: unknown, ctx: HookContext<"turn.settled">) => {
+              ctx.continue("Keep going.");
+              ctx.end("Done.");
+            },
+          },
+          slug: "done",
+        },
+        {
+          events: {
+            "turn.settled": (_event: unknown, ctx: HookContext<"turn.settled">) =>
+              ctx.continue("After end."),
+          },
+          slug: "later",
+        },
+      ]);
+      both.set(ChannelKey, { kind: "http" } as never);
+      const projection = initialSessionProjection();
+      foldLine(
+        projection.view,
+        { at: "2026-01-01T00:00:00.000Z", facts: settledFacts },
+        projection.view.position,
+      );
+      enterSessionProjectionAt(both, projection);
+      await commit(both, { written: written(1, "turn.settled", settledFacts[1]!.data) });
+      expect(readDefinitionsState(both).sessionEnd).toEqual({ hook: "done" });
+      expect(readDefinitionsState(both).continuation).toBeUndefined();
+
+      const ignored = session(noTools, [
+        hook("broken", {
+          "session.ended": (_event, ctx) => ctx.end("Already ended."),
+          "turn.started": (_event, ctx) => {
+            ctx.end("Will throw.");
+            throw new Error("boom");
+          },
+        }),
+      ]);
+      turnRunning(ignored);
+      await commit(ignored, { written: written(1, "session.ended", { outcome: "completed" }) });
+      await commit(ignored, { written: written(2) });
+      expect(readDefinitionsState(ignored).sessionEnd).toBeUndefined();
+      expect(takeTurnFailure(ignored)).toContain("boom");
     });
   });
 });

@@ -48,6 +48,8 @@ export type LinqInboundResult = {
   readonly history?: readonly SessionHistoryMessage[];
   /** Overrides the workflow run title without changing the message sent to the model. */
   readonly title?: string;
+  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
+  readonly turnPolicy?: TurnPolicy;
 } | null;
 
 /** Sync or async {@link LinqInboundResult}. */
@@ -131,7 +133,6 @@ export function linqChannel(config: LinqChannelConfig): LinqChannel {
   const adapterConfig: LinqAdapterConfig = normalizeCredentials(config.credentials);
   if (config.baseURL !== undefined) adapterConfig.baseURL = config.baseURL;
   const linq = createLinqAdapter(adapterConfig);
-  // The channel downloads attachments in the step, after the message's own fetchData is gone.
   linq.rehydrateAttachment = rehydrateLinqAttachment;
   const bridge = chatSdkChannel({
     adapters: { linq },
@@ -151,7 +152,13 @@ export function linqChannel(config: LinqChannelConfig): LinqChannel {
   bridge.bot.onNewMessage(/[\s\S]*/, async (thread: Thread, message: Message) => {
     await dispatchMessage(bridge, onMessage, thread, message);
   });
-  if (config.onTapback) dispatchIMessageTapbacks(bridge, config.onTapback);
+  if (config.onTapback) {
+    dispatchIMessageTapbacks(
+      bridge,
+      config.onTapback,
+      (raw) => (raw as { event_id?: string }).event_id,
+    );
+  }
 
   const channel: LinqChannel = Object.assign(bridge.channel, {
     tapbackTool: () =>
@@ -179,8 +186,6 @@ function normalizeCredentials(
   return config;
 }
 
-// The Linq adapter rejects only a strict `false`, but eve verifiers such as
-// vercelOidc() reject with `null`, which the adapter would otherwise accept.
 function rejectFalsyResults(verifier: LinqWebhookVerifier): LinqWebhookVerifier {
   return async (request: Request, rawBody: Uint8Array) =>
     (await verifier(request, rawBody)) || false;
@@ -234,13 +239,13 @@ async function dispatchMessage(
   if (result === null) return;
   const adapter = bridge.bot.getAdapter("linq");
   const content = linqInboundContent(message);
-  // The quote lookup can take seconds, so it runs alongside the read receipt.
   const [, quoted] = await Promise.all([
     markReadBestEffort(adapter, thread, message),
     content === undefined ? undefined : linqQuotedMessage(adapter, message),
   ]);
   if (content === undefined) return;
   await bridge.send(content, {
+    idempotencyKey: message.id,
     auth: result.auth,
     context: [
       ...(result.context ?? []),
@@ -249,6 +254,7 @@ async function dispatchMessage(
     history: result.history,
     thread,
     title: result.title,
+    ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
   });
 }
 
@@ -259,7 +265,5 @@ async function markReadBestEffort(
 ): Promise<void> {
   try {
     await adapter.markRead(thread.id, message.id);
-  } catch {
-    // A read receipt should never prevent the user's message from reaching eve.
-  }
+  } catch {}
 }

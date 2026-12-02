@@ -64,6 +64,8 @@ export type PhotonInboundResult = {
   readonly history?: readonly SessionHistoryMessage[];
   /** Overrides the workflow run title without changing the message sent to the model. */
   readonly title?: string;
+  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
+  readonly turnPolicy?: TurnPolicy;
 } | null;
 
 /** Sync or async {@link PhotonInboundResult}. */
@@ -151,7 +153,9 @@ export function photonIMessageChannel(config: PhotonIMessageChannelConfig): Phot
   bridge.bot.onNewMessage(/[\s\S]*/, async (thread: Thread, message: Message) => {
     await dispatchMessage(bridge, onMessage, thread, message);
   });
-  if (config.onTapback) dispatchIMessageTapbacks(bridge, config.onTapback);
+  if (config.onTapback) {
+    dispatchIMessageTapbacks(bridge, config.onTapback, (raw) => (raw as { id?: string }).id);
+  }
 
   const channel: PhotonIMessageChannel = Object.assign(bridge.channel, {
     tapbackTool: () =>
@@ -166,10 +170,6 @@ export function photonIMessageChannel(config: PhotonIMessageChannelConfig): Phot
   return channel;
 }
 
-/**
- * The Photon adapter's `addReaction` accepts only the six standard tapbacks,
- * but the spectrum message it returns from `fetchMessage` can react with any emoji.
- */
 async function sendPhotonEmojiTapback(
   adapter: Adapter,
   threadId: string,
@@ -229,6 +229,7 @@ async function dispatchMessage(
     history: result.history,
     thread,
     title: result.title,
+    ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
   });
 }
 
@@ -239,7 +240,5 @@ async function markReadBestEffort(
 ): Promise<void> {
   try {
     await adapter.markRead(thread.id, message.id);
-  } catch {
-    // A read receipt should never prevent the user's message from reaching eve.
-  }
+  } catch {}
 }

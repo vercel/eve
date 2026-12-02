@@ -15,11 +15,11 @@ import {
 import { createSessionStreamResponse } from "#eve-channel/request.js";
 import { findRemoteAgentBinding, type RemoteAgentBinding } from "#eve-channel/support.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
+import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
 import { waitWithSignal } from "#shared/wait-with-signal.js";
 import { isObject } from "#shared/guards.js";
 import { isRunExpired } from "#shared/run-errors.js";
 
-/** Every hop resolves recorded authority on its owning deployment, never an event-supplied URL. */
 export async function descendantStreamResponse(input: {
   readonly request: Request;
   readonly root: Session;
@@ -83,7 +83,7 @@ export async function descendantStreamResponse(input: {
         remaining.length === 0
           ? createEveSessionStreamRoutePath(childId)
           : createEveDescendantStreamRoutePath(childId);
-      const upstreamUrl = new URL(route.replace(/^\/+/, ""), `${binding.url.replace(/\/+$/, "")}/`);
+      const upstreamUrl = new URL(createRemoteAgentRouteUrl(binding.url, route));
       for (const name of ["startIndex", "includeTailIndex", "follow"]) {
         const value = url.searchParams.get(name);
         if (value !== null) upstreamUrl.searchParams.set(name, value);
@@ -170,10 +170,6 @@ function unavailable(code = "descendant_unavailable", status = 404): Response {
   );
 }
 
-/**
- * The child the parent's stored line at `hop.position` opened, read from that line alone: a v26
- * line too, so verifying a hop costs one line however long the parent's history is.
- */
 async function recordedChild(
   parent: Session,
   hop: DescendantHop,

@@ -1,11 +1,11 @@
 ---
 title: "useEveAgent Reference"
-description: "Every value, option, and behavior of useEveAgent, shared by the React, Vue, and Svelte bindings."
+description: "Every value, option, and behavior of useEveAgent, shared by the React, Vue, Svelte, and Solid bindings."
 ---
 
 This page lists every value, option, and behavior of `useEveAgent`. Use it when you need exact behavior. For a guided introduction, start with the [frontend overview](/docs/guides/frontend).
 
-React, [Vue](/docs/guides/frontend/use-eve-agent-vue), and [Svelte](/docs/guides/frontend/use-eve-agent-svelte) share the behavior described here. Their pages cover only how each binding exposes it.
+React, [Vue](/docs/guides/frontend/use-eve-agent-vue), [Svelte](/docs/guides/frontend/use-eve-agent-svelte), and [Solid](/docs/guides/frontend/use-eve-agent-solid) share the behavior described here. Their pages cover only how each binding exposes it.
 
 ## Returned state
 
@@ -51,7 +51,7 @@ About snapshots:
 | `prepareSend`                                       | none         | Adjust each turn just before it is sent, for example to add `clientContext`                      |
 | `onEvent`, `onError`, `onFinish`, `onSessionChange` | none         | See [Lifecycle callbacks](#lifecycle-callbacks)                                                  |
 
-`agent`, `baseUrl`, `session`, `initialEvents`, `initialSession`, `auth`, `headers`, `optimistic`, `followAgents`, and `resume` are read once, when the hook creates its store. Remount the component, for example with `key={chat.id}`, to change them. React reads `prewarm`, `followWhile`, and the callbacks on every render. Vue and Svelte read `prewarm` when the binding is created and `followWhile` from their options object.
+`agent`, `baseUrl`, `session`, `initialEvents`, `initialSession`, `auth`, `headers`, `optimistic`, `followAgents`, and `resume` are read once, when the hook creates its store. Remount the component, for example with `key={chat.id}`, to change them. React reads `prewarm`, `followWhile`, and the callbacks on every render. Vue, Svelte, and Solid read `prewarm` when the binding is created and `followWhile` from their options object.
 
 ## Status
 
@@ -95,6 +95,7 @@ A `tool` part shows a call's shared state, with partial input while it streams.
 | `inputText`                | Partial input, only while `state` is `streaming`                                                                                       |
 | `input`, `output`, `error` | Validated input, current or final output, and error details                                                                            |
 | `interaction`              | The latest approval or question about the call. It stays `open` after an answer is submitted, until eve decides it                     |
+| `parentCallId`             | The call this call runs inside, such as a `workflow()` program call. Absent for a call the model made itself                           |
 
 - Read outcomes, reasons, and task identities from `call(view, part.callId)`, not from the part.
 - A call stays open if your stream stopped following before it finished. Decide what an open call shows after the stream ends.
@@ -194,13 +195,14 @@ Prewarming creates the session before the first message so the first reply start
 
 - **Default off.** The first send creates the session. Turn it on only after your auth, headers, and any chat-record binding are ready.
 - **React:** `prewarm: true` prepares on mount, after each `newSession()`, and when the option changes from `false` to `true`, including for a restored session.
-- **Vue and Svelte:** the option is read when the binding is created. Call `prewarm()` when typing starts.
+- **Vue, Svelte, and Solid:** the option is read when the binding is created. Call `prewarm()` when typing starts.
 - **Typing bursts:** call `prewarm()` once when a burst begins, with your own cooldown if you retry during long drafts. eve shares concurrent calls; it doesn't watch inputs or poll deployments.
 
 ### What prewarming does
 
 - It starts the workflow and its inbox, then waits before session hooks or dynamic definitions run.
 - It starts the agent's [sandbox](/docs/sandbox) in the background. The first turn doesn't wait for it; only a tool or hook that uses the sandbox does. If startup fails, the first turn that needs the sandbox starts it.
+- A prewarmed sandbox that no message uses stops like any idle sandbox. See [Stop an idle sandbox](/docs/sandbox#stop-an-idle-sandbox).
 - The first message passes through the channel's `onMessage` hook and supplies identity and context for initialization and the first turn.
 - The session timeout starts at creation, so an unused prewarmed session can expire. eve deletes its sandbox when it ends.
 - `prewarm()` resolves when the server accepts creation, without waiting for initialization. The composer stays `"idle"`, and `prepareSend` doesn't run.
@@ -273,6 +275,26 @@ const agent = useEveAgent({
 | `onSessionChange(session)` | When a session is created, its cursor advances, or `newSession()` clears it                                                                         |
 
 To read the result of one delivery, use `receipt.result()` instead of `onFinish`. A delivery can finish while its turn still waits for input.
+
+### Errors
+
+Narrow errors with the static `is()` of these classes from `eve/client`, which also match errors from a separately bundled copy of eve:
+
+| Class                | When                                                          | Fields                                        |
+| -------------------- | ------------------------------------------------------------- | --------------------------------------------- |
+| `TurnFailedError`    | A turn failed on the server. `code` is `turn_failed`.         | `turnId` and `info`: the recorded `ErrorInfo` |
+| `SessionFailedError` | The session failed on the server. `code` is `session_failed`. | `info`: the recorded `ErrorInfo`              |
+| `ClientError`        | The server answered a request with an error status.           | `status`, `code`, `body`                      |
+
+A failed turn or session keeps the recorded `message`, and its `name` is the recorded code, such as `MODEL_CALL_FAILED`. `info` holds that `code` and `message`, and its `name`, `id`, and `hint` when the server recorded them. Show `info.id` as the support ID to quote and `info.hint` as the remedy.
+
+Where each error arrives:
+
+- `error` and `onError` report failures of session creation, streams, resume, and turns.
+- `send()` and `respond()` can reject when preparation or submission fails, for example when `fetch` rejects or the server returns a `ClientError`.
+- A turn that fails after `send()` resolved doesn't reject it. The failure arrives as a `TurnFailedError` on `error` and `onError`.
+- `cancel()` waiting for a pending submission rejects with the store's current `error`, which can be a `TurnFailedError`.
+- A command aborted by its signal rejects with the signal's reason. An `AbortError` doesn't set `error`. Any other reason sets `error` and reaches `onError` like other failures.
 
 ## Interactions
 

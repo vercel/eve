@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionCompileMount } from "#compiler/load-binding-namespace.js";
 import { NodeModuleEvaluationContext } from "#compiler/module-lifecycle.js";
-import { assertStaticConnectionOwnership } from "#compiler/connection-ownership.js";
+import {
+  assertStaticConnectionOwnership,
+  assertSubscriptionSourceNamesDistinct,
+} from "#compiler/connection-ownership.js";
 import {
   createAuthoredModuleGraph,
   type AuthoredModuleGraph,
@@ -122,6 +125,16 @@ export async function compileAgentManifest(
   manifest: AgentSourceManifest,
   options: CompileAgentManifestOptions = {},
 ): Promise<CompiledAgentManifest> {
+  return (await compileAgentManifestWithModuleGraph(manifest, options)).manifest;
+}
+
+export async function compileAgentManifestWithModuleGraph(
+  manifest: AgentSourceManifest,
+  options: CompileAgentManifestOptions = {},
+): Promise<{
+  readonly manifest: CompiledAgentManifest;
+  readonly moduleGraph: AuthoredModuleGraph;
+}> {
   const registries = [frameworkAgentSourceRegistry, ...(options.sourceRegistries ?? [])];
   assertUniqueRegistryIds(registries);
   const context: ManifestCompileContext = {
@@ -135,14 +148,11 @@ export async function compileAgentManifest(
     nodeId: ROOT_COMPILED_AGENT_NODE_ID,
     selection: options.developmentExtensions ?? noDevelopmentExtensions(),
   });
-  const compiler = new AgentGraphCompiler(
-    context,
-    registries,
-    diagnostics,
-    createAuthoredModuleGraph(listApplicationModulePaths(developmentExtensions.manifest), {
-      appRoot: manifest.appRoot,
-    }),
+  const moduleGraph = createAuthoredModuleGraph(
+    listApplicationModulePaths(developmentExtensions.manifest),
+    { appRoot: manifest.appRoot },
   );
+  const compiler = new AgentGraphCompiler(context, registries, diagnostics, moduleGraph);
   const root = await compiler.compileStaticNode({
     developmentExtensionCandidates: developmentExtensions.candidates,
     inheritedExternalDependencies: [],
@@ -161,9 +171,9 @@ export async function compileAgentManifest(
     diagnosticsSummary,
     subagents,
   });
-  // In the background, so pruning never delays a compile.
   void pruneAuthoredModuleCache();
-  return compiled;
+  moduleGraph.warnIfBundledPerModule();
+  return { manifest: compiled, moduleGraph };
 }
 
 class AgentGraphCompiler {
@@ -467,13 +477,13 @@ class AgentGraphCompiler {
     const schedules: CompiledScheduleDefinition[] = [];
     const scheduleCollections: CompiledScheduleCollectionDefinition[] = [];
     const channels: CompiledChannelDefinition[] = [];
+    const subscribingChannelNames = new Set<string>();
     let sandbox: CompiledSandboxDefinition | undefined;
     const selectedSourceIds = collectSelectedSourceIds(state.composed);
     const loadNamespace = state.evaluation.loadNamespace;
 
     const isSchedule = (candidate: AgentSourceCandidate) =>
       state.sourcesBySourceId.get(candidate.sourceId)?.kind === "schedule";
-    // Schedules compile first: a tool file disables a collection's tools by the collection's name.
     for (const candidate of [
       ...state.orderedCandidates.filter(isSchedule),
       ...state.orderedCandidates.filter((candidate) => !isSchedule(candidate)),
@@ -500,7 +510,10 @@ class AgentGraphCompiler {
             state.composed = disableComposedCandidate({ candidate, composed: state.composed });
             delete state.bindings[candidate.sourceId];
             selectedSourceIds.delete(candidate.sourceId);
-          } else channels.push(...result.definitions);
+          } else {
+            channels.push(...result.definitions);
+            if (result.offersSubscriptions) subscribingChannelNames.add(result.name);
+          }
           break;
         }
         case "connection": {
@@ -644,6 +657,12 @@ class AgentGraphCompiler {
         .filter((subagent) => selectedSourceIds.has(subagent.candidate.sourceId))
         .map((subagent) => subagent.source.subagentId),
       toolNames: tools.map((tool) => tool.name),
+    });
+    assertSubscriptionSourceNamesDistinct({
+      channelNames: subscribingChannelNames,
+      connectionNames: connections
+        .filter((connection) => connection.experimental_events === true)
+        .map((connection) => connection.connectionName),
     });
 
     const channelRoutes = compileChannelRoutes(state, channels, this.diagnostics, input.nodeId);

@@ -43,7 +43,7 @@ The mount name prefixes everything. Mounted as `skills`, the agent gets:
 | `skills__read`     | Reads one version, with a list of every version. Deferred.                                         |
 | `skills__set_mode` | Changes how the live version applies. Deferred.                                                    |
 | `skills__remove`   | Deletes skills with every version. Asks for approval. Deferred.                                    |
-| `skills__manage`   | A skill with the lifecycle rules, which the model loads before changing skills.                    |
+| `skills__manage`   | A skill with the lifecycle rules, which the model loads before changing skills. Needs a scope.     |
 
 Deferred tools stay out of the tool list until the model finds them with [`eve__search`](/docs/concepts/built-in-tools#eve__search-eve__tool-and-eve__skill), so the extension adds three tools to every request.
 
@@ -80,7 +80,38 @@ export default customSkills({
 });
 ```
 
+The resolver runs before every model call and tool call. Besides the session and conversation, it receives `ctx.turn`, the turn being run, and `ctx.session.parent` in a delegated session such as a subagent's, so it can pick scopes from state your app records per turn, such as which persona a turn speaks as.
+
 A scope's `key` says where its skills are stored and must be unique per owner. `label` is how the model and approval cards name who the skills are for. `shared` marks a scope many people use, which the default approval rule treats more carefully. `readOnly` lists and loads skills but refuses changes, and `loadPrefix` keeps the scope's load names apart from other scopes'.
+
+## Turn it on per session
+
+To offer custom skills only to some people, such as behind a feature flag, use the [directory form](/docs/extensions#override-a-contribution) of the mount. Return no scopes for everyone else, which hides their saved skills and the `manage` skill:
+
+```ts title="agent/extensions/skills/extension.ts"
+import customSkills from "eve/experimental/extensions/custom-skills";
+import { defaultScopes } from "eve/experimental/extensions/custom-skills/policies";
+import { customSkillsEnabled } from "../../flags.js";
+
+export default customSkills({
+  scopes: async (ctx) =>
+    (await customSkillsEnabled(ctx.session.auth.current)) ? defaultScopes(ctx) : [],
+});
+```
+
+Then hide the tools: import each one from `eve/experimental/extensions/custom-skills`, the entry that carries this mount's configuration, and return it from [`defineDynamic`](/docs/guides/dynamic-capabilities#dynamic-tools) in a same-named file. Repeat for `list`, `publish`, `read`, `remove`, and `set_mode`:
+
+```ts title="agent/extensions/skills/tools/create.ts"
+import { create } from "eve/experimental/extensions/custom-skills";
+import { defineDynamic } from "eve/tools";
+import { customSkillsEnabled } from "../../../flags.js";
+
+export default defineDynamic(async (ctx) =>
+  (await customSkillsEnabled(ctx.session.auth.current)) ? create : null,
+);
+```
+
+Each tool keeps its approval rules. The same exports let you wrap a tool another way, such as with stricter [approval](#approval).
 
 ## Approval
 
@@ -103,7 +134,7 @@ export default customSkills({
 
 `defaultSkillApproval` asks before publishing, rolling back, or removing, and before anything goes live in a shared scope. A personal first version and a personal mode change run without asking, and a draft never asks. A shared change is refused when its approval card, at most 3,000 characters including the skill's description, can't show it in full, so whoever approves reads everything.
 
-`approval.response` is an eve [approval response policy](/docs/human-in-the-loop#authorizing-approval-responses) that decides who may answer. By default, only the person who asked can approve a personal change, and a shared change needs someone else, so no one person can put text into everyone's prompt alone. Approvals are judged without the conversation, so the tool checks the approver again against the scope the change really targets before it runs. For admin-only shared skills, check `response.principal` in your own policy.
+`approval.response` is an eve [approval response policy](/docs/human-in-the-loop#authorizing-approval-responses) that decides who may answer. By default, only the person who asked can approve a change, personal or shared. To have someone else approve shared changes, or only admins, check `response.principal` in your own policy.
 
 The tools check their change again when they run, against the state their approval rule judged. If the skills changed in the meantime, the change fails and the model tries again; a first version that now needs approval nobody gave is saved as a draft instead.
 

@@ -6,12 +6,13 @@ import type { Commit, HandleEventFn } from "#harness/types.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
 import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
-import { contextStorage } from "#context/container.js";
+import { type ContextContainer, contextStorage } from "#context/container.js";
 import { startSessionPrewarmers } from "#context/prewarm.js";
 import { runStep, withContextScope } from "#context/run-step.js";
 import { sessionProvider } from "#context/providers/session.js";
 import { ConnectionRegistryKey, connectionProvider } from "#context/providers/connection.js";
-import { sandboxProvider } from "#context/providers/sandbox.js";
+import { sandboxProvider, sessionSandboxIdleTimeoutMs } from "#context/providers/sandbox.js";
+import { markSandboxRunning } from "#sandbox/state.js";
 import {
   AuthKey,
   ScheduleIdKey,
@@ -30,6 +31,8 @@ import {
   ToolChannelKey,
   ToolStubsKey,
   TurnDeliveryIdsKey,
+  SteeredByKey,
+  DeferCallerSteeredClearKey,
 } from "#context/keys.js";
 import { ChannelKey, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { sessionAgent } from "#definitions/agent.js";
@@ -61,11 +64,17 @@ import {
   sessionView,
 } from "#harness/session-machine/commit.js";
 import { matchSignIns, receive } from "#harness/session-machine/transitions.js";
-import type { DeliverPayload } from "#channel/types.js";
+import type { DeliverPayload, SessionAuthContext } from "#channel/types.js";
 import { coalesceTurnInputs, validateHarnessModelMessages } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput, StepInput, StepResult } from "#harness/types.js";
 import { attributeAnswers } from "#execution/session/answer-caller.js";
-import { continueTurnAuth } from "#execution/session/principal.js";
+import {
+  ANONYMOUS_PRINCIPAL,
+  continueTurnAuth,
+  principalOf,
+  steeredByAfter,
+} from "#execution/session/principal.js";
+import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
   DurableStepResult,
   TurnStepInput,
@@ -116,7 +125,7 @@ import { reconcileSessionContinuationToken } from "#execution/reconcile-session-
 import { hydrateDurableSession } from "#execution/session.js";
 import { toolStubPlayback, type ToolStubHost } from "#execution/tool-stub-host.js";
 import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
-import { runModelCallBatch } from "#execution/model-call-batching.js";
+import { canContinueModelCallBatch, runModelCallBatch } from "#execution/model-call-batching.js";
 import {
   createCancelledModelCallBatchResult,
   type CompletedModelCallCheckpoint,
@@ -133,33 +142,60 @@ export type { TurnStepInput };
 const log = createLogger("execution.turn-step");
 
 interface PendingStepAttributes {
+  lastWritten?: Record<string, EveAttributeValue>;
   title?: Promise<void>;
-  /** Usage tags written behind the turn; the step waits for them before it returns. */
-  usage?: Promise<void>;
+  usage?: Record<string, EveAttributeValue>;
+  usageWrite?: Promise<void>;
 }
 
-/**
- * What a session step needs from the host that runs it, beyond its input: where its callbacks
- * reach it, where the session's attributes go, and the runtime its durable calls start in.
- * Workflow is one host (`workflow-host/turn-step.ts`).
- */
+function sameAttributes(
+  a: Record<string, EveAttributeValue>,
+  b: Record<string, EveAttributeValue> | undefined,
+): boolean {
+  if (b === undefined) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function recordPendingUsage(
+  pending: PendingStepAttributes,
+  attributes: Record<string, EveAttributeValue>,
+): void {
+  const next: Record<string, EveAttributeValue> = { ...pending.usage };
+  for (const [key, value] of Object.entries(attributes)) {
+    if (value !== undefined) next[key] = value;
+  }
+  pending.usage = next;
+}
+
+function writePendingUsage(pending: PendingStepAttributes, host: SessionStepHost): Promise<void> {
+  const usage = pending.usage;
+  if (usage !== undefined) {
+    pending.usage = undefined;
+    const previous = pending.usageWrite;
+    pending.usageWrite = (async () => {
+      await previous;
+      if (sameAttributes(usage, pending.lastWritten)) return;
+      await host.setAttributes(usage);
+      pending.lastWritten = usage;
+    })().catch(() => {});
+  }
+  return pending.usageWrite ?? Promise.resolve();
+}
+
 export interface SessionStepHost {
-  /** The base URL sign-in and hook callbacks reach this session at, when the host serves them. */
   readonly callbackBaseUrl?: string;
-  /** Records the session's attributes, such as its title. */
   setAttributes(attributes: Record<string, EveAttributeValue>): Promise<void>;
-  /** The runtime a durable call, such as a workflow tool's, starts in. */
   readonly createRuntime: CreateRuntime;
-  /** Answers a stubbed eval's tool calls; see {@link ToolStubHost}. */
   readonly toolStubs?: ToolStubHost;
-  /**
-   * With `callbackBaseUrl`: the host's delivery, through which a sign-in callback reaches its
-   * asker's inbox, so the askers waiting on the same grant hear the session's own answer.
-   */
   readonly deliver?: DurableHost["deliver"];
 }
 
-/** A turn step on `host`: Workflow runs it inside its `"use step"` boundary (`turnStep`). */
 export function turnStepOn(
   host: SessionStepHost,
 ): (input: TurnStepInput) => Promise<TurnStepResult> {
@@ -175,7 +211,6 @@ export function turnStepOn(
     );
 }
 
-/** One session step, on whichever host runs it. */
 async function runSessionStep(
   input: Entered<TurnStepInput>,
   host: SessionStepHost,
@@ -184,8 +219,12 @@ async function runSessionStep(
   try {
     return await runSessionStepBody(input, pendingAttributes, host);
   } finally {
-    await pendingAttributes.title;
-    await pendingAttributes.usage;
+    const usageWrite = writePendingUsage(pendingAttributes, host);
+    try {
+      await pendingAttributes.title;
+    } finally {
+      await usageWrite;
+    }
   }
 }
 
@@ -194,7 +233,6 @@ async function runSessionStepBody(
   pendingAttributes: PendingStepAttributes,
   host: SessionStepHost,
 ): Promise<DurableStepResult> {
-  // The delivery as accepted, before authorization callbacks are matched out of it.
   const rawDelivery = input.input?.delivery;
   let delivery = rawDelivery;
   const runtimeResults = input.input?.runtimeResults;
@@ -202,8 +240,6 @@ async function runSessionStepBody(
   let durableSession = readDurableSession(input.sessionState);
   const ctx = await deserializeContext(input.serializedContext);
   enterSessionProjection(ctx, durableSession.state);
-  // An earlier attempt may have published past the checkpoint. The step recovers from what it
-  // wrote instead of running the model and tools again, so every position and id follows it.
   const orphaned = await readOrphanedLines({
     sessionId: durableSession.sessionId,
     position: nextLinePosition(ctx),
@@ -219,10 +255,8 @@ async function runSessionStepBody(
   }
   const adapter = ctx.require(ChannelKey);
   const agent = sessionAgent(ctx);
-  // The compiled node whose `agent/tools/` and module scope the step runs.
   const bundle = requireCompiledBundle(ctx);
 
-  // Populate the callback base URL so getHookUrl() works during tool execution.
   if (host.callbackBaseUrl !== undefined) ctx.set(CallbackBaseUrlKey, host.callbackBaseUrl);
 
   const { signIns } = readHitlState(durableSession.state);
@@ -233,7 +267,6 @@ async function runSessionStepBody(
     if (matches.length > 0) {
       const matchedAttemptIds = matches.map((match) => match.result.attemptId);
       const authResults = matches.map((match) => match.result);
-      // The children waiting on the same grant hear this session's answer, as it hears theirs.
       const baseUrl = ctx.get(CallbackBaseUrlKey);
       if (baseUrl !== undefined && host.deliver !== undefined) {
         const own = ownCallbacks(durableSession.sessionId, baseUrl);
@@ -255,7 +288,6 @@ async function runSessionStepBody(
         );
       }
       ctx.set(PendingAuthorizationResultKey, authResults);
-      // The session stops waiting on them; the turn they resume reports their completion.
       const view = sessionView(storedProjection(durableSession.state), durableSession.state);
       const transition = matchSignIns(view, { attemptIds: matchedAttemptIds });
       if (transition.events.length !== 0) throw new Error("matchSignIns must not emit events.");
@@ -265,8 +297,6 @@ async function runSessionStepBody(
     }
   }
 
-  // A new inbound message is a new caller action, not a scheduled occurrence.
-  // Approval/input responses alone keep the parked turn's provenance.
   if (delivery?.payloads.some((payload) => payload.message !== undefined)) {
     ctx.delete(ScheduleIdKey);
     ctx.delete(ScheduleInstanceKey);
@@ -280,17 +310,44 @@ async function runSessionStepBody(
     }
   }
   const previousAuth = ctx.get(AuthKey);
+  const previousSteeredBy = ctx.get(SteeredByKey);
   const hadInitiator = ctx.has(InitiatorAuthKey);
+  const initialEmissionState = turnPosition(currentProjection(ctx));
+  const startedBetweenTurns = isBetweenTurns(currentProjection(ctx));
+  const hasMessagePayload =
+    delivery?.payloads.some((payload) => payload.message !== undefined) === true;
+  const hasOpenApproval =
+    !startedBetweenTurns &&
+    openRequests(currentProjection(ctx).view).some((row) => row.request.kind === "approval");
+  const deferCallerSteeredClear =
+    hasOpenApproval &&
+    hasMessagePayload &&
+    (previousSteeredBy?.length ?? 0) > 0 &&
+    delivery?.steeredBy === undefined &&
+    delivery?.auth != null &&
+    principalOf(delivery.auth) !== ANONYMOUS_PRINCIPAL &&
+    principalOf(delivery.auth) === principalOf(previousAuth);
 
-  // Apply deliver-time auth ferried via `resumeHook` (initial-turn
-  // input has no auth; it was seeded by buildRunContext).
+  if (startedBetweenTurns && initialEmissionState.sessionStarted) setSteeredBy(ctx, []);
   if (delivery?.auth !== undefined) {
-    ctx.set(AuthKey, delivery.auth ?? null);
-    if (!ctx.has(InitiatorAuthKey)) ctx.set(InitiatorAuthKey, delivery.auth ?? null);
+    if (startedBetweenTurns) {
+      ctx.set(AuthKey, delivery.auth ?? null);
+      if (!ctx.has(InitiatorAuthKey)) ctx.set(InitiatorAuthKey, delivery.auth ?? null);
+    } else if (hasMessagePayload && principalOf(delivery.auth) === principalOf(previousAuth)) {
+      ctx.set(AuthKey, delivery.auth ?? null);
+    }
   }
-  // A sign-in callback carries no identity. Resume as the user who started the
-  // sign-in, not whoever spoke in the session while it was pending. Approval
-  // sign-ins (`candidateId`) bind their responder separately.
+  if (delivery !== undefined && hasMessagePayload) {
+    if (delivery.steeredBy !== undefined) setSteeredBy(ctx, delivery.steeredBy);
+    else if (
+      !startedBetweenTurns &&
+      !deferCallerSteeredClear &&
+      (delivery.principalPolicy === "retain" ||
+        (delivery.auth !== undefined && principalOf(delivery.auth) === principalOf(previousAuth)))
+    ) {
+      setSteeredBy(ctx, steeredByAfter(previousSteeredBy ?? [], previousAuth, delivery.auth));
+    }
+  }
   const requester =
     delivery === undefined
       ? completedAuths?.find(({ challenge }) => challenge.candidateId === undefined)?.challenge
@@ -301,6 +358,13 @@ async function runSessionStepBody(
     ...hydrateDurableSession(durableSession),
     history: validateHarnessModelMessages(input.history),
   };
+  const sandboxIdleTimeoutMs = (session: HarnessSession) =>
+    sessionSandboxIdleTimeoutMs({
+      agent,
+      channelState: ctx.get(ChannelKey)?.state,
+      sandboxState: session.sandboxState,
+      sessionId: durableSession.sessionId,
+    });
   const instrumentation = bindSessionInstrumentation({
     agentName: agent.id,
     ctx,
@@ -308,8 +372,6 @@ async function runSessionStepBody(
     sessionId: initialSession.sessionId,
   });
   bindMemoryInstrumentation(ctx, instrumentation?.memory);
-  const initialEmissionState = turnPosition(currentProjection(ctx));
-  const startedBetweenTurns = isBetweenTurns(currentProjection(ctx));
   if (
     !initialEmissionState.sessionStarted &&
     !ctx.has(SessionTitleKey) &&
@@ -324,9 +386,6 @@ async function runSessionStepBody(
   }
 
   if (rawDelivery !== undefined) {
-    // Prepare only the session boundary here. Turn trace state is owned by the
-    // tool loop: preparing it this early would persist stale principals and a
-    // stale start time for deliveries that never start a turn (the park path).
     await contextStorage.run(ctx, () =>
       instrumentation?.preparePreamble({
         sequence: initialEmissionState.sequence,
@@ -336,15 +395,17 @@ async function runSessionStepBody(
     instrumentation?.prepareDelivery(rawDelivery);
   }
 
+  const hookCancellation = new AbortController();
   const publisher = openSessionEventPublisher({
+    cancelTurn:
+      input.input?.control === undefined
+        ? () => hookCancellation.abort(new TurnCancelledError())
+        : undefined,
     ctx,
     origin: "own",
     sessionWritable: input.sessionWritable,
   });
   const { adapterCtx } = publisher.dispatcher;
-  // A hook's `ctx.cancel()` aborts the same signal the harness already honors
-  // for `session.cancel()`, so both settle through one cancellation path.
-  const hookCancellation = new AbortController();
   const abortSignal =
     input.abortSignal === undefined
       ? hookCancellation.signal
@@ -374,28 +435,25 @@ async function runSessionStepBody(
       delivery !== undefined && !startedBetweenTurns
         ? structuredClone(adapterCtx.state)
         : undefined;
-    // Run the adapter's deliver hook for each queued payload and coalesce
-    // the resulting HarnessStepInput values; runtime results ride the same input.
     let resolved: HarnessStepInput | undefined;
     let admission: DeliveryAdmission | undefined;
     if (delivery !== undefined) {
       const delivered: { payload: DeliverPayload; input: StepInput | undefined }[] = [];
-      // History left by `create()` joins the first message's turn. It leaves state only once a
-      // deliver result carries it, so a dropped first message does not lose it.
       const pendingHistory = delivery.payloads.some((payload) => payload.message !== undefined)
         ? readPendingHistory(durableSession.state)
         : [];
       let accepted = 0;
       try {
         for (const payload of delivery.payloads) {
+          const deliveredPayload =
+            delivery.auth === undefined ? payload : { ...payload, auth: delivery.auth };
           const result = adapter.deliver
-            ? await adapter.deliver(payload, adapterCtx)
-            : defaultDeliverResult(payload);
+            ? await adapter.deliver(deliveredPayload, adapterCtx)
+            : defaultDeliverResult(deliveredPayload);
           if (result === undefined || result === null) {
             delivered.push({ input: undefined, payload });
             continue;
           }
-          // `history` is framework-owned, so a channel's deliver hook cannot drop or rewrite it.
           const history = [...(accepted === 0 ? pendingHistory : []), ...(payload.history ?? [])];
           accepted += 1;
           delivered.push({
@@ -419,8 +477,6 @@ async function runSessionStepBody(
       resolved =
         admission.inputs.length === 0 ? undefined : admission.inputs.reduce(coalesceTurnInputs);
     }
-    // A delivery without auth acts as the session's current identity, so
-    // only a delivery that names its sender can be answered by someone else.
     const answers =
       delivery?.auth === undefined
         ? undefined
@@ -431,27 +487,42 @@ async function runSessionStepBody(
             stepInput: resolved,
           });
     if (answers !== undefined) {
-      // The responder settles the request; the turn keeps its caller and
-      // initiator. Adapter state from the answer stays: channels record the
-      // responder and their prompt cards there, not the reply destination.
       resolved = answers;
       if (!hadInitiator) ctx.delete(InitiatorAuthKey);
     }
     const ignoredActiveDelivery =
       delivery !== undefined && resolved === undefined && !startedBetweenTurns;
-    // The adapter saw the incoming caller. A responder's answers, an ignored
-    // correction and other input without a message keep a running turn's
-    // identity; a message joining it may update only its principal's claims.
     let turnAuth = ctx.get(AuthKey);
     if (answers !== undefined || ignoredActiveDelivery) turnAuth = previousAuth;
     else if (delivery !== undefined && !startedBetweenTurns) {
       turnAuth =
-        resolved?.message === undefined ? previousAuth : continueTurnAuth(previousAuth, turnAuth);
+        resolved?.message === undefined
+          ? previousAuth
+          : continueTurnAuth(previousAuth, delivery.auth, delivery.principalPolicy);
     }
     if (turnAuth === undefined) ctx.delete(AuthKey);
     else ctx.set(AuthKey, turnAuth);
+    if (startedBetweenTurns && initialEmissionState.sessionStarted) setSteeredBy(ctx, []);
+    const shouldDeferCallerClear =
+      deferCallerSteeredClear &&
+      delivery !== undefined &&
+      answers === undefined &&
+      !ignoredActiveDelivery &&
+      resolved?.message !== undefined;
+    if (
+      delivery !== undefined &&
+      answers === undefined &&
+      !ignoredActiveDelivery &&
+      resolved?.message !== undefined
+    ) {
+      if (delivery.steeredBy !== undefined) setSteeredBy(ctx, delivery.steeredBy);
+      else if (!startedBetweenTurns && !shouldDeferCallerClear) {
+        setSteeredBy(ctx, steeredByAfter(previousSteeredBy ?? [], turnAuth, delivery.auth));
+      }
+    } else if (!startedBetweenTurns) {
+      setSteeredBy(ctx, previousSteeredBy ?? []);
+    }
     if (ignoredActiveDelivery) {
-      // An ignored correction must not change the reply destination either.
       adapterCtx.state = previousAdapterState!;
     } else {
       if (rawDelivery?.payloads.some((payload) => payload.message !== undefined)) {
@@ -485,9 +556,7 @@ async function runSessionStepBody(
       setChannelContext(ctx, updatedAdapter);
     }
 
-    /** Whether the admission changed the session: its history or its sandbox. */
     let admissionChangedSession = false;
-    /** The admission's commit: the session's start if it hasn't, then each delivery admitted. */
     const admissionFacts = (runtime: ReturnType<typeof buildRuntimeIdentity>): Commit => {
       if (admission === undefined || admitDeliveries(admission.deliveries).length === 0)
         return admitDeliveries([]);
@@ -505,28 +574,20 @@ async function runSessionStepBody(
             },
       });
     };
-    /** The admission commit, with the session's providers its hooks read. */
     const publishAdmission = async (runtime: ReturnType<typeof buildRuntimeIdentity>) => {
       const facts = admissionFacts(runtime);
       if (facts.length === 0) return;
-      // The admission commits before the step's framework context exists, and its hooks read
-      // the session (`ctx.session`) like every other commit's. The session's start resolves
-      // its dynamic connections into a registry, which the step's own scope rebuilds and
-      // rehydrates, and its dynamic skills write their files to the sandbox, whose state the
-      // step's scope resumes.
       const created = sessionProvider.create(ctx, initialSession);
       ctx.setVirtualContext(SessionKey, created.value);
       const registry = await connectionProvider.create(ctx, initialSession);
       if (registry !== undefined) ctx.setVirtualContext(ConnectionRegistryKey, registry.value);
       const sandbox = await sandboxProvider.create(ctx, initialSession);
       if (sandbox !== undefined) ctx.setVirtualContext(SandboxKey, sandbox.value);
-      // A user-role instruction the session's start resolves stays in its slot until the step
-      // builds the conversation, which takes it ahead of the turn's input.
-      // Instrumentation hears the admission like any commit, so providers see the session start.
       const publish = instrumentation?.createHandleEvent({ handleEvent }) ?? handleEvent;
       try {
         await contextStorage.run(ctx, () => publish(facts));
       } finally {
+        await publisher.drain().finally(() => registry?.value.dispose());
         if (sandbox !== undefined) {
           const sandboxState = await sandbox.value.captureState();
           if (
@@ -539,11 +600,6 @@ async function runSessionStepBody(
       }
     };
 
-    /**
-     * A cancel stops the turn its input was selected for. Input it hadn't consumed yet joins that
-     * turn first, opening it if need be, so the cancel settles each delivery with the turn and the
-     * history that keeps the message agrees with the stream.
-     */
     const consumeCancelledInput = async (): Promise<void> => {
       const projection = currentProjection(ctx);
       const waiting = (resolved?.deliveries ?? []).filter(
@@ -553,7 +609,6 @@ async function runSessionStepBody(
       const received = commitTransitions([
         receive(sessionView(projection, initialSession.state), { deliveries: waiting }),
       ]);
-      // The turn is already stopping, so this commit's hooks have nothing left to cancel.
       const emit = createTurnEventHandler({
         abortSignal,
         canCancelTurn: false,
@@ -566,7 +621,6 @@ async function runSessionStepBody(
     };
 
     if (delivery !== undefined && resolved === undefined && startedBetweenTurns) {
-      // Nothing here starts a turn, so a cancel has nothing to stop.
       await publishAdmission(buildRuntimeIdentity(agent)).catch(ignoreTurnCancellation);
       await instrumentation?.flush();
       const aliased = saveSessionProjection(
@@ -601,6 +655,10 @@ async function runSessionStepBody(
       })());
     };
     if (interrupted !== undefined) {
+      initialSession = markSandboxRunning(
+        initialSession,
+        await sandboxIdleTimeoutMs(initialSession),
+      );
       const recovered = await recoverInterruptedStep({
         admission: admissionFacts(runtimeIdentity),
         attempt: interrupted,
@@ -611,19 +669,24 @@ async function runSessionStepBody(
         ctx,
         failed: input.recover,
         publish: async (events, session) => {
-          const scoped = await withContextScope(ctx, session, async (current) => {
-            await prepareDefinitions(current);
-            const emit = createTurnEventHandler({
-              abortSignal,
-              canCancelTurn: false,
-              conversation: current.history,
-              hookCancellation: new AbortController(),
-              publisher,
-            });
-            const publish = instrumentation?.createHandleEvent({ handleEvent: emit }) ?? emit;
-            await publish(events);
-            return { result: undefined, session: current };
-          });
+          const scoped = await withContextScope(
+            ctx,
+            session,
+            async (current) => {
+              await prepareDefinitions(current);
+              const emit = createTurnEventHandler({
+                abortSignal,
+                canCancelTurn: false,
+                conversation: current.history,
+                hookCancellation: new AbortController(),
+                publisher,
+              });
+              const publish = instrumentation?.createHandleEvent({ handleEvent: emit }) ?? emit;
+              await publish(events);
+              return { result: undefined, session: current };
+            },
+            { drain: publisher.drain },
+          );
           return scoped.session;
         },
         session: initialSession,
@@ -634,7 +697,6 @@ async function runSessionStepBody(
       });
       if ("result" in recovered) {
         await instrumentation?.flush();
-        // The attempt that ended the session may have closed its stream already.
         if (recovered.result.action === "done") await publisher.writer.close().catch(() => {});
         return recovered.result;
       }
@@ -646,7 +708,6 @@ async function runSessionStepBody(
     try {
       await publishAdmission(runtimeIdentity);
     } catch (error) {
-      // A hook's cancel on the admission stops the turn below, like a cancel that arrives now.
       if (!isTurnCancellation(error)) {
         await instrumentation?.flush();
         throw error;
@@ -660,6 +721,7 @@ async function runSessionStepBody(
       lifecycleSession: HarnessSession,
       stepInput: HarnessStepInput | undefined,
       signInCompletions: readonly AuthorizationChallenge[] | undefined,
+      lastCall: boolean,
     ): Promise<StepResult> => {
       const step = createExecutionNodeStep({
         steeringSignal: input.steeringSignal,
@@ -680,15 +742,9 @@ async function runSessionStepBody(
         agent,
         node: effectiveNode,
         sessionUsageLimit,
-        // Usage tags are observability, not state: they're written behind the turn, in order
-        // and after the title's write, and the step waits for them only before it returns, so
-        // the turn settles without a run-attribute round trip.
         setAttributes: async (attributes) => {
-          const previous = pendingAttributes.usage ?? pendingAttributes.title;
-          pendingAttributes.usage = (async () => {
-            await previous?.catch(() => {});
-            await host.setAttributes(attributes);
-          })().catch(() => {});
+          recordPendingUsage(pendingAttributes, attributes);
+          if (lastCall) void writePendingUsage(pendingAttributes, host);
         },
       });
       return step(lifecycleSession, stepInput);
@@ -697,10 +753,6 @@ async function runSessionStepBody(
     let completedModelCall: CompletedModelCallCheckpoint | undefined;
     let stepResult: StepResult;
     try {
-      // A signal already aborted at entry (cancellation during an in-line
-      // runtime-action wait) must settle before the park-resume stages run,
-      // or the pending batch would re-park and later re-dispatch. A turn stopped while its
-      // step kept failing settles too, whether or not its signal has reached this step yet.
       if (input.recover?.stopped === true) throw new TurnCancelledError();
       throwIfTurnAborted(abortSignal);
       stepResult = await runModelCallBatch({
@@ -708,69 +760,90 @@ async function runSessionStepBody(
         initialInput: resolved,
         initialSession,
         modelCallsPerStep,
-        runStep: async ({ firstCall, session, stepInput }) => {
-          const result = await runStep(ctx, session, async (enrichedSession) => {
-            // Races session resources against the model call; their users wait for what remains.
-            if (firstCall && input.input?.control === undefined) {
-              startSessionPrewarmers(ctx, "turn");
-            }
-            ctx.setVirtualContext(HandleEventKey, handleEvent);
-            if (host.deliver !== undefined)
-              ctx.setVirtualContext(ResumeSignInKey, signInDelivery(host.deliver));
-            const stubs = ctx.get(ToolStubsKey);
-            if (stubs !== undefined)
-              ctx.setVirtualContext(ToolStubPlaybackKey, toolStubPlayback(host.toolStubs, stubs));
-            ctx.setVirtualContext(ToolChannelKey, {
-              channel: channelOf(ctx),
-              to: createToolChannelTo({
-                createRuntime: host.createRuntime,
-                delegated: hasDelegatedSessionContext(input.serializedContext),
-                loadAgent: () => agent,
-              }),
-            });
-            const schemaSession =
-              firstCall && resolved?.outputSchema !== undefined
-                ? { ...enrichedSession, outputSchema: resolved.outputSchema }
-                : enrichedSession;
-            // The scope's providers start empty; the slots fill what they own.
-            await installDefinitions(ctx);
-            // A sign-in completes before the turn it resumes, in the first call only.
-            const completions =
-              firstCall && completedAuths !== undefined
-                ? completedAuths.map(({ challenge }) => challenge)
-                : undefined;
-            const harnessResult = await runHarnessStep(schemaSession, stepInput, completions);
-            // Only the step knows whether it stopped for an interaction; the tables say which.
-            await publisher.finish({ announce: stoppedForPerson(harnessResult) });
-            return harnessResult;
-          });
-          // The waiting boundary may reach the client before this step returns.
-          // Its settled result wins over a cancellation of that completed turn.
+        runStep: async ({ firstCall, lastCall, session, stepInput }) => {
+          const result = await runStep(
+            ctx,
+            session,
+            async (enrichedSession) => {
+              if (firstCall && input.input?.control === undefined) {
+                startSessionPrewarmers(ctx, "turn");
+              }
+              ctx.setVirtualContext(HandleEventKey, handleEvent);
+              if (firstCall && shouldDeferCallerClear) {
+                ctx.setVirtualContext(DeferCallerSteeredClearKey, true);
+              }
+              if (host.deliver !== undefined)
+                ctx.setVirtualContext(ResumeSignInKey, signInDelivery(host.deliver));
+              const stubs = ctx.get(ToolStubsKey);
+              if (stubs !== undefined)
+                ctx.setVirtualContext(ToolStubPlaybackKey, toolStubPlayback(host.toolStubs, stubs));
+              ctx.setVirtualContext(ToolChannelKey, {
+                channel: channelOf(ctx),
+                to: createToolChannelTo({
+                  createRuntime: host.createRuntime,
+                  delegated: hasDelegatedSessionContext(input.serializedContext),
+                  loadAgent: () => agent,
+                }),
+              });
+              const schemaSession =
+                firstCall && resolved?.outputSchema !== undefined
+                  ? { ...enrichedSession, outputSchema: resolved.outputSchema }
+                  : enrichedSession;
+              await installDefinitions(ctx);
+              const completions =
+                firstCall && completedAuths !== undefined
+                  ? completedAuths.map(({ challenge }) => challenge)
+                  : undefined;
+              const harnessResult = await runHarnessStep(
+                schemaSession,
+                stepInput,
+                completions,
+                lastCall,
+              );
+              if (
+                !canContinueModelCallBatch({
+                  lastCall,
+                  steeringSignal: input.steeringSignal,
+                  result: harnessResult,
+                  projection: currentProjection(ctx),
+                })
+              ) {
+                void writePendingUsage(pendingAttributes, host);
+              }
+              await publisher.finish({ announce: stoppedForPerson(harnessResult) });
+              return harnessResult;
+            },
+            { drain: publisher.drain },
+          );
           if (result.settledTurn === undefined) throwIfTurnAborted(abortSignal);
-          // The call's result carries the lifecycle it published, which batching reads.
           const saved = { ...result, session: saveSessionProjection(result.session, ctx) };
-          // A cut continuation starts from this completed call's private state.
           recordAppliedSession(ctx, saved.session);
           completedModelCall = { result: saved, serializedContext: serializeContext(ctx) };
           return saved;
         },
       });
     } catch (error) {
+      void writePendingUsage(pendingAttributes, host);
       if (!isTurnCancellation(error) && !abortSignal.aborted) {
         await instrumentation?.flush();
         throw error;
       }
       if (completedModelCall === undefined) await consumeCancelledInput();
+      await publisher.drain();
       return createCancelledModelCallBatchResult({
         beforeBatchContext: input.serializedContext,
         checkpoint: completedModelCall,
         ctx,
         initialSession,
+        sandboxIdleTimeoutMs: await sandboxIdleTimeoutMs(
+          completedModelCall?.result.session ?? initialSession,
+        ),
         stepInput: resolved,
       });
     }
 
-    // Re-stamp the current address after handlers add a continuation alias.
+    void writePendingUsage(pendingAttributes, host);
+    await publisher.drain();
     const aliased = saveSessionProjection(
       dropClosedRecords(
         reconcileSessionContinuationToken(ctx, stepResult.session),
@@ -779,6 +852,7 @@ async function runSessionStepBody(
       ctx,
     );
     agentTraceState.pruneAgentTraceState(ctx, aliased.sessionId, aliased.state);
+    dropClosedSignInResults(ctx);
     const nextSerializedContext = serializeContext(ctx);
     stepResult = { ...stepResult, session: aliased };
 
@@ -791,28 +865,36 @@ async function runSessionStepBody(
     if (durableResult.action === "done") await publisher.writer.close();
     return compacted ? { ...durableResult, compacted: true } : durableResult;
   } finally {
-    publisher.writer.release();
+    await publisher.release();
   }
 }
 
-/**
- * The step stopped for an interaction: it says so, or it stopped with nothing of its own to wait on,
- * and the tables say whether that's an interaction (`announceWaiting`).
- */
+function dropClosedSignInResults(ctx: ContextContainer): void {
+  const results = ctx.get(PendingAuthorizationResultKey);
+  if (results === undefined) return;
+  const { interactions } = currentProjection(ctx).view;
+  const open = results.filter(
+    (result) => interactions[signInInteractionId(result)]?.status === "open",
+  );
+  if (open.length === results.length) return;
+  ctx.delete(PendingAuthorizationResultKey);
+  if (open.length > 0) ctx.set(PendingAuthorizationResultKey, open);
+}
+
 function stoppedForPerson(result: StepResult): boolean {
   if (result.held !== undefined) return result.held.kind === "request";
   return result.next === null && result.settledTurn === undefined;
 }
 
-/** A cancel the commit's hooks raised after it was written; the cancel already underway handles it. */
 function ignoreTurnCancellation(error: unknown): void {
   if (!isTurnCancellation(error)) throw error;
 }
 
-/**
- * How the person answered this session's own sign-in, read from its callback: a decline is RFC
- * 6749 `access_denied`, any other error is a failure its asker retries, and none is an acceptance.
- */
+function setSteeredBy(ctx: ContextContainer, steeredBy: readonly SessionAuthContext[]): void {
+  if (steeredBy.length === 0) ctx.delete(SteeredByKey);
+  else ctx.set(SteeredByKey, steeredBy);
+}
+
 function ownSignInAnswer(
   tables: SessionView,
   challenge: AuthorizationChallenge,

@@ -11,6 +11,7 @@ import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js"
 import type { ClientAgentSession } from "#client/agent-session.js";
 import type { RuntimeIdentity, TraceContext } from "#protocol/session-events/families/session.js";
 import type {
+  ClientAuth,
   ClientSessionState,
   CreateSessionOptions,
   SendTurnInput,
@@ -20,6 +21,7 @@ import type {
 import type { Answer } from "#shared/input.js";
 import type { Interaction } from "#protocol/session-projection/reader.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { AgentModelOptionsDefinition } from "#shared/agent-definition.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 import type {
@@ -218,10 +220,6 @@ export interface EveEvalTaskResult {
   /** Distinct trace contexts observed across every captured session. */
   readonly traceContexts: readonly EveEvalTraceContext[];
 }
-
-// ---------------------------------------------------------------------------
-// Assertions
-// ---------------------------------------------------------------------------
 
 /**
  * How a failing assertion affects the verdict. A `"gate"` is a hard
@@ -475,10 +473,6 @@ export interface EveEvalTurn extends EveEvalAssertions, EveEvalOutputAssertions 
   expectOk(): this;
 }
 
-// ---------------------------------------------------------------------------
-// Judge (LLM-as-judge)
-// ---------------------------------------------------------------------------
-
 /** Decision settings used only for scoring, independently of the agent under test. */
 export interface EveEvalJudgeConfig {
   /** Decision model ID or instance. Defaults to the model used by `eve/ai` decide. */
@@ -543,6 +537,19 @@ export interface JudgeContext {
 }
 
 /**
+ * Options for creating a session inside an eval with {@link EveEvalContext.session}.
+ */
+export interface EveEvalSessionOptions extends CreateSessionOptions {
+  /**
+   * Prior conversation the session starts from, as ordered user and assistant text or structured
+   * `parts` (including user file attachments and completed assistant tool exchanges). Joins model
+   * history with the first message; no earlier turn, model call, tool, or hook runs. Requires a
+   * target with dev routes enabled (such as local `eve eval`).
+   */
+  readonly history?: readonly SessionHistoryMessage[];
+}
+
+/**
  * The context passed to `test(t)`. Creates independent sessions and carries
  * run-level assertions, value-level assertions, and model-backed judges.
  *
@@ -563,8 +570,10 @@ export interface EveEvalContext<TContext = unknown> extends EveEvalAssertions {
   /**
    * Create a new session without starting a turn or reading events. Resolves on
    * acceptance with a definite session id and cursor. Every call creates a session.
+   * Pass `history` on a target with dev routes enabled to start from fixed prior
+   * conversation without running earlier turns.
    */
-  session(options?: CreateSessionOptions): Promise<EveEvalSession>;
+  session(options?: EveEvalSessionOptions): Promise<EveEvalSession>;
   /** Create a new session with its first message and wait for the turn to settle. */
   send(message: SendTurnInput["message"], options?: SendTurnOptions): Promise<EveEvalTurn>;
 
@@ -600,10 +609,14 @@ export interface EveEvalTarget {
   readonly capabilities: EveEvalTargetCapabilities;
 }
 
+/** Capabilities a live eval target reports, such as whether its dev-only routes are enabled. */
 export interface EveEvalTargetCapabilities {
   readonly devRoutes: boolean;
 }
 
+/**
+ * Result of dispatching an authored schedule from an eval: the schedule and the sessions it started.
+ */
 export interface EveEvalScheduleDispatchResult {
   readonly scheduleId: string;
   readonly sessionIds: readonly string[];
@@ -629,10 +642,6 @@ export interface EveEvalWatchOptions {
   readonly until?: (event: SessionStreamEvent) => boolean;
 }
 
-// ---------------------------------------------------------------------------
-// Eval definition types
-// ---------------------------------------------------------------------------
-
 /**
  * Shared fields between the user-facing input and the validated eval.
  *
@@ -655,10 +664,6 @@ interface EveEvalBase {
   readonly reporters?: readonly EvalReporter[];
 }
 
-/**
- * Complete top-level key set accepted by {@link defineEval}, used to reject
- * unknown authored keys.
- */
 export interface EveEvalInputFields extends EveEvalBase {
   readonly test?: (t: EveEvalContext) => void | Promise<void>;
 }
@@ -748,10 +753,6 @@ export interface EveEvalRunSummary {
   readonly errored: number;
 }
 
-// ---------------------------------------------------------------------------
-// Eval run configuration
-// ---------------------------------------------------------------------------
-
 /**
  * Run-wide eval configuration authored in `evals.config.ts`.
  *
@@ -799,6 +800,19 @@ export interface EveEvalConfigInput<TContext = unknown> {
    * attempt is a separate result tagged with its 1-based `attempt`.
    */
   readonly repeat?: number;
+  /**
+   * Client credentials for the local dev server, or a resolver called once with
+   * the target. For `--url`, use a resolver and return credentials only for
+   * trusted HTTPS origins. Return `undefined` to use the default auth behavior.
+   * `EVE_EVAL_AUTH_TOKEN` and `EVE_EVAL_OIDC_TOKEN` override this setting on
+   * `--url` runs. Token functions in the credentials run before each request.
+   */
+  readonly targetAuth?:
+    | ClientAuth
+    | ((target: {
+        readonly kind: "local" | "remote";
+        readonly url: URL;
+      }) => ClientAuth | undefined | Promise<ClientAuth | undefined>);
 }
 
 /**

@@ -64,6 +64,7 @@ A message hook decides whether a Slack message starts a turn:
 - Add `title` to set the run title. Public conversations otherwise use the message text; DMs and private channels always use `Private message`.
 - Add `status: "deferred"` to show no thread status until the agent calls a tool. See [Status and guidance](#status-and-guidance).
 - Add `guidance` to tell the model how to treat this one message.
+- Add `turnPolicy` to set how this one message treats a running turn. `{ mode: "steer", principal: "retain" }` lets it join a turn that belongs to someone else. See [Control overlapping turns](#control-overlapping-turns).
 
 | Incoming event                    | Handler order                                                                   |
 | --------------------------------- | ------------------------------------------------------------------------------- |
@@ -145,7 +146,7 @@ message_ts: 1700000000.000004
 
 A call to a tool with [`label: false`](/docs/tools#label-tool-activity) shows no status and doesn't count as that first call, so a deferred turn that only adds a reaction and ends with `no_reply` stays silent.
 
-- Mentions and DMs outside code channels get the `received` acknowledgement, `Thinking...` by default, before their hook runs. `"deferred"` keeps the rest of their turn quiet but can't take the acknowledgement back.
+- Mentions and DMs outside code channels get the `received` acknowledgement, `Thinking...` by default, before their hook runs. Their session starts without waiting for it, so a custom `received` has no ordering guarantee relative to the turn's output. `"deferred"` keeps the rest of their turn quiet but can't take the acknowledgement back.
 - When several messages start one turn, the turn is quiet only if all of them are deferred. A message that isn't deferred and joins a quiet turn shows the status from then on.
 - [Edits](#message-edits) are always deferred. `status` on an `onMessageEdited` result has no effect.
 - For other messages, including every code channel message, `"deferred"` skips the `received` acknowledgement, including one your renderer writes. Renderers that set the thread status themselves still do.
@@ -335,7 +336,7 @@ export default slackChannel({
 - If access depends on organization membership, resolve it from Slack's shared-channel and user data.
 - Keep authorization checks in sensitive tools too. The allowlist controls who starts a turn; tool checks control what that user may read or change.
 
-`defaultSlackAuth` and `ctx.defaultAuth` identify a person as `slack:<team>:<user>`. `<team>` is the app installation workspace when Slack reports one, otherwise the event's team. A Slack Connect user keeps one identity, and one connection sign-in, across messages and button clicks.
+`defaultSlackAuth` and `ctx.defaultAuth` identify a person as `slack:<team>:<user>`. `<team>` is the app installation workspace when Slack reports one, otherwise the event's team. A Slack Connect user keeps one identity, and one connection sign-in, across messages and button clicks. See [Identify Slack callers](#identify-slack-callers) for every field of that auth.
 
 `onAnswers` runs when someone clicks an approval or question control, before the session resumes:
 
@@ -347,6 +348,20 @@ export default slackChannel({
 While `onAnswers` or `approvalChannel` is set, only the Slack controls answer a pending request. A message typed in the thread or DM reaches the agent as a new message under the [turn policy](#control-overlapping-turns). With the default `"steer"` policy, it withdraws an open question.
 
 Post sensitive requests in conversations limited to the intended approvers. Re-check `ctx.session.auth.current` in a sensitive tool before it changes anything.
+
+#### Identify Slack callers
+
+`defaultSlackAuth` and `ctx.defaultAuth` return the same auth for a message and for a button click. Tools see it as `ctx.session.auth.current`, and approval policies see it as `request.principal` and `response.principal`:
+
+| Field           | Value                                                                                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `authenticator` | `"slack-webhook"`                                                                                                                               |
+| `issuer`        | `"slack:<team>"`, or `"slack"` when Slack reports no team                                                                                       |
+| `principalId`   | `"slack:<team>:<user>"`, or `"slack:<team>:bot:<user>"` for a bot                                                                               |
+| `principalType` | `"user"`, or `"service"` for a bot                                                                                                              |
+| `attributes`    | `user_id`, `channel_id`, and `author_type` (`"user"` or `"bot"`), plus `team_id`, `thread_ts`, `user_name`, `full_name`, and `email` when known |
+
+Match `principalId` against an allowlist to authorize specific people, and check `authenticator` and `principalType` to accept only people in Slack.
 
 #### Use Slack's action token
 
@@ -532,6 +547,24 @@ export default slackChannel({
 });
 ```
 
+Return `turnPolicy` from a message hook to set the policy for one message. It replaces the channel's `turnPolicy`. `{ mode: "steer", principal: "retain" }` lets another person's message join a running turn, which keeps its caller:
+
+```ts title="agent/channels/slack.ts"
+import { defaultSlackAuth, slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  async onMessage(ctx, message) {
+    const auth = defaultSlackAuth(message, ctx);
+    if (ctx.isBotMentioned()) {
+      return { auth, turnPolicy: { mode: "steer", principal: "retain" } };
+    }
+    return { auth };
+  },
+});
+```
+
+When following a thread without mentions and using `no_reply`, return `principal: "retain"` only on messages directed at the agent (such as mentions). Setting channel-level `principal: "retain"` lets unmentioned side-chat interrupt a running turn, hold the caller's identity, or end the turn if the model calls `no_reply`.
+
 Message and interaction hooks expose the thread's session operations on `ctx`:
 
 ```ts
@@ -706,7 +739,7 @@ Public channels are `public`; DMs, group DMs, and private channels are `private`
 | `route`           | `/eve/v1/slack`                                             | Path for Events API, interactivity, and slash command requests.                                                                                  |
 | `api`             | Slack's own hosts and the global `fetch`                    | `{ apiBaseUrl, fileBaseUrl, fetch }`. See [Point the channel at a different Slack API host](#point-the-channel-at-a-different-slack-api-host).   |
 | `botName`         | The channel name, cut to 35 characters                      | App name in the generated Slack app manifest.                                                                                                    |
-| `turnPolicy`      | `"steer"`                                                   | `"steer"` or `"queue"`. See [Control overlapping turns](#control-overlapping-turns).                                                             |
+| `turnPolicy`      | `"steer"`                                                   | `"steer"`, `"queue"`, or `{ mode: "steer", principal }`. See [Control overlapping turns](#control-overlapping-turns).                            |
 | `messageContext`  | Off                                                         | `{ users }` adds sender names, and emails with `email: true`, to model context. See [Add sender names and emails](#add-sender-names-and-emails). |
 | `threadContext`   | Off                                                         | Load earlier thread replies. `{}` means `since: "thread-root"`. See [Load prior thread messages](#load-prior-thread-messages).                   |
 | `codeChannels`    | `false`                                                     | Serve Slack code channels as one session each. See [Serve Slack code channels](#serve-slack-code-channels).                                      |

@@ -21,7 +21,7 @@ import {
 
 const SELF_MODIFICATION_CONFIG = { local: { enabled: true } };
 
-const DEVELOPMENT_EXTENSION_IDS = ["self-modification"] as const;
+const DEVELOPMENT_EXTENSION_IDS = ["self"] as const;
 
 export type DevelopmentExtensionId = (typeof DEVELOPMENT_EXTENSION_IDS)[number];
 
@@ -29,8 +29,6 @@ export interface DevelopmentExtensionSelection {
   readonly enabled: readonly DevelopmentExtensionId[];
 }
 
-// Hosted bundles can retain compiler modules, so package-owned paths must stay unresolved
-// until a development extension is actually selected.
 let bundledExtensionById: ReadonlyMap<string, BundledExtensionMount> | undefined;
 let developmentSourceRegistry: AgentSourceRegistry | undefined;
 
@@ -40,7 +38,7 @@ function getBundledExtensionById(): ReadonlyMap<string, BundledExtensionMount> {
       (
         [
           {
-            namespace: "self-modification",
+            namespace: "self",
             importSpecifier: "eve/extensions/self-modification/local",
             entryPath: resolvePackageSourceFilePath("src/self-modification/extension/extension.ts"),
             config: SELF_MODIFICATION_CONFIG,
@@ -55,7 +53,6 @@ function getBundledExtensionById(): ReadonlyMap<string, BundledExtensionMount> {
   return bundledExtensionById;
 }
 
-/** Returns the registry used only by generated local-development module maps. */
 export function getDevelopmentExtensionSourceRegistry(): AgentSourceRegistry {
   developmentSourceRegistry ??= createAgentSourceRegistry([], {
     extensionDeclarations: [...getBundledExtensionById().values()].map(
@@ -77,7 +74,6 @@ export function noDevelopmentExtensions(): DevelopmentExtensionSelection {
   return { enabled: NO_DEVELOPMENT_EXTENSION_IDS };
 }
 
-/** Discovers selected bundled extensions and creates their root mount candidates. */
 export async function prepareDevelopmentExtensions(input: {
   readonly diagnostics: CompilerDiagnostic[];
   readonly manifest: AgentSourceManifest;
@@ -91,6 +87,9 @@ export async function prepareDevelopmentExtensions(input: {
     ...input.manifest.extensions.map((extension) => mountRefNamespace(extension.logicalPath)),
     ...input.manifest.resolvedExtensions.map((extension) => extension.namespace),
   ]);
+  const existingSpecifiers = new Set(
+    input.manifest.resolvedExtensions.map((extension) => extension.specifier),
+  );
   const selected = new Map<string, BundledExtensionMount>();
   const extensionsById =
     input.selection.enabled.length === 0 ? undefined : getBundledExtensionById();
@@ -104,7 +103,12 @@ export async function prepareDevelopmentExtensions(input: {
         `Development extensions use namespace "${extension.namespace}" more than once.`,
       );
     }
-    if (existingNamespaces.has(extension.namespace)) continue;
+    if (
+      existingNamespaces.has(extension.namespace) ||
+      existingSpecifiers.has(extension.importSpecifier)
+    ) {
+      continue;
+    }
     existingNamespaces.add(extension.namespace);
     selected.set(extension.namespace, extension);
   }

@@ -1,4 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { CompiledModuleMap } from "#compiler/module-map.js";
+import type { DynamicContext } from "#dynamic/definition.js";
+import { mockModel } from "#evals/mock-model.js";
+import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
+import { chatgpt, openai } from "#public/models/openai/index.js";
+import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
+import { inheritParentModel } from "#runtime/subagents/inherit-parent-model.js";
 
 import {
   beforeModelCall,
@@ -6,6 +15,7 @@ import {
   evaluationError,
   definitionSession,
 } from "#internal/testing/definition-session.js";
+import { defineInstructions } from "#public/definitions/instructions.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
 import { readDynamicSubagentSelections } from "./subagents.js";
@@ -74,6 +84,37 @@ describe("dynamic subagents", () => {
     expect(seen).toEqual(["openai/gpt-5.4"]);
   });
 
+  it("reads an async dynamic model chosen earlier in the same evaluation without a static default", async () => {
+    const seen: string[] = [];
+    const { ctx } = definitionSession({
+      dynamicModel: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return "openai/gpt-5.4";
+      },
+      instructions: [
+        {
+          evaluate: (dynamicCtx) => {
+            seen.push(`instructions:${dynamicCtx.model.id}`);
+            return defineInstructions({ content: `Using ${dynamicCtx.model.id}` });
+          },
+          slug: "model-aware",
+        },
+      ],
+      subagents: [
+        {
+          evaluate: (dynamicCtx) => {
+            seen.push(`subagent:${dynamicCtx.model.id}`);
+            return null;
+          },
+          name: "helper",
+        },
+      ],
+    });
+
+    await beforeModelCall(ctx);
+    expect(seen.sort()).toEqual(["instructions:openai/gpt-5.4", "subagent:openai/gpt-5.4"]);
+  });
+
   it.each([
     ["an authored tool's name", { toolNames: ["analyst"] }, 'collides with the tool "analyst"'],
     ["eve's namespace", { name: "eve" }, 'uses the reserved name "eve"'],
@@ -103,5 +144,113 @@ describe("dynamic subagents", () => {
     expect(await evaluationError(ctx)).toContain(
       "Declare packaging configuration such as build.externalDependencies on the root agent",
     );
+  });
+});
+
+describe("a dynamic subagent that runs its parent's model", () => {
+  const agentSource = {
+    exportName: undefined,
+    logicalPath: "agent.ts",
+    sourceId: "agent.ts",
+    sourceKind: "module" as const,
+  };
+  const followsParent = (ctx: DynamicContext) =>
+    inheritParentModel(defineAgent({ description: "Edits the agent.", model: ctx.model.id }));
+  const namesParentId = (ctx: DynamicContext) =>
+    defineAgent({ description: "Edits the agent.", model: ctx.model.id });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    { label: "chatgpt()", contextWindowTokens: 200_000, model: () => chatgpt() },
+    { label: "openai()", contextWindowTokens: 400_000, model: () => openai("gpt-5.4") },
+    { label: "mockModel", contextWindowTokens: 1_000_000, model: () => mockModel() },
+  ])(
+    "keeps a $label parent's provider across a restore",
+    async ({ contextWindowTokens, model }) => {
+      const instance = model();
+      const parent: RuntimeModelReference = {
+        contextWindowTokens,
+        id: formatLanguageModelGatewayId(instance),
+        source: agentSource,
+      };
+      const { ctx } = definitionSession({
+        model: parent,
+        subagents: [{ evaluate: followsParent, name: "editor" }],
+      });
+      await beforeModelCall(ctx);
+
+      const selection = readDynamicSubagentSelections(ctx)["subagents/editor"];
+      if (selection?.kind !== "subagent") throw new Error("Expected a local subagent.");
+      const restored = JSON.parse(
+        JSON.stringify(selection.agentConfig.model),
+      ) as RuntimeModelReference;
+      expect(restored).toEqual({ ...parent, sourceNodeId: "root" });
+
+      vi.stubEnv("NODE_ENV", "production");
+      const moduleMap: CompiledModuleMap = {
+        nodes: {
+          root: { modules: { "agent.ts": { default: defineAgent({ model: instance }) } } },
+          "subagents/editor": { modules: {} },
+        },
+      };
+      await expect(
+        resolveRuntimeModelReference(restored, { moduleMap, nodeId: "subagents/editor" }),
+      ).resolves.toBe(instance);
+    },
+  );
+
+  it("routes a model string equal to the parent's id through Gateway", async () => {
+    const { ctx } = definitionSession({
+      model: { contextWindowTokens: 200_000, id: "codex/gpt-5.5", source: agentSource },
+      subagents: [{ evaluate: namesParentId, name: "editor" }],
+    });
+    await beforeModelCall(ctx);
+
+    const selection = readDynamicSubagentSelections(ctx)["subagents/editor"];
+    if (selection?.kind !== "subagent") throw new Error("Expected a local subagent.");
+    expect(selection.agentConfig.model).not.toHaveProperty("source");
+    expect(selection.agentConfig.model).not.toHaveProperty("sourceNodeId");
+  });
+
+  it("inherits a Gateway parent's id and window", async () => {
+    const { ctx } = definitionSession({
+      model: { contextWindowTokens: 1_000_000, id: "acme/custom-model" },
+      subagents: [{ evaluate: followsParent, name: "editor" }],
+    });
+    await beforeModelCall(ctx);
+
+    expect(readDynamicSubagentSelections(ctx)["subagents/editor"]).toMatchObject({
+      agentConfig: { model: { contextWindowTokens: 1_000_000, id: "acme/custom-model" } },
+    });
+  });
+
+  it("inherits nothing for a model the subagent names itself", async () => {
+    const { ctx } = definitionSession({
+      model: { contextWindowTokens: 200_000, id: "codex/gpt-5.5", source: agentSource },
+      subagents: [{ evaluate: () => analyst(), name: "analyst" }],
+    });
+    await beforeModelCall(ctx);
+
+    const selection = readDynamicSubagentSelections(ctx)["subagents/analyst"];
+    if (selection?.kind !== "subagent") throw new Error("Expected a local subagent.");
+    expect(selection.agentConfig.model).toEqual({
+      contextWindowTokens: 400_000,
+      id: "openai/gpt-5.4",
+    });
+  });
+
+  it("still rejects a provider instance the subagent returns", async () => {
+    const { ctx } = definitionSession({
+      subagents: [
+        {
+          evaluate: () => defineAgent({ description: "Edits the agent.", model: chatgpt() }),
+          name: "editor",
+        },
+      ],
+    });
+    expect(await evaluationError(ctx)).toContain("durable model selections must be serializable");
   });
 });

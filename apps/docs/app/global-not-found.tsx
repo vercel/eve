@@ -2,8 +2,12 @@ import type { Metadata } from "next";
 import "./global.css";
 
 export const metadata: Metadata = {
-  title: "Page not found - eve",
+  title: "Page not found – eve",
   description: "The requested eve documentation page does not exist.",
+  robots: {
+    index: false,
+    follow: true,
+  },
 };
 
 const GlobalNotFound = () => (

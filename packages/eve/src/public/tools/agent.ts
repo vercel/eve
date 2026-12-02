@@ -23,6 +23,9 @@ export type AgentModelsTool = WorkflowServeToolDefinition<AgentModelsToolInput, 
 /** One model an `agent({ models })` tool offers. */
 export type AgentToolModel = ModelOption;
 
+/**
+ * Options for {@link agent}. Pass `models` to let the model choose which model each new task runs on.
+ */
 export interface AgentToolOptions<
   TModels extends Readonly<Record<string, AgentToolModel>> = Readonly<
     Record<string, AgentToolModel>
@@ -97,13 +100,12 @@ export function agent(options: AgentToolOptions = {}): AgentTool | AgentModelsTo
   return attachAgentToolModels(
     frameworkTool(
       defineWorkflowTool({
-        // Choosing a model is the root session's decision; subagents never get this tool.
         availableInSubagents: false,
         description: [
-          "Delegate a focused subtask to a copy of yourself, optionally on another model.",
-          "Each call starts a task, so start independent tasks before waiting for them.",
+          "Delegate an independent, self-contained subtask to a copy of yourself, optionally on another model.",
+          "Prefer doing routine file reads, targeted edits, and test runs directly; delegate only when isolated exploration, a different model, or genuinely independent work saves effort.",
           "A task keeps the model it started with.",
-          "In message, state the goal, what to return, and whether it may change files.",
+          "Specify the goal, expected output, and whether it may edit files (if so, give it a non-overlapping scope).",
         ].join(" "),
         inputSchema,
         serve: agentModelsServeWorkflow,

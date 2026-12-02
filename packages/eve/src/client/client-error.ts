@@ -11,6 +11,8 @@ export type ClientErrorCode =
   | "forbidden"
   | "info_forbidden"
   | "eve_production_auth_not_configured"
+  | "rate_limited"
+  | "request_rejected"
   | "session_stranded"
   | "session_expired"
   | "descendant_unavailable"
@@ -84,7 +86,6 @@ export class ClientSessionStrandedError extends ClientError {
   }
 }
 
-/** Builds the most specific client error for a failed eve session request. */
 export function createClientError(
   status: number,
   body: string,

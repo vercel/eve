@@ -1,17 +1,29 @@
+import { sameResponder } from "#approval/requester-only.js";
+import { AuthKey, DeferCallerSteeredClearKey, SessionKey, SteeredByKey } from "#context/keys.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import { transition } from "#harness/session-machine/commit.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { stepCatalog } from "#definitions/step.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { collectWorkflowCalls } from "#harness/coordination.js";
+import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
+import { collectPromotedTasks, collectWorkflowCalls } from "#harness/coordination.js";
+import { cancelPromotedTasks } from "#tools/task-handoff.js";
+import {
+  collectProgramWorkflowCalls,
+  isProgramTool,
+  withOwnOutputs,
+} from "#harness/program-calls.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
+import { newProgram, savePrograms, type ProgramRun } from "#harness/session-machine/programs.js";
 import { completeSignIn, runnableCalls, settle } from "#harness/session-machine/transitions.js";
 import {
+  type ApprovalAsk,
   type ApprovedCall,
   type SessionView,
   type SuspendedStep,
 } from "#harness/session-machine/view.js";
-import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
+import { SIGN_IN_DECLINED, signInAttemptKey } from "#harness/hitl/sign-ins.js";
+import { isModelSignInName } from "#models/definition.js";
 import { signInInteractionId } from "#harness/interaction-facts.js";
 import type { Step } from "#harness/step/context.js";
 import { park } from "#harness/step/park.js";
@@ -22,11 +34,13 @@ import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import { applyEndingSignIns, stepCallsBack } from "./sign-in-callbacks.js";
 import {
   admitAnswers,
+  askRecheckedApprovals,
   dispatch,
   approvalMemory,
   openLimit,
   queueInput,
   requireSignIn,
+  responsePolicyRequestIds,
   type RunnableCall,
   settleApprovals,
   settleLimit,
@@ -34,8 +48,8 @@ import {
   withdrawUnavailable,
 } from "./approvals.js";
 import { runApprovedCalls, signInReports } from "./approved-calls.js";
-import { SignInCompletedKey } from "#harness/authorization.js";
-import { publishDenial, type CallResult } from "#harness/call-executor.js";
+import { getAuthorizationResults, SignInCompletedKey } from "#harness/authorization.js";
+import { approvalAsk, publishDenial, type CallResult } from "#harness/call-executor.js";
 import { checkResponders, weighResponders } from "./responders.js";
 import {
   compactInput,
@@ -49,41 +63,32 @@ import { decideApproval } from "#harness/tools.js";
 import { changedSinceOffered, changedToolMessage, failedCall } from "#harness/approval-outcome.js";
 import { settleCall } from "#harness/session-machine/calls.js";
 
-/**
- * What a delivery leaves for its step once its answers are admitted. `stop` ends the step: a
- * response policy committed and runs next step, or a responder must sign in first. `run` carries
- * the turn's input, without the answers, and whether a message steers the turn.
- */
 export type HumanInputIntake =
   | { readonly kind: "stop"; readonly result: StepResult }
   | {
       readonly kind: "run";
       readonly input: HarnessStepInput | undefined;
-      /** The message the turn receives, as the stream shows it. */
       readonly message?: HarnessStepInput["message"];
-      /** A plain-text answer consumed the message, so the model never reads it. */
       readonly consumedMessage: boolean;
-      /** The delivery carries input for a turn. */
       readonly opensTurn: boolean;
-      /** A message steers the turn past what it waits on. */
       readonly steer: boolean;
     };
 
-/**
- * Admits a delivery's answers: a sign-in callback completes its sign-in, a stale answer becomes
- * text, a typed one the answer it stands for, and each answer stands once its checks and response
- * policy allow it. Nothing is decided here; `settleHumanInput` decides.
- */
 export async function admitHumanInput(
   step: Step,
   input: HarnessStepInput | undefined,
   options: { readonly takeQueued: boolean },
 ): Promise<HumanInputIntake> {
   const { config } = step;
-  // A sign-in completes first, at the coordinates of the turn it holds.
   const completions = config.signInCompletions ?? [];
-  if (completions.length > 0) await step.apply(completeSignIn(step.view(), { completions }));
-  // Answers a response policy weighs meet it first, as a responder's sign-in callback resumes.
+  if (completions.length > 0) {
+    const declined = new Set(
+      getAuthorizationResults().flatMap(({ attemptId, callback }) =>
+        attemptId !== undefined && callback.params.error === SIGN_IN_DECLINED ? [attemptId] : [],
+      ),
+    );
+    await step.apply(completeSignIn(step.view(), { completions, declined }));
+  }
   const weighed = await weighResponders(step.view(), {
     now: Date.now(),
     tools: () => toolsOf(step),
@@ -114,34 +119,29 @@ export async function admitHumanInput(
   if (delivered.takeQueued && step.view().turn.queued !== undefined) {
     await step.apply(transition({ events: [], turn: { ...step.view().turn, queued: undefined } }));
   }
-  // A typed approval answers like a press, so the approval's response policy decides it.
   const typed = typedAnswers ? resolveTypedApproval(step.view(), delivered.input) : delivered.input;
   const limit = openLimit(step.view());
-  // A new message steers the held turn, unless it waits behind the budget prompt. A typed answer
-  // is not a new message. A message queued behind a policy's answer or a responder's sign-in
-  // still steers: without it, the turn re-runs a step that parks again, forever.
   const messaged =
     (delivered.input?.message !== undefined && typed?.message !== undefined) ||
     delivered.displayMessage !== undefined;
   const steer = messaged && limit === undefined;
   const steered = steer ? await withdrawSteeredSignIns(step, typed) : typed;
 
-  // A typed answer to the budget prompt is an answer like a press.
   const answered: ResolvedStepInput | undefined =
     limit === undefined || !typedAnswers
       ? steered
       : resolveTextInput(step.view().projection.view, steered);
-  // Who gave each answer decides whether it stands now, waits for a response policy, or is
-  // refused.
   const check = checkResponders(step.view(), answered, Date.now());
   await step.apply(admitAnswers(step.view(), { check, delivery: answered }));
   if (Object.keys(check.weigh).length > 0) {
-    // The answers are recorded before any policy runs: the next step weighs them, with the rest
-    // of the delivery.
     await step.apply(queueInput(step.view(), compactInput(withoutResponses(answered))));
     return { kind: "stop", result: { next: step.runStep, session: step.session } };
   }
   const consumedMessage = answered?.messageConsumed === true;
+  if (step.ctx.get(DeferCallerSteeredClearKey) === true) {
+    step.ctx.delete(DeferCallerSteeredClearKey);
+    if (!consumedMessage && messaged) clearSteeredBy(step);
+  }
   return {
     consumedMessage,
     input: withoutResponses(answered),
@@ -152,34 +152,26 @@ export async function admitHumanInput(
   };
 }
 
-/**
- * What the person decided: the budget answer, and the calls that run now: those they approved,
- * and those a sign-in stopped whose sign-ins have called back.
- */
 export interface HumanDecisions {
   readonly limit?: { readonly granted: boolean };
   readonly approved: readonly RunnableCall[];
-  /** Approvals settled on their answers: the model reads their results before the turn input. */
   readonly settledApprovals: boolean;
 }
 
-/**
- * The person's standing answers decide what they answer: the budget prompt settles, and each
- * step's approvals settle together once each has an answer, or when a message steers past them.
- * A call a sign-in stopped runs once its sign-ins have called back, as the call that asked.
- */
 export async function settleHumanInput(
   step: Step,
   intake: Extract<HumanInputIntake, { readonly kind: "run" }>,
 ): Promise<HumanDecisions> {
   const limit = settleLimit(step.view());
   if (limit.events.length > 0) await step.apply(limit);
-  // Approved calls run with the step's tools, built before anything runs.
   if (step.view().turn.suspended.length > 0) await toolsOf(step);
   const settled = settleApprovals(step.view(), {
     steer: intake.steer,
   });
   await step.apply(settled);
+  if (callerApprovedSettled(step, settled.approved)) {
+    clearSteeredBy(step);
+  }
   const view = step.view();
   const resumed = view.turn.suspended.flatMap((parked) =>
     runnableCalls(view, parked).map((approval) => ({ approval, step: parked })),
@@ -191,26 +183,15 @@ export async function settleHumanInput(
   };
 }
 
-/**
- * What the decisions do once the turn has the delivery: a budget answer grants a fresh budget or
- * ends the turn tree, the steps denials completed commit, and approved calls run.
- */
 export async function applyHumanDecisions(
   step: Step,
   decided: HumanDecisions,
 ): Promise<StepResult | undefined> {
-  // A grant needs no write: its accepted budget prompt started the new window.
   if (decided.limit?.granted === false) throw new SessionLimitDeclinedError();
   await step.apply(settle(step.view(), { results: [] }));
   return runApproved(step, decided.approved);
 }
 
-/**
- * Runs the calls cleared to run, each with the tools of the step that asked and as the turn's
- * requester: workflow and agent calls join the runs their steps wait on, and local calls run
- * here, in the step's first attempt. A call that needs a sign-in stops the turn for it, and
- * waits in its step until the sign-in calls back.
- */
 async function runApproved(
   step: Step,
   approved: readonly RunnableCall[],
@@ -221,11 +202,21 @@ async function runApproved(
     byStep.set(parked, [...(byStep.get(parked) ?? []), approval]);
   }
   const tasks: RuntimeWorkflowTaskRequest[] = [];
+  const programs: ProgramRun[] = [];
   const denied: CallResult[] = [];
-  const local: { approvals: ApprovedCall[]; tools: HarnessToolLookup }[] = [];
+  const local: {
+    allowTaskPromotion: boolean;
+    approvals: ApprovedCall[];
+    tools: HarnessToolLookup;
+    turnId: string;
+  }[] = [];
   const claimed = new Set<string>();
+  const asks: ApprovalAsk[] = [];
+  const responseAuth: string[] = [];
   for (const [parked, approvals] of byStep) {
-    const tools = await toolsOf(step);
+    const asked = asks.length;
+    const tools =
+      parked.program === undefined ? await toolsOf(step) : withOwnOutputs(await toolsOf(step));
     const workflows = new Map<string, { approval: ApprovedCall; clearance: Clearance }>();
     for (const approval of approvals) {
       const tool = tools.get(approval.call.toolName);
@@ -244,6 +235,12 @@ async function runApproved(
         callId: approval.call.callId,
         input: approval.call.input,
       });
+      const approvedBy = approvedClearance(step.view().projection.view, approval.call.callId);
+      if (recheck.awaitsPerson === true && approvedBy === undefined) {
+        const { callId, input, toolName } = approval.call;
+        asks.push(approvalAsk({ input, toolCallId: callId, toolName }, tool, recheck));
+        continue;
+      }
       if (recheck.denied) {
         denied.push(
           ...(
@@ -254,21 +251,48 @@ async function runApproved(
           ).settled,
         );
       } else {
-        // A person's acceptance clears the call; the recheck only confirms it still may run.
-        const clearance =
-          approvedClearance(step.view().projection.view, approval.call.callId) ?? recheck.clearance;
+        const clearance = approvedBy ?? recheck.clearance;
         if (clearance === undefined)
           throw new Error(`Approved call "${approval.call.callId}" has no clearance to dispatch.`);
+        if (isProgramTool(tool)) {
+          programs.push(
+            newProgram(
+              approval.call.callId,
+              approval.call.toolName,
+              approval.call.input,
+              parked.event,
+              tool.workflowProgram?.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
+            ),
+          );
+          continue;
+        }
         workflows.set(approval.call.callId, { approval, clearance });
       }
     }
+    responseAuth.push(...responsePolicyRequestIds(tools, asks.slice(asked)));
     local.push({
+      allowTaskPromotion: parked.program === undefined,
       approvals: approvals
         .filter((approval) => tools.get(approval.call.toolName)?.workflowId === undefined)
         .map((approval) => reportingOnce(step.view(), approval, claimed)),
       tools,
+      turnId: parked.event.turnId,
     });
     if (workflows.size === 0) continue;
+    if (parked.program !== undefined) {
+      tasks.push(
+        ...collectProgramWorkflowCalls(
+          [...workflows.values()].map(({ approval: { call }, clearance }) => ({
+            callId: call.callId,
+            clearance,
+            input: call.input,
+            toolName: call.toolName,
+          })),
+          tools,
+        ),
+      );
+      continue;
+    }
     const dispatched = collectWorkflowCalls({
       clearances: Object.fromEntries(
         [...workflows.entries()].map(([callId, { clearance }]) => [callId, clearance]),
@@ -287,6 +311,15 @@ async function runApproved(
   }
   if (denied.length > 0) await step.apply(settle(step.view(), { results: denied }));
   if (tasks.length > 0) await step.apply(dispatch(step.view(), { tasks }));
+  if (programs.length > 0) await step.apply(savePrograms(step.view(), programs));
+  if (asks.length > 0) {
+    await step.apply(
+      askRecheckedApprovals(step.view(), {
+        requests: asks,
+        responseAuthRequiredRequestIds: responseAuth,
+      }),
+    );
+  }
 
   const calls = local.flatMap(({ approvals }) => approvals);
   step.frameworkToolNames = new Set(
@@ -297,14 +330,13 @@ async function runApproved(
     ),
   );
   if (calls.length === 0) return undefined;
-  // One reporter for every group: a group's call can complete a sign-in another group's call
-  // stopped on, and each attempt settles once. It stays until every group has finished, so a
-  // group that fails doesn't take it from a sibling still running.
   const signIns = signInReports({ publish: step.publish, view: () => step.view() });
   step.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
   const groups = await Promise.allSettled(
-    local.map(async ({ approvals, tools }) => {
-      if (approvals.length === 0) return { settled: [], signIns: [] };
+    local.map(async ({ allowTaskPromotion, approvals, tools, turnId }) => {
+      if (approvals.length === 0) {
+        return { approvals: [], promotedTasks: [], settled: [], signIns: [], tools, turnId };
+      }
       const view = step.view().projection.view;
       const call = view.calls[approvals[0]!.call.callId];
       const runId = call === undefined ? undefined : callRun(view, call);
@@ -319,8 +351,9 @@ async function runApproved(
               turnId: runTurn(view, run.runId),
               isFrameworkTool: (name) => step.frameworkToolNames.has(name),
             });
-      return await runApprovedCalls({
+      const result = await runApprovedCalls({
         abortSignal: step.config.abortSignal,
+        allowTaskPromotion,
         approvalMemory: approvalMemory(step.view()),
         approvals,
         messages: step.session.history,
@@ -331,21 +364,57 @@ async function runApproved(
         tools,
         view: () => step.view(),
       });
+      return { ...result, tools, turnId };
     }),
   );
   step.ctx.delete(SignInCompletedKey);
-  const executed = groups.map((group) => {
-    if (group.status === "rejected") throw group.reason;
-    return group.value;
-  });
-  await step.apply(settle(step.view(), { results: executed.flatMap((run) => run.settled) }));
-  // A cancellation ends the turn once the calls it cut short have their results.
+  const fulfilled = groups.flatMap((group) => (group.status === "fulfilled" ? [group.value] : []));
+  const allPromoted = fulfilled.flatMap((run) => run.promotedTasks);
+  const rejectedGroup = groups.find((group) => group.status === "rejected");
+  if (rejectedGroup?.status === "rejected") {
+    await cancelPromotedTasks(allPromoted);
+    throw rejectedGroup.reason;
+  }
+  if (step.config.abortSignal?.aborted === true) {
+    await cancelPromotedTasks(allPromoted);
+  } else {
+    try {
+      const promotedRequests: RuntimeWorkflowTaskRequest[] = [];
+      for (const run of fulfilled) {
+        if (run.promotedTasks.length === 0) continue;
+        const promoted = collectPromotedTasks({
+          promotedTasks: run.promotedTasks,
+          session: step.session,
+          turnId: run.turnId,
+        });
+        step.session = promoted.session;
+        promotedRequests.push(...promoted.workflowRequests);
+      }
+      if (promotedRequests.length > 0) {
+        await step.apply(dispatch(step.view(), { tasks: promotedRequests }));
+      }
+    } catch (error) {
+      await cancelPromotedTasks(allPromoted);
+      throw error;
+    }
+  }
+  await step.apply(settle(step.view(), { results: fulfilled.flatMap((run) => run.settled) }));
+  const localAsks = fulfilled.flatMap((run) => run.approvals);
+  if (localAsks.length > 0) {
+    await step.apply(
+      askRecheckedApprovals(step.view(), {
+        requests: localAsks,
+        responseAuthRequiredRequestIds: fulfilled.flatMap((run) =>
+          responsePolicyRequestIds(run.tools, run.approvals),
+        ),
+      }),
+    );
+  }
   throwIfTurnAborted(step.config.abortSignal);
   const signIn = resolveInlineAuthorizationInterrupt({
-    signIns: executed.flatMap((run) => run.signIns),
+    signIns: fulfilled.flatMap((run) => run.signIns),
   });
   if (signIn === undefined) return undefined;
-  // A stopped call keeps the approval it ran on, so it runs on it again after the sign-in.
   const byCallId = new Map(calls.map((approval) => [approval.call.callId, approval]));
   await applyEndingSignIns(
     step,
@@ -362,11 +431,6 @@ async function runApproved(
   return park(step);
 }
 
-/**
- * Calls a sign-in stopped can share it, and it reports once: with the first call to run it, unless
- * a call that ran earlier reported it (its interaction is no longer open). `claimed` holds the
- * sign-ins the calls in this batch already took.
- */
 function reportingOnce(view: SessionView, call: ApprovedCall, claimed: Set<string>): ApprovedCall {
   const { interactions } = view.projection.view;
   const signIns = (call.signIns ?? []).filter((challenge) => {
@@ -379,9 +443,6 @@ function reportingOnce(view: SessionView, call: ApprovedCall, claimed: Set<strin
   return { ...call, signIns };
 }
 
-// Parked calls run with the catalog the step builds as it resumes them: what the session's
-// definitions keep, the same for every parked step. A call whose entry is gone can't run; one
-// whose entry changed since it was offered fails, as its version says. Built once per step.
 const stepTools = new WeakMap<Step, Promise<StepCatalog>>();
 
 function toolsOf(step: Step): Promise<StepCatalog> {
@@ -389,7 +450,6 @@ function toolsOf(step: Step): Promise<StepCatalog> {
   if (tools === undefined) {
     tools = stepCatalog(step);
     stepTools.set(step, tools);
-    // A failure leaves the next ask to build it again.
     tools.catch(() => stepTools.delete(step));
   }
   return tools;
@@ -397,15 +457,21 @@ function toolsOf(step: Step): Promise<StepCatalog> {
 
 const STEERED_SIGN_IN_REASON = "Cancelled because a new message arrived.";
 
-/**
- * A message steers the held turn: the sign-ins it waits on end, declined, and the model learns
- * why. The answers responders still wait on close with the approvals they answer.
- */
 async function withdrawSteeredSignIns(
   step: Step,
   input: HarnessStepInput | undefined,
 ): Promise<HarnessStepInput | undefined> {
-  const names = [...new Set(step.view().signIns.map((challenge) => challenge.name))];
+  const names = [
+    ...new Set(
+      step
+        .view()
+        .signIns.map((challenge) =>
+          isModelSignInName(challenge.name)
+            ? (challenge.challenge.displayName ?? challenge.name)
+            : challenge.name,
+        ),
+    ),
+  ];
   if (names.length === 0) return input;
   await applyEndingSignIns(step, withdrawSignIns(step.view(), STEERED_SIGN_IN_REASON));
   return {
@@ -417,8 +483,30 @@ async function withdrawSteeredSignIns(
   };
 }
 
-/** Whether the input carries user-facing turn input. */
 function hasTurnInput(input: HarnessStepInput | undefined): boolean {
   if (input === undefined) return false;
   return input.message !== undefined || (input.answers?.length ?? 0) > 0;
+}
+
+function clearSteeredBy(step: Step): void {
+  step.ctx.delete(SteeredByKey);
+  const current = step.ctx.get(SessionKey);
+  if (current !== undefined && current.auth.steeredBy !== undefined) {
+    step.ctx.setVirtualContext(
+      SessionKey,
+      Object.freeze({
+        ...current,
+        auth: { current: current.auth.current, initiator: current.auth.initiator },
+      }),
+    );
+  }
+}
+
+function callerApprovedSettled(step: Step, approved: readonly RunnableCall[]): boolean {
+  const caller = step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
+  if (caller === null || caller.principalType === "anonymous") return false;
+  return approved.some(({ approval, step: parked }) => {
+    const responder = approval.responder ?? parked.requester ?? null;
+    return responder !== null && sameResponder(caller, responder);
+  });
 }

@@ -9,6 +9,7 @@ import {
   rename,
   rm,
   stat,
+  symlink,
   truncate,
   writeFile,
 } from "node:fs/promises";
@@ -35,7 +36,6 @@ import type { WorkflowManifest } from "#internal/workflow-bundle/workflow-builde
 const runFile = promisify(execFile);
 const scenarioApp = useScenarioApp();
 
-// Runs the installed package's own builder, as `eve build` and `eve dev` do.
 const INSTALLED_BUILD_SCRIPT = `
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -179,7 +179,7 @@ describe("WorkflowBundleBuilder", () => {
     expect(builder.snapshot.dirs).toEqual([
       resolvePackageSourceDirectoryPath("src/execution"),
       resolvePackageSourceDirectoryPath("src/runtime/subagents"),
-      resolvePackageSourceDirectoryPath("src/runtime/connections/events"),
+      resolvePackageSourceDirectoryPath("src/runtime/subscriptions"),
       resolvePackageSourceDirectoryPath("src/subagents"),
       resolvePackageSourceDirectoryPath("src/tools/provided"),
     ]);
@@ -442,9 +442,6 @@ describe("WorkflowBundleBuilder", () => {
             "",
           ].join("\n"),
         ),
-        // A plain (non-`"use step"`) helper that pulls in a node builtin —
-        // the same shape as the runtime-actions -> logging -> node:util
-        // regression that previously failed at workflow run time.
         writeFile(
           helperFilePath,
           [
@@ -563,8 +560,10 @@ describe("WorkflowBundleBuilder", () => {
           flowFilePath,
           [
             'import { createHook } from "eve/workflow";',
+            'import { rateLimit, RateLimitMaxWaitError } from "eve/experimental/workflow";',
             "export async function claimHook() {",
             '  "use workflow";',
+            '  try { await rateLimit({ key: "shared", limit: 1, period: "1s" }); } catch (error) { if (!RateLimitMaxWaitError.is(error)) throw error; }',
             '  const hook = createHook({ token: "shared-token" });',
             "  const conflict = await hook.getConflict();",
             "  return conflict?.runId ?? null;",
@@ -591,9 +590,42 @@ describe("WorkflowBundleBuilder", () => {
 
       expect(decodedWorkflowCode).toContain("getConflict");
       expect(decodedWorkflowCode).toContain("WORKFLOW_CREATE_HOOK");
+      expect(decodedWorkflowCode).toContain("WORKFLOW_RATE_LIMIT");
+      expect(decodedWorkflowCode).toContain("RateLimitMaxWaitError");
       expect(decodedWorkflowCode).not.toContain("runtime/run.js");
     } finally {
       await rm(tempRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("bundles isScheduleAuth from eve/schedules inside a workflow body", async () => {
+    const appRoot = await mkdtemp(join(tmpdir(), "eve-workflow-schedule-auth-"));
+    const flowPath = join(appRoot, "flow.ts");
+    const compiledArtifactsBootstrapPath = join(appRoot, "bootstrap.mjs");
+    const eveRoot = resolvePackageRoot();
+    try {
+      await mkdir(join(appRoot, "node_modules"));
+      await symlink(eveRoot, join(appRoot, "node_modules", "eve"), "junction");
+      await Promise.all([
+        writeFile(compiledArtifactsBootstrapPath, "export {};\n"),
+        writeFile(
+          flowPath,
+          'import { isScheduleAuth } from "eve/schedules";\n' +
+            'export async function check(auth) { "use workflow"; return isScheduleAuth(auth); }\n',
+        ),
+      ]);
+      await new FixtureWorkflowBundleBuilder(
+        {
+          agentName: "test-agent",
+          appRoot,
+          compiledArtifactsBootstrapPath,
+          outDir: join(appRoot, "output"),
+          rootDir: eveRoot,
+        },
+        [flowPath],
+      ).build();
+    } finally {
+      await rm(appRoot, { force: true, recursive: true });
     }
   });
 
@@ -686,11 +718,7 @@ describe("WorkflowBundleBuilder", () => {
     ["sleep tool", "src/tools/provided/sleep-workflow.ts", "executeSleepTool"],
     ["session owner", "src/execution/session/entry.ts", "nextTurnDelivery"],
     ["workflow tool owner", "src/execution/tools/workflow/workflow.ts", "workflowToolRunWorkflow"],
-    [
-      "connection event owner",
-      "src/runtime/connections/events/workflow.ts",
-      "connectionEventWorkflow",
-    ],
+    ["subscription owner", "src/runtime/subscriptions/workflow.ts", "subscriptionWorkflow"],
   ])("keeps the %s schemas out of the workflow driver", async (_name, sourcePath, marker) => {
     const tempRoot = await mkdtemp(join(tmpdir(), "eve-workflow-bundle-no-schemas-"));
     const outDir = join(tempRoot, "workflow-build");
@@ -740,8 +768,6 @@ describe("WorkflowBundleBuilder", () => {
             "",
           ].join("\n"),
         ),
-        // node:crypto is used only inside a `"use step"` function, which the
-        // transform stubs out of the driver chunk — the guard must not fire.
         writeFile(
           flowFilePath,
           [
@@ -804,7 +830,6 @@ describe("WorkflowBundleBuilder", () => {
           join(appRoot, "package.json"),
           `${JSON.stringify({ dependencies: { eve: "*" }, name: "authored-app", version: "0.0.0" })}\n`,
         ),
-        // Dependency trees are never authored modules, even with directives.
         writeFile(
           join(appRoot, "node_modules", "vendored", "index.js"),
           'export async function vendored() {\n  "use step";\n}\n',
@@ -885,7 +910,6 @@ describe("WorkflowBundleBuilder", () => {
       expect(workflowCode).toContain("deploy ${service}");
       expect(workflowCode).not.toContain("defineWorkflowTool");
       expect(workflowCode).not.toContain("node:crypto");
-      // A linked eve changes without a version bump, so its framework layer is never reused.
       expect(existsSync(join(appRoot, "node_modules", ".cache", "eve", "workflow-driver"))).toBe(
         false,
       );
@@ -922,7 +946,6 @@ describe("WorkflowBundleBuilder", () => {
         manifest: JSON.parse(await readFile(join(outDir, "manifest.json"), "utf8")),
       };
     };
-    // Replaced rather than written through, which would edit pnpm's shared store.
     const editInstalledEve = async (distPath: string, appended: string) => {
       const path = join(eveRoot, "dist", "src", distPath);
       await writeFile(`${path}.edit`, `${await readFile(path, "utf8")}\n${appended}\n`);
@@ -937,7 +960,6 @@ describe("WorkflowBundleBuilder", () => {
     await expect(build(true)).resolves.toEqual(cold);
     expect((await stat(mappedEntryPath)).mtimeMs).toBe(mtimeMs);
 
-    // The transform is not in the layer's graph, so only the key notices it changed.
     await editInstalledEve(
       "internal/workflow-bundle/workflow-transformer.js",
       "// edited in place",
@@ -957,7 +979,6 @@ describe("WorkflowBundleBuilder", () => {
     expect(unmapped.code).not.toContain("sourceMappingURL");
     expect(await readdir(cacheDirectory)).toHaveLength(2);
 
-    // A second agent in the same package gets its own entry rather than evicting this one.
     const secondAppRoot = join(app.appRoot, "agents", "second");
     await mkdir(secondAppRoot, { recursive: true });
     await build(true, secondAppRoot);
@@ -969,7 +990,6 @@ describe("WorkflowBundleBuilder", () => {
 
   it.each([
     { importer: "workflow code", specifier: "missing-workflow-package" },
-    // Dependency warnings are otherwise filtered as non-actionable.
     { importer: "a dependency", specifier: "dep" },
   ])(
     "rejects unresolved imports from $importer before emitting a VM bundle",

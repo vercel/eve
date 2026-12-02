@@ -7,6 +7,7 @@ import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { workflowToolStubs } from "#execution/workflow-host/tool-stubs.js";
 import { appendTaskContext } from "#execution/tasks/model-step.js";
 import { toolCallModelOutput } from "#harness/tool-call-io.js";
+import { toolModelOutputContext } from "#harness/tool-model-output.js";
 import {
   createTask,
   readTaskTable,
@@ -27,8 +28,6 @@ import {
 } from "#execution/tool-stubs/steps.js";
 import { STUB_CONTEXT_KEY } from "#tool-stubs/types.js";
 
-// It checks the playback Workflow serves on a hook and the failures it publishes for eval
-// verification, which an in-process session doesn't keep, so it runs on Workflow.
 describe("durable tool stub playback", () => {
   it("allocates concurrent calls once and reuses an earlier result after later workflow resumes", async () => {
     const runtime = await createTestRuntime({ agent: { name: "stub-playback" } });
@@ -127,7 +126,6 @@ describe("durable tool stub playback", () => {
             callIds: ["lookup"],
             outcome: { status: "completed", output: "raw" },
           });
-          // Reload the saved task result before processing its output in the next turn.
           const session = JSON.parse(
             JSON.stringify(
               writeTaskTable(
@@ -167,6 +165,7 @@ describe("durable tool stub playback", () => {
             const delivered = await appendTaskContext({
               session,
               messages: [],
+              outputContext: toolModelOutputContext,
               tools: new Map([["lookup", definition]]),
             });
             expect(JSON.stringify(delivered.messages)).toContain("raw");

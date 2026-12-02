@@ -8,6 +8,7 @@ import {
 import { StrandedSessionOwnerError } from "#execution/session-inbox/owner.js";
 import {
   AcceptedSessionIdentityError,
+  resolveSessionInbox,
   resumeSessionInbox,
 } from "#execution/session-inbox/resume.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
@@ -23,10 +24,8 @@ vi.mock("#internal/workflow/runtime.js", () => ({
   resumeHook: (...args: unknown[]) => resumeHookMock(...args),
 }));
 
-/** Vercel-shaped: owners run on their own deployment, so ingress resumes by token without a lookup. */
 const vercelWorld = { capabilities: { deploymentAffinity: true } };
 
-/** A World without deployment affinity; owner runs record `ownerEveVersion`. */
 function singleDeploymentWorld(ownerEveVersion: string | undefined) {
   return {
     runs: {
@@ -168,7 +167,6 @@ describe("session inbox resume", () => {
       runs: { get: vi.fn(async (runId: string) => ({ attributes: {}, runId })) },
     });
     const keyFailure = runKeyFailure(reason);
-    // Sealed to the run's public key, the command is accepted without the deployment's key.
     resumeHookMock.mockResolvedValue({
       runId: "owner-2",
       get metadata() {
@@ -190,7 +188,6 @@ describe("session inbox resume", () => {
   });
 
   it("delivers to the live replacement of an owner whose deployment was deleted", async () => {
-    // Bob's message replaced the owner after Alice's resume failed against it.
     resumeHookMock
       .mockRejectedValueOnce(runKeyFailure("Deployment not found."))
       .mockResolvedValueOnce(sessionHook("replacement", "channel:alias", { sessionId: "fresh" }));
@@ -237,6 +234,50 @@ describe("session inbox resume", () => {
     expect(resumeHookMock).not.toHaveBeenCalled();
   });
 
+  it("refuses a pre-1.0 owner reached through its legacy inbox address", async () => {
+    getWorldMock.mockResolvedValue(singleDeploymentWorld("0.50.0"));
+    getHookByTokenMock.mockImplementation(async (token: string) => {
+      if (token.startsWith(sessionInboxHookToken(""))) throw new HookNotFoundError(token);
+      return sessionHook("wrun_pre_v1", token, { sessionInboxWireVersion: 7 });
+    });
+    resumeHookMock.mockImplementation(async (token: string) => {
+      if (token.startsWith(sessionInboxHookToken(""))) throw new HookNotFoundError(token);
+      return sessionHook("wrun_pre_v1", token, { sessionInboxWireVersion: 7 });
+    });
+
+    const refusal = await resumeSessionInbox("slack:C1:1700000000.000100", {
+      kind: "send",
+      payload: { message: "Alice follows up after the upgrade." },
+    }).catch((error: unknown) => error);
+
+    expect(refusal).toBeInstanceOf(StrandedSessionOwnerError);
+    expect(refusal).toMatchObject({ eveVersion: "0.50.0", ownerRunId: "wrun_pre_v1" });
+    expect(resumeHookMock).not.toHaveBeenCalledWith(
+      "slack:C1:1700000000.000100",
+      expect.anything(),
+    );
+  });
+
+  it("treats a pre-0.45 owner reached through its legacy inbox address as not found", async () => {
+    const world = singleDeploymentWorld("0.40.0");
+    getWorldMock.mockResolvedValue(world);
+    getHookByTokenMock.mockImplementation(async (token: string) => {
+      if (token.startsWith(sessionInboxHookToken(""))) throw new HookNotFoundError(token);
+      return sessionHook("wrun_pre_v045", token, {});
+    });
+    resumeHookMock.mockImplementation(async (token: string) => {
+      throw new HookNotFoundError(token);
+    });
+
+    const refusal = await resumeSessionInbox("slack:C1:1600000000.000100", {
+      kind: "send",
+      payload: { message: "Alice follows up on an old thread." },
+    }).catch((error: unknown) => error);
+
+    expect(HookNotFoundError.is(refusal)).toBe(true);
+    expect(world.runs.get).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["retires a dormant eve dev run another eve version built", "0.0.1", true],
     ["keeps a dormant eve dev run this eve version built", undefined, false],
@@ -244,7 +285,6 @@ describe("session inbox resume", () => {
     getWorldMock.mockResolvedValue(
       singleDeploymentWorld(ownerEveVersion ?? resolveInstalledPackageInfo().version),
     );
-    // The `eve dev` World refuses every hook lookup for a dormant run, including the resume's own.
     const dormant = async (token: string) => {
       if (!token.startsWith(sessionInboxHookToken(""))) throw new HookNotFoundError(token);
       throw new DevelopmentRunUnavailableError({ availability: "dormant", runId: "owner-1" });
@@ -257,7 +297,6 @@ describe("session inbox resume", () => {
       { kind: "send", payload: { message: "Bob checks in." } },
     ).catch((error: unknown) => error);
 
-    // A same-version dormant run may resume with `eve dev --resume`, so it is never ended.
     expect(refusal).toBeInstanceOf(
       stranded ? StrandedSessionOwnerError : DevelopmentRunUnavailableError,
     );
@@ -265,7 +304,6 @@ describe("session inbox resume", () => {
   });
 });
 
-/** The error Vercel's World throws when a run's payload key lookup fails with a 404. */
 function runKeyFailure(reason: string) {
   return Object.assign(
     new Error(
@@ -274,6 +312,247 @@ function runKeyFailure(reason: string) {
     { name: "RunKeyFetchError", status: 404 },
   );
 }
+
+describe("remembering a continuation's owner", () => {
+  const guardedWorld = { capabilities: { deploymentAffinity: true, resolvedHookResume: true } };
+  function routableHook(runId: string, token: string, sessionId: string) {
+    return {
+      createdAt: new Date("2026-11-01T00:00:00Z"),
+      environment: "preview",
+      hookId: `hook-${runId}`,
+      metadata: Promise.resolve({ sessionId }),
+      ownerId: "team_test",
+      projectId: "prj_test",
+      resumeContext: {
+        deploymentId: "dpl_test",
+        encryptionPublicKey: "public-key",
+        workflowName: "session",
+      },
+      runId,
+      token,
+    };
+  }
+  const send = { kind: "send", payload: { message: "Alice follows up in the thread." } } as const;
+
+  it("resumes the owner it resolved before without a lookup", async () => {
+    getWorldMock.mockResolvedValue(guardedWorld);
+    const token = sessionInboxHookToken("slack:remembered");
+    const { metadata: _metadata, ...descriptor } = routableHook("owner-1", token, "session-1");
+    resumeHookMock
+      .mockResolvedValueOnce(routableHook("owner-1", token, "session-1"))
+      .mockResolvedValueOnce({ ...descriptor, metadata: Promise.resolve(undefined) });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect((await resumeSessionInbox("slack:remembered", send)).sessionId).resolves.toBe(
+        "session-1",
+      );
+    }
+    expect(resumeHookMock.mock.calls.map(([target]) => target)).toEqual([token, descriptor]);
+  });
+
+  it("reports a remembered owner whose deployment was deleted as stranded", async () => {
+    getWorldMock.mockResolvedValue({
+      ...guardedWorld,
+      getEncryptionKeyForRun: vi.fn().mockRejectedValue(runKeyFailure("Deployment not found.")),
+      runs: { get: vi.fn(async (runId: string) => ({ attributes: {}, runId })) },
+    });
+    const token = sessionInboxHookToken("slack:deleted");
+    const { metadata: _metadata, ...descriptor } = routableHook("owner-1", token, "session-1");
+    resumeHookMock
+      .mockResolvedValueOnce(routableHook("owner-1", token, "session-1"))
+      .mockResolvedValueOnce({ ...descriptor, metadata: Promise.resolve(undefined) });
+    await expect((await resumeSessionInbox("slack:deleted", send)).sessionId).resolves.toBe(
+      "session-1",
+    );
+    const receipt = await resumeSessionInbox("slack:deleted", send);
+    await expect(receipt.sessionId).rejects.toBeInstanceOf(StrandedSessionOwnerError);
+    expect(resumeHookMock.mock.calls[1]?.[0]).toEqual(descriptor);
+  });
+
+  it.each([
+    [
+      "reports a sealed-box reset owner whose deployment was deleted as stranded",
+      "Deployment not found.",
+      true,
+    ],
+    ["keeps an accepted sealed-box reset on any other key error", "Project not found.", false],
+  ])("%s", async (_name, reason, stranded) => {
+    const world = {
+      ...guardedWorld,
+      getEncryptionKeyForRun: vi.fn().mockRejectedValue(runKeyFailure(reason)),
+      runs: {
+        get: vi.fn(async (runId: string) => ({ attributes: {}, deploymentId: "dpl_old", runId })),
+      },
+    };
+    getWorldMock.mockResolvedValue(world);
+    const token = sessionInboxHookToken(sessionCommandHookToken("session-reset"));
+    resumeHookMock.mockResolvedValue(routableHook("owner-2", token, "session-reset"));
+
+    const receipt = await resumeSessionInbox(
+      { sessionId: "session-reset" },
+      { deliveryId: "reset-1", kind: "reset" },
+    );
+    if (stranded) {
+      await expect(receipt.sessionId).rejects.toBeInstanceOf(StrandedSessionOwnerError);
+    } else {
+      await expect(receipt.sessionId).resolves.toBe("session-reset");
+    }
+    expect(world.getEncryptionKeyForRun).toHaveBeenCalledWith("owner-2", {
+      deploymentId: "dpl_test",
+    });
+  });
+
+  it("reports a start-hook-only session on a deleted deployment as stranded on reset", async () => {
+    const startToken = sessionInboxHookToken("channel:start-only");
+    const world = {
+      ...guardedWorld,
+      hooks: {
+        get: vi.fn().mockResolvedValue({
+          hookId: "start-hook-1",
+          runId: "wrun_start_only",
+          token: startToken,
+        }),
+      },
+      runs: {
+        get: vi
+          .fn()
+          .mockResolvedValue({ attributes: {}, deploymentId: "dpl_old", runId: "wrun_start_only" }),
+      },
+    };
+    getWorldMock.mockResolvedValue(world);
+    resumeHookMock
+      .mockRejectedValueOnce(
+        new HookNotFoundError(sessionInboxHookToken("eve:session:wrun_start_only")),
+      )
+      .mockRejectedValueOnce(runKeyFailure("Deployment not found."));
+
+    await expect(
+      resumeSessionInbox(
+        { sessionId: "wrun_start_only" },
+        { deliveryId: "reset-start-1", kind: "reset" },
+      ),
+    ).rejects.toBeInstanceOf(StrandedSessionOwnerError);
+  });
+
+  it("reports a sealed-box start-hook-only session on a deleted deployment as stranded on reset", async () => {
+    const startToken = sessionInboxHookToken("channel:start-sealed");
+    const world = {
+      ...guardedWorld,
+      getEncryptionKeyForRun: vi.fn().mockRejectedValue(runKeyFailure("Deployment not found.")),
+      hooks: {
+        get: vi.fn().mockResolvedValue({
+          hookId: "start-hook-2",
+          runId: "wrun_start_sealed",
+          token: startToken,
+        }),
+      },
+      runs: {
+        get: vi.fn().mockResolvedValue({
+          attributes: {},
+          deploymentId: "dpl_old",
+          runId: "wrun_start_sealed",
+        }),
+      },
+    };
+    getWorldMock.mockResolvedValue(world);
+    resumeHookMock
+      .mockRejectedValueOnce(
+        new HookNotFoundError(sessionInboxHookToken("eve:session:wrun_start_sealed")),
+      )
+      .mockResolvedValueOnce(routableHook("wrun_start_sealed", startToken, "wrun_start_sealed"));
+
+    await expect(
+      resumeSessionInbox(
+        { sessionId: "wrun_start_sealed" },
+        { deliveryId: "reset-start-2", kind: "reset" },
+      ),
+    ).rejects.toBeInstanceOf(StrandedSessionOwnerError);
+    expect(world.getEncryptionKeyForRun).toHaveBeenCalledWith("wrun_start_sealed", {
+      deploymentId: "dpl_test",
+    });
+  });
+
+  it("resolves the owner again after the remembered one refuses", async () => {
+    getWorldMock.mockResolvedValue(guardedWorld);
+    const token = sessionInboxHookToken("slack:moved");
+    const { metadata: _metadata, ...first } = routableHook("owner-1", token, "session-1");
+    const { metadata: _successorMetadata, ...successor } = routableHook(
+      "owner-2",
+      token,
+      "session-2",
+    );
+    resumeHookMock
+      .mockResolvedValueOnce(routableHook("owner-1", token, "session-1"))
+      .mockRejectedValueOnce(new HookNotFoundError(token))
+      .mockResolvedValue(routableHook("owner-2", token, "session-2"));
+    for (const expected of ["session-1", "session-2", "session-2"]) {
+      await expect((await resumeSessionInbox("slack:moved", send)).sessionId).resolves.toBe(
+        expected,
+      );
+    }
+    expect(resumeHookMock.mock.calls.map(([target]) => target)).toEqual([
+      token,
+      first,
+      token,
+      successor,
+    ]);
+  });
+
+  it("forgets a refused owner even when no caller reads the session", async () => {
+    getWorldMock.mockResolvedValue(guardedWorld);
+    const token = sessionInboxHookToken("slack:handed-off");
+    const { metadata: _metadata, ...first } = routableHook("owner-1", token, "session-1");
+    resumeHookMock
+      .mockResolvedValueOnce(routableHook("owner-1", token, "session-1"))
+      .mockRejectedValueOnce(new HookNotFoundError(token))
+      .mockResolvedValue(routableHook("owner-2", token, "session-2"));
+    await (
+      await resumeSessionInbox("slack:handed-off", send)
+    ).sessionId;
+    await resumeSessionInbox("slack:handed-off", send);
+    await resumeSessionInbox("slack:handed-off", send);
+    expect(resumeHookMock.mock.calls.map(([target]) => target)).toEqual([
+      token,
+      first,
+      token,
+      token,
+    ]);
+  });
+
+  it("reuses the hook cached by resolveSessionInbox on the next resume", async () => {
+    getWorldMock.mockResolvedValue(guardedWorld);
+    const token = sessionInboxHookToken("slack:resolved-then-sent");
+    const hook = routableHook("owner-1", token, "session-1");
+    const { metadata: _metadata, ...cached } = hook;
+    getHookByTokenMock.mockResolvedValueOnce(hook);
+    resumeHookMock.mockResolvedValueOnce(hook);
+
+    await expect(resolveSessionInbox("slack:resolved-then-sent")).resolves.toEqual({
+      sessionId: "session-1",
+    });
+    const receipt = await resumeSessionInbox("slack:resolved-then-sent", send);
+    await expect(receipt.sessionId).resolves.toBe("session-1");
+
+    expect(getHookByTokenMock).toHaveBeenCalledTimes(1);
+    expect(resumeHookMock).toHaveBeenCalledWith(cached, send);
+  });
+
+  it("evicts a remembered owner when resolveSessionInbox sees HookNotFoundError", async () => {
+    getWorldMock.mockResolvedValue(guardedWorld);
+    const token = sessionInboxHookToken("slack:resolved-then-ended");
+    const hook = routableHook("owner-1", token, "session-1");
+    getHookByTokenMock.mockResolvedValueOnce(hook);
+    await resolveSessionInbox("slack:resolved-then-ended");
+
+    getHookByTokenMock.mockRejectedValue(new HookNotFoundError(token));
+    await expect(resolveSessionInbox("slack:resolved-then-ended")).rejects.toBeInstanceOf(
+      HookNotFoundError,
+    );
+
+    resumeHookMock.mockResolvedValueOnce(routableHook("owner-2", token, "session-2"));
+    await resumeSessionInbox("slack:resolved-then-ended", send);
+    expect(resumeHookMock).toHaveBeenCalledWith(token, send);
+  });
+});
 
 function sessionHook(runId: string, token: string, metadata: Record<string, unknown>) {
   return {

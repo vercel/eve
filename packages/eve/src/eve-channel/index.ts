@@ -10,6 +10,7 @@ import { internalSession, type Session } from "#channel/session.js";
 import { resolveForwardedPrincipal } from "#channel/forwarded-principal.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
 import { handleSessionCallbackRequest } from "#subagents/callback-route.js";
+import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
 import {
   handleWorkflowWebhookRequest,
   WORKFLOW_WEBHOOK_ROUTE_PATTERN,
@@ -56,6 +57,7 @@ import { sessionAuthFromResult } from "#channel/auth/result.js";
 import { localDev, routeAuth } from "#public/channels/auth.js";
 import { isLocalDevAuth } from "#channel/auth/definitions.js";
 import { defaultEveAudience } from "#eve-channel/audience.js";
+import { turnPolicyForRequest } from "#eve-channel/turn-policy-request.js";
 import { mergeUploadPolicy } from "#public/channels/upload-policy.js";
 import { defineChannel, DELETE, GET, HEAD, PATCH, POST, PUT } from "#public/definitions/channel.js";
 import {
@@ -73,7 +75,8 @@ import {
   rememberCurrentSession,
   requireSessionId,
 } from "#eve-channel/request.js";
-import { type SessionHistoryMessage, validateSessionHistory } from "#shared/session-history.js";
+import { prepareSessionHistory } from "#channel/send-input.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { attachClientContext } from "#internal/client-context.js";
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
 import {
@@ -88,6 +91,7 @@ import {
   type RemoteAgentBinding,
   resolveOnMessage,
   sessionCommandErrorResponse,
+  setEveChannelAuth,
   deliveryResponse,
   resolveTurnClientContext,
 } from "#eve-channel/support.js";
@@ -103,7 +107,6 @@ export { eveVercelOidc, type EveVercelOidcOptions } from "#eve-channel/auth.js";
 
 const log = createLogger("eve.channel");
 
-/** Principals that may read `GET /eve/v1/info`; `"local-dev"` is what `localDev()` admits. */
 const AGENT_INFO_PRINCIPAL_TYPES: ReadonlySet<string> = new Set([
   "service",
   "runtime",
@@ -111,14 +114,6 @@ const AGENT_INFO_PRINCIPAL_TYPES: ReadonlySet<string> = new Set([
 ]);
 const localDevelopmentCaller = localDev();
 
-/**
- * Agent info carries authored text and server paths, so only operators read it
- * unless the request's auth result decides with `allowAgentInfo`. When the
- * channel's auth includes `localDev()`, a caller it would admit is the
- * developer at their own server even when an earlier strategy resolved them
- * first, such as the TUI's development Vercel OIDC token resolving to a `user`
- * on a linked project.
- */
 async function canReadAgentInfo(
   request: Request,
   caller: EveAuthResult,
@@ -130,16 +125,6 @@ async function canReadAgentInfo(
   return localDevConfigured && Boolean(await localDevelopmentCaller(request));
 }
 
-/**
- * Builds the default eve HTTP channel: a {@link defineChannel} instance serving the
- * built-in `/eve/v1` routes (GET inspects the agent, POST creates a session,
- * ID-addressed POST routes deliver follow-ups and controls, and GET streams a
- * session's NDJSON event feed). Every route
- * runs {@link EveChannelConfig.auth} via {@link routeAuth} before dispatching.
- * Default-export the result as your `agent/channels/eve.ts` channel; reach for
- * {@link defineChannel} directly only for a custom transport.
- */
-/** A delegating caller checks that this deployment serves its remote agent protocol. */
 function createdSessionBody(sessionId: string, body: ParsedCreateBody, deliveryId?: string) {
   const created: {
     ok: true;
@@ -149,19 +134,23 @@ function createdSessionBody(sessionId: string, body: ParsedCreateBody, deliveryI
     deliveryId?: string;
   } = { ok: true, sessionId };
   if (deliveryId !== undefined) created.deliveryId = deliveryId;
-  // Supported delegated protocols still require this wire acknowledgement.
   if (body.callback !== undefined) created.status = "accepted";
   if (body.protocolVersion !== undefined) created.protocolVersion = body.protocolVersion;
   return created;
 }
 
+/**
+ * Defines the eve channel, the agent's default HTTP API under `/eve/v1` for creating sessions,
+ * sending messages, and streaming events. Export it from `agent/channels/eve.ts` only to change
+ * the defaults, such as who may call the routes.
+ */
 export function eveChannel(input: EveChannelConfig): EveChannel {
   const uploadPolicy = mergeUploadPolicy(input.uploadPolicy);
   const localDevConfigured = (Array.isArray(input.auth) ? input.auth : [input.auth]).some(
     isLocalDevAuth,
   );
 
-  return defineChannel<undefined, EveEventContext>({
+  const channel = defineChannel<undefined, EveEventContext>({
     cors: input.cors,
     turnPolicy: input.turnPolicy,
     audience: (classifierInput) => {
@@ -379,8 +368,6 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           );
         }
 
-        // A caller on an earlier remote agent protocol gets its result but can't answer for the
-        // session, which can't relay its requests in a shape that caller reads.
         const earlierCallerProtocol =
           body.protocolVersion === undefined ||
           body.protocolVersion === REMOTE_AGENT_PROTOCOL_VERSION
@@ -421,7 +408,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
                   {
                     message: body.message,
                     context: messageResult.context,
-                    history: validateSessionHistory(
+                    history: prepareSessionHistory(
                       "history" in messageResult ? messageResult.history : undefined,
                     ),
                     outputSchema: body.outputSchema,
@@ -431,8 +418,6 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
                 conversationId,
                 parent,
                 parentTraceContext: inheritedTrace,
-                // A remote agent's spans form their own session in this
-                // deployment; its lineage still names the caller's root.
                 traceRoot: parent === undefined ? undefined : { kind: "own" },
                 title: messageResult.title,
               });
@@ -449,8 +434,6 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           );
         }
 
-        // This eve started the session's run, so its stream records current lines. An operation's
-        // session may be one an earlier create started; its stream is checked when it's read.
         if (operationToken === undefined) rememberCurrentSession(handle.sessionId);
         return Response.json(
           createdSessionBody(handle.sessionId, body, initialDeliveryId ?? handle.deliveryId),
@@ -506,6 +489,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         let context: readonly string[] | undefined;
         let history: readonly SessionHistoryMessage[] | undefined;
         let title: string | undefined;
+        let hookTurnPolicy: EveChannelConfig["turnPolicy"];
         let dispatchAuth: SessionAuthContext | null = forwarded.auth;
         if (body.message !== undefined) {
           const messageResult = await resolveOnMessage({
@@ -515,12 +499,14 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
             message: body.message,
             request: req,
             sessionId,
+            turnPolicy: body.turnPolicy,
           });
           if (messageResult instanceof Response) return messageResult;
           clientContext = messageResult.clientContext;
           context = messageResult.context;
           history = messageResult.history;
           title = messageResult.title;
+          hookTurnPolicy = messageResult.turnPolicy;
           dispatchAuth = messageResult.auth;
         }
 
@@ -535,9 +521,8 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
               context,
               history,
               outputSchema: body.outputSchema,
-              turnPolicy: body.turnPolicy,
+              turnPolicy: hookTurnPolicy ?? turnPolicyForRequest(body.turnPolicy, input.turnPolicy),
               title,
-              // A repeat of the same request is the same delivery, with the same receipt.
               ...(body.idempotencyKey !== undefined && {
                 deliveryId: await deliveryIdForIdempotencyKey(body.idempotencyKey),
                 idempotencyKey: body.idempotencyKey,
@@ -787,8 +772,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         }
 
         const upstreamUrl = new URL(
-          createEveSessionStreamRoutePath(childSessionId).replace(/^\/+/, ""),
-          `${binding.url.replace(/\/+$/, "")}/`,
+          createRemoteAgentRouteUrl(binding.url, createEveSessionStreamRoutePath(childSessionId)),
         );
         if (startIndex !== undefined) {
           upstreamUrl.searchParams.set("startIndex", String(startIndex));
@@ -810,4 +794,6 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
     fetchFile: input.fetchFile,
     uploadPolicy: input.uploadPolicy,
   });
+  setEveChannelAuth(channel, input.auth);
+  return channel;
 }

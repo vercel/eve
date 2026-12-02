@@ -15,10 +15,13 @@ import {
   EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH,
 } from "#protocol/routes.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
-import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
+import {
+  DevelopmentServerState,
+  type DevelopmentServerRecord,
+} from "#internal/nitro/host/dev-server-state.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isLoopbackServerUrl } from "#shared/network-address.js";
-import { readDevelopmentRuntimeArtifactsRevision } from "#services/dev-client/runtime-artifacts.js";
+import { readDevelopmentServerId } from "#services/dev-client/runtime-artifacts.js";
 import { handleDevRuntimeArtifactsRequest } from "#internal/nitro/routes/dev-runtime-artifacts.js";
 import {
   pruneLocalSandboxTemplatesInBackground,
@@ -47,7 +50,7 @@ import {
   activateDevelopmentGeneration,
   discardDevelopmentGeneration,
 } from "#internal/nitro/development-generation.js";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   createDevelopmentWorkflowWorld,
   installWorkflowLocalQueueEnvironment,
@@ -63,12 +66,12 @@ const DEVELOPMENT_SERVER_READINESS_TIMEOUT_MS = 1_000;
 
 export { normalizeDevelopmentServerClientUrl };
 
-async function isDevelopmentServerReady(serverUrl: string): Promise<boolean> {
+async function isRecordedServerRunning(record: DevelopmentServerRecord): Promise<boolean> {
   return (
-    (await readDevelopmentRuntimeArtifactsRevision({
-      serverUrl,
+    (await readDevelopmentServerId({
+      serverUrl: record.url,
       timeoutMs: DEVELOPMENT_SERVER_READINESS_TIMEOUT_MS,
-    })) !== undefined
+    })) === record.id
   );
 }
 
@@ -120,6 +123,7 @@ function addDevelopmentControlHandler(input: {
   readonly getWatcher: () => AuthoredSourceWatcherHandle | undefined;
   readonly workflowWorld: ParentDevelopmentWorkflowWorld | undefined;
   readonly transportSecret: string;
+  readonly serverId: string;
 }): void {
   input.devServer.setControlHandler(async (request) => {
     const credentialResponse = await handleDevelopmentModelCredentialRequest(request, {
@@ -133,7 +137,7 @@ function addDevelopmentControlHandler(input: {
     }
     const url = new URL(request.url);
     if (url.pathname === EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH && request.method === "GET") {
-      return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot });
+      return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot, serverId: input.serverId });
     }
     const isSuspendRequest =
       url.pathname === EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH && request.method === "POST";
@@ -159,18 +163,17 @@ function addDevelopmentControlHandler(input: {
     }
     if (isResumeRequest) {
       await watcher.resume(leaseId!, { silent: url.searchParams.get("silent") === "1" });
-      return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot });
+      return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot, serverId: input.serverId });
     }
     if (url.searchParams.get("force") === "1") {
       await watcher.rebuild();
     } else {
       await watcher.flush();
     }
-    return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot });
+    return handleDevRuntimeArtifactsRequest({ appRoot: input.appRoot, serverId: input.serverId });
   });
 }
 
-/** Disposes a cleanup stack and returns every failure in teardown order. */
 async function disposeCollectingErrors(cleanup: AsyncDisposableStack): Promise<unknown[]> {
   try {
     await cleanup.disposeAsync();
@@ -181,7 +184,6 @@ async function disposeCollectingErrors(cleanup: AsyncDisposableStack): Promise<u
 }
 
 function collectDisposalErrors(error: unknown): unknown[] {
-  // Each later failure wraps the earlier ones as `suppressed`.
   return error instanceof SuppressedError
     ? [...collectDisposalErrors(error.suppressed), error.error]
     : [error];
@@ -260,7 +262,6 @@ async function listenForDevelopmentServer(input: {
 
 interface DevelopmentServerStartResult {
   readonly handle: DevelopmentServerHandle;
-  /** Teardown for a server this process owns; undefined when attached to an existing owner. */
   readonly close: (() => Promise<void>) | undefined;
 }
 
@@ -268,9 +269,6 @@ async function startNitroDevelopmentServer(
   rootDir: string,
   options: DevelopmentServerOptions,
 ): Promise<DevelopmentServerStartResult> {
-  // Marks this process tree as an `eve dev` session so runtime features
-  // that must never run in production (for example auto-installing
-  // optional sandbox engine packages) can gate on it.
   process.env[EVE_DEV_ENV_FLAG] ??= "1";
 
   const developmentExtensions = options.developmentExtensions ?? defaultDevelopmentExtensions();
@@ -286,23 +284,24 @@ async function startNitroDevelopmentServer(
     options.port !== undefined ||
     environmentPort !== undefined;
   const state = new DevelopmentServerState(project);
-  const existingServerUrl = await state.read();
+  const existingRecord = await state.read();
 
   if (
-    existingServerUrl !== undefined &&
-    isLoopbackServerUrl(existingServerUrl) &&
-    (await isDevelopmentServerReady(existingServerUrl))
+    existingRecord !== undefined &&
+    isLoopbackServerUrl(existingRecord.url) &&
+    (await isRecordedServerRunning(existingRecord))
   ) {
     if (options.existing === "attach-if-unconfigured" && !hasExplicitServerConfiguration) {
       return {
-        handle: { kind: "existing", appRoot: project.appRoot, url: existingServerUrl },
+        handle: { kind: "existing", appRoot: project.appRoot, url: existingRecord.url },
         close: undefined,
       };
     }
-    throw await createDevelopmentServerAlreadyRunningError(project.appRoot, existingServerUrl);
+    throw await createDevelopmentServerAlreadyRunningError(project.appRoot, existingRecord.url);
   }
+  await state.remove();
+  const serverId = randomUUID();
 
-  // Teardown runs in reverse registration order, shared by failed startup and close().
   const cleanup = new AsyncDisposableStack();
   const previousDevelopmentSandboxRunId = process.env[EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV];
   const developmentSandboxRunId = createDevelopmentSandboxRunId();
@@ -311,7 +310,10 @@ async function startNitroDevelopmentServer(
   let listenerClosed = true;
   cleanup.defer(async () => {
     if (listenerClosed) {
-      await state.remove().catch(() => {});
+      const current = await state.read().catch(() => undefined);
+      if (current?.id === serverId) {
+        await state.remove().catch(() => {});
+      }
     }
   });
   let restoreLocalDevCapabilityEnvironment: (() => void) | undefined;
@@ -380,15 +382,13 @@ async function startNitroDevelopmentServer(
     }
     const onRuntimePruned =
       workflowWorld === undefined ? undefined : () => workflowWorld.reconcileExpiredRuns();
-    // Parent-owned control routes must answer before the World starts: queue
-    // redelivery begins at start(), and a delivery's World calls would
-    // otherwise fall through to the worker and 404.
     addDevelopmentControlHandler({
       appRoot: project.appRoot,
       devServer: devServer,
       getWatcher: () => authoredSourceWatcher,
       workflowWorld,
       transportSecret: workflowTransportSecret,
+      serverId,
     });
     const hostname = options.host ?? DEFAULT_DEVELOPMENT_SERVER_HOST;
     const retryOnAddressInUse = requestedPort === undefined;
@@ -410,8 +410,6 @@ async function startNitroDevelopmentServer(
 
     const serverUrl = normalizeDevelopmentServerClientUrl(server.url);
     restoreWorkflowLocalQueueEnvironment = installWorkflowLocalQueueEnvironment(serverUrl);
-    // Published before the first worker is created, so every runtime generation
-    // inherits it: workers copy `process.env` at construction.
     restoreLocalDevCapabilityEnvironment = installLocalDevCapabilityEnvironment({
       appRoot: project.appRoot,
       serverUrl,
@@ -421,9 +419,6 @@ async function startNitroDevelopmentServer(
       async () => {
         const payload = await build.buildHost(preparedHost);
         build.close();
-        // Publish before the first worker goes live. The supervisor holds
-        // requests until then, and with no generation published they would
-        // read artifacts from the app root, which `eve dev` never writes.
         await activateDevelopmentGeneration({
           appRoot: preparedHost.appRoot,
           generation: preparedHost.generation,
@@ -440,11 +435,6 @@ async function startNitroDevelopmentServer(
       options.onBootProgress,
     );
     devServer.prepareSpare();
-    // A worker loads a generation on its first channel request. Asking now
-    // overlaps that load with the rest of startup and the client's own first
-    // request. An app without the eve channel has no health route, so this
-    // does nothing there. A generation that fails to load logs its error under
-    // this request first, and again when a client asks.
     void fetch(new URL(EVE_HEALTH_ROUTE_PATH, serverUrl))
       .then(async (response) => await response.body?.cancel())
       .catch(() => undefined);
@@ -457,8 +447,6 @@ async function startNitroDevelopmentServer(
       initialHost: preparedHost,
       onRuntimePruned,
     });
-    // Registered after the World, so a running prune pass, which may
-    // reconcile runs through it, ends before the World closes.
     cleanup.defer(async () => await rebuildCoordinator.close());
 
     const watcher = await devBootPhase(
@@ -475,12 +463,10 @@ async function startNitroDevelopmentServer(
     );
     authoredSourceWatcher = watcher;
     cleanup.defer(async () => {
-      // Before the watcher, which waits for an in-flight rebuild: that rebuild's
-      // build process exits, so the rebuild fails instead of finishing first.
       builds.close();
       await watcher.close();
     });
-    await state.write(serverUrl);
+    await state.write({ url: serverUrl, pid: process.pid, id: serverId });
     const owned = cleanup.move();
     let closePromise: Promise<void> | undefined;
     const close = (): Promise<void> => {
@@ -507,19 +493,6 @@ async function startNitroDevelopmentServer(
   }
 }
 
-/**
- * Creates a development server for an eve application. Call `start()` to boot an
- * owned Nitro server or attach to a running owner, and `close()` to tear down a
- * server this instance started. `close()` waits for an in-progress `start()`,
- * resolves after failed-start cleanup, and is a no-op when it attached to an
- * existing owner or was never started.
- *
- * Authored schedules are never registered with Nitro's cron scheduler in dev
- * mode. To fire one authored schedule on demand, `POST` the dev-only
- * `/eve/v1/dev/schedules/:scheduleId` route — the handler returns
- * `{ scheduleId, sessionIds }` so callers can subscribe to the existing
- * per-session stream route.
- */
 export function createDevelopmentServer(
   rootDir: string,
   options?: DevelopmentServerOptions & { existing?: "reject" },

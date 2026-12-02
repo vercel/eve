@@ -2,15 +2,12 @@ import { gateway, type LanguageModel, type LanguageModelMiddleware, wrapLanguage
 
 import type { KernelConfig } from "#harness/types.js";
 import type { ModelChoice } from "#definitions/model.js";
-import { stepModel } from "#definitions/step.js";
+import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
+import { evaluateStepModel, stepModel, type ValueRun } from "#definitions/step.js";
 import type { Step } from "#harness/step/context.js";
 import type { ModelProfile } from "#harness/model-profile.js";
 import { appendPackageUserAgent } from "#internal/user-agent.js";
 
-/**
- * Builds AI Gateway app attribution headers, including eve's User-Agent product token, for a
- * Gateway-routed model. Direct-provider models receive no Gateway-specific headers.
- */
 export function buildGatewayAttributionHeaders(
   profile: ModelProfile,
   runtimeIdentity: KernelConfig["runtimeIdentity"],
@@ -27,7 +24,6 @@ export function buildGatewayAttributionHeaders(
   return headers;
 }
 
-/** Injects the active model-call context when a Gateway request reaches the provider boundary. */
 export function withGatewayTraceContext(
   model: LanguageModel,
   profile: ModelProfile,
@@ -49,12 +45,14 @@ export function withGatewayTraceContext(
   return wrapLanguageModel({ model: gatewayModel, middleware });
 }
 
-/** The model the step's call runs, as its definitions chose it, and its provider. */
-export async function resolveEffectiveRuntimeModel(step: Step): Promise<{
+export async function resolveEffectiveRuntimeModel(
+  step: Step,
+  run?: ValueRun,
+): Promise<{
   readonly choice: ModelChoice;
-  readonly model: LanguageModel;
+  readonly model: RuntimeModel;
 }> {
-  const choice = await stepModel(step);
+  const choice = run === undefined ? await stepModel(step) : await evaluateStepModel(step, run);
   if (choice === undefined) {
     throw new Error(
       "The dynamic model returned no model, so there's none to call. Return a model from its render or record.",

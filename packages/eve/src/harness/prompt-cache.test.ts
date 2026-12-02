@@ -7,6 +7,7 @@ import {
   applySystemCacheBreakpoint,
   mergeGatewayAutoCaching,
   omitGatewayAutoCaching,
+  omitPromptCaching,
 } from "#harness/prompt-cache.js";
 
 const fiveMinutes = { ttl: "5m" } as const;
@@ -122,6 +123,87 @@ describe("omitGatewayAutoCaching", () => {
   });
 });
 
+describe("omitPromptCaching", () => {
+  it("strips inherited prompt-caching keys across providers while preserving other options", () => {
+    const input = {
+      anthropic: {
+        cacheControl: { type: "ephemeral", ttl: "1h" },
+        cache_control: { type: "ephemeral" },
+        thinking: { type: "adaptive" },
+      },
+      azure: {
+        promptCacheKey: "azure-key",
+        promptCacheOptions: { mode: "explicit", ttl: "30m" },
+        promptCacheRetention: "24h",
+        store: false,
+      },
+      bedrock: {
+        cachePoint: { type: "default" },
+        reasoningConfig: { type: "enabled" },
+      },
+      custom: { foo: "bar" },
+      gateway: {
+        cacheAnchorMessageIndex: 0,
+        cacheTtl: "1h",
+        cache_ttl: "1h",
+        caching: "auto",
+        order: ["anthropic"],
+      },
+      google: {
+        cachedContent: "cachedContents/session",
+        structuredOutputs: true,
+      },
+      googleVertex: {
+        cacheControl: { type: "ephemeral" },
+        cachedContent: "cachedContents/vertex",
+        labels: { env: "prod" },
+      },
+      openai: {
+        promptCacheKey: "authored",
+        promptCacheOptions: { mode: "explicit", ttl: "30m" },
+        promptCacheRetention: "24h",
+        store: false,
+      },
+      vertex: {
+        cache_control: { type: "ephemeral" },
+        cachedContent: "cachedContents/vertex-legacy",
+        structuredOutputs: true,
+      },
+    };
+    const snapshot = JSON.parse(JSON.stringify(input));
+
+    expect(omitPromptCaching(input)).toEqual({
+      anthropic: { thinking: { type: "adaptive" } },
+      azure: { store: false },
+      bedrock: { reasoningConfig: { type: "enabled" } },
+      custom: { foo: "bar" },
+      gateway: { order: ["anthropic"] },
+      google: { structuredOutputs: true },
+      googleVertex: { labels: { env: "prod" } },
+      openai: { store: false },
+      vertex: { structuredOutputs: true },
+    });
+    expect(input).toEqual(snapshot);
+  });
+
+  it("drops emptied provider namespaces and returns undefined when only caching options remain", () => {
+    expect(
+      omitPromptCaching({
+        anthropic: { cacheControl: { type: "ephemeral" } },
+        gateway: { cacheAnchorMessageIndex: 0, caching: "auto" },
+        openai: { promptCacheKey: "k", promptCacheRetention: "24h" },
+      }),
+    ).toBeUndefined();
+    expect(omitPromptCaching(undefined)).toBeUndefined();
+  });
+
+  it("keeps explicit non-auto gateway caching settings", () => {
+    expect(omitPromptCaching({ gateway: { caching: false } })).toEqual({
+      gateway: { caching: false },
+    });
+  });
+});
+
 describe("applyLastToolCacheBreakpoint", () => {
   it("is a no-op for an empty tool set", () => {
     const tools = {} as ToolSet;
@@ -161,8 +243,6 @@ describe("applyLastToolCacheBreakpoint", () => {
       { providerOptions: Record<string, unknown> } | undefined
     >;
 
-    // The marker's namespaces override any existing ones; foreign namespaces
-    // are preserved.
     expect(result.only?.providerOptions).toEqual({
       ...marker,
       openai: { something: 2 },
@@ -242,13 +322,10 @@ describe("applyConversationCacheControl", () => {
     ];
     const out = applyConversationCacheControl(messages, fiveMinutes);
 
-    // The trailing tool-result message carries the final breakpoint.
     expect((out[2] as { providerOptions?: unknown }).providerOptions).toEqual({ ...marker });
 
-    // The most recent assistant (index 1) is the advancement anchor.
     expect((out[1] as { providerOptions?: unknown }).providerOptions).toEqual({ ...marker });
 
-    // The user message is untouched.
     expect(out[0]).toEqual(messages[0]);
   });
 
@@ -282,8 +359,56 @@ describe("applyConversationCacheControl", () => {
     expect(messages[0]).toBe(originalRef0);
     expect(messages[1]).toBe(originalRef1);
     expect(out).not.toBe(messages);
-    // Unmarked messages keep their identity; marked messages are copies.
     expect(out[0]).toBe(originalRef0);
     expect(out[1]).not.toBe(originalRef1);
+  });
+
+  it("skips reasoning-only assistant messages when placing the assistant cache breakpoint", () => {
+    const messages: ModelMessage[] = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "earlier reply" },
+      { role: "assistant", content: [{ type: "reasoning", text: "thinking only" }] },
+      { role: "user", content: "follow up" },
+    ];
+
+    const out = applyConversationCacheControl(messages, fiveMinutes);
+
+    expect((out[1] as { providerOptions?: unknown }).providerOptions).toEqual(marker);
+    expect((out[2] as { providerOptions?: unknown }).providerOptions).toBeUndefined();
+    expect((out[3] as { providerOptions?: unknown }).providerOptions).toEqual(marker);
+  });
+
+  it("skips a trailing reasoning-only or empty-text assistant message when placing the final breakpoint", () => {
+    const messages: ModelMessage[] = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "earlier reply" },
+      {
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "thinking only" },
+          { type: "text", text: "" },
+        ],
+      },
+    ];
+
+    const out = applyConversationCacheControl(messages, fiveMinutes);
+
+    expect((out[1] as { providerOptions?: unknown }).providerOptions).toEqual(marker);
+    expect((out[2] as { providerOptions?: unknown }).providerOptions).toBeUndefined();
+  });
+});
+
+describe("applyLastToolCacheBreakpoint", () => {
+  it("skips trailing provider tools when placing the last-tool cache breakpoint", () => {
+    const tools = applyLastToolCacheBreakpoint(
+      {
+        read_file: { description: "read" },
+        web_search: { type: "provider", id: "anthropic.web_search" },
+      } as unknown as ToolSet,
+      fiveMinutes,
+    ) as Record<string, { providerOptions?: unknown }>;
+
+    expect(tools.read_file?.providerOptions).toEqual(marker);
+    expect(tools.web_search?.providerOptions).toBeUndefined();
   });
 });

@@ -8,9 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("#shared/resolve-eve-binary.js", async () => {
   const { join } = await import("node:path");
   return {
-    // Pin resolution to the conventional app-local path so build-command
-    // assertions stay deterministic without a real eve install on disk. The
-    // real resolver is exercised in resolve-eve-binary.integration.test.ts.
     resolveEveBinaryPath: (nextRoot: string) =>
       join(nextRoot, "node_modules", "eve", "bin", "eve.js"),
   };
@@ -29,6 +26,7 @@ vi.mock("node:child_process", () => ({
   spawn: spawnMock,
 }));
 
+import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
 import { withEve } from "./index.js";
 import type { NextConfig as EveNextConfig } from "next";
 type EveNextRewriteSections = Extract<
@@ -842,7 +840,7 @@ describe("withEve Vercel config", () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => Response.json({ revision: "rev-1" })),
+      vi.fn(async () => Response.json({ revision: "rev-1", serverId: "server-a" })),
     );
     await mkdir(join(resolvedAppRoot, ".eve"), {
       recursive: true,
@@ -860,6 +858,12 @@ describe("withEve Vercel config", () => {
         2,
       )}\n`,
     );
+
+    await new DevelopmentServerState({ appRoot: resolvedAppRoot }).write({
+      url: "http://127.0.0.1:49152/",
+      pid: process.pid,
+      id: "server-a",
+    });
 
     const config = await resolveConfig(withEve<TestConfig>({}));
     const rewrites = await config.rewrites?.();
@@ -880,7 +884,6 @@ async function writeBuiltAgent(agentRoot: string): Promise<void> {
   await writeFile(join(agentRoot, ".output", "server", "index.mjs"), "// built agent\n");
 }
 
-/** Each spawned child reports it is listening on the port it was given. */
 function spawnListeningServer(): void {
   spawnMock.mockImplementation((_command, _args, options) => {
     const child = Object.assign(new EventEmitter(), {

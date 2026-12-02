@@ -84,7 +84,6 @@ function scheduleCollection(
     auth: () => null,
     run: async () => {},
   };
-  // The compiler reads `scopes` from the value; these tests don't need it in the type.
   return defineDynamicSchedules({ ...shared, ...options } as typeof shared);
 }
 
@@ -694,7 +693,6 @@ describe("compileAgentManifest source graph", () => {
         expect.objectContaining({ name: "workflows/personal", offersTools: true }),
         expect.objectContaining({ name: "team-workflows", offersTools: true }),
       ]);
-      // Each scope resolves to its own definition, with only its own resolver.
       const [personal, channel] = offered.resolved.map((collection) => collection.definition);
       expect(personal).not.toBe(channel);
       expect(personal!.scopes).toBeUndefined();
@@ -960,7 +958,6 @@ describe("compileAgentManifest source graph", () => {
       sourceRegistries: [sourceRegistry],
     });
 
-    // One read lists the module graph's entries; the other is the projection.
     expect(toolSourceIterations).toBe(2);
     expect(compiled.config.build?.externalDependencies).toEqual(["sharp"]);
   });
@@ -1141,6 +1138,27 @@ describe("compileAgentManifest source graph", () => {
       moduleMap,
     });
     expect(resolved.config?.model?.promptCache).toEqual({ anthropic: { ttl: "1h" } });
+  });
+
+  it("records only that the agent has a compaction strategy", async () => {
+    const compiled = await compileAgentManifest(manifest(), {
+      sourceRegistries: [
+        registry([
+          {
+            logicalPath: "agent.ts",
+            loadNamespace: async () => ({
+              default: defineAgent({
+                experimental: { compaction: () => undefined },
+                model: "openai/gpt-5.5",
+                modelContextWindowTokens: 200_000,
+              }),
+            }),
+          },
+        ]),
+      ],
+    });
+
+    expect(JSON.stringify(compiled)).toContain('"compaction":true');
   });
 
   it("classifies extension mount initialization as runtime-only", async () => {
@@ -1341,6 +1359,59 @@ describe("compileAgentManifest source graph", () => {
       );
     });
 
+    it("rejects a channel and a connection of one name that both offer subscriptions, and accepts one that does not", async () => {
+      const connectionDefinition = {
+        url: "https://tracker.example/mcp",
+        description: "Tracker",
+        auth: {
+          getToken: async () => ({ token: "credential" }),
+          vercelConnect: {
+            connector: "oauth/tracker",
+            experimental_events: { createAdapter: vi.fn(), verify: vi.fn() },
+          },
+        },
+      };
+      const eventsConnection = (offersEvents: boolean) => ({
+        logicalPath: "connections/tracker.ts",
+        loadNamespace: async () => ({
+          default: offersEvents
+            ? defineMcpClientConnection({
+                ...connectionDefinition,
+                experimental: { events: { onEvent() {} } },
+              })
+            : defineMcpClientConnection(connectionDefinition),
+        }),
+      });
+      const routes = [GET("/tracker", async () => new Response("ok"))];
+      const subscribingChannel = (subscribes: boolean) => ({
+        logicalPath: "channels/tracker.ts",
+        loadNamespace: async () => ({
+          default: subscribes
+            ? defineChannel({
+                routes,
+                experimental: { subscriptions: { onEvent: () => null, catalog: [] } },
+              })
+            : defineChannel({ routes }),
+        }),
+      });
+
+      await expect(
+        compileAgentManifest(manifest(), {
+          sourceRegistries: [registry([eventsConnection(true), subscribingChannel(true)])],
+        }),
+      ).rejects.toThrow('A channel and a connection are both named "tracker"');
+      await expect(
+        compileAgentManifest(manifest(), {
+          sourceRegistries: [registry([eventsConnection(false), subscribingChannel(true)])],
+        }),
+      ).resolves.toBeDefined();
+      await expect(
+        compileAgentManifest(manifest(), {
+          sourceRegistries: [registry([eventsConnection(true), subscribingChannel(false)])],
+        }),
+      ).resolves.toBeDefined();
+    });
+
     it("accepts connections outside eve's namespace, including the catalog tools' former names", async () => {
       const names = ["search", "execute", "steve", "eve-tools"];
       const sourceRegistry = registry(
@@ -1408,7 +1479,6 @@ describe("compileAgentManifest source graph", () => {
       }),
     ).rejects.toThrow('Subagent "subagents/child" must define a non-empty description.');
 
-    // One read lists the module graph's entries; the other is the projection.
     expect(toolSourceIterations).toBe(2);
   });
 
@@ -1498,6 +1568,77 @@ describe("compileAgentManifest source graph", () => {
     await expect(
       compileAgentManifest(manifest(), { sourceRegistries: [sourceRegistry] }),
     ).rejects.toThrow("compile/channel-route-duplicate");
+  });
+
+  it.each([
+    "/eve/v1/session",
+    "/eve/v1/session/extra",
+    "/eve/v1/health",
+    "/eve/v1/info",
+    "/eve/v1/callback/custom",
+    "/eve/v1/connections/github",
+    "/eve/v1/hooks/custom",
+    "/eve/v1/dev/custom",
+    "/eve/v1/:namespace/wake",
+    "/eve/v1/*",
+    "/eve/v1/**",
+  ])("rejects a custom channel route %s in a reserved eve namespace", async (urlPath) => {
+    const sourceRegistry = registry([
+      {
+        logicalPath: "channels/custom.ts",
+        loadNamespace: async () => ({
+          default: defineChannel({
+            routes: [POST(urlPath, async () => new Response())],
+          }),
+        }),
+      },
+    ]);
+
+    await expect(
+      compileAgentManifest(manifest(), { sourceRegistries: [sourceRegistry] }),
+    ).rejects.toThrow("compile/reserved-route-collision");
+  });
+
+  it("allows an authored root eve channel with a non-.ts extension to serve eve protocol routes", async () => {
+    const sourceRegistry = registry([
+      {
+        logicalPath: "channels/eve.mjs",
+        loadNamespace: async () => ({
+          default: defineChannel({
+            routes: [GET("/eve/v1/health", async () => new Response("ok"))],
+          }),
+        }),
+      },
+    ]);
+
+    const compiled = await compileAgentManifest(manifest(), { sourceRegistries: [sourceRegistry] });
+
+    expect(compiled.channelRoutes.effective).toContainEqual(
+      expect.objectContaining({
+        logicalPath: "channels/eve.mjs",
+        method: "GET",
+        urlPath: "/eve/v1/health",
+      }),
+    );
+  });
+
+  it("allows custom channel routes under their own /eve/v1/<namespace>", async () => {
+    const sourceRegistry = registry([
+      {
+        logicalPath: "channels/board.ts",
+        loadNamespace: async () => ({
+          default: defineChannel({
+            routes: [POST("/eve/v1/board/wake", async () => new Response())],
+          }),
+        }),
+      },
+    ]);
+
+    const compiled = await compileAgentManifest(manifest(), { sourceRegistries: [sourceRegistry] });
+
+    expect(compiled.channelRoutes.effective).toContainEqual(
+      expect.objectContaining({ method: "POST", urlPath: "/eve/v1/board/wake" }),
+    );
   });
 
   it("rejects a GET and WS route on one path that name its parameters differently", async () => {

@@ -58,10 +58,19 @@
   "PATCH",
   "POST",
   "PUT",
+  "PrincipalPolicy",
   "RouteDefinition",
   "RouteHandlerArgs",
+  "SessionHistoryAssistantMessage",
+  "SessionHistoryAssistantPart",
+  "SessionHistoryFilePart",
   "SessionHistoryMessage",
+  "SessionHistoryTextPart",
+  "SessionHistoryToolPart",
+  "SessionHistoryUserMessage",
+  "SessionHistoryUserPart",
   "SessionStrandedError",
+  "TurnMode",
   "TurnPolicy",
   "UploadPolicyInput",
   "WS",
@@ -77,5 +86,6 @@
   "createWebSocketUpgradeServer",
   "defineChannel",
   "disableRoute",
-  "isChannel"
+  "isChannel",
+  "publicRoutePath"
 ]

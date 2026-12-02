@@ -31,7 +31,12 @@ const BUILD_METADATA = createModelMetadata({
       {
         slug: "anthropic/claude-opus-5",
         providers: [
-          { contextWindowTokens: 200_000, provider: "anthropic", providerModelId: "claude-opus-5" },
+          {
+            contextWindowTokens: 200_000,
+            maxOutputTokens: 64_000,
+            provider: "anthropic",
+            providerModelId: "claude-opus-5",
+          },
         ],
       },
     ],
@@ -133,6 +138,14 @@ describe("dynamic runtime model resolution", () => {
     expect(model).toBe("eve-mock/dynamic-subagent");
   });
 
+  it("refuses a defineModel reference without its definition, so the project's credential never runs it", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+
+    await expect(
+      resolveRuntimeModelReference({ credentialed: true, id: "anthropic/claude-sonnet-5" }),
+    ).rejects.toThrow('the "anthropic/claude-sonnet-5" model needs it');
+  });
+
   it("leaves a model id to a custom AI SDK default provider under eve dev", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("EVE_DEV", "1");
@@ -152,10 +165,10 @@ describe("dynamic runtime model resolution", () => {
 
     const model = await resolveRuntimeModelReference({ id: "eve-mock/dynamic-subagent" });
 
-    expect(typeof model).toBe("object");
-    if (typeof model === "string") throw new Error("expected a mock model instance");
-    expect(model.provider).toBe("eve-runtime-mock");
-    expect(model.modelId).toBe("eve-mock/dynamic-subagent");
+    expect(model).toMatchObject({
+      modelId: "eve-mock/dynamic-subagent",
+      provider: "eve-runtime-mock",
+    });
   });
 
   it("loads resolver-only definitions and normalizes explicit metadata", async () => {
@@ -198,7 +211,6 @@ describe("dynamic runtime model resolution", () => {
 
   it.each([
     { selection: "openai/gpt-5.5", id: "openai/gpt-5.5" },
-    // A -thinking variant keeps its Gateway id and takes its base model's window.
     { selection: "openai/gpt-5.5-thinking", id: "openai/gpt-5.5-thinking" },
   ])("resolves an omitted context window for $selection from the build", async (input) => {
     const resolved = await resolveRuntimeModelSelection({
@@ -240,8 +252,31 @@ describe("dynamic runtime model resolution", () => {
 
     expect(resolved).toMatchObject({
       model,
-      reference: { contextWindowTokens: 200_000, id: "anthropic/claude-opus-5" },
+      reference: {
+        contextWindowTokens: 200_000,
+        id: "anthropic/claude-opus-5",
+        maxOutputTokens: 64_000,
+      },
     });
+  });
+
+  it("carries the catalog's max output on a Gateway id, and none for a model it doesn't list", async () => {
+    const resolved = await resolveRuntimeModelSelection({
+      durability: "durable",
+      modelMetadata: metadataSource(),
+      selection: "anthropic/claude-opus-5",
+    });
+    expect(resolved.reference).toMatchObject({
+      contextWindowTokens: 200_000,
+      maxOutputTokens: 64_000,
+    });
+
+    const unlisted = await resolveRuntimeModelSelection({
+      durability: "durable",
+      modelMetadata: metadataSource(),
+      selection: "openai/gpt-5.5",
+    });
+    expect(unlisted.reference.maxOutputTokens).toBeUndefined();
   });
 
   it("rejects missing, malformed, and unknown selections", async () => {

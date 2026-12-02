@@ -2,14 +2,13 @@ import type { OfferedCatalogTools } from "#context/keys.js";
 import { catalogReach, catalogTools } from "#execution/catalog/catalog-tools.js";
 import { catalogAnnouncements } from "#execution/catalog/listing.js";
 import { type Callable, callableOf } from "#execution/catalog/step-catalog.js";
-import { dynamicSkillAnnouncements } from "#execution/skills/instructions.js";
+import {
+  changedSkillAnnouncements,
+  dynamicSkillAnnouncements,
+} from "#execution/skills/instructions.js";
 import { type Definition, type DefinitionContext, once } from "./definition.js";
+import { modelSkillRootOf } from "./skills.js";
 
-/**
- * eve's catalog tools, `eve__search`, `eve__tool`, and `eve__skill`, each where what the step can
- * run reaches it, after every tool of the step's. `eve__search` announces what the catalog holds,
- * and `eve__skill` the dynamic skills. It arranges: what it adds reads every tool before it.
- */
 export const catalog: Definition = {
   contribute: (ctx) => {
     const { step } = ctx;
@@ -32,9 +31,15 @@ export const catalog: Definition = {
             const added = [
               ...catalogTools(callable, offered, {
                 catalog: catalogAnnouncements(callable),
-                skills: dynamicSkillAnnouncements(
-                  [...callable.skills.values()].filter(({ source }) => source !== undefined),
-                ),
+                skills: {
+                  ...dynamicSkillAnnouncements(
+                    [...callable.skills.values()].filter(({ source }) => source !== undefined),
+                    { skillRoot: modelSkillRootOf(ctx.container) },
+                  ),
+                  ...(ctx.call?.skillCatalog === undefined
+                    ? {}
+                    : changedSkillAnnouncements(ctx.call.skillCatalog, ctx.call.record)),
+                },
               }),
             ].filter(([name]) => !table.entries.has(name));
             return { ...table, entries: new Map([...table.entries, ...added]) };
@@ -47,11 +52,6 @@ export const catalog: Definition = {
   label: "eve's catalog tools",
 };
 
-/**
- * The catalog tools the step offers: what it reaches, and every one the session was offered
- * before, so the tool list changes at most once for each and never drops one that earlier calls
- * named. Before each model call eve keeps what it offers; other steps only read it.
- */
 async function offered(ctx: DefinitionContext, callable: Callable): Promise<OfferedCatalogTools> {
   const reach = catalogReach(callable);
   const kept = await ctx.keep((_evaluation, previous) => {
@@ -69,6 +69,7 @@ function union(
     connections: reach.connections || before?.connections === true,
     searchableSkills: reach.searchableSkills || before?.searchableSkills === true,
     skills: reach.skills || before?.skills === true,
+    subscriptions: reach.subscriptions || before?.subscriptions === true,
     tools: reach.tools || before?.tools === true,
   };
 }

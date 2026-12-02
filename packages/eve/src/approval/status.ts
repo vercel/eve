@@ -4,7 +4,6 @@ import type { RememberRequest } from "#approval/evaluation.js";
 
 export type NormalizedApprovalStatus = Exclude<ApprovalStatus, boolean>;
 
-/** Normalize legacy predicates and reject malformed JavaScript policy returns before execution. */
 export function normalizeApprovalStatus(value: unknown): NormalizedApprovalStatus {
   if (value === undefined) return undefined;
   if (value === false) return "not-applicable";
@@ -34,6 +33,7 @@ export function normalizeApprovalStatus(value: unknown): NormalizedApprovalStatu
 }
 
 export interface ApprovalDecision {
+  readonly callerOnly?: true;
   readonly remember?: RememberRequest;
   readonly clearedBy?: ClearedBy;
   readonly denied: boolean;

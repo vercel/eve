@@ -1,3 +1,4 @@
+import { eveGlobal } from "#shared/eve-global.js";
 import {
   resolveSharedEveDevServer,
   startEveProductionServer,
@@ -14,18 +15,8 @@ interface EveNextGlobalState {
   readonly servers: Map<string, Promise<EveProcessHandle>>;
 }
 
-const globalStateSymbol = Symbol.for("eve.next.state");
-
 function getGlobalState(): EveNextGlobalState {
-  const globalWithState = globalThis as typeof globalThis & {
-    [globalStateSymbol]?: EveNextGlobalState;
-  };
-
-  globalWithState[globalStateSymbol] ??= {
-    servers: new Map(),
-  };
-
-  return globalWithState[globalStateSymbol];
+  return eveGlobal("eve.next.state", () => ({ servers: new Map() }));
 }
 
 function readEveBaseUrlEnvironment(): string | undefined {
@@ -38,12 +29,6 @@ function readEveBaseUrlEnvironment(): string | undefined {
   return new URL(configuredUrl).origin;
 }
 
-/**
- * Start the built eve server for `appRoot` on `origin` once per process. Named
- * agents may share a root, each on its own port, so both identify the server.
- * `next start` calls this while loading config, because Next serves the
- * rewrites saved by `next build` and never calls `rewrites()` again.
- */
 export async function ensureEveProductionServer(input: {
   readonly appRoot: string;
   readonly origin: string;
@@ -71,7 +56,6 @@ export async function resolveEveDestinationPrefix(input: {
   readonly devServerTimeoutMs?: number;
   readonly logLabel?: string;
   readonly productionDestinationPrefix: string;
-  /** Workspace member selected when spawning the local eve dev server. */
   readonly workspaceAgentName?: string;
 }): Promise<string> {
   if (process.env.NODE_ENV === "production") {

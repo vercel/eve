@@ -37,7 +37,6 @@ interface ScriptedRead {
 type MockInbox = SessionInbox &
   Pick<SessionInboxHandle, "awaitingHandover" | "whenHandoverSettled">;
 
-/** Scripted inbox: serves reads in order. */
 function createMockInbox(reads: readonly ScriptedRead[]): MockInbox {
   const remaining = [...reads];
 
@@ -151,9 +150,35 @@ describe("nextTurnDelivery", () => {
     });
   });
 
+  it("returns end ahead of queued deliveries and continuations when a hook ended the session", async () => {
+    vi.mocked(pendingContinuation).mockReturnValue(continuation);
+    const input = batchingInputFor([{ kind: "deliver", payloads: [{ message: "Queued." }] }]);
+    input.cursor.serializedContext["eve.reactions"] = { sessionEnd: { hook: "finish-job" } };
+
+    await expect(nextTurnDelivery(input)).resolves.toEqual({ hook: "finish-job", kind: "end" });
+  });
+
+  it("returns end when routeSelectedDelivery ends the session before starting the routed turn", async () => {
+    const inbox = createMockInbox([messageRead("parent follow-up")]);
+    vi.mocked(routeDeliverToChildren).mockResolvedValueOnce({
+      kind: "continue",
+      remainder: { kind: "deliver", payloads: [{ message: "parent follow-up" }] },
+      stateDelta: {
+        serializedContext: {
+          kind: "value",
+          value: { "eve.reactions": { sessionEnd: { hook: "route-end" } } },
+        },
+      },
+    });
+
+    await expect(nextTurnDelivery(waitInput(inbox))).resolves.toEqual({
+      hook: "route-end",
+      kind: "end",
+    });
+  });
+
   it("holds a continuation behind input an awaited handover still holds back", async () => {
     vi.mocked(pendingContinuation).mockReturnValue(continuation);
-    // Alice's message arrived before the handover, and reads once it settles.
     let settled = false;
     const reads = [messageRead("Alice asks for the appendix.")];
     const inbox = {
@@ -296,7 +321,6 @@ describe("nextTurnDelivery", () => {
       fromCall("other", "call-2"),
     ]);
 
-    // The turn answers the latest message's reply address.
     await expect(nextTurnDelivery(input)).resolves.toMatchObject({
       delivery: {
         caller: { callId: "call-1", replyTo: { token: "correction-reply" } },

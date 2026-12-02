@@ -2,15 +2,13 @@ import { createHash } from "node:crypto";
 
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ModelProfile } from "#harness/model-profile.js";
+import { omitPromptCaching } from "#harness/prompt-cache.js";
 import type { HarnessSession } from "#harness/types.js";
 import { invocationOwnerKey } from "#internal/invocation/metadata.js";
 import { resolveConversationId } from "#shared/conversation-identity.js";
+import { isObject } from "#shared/guards.js";
 import { mergeObjects } from "#shared/objects.js";
 
-/**
- * Adds a provider-specific end-user safety identifier without disclosing the
- * raw eve principal. Authored provider options take precedence over the default.
- */
 export function mergeProviderSafetyIdentifier(
   provider: string,
   providerOptions: Readonly<Record<string, unknown>> | undefined,
@@ -31,41 +29,35 @@ export function mergeProviderSafetyIdentifier(
   return defaults === undefined ? providerOptions : mergeObjects(defaults, providerOptions);
 }
 
-/** Composes the per-call defaults shared by model steps and compaction. */
 export function resolveCallProviderOptions(input: {
   readonly auth: SessionAuthContext | null;
   readonly profile: ModelProfile;
+  readonly promptCache?: "none";
   readonly providerOptions: Readonly<Record<string, unknown>> | undefined;
   readonly session: Pick<HarnessSession, "rootSessionId" | "sessionId">;
 }): Record<string, unknown> | undefined {
   const { session } = input;
+  const noCache = input.promptCache === "none";
+  const baseOptions = noCache ? omitPromptCaching(input.providerOptions) : input.providerOptions;
   const providerOptions = mergeProviderSafetyIdentifier(
     input.profile.provider,
-    input.providerOptions,
+    baseOptions,
     input.auth,
   );
   if (input.profile.gateway) {
     return mergeGatewaySessionId(
       providerOptions,
       resolveConversationId(session.rootSessionId ?? session.sessionId),
+      noCache,
     );
   }
-  return PROMPT_CACHE_KEY_PROVIDERS.has(input.profile.provider)
+  return !noCache && PROMPT_CACHE_KEY_PROVIDERS.has(input.profile.provider)
     ? mergeOpenAIPromptCacheKey(providerOptions, session.sessionId)
     : providerOptions;
 }
 
-/**
- * Direct OpenAI, and the ChatGPT subscription's Codex backend, which the Codex CLI itself sends a
- * per-session `prompt_cache_key`.
- */
 const PROMPT_CACHE_KEY_PROVIDERS: ReadonlySet<string> = new Set(["openai", "codex"]);
 
-/**
- * OpenAI uses the cache key to route requests that share a prompt prefix toward the same cache,
- * and matches less reliably without one. Each session keeps its own prefix, so its id makes the key. The hash
- * keeps the key short and opaque whatever the session id looks like.
- */
 function mergeOpenAIPromptCacheKey(
   providerOptions: Readonly<Record<string, unknown>> | undefined,
   sessionId: string,
@@ -74,22 +66,25 @@ function mergeOpenAIPromptCacheKey(
   return mergeObjects({ openai: { promptCacheKey } }, providerOptions);
 }
 
-/** Groups Gateway generations under the same identity used by eve's agent spans. */
 function mergeGatewaySessionId(
   providerOptions: Readonly<Record<string, unknown>> | undefined,
   conversationId: string,
+  disableAffinity: boolean,
 ): Record<string, unknown> | undefined {
   const gateway = providerOptions?.gateway;
-  const gatewayOptions =
-    gateway !== null && typeof gateway === "object" && !Array.isArray(gateway)
-      ? (gateway as Record<string, unknown>)
-      : undefined;
-  if (typeof gatewayOptions?.sessionId === "string" && gatewayOptions.sessionId.trim()) {
+  const gatewayOptions = isObject(gateway) ? gateway : undefined;
+  const hasSessionId =
+    typeof gatewayOptions?.sessionId === "string" && gatewayOptions.sessionId.trim().length > 0;
+  if (hasSessionId && (!disableAffinity || gatewayOptions?.sessionAffinity === false)) {
     return providerOptions;
   }
 
   return {
     ...providerOptions,
-    gateway: { ...gatewayOptions, sessionId: conversationId },
+    gateway: {
+      ...gatewayOptions,
+      ...(!hasSessionId && { sessionId: conversationId }),
+      ...(disableAffinity && { sessionAffinity: false }),
+    },
   };
 }
