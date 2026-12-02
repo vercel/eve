@@ -1,5 +1,4 @@
 import { type AlsContext, contextStorage, loadContext } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
 import {
   type ConnectionAuthorizationChallenge,
   ConnectionAuthorizationFailedError,
@@ -49,39 +48,7 @@ export interface ScopedAuthorization {
   readonly connection: ConnectionAuthorizationContext;
 }
 
-export interface CompleteScopedAuthorizationOptions {
-  readonly afterComplete?: () => Promise<void>;
-}
-
-interface ScopedAuthorizationCompletions {
-  readonly entries: Map<string, Promise<void>>;
-  readonly retainSettled: boolean;
-}
-
-const ScopedAuthorizationCompletionsKey = new ContextKey<ScopedAuthorizationCompletions>(
-  "eve.scopedAuthorizationCompletions",
-);
-
-export async function withScopedAuthorizationCompletions<T>(
-  ctx: AlsContext,
-  run: () => Promise<T>,
-): Promise<T> {
-  const existing = ctx.get(ScopedAuthorizationCompletionsKey);
-  if (existing?.retainSettled === true) return await run();
-  ctx.setVirtualContext(ScopedAuthorizationCompletionsKey, {
-    entries: new Map(existing?.entries),
-    retainSettled: true,
-  });
-  try {
-    return await run();
-  } finally {
-    if (existing === undefined) {
-      ctx.delete(ScopedAuthorizationCompletionsKey);
-    } else {
-      ctx.setVirtualContext(ScopedAuthorizationCompletionsKey, existing);
-    }
-  }
-}
+const scopedCompletions = new WeakMap<object, Map<string, Promise<void>>>();
 
 export function createAuthorizationExecution(
   options: {
@@ -92,7 +59,7 @@ export function createAuthorizationExecution(
 
   async function complete(
     scoped: ScopedAuthorization,
-    completeOptions?: CompleteScopedAuthorizationOptions,
+    completeOptions?: { readonly afterComplete?: () => Promise<void> },
   ): Promise<void> {
     const key = scoped.instanceId ?? scoped.scope;
     if (
@@ -315,24 +282,25 @@ export async function evictScopedToken(input: ScopedAuthorization): Promise<void
 
 export async function completeScopedAuthorization(
   input: ScopedAuthorization,
-  options?: CompleteScopedAuthorizationOptions,
+  options?: { readonly afterComplete?: () => Promise<void> },
 ): Promise<boolean> {
   const { scope, authorization, connection } = input;
   if (!supportsInteractiveAuthorization(authorization)) return false;
 
   const ctx: AlsContext = loadContext();
+  const report = ctx.get(SignInCompletedKey);
+  const owner: object = report ?? ctx;
   const result = consumeAuthorizationResult(scope, input.instanceId);
   if (result === undefined) {
-    const completions = ctx.get(ScopedAuthorizationCompletionsKey);
-    if (completions === undefined || completions.entries.size === 0) return false;
+    const completions = scopedCompletions.get(owner);
+    if (completions === undefined || completions.size === 0) return false;
     const key = tryCompletionKey(input, ctx);
-    const pending = key === undefined ? undefined : completions.entries.get(key);
+    const pending = key === undefined ? undefined : completions.get(key);
     if (pending === undefined) return false;
     await pending;
     return true;
   }
 
-  const report = ctx.get(SignInCompletedKey);
   const key = tryCompletionKey(input, ctx, result.principal);
   const run = async (): Promise<void> => {
     try {
@@ -365,20 +333,20 @@ export async function completeScopedAuthorization(
     return true;
   }
 
-  let completions = ctx.get(ScopedAuthorizationCompletionsKey);
+  let completions = scopedCompletions.get(owner);
   if (completions === undefined) {
-    completions = { entries: new Map(), retainSettled: false };
-    ctx.setVirtualContext(ScopedAuthorizationCompletionsKey, completions);
+    completions = new Map();
+    scopedCompletions.set(owner, completions);
   }
   const completion = run();
   completion.catch(() => {});
-  completions.entries.set(key, completion);
+  completions.set(key, completion);
   try {
     await completion;
     return true;
   } finally {
-    if (!completions.retainSettled && completions.entries.get(key) === completion) {
-      completions.entries.delete(key);
+    if (report === undefined && completions.get(key) === completion) {
+      completions.delete(key);
     }
   }
 }

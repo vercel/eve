@@ -35,16 +35,12 @@ export async function completeConnectionSignIn(
   assertPendingSignInInstance(connection);
   const scoped = await interactiveAuthorization(connection);
   const auth = createAuthorizationExecution();
-  let client: ConnectionClient | undefined;
   if (scoped !== undefined) {
     await auth.complete(scoped, {
-      afterComplete: async () => {
-        client = registry.getClient(connection.connectionName);
-        await client.close();
-      },
+      afterComplete: () => registry.getClient(connection.connectionName).close(),
     });
   }
-  return { auth, client: client ?? registry.getClient(connection.connectionName), scoped };
+  return { auth, client: registry.getClient(connection.connectionName), scoped };
 }
 
 export type ConnectionListing =

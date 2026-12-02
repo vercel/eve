@@ -49,7 +49,6 @@ import {
 } from "./approvals.js";
 import { runApprovedCalls, signInReports } from "./approved-calls.js";
 import { getAuthorizationResults, SignInCompletedKey } from "#harness/authorization.js";
-import { withScopedAuthorizationCompletions } from "#runtime/connections/scoped-authorization.js";
 import { approvalAsk, publishDenial, type CallResult } from "#harness/call-executor.js";
 import { checkResponders, weighResponders } from "./responders.js";
 import {
@@ -333,42 +332,40 @@ async function runApproved(
   if (calls.length === 0) return undefined;
   const signIns = signInReports({ publish: step.publish, view: () => step.view() });
   step.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
-  const groups = await withScopedAuthorizationCompletions(step.ctx, () =>
-    Promise.allSettled(
-      local.map(async ({ allowTaskPromotion, approvals, tools, turnId }) => {
-        if (approvals.length === 0) {
-          return { approvals: [], promotedTasks: [], settled: [], signIns: [], tools, turnId };
-        }
-        const view = step.view().projection.view;
-        const call = view.calls[approvals[0]!.call.callId];
-        const runId = call === undefined ? undefined : callRun(view, call);
-        const run = runId === undefined ? undefined : view.runs[runId];
-        const attempt =
-          run?.attempt === undefined
-            ? undefined
-            : step.instrumentation?.prepareAttempt({
-                runId: run.runId,
-                attempt: run.attempt,
-                stepIndex: run.step,
-                turnId: runTurn(view, run.runId),
-                isFrameworkTool: (name) => step.frameworkToolNames.has(name),
-              });
-        const result = await runApprovedCalls({
-          abortSignal: step.config.abortSignal,
-          allowTaskPromotion,
-          approvalMemory: approvalMemory(step.view()),
-          approvals,
-          messages: step.session.history,
-          publish: step.publish,
-          responderOf: (approval) => approval.responder,
-          telemetry: attempt?.telemetry,
-          signIns,
-          tools,
-          view: () => step.view(),
-        });
-        return { ...result, tools, turnId };
-      }),
-    ),
+  const groups = await Promise.allSettled(
+    local.map(async ({ allowTaskPromotion, approvals, tools, turnId }) => {
+      if (approvals.length === 0) {
+        return { approvals: [], promotedTasks: [], settled: [], signIns: [], tools, turnId };
+      }
+      const view = step.view().projection.view;
+      const call = view.calls[approvals[0]!.call.callId];
+      const runId = call === undefined ? undefined : callRun(view, call);
+      const run = runId === undefined ? undefined : view.runs[runId];
+      const attempt =
+        run?.attempt === undefined
+          ? undefined
+          : step.instrumentation?.prepareAttempt({
+              runId: run.runId,
+              attempt: run.attempt,
+              stepIndex: run.step,
+              turnId: runTurn(view, run.runId),
+              isFrameworkTool: (name) => step.frameworkToolNames.has(name),
+            });
+      const result = await runApprovedCalls({
+        abortSignal: step.config.abortSignal,
+        allowTaskPromotion,
+        approvalMemory: approvalMemory(step.view()),
+        approvals,
+        messages: step.session.history,
+        publish: step.publish,
+        responderOf: (approval) => approval.responder,
+        telemetry: attempt?.telemetry,
+        signIns,
+        tools,
+        view: () => step.view(),
+      });
+      return { ...result, tools, turnId };
+    }),
   );
   step.ctx.delete(SignInCompletedKey);
   const fulfilled = groups.flatMap((group) => (group.status === "fulfilled" ? [group.value] : []));

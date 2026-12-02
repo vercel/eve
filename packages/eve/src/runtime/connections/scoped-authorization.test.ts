@@ -17,9 +17,7 @@ import {
   resolveAuthorizationCallbackUrl,
   type ScopedAuthorization,
   stampChallengeDisplayName,
-  withScopedAuthorizationCompletions,
 } from "#runtime/connections/scoped-authorization.js";
-import { serializeContext } from "#context/serialize.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
 
 function interactiveAuth(
@@ -324,7 +322,7 @@ describe("parallel completion of a shared sign-in", () => {
     });
   });
 
-  it("retains a settled failure for staggered calls in one batch without serializing it or blocking a later retry", async () => {
+  it("retains a settled failure for staggered calls in one batch without blocking a later retry", async () => {
     const { ctx, scoped, startAuthorization } = setupParallelSignIn({
       completeAuthorization: async () => {
         throw new Error("token endpoint 502");
@@ -332,20 +330,18 @@ describe("parallel completion of a shared sign-in", () => {
     });
 
     await contextStorage.run(ctx, async () => {
-      await withScopedAuthorizationCompletions(ctx, async () => {
-        const firstExec = createAuthorizationExecution();
-        await expect(firstExec.run(() => firstExec.getToken(scoped))).rejects.toThrow(
-          "token endpoint 502",
-        );
+      const firstExec = createAuthorizationExecution();
+      await expect(firstExec.run(() => firstExec.getToken(scoped))).rejects.toThrow(
+        "token endpoint 502",
+      );
 
-        expect(serializeContext(ctx)["eve.scopedAuthorizationCompletions"]).toBeUndefined();
+      const staggeredExec = createAuthorizationExecution();
+      await expect(staggeredExec.run(() => staggeredExec.getToken(scoped))).rejects.toThrow(
+        "token endpoint 502",
+      );
+      expect(startAuthorization).not.toHaveBeenCalled();
 
-        const staggeredExec = createAuthorizationExecution();
-        await expect(staggeredExec.run(() => staggeredExec.getToken(scoped))).rejects.toThrow(
-          "token endpoint 502",
-        );
-        expect(startAuthorization).not.toHaveBeenCalled();
-      });
+      ctx.delete(SignInCompletedKey);
 
       const retryExec = createAuthorizationExecution();
       const retrySignal = await retryExec.run(() => retryExec.getToken(scoped));
