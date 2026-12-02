@@ -31,6 +31,7 @@ import { resolveCallProviderOptions } from "#harness/provider-safety.js";
 import { type HarnessEmitFn, type HarnessSession } from "#harness/types.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
+import type { JsonObject } from "#shared/json.js";
 import type { ApprovalAsk } from "#harness/session-machine/view.js";
 
 export type HarnessStepResult = Pick<
@@ -45,6 +46,7 @@ export type HarnessStepResult = Pick<
   | "usage"
 > & {
   readonly callId?: string;
+  readonly excludedTools?: readonly string[];
   readonly invalidInputToolCallIds?: ReadonlySet<string>;
   readonly approvalRequests?: readonly ApprovalAsk[];
   readonly policyApprovals?: Readonly<Record<string, import("#harness/clearance.js").Clearance>>;
@@ -56,6 +58,7 @@ interface StepHooksInput {
   readonly auth?: import("#channel/types.js").SessionAuthContext | null;
   readonly model: RuntimeModelReference;
   readonly profile: ModelProfile;
+  readonly requestProviderOptions?: Record<string, JsonObject>;
   readonly startStep?: (messages: readonly ModelMessage[]) => Promise<void>;
   readonly session: HarnessSession;
 }
@@ -89,7 +92,10 @@ export function buildStepHooks(input: StepHooksInput): StepHooks {
     const providerOptions = resolveCallProviderOptions({
       auth: input.auth ?? contextStorage.getStore()?.get(AuthKey) ?? null,
       profile,
-      providerOptions: input.model.providerOptions,
+      providerOptions: mergeProviderOptions(
+        input.model.providerOptions,
+        input.requestProviderOptions,
+      ),
       session,
     });
     if (profile.gateway && profile.anthropicCache === undefined) {
@@ -118,6 +124,20 @@ export function buildStepHooks(input: StepHooksInput): StepHooks {
     prepareStep,
     stepResult,
   };
+}
+
+function mergeProviderOptions(
+  base: Record<string, JsonObject> | undefined,
+  extra: Record<string, JsonObject> | undefined,
+): Record<string, JsonObject> | undefined {
+  if (extra === undefined) return base;
+  if (base === undefined) return extra;
+  const merged: Record<string, JsonObject> = { ...base };
+  for (const [provider, options] of Object.entries(extra)) {
+    const existing = merged[provider];
+    merged[provider] = existing === undefined ? options : { ...existing, ...options };
+  }
+  return merged;
 }
 
 export async function emitStepActions(

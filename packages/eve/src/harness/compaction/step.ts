@@ -15,8 +15,10 @@ import { requestPrefix } from "#harness/compaction/request-prefix.js";
 import {
   type CompactionCallRequest,
   type CompactionCallResult,
+  type CompactionContext,
   CompactionOverflowError,
 } from "#shared/compaction-strategy.js";
+import { runStage, sessionHarness } from "#definitions/harness/stack.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import { defaultCompaction } from "#public/experimental/compaction/default.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
@@ -314,17 +316,29 @@ async function decideHistory(
     recompacting: compaction.recentRewrite === true,
     sessionId: step.session.sessionId,
   });
+  const stack = await sessionHarness(step.ctx);
   const decide = async (
     run: DecideRun,
     history: readonly HarnessModelMessage[],
     tokens: number,
   ): Promise<readonly StoredHistoryMessage[] | undefined> => {
-    const below = once(async () =>
+    const builtIn = once(async () =>
       text(await compactionContext(runAt(run, "builtIn"), { history, tokens })),
     );
-    return strategy === undefined
-      ? await below()
-      : await strategy(await compactionContext(runAt(run, "turn"), { history, tokens }), below);
+    return await runStage<CompactionContext, readonly StoredHistoryMessage[] | undefined>(
+      stack,
+      "compact",
+      () => compactionContext(runAt(run, "turn"), { history, tokens }),
+      async () => {
+        if (stack.naked) return undefined;
+        return strategy === undefined
+          ? await builtIn()
+          : await strategy(
+              await compactionContext(runAt(run, "turn"), { history, tokens }),
+              builtIn,
+            );
+      },
+    );
   };
   const attempt = async (): Promise<HarnessModelMessage[] | undefined> => {
     const kept = await decide(

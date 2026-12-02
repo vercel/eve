@@ -133,6 +133,23 @@ export function refineJsonSchema(
   return refined;
 }
 
+export function guardSchema(
+  schema: unknown,
+  check: (value: unknown) => StandardSchemaV1.FailureResult | undefined,
+): ToolSchema {
+  const base = schema as StandardSchemaV1;
+  const guarded = {
+    "~standard": {
+      ...base["~standard"],
+      validate: async (value: unknown) => check(value) ?? (await base["~standard"].validate(value)),
+    },
+  } as ToolSchema;
+  if (typeof schema === "object" && schema !== null && plainJsonSchemas.has(schema)) {
+    plainJsonSchemas.add(guarded);
+  }
+  return guarded;
+}
+
 /**
  * A JSON Schema advertised exactly as written whose values `prepare` repairs
  * before validation, for argument shapes models are known to send instead.

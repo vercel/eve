@@ -57,6 +57,19 @@ export const staticTools: Definition = {
   label: "the agent's tools",
 };
 
+export const authoredStaticTools: Definition = {
+  contribute: ({ step }) => ({
+    tools: () => ({
+      entries: toolEntries(
+        [...(step?.agentTools.values() ?? [])].filter((tool) => tool.frameworkTool !== true),
+        "eve.tools",
+      ),
+    }),
+  }),
+  id: "eve.tools",
+  label: "the agent's tools",
+};
+
 export function toolDefinition(resolver: ResolvedDynamicDefinition<"tool">): Definition {
   return toolsDefinition(resolver, authoredEvaluate(resolver.evaluate));
 }

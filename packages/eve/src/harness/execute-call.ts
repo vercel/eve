@@ -38,6 +38,7 @@ export function toEntryStep<T extends ModelMessage>(
     promotedTasks: step.promotedTasks,
     callId: step.callId,
     content: (step.content ?? []).map((part) => toEntryPart(part, resolve)),
+    excludedTools: step.excludedTools,
     finishReason: step.finishReason,
     invalidInputToolCallIds: step.invalidInputToolCallIds,
     providerMetadata: step.providerMetadata,

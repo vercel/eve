@@ -200,6 +200,10 @@ function normalizeExperimentalDefinition(
     compiledExperimental.compaction = true;
   }
 
+  if (experimental.harness !== undefined) {
+    compiledExperimental.harness = true;
+  }
+
   if (experimental.workflow !== undefined) {
     compiledExperimental.workflow = {
       modelCallsPerStep: experimental.workflow.modelCallsPerStep,

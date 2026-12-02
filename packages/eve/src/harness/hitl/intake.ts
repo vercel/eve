@@ -262,6 +262,7 @@ async function runApproved(
               approval.call.input,
               parked.event,
               tool.workflowProgram?.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
+              parked.excludedTools,
             ),
           );
           continue;
