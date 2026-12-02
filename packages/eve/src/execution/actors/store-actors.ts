@@ -122,9 +122,12 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
     if (matching.length === 0) return [];
     const loaded = await Promise.all(matching.map((key) => storage.get(key)));
     const items: ActorEnvelope[] = [];
+    let expectedSeq = afterSeq + 1;
     for (const raw of loaded) {
       const parsed = decodeJson<ActorEnvelope>(raw);
-      if (parsed !== undefined) items.push(parsed);
+      if (parsed === undefined || parsed.seq !== expectedSeq) break;
+      items.push(parsed);
+      expectedSeq += 1;
     }
     return items;
   }
