@@ -324,6 +324,11 @@
       "import": "./dist/src/evals/reporters/index.js",
       "default": "./dist/src/evals/reporters/index.js"
     },
+    "./evals/slack": {
+      "types": "./dist/src/evals/slack/index.d.ts",
+      "import": "./dist/src/evals/slack/index.js",
+      "default": "./dist/src/evals/slack/index.js"
+    },
     "./skills": {
       "types": "./dist/src/public/skills/index.d.ts",
       "import": "./dist/src/public/skills/index.js",

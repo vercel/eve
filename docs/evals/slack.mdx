@@ -1,0 +1,89 @@
+---
+title: "Slack Channels"
+description: "Send Slack events through the agent's Slack channel and check what it did."
+---
+
+`slackWorkspace()` from `eve/evals/slack` connects the agent's own [Slack channel](../channels/slack) to a fake Slack workspace for one eval. The eval sends events the way Slack does. The channel verifies, routes, and renders them unchanged, so its hooks, thread context, and reply formatting all run. The eval then reads what the bot posted and which sessions each event reached.
+
+Turn it on for the suite in `evals.config.ts`:
+
+```ts title="evals/evals.config.ts"
+import { defineEvalConfig } from "eve/evals";
+
+export default defineEvalConfig({ slackWorkspace: true });
+```
+
+`eve eval` then starts the fake workspace, and the agent's Slack channel uses its signing secret, bot token, and Web API in place of the authored credentials. Suites without the option keep their own Slack setup. It needs the local target `eve eval` starts, so skip the eval on a remote target.
+
+## Send a mention
+
+```ts title="evals/answer-in-thread.eval.ts"
+import { defineEval } from "eve/evals";
+import { includes } from "eve/evals/expect";
+import { slackWorkspace } from "eve/evals/slack";
+
+export default defineEval({
+  async test(t) {
+    if (t.target.kind !== "local") t.skip("The fake Slack workspace needs a local target.");
+
+    const slack = await slackWorkspace(t, {
+      users: { U_ALICE: "alice", U_BOB: "bob" },
+      threads: [
+        {
+          channel: "C_DOCS",
+          ts: "1.000100",
+          messages: [{ user: "U_BOB", text: "Do I have to approve every query?" }],
+        },
+      ],
+    });
+
+    const mention = await slack.mention({
+      user: "U_ALICE",
+      channel: "C_DOCS",
+      threadTs: "1.000100",
+      text: "can you answer this?",
+    });
+    (await mention.result()).expectOk();
+
+    const replies = slack.posts({ channel: "C_DOCS", threadTs: "1.000100", from: "bot" });
+    t.check(replies.map((reply) => reply.text).join("\n"), includes("approval"));
+  },
+});
+```
+
+`mention()` returns the live turn of the session the mention reached, so `waitForEvent()`, `result()`, and run-level assertions such as `t.calledTool()` work as they do for [`t.session()`](./cases#the-drive-api). It throws when the channel delivered the mention to no session.
+
+## Check a dropped event
+
+When the channel may drop an event, use `sendMention()`, `message()`, or `edit()`. Each returns `{ ts, deliveries }`, where `deliveries` lists the sessions the channel's hooks sent the event to. An empty list means a hook returned `null`.
+
+```ts
+const mention = await slack.sendMention({
+  user: "U_ALICE",
+  channel: "C_DOCS",
+  text: "summarize this channel",
+  app: { name: "release-kit" },
+});
+t.check(mention.deliveries.length, equals(0));
+```
+
+`app` posts the message through a Slack app with the person's own user token. Slack then marks the event with the app's `app_id`, `bot_id`, and `bot_profile`, and `user` stays the person. eve reports such a message with `author.isBot` set.
+
+## Workspace
+
+| Member                                 | Returns                       | Meaning                                                                                               |
+| -------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `slackWorkspace(t, options)`           | `Promise<SlackEvalWorkspace>` | Registers `users`, `threads`, and `files` for this eval. Set `route` for a channel on a custom route. |
+| `mention(input)`                       | `Promise<SlackEvalMention>`   | Sends `app_mention` and follows the turn it started.                                                  |
+| `sendMention(input)`                   | `Promise<SlackEvalDelivery>`  | Sends `app_mention` without following a turn.                                                         |
+| `message(input)`                       | `Promise<SlackEvalDelivery>`  | Sends `message` without a mention.                                                                    |
+| `edit({ user, channel, ts, text })`    | `Promise<SlackEvalDelivery>`  | Sends `message_changed` with `previous_message`.                                                      |
+| `posts({ channel, threadTs?, from? })` | `SlackEvalPost[]`             | Messages as Slack shows them now, after the bot's edits.                                              |
+| `calls(method?)`                       | `SlackEvalApiCall[]`          | Every Slack Web API call the agent made.                                                              |
+
+The fake workspace answers the Slack Web API calls the channel makes, such as `users.info` and `conversations.replies`, from `options`. It refuses a method it doesn't implement with `eve_eval_unsupported_method`, and the eval then fails with the list of refused methods. Each eval gets its own workspace and recorded calls. The channel keys a session by channel and thread, so two workspaces with a thread at the same channel and `ts` reach the same session. That includes repeated attempts of one eval under `--repeat`. Give concurrent evals distinct fixture threads.
+
+## What to read next
+
+- [Slack channel](../channels/slack): the hooks these events reach
+- [Targets](./targets): local and remote targets

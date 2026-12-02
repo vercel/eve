@@ -1,5 +1,3 @@
-import { createHmac } from "node:crypto";
-
 import { type SlackChannelConfig, slackChannel } from "#public/channels/slack/index.js";
 import { ANSWER_ACTION_PREFIX } from "#public/channels/slack/hitl.js";
 import { SIGN_IN_CANCEL_ACTION_ID } from "#public/channels/slack/sign-in-cancel.js";
@@ -14,7 +12,8 @@ import {
   type SentFile,
   serveFile,
 } from "#internal/testing/channel-conformance/harness.js";
-import { decodeSlackApiBody } from "#internal/testing/slack-api-body.js";
+import { decodeSlackApiBody } from "#evals/slack/api-body.js";
+import { slackEventCallback, slackSignatureHeaders } from "#evals/slack/envelope.js";
 
 const SIGNING_SECRET = "slack-conformance-secret";
 const PERSON = "U_ALICE";
@@ -83,15 +82,9 @@ export function slackDriver(
   }
 
   function signed(body: string, contentType: string): Request {
-    const timestamp = Math.floor(Date.now() / 1000);
-    const signature = `v0=${createHmac("sha256", SIGNING_SECRET).update(`v0:${timestamp}:${body}`).digest("hex")}`;
     return new Request("https://agent.example.com/eve/v1/slack", {
       body,
-      headers: {
-        "content-type": contentType,
-        "x-slack-request-timestamp": String(timestamp),
-        "x-slack-signature": signature,
-      },
+      headers: slackSignatureHeaders(SIGNING_SECRET, body, contentType),
       method: "POST",
     });
   }
@@ -217,23 +210,22 @@ export function slackDriver(
         if (dm) shared.subtype = "file_share";
       }
       return signed(
-        JSON.stringify({
-          event: {
-            ...thread,
-            ...event,
-            ...shared,
-            channel: CHANNEL,
-            event_ts: ts,
-            ts,
-            user: PEOPLE[person].id,
-          },
-          authorizations: [
-            { is_bot: true, is_enterprise_install: false, team_id: TEAM, user_id: BOT },
-          ],
-          event_id: `Ev${ts}`,
-          team_id: TEAM,
-          type: "event_callback",
-        }),
+        JSON.stringify(
+          slackEventCallback({
+            botUserId: BOT,
+            event: {
+              ...thread,
+              ...event,
+              ...shared,
+              channel: CHANNEL,
+              event_ts: ts,
+              ts,
+              user: PEOPLE[person].id,
+            },
+            eventId: `Ev${ts}`,
+            teamId: TEAM,
+          }),
+        ),
         "application/json",
       );
     },

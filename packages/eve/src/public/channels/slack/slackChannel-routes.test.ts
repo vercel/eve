@@ -18,7 +18,7 @@ import {
   type ObservedChannelDelivery,
 } from "#internal/testing/mocks/mock-channel-operations.js";
 import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import { decodeSlackApiBody } from "#internal/testing/slack-api-body.js";
+import { decodeSlackApiBody } from "#evals/slack/api-body.js";
 import {
   slackRenderingHarness,
   type SlackTurnStep,

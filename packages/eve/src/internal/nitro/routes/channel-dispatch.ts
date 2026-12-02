@@ -13,6 +13,10 @@ import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import { createAgentDescriptionRouteArgs } from "#channel/agent-description.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
+import {
+  devDeliveryCapture,
+  type DevDeliveryCapture,
+} from "#internal/nitro/routes/dev-delivery-capture.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { readTrustedDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
@@ -56,8 +60,10 @@ export async function dispatchChannelRequest(
       span?.channel({ channelKind });
     }
 
+    const capture = devDeliveryCapture(config.kind === "development", event.req);
     const args = await buildRouteArgs({
       bundle,
+      capture,
       channel: matchedChannel,
       channelKind: channelKind ?? "channel",
       config,
@@ -70,7 +76,8 @@ export async function dispatchChannelRequest(
     try {
       return await withDevelopmentVercelOidcContext(config, event.req, async () => {
         if (matchedChannel.handler) {
-          return await matchedChannel.handler(event.req, args);
+          const response = await matchedChannel.handler(event.req, args);
+          return capture === undefined ? response : await capture.respond(response);
         }
 
         const ctx: RouteContext = {
@@ -175,6 +182,7 @@ export async function withDevelopmentVercelOidcContext<T>(
 
 async function buildRouteArgs(input: {
   readonly bundle: Awaited<ReturnType<typeof resolveNitroChannelRuntimeBundle>>;
+  readonly capture?: DevDeliveryCapture;
   readonly channel: ResolvedChannelDefinition;
   readonly channelKind: string;
   readonly config: NitroArtifactsConfig;
@@ -187,7 +195,7 @@ async function buildRouteArgs(input: {
   const channelName = channel.name;
   const requestId = readVercelRequestId(event.req.headers);
   const requestIp = extractRequestIp(event, config);
-  const waitUntil = (task: Promise<unknown>) => {
+  const hostWaitUntil = (task: Promise<unknown>) => {
     event.waitUntil(
       Promise.resolve(task).catch((error: unknown) => {
         logError(log, "channel background task failed", error, {
@@ -197,6 +205,7 @@ async function buildRouteArgs(input: {
       }),
     );
   };
+  const waitUntil = input.capture?.waitUntil(hostWaitUntil) ?? hostWaitUntil;
   const adapter = channel.adapter ?? { kind: "channel" };
   const acceptedDeploymentId = await resolveAcceptedDeploymentId(config);
   const deliverySource = {
@@ -220,7 +229,7 @@ async function buildRouteArgs(input: {
   );
 
   const agent = createAgentDescriptionRouteArgs(() => resolveNitroCompiledArtifactsSource(config));
-  return createChannelRouteArgs({
+  const args = createChannelRouteArgs({
     adapter,
     compiledArtifactsSource: () => resolveNitroCompiledArtifactsSource(config),
     agent: {
@@ -248,6 +257,7 @@ async function buildRouteArgs(input: {
     turnPolicy: channel.turnPolicy,
     waitUntil,
   });
+  return input.capture?.routeArgs(args) ?? args;
 }
 
 export async function resolveAcceptedDeploymentId(

@@ -29,6 +29,9 @@ export function defineEvalConfig<TContext = undefined>(
 }
 
 function validateEvalConfigInput(input: EveEvalConfigInput): void {
+  if (input.slackWorkspace !== undefined && typeof input.slackWorkspace !== "boolean") {
+    throw new Error("Eval config `slackWorkspace` must be a boolean.");
+  }
   if (input.setup !== undefined && typeof input.setup !== "function") {
     throw new Error("Eval config `setup` must be a function.");
   }
