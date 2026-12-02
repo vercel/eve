@@ -506,6 +506,9 @@ async function runSessionLoop(
           caller: progress.caller,
           control: turnControl,
         });
+        if (action.kind === "park" && action.cancelled === true && turnControl !== undefined) {
+          turnControl = nextTurnControl(turnControl);
+        }
         progress.caller = action.caller;
         if (action.compacted === true) compactionHandoffDue = true;
         return { action, kind: "action" };
