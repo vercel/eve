@@ -1,5 +1,8 @@
 import { workflowToolChannel } from "#execution/tools/workflow/body.js";
-import { createHook, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
+import {
+  createHook as workflowCreateHook,
+  getWorkflowMetadata as workflowGetMetadata,
+} from "#compiled/@workflow/core/index.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 import type { ToolContext } from "#tools/definition.js";
@@ -25,6 +28,29 @@ type IdentifiedAuthorizationChallenge = AuthorizationChallenge & { readonly atte
 interface WorkflowContextArgument {
   readonly ctx: ToolContext;
   readonly run: WorkflowToolRunContext;
+}
+
+interface InProcessStepShim {
+  readonly hasHost: () => boolean;
+  readonly createHook: typeof workflowCreateHook;
+  readonly getWorkflowMetadata: typeof workflowGetMetadata;
+}
+
+function inProcessStepShim(): InProcessStepShim | undefined {
+  const shim = (globalThis as Record<PropertyKey, unknown>)[
+    Symbol.for("eve.in-process-workflow-shim")
+  ] as InProcessStepShim | undefined;
+  return shim?.hasHost() ? shim : undefined;
+}
+
+function createStepHook<T = unknown>(options?: { readonly token?: string }) {
+  const shim = inProcessStepShim();
+  return shim !== undefined ? shim.createHook<T>(options) : workflowCreateHook<T>(options);
+}
+
+function stepWorkflowMetadata() {
+  const shim = inProcessStepShim();
+  return shim !== undefined ? shim.getWorkflowMetadata() : workflowGetMetadata();
 }
 
 export function workflowToolStep(
@@ -65,7 +91,7 @@ async function executeAuthorizedStep(
   const pending = new Map<string, IdentifiedAuthorizationChallenge>();
 
   for (;;) {
-    const callback = createHook<unknown>({ token: signInHookToken(crypto.randomUUID()) });
+    const callback = createStepHook<unknown>({ token: signInHookToken(crypto.randomUUID()) });
     try {
       let result: WorkflowStepResult;
       try {
@@ -127,7 +153,7 @@ async function invokeAuthorizedStep(input: {
     toolName: ctx.toolName,
     session: ctx.session,
     abortSignal: ctx.abortSignal,
-    baseUrl: getWorkflowMetadata().url,
+    baseUrl: stepWorkflowMetadata().url,
     token: callbackToken,
     authorizationResults,
     delegated: run.agentContext.delegated === true,
@@ -228,7 +254,7 @@ async function reportAuthorization(
   outcome?: "accepted" | "failed",
 ): Promise<void> {
   const event = runSignIn(run.from, challenge, outcome);
-  const acknowledged = createHook<void>();
+  const acknowledged = createStepHook<void>();
   try {
     await acknowledged.getConflict();
     await withAbort(

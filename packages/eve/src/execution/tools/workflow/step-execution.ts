@@ -45,7 +45,10 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
     invocation: WorkflowStepInvocation,
   ): Promise<unknown> {
     const { args, context: input } = invocation;
-    getStepMetadata();
+    const inProcessShim = (globalThis as Record<PropertyKey, unknown>)[
+      Symbol.for("eve.in-process-workflow-shim")
+    ] as { readonly hasHost: () => boolean } | undefined;
+    if (!inProcessShim?.hasHost()) getStepMetadata();
     const context = new ContextContainer();
     const { steeredBy } = input.session.auth;
     context.set(AuthKey, input.session.auth.current);

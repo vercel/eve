@@ -216,8 +216,15 @@ function readCompiledWorkflowEntry(
   message: string,
 ): CompiledWorkflowEntry {
   const [entryPoint] = readWorkflowToolEntryPoints(record);
-  const workflowId =
-    entryPoint === undefined ? undefined : readWorkflowFunctionId(record[entryPoint]);
+  const fn = entryPoint === undefined ? undefined : record[entryPoint];
+  let workflowId = typeof fn === "function" ? readWorkflowFunctionId(fn) : undefined;
+  if (
+    workflowId === undefined &&
+    typeof fn === "function" &&
+    (globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-compile")] === true
+  ) {
+    workflowId = `in-process-workflow:${entryPoint}:${message}`;
+  }
   if (entryPoint === undefined || workflowId === undefined) {
     throw new Error(
       `${message} defineWorkflowTool() requires a compiled workflow executor. Start execute, task, or serve with "use workflow" and export defineWorkflowTool() as the default export of a static tool module.`,

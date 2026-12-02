@@ -566,6 +566,11 @@ export function createAuthoredWorkflowDirectivePlugin(input: {
   return {
     name: "eve-authored-workflow-directives",
     async transform(source: string, id: string) {
+      if (
+        (globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-compile")] === true
+      ) {
+        return undefined;
+      }
       const { filePath } = parseExtensionMountId(id);
       if (!AUTHORED_BUNDLED_MODULE_EXTENSION.test(filePath)) {
         return undefined;

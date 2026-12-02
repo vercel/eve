@@ -8,6 +8,9 @@ import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts
 export async function loadModelMetadata(
   source: RuntimeCompiledArtifactsSource,
 ): Promise<ModelMetadata> {
+  if (source.kind === "memory") {
+    return source.modelMetadata;
+  }
   if (source.kind === "bundled") {
     const metadata = readBundledCompiledArtifacts()?.modelMetadata;
     if (metadata === undefined) {

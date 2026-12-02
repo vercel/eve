@@ -27,6 +27,9 @@ export class LoadCompiledManifestError extends Error {
 export async function loadCompiledManifest(
   input: LoadCompiledManifestInput,
 ): Promise<CompiledAgentManifest> {
+  if (input.compiledArtifactsSource.kind === "memory") {
+    return input.compiledArtifactsSource.manifest;
+  }
   const manifestPath =
     input.compiledArtifactsSource.kind === "disk"
       ? resolveRuntimeCompilerArtifactPaths(input.compiledArtifactsSource.appRoot)

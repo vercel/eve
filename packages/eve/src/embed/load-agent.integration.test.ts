@@ -1,0 +1,320 @@
+import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import { MockLanguageModelV4 } from "ai/test";
+import { describe, expect, it } from "vitest";
+
+import { createChannelAddress } from "#channel/channel-address.js";
+import { compileAgent } from "#compiler/compile-agent.js";
+import { loadAgent } from "#embed/load-agent.js";
+import { createSession } from "#embed/session.js";
+import { createInProcessRuntime } from "#execution/in-process/runtime.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
+import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+
+const MODEL_GLOBAL = "__eveLoadAgentModel";
+
+const dynamicModelSource = (extra = "") => `import { defineAgent, defineDynamic } from "eve";
+
+export default defineAgent({
+  ${extra}model: defineDynamic(() => ({
+    model: (globalThis as Record<string, unknown>).${MODEL_GLOBAL},
+    modelContextWindowTokens: 200_000,
+  })),
+});
+`;
+
+const FIXTURE: Readonly<Record<string, string>> = {
+  "agent/agent.ts": dynamicModelSource(),
+  "agent/instructions.md": "You are Ada, a release assistant.\n",
+  "agent/tools/lookup.ts": `import { defineTool } from "eve/tools";
+
+export default defineTool({
+  description: "Look up a change.",
+  execute: async () => ({ changes: 3 }),
+  inputSchema: { type: "object", properties: {} },
+});
+`,
+  "agent/skills/rollback.ts": `import { defineDynamic, defineSkill } from "eve/skills";
+
+export default defineDynamic(() =>
+  defineSkill({
+    content: "Revert the release tag, then redeploy the previous build.",
+    description: "Roll a release back.",
+  }),
+);
+`,
+  "agent/subagents/reviewer/agent.ts": dynamicModelSource('description: "Reviews a release.",\n  '),
+  "agent/subagents/reviewer/instructions.md": "You review releases.\n",
+};
+
+type Call = { readonly prompt: unknown; readonly tools: readonly string[] };
+
+function recordingModel() {
+  const calls: Call[] = [];
+  const script = [
+    () => toolCallStreamResult({ input: "{}", toolCallId: "call-lookup", toolName: "lookup" }),
+    () => textStreamResult("Three changes."),
+  ];
+  const model = markMockModel(
+    new MockLanguageModelV4({
+      doStream: async (options: LanguageModelV4CallOptions) => {
+        calls.push({ prompt: options.prompt, tools: (options.tools ?? []).map((t) => t.name) });
+        return script[Math.min(calls.length - 1, script.length - 1)]!();
+      },
+      modelId: "layout",
+      provider: "eve-test",
+    }),
+  );
+  return { calls, model };
+}
+
+function normalize(calls: readonly Call[]): unknown {
+  return JSON.parse(
+    JSON.stringify(calls)
+      .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, "<time>")
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<uuid>")
+      .replace(/(?<![0-9A-Za-z])[0-9A-HJKMNP-TV-Z]{26}(?![0-9A-Za-z])/g, "<ulid>")
+      .replace(
+        /\b(?:sess|turn|req|call|del|int|task|agent|run|step|msg|evt)_[A-Za-z0-9]{8,}\b/g,
+        "<id>",
+      ),
+  );
+}
+
+async function requestsOf(run: () => Promise<void>): Promise<readonly Call[]> {
+  const recorded = recordingModel();
+  (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = recorded.model;
+  await run();
+  return recorded.calls;
+}
+
+describe("loadAgent", () => {
+  const createAppRoot = useTemporaryAppRoots();
+
+  it("sends the model what the same directory sends compiled, with default tools and subagents", async () => {
+    const app = await createAppRoot("eve-load-agent-", { files: FIXTURE });
+
+    const compiled = await requestsOf(async () => {
+      await compileAgent({ startPath: app.appRoot });
+      const runtime = createInProcessRuntime({
+        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
+      });
+      try {
+        const alice = createChannelAddress({
+          adapter: { kind: "http" },
+          channelName: "http",
+          continuationToken: "alice",
+          runtime,
+        });
+        await (await alice.send("What's in the release?", { auth: null })).result();
+      } finally {
+        await runtime.dispose();
+      }
+    });
+    const loaded = await requestsOf(async () => {
+      const session = await createSession(await loadAgent(app.agentRoot));
+      try {
+        await (await session.send("What's in the release?")).result();
+      } finally {
+        await session.close();
+      }
+    });
+
+    expect(compiled).toHaveLength(2);
+    expect(compiled[0]!.tools).toEqual([
+      "bash",
+      "read_file",
+      "write_file",
+      "edit_file",
+      "web_fetch",
+      "agent",
+      "lookup",
+      "reviewer",
+      "eve__task_wait",
+      "eve__task_cancel",
+      "eve__skill",
+    ]);
+    expect(normalize(loaded)).toEqual(normalize(compiled));
+  });
+
+  it("loads agents with authored HTTP channels for TUI dev", async () => {
+    const app = await createAppRoot("eve-load-agent-channel-", {
+      files: {
+        "agent/agent.ts": dynamicModelSource(),
+        "agent/instructions.md": "You are Ada.\n",
+        "agent/channels/webhook.ts": `import { defineChannel } from "eve/channels";
+export default defineChannel({
+  routes: [{ method: "POST", path: "/webhook", handler: () => new Response("ok") }],
+});
+`,
+      },
+    });
+    const session = await createSession(await loadAgent(app.agentRoot));
+    try {
+      const recorded = recordingModel();
+      (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = recorded.model;
+      const loaded = await requestsOf(async () => {
+        await (await session.send("Hello.")).result();
+      });
+      expect(loaded.length).toBeGreaterThan(0);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("gives a static skill file to the agent as its skill, announced without a sandbox path", async () => {
+    const app = await createAppRoot("eve-load-agent-skill-", {
+      files: {
+        "agent/agent.ts": dynamicModelSource(),
+        "agent/instructions.md": "You are Ada.\n",
+        "agent/skills/rollback.md":
+          "---\ndescription: Roll a release back.\n---\n\nRevert the tag.\n",
+      },
+    });
+    const loaded = await requestsOf(async () => {
+      const session = await createSession(await loadAgent(app.agentRoot));
+      try {
+        await (await session.send("Roll it back.")).result();
+      } finally {
+        await session.close();
+      }
+    });
+    expect(JSON.stringify(loaded[0]!.prompt)).toContain("- rollback: Roll a release back.");
+    expect(JSON.stringify(loaded[0]!.prompt)).toContain("rollback/SKILL.md");
+  });
+
+  it("runs authored hooks from agent/hooks/", async () => {
+    const seenEvents: string[] = [];
+    (globalThis as Record<string, unknown>).__eveLoadAgentHookEvents = seenEvents;
+    const app = await createAppRoot("eve-load-agent-hooks-", {
+      files: {
+        "agent/agent.ts": dynamicModelSource(),
+        "agent/instructions.md": "You are Ada.\n",
+        "agent/hooks/audit.ts": `import { defineHook } from "eve/hooks";
+
+export default defineHook({
+  events: {
+    "turn.started": async () => {
+      ((globalThis as Record<string, unknown>).__eveLoadAgentHookEvents as string[]).push("turn.started");
+    },
+  },
+});
+`,
+      },
+    });
+    const session = await createSession(await loadAgent(app.agentRoot));
+    try {
+      await requestsOf(async () => {
+        await (await session.send("Hello.")).result();
+      });
+      expect(seenEvents).toContain("turn.started");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("throws a clear error for features that require eve build", async () => {
+    const app = await createAppRoot("eve-load-agent-needs-build-", {
+      files: {
+        "agent/agent.ts": dynamicModelSource(),
+        "agent/instructions.md": "You are Ada.\n",
+        "agent/sandbox.ts": `export default () => { throw new Error("custom"); };\n`,
+      },
+    });
+    await expect(loadAgent(app.agentRoot)).rejects.toThrow("defineSandbox()");
+  });
+
+  it("loads multiple instructions, skill packages, and default development extensions", async () => {
+    const app = await createAppRoot("eve-load-agent-multi-", {
+      files: {
+        "agent/agent.ts": dynamicModelSource(),
+        "agent/instructions.md": "Primary system prompt.\n",
+        "agent/instructions/extra.md": "Secondary guidance.\n",
+        "agent/skills/deploy/SKILL.md": `---
+name: deploy
+description: Deploy instructions
+---
+Run deploy carefully.
+`,
+      },
+    });
+    const seen: LanguageModelV4CallOptions[] = [];
+    const { defaultDevelopmentExtensions } = await import("#compiler/development-extensions.js");
+    const agent = await loadAgent(app.agentRoot, {
+      appRoot: app.appRoot,
+      developmentExtensions: defaultDevelopmentExtensions(),
+    });
+    const prev = (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
+    (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async (options) => {
+          seen.push(options);
+          return textStreamResult("ok");
+        },
+      }),
+    );
+    const embedded = await createSession(agent);
+    try {
+      await (await embedded.send("Hi")).result();
+      expect(seen).toHaveLength(1);
+      const system = seen[0]!.prompt
+        .filter((m) => m.role === "system")
+        .map((m) => m.content)
+        .join("\n");
+      expect(system).toContain("Primary system prompt.");
+      expect(system).toContain("Secondary guidance.");
+      expect(JSON.stringify(seen[0]!.prompt)).toContain("deploy");
+    } finally {
+      await embedded.close();
+      if (prev === undefined) delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
+      else (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = prev;
+    }
+  });
+
+  it("runs a defineWorkflowTool in process without eve build", async () => {
+    const app = await createAppRoot("eve-load-agent-workflow-", {
+      files: {
+        "agent/agent.ts": dynamicModelSource(),
+        "agent/instructions.md": "You are Ada.\n",
+        "agent/tools/ship.ts": `import { defineWorkflowTool } from "eve/tools";
+
+export default defineWorkflowTool({
+  description: "Ship.",
+  inputSchema: { type: "object", properties: {} },
+  async execute() {
+    return { shipped: true };
+  },
+});
+`,
+      },
+    });
+    const session = await createSession(await loadAgent(app.agentRoot));
+    try {
+      let step = 0;
+      let observedToolOutput: unknown;
+      (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = markMockModel(
+        new MockLanguageModelV4({
+          doStream: async (options) => {
+            step += 1;
+            if (step === 1) {
+              return toolCallStreamResult({
+                input: "{}",
+                toolCallId: "call_ship",
+                toolName: "ship",
+              });
+            }
+            const toolMessages = options.prompt.filter((m) => m.role === "tool");
+            observedToolOutput = toolMessages;
+            return textStreamResult("Shipped!");
+          },
+        }),
+      );
+      const result = await (await session.send("Ship it.")).result();
+      expect(result.status).toBe("completed");
+      expect(JSON.stringify(observedToolOutput)).toContain('"shipped":true');
+    } finally {
+      await session.close();
+    }
+  });
+});

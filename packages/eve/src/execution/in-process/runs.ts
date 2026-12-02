@@ -4,12 +4,14 @@ import {
   agentSessionsOver,
   type LocalAgentSessions,
 } from "#execution/agent-sessions/sessions-over.js";
+import { remoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import { FRAMEWORK_WORKFLOW_BODIES } from "#execution/framework-workflow-bodies.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { RunHook, RunHost } from "#execution/run-host.js";
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
 import { resumeHookWherever } from "#execution/tools/workflow/resume-hook.js";
 import { runWorkflowToolRun } from "#execution/tools/workflow/run.js";
+import { runWithInProcessWorkflowHost } from "./workflow-shim.js";
 import {
   workflowToolRunHookToken,
   type StartWorkflowToolRun,
@@ -24,6 +26,7 @@ import type { InProcessTimers } from "./timers.js";
 const log = createLogger("execution.in-process.runs");
 
 export interface InProcessRunsHost {
+  readonly callbackBaseUrl?: string;
   readonly inboxes: MemoryInboxRegistry;
   readonly stepBoundary: StepBoundary;
   readonly timers: InProcessTimers;
@@ -45,6 +48,9 @@ export type WorkflowFunction = (...args: never[]) => unknown;
 const FRAMEWORK_BODIES = new Map(
   FRAMEWORK_WORKFLOW_BODIES.map(({ body, workflowId }) => [workflowId, body]),
 );
+
+import { lookupCodeWorkflow, registerCodeWorkflow } from "#execution/in-process/code-workflows.js";
+export { registerCodeWorkflow };
 
 interface Run {
   readonly runId: string;
@@ -84,17 +90,36 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
     return {
       runId: () => runId,
       createHook,
-      createRemoteReplyHook: async <T>() => createHook<T>(),
+      createRemoteReplyHook: async <T>() => {
+        const token = remoteReplyHookToken(crypto.randomUUID());
+        const release = host.inboxes.reserve(runId, { token }, { keep: KEEP_NOTHING });
+        const hook = createHook<T>(token);
+        return {
+          claim: () => hook.claim(),
+          async dispose() {
+            release();
+            await hook.dispose();
+          },
+          token: hook.token,
+          [Symbol.asyncIterator]: () => hook[Symbol.asyncIterator](),
+        };
+      },
       sleep: (ms) => host.timers.until(Date.now() + ms),
       resumeHook: async (token, payload, options) =>
         await resumeHookWherever(token, payload, options),
-      resolveWorkflow: (workflowId) => bodies.get(workflowId) ?? FRAMEWORK_BODIES.get(workflowId),
+      resolveWorkflow: (workflowId) =>
+        bodies.get(workflowId) ??
+        FRAMEWORK_BODIES.get(workflowId) ??
+        lookupCodeWorkflow(workflowId),
       toolStubs: host.toolStubs,
       agentSessions: agentSessionsOver({
         deliveryId: (kind, sessionId) =>
           `agent-session:${runId}:${String(deliveries++)}:${sessionId}:${kind}`,
         local: localSessions,
-        remote: undefined,
+        remote:
+          host.callbackBaseUrl === undefined
+            ? undefined
+            : { callbackBaseUrl: () => host.callbackBaseUrl! },
       }),
     };
   };
@@ -113,7 +138,10 @@ export function createInProcessRuns(host: InProcessRunsHost): InProcessRuns {
         host.inboxes.reserve(runId, { token: hookToken }, { keep: KEEP_NOTHING }),
         host.inboxes.reserve(runId, { prefix: runHookPrefix(runId) }, { keep: KEEP_NOTHING }),
       ];
-      run.finished = runWorkflowToolRun(crossed, runHost(runId))
+      const currentRunHost = runHost(runId);
+      run.finished = runWithInProcessWorkflowHost(currentRunHost, () =>
+        runWorkflowToolRun(crossed, currentRunHost),
+      )
         .catch((error: unknown) => {
           logError(log, "workflow tool run failed", error, { runId });
         })

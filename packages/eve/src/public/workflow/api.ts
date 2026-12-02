@@ -32,5 +32,11 @@ export const getRun: <T = unknown>(runId: string) => WorkflowRun<T> = runtime.ge
 
 /** Delivers a payload to the hook with this token; resolves once the payload is persisted. */
 export async function resumeHook<T = unknown>(token: string, payload: T): Promise<void> {
+  const shim = (globalThis as Record<PropertyKey, unknown>)[
+    Symbol.for("eve.in-process-workflow-shim")
+  ] as { readonly resumeHook?: (token: string, payload: unknown) => Promise<boolean> } | undefined;
+  if (shim?.resumeHook !== undefined && (await shim.resumeHook(token, payload))) {
+    return;
+  }
   await runtime.resumeHook(token, payload);
 }

@@ -20,6 +20,13 @@ export async function completeWorkflowStepAuthorization(
     return false;
   }
 
+  const inProcessShim = (globalThis as Record<PropertyKey, unknown>)[
+    Symbol.for("eve.in-process-workflow-shim")
+  ] as { readonly hasHost: () => boolean } | undefined;
+  if (inProcessShim?.hasHost()) {
+    return await completeScopedAuthorization(scoped);
+  }
+
   const { stepId, attempt } = getStepMetadata();
   const namespace = `eve.authorization.${stepId}.${result.attemptId}`;
   if (attempt > 1) {
