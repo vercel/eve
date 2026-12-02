@@ -9,8 +9,8 @@ import {
   type ActorSnapshot,
   type ActorStatus,
 } from "#execution/actors/types.js";
+import { decodeWireBytes, encodeWireBytes } from "#execution/session/wire-codec.js";
 import { delay } from "#runtime-env/delay.js";
-import { utf8Bytes, utf8String } from "#shared/bytes.js";
 
 const MAX_CAS_ATTEMPTS = 32;
 const DEFAULT_POLL_INTERVAL_MS = 25;
@@ -31,6 +31,7 @@ interface StoredCounter {
 export interface StoreActorsOptions {
   readonly pollIntervalMs?: number;
   readonly now?: () => number;
+  readonly singleWriter?: boolean;
 }
 
 function padSeq(seq: number): string {
@@ -69,25 +70,30 @@ function parseSeqFromKey(key: string, prefix: string): number {
   return Number.parseInt(key.slice(prefix.length), 10);
 }
 
-function encodeJson(value: unknown): Uint8Array {
-  return utf8Bytes(JSON.stringify(value));
+function encodeValue(value: unknown): Uint8Array {
+  return encodeWireBytes(value);
 }
 
-function decodeJson<T>(bytes: Uint8Array | undefined): T | undefined {
+function decodeValue<T>(bytes: Uint8Array | undefined): T | undefined {
   if (bytes === undefined) return undefined;
-  return JSON.parse(utf8String(bytes)) as T;
+  return decodeWireBytes<T>(bytes);
 }
 
 export function storeActors(storage: SessionStorage, options: StoreActorsOptions = {}): Actors {
+  if (storage.compareAndSet === undefined && options.singleWriter !== true) {
+    throw new Error(
+      "store() requires SessionStorage.compareAndSet for single-writer fencing across replicas. Implement compareAndSet, or pass { singleWriter: true } if your host already guarantees a single writer per actor.",
+    );
+  }
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const now = options.now ?? (() => Date.now());
 
   async function mutateKey<T>(key: string, transform: (current: T | undefined) => T): Promise<T> {
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
       const raw = await storage.get(key);
-      const current = decodeJson<T>(raw);
+      const current = decodeValue<T>(raw);
       const next = transform(current);
-      const encoded = encodeJson(next);
+      const encoded = encodeValue(next);
       if (storage.compareAndSet === undefined) {
         await storage.put(key, encoded);
         return next;
@@ -104,7 +110,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
     expectedGeneration: number,
   ): Promise<Uint8Array> {
     const raw = await storage.get(headKey(actorId));
-    const head = decodeJson<StoredActorHead>(raw);
+    const head = decodeValue<StoredActorHead>(raw);
     const actual = head?.generation ?? 0;
     if (actual !== expectedGeneration || raw === undefined) {
       throw new TakenOverError(actorId, expectedGeneration, actual);
@@ -124,7 +130,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
     const items: ActorEnvelope[] = [];
     let expectedSeq = afterSeq + 1;
     for (const raw of loaded) {
-      const parsed = decodeJson<ActorEnvelope>(raw);
+      const parsed = decodeValue<ActorEnvelope>(raw);
       if (parsed === undefined || parsed.seq !== expectedSeq) break;
       items.push(parsed);
       expectedSeq += 1;
@@ -181,8 +187,8 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
         payload: envelope.payload,
         deliveredAt: envelope.deliveredAt ?? now(),
       };
-      await storage.put(inboxItemKey(actorId, item.seq), encodeJson(item));
-      await storage.put(inboxCounterKey(actorId), encodeJson(counter));
+      await storage.put(inboxItemKey(actorId, item.seq), encodeValue(item));
+      await storage.put(inboxCounterKey(actorId), encodeValue(counter));
       return { seq: item.seq };
     },
 
@@ -203,7 +209,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
 
       const commitHead = async (next: StoredActorHead<TState>): Promise<void> => {
         const raw = await assertGeneration(actorId, myGeneration);
-        const encoded = encodeJson(next);
+        const encoded = encodeValue(next);
         if (storage.compareAndSet === undefined) {
           await storage.put(headKey(actorId), encoded);
           currentHead = next;
@@ -211,7 +217,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
         }
         const ok = await storage.compareAndSet(headKey(actorId), raw, encoded);
         if (!ok) {
-          const latest = decodeJson<StoredActorHead>(await storage.get(headKey(actorId)));
+          const latest = decodeValue<StoredActorHead>(await storage.get(headKey(actorId)));
           throw new TakenOverError(actorId, myGeneration, latest?.generation ?? 0);
         }
         currentHead = next;
@@ -255,7 +261,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
               storage.put(streamItemKey(actorId, startSeq + offset + 1), line),
             ),
           );
-          await storage.put(streamCounterKey(actorId), encodeJson(counter));
+          await storage.put(streamCounterKey(actorId), encodeValue(counter));
           await assertGeneration(actorId, myGeneration);
         },
         async checkpoint(input: ActorCheckpointInput<TState>) {
@@ -289,7 +295,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
     },
 
     async readState<TState>(actorId: string): Promise<ActorSnapshot<TState> | undefined> {
-      const head = decodeJson<StoredActorHead<TState>>(await storage.get(headKey(actorId)));
+      const head = decodeValue<StoredActorHead<TState>>(await storage.get(headKey(actorId)));
       if (head === undefined || head.state === undefined) return undefined;
       return {
         state: head.state,
@@ -313,7 +319,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
           cursor += 1;
           yield line;
         }
-        const head = decodeJson<StoredActorHead>(await storage.get(headKey(actorId)));
+        const head = decodeValue<StoredActorHead>(await storage.get(headKey(actorId)));
         if (head?.status === "completed") {
           const finalBatch = await readStreamAfter(actorId, cursor);
           for (const line of finalBatch) {
@@ -332,7 +338,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
       const due: { readonly actorId: string; readonly alarm: ActorAlarm }[] = [];
       for (const key of keys) {
         if (!key.endsWith("/head")) continue;
-        const head = decodeJson<StoredActorHead>(await storage.get(key));
+        const head = decodeValue<StoredActorHead>(await storage.get(key));
         if (head?.status === "active" && head.alarm !== undefined && head.alarm.at <= asOf) {
           const actorId = key.slice("actors/".length, -"/head".length);
           due.push({ actorId, alarm: head.alarm });
