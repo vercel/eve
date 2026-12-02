@@ -11,6 +11,7 @@ import {
   resolvePackageRoot,
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
+import { rewriteCommonJsExternalImports } from "#internal/authored-commonjs-external-interop.js";
 import { matchesHostTracedDependency } from "#internal/host-traced-dependencies.js";
 import {
   type InstalledPackage,
@@ -134,9 +135,14 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
   readonly extensionSpecifiers?: ReadonlySet<string>;
 }): Plugin {
   const canonicalPackageRoot = toCanonicalPath(input.packageRoot);
+  const externalImportTargets = new Map<string, string>();
+  const commonJsByFilePath = new Map<string, boolean>();
 
   return {
     name: "eve-runtime-loader-package-boundary",
+    buildStart() {
+      externalImportTargets.clear();
+    },
     async resolveId(source, importer, options) {
       if (!isPackageImport(source)) {
         return undefined;
@@ -175,10 +181,17 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
       if (externalModule !== undefined) {
         const resolvedId =
           resolveExistingExternalFilePath(externalModule.resolvedId) ?? externalModule.resolvedId;
+        const externalId = toExternalModuleId(
+          normalizeEsmImportSpecifier(resolvedId),
+          options.kind,
+        );
+        if (options.kind === "import-statement") {
+          externalImportTargets.set(externalId, resolvedId);
+        }
 
         return {
           external: true,
-          id: toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind),
+          id: externalId,
         };
       }
 
@@ -203,6 +216,9 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
         }
 
         if (isNodeModulesPath(resolved.id)) {
+          if (options.kind === "import-statement") {
+            externalImportTargets.set(source, resolved.id);
+          }
           return {
             external: true,
             id: source,
@@ -211,6 +227,15 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
       }
 
       return undefined;
+    },
+    async renderChunk(code, chunk) {
+      return await rewriteCommonJsExternalImports({
+        chunkImports: chunk.imports,
+        code,
+        commonJsByFilePath,
+        externalImportTargets,
+        parse: (source) => this.parse(source),
+      });
     },
   };
 }

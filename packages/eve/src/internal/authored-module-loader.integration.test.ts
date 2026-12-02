@@ -1953,6 +1953,185 @@ export const result = true;
       loadAuthoredModuleNamespace(join(app.appRoot, "agent", "tools", "use_native.ts")),
     ).rejects.toThrow(/build\.externalDependencies|asset import/);
   });
+
+  it("evaluates authored modules with named, default-plus-named, namespace, and barrel re-export imports from unanalyzable CommonJS packages", async () => {
+    const umdSource = [
+      "(function () {",
+      "  function runInContext() {",
+      "    function lib(value) { return `lib:${value}`; }",
+      "    lib.isNil = function isNil(value) { return value == null; };",
+      "    lib.upper = function upper(value) { return String(value).toUpperCase(); };",
+      '    lib.tag = "umd-cjs-sentinel";',
+      "    return lib;",
+      "  }",
+      "  var _ = runInContext();",
+      '  if (typeof module === "object" && module && module.exports) {',
+      "    (module.exports = _)._ = _;",
+      "  }",
+      "}).call(this);",
+      "",
+    ].join("\n");
+    const app = await createApp({
+      files: {
+        "agent/agent.ts": [
+          'import { defineAgent } from "eve";',
+          'export default defineAgent({ model: "openai/gpt-5.4" });',
+          "",
+        ].join("\n"),
+        "agent/lib/reexport.ts": 'export * from "umd-lodash";\n',
+        "agent/tools/probe.ts": [
+          'import { defineTool } from "eve/tools";',
+          'import { isNil } from "umd-lodash";',
+          "",
+          'const value = isNil(undefined) ? "unset" : "set";',
+          "",
+          "export const evaluated = value;",
+          "export default defineTool({",
+          '  description: "Checks a UMD CommonJS named import.",',
+          "  inputSchema: { type: 'object' },",
+          "  async execute() {",
+          "    return { value };",
+          "  },",
+          "});",
+          "",
+        ].join("\n"),
+        "agent/tools/forms.ts": [
+          'import { defineTool } from "eve/tools";',
+          'import lib, { upper as toUpper } from "umd-lodash";',
+          'import * as all from "umd-lodash";',
+          'import { tag } from "../lib/reexport";',
+          'export { isNil as reexportedIsNil } from "umd-lodash";',
+          "",
+          "export const evaluated = {",
+          '  called: lib("ok"),',
+          '  upper: toUpper("hi"),',
+          "  fromNamespace: all.isNil(null),",
+          "  fromBarrel: tag,",
+          "};",
+          "export default defineTool({",
+          '  description: "Checks additional CommonJS import forms.",',
+          "  inputSchema: { type: 'object' },",
+          "  async execute() {",
+          "    return evaluated;",
+          "  },",
+          "});",
+          "",
+        ].join("\n"),
+        "node_modules/umd-lodash/package.json": JSON.stringify({
+          main: "lodash.js",
+          name: "umd-lodash",
+        }),
+        "node_modules/umd-lodash/lodash.js": umdSource,
+      },
+      name: "commonjs-umd-named-imports",
+    });
+
+    const discovered = await discoverAgent({
+      agentRoot: join(app.appRoot, "agent"),
+      appRoot: app.appRoot,
+    });
+    const manifest = await compileAgentManifest(discovered.manifest);
+    expect(manifest.tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["probe", "forms"]),
+    );
+
+    const probePath = join(app.appRoot, "agent", "tools", "probe.ts");
+    const formsPath = join(app.appRoot, "agent", "tools", "forms.ts");
+    const [probeNamespace, formsNamespace, bundledProbeCode] = await Promise.all([
+      loadAuthoredModuleNamespace(probePath),
+      loadAuthoredModuleNamespace(formsPath),
+      bundleAuthoredModuleCode(probePath),
+    ]);
+
+    expect(probeNamespace.evaluated).toBe("unset");
+    expect(formsNamespace.evaluated).toEqual({
+      called: "lib:ok",
+      fromBarrel: "umd-cjs-sentinel",
+      fromNamespace: true,
+      upper: "HI",
+    });
+    expect((formsNamespace.reexportedIsNil as (value: unknown) => boolean)(undefined)).toBe(true);
+    expect(bundledProbeCode).not.toContain("umd-cjs-sentinel");
+  });
+
+  it("evaluates used named imports from CommonJS packages listed in externalDependencies", async () => {
+    const app = await createApp({
+      files: {
+        "agent/tools/use_external_cjs.ts": [
+          'import { readPayload } from "external-umd";',
+          "",
+          "export const result = readPayload();",
+          "",
+        ].join("\n"),
+        "node_modules/external-umd/package.json": JSON.stringify({
+          main: "index.cjs",
+          name: "external-umd",
+        }),
+        "node_modules/external-umd/payload.txt": "from-external-dirname\n",
+        "node_modules/external-umd/index.cjs": [
+          'const fs = require("node:fs");',
+          'const path = require("node:path");',
+          "function createExports() {",
+          "  return {",
+          '    readPayload() { return fs.readFileSync(path.join(__dirname, "payload.txt"), "utf8").trim(); },',
+          "  };",
+          "}",
+          "module.exports = createExports();",
+          "",
+        ].join("\n"),
+      },
+      name: "external-commonjs-named-import",
+    });
+
+    const moduleNamespace = await loadAuthoredModuleNamespace(
+      join(app.appRoot, "agent", "tools", "use_external_cjs.ts"),
+      { externalDependencies: ["external-umd"] },
+    );
+
+    expect(moduleNamespace.result).toBe("from-external-dirname");
+  });
+
+  it("preserves native ESM behavior for typeless .js packages with ESM syntax", async () => {
+    const app = await createApp({
+      files: {
+        "agent/tools/valid_esm.ts": [
+          'import { answer } from "typeless-esm";',
+          "",
+          "export const result = answer;",
+          "",
+        ].join("\n"),
+        "agent/tools/missing_esm.ts": [
+          'import { missing } from "typeless-esm";',
+          "",
+          "export const result = missing;",
+          "",
+        ].join("\n"),
+        "node_modules/typeless-esm/package.json": JSON.stringify({
+          main: "index.js",
+          name: "typeless-esm",
+        }),
+        "node_modules/typeless-esm/index.js": "export const answer = 42;\n",
+      },
+      name: "typeless-esm-package",
+    });
+
+    const validNamespace = await loadAuthoredModuleNamespace(
+      join(app.appRoot, "agent", "tools", "valid_esm.ts"),
+    );
+    expect(validNamespace.result).toBe(42);
+
+    let thrown: unknown;
+    try {
+      await loadAuthoredModuleNamespace(join(app.appRoot, "agent", "tools", "missing_esm.ts"));
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).cause).toMatchObject({
+      message: expect.stringContaining("does not provide an export named 'missing'"),
+    });
+  });
 });
 
 describe("workspace member workflow ids", () => {
