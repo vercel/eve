@@ -56,6 +56,50 @@ function submitted(interactionId: string, optionId: string) {
   };
 }
 
+const settledApproval = tablesOf([
+  { data: {}, type: "session.started" },
+  {
+    data: { cause: { deliveryId: "d0" }, follows: null, turnId: "turn_0" },
+    type: "turn.started",
+  },
+  {
+    data: { owner: { turnId: "turn_0" }, runId: "run_0" },
+    scope: { turnId: "turn_0" },
+    type: "model.requested",
+  },
+  {
+    data: {
+      callId: "call-1",
+      capability: { kind: "tool", name: "bash" },
+      input: { command: "deploy --force" },
+      owner: { runId: "run_0" },
+    },
+    scope: { turnId: "turn_0" },
+    type: "call.requested",
+  },
+  {
+    data: {
+      interactionId: "approval-1",
+      request: {
+        kind: "approval",
+        options: [
+          { id: "approve", label: "Approve" },
+          { id: "cancel", label: "Cancel" },
+        ],
+        prompt: "Approve tool call: bash",
+      },
+      subject: { callId: "call-1" },
+    },
+    scope: { turnId: "turn_0" },
+    type: "interaction.opened",
+  },
+  {
+    data: { interactionId: "approval-1", outcome: "accepted" },
+    scope: { turnId: "turn_0" },
+    type: "interaction.settled",
+  },
+] as SessionEvent[]);
+
 const unknown = tablesOf([]);
 
 it("converts a stale approval into a non-authorizing user message", () => {
@@ -233,4 +277,104 @@ it("converts remaining stale responses after the drop pass", () => {
   expect(result.stepInput.answers).toBeUndefined();
   expect(result.stepInput.message).toEqual(expect.stringContaining("question-1"));
   expect(result.stepInput.message).not.toEqual(expect.stringContaining("limit:input"));
+});
+
+it("drops a repeated answer to a settled approval while another request is pending", () => {
+  const result = convertStaleResponsesToUserMessage({
+    view: settledApproval,
+    pendingRequestIds: new Set(["approval-2"]),
+    stepInput: {
+      answers: [submitted("approval-1", "approve")],
+      deliveries: [{ deliveryId: "delivery-1", parts: [] }],
+    },
+  });
+
+  expect(result).toEqual({
+    ignoredDeliveryIds: ["delivery-1"],
+    kind: "unchanged",
+    stepInput: undefined,
+  });
+});
+
+it("drops a repeated answer and keeps a pending answer without converting to text", () => {
+  const result = convertStaleResponsesToUserMessage({
+    view: settledApproval,
+    pendingRequestIds: new Set(["approval-2"]),
+    stepInput: {
+      answers: [
+        { ...submitted("approval-1", "approve"), deliveryId: "delivery-repeat" },
+        { ...submitted("approval-2", "approve"), deliveryId: "delivery-current" },
+      ],
+      deliveries: [
+        { deliveryId: "delivery-repeat", parts: [] },
+        { deliveryId: "delivery-current", parts: [] },
+      ],
+    },
+  });
+
+  expect(result).toEqual({
+    ignoredDeliveryIds: ["delivery-repeat"],
+    kind: "unchanged",
+    stepInput: {
+      answers: [{ ...submitted("approval-2", "approve"), deliveryId: "delivery-current" }],
+      deliveries: [{ deliveryId: "delivery-current", parts: [] }],
+    },
+  });
+});
+
+it("keeps converting a repeated answer when accompanied by a user message", () => {
+  const result = convertStaleResponsesToUserMessage({
+    view: settledApproval,
+    pendingRequestIds: new Set(["approval-2"]),
+    stepInput: {
+      answers: [submitted("approval-1", "approve")],
+      message: "Stop and check staging first.",
+    },
+  });
+
+  expect(result.kind).toBe("converted");
+  if (result.kind !== "converted") {
+    throw new Error("Expected the stale response with a user message to be converted.");
+  }
+  expect(result.displayMessage).toBe("Stop and check staging first.\n\nApprove");
+  expect(result.stepInput.message).toEqual(
+    expect.stringContaining("Stop and check staging first."),
+  );
+});
+
+it("keeps a delivery carrying both a repeated answer and a pending answer", () => {
+  const result = convertStaleResponsesToUserMessage({
+    view: settledApproval,
+    pendingRequestIds: new Set(["approval-2"]),
+    stepInput: {
+      answers: [submitted("approval-1", "approve"), submitted("approval-2", "approve")],
+      deliveries: [{ deliveryId: "delivery-1", parts: [] }],
+    },
+  });
+
+  expect(result).toEqual({
+    kind: "unchanged",
+    stepInput: {
+      answers: [submitted("approval-2", "approve")],
+      deliveries: [{ deliveryId: "delivery-1", parts: [] }],
+    },
+  });
+});
+
+it("drops accompanying metadata on a pure repeated-answer delivery", () => {
+  const result = convertStaleResponsesToUserMessage({
+    view: settledApproval,
+    pendingRequestIds: new Set(["approval-2"]),
+    stepInput: {
+      answers: [submitted("approval-1", "approve")],
+      context: ["extra context"],
+      deliveries: [{ deliveryId: "delivery-1", parts: [] }],
+    },
+  });
+
+  expect(result).toEqual({
+    ignoredDeliveryIds: ["delivery-1"],
+    kind: "unchanged",
+    stepInput: undefined,
+  });
 });

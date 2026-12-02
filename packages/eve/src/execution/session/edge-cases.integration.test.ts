@@ -1215,6 +1215,58 @@ describe("approvals off the happy path", () => {
     expect(turnOutcomes(events)).toEqual(["turn_0:completed", "turn_1:completed"]);
   });
 
+  it("ignores a repeated answer to a settled approval while another approval is open", async () => {
+    const model = scriptedModel(({ results, said }) => {
+      if (said("requestId")) return "That was already done.";
+      const names = results.map((result) => result.toolName);
+      if (names.includes("migrate")) return "Deployed and migrated.";
+      if (names.includes("deploy")) return [{ toolName: "migrate", toolCallId: "call_migrate" }];
+      return [{ toolName: "deploy", toolCallId: "call_deploy" }];
+    });
+    let repeatId = "";
+    const { events, ran } = await withSession(
+      "edge-repeated-approve-other",
+      {
+        message: "Deploy, then migrate.",
+        model,
+        tools: [
+          { approval: true, name: "deploy" },
+          { approval: true, name: "migrate" },
+        ],
+      },
+      async (session) => {
+        await session.next("asks deploy");
+        const [deploy] = session.approvals();
+        await session.answer(deploy!, "approve");
+        await session.next("asks migrate");
+        const migrate = session.approvals().find((id) => id !== deploy);
+        repeatId = await session.answer(deploy!, "approve");
+        await session.until(
+          "repeat settles",
+          (event) => event.type === "delivery.settled" && event.data.deliveryId === repeatId,
+        );
+        await session.answer(migrate!, "approve");
+        await session.until("settles", (event) => event.type === "turn.settled");
+      },
+    );
+
+    expect(ran).toEqual(["deploy", "migrate"]);
+    expect(settlements(events)).toEqual(["call_deploy:completed", "call_migrate:completed"]);
+    expect(
+      ofType(events, "interaction.settled").map((event) => [event.data.outcome, event.data.reason]),
+    ).toEqual([
+      ["accepted", undefined],
+      ["accepted", undefined],
+    ]);
+    expect(
+      ofType(events, "delivery.settled").find((event) => event.data.deliveryId === repeatId)?.data,
+    ).toMatchObject({ deliveryId: repeatId, outcome: "ignored" });
+    expect(ofType(events, "delivery.consumed").map((event) => event.data.deliveryId)).not.toContain(
+      repeatId,
+    );
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+  });
+
   it("reads an answer to a request it doesn't know as a message, which withdraws the open one", async () => {
     const { events, ran } = await withSession(
       "edge-answer-nothing",

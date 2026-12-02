@@ -1,13 +1,14 @@
 import { appendMessage, normalizeMessage } from "#harness/messages.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { isSessionLimitContinuationRequestId } from "#harness/hitl/budget-request.js";
-import type { HarnessStepInput } from "#harness/types.js";
+import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
 import { askedCall } from "#protocol/session-projection/reader.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { Answer } from "#shared/input.js";
 
 type StaleResponseConversion =
   | {
+      readonly ignoredDeliveryIds?: readonly string[];
       readonly kind: "unchanged";
       readonly stepInput?: HarnessStepInput;
     }
@@ -34,6 +35,7 @@ export function dropStaleSessionLimitContinuationResponses(input: {
 }
 
 export function convertStaleResponsesToUserMessage(input: {
+  readonly awaitingPerson?: boolean;
   readonly pendingRequestIds: ReadonlySet<string>;
   readonly view: SessionView;
   readonly stepInput?: HarnessStepInput;
@@ -54,6 +56,16 @@ export function convertStaleResponsesToUserMessage(input: {
   const retained = currentResponses.length === 0 ? rest : { ...rest, answers: currentResponses };
   if (staleResponses.length === 0) return { kind: "unchanged", stepInput: retained };
 
+  const awaitingPerson = input.awaitingPerson ?? input.pendingRequestIds.size > 0;
+  const repeatsOnly =
+    input.stepInput.message === undefined &&
+    staleResponses.every(
+      ({ interactionId }) => input.view.interactions[interactionId] !== undefined,
+    );
+  if (awaitingPerson && repeatsOnly) {
+    return dropRepeatedResponseDeliveries(retained, currentResponses, staleResponses);
+  }
+
   const { view } = input;
   const modelMessage = appendOptionalUserContent(
     input.stepInput.message,
@@ -64,6 +76,46 @@ export function convertStaleResponsesToUserMessage(input: {
     formatDisplayMessage(staleResponses, view),
   );
   return { displayMessage, kind: "converted", stepInput: { ...retained, message: modelMessage } };
+}
+
+function dropRepeatedResponseDeliveries(
+  retained: HarnessStepInput,
+  currentResponses: readonly SubmittedAnswer[],
+  staleResponses: readonly SubmittedAnswer[],
+): Extract<StaleResponseConversion, { readonly kind: "unchanged" }> {
+  const deliveries = retained.deliveries;
+  if (deliveries === undefined) return { kind: "unchanged", stepInput: retained };
+  const keptDeliveryIds = new Set(currentResponses.map(({ deliveryId }) => deliveryId));
+  const droppedDeliveryIds = new Set(staleResponses.map(({ deliveryId }) => deliveryId));
+  const ignoredDeliveryIds = deliveries
+    .filter(
+      (delivery) =>
+        droppedDeliveryIds.has(delivery.deliveryId) &&
+        !keptDeliveryIds.has(delivery.deliveryId) &&
+        delivery.parts.length === 0 &&
+        (delivery.history?.length ?? 0) === 0,
+    )
+    .map(({ deliveryId }) => deliveryId);
+  if (ignoredDeliveryIds.length === 0) return { kind: "unchanged", stepInput: retained };
+  const ignored = new Set(ignoredDeliveryIds);
+  const keptDeliveries = deliveries.filter(({ deliveryId }) => !ignored.has(deliveryId));
+  if (
+    currentResponses.length === 0 &&
+    keptDeliveries.length === 0 &&
+    retained.runtimeActionResults === undefined &&
+    retained.delegatedUsage === undefined
+  ) {
+    return { ignoredDeliveryIds, kind: "unchanged", stepInput: undefined };
+  }
+  const { deliveries: _deliveries, ...withoutDeliveries } = retained;
+  return {
+    ignoredDeliveryIds,
+    kind: "unchanged",
+    stepInput:
+      keptDeliveries.length === 0
+        ? withoutDeliveries
+        : { ...withoutDeliveries, deliveries: keptDeliveries },
+  };
 }
 
 function formatModelMessage(responses: readonly Answer[], view: SessionView): string {

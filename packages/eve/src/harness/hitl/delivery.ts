@@ -20,6 +20,7 @@ export function deliver(
   input: HarnessStepInput | undefined,
   options: { readonly takeQueued: boolean; readonly typedAnswers?: boolean },
 ): {
+  readonly ignoredDeliveryIds?: readonly string[];
   readonly input?: HarnessStepInput;
   readonly displayMessage?: MessageContent;
   readonly takeQueued: boolean;
@@ -46,6 +47,7 @@ export function deliver(
     ),
   ]);
   const converted = convertStaleResponsesToUserMessage({
+    awaitingPerson: pendingRequestIds.size > 0 || view.signIns.length > 0,
     pendingRequestIds,
     view: tables,
     stepInput: dropStaleSessionLimitContinuationResponses({ pendingRequestIds, stepInput: merged }),
@@ -56,7 +58,13 @@ export function deliver(
         input: converted.stepInput,
         takeQueued: options.takeQueued,
       }
-    : { input: converted.stepInput, takeQueued: options.takeQueued };
+    : {
+        ...(converted.ignoredDeliveryIds !== undefined && {
+          ignoredDeliveryIds: converted.ignoredDeliveryIds,
+        }),
+        input: converted.stepInput,
+        takeQueued: options.takeQueued,
+      };
 }
 
 export type ResolvedStepInput = HarnessStepInput & { readonly messageConsumed?: boolean };

@@ -132,7 +132,13 @@ export async function admitHumanInput(
       ? steered
       : resolveTextInput(step.view().projection.view, steered);
   const check = checkResponders(step.view(), answered, Date.now());
-  await step.apply(admitAnswers(step.view(), { check, delivery: answered }));
+  await step.apply(
+    admitAnswers(step.view(), {
+      check,
+      delivery: answered,
+      ignoredDeliveryIds: delivered.ignoredDeliveryIds,
+    }),
+  );
   if (Object.keys(check.weigh).length > 0) {
     await step.apply(queueInput(step.view(), compactInput(withoutResponses(answered))));
     return { kind: "stop", result: { next: step.runStep, session: step.session } };

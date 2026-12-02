@@ -154,3 +154,71 @@ it.each([
     ).toEqual(answers);
   },
 );
+
+it("drops a repeated approval answer while a sign-in is open", () => {
+  const tables = emptySessionView();
+  foldLines(
+    tables,
+    [
+      {
+        at: "2026-10-15T00:00:00Z",
+        facts: [
+          {
+            type: "interaction.opened",
+            data: {
+              interactionId: "approval-1",
+              subject: { turnId: "turn_0" },
+              request: {
+                kind: "approval",
+                prompt: "Approve deploy?",
+                options: [{ id: "approve", label: "Approve" }],
+              },
+            },
+          },
+          {
+            type: "interaction.settled",
+            data: { interactionId: "approval-1", outcome: "accepted" },
+          },
+        ],
+      },
+    ],
+    0,
+  );
+  const view: SessionView = {
+    projection: { ...initialSessionProjection(), view: tables },
+    relayedRequestIds: new Set<string>(),
+    responders: {},
+    signIns: [
+      {
+        attemptId: "attempt-1",
+        challenge: { kind: "redirect", url: "https://example.test/auth" },
+        hookUrl: "https://example.test/hook",
+        name: "github",
+      } as SessionView["signIns"][number],
+    ],
+    turn: {
+      suspended: [],
+      remembered: {},
+    },
+  };
+  const result = deliver(
+    view,
+    {
+      answers: [
+        {
+          deliveryId: "delivery-repeat",
+          interactionId: "approval-1",
+          optionId: "approve",
+          responseId: "response-repeat",
+        },
+      ],
+      deliveries: [{ deliveryId: "delivery-repeat", parts: [] }],
+    },
+    { takeQueued: true },
+  );
+  expect(result).toEqual({
+    ignoredDeliveryIds: ["delivery-repeat"],
+    input: undefined,
+    takeQueued: true,
+  });
+});
