@@ -21,7 +21,7 @@ test("installs trusted GitHub executables outside the writable workspace", async
 
   await installCodeTooling(sandbox as SandboxSession);
 
-  assert.match(CODE_TOOLING_REVALIDATION_KEY, /eve-code-tooling:4:/u);
+  assert.match(CODE_TOOLING_REVALIDATION_KEY, /eve-code-tooling:5:/u);
   assert.ok(writes.every((path) => path.startsWith("/workspace/.eve-code/")));
   const command = commands[0] ?? "";
   assert.match(command, /\$INSTALL -d -o root -g root -m 755 '\/usr\/local\/lib\/eve-code'/u);

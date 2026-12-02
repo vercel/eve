@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 
@@ -29,6 +29,7 @@ test("tooling installer shell parses without executing an installation", async (
         resolvePath: (path) => `/workspace/quoted ' path/${path}`,
         async writeTextFile() {},
         async run({ command }) {
+          await execFileAsync("sh", ["-n", "-c", command]);
           await execFileAsync("bash", ["-n", "-c", command]);
           return { exitCode: 0, stdout: "", stderr: "" };
         },
@@ -36,6 +37,67 @@ test("tooling installer shell parses without executing an installation", async (
       { vercel },
     );
   }
+});
+
+test("tooling installer upgrades outdated system gh from the official apt repo and enforces the minimum version", async () => {
+  const [upgraded, fresh, exactMin, threeDigitMinor, boundaryOutdated, staleAfterApt] =
+    await Promise.all([
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)",
+        hasApt: true,
+        officialAptGhVersion: "gh version 2.89.0 (2026-04-01)",
+        shell: "sh",
+        uid: 1000,
+      }),
+      runInstallerScenario({
+        initialGhVersion: null,
+        hasApt: true,
+        officialAptGhVersion: "gh version 2.89.0 (2026-04-01)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.82.1 (2025-10-22)",
+        hasApt: true,
+        officialAptGhVersion: "gh version 2.89.0 (2026-04-01)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.100.0 (2026-10-01)",
+        hasApt: true,
+        officialAptGhVersion: "gh version 2.89.0 (2026-04-01)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.82.0 (2025-10-20)",
+        hasApt: false,
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)",
+        hasApt: true,
+        officialAptGhVersion: "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)",
+      }),
+    ]);
+
+  assert.equal(upgraded.error, null);
+  assert.match(upgraded.installedGhVersion, /^gh version 2\.89\.0/u);
+  assert.ok(upgraded.aptLog.some((line) => line.includes("install") && line.includes("gh")));
+
+  assert.equal(fresh.error, null);
+  assert.match(fresh.installedGhVersion, /^gh version 2\.89\.0/u);
+
+  assert.equal(exactMin.error, null);
+  assert.equal(exactMin.installedGhVersion, "gh version 2.82.1 (2025-10-22)");
+  assert.deepEqual(exactMin.aptLog, []);
+
+  assert.equal(threeDigitMinor.error, null);
+  assert.equal(threeDigitMinor.installedGhVersion, "gh version 2.100.0 (2026-10-01)");
+  assert.deepEqual(threeDigitMinor.aptLog, []);
+
+  assert.match(
+    boundaryOutdated.error?.message ?? "",
+    /gh >= 2\.82\.1 at \/usr\/bin\/gh \(found 2\.82\.0\)/u,
+  );
+  assert.match(
+    staleAfterApt.error?.message ?? "",
+    /gh >= 2\.82\.1 at \/usr\/bin\/gh \(found 2\.46\.0\)/u,
+  );
 });
 
 test("signed commit missing-token error names the authenticated gh invocation", async () => {
@@ -204,4 +266,219 @@ function assertSignedCommitSourceOrder() {
   assert.ok(guard >= 0 && guard < firstRemoteRead && firstRemoteRead < graphql && graphql < fetch);
   assert.match(GH_SIGNED_COMMIT_SOURCE, /git\("reset", "--soft", "FETCH_HEAD"\)/u);
   assert.doesNotMatch(GH_SIGNED_COMMIT_SOURCE, /git\("reset", "--hard"/u);
+}
+
+interface InstallerScenarioOptions {
+  readonly hasApt: boolean;
+  readonly initialGhVersion: string | null;
+  readonly officialAptGhVersion?: string;
+  readonly shell?: "bash" | "sh";
+  readonly uid?: number;
+}
+
+const SYSTEM_TOOLS = ["mkdir", "chmod", "head", "rm", "mktemp", "env", "sh", "bash"] as const;
+let resolvedSystemTools: Promise<readonly (readonly [string, string])[]> | undefined;
+
+function getSystemTools(): Promise<readonly (readonly [string, string])[]> {
+  resolvedSystemTools ??= Promise.all(
+    SYSTEM_TOOLS.map(
+      async (tool) => [tool, (await execFileAsync("which", [tool])).stdout.trim()] as const,
+    ),
+  );
+  return resolvedSystemTools;
+}
+
+async function runInstallerScenario(options: InstallerScenarioOptions): Promise<{
+  readonly aptLog: readonly string[];
+  readonly error: Error | null;
+  readonly installedGhVersion: string;
+}> {
+  const root = await mkdtemp(join(tmpdir(), "eve-code-installer-"));
+  const workspace = join(root, "workspace");
+  const fakeBin = join(root, "bin");
+  const sysBin = join(root, "sysbin");
+  const usrBin = join(root, "usr", "bin");
+  const usrLocalBin = join(root, "usr", "local", "bin");
+  const aptLogPath = join(root, "apt.log");
+  const uid = options.uid ?? 0;
+  try {
+    await Promise.all([
+      mkdir(workspace, { recursive: true }),
+      mkdir(fakeBin, { recursive: true }),
+      mkdir(sysBin, { recursive: true }),
+      mkdir(usrBin, { recursive: true }),
+      mkdir(usrLocalBin, { recursive: true }),
+    ]);
+
+    const tools = await getSystemTools();
+    await Promise.all(tools.map(([tool, target]) => symlink(target, join(sysBin, tool))));
+
+    await writeExecutable(join(fakeBin, "id"), `#!/bin/sh\necho ${uid}\n`);
+    await writeExecutable(join(fakeBin, "dpkg"), "#!/bin/sh\necho amd64\n");
+    if (uid !== 0) {
+      await writeExecutable(
+        join(fakeBin, "sudo"),
+        '#!/bin/sh\nif [ "$1" = "-n" ]; then shift; fi\nexec "$@"\n',
+      );
+    }
+
+    const installJs = join(root, "install.cjs");
+    await writeFile(
+      installJs,
+      `const fs = require("node:fs");
+const args = process.argv.slice(2);
+let dirMode = false;
+let mode = null;
+const rest = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "-d") { dirMode = true; continue; }
+  if (args[i] === "-m") { mode = parseInt(args[++i], 8); continue; }
+  if (args[i] === "-o" || args[i] === "-g") { i++; continue; }
+  rest.push(args[i]);
+}
+if (dirMode) {
+  for (const target of rest) {
+    fs.mkdirSync(target, { recursive: true });
+    if (mode !== null) fs.chmodSync(target, mode);
+  }
+} else {
+  const [src, dst] = rest;
+  fs.copyFileSync(src, dst);
+  if (mode !== null) fs.chmodSync(dst, mode);
+}
+`,
+    );
+    await writeExecutable(
+      join(fakeBin, "install"),
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(installJs)} "$@"\n`,
+    );
+
+    const curlJs = join(root, "curl.cjs");
+    await writeFile(
+      curlJs,
+      `const fs = require("node:fs");
+const args = process.argv.slice(2);
+let out = null;
+let url = null;
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "-o") { out = args[++i]; continue; }
+  if (!args[i].startsWith("-")) url = args[i];
+}
+if (url !== "https://cli.github.com/packages/githubcli-archive-keyring.gpg" || !out) {
+  process.stderr.write("unexpected curl invocation: " + args.join(" ") + "\\n");
+  process.exit(1);
+}
+fs.writeFileSync(out, "fake-gh-keyring\\n");
+`,
+    );
+    await writeExecutable(
+      join(fakeBin, "curl"),
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(curlJs)} "$@"\n`,
+    );
+
+    if (options.hasApt) {
+      const aptJs = join(root, "apt-get.cjs");
+      await writeFile(
+        aptJs,
+        `const fs = require("node:fs");
+const path = require("node:path");
+const root = ${JSON.stringify(root)};
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(aptLogPath)}, args.join(" ") + "\\n");
+if (args[0] === "install" && args.includes("gh")) {
+  const keyringPath = path.join(root, "etc/apt/keyrings/githubcli-archive-keyring.gpg");
+  const listPath = path.join(root, "etc/apt/sources.list.d/github-cli.list");
+  const prefPath = path.join(root, "etc/apt/preferences.d/github-cli");
+  const hasKeyring = fs.existsSync(keyringPath) && fs.readFileSync(keyringPath, "utf8") === "fake-gh-keyring\\n";
+  const list = fs.existsSync(listPath) ? fs.readFileSync(listPath, "utf8") : "";
+  const pref = fs.existsSync(prefPath) ? fs.readFileSync(prefPath, "utf8") : "";
+  const official =
+    hasKeyring &&
+    list.includes("https://cli.github.com/packages") &&
+    list.includes("stable main") &&
+    list.includes("arch=amd64") &&
+    list.includes("signed-by=" + keyringPath) &&
+    pref.includes("Package: gh") &&
+    pref.includes("Pin: origin cli.github.com");
+  const version = official
+    ? ${JSON.stringify(options.officialAptGhVersion ?? "gh version 2.89.0 (2026-04-01)")}
+    : "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)";
+  const ghPath = path.join(root, "usr/bin/gh");
+  fs.writeFileSync(ghPath, "#!/bin/sh\\necho " + JSON.stringify(version) + "\\n");
+  fs.chmodSync(ghPath, 0o755);
+}
+`,
+      );
+      await writeExecutable(
+        join(fakeBin, "apt-get"),
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(aptJs)} "$@"\n`,
+      );
+    }
+
+    if (options.initialGhVersion !== null) {
+      await writeExecutable(
+        join(usrBin, "gh"),
+        `#!/bin/sh\necho ${JSON.stringify(options.initialGhVersion)}\n`,
+      );
+    }
+
+    let caught: Error | null = null;
+    try {
+      await installCodeTooling({
+        resolvePath: (path) => join(workspace, path),
+        async writeTextFile({ path, content }) {
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, content);
+        },
+        async run({ command }) {
+          const sandboxedCommand = command
+            .replaceAll("/usr/bin/gh", join(root, "usr/bin/gh"))
+            .replaceAll("/usr/local/lib/eve-code", join(root, "usr/local/lib/eve-code"))
+            .replaceAll("/usr/local/bin/", `${join(root, "usr/local/bin")}/`)
+            .replaceAll("/etc/apt/", `${join(root, "etc/apt")}/`);
+          try {
+            const { stdout, stderr } = await execFileAsync(
+              options.shell ?? "bash",
+              ["-c", sandboxedCommand],
+              {
+                env: { PATH: `${fakeBin}:${usrBin}:${sysBin}` },
+              },
+            );
+            return {
+              exitCode: 0,
+              stdout: stdout.replaceAll(root, ""),
+              stderr: stderr.replaceAll(root, ""),
+            };
+          } catch (error: unknown) {
+            const failed = error as { code?: number; stdout?: string; stderr?: string };
+            return {
+              exitCode: typeof failed.code === "number" ? failed.code : 1,
+              stdout: String(failed.stdout ?? "").replaceAll(root, ""),
+              stderr: String(failed.stderr ?? "").replaceAll(root, ""),
+            };
+          }
+        },
+      });
+    } catch (error: unknown) {
+      caught = error instanceof Error ? error : new Error(String(error));
+    }
+
+    const aptLogRaw = await readFile(aptLogPath, "utf8").catch(() => "");
+    const aptLog = aptLogRaw.split("\n").filter((line) => line.length > 0);
+    let installedGhVersion = "";
+    try {
+      installedGhVersion = (
+        await execFileAsync(join(root, "usr/local/lib/eve-code/gh"), ["--version"])
+      ).stdout.trim();
+    } catch {}
+
+    return { aptLog, error: caught, installedGhVersion };
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+}
+
+async function writeExecutable(path: string, content: string): Promise<void> {
+  await writeFile(path, content);
+  await chmod(path, 0o755);
 }
