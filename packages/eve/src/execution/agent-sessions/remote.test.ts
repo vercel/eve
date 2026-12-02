@@ -1223,6 +1223,13 @@ describe("respondToRemoteAgentSession", () => {
       label: "HTTP 503",
       response: () => new Response("unavailable", { status: 503 }),
     },
+    {
+      gone: false,
+      label: "network failure",
+      response: () => {
+        throw new TypeError("fetch failed");
+      },
+    },
   ])(
     "classifies $label when forwarding remote answers (gone=$gone)",
     async ({ gone, response }) => {

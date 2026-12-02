@@ -1,5 +1,5 @@
 // @linux-only: proxied delivery stale child routes
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { SessionIdKey } from "#context/keys.js";
 import type {
@@ -11,12 +11,14 @@ import { readDurableSession, type DurableSessionState } from "#execution/durable
 import { registerHost, type HostedRoute } from "#execution/hosts.js";
 import { routeProxiedDeliverStep } from "#execution/proxied-deliver-step.js";
 import { restoreSessionStep } from "#execution/publish-session-events.js";
+import { StrandedSessionOwnerError } from "#execution/session-inbox/owner.js";
+import type { OwnerRun } from "#execution/session-inbox/runnable-owner.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { WorkflowAskRoute } from "#harness/hitl/relays.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
+import { createTestRuntime, type TestRuntime } from "#internal/testing/app-harness.js";
 import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
 import { withPublished } from "#internal/testing/session-machine.js";
 import { createTestSessionState } from "#internal/testing/session-state.js";
@@ -29,10 +31,16 @@ vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
 }));
 
 const cleanups: (() => void)[] = [];
+let runtime: TestRuntime;
+
+beforeAll(async () => {
+  runtime = await createTestRuntime({ agent: { name: "proxied-deliver-step" } });
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
   while (cleanups.length > 0) cleanups.pop()?.();
+  runtime.reset();
 });
 
 const REMOTE = {
@@ -140,7 +148,6 @@ async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
 
 describe("routeProxiedDeliverStep stale child routes", () => {
   it("withdraws a stale local child relay when a late or duplicate answer hits a disposed hook", async () => {
-    const runtime = await createTestRuntime({ agent: { name: "stale-local-child" } });
     await runtime.run(async () => {
       let goneChildLive = true;
       const deliveredTokens: string[] = [];
@@ -256,8 +263,38 @@ describe("routeProxiedDeliverStep stale child routes", () => {
     });
   });
 
+  it("withdraws a stale local child relay when its session owner is stranded", async () => {
+    await runtime.run(async () => {
+      stubHost(async () => {
+        throw new StrandedSessionOwnerError({
+          attributes: {},
+          runId: "wrun_stranded",
+        } as OwnerRun);
+      });
+      const parent = await createParentWithRelays([
+        {
+          interactionId: "approval-stranded",
+          route: { childContinuationToken: "subagent:parent:stranded-child" },
+        },
+      ]);
+
+      const routed = await parent.deliver([
+        { answers: [{ interactionId: "approval-stranded", optionId: "approve" }] },
+      ]);
+
+      expect(routed.kind).toBe("continue");
+      expect(storedProjection(parent.state()).view.interactions["approval-stranded"]).toMatchObject(
+        {
+          outcome: "withdrawn",
+          reason: "asker-ended",
+          status: "settled",
+        },
+      );
+      expect(parent.sessionState().hasProxyInputRequests).toBe(false);
+    });
+  });
+
   it("does not cancel the parent turn when a stale budget denial targets a gone child", async () => {
-    const runtime = await createTestRuntime({ agent: { name: "stale-budget-deny" } });
     await runtime.run(async () => {
       stubHost(async () => "gone");
       const parent = await createParentWithRelays([
@@ -284,8 +321,52 @@ describe("routeProxiedDeliverStep stale child routes", () => {
     });
   });
 
+  it("cancels the parent turn when a batched stale budget denial arrives alongside a live child's budget denial", async () => {
+    await runtime.run(async () => {
+      stubHost(async () => "gone");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ ok: true })),
+      );
+      const parent = await createParentWithRelays([
+        {
+          interactionId: "budget-stale",
+          kind: "budget",
+          prompt: "Continue stale child?",
+          route: { childContinuationToken: "subagent:parent:gone-child" },
+        },
+        {
+          interactionId: "budget-live",
+          kind: "budget",
+          prompt: "Continue live child?",
+          route: {
+            childContinuationToken: "deployer-hook",
+            remote: { ...REMOTE, earlierProtocol: V26_INPUT_REMOTE_AGENT_PROTOCOL },
+          },
+        },
+      ]);
+
+      const routed = await parent.deliver([
+        { answers: [{ interactionId: "budget-stale", optionId: "deny" }] },
+        { answers: [{ interactionId: "budget-live", optionId: "deny" }] },
+      ]);
+
+      expect(routed.kind).toBe("cancel-turn");
+      const view = storedProjection(parent.state()).view;
+      expect(view.interactions["budget-stale"]).toMatchObject({
+        outcome: "withdrawn",
+        reason: "asker-ended",
+        status: "settled",
+      });
+      expect(view.interactions["budget-live"]).toMatchObject({
+        outcome: "declined",
+        status: "settled",
+      });
+      expect(parent.sessionState().hasProxyInputRequests).toBe(false);
+    });
+  });
+
   it("rethrows transient local delivery errors without dropping the relay", async () => {
-    const runtime = await createTestRuntime({ agent: { name: "transient-local-error" } });
     await runtime.run(async () => {
       stubHost(async () => {
         throw new Error("temporary transport error");
@@ -304,37 +385,16 @@ describe("routeProxiedDeliverStep stale child routes", () => {
     });
   });
 
-  it.each([
-    {
-      label: "HTTP 404",
-      response: () => new Response("session not found", { status: 404 }),
-    },
-    {
-      label: "HTTP 410",
-      response: () => new Response("session expired", { status: 410 }),
-    },
-    {
-      label: "HTTP 409 session_not_active",
-      response: () =>
-        Response.json(
-          { code: "session_not_active", error: "The session is no longer active.", ok: false },
-          { status: 409 },
-        ),
-    },
-    {
-      label: "HTTP 409 session_stranded",
-      response: () =>
-        Response.json(
-          { code: "session_stranded", error: "This session is no longer available.", ok: false },
-          { status: 409 },
-        ),
-    },
-  ])("withdraws a stale remote child relay on $label", async ({ response }) => {
-    const runtime = await createTestRuntime({ agent: { name: "stale-remote-child" } });
+  it("withdraws a stale remote child relay on a terminal remote session error", async () => {
     await runtime.run(async () => {
       vi.stubGlobal(
         "fetch",
-        vi.fn(async () => response()),
+        vi.fn(async () =>
+          Response.json(
+            { code: "session_not_active", error: "The session is no longer active.", ok: false },
+            { status: 409 },
+          ),
+        ),
       );
       const parent = await createParentWithRelays([
         {
@@ -369,7 +429,6 @@ describe("routeProxiedDeliverStep stale child routes", () => {
   });
 
   it("withdraws a stale protocol-2 remote child question instead of marking it accepted", async () => {
-    const runtime = await createTestRuntime({ agent: { name: "stale-protocol-two-remote" } });
     await runtime.run(async () => {
       vi.stubGlobal(
         "fetch",
@@ -398,48 +457,27 @@ describe("routeProxiedDeliverStep stale child routes", () => {
     });
   });
 
-  it.each([
-    {
-      label: "HTTP 503",
-      response: async () => new Response("unavailable", { status: 503 }),
-    },
-    {
-      label: "HTTP 409 session_not_ready",
-      response: async () =>
-        Response.json(
-          { code: "session_not_ready", error: "The session is not ready yet.", ok: false },
-          { status: 409 },
-        ),
-    },
-    {
-      label: "network failure",
-      response: async () => {
-        throw new TypeError("fetch failed");
-      },
-    },
-  ])(
-    "rethrows retryable remote errors on $label without dropping the relay",
-    async ({ response }) => {
-      const runtime = await createTestRuntime({ agent: { name: "retryable-remote-error" } });
-      await runtime.run(async () => {
-        vi.stubGlobal("fetch", vi.fn(response));
-        const parent = await createParentWithRelays([
-          {
-            interactionId: "approval-1",
-            route: { childContinuationToken: "deployer-hook", remote: REMOTE },
-          },
-        ]);
+  it("rethrows retryable remote errors without dropping the relay", async () => {
+    await runtime.run(async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("unavailable", { status: 503 })),
+      );
+      const parent = await createParentWithRelays([
+        {
+          interactionId: "approval-1",
+          route: { childContinuationToken: "deployer-hook", remote: REMOTE },
+        },
+      ]);
 
-        await expect(
-          parent.deliver([{ answers: [{ interactionId: "approval-1", optionId: "approve" }] }]),
-        ).rejects.toThrow();
-        expect(readHitlState(parent.state()).relays.has("approval-1")).toBe(true);
-      });
-    },
-  );
+      await expect(
+        parent.deliver([{ answers: [{ interactionId: "approval-1", optionId: "approve" }] }]),
+      ).rejects.toThrow();
+      expect(readHitlState(parent.state()).relays.has("approval-1")).toBe(true);
+    });
+  });
 
   it("withdraws a stale workflow ask relay when its control hook is gone", async () => {
-    const runtime = await createTestRuntime({ agent: { name: "stale-workflow-ask" } });
     await runtime.run(async () => {
       stubHost(async () => "gone");
       const parent = await createParentWithRelays([

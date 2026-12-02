@@ -1,5 +1,6 @@
 import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
 import type { MessageContent } from "#shared/message-content.js";
+import { isObject } from "#shared/guards.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import { z } from "#compiled/zod/index.js";
 import { CancelTurnResponseSchema } from "#protocol/cancel-turn.js";
@@ -297,23 +298,13 @@ function buildForwardedTraceAssertion(input: {
 
 export class RemoteAgentSessionGoneError extends Error {
   override readonly name = "RemoteAgentSessionGoneError";
-  readonly status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
 }
 
 async function isRemoteSessionGoneResponse(response: Response): Promise<boolean> {
   if (response.status === 404 || response.status === 410) return true;
   if (response.status !== 409) return false;
   const body: unknown = await response.json().catch(() => undefined);
-  const code =
-    typeof body === "object" && body !== null && !Array.isArray(body)
-      ? Reflect.get(body, "code")
-      : undefined;
-  return code === "session_not_active" || code === "session_stranded";
+  return isObject(body) && (body.code === "session_not_active" || body.code === "session_stranded");
 }
 
 export async function respondToRemoteAgentSession(input: {
@@ -350,9 +341,7 @@ export async function respondToRemoteAgentSession(input: {
   );
   if (!response.ok) {
     const message = `Remote agent "${input.remote.name}" input answer failed with HTTP ${response.status}.`;
-    if (await isRemoteSessionGoneResponse(response)) {
-      throw new RemoteAgentSessionGoneError(message, response.status);
-    }
+    if (await isRemoteSessionGoneResponse(response)) throw new RemoteAgentSessionGoneError(message);
     throw new Error(message);
   }
   if (input.remote.earlierProtocol !== undefined) return undefined;
