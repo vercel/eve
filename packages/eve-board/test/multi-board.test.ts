@@ -16,6 +16,8 @@ import { createBoardClient, type BoardSettings } from "../extension/lib/client.t
 import {
   defineBoardActorsTool,
   defineBoardChannelsTool,
+  defineBoardClaimTaskTool,
+  defineBoardCompleteTaskTool,
   defineBoardCreateTaskTool,
   defineBoardPostTool,
   defineBoardReadTool,
@@ -583,4 +585,87 @@ test("default watch authorization isolates board callers to their own board, wat
       /not authorized to manage board watches/u.test(error.message) &&
       !error.message.includes("secret-host"),
   );
+});
+
+test("multi-board claim_task targets the chosen board, defaults replies to it, settles on it, and isolates board callers", async () => {
+  const { a, b } = await startBoards(["a", "b"] as const);
+  const config: BoardSettings = {
+    boards: {
+      a: { name: "alpha", url: a.url },
+      b: { name: "beta", url: b.url },
+    },
+    profile: "helper",
+  };
+  const settings = () => config;
+  const { task: taskA } = await a.as("alice", "/tasks", { channel: "work", text: "On board A." });
+  const { task: taskB } = await b.as("alice", "/tasks", { channel: "work", text: "On board B." });
+  const claim = defineBoardClaimTaskTool(settings);
+  const reply = defineBoardReplyTool(settings);
+  const complete = defineBoardCompleteTaskTool(settings);
+
+  await assert.rejects(
+    runTool(claim, { id: String(taskB.id) }, { callId: "c0", channelKind: "channel:slack" }),
+    /Pass `board`.*Configured boards: a, b/u,
+  );
+
+  const boardAPerson = {
+    attributes: {
+      actor_kind: "person",
+      board: "a",
+      board_key: "a",
+      principal: "vercel:user:alice",
+    },
+    authenticator: "board-watcher",
+    principalId: "vercel:user:alice+notes",
+    principalType: "user",
+  };
+  await assert.rejects(
+    runTool(
+      claim,
+      { board: "b", id: String(taskB.id) },
+      { auth: boardAPerson, callId: "cx", metadata: { board: "a" } },
+    ),
+    /only claim tasks on their own board/u,
+  );
+
+  const claimed = await runTool(
+    claim,
+    { board: "b", id: String(taskB.id) },
+    { callId: "c1", channelKind: "channel:slack" },
+  );
+  assert.equal(claimed.board, "b");
+  assert.equal(claimed.claimed, true);
+
+  const posted = await runTool(
+    reply,
+    { text: "Working on B." },
+    { callId: "r1", channelKind: "channel:slack" },
+  );
+  assert.equal(posted.re, String(taskB.id));
+  await assert.rejects(
+    runTool(
+      defineBoardReadTool(settings),
+      { channel: "work" },
+      { callId: "rd-ambig", channelKind: "channel:slack" },
+    ),
+    /Pass `board`.*Configured boards: a, b/u,
+  );
+  await assert.rejects(
+    runTool(
+      reply,
+      { board: "a", text: "Wrong board." },
+      { callId: "r2", channelKind: "channel:slack" },
+    ),
+    /this session holds task #\d+ on board "b", not "a"/u,
+  );
+
+  await runTool(
+    complete,
+    { result: "Done on B." },
+    { callId: "co1", channelKind: "channel:slack" },
+  );
+  const clientA = createBoardClient({ name: "alpha", profile: "helper", url: a.url });
+  const clientB = createBoardClient({ name: "beta", profile: "helper", url: b.url });
+  assert.equal((await clientA.thread(String(taskA.id))).message.task?.state, "ready");
+  assert.equal((await clientB.thread(String(taskB.id))).message.task?.state, "completed");
 });

@@ -26,7 +26,7 @@ import {
 } from "#harness/approval-outcome.js";
 import { coalesceTurnInputs } from "#harness/messages.js";
 import { limitDecision, type LimitAsk } from "#harness/hitl/budget-request.js";
-import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
+import type { HarnessStepInput, HarnessToolLookup, SubmittedAnswer } from "#harness/types.js";
 import { callSettledFrom } from "#harness/call-facts.js";
 import {
   approvalOpened,
@@ -105,14 +105,61 @@ export function askApprovals(
   });
 }
 
+export function askRecheckedApprovals(
+  view: SessionView,
+  input: {
+    readonly requests: readonly ApprovalAsk[];
+    readonly responseAuthRequiredRequestIds: readonly string[];
+  },
+): Transition {
+  const events: SessionEvent[] = [];
+  const suspended = view.turn.suspended.map((step) => {
+    const calls = stepCallIds(step);
+    const asks = input.requests.filter((ask) => calls.has(ask.call.callId));
+    if (asks.length === 0) return step;
+    if (runningTasks(step).length === 0) events.push(...asks.map(approvalOpened));
+    const asked = new Set(asks.map((ask) => ask.interactionId));
+    const responseAuth = input.responseAuthRequiredRequestIds.filter((id) => asked.has(id));
+    const rest = withoutApproved(step, new Set(asks.map((ask) => ask.call.callId)));
+    return {
+      ...rest,
+      requests: [...rest.requests, ...asks],
+      ...(responseAuth.length > 0 && {
+        responseAuthRequiredRequestIds: [
+          ...(rest.responseAuthRequiredRequestIds ?? []),
+          ...responseAuth,
+        ],
+      }),
+    };
+  });
+  return transition({
+    events,
+    turn: { ...view.turn, suspended },
+  });
+}
+
+export function responsePolicyRequestIds(
+  tools: HarnessToolLookup,
+  requests: readonly ApprovalAsk[],
+): readonly string[] {
+  return requests
+    .filter((ask) => {
+      const approval = tools.get(ask.call.toolName)?.approval;
+      return (
+        approval !== undefined && typeof approval !== "function" && approval.response !== undefined
+      );
+    })
+    .map((ask) => ask.interactionId);
+}
+
 export function openDeferredApprovals(view: SessionView): Transition {
   const tables = view.projection.view;
   const events = view.turn.suspended.flatMap((step) =>
-    step.tasks.length === 0 ||
-    runningTasks(step).length > 0 ||
-    step.requests.some((request) => tables.interactions[request.interactionId] !== undefined)
+    runningTasks(step).length > 0
       ? []
-      : step.requests.map((ask) => approvalOpened(ask)),
+      : step.requests
+          .filter((request) => tables.interactions[request.interactionId] === undefined)
+          .map(approvalOpened),
   );
   return transition({ events, turn: view.turn });
 }
@@ -438,6 +485,7 @@ export function requireSignIn(
     readonly calls?: readonly StoppedCall[];
     readonly callsBack?: CallsBack;
     readonly queued?: HarnessStepInput;
+    readonly requester?: SuspendedStep["requester"];
   },
 ): Transition {
   const { turnId } = turnPosition(view.projection);
@@ -474,7 +522,11 @@ export function requireSignIn(
     calls === undefined
       ? turn.suspended
       : turn.suspended.map((step) =>
-          awaitSignIns(step, { challenges: input.challenges, stopped: calls }),
+          awaitSignIns(step, {
+            challenges: input.challenges,
+            requester: input.requester,
+            stopped: calls,
+          }),
         );
   return transition({ events, signIns, turn: { ...turn, suspended } });
 }

@@ -178,7 +178,7 @@ export function checkQueueScope(
 ): void {
   assertChannelSelector(queue.channel);
   if (overlaps(queue.channel, input.watchChannel)) {
-    throw new Error(`A watch can't claim tasks in "${input.watchChannel}".`);
+    throw new Error(`Tasks in "${input.watchChannel}" can't be claimed.`);
   }
   if (!boardAllows(input.can, queue.channel, "label")) {
     throw new Error(`This agent may not claim tasks in "${queue.channel}" on the board.`);
