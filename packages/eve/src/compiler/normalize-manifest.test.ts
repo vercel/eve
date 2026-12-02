@@ -1140,6 +1140,27 @@ describe("compileAgentManifest source graph", () => {
     expect(resolved.config?.model?.promptCache).toEqual({ anthropic: { ttl: "1h" } });
   });
 
+  it("records only that the agent has a compaction strategy", async () => {
+    const compiled = await compileAgentManifest(manifest(), {
+      sourceRegistries: [
+        registry([
+          {
+            logicalPath: "agent.ts",
+            loadNamespace: async () => ({
+              default: defineAgent({
+                experimental: { compaction: () => undefined },
+                model: "openai/gpt-5.5",
+                modelContextWindowTokens: 200_000,
+              }),
+            }),
+          },
+        ]),
+      ],
+    });
+
+    expect(JSON.stringify(compiled)).toContain('"compaction":true');
+  });
+
   it("classifies extension mount initialization as runtime-only", async () => {
     const discovered = manifest();
     const extensionManifest = createAgentSourceManifest({
