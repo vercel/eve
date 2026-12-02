@@ -89,7 +89,12 @@ import {
   withDiagnosticsSummary,
   withExtensionNamespace,
 } from "#compiler/normalize-manifest-helpers.js";
-import { summarizeCompilerDiagnostics, type CompilerDiagnostic } from "#compiler/diagnostics.js";
+import {
+  summarizeCompilerDiagnostics,
+  toDiagnosticSource,
+  type CompilerDiagnostic,
+  type CompilerDiagnosticSource,
+} from "#compiler/diagnostics.js";
 import {
   listApplicationModulePaths,
   projectAgentSources,
@@ -99,6 +104,7 @@ import {
   composeAgentModuleCandidates,
   createAgentModuleBinding,
   createProgrammaticModuleCandidates,
+  describeAgentSourceCandidate,
   disableComposedCandidate,
   isAgentModuleCandidate,
   type AgentModuleCandidate,
@@ -152,7 +158,13 @@ export async function compileAgentManifestWithModuleGraph(
     listApplicationModulePaths(developmentExtensions.manifest),
     { appRoot: manifest.appRoot },
   );
-  const compiler = new AgentGraphCompiler(context, registries, diagnostics, moduleGraph);
+  const compiler = new AgentGraphCompiler(
+    context,
+    registries,
+    diagnostics,
+    moduleGraph,
+    options.onFailureSource,
+  );
   const root = await compiler.compileStaticNode({
     developmentExtensionCandidates: developmentExtensions.candidates,
     inheritedExternalDependencies: [],
@@ -183,17 +195,32 @@ class AgentGraphCompiler {
   private readonly mounts = new Map<string, ExtensionCompileMount>();
   private readonly evaluationId = randomUUID();
   private readonly moduleGraph: AuthoredModuleGraph;
+  private readonly onFailureSource?: (source: CompilerDiagnosticSource) => void;
 
   constructor(
     context: ManifestCompileContext,
     registries: readonly AgentSourceRegistry[],
     diagnostics: CompilerDiagnostic[],
     moduleGraph: AuthoredModuleGraph,
+    onFailureSource?: (source: CompilerDiagnosticSource) => void,
   ) {
     this.context = context;
     this.registries = registries;
     this.diagnostics = diagnostics;
     this.moduleGraph = moduleGraph;
+    this.onFailureSource = onFailureSource;
+  }
+
+  private async runWithDiagnosticSource<T>(
+    source: CompilerDiagnosticSource,
+    task: () => Promise<T> | T,
+  ): Promise<T> {
+    try {
+      return await task();
+    } catch (error) {
+      this.onFailureSource?.(source);
+      throw error;
+    }
   }
 
   async compileStaticNode(input: NodeCompileInput): Promise<CompiledLocalNodeResult> {
@@ -201,14 +228,23 @@ class AgentGraphCompiler {
       input,
       input.inheritedExternalDependencies,
     );
-    let config = await compileAgentConfig(input.manifest, this.context, {
-      binding: phaseOne.selectedConfig.binding,
-      definition: phaseOne.selectedConfig.definition,
-      source: phaseOne.selectedConfig.source,
-    });
-    assertRootOnlyConfig(config, input.isRoot, input.manifest.agentId);
-    applyAgentToolPolicy(phaseOne, config);
-    applyDefaultToolPolicy(phaseOne, config);
+    let config = await this.runWithDiagnosticSource(
+      toDiagnosticSource(
+        input.nodeId,
+        describeAgentSourceCandidate(phaseOne.selectedConfig.candidate),
+      ),
+      async () => {
+        const compiledConfig = await compileAgentConfig(input.manifest, this.context, {
+          binding: phaseOne.selectedConfig.binding,
+          definition: phaseOne.selectedConfig.definition,
+          source: phaseOne.selectedConfig.source,
+        });
+        assertRootOnlyConfig(compiledConfig, input.isRoot, input.manifest.agentId);
+        applyAgentToolPolicy(phaseOne, compiledConfig);
+        applyDefaultToolPolicy(phaseOne, compiledConfig);
+        return compiledConfig;
+      },
+    );
 
     const externalDependencies = mergeExternalDependencies(
       input.inheritedExternalDependencies,
@@ -269,32 +305,38 @@ class AgentGraphCompiler {
         childInput,
         inheritedExternalDependencies,
       );
-      const normalized = normalizeSubagentConfig(
-        phaseOne.selectedConfig.definition,
-        `Expected the subagent config export "${phaseOne.selectedConfig.source.exportName ?? "default"}" from "${source.entryPath}" to match the public eve shape.`,
+      const subagentConfigSource = toDiagnosticSource(
+        nodeId,
+        describeAgentSourceCandidate(phaseOne.selectedConfig.candidate),
+      );
+      const normalized = await this.runWithDiagnosticSource(subagentConfigSource, () =>
+        normalizeSubagentConfig(
+          phaseOne.selectedConfig.definition,
+          `Expected the subagent config export "${phaseOne.selectedConfig.source.exportName ?? "default"}" from "${source.entryPath}" to match the public eve shape.`,
+        ),
       );
 
       if (normalized.kind === "remote") {
-        const workspaceName = workspaceSubagentName(phaseOne.selectedConfig.definition);
-        const remoteDefinition =
-          workspaceName === undefined
-            ? normalized
-            : await resolveWorkspaceSubagentDefinition({
-                definition: normalized,
-                name: workspaceName,
-                registries: this.registries,
-                source,
-              });
-        assertRemoteAgentDefinitionHasNoLocalPackageEntries(source);
-        const sourceId = phaseOne.selectedConfig.source.sourceId;
-        phaseOne.evaluation.setBindings({ [sourceId]: phaseOne.selectedConfig.binding });
-        phaseOne.evaluation.requireRuntimeEntry(sourceId);
-        const binding = phaseOne.evaluation.finalizeBindings()[sourceId];
-        if (binding === undefined) {
-          throw new Error(`Remote subagent "${nodeId}" has no finalized config binding.`);
-        }
-        remoteAgents.push(
-          createCompiledRemoteAgent({
+        const remoteAgent = await this.runWithDiagnosticSource(subagentConfigSource, async () => {
+          const workspaceName = workspaceSubagentName(phaseOne.selectedConfig.definition);
+          const remoteDefinition =
+            workspaceName === undefined
+              ? normalized
+              : await resolveWorkspaceSubagentDefinition({
+                  definition: normalized,
+                  name: workspaceName,
+                  registries: this.registries,
+                  source,
+                });
+          assertRemoteAgentDefinitionHasNoLocalPackageEntries(source);
+          const sourceId = phaseOne.selectedConfig.source.sourceId;
+          phaseOne.evaluation.setBindings({ [sourceId]: phaseOne.selectedConfig.binding });
+          phaseOne.evaluation.requireRuntimeEntry(sourceId);
+          const binding = phaseOne.evaluation.finalizeBindings()[sourceId];
+          if (binding === undefined) {
+            throw new Error(`Remote subagent "${nodeId}" has no finalized config binding.`);
+          }
+          return createCompiledRemoteAgent({
             binding,
             definition: remoteDefinition,
             nodeId,
@@ -302,21 +344,25 @@ class AgentGraphCompiler {
             parentNodeId: input.nodeId,
             source,
             sourceRef: phaseOne.selectedConfig.source,
-          }),
-        );
+          });
+        });
+        remoteAgents.push(remoteAgent);
         continue;
       }
 
       let config: CompiledAgentDefinition | undefined;
       if (normalized.kind === "local") {
-        config = await compileAgentConfig(source.manifest, this.context, {
-          binding: phaseOne.selectedConfig.binding,
-          definition: normalized.definition,
-          source: phaseOne.selectedConfig.source,
+        config = await this.runWithDiagnosticSource(subagentConfigSource, async () => {
+          const compiledConfig = await compileAgentConfig(source.manifest, this.context, {
+            binding: phaseOne.selectedConfig.binding,
+            definition: normalized.definition,
+            source: phaseOne.selectedConfig.source,
+          });
+          assertRootOnlyConfig(compiledConfig, false, source.manifest.agentId);
+          applyAgentToolPolicy(phaseOne, compiledConfig);
+          applyDefaultToolPolicy(phaseOne, compiledConfig);
+          return compiledConfig;
         });
-        assertRootOnlyConfig(config, false, source.manifest.agentId);
-        applyAgentToolPolicy(phaseOne, config);
-        applyDefaultToolPolicy(phaseOne, config);
       }
       const externalDependencies = mergeExternalDependencies(
         inheritedExternalDependencies,
@@ -362,6 +408,9 @@ class AgentGraphCompiler {
           },
         };
       } else {
+        const description = await this.runWithDiagnosticSource(subagentConfigSource, () =>
+          expectSubagentDescription(config, source),
+        );
         node = {
           ...base,
           agent: createCompiledAgentNodeManifest({
@@ -369,7 +418,7 @@ class AgentGraphCompiler {
             config,
             remoteAgents: children.remoteAgents,
           }),
-          description: expectSubagentDescription(config, source),
+          description,
         };
       }
       nodes.push(node, ...children.nodes);
@@ -458,10 +507,17 @@ class AgentGraphCompiler {
           .map((candidate) => [candidate.sourceId, createAgentModuleBinding(candidate)]),
       ),
     );
+    const configCandidate = graph.composed.selected.get("agent");
+    const configDiagnosticSource =
+      configCandidate === undefined
+        ? { nodeId: input.nodeId, sourcePath: input.manifest.agentRoot }
+        : toDiagnosticSource(input.nodeId, describeAgentSourceCandidate(configCandidate));
     return {
       evaluation,
       graph,
-      selectedConfig: await loadSelectedNodeConfig(graph, evaluation),
+      selectedConfig: await this.runWithDiagnosticSource(configDiagnosticSource, () =>
+        loadSelectedNodeConfig(graph, evaluation),
+      ),
     };
   }
 
@@ -497,175 +553,206 @@ class AgentGraphCompiler {
         loadNamespace,
         owner: candidate.owner,
       };
-      switch (entry.kind) {
-        case "config":
-        case "extension":
-          break;
-        case "channel": {
-          const result = await compileChannelDefinition(input.manifest.agentRoot, entry.source, {
-            binding: binding!,
-            loadNamespace,
-          });
-          if (result.kind === "disabled") {
-            state.composed = disableComposedCandidate({ candidate, composed: state.composed });
-            delete state.bindings[candidate.sourceId];
-            selectedSourceIds.delete(candidate.sourceId);
-          } else {
-            channels.push(...result.definitions);
-            if (result.offersSubscriptions) subscribingChannelNames.add(result.name);
-          }
-          break;
-        }
-        case "connection": {
-          const result = await compileConnectionDefinition(input.manifest.agentRoot, entry.source, {
-            binding: binding!,
-            loadNamespace,
-          });
-          if (result.kind === "connection") {
-            if (
-              result.definition.experimental_events === true &&
-              input.nodeId !== ROOT_COMPILED_AGENT_NODE_ID
-            ) {
-              throw new Error("experimental_events currently requires a root-agent connection.");
-            }
-            connections.push(result.definition);
-          } else definitions.push(withExtensionNamespace(result.definition, candidate.owner));
-          state.evaluation.requireRuntimeEntry(candidate.sourceId);
-          break;
-        }
-        case "hook":
-          definitions.push(
-            await compileHookEntry(entry.source, { binding: binding!, loadNamespace }),
-          );
-          state.evaluation.requireRuntimeEntry(candidate.sourceId);
-          break;
-        case "instructions": {
-          const result = await compileInstructionsEntry(
-            input.manifest.agentRoot,
-            entry.source,
-            options,
-          );
-          if (result.kind === "instructions") instructions.push(result.definition);
-          else {
-            definitions.push(result.definition);
-            state.evaluation.requireRuntimeEntry(candidate.sourceId);
-          }
-          break;
-        }
-        case "memory": {
-          definitions.push(
-            await compileMemoryDefinition(entry.source, { binding: binding!, loadNamespace }),
-          );
-          state.evaluation.requireRuntimeEntry(candidate.sourceId);
-          break;
-        }
-        case "sandbox":
-          sandbox = await compileSandboxDefinition(input.manifest.agentRoot, entry.source, {
-            binding: binding!,
-            loadNamespace,
-          });
-          if (!sandbox.inheritsParent) {
-            state.evaluation.requireRuntimeEntry(candidate.sourceId);
-          }
-          break;
-        case "schedule": {
-          const value =
-            entry.source.sourceKind === "module"
-              ? await loadModuleBackedDefinition({
+      await this.runWithDiagnosticSource(
+        toDiagnosticSource(input.nodeId, describeAgentSourceCandidate(candidate)),
+        async () => {
+          switch (entry.kind) {
+            case "config":
+            case "extension":
+              break;
+            case "channel": {
+              const result = await compileChannelDefinition(
+                input.manifest.agentRoot,
+                entry.source,
+                {
                   binding: binding!,
                   loadNamespace,
-                  kind: "schedule",
-                  source: entry.source,
-                })
-              : entry.source.definition;
-          if (isScheduleCollectionDefinition(value)) {
-            for (const collection of compileScheduleCollectionDefinitions(
-              entry.source,
-              value,
-              input.manifest.agentId,
-            )) {
-              assertScheduleCollectionNameAvailable(scheduleCollections, collection);
-              scheduleCollections.push(collection);
+                },
+              );
+              if (result.kind === "disabled") {
+                state.composed = disableComposedCandidate({ candidate, composed: state.composed });
+                delete state.bindings[candidate.sourceId];
+                selectedSourceIds.delete(candidate.sourceId);
+              } else {
+                channels.push(...result.definitions);
+                if (result.offersSubscriptions) subscribingChannelNames.add(result.name);
+              }
+              break;
             }
-            state.evaluation.requireRuntimeEntry(candidate.sourceId);
-            break;
-          }
-          const schedule = compileScheduleDefinition(
-            input.manifest.agentRoot,
-            entry.source,
-            value,
-            options.owner,
-          );
-          schedules.push(schedule);
-          if (schedule.sourceKind === "module" && schedule.hasRun) {
-            state.evaluation.requireRuntimeEntry(candidate.sourceId);
-          }
-          break;
-        }
-        case "skill": {
-          const result = await compileSkillSource(input.manifest.agentRoot, entry.source, options);
-          if (result.kind === "skill") {
-            assertSkillNameAvailable(result.definition);
-            skills.push(result.definition);
-          } else {
-            definitions.push(withExtensionNamespace(result.definition, candidate.owner));
-            state.evaluation.requireRuntimeEntry(candidate.sourceId);
-          }
-          break;
-        }
-        case "tool": {
-          const result = await compileToolEntry(input.manifest.agentRoot, entry.source, {
-            binding: binding!,
-            loadNamespace,
-          });
-          if (result.kind === "disabled") {
-            state.composed = disableComposedCandidate({
-              allowUnmatched: canDisableToolWithoutSelectedSource(
-                state,
-                result.name,
-                scheduleCollections,
-              ),
-              candidate,
-              composed: state.composed,
-            });
-            delete state.bindings[candidate.sourceId];
-            selectedSourceIds.delete(candidate.sourceId);
-          } else if (result.kind === "tool") {
-            tools.push(result.definition);
-            if (result.definition.hasExecute) {
+            case "connection": {
+              const result = await compileConnectionDefinition(
+                input.manifest.agentRoot,
+                entry.source,
+                {
+                  binding: binding!,
+                  loadNamespace,
+                },
+              );
+              if (result.kind === "connection") {
+                if (
+                  result.definition.experimental_events === true &&
+                  input.nodeId !== ROOT_COMPILED_AGENT_NODE_ID
+                ) {
+                  throw new Error(
+                    "experimental_events currently requires a root-agent connection.",
+                  );
+                }
+                connections.push(result.definition);
+              } else definitions.push(withExtensionNamespace(result.definition, candidate.owner));
               state.evaluation.requireRuntimeEntry(candidate.sourceId);
+              break;
             }
-          } else if (result.kind === "dynamic") {
-            definitions.push(withExtensionNamespace(result.definition, candidate.owner));
-            state.evaluation.requireRuntimeEntry(candidate.sourceId);
-          } else {
-            assertNonExtensionSpecialTool(candidate as AgentModuleCandidate, "Web search");
-            tools.push(result.definition);
+            case "hook":
+              definitions.push(
+                await compileHookEntry(entry.source, { binding: binding!, loadNamespace }),
+              );
+              state.evaluation.requireRuntimeEntry(candidate.sourceId);
+              break;
+            case "instructions": {
+              const result = await compileInstructionsEntry(
+                input.manifest.agentRoot,
+                entry.source,
+                options,
+              );
+              if (result.kind === "instructions") instructions.push(result.definition);
+              else {
+                definitions.push(result.definition);
+                state.evaluation.requireRuntimeEntry(candidate.sourceId);
+              }
+              break;
+            }
+            case "memory": {
+              definitions.push(
+                await compileMemoryDefinition(entry.source, { binding: binding!, loadNamespace }),
+              );
+              state.evaluation.requireRuntimeEntry(candidate.sourceId);
+              break;
+            }
+            case "sandbox":
+              sandbox = await compileSandboxDefinition(input.manifest.agentRoot, entry.source, {
+                binding: binding!,
+                loadNamespace,
+              });
+              if (!sandbox.inheritsParent) {
+                state.evaluation.requireRuntimeEntry(candidate.sourceId);
+              }
+              break;
+            case "schedule": {
+              const value =
+                entry.source.sourceKind === "module"
+                  ? await loadModuleBackedDefinition({
+                      binding: binding!,
+                      loadNamespace,
+                      kind: "schedule",
+                      source: entry.source,
+                    })
+                  : entry.source.definition;
+              if (isScheduleCollectionDefinition(value)) {
+                for (const collection of compileScheduleCollectionDefinitions(
+                  entry.source,
+                  value,
+                  input.manifest.agentId,
+                )) {
+                  assertScheduleCollectionNameAvailable(scheduleCollections, collection);
+                  scheduleCollections.push(collection);
+                }
+                state.evaluation.requireRuntimeEntry(candidate.sourceId);
+                break;
+              }
+              const schedule = compileScheduleDefinition(
+                input.manifest.agentRoot,
+                entry.source,
+                value,
+                options.owner,
+              );
+              schedules.push(schedule);
+              if (schedule.sourceKind === "module" && schedule.hasRun) {
+                state.evaluation.requireRuntimeEntry(candidate.sourceId);
+              }
+              break;
+            }
+            case "skill": {
+              const result = await compileSkillSource(
+                input.manifest.agentRoot,
+                entry.source,
+                options,
+              );
+              if (result.kind === "skill") {
+                assertSkillNameAvailable(result.definition);
+                skills.push(result.definition);
+              } else {
+                definitions.push(withExtensionNamespace(result.definition, candidate.owner));
+                state.evaluation.requireRuntimeEntry(candidate.sourceId);
+              }
+              break;
+            }
+            case "tool": {
+              const result = await compileToolEntry(input.manifest.agentRoot, entry.source, {
+                binding: binding!,
+                loadNamespace,
+              });
+              if (result.kind === "disabled") {
+                state.composed = disableComposedCandidate({
+                  allowUnmatched: canDisableToolWithoutSelectedSource(
+                    state,
+                    result.name,
+                    scheduleCollections,
+                  ),
+                  candidate,
+                  composed: state.composed,
+                });
+                delete state.bindings[candidate.sourceId];
+                selectedSourceIds.delete(candidate.sourceId);
+              } else if (result.kind === "tool") {
+                tools.push(result.definition);
+                if (result.definition.hasExecute) {
+                  state.evaluation.requireRuntimeEntry(candidate.sourceId);
+                }
+              } else if (result.kind === "dynamic") {
+                definitions.push(withExtensionNamespace(result.definition, candidate.owner));
+                state.evaluation.requireRuntimeEntry(candidate.sourceId);
+              } else {
+                assertNonExtensionSpecialTool(candidate as AgentModuleCandidate, "Web search");
+                tools.push(result.definition);
+              }
+              break;
+            }
           }
-          break;
+        },
+      );
+    }
+
+    const nodeDiagnosticSource: CompilerDiagnosticSource = {
+      nodeId: input.nodeId,
+      sourcePath: input.manifest.agentRoot,
+    };
+    const { channelRoutes, resolvedSandbox } = await this.runWithDiagnosticSource(
+      nodeDiagnosticSource,
+      () => {
+        if (sandbox === undefined) {
+          throw new Error(`Agent node "${input.nodeId}" has no selected sandbox source.`);
         }
-      }
-    }
+        assertScheduleCollectionNamesDistinctFromSchedules(scheduleCollections, schedules);
+        assertStaticConnectionOwnership({
+          connectionNames: connections.map((connection) => connection.connectionName),
+          subagentNames: state.projected.subagents
+            .filter((subagent) => selectedSourceIds.has(subagent.candidate.sourceId))
+            .map((subagent) => subagent.source.subagentId),
+          toolNames: tools.map((tool) => tool.name),
+        });
+        assertSubscriptionSourceNamesDistinct({
+          channelNames: subscribingChannelNames,
+          connectionNames: connections
+            .filter((connection) => connection.experimental_events === true)
+            .map((connection) => connection.connectionName),
+        });
 
-    if (sandbox === undefined) {
-      throw new Error(`Agent node "${input.nodeId}" has no selected sandbox source.`);
-    }
-    assertScheduleCollectionNamesDistinctFromSchedules(scheduleCollections, schedules);
-    assertStaticConnectionOwnership({
-      connectionNames: connections.map((connection) => connection.connectionName),
-      subagentNames: state.projected.subagents
-        .filter((subagent) => selectedSourceIds.has(subagent.candidate.sourceId))
-        .map((subagent) => subagent.source.subagentId),
-      toolNames: tools.map((tool) => tool.name),
-    });
-    assertSubscriptionSourceNamesDistinct({
-      channelNames: subscribingChannelNames,
-      connectionNames: connections
-        .filter((connection) => connection.experimental_events === true)
-        .map((connection) => connection.connectionName),
-    });
-
-    const channelRoutes = compileChannelRoutes(state, channels, this.diagnostics, input.nodeId);
+        return {
+          channelRoutes: compileChannelRoutes(state, channels, this.diagnostics, input.nodeId),
+          resolvedSandbox: sandbox,
+        };
+      },
+    );
     const extensionMounts = compileExtensionMounts(input.manifest, state.composed, input.nodePath);
     for (const mount of extensionMounts) {
       state.evaluation.requireRuntimeEntry(mount.mountSourceId);
@@ -681,7 +768,7 @@ class AgentGraphCompiler {
       definitions,
       extensionMounts,
       instructions,
-      sandbox,
+      sandbox: resolvedSandbox,
       sandboxWorkspaces: input.manifest.sandboxWorkspaces.map((workspace) => ({
         logicalPath: workspace.logicalPath,
         rootEntries: [...workspace.rootEntries],

@@ -1,14 +1,18 @@
 import { join } from "node:path";
 
-import type { DiscoverDiagnostic } from "#discover/diagnostics.js";
+import type { DiscoverDiagnostic, DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 import { discoverAgent } from "#discover/discover-agent.js";
-import type { ResolvedDiscoveryProject } from "#discover/project.js";
-import { resolveDiscoveryProject } from "#discover/project.js";
+import {
+  DiscoveryProjectResolutionError,
+  type ResolvedDiscoveryProject,
+  resolveDiscoveryProject,
+} from "#discover/project.js";
 import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
 import type { AgentSourceManifest } from "#discover/manifest.js";
 import {
   type CompilerArtifactLocations,
   type CompilerArtifactPaths,
+  type FailedCompilerArtifacts,
   writeCompilerArtifacts,
 } from "#compiler/artifacts.js";
 import { type CompileMetadata } from "#compiler/artifact-contract.js";
@@ -30,6 +34,19 @@ export interface CompileAgentResult {
   paths: CompilerArtifactPaths;
   project: ResolvedDiscoveryProject;
 }
+
+export interface FailedCompileAgentResult {
+  readonly diagnostics: CompilerDiagnostic[];
+  readonly message: string;
+  readonly paths: CompilerArtifactPaths;
+  readonly project: ResolvedDiscoveryProject;
+  readonly summary: DiscoverDiagnosticsSummary;
+}
+
+type InspectCompiledAgentResult =
+  | { readonly kind: "compiled"; readonly result: CompileAgentResult }
+  | { readonly kind: "compile-failed"; readonly failure: FailedCompileAgentResult }
+  | { readonly kind: "unavailable" };
 
 export class CompileAgentError extends Error {
   readonly result: CompileAgentResult;
@@ -65,6 +82,53 @@ export async function compileAgent(input: CompileAgentInput = {}): Promise<Compi
   });
 
   return finishAgentCompilation(compileResult, CompileAgentError.fromDurableArtifacts);
+}
+
+export async function compileAgentForInspection(
+  input: CompileAgentInput = {},
+): Promise<InspectCompiledAgentResult> {
+  let discovered: DiscoveredAgentCompilation;
+  try {
+    discovered = await discoverAgentForCompilation(input);
+  } catch (error) {
+    if (error instanceof DiscoveryProjectResolutionError) {
+      return { kind: "unavailable" };
+    }
+    throw error;
+  }
+
+  const artifactsRoot = join(discovered.project.appRoot, ".eve");
+  let failedArtifacts: FailedCompilerArtifacts | undefined;
+  try {
+    const { compileResult } = await writeAgentCompilation(
+      discovered,
+      {
+        publishedRoot: artifactsRoot,
+        writeRoot: artifactsRoot,
+      },
+      (failure) => {
+        failedArtifacts = failure;
+      },
+    );
+    return {
+      kind: "compiled",
+      result: finishAgentCompilation(compileResult, CompileAgentError.fromDurableArtifacts),
+    };
+  } catch (error) {
+    if (error instanceof CompileAgentError) {
+      return { kind: "compiled", result: error.result };
+    }
+    if (failedArtifacts !== undefined) {
+      return {
+        kind: "compile-failed",
+        failure: {
+          ...failedArtifacts,
+          project: discovered.project,
+        },
+      };
+    }
+    throw error;
+  }
 }
 
 export async function compileAgentInWorkspace(input: {
@@ -115,6 +179,7 @@ async function discoverAgentForCompilation(
 async function writeAgentCompilation(
   discovered: DiscoveredAgentCompilation,
   artifactLocations: CompilerArtifactLocations,
+  onFailure?: (failure: FailedCompilerArtifacts) => void,
 ): Promise<{
   readonly compileResult: CompileAgentResult;
   readonly moduleGraph: AuthoredModuleGraph;
@@ -125,6 +190,7 @@ async function writeAgentCompilation(
     diagnostics: discovered.diagnostics,
     developmentExtensions: discovered.developmentExtensions,
     manifest: discovered.manifest,
+    onFailure,
   });
 
   return {

@@ -8,6 +8,7 @@ import type { JsonObject } from "#shared/json.js";
 import { type CliRow, createCliTheme, renderCliSection } from "#cli/ui/output.js";
 
 interface CliInfoLogger {
+  error?(message: string): void;
   log(message: string): void;
 }
 
@@ -49,16 +50,19 @@ function formatInstructions(instructions: readonly CompiledInstructionsDefinitio
 }
 
 export function buildApplicationInfoJson(inspection: ApplicationInspection): ApplicationInfoJson {
-  const { application: info, compiledState, messaging } = inspection;
+  const { application: info, compiledState, compileFailure, messaging } = inspection;
+  const project = compiledState?.project ?? compileFailure?.project;
+  const paths = compiledState?.paths ?? compileFailure?.paths;
+  const summary = compiledState?.metadata.discovery.summary ?? compileFailure?.summary;
   return {
     appRoot: info.appRoot,
-    agentRoot: compiledState?.project.agentRoot ?? null,
-    layout: compiledState?.project.layout ?? null,
-    status: compiledState?.metadata.status ?? "unavailable",
-    diagnostics: compiledState
+    agentRoot: project?.agentRoot ?? null,
+    layout: project?.layout ?? null,
+    status: compiledState?.metadata.status ?? (compileFailure ? "failed" : "unavailable"),
+    diagnostics: summary
       ? {
-          errors: compiledState.metadata.discovery.summary.errors,
-          warnings: compiledState.metadata.discovery.summary.warnings,
+          errors: summary.errors,
+          warnings: summary.warnings,
         }
       : null,
     model: compiledState?.manifest.config.model?.id ?? null,
@@ -85,13 +89,13 @@ export function buildApplicationInfoJson(inspection: ApplicationInspection): App
       messages: messaging.sessionMessagesRoutePattern,
       stream: messaging.streamRoutePattern,
     },
-    artifacts: compiledState
+    artifacts: paths
       ? {
-          compiledManifest: compiledState.paths.compiledManifestPath,
-          discoveryManifest: compiledState.paths.discoveryManifestPath,
-          diagnostics: compiledState.paths.diagnosticsPath,
-          moduleMap: compiledState.paths.moduleMapPath,
-          metadata: compiledState.paths.compileMetadataPath,
+          compiledManifest: paths.compiledManifestPath,
+          discoveryManifest: paths.discoveryManifestPath,
+          diagnostics: paths.diagnosticsPath,
+          moduleMap: paths.moduleMapPath,
+          metadata: paths.compileMetadataPath,
         }
       : null,
   };
@@ -146,14 +150,22 @@ export async function printApplicationInfo(
 
   if (options.json) {
     logger.log(JSON.stringify(buildApplicationInfoJson(inspection), null, 2));
+    if (inspection.compileFailure !== undefined) {
+      logger.error?.(inspection.compileFailure.message);
+      process.exitCode = 1;
+    }
     return;
   }
 
   logger.log(renderApplicationInfo(inspection));
+  if (inspection.compileFailure !== undefined) {
+    process.exitCode = 1;
+  }
 }
 
 export function renderApplicationInfo(inspection: ApplicationInspection): string {
   const compiledState = inspection.compiledState;
+  const compileFailure = inspection.compileFailure;
   const info = inspection.application;
   const theme = createCliTheme();
   const applicationRows: CliRow[] = [
@@ -258,6 +270,45 @@ export function renderApplicationInfo(inspection: ApplicationInspection): string
             label: "Instructions",
             value: formatInstructions(compiledState.manifest.instructions),
           },
+    );
+  } else if (compileFailure !== undefined) {
+    applicationRows.push(
+      {
+        label: "Agent Root",
+        value: compileFailure.project.agentRoot,
+      },
+      {
+        label: "Layout",
+        value: compileFailure.project.layout,
+      },
+      {
+        label: "Compile",
+        tone: "danger",
+        value: "failed",
+      },
+      {
+        label: "Diagnostics",
+        tone: "danger",
+        value: formatDiscoverySummary(
+          compileFailure.summary.errors,
+          compileFailure.summary.warnings,
+        ),
+      },
+      {
+        label: "Error",
+        tone: "danger",
+        value: compileFailure.message,
+      },
+    );
+    artifactRows.unshift(
+      {
+        label: "Discovery Manifest",
+        value: compileFailure.paths.discoveryManifestPath,
+      },
+      {
+        label: "Diagnostics",
+        value: compileFailure.paths.diagnosticsPath,
+      },
     );
   } else {
     applicationRows.push({
