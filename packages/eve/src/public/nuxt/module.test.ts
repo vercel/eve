@@ -15,8 +15,6 @@ const nuxtKit = vi.hoisted(() => ({
 
 vi.mock("@nuxt/kit", () => ({
   addImports: vi.fn(),
-  // The real `defineNuxtModule` wraps setup in Nuxt's module contract; the
-  // tests drive setup directly instead.
   defineNuxtModule: (definition: NonNullable<typeof nuxtKit.definition>) => {
     nuxtKit.definition = definition;
     return definition;
@@ -24,22 +22,19 @@ vi.mock("@nuxt/kit", () => ({
   extendRouteRules: vi.fn(),
 }));
 
-vi.mock("#shared/framework-eve-server.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#shared/framework-eve-server.js")>()),
-  resolveSharedEveDevServer: vi.fn(async () => ({ origin: "http://127.0.0.1:49152" })),
-}));
-
-vi.mock("#shared/vercel-services.js", () => ({
-  ensureEveVercelServicesConfig: vi.fn(async () => ({ mode: "root" })),
-  mergeEveVercelConfig: vi.fn(() => ({ merged: true })),
+vi.mock("#shared/framework-eve-integration.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#shared/framework-eve-integration.js")>()),
+  addEveVercelServices: vi.fn(async () => undefined),
+  resolveEveAgentDevServer: vi.fn(async () => ({ origin: "http://127.0.0.1:49152" })),
+  resolveEveAgents: vi.fn(async (projectRoot: string) => [
+    { appRoot: projectRoot, publicRoutePrefix: "" },
+  ]),
 }));
 
 const { addImports, extendRouteRules } = await import("@nuxt/kit");
-const { resolveSharedEveDevServer } = await import("#shared/framework-eve-server.js");
-const { ensureEveVercelServicesConfig, mergeEveVercelConfig } =
-  await import("#shared/vercel-services.js");
+const { addEveVercelServices, resolveEveAgentDevServer, resolveEveAgents } =
+  await import("#shared/framework-eve-integration.js");
 
-// Importing the module runs `defineNuxtModule`, which the mock captures.
 await import("./module.js");
 
 interface FakeNuxt {
@@ -94,6 +89,8 @@ async function setupModule(input: {
 
 beforeEach(() => {
   vi.stubEnv("EVE_BASE_URL", undefined);
+  vi.stubEnv("EVE_NUXT_PRODUCTION_ORIGIN", undefined);
+  vi.stubEnv("EVE_NUXT_PRODUCTION_PORT", undefined);
   vi.stubEnv("VERCEL", undefined);
 });
 
@@ -104,23 +101,25 @@ afterEach(() => {
 
 describe("eve/nuxt module", () => {
   it("auto-imports useEveAgent and proxies eve routes to a shared dev server", async () => {
-    await setupModule({ dev: true });
+    const nuxt = await setupModule({ dev: true });
 
     expect(addImports).toHaveBeenCalledWith({ name: "useEveAgent", from: "eve/vue" });
-    expect(resolveSharedEveDevServer).toHaveBeenCalledWith({
-      appRoot: "/app",
-      host: { label: "Nuxt", slug: "nuxt" },
-      timeoutMs: undefined,
-    });
+    expect(nuxt.options.vite.optimizeDeps?.include).toContain("eve/vue");
+    expect(resolveEveAgents).toHaveBeenCalledWith("/app");
+    expect(resolveEveAgentDevServer).toHaveBeenCalledWith(
+      { appRoot: "/app", publicRoutePrefix: "" },
+      { label: "Nuxt", slug: "nuxt" },
+      undefined,
+    );
     expect(extendRouteRules).toHaveBeenCalledWith(`${EVE_ROUTE_PREFIX}/**`, {
       proxy: `http://127.0.0.1:49152${EVE_ROUTE_PREFIX}/**`,
     });
   });
 
-  it("forwards eveRoot and devServerTimeoutMs and stops the spawned server on Nuxt close", async () => {
+  it("forwards eveRoot and devServerTimeoutMs and stops spawned servers on Nuxt close", async () => {
     const child = new ChildProcess();
     const kill = vi.spyOn(child, "kill").mockReturnValue(true);
-    vi.mocked(resolveSharedEveDevServer).mockResolvedValueOnce({
+    vi.mocked(resolveEveAgentDevServer).mockResolvedValueOnce({
       origin: "http://127.0.0.1:49152",
       process: child,
     });
@@ -130,11 +129,12 @@ describe("eve/nuxt module", () => {
       options: { devServerTimeoutMs: 5_000, eveRoot: "agent" },
     });
 
-    expect(resolveSharedEveDevServer).toHaveBeenCalledWith({
-      appRoot: "/app/agent",
-      host: { label: "Nuxt", slug: "nuxt" },
-      timeoutMs: 5_000,
-    });
+    expect(resolveEveAgents).toHaveBeenCalledWith("/app/agent");
+    expect(resolveEveAgentDevServer).toHaveBeenCalledWith(
+      { appRoot: "/app/agent", publicRoutePrefix: "" },
+      { label: "Nuxt", slug: "nuxt" },
+      5_000,
+    );
     expect(kill).not.toHaveBeenCalled();
 
     await nuxt.runHook("close");
@@ -148,12 +148,20 @@ describe("eve/nuxt module", () => {
     );
   });
 
-  it("prefers EVE_BASE_URL over spawning a dev server", async () => {
+  it("skips workspace discovery in dev when EVE_BASE_URL is configured", async () => {
     vi.stubEnv("EVE_BASE_URL", "https://agent.example.com/root");
+    vi.mocked(resolveEveAgentDevServer).mockResolvedValueOnce({
+      origin: "https://agent.example.com",
+    });
 
     await setupModule({ dev: true });
 
-    expect(resolveSharedEveDevServer).not.toHaveBeenCalled();
+    expect(resolveEveAgents).not.toHaveBeenCalled();
+    expect(resolveEveAgentDevServer).toHaveBeenCalledWith(
+      { appRoot: "/app", publicRoutePrefix: "" },
+      { label: "Nuxt", slug: "nuxt" },
+      undefined,
+    );
     expect(extendRouteRules).toHaveBeenCalledWith(`${EVE_ROUTE_PREFIX}/**`, {
       proxy: `https://agent.example.com${EVE_ROUTE_PREFIX}/**`,
     });
@@ -164,17 +172,45 @@ describe("eve/nuxt module", () => {
 
     await setupModule({ dev: false });
 
-    expect(resolveSharedEveDevServer).not.toHaveBeenCalled();
+    expect(resolveEveAgentDevServer).not.toHaveBeenCalled();
     expect(extendRouteRules).toHaveBeenCalledWith(`${EVE_ROUTE_PREFIX}/**`, {
       proxy: `https://agent.example.com${EVE_ROUTE_PREFIX}/**`,
     });
   });
 
+  it("proxies workspace agents with per-agent prefixes and production port offsets", async () => {
+    vi.stubEnv("EVE_NUXT_PRODUCTION_PORT", "5100");
+    vi.mocked(resolveEveAgents).mockResolvedValueOnce([
+      {
+        appRoot: "/app/agents/alpha",
+        name: "alpha",
+        publicRoutePrefix: "/eve/alpha",
+        workspaceMember: true,
+      },
+      {
+        appRoot: "/app/agents/beta",
+        name: "beta",
+        publicRoutePrefix: "/eve/beta",
+        workspaceMember: true,
+      },
+    ]);
+
+    await setupModule({ dev: false });
+
+    expect(extendRouteRules).toHaveBeenCalledWith("/eve/alpha/v1/**", {
+      proxy: `http://127.0.0.1:5100${EVE_ROUTE_PREFIX}/**`,
+    });
+    expect(extendRouteRules).toHaveBeenCalledWith("/eve/beta/v1/**", {
+      proxy: `http://127.0.0.1:5101${EVE_ROUTE_PREFIX}/**`,
+    });
+  });
+
   it("merges the generated eve service into the Nitro Vercel config on Vercel builds", async () => {
     vi.stubEnv("VERCEL", "1");
-    vi.mocked(ensureEveVercelServicesConfig).mockResolvedValueOnce({
-      mode: "generated",
-    } as Awaited<ReturnType<typeof ensureEveVercelServicesConfig>>);
+    vi.mocked(addEveVercelServices).mockImplementationOnce(async (readConfig) => ({
+      ...(await readConfig()),
+      services: { eve: { entrypoint: "agent", framework: "eve" } },
+    }));
 
     const existingConfig = { routes: [{ src: "/existing", dest: "/api" }] };
     const functions = { maxDuration: 60 };
@@ -184,14 +220,19 @@ describe("eve/nuxt module", () => {
       options: { eveBuildCommand: "pnpm build:eve", eveRoot: "agent" },
     });
 
-    expect(ensureEveVercelServicesConfig).toHaveBeenCalledWith({
-      appRoot: "/app/agent",
+    expect(addEveVercelServices).toHaveBeenCalledWith(expect.any(Function), {
+      agents: [{ appRoot: "/app/agent", publicRoutePrefix: "" }],
       eveBuildCommand: "pnpm build:eve",
-      frameworkName: "Nuxt",
+      host: { label: "Nuxt", slug: "nuxt" },
       hostRoot: "/app",
     });
-    expect(mergeEveVercelConfig).toHaveBeenCalledWith(existingConfig, { mode: "generated" });
-    expect(nuxt.options.nitro.vercel).toEqual({ config: { merged: true }, functions });
+    expect(nuxt.options.nitro.vercel).toEqual({
+      config: {
+        routes: [{ src: "/existing", dest: "/api" }],
+        services: { eve: { entrypoint: "agent", framework: "eve" } },
+      },
+      functions,
+    });
     expect(extendRouteRules).not.toHaveBeenCalled();
   });
 
@@ -200,7 +241,7 @@ describe("eve/nuxt module", () => {
 
     const nuxt = await setupModule({ dev: false });
 
-    expect(mergeEveVercelConfig).not.toHaveBeenCalled();
+    expect(addEveVercelServices).toHaveBeenCalledOnce();
     expect(nuxt.options.nitro.vercel).toBeUndefined();
   });
 });
