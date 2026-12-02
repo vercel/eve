@@ -1807,20 +1807,11 @@ function isIgnoredSlackMessage(
   identity: { readonly appId: string | undefined; readonly botUserId: string | undefined },
   message: SlackMessage,
 ): boolean {
-  return (
-    isSelfAuthoredSlackMessage(identity, message) || isSlackSystemUserId(message.author?.userId)
-  );
-}
-
-function isSlackSystemUserId(userId: string | undefined): boolean {
-  return userId !== undefined && SLACK_SYSTEM_USER_IDS.has(userId);
-}
-
-function isSelfAuthoredSlackMessage(
-  identity: { readonly appId: string | undefined; readonly botUserId: string | undefined },
-  message: SlackMessage,
-): boolean {
-  if (identity.botUserId !== undefined && message.author?.userId === identity.botUserId) {
+  const userId = message.author?.userId;
+  if (
+    userId !== undefined &&
+    (userId === identity.botUserId || SLACK_SYSTEM_USER_IDS.has(userId))
+  ) {
     return true;
   }
 
