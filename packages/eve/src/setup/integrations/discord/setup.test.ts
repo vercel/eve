@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it, vi } from "vitest";
 import { createFakePrompter } from "#internal/testing/fake-prompter.js";
 import { headlessAsker, withAnswers } from "#setup/ask.js";
@@ -99,6 +102,21 @@ describe("Discord setup", () => {
         "/project/daemon/.dockerignore",
       ]),
     );
+    const workspaceManifest = readFileSync(
+      fileURLToPath(new URL("../../../../../../pnpm-workspace.yaml", import.meta.url)),
+      "utf8",
+    );
+    const expectedConnectVersion = workspaceManifest.match(
+      /^\s+"@vercel\/connect":\s*"([^"]+)"/m,
+    )?.[1];
+    expect(expectedConnectVersion).toBeTruthy();
+    expect(
+      (
+        JSON.parse(written().get("/project/daemon/package.json")!) as {
+          dependencies: Record<string, string>;
+        }
+      ).dependencies["@vercel/connect"],
+    ).toBe(expectedConnectVersion);
     expect(JSON.parse(written().get("/project/vercel.json")!)).toEqual({
       daemons: {
         "discord-gateway": { entrypoint: "Dockerfile", instances: { iad1: 1 }, root: "daemon" },

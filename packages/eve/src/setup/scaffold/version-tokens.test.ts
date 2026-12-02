@@ -3,9 +3,10 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { resolveVersionToken } from "./version-tokens.js";
+import { DEFAULT_CONNECT_PACKAGE_VERSION, resolveVersionToken } from "./version-tokens.js";
 
 const EVE_PACKAGE_JSON_URL = new URL("../../../package.json", import.meta.url);
+const WORKSPACE_MANIFEST_URL = new URL("../../../../../pnpm-workspace.yaml", import.meta.url);
 
 describe("resolveVersionToken", () => {
   it("returns stamped values untouched", () => {
@@ -37,6 +38,15 @@ describe("resolveVersionToken", () => {
       engines: { node: string };
     };
     expect(resolved).toBe(packageJson.engines.node);
+  });
+
+  it("resolves the default connect version token from the workspace catalog", () => {
+    const workspaceManifest = readFileSync(fileURLToPath(WORKSPACE_MANIFEST_URL), "utf8");
+    const expected = workspaceManifest.match(/^\s+"@vercel\/connect":\s*"([^"]+)"/m)?.[1];
+    expect(expected).toBeTruthy();
+    expect(resolveVersionToken("connectPackageVersion", DEFAULT_CONNECT_PACKAGE_VERSION)).toBe(
+      expected,
+    );
   });
 
   it("throws the unstamped error for a token with no known source", () => {

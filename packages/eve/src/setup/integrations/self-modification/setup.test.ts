@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { createFakePrompter } from "#internal/testing/fake-prompter.js";
@@ -150,8 +153,16 @@ describe("self-modification integration setup", () => {
       orgId: "team",
       projectId: "project",
     });
+    const workspaceManifest = readFileSync(
+      fileURLToPath(new URL("../../../../../../pnpm-workspace.yaml", import.meta.url)),
+      "utf8",
+    );
+    const expectedConnectVersion = workspaceManifest.match(
+      /^\s+"@vercel\/connect":\s*"([^"]+)"/m,
+    )?.[1];
+    expect(expectedConnectVersion).toBeTruthy();
     expect(deps.ensurePackageDependencies).toHaveBeenCalledWith({
-      dependencies: { "@vercel/connect": "2.7.0" },
+      dependencies: { "@vercel/connect": expectedConnectVersion },
       projectRoot: "/project",
     });
     expect(deps.installScaffoldDependencies).toHaveBeenCalledWith(
