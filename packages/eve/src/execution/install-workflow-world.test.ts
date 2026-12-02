@@ -1,5 +1,17 @@
+import http from "node:http";
+import https from "node:https";
+import {
+  context as apiContext,
+  diag,
+  DiagLogLevel,
+  propagation as apiPropagation,
+  trace as apiTrace,
+} from "@opentelemetry/api";
+import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { trace as vendoredTrace } from "#compiled/@opentelemetry/api/index.js";
+import { registerOTel } from "#compiled/@vercel/otel/index.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { closeWorkflowWorld, installWorkflowWorld } from "#execution/install-workflow-world.js";
 import { WORKFLOW_ENTRY_NAME } from "#execution/stable-workflow-names.js";
@@ -96,5 +108,156 @@ describe("installWorkflowWorld", () => {
       'Skipping replay of stranded session run "run_stranded"',
     );
     await expect(deliver!({ runId: "run_owned" }, meta)).resolves.toBe("replayed");
+  });
+
+  it("detaches loopback queue deliveries from the caller span so fetch instrumentation never writes to an ended span", async () => {
+    const originalHttpRequest = http.request;
+    const originalHttpGet = http.get;
+    const originalHttpsRequest = https.request;
+    const originalHttpsGet = https.get;
+    const deliveries: { resolve: (response: Response) => void }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      () =>
+        new Promise<Response>((resolve) => {
+          deliveries.push({ resolve });
+        }),
+    );
+
+    const diagnostics: string[] = [];
+    diag.setLogger(
+      {
+        debug() {},
+        error: (...args: unknown[]) => diagnostics.push(args.map(String).join(" ")),
+        info() {},
+        verbose() {},
+        warn: (...args: unknown[]) => diagnostics.push(args.map(String).join(" ")),
+      },
+      DiagLogLevel.WARN,
+    );
+
+    const exporter = new InMemorySpanExporter();
+    registerOTel({
+      instrumentations: ["fetch"],
+      serviceName: "loopback-queue-otel",
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    } as never);
+
+    onTestFinished(async () => {
+      await closeWorkflowWorld();
+      http.request = originalHttpRequest;
+      http.get = originalHttpGet;
+      https.request = originalHttpsRequest;
+      https.get = originalHttpsGet;
+      vi.unstubAllGlobals();
+      apiTrace.disable();
+      apiContext.disable();
+      apiPropagation.disable();
+      diag.disable();
+    });
+
+    const deliverySettled: Promise<void>[] = [];
+    await installWorkflowWorld({
+      world: {
+        close: async () => {},
+        createQueueHandler: () => async () => new Response(),
+        events: {},
+        queue: async () => {
+          deliverySettled.push(
+            (async () => {
+              const response = await fetch("http://127.0.0.1/.well-known/workflow/v1/flow", {
+                method: "POST",
+              });
+              await response.text();
+            })(),
+          );
+          return { messageId: "msg_1" };
+        },
+        queueAuthMode: "loopback",
+        specVersion: 10,
+      },
+    } as never);
+
+    const { getWorld } = await import("#internal/workflow/runtime.js");
+    const world = await getWorld();
+    const tracer = apiTrace.getTracer("workflow");
+
+    let flowTraceId = "";
+    await tracer.startActiveSpan("workflow.route.flow", async (flowSpan) => {
+      flowTraceId = flowSpan.spanContext().traceId;
+      try {
+        await tracer.startActiveSpan("queue.publish", async (publishSpan) => {
+          try {
+            await world.queue("__wkf_workflow_test" as never, { runId: "wrun_1" } as never);
+          } finally {
+            publishSpan.end();
+          }
+        });
+      } finally {
+        flowSpan.end();
+      }
+    });
+
+    expect(deliveries).toHaveLength(1);
+    deliveries[0]!.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    await Promise.all(deliverySettled);
+
+    await vi.waitFor(() =>
+      expect(
+        exporter.getFinishedSpans().filter((span) => span.name.startsWith("fetch POST")),
+      ).toHaveLength(1),
+    );
+    const fetchSpan = exporter
+      .getFinishedSpans()
+      .find((span) => span.name.startsWith("fetch POST"));
+    expect(diagnostics.filter((entry) => entry.includes("ended Span"))).toEqual([]);
+    expect(fetchSpan?.spanContext().traceId).not.toBe(flowTraceId);
+    expect(fetchSpan?.attributes["http.status_code"]).toBe(200);
+  });
+
+  it("preserves the caller span for non-loopback worlds during queue enqueue", async () => {
+    const exporter = new InMemorySpanExporter();
+    registerOTel({
+      instrumentations: [],
+      serviceName: "remote-queue-otel",
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    } as never);
+
+    onTestFinished(async () => {
+      await closeWorkflowWorld();
+      apiTrace.disable();
+      apiContext.disable();
+      apiPropagation.disable();
+    });
+
+    let seenTraceId: string | undefined;
+    await installWorkflowWorld({
+      world: {
+        close: async () => {},
+        createQueueHandler: () => async () => new Response(),
+        events: {},
+        queue: async () => {
+          seenTraceId = vendoredTrace.getActiveSpan()?.spanContext().traceId;
+          return { messageId: "msg_1" };
+        },
+        specVersion: 10,
+      },
+    } as never);
+
+    const { getWorld } = await import("#internal/workflow/runtime.js");
+    const world = await getWorld();
+    const tracer = apiTrace.getTracer("workflow");
+
+    let expectedTraceId = "";
+    await tracer.startActiveSpan("queue.publish", async (publishSpan) => {
+      expectedTraceId = publishSpan.spanContext().traceId;
+      try {
+        await world.queue("__wkf_workflow_test" as never, { runId: "wrun_1" } as never);
+      } finally {
+        publishSpan.end();
+      }
+    });
+
+    expect(seenTraceId).toBe(expectedTraceId);
   });
 });

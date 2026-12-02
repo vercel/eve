@@ -14,6 +14,7 @@ import {
   resolveLocalWorkflowWorldDataDirectory,
 } from "#internal/workflow/local-world-data-directory.js";
 import { applyLocalWorkflowWorldDeliveryTimeoutDefaults } from "#internal/workflow/local-world-delivery-timeouts.js";
+import { detachLoopbackQueueTraceContext } from "#internal/workflow/local-world-trace-context.js";
 import {
   localRecoveryMessage,
   releaseOrphanedLocalSteps,
@@ -85,10 +86,12 @@ class LocalParentDevelopmentWorkflowWorld implements ParentDevelopmentWorkflowWo
     this.#resolveActiveGenerationId = input.resolveActiveGenerationId;
     this.#transportSecret = input.transportSecret;
     applyLocalWorkflowWorldDeliveryTimeoutDefaults();
-    this.#world = createWorld({
-      dataDir: resolveLocalWorkflowWorldDataDirectory(input.appRoot),
-      recoverActiveRuns: false,
-    });
+    this.#world = detachLoopbackQueueTraceContext(
+      createWorld({
+        dataDir: resolveLocalWorkflowWorldDataDirectory(input.appRoot),
+        recoverActiveRuns: false,
+      }),
+    );
   }
 
   async start(): Promise<void> {
