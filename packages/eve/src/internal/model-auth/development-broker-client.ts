@@ -9,9 +9,25 @@ import { authJson } from "./vercel.js";
 import {
   DEVELOPMENT_MODEL_CREDENTIAL_ROUTE,
   DEVELOPMENT_MODEL_REJECTED_HEADER,
+  developmentBrokerUnavailableMessage,
   type DevelopmentModelCredential,
   type DevelopmentModelProvider,
 } from "./development-broker-protocol.js";
+
+const GATEWAY_ERROR_MARKER = Symbol.for("vercel.ai.gateway.error");
+const GATEWAY_AUTH_ERROR_MARKER = Symbol.for("vercel.ai.gateway.error.GatewayAuthenticationError");
+
+function createGatewayMissingCredentialsError(): Error {
+  const error = new Error(developmentBrokerUnavailableMessage("gateway"));
+  error.name = "GatewayAuthenticationError";
+  return Object.assign(error, {
+    type: "authentication_error",
+    statusCode: 401,
+    isRetryable: false,
+    [GATEWAY_ERROR_MARKER]: true,
+    [GATEWAY_AUTH_ERROR_MARKER]: true,
+  });
+}
 
 export function developmentModelBrokerAvailable(): boolean {
   return (
@@ -42,8 +58,10 @@ export async function readDevelopmentModelCredential(
     typeof value.token !== "string" ||
     !value.token ||
     !["api-key", "oauth", "oidc"].includes(String(value.kind))
-  )
-    throw new Error("The model connection is unavailable. Run /login to reconnect.");
+  ) {
+    if (provider === "gateway") throw createGatewayMissingCredentialsError();
+    throw new Error(developmentBrokerUnavailableMessage(provider));
+  }
   return {
     kind: value.kind as DevelopmentModelCredential["kind"],
     token: value.token,

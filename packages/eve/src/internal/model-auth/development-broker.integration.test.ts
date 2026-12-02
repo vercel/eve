@@ -22,6 +22,10 @@ vi.mock("./api-key.js", () => ({ resolveModelApiKey: mocks.key }));
 vi.mock("#public/models/openai/chatgpt/token-broker.js", () => ({
   getDefaultCodexTokenBroker: () => ({ getToken: mocks.chatgpt }),
 }));
+import { generateText } from "ai";
+import { classifyModelCallError } from "#harness/model-call/errors.js";
+import { modelCallErrorInfo } from "#harness/model-call/failure.js";
+import { summarizeKnownError } from "#harness/semantic-errors/index.js";
 import { handleDevelopmentModelCredentialRequest } from "./development-broker-server.js";
 import { readDevelopmentModelCredential } from "./development-broker-client.js";
 import {
@@ -169,10 +173,34 @@ it("shares the host ChatGPT broker for requests and rejected-token refresh", asy
 
 it("keeps broker failures actionable without exposing resolver errors", async () => {
   mocks.gateway.mockRejectedValue(new Error("secret-provider-response"));
-  await expect(readDevelopmentModelCredential("gateway")).rejects.toThrow("Run /login");
+  const model = localGatewayModel("openai/gpt-5.6-luna-fast");
+  if (!model || typeof model === "string") throw new Error("Expected a Gateway model");
+  const error = await Promise.resolve(
+    model.doStream({ prompt: [{ role: "user", content: [{ type: "text", text: "Hello" }] }] }),
+  ).catch((thrown: unknown) => thrown);
+  expect(summarizeKnownError(error)?.id).toBe("gateway-auth-missing-credentials");
+  expect(classifyModelCallError(error)).toBe("terminal");
+  expect(modelCallErrorInfo(error).message).toBe("AI Gateway received no credentials.");
+  expect(String(error)).toContain("Run /login");
+  expect(String(error)).not.toContain("secret-provider-response");
+  expect(mocks.gateway).toHaveBeenCalledTimes(1);
+
+  mocks.gateway.mockClear();
+  const generateError = await generateText({ model, prompt: "Hello" }).catch(
+    (thrown: unknown) => thrown,
+  );
+  expect(summarizeKnownError(generateError)?.id).toBe("gateway-auth-missing-credentials");
+  expect(classifyModelCallError(generateError)).toBe("terminal");
+  expect(mocks.gateway).toHaveBeenCalledTimes(1);
+
   const response = await handleDevelopmentModelCredentialRequest(brokerRequests[0]!, host);
   expect(response?.headers.get("cache-control")).toBe("no-store");
   expect(await response?.text()).not.toContain("secret-provider-response");
+
+  mocks.key.mockRejectedValue(new Error("secret-provider-response"));
+  await expect(readDevelopmentModelCredential("openai")).rejects.toThrow(
+    "The model connection is unavailable. Run /login to reconnect.",
+  );
 });
 
 it("never contacts the broker in deployment or sends its secret to a remote URL", async () => {

@@ -8,7 +8,9 @@ import { resolveGatewayModelCredential } from "./gateway-credential.js";
 import {
   DEVELOPMENT_MODEL_CREDENTIAL_ROUTE,
   DEVELOPMENT_MODEL_REJECTED_HEADER,
+  developmentBrokerUnavailableMessage,
   type DevelopmentModelCredential,
+  type DevelopmentModelProvider,
 } from "./development-broker-protocol.js";
 
 export async function handleDevelopmentModelCredentialRequest(
@@ -53,7 +55,7 @@ export async function handleDevelopmentModelCredentialRequest(
     return Response.json(credential, { headers });
   } catch {
     return Response.json(
-      { error: "The model connection is unavailable. Run /login to reconnect." },
+      { error: developmentBrokerUnavailableMessage(provider as DevelopmentModelProvider) },
       { status: 503, headers },
     );
   }
