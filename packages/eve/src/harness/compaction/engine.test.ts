@@ -1,3 +1,4 @@
+import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
 import type { ModelMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
@@ -130,6 +131,29 @@ describe("estimateTokens", () => {
     expect(estimateTokens(withReasoning)).toBeGreaterThan(estimateTokens(base));
   });
 
+  it("ignores provider-opaque providerOptions the way the provider does", () => {
+    const signature = "s".repeat(12_000);
+    const toolCall = (providerOptions?: SharedV4ProviderOptions) => ({
+      input: { pattern: "todo" },
+      toolCallId: "call-1",
+      toolName: "grep",
+      type: "tool-call" as const,
+      ...(providerOptions === undefined ? {} : { providerOptions }),
+    });
+    const withSignatures: ModelMessage = {
+      content: [
+        toolCall({
+          googleVertex: { thoughtSignature: signature },
+          vertex: { thoughtSignature: signature },
+        }),
+      ],
+      role: "assistant",
+    };
+    const without: ModelMessage = { content: [toolCall()], role: "assistant" };
+
+    expect(estimateTokens([withSignatures])).toBe(estimateTokens([without]));
+  });
+
   it("counts an inline image by its pixel patches instead of its base64 length", () => {
     const base64 = pngBytes(1000, 1000, 300_000).toString("base64");
     const estimate = estimateTokens([toolFileMessage({ data: base64, type: "data" })]);
@@ -189,6 +213,37 @@ describe("getInputTokenCount", () => {
 
     expect(result).toBeGreaterThan(43_895 + 2 * 1296);
     expect(result).toBeLessThan(43_895 + 2 * 1296 + 200);
+  });
+
+  it("does not cross the threshold because of duplicated thought signatures", () => {
+    const signature = "s".repeat(12_000);
+    const prompt: ModelMessage[] = [{ content: "Investigate.", role: "user" }];
+    const thinking: ModelMessage = {
+      content: Array.from({ length: 4 }, (_, index) => ({
+        input: { pattern: "todo" },
+        providerOptions: {
+          googleVertex: { thoughtSignature: signature },
+          vertex: { thoughtSignature: signature },
+        },
+        toolCallId: `call-${index}`,
+        toolName: "grep",
+        type: "tool-call" as const,
+      })),
+      role: "assistant",
+    };
+    const compaction: CompactionConfig = {
+      estimateRatio: 1,
+      lastKnownInputTokens: 133_000,
+      lastKnownPromptMessageCount: prompt.length,
+      recentWindowSize: 4,
+      target: 100_000,
+      threshold: 150_000,
+    };
+
+    const result = getInputTokenCount([...prompt, thinking], compaction);
+
+    expect(result).toBeLessThan(133_500);
+    expect(shouldCompact([...prompt, thinking], compaction)).toBe(false);
   });
 
   it("prefers the last known exact token count when available", () => {
@@ -1586,7 +1641,7 @@ describe("compactMessages: fixed kept-tail budget", () => {
     );
   });
 
-  it("sends all of a request's text to the summarizer when none of it fits beside its file", async () => {
+  it("swaps a file that takes over half the budget for a note and keeps both ends of the text", async () => {
     const summarizer = summarizeWith("checkpoint text");
     const file = {
       data: "A".repeat(24_000),
@@ -1604,14 +1659,59 @@ describe("compactMessages: fixed kept-tail budget", () => {
     const kept = result.find(
       (message) => message.role === "user" && Array.isArray(message.content),
     );
-    const texts = (Array.isArray(kept?.content) ? kept.content : []).flatMap((part) =>
-      part.type === "text" ? [part.text] : [],
-    );
-    expect(texts.join("")).not.toContain("START SENTINEL");
-    expect(texts.join("")).not.toContain("END SENTINEL");
+    const parts = Array.isArray(kept?.content) ? kept.content : [];
+    expect(parts.some((part) => part.type === "file")).toBe(false);
+    const texts = parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    expect(texts.join("")).toContain("START SENTINEL");
+    expect(texts.join("")).toContain("END SENTINEL");
     expect(texts.join("")).toContain("were cut during context compaction");
+    expect(texts.join("")).toContain("a file in this message was omitted");
+    expect(estimateTokens([kept!])).toBeLessThanOrEqual(BUDGET);
     const prompt = String(summarizer.mock.calls[0]?.[0]?.messages?.[0]?.content);
-    expect(prompt).toContain("START SENTINEL");
+    expect(prompt).toContain("task context line");
+  });
+
+  it("keeps the text and the recent tail of a request with several large images", async () => {
+    const image = {
+      image: pngBytes(1372, 1372).toString("base64"),
+      mediaType: "image/png",
+      type: "image" as const,
+    };
+    const prompt = `PROMPT START ${"task context line. ".repeat(660)}PROMPT END`;
+    const task: ModelMessage = {
+      content: [{ text: prompt, type: "text" }, ...Array.from({ length: 8 }, () => image)],
+      role: "user",
+    };
+    const budget = 20_000;
+    expect(estimateTokens([task])).toBeGreaterThan(budget);
+    const history: ModelMessage[] = [
+      task,
+      ...toolExchange({ callId: "call-0", payloadChars: 400 }),
+      ...toolExchange({ callId: "call-1", payloadChars: 400 }),
+      ...toolExchange({ callId: "call-2", payloadChars: 400 }),
+    ];
+
+    const summarizer = summarizeWith("checkpoint text");
+    const result = await compactHistory(
+      history,
+      { ...config(history, 150_000), recentWindowSize: 6 },
+      summarizer,
+      false,
+      true,
+    );
+
+    const kept = result.find(
+      (message) => message.role === "user" && Array.isArray(message.content),
+    );
+    const parts = Array.isArray(kept?.content) ? kept.content : [];
+    expect(parts.some((part) => part.type === "file" || part.type === "image")).toBe(false);
+    const texts = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+    expect(texts).toContain("a file in this message was omitted");
+    expect(texts).toContain("PROMPT START");
+    expect(estimateTokens([kept!])).toBeLessThanOrEqual(5_000);
+    const rest = JSON.stringify(result);
+    expect(rest).toContain("call-1");
+    expect(rest).toContain("call-2");
   });
 
   it("clips a summary that is over the threshold instead of throwing", async () => {

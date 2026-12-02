@@ -14,7 +14,8 @@ const REMOTE_URL = /^https?:\/\//i;
 
 export function estimateTokens(value: unknown): number {
   let mediaTokens = 0;
-  const serialized = JSON.stringify(value, (_key, candidate: unknown) => {
+  const serialized = JSON.stringify(value, (key, candidate: unknown) => {
+    if (key === "providerOptions") return undefined;
     const media = estimateFilePartTokens(candidate);
     if (media === undefined) return candidate;
     mediaTokens += media;

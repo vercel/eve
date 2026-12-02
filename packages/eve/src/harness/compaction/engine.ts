@@ -465,15 +465,44 @@ function fitCurrentMessage(
   message: ModelMessage,
   budget: number,
 ): { readonly cut: ModelMessage; readonly replay: ModelMessage } | undefined {
+  const total = estimateTokens([message]);
+  if (budget <= 0 || total <= budget) {
+    return undefined;
+  }
+
+  const bare = omitFiles(message);
+  if (bare !== message) {
+    const bareTokens = estimateTokens([bare]);
+    if (total - bareTokens <= Math.floor(budget / 2)) {
+      const withFiles = clipMessageText(message, budget, (replay) => replay, false);
+      if (withFiles !== undefined) {
+        return withFiles;
+      }
+    }
+    if (bareTokens <= budget) {
+      return { cut: message, replay: bare };
+    }
+  }
+  return clipMessageText(message, budget, omitFiles, true) ?? { cut: message, replay: bare };
+}
+
+function clipMessageText(
+  message: ModelMessage,
+  budget: number,
+  project: (replay: ModelMessage) => ModelMessage,
+  lastResort: boolean,
+): { readonly cut: ModelMessage; readonly replay: ModelMessage } | undefined {
   const text = messageText(message);
-  if (text === undefined || budget <= 0 || estimateTokens([message]) <= budget) {
+  if (text === undefined) {
     return undefined;
   }
 
   const note = (omitted: number) =>
     `\n\n[eve: ${omitted} characters from the middle of this message were cut during context compaction to fit the context window.]\n\n`;
-  const split = (start: number, end: number) =>
-    splitMessageText(message, start, end, note(end - start));
+  const split = (start: number, end: number) => {
+    const { cut, replay } = splitMessageText(message, start, end, note(end - start));
+    return { cut, replay: project(replay) };
+  };
   let keptChars = Math.floor(budget * 4);
   while (keptChars > 0) {
     keptChars = Math.min(keptChars, text.length);
@@ -492,7 +521,7 @@ function fitCurrentMessage(
     }
     keptChars = Math.floor(keptChars * 0.9) - 1;
   }
-  return split(0, text.length);
+  return lastResort ? split(0, text.length) : undefined;
 }
 
 const MIN_CLIP_CHARS = 40;
