@@ -1,7 +1,10 @@
+import type { ModelMessage } from "ai";
+
 import { type Announcement, announcementDigest } from "#harness/announcements.js";
 import {
   createFrameworkUserMessage,
   type HarnessModelMessage,
+  isUserModelMessage,
   turnAnchorOf,
 } from "#harness/messages.js";
 import { awaitsProviderToolResult } from "#harness/provider-tool-history.js";
@@ -45,18 +48,26 @@ export function announce(
   };
 }
 
+export function anchorPositions(messages: readonly ModelMessage[]): {
+  readonly anchored: ReadonlyMap<string, number>;
+  readonly positionOf: (turnId: string) => number;
+} {
+  const anchored = new Map<string, number>();
+  messages.forEach((message, index) => {
+    const turnId = isUserModelMessage(message) ? turnAnchorOf(message) : undefined;
+    if (turnId !== undefined && !anchored.has(turnId)) anchored.set(turnId, index);
+  });
+  const unanchored = checkpointLength(messages);
+  return { anchored, positionOf: (turnId) => anchored.get(turnId) ?? unanchored };
+}
+
 export function placeAnchored(
   messages: readonly HarnessModelMessage[],
   entries: readonly AnchoredEntry[],
 ): HarnessModelMessage[] {
   if (entries.length === 0) return [...messages];
-  const anchors = new Map<string, number>();
-  messages.forEach((message, index) => {
-    const turnId = turnAnchorOf(message);
-    if (turnId !== undefined && !anchors.has(turnId)) anchors.set(turnId, index);
-  });
-  const unanchored = checkpointLength(messages);
-  const at = entries.map(({ turnId }) => anchors.get(turnId) ?? unanchored);
+  const { positionOf } = anchorPositions(messages);
+  const at = entries.map(({ turnId }) => positionOf(turnId));
   const placed: HarnessModelMessage[] = [];
   for (let index = 0; index <= messages.length; index += 1) {
     entries.forEach((entry, entryIndex) => {
@@ -67,9 +78,10 @@ export function placeAnchored(
   return placed;
 }
 
-function checkpointLength(messages: readonly HarnessModelMessage[]): number {
+function checkpointLength(messages: readonly ModelMessage[]): number {
   const [marker, summary] = messages;
-  return marker?.role === "user" &&
+  return marker !== undefined &&
+    isUserModelMessage(marker) &&
     marker.kind === "context.compaction" &&
     summary?.role === "assistant"
     ? 2

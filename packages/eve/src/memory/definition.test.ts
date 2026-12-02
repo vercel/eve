@@ -10,12 +10,15 @@ import { describe, expect, it, vi } from "vitest";
 import { createAgentRun, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SteeredByKey } from "#context/keys.js";
+import { writeDefinitionsState } from "#definitions/state.js";
+import { anchorToTurn, createUserMessage } from "#harness/messages.js";
 import { byPrincipal } from "#public/memory/scope.js";
 import { withModelCall } from "#runtime/connections/identity-hold.js";
 import { defineTool } from "#tools/definition.js";
 
 import {
   accumulate,
+  memoryDefinition,
   memoryTools,
   memoryToolsDefinition,
   resolveMemoryScope,
@@ -82,6 +85,154 @@ describe("accumulate", () => {
       { messages: [{ content: "After the clear." }], turnId: "turn_1" },
     ]);
     expect(bob.batches).toEqual([{ messages: [{ content: "Bob's note." }], turnId: "turn_1" }]);
+  });
+
+  it("keeps locked turns untouched, labels superseding records, and hides unlocked turns", () => {
+    const turn0 = accumulate(null, recalled("turn_0"), [
+      { content: "Prefers Spanish.", itemKey: "language" },
+    ]);
+    const turn1 = accumulate(
+      turn0 as never,
+      recalled("turn_1"),
+      [{ content: "Prefers French.", itemKey: "language" }],
+      false,
+      new Set(["turn_0"]),
+    );
+    const turn2 = accumulate(
+      turn1 as never,
+      recalled("turn_2"),
+      [{ content: "Prefers German.", itemKey: "language" }],
+      false,
+      new Set(["turn_0"]),
+    );
+
+    expect(turn1.batches).toEqual([
+      { messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" },
+      {
+        messages: [{ content: "Prefers French.", id: "language", labeled: true }],
+        turnId: "turn_1",
+      },
+    ]);
+    expect(turn2.batches).toEqual([
+      { messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" },
+      {
+        messages: [{ content: "Prefers German.", id: "language", labeled: true }],
+        turnId: "turn_2",
+      },
+    ]);
+    expect(
+      accumulate(
+        turn1 as never,
+        recalled("turn_1"),
+        [{ content: "Prefers Italian.", itemKey: "language" }],
+        false,
+        new Set(["turn_0", "turn_1"]),
+      ),
+    ).toBe(turn1);
+  });
+});
+
+describe("memoryDefinition", () => {
+  it.each([
+    {
+      name: "locks earlier recalls before Anthropic redacted thinking under default supersede",
+      providerOptions: { anthropic: { redactedData: "opaque-redacted" } },
+      supersede: undefined,
+      keepsEarlier: true,
+    },
+    {
+      name: "locks earlier recalls before Bedrock signed reasoning under default supersede",
+      providerOptions: { bedrock: { signature: "bedrock-sig" } },
+      supersede: undefined,
+      keepsEarlier: true,
+    },
+    {
+      name: "hides earlier recalls when reasoning has no signature under default supersede",
+      providerOptions: { openai: { itemId: "rs_1" } },
+      supersede: undefined,
+      keepsEarlier: false,
+    },
+    {
+      name: "still hides earlier recalls when supersede is explicitly hide",
+      providerOptions: { anthropic: { signature: "sig-0" } },
+      supersede: "hide" as const,
+      keepsEarlier: false,
+    },
+  ])("$name", async ({ keepsEarlier, providerOptions, supersede }) => {
+    const container = new ContextContainer();
+    const definition = memoryDefinition({
+      logicalPath: "memory/notes.ts",
+      provider: { recall: { "turn.started": async () => null } },
+      scope: "alice",
+      slot: "notes",
+      sourceId: "memory/notes.ts",
+      sourceKind: "module",
+      ...(supersede !== undefined && { supersede }),
+    } as never);
+    let stored: unknown;
+    const runTurn = async (
+      turnSequence: number,
+      turnId: string,
+      content: string,
+      history: readonly unknown[],
+    ) => {
+      writeDefinitionsState(container, { latest: { "turn.started": turnSequence }, slots: {} });
+      const contribution = definition.contribute({
+        container,
+        history: history as never,
+        keep: async (evaluate) => {
+          const kept = await evaluate(
+            {
+              abortSignal: new AbortController().signal,
+              channel: undefined,
+              ctx: container,
+              history: history as never,
+              memo: async () => ({
+                cleared: null,
+                result: { messages: [{ content, id: "pref" }] },
+                scope: "alice",
+                turnId,
+              }),
+              session: { auth: { current: null, initiator: null }, id: "session-1" },
+            } as never,
+            stored as never,
+          );
+          stored = kept?.value;
+          return kept ?? undefined;
+        },
+        signal: new AbortController().signal,
+      });
+      const context = contribution.context;
+      return typeof context === "function" ? await context() : (context ?? []);
+    };
+
+    const turn0User = anchorToTurn(createUserMessage("user", "First"), "turn_0");
+    await runTurn(0, "turn_0", "Prefers Spanish.", [turn0User]);
+
+    const entries = await runTurn(1, "turn_1", "Prefers French.", [
+      turn0User,
+      {
+        content: [
+          { providerOptions, text: "Thinking.", type: "reasoning" },
+          { text: "Hola.", type: "text" },
+        ],
+        role: "assistant",
+      },
+      anchorToTurn(createUserMessage("user", "Second"), "turn_1"),
+    ]);
+
+    if (keepsEarlier) {
+      expect(entries).toHaveLength(2);
+      expect(entries[0]?.turnId).toBe("turn_0");
+      expect(entries[0]?.message.content).toBe("Prefers Spanish.");
+      expect(entries[1]?.turnId).toBe("turn_1");
+      expect(entries[1]?.message.content).toContain("Use only the latest version of this record.");
+      expect(entries[1]?.message.content).toContain("Prefers French.");
+    } else {
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.turnId).toBe("turn_1");
+      expect(entries[0]?.message.content).toBe("Prefers French.");
+    }
   });
 });
 
