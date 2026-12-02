@@ -26,6 +26,7 @@ import { runProgramStep, stopProgram } from "#harness/program-step.js";
 import { runnableProgram } from "#harness/session-machine/programs.js";
 import {
   clear,
+  clearQueuedClientContext,
   controlDeliveryFor,
   controlled,
   join,
@@ -36,7 +37,8 @@ import {
   turnPosition,
 } from "#harness/session-machine/view.js";
 import { createStep, failTurnForEffect, openTurn, type Step } from "#harness/step/context.js";
-import { prepareTurnInput, settleRuntimeWork } from "#harness/step/intake.js";
+import { prepareTurnInput, settleRuntimeWork, type TurnInput } from "#harness/step/intake.js";
+import { readClientContext } from "#internal/client-context.js";
 import { settleTurn } from "#harness/step/after-model.js";
 import { workingTaskIds } from "#execution/tasks/model-step.js";
 import type {
@@ -165,7 +167,7 @@ export function createKernel(config: KernelConfig): StepFn {
     }
     return runModelStep(step, {
       generation,
-      turn,
+      turn: await takeQueuedClientContext(step, turn),
     });
   }
 
@@ -256,4 +258,23 @@ function deliveriesOf(
 function hasStepInput(input: HarnessStepInput | undefined): boolean {
   if (input === undefined) return false;
   return input.message !== undefined || (input.answers?.length ?? 0) > 0;
+}
+
+async function takeQueuedClientContext(step: Step, turn: TurnInput): Promise<TurnInput> {
+  if (
+    awaitsProviderToolResult(step.session.history) &&
+    (hasQueuedTurnInput(step.view()) || turn.storedClientContext === undefined)
+  ) {
+    return turn;
+  }
+  const queuedClientContext = readClientContext(step.view().turn.queued);
+  if (queuedClientContext === undefined) return turn;
+  await step.apply(clearQueuedClientContext(step.view()));
+  return {
+    ...turn,
+    clientContext:
+      turn.clientContext === undefined
+        ? queuedClientContext
+        : [...queuedClientContext, ...turn.clientContext],
+  };
 }
