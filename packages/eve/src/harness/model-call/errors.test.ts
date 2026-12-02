@@ -335,6 +335,67 @@ describe("classifyModelCallError", () => {
 
   it.each([
     {
+      title: "OpenAI invalid_prompt HTTP 400",
+      url: "https://api.openai.com/v1/responses",
+      message: "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+      body: {
+        error: {
+          code: "invalid_prompt",
+          message:
+            "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+          type: "invalid_request_error",
+        },
+      },
+    },
+    {
+      title: "OpenAI invalid_prompt response.failed frame before any output",
+      url: "https://api.openai.com/v1/responses",
+      message: "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+      body: {
+        type: "response.failed",
+        response: {
+          error: {
+            code: "invalid_prompt",
+            message:
+              "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+          },
+        },
+      },
+    },
+    {
+      title: "Azure OpenAI content_filter HTTP 400",
+      url: "https://example.openai.azure.com/openai/deployments/gpt/chat/completions",
+      message: "The response was filtered",
+      body: {
+        error: {
+          code: "content_filter",
+          innererror: { code: "ResponsibleAIPolicyViolation" },
+          message: "The response was filtered",
+          param: "prompt",
+          status: 400,
+          type: null,
+        },
+      },
+    },
+  ])(
+    "returns recoverable when the provider refuses a prompt with $title",
+    ({ url, message, body }) => {
+      const err = new APICallError({
+        message,
+        url,
+        requestBodyValues: {},
+        statusCode: 400,
+        responseBody: JSON.stringify(body),
+        data: body,
+        isRetryable: false,
+      });
+
+      expect(classifyModelCallError(err)).toBe("recoverable");
+    },
+  );
+
+  it.each([
+    {
       title: "Anthropic's 400",
       error: directApiCallError({
         message: "prompt is too long: 215000 tokens > 200000 maximum",

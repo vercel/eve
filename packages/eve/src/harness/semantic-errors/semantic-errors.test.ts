@@ -219,6 +219,27 @@ describe("summarizeKnownError (catalog table)", () => {
       id: "model-request-bio-policy-refused",
     },
     {
+      title: "invalid prompt usage policy refusal",
+      error: named(
+        "AI_StreamProviderError",
+        "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+        {
+          code: "invalid_prompt",
+          statusCode: 400,
+          type: "invalid_request_error",
+        },
+      ),
+      id: "model-request-invalid-prompt-refused",
+    },
+    {
+      title: "prompt content filter refusal",
+      error: named("AI_StreamProviderError", "The response was filtered", {
+        code: "content_filter",
+        statusCode: 400,
+      }),
+      id: "model-request-content-filter-refused",
+    },
+    {
       title: "unsupported model capability",
       error: named("AI_UnsupportedFunctionalityError", "tool type not supported"),
       id: "model-capability-unsupported",

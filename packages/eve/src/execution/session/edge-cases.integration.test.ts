@@ -8,7 +8,7 @@ import {
 } from "#internal/testing/test-session-hosts.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
-import { simulateReadableStream, type LanguageModel } from "ai";
+import { APICallError, simulateReadableStream, type LanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -1679,6 +1679,85 @@ describe("models that fail", () => {
     expect(nextPrompt).toContain("How does pricing work?");
     expect(nextPrompt).not.toContain("scan my own server");
   });
+
+  it.each([
+    {
+      id: "invalid-prompt",
+      title: "OpenAI invalid_prompt",
+      url: "https://api.openai.com/v1/responses",
+      message: "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+      body: {
+        error: {
+          code: "invalid_prompt",
+          message:
+            "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+          type: "invalid_request_error",
+        },
+      },
+    },
+    {
+      id: "content-filter",
+      title: "Azure OpenAI content_filter",
+      url: "https://example.openai.azure.com/openai/deployments/gpt/chat/completions",
+      message: "The response was filtered",
+      body: {
+        error: {
+          code: "content_filter",
+          innererror: { code: "ResponsibleAIPolicyViolation" },
+          message: "The response was filtered",
+          param: "prompt",
+          status: 400,
+          type: null,
+        },
+      },
+    },
+  ])(
+    "fails the turn when the provider refuses a prompt with $title, and the session takes the next message",
+    async ({ id, url, message, body }) => {
+      let nextPrompt = "";
+      const { events } = await withSession(
+        `edge-model-${id}`,
+        {
+          message: "What is a sandbox?",
+          model: scriptedModel(({ said }, raw) => {
+            if (said("sandbox")) return "An isolated VM.";
+            if (said("pricing")) {
+              nextPrompt = JSON.stringify(raw);
+              return "Usage-based.";
+            }
+            throw new APICallError({
+              data: body,
+              isRetryable: false,
+              message,
+              requestBodyValues: {},
+              responseBody: JSON.stringify(body),
+              statusCode: 400,
+              url,
+            });
+          }),
+          tools: [],
+        },
+        async (session) => {
+          await session.next("answered");
+          await session.send("A prompt that triggers the provider policy filter.");
+          await session.next("refused");
+          await session.send("How does pricing work?");
+          await session.next("recovered");
+        },
+      );
+
+      expect(turnOutcomes(events)).toEqual([
+        "turn_0:completed",
+        "turn_1:failed",
+        "turn_2:completed",
+      ]);
+      expect(ofType(events, "session.ended")).toEqual([]);
+      expect(nextPrompt).toContain("What is a sandbox?");
+      expect(nextPrompt).toContain("An isolated VM.");
+      expect(nextPrompt).toContain("How does pricing work?");
+      expect(nextPrompt).not.toContain("triggers the provider policy filter");
+    },
+  );
 
   it("ends the session when the provider rejects the key, naming the turn it failed in", async () => {
     const { events } = await withSession(

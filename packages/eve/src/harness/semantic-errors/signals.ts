@@ -66,8 +66,12 @@ function readErrorField(
 
 function readBodyField(value: unknown, field: "code" | "type"): string | undefined {
   if (!isObject(value)) return undefined;
-  const nestedError = value.error;
-  if (isObject(nestedError) && typeof nestedError[field] === "string") {
+  const nestedError = isObject(value.error)
+    ? value.error
+    : isObject(value.response) && isObject(value.response.error)
+      ? value.response.error
+      : undefined;
+  if (nestedError !== undefined && typeof nestedError[field] === "string") {
     const nested = nestedError[field];
     return nested.length > 0 ? nested : undefined;
   }
