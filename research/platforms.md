@@ -21,7 +21,7 @@ On `main`, `eve` has two structural couplings:
 1. **Vercel is the only formal platform.** Over 40 modules read `process.env.VERCEL*` or import `@vercel/*` packages directly, boot relies on implicit import order writing into process globals (`Symbol.for("eve.hosts")`), and `DurableHost` is shaped around Workflow run IDs.
 2. **Durability is coupled to Workflow's replay model.**
    - Every deployed session is a Workflow run pinned to its starting deployment. Because you cannot safely replay a Workflow event log against changed code, old deployments must stay alive to hand idle sessions over to newer ones.
-   - Durable tools (`defineWorkflowTool`, plus the 6 framework built-ins that use it: `agent`, `ask_question`, background `bash`, and `workflow()`) rely on build-time `"use workflow"` / `"use step"` transforms and Workflow hooks, so they cannot run on hosts without the Workflow SDK.
+   - Durable tools (`defineWorkflowTool`, plus the framework built-ins that use it: `agent`, `ask_question`, `sleep`, background `bash`, and `workflow()`) rely on build-time `"use workflow"` / `"use step"` transforms and Workflow hooks, so they cannot run on hosts without the Workflow SDK.
 
 Yet `eve` already models its session state explicitly (`SessionCheckpoint` and `OpenTurn`), and its outer session control flow is a simple loop. What `eve` actually needs from a durable host is not replay of an arbitrary JS call stack — it is a fenced, durable **actor**: identity and aliases, a mailbox, a versioned state record, an append-only output stream, alarms, and one writer at a time.
 
@@ -112,7 +112,7 @@ export default definePlatform({
 
 **Single-writer / sharded KV host (e.g. a durable object, SQLite, or browser IndexedDB):**
 
-Single-writer hosts omit `setIfAbsent` and `compareAndSet`, implementing only `get`, `set`, `delete` (plus `wake` if serverless/alarm-driven). `options.shard` carries the actor ID (or `"addresses"` for address lookups) so sharded stores route without parsing key prefixes:
+Single-writer hosts may omit `setIfAbsent` and `compareAndSet` only by opting in explicitly with `store(kv, { singleWriter: true })` (so multi-replica stores never silently lose fencing), implementing only `get`, `set`, `delete` (plus `wake` if serverless/alarm-driven). `options.shard` carries the actor ID (or `"addresses"` for address lookups) so sharded stores route without parsing key prefixes:
 
 ```ts
 export interface SessionStorage {
@@ -234,7 +234,7 @@ portableToolRunWorkflow ("use workflow", pre-compiled inside eve):
 Instead of splitting tools across `defineTool` vs. `defineWorkflowTool` or introducing separate `execute` / `task` / `serve` entry points, `defineTool` keeps a single `execute(input, ctx)` handler:
 
 - **Fast path (default):** Tools that never call a suspending primitive run inline inside the turn step with zero actor or journal overhead.
-- **Durable path (promote on suspend):** If `execute` calls `ctx.ask()`, `ctx.agent()`, `ctx.sleep()`, or `ctx.hook()`, it promotes to a durable tool run carrying any `ctx.step(name, fn)` results already recorded. If `ctx.getToken` / `ctx.getSandbox` / `ctx.requireAuth` / `ctx.to` was called outside `ctx.step()` before suspending, `eve` throws an actionable error at runtime.
+- **Durable path (promote on suspend via replay):** If `execute` calls `ctx.ask()`, `ctx.agent()`, `ctx.sleep()`, or `ctx.hook()`, it promotes to a durable tool run carrying any `ctx.step(name, fn)` results already recorded. Because the inline JS stack is discarded on suspend, each subsequent wake replays `execute` from the top with recorded `ctx.step()` results memoized; if `ctx.getToken` / `ctx.getSandbox` / `ctx.requireAuth` / `ctx.to` was called outside `ctx.step()` before suspending, `eve` throws an actionable error at runtime.
 - **Background tasks (`background: true`):** Runs the same `execute(input, ctx)` signature as a background task from the start — the model gets a `taskId` receipt immediately and receives the result later as `task.result`, with `ctx.continueAsNew()` available for long polling loops (such as background `bash` jobs).
 
 ```ts
@@ -270,7 +270,7 @@ export default defineTool({
 - **Boot phases:** `start()` runs `platform` → `queue` → `artifacts` → `durable` → `triggers` → `telemetry`, producing one explicit `App`.
 - **Cold-start budget:** `compiled-artifacts-instrumentation.mjs` only needs `deployment` and `telemetry`. The built-in Vercel declaration keeps `vercelBuild` build-time only and lazy-imports heavy SDKs (`@vercel/sandbox`, `@vercel/blob`, `@vercel/schedules`, `jose`, `@vercel/oidc`) on first use.
 - **Mechanical invariants (`pnpm guard:invariants`, zero growing baselines):**
-  - Rules 69–71: `process.env.VERCEL*` reads and `@vercel/*` platform imports stay inside `packages/eve/src/platform/vercel/`.
+  - Rules 70–71: `process.env.VERCEL*` reads and `@vercel/*` platform imports stay inside `packages/eve/src/platform/vercel/` and core code depends only on the platform contract (numbering starts at 70 past `main`'s Rule 69 for `pnpm-lock.yaml`).
   - Rule 72: Generic code receives `App` from its caller rather than reading process globals.
   - Rules 73–75: The session core (`src/execution/session/`) imports zero Node built-ins and routes clock/timers/steps through its host.
   - Rule 76: Nothing outside the generated platform seam imports the built-in Vercel declaration.
