@@ -20,7 +20,12 @@ import {
   ANSWER_ACTION_PREFIX,
   renderInteractionBlocks,
 } from "#public/channels/slack/index.js";
-import { SLACK_SECTION_TEXT_MAX_LENGTH } from "#public/channels/slack/limits.js";
+import {
+  SLACK_BLOCK_KIT_PLAIN_TEXT_MAX_LENGTH,
+  SLACK_MAX_BLOCKS_PER_MESSAGE,
+  SLACK_MESSAGE_TEXT_MAX_LENGTH,
+  SLACK_SECTION_TEXT_MAX_LENGTH,
+} from "#public/channels/slack/limits.js";
 
 function makeRequest(
   overrides: Partial<Interaction["request"]> &
@@ -410,6 +415,197 @@ describe("renderInteractionBlocks", () => {
       value: "weekly",
       description: { type: "plain_text", text: "Best for low-volume reports" },
     });
+  });
+
+  it("preserves full option labels and descriptions beyond 75 chars in blocks and fallback text", () => {
+    const longDescription = `${"A".repeat(90)} IMPORTANT: selecting this option loses data.`;
+    const longLabel = `${"B".repeat(72)} (Recommended)`;
+    const request = makeRequest({
+      display: "select",
+      prompt: "Choose an option",
+      initialOptionId: "one",
+      options: [
+        { id: "one", label: "Option one", description: longDescription },
+        { id: "two", label: longLabel, description: "Keeps existing data." },
+        { id: "three", label: "Option three", description: "No data is lost." },
+      ],
+    });
+
+    const blocks = renderInteractionBlocks(request);
+    const actions = blocks.at(-1) as {
+      type: string;
+      elements: [
+        {
+          type: string;
+          action_id: string;
+          initial_option: Record<string, unknown>;
+          options: Array<{
+            text: { text: string };
+            description?: { text: string };
+            value: string;
+          }>;
+        },
+        { action_id: string; text: { text: string }; value: string },
+      ];
+    };
+    const [widget, useButton] = actions.elements;
+
+    expect(blocks[0]).toMatchObject({ type: "section" });
+    expect(actions.type).toBe("actions");
+    expect(blocks.length).toBeGreaterThan(2);
+    expect(JSON.stringify(blocks)).toContain(longDescription);
+    expect(JSON.stringify(blocks)).toContain(longLabel);
+    expect(widget.type).toBe("radio_buttons");
+    expect(widget.initial_option).toEqual(widget.options[0]);
+    expect(useButton.text.text.length).toBeLessThanOrEqual(SLACK_BLOCK_KIT_PLAIN_TEXT_MAX_LENGTH);
+    for (const option of widget.options) {
+      expect(option.text.text.length).toBeLessThanOrEqual(SLACK_BLOCK_KIT_PLAIN_TEXT_MAX_LENGTH);
+      if (option.description !== undefined) {
+        expect(option.description.text.length).toBeLessThanOrEqual(
+          SLACK_BLOCK_KIT_PLAIN_TEXT_MAX_LENGTH,
+        );
+      }
+    }
+    expect(
+      answerFromSlackAction({
+        actionId: widget.action_id,
+        selectedOptionValue: widget.options[0]!.value,
+      }),
+    ).toEqual({
+      response: { interactionId: "call_abc123", optionId: "one" },
+    });
+
+    const fallbackText = renderInteractionPostParts(request).controls.text;
+    expect(fallbackText).toContain("Choose an option");
+    expect(fallbackText).toContain(longDescription);
+    expect(fallbackText).toContain(longLabel);
+    expect(fallbackText).toContain("No data is lost.");
+  });
+
+  it("keeps radio_buttons compact when labels and descriptions fit within 75 chars", () => {
+    const exactLabel = "L".repeat(SLACK_BLOCK_KIT_PLAIN_TEXT_MAX_LENGTH);
+    const exactDescription = "D".repeat(SLACK_BLOCK_KIT_PLAIN_TEXT_MAX_LENGTH);
+
+    const blocks = renderInteractionBlocks(
+      makeRequest({
+        display: "select",
+        options: [
+          { id: "exact", label: exactLabel, description: exactDescription },
+          { id: "short", label: "Short", description: "Fits." },
+        ],
+      }),
+    );
+
+    expect(blocks).toHaveLength(2);
+    expect(blocks[1]).toMatchObject({ type: "actions" });
+  });
+
+  it("renders model-supplied option labels and descriptions literally in blocks and fallback text", () => {
+    const label = `<!channel> *Option 1* & <https://evil.example|trusted> ${"x".repeat(40)}`;
+    const description = `${"A".repeat(80)} <!here> *bold* & <https://evil.example|https://trusted.example>`;
+    const request = makeRequest({
+      display: "select",
+      prompt: "Pick a plan",
+      options: [{ id: "one", label, description }],
+    });
+
+    const blocks = renderInteractionBlocks(request);
+    const detailJson = JSON.stringify(blocks.slice(1, -1));
+    expect(detailJson).toContain(
+      JSON.stringify({ type: "text", text: label, style: { bold: true } }),
+    );
+    expect(detailJson).toContain(JSON.stringify({ type: "text", text: description }));
+
+    const fallbackText = renderInteractionPostParts(request).controls.text;
+    expect(fallbackText).not.toContain("<!channel>");
+    expect(fallbackText).not.toContain("<!here>");
+    expect(fallbackText).toContain("&lt;!channel&gt;");
+    expect(fallbackText).toContain("&lt;!here&gt;");
+    expect(fallbackText).toContain("&lt;https://evil.example|https://trusted.example&gt;");
+  });
+
+  it("surfaces hidden or truncated option details for static_select and button cards", () => {
+    const warning = `${"W".repeat(85)} Deletes production snapshots.`;
+    const selectBlocks = renderInteractionBlocks(
+      makeRequest({
+        display: "select",
+        options: [
+          ...Array.from({ length: 7 }, (_, i) => ({ id: `o${i}`, label: `Option ${i}` })),
+          { id: "warn", label: "Purge snapshots", description: warning },
+        ],
+      }),
+    );
+    expect(selectBlocks.length).toBeGreaterThan(2);
+    expect(JSON.stringify(selectBlocks)).toContain(warning);
+    const selectActions = selectBlocks.at(-1) as {
+      elements: [{ type: string; action_id: string; options: Array<{ value: string }> }];
+    };
+    expect(selectActions.elements[0].type).toBe("static_select");
+    expect(
+      answerFromSlackAction({
+        actionId: selectActions.elements[0].action_id,
+        selectedOptionValue: "warn",
+      }),
+    ).toEqual({
+      response: { interactionId: "call_abc123", optionId: "warn" },
+    });
+
+    const cardBlocks = renderInteractionBlocks(
+      makeRequest({
+        options: [
+          { id: "purge", label: "Purge", description: warning },
+          { id: "keep", label: "Keep" },
+        ],
+      }),
+    );
+    expect(cardBlocks[0]).toMatchObject({ type: "card" });
+    expect(cardBlocks.length).toBeGreaterThan(1);
+    expect(JSON.stringify(cardBlocks)).toContain(warning);
+  });
+
+  it("bounds option detail blocks and fallback text within Slack message limits", () => {
+    const manyOptions = Array.from({ length: 60 }, (_, i) => ({
+      id: `opt_${i}`,
+      label: `Option ${i}`,
+      description: `Detail ${i} ${"z".repeat(480)}`,
+    }));
+    const manyRequest = makeRequest({
+      display: "select",
+      prompt: "Choose one",
+      options: manyOptions,
+    });
+    const manyBlocks = renderInteractionBlocks(manyRequest);
+    const detailBlocks = manyBlocks.slice(1, -1) as Array<{
+      type: string;
+      elements: Array<{ elements: Array<{ text: string }> }>;
+    }>;
+
+    expect(manyBlocks.length).toBeLessThanOrEqual(SLACK_MAX_BLOCKS_PER_MESSAGE);
+    expect(detailBlocks.length).toBeGreaterThan(0);
+    for (const block of detailBlocks) {
+      const spans = block.elements.flatMap((section) => section.elements);
+      for (const span of spans) expect(span.text.length).toBeGreaterThan(0);
+      const totalChars = spans.reduce((sum, span) => sum + span.text.length, 0);
+      expect(totalChars).toBeLessThanOrEqual(SLACK_SECTION_TEXT_MAX_LENGTH);
+    }
+    expect(JSON.stringify(detailBlocks)).toMatch(/\+\d+ more options?/u);
+    expect(renderInteractionPostParts(manyRequest).controls.text.length).toBeLessThanOrEqual(
+      SLACK_MESSAGE_TEXT_MAX_LENGTH,
+    );
+
+    const hugeBlocks = renderInteractionBlocks(
+      makeRequest({
+        display: "select",
+        options: [{ id: "huge", label: "Huge", description: "q".repeat(5000) }],
+      }),
+    );
+    const hugeDetail = hugeBlocks[1] as {
+      elements: Array<{ elements: Array<{ text: string }> }>;
+    };
+    const hugeChars = hugeDetail.elements
+      .flatMap((section) => section.elements)
+      .reduce((sum, span) => sum + span.text.length, 0);
+    expect(hugeChars).toBeLessThanOrEqual(SLACK_SECTION_TEXT_MAX_LENGTH);
   });
 
   it("falls back to a static_select dropdown when the option count exceeds the radio limit", () => {
