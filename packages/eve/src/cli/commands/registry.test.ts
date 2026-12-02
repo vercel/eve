@@ -275,6 +275,272 @@ describe("registry commands", () => {
     });
   });
 
+  it("silences registry SDK stdout noise in non-interactive mode", async () => {
+    const stdout: string[] = [];
+    const errors: string[] = [];
+    const consoleLog = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      stdout.push(args.map(String).join(" "));
+    });
+    const logger: RegistryCommandLogger = {
+      log: (message) => console.log(message),
+      error: (message) => errors.push(message),
+    };
+    getRegistryItems.mockResolvedValue([{ name: "instrumentation/jaeger", type: "registry:item" }]);
+    addRegistryItems.mockImplementationOnce(async () => {
+      console.log("  - agent/instrumentation/jaeger.ts");
+    });
+
+    try {
+      await runAddCommand(logger, "/project", "instrumentation/jaeger", { nonInteractive: true });
+    } finally {
+      consoleLog.mockRestore();
+    }
+
+    expect(addRegistryItems).toHaveBeenCalledWith(
+      ["https://eve.dev/r/instrumentation/jaeger.json"],
+      expect.objectContaining({ silent: true }),
+    );
+    expect(errors).toEqual([]);
+    expect(stdout.map((line) => JSON.parse(line))).toEqual([
+      {
+        version: 1,
+        type: "completed",
+        item: "instrumentation/jaeger",
+        completedItems: ["instrumentation/jaeger"],
+      },
+    ]);
+  });
+
+  it("emits setup progress, forwarded external actions, and blocked events as stdout NDJSON", async () => {
+    const logger = createLogger();
+    const runSetupCommand = vi.fn(
+      async (
+        _appRoot: string,
+        _setup: RegistrySetupCommand,
+        _item: string,
+        options?: RegistrySetupCommandOptions,
+      ) => {
+        options?.prompter.intro("Set up Slack", "Slack app mentions and DMs");
+        options?.prompter.log.message("Checking Vercel setup...");
+        options?.prompter.log.info(
+          "Vercel CLI not found; choose Vercel Connect or portable credentials.",
+        );
+        options?.prompter.log.warning("Region fallback");
+        options?.prompter.note("Save token", "Next steps", { tone: "warning" });
+        options?.prompter.log.commandOutput("plain child stderr noise");
+        options?.prompter.log.commandOutput(
+          JSON.stringify({
+            version: 1,
+            type: "external_action",
+            id: "act-1",
+            blocking: true,
+            message: "Authorize",
+            url: "https://example.com",
+          }),
+        );
+        options?.prompter.log.commandOutput(
+          JSON.stringify({ version: 1, type: "external_action_resolved", id: "act-1" }),
+        );
+        return {
+          kind: "blocked" as const,
+          blocker: {
+            status: "input_required" as const,
+            question: {
+              key: "slack-credentials",
+              kind: "select" as const,
+              message: "How would you like to configure Slack?",
+              required: true,
+              options: [{ id: "portable", label: "Use portable credentials" }],
+            },
+          },
+        };
+      },
+    );
+    getRegistryItems.mockResolvedValue([
+      {
+        name: "channel/slack",
+        type: "registry:item",
+        meta: {
+          eve: {
+            setup: [{ package: "eve", bin: "eve", args: ["integration", "setup", "slack"] }],
+          },
+        },
+      },
+    ]);
+
+    await runAddCommand(
+      logger,
+      "/project",
+      "channel/slack",
+      { nonInteractive: true },
+      { loadSetupCommandRunner: async () => runSetupCommand },
+    );
+
+    expect(logger.errors).toEqual([]);
+    expect(process.exitCode).toBe(2);
+    expect(logger.logs.map((line) => JSON.parse(line))).toEqual([
+      { version: 1, type: "progress", message: "Installed channel/slack" },
+      { version: 1, type: "progress", message: "Set up Slack: Slack app mentions and DMs" },
+      { version: 1, type: "progress", message: "Checking Vercel setup..." },
+      {
+        version: 1,
+        type: "progress",
+        message: "Vercel CLI not found; choose Vercel Connect or portable credentials.",
+      },
+      { version: 1, type: "progress", level: "warning", message: "Region fallback" },
+      { version: 1, type: "progress", level: "warning", message: "Next steps: Save token" },
+      {
+        version: 1,
+        type: "external_action",
+        id: "act-1",
+        blocking: true,
+        message: "Authorize",
+        url: "https://example.com",
+      },
+      { version: 1, type: "external_action_resolved", id: "act-1" },
+      {
+        version: 1,
+        type: "blocked",
+        item: "channel/slack",
+        installed: true,
+        completedItems: [],
+        status: "input_required",
+        question: {
+          key: "slack-credentials",
+          kind: "select",
+          message: "How would you like to configure Slack?",
+          required: true,
+          options: [{ id: "portable", label: "Use portable credentials" }],
+        },
+        next: {
+          command: "eve",
+          args: [
+            "add",
+            "channel/slack",
+            "--non-interactive",
+            "--skip-install",
+            "--answer",
+            "slack-credentials=<JSON value>",
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("emits setup facts as NDJSON progress before completion in non-interactive mode", async () => {
+    const logger = createLogger();
+    const runSetupCommand = vi.fn(async () => ({
+      kind: "completed" as const,
+      facts: [{ label: "Text your agent", value: "+15550000000", kind: "phone" as const }],
+    }));
+    getRegistryItems.mockResolvedValue([
+      {
+        name: "channel/photon-imessage",
+        type: "registry:item",
+        meta: {
+          eve: {
+            setup: [{ package: "eve", bin: "eve", args: ["integration", "setup", "photon"] }],
+          },
+        },
+      },
+    ]);
+
+    await runAddCommand(
+      logger,
+      "/project",
+      "channel/photon-imessage",
+      { nonInteractive: true },
+      { loadSetupCommandRunner: async () => runSetupCommand },
+    );
+
+    expect(logger.errors).toEqual([]);
+    expect(logger.logs.map((line) => JSON.parse(line))).toEqual([
+      { version: 1, type: "progress", message: "Installed channel/photon-imessage" },
+      { version: 1, type: "progress", message: "Text your agent: +15550000000" },
+      {
+        version: 1,
+        type: "completed",
+        item: "channel/photon-imessage",
+        completedItems: ["channel/photon-imessage"],
+      },
+    ]);
+  });
+
+  it("emits setup failures to stdout NDJSON in non-interactive mode", async () => {
+    const logger = createLogger();
+    const runSetupCommand = vi.fn(async () => {
+      throw new Error("Setup exploded");
+    });
+    getRegistryItems.mockResolvedValue([
+      {
+        name: "channel/slack",
+        type: "registry:item",
+        meta: {
+          eve: {
+            setup: [{ package: "eve", bin: "eve", args: ["integration", "setup", "slack"] }],
+          },
+        },
+      },
+    ]);
+
+    await runAddCommand(
+      logger,
+      "/project",
+      "channel/slack",
+      { nonInteractive: true },
+      { loadSetupCommandRunner: async () => runSetupCommand },
+    );
+
+    expect(logger.errors).toEqual([]);
+    expect(process.exitCode).toBe(1);
+    expect(logger.logs.map((line) => JSON.parse(line))).toEqual([
+      { version: 1, type: "progress", message: "Installed channel/slack" },
+      {
+        version: 1,
+        type: "failed",
+        item: "channel/slack",
+        completedItems: [],
+        message: "Setup exploded",
+        next: {
+          command: "eve",
+          args: ["add", "channel/slack", "--non-interactive", "--skip-install"],
+        },
+      },
+    ]);
+  });
+
+  it("emits a failed NDJSON event instead of plain suggestions when an item is not found headlessly", async () => {
+    const logger = createLogger();
+    getRegistryItems.mockRejectedValue(
+      Object.assign(new Error("The item was not found."), { code: "NOT_FOUND" }),
+    );
+    searchRegistries.mockResolvedValue({
+      items: [
+        {
+          registry: "https://eve.dev/r/registry.json",
+          name: "channel/slack",
+          addCommandArgument: "https://eve.dev/r/channel/slack.json",
+          description: "Connect an eve agent to Slack.",
+        },
+      ],
+      pagination: { total: 1, offset: 0, limit: 5, hasMore: false },
+    });
+
+    await runAddCommand(logger, "/project", "channels/slack", { nonInteractive: true });
+
+    expect(process.exitCode).toBe(1);
+    expect(searchRegistries).not.toHaveBeenCalled();
+    expect(logger.logs.map((line) => JSON.parse(line))).toEqual([
+      {
+        version: 1,
+        type: "failed",
+        item: "channels/slack",
+        completedItems: [],
+        message: "The item was not found.",
+      },
+    ]);
+  });
+
   it("rolls back project files and reports a sanitized headless install failure", async () => {
     const logger = createLogger();
     getRegistryItems.mockResolvedValue([
@@ -634,7 +900,8 @@ describe("registry commands", () => {
       answers: { "web-framework": "nuxt" },
     });
 
-    expect(logger.errors.map((line) => JSON.parse(line))).toEqual([
+    expect(logger.errors).toEqual([]);
+    expect(logger.logs.map((line) => JSON.parse(line))).toEqual([
       expect.objectContaining({
         type: "blocked",
         item: "channel/web",

@@ -146,7 +146,8 @@ describe("registry pnpm build policy flow", () => {
       ),
     ).resolves.toBe(false);
 
-    expect(JSON.parse(logger.errors[0]!)).toMatchObject({
+    expect(logger.errors).toEqual([]);
+    expect(JSON.parse(logger.logs[0]!)).toMatchObject({
       type: "blocked",
       item: "experimental/tool",
       installed: false,

@@ -38,9 +38,15 @@ vi.mock("#setup/integrations/runner.js", () => ({ runIntegrationSetup: vi.fn() }
 vi.mock("#internal/project-context.js", () => ({ resolveEveProjectContext }));
 vi.mock("#setup/flows/ensure-vercel-project.js", () => ({ ensureVercelProject: vi.fn() }));
 
-function logger(): RegistryCommandLogger & { errors: string[] } {
+function logger(): RegistryCommandLogger & { errors: string[]; logs: string[] } {
   const errors: string[] = [];
-  return { errors, error: (message) => errors.push(message), log: () => {} };
+  const logs: string[] = [];
+  return {
+    errors,
+    logs,
+    error: (message) => errors.push(message),
+    log: (message) => logs.push(message),
+  };
 }
 
 const fakePrompterDeps = { createPrompter: () => createFakePrompter().prompter };
@@ -265,7 +271,8 @@ describe("runIntegrationSetupCommand", () => {
 
     await runIntegrationSetupCommand(output, "/project", "web", { nonInteractive: true });
 
-    expect(JSON.parse(output.errors[0]!)).toMatchObject({
+    expect(output.errors).toEqual([]);
+    expect(JSON.parse(output.logs[0]!)).toMatchObject({
       status: "input_required",
       type: "blocked",
       question: { key: "mode" },

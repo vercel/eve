@@ -22,7 +22,10 @@ import { setupQuestionToWire } from "#setup/setup-question-wire.js";
 import { WizardCancelledError } from "#setup/step.js";
 
 import { hasInteractiveTerminal } from "./preconditions.js";
-import { installRegistryItemTransaction } from "./registry-install-transaction.js";
+import {
+  installRegistryItemTransaction,
+  RegistryInstallFailedError,
+} from "./registry-install-transaction.js";
 import { RegistrySetupFailedError, runDeclaredSetups } from "./registry-declared-setups.js";
 import {
   errorMessage,
@@ -46,7 +49,7 @@ import {
   type RegistrySearchPresentationSection,
 } from "./registry-presentation.js";
 import type { runRegistrySetupCommand } from "./registry-setup-command.js";
-import { headlessSetupContinuation, serializeHeadlessSetupEvent } from "./setup-headless.js";
+import { headlessSetupContinuation, writeHeadlessSetupEvent } from "./setup-headless.js";
 import {
   prepareWebChatProjectRoot,
   prepareWebRegistryProject,
@@ -193,24 +196,22 @@ async function askWebChatFramework(
     if (error instanceof WizardCancelledError) return false;
     if (!nonInteractive || !(error instanceof InvalidAnswerError)) throw error;
     const question = setupQuestionToWire(error.question);
-    logger.error(
-      serializeHeadlessSetupEvent({
-        version: 1,
-        type: "blocked",
+    writeHeadlessSetupEvent(logger, {
+      version: 1,
+      type: "blocked",
+      item,
+      installed: false,
+      completedItems: [],
+      status: "input_required",
+      question,
+      issue: { code: "invalid_answer", message: error.message },
+      next: headlessSetupContinuation({
         item,
         installed: false,
-        completedItems: [],
-        status: "input_required",
+        answers: options.answers,
         question,
-        issue: { code: "invalid_answer", message: error.message },
-        next: headlessSetupContinuation({
-          item,
-          installed: false,
-          answers: options.answers,
-          question,
-        }),
       }),
-    );
+    });
     process.exitCode = 2;
     return undefined;
   }
@@ -554,11 +555,13 @@ export async function runAddCommand(
         );
       }
     }
-    const registryItemResult = await resolveRegistryItemForAdd(
-      logger,
-      async () => (await getRegistryItems([installAddress], { config }))[0],
-      () => printAddSuggestions(logger, appRoot, item),
-    );
+    const registryItemResult = options.nonInteractive
+      ? { found: true as const, item: (await getRegistryItems([installAddress], { config }))[0] }
+      : await resolveRegistryItemForAdd(
+          logger,
+          async () => (await getRegistryItems([installAddress], { config }))[0],
+          () => printAddSuggestions(logger, appRoot, item),
+        );
     if (!registryItemResult.found) return;
     const registryItem = registryItemResult.item;
     const eveMetadata = isOfficialItemAddress(address)
@@ -605,12 +608,24 @@ export async function runAddCommand(
       nonInteractive: options.nonInteractive,
       logger,
       install: async () => {
-        await addRegistryItems([installAddress], {
-          config,
-          cwd: projectRoot,
-          overwrite: options.overwrite,
-          silent: options.silent,
-        });
+        const runInstall = () =>
+          addRegistryItems([installAddress], {
+            config,
+            cwd: projectRoot,
+            overwrite: options.overwrite,
+            silent: options.nonInteractive ? true : options.silent,
+          });
+        if (!options.nonInteractive) {
+          await runInstall();
+          return;
+        }
+        const previousLog = console.log;
+        console.log = () => {};
+        try {
+          await runInstall();
+        } finally {
+          console.log = previousLog;
+        }
       },
     });
     if (eveMetadata?.setup === undefined)
@@ -619,13 +634,11 @@ export async function runAddCommand(
       dependencies.hasInteractiveTerminal?.() ??
       defaultAddCommandDependencies.hasInteractiveTerminal!();
     if (options.nonInteractive) {
-      logger.log(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "progress",
-          message: options.skipInstall ? `Setup ${item}` : `Installed ${item}`,
-        }),
-      );
+      writeHeadlessSetupEvent(logger, {
+        version: 1,
+        type: "progress",
+        message: options.skipInstall ? `Setup ${item}` : `Installed ${item}`,
+      });
     }
     if (options.skipSetup === true) {
       if (options.nonInteractive) return reportCompletion(logger, item, { facts: [] }, options);
@@ -676,6 +689,18 @@ export async function runAddCommand(
   return runRegistryAction(logger, appRoot, action, {
     rethrow: (error) =>
       options.throwSetupFailures === true && error instanceof RegistrySetupFailedError,
+    onError: options.nonInteractive
+      ? (error) => {
+          if (error instanceof RegistryInstallFailedError && error.headlessEventEmitted) return;
+          writeHeadlessSetupEvent(logger, {
+            version: 1,
+            type: "failed",
+            item,
+            completedItems: [],
+            message: errorMessage(error),
+          });
+        }
+      : undefined,
   });
 }
 export async function runRegistryListCommand(
