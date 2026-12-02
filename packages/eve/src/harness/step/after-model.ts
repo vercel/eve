@@ -155,6 +155,7 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
       (await stepEndsTurn(result, responseMessages, input.endsTurnTools));
     const parked = {
       ...(endsTurn && { endsTurn: true as const }),
+      ...(result.excludedTools !== undefined && { excludedTools: result.excludedTools }),
       event: { sequence, stepIndex, turnId },
       messages: answerCallsThatWontRun(responseMessages, result),
       tasks: [...dispatched.workflowRequests, ...promoted.workflowRequests],
@@ -173,6 +174,7 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
           toolCall.input,
           { sequence, stepIndex, turnId },
           definition?.workflowProgram?.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
+          result.excludedTools,
         );
       });
       await step.apply(savePrograms(step.view(), programs));

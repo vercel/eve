@@ -36,6 +36,7 @@ export function newProgram(
   input: unknown,
   event: StepCoordinates,
   maxSubagents: number,
+  excludedTools?: readonly string[],
 ): ProgramRun {
   const js = (input as { readonly js?: unknown } | null)?.js;
   return {
@@ -44,6 +45,7 @@ export function newProgram(
     code: typeof js === "string" ? js : "",
     counts: {},
     event,
+    ...(excludedTools !== undefined && excludedTools.length > 0 && { excludedTools }),
     maxSubagents,
     pending: [],
     resolutions: [],

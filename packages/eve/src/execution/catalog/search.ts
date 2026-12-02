@@ -129,6 +129,7 @@ function labelQuery(input: unknown): string {
 }
 
 export function createSearchTool(input: {
+  readonly connections: readonly ResolvedConnectionDefinition[];
   readonly deferred: readonly HarnessToolDefinition[];
   readonly describe: (definition: HarnessToolDefinition) => string;
   readonly reach: SearchReach;
@@ -180,13 +181,19 @@ async function search(
   for (const channel of channels)
     if ("unavailable" in channel) reportUnavailable(channel.unavailable);
   const { registry } = catalog;
+  const allowedConnections = new Set(
+    catalog.connections.map(({ connectionName }) => connectionName),
+  );
+  const visibleConnections =
+    registry === undefined
+      ? []
+      : registry
+          .getConnections()
+          .filter(({ connectionName }) => allowedConnections.has(connectionName));
   if (registry !== undefined) {
-    const connections = registry
-      .getConnections()
-      .filter(
-        ({ connectionName }) =>
-          namespace === undefined || mayOwnNamespace(connectionName, namespace),
-      );
+    const connections = visibleConnections.filter(
+      ({ connectionName }) => namespace === undefined || mayOwnNamespace(connectionName, namespace),
+    );
     const found = await Promise.all(
       connections.map((connection) => searchConnection(registry, connection)),
     );
@@ -224,9 +231,7 @@ async function search(
   }
 
   if (namespace !== undefined && candidates.length === 0 && unavailable.length === 0) {
-    throw new Error(
-      unknownNamespaceMessage(namespace, registry?.getConnections() ?? [], catalog.subscriptions),
-    );
+    throw new Error(unknownNamespaceMessage(namespace, visibleConnections, catalog.subscriptions));
   }
 
   const limit = clampInteger(input.limit, 1, MAX_LIMIT, DEFAULT_LIMIT);

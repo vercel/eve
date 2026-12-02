@@ -76,6 +76,7 @@ export function askApprovals(
   view: SessionView,
   input: {
     readonly event: StepCoordinates;
+    readonly excludedTools?: SuspendedStep["excludedTools"];
     readonly messages: readonly ModelMessage[];
     readonly requests: readonly ApprovalAsk[];
     readonly tasks: readonly RuntimeWorkflowTaskRequest[];
@@ -90,6 +91,7 @@ export function askApprovals(
   const committed = pendingStart === -1 ? input.messages : input.messages.slice(0, pendingStart);
   const turn = suspend(view.turn, {
     ...(input.endsTurn === true && { endsTurn: true }),
+    ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
     ...(input.program !== undefined && { program: input.program }),
     event: input.event,
     messages: input.messages.slice(committed.length),
