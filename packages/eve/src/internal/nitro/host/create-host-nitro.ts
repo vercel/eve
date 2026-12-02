@@ -143,6 +143,9 @@ function toNitroConfig(
           resolveWorkflowModulePath(specifier),
         ]),
       ),
+      ...(spec.inlineWorkflowDelivery && {
+        "@workflow/core/inline-entry": built.workflowArtifacts.workflowsPath,
+      }),
       ...Object.fromEntries(
         Object.entries(INSTRUMENTATION_ALIAS_PATHS).map(([specifier, sourcePath]) => [
           specifier,

@@ -24,7 +24,7 @@ describe("resolveWorkflowModulePath", () => {
 });
 
 describe("resolveExpectedWorkflowVersion", () => {
-  it("reads the @workflow/core line from eve's own package.json", () => {
+  it("returns a semantic version for the vendored Core runtime", () => {
     expect(resolveExpectedWorkflowVersion()).toMatch(/^\d+\.\d+\.\d+/);
   });
 });

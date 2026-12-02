@@ -278,7 +278,7 @@
     },
     "build": {
       "dependsOn": ["^build"],
-      "env": ["VERCEL"],
+      "env": ["VERCEL", "WORKFLOW_INLINE_DELIVERY"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.eve/**",

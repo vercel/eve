@@ -271,6 +271,15 @@ overrides:
   '@modelcontextprotocol/sdk@<1.32.0': 1.32.2
   '@sveltejs/kit@>=2.42.0 <3.1.1': 3.4.1
   '@vercel/cli-config>zod': 4.6.7
+  '@workflow/core@5.8.1-516f98d>@workflow/errors': 5.2.1
+  '@workflow/core@5.8.1-516f98d>@workflow/serde': 5.0.1
+  '@workflow/core@5.8.1-516f98d>@workflow/utils': 5.1.1
+  '@workflow/core@5.8.1-516f98d>@workflow/world': 5.4.1
+  '@workflow/core@5.8.1-516f98d>@workflow/world-local': 5.6.1
+  '@workflow/core@5.8.1-516f98d>@workflow/world-vercel': 5.8.1
+  '@workflow/world-vercel@5.8.1-516f98d>@workflow/errors': 5.2.1
+  '@workflow/world-vercel@5.8.1-516f98d>@workflow/utils': 5.1.1
+  '@workflow/world-vercel@5.8.1-516f98d>@workflow/world': 5.4.1
   eve: workspace:*
 
 patchedDependencies:
@@ -2101,8 +2110,8 @@ importers:
         specifier: 'catalog:'
         version: 2.3.0(@opentelemetry/api-logs@0.223.1)(@opentelemetry/api@1.9.1)(@opentelemetry/instrumentation@0.219.0(@opentelemetry/api@1.9.1)(supports-color@10.2.2))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.223.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))
       '@vercel/queue':
-        specifier: 0.11.0
-        version: 0.11.0(@opentelemetry/api@1.9.1)
+        specifier: 0.11.1
+        version: 0.11.1(@opentelemetry/api@1.9.1)
       '@vercel/sandbox':
         specifier: 'catalog:'
         version: 4.0.0
@@ -2113,23 +2122,23 @@ importers:
         specifier: 1.28.63
         version: 1.28.63
       '@workflow/core':
-        specifier: 5.8.0
-        version: 5.8.0(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)(ws@8.22.2(bufferutil@4.1.0))
+        specifier: https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-core.tgz
+        version: https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-core.tgz(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)(ws@8.22.2(bufferutil@4.1.0))
       '@workflow/errors':
-        specifier: 5.2.0
-        version: 5.2.0
+        specifier: 5.2.1
+        version: 5.2.1
       '@workflow/serde':
         specifier: 5.0.1
         version: 5.0.1
       '@workflow/world':
-        specifier: 5.4.0
-        version: 5.4.0
+        specifier: 5.4.1
+        version: 5.4.1
       '@workflow/world-local':
-        specifier: 5.6.0
-        version: 5.6.0(@opentelemetry/api@1.9.1)
+        specifier: 5.6.1
+        version: 5.6.1(@opentelemetry/api@1.9.1)
       '@workflow/world-vercel':
-        specifier: 5.8.0
-        version: 5.8.0(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)
+        specifier: https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-world-vercel.tgz
+        version: https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-world-vercel.tgz(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)
       ai:
         specifier: 'catalog:'
         version: 7.0.177(zod@4.6.7)
@@ -8410,8 +8419,8 @@ packages:
       '@opentelemetry/sdk-metrics': '>=2.0.0 <3.0.0'
       '@opentelemetry/sdk-trace-base': '>=2.0.0 <3.0.0'
 
-  '@vercel/queue@0.11.0':
-    resolution: {integrity: sha512-kdf7oOrVphPW2+eNk7KdwkjNnnWPR0/N/Ih4OvUG3/ocDWp7OwpraaW6uFhitVEQehpSt+iJsjOaZ2pH3DqbqQ==}
+  '@vercel/queue@0.11.1':
+    resolution: {integrity: sha512-tbHHiiOv+Pe+l5oa8WAP2+tOcM44BL1Lfh23FZrakyiLptu0rYxRySfou8EzJk0dEswISqqm1CPmlsORMkxqeg==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.0.0
@@ -8612,8 +8621,9 @@ packages:
   '@webgpu/types@0.1.74':
     resolution: {integrity: sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA==}
 
-  '@workflow/core@5.8.0':
-    resolution: {integrity: sha512-eAEewxeTHCLntqqE43eDy/ilJVTOm3+3nnLyZA5r6Onc5WPRgaD/hCu9T65ujCOpIDGVdR0wEKT75tGMheCwag==}
+  '@workflow/core@https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-core.tgz':
+    resolution: {integrity: sha512-+MpGZVs2VHhXCDcGt5J/+fyqV3YOlUyeJ1nIkMxUQLTMWfxODfB/kX+foEWU7Ida26idlCMl4hhbNOGrqX3YLg==, tarball: https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-core.tgz}
+    version: 5.8.1-516f98d
     peerDependencies:
       '@opentelemetry/api': '1'
     peerDependenciesMeta:
@@ -8622,6 +8632,9 @@ packages:
 
   '@workflow/errors@5.2.0':
     resolution: {integrity: sha512-/28JCglvnJblUfbvj5bAH57UJYekI9h74hIUQ2PwiZYYSTKqlisqwOtdAnXwsOpoZ1hIhXODad/Dgz1tsU8PiQ==}
+
+  '@workflow/errors@5.2.1':
+    resolution: {integrity: sha512-hq9GtZGNHQL2BfjnQ4DK8VaZ/qz1o/TdLus8MzjvVBmuz5E8XAC82Dw/CeTIn6l42VeBVWHjNBv7+LmHef6jPQ==}
 
   '@workflow/serde@4.1.0':
     resolution: {integrity: sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ==}
@@ -8644,12 +8657,30 @@ packages:
       '@opentelemetry/api':
         optional: true
 
+  '@workflow/world-local@5.6.1':
+    resolution: {integrity: sha512-TvSN4At8sXIUj6YIP2k25vOoK1HQsG8kmTGTNg8QrU7ZBi7urIyWL21YPIGzdBED4ttxsReHu+4g53kKpXBekw==}
+    engines: {node: '>=22.13.0'}
+    peerDependencies:
+      '@opentelemetry/api': '1'
+    peerDependenciesMeta:
+      '@opentelemetry/api':
+        optional: true
+
   '@workflow/world-postgres@5.5.0':
     resolution: {integrity: sha512-CUYXsvmkCMxnIHttzDeK9VTnGblJhZhU1YCOz9vOSO7LzsAd0B8VDhw+NvAF/KanDfItfiwSCWmysNGqg1q4TA==}
     hasBin: true
 
-  '@workflow/world-vercel@5.8.0':
-    resolution: {integrity: sha512-Qkzo8IpZdLHGhtdI5gTrNz00P30RNhJYaecP6V8YmGIFBS8nY2/vvNnlv4Qc6BYfQX3YcOiSdTUPfy2n0Zjj6A==}
+  '@workflow/world-vercel@5.8.1':
+    resolution: {integrity: sha512-jPXJwH8b6zSAfcVQM+h9J5LFykkkVHy3wmYQNu76QW4CUf2dBZdSNIvVqJjjLNjQ4436EIMPi484GGh6olnE8g==}
+    peerDependencies:
+      '@opentelemetry/api': '1'
+    peerDependenciesMeta:
+      '@opentelemetry/api':
+        optional: true
+
+  '@workflow/world-vercel@https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-world-vercel.tgz':
+    resolution: {integrity: sha512-JBDoweJLw1ZCn3wSO4b+/gt4OfpSKGdQuUZCuStRxEDbNKB1C+yvpwsJQCA/HdNXXbqWNLP+SBEK2r/OtnGttQ==, tarball: https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-world-vercel.tgz}
+    version: 5.8.1-516f98d
     peerDependencies:
       '@opentelemetry/api': '1'
     peerDependenciesMeta:
@@ -8658,6 +8689,9 @@ packages:
 
   '@workflow/world@5.4.0':
     resolution: {integrity: sha512-PudtlSGr+yTJKFG0tHRpt0CSlPgVvwm9WzueDcRKWZCs4dvcy+2jNjYWTZzRYdc5eCOwY3zBI4/nlxDjNpVj7Q==}
+
+  '@workflow/world@5.4.1':
+    resolution: {integrity: sha512-d7SCcrldlU1+Q8HBaoItxASsn5wrWGAp/vIyUNsUQiUmcYqFqkev5zpc5CWY6sRglU9razx41fdjVBG3Ncl+zA==}
 
   '@zernio/chat-sdk-adapter@0.5.1':
     resolution: {integrity: sha512-2HlNkl+6RUmN7l/nUYrtHY1Vk9FGXzu5b8mQ+npiwfpEBmXA2HyxIWoz+VLGxXGMgiyxUCIve8afHeST8tuYog==}
@@ -13560,8 +13594,8 @@ packages:
   queue-microtask@1.2.3:
     resolution: {integrity: sha512-NuaNSa6flKT5JaSYQzJok04JzTL1CA6aGhv5rfLW3PgqA+M2ChpZQnAC8h8i4ZFkBS8X5RqkDBHA7r4hej3K9A==}
 
-  quickjs-wasi@3.7.0:
-    resolution: {integrity: sha512-6nOShBtCglrQL6yH+hptIfEdA1WlSmvY/Mm5Ypn9IvtsaDsrYIg8x+xoIXQt02w66a0f1eLTAj1lhfgAbJ4WVw==}
+  quickjs-wasi@3.7.1:
+    resolution: {integrity: sha512-AvvDOUb3vKb58DvoR3CdzbstkgKyJEnIbGWSACDfN/2KoSGIGnqEVC2/7XNF4erCPs3i6sHtJO9xFWzIMb8R/Q==}
 
   radix-ui@1.6.4:
     resolution: {integrity: sha512-Kpgb9sx08toOydBK42//0N3MqIPlqjHcY39CYuGG8+7DrF6+NTfAnc3o+f1kvoKzG6cI56ri7Z45XEBQqG1QqQ==}
@@ -22122,7 +22156,7 @@ snapshots:
       '@opentelemetry/sdk-metrics': 2.12.1(@opentelemetry/api@1.9.1)
       '@opentelemetry/sdk-trace-base': 2.12.1(@opentelemetry/api@1.9.1)
 
-  '@vercel/queue@0.11.0(@opentelemetry/api@1.9.1)':
+  '@vercel/queue@0.11.1(@opentelemetry/api@1.9.1)':
     dependencies:
       '@vercel/oidc': 3.8.10
       minimatch: 10.2.6
@@ -22391,22 +22425,22 @@ snapshots:
 
   '@webgpu/types@0.1.74': {}
 
-  '@workflow/core@5.8.0(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)(ws@8.22.2(bufferutil@4.1.0))':
+  '@workflow/core@https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-core.tgz(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)(ws@8.22.2(bufferutil@4.1.0))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@standard-schema/spec': 1.1.0
       '@types/ms': 2.1.0
       '@vercel/functions': 3.11.1(@aws-sdk/credential-provider-web-identity@3.972.88)(ws@8.22.2(bufferutil@4.1.0))
-      '@workflow/errors': 5.2.0
+      '@workflow/errors': 5.2.1
       '@workflow/serde': 5.0.1
       '@workflow/utils': 5.1.1
-      '@workflow/world': 5.4.0
-      '@workflow/world-local': 5.6.0(@opentelemetry/api@1.9.1)
-      '@workflow/world-vercel': 5.8.0(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)
+      '@workflow/world': 5.4.1
+      '@workflow/world-local': 5.6.1(@opentelemetry/api@1.9.1)
+      '@workflow/world-vercel': 5.8.1(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)
       acorn: 8.19.0
       devalue: 6.0.3
       ms: 2.1.3
-      quickjs-wasi: 3.7.0
+      quickjs-wasi: 3.7.1
       seedrandom: 3.0.5
       semver: 7.8.6
       ulid: 3.0.2
@@ -22425,6 +22459,12 @@ snapshots:
       '@workflow/world': 5.4.0
       ms: 2.1.3
 
+  '@workflow/errors@5.2.1':
+    dependencies:
+      '@workflow/utils': 5.1.1
+      '@workflow/world': 5.4.1
+      ms: 2.1.3
+
   '@workflow/serde@4.1.0': {}
 
   '@workflow/serde@4.1.0-beta.2': {}
@@ -22440,6 +22480,18 @@ snapshots:
       '@workflow/errors': 5.2.0
       '@workflow/utils': 5.1.1
       '@workflow/world': 5.4.0
+      async-sema: 3.1.1
+      ulid: 3.0.2
+      undici: 7.30.2
+      zod: 4.6.7
+    optionalDependencies:
+      '@opentelemetry/api': 1.9.1
+
+  '@workflow/world-local@5.6.1(@opentelemetry/api@1.9.1)':
+    dependencies:
+      '@workflow/errors': 5.2.1
+      '@workflow/utils': 5.1.1
+      '@workflow/world': 5.4.1
       async-sema: 3.1.1
       ulid: 3.0.2
       undici: 7.30.2
@@ -22494,14 +22546,34 @@ snapshots:
       - supports-color
       - typescript
 
-  '@workflow/world-vercel@5.8.0(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)':
+  '@workflow/world-vercel@5.8.1(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)':
     dependencies:
       '@vercel/functions': 3.11.1(@aws-sdk/credential-provider-web-identity@3.972.88)(ws@8.22.2(bufferutil@4.1.0))
       '@vercel/oidc': 3.2.0
-      '@vercel/queue': 0.11.0(@opentelemetry/api@1.9.1)
-      '@workflow/errors': 5.2.0
+      '@vercel/queue': 0.11.1(@opentelemetry/api@1.9.1)
+      '@workflow/errors': 5.2.1
       '@workflow/utils': 5.1.1
-      '@workflow/world': 5.4.0
+      '@workflow/world': 5.4.1
+      cbor-x: 1.6.9
+      ulid: 3.0.2
+      undici: 7.30.2
+      ws: 8.22.2(bufferutil@4.1.0)
+      zod: 4.6.7
+    optionalDependencies:
+      '@opentelemetry/api': 1.9.1
+    transitivePeerDependencies:
+      - '@aws-sdk/credential-provider-web-identity'
+      - bufferutil
+      - utf-8-validate
+
+  '@workflow/world-vercel@https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-world-vercel.tgz(@aws-sdk/credential-provider-web-identity@3.972.88)(@opentelemetry/api@1.9.1)(bufferutil@4.1.0)':
+    dependencies:
+      '@vercel/functions': 3.11.1(@aws-sdk/credential-provider-web-identity@3.972.88)(ws@8.22.2(bufferutil@4.1.0))
+      '@vercel/oidc': 3.2.0
+      '@vercel/queue': 0.11.1(@opentelemetry/api@1.9.1)
+      '@workflow/errors': 5.2.1
+      '@workflow/utils': 5.1.1
+      '@workflow/world': 5.4.1
       cbor-x: 1.6.9
       ulid: 3.0.2
       undici: 7.30.2
@@ -22515,6 +22587,12 @@ snapshots:
       - utf-8-validate
 
   '@workflow/world@5.4.0':
+    dependencies:
+      '@workflow/utils': 5.1.1
+      ulid: 3.0.2
+      zod: 4.6.7
+
+  '@workflow/world@5.4.1':
     dependencies:
       '@workflow/utils': 5.1.1
       ulid: 3.0.2
@@ -28510,7 +28588,7 @@ snapshots:
 
   queue-microtask@1.2.3: {}
 
-  quickjs-wasi@3.7.0: {}
+  quickjs-wasi@3.7.1: {}
 
   radix-ui@1.6.4(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
