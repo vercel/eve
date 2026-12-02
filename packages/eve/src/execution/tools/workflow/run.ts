@@ -51,6 +51,7 @@ export async function runWorkflowToolRun(
   let cleanupDeadline: Promise<"cancel"> | undefined;
   let outcome: WorkflowToolRunOutcome | undefined;
 
+  let closed = false;
   try {
     await reported;
     while (true) {
@@ -114,23 +115,33 @@ export async function runWorkflowToolRun(
       if (messages.some(isAnsweredOnControlHook)) await owner.register();
       await owner.relay(messages);
     }
+    if (signal.aborted) {
+      outcome = {
+        status: "cancelled",
+        reason:
+          signal.reason instanceof Error ? signal.reason.message : String(signal.reason ?? ""),
+      };
+    }
+    closed = true;
+    const closing = started.close();
+    if (outcome !== undefined) {
+      const usage = started.usage.total();
+      const [closeResult, deliverResult] = await Promise.allSettled([
+        closing,
+        owner.handleMessage({
+          from: createWorkflowBodyRef(run),
+          kind: "outcome",
+          result: outcome,
+          ...(usage !== undefined && { usage }),
+        }),
+      ]);
+      if (deliverResult.status === "rejected") throw deliverResult.reason;
+      if (closeResult.status === "rejected") throw closeResult.reason;
+    } else {
+      await closing;
+    }
   } finally {
-    await started.close();
-  }
-  if (signal.aborted) {
-    outcome = {
-      status: "cancelled",
-      reason: signal.reason instanceof Error ? signal.reason.message : String(signal.reason ?? ""),
-    };
-  }
-  if (outcome !== undefined) {
-    const usage = started.usage.total();
-    await owner.handleMessage({
-      from: createWorkflowBodyRef(run),
-      kind: "outcome",
-      result: outcome,
-      ...(usage !== undefined && { usage }),
-    });
+    if (!closed) await started.close();
   }
 }
 
