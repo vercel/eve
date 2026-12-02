@@ -470,6 +470,29 @@ describe("ScheduleDispatcher", () => {
       await expect(Promise.all(result.waitUntilTasks)).resolves.toEqual(["done", 42]);
       expect(result.sessions).toHaveLength(0);
     });
+    it("prevents unhandled rejections when waitUntil rejects before run finishes", async () => {
+      const runtime = createMockRuntime();
+      const rejection = new Error("early waitUntil failure");
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const result = await new ScheduleDispatcher({ runtime, channels: [] }).trigger({
+          scheduleId: "early-reject",
+          async run({ waitUntil }) {
+            waitUntil(Promise.reject(rejection));
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          },
+        });
+        const settled = await Promise.allSettled(result.waitUntilTasks);
+        expect(unhandled).toEqual([]);
+        expect(settled).toEqual([{ status: "rejected", reason: rejection }]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
     it("scopes user-auth sessions started through waitUntil to the active schedule", async () => {
       const runtime = createMockRuntime();
       const observed: Array<string | undefined> = [];

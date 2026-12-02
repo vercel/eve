@@ -6,7 +6,7 @@ import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger, logError } from "#internal/logging.js";
 import { areSchedulesDisabled, EVE_SCHEDULES_DISABLED_ENV } from "#internal/schedules/disabled.js";
 
 const log = createLogger("schedule.dispatch");
@@ -64,8 +64,31 @@ export async function dispatchScheduleTaskFromArtifacts(
 
   const result = await dispatcher.trigger(dispatchInput);
 
-  if (result.waitUntilTasks.length > 0) {
-    await Promise.allSettled(result.waitUntilTasks);
+  let settledCount = 0;
+  const rejections: unknown[] = [];
+  while (settledCount < result.waitUntilTasks.length) {
+    const batch = result.waitUntilTasks.slice(settledCount);
+    settledCount = result.waitUntilTasks.length;
+    const outcomes = await Promise.allSettled(batch);
+    for (const outcome of outcomes) {
+      if (outcome.status === "rejected") {
+        rejections.push(outcome.reason);
+        logError(log, "schedule background task failed", outcome.reason, {
+          scheduleId: schedule.name,
+          taskName,
+        });
+      }
+    }
+  }
+
+  if (rejections.length === 1) {
+    throw rejections[0];
+  }
+  if (rejections.length > 1) {
+    throw new AggregateError(
+      rejections,
+      `Schedule "${schedule.name}" had ${rejections.length} failed waitUntil tasks.`,
+    );
   }
 
   return {

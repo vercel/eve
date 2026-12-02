@@ -209,7 +209,9 @@ export class ScheduleDispatcher {
           };
         },
         waitUntil(task) {
-          waitUntilTasks.push(task);
+          const tracked = Promise.resolve(task);
+          tracked.catch(() => {});
+          waitUntilTasks.push(tracked);
         },
       },
       sessions,
