@@ -49,7 +49,7 @@ globalThis.fetch = async (url, init = {}) => {
     for (const { path: file } of input.fileChanges.deletions) git(["update-index", "-z", "--index-info"], { env, input: "0 " + "0".repeat(40) + "\t" + file + "\0" });
     for (const { path: file, contents } of input.fileChanges.additions) {
       const blob = git(["hash-object", "-w", "--stdin"], { input: Buffer.from(contents, "base64") });
-      const mode = git(["ls-files", "--stage", "--", file], { env }).split(" ")[0] || "100644";
+      const mode = git(["--literal-pathspecs", "ls-files", "--stage", "--", file], { env }).split(" ")[0] || "100644";
       git(["update-index", "--add", "--cacheinfo", mode + "," + blob + "," + file], { env });
     }
     const oid = git(["commit-tree", git(["write-tree"], { env }), "-p", input.expectedHeadOid, "-m", input.message.headline]);
@@ -128,9 +128,29 @@ test("edits an executable file and keeps its mode", async () => {
   const { stdout } = await publish();
 
   assert.equal(await git(remote, "rev-parse", "feature^{tree}"), expectedTree);
-  assert.match(await git(remote, "ls-tree", "feature", "existing.sh"), /^100755 /u);
   assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
   assert.equal(await git(work, "status", "--porcelain"), "");
+});
+
+test("fails without syncing when the published tree differs from the staged tree", async () => {
+  await chmod(join(work, "file.txt"), 0o755);
+  await git(work, "commit", "--quiet", "-am", "unpublished mode change");
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+  const before = {
+    tree: await git(work, "write-tree"),
+    head: await git(work, "rev-parse", "HEAD"),
+  };
+
+  await assert.rejects(publish(), (error: unknown) => {
+    const { code, stderr } = error as { code: number; stderr: string };
+    assert.equal(code, 1);
+    assert.match(stderr, /tree differs from the staged tree/u);
+    return true;
+  });
+
+  assert.equal(await git(work, "write-tree"), before.tree);
+  assert.equal(await git(work, "rev-parse", "HEAD"), before.head);
 });
 
 for (const kind of [
