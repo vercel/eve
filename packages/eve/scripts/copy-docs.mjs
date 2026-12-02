@@ -1,4 +1,4 @@
-import { cp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,6 +11,30 @@ const oldDistDocsDir = join(packageRoot, "dist", "docs");
 await rm(packageDocsDir, { recursive: true, force: true });
 await rm(oldDistDocsDir, { recursive: true, force: true });
 await cp(join(monorepoRoot, "docs"), packageDocsDir, { recursive: true });
+
+// Expand `"eve:include"` partial directives into clean Markdown links in the
+// packaged docs (for coding agents reading node_modules/eve/docs/).
+const INCLUDE_LINE_RE = /^\[([^\]]+)\]\((\.\/_parts\/[^\s)]+)\s+"eve:include"\)$/gm;
+async function walkMarkdown(dir) {
+  const entries = await readdir(dir);
+  const out = [];
+  for (const entry of entries) {
+    const full = join(dir, entry);
+    const info = await stat(full);
+    if (info.isDirectory()) out.push(...(await walkMarkdown(full)));
+    else if (entry.endsWith(".md") || entry.endsWith(".mdx")) out.push(full);
+  }
+  return out;
+}
+for (const file of await walkMarkdown(packageDocsDir)) {
+  const source = await readFile(file, "utf8");
+  if (!source.includes('"eve:include"')) continue;
+  const rewritten = source.replace(
+    INCLUDE_LINE_RE,
+    (_, label, target) => `See [${label}](${target}).`,
+  );
+  if (rewritten !== source) await writeFile(file, rewritten);
+}
 
 const benchmarkPage = join(packageDocsDir, "code-extension.mdx");
 const page = await readFile(benchmarkPage, "utf8").catch((error) => {

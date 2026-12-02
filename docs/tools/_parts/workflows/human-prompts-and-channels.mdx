@@ -1,0 +1,218 @@
+## Ask a human: `ctx.ask`
+
+```ts
+const answer = await ctx.ask(
+  {
+    prompt: string,
+    title?: string,
+    display?: "confirmation" | "select" | "text",
+    options?: { id: string; label: string; description?: string; style?: "primary" | "danger" | "default" }[],
+    initialOptionId?: string, // preselects this option when display is "select"
+    allowFreeform?: boolean,
+  },
+  { signal?: AbortSignal },
+);
+// | { status: "answered"; optionId?: string; text?: string }
+// | { status: "cancelled" }
+// | { status: "unavailable" }
+```
+
+`ctx.ask` opens a question on the session, reported as `interaction.opened`, and channels show it
+like a tool approval. Awaiting the answer pauses the run. The provided `ask_question` tool is built
+on `ctx.ask`.
+
+| `status`      | Meaning                                                                                                                                                                                                                              |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `answered`    | The person picked an option (`optionId`) or typed a reply (`text`).                                                                                                                                                                  |
+| `cancelled`   | The question was withdrawn before anyone answered, because `signal` or the call's `abortSignal` aborted or a `serve` body replied to the call. The stream reports `interaction.settled` as `withdrawn`, so clients stop offering it. |
+| `unavailable` | The session cannot ask for input, such as a scheduled run. `ctx.ask` returns this immediately.                                                                                                                                       |
+
+Set `initialOptionId` to preselect an option you already expect, such as the team inferred from the
+thread:
+
+```ts
+const answer = await ctx.ask({
+  prompt: "Which team owns this incident?",
+  display: "select",
+  options: teams.map((team) => ({ id: team.id, label: team.name })),
+  initialOptionId: inferredTeam.id,
+});
+```
+
+Only `display: "select"` uses `initialOptionId`, and there it must match one of the `options` ids,
+or `ctx.ask` throws a `TypeError` before it asks anyone. Slack, Discord, Microsoft Teams, and the `eve dev`
+terminal UI preselect the option, and ACP clients receive it as the form field's `default`. Other
+channels show the options without a preselection.
+On Slack and Discord, a **Use** button submits the preselected option, because those platforms send
+nothing when a person keeps the current selection.
+
+A plain follow-up message answers the question when it is the only one open. The message must match
+an option, or the question must allow free text. Answer a question from a subagent with a structured
+response.
+
+Race `ctx.ask` against `sleep` for a deadline:
+
+```ts
+const pending = ctx.ask({ prompt: `Deploy ${service}?`, options: APPROVE_OR_CANCEL });
+const answer = await Promise.race([pending, sleep("4h")]);
+if (answer === undefined) return { deployed: false, reason: "timed out" };
+```
+
+- The question belongs to the run, not the turn. It stays open until someone answers it, it is
+  withdrawn, or the run ends by returning, throwing, or cancellation.
+- Each question is answered once, so ask again for the next answer. Several questions can be open
+  at once.
+- A response carries only the option `id`, so choose ids that read well on their own, such as
+  `approve`. If a person answers after the question ended, for example from an old Slack menu, the
+  agent receives the `id` as a new message.
+- A response never steers. A new message that answers no open question follows the session's
+  `turnPolicy`. Steering withdraws the questions of the `execute` calls the turn waits on, such as
+  `ask_question`'s, but not a task's. See [Stop early for a new message](#stop-early-for-a-new-message).
+- An aborted `signal` asks the session to withdraw the question. If a person's answer reached the
+  session first, the ask resolves as `answered` and the channel shows it answered. Branch on
+  `status`, not on the signal.
+
+Compare the [`approval`](/docs/human-in-the-loop) policy, which gates the call before `execute` runs
+and can only show the model's input. Use both together: `approval` before the run, `ctx.ask` inside
+it.
+
+## Start channel sessions: `ctx.to`
+
+A workflow tool reaches the agent's channels with [`ctx.to(channel, target)`](/docs/tools#start-channel-sessions-ctxto), as an ordinary tool does. Call it in a `"use step"` helper that receives `ctx`, like `ctx.getSandbox()`; the workflow body throws when it calls it:
+
+```ts title="agent/tools/open_incident_channel.ts"
+import { defineWorkflowTool, type WorkflowStepToolContext } from "eve/tools";
+import { z } from "zod";
+import slack from "../channels/slack";
+import { createIncidentChannel } from "../lib/incidents";
+
+export default defineWorkflowTool({
+  description: "Open a Slack channel for an incident and continue the investigation there.",
+  inputSchema: z.object({ title: z.string(), summary: z.string() }),
+  async task({ title, summary }, ctx) {
+    "use workflow";
+    const channelId = await createChannel(title);
+    return await openIncident(ctx, channelId, summary);
+  },
+});
+
+async function createChannel(title: string) {
+  "use step";
+  return await createIncidentChannel(title);
+}
+
+async function openIncident(ctx: WorkflowStepToolContext, channelId: string, summary: string) {
+  "use step";
+  const delivery = await ctx
+    .to(slack, { channelId })
+    .send("Continue the investigation in this channel.", {
+      auth: ctx.session.auth.current,
+      history: [{ role: "user", text: summary }],
+      idempotencyKey: `${ctx.session.id}:${ctx.callId}:incident`,
+    });
+  return { channelId, sessionId: delivery.sessionId };
+}
+```
+
+A failed step retries, so pass an `idempotencyKey` that the retry repeats. Include `ctx.session.id`, because the target session dedupes keys from every sender. Add a label for each send, because `ctx.callId` is the same for every step of the call. Create the channel in its own step, so a retried send step reuses the saved `channelId` instead of creating another channel.
+
+`ctx.channel` holds the `kind`, `continuationToken`, and `metadata` of the channel serving the calling session, in the workflow body and in steps, as in [ordinary tools](/docs/tools#the-ctx-parameter).
+
+## Report progress: `yield`
+
+A workflow body can be an async generator whose yields report progress. A yield doesn't pause the
+body; await a workflow operation to pause.
+
+| Operation       | Behavior                                                          |
+| --------------- | ----------------------------------------------------------------- |
+| `yield value`   | Emits a `call.progress` snapshot for the pending tool call.       |
+| `return value`  | Ends the tool call with its output.                               |
+| No return value | Uses the last yield as output, or `null` if there were no yields. |
+
+An explicit `return null` also falls back to the last yield, so return an object when progress
+snapshots and the final result have different shapes. Each snapshot replaces the previous one and
+stays out of the model's history, unless it becomes the final output.
+
+```ts title="agent/tools/remind_with_progress.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { sleep } from "eve/workflow";
+import { z } from "zod";
+
+export default defineWorkflowTool({
+  description: "Schedule a reminder.",
+  inputSchema: z.object({ note: z.string(), delay: z.string() }),
+  async *execute({ note, delay }) {
+    "use workflow";
+    yield { status: "preparing reminder" }; // Published as progress for the pending call.
+    await sleep(delay); // Durable suspension while the timer is pending.
+    return { reminder: note }; // The tool result.
+  },
+});
+```
+
+See [yield and return](/docs/tools#yield-and-return) for the final-output rules.
+
+## Cancel and clean up: `ctx.abortSignal`
+
+`ctx.abortSignal` aborts when the call is cancelled by `session.cancel()`. For a task, it also aborts
+on `eve__task_cancel`, a failed turn, or the end of the session. For an `execute` call, a steering
+message aborts it too; see [Stop early for a new message](#stop-early-for-a-new-message). The signal
+survives replay, and a step that receives it sees the abort. Pass it into the steps that should
+stop, and clean up in `try/finally`:
+
+```ts
+async execute({ projectId }, ctx) {
+  "use workflow";
+  const jobId = await submitRender(projectId);
+  try {
+    return await waitForRender(jobId, ctx.abortSignal);
+  } finally {
+    if (ctx.abortSignal.aborted) await abortRender(jobId);
+  }
+}
+```
+
+After a cancel, the run waits up to 30 seconds for the body to stop, then ends as cancelled whether
+or not it did. A body paused on a hook or a `sleep` doesn't see the signal. eve abandons it when
+the 30 seconds end, so clean up in steps that received the signal.
+
+The caller waits up to 35 seconds for a cancelled run to report its outcome, then forces the run to
+stop.
+
+## Stop early for a new message
+
+A steering message is one sent with `turnPolicy: "steer"` (the default) that answers no open
+question. It aborts the `ctx.abortSignal` of each `execute` call the turn waits on. A message that
+answers a question never stops a call, and steering never touches a
+[task](#run-calls-as-tasks-task).
+
+Steering does not cancel the call or end the turn. The call ends with what the body returns, and the
+model reads the new message after the step's workflow tool calls finish:
+
+- **Questions:** an open `ctx.ask` question is withdrawn and resolves as `cancelled`, unless a
+  person's answer reached the session first.
+- **Rejections:** a body that rejects after the abort, such as one whose step received the signal,
+  ends as `{ interrupted: true }` instead of failing.
+- **Paused bodies:** a body paused on a hook or a `sleep` doesn't see the signal, and it keeps the
+  turn waiting until it finishes.
+
+The body doesn't need to tell a steering message from a cancel: stop and return what you have.
+After a cancel, eve discards the result. The provided `sleep` tool races its timer against the
+signal:
+
+```ts
+import { sleep } from "eve/workflow";
+
+async execute(input, ctx) {
+  "use workflow";
+  const stopped = new Promise<"stopped">((resolve) =>
+    ctx.abortSignal.addEventListener("abort", () => resolve("stopped"), { once: true }),
+  );
+  const elapsed = sleep(input.seconds * 1_000).then(() => "elapsed" as const);
+  const woke = await Promise.race([elapsed, stopped]);
+  return woke === "elapsed" ? { waitedSeconds: input.seconds } : { interrupted: true };
+}
+```
+
+To keep a question or long work going while the conversation continues, define
+[`task`](#run-calls-as-tasks-task) instead of `execute`.

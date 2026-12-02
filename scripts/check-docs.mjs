@@ -36,7 +36,8 @@ const ROOTS = [
 // Only the top-level README.md is excluded. Nested READMEs (e.g.
 // channels/README.md) are site pages and must carry a `url:` frontmatter
 // override, validated below.
-const isExcluded = (relPath) => relPath === "README.md";
+const isPart = (relPath) => relPath.split("/").includes("_parts");
+const isExcluded = (relPath) => relPath === "README.md" || isPart(relPath);
 
 function walkMarkdown(dir) {
   const out = [];
@@ -211,8 +212,24 @@ function checkLinks(rootDir) {
     const sourceUrl = renderedUrl(rel, source);
     let m;
     while ((m = linkRe.exec(source)) !== null) {
-      let target = m[1].trim();
-      if (!target) continue;
+      let rawTarget = m[1].trim();
+      if (!rawTarget) continue;
+      // Handle `[Title](./_parts/foo.mdx "eve:include")` partial includes.
+      const includeMatch = rawTarget.match(/^(\S+)\s+"eve:include"$/);
+      if (includeMatch) {
+        const incPath = includeMatch[1];
+        const absInc = resolve(dirname(abs), incPath);
+        if (!existsSync(absInc) || !statSync(absInc).isFile()) {
+          failures.push({
+            root: "docs",
+            file: rel,
+            issue: `broken eve:include target → \`${incPath}\` (no such partial file)`,
+          });
+        }
+        continue;
+      }
+      // Strip optional Markdown link title: `[text](url "title")`.
+      let target = rawTarget.replace(/\s+"[^"]*"$/, "").trim();
       // Only validate doc-internal links.
       const isRel = target.startsWith("./") || target.startsWith("../");
       const isSite = target.startsWith("/docs/") || target === "/docs";
@@ -227,7 +244,7 @@ function checkLinks(rootDir) {
       failures.push({
         root: "docs",
         file: rel,
-        issue: `broken internal link → \`${m[1].trim()}\` (resolves to \`${resolvedUrl}\`, no such page)`,
+        issue: `broken internal link → \`${rawTarget}\` (resolves to \`${resolvedUrl}\`, no such page)`,
       });
     }
   }

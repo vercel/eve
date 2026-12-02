@@ -7,6 +7,7 @@ import { remarkMdxMermaid } from "fumadocs-core/mdx-plugins";
 import { defineConfig, defineDocs } from "fumadocs-mdx/config";
 import lastModified, { type LastModifiedPluginOptions } from "fumadocs-mdx/plugins/last-modified";
 import { remarkComponentMarkdown } from "./lib/geistdocs/remark-component-markdown";
+import { remarkIncludeParts } from "./lib/geistdocs/remark-include-parts";
 
 // Some docs use non-standard fenced code labels like
 // `\`\`\`384:401:path/to/file.ts` (line range + file path instead of a
@@ -40,7 +41,7 @@ export const docs = defineDocs({
     // and excluded from the site. A directory that should render as a clickable
     // sidebar folder uses an `index.md` (e.g. channels/index.md), which
     // Fumadocs auto-detects as the folder index.
-    files: ["**/*.{md,mdx}", "!README.md"],
+    files: ["**/*.{md,mdx}", "!README.md", "!**/_parts/**"],
     schema: sharedDocsSchema,
     postprocess: {
       includeProcessedMarkdown: true,
@@ -58,7 +59,12 @@ const lastModifiedVersionControl: LastModifiedPluginOptions["versionControl"] =
 // git-backed last-modified lookup when the deployment checkout is shallow.
 export default defineConfig({
   mdxOptions: {
-    remarkPlugins: [remarkMdxMermaid, remarkNormalizeCodeLang, remarkComponentMarkdown],
+    remarkPlugins: [
+      remarkIncludeParts,
+      remarkMdxMermaid,
+      remarkNormalizeCodeLang,
+      remarkComponentMarkdown,
+    ],
     rehypeCodeOptions: {
       themes: {
         light: geistShikiTheme,

@@ -1,0 +1,210 @@
+### Message hooks
+
+A message hook decides whether a Slack message starts a turn:
+
+- Return `{ auth }` to start a turn, or `null` to drop the message.
+- Add `context` to put background in history.
+- Add `history` to bring in prior conversation; see [Start from prior history](/docs/channels/eve#start-from-prior-history).
+- Add `title` to set the run title. Public conversations otherwise use the message text; DMs and private channels always use `Private message`.
+- Add `status: "deferred"` to show no thread status until the agent calls a tool. See [Status and guidance](#status-and-guidance).
+- Add `guidance` to tell the model how to treat this one message.
+- Add `turnPolicy` to set how this one message treats a running turn. `{ mode: "steer", principal: "retain" }` lets it join a turn that belongs to someone else. See [Control overlapping turns](#control-overlapping-turns).
+
+| Incoming event                    | Handler order                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------- |
+| App mention                       | `onAppMention` → `onMessage` → `onEvent` → built-in mention default             |
+| Direct message                    | `onDirectMessage` → `onMessage` → `onEvent` → built-in DM default               |
+| Un-mentioned code channel message | `onMessage` → `onAppMention` → `onEvent` → built-in default                     |
+| Other Slack message               | `onMessage` → `onEvent` → ignore                                                |
+| Edited message                    | `onMessageEdited` → `onEvent` → the hook a new message of the same kind reaches |
+| Other Events API event            | `onEvent` → ignore                                                              |
+
+Only the first defined handler runs. A hook that returns `null` drops the message instead of passing it down the table.
+
+- `onAppMention(ctx, message)` handles `app_mention`. By default, it identifies the sender within their workspace.
+- `onDirectMessage(ctx, message)` handles DMs, which need `message.im` and `im:history`. It never receives bot messages.
+- `onMessage(ctx, message)` handles other posted messages. `ctx.isBotMentioned()` and `ctx.isSubscribed()` let you answer only mentions or active threads.
+- `onMessageEdited(ctx, edit)` handles a person's edit to their own message in a thread that already has a session. See [Message edits](#message-edits).
+
+Without `onMessageEdited`, `onAppMention`, `onDirectMessage`, and `onMessage` also decide [edits](#message-edits) to the messages they receive. `ctx.edit` holds the edit while a hook decides one, and is unset for a new message. A hook with side effects, such as `ctx.send()`, `ctx.end()`, or a decision model call, should check `ctx.edit` so an edit doesn't repeat them.
+
+eve drops the app's own messages before any hook runs. Other bots' messages reach `onMessage`; check `message.author?.isBot` to ignore them.
+
+Hooks don't post anything. eve still acknowledges the message, shows progress, and posts the reply. To change what the agent posts, add [renderers](#customize-rendering).
+
+`onInteraction(action, ctx)` handles clicks on your own buttons and selects (`block_actions`). Clicks on eve's approval and question controls go to `onAnswers(ctx, submission)` instead. To open a modal from a button, pass `action.triggerId` to `ctx.slack.request("views.open", { trigger_id, view })` within about 3 seconds. To replace or delete the message the click came from, POST to `action.responseUrl`, for example `{ "delete_original": true }`. That is the only way to change an ephemeral message. eve adds the clicking user's Slack ID to the model message.
+
+`onShortcut(shortcut, ctx)` handles message and global shortcuts configured under **Interactivity & Shortcuts**. It receives the callback ID, user, workspace, and trigger ID, plus the message and channel for a message shortcut.
+
+`onSlashCommand(command, ctx)` handles **Slash Commands**. It receives the command, argument text, user, channel, workspace, trigger ID, and response URL. Both handlers can call the Slack API for the workspace. eve acknowledges the request immediately while the handler runs in the background:
+
+```ts title="agent/channels/slack.ts"
+import { slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  async onSlashCommand(command, ctx) {
+    if (command.command !== "/ask") return;
+    await ctx.slack.request("chat.postEphemeral", {
+      channel: command.channelId,
+      user: command.user.id,
+      text: `Received: ${command.text}`,
+    });
+  },
+});
+```
+
+The model sees each message as a `<slack_message>`. Its metadata blocks are `<sender>` with the sender's `type` and `id`, `<bot>` with the receiving app's `id` and `mentioned` (inbound messages only), and `<thread>`:
+
+```text
+<slack_message>
+<sender>
+type: user
+id: U01234567
+</sender>
+<bot>
+id: U07654321
+mentioned: true
+</bot>
+<thread>
+team_id: T01234567
+channel_id: C01234567
+thread_ts: 1700000000.000001
+message_ts: 1700000000.000004
+</thread>
+<content>
+<@U07654321> Who owns the deploy?
+</content>
+</slack_message>
+```
+
+`<content>` converts mrkdwn to Markdown but keeps `<@USER_ID>` mentions intact. It also includes the text of link previews and shared messages.
+
+#### Status and guidance
+
+`status` on a hook's result sets when eve shows that the agent is working on the message:
+
+| `status`                | What the thread shows                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------- |
+| `"immediate"` (default) | The `received` acknowledgement when the message arrives, then the thread status through the turn  |
+| `"deferred"`            | Nothing until the turn's first tool call finishes; a turn that ends with `no_reply` shows nothing |
+
+A call to a tool with [`label: false`](/docs/tools#label-tool-activity) shows no status and doesn't count as that first call, so a deferred turn that only adds a reaction and ends with `no_reply` stays silent.
+
+- Mentions and DMs outside code channels get the `received` acknowledgement, `Thinking...` by default, before their hook runs. Their session starts without waiting for it, so a custom `received` has no ordering guarantee relative to the turn's output. `"deferred"` keeps the rest of their turn quiet but can't take the acknowledgement back.
+- When several messages start one turn, the turn is quiet only if all of them are deferred. A message that isn't deferred and joins a quiet turn shows the status from then on.
+- [Edits](#message-edits) are always deferred. `status` on an `onMessageEdited` result has no effect.
+- For other messages, including every code channel message, `"deferred"` skips the `received` acknowledgement, including one your renderer writes. Renderers that set the thread status themselves still do.
+
+`guidance` adds text you write to this one message. The model sees it as a `<guidance>` block after the metadata blocks, and after an edit's `<diff>`, before `<content>`:
+
+```text
+<slack_message>
+<sender>
+type: user
+id: U01234567
+</sender>
+<bot>
+id: U07654321
+mentioned: false
+</bot>
+<thread>
+channel_id: C01234567
+thread_ts: 1700000000.000001
+message_ts: 1700000000.000004
+</thread>
+<guidance>
+This reply doesn't mention you. Answer only if it's meant for you; otherwise call `no_reply`.
+</guidance>
+<content>
+Alice, I can take the rollback.
+</content>
+</slack_message>
+```
+
+Guidance stays with its message when several messages join one turn. `context` doesn't: it goes before all of the turn's messages. eve skips guidance that is empty or only whitespace.
+
+The model reads guidance as eve's own annotation, outside the message content. eve encodes the `<` of its own block tags, such as `</content>` or `<guidance>`, inside message text, so a person can't close `<content>` or forge a guidance block. Never put user-controlled text, such as message text or profile names, in guidance.
+
+#### Message edits
+
+When a person edits one of their messages in a thread that already has a session, eve sends the edit to that session:
+
+- The edit follows the channel's [`turnPolicy`](#control-overlapping-turns) like any message. By default it joins a running turn, and if the agent already replied, it starts a new turn. With `turnPolicy: "queue"`, it waits behind the message it edits.
+- eve skips the `received` acknowledgement for the edit. A turn the edit starts shows no status until its first tool call finishes, so an agent that ends the turn with [`no_reply`](/docs/concepts/built-in-tools#no_reply) leaves no trace in the thread.
+- The edit adds no thread context or files, and doesn't answer an open approval or question.
+- eve ignores edits by bots and apps, link previews added to a message, and edits in threads without a session.
+
+By default, eve runs the edited message through the hook a new message of the same kind would reach. A hook that returns `null` drops the edit:
+
+| Edited message                                  | Hook that decides                                       |
+| ----------------------------------------------- | ------------------------------------------------------- |
+| In a DM                                         | `onDirectMessage` → `onMessage` → built-in DM default   |
+| Mentions the agent, before or after the edit    | `onAppMention` → `onMessage` → built-in mention default |
+| In a [code channel](#serve-slack-code-channels) | `onMessage` → `onAppMention` → built-in default         |
+| Other                                           | `onMessage` → ignore                                    |
+
+The built-in defaults send the edit with the author's workspace-scoped auth. An edit that removes the mention still reaches the agent, so it can tell it's no longer wanted. The hook's `guidance` goes into the edit's block, so with the hook in [Continue conversations without repeated mentions](#continue-conversations-without-repeated-mentions), an edit to a followed reply arrives with the same guidance.
+
+Set `onMessageEdited(ctx, edit)` to choose which edits reach the agent instead. Return `{ auth }` to send the edit, or `null` to drop it. `edit.message` is the edited message at its original `ts`, `edit.previousText` is the text before the edit, and `edit.editedTs` is when the edit happened. For an edit, `ctx.isBotMentioned()` returns whether the message mentioned the agent before or after the edit, and `ctx.edit` holds the same edit as the hook's argument. An authored `onEvent` comes before the default but not before `onMessageEdited`.
+
+This hook sends every edit in a thread with a session, including replies without a mention. Apply the same checks as your other hooks before returning `{ auth }`:
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { defaultSlackAuth, slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+  onMessageEdited(ctx, edit) {
+    return { auth: defaultSlackAuth(edit.message, ctx) };
+  },
+});
+```
+
+With `messageContext.users`, the author is looked up before `onMessageEdited` runs. An agent that may hear about edits it has nothing to add to should have the `no_reply` tool and instructions to use it, such as "When a Slack edit doesn't change what you need to do, end your turn with `no_reply`."
+
+The model sees the edit as a `<slack_message_edit>` with the usual metadata blocks. `<edit>` holds `edited_ts`, `<diff>` lists the removed (`-`) and added (`+`) lines, and `<content>` holds the full edited message:
+
+```text
+<slack_message_edit>
+<sender>
+type: user
+id: U01234567
+</sender>
+<thread>
+channel_id: C01234567
+thread_ts: 1700000000.000001
+message_ts: 1700000000.000004
+</thread>
+<edit>
+edited_ts: 1700000000.000009
+</edit>
+<diff>
+-Deploy **api** to staging
++Deploy **api** to production
+</diff>
+<content>
+Deploy **api** to production
+</content>
+</slack_message_edit>
+```
+
+Slack doesn't always include the text before an edit. Then, and for a message too long to compare, `<edit>` has a `diff:` line that says why there is no `<diff>`.
+
+Slack sends edits only through the `message.channels`, `message.groups`, `message.im`, and `message.mpim` events, which need the `channels:history`, `groups:history`, `im:history`, and `mpim:history` scopes. The generated app manifest includes them. Vercel Connect's defaults include all of them except `message.mpim` and `mpim:history`; add those to the connector to receive edits in group DMs.
+
+### Attachments
+
+The agent receives the files attached to the message that reaches it. A mention without files also gets the files posted in the thread since the app's previous mention. A person can share a file and then ask about it.
+
+- The lookback covers up to 10 messages back and up to 1,000 replies into the thread, and skips the app's own messages.
+- DMs and threads the app answers without a mention get no lookback.
+- Files shared from services such as Google Drive or Dropbox are links, not Slack files, so they stay in the message text.
+- A download that fails or takes longer than 30 seconds reaches the model as a note.
+- Voice clips reach the model as an audio file label, not sound. See [Voice notes](/docs/patterns/voice-notes) to transcribe them.
+
+Images, PDFs, audio, video, and other files all reach the agent. See [Inbound attachments](/docs/sandbox#inbound-attachments) for which files the model reads directly.
+
+Private downloads use the session's app installation and need the `files:read` scope. Add it and reinstall the app before sending attachments. Downloads cover Slack's file hosts and URLs under [`api.fileBaseUrl`](#point-the-channel-at-a-different-slack-api-host), and use `api.fetch` when it's set. See [File uploads](/docs/channels/custom#file-uploads) for the `fetchFile` contract.
+
+eve saves files in the session sandbox under `/workspace/.eve/attachments`, and history keeps only that path. If eve can't reattach the original sandbox, later turns get a missing-file result. Store files outside the sandbox when the agent must keep them.

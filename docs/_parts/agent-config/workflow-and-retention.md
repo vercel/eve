@@ -1,0 +1,154 @@
+## Workflow world
+
+The Workflow world is the backend that stores and runs sessions, so they survive restarts and redeploys. Omit
+`experimental.workflow.world` to use Vercel Workflow on Vercel and the SDK's
+local world in local development or `eve start`. Self-hosted deployments can
+select a world package in the root `agent.ts`:
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  experimental: {
+    workflow: {
+      world: "@workflow/world-postgres",
+    },
+  },
+});
+```
+
+Install the package in your app; it must export a default factory or a
+`createWorld()` function. Install a version built against the same
+`@workflow/*` major version as your eve release, currently `5.x`:
+
+```bash
+pnpm add @workflow/world-postgres
+```
+
+eve fails at startup, naming the version to install, when the world targets a
+different major version.
+
+Put credentials, such as the Postgres connection string, and host-specific
+options in the environment variables the world package reads, not in
+`agent.ts`. If the package must stay external in hosted output, list it in
+`build.externalDependencies`. See [Workflow worlds](./guides/deployment/workflow-worlds)
+to choose a world and set up the Postgres world's database.
+
+## Workflow checkpoint batching
+
+eve saves a Workflow step after every model call and its inline tool calls. `experimental.workflow.modelCallsPerStep` lets one step run several
+sequential model calls:
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  experimental: {
+    workflow: {
+      modelCallsPerStep: 4,
+    },
+  },
+});
+```
+
+The value is a positive-integer maximum. Omit it for `1`. It applies
+separately to each root agent or declared subagent. A higher value can reduce
+save overhead in sequential tool loops, but more work runs again after a crash.
+If the step is interrupted, its earlier model calls and inline tool calls can
+run again, repeating provider costs, events, and side effects. Use stable
+idempotency keys for non-idempotent tools.
+
+A batch ends before eve waits for input, authorization, or other blocking work.
+It can end below the maximum when the turn completes or steering arrives. Before assistant output begins, steering can interrupt pending model
+generation; running tools finish before the batch yields. This option is
+experimental and may change or disappear in any release. See [Execution model
+and durability](./concepts/execution-model-and-durability#resuming-after-a-crash)
+for the retry behavior.
+
+## Run data retention
+
+Run-data retention is how long the Workflow World keeps a session's run data.
+Omit `experimental.workflow.retention` to derive it from the session's resolved
+[OpenTelemetry trace policy](./observability/otel#configure-opentelemetry) when
+the session starts:
+
+- When the policy allows both inputs and outputs, eve uses the World's default
+  retention period.
+- When the policy drops the trace or excludes either content direction, eve
+  requests deletion when the run ends (Workflow's `experimental_retention: 0`).
+  Workflow can't delete inputs and outputs separately.
+
+Without a custom policy, public conversations and development sessions use the
+World's default. Private and unknown-audience sessions outside development
+request `0`, even with no OpenTelemetry destination installed. Destination
+export filters and lifecycle-provider policies don't change the decision.
+
+Set `experimental.workflow.retention` to `0` to always request deletion, or to
+`"default"` to always keep run data for the World's default period. This
+override is experimental and has no compatibility promise:
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  experimental: {
+    workflow: {
+      retention: 0,
+    },
+  },
+});
+```
+
+The resolved value applies to every run of the session, including runs after a
+redeploy. Session timeout and [workflow tool](./tools/workflows) runs keep the
+World's default.
+
+Retention applies per agent. A [subagent](./subagents) with its own session uses
+its own explicit value or derives retention from its resolved trace decision,
+including any inherited content ceiling. `experimental.workflow.world` is root-only.
+
+At `0`, supporting Worlds delete run and step inputs, outputs, and errors;
+event payloads; and stream contents when the run reaches a terminal state. The
+data remains available while the session is active. Run, step, and event records
+remain for the World's default period. These records include IDs, timestamps,
+statuses, step names, and attributes, which can contain content such as eve's
+session title. Local traces, exported telemetry, and data stored by tools, channels, or
+model providers are not deleted.
+
+The Workflow World enforces deletion. A World older than spec version 4 rejects
+`0`, and a spec version 4 World without retention support keeps the data.
+Confirm support with your World provider. See
+[Workflow data retention](https://workflow-sdk.dev/docs/observability/retention).
+
+> ⚠️ **At `0`, completed session transcripts become unreadable.** Deletion races reads of finished runs. Depending on the World, reading deleted session history returns either an empty stream or `410` with `code: "session_expired"`. Persist anything you need to keep from inside a tool, or set `retention: "default"` to preserve completed-session reads independently of tracing.
+
+## Other defineAgent fields
+
+All other `defineAgent` fields are optional. For the exported types, see the [TypeScript API Reference](./reference/typescript-api).
+
+| Field          | Type                                  | Default          | Description                                                                                                                                                                                                                                                                                                         |
+| -------------- | ------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reasoning`    | `AgentReasoningDefinition`            | provider default | Provider-agnostic reasoning effort forwarded to the agent's turn model calls.                                                                                                                                                                                                                                       |
+| `modelOptions` | `AgentModelOptionsDefinition`         | none             | Provider option overrides forwarded to the model call, and [`promptCache`](#prompt-caching) settings.                                                                                                                                                                                                               |
+| `limits`       | `AgentLimitsDefinition`               | field-specific   | eve's [runtime limits](#runtime-limits).                                                                                                                                                                                                                                                                            |
+| `experimental` | `AgentExperimentalDefinition`         | unset            | Unstable opt-ins: [`workflow.world`](#workflow-world), [`workflow.modelCallsPerStep`](#workflow-checkpoint-batching), and [`workflow.retention`](#run-data-retention).                                                                                                                                              |
+| `build`        | `{ externalDependencies?: string[] }` | none             | Hosted-build packaging controls. `externalDependencies` keeps listed packages unbundled and includes them in the hosted output.                                                                                                                                                                                     |
+| `tool`         | `boolean \| "deferred"`               | `true`           | Exposes this agent to its parent model as a tool. `"deferred"` hides it from the tool list until the model finds it with `eve__search` and calls it with `eve__tool`. On the root agent, controls the built-in `agent` tool. With `false`, authored workflow tools can still call a subagent through `ctx.agent()`. |
+
+`externalDependencies` only controls packaging; it doesn't authorize, configure, or review any third-party service those packages call.
+
+During `eve dev`, packages listed in `externalDependencies` use normal Node.js resolution instead of being bundled, so restart the dev server after replacing one.
+
+## Where adjacent settings live
+
+| Concern                       | Lives in                                                                         |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| Instructions prompt           | `agent/instructions.md`, [Instructions](./instructions)                          |
+| Per-tool approval (HITL)      | `agent/tools/*.ts`, [Tools](./tools)                                             |
+| Agent-wide approval policy    | `approval` in `agent.ts`, [Human-in-the-Loop](./human-in-the-loop)               |
+| Inbound auth & network policy | the channel layer, [Auth & route protection](./guides/auth-and-route-protection) |
+| Sandbox / workspace           | `agent/sandbox/`, [Sandbox](./sandbox)                                           |
+| Telemetry & debugging         | `agent/instrumentation/`, [Instrumentation](./observability/instrumentation)     |

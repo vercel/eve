@@ -1,0 +1,361 @@
+## Run calls as tasks: `task`
+
+Define `task(input, ctx)` in place of `execute` when the conversation should continue while a call
+works. Examples are a twenty-minute deploy or research the model may not need right away. Waiting
+alone doesn't need a task, because a question, sleep, or approval in an `execute` call already holds
+no compute.
+
+```ts title="agent/tools/deploy.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { z } from "zod";
+import { runDeploy } from "../lib/deploy";
+
+export default defineWorkflowTool({
+  description: "Deploy a service.",
+  inputSchema: z.object({ service: z.string() }),
+  async task({ service }, ctx) {
+    "use workflow";
+    return await runDeploy(service, ctx.abortSignal);
+  },
+});
+```
+
+A `task` body gets the same `WorkflowToolContext` as an `execute` body. Returning finishes the call,
+a throw fails it, and an `async *task` generator can `yield` progress. Steering never aborts a task.
+
+Each call is a task with its own id, `<tool>-<6 characters>`:
+
+- **Receipt:** the call's tool result is a receipt, such as
+  `Started task deploy-4hd8sa. Its result will arrive in a <task_result> message.`, and the model
+  continues at once.
+- **Result:** the body's return value or its error arrives later as a `<task_result>` block in a
+  `task.result` message. eve adds the message before the model's next step. `toModelOutput` applies
+  to the result, not the receipt.
+
+The model waits for results with `eve__task_wait` and stops a task with `eve__task_cancel`. A turn
+can't end while tasks are working. See [Cancel and clean up](#cancel-and-clean-up-ctxabortsignal)
+for what aborts a task, and [Tasks](/docs/tools/tasks) for what the model sees, held turns, events,
+and limits.
+
+## Resumable tasks: `serve`
+
+Define `serve(receive, ctx)` when the model should be able to send a running task more input, such
+as a revision request. A `serve` body runs once per task and gets its calls from `receive()`:
+
+```ts title="agent/tools/release-plan.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { z } from "zod";
+import { revise, type Plan } from "../lib/release-plan";
+
+export default defineWorkflowTool({
+  description: "Draft a release plan and revise it on request.",
+  inputSchema: z.object({ request: z.string() }),
+  async serve(receive, ctx) {
+    "use workflow";
+    let plan: Plan | undefined;
+    for (;;) {
+      const { input, abortSignal } = await receive(); // the first call, then each by taskId
+      try {
+        plan = await revise(plan, input.request, { signal: abortSignal });
+        ctx.reply(plan); // a result; the task stays available
+      } catch (error) {
+        if (!abortSignal.aborted) throw error; // cancelled: wait for the next call
+      }
+    }
+  },
+});
+```
+
+A `serve` tool's calls are tasks, with the receipts and results
+[described above](#run-calls-as-tasks-task). [Tasks](/docs/tools/tasks) covers waiting, the turn
+rule, who can continue a task, and the task limit.
+
+### Receive calls and reply
+
+eve adds an optional `taskId` to the tool's model input and explains it in the description. The
+build fails if `inputSchema` declares its own `taskId`. A call without `taskId` starts a new task. Its
+receipt ends with
+`To send it another message, call release-plan again with taskId release-plan-7k2m9q.` A call with
+`taskId` goes to that task. Its receipt starts `Sent to task release-plan-7k2m9q.` The
+`taskId` must name an unfinished task this tool started, or the call fails with `UNKNOWN_TASK`.
+Any caller in the session can send it.
+
+- `receive()` resolves with the next call, `{ input, callId, abortSignal }`, with `input` validated
+  by `inputSchema`. The first call is the one that started the task. Later calls arrive in order.
+- eve keeps calls that arrive while the body isn't waiting. A second `receive()` while one is
+  pending returns the same promise.
+- A call counts as received once its promise resolves, even if it lost a `Promise.race`. The next
+  `ctx.reply()` answers it, so keep a raced `receive()` promise until you read the call.
+- `ctx.reply(output)` answers every call received so far. Each call reports its own
+  `call.settled`, the model receives the reply once, and the task goes idle until its next call.
+- A reply with no call waiting is dropped, and `ctx.ask` throws while no call is waiting.
+- A reply withdraws the open questions of the calls it answers. It doesn't abort their
+  `abortSignal`, so work after the reply keeps running.
+- Returning answers the calls still waiting and ends the task; a throw fails them. `serve` isn't a
+  generator, so it can't `yield` progress.
+
+### Working, idle, and cancelled tasks
+
+- A resumable task is working while one of its calls has no result, and idle otherwise. Only a
+  working task holds the turn and counts toward the
+  [task limit](/docs/tools/tasks#ownership-and-limits).
+- One stretch of work runs from a call reaching an idle task until a reply or cancel ends its
+  calls. Calls in a stretch share one `abortSignal`. The next stretch gets a new one, so a task can
+  be cancelled any number of times.
+- `eve__task_cancel`, `session.cancel()`, and a failed turn end the waiting calls as `cancelled`,
+  abort the stretch's signal, and make the task idle.
+- To stay available after a cancel, the body must catch the abort and return to `receive()` within
+  30 seconds, as the example does. Otherwise the task finishes. A body that ignores the signal keeps
+  working, and its reply is dropped.
+- The task finishes when its body returns or throws, or when the session ends. The end of the
+  session aborts the current signal and rejects a pending `receive()`.
+
+### Calls from several callers
+
+A later call can come in a later turn, from a different caller than the one that started the task.
+Once `receive()` resolves with a call, the context describes that call:
+
+- `ctx.session.turn` is the call's turn, and `ctx.session.auth` is the auth the session accepted the
+  call with. Steps that receive `ctx` see the same values, so `getToken`, `requireAuth`, and
+  connections use that call's auth.
+- `ctx.agents` lists the agents the call may open, including dynamic agents selected in its turn.
+- The call's `call.started` and `call.settled` events carry its `callId` and turn. So do the
+  questions and sign-ins the body opens while serving it.
+- A session the body opens with `ctx.agent` belongs to that call. Its `session.parent` names the
+  call's `callId` and turn, even after later calls. A remote receiver accepts that parent only from
+  a trusted forwarder.
+- Each message to that child uses the call's auth. Remote identity follows the
+  [forwarding rules](../guides/remote-agents#forwarding-the-caller-identity).
+- When trace context is available, a local child's first turn uses the call's tool span as its
+  parent. A remote child's first turn starts its own trace, linked to that span with
+  `eve.link.type=agent.dispatch`. Later child turns start new traces.
+
+Variables the body keeps between calls, such as `plan`, can hold another caller's output. Key
+per-caller data on these `ctx.session.auth.current` fields together: `authenticator`, `issuer`,
+`principalType`, and `principalId`. A `principalId` is unique only within its authenticator and
+issuer. Anonymous callers, whose `current` is `null` or whose `principalType` is `"anonymous"`,
+share one identity, so don't keep per-person data for them. Any caller in the session can continue
+or cancel the task; see [Tasks](/docs/tools/tasks#ownership-and-limits).
+
+Every [agent tool](/docs/subagents), including the built-in `agent` tool and remote agents, is a
+`serve` tool. Each agent task holds one session with the agent and replies with the final response
+of each agent turn. Unlike other `serve` tasks, cancelling an agent task ends it, so start a new
+task to delegate again.
+
+## Delegate work: `ctx.agent`
+
+`ctx.agent(name, options?)` returns a session with an agent, shaped like the TypeScript client's
+session. The session opens on its first `send`, and each `response.result()` resolves when that
+message's turn ends:
+
+```ts
+import { z } from "zod";
+
+const reviewer = ctx.agent("reviewer");
+const response = await reviewer.send("Review the deployment plan for security risks.", {
+  outputSchema: z.object({ findings: z.array(z.string()) }),
+  signal: ctx.abortSignal,
+});
+const { data, reply, status } = await response.result();
+```
+
+Set `model` to run a local child on a different AI Gateway model. Every message sent through the
+returned session uses it:
+
+```ts
+const reviewer = ctx.agent("agent", {
+  model: "anthropic/claude-opus-5.5",
+});
+
+const response = await reviewer.send("Review the migration plan.", {
+  signal: ctx.abortSignal,
+});
+```
+
+The override changes only the model. The child keeps the target agent's instructions, tools, skills,
+connections, sandbox behavior, limits, reasoning, and explicit compaction model. Pass a selection
+object to override model-specific settings too:
+
+```ts
+const reviewer = ctx.agent("agent", {
+  model: {
+    model: "anthropic/claude-opus-5.5",
+    modelContextWindowTokens: 200_000,
+    reasoning: "high",
+  },
+});
+```
+
+Omit `modelContextWindowTokens` to read the context window from the AI Gateway model catalog
+recorded at build time. Set it for a model the catalog doesn't list; otherwise the first `send`
+rejects.
+
+The selection must contain an AI Gateway model id, because a live AI SDK `LanguageModel` can't be
+saved across waits. A remote agent rejects `model`, because its deployment owns its model
+configuration.
+
+The name is an available agent target:
+
+- On the root agent, `"agent"` starts a copy of the root agent. Delegated root copies and declared
+  subagents can't open that copy.
+- A declared subagent uses its path-derived name, and stays callable when hidden with `tool: false`
+  or `disableTool()`.
+- The name `agent` is reserved, so a declared subagent can't use it.
+- An unavailable name rejects the first `send`.
+
+`send(message, options?)` accepts text or `MessageContent<string | URL>`: up to 64 text and file
+parts. File `data` must be an HTTP(S) URL, as a string or `URL` object. eve rejects inline bytes,
+base64, and `data:` URLs before sending, so upload a local file first and send its URL:
+
+```ts
+await reviewer.send([
+  { type: "text", text: "Review Alice's report." },
+  { type: "file", data: "https://files.example/report.pdf", mediaType: "application/pdf" },
+]);
+```
+
+| Option         | Description                                                                                              |
+| -------------- | -------------------------------------------------------------------------------------------------------- |
+| `outputSchema` | Structured output for the turn, as a Standard JSON Schema such as a Zod schema, or a JSON Schema object. |
+| `signal`       | Aborting it cancels the turn the message started or joined. The turn still reports, as cancelled.        |
+
+A message sent while the child's turn is running joins that turn, and its response resolves with
+that turn's result. If the turn ends before the agent reads the message, the message starts the
+next turn. Its response, and those of earlier messages still waiting, resolve with that turn's
+result. A message sent while the session is idle starts the next turn. The session keeps its
+conversation between turns.
+
+`result()` returns:
+
+| Field          | Description                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------- |
+| `data`         | The structured value, when the turn requested `outputSchema`.                                             |
+| `reply`        | The agent's final reply text, when available.                                                             |
+| `status`       | `"completed"`, `"failed"`, or `"cancelled"`. Completion does not by itself mean the session ended.        |
+| `sessionEnded` | Whether the session ended with this turn.                                                                 |
+| `error`        | `{ message }` with the reason the turn failed. Required when `status` is `"failed"` and absent otherwise. |
+
+Each `ctx.agent(name, options?)` call returns a new session that only this workflow run can send to.
+The model sees only what the tool returns. The session ends when the run finishes, which cancels any
+turn still running.
+
+- **Local child:** runs with the caller's auth.
+- **Remote child:** its identity comes from the outbound request, not the caller's session. To
+  forward the caller's identity, set `forwardPrincipal: true` on the remote agent and configure the
+  receiver's `trustedForwarders`. See
+  [Forwarding the caller identity](../guides/remote-agents#forwarding-the-caller-identity).
+- **Questions and sign-ins:** a person answers the child's questions and sign-ins at the root
+  session, as for any subagent.
+
+The parent stream announces each session with `child.opened`. The event carries the agent `name`,
+the child's `sessionId`, its `stream` path, and its `owner`. `owner` is the task whose run opened
+the session, or the tool call when the call doesn't run as a task. Pass the event to
+[`session.agent(opened).stream()`](/docs/guides/client/streaming#follow-a-subagent) to follow the
+child.
+
+### Route to a hidden subagent with Jev
+
+Use an authored workflow tool when the parent model should decide to delegate, but [Jev](https://vercel.com/i/what-is-jev) should choose the specialist. Set `tool: false` on each specialist so the parent model sees only the routing tool. `ctx.agents` and `ctx.agent()` still reach the specialists.
+
+If the router may select the root-copy `agent`, give the root a `description` that says which work should stay with a copy of the root. Without one, `ctx.agents.agent.description` is an empty string, which `agentRouter()` skips.
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  description: "Coordinate cross-specialist tasks that need the root agent's complete toolset.",
+  model: "anthropic/claude-opus-5.5",
+});
+```
+
+```ts title="agent/subagents/researcher/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  description: "Investigation, analysis, and explanation",
+  model: "anthropic/claude-opus-5.5",
+  tool: false,
+});
+```
+
+```ts title="agent/subagents/operator/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  description: "Execution and operational changes",
+  model: "openai/gpt-6-sol",
+  tool: false,
+});
+```
+
+Define the model-visible router under `agent/tools/`. Build the Jev criteria from the subagents' descriptions, then pass its typed choice to `ctx.agent()`:
+
+```ts title="agent/tools/agent-router.ts"
+import { decide } from "eve/ai";
+import { defineWorkflowTool } from "eve/tools";
+import { z } from "zod";
+
+async function chooseTarget(
+  task: string,
+  criteria: Record<"researcher" | "operator", string>,
+  abortSignal: AbortSignal,
+) {
+  "use step";
+
+  const result = await decide({
+    signal: abortSignal,
+    state: { task },
+    questions: {
+      route: {
+        type: "choice",
+        instructions: "Which specialist should handle this task?",
+        criteria,
+      },
+    },
+  });
+
+  return result.answers.route.choice;
+}
+
+export default defineWorkflowTool({
+  description: "Route a task to the appropriate specialist.",
+  inputSchema: z.object({ task: z.string().min(1).max(8000) }),
+  async execute({ task }, ctx) {
+    "use workflow";
+
+    const target = await chooseTarget(
+      task,
+      {
+        researcher: ctx.agents.researcher.description,
+        operator: ctx.agents.operator.description,
+      },
+      ctx.abortSignal,
+    );
+
+    const response = await ctx.agent(target).send(task, { signal: ctx.abortSignal });
+    const { error, reply, status } = await response.result();
+    if (status === "failed") throw new Error(`${target} failed: ${error.message}`);
+    return reply ?? null;
+  },
+});
+```
+
+The decision runs in a step, so replay reuses it instead of repeating the routing request. The parent model sees only `agent-router`, and the selected subagent's reply becomes its tool result.
+
+`ctx.agents` holds agent metadata as it was when the session accepted the call, and replay doesn't change it. In a `serve` task, it follows the call being served. It includes agents hidden with `tool: false` or `disableTool()`, but no model definitions, credentials, or callbacks. In a top-level root workflow, `ctx.agents.agent` always exists as the root-copy target. A delegated root copy omits `agent`, so `agentRouter()` can't select another root copy. `ctx.agent()` still checks each target's availability.
+
+#### Route across every agent target
+
+To replace the model-facing `agent` tool with a router across every target in `ctx.agents`, export `agentRouter()` from the `agent` slot:
+
+```ts title="agent/tools/agent.ts"
+import { agentRouter } from "eve/tools/agent_router";
+
+export default agentRouter();
+```
+
+Its input is `{ message: string }`. `agentRouter()` considers only targets with a non-empty description. With two or more, Jev picks one from the message and descriptions; a sole target gets the message directly. The router sends the message to a new session with that agent. Each call runs as a [task](#run-calls-as-tasks-task), so the reply reaches the model as the task's result. In a top-level root session, the candidates include the root-copy `agent`; delegated root copies and declared subagent contexts include only their declared targets.
+
+When an authored tool accepts a JSON Schema supplied by the model, represent that input with a permissive object such as `z.looseObject({})`. Avoid `z.record(z.string(), z.json())`: its generated JSON Schema uses `propertyNames`, which OpenAI does not support. Validate the supplied value at the point where your tool consumes it.
+
+This pattern controls specialist selection, not whether the parent model delegates at all. Route before the parent model runs if every incoming request must go through Jev.

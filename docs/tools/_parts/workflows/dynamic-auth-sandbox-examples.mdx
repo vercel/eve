@@ -1,0 +1,309 @@
+## Add a runtime-generated workflow tool
+
+Export the provided `workflow` factory from `agent/tools/workflow.ts` when the model should write the
+JavaScript program at runtime:
+
+```ts title="agent/tools/workflow.ts"
+import { workflow } from "eve/tools/workflow";
+
+export default workflow({
+  maxSubagents: 20, // 1–128; omit for 100
+  mode: "task", // "task" (default) or "execute"
+});
+```
+
+The model supplies an async function body through the tool's `js` input. Omit `mode` to run each
+call as a [task](#run-calls-as-tasks-task) that delivers its output in a `task.result` message. Set
+`mode: "execute"` to run the program in the foreground so the turn waits for the result directly.
+
+Set `tools: true` alongside `mode: "execute"` for code mode: programs call the agent's tools,
+connections, and agents directly in the turn:
+
+```ts title="agent/tools/workflow.ts"
+import { workflow } from "eve/tools/workflow";
+
+export default workflow({
+  maxSubagents: 20,
+  mode: "execute",
+  tools: true,
+});
+```
+
+Inside a `tools: true` program, call any callable tool, connection tool, or agent as
+`await tools.<name>(input)` (use `tools["name"](input)` when the name isn't a JavaScript
+identifier), find unlisted tools with `await search({ query })`, or use
+`await ctx.agent(name, { message, outputSchema? })` as an alias for agent calls (passing `model`
+when the target tool declares it, such as `agent({ models })`). Programs
+read each tool's raw return value rather than its `toModelOutput` projection, validate outputs
+against declared `outputSchema` definitions (throwing a catchable `InvalidToolOutput` error on
+mismatch), pause cleanly for batched `Promise.all` approvals or connection sign-ins, replay settled
+calls without re-running them after step interruptions, and stop early if a steering message
+arrives. Each program may make up to 1,024 total calls and `maxSubagents` agent calls, and cannot
+call tools that end the turn, `serve` tools, or another `workflow()` tool.
+
+Without `tools: true`, inside the function body, `ctx` exposes the workflow runtime's capabilities:
+
+| Member                                                                              | Behavior                                                                                                                    |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.agents`                                                                        | Frozen map of callable `{ [name]: { description } }` agents, including agents hidden with `tool: false` or `disableTool()`. |
+| `ctx.agent(name, { message, outputSchema?, files? })`                               | Starts a new child session and resolves to the reply or structured value. Supports `https://` `files`.                      |
+| `ctx.ask({ prompt, title?, display?, options?, allowFreeform?, initialOptionId? })` | Asks the user on the session's channel and resolves to their answer.                                                        |
+| `ctx.sleep(seconds)`                                                                | Pauses up to 1 year without holding compute and resolves to `{ waitedSeconds }`.                                            |
+| `ctx.progress(update)`                                                              | Emits a JSON-serializable progress report while the workflow runs.                                                          |
+
+```js
+await ctx.progress({ stage: "triage", agents: Object.keys(ctx.agents) });
+const [triage, review] = await Promise.all([
+  ctx.agent("ticket-triage", { message: JSON.stringify(tickets) }),
+  ctx.agent("ticket-review", { message: JSON.stringify(tickets) }),
+]);
+return { triage, review };
+```
+
+The program can't read session state, credentials, imports, or ordinary tools. Each `ctx.agent` call
+starts a new child session, so a program can't continue a child from an earlier call. Agent
+authorization, questions, approvals, and cancellation match sessions opened by authored workflow
+tools.
+
+`console.log`, `console.info`, `console.warn`, `console.error`, and `console.debug` capture output
+up to 64 KiB. When the program logs nothing, the tool returns the program's value directly. When it
+logs output, the tool returns `{ result, logs }`.
+
+The program resumes after every pending call in the current batch finishes, so `Promise.all`
+supports fan-out followed by fan-in. Await every `ctx.agent`, `ctx.ask`, `ctx.sleep`, and
+`ctx.progress` call before returning; leaving a call pending, such as the loser of `Promise.race` or
+`Promise.any`, fails the workflow.
+
+A failed child turn, an invalid `ctx.agent` call, or a call over `maxSubagents` throws a catchable
+`WorkflowProgramAgentError`. Invalid `ctx.ask`, `ctx.sleep`, or `ctx.progress` calls throw a
+catchable `WorkflowProgramError`. Uncaught errors report the line number, note when earlier calls
+already completed, and attach up to 4,000 characters of console output.
+
+Return values and call inputs pass through `JSON.stringify`, so a `Date` becomes a string and
+functions or `undefined` properties drop. Returning `undefined` yields `null`. Results over
+10,000 estimated tokens are truncated to their head and tail when shown to the model.
+
+| Limit                                   | Value                    |
+| --------------------------------------- | ------------------------ |
+| Return value or call input as JSON      | 1 MiB                    |
+| Child reply as JSON                     | 4 MiB                    |
+| Continuation state while waiting        | 8 MiB                    |
+| Program source                          | 256 KiB                  |
+| Captured console output                 | 64 KiB                   |
+| `ctx.progress` per update / per step    | 16 KiB / 64 KiB (64 max) |
+| Model-facing result before truncation   | 10,000 estimated tokens  |
+| JavaScript CPU time per start or resume | 30 seconds               |
+| Wall-clock time per start or resume     | 5 minutes                |
+
+Time spent waiting for child agents, human answers, or `ctx.sleep` does not count toward either time
+limit.
+
+## Authorize inside a step
+
+Pass `ctx` directly to a step helper and call `ctx.getToken(provider)` there, with the provider
+declaration and the API request inside the step. User-scoped providers resolve as the person whose
+call started the workflow tool, even if another person speaks in the session while it waits:
+
+```ts
+import { connect } from "@vercel/connect/eve";
+import type { WorkflowStepToolContext } from "eve/tools";
+
+async function readRepository(ctx: WorkflowStepToolContext, repository: string) {
+  "use step";
+  const provider = connect("github/my-agent");
+  const { token } = await ctx.getToken(provider);
+  const response = await fetch(`https://api.github.com/repos/${repository}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (response.status === 401) ctx.requireAuth(provider);
+  if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+  return response.json();
+}
+```
+
+The workflow body calls `await readRepository(ctx, repository)`.
+
+<Callout type="warning" title="Keep tokens out of step results">
+  eve records step results in the workflow's history, so do not return the token from the helper.
+  The step input is recorded too and, after sign-in, carries the provider's callback parameters,
+  such as a one-time authorization code. Bearer tokens are never written.
+</Callout>
+
+When sign-in is required, the step attempt ends and the channel shows the sign-in prompt. The
+workflow waits for the callback without holding compute. After the callback, eve retries **the whole
+interrupted step**, resolves the token, and continues. Completed steps don't run again.
+
+- Resolve auth before other side effects in that step, and make operations before `requireAuth`
+  safe to retry.
+- A token rejected immediately after sign-in fails instead of prompting again.
+- Provider declarations can be shared imports. Pass `ctx` directly, not nested inside another
+  argument or captured in a closure.
+- If the step fails and retries after a successful sign-in, eve reads the token from the provider
+  instead of reusing the callback. The provider must therefore persist the grant or token.
+- Cancelling an authorization wait withdraws its callback.
+
+## Use the session sandbox in a step
+
+Pass `ctx` directly to a step helper and call `ctx.getSandbox()` there. The step opens the
+[sandbox](/docs/sandbox) that the calling session's turns use. That includes a sandbox shared with
+a parent session, as in a copy started by the built-in `agent` tool. The step and the session see
+each other's files:
+
+```ts title="agent/tools/analyze.ts"
+import { defineWorkflowTool, type WorkflowStepToolContext } from "eve/tools";
+import { z } from "zod";
+
+export default defineWorkflowTool({
+  description: "Prepare the input file for an analysis run.",
+  inputSchema: z.object({ value: z.string() }),
+  async task(input, ctx) {
+    "use workflow";
+    await prepareInput(ctx, input);
+    return { path: "/workspace/input.json" };
+  },
+});
+
+async function prepareInput(ctx: WorkflowStepToolContext, input: { value: string }) {
+  "use step";
+  const sandbox = await ctx.getSandbox();
+  await sandbox.writeTextFile({ path: "/workspace/input.json", content: JSON.stringify(input) });
+}
+```
+
+- The workflow body can't open the sandbox, because it replays. `ctx.getSandbox()` in the body
+  throws and tells you to pass `ctx` to a step helper.
+- The step works with any sandbox provider. If the session recorded its sandbox before it called
+  the tool, the step resumes it. Otherwise, or if that sandbox is gone, the step runs your
+  `defineSandbox()` definition as the session's first turn would. Later turns open the same sandbox.
+- Your definition can run once for each caller that opens the sandbox before the session records
+  it, so make its setup safe to repeat.
+- The sandbox belongs to the session, not the step. When the step ends, even by throwing, the
+  sandbox keeps running. `sandbox.stop()` and `sandbox.delete()` in a step fail without a retry,
+  because the session's turns may be using the sandbox.
+- The session removes the sandbox when it ends, even when only a step opened it. A step still
+  running at that point can open the sandbox again, and nothing removes the new one.
+- When the eve server shuts down, it stops the sandboxes its sessions opened, but not one that only
+  a step opened. With Docker, that container keeps running until the session
+  [goes idle](/docs/sandbox#stop-an-idle-sandbox) or ends, or you stop it.
+- A step can use the sandbox while the session's turns use it, as subagents that share a sandbox
+  do. Give each one its own files to write.
+- Steps run at least once and retry after a failure, so make sandbox writes safe to repeat. Write
+  whole files instead of appending, or check for earlier output first.
+- When the session shares its parent's sandbox, the step opens it with the parent's sandbox
+  definition, and the parent removes it when the parent ends.
+- A step runs wherever the workflow runs. A sandbox on one machine's disk, such as just-bash, is
+  reachable from a step only on that machine, as in local development.
+
+## Workflow tool examples
+
+### Approve with a deadline and an escalation
+
+```ts
+async task({ service }, ctx) {
+  "use workflow";
+  const plan = await planDeploy(service);
+  const pending = ctx.ask({ prompt: `Deploy ${service}?`, display: "confirmation", options: APPROVE_OR_CANCEL });
+
+  let answer = await Promise.race([pending, sleep("4h")]);
+  if (answer === undefined) {
+    await pageOnCall(service);
+    answer = await Promise.race([pending, sleep("20h")]);
+  }
+
+  if (answer === undefined) return { deployed: false, reason: "timed out" };
+  if (answer.status !== "answered" || answer.optionId !== "approve") {
+    return { deployed: false, reason: "rejected" };
+  }
+  return { deployed: true, url: await applyDeploy(plan) };
+}
+```
+
+One question stays on the channel the whole time. As a `task`, the call doesn't hold the
+conversation, and steering doesn't withdraw the question. `pageOnCall` is a step, and returning
+withdraws the question.
+
+### Wait for an external system to call back
+
+```ts title="agent/tools/render_video.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { createWebhook, FatalError } from "eve/workflow";
+import { z } from "zod";
+import { submitRender } from "../lib/render";
+
+export default defineWorkflowTool({
+  description: "Render a video. Returns the URL once the render farm finishes.",
+  inputSchema: z.object({ projectId: z.string() }),
+  async execute({ projectId }) {
+    "use workflow";
+    const done = createWebhook();
+    const jobId = await submitRender(projectId, done.url);
+    const callback = await done;
+    const { status, url } = await callback.json();
+
+    if (status !== "ok") throw new FatalError(`Render ${jobId} failed: ${status}`);
+    return { url };
+  },
+});
+```
+
+`createWebhook` mints a URL under `/.well-known/workflow/v1/webhook/` that eve serves. The external
+system posts to it when it is done, and nothing runs in between. Use `createHook` with `resumeHook`
+for a deterministic token. To customize the HTTP response, pass `respondWith: new Response(...)` to
+`createWebhook`.
+
+### Ask now, act when answered
+
+```ts title="agent/tools/refund_order.ts"
+import { defineWorkflowTool } from "eve/tools";
+import { z } from "zod";
+import { issueRefund } from "../lib/refunds";
+
+export default defineWorkflowTool({
+  description: "Request approval to refund an order, then issue the refund once approved.",
+  inputSchema: z.object({ orderId: z.string(), amount: z.number() }),
+  async execute({ orderId, amount }, ctx) {
+    "use workflow";
+    const decision = await ctx.ask({
+      prompt: `Refund $${amount} on order ${orderId}?`,
+      display: "confirmation",
+      options: [
+        { id: "approve", label: "Refund", style: "primary" },
+        { id: "deny", label: "Deny" },
+      ],
+    });
+
+    if (decision.status !== "answered" || decision.optionId !== "approve") {
+      return { refunded: false };
+    }
+    return { refunded: true, receipt: await issueRefund(orderId, amount) };
+  },
+});
+```
+
+The turn waits while the approval card stays on the channel. When someone answers, the refund runs
+and the agent receives the outcome as the tool result.
+
+## Semantics
+
+A workflow tool call ends once, with the return value, the error, or a cancellation.
+
+While an `execute` call runs, the turn waits, and a message sent with `turnPolicy: "queue"` waits
+for it. A task doesn't hold the turn. See [Stop early for a new message](#stop-early-for-a-new-message)
+for `steer` messages.
+
+Errors follow the SDK. A thrown error in a step retries per the step's policy; `FatalError` does
+not. Errors crossing from a step preserve their class, so workflow code can use
+`instanceof FatalError` or `instanceof RetryableError`. When retries are exhausted, the SDK throws a `FatalError`
+with the original error in `cause`. `RetryableError` accepts `{ retryAfter }` as a duration
+string, a number of milliseconds, or a `Date`; its `retryAfter` property is the resolved retry date.
+The default delay is one second. An error that escapes the body fails the tool call.
+
+An interrupted dispatch can start a second run for the same call, and both runs may execute. Use an
+application idempotency key for side effects that must happen only once.
+
+The workflow id comes from the entry point's module path and function name. Inline entry points use
+the tool module and the name `execute`, `task`, or `serve`. For a tool that a top-level `const`
+holds, the name also carries the `const`, such as `escalate$execute`. Imported ones use their
+declaring module and name. Renaming or moving that function creates a new workflow. Runs in flight finish on the
+deployment that started them. A run that resumes on a deployment without its tool fails with an
+error naming the missing workflow.
