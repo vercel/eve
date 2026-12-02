@@ -25,6 +25,7 @@ import { SKILL_APPLICATION_MODES, type SkillScope } from "./types.ts";
 const LAYOUT = "v1";
 const SCHEMA_VERSION = 1;
 const MAX_CONFLICT_RETRIES = 8;
+const MAX_REMEMBERED_VERSION_KEYS = 4096;
 
 const versionEntrySchema = z.object({
   version: z.number().int().positive(),
@@ -196,6 +197,8 @@ class DocumentSkillRepository implements SkillRepository {
   readonly #now: () => Date;
   readonly #signal = new AbortController().signal;
   readonly #indexed = new Map<string, string>();
+  readonly #scopeVersionKeys = new Map<string, Map<string, string>>();
+  #rememberedVersionKeyCount = 0;
 
   constructor(options: DocumentRepositoryOptions) {
     this.#backend = options.backend;
@@ -268,9 +271,67 @@ class DocumentSkillRepository implements SkillRepository {
 
   async #readCatalog(scope: SkillScope): Promise<{ catalog: Catalog; version: string | null }> {
     const read = await this.#read(this.#catalogKey(scope), catalogSchema);
+    this.#rememberCatalogVersionKeys(scope, read?.value ?? null);
     return read
       ? { catalog: read.value, version: read.version }
       : { catalog: emptyCatalog(), version: null };
+  }
+
+  #versionRefKey(id: string, version: number): string {
+    return `${id}\0${version}`;
+  }
+
+  #forgetScopeVersionKeys(scopeKey: string): void {
+    const previous = this.#scopeVersionKeys.get(scopeKey);
+    if (!previous) return;
+    this.#rememberedVersionKeyCount -= previous.size;
+    this.#scopeVersionKeys.delete(scopeKey);
+  }
+
+  #rememberCatalogVersionKeys(scope: SkillScope, catalog: Catalog | null): void {
+    this.#forgetScopeVersionKeys(scope.key);
+    if (!catalog) return;
+    const keys = new Map<string, string>();
+    for (const [id, entry] of Object.entries(catalog.skills)) {
+      for (const { version, key } of entry.versions) {
+        keys.set(this.#versionRefKey(id, version), key);
+      }
+    }
+    if (keys.size === 0) return;
+    this.#scopeVersionKeys.set(scope.key, keys);
+    this.#rememberedVersionKeyCount += keys.size;
+    for (const [scopeKey, entries] of this.#scopeVersionKeys) {
+      if (
+        this.#rememberedVersionKeyCount <= MAX_REMEMBERED_VERSION_KEYS ||
+        this.#scopeVersionKeys.size <= 1
+      ) {
+        break;
+      }
+      this.#rememberedVersionKeyCount -= entries.size;
+      this.#scopeVersionKeys.delete(scopeKey);
+    }
+  }
+
+  async #resolveVersionKeys(
+    scope: SkillScope,
+    refs: readonly SkillVersionRef[],
+  ): Promise<Array<string | undefined>> {
+    const scoped = this.#scopeVersionKeys.get(scope.key);
+    if (scoped) {
+      const remembered = refs.map(({ id, version }) =>
+        scoped.get(this.#versionRefKey(id, version)),
+      );
+      if (remembered.every((key) => key !== undefined)) {
+        this.#scopeVersionKeys.delete(scope.key);
+        this.#scopeVersionKeys.set(scope.key, scoped);
+        return remembered;
+      }
+    }
+    const { catalog } = await this.#readCatalog(scope);
+    return refs.map(
+      ({ id, version }) =>
+        catalog.skills[id]?.versions.find((entry) => entry.version === version)?.key,
+    );
   }
 
   #updateCatalog<T>(
@@ -390,12 +451,12 @@ class DocumentSkillRepository implements SkillRepository {
     refs: readonly SkillVersionRef[],
   ): Promise<Array<SkillVersionRecord | null>> {
     if (refs.length === 0) return [];
-    const { catalog } = await this.#readCatalog(scope);
+    const keys = await this.#resolveVersionKeys(scope, refs);
     return Promise.all(
-      refs.map(async ({ id, version }) => {
-        const saved = catalog.skills[id]?.versions.find((entry) => entry.version === version);
-        if (!saved) return null;
-        const document = await this.#readVersion(saved.key);
+      refs.map(async ({ version }, index) => {
+        const key = keys[index];
+        if (key === undefined) return null;
+        const document = await this.#readVersion(key);
         return document ? toRecord(version, document) : null;
       }),
     );
@@ -546,6 +607,7 @@ class DocumentSkillRepository implements SkillRepository {
       }
       return entries;
     });
+    if (removed.length > 0) this.#forgetScopeVersionKeys(scope.key);
     await Promise.all(removed.flatMap(({ keys }) => keys.map((key) => this.#tombstone(key))));
     const removedIds = new Set(removed.map(({ id }) => id));
     return {

@@ -5,6 +5,7 @@ import type { ConversationContext, SessionAuthContext } from "eve/context";
 import { inMemory, type MemoryDocumentBackend } from "eve/memory/file";
 
 import extension from "../../extension/extension.ts";
+import alwaysOn from "../../extension/instructions/always-on.ts";
 import { documentRepository } from "../../extension/lib/document-repository.ts";
 import { loadTurnSkills } from "../../extension/lib/runtime.ts";
 import { spaceScope } from "../../extension/lib/scopes.ts";
@@ -13,6 +14,7 @@ import type {
   SkillChangeEvent,
   SkillScopeContext,
 } from "../../extension/lib/types.ts";
+import customSkills from "../../extension/skills/custom.ts";
 import manage from "../../extension/skills/manage.ts";
 import create from "../../extension/tools/create.ts";
 import list from "../../extension/tools/list.ts";
@@ -480,17 +482,50 @@ test("when another person steers the turn, personal skill reads and writes ask t
   );
 });
 
-const resolveManage = Object.getOwnPropertySymbols(manage)
-  .map((key): unknown => Reflect.get(manage, key))
-  .find((value) => typeof value === "function") as (
-  ctx: unknown,
-) => Promise<{ readonly description: string } | null>;
+const resolveDynamic = <T>(sentinel: object) =>
+  Object.getOwnPropertySymbols(sentinel)
+    .map((key): unknown => Reflect.get(sentinel, key))
+    .find((value) => typeof value === "function") as (ctx: unknown) => Promise<T>;
 
-function dynamicContext(turn: { readonly id: string } | null = { id: "turn-1" }) {
+const resolveManage = resolveDynamic<{ readonly description: string } | null>(manage);
+const resolveCustom = resolveDynamic<Record<string, { readonly content: string }> | null>(
+  customSkills,
+);
+const resolveAlwaysOn = resolveDynamic<{ readonly content: string } | null>(alwaysOn);
+
+function createMemoStore() {
+  const scopes = new Map<string, Map<string, string>>();
+  return (scopeName: string) => {
+    let entries = scopes.get(scopeName);
+    if (!entries) scopes.set(scopeName, (entries = new Map()));
+    return async <T>(key: unknown, fn: (occurrence: unknown) => T | Promise<T>): Promise<T> => {
+      const serializedKey = JSON.stringify(key);
+      const kept = entries.get(serializedKey);
+      if (kept !== undefined) return JSON.parse(kept) as T;
+      const value = await fn({
+        abortSignal: new AbortController().signal,
+        idempotencyKey: `${scopeName}:${serializedKey}`,
+      });
+      const serialized = JSON.stringify(value);
+      assert.ok(
+        Buffer.byteLength(serialized) <= 1024 * 1024,
+        `memo "${scopeName}" exceeded 1 MB cap`,
+      );
+      entries.set(serializedKey, serialized);
+      return JSON.parse(serialized) as T;
+    };
+  };
+}
+
+function dynamicContext(
+  turn: { readonly id: string } | null = { id: "turn-1" },
+  memo?: ReturnType<ReturnType<typeof createMemoStore>>,
+) {
   return {
     session: { id: "session-1", auth: { current: alice, initiator: alice } },
     conversation: inChannel,
     turn,
+    ...(memo !== undefined && { memo }),
   };
 }
 
@@ -512,4 +547,101 @@ test("the manage skill resolves scopes with the turn", async () => {
   assert.ok(await resolveManage(dynamicContext({ id: "persona-turn" })));
   assert.equal(await resolveManage(dynamicContext({ id: "other-turn" })), null);
   assert.equal(await resolveManage(dynamicContext(null)), null);
+});
+
+test("dynamic skills and always-on instructions memoize per turn across cold workers and refresh next turn", async () => {
+  const inner = inMemory();
+  let reads = 0;
+  const counting: MemoryDocumentBackend = {
+    async read(input) {
+      reads += 1;
+      return inner.read(input);
+    },
+    write: inner.write,
+  };
+  mount({ storage: counting });
+  await run(create, { ...deploy }, context());
+  await run(
+    create,
+    {
+      name: "persona",
+      description: "Always be concise.",
+      instructions: "Be concise.",
+      applicationMode: "always",
+    },
+    context(),
+  );
+
+  const memoFor = createMemoStore();
+  reads = 0;
+  const step1Custom = await resolveCustom(dynamicContext({ id: "turn-1" }, memoFor("custom")));
+  const step1AlwaysOn = await resolveAlwaysOn(
+    dynamicContext({ id: "turn-1" }, memoFor("always-on")),
+  );
+  assert.equal(reads, 4);
+  assert.equal(step1Custom?.deploy?.content, "Check the build.");
+  assert.match(String(step1AlwaysOn?.content), /Be concise\./);
+
+  await run(
+    create,
+    {
+      name: "triage",
+      description: ROUTING,
+      instructions: "Triage carefully.",
+      applicationMode: "on-demand",
+    },
+    context(),
+  );
+
+  mount({ storage: counting });
+  reads = 0;
+  const step2Custom = await resolveCustom(dynamicContext({ id: "turn-1" }, memoFor("custom")));
+  const step2AlwaysOn = await resolveAlwaysOn(
+    dynamicContext({ id: "turn-1" }, memoFor("always-on")),
+  );
+  assert.equal(reads, 0);
+  assert.deepEqual(Object.keys(step2Custom ?? {}), ["deploy"]);
+  assert.match(String(step2AlwaysOn?.content), /Be concise\./);
+
+  reads = 0;
+  const turn2Custom = await resolveCustom(dynamicContext({ id: "turn-2" }, memoFor("custom")));
+  const turn2AlwaysOn = await resolveAlwaysOn(
+    dynamicContext({ id: "turn-2" }, memoFor("always-on")),
+  );
+  assert.equal(reads, 5);
+  assert.deepEqual(Object.keys(turn2Custom ?? {}).sort(), ["deploy", "triage"]);
+  assert.match(String(turn2AlwaysOn?.content), /Be concise\./);
+});
+
+test("dynamic skills fall back without exceeding the memo size cap when skills are large", async () => {
+  const storage = inMemory();
+  mount({ storage });
+  const bigBody = "x".repeat(20_000);
+  for (let index = 0; index < 45; index += 1) {
+    await run(
+      create,
+      {
+        name: `skill-${index}`,
+        description: ROUTING,
+        instructions: bigBody,
+        applicationMode: "on-demand",
+      },
+      context(),
+    );
+  }
+  const memoFor = createMemoStore();
+  let memoCalls = 0;
+  const memo = memoFor("custom");
+  const trackedMemo: typeof memo = (key, fn) => {
+    memoCalls += 1;
+    return memo(key, fn);
+  };
+  const step1 = await resolveCustom(dynamicContext({ id: "turn-1" }, trackedMemo));
+  assert.equal(memoCalls, 1);
+  assert.equal(Object.keys(step1 ?? {}).length, 45);
+
+  mount({ storage });
+  const step2 = await resolveCustom(dynamicContext({ id: "turn-1" }, trackedMemo));
+  assert.equal(memoCalls, 2);
+  assert.equal(Object.keys(step2 ?? {}).length, 45);
 });
