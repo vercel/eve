@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -315,6 +315,100 @@ type Note = 'request from "./not-an-import"';`,
     expect(result).toMatchObject({ before: false, earlyAfter: true, lateAfter: true });
     expect(result.childParentTraceId).toBe(result.parentTraceId);
     expect(result.childParentSpanId).toBe(result.parentSpanId);
+  });
+
+  it("uses an installed @opentelemetry/api 1.10 peer at runtime and falls back to vendored when absent", async () => {
+    const appDir = await createTemporaryDirectory("eve-otel-peer-runtime-");
+    const sourceRoot = dirname(dirname(dirname(require.resolve("@opentelemetry/api"))));
+    const peerRoot = join(appDir, "node_modules", "@opentelemetry", "api");
+    await mkdir(dirname(peerRoot), { recursive: true });
+    await cp(sourceRoot, peerRoot, { recursive: true });
+    const manifestPath = join(peerRoot, "package.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { version: string };
+    const previousVersion = manifest.version;
+    manifest.version = "1.10.0";
+    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    for (const variant of ["esm", "esnext", "src"]) {
+      const versionFile = join(peerRoot, "build", variant, "version.js");
+      const source = await readFile(versionFile, "utf8");
+      await writeFile(versionFile, source.replaceAll(previousVersion, "1.10.0"));
+    }
+
+    const apiUrl = pathToFileURL(
+      join(COMPILED_VENDOR_ROOT, "@opentelemetry", "api", "index.js"),
+    ).href;
+    const vercelOtelUrl = pathToFileURL(
+      join(COMPILED_VENDOR_ROOT, "@vercel", "otel", "index.js"),
+    ).href;
+    const { stdout: peerStdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--conditions=eve-source",
+        "--input-type=module",
+        "--eval",
+        [
+          'import { createRequire } from "node:module";',
+          `const appRequire = createRequire(${JSON.stringify(join(appDir, "package.json"))});`,
+          'const appApi = appRequire("@opentelemetry/api");',
+          "appApi.diag.setLogger(new appApi.DiagConsoleLogger(), appApi.DiagLogLevel.WARN);",
+          `const vendoredApi = await import(${JSON.stringify(apiUrl)});`,
+          `const { registerOTel } = await import(${JSON.stringify(vercelOtelUrl)});`,
+          "const endedSpans = [];",
+          "registerOTel({",
+          "  autoDetectResources: false,",
+          "  instrumentations: [],",
+          '  serviceName: "eve-peer-otel-test",',
+          "  spanProcessors: [{ forceFlush: async () => {}, onEnd: (span) => endedSpans.push(span.name), onStart: () => {}, shutdown: async () => {} }],",
+          "});",
+          'const span = appApi.trace.getTracer("app").startSpan("app-span");',
+          "const recording = span.isRecording();",
+          "span.end();",
+          'vendoredApi.trace.getTracer("eve").startSpan("eve-span").end();',
+          "process.stdout.write(JSON.stringify({",
+          "  globalVersion: globalThis[Symbol.for('opentelemetry.js.api.1')]?.version,",
+          "  recording,",
+          "  endedSpans,",
+          "}));",
+        ].join("\n"),
+      ],
+      {
+        cwd: appDir,
+        env: { ...process.env, EVE_DEV_WORKER_APP_ROOT: appDir },
+      },
+    );
+    expect(JSON.parse(peerStdout)).toEqual({
+      globalVersion: "1.10.0",
+      recording: true,
+      endedSpans: ["app-span", "eve-span"],
+    });
+
+    const isolatedDir = await createTemporaryDirectory("eve-otel-fallback-runtime-");
+    const copiedApiPath = join(isolatedDir, "api.mjs");
+    await copyFile(join(COMPILED_VENDOR_ROOT, "@opentelemetry", "api", "index.js"), copiedApiPath);
+    const { stdout: fallbackStdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        [
+          `const api = await import(${JSON.stringify(pathToFileURL(copiedApiPath).href)});`,
+          "api.diag.setLogger(new api.DiagConsoleLogger(), api.DiagLogLevel.WARN);",
+          'const span = api.trace.getTracer("fallback").startSpan("noop");',
+          "process.stdout.write(JSON.stringify({",
+          "  globalVersion: globalThis[Symbol.for('opentelemetry.js.api.1')]?.version,",
+          "  hasTraceId: typeof span.spanContext().traceId === 'string',",
+          "}));",
+        ].join("\n"),
+      ],
+      {
+        cwd: isolatedDir,
+        env: { ...process.env, EVE_DEV_WORKER_APP_ROOT: "" },
+      },
+    );
+    expect(JSON.parse(fallbackStdout)).toEqual({
+      globalVersion: previousVersion,
+      hasTraceId: true,
+    });
   });
 
   it("does not generate source maps for vendored packages", async () => {

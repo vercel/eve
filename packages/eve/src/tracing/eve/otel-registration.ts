@@ -27,7 +27,36 @@ import { eveGlobal } from "#shared/eve-global.js";
 const REGISTRATION_SPAN_NAME = "eve.otel.registration";
 const REPLAY_DEDUPLICATION_LIMIT = 100_000;
 const PENDING_CHILD_SPAN_LIMIT = 10_000;
+const OTEL_GLOBAL_API_KEY = Symbol.for("opentelemetry.js.api.1");
 const require = createRequire(import.meta.url);
+
+interface OtelGlobalRegistry {
+  readonly propagation?: unknown;
+  readonly trace?: unknown;
+  readonly version?: unknown;
+}
+
+function readOtelGlobalRegistry(): OtelGlobalRegistry | undefined {
+  const registry = (globalThis as Record<symbol, unknown>)[OTEL_GLOBAL_API_KEY];
+  return registry !== null && typeof registry === "object"
+    ? (registry as OtelGlobalRegistry)
+    : undefined;
+}
+
+function readExistingOtelGlobalVersion(): string | undefined {
+  const version = readOtelGlobalRegistry()?.version;
+  return typeof version === "string" ? version : undefined;
+}
+
+function hasExistingOtelGlobal(slot: "propagation" | "trace"): boolean {
+  return Boolean(readOtelGlobalRegistry()?.[slot]);
+}
+
+function otelApiVersionMismatchError(version: string): Error {
+  return new Error(
+    `eve could not register OpenTelemetry because another copy of \`@opentelemetry/api\` (v${version}) already initialized the process-wide OpenTelemetry global. Install \`@opentelemetry/api\` as a direct dependency of your app so eve and your instrumentation share one \`@opentelemetry/api\` version.`,
+  );
+}
 
 class RegistrationMarkerPropagator {
   #injected = false;
@@ -152,6 +181,9 @@ export function registerOtelPipeline(input: {
   readonly serviceName: string;
 }): RegisteredOtelPipeline {
   const pipeline = input.otel;
+  const existingGlobalVersion = readExistingOtelGlobalVersion();
+  const hadGlobalTracer = hasExistingOtelGlobal("trace");
+  const hadGlobalPropagator = hasExistingOtelGlobal("propagation");
   const optionalPeerTracerProxy = captureOptionalPeerTracerProxy();
   const idGenerator = new AgentSpanIdGenerator();
   const markerPropagator = new RegistrationMarkerPropagator();
@@ -178,11 +210,25 @@ export function registerOtelPipeline(input: {
     rollbackRegistration({ ownsPropagator, ownsTracer });
   }
   if (!ownsTracer) {
+    if (
+      !hadGlobalTracer &&
+      existingGlobalVersion !== undefined &&
+      !hasExistingOtelGlobal("trace")
+    ) {
+      throw otelApiVersionMismatchError(existingGlobalVersion);
+    }
     throw new Error(
       "eve could not register OpenTelemetry because another runtime already owns the global tracer provider. Remove the other `registerOTel` call, or move its exporters into eve's `otelIntegration({ spanProcessors: [...] })`.",
     );
   }
   if (!ownsPropagator) {
+    if (
+      !hadGlobalPropagator &&
+      existingGlobalVersion !== undefined &&
+      !hasExistingOtelGlobal("propagation")
+    ) {
+      throw otelApiVersionMismatchError(existingGlobalVersion);
+    }
     throw new Error(
       "eve could not register OpenTelemetry because another runtime already owns the global propagator. Remove the other global propagator registration and declare propagators through eve's `otel()` instead.",
     );

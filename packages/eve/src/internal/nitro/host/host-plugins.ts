@@ -67,7 +67,11 @@ export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
     ]),
     input.instrumentationEntryPlugin ?? null,
     createPseudoPackagePlugin(),
-    createHostedGraphPlugin({ appRoot: input.appRoot, externals: input.externals }),
+    createHostedGraphPlugin({
+      appRoot: input.appRoot,
+      authoredPackageRoot: input.authoredPackageRoot,
+      externals: input.externals,
+    }),
     createExtensionMountPlugin(input.extensionMounts, input.extensionOverridePaths, {
       bindHandles: true,
     }),
