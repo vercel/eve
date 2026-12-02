@@ -1,6 +1,7 @@
 import { type AlsContext, contextStorage } from "#context/container.js";
 import { AuthKey, type SessionAuthContext } from "#context/keys.js";
 import { ConnectionAuthorizationFailedError } from "#connections/errors.js";
+import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
 import { developmentIdentity } from "#platform/entities.js";
 import { processPlatformNow } from "#platform/process.js";
 import type { AuthorizationDefinition, ConnectionPrincipal } from "#shared/connection-types.js";
@@ -17,6 +18,9 @@ export function resolveConnectionPrincipal(
   authorization: AuthorizationDefinition,
   ctx: AlsContext | undefined = contextStorage.getStore(),
 ): ConnectionPrincipal {
+  if (authorization.principalType === "user") {
+    holdCallerIdentity(connectionName, ctx);
+  }
   return resolveConnectionPrincipalFromAuth(connectionName, authorization, ctx?.get(AuthKey), ctx);
 }
 
