@@ -321,7 +321,7 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async #listAllTools(client: MCPClient): Promise<ListToolsResult["tools"]> {
-    const listedTools: ListToolsResult["tools"] = [];
+    const listedTools = new Map<string, ListToolsResult["tools"][number]>();
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
 
@@ -335,19 +335,16 @@ export class McpConnectionClient implements ConnectionClient {
             : client.listTools({ params: { cursor: currentCursor } }),
         protocolVersion: client.initializeResult?.protocolVersion,
       });
-      listedTools.push(...listResult.tools);
+      for (const tool of listResult.tools) listedTools.set(tool.name, tool);
 
-      const nextCursor = listResult.nextCursor;
-      if (typeof nextCursor !== "string" || nextCursor.length === 0) {
-        return listedTools;
-      }
-      if (seenCursors.has(nextCursor)) {
+      cursor = listResult.nextCursor;
+      if (!cursor) return [...listedTools.values()];
+      if (seenCursors.has(cursor)) {
         throw new Error(
           `MCP connection "${this.#connection.connectionName}" returned a repeated tools/list pagination cursor.`,
         );
       }
-      seenCursors.add(nextCursor);
-      cursor = nextCursor;
+      seenCursors.add(cursor);
     }
 
     throw new Error(

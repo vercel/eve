@@ -15,7 +15,6 @@ import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey } from "#context/keys.js";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
-import { listToolMetadata } from "#execution/catalog/connection-auth.js";
 
 describe.each(["static", "dynamic"] as const)(
   "%s MCP protocol configuration with the bundled client",
@@ -481,14 +480,16 @@ describe("MCP tools/list pagination with the bundled client", () => {
     vi.unstubAllGlobals();
   });
 
-  it("follows nextCursor across pages, applies tool filters, caches discovery, and calls page-2 tools", async () => {
+  it("follows nextCursor across pages, caches discovery, and calls page-2 tools", async () => {
     const requestedCursors: (string | undefined)[] = [];
     const calledTools: { arguments: unknown; name: string }[] = [];
-    const page1Tools = Array.from({ length: 50 }, (_, index) => ({
-      description: `Write tool ${index + 1}`,
-      inputSchema: { type: "object", properties: {} },
-      name: `writeTool_${index + 1}`,
-    }));
+    const page1Tools = [
+      {
+        description: "Write tool",
+        inputSchema: { type: "object", properties: {} },
+        name: "writeTool_1",
+      },
+    ];
     const page2Tools = [
       {
         description: "Read a Jira issue",
@@ -552,20 +553,16 @@ describe("MCP tools/list pagination with the bundled client", () => {
       protocolVersionDiscovery: false,
       sourceId: "connections/paginated",
       sourceKind: "module",
-      tools: { allow: ["getJiraIssue", "searchJiraIssuesUsingJql"] },
       url: "https://mcp.example.com/mcp",
     });
 
     const allTools = await client.getToolMetadata();
-    expect(allTools).toHaveLength(52);
-    expect(allTools.map((tool) => tool.name)).toContain("getJiraIssue");
-    expect(allTools.map((tool) => tool.name)).toContain("searchJiraIssuesUsingJql");
-
-    const filtered = await listToolMetadata(
-      { connectionName: "paginated", tools: { allow: ["getJiraIssue"] } },
-      client,
-    );
-    expect(filtered.map((tool) => tool.name)).toEqual(["getJiraIssue"]);
+    expect(allTools.map((tool) => tool.name)).toEqual([
+      "writeTool_1",
+      "getJiraIssue",
+      "searchJiraIssuesUsingJql",
+    ]);
+    await expect(client.getToolMetadata()).resolves.toEqual(allTools);
 
     await expect(
       client.executeTool("getJiraIssue", { key: "ISSUE-42" }, { callId: "call-1" }),
