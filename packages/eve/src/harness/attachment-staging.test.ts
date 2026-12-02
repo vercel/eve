@@ -475,6 +475,76 @@ describe("hydrateSandboxAttachments", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it("renders user and tool-result PDFs as labels without resuming the sandbox when inlinePdf is false", async () => {
+    const sandbox = mockSandbox();
+    const pdfBytes = Buffer.from("%PDF-1.4\n%%EOF\n");
+    const userPdf = await stageElsewhere(sandbox, {
+      data: pdfBytes,
+      filename: "survey.pdf",
+      mediaType: "application/pdf",
+      type: "file",
+    });
+    const [stagedToolMessage] = await contextStorage.run(
+      sessionContext("ses_stage_tool_pdf", sandbox),
+      () =>
+        stageToolResultMedia([
+          {
+            content: [
+              {
+                output: {
+                  type: "content",
+                  value: [
+                    {
+                      data: { data: pdfBytes.toString("base64"), type: "data" },
+                      filename: "result.pdf",
+                      mediaType: "application/pdf",
+                      type: "file",
+                    },
+                  ],
+                },
+                toolCallId: "call-pdf",
+                toolName: "read_file",
+                type: "tool-result",
+              },
+            ],
+            role: "tool",
+          },
+        ]),
+    );
+    const open = vi.spyOn(sandbox.access, "open");
+
+    const hydrated = await contextStorage.run(sessionContext("ses_no_inline_pdf", sandbox), () =>
+      hydrateSandboxAttachments([{ content: [userPdf], role: "user" }, stagedToolMessage!], {
+        inlinePdf: false,
+      }),
+    );
+
+    expect(hydrated[0]?.content).toEqual([
+      { text: `Attached file ${userPdf.filename} (application/pdf)`, type: "text" },
+    ]);
+    expect(hydrated[1]).toMatchObject({
+      content: [
+        {
+          output: {
+            type: "content",
+            value: [
+              {
+                text: expect.stringMatching(
+                  /^Attached file \/workspace\/\.eve\/attachments\/[0-9a-f]{16}\/result\.pdf \(application\/pdf\)$/,
+                ),
+                type: "text",
+              },
+            ],
+          },
+          toolCallId: "call-pdf",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    });
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("hydrates an image staged in this session without resuming the sandbox", async () => {
     const sandbox = mockSandbox();
     const ctx = sessionContext("ses_staged_here", sandbox);

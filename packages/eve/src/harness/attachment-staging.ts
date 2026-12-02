@@ -28,6 +28,7 @@ import {
   encodeSandboxRef,
   inlinesSandboxRefAsBytes,
   isSandboxRefUrl,
+  type InlineSandboxRefOptions,
   type SandboxRef,
 } from "#internal/attachments/sandbox-refs.js";
 import type { SandboxSession } from "#public/definitions/sandbox.js";
@@ -151,6 +152,7 @@ export async function stageToolResultMedia<T extends ModelMessage>(
 
 export async function hydrateSandboxAttachments(
   input: readonly ModelMessage[],
+  options?: InlineSandboxRefOptions,
 ): Promise<ModelMessage[]> {
   const messages = replaceUnresolvedFileParts(input);
   if (!messagesContainSandboxRef(messages)) {
@@ -164,7 +166,7 @@ export async function hydrateSandboxAttachments(
       if (!messageContainsSandboxRef(message)) {
         return message;
       }
-      const content = await hydrateMessageContent(message.content, read);
+      const content = await hydrateMessageContent(message.content, read, options);
       return { ...message, content } as ModelMessage;
     }),
   );
@@ -348,7 +350,11 @@ function isSandboxRefFilePart(part: unknown): part is FilePart {
   );
 }
 
-async function hydrateMessageContent(content: unknown, read: SandboxRefReader): Promise<unknown> {
+async function hydrateMessageContent(
+  content: unknown,
+  read: SandboxRefReader,
+  options?: InlineSandboxRefOptions,
+): Promise<unknown> {
   if (!Array.isArray(content)) {
     return content;
   }
@@ -357,7 +363,7 @@ async function hydrateMessageContent(content: unknown, read: SandboxRefReader): 
       if (isSandboxRefFilePart(part)) {
         const ref = decodeSandboxRef(part.data as URL);
         const label = renderSandboxRefAsTextPart(ref);
-        if (!inlinesSandboxRefAsBytes(ref)) {
+        if (!inlinesSandboxRefAsBytes(ref, options)) {
           return [label];
         }
         const bytes = await read(ref);
@@ -367,7 +373,9 @@ async function hydrateMessageContent(content: unknown, read: SandboxRefReader): 
       }
       if ((part as { type?: unknown }).type === "tool-result") {
         const toolResult = part as ToolResultPart;
-        return [{ ...toolResult, output: await hydrateToolOutput(toolResult.output, read) }];
+        return [
+          { ...toolResult, output: await hydrateToolOutput(toolResult.output, read, options) },
+        ];
       }
       return [part];
     }),
@@ -378,6 +386,7 @@ async function hydrateMessageContent(content: unknown, read: SandboxRefReader): 
 async function hydrateToolOutput(
   output: ToolResultOutput,
   read: SandboxRefReader,
+  options?: InlineSandboxRefOptions,
 ): Promise<ToolResultOutput> {
   if (output.type !== "content" || !output.value.some(isToolOutputRefFile)) {
     return output;
@@ -387,7 +396,7 @@ async function hydrateToolOutput(
       if (!isToolOutputRefFile(part) || part.data.type !== "url") return [part];
       const ref = decodeSandboxRef(part.data.url);
       const label = renderSandboxRefAsTextPart(ref);
-      if (!inlinesSandboxRefAsBytes(ref)) return [label];
+      if (!inlinesSandboxRefAsBytes(ref, options)) return [label];
       const bytes = await read(ref);
       if (bytes === null) return [renderMissingSandboxRef(ref)];
       return [

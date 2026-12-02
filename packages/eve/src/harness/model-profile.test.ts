@@ -14,6 +14,7 @@ const direct = {
   filesOutsideToolResults: false,
   gateway: false,
   googleSearchDropsTools: false,
+  inlinePdf: true,
 };
 
 describe("resolveModelProfile", () => {
@@ -62,7 +63,27 @@ describe("resolveModelProfile", () => {
     [
       "OpenAI-compatible Chat Completions",
       model("openai-compatible"),
-      { ...direct, filesOutsideToolResults: true, provider: "openai-compatible" },
+      { ...direct, filesOutsideToolResults: true, inlinePdf: false, provider: "openai-compatible" },
+    ],
+    [
+      "Ollama through @ai-sdk/openai-compatible",
+      model("ollama.chat", "gpt-oss:20b"),
+      { ...direct, filesOutsideToolResults: true, inlinePdf: false, provider: "ollama" },
+    ],
+    [
+      "direct Ollama",
+      model("ollama", "gpt-oss:20b"),
+      { ...direct, inlinePdf: false, provider: "ollama" },
+    ],
+    [
+      "another local OpenAI-compatible server",
+      model("lmstudio.chat", "qwen3"),
+      { ...direct, filesOutsideToolResults: true, inlinePdf: false, provider: "lmstudio" },
+    ],
+    [
+      "Azure OpenAI Chat Completions",
+      model("azure.chat", "gpt-4o"),
+      { ...direct, filesOutsideToolResults: true, inlinePdf: true, provider: "azure" },
     ],
     ["the ChatGPT subscription", model("codex.responses"), { ...direct, provider: "codex" }],
     [

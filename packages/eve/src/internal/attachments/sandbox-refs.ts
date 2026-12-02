@@ -86,7 +86,14 @@ export function decodeSandboxRef(value: URL | string): SandboxRef {
   return ref;
 }
 
-export function inlinesSandboxRefAsBytes(ref: SandboxRef): boolean {
+export interface InlineSandboxRefOptions {
+  readonly inlinePdf?: boolean;
+}
+
+export function inlinesSandboxRefAsBytes(
+  ref: SandboxRef,
+  options?: InlineSandboxRefOptions,
+): boolean {
   if (INLINE_IMAGE_MEDIA_TYPES.has(ref.mediaType)) {
     return (
       ref.size <= INLINE_IMAGE_MAX_BYTES &&
@@ -94,7 +101,9 @@ export function inlinesSandboxRefAsBytes(ref: SandboxRef): boolean {
       (ref.height ?? 0) <= INLINE_IMAGE_MAX_SIDE_PX
     );
   }
-  if (ref.mediaType === "application/pdf") return ref.size <= INLINE_PDF_MAX_BYTES;
+  if (ref.mediaType === "application/pdf") {
+    return options?.inlinePdf !== false && ref.size <= INLINE_PDF_MAX_BYTES;
+  }
   return false;
 }
 
