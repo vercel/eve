@@ -1,3 +1,18 @@
+import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { currentStepAttempt } from "#execution/hosts.js";
+import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
+import {
+  agentSessionResetCommand,
+  localAgentSendCommand,
+  prepareLocalAgentSession,
+  resolveAgentSessionStart,
+} from "#execution/agent-sessions/start.js";
+import { toErrorMessage } from "#shared/errors.js";
+import { NonRetryableError } from "#shared/run-errors.js";
+import {
+  sessionCommandHookToken,
+  sessionInboxHookToken,
+} from "#execution/session-inbox/address.js";
 import {
   renderTaskReceipt,
   renderTaskSentReceipt,
@@ -7,14 +22,18 @@ import {
 import { sendTaskRunCommands } from "#execution/tasks/steps.js";
 import {
   findTask,
+  finishTaskRun,
   isTaskAvailable,
   MAX_WORKING_TASKS,
   readTaskTable,
   recordTaskCall,
   recordTaskRun,
+  redirectDirectTaskRun,
   removeTask,
+  settleRemainingTaskCalls,
   writeTaskTable,
   type TaskRecord,
+  type TaskRunAddress,
   type TaskTable,
 } from "#execution/tasks/table.js";
 import {
@@ -25,22 +44,33 @@ import {
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
 import { createLogger, logError } from "#internal/logging.js";
 import type { HarnessSessionBase } from "#harness/types.js";
-import type { TaskCallStart } from "#harness/session-machine/transitions.js";
+import type {
+  DirectChildPublication,
+  DirectTaskFailure,
+  TaskCallStart,
+} from "#harness/session-machine/transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { createEveSessionStreamRoutePath } from "#protocol/routes.js";
 import { isWorking, tasks } from "#protocol/session-projection/selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { TOO_MANY_TASKS_CODE, UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
+import { agentToolServeWorkflowReference } from "#runtime/subagents/workflow-reference.js";
 import type {
   RuntimeToolResultActionResult,
   RuntimeWorkflowTaskRequest,
   WorkflowToolRunEntry,
 } from "#shared/action-types.js";
+import type { MessageContent } from "#shared/message-content.js";
+import { findStubTarget } from "#tool-stubs/target.js";
+import { agentDelegation } from "#tracing/eve/delegation.js";
 
 const log = createLogger("execution.tasks");
 
 type TaskDispatchInput = StartWorkflowTaskInput & { readonly taskId: string };
 
 interface TaskDispatchResult {
+  readonly child?: DirectChildPublication;
+  readonly failedTask?: DirectTaskFailure;
   readonly result: RuntimeToolResultActionResult;
   readonly session: HarnessSessionBase;
   readonly started?: TaskCallStart;
@@ -48,6 +78,87 @@ interface TaskDispatchResult {
 }
 
 type TaskRunEntry = Extract<WorkflowToolRunEntry, { readonly taskId: string }>;
+
+export function isDirectLocalAgentCandidate(input: StartWorkflowTaskInput): boolean {
+  return (
+    input.directAgents !== undefined &&
+    input.task.workflowId === agentToolServeWorkflowReference.workflowId &&
+    findStubTarget(input.agentContext.toolStubs, input.task.toolName) === undefined
+  );
+}
+
+function readAgentMessageInput(input: StartWorkflowTaskInput): MessageContent<string | URL> {
+  const payload = (input.task.executeInput ?? input.task.input) as { readonly message?: unknown };
+  return normalizeAgentMessage(payload.message as MessageContent<string | URL>);
+}
+
+function directAgentKey(input: TaskDispatchInput): string {
+  return `${input.session.sessionId}:${input.taskId}`;
+}
+
+function directDeliveryId(input: TaskDispatchInput, kind: "reset" | "send"): string {
+  return `direct-agent:${input.session.sessionId}:${input.taskId}:${input.task.callId}:${kind}`;
+}
+
+function directTaskRef(input: TaskDispatchInput) {
+  return {
+    sequence: input.batchEvent.sequence,
+    stepIndex: input.batchEvent.stepIndex,
+    taskId: input.taskId,
+    toolName: input.task.toolName,
+    turnId: input.batchEvent.turnId,
+  };
+}
+
+export async function tryStartDirectLocalAgent(
+  input: TaskDispatchInput,
+): Promise<
+  { readonly address: TaskRunAddress; readonly child: DirectChildPublication } | undefined
+> {
+  const local = input.directAgents;
+  if (local === undefined || !isDirectLocalAgentCandidate(input)) return undefined;
+  const message = readAgentMessageInput(input);
+  const start = await resolveAgentSessionStart({
+    auth: input.auth,
+    context: input.agentContext,
+    key: directAgentKey(input),
+    message,
+    name: input.task.toolName,
+    replyTo: input.owner.inbox,
+    toolName: input.task.toolName,
+  });
+  if (start.target.kind !== "local") return undefined;
+  const prepared = prepareLocalAgentSession({
+    ...start,
+    directTask: directTaskRef(input),
+    target: start.target,
+  });
+  const started = await agentDelegation.resume(
+    { context: input.agentContext, agentName: start.agentName },
+    () => local.start(prepared, start),
+  );
+  const childSessionId = started.address.sessionId;
+  return {
+    address: {
+      directAgent: {
+        continuationToken: prepared.childContinuationToken,
+        name: start.target.action.name,
+        nodeId: start.target.action.nodeId,
+      },
+      hookToken: sessionInboxHookToken(sessionCommandHookToken(childSessionId)),
+      runId: childSessionId,
+    },
+    child: {
+      callId: input.task.callId,
+      ...(started.deliveryId !== undefined && { childDeliveryId: started.deliveryId }),
+      name: start.target.action.name,
+      sessionId: childSessionId,
+      stream: createEveSessionStreamRoutePath(childSessionId),
+      taskId: input.taskId,
+      turnId: input.batchEvent.turnId,
+    },
+  };
+}
 
 export async function startTaskRun(
   input: StartWorkflowTaskInput & { readonly entry: TaskRunEntry },
@@ -75,9 +186,19 @@ export async function startTaskRun(
     };
   }
 
-  let address;
+  let address: TaskRunAddress;
+  let child: DirectChildPublication | undefined;
   try {
-    address = await startWorkflowToolCallRun(input, entry);
+    const direct =
+      input.prestarted?.direct !== undefined
+        ? await input.prestarted.direct
+        : await tryStartDirectLocalAgent(dispatch);
+    if (direct !== undefined) {
+      address = direct.address;
+      child = direct.child;
+    } else {
+      address = await startWorkflowToolCallRun(input, entry);
+    }
   } catch (error) {
     logError(log, "task run failed to start", error, { taskId, toolName: task.toolName });
     return {
@@ -87,9 +208,144 @@ export async function startTaskRun(
   }
 
   return {
+    ...(child !== undefined && { child }),
     result: receipt,
     session: writeTaskTable(session, recordTaskRun(table, taskId, address)),
     started: taskCallStart(dispatch, record),
+  };
+}
+
+const DEFAULT_DIRECT_SEND_MAX_ATTEMPTS = 4;
+
+function isPermanentDirectSendError(error: unknown): boolean {
+  return SessionStrandedError.is(error) || error instanceof NonRetryableError;
+}
+
+async function deliverDirectMessage(
+  input: TaskDispatchInput,
+  directAgents: NonNullable<TaskDispatchInput["directAgents"]>,
+  localAddress: {
+    readonly continuationToken: string;
+    readonly kind: "local";
+    readonly name: string;
+    readonly nodeId: string;
+    readonly sessionId: string;
+  },
+  deliveryId: string,
+): Promise<
+  { readonly ok: true; readonly sessionId: string } | { readonly ok: false; readonly error: string }
+> {
+  let message: MessageContent<string | URL>;
+  try {
+    message = readAgentMessageInput(input);
+  } catch (error) {
+    return { error: toErrorMessage(error), ok: false };
+  }
+  const key = directAgentKey(input);
+  const command = localAgentSendCommand(
+    {
+      address: localAddress,
+      auth: input.auth,
+      context: input.agentContext,
+      directTask: directTaskRef(input),
+      key,
+      message,
+      replyTo: input.owner.inbox,
+    },
+    deliveryId,
+  );
+  const maxAttempts = input.directSendMaxAttempts ?? DEFAULT_DIRECT_SEND_MAX_ATTEMPTS;
+  try {
+    const sent = await directAgents.command(
+      { address: localAddress, context: input.agentContext, key },
+      command,
+    );
+    return sent.status === "accepted"
+      ? { ok: true, sessionId: sent.sessionId }
+      : {
+          error: `Agent "${localAddress.name}" can no longer receive messages; its session ended.`,
+          ok: false,
+        };
+  } catch (error) {
+    if (!isPermanentDirectSendError(error) && (currentStepAttempt() ?? maxAttempts) < maxAttempts) {
+      throw error;
+    }
+    return {
+      error: SessionStrandedError.is(error)
+        ? `Agent "${localAddress.name}" can no longer receive messages: ${error.message}`
+        : toErrorMessage(error),
+      ok: false,
+    };
+  }
+}
+
+async function sendToDirectLocalAgent(
+  input: TaskDispatchInput,
+  record: TaskRecord & { readonly run: NonNullable<TaskRecord["run"]> },
+  recordedTable: TaskTable,
+): Promise<TaskDispatchResult> {
+  const { session, task, taskId } = input;
+  const directAgent = record.run.directAgent!;
+  const directAgents = input.directAgents!;
+  const deliveryId = directDeliveryId(input, "send");
+  const delivery = await deliverDirectMessage(
+    input,
+    directAgents,
+    {
+      continuationToken: directAgent.continuationToken,
+      kind: "local",
+      name: directAgent.name,
+      nodeId: directAgent.nodeId,
+      sessionId: record.run.runId,
+    },
+    deliveryId,
+  );
+  if (!delivery.ok) {
+    await directAgents
+      .commandLate(record.run.runId, agentSessionResetCommand(directDeliveryId(input, "reset")))
+      .catch(() => undefined);
+    const settled = settleRemainingTaskCalls(recordedTable, taskId, {
+      error: delivery.error,
+      status: "failed",
+    });
+    const finished = finishTaskRun(settled.table, taskId, record.run.runId);
+    return {
+      failedTask: {
+        error: delivery.error,
+        settledCallIds: settled.settled
+          .map((call) => call.callId)
+          .filter((callId) => callId !== task.callId),
+        taskId,
+        turnId: input.batchEvent.turnId,
+      },
+      result: startFailureResult(task, new Error(delivery.error)),
+      session: writeTaskTable(session, finished),
+    };
+  }
+  const redirected =
+    delivery.sessionId === record.run.runId
+      ? recordedTable
+      : redirectDirectTaskRun(
+          recordedTable,
+          taskId,
+          delivery.sessionId,
+          sessionInboxHookToken(sessionCommandHookToken(delivery.sessionId)),
+        );
+  return {
+    child: {
+      callId: task.callId,
+      childDeliveryId: deliveryId,
+      ...(delivery.sessionId !== record.run.runId && {
+        name: directAgent.name,
+        stream: createEveSessionStreamRoutePath(delivery.sessionId),
+      }),
+      sessionId: delivery.sessionId,
+      taskId,
+      turnId: input.batchEvent.turnId,
+    },
+    result: toolResult(input, renderTaskSentReceipt(taskId)),
+    session: writeTaskTable(session, redirected),
+    started: taskCallStart(input, record),
   };
 }
 
@@ -122,6 +378,10 @@ export async function sendToTask(
     stepIndex: input.batchEvent.stepIndex,
     turnId: input.batchEvent.turnId,
   });
+
+  if (record.run.directAgent !== undefined && input.directAgents !== undefined) {
+    return await sendToDirectLocalAgent(input, { ...record, run: record.run }, recorded.table);
+  }
   if (recorded.send !== undefined) await sendTaskRunCommands(recorded.send);
   return {
     result: toolResult(input, renderTaskSentReceipt(taskId)),
