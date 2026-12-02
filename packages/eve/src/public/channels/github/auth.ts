@@ -181,6 +181,16 @@ export async function createGitHubAppJwt(input: {
   return `${signingInput}.${signature}`;
 }
 
+export function hasGitHubInstallationAuth(input: {
+  readonly credentials?: GitHubChannelCredentials;
+  readonly installationId?: number | null;
+}): boolean {
+  return (
+    input.credentials?.installationToken !== undefined ||
+    (input.installationId !== undefined && input.installationId !== null)
+  );
+}
+
 export async function resolveGitHubInstallationToken(input: {
   readonly api?: GitHubAuthApiOptions;
   readonly credentials?: GitHubChannelCredentials;

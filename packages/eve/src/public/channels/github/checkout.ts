@@ -10,6 +10,7 @@ import {
   type GitHubPullRequestDetails,
 } from "#public/channels/github/api.js";
 import {
+  hasGitHubInstallationAuth,
   resolveGitHubInstallationToken,
   type GitHubChannelCredentials,
 } from "#public/channels/github/auth.js";
@@ -144,7 +145,7 @@ interface ResolvedCheckoutDescriptor {
   readonly defaultBranch: string | null;
   readonly headRef: string | null;
   readonly headSha: string | null;
-  readonly installationId: number;
+  readonly installationId: number | undefined;
   readonly owner: string;
   readonly pullRequestNumber: number | null;
   readonly repo: string;
@@ -158,7 +159,8 @@ async function resolveCheckoutDescriptor(
   if (owner === undefined || repo === undefined) {
     throw new Error("GitHub checkout requires a repository owner and name.");
   }
-  if (input.installationId === undefined || input.installationId === null) {
+  const installationId = input.installationId ?? undefined;
+  if (!hasGitHubInstallationAuth({ credentials: input.credentials, installationId })) {
     throw new Error("GitHub checkout requires a GitHub App installation id.");
   }
 
@@ -178,7 +180,7 @@ async function resolveCheckoutDescriptor(
     pullRequest = await getGitHubPullRequest({
       api: input.api,
       credentials: input.credentials,
-      installationId: input.installationId,
+      installationId,
       owner,
       pullRequestNumber,
       repo,
@@ -200,7 +202,7 @@ async function resolveCheckoutDescriptor(
     defaultBranch,
     headRef: input.headRef ?? pullRequest?.head.ref ?? null,
     headSha: input.headSha ?? pullRequest?.head.sha ?? null,
-    installationId: input.installationId,
+    installationId,
     owner,
     pullRequestNumber,
     repo,

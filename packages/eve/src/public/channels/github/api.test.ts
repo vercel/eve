@@ -1,3 +1,5 @@
+import { generateKeyPairSync } from "node:crypto";
+
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -7,6 +9,7 @@ import {
   createGitHubReaction,
   createGitHubReviewCommentReply,
   getGitHubPullRequest,
+  getGitHubRepository,
   listGitHubPullRequestFiles,
 } from "#public/channels/github/api.js";
 
@@ -172,5 +175,61 @@ describe("GitHub API helpers", () => {
     expect(fetchMock.mock.calls[1]?.[0]).toBe(
       "https://github.test/repos/vercel/eve/pulls/7/files?per_page=5",
     );
+  });
+
+  it("authenticates getGitHubRepository when installationToken or installationId is present and preserves unauthenticated reads", async () => {
+    const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 })
+      .privateKey.export({ format: "pem", type: "pkcs8" })
+      .toString();
+    const tokenResolver = vi.fn().mockResolvedValue("ghs_lazy");
+    const fetchMock = vi.fn((url: Request | URL | string, init?: RequestInit) => {
+      if (String(url).endsWith("/app/installations/321/access_tokens")) {
+        return Promise.resolve(
+          jsonResponse({ expires_at: "2099-06-01T01:00:00Z", token: "ghs_minted" }),
+        );
+      }
+      const authorization = new Headers(init?.headers).get("authorization");
+      return Promise.resolve(
+        jsonResponse({ default_branch: authorization ? "private-main" : "public-main", id: 77 }),
+      );
+    });
+    const api = { apiBaseUrl: "https://github.test", fetch: fetchMock };
+
+    const withToken = await getGitHubRepository({
+      api,
+      credentials: { installationToken: tokenResolver },
+      owner: "acme",
+      repo: "private",
+    });
+    const withInstallationId = await getGitHubRepository({
+      api,
+      credentials: { appId: 1, privateKey },
+      installationId: 321,
+      owner: "acme",
+      repo: "private",
+    });
+    const explicitlyUnauthenticated = await getGitHubRepository({
+      api,
+      auth: false,
+      credentials: { installationToken: tokenResolver },
+      owner: "acme",
+      repo: "public",
+    });
+    const withoutCredentials = await getGitHubRepository({
+      api,
+      owner: "acme",
+      repo: "public",
+    });
+
+    expect(withToken).toEqual({ defaultBranch: "private-main", id: 77 });
+    expect(withInstallationId).toEqual({ defaultBranch: "private-main", id: 77 });
+    expect(explicitlyUnauthenticated).toEqual({ defaultBranch: "public-main", id: 77 });
+    expect(withoutCredentials).toEqual({ defaultBranch: "public-main", id: 77 });
+    expect(tokenResolver).toHaveBeenCalledTimes(1);
+    const repoCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/repos/"));
+    expect(new Headers(repoCalls[0]?.[1]?.headers).get("authorization")).toBe("Bearer ghs_lazy");
+    expect(new Headers(repoCalls[1]?.[1]?.headers).get("authorization")).toBe("Bearer ghs_minted");
+    expect(new Headers(repoCalls[2]?.[1]?.headers).has("authorization")).toBe(false);
+    expect(new Headers(repoCalls[3]?.[1]?.headers).has("authorization")).toBe(false);
   });
 });
