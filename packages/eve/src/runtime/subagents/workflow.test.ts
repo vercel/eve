@@ -12,6 +12,7 @@ import type { TokenUsage } from "#shared/token-usage.js";
 
 const agent = vi.hoisted(() => ({
   delivered: [] as WorkflowToolRunMessage[],
+  endedSessions: vi.fn(async () => {}),
   models: [] as unknown[],
   read: [] as string[],
   turns: [] as Array<(payload: RuntimeActionResultHookPayload) => void>,
@@ -27,7 +28,7 @@ vi.mock("#execution/workflow-registry.js", async () => {
 });
 vi.mock("#execution/agent-sessions/steps.js", () => ({
   cancelAgentSessionTurnStep: async () => {},
-  endAgentSessionsStep: async () => {},
+  endAgentSessionsStep: agent.endedSessions,
   stopLateAgentSessionStep: async () => {},
   openAgentSessionStep: async ({
     message,
@@ -114,6 +115,7 @@ function usage(inputTokens: number, outputTokens: number, costUsd?: number): Tok
 function turnEnded(
   result: AgentTurnResult,
   usageDelta: TokenUsage = usage(0, 0),
+  kind: "parked" | "terminal" = "parked",
 ): RuntimeActionResultHookPayload {
   return {
     kind: "runtime-action-result",
@@ -122,7 +124,7 @@ function turnEnded(
         callId: "child-call",
         kind: "subagent-result",
         origin: "child",
-        outcome: { kind: "parked", result, usageDelta },
+        outcome: { kind, result, usageDelta },
         output: result.kind === "succeeded" ? result.output : "",
         subagentName: "reviewer",
       },
@@ -144,6 +146,7 @@ function replies(): Array<{ readonly callId: string; readonly output: unknown }>
 
 async function startReview(): Promise<ReturnType<typeof startServeBody>> {
   agent.delivered.length = 0;
+  agent.endedSessions.mockClear();
   agent.models.length = 0;
   agent.read.length = 0;
   agent.turns.length = 0;
@@ -154,6 +157,7 @@ async function startReview(): Promise<ReturnType<typeof startServeBody>> {
 
 async function startModelReview(model?: string): Promise<ReturnType<typeof startServeBody>> {
   agent.delivered.length = 0;
+  agent.endedSessions.mockClear();
   agent.models.length = 0;
   agent.read.length = 0;
   agent.turns.length = 0;
@@ -399,4 +403,51 @@ it("sends no usage once the session ended, since no one would count it", async (
   await started.outcome;
 
   expect(usageMessages()).toEqual([]);
+});
+
+it.each([
+  ["subagent tool", () => startReview()],
+  [
+    "agent({ models }) tool",
+    async () => {
+      const started = await startModelReview("haiku");
+      await settle();
+      return started;
+    },
+  ],
+])("completes cleanly when the idle child ends in %s", async (_label, start) => {
+  const started = await start();
+  agent.turns[0]?.(turnEnded({ kind: "succeeded", output: "The plan looks ready." }));
+  await settle();
+
+  started.markAgentSessionEnded("run:0");
+  await expect(started.outcome).resolves.toEqual({ output: null, status: "completed" });
+  expect(started.settledCallIds?.()).toEqual([]);
+  await started.close();
+  expect(agent.endedSessions).not.toHaveBeenCalled();
+});
+
+it("completes with the turn reply when the child session ends on that turn", async () => {
+  const started = await startReview();
+  agent.turns[0]?.(
+    turnEnded({ kind: "succeeded", output: "Final review." }, usage(0, 0), "terminal"),
+  );
+
+  await expect(started.outcome).resolves.toEqual({
+    output: "Final review.",
+    status: "completed",
+  });
+  expect(started.settledCallIds?.()).toEqual(["call-1"]);
+  await started.close();
+  expect(agent.endedSessions).not.toHaveBeenCalled();
+});
+
+it("still delivers the reply when the child ends before the task processes that reply", async () => {
+  const started = await startReview();
+  started.markAgentSessionEnded("run:0");
+  agent.turns[0]?.(turnEnded({ kind: "succeeded", output: "The plan looks ready." }));
+
+  await expect(started.outcome).resolves.toEqual({ output: null, status: "completed" });
+  expect(replies()).toEqual([{ callId: "call-1", output: "The plan looks ready." }]);
+  expect(started.settledCallIds?.()).toEqual([]);
 });

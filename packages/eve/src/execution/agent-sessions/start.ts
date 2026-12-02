@@ -59,6 +59,7 @@ export type AgentSessionOpenInput = AgentSessionMessage & {
   readonly key: string;
   readonly model?: AgentSessionModelSelection;
   readonly name: string;
+  readonly sessionEndedHook?: string;
   readonly toolName?: string;
 };
 
@@ -114,6 +115,7 @@ export interface SessionStart<Target extends SubagentStartTarget> {
   readonly key: string;
   readonly replyTo: string;
   readonly runtimeOverrides?: AgentSessionRuntimeOverrides;
+  readonly sessionEndedHook?: string;
   readonly target: Target;
 }
 
@@ -146,6 +148,7 @@ export function prepareLocalAgentSession(
     parent: createParentContext(context, input.replyTo),
     sandboxSessionId: context.sandbox.sessionId,
     selfAgent: target.source.type === "runtime",
+    sessionEndedHook: input.sessionEndedHook,
     session: {
       continuationToken: input.replyTo,
       sandboxState: context.sandbox.state,
@@ -212,6 +215,7 @@ export async function resolveAgentSessionStart(
     replyTo: input.replyTo,
     roster,
     runtimeOverrides,
+    sessionEndedHook: input.sessionEndedHook,
     target,
   };
 }

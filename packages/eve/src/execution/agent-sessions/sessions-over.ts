@@ -101,13 +101,13 @@ export function agentSessionsOver(host: AgentSessionsHost): RunAgentSessions {
         .command({ ...input, address }, localAgentSendCommand({ ...input, address }, deliveryId))
         .catch((error: unknown) => {
           if (!SessionStrandedError.is(error)) throw error;
-          throw new Error(
+          throw new NonRetryableError(
             `Agent "${address.name}" can no longer receive messages: ${error.message}`,
             { cause: error },
           );
         });
       if (result.status !== "accepted") {
-        throw new Error(
+        throw new NonRetryableError(
           `Agent "${address.name}" can no longer receive messages; its session ended.`,
         );
       }
