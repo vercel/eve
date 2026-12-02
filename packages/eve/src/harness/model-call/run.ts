@@ -3,6 +3,7 @@ import { cancelPromotedTasks } from "#tools/task-handoff.js";
 import { handleStepResult } from "#harness/step/after-model.js";
 
 import { HistoryStateKey } from "#context/keys.js";
+import { DefinitionFailedError } from "#definitions/kernel.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { stepCatalog } from "#definitions/step.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
@@ -20,6 +21,7 @@ import { nextRunId } from "#protocol/session-projection.js";
 import {
   failBoundaryEvent,
   failModelSelection,
+  failTurn,
   prepareModelCall,
   type Step,
 } from "#harness/step/context.js";
@@ -91,7 +93,7 @@ export async function runModelStep(
       earlyUsageRecord = recordModelUsage(step, {
         model: resolved.model,
         pendingUsage,
-        tools: catalog.advertised.size,
+        tools: caller.catalog.advertised.size,
       });
       void earlyUsageRecord.catch(() => {});
     },
@@ -106,6 +108,7 @@ export async function runModelStep(
   } catch (error) {
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(step.config.abortSignal);
+    if (error instanceof DefinitionFailedError) return failTurn(step, error, "REACTION_FAILED");
     const credentialError = credentialErrorIn(error);
     if (credentialError !== undefined) {
       if (generation.interrupted) return caller.steered();
@@ -133,15 +136,15 @@ export async function runModelStep(
 
   let stepResult: StepResult;
   try {
-    await recordModelUsage(step, { model: resolved.model, tools: catalog.advertised.size });
+    await recordModelUsage(step, { model: resolved.model, tools: caller.catalog.advertised.size });
     generation.check();
     stepResult = await handleStepResult(step, {
-      catalog,
+      catalog: caller.catalog,
       durableModelPromptMessageCount:
         prompt.clientContext === undefined || prompt.clientContext.messages.length === 0
           ? caller.request.history.length
           : undefined,
-      endsTurnTools: endsTurnTools(catalog, step.endsTurn),
+      endsTurnTools: endsTurnTools(caller.catalog, step.endsTurn),
       promptMessages: caller.request.history,
       requestEnvelopeTokens: caller.requestEnvelopeTokens,
       result,

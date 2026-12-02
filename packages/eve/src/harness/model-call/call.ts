@@ -30,7 +30,7 @@ import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import { interruptStreamOnFailure } from "#harness/interruptible-stream.js";
-import type { HarnessModelMessage } from "#harness/messages.js";
+import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import {
   ContentFilteredModelResponseError,
   EmptyModelResponseError,
@@ -76,13 +76,19 @@ import {
   resolveMaxOutputTokens,
   rethrowNoOutputAsEmptyResponse,
 } from "./recovery.js";
-import { stepDraft, stepMessages, stepSystem } from "#definitions/step.js";
+import {
+  evaluateStepValues,
+  stepCatalog,
+  stepDraft,
+  stepMessages,
+  stepSystem,
+} from "#definitions/step.js";
 import { modelInstructions, type RequestMessages, withTrailingUserNote } from "./request.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
 import { ALLOW_RETRY, runModelCallWithRetries, STOP_RETRY } from "./retry.js";
 import { withUniqueCallIds } from "./unique-call-ids.js";
 import { modelCallErrorInfo } from "./failure.js";
-import { prepareModelTools } from "./tools.js";
+import { frameworkToolNames, prepareModelTools } from "./tools.js";
 import {
   executeInlineCalls,
   type InlineCallResults,
@@ -128,6 +134,7 @@ export class ModelCaller {
   private readonly attributionHeaders: Record<string, string> | undefined;
   private projectedMessages: HarnessModelMessage[];
   private turnMessages: readonly HarnessModelMessage[];
+  catalog: StepCatalog;
   request: RequestMessages;
   modelMessages: ModelMessage[] = [];
   requestEnvelopeTokens = 0;
@@ -153,6 +160,7 @@ export class ModelCaller {
       this.profile,
       step.config.runtimeIdentity,
     );
+    this.catalog = input.catalog;
     this.projectedMessages = input.projectedMessages;
     this.turnMessages = input.turnMessages;
     this.request = {
@@ -298,8 +306,7 @@ export class ModelCaller {
   }
 
   private async buildRequest(): Promise<void> {
-    const { prompt, step } = this;
-    const { catalog } = this.input;
+    const { catalog, prompt, step } = this;
     const call = {
       skillCatalog: catalog.advertised.has(SKILL_TOOL_NAME) ? catalog.skills : undefined,
       currentInput: new Set(this.turnMessages),
@@ -340,7 +347,7 @@ export class ModelCaller {
 
   private async prepare(options: ModelCallOptions): Promise<ToolSet> {
     const tools = await prepareModelTools(this.step, {
-      catalog: this.input.catalog,
+      catalog: this.catalog,
       disabledProviderTools: options.disabledProviderTools,
       profile: this.profile,
     });
@@ -351,6 +358,28 @@ export class ModelCaller {
       tools,
     });
     return tools;
+  }
+
+  private async applyCompacted(compacted: HarnessModelMessage[]): Promise<void> {
+    const { step, prompt } = this;
+    compactPrompt(step, prompt, compacted);
+    const turnInput = compactedTurnInput(prompt.messages);
+    this.turnMessages =
+      turnInput === undefined ? this.input.turnMessages : [...this.input.turnMessages, turnInput];
+    this.projectedMessages = projectPrompt(prompt);
+    const conversation = validateHarnessModelMessages(withClientContext(prompt));
+    try {
+      await evaluateStepValues(
+        step,
+        { abortSignal: step.config.abortSignal, conversation },
+        { keepModel: true },
+      );
+      this.catalog = await stepCatalog(step);
+      step.frameworkToolNames = frameworkToolNames(this.catalog);
+    } catch (error) {
+      this.compactionFailure = { error };
+      throw error;
+    }
   }
 
   private async compact(options: ModelCallOptions, tools: ToolSet): Promise<ToolSet> {
@@ -369,11 +398,7 @@ export class ModelCaller {
       throw error;
     }
     if (compacted === undefined) return tools;
-    compactPrompt(step, prompt, compacted);
-    const turnInput = compactedTurnInput(prompt.messages);
-    this.turnMessages =
-      turnInput === undefined ? this.input.turnMessages : [...this.input.turnMessages, turnInput];
-    this.projectedMessages = projectPrompt(prompt);
+    await this.applyCompacted(compacted);
     return await this.prepare(options);
   }
 
@@ -400,11 +425,7 @@ export class ModelCaller {
       throw error;
     }
     if (compacted === undefined) return false;
-    compactPrompt(step, prompt, compacted);
-    const turnInput = compactedTurnInput(prompt.messages);
-    this.turnMessages =
-      turnInput === undefined ? this.input.turnMessages : [...this.input.turnMessages, turnInput];
-    this.projectedMessages = projectPrompt(prompt);
+    await this.applyCompacted(compacted);
     return true;
   }
 
@@ -524,8 +545,8 @@ export class ModelCaller {
     stepResultPromise: Promise<HarnessStepResult>,
     telemetry: TelemetryOptions | undefined,
   ): Promise<HarnessStepResult> {
-    const { step } = this;
-    const { catalog, generation } = this.input;
+    const { catalog, step } = this;
+    const { generation } = this.input;
     const excludedActionToolNames = new Set([REPLY_TOOL_NAME]);
     const streamResult = await agent.stream({ abortSignal: generation.signal, messages });
     const publish: typeof step.publish = async (publication, published) => {
@@ -607,7 +628,7 @@ export class ModelCaller {
       publish: step.publish,
       telemetry: options.telemetry,
       toolCalls: (stepResult.toolCalls ?? []) as TypedToolCall<ToolSet>[],
-      tools: this.input.catalog,
+      tools: this.catalog,
     });
     throwIfTurnAborted(step.config.abortSignal);
     return results;
