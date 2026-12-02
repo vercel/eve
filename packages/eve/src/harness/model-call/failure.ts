@@ -79,8 +79,7 @@ export async function reportModelCallFailure(
       : rejection !== null
         ? { errorId, message: toErrorMessage(error), name: rejection.name, ...diagnostics }
         : { ...formatError(error, errorId), ...diagnostics };
-  const refusedOnlyTheCaller = refusesOnlyTheCaller(error, options.perUserModel);
-  const terminal = !refusedOnlyTheCaller && classifyModelCallError(error) === "terminal";
+  const terminal = endsSession(error, options.perUserModel);
   if (terminal && summary !== null) {
     log.error(`${summary.name}: ${summary.message}`, { ...coordinates, hint: summary.hint });
   } else {
@@ -116,6 +115,11 @@ export async function reportModelCallFailure(
   }
   step.session = { ...step.session, outputSchema: undefined };
   return { next: null, session: step.session, settledTurn: { isError: true, output } };
+}
+
+function endsSession(error: unknown, perUserModel: boolean): boolean {
+  if (refusesOnlyTheCaller(error, perUserModel)) return false;
+  return classifyModelCallError(error) === "terminal";
 }
 
 const REFUSED_TURN_NOTE = createFrameworkUserMessage(
