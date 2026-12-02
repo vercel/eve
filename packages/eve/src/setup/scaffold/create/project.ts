@@ -271,7 +271,7 @@ For a content-only change to the root agent's identity, purpose, tone, or respon
 ls node_modules/eve/docs
 \`\`\`
 
-Start with \`docs/README.md\`: it maps each task to the page that covers it. Read that page before authoring tools, connections, channels, skills, subagents, schedules, or deployment. In a workspace or local package install, resolve the installed \`eve\` package location first. If the package docs are missing, use https://eve.dev/docs.
+Start with \`docs/README.md\`: it maps each task to the page that covers it, and \`docs/API-INDEX.md\` lists every public \`eve/*\` subpath and exported symbol so you do not need to inspect \`node_modules/eve/dist/\`. Read the relevant doc page before authoring tools, connections, channels, skills, subagents, schedules, or deployment. Read individual doc files with your file-read tool instead of \`cat\`-ing multiple docs in one shell command. In a workspace or local package install, resolve the installed \`eve\` package location first. If the package docs are missing, use https://eve.dev/docs.
 
 Use a bounded authoring loop:
 
