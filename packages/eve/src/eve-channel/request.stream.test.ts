@@ -92,7 +92,7 @@ describe("createSessionStreamResponse", () => {
       session,
     );
     expect(response.headers.get(EVE_STREAM_TAIL_INDEX_HEADER)).toBe("1");
-    expect(follows).toEqual([false, false]);
+    expect(follows).toEqual([false]);
     expect(await records(response)).toEqual([{ $eve: "heartbeat" }, line("a"), line("b")]);
   });
 
@@ -536,5 +536,189 @@ describe("createSessionStreamResponse", () => {
     );
     expect(response.status).toBe(404);
     expect(starts).toEqual([2]);
+  });
+
+  it("reads tail and stream version once via getStreamTailInfo and forwards tailIndex to getLineStream", async () => {
+    const { session, starts } = sessionOf([line("a"), line("b")], { open: true });
+    let tailInfoLookups = 0;
+    let versionLookups = 0;
+    const receivedTailIndexes: (Promise<number> | undefined)[] = [];
+    const combined: Session = {
+      ...session,
+      async getLineStream(options) {
+        receivedTailIndexes.push(options?.tailIndex);
+        return await session.getLineStream(options);
+      },
+      async getStreamTailInfo() {
+        tailInfoLookups += 1;
+        return { streamVersion: "27", tailIndex: 1 };
+      },
+      async getStreamVersion() {
+        versionLookups += 1;
+        return "27";
+      },
+    };
+    const response = await createSessionStreamResponse(
+      new Request(`https://eve.test/eve/v1/session/${combined.id}/stream?follow=false`),
+      combined,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get(EVE_STREAM_TAIL_INDEX_HEADER)).toBe("1");
+    expect(tailInfoLookups).toBe(1);
+    expect(versionLookups).toBe(0);
+    expect(starts).toEqual([0]);
+    expect(receivedTailIndexes).toHaveLength(1);
+    await expect(receivedTailIndexes[0]).resolves.toBe(1);
+    expect(await records(response)).toEqual([{ $eve: "heartbeat" }, line("a"), line("b")]);
+  });
+
+  it("reuses the single opened stream when peeking line 0 detects a v26 historical session", async () => {
+    const v26 = (type: string, data: object) => ({
+      data: { sequence: 0, turnId: "turn_0", ...data },
+      meta: { at, deliveryIds: ["delivery_1"] },
+      type,
+    });
+    const { follows, session, starts } = sessionOf([
+      { data: {}, meta: { at }, type: "session.started" },
+      v26("turn.started", {}),
+      v26("message.received", { message: "Alice asks." }),
+    ]);
+    const response = await createSessionStreamResponse(
+      new Request(`https://eve.test/eve/v1/session/${session.id}/stream?follow=false`),
+      session,
+    );
+    expect(response.status).toBe(200);
+    expect(starts).toEqual([0]);
+    expect(follows).toEqual([false]);
+    expect(await records(response)).toEqual([
+      { $eve: "heartbeat" },
+      {
+        at,
+        facts: [{ data: {}, type: "session.started" }],
+      },
+      {
+        at,
+        facts: [
+          { data: { deliveryId: "delivery_1" }, type: "delivery.admitted" },
+          {
+            data: { cause: { deliveryId: "delivery_1" }, follows: null, turnId: "turn_0" },
+            scope: { turnId: "turn_0" },
+            type: "turn.started",
+          },
+        ],
+      },
+      {
+        at,
+        facts: [
+          {
+            data: {
+              deliveryId: "delivery_1",
+              parts: [{ kind: "text", text: "Alice asks." }],
+              turnId: "turn_0",
+            },
+            scope: { turnId: "turn_0" },
+            type: "delivery.consumed",
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("serves translated history for a stranded v26 session followed with includeTailIndex=1 from line 0", async () => {
+    const v26 = { data: {}, meta: { at }, type: "session.started" };
+    const { session } = sessionOf([v26]);
+    const stranded = {
+      ...session,
+      getLineStream: (options: { readonly follow?: boolean; readonly startIndex: number }) =>
+        options.follow === false
+          ? session.getLineStream(options)
+          : Promise.reject(new SessionStrandedError({ eveVersion: "0.0.1" }, "Reset it.")),
+      hasRunnableOwner: async () => false,
+    } as Session;
+    const response = await createSessionStreamResponse(
+      new Request(`https://eve.test/eve/v1/session/${stranded.id}/stream?includeTailIndex=1`),
+      stranded,
+    );
+    expect(response.status).toBe(200);
+    expect((await records(response)).at(-1)).toEqual({ $eve: "stream.ended" });
+  });
+
+  it("returns 410 without unhandled rejections when getStreamTailInfo rejects with RunExpiredError for a remembered session", async () => {
+    const { session } = sessionOf([]);
+    rememberCurrentSession(session.id);
+    const expired = Object.assign(new Error("Session history is no longer available."), {
+      code: "run-expired",
+      name: "RunExpiredError",
+      status: 410,
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const response = await createSessionStreamResponse(
+        new Request(
+          `https://eve.test/eve/v1/session/${session.id}/stream?includeTailIndex=1&startIndex=1`,
+        ),
+        {
+          ...session,
+          getStreamTailInfo: () => Promise.reject(expired),
+        } as Session,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(response.status).toBe(410);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("returns 503 and cancels the reader when peeking line 0 on a bounded read times out", async () => {
+    vi.useFakeTimers();
+    let canceled = false;
+    const { session } = sessionOf([line("a")]);
+    const stalled: Session = {
+      ...session,
+      getLineStream: async () =>
+        new ReadableStream<unknown>({
+          cancel() {
+            canceled = true;
+          },
+        }),
+    };
+    const response = createSessionStreamResponse(
+      new Request(`https://eve.test/eve/v1/session/${stalled.id}/stream?follow=false`),
+      stalled,
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await response).status).toBe(503);
+    expect(canceled).toBe(true);
+  });
+
+  it("does not open a background line-0 version check when getStreamTailInfo fails transiently", async () => {
+    const { session, starts } = sessionOf([line("a"), line("b")]);
+    const response = await createSessionStreamResponse(
+      new Request(`https://eve.test/eve/v1/session/${session.id}/stream?follow=false&startIndex=1`),
+      {
+        ...session,
+        getStreamTailInfo: () => Promise.reject(new Error("Transient tail lookup failure.")),
+      } as Session,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(response.status).toBe(503);
+    expect(starts).toEqual([1]);
+  });
+
+  it("aborts an inline peek immediately when request.signal is already aborted", async () => {
+    const { cancels, session } = sessionOf([line("a")]);
+    const controller = new AbortController();
+    controller.abort();
+    const response = await createSessionStreamResponse(
+      new Request(`https://eve.test/eve/v1/session/${session.id}/stream?follow=false`, {
+        signal: controller.signal,
+      }),
+      session,
+    );
+    expect(response.status).toBe(503);
+    expect(cancels).toEqual([0]);
   });
 });

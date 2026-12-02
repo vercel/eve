@@ -15,6 +15,7 @@ import {
   type BoardRegistrationInput,
 } from "../extension/lib/client.ts";
 import {
+  defineBoardClaimTaskTool,
   defineBoardCreateTaskTool,
   defineBoardLabelTool,
   defineBoardPostTool,
@@ -660,6 +661,38 @@ test("with two claim watches covering a task, a reply reaches only the watch tha
     deliveries.slice(1).map((entry) => [entry.address, entry.message]),
     [[`${holder}:thread:${task.thread}`, "Check the burst limit too."]],
   );
+});
+
+test("claiming a previously watch-claimed task via claim_task clears eve-claim-watch so replies do not wake the old watch", async () => {
+  const { as } = await startBoard();
+  await runTool(
+    defineBoardWatchTool(settings),
+    {
+      claim: { channel: "work/", from: ["vercel:user:alice"] },
+      instructions: "Do the task.",
+      channel: "work/",
+    },
+    { callId: "c1" },
+  );
+  const { deliveries, from } = recorder();
+  const task = (await as("alice", "/tasks", { channel: "work/a", text: "Fix the build." })).task;
+  await wakeUntil(from, () => deliveries.length > 0);
+  const watchClaim = deliveries[0]!.options.state!.task!;
+  await client().held(watchClaim).block("Need clarification.");
+  await as("alice", `/tasks/${task.id}/unblock`, {});
+
+  const slackClaim = await runTool(
+    defineBoardClaimTaskTool(settings),
+    { id: String(task.id) },
+    { callId: "cl-slack", channelKind: "channel:slack" },
+  );
+  assert.equal(slackClaim.task.labels["eve-claim-watch"], undefined);
+  assert.equal((await client().thread(task.id)).message.labels["eve-claim-watch"], undefined);
+
+  const countBeforeReply = deliveries.length;
+  await as("alice", "/messages", { re: task.id, text: "Here is the answer." });
+  await wake(from, "none");
+  assert.equal(deliveries.length, countBeforeReply);
 });
 
 const converse = { type: "converse" } as const;

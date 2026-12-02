@@ -1,3 +1,4 @@
+import { eveGlobal } from "#shared/eve-global.js";
 import {
   resolveSharedEveDevServer,
   startEveProductionServer,
@@ -14,18 +15,8 @@ interface EveNextGlobalState {
   readonly servers: Map<string, Promise<EveProcessHandle>>;
 }
 
-const globalStateSymbol = Symbol.for("eve.next.state");
-
 function getGlobalState(): EveNextGlobalState {
-  const globalWithState = globalThis as typeof globalThis & {
-    [globalStateSymbol]?: EveNextGlobalState;
-  };
-
-  globalWithState[globalStateSymbol] ??= {
-    servers: new Map(),
-  };
-
-  return globalWithState[globalStateSymbol];
+  return eveGlobal("eve.next.state", () => ({ servers: new Map() }));
 }
 
 function readEveBaseUrlEnvironment(): string | undefined {

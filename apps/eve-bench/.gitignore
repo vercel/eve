@@ -1,0 +1,10 @@
+.DS_Store
+.eve-bench-logs/
+.official-harbor-research/
+jobs/
+node_modules/
+__pycache__/
+research/code-mode-expansion/sources/
+.sources/
+research/code-mode-expansion/**/__pycache__/
+.generated/

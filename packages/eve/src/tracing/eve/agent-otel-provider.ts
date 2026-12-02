@@ -225,6 +225,8 @@ export function createAgentOtelInstrumentation(
     if (event.outcome === "completed" && target !== undefined) {
       const cost = readGatewayCostData(event.providerMetadata);
       if (cost !== undefined) target.attributes(gatewayCostAttributes(cost));
+      if (cost?.generationId !== undefined && operation !== undefined && operation !== target)
+        operation.attributes({ "gen_ai.generation.id": cost.generationId });
       const routing = gatewayRoutingAttributes(event.providerMetadata);
       if (routing !== undefined) target.attributes(routing);
     }

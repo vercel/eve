@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 
 import { bashJobTaskWorkflowReference } from "#execution/sandbox/bash-job-reference.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
-import { runInternalCommand, spawnBoundedCommand } from "#execution/sandbox/internal-shell.js";
+import {
+  getSessionJobsRoot,
+  runInternalCommand,
+  spawnBoundedCommand,
+} from "#execution/sandbox/internal-shell.js";
 import { shellQuote } from "#execution/sandbox/shell-quote.js";
 import {
   capLineLength,
@@ -15,15 +19,8 @@ import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
 import { canPromoteToTask, promoteToTask } from "#tools/task-handoff.js";
 
-/** How long a `bash` call waits by default before it leaves the command running in the background. */
 export const BASH_YIELD_SECONDS = 120;
 
-/**
- * The longest a `bash` call waits. A hosted step runs a model call and its tool
- * calls in one Vercel function, which Hobby plans stop at 300 seconds, and a
- * function timeout loses the call's result, so the cap leaves room for the
- * model call, including its retries and long generations.
- */
 export const BASH_MAX_YIELD_SECONDS = 120;
 
 const JOB_ROOT = "/tmp/.eve/jobs";
@@ -56,9 +53,11 @@ set -m
 ) < /dev/null > /dev/null 2>&1 &
 pid=$!
 set +m
+trap 'kill -TERM -- -"$pid" 2>/dev/null; sleep 0.1; kill -KILL -- -"$pid" 2>/dev/null; exit 143' TERM HUP
 echo "$pid" > "$_eve_d/pid"
 wait "$pid" 2> /dev/null
 code=$?
+trap - TERM HUP
 mkdir "$_eve_d/claimed" 2> /dev/null || exit 0
 _eve_keep=0 _eve_out_lines=0 _eve_err_lines=0
 if [ -s "$_eve_d/stdout" ]; then
@@ -98,6 +97,7 @@ export interface BashInput {
 export interface BashExecutionOptions {
   readonly abortSignal?: AbortSignal;
   readonly onTimeout?: "background" | "kill";
+  readonly yieldSeconds?: number;
 }
 
 interface BashStreams {
@@ -148,7 +148,7 @@ export async function executeBashOnSandbox(
 ): Promise<BashResult> {
   const command = formatCommand(args.command);
   logDevelopmentSandboxCommand(`eve: starting sandbox command: ${command}`);
-  const waitSeconds = resolveBashWaitSeconds(args.timeout);
+  const waitSeconds = resolveBashWaitSeconds(args.timeout, options.yieldSeconds);
   const result = await withDevelopmentSandboxProgress(command, () =>
     runCommand(sandbox, args.command, waitSeconds, options.abortSignal, options.onTimeout),
   );
@@ -169,10 +169,22 @@ export async function executeBashOnSandbox(
   return result;
 }
 
-function resolveBashWaitSeconds(timeout: number | undefined): number {
-  return timeout !== undefined && Number.isFinite(timeout)
-    ? Math.min(Math.max(timeout, 1), BASH_MAX_YIELD_SECONDS)
-    : BASH_YIELD_SECONDS;
+export function resolveBashYieldSeconds(yieldSeconds: number | undefined): number {
+  if (yieldSeconds === undefined || !Number.isFinite(yieldSeconds)) {
+    return BASH_YIELD_SECONDS;
+  }
+  return Math.min(Math.max(yieldSeconds, 1), BASH_MAX_YIELD_SECONDS);
+}
+
+function resolveBashWaitSeconds(
+  timeout: number | undefined,
+  yieldSeconds: number | undefined,
+): number {
+  const defaultWait = resolveBashYieldSeconds(yieldSeconds);
+  if (timeout === undefined || !Number.isFinite(timeout) || timeout > BASH_MAX_YIELD_SECONDS) {
+    return defaultWait;
+  }
+  return Math.max(timeout, 1);
 }
 
 function formatBashPromotionPreview(result: BashRunningResult, waitSeconds: number): string {
@@ -360,7 +372,7 @@ async function runCommand(
 ): Promise<BashResult> {
   signal?.throwIfAborted();
   const jobId = randomUUID().slice(0, 8);
-  const directory = `${JOB_ROOT}/${jobId}`;
+  const directory = `${getSessionJobsRoot(sandbox) ?? JOB_ROOT}/${jobId}`;
   const controller = new AbortController();
   const cancel = () => {
     controller.abort(signal?.reason);

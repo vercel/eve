@@ -121,13 +121,16 @@ export async function inspectCandidate(
   if (!files.length || files.length > c.policy.maxFiles)
     throw new Error("Actual PR diff exceeds the configured scope");
   let diffBytes = 0;
-  const [baseTree, headTree] = await Promise.all([
-    git.tree(candidate.base),
-    git.tree(candidate.head),
-  ]);
   for (const file of files) {
     checkPath(c, file.filename);
     if (file.previous_filename) checkPath(c, file.previous_filename);
+  }
+  const paths = files.map((file: any) => file.filename);
+  const [baseTree, headTree] = await Promise.all([
+    git.tree(candidate.base, paths),
+    git.tree(candidate.head, paths),
+  ]);
+  for (const file of files) {
     const entry = headTree.get(file.filename) ?? baseTree.get(file.filename);
     if (!entry || entry.mode !== "100644" || entry.type !== "blob" || !completePatch(file))
       throw new Error(

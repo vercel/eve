@@ -670,6 +670,7 @@ export function awaitSignIns(
   input: {
     readonly stopped: readonly StoppedCall[];
     readonly challenges: readonly AuthorizationChallenge[];
+    readonly requester?: SuspendedStep["requester"];
   },
 ): SuspendedStep {
   const ids = stepCallIds(step);
@@ -693,6 +694,8 @@ export function awaitSignIns(
   return {
     ...step,
     messages: withoutResults(step.messages, callIds),
+    ...(step.requester === undefined &&
+      input.requester !== undefined && { requester: input.requester }),
     approved: [...(step.approved ?? []).filter((call) => !callIds.has(call.call.callId)), ...calls],
   };
 }
@@ -756,17 +759,17 @@ export function completeSignIn(
   const reportedByCalls = new Set(callSignIns(view.turn).map(signInAttemptKey));
   return unchanged(
     view,
-    input.completions
-      .filter((challenge) => !reportedByCalls.has(signInAttemptKey(challenge)))
-      .flatMap((challenge) =>
-        signInCallbackFacts(
-          tables,
-          challenge,
-          challenge.attemptId !== undefined && input.declined.has(challenge.attemptId)
-            ? { outcome: "declined", reason: SIGN_IN_DECLINED, retryable: false }
-            : { outcome: "accepted" },
-        ),
-      ),
+    input.completions.flatMap((challenge) => {
+      const declined = challenge.attemptId !== undefined && input.declined.has(challenge.attemptId);
+      if (!declined && reportedByCalls.has(signInAttemptKey(challenge))) return [];
+      return signInCallbackFacts(
+        tables,
+        challenge,
+        declined
+          ? { outcome: "declined", reason: SIGN_IN_DECLINED, retryable: false }
+          : { outcome: "accepted" },
+      );
+    }),
   );
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { requireSignIn, settleLimit } from "#harness/hitl/approvals.js";
+import { askRecheckedApprovals, requireSignIn, settleLimit } from "#harness/hitl/approvals.js";
+import { checkResponders } from "#harness/hitl/responders.js";
 import { cascade } from "#harness/session-machine/cascade.js";
 import { dropClosedRecords, saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { readHitlState } from "#harness/hitl/requests.js";
@@ -111,7 +112,7 @@ describe("the budget prompt", () => {
 });
 
 describe("requireSignIn", () => {
-  it("keeps the call a sign-in stopped open in its step, to run once the sign-in calls back", () => {
+  it("keeps a sign-in call open and binds its rechecked approval to the original requester", () => {
     const session = runningCall();
     const base = viewOf(session);
     const view = {
@@ -146,21 +147,67 @@ describe("requireSignIn", () => {
       hookUrl: "https://example.test/callback",
       name: "auth-probe",
     };
+    const call = { callId: "probe", input: {}, toolName: "auth-probe" };
+    const requester = {
+      attributes: {},
+      authenticator: "test-idp",
+      principalId: "user-1",
+      principalType: "user" as const,
+    };
     const { events, turn } = requireSignIn(view, {
-      calls: [
-        {
-          call: { callId: "probe", input: {}, toolName: "auth-probe" },
-          connections: ["auth-probe"],
-        },
-      ],
+      calls: [{ call, connections: ["auth-probe"] }],
       challenges: [challenge],
+      requester,
     });
 
     expect(events.map((event) => event.type)).toEqual(["interaction.opened"]);
-    expect(turn.suspended[0]?.approved).toEqual([
-      { call: { callId: "probe", input: {}, toolName: "auth-probe" }, signIns: [challenge] },
-    ]);
+    expect(turn.suspended[0]?.approved).toEqual([{ call, signIns: [challenge] }]);
     expect(accepted(session, events)).toEqual([]);
+
+    const rechecked = askRecheckedApprovals(
+      { ...view, turn },
+      {
+        requests: [
+          {
+            call,
+            callerOnly: true,
+            interactionId: "rechecked-approval",
+            request: { kind: "approval", prompt: "Approve?" },
+          },
+        ],
+        responseAuthRequiredRequestIds: [],
+      },
+    );
+    const waiting = viewOf(withPublished(saveTransition(session, rechecked), rechecked.events));
+    const result = checkResponders(
+      waiting,
+      {
+        answers: [
+          {
+            deliveryId: "delivery-other-user",
+            interactionId: "rechecked-approval",
+            optionId: "approve",
+            responder: { ...requester, principalId: "user-2" },
+            responseId: "other-user",
+          },
+          {
+            deliveryId: "delivery-requester",
+            interactionId: "rechecked-approval",
+            optionId: "approve",
+            responder: requester,
+            responseId: "requester",
+          },
+        ],
+      },
+      0,
+    );
+    expect(result.admit).toEqual(["requester"]);
+    expect(result.refused).toEqual([
+      {
+        responseId: "other-user",
+        reason: "Only the person who requested this action can respond to this approval.",
+      },
+    ]);
   });
 });
 
@@ -588,7 +635,7 @@ describe("settle", () => {
 });
 
 describe("calls a sign-in stopped", () => {
-  it("runs each call once its own sign-ins call back, and the call reports them, not the callback", () => {
+  it("runs each call once its own sign-ins call back and leaves success reporting to the call", () => {
     const { session, step, view } = stoppedOnSignIns(["call-1", "call-2"], ["google", "slack"]);
     const runnable = (at: SessionView) => runnableCalls(at, step).map(({ call }) => call.callId);
     expect(step.approved?.map(({ call }) => call.callId)).toEqual(["call-1", "call-2"]);
@@ -628,9 +675,9 @@ describe("calls a sign-in stopped", () => {
     });
     expect(accepted(session, failed)).toEqual([]);
 
-    const declined = callSignInsSettled(matched, second!, {
-      reason: "access_denied",
-      retryable: false,
+    const { events: declined } = completeSignIn(matched, {
+      completions: [signIn("slack")],
+      declined: new Set(["slack-1"]),
     });
     expect(declined.find((event) => event.type === "interaction.settled")?.data).toMatchObject({
       interactionId: "slack-1",
@@ -638,6 +685,8 @@ describe("calls a sign-in stopped", () => {
       reason: "access_denied",
     });
     expect(accepted(session, declined)).toEqual([]);
+    const afterDecline = viewOf(withPublished(session, declined));
+    expect(callSignInsSettled(afterDecline, second!)).toEqual([]);
   });
 
   it("keeps the approval of an approved call that a sign-in stops again", () => {

@@ -239,10 +239,7 @@ export function createWorkflowDriverAliasPlugin(workingDir: string): WorkflowRol
   };
 }
 
-export function createEvePackageImportsPlugin(
-  workingDir: string,
-  options: { workflowCondition?: boolean } = {},
-): WorkflowRolldownPlugin {
+export function createEvePackageImportsPlugin(workingDir: string): WorkflowRolldownPlugin {
   const roots = [...new Set([workingDir, resolvePackageRoot()])];
   return {
     name: "eve-package-imports",
@@ -250,7 +247,7 @@ export function createEvePackageImportsPlugin(
       const compiledSubpath = source.match(/^#compiled\/(.+)$/)?.[1];
 
       if (compiledSubpath !== undefined) {
-        if (options.workflowCondition === true && compiledSubpath === "@workflow/core/index.js") {
+        if (compiledSubpath === "@workflow/core/index.js") {
           return resolveFirstExistingPath(
             roots.flatMap((root) => [
               join(root, "src", "internal", "workflow-bundle", "workflow-core-shim.ts"),
@@ -288,7 +285,6 @@ export function createEvePackageImportsPlugin(
 export function createWorkflowTransformPlugin(input: {
   extensionMounts?: readonly WorkflowExtensionMount[];
   manifest: WorkflowManifest;
-  mode?: "step" | "workflow";
   projectRoot: string;
   sideEffectFiles?: readonly string[];
   workingDir: string;
@@ -311,13 +307,12 @@ export function createWorkflowTransformPlugin(input: {
       const code = await readFile(filePath, "utf8");
       const relativeFilepath = createManifestRelativeFilepath(input.workingDir, filePath);
       const extensionMount = resolveExtensionMountForId(id, input.extensionMounts);
-      const mode = input.mode ?? "workflow";
       const transformed = await applyWorkflowTransform(
         relativeFilepath,
         code
           .replace(/require\(\s*(['"])server-only\1\s*\)/g, "void 0")
           .replace(/require\(\s*(['"])client-only\1\s*\)/g, "void 0"),
-        mode,
+        "workflow",
         filePath,
         input.projectRoot,
         undefined,
@@ -326,10 +321,7 @@ export function createWorkflowTransformPlugin(input: {
 
       mergeWorkflowManifest(input.manifest, transformed.workflowManifest);
 
-      const transformedCode =
-        mode === "workflow"
-          ? await stripUnusedNodeEsmCompatBanner(filePath, transformed.code)
-          : transformed.code;
+      const transformedCode = await stripUnusedNodeEsmCompatBanner(filePath, transformed.code);
 
       const result: {
         code: string;

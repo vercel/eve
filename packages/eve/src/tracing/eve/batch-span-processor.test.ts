@@ -246,4 +246,17 @@ describe("batchSpanProcessor", () => {
     expect(batchIndexes(exporter.batches)).toStrictEqual([[1]]);
     expect(shutdown).toHaveBeenCalledOnce();
   });
+
+  it("is idempotent across concurrent and repeated shutdown calls", async () => {
+    const exporter = recordingExporter();
+    const shutdown = vi.spyOn(exporter, "shutdown");
+    const processor = batchSpanProcessor(exporter, { scheduledDelayMillis: 60_000 });
+
+    processor.onEnd(span(1));
+    await Promise.all([processor.shutdown(), processor.shutdown()]);
+    await processor.shutdown();
+
+    expect(batchIndexes(exporter.batches)).toStrictEqual([[1]]);
+    expect(shutdown).toHaveBeenCalledOnce();
+  });
 });
