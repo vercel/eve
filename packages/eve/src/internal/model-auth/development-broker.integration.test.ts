@@ -7,7 +7,9 @@ import {
 } from "#internal/application/dev-transport.js";
 import {
   DEVELOPMENT_MODEL_CREDENTIAL_ROUTE,
+  DEVELOPMENT_MODEL_MISSING_CREDENTIAL_REASON,
   DEVELOPMENT_MODEL_REJECTED_HEADER,
+  markMissingModelCredential,
 } from "./development-broker-protocol.js";
 
 const mocks = vi.hoisted(() => ({
@@ -172,7 +174,9 @@ it("shares the host ChatGPT broker for requests and rejected-token refresh", asy
 });
 
 it("keeps broker failures actionable without exposing resolver errors", async () => {
-  mocks.gateway.mockRejectedValue(new Error("secret-provider-response"));
+  mocks.gateway.mockRejectedValue(
+    markMissingModelCredential(new Error("secret-provider-response")),
+  );
   const model = localGatewayModel("openai/gpt-5.6-luna-fast");
   if (!model || typeof model === "string") throw new Error("Expected a Gateway model");
   const error = await Promise.resolve(
@@ -185,19 +189,44 @@ it("keeps broker failures actionable without exposing resolver errors", async ()
   expect(String(error)).not.toContain("secret-provider-response");
   expect(mocks.gateway).toHaveBeenCalledTimes(1);
 
-  mocks.gateway.mockClear();
-  const generateError = await generateText({ model, prompt: "Hello" }).catch(
-    (thrown: unknown) => thrown,
+  for (const nodeEnv of ["development", "production"]) {
+    vi.stubEnv("NODE_ENV", nodeEnv);
+    mocks.gateway.mockClear();
+    const generateError = await generateText({ model, prompt: "Hello" }).catch(
+      (thrown: unknown) => thrown,
+    );
+    expect(summarizeKnownError(generateError)?.id).toBe("gateway-auth-missing-credentials");
+    expect(classifyModelCallError(generateError)).toBe("terminal");
+    expect(String(generateError)).toContain("Run /login");
+    expect(String(generateError)).not.toContain("secret-provider-response");
+    expect(mocks.gateway).toHaveBeenCalledTimes(1);
+  }
+
+  const missingResponse = await handleDevelopmentModelCredentialRequest(brokerRequests[0]!, host);
+  expect(missingResponse?.headers.get("cache-control")).toBe("no-store");
+  const missingBody = await missingResponse?.text();
+  expect(missingBody).toContain(DEVELOPMENT_MODEL_MISSING_CREDENTIAL_REASON);
+  expect(missingBody).not.toContain("secret-provider-response");
+
+  brokerRequests.length = 0;
+  mocks.gateway.mockRejectedValue(new Error("secret-provider-response"));
+  const transientError = await Promise.resolve(
+    model.doStream({ prompt: [{ role: "user", content: [{ type: "text", text: "Hello" }] }] }),
+  ).catch((thrown: unknown) => thrown);
+  expect(summarizeKnownError(transientError)).toBeNull();
+  expect(classifyModelCallError(transientError)).toBe("retry");
+  expect(String(transientError)).toContain(
+    "The model connection is unavailable. Run /login to reconnect.",
   );
-  expect(summarizeKnownError(generateError)?.id).toBe("gateway-auth-missing-credentials");
-  expect(classifyModelCallError(generateError)).toBe("terminal");
-  expect(mocks.gateway).toHaveBeenCalledTimes(1);
+  expect(String(transientError)).not.toContain("secret-provider-response");
 
-  const response = await handleDevelopmentModelCredentialRequest(brokerRequests[0]!, host);
-  expect(response?.headers.get("cache-control")).toBe("no-store");
-  expect(await response?.text()).not.toContain("secret-provider-response");
+  const transientResponse = await handleDevelopmentModelCredentialRequest(brokerRequests[0]!, host);
+  expect(transientResponse?.headers.get("cache-control")).toBe("no-store");
+  const transientBody = await transientResponse?.text();
+  expect(transientBody).not.toContain(DEVELOPMENT_MODEL_MISSING_CREDENTIAL_REASON);
+  expect(transientBody).not.toContain("secret-provider-response");
 
-  mocks.key.mockRejectedValue(new Error("secret-provider-response"));
+  mocks.key.mockRejectedValue(markMissingModelCredential(new Error("secret-provider-response")));
   await expect(readDevelopmentModelCredential("openai")).rejects.toThrow(
     "The model connection is unavailable. Run /login to reconnect.",
   );
