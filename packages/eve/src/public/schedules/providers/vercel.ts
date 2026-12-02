@@ -114,7 +114,7 @@ export function vercelScheduleProvider(
         await (await client(context.abortSignal)).delete({ name, namespace: context.namespace });
         return true;
       } catch (error) {
-        if (isNotFoundError(error)) return false;
+        if (isNotFoundError(error) || isSingleAtPassedError(error)) return false;
         throw error;
       }
     },
@@ -230,6 +230,17 @@ function isNotFoundError(error: unknown): boolean {
     error !== null &&
     Reflect.get(error, "name") === "SchedulesApiError" &&
     Reflect.get(error, "status") === 404
+  );
+}
+
+/** Deleting a one-time schedule whose time has passed (its run is being dispatched, or has run) is refused with 409; the schedule has nothing left to do, so the delete has nothing to undo. */
+function isSingleAtPassedError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    Reflect.get(error, "name") === "SchedulesApiError" &&
+    Reflect.get(error, "status") === 409 &&
+    Reflect.get(error, "code") === "schedule_single_at_passed"
   );
 }
 
