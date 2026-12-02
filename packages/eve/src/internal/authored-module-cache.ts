@@ -32,16 +32,18 @@ export function writeAuthoredModuleCacheFile(
     utimesSync(filePath, now, now);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      replaceFile(filePath, code);
+      try {
+        writeFileAtomically(filePath, code);
+      } catch {}
       return filePath;
     }
     try {
-      writeFileSync(filePath, code);
+      writeFileAtomically(filePath, code);
     } catch (writeError) {
       if ((writeError as NodeJS.ErrnoException).code !== "ENOENT") throw writeError;
       leases.delete(directoryPath);
       registerLease(directoryPath);
-      writeFileSync(filePath, code);
+      writeFileAtomically(filePath, code);
     }
   }
   return filePath;
@@ -94,15 +96,41 @@ function releaseLeases(): void {
   }
 }
 
-function replaceFile(filePath: string, code: string): void {
+function writeFileAtomically(filePath: string, code: string): void {
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  let renamed = false;
   try {
     writeFileSync(temporaryPath, code);
-    renameSync(temporaryPath, filePath);
-  } catch {
     try {
-      unlinkSync(temporaryPath);
-    } catch {}
+      renameSync(temporaryPath, filePath);
+      renamed = true;
+    } catch (error) {
+      if (!isConcurrentRenameCollision(error, filePath, code)) throw error;
+    }
+  } finally {
+    if (!renamed) {
+      try {
+        unlinkSync(temporaryPath);
+      } catch {}
+    }
+  }
+}
+
+function isConcurrentRenameCollision(error: unknown, filePath: string, code: string): boolean {
+  const codeName = (error as NodeJS.ErrnoException).code;
+  if (
+    codeName !== "EPERM" &&
+    codeName !== "EACCES" &&
+    codeName !== "EBUSY" &&
+    codeName !== "EEXIST"
+  ) {
+    return false;
+  }
+  try {
+    const stats = statSync(filePath);
+    return stats.isFile() && stats.size === Buffer.byteLength(code);
+  } catch {
+    return false;
   }
 }
 
