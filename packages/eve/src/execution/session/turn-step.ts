@@ -71,6 +71,7 @@ import { attributeAnswers } from "#execution/session/answer-caller.js";
 import {
   ANONYMOUS_PRINCIPAL,
   continueTurnAuth,
+  refreshedTurnAuth,
   principalOf,
   steeredByAfter,
 } from "#execution/session/principal.js";
@@ -493,7 +494,8 @@ async function runSessionStepBody(
     const ignoredActiveDelivery =
       delivery !== undefined && resolved === undefined && !startedBetweenTurns;
     let turnAuth = ctx.get(AuthKey);
-    if (answers !== undefined || ignoredActiveDelivery) turnAuth = previousAuth;
+    if (answers !== undefined) turnAuth = refreshedTurnAuth(previousAuth, delivery?.auth);
+    else if (ignoredActiveDelivery) turnAuth = previousAuth;
     else if (delivery !== undefined && !startedBetweenTurns) {
       turnAuth =
         resolved?.message === undefined

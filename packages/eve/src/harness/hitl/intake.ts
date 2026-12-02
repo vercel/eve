@@ -448,7 +448,7 @@ const stepTools = new WeakMap<Step, Promise<StepCatalog>>();
 function toolsOf(step: Step): Promise<StepCatalog> {
   let tools = stepTools.get(step);
   if (tools === undefined) {
-    tools = stepCatalog(step);
+    tools = stepCatalog(step, { asked: true });
     stepTools.set(step, tools);
     tools.catch(() => stepTools.delete(step));
   }
