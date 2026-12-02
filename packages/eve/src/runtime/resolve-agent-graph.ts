@@ -21,6 +21,7 @@ import { createRuntimeToolRegistry } from "#runtime/tools/registry.js";
 import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
 import type {
   ResolvedDynamicSubagentDefinition,
+  ResolvedScheduleCollection,
   ResolvedRuntimeDelegationNode,
   ResolvedRuntimeRemoteAgentNode,
   ResolvedRuntimeSubagentNode,
@@ -28,6 +29,7 @@ import type {
 import type { AgentToolExposure } from "#shared/agent-definition.js";
 
 interface ResolveRuntimeAgentGraphInput {
+  hostScheduleCollections?: ReadonlyMap<string, ResolvedScheduleCollection>;
   manifest: CompiledAgentManifest;
   moduleMap: CompiledModuleMap;
 }
@@ -73,6 +75,7 @@ export async function resolveRuntimeAgentGraph(
   );
   const root = await resolveRuntimeAgentNode({
     childNodeIdsByParentNodeId,
+    hostScheduleCollections: input.hostScheduleCollections,
     manifest: input.manifest,
     moduleMap: input.moduleMap,
     nodeId: ROOT_COMPILED_AGENT_NODE_ID,
@@ -93,6 +96,7 @@ export async function resolveRuntimeAgentGraph(
 interface ResolveRuntimeAgentNodeInput {
   readonly childNodeIdsByParentNodeId: ReadonlyMap<string, readonly string[]>;
   readonly agentId?: string;
+  readonly hostScheduleCollections?: ReadonlyMap<string, ResolvedScheduleCollection>;
   readonly manifest: CompiledAgentNodeManifest | CompiledAgentResources;
   readonly moduleMap: CompiledModuleMap;
   readonly nodeId: string;
@@ -117,6 +121,7 @@ async function resolveRuntimeAgentNode(
   }
 
   const agent = await resolveAgent({
+    hostScheduleCollections: input.hostScheduleCollections,
     manifest: input.manifest,
     moduleMap: input.moduleMap,
     nodeId: input.nodeId,
@@ -135,6 +140,7 @@ async function resolveRuntimeAgentNode(
     reservedToolNames: toolRegistry.preparedTools.map((tool) => tool.name),
     subagents: await resolveRuntimeSubagents({
       childNodeIdsByParentNodeId: input.childNodeIdsByParentNodeId,
+      hostScheduleCollections: input.hostScheduleCollections,
       manifest: input.manifest,
       moduleMap: input.moduleMap,
       nodesByNodeId: input.nodesByNodeId,
@@ -165,6 +171,7 @@ async function resolveRuntimeAgentNode(
 
 async function resolveRuntimeSubagents(input: {
   readonly childNodeIdsByParentNodeId: ReadonlyMap<string, readonly string[]>;
+  readonly hostScheduleCollections?: ReadonlyMap<string, ResolvedScheduleCollection>;
   readonly manifest: CompiledAgentNodeManifest | CompiledAgentResources;
   readonly moduleMap: CompiledModuleMap;
   readonly nodesByNodeId: Map<string, ResolvedAgentGraphBundle["root"]>;
@@ -190,6 +197,7 @@ async function resolveRuntimeSubagents(input: {
     resolvedSubagents.push(
       await resolveRuntimeSubagent({
         childNodeIdsByParentNodeId: input.childNodeIdsByParentNodeId,
+        hostScheduleCollections: input.hostScheduleCollections,
         moduleMap: input.moduleMap,
         nodesByNodeId: input.nodesByNodeId,
         sourceRef,
@@ -213,6 +221,7 @@ async function resolveRuntimeSubagents(input: {
 
 async function resolveRuntimeSubagent(input: {
   readonly childNodeIdsByParentNodeId: ReadonlyMap<string, readonly string[]>;
+  readonly hostScheduleCollections?: ReadonlyMap<string, ResolvedScheduleCollection>;
   readonly moduleMap: CompiledModuleMap;
   readonly nodesByNodeId: Map<string, ResolvedAgentGraphBundle["root"]>;
   readonly sourceRef: CompiledSubagentNode;
@@ -246,6 +255,7 @@ async function resolveRuntimeSubagent(input: {
   await resolveRuntimeAgentNode({
     agentId: input.sourceRef.name,
     childNodeIdsByParentNodeId: input.childNodeIdsByParentNodeId,
+    hostScheduleCollections: input.hostScheduleCollections,
     manifest: input.sourceRef.agent,
     moduleMap: input.moduleMap,
     nodeId: input.sourceRef.nodeId,
