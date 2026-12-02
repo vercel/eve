@@ -1,4 +1,5 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
+import { forgetSessionLive } from "#definitions/state.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import {
   publishFromSessionStep,
@@ -39,6 +40,7 @@ export async function settleCancelledTurnStep(
 export async function settleCancelledTurn(
   input: Entered<CancelledTurnSettleInput>,
 ): Promise<CancelledTurnSettleResult> {
+  forgetSessionLive(input.sessionState.sessionId);
   const step = { ...(await restoreSessionStep(input)), history: input.history };
   const durableState = step.durableSession.state;
   const owningTurnId =

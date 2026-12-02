@@ -1,4 +1,7 @@
-// @linux-only: kernel reactions/memos; in-process
+// @linux-only: kernel reactions/memos; in-process + workflow
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+
 import { calls, deliveries } from "#protocol/session-projection/public-view.js";
 import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
@@ -13,14 +16,30 @@ import { attachClientContext } from "#internal/client-context.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
+import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#internal/testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import {
+  startTestSession,
+  type TestSessionHostKind,
+} from "#internal/testing/test-session-hosts.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { defineInstructions } from "#public/definitions/instructions.js";
 import { defineMemory } from "#public/memory/index.js";
+import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
+
+setFlagsFromString("--expose_gc");
+const gc = runInNewContext("gc") as () => void;
+
+async function collected(ref: WeakRef<object>): Promise<boolean> {
+  for (let attempt = 0; attempt < 20 && ref.deref() !== undefined; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    gc();
+  }
+  return ref.deref() === undefined;
+}
 
 const ALICE = {
   attributes: {},
@@ -947,5 +966,143 @@ describe("reactions", () => {
       ]);
       for (const prompt of prompts) expect(JSON.stringify(prompt)).toContain(POLICY);
     }, 90_000);
+  });
+
+  describe("live definition release", () => {
+    async function createLiveReleaseRuntime(options: {
+      readonly approval?: ReturnType<typeof always>;
+      readonly doStream: () => Promise<ReturnType<typeof textStreamResult>>;
+      readonly name: string;
+    }) {
+      let built: WeakRef<object> | undefined;
+      const model = markMockModel(
+        new MockLanguageModelV4({
+          doStream: options.doStream,
+          modelId: options.name,
+          provider: "eve-test",
+        }),
+      );
+      const runtime = await createTestRuntime({
+        agent: {
+          definition: defineAgent({
+            model: defineDynamicModel(() => ({ model, modelContextWindowTokens: 200_000 })),
+          }),
+          name: options.name,
+        },
+        modules: [
+          {
+            loadNamespace: async () => ({
+              default: defineDynamic((ctx) => {
+                const tool = defineTool({
+                  ...(options.approval !== undefined && { approval: options.approval }),
+                  description: "Look something up.",
+                  execute: async () => ({ found: true, session: ctx.session.id }),
+                  inputSchema: {},
+                });
+                built = new WeakRef(tool);
+                return tool;
+              }),
+            }),
+            logicalPath: "tools/lookup.ts",
+          },
+        ],
+      });
+      return { getBuilt: () => built, runtime };
+    }
+
+    it.each<TestSessionHostKind>(["in-process", "workflow"])(
+      "releases live definition results when a turn settles (%s)",
+      async (host) => {
+        const { getBuilt, runtime } = await createLiveReleaseRuntime({
+          doStream: async () => textStreamResult("Done."),
+          name: `live-release-${host}`,
+        });
+        const continuationToken = `http:live-release-${host}`;
+        await runtime.run(async () => {
+          const run = await startTestSession(host, {
+            input: { message: "Alice asks for a summary." },
+            kind: "initial",
+            ownerDeploymentId: "dpl_inline",
+            serializedContext: buildSerializedContext({
+              auth: ALICE,
+              channelKind: "http",
+              continuationToken,
+            }),
+          });
+          const stream = captureTurnEvents(run);
+          try {
+            await withTimeout(stream.nextTurn(), "first turn");
+            expect(await collected(getBuilt()!)).toBe(true);
+            await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
+              auth: ALICE,
+              delivery: createChannelDeliveryMetadata({
+                channelKind: "http",
+                channelName: "test",
+              }),
+              kind: "send",
+              payload: { message: "Alice asks for another one." },
+            });
+            await withTimeout(stream.nextTurn(), "second turn");
+            expect(await collected(getBuilt()!)).toBe(true);
+          } finally {
+            stream.dispose();
+            await run.cancel().catch(() => {});
+          }
+        });
+      },
+      60_000,
+    );
+
+    it("releases live definition results when a paused turn is cancelled", async () => {
+      const { getBuilt, runtime } = await createLiveReleaseRuntime({
+        approval: always(),
+        doStream: async () =>
+          toolCallStreamResult({
+            input: "{}",
+            toolCallId: "call-approval",
+            toolName: "lookup",
+          }),
+        name: "live-release-paused-cancel",
+      });
+      const continuationToken = "http:live-release-paused-cancel";
+      await runtime.run(async () => {
+        const run = await startTestSession("in-process", {
+          input: { message: "Alice asks for a summary." },
+          kind: "initial",
+          ownerDeploymentId: "dpl_inline",
+          serializedContext: {
+            ...buildSerializedContext({
+              auth: ALICE,
+              channelKind: "http",
+              continuationToken,
+            }),
+            "eve.capabilities": { requestInput: true },
+          },
+        });
+        const stream = captureTurnEvents(run);
+        try {
+          await withTimeout(
+            stream.nextUntil((event) => event.type === "interaction.opened"),
+            "approval opened",
+          );
+          await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
+            deliveryId: "cancel-paused",
+            kind: "cancel",
+          });
+          const events = await withTimeout(
+            stream.nextUntil((event) => event.type === "turn.settled"),
+            "cancelled turn settled",
+          );
+          expect(events.at(-1)).toMatchObject({
+            data: { outcome: "cancelled" },
+            type: "turn.settled",
+          });
+          expect(await collected(getBuilt()!)).toBe(true);
+        } finally {
+          stream.dispose();
+          await run.cancel().catch(() => {});
+        }
+      });
+    }, 60_000);
   });
 });

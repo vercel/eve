@@ -100,6 +100,8 @@ import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
 import { installDefinitions, restoreDefinitions } from "#definitions/kernel.js";
+import { forgetSessionLive } from "#definitions/state.js";
+import { readTaskTable, tasksWithResults } from "#execution/tasks/table.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
 import { CallbackBaseUrlKey, PendingAuthorizationResultKey } from "#harness/authorization.js";
 import {
@@ -217,7 +219,14 @@ async function runSessionStep(
 ): Promise<DurableStepResult> {
   const pendingAttributes: PendingStepAttributes = {};
   try {
-    return await runSessionStepBody(input, pendingAttributes, host);
+    const result = await runSessionStepBody(input, pendingAttributes, host);
+    if (result.action === "done" || result.action === "parked" || result.action === "cancelled") {
+      forgetSessionLive(result.sessionState.sessionId);
+    }
+    return result;
+  } catch (error) {
+    forgetSessionLive(input.sessionState.sessionId);
+    throw error;
   } finally {
     const usageWrite = writePendingUsage(pendingAttributes, host);
     try {
@@ -645,8 +654,17 @@ async function runSessionStepBody(
       return (restoration ??= (async () => {
         try {
           const revision = await agent.revision();
+          const restoreLive =
+            !startedBetweenTurns ||
+            interrupted !== undefined ||
+            tasksWithResults(readTaskTable(session.state)).length > 0;
           await contextStorage.run(ctx, () =>
-            restoreDefinitions(ctx, { abortSignal, conversation: session.history, revision }),
+            restoreDefinitions(ctx, {
+              abortSignal,
+              conversation: session.history,
+              restoreLive,
+              revision,
+            }),
           );
         } catch (error) {
           await instrumentation?.flush();
