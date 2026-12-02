@@ -306,6 +306,176 @@ describe("resolveConnectionDefinition", () => {
       ),
     ).rejects.toThrow(/url/);
   });
+
+  it("enforces compiled URLs for Connect-backed OpenAPI and MCP connections", async () => {
+    const openapiDefinition: CompiledConnectionDefinition = {
+      connectionName: "github",
+      description: "GitHub API",
+      logicalPath: "connections/github.ts",
+      protocol: "openapi",
+      sourceId: "connections/github",
+      sourceKind: "module",
+      url: "https://api.github.com",
+      vercelConnect: { connector: "github/github" },
+    };
+
+    await expect(
+      resolveConnectionDefinition(
+        openapiDefinition,
+        {
+          nodes: {
+            [ROOT_COMPILED_AGENT_NODE_ID]: {
+              modules: {
+                [openapiDefinition.sourceId]: {
+                  default: defineOpenAPIConnection({
+                    baseUrl: undefined,
+                    description: "GitHub API",
+                    spec: { openapi: "3.0.0" },
+                  }),
+                },
+              },
+            },
+          },
+        },
+        undefined,
+      ),
+    ).rejects.toThrow('Connect-backed OpenAPI connection "github" must set baseUrl explicitly.');
+
+    await expect(
+      resolveConnectionDefinition(
+        openapiDefinition,
+        {
+          nodes: {
+            [ROOT_COMPILED_AGENT_NODE_ID]: {
+              modules: {
+                [openapiDefinition.sourceId]: {
+                  default: defineOpenAPIConnection({
+                    baseUrl: "https://other.example",
+                    description: "GitHub API",
+                    spec: { openapi: "3.0.0" },
+                  }),
+                },
+              },
+            },
+          },
+        },
+        undefined,
+      ),
+    ).rejects.toThrow(
+      'Connect-backed connection "github" must keep its compiled URL "https://api.github.com" at runtime, got "https://other.example".',
+    );
+
+    const matchingOpenApi = await resolveConnectionDefinition(
+      openapiDefinition,
+      {
+        nodes: {
+          [ROOT_COMPILED_AGENT_NODE_ID]: {
+            modules: {
+              [openapiDefinition.sourceId]: {
+                default: defineOpenAPIConnection({
+                  baseUrl: "https://api.github.com",
+                  description: "GitHub API",
+                  spec: { openapi: "3.0.0" },
+                }),
+              },
+            },
+          },
+        },
+      },
+      undefined,
+    );
+    expect(matchingOpenApi.url).toBe("https://api.github.com");
+
+    const mcpDefinition: CompiledConnectionDefinition = {
+      connectionName: "linear",
+      description: "Linear MCP",
+      logicalPath: "connections/linear.ts",
+      protocol: "mcp",
+      sourceId: "connections/linear",
+      sourceKind: "module",
+      url: "https://mcp.linear.app/mcp",
+      vercelConnect: { connector: "mcp.linear.app/linear" },
+    };
+
+    await expect(
+      resolveConnectionDefinition(
+        mcpDefinition,
+        {
+          nodes: {
+            [ROOT_COMPILED_AGENT_NODE_ID]: {
+              modules: {
+                [mcpDefinition.sourceId]: {
+                  default: defineMcpClientConnection({
+                    description: "Linear MCP",
+                    url: "https://other.example/mcp",
+                  }),
+                },
+              },
+            },
+          },
+        },
+        undefined,
+      ),
+    ).rejects.toThrow(
+      'Connect-backed connection "linear" must keep its compiled URL "https://mcp.linear.app/mcp" at runtime, got "https://other.example/mcp".',
+    );
+
+    const matchingMcp = await resolveConnectionDefinition(
+      mcpDefinition,
+      {
+        nodes: {
+          [ROOT_COMPILED_AGENT_NODE_ID]: {
+            modules: {
+              [mcpDefinition.sourceId]: {
+                default: defineMcpClientConnection({
+                  description: "Linear MCP",
+                  url: "https://mcp.linear.app/mcp",
+                }),
+              },
+            },
+          },
+        },
+      },
+      undefined,
+    );
+    expect(matchingMcp.url).toBe("https://mcp.linear.app/mcp");
+
+    await expect(
+      resolveConnectionDefinition(
+        {
+          connectionName: "runtime_connect",
+          description: "Runtime Connect API",
+          logicalPath: "connections/runtime-connect.ts",
+          protocol: "openapi",
+          sourceId: "connections/runtime-connect",
+          sourceKind: "module",
+          url: "",
+        },
+        {
+          nodes: {
+            [ROOT_COMPILED_AGENT_NODE_ID]: {
+              modules: {
+                "connections/runtime-connect": {
+                  default: defineOpenAPIConnection({
+                    auth: {
+                      getToken: async () => ({ token: "tok" }),
+                      principalType: "app",
+                      vercelConnect: { connector: "github/github" },
+                    },
+                    description: "Runtime Connect API",
+                    spec: { openapi: "3.0.0" },
+                  }),
+                },
+              },
+            },
+          },
+        },
+        undefined,
+      ),
+    ).rejects.toThrow(
+      'Connect-backed OpenAPI connection "runtime_connect" must set baseUrl explicitly.',
+    );
+  });
 });
 
 describe("toolResultFrom identity for connections sharing a host (#202)", () => {

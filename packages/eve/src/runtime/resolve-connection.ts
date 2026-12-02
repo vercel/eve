@@ -51,12 +51,6 @@ export async function resolveConnectionDefinition(
         ? resolvedRecord.description
         : definition.description;
 
-    registerDefinitionSource(
-      resolvedRecord,
-      { kind: "connection", logicalPath: definition.logicalPath, name: definition.connectionName },
-      connectionDefinitionKey(resolvedUrl, resolvedDescription),
-    );
-
     const hasAuth = resolvedRecord.auth !== undefined;
     const hasHeaders = resolvedRecord.headers !== undefined;
     const filter =
@@ -114,6 +108,8 @@ export async function resolveConnectionDefinition(
         }
       }
     }
+
+    assertConnectConnectionUrl(definition, resolvedUrl, result.authorization);
 
     if (definition.protocol === "mcp" && resolvedRecord.protocolVersionDiscovery !== undefined) {
       if (typeof resolvedRecord.protocolVersionDiscovery !== "boolean") {
@@ -177,6 +173,12 @@ export async function resolveConnectionDefinition(
         '"approval" must be a policy function or { request, response?, prompt? }.',
       );
     }
+
+    registerDefinitionSource(
+      resolvedRecord,
+      { kind: "connection", logicalPath: definition.logicalPath, name: definition.connectionName },
+      connectionDefinitionKey(resolvedUrl, resolvedDescription),
+    );
 
     return result;
   } catch (error) {
@@ -287,6 +289,29 @@ function resolveRuntimeConnectionUrl(
     validateMcpConnectionUrl(resolvedRecord, message),
   );
   return resolvedRecord.url as string;
+}
+
+function assertConnectConnectionUrl(
+  definition: CompiledConnectionDefinition,
+  resolvedUrl: string,
+  authorization: ResolvedConnectionDefinition["authorization"],
+): void {
+  const isConnectBacked =
+    definition.vercelConnect !== undefined ||
+    (typeof authorization === "object" && authorization.vercelConnect !== undefined);
+  if (!isConnectBacked) return;
+  if (definition.protocol === "openapi" && resolvedUrl.length === 0) {
+    throw new ResolveAgentError(
+      `Connect-backed OpenAPI connection "${definition.connectionName}" must set baseUrl explicitly.`,
+      { logicalPath: definition.logicalPath, sourceId: definition.sourceId },
+    );
+  }
+  if (definition.vercelConnect !== undefined && resolvedUrl !== definition.url) {
+    throw new ResolveAgentError(
+      `Connect-backed connection "${definition.connectionName}" must keep its compiled URL "${definition.url}" at runtime, got "${resolvedUrl}".`,
+      { logicalPath: definition.logicalPath, sourceId: definition.sourceId },
+    );
+  }
 }
 
 function validateRuntimeConnectionField(
