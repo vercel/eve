@@ -1438,15 +1438,13 @@ The extension supports creating and inspecting assets, exact-range clips, subtit
       "screenshots",
       "web automation",
     ],
-    install: `\`@browserbasehq/eve@0.2.3\` does not load on eve 1.x. It requires a rebuilt package release.
-
-Registry command:
+    install: `Install the Browserbase extension:
 
 \`\`\`bash
 eve add extension/browserbase
 \`\`\`
 
-The extension requires Node.js 24 or later. Set \`BROWSERBASE_API_KEY\` for browser sessions and configure any model credentials required by the selected Stagehand model.`,
+The extension requires Node.js 24 or later and eve 1.x. Set \`BROWSERBASE_API_KEY\` for browser sessions and configure any model credentials required by the selected Stagehand model.`,
     quickStart: `Add your Browserbase API key to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -1553,15 +1551,13 @@ The default mount can execute JavaScript in the browser VM and reuse authenticat
       "bandit",
       "a/b testing",
     ],
-    install: `\`@jetty/eve@0.3.1\` does not load on eve 1.x. It requires a rebuilt package release.
-
-Registry command:
+    install: `Install the Jetty extension:
 
 \`\`\`bash
 eve add extension/jetty
 \`\`\`
 
-The extension requires Node.js 24 or later. Jetty can record completed turns, grade them, compare experiment arms, and report native \`eve eval\` results.`,
+The extension requires Node.js 24 or later and eve 1.x. Jetty can record completed turns, grade them, compare experiment arms, and report native \`eve eval\` results.`,
     quickStart: `Add your Jetty credentials and collection to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -1966,7 +1962,7 @@ An Arcana key is scoped to a workspace. Keep the key in a sensitive environment 
 eve add memory/supermemory
 \`\`\`
 
-This installs \`@supermemory/eve@0.2.0-rc.1\`, a prerelease for eve 1.x, and writes a memory slot. Requires Node.js 24 or later and eve 1.x.`,
+This installs \`@supermemory/eve\` and writes a memory slot. Requires Node.js 24 or later and eve 1.x.`,
     quickStart: `Create a Supermemory API key and add it to the agent's environment:
 
 \`\`\`bash title=".env.local"
@@ -2014,7 +2010,7 @@ Keep \`SUPERMEMORY_API_KEY\` in the environment rather than prompts or source co
 eve add memory/memanto
 \`\`\`
 
-This installs \`@moorcheh-ai/memanto\` and writes a memory slot. The provider requires Node.js 24 or later and eve 0.60.0 or later.`,
+This installs \`@moorcheh-ai/memanto\` and writes a memory slot. The provider requires Node.js 24 or later and eve 1.0.0 or later.`,
     quickStart: `Set a Moorcheh API key in the agent environment. Deployments also need the URL of a Memanto server that you run:
 
 \`\`\`bash title=".env.local"
@@ -2030,23 +2026,18 @@ import { memantoMemory } from "@moorcheh-ai/memanto/eve";
 import { defineMemory } from "eve/memory";
 import { byPrincipal } from "eve/memory/scope";
 
-const provider = memantoMemory({
-  apiKey: process.env.MOORCHEH_API_KEY,
-  baseUrl: process.env.MEMANTO_BASE_URL,
-  capture: false,
-});
-
 export default defineMemory({
   description: "Recall and manage durable context for the current user.",
-  provider: {
-    ...provider,
-    recall: { "turn.started": provider.recall["turn.started"] },
-  },
+  provider: memantoMemory({
+    apiKey: process.env.MOORCHEH_API_KEY,
+    baseUrl: process.env.MEMANTO_BASE_URL,
+    capture: false,
+  }),
   scope: byPrincipal,
 });
 \`\`\`
 
-The filename creates the \`memanto\` slot. Set \`provider.recall\` to include only \`turn.started\`, as eve 1.x requires. Before every turn, the provider recalls relevant context. It also gives the model \`memanto__remember\` and \`memanto__recall\` tools for deliberate saves and searches.`,
+The filename creates the \`memanto\` slot. Before every turn, the provider recalls relevant context. It also gives the model \`memanto__remember\` and \`memanto__recall\` tools for deliberate saves and searches.`,
     configure: `\`byPrincipal\` keeps memory disabled for anonymous and runtime principals, and shares the local-development scope while you run \`eve dev\`. For a multi-tenant agent, replace it with a scope resolver that derives both tenant and caller identity from verified session context. See [Multi-tenant memory](/docs/patterns/multi-tenant-memory).
 
 All eve scopes share one Memanto agent. The provider tags each memory with a digest of eve's opaque scope key and filters recalls by that tag. Its tools are bound to the current scope, so the model cannot read or write another scope's memories.
@@ -3170,7 +3161,6 @@ eve add instrumentation/posthog
 
 \`\`\`ts
 // agent/instrumentation/posthog.ts
-import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { PostHogTraceExporter } from "@posthog/ai/otel";
 import { otelIntegration } from "eve/instrumentation/otel";
 
@@ -3178,14 +3168,10 @@ export default otelIntegration({
   exportPolicy: {
     span: () => ({ redact: true, inputs: true, outputs: true }),
   },
-  spanProcessors: [
-    new SimpleSpanProcessor(
-      new PostHogTraceExporter({
-        projectToken: process.env.POSTHOG_PROJECT_TOKEN!,
-        host: process.env.POSTHOG_HOST,
-      }),
-    ),
-  ],
+  traceExporter: new PostHogTraceExporter({
+    projectToken: process.env.POSTHOG_PROJECT_TOKEN!,
+    host: process.env.POSTHOG_HOST,
+  }),
   runtimeContext(input) {
     const distinctId =
       input.session.auth.initiator?.principalId ??
