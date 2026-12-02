@@ -48,14 +48,14 @@ describe("portable tool runner", () => {
       now: () => 1_000,
     });
     expect(s.status).toBe("suspended");
-    expect(s.wait).toEqual({ kind: "sleep", key: "sleep:500#1", wakeAt: 1_500 });
+    expect(s.wait).toEqual({ kind: "sleep", key: "i0:sleep:500#1", wakeAt: 1_500 });
     expect(chargeCalls).toBe(1);
     expect(parallelCalls).toBe(2);
     expect(await actors.dueAlarms(1_500)).toEqual([
-      { actorId: "tool-1", alarm: { at: 1_500, token: "sleep:500#1" } },
+      { actorId: "tool-1", alarm: { at: 1_500, token: "i0:sleep:500#1" } },
     ]);
 
-    await wakePortableToolActor(actors, "tool-1", { kind: "sleep.fired", key: "sleep:500#1" });
+    await wakePortableToolActor(actors, "tool-1", { kind: "sleep.fired", key: "i0:sleep:500#1" });
     s = await activatePortableToolActor({ actors, actorId: "tool-1", handler, now: () => 1_500 });
     expect(s.wait?.kind).toBe("ask");
 
@@ -115,14 +115,14 @@ describe("portable tool runner", () => {
     expect(s.status).toBe("suspended");
     expect(s.wait).toEqual({
       kind: "retry-step",
-      key: "step:flaky#1",
+      key: "i0:step:flaky#1",
       wakeAt: 10_100,
       attempt: 1,
     });
 
     await wakePortableToolActor(actors, "tool-retry", {
       kind: "retry.fired",
-      key: "step:flaky#1",
+      key: "i0:step:flaky#1",
     });
     s = await activatePortableToolActor({
       actors,
