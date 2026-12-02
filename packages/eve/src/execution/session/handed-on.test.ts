@@ -3,12 +3,17 @@ import { describe, expect, it } from "vitest";
 import { handedOnBy } from "#execution/session/handed-on.js";
 
 describe("handedOnBy", () => {
-  it("returns empty when nothing was handed on", () => {
+  it("returns empty when nothing was handed on (including structurally equal cloned payloads)", () => {
     const delivery = {
       payloads: [{ text: "hi" }],
       deliveryMetadata: [{ deliveryId: "d1", payloadIndex: 0 }],
     } as never;
+    const clonedRemainder = {
+      payloads: [{ text: "hi" }],
+      deliveryMetadata: [{ deliveryId: "d1", payloadIndex: 0 }],
+    } as never;
     expect(handedOnBy(delivery, delivery)).toEqual([]);
+    expect(handedOnBy(delivery, clonedRemainder)).toEqual([]);
   });
 
   it("records whole and partial hand-ons", () => {

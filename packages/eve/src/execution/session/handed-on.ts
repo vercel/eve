@@ -1,4 +1,5 @@
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
+import { isDeepStrictEqual } from "#runtime-env/deep-equal.js";
 
 export interface HandedOn {
   readonly deliveryId: string;
@@ -19,7 +20,7 @@ export function handedOnBy(
   return (delivery.deliveryMetadata ?? []).flatMap(({ deliveryId, payloadIndex }) => {
     if (!rests.has(deliveryId)) return [{ deliveryId }];
     const rest = rests.get(deliveryId);
-    if (rest === undefined || rest === delivery.payloads[payloadIndex]) return [];
+    if (rest === undefined || isDeepStrictEqual(rest, delivery.payloads[payloadIndex])) return [];
     return [{ deliveryId, rest }];
   });
 }
