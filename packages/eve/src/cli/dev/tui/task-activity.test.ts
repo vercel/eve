@@ -113,7 +113,7 @@ describe("live task panel", () => {
       status: "running",
       live: false,
     });
-    expect(render([entry]).join("\n")).toContain("⎿ Read notes.md");
+    expect(render([entry]).join("\n")).toContain("└ Read notes.md");
     entry.childTools.set("read", {
       kind: "tool",
       title: "Read notes.md",
@@ -122,7 +122,7 @@ describe("live task panel", () => {
     });
     const settled = render([entry]).join("\n");
     expect(settled).toContain("subagent(researcher) 12s");
-    expect(settled).toContain("⎿ Read notes.md");
+    expect(settled).toContain("└ Read notes.md");
     expect(settled).not.toContain("Starting");
   });
 
