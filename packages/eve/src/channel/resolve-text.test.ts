@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import { answerFromText } from "#channel/resolve-text.js";
+import {
+  answerFromText,
+  formatOverflowingOptions,
+  formatPromptWithOverflowingOptions,
+} from "#channel/resolve-text.js";
 
 const asked = (interactionId: string, request: InteractionRequest) => ({ interactionId, request });
 
@@ -128,5 +132,61 @@ describe("answerFromText", () => {
       interactionId: "req-1",
       optionId: "approve",
     });
+  });
+});
+
+describe("formatOverflowingOptions", () => {
+  it("ignores whitespace-only descriptions and triggers when a label exceeds the control limit", () => {
+    expect(
+      formatOverflowingOptions([{ description: "   ", id: "a", label: "Short" }], {
+        descriptionMaxLength: 0,
+        labelMaxLength: 64,
+        maxLength: 500,
+      }),
+    ).toBeUndefined();
+
+    const longLabel = "L".repeat(70);
+    expect(
+      formatOverflowingOptions(
+        [
+          { id: "a", label: longLabel },
+          { id: "b", label: "Short" },
+        ],
+        { descriptionMaxLength: 0, labelMaxLength: 64, maxLength: 500 },
+      ),
+    ).toBe(`1. ${longLabel}\n2. Short`);
+  });
+
+  it("allocates budget fairly across many options so every option remains visible", () => {
+    const options = Array.from({ length: 25 }, (_, index) => ({
+      description: `Detail ${index + 1} ${"x".repeat(200)}`,
+      id: `opt_${index + 1}`,
+      label: `Option ${index + 1}`,
+    }));
+    const formatted = formatOverflowingOptions(options, {
+      descriptionMaxLength: 0,
+      maxLength: 1000,
+    });
+
+    expect(formatted).toBeDefined();
+    expect(formatted!.length).toBeLessThanOrEqual(1000);
+    expect(formatted).toContain("1. Option 1");
+    expect(formatted).toContain("25. Option 25");
+  });
+
+  it("gives unused budget from short options to a longer option", () => {
+    const formatted = formatPromptWithOverflowingOptions(
+      "Pick",
+      [
+        { description: "D".repeat(300), id: "long", label: "Long" },
+        { description: "Short.", id: "short", label: "Short" },
+      ],
+      { descriptionMaxLength: 0, maxLength: 200 },
+    );
+
+    expect(formatted).toBeDefined();
+    expect(formatted!.length).toBeLessThanOrEqual(200);
+    expect(formatted).toContain("2. Short - Short.");
+    expect(formatted!.length).toBeGreaterThan(180);
   });
 });

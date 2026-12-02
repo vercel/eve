@@ -8,7 +8,6 @@ import { createLogger } from "#internal/logging.js";
 import {
   DISCORD_MESSAGE_CONTENT_MAX_LENGTH,
   DISCORD_NO_MENTIONS,
-  splitDiscordMessageContent,
 } from "#public/channels/discord/api.js";
 import type {
   DiscordCommandInteraction,
@@ -19,7 +18,10 @@ import type {
   DiscordGatewayMessage,
   DiscordMessageResult,
 } from "#public/channels/discord/messages.js";
-import { renderInteractionComponents } from "#public/channels/discord/hitl.js";
+import {
+  renderInteractionComponents,
+  renderInteractionContent,
+} from "#public/channels/discord/hitl.js";
 import {
   renderDiscordAuthorizationPrompt,
   renderDiscordAuthorizationStatus,
@@ -166,7 +168,7 @@ async function postDiscordRequest(
   channel: DiscordEventChannel,
   request: Interaction,
 ): Promise<void> {
-  const content = splitDiscordMessageContent(request.request.prompt)[0] ?? request.request.prompt;
+  const content = renderInteractionContent(request);
   const components = renderInteractionComponents(request);
   const posted = await channel.discord.post({ components, content });
   if (components.length === 0 || !posted.id) return;

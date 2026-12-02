@@ -1,3 +1,4 @@
+import { formatOptionLine, formatPromptWithOverflowingOptions } from "#channel/resolve-text.js";
 import { resolvedPromptLabel, responderName } from "#channel/resolved-prompt.js";
 import { optionStyle, type RequestSettlement } from "#channel/interaction-prompts.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
@@ -5,6 +6,7 @@ import type { CardChild } from "#compiled/chat/index.js";
 import { Actions, Button, Card, CardText } from "#compiled/chat/index.js";
 
 const FREEFORM_HINT = "Reply with your answer.";
+const CHAT_SDK_CARD_TEXT_MAX_LENGTH = 3000;
 
 export function renderInteractions(
   requests: readonly Interaction[],
@@ -48,10 +50,7 @@ function renderInteractionText(request: Interaction): string {
   return [
     request.request.prompt,
     "",
-    ...options.map((option, index) => {
-      const description = option.description ? ` - ${option.description}` : "";
-      return `${index + 1}. ${option.label}${description}`;
-    }),
+    ...options.map(formatOptionLine),
     "",
     request.request.allowFreeform === true
       ? "Reply with a number, or with your own answer."
@@ -60,11 +59,17 @@ function renderInteractionText(request: Interaction): string {
 }
 
 function renderInteraction(request: Interaction, inputActionPrefix: string) {
-  const children: CardChild[] = [CardText(request.request.prompt)];
-  if (request.request.options && request.request.options.length > 0) {
+  const options = request.request.options;
+  const promptText =
+    formatPromptWithOverflowingOptions(request.request.prompt, options, {
+      descriptionMaxLength: 0,
+      maxLength: CHAT_SDK_CARD_TEXT_MAX_LENGTH,
+    }) ?? request.request.prompt;
+  const children: CardChild[] = [CardText(promptText)];
+  if (options && options.length > 0) {
     children.push(
       Actions(
-        request.request.options.map((option) =>
+        options.map((option) =>
           Button({
             id: encodeInputAction(inputActionPrefix, request.interactionId, option.id),
             label: option.label,

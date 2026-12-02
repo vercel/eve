@@ -43,6 +43,77 @@ describe("renderTelegramInteraction", () => {
     });
     expect(Object.keys(state.hitlCallbacks ?? {})).toEqual(["eve:0", "eve:1"]);
     expect("eve:0".length).toBeLessThanOrEqual(64);
+    expect(rendered.text).toBe("Approve?");
+  });
+
+  it("includes full option descriptions in the message text and keeps bounded buttons", () => {
+    const state: TelegramHitlState = {};
+    const warning = `${"A".repeat(90)} IMPORTANT: selecting this option loses data.`;
+    const rendered = renderTelegramInteraction(
+      {
+        call: { callId: "call_1", input: {}, name: "ask_question" },
+        request: {
+          allowFreeform: true,
+          display: "select",
+          kind: "question",
+          options: [
+            { description: warning, id: "one", label: "Option one" },
+            { description: "No data is lost.", id: "two", label: "Option two" },
+          ],
+          prompt: "Choose an option",
+        },
+        status: "open",
+        turnId: "turn_0",
+        stepIndex: 0,
+        interactionId: "req_1",
+      },
+      state,
+    );
+
+    expect(rendered.text).toContain("Choose an option");
+    expect(rendered.text).toContain(warning);
+    expect(rendered.text).toContain("No data is lost.");
+    expect(rendered.text.length).toBeLessThanOrEqual(4000);
+    expect(rendered.replyMarkup).toEqual({
+      inline_keyboard: [
+        [
+          { callback_data: "eve:0", text: "Option one" },
+          { callback_data: "eve:1", text: "Option two" },
+        ],
+      ],
+    });
+    expect(
+      resolveTelegramAnswers(state, [
+        { interactionId: `${TELEGRAM_CALLBACK_RESPONSE_PREFIX}eve:0`, optionId: "selected" },
+      ]),
+    ).toEqual([{ interactionId: "req_1", optionId: "one" }]);
+  });
+
+  it("keeps option descriptions visible within Telegram's limit even with a long prompt", () => {
+    const warning = "IMPORTANT: selecting this option loses data.";
+    const rendered = renderTelegramInteraction(
+      {
+        call: { callId: "call_1", input: {}, name: "ask_question" },
+        request: {
+          display: "select",
+          kind: "question",
+          options: [
+            { description: warning, id: "one", label: "Option one" },
+            { description: "No data is lost.", id: "two", label: "Option two" },
+          ],
+          prompt: "P".repeat(4500),
+        },
+        status: "open",
+        turnId: "turn_0",
+        stepIndex: 0,
+        interactionId: "req_long",
+      },
+      {},
+    );
+
+    expect(rendered.text.length).toBeLessThanOrEqual(4000);
+    expect(rendered.text).toContain(warning);
+    expect(rendered.text).toContain("No data is lost.");
   });
 
   it("renders freeform requests as ForceReply prompts", () => {
