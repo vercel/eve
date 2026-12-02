@@ -3,6 +3,7 @@ import {
   classifyModelCallError,
   extractModelCallErrorDetails,
   extractUpstreamRejectionMessage,
+  readMaskedByokFailure,
   refusesOnlyTheCaller,
 } from "#harness/model-call/errors.js";
 import type { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
@@ -24,12 +25,15 @@ import {
 
 const log = createLogger("harness.tool-loop");
 
+function describeModelCallError(error: unknown) {
+  const summary = readMaskedByokFailure(error) === undefined ? summarizeKnownError(error) : null;
+  const rejection = summary === null ? extractUpstreamRejectionMessage(error) : null;
+  const message = summary?.message ?? rejection?.message ?? toErrorMessage(error);
+  return { message, rejection, summary };
+}
+
 export function modelCallErrorInfo(error: unknown): ErrorInfo {
-  const message =
-    summarizeKnownError(error)?.message ??
-    extractUpstreamRejectionMessage(error)?.message ??
-    toErrorMessage(error);
-  return { code: "MODEL_CALL_FAILED", message };
+  return { code: "MODEL_CALL_FAILED", message: describeModelCallError(error).message };
 }
 
 export async function reportModelCallFailure(
@@ -62,9 +66,7 @@ export async function reportModelCallFailure(
     return { next: null, session: step.session };
   }
 
-  const summary = summarizeKnownError(error);
-  const rejection = summary === null ? extractUpstreamRejectionMessage(error) : null;
-  const message = summary?.message ?? rejection?.message ?? toErrorMessage(error);
+  const { message, rejection, summary } = describeModelCallError(error);
   const output = summary?.hint === undefined ? message : `${message} ${summary.hint}`;
   const diagnostics = extractModelCallErrorDetails(error);
   const details: JsonObject =

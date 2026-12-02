@@ -27,6 +27,19 @@ export interface UpstreamRejectionSummary {
   readonly message: string;
 }
 
+export interface MaskedByokFailure {
+  readonly message?: string;
+  readonly transient: boolean;
+}
+
+interface GatewayProviderAttempt {
+  readonly credentialType: string;
+  readonly error?: string;
+  readonly provider: string;
+  readonly statusCode?: number;
+  readonly success: boolean;
+}
+
 interface ModelCallErrorSignals {
   readonly apiCallError: boolean;
   readonly apiErrorMessage?: string;
@@ -40,8 +53,88 @@ interface ModelCallErrorSignals {
   readonly upstreamType?: string;
 }
 
+export function readMaskedByokFailure(error: unknown): MaskedByokFailure | undefined {
+  for (const candidate of walkCauseChain(error)) {
+    const fromData = readMaskedByokFailureFromBody(readObjectField(candidate, "data"));
+    if (fromData !== undefined) return fromData;
+
+    const responseBody = readStringField(candidate, "responseBody");
+    if (responseBody === undefined) continue;
+    try {
+      const fromBody = readMaskedByokFailureFromBody(JSON.parse(responseBody));
+      if (fromBody !== undefined) return fromBody;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+function readMaskedByokFailureFromBody(body: unknown): MaskedByokFailure | undefined {
+  const providerMetadata = readObjectField(body, "providerMetadata");
+  const gateway = readObjectField(providerMetadata, "gateway");
+  const routing = readObjectField(gateway, "routing");
+  const modelAttempts = routing?.modelAttempts;
+  if (!Array.isArray(modelAttempts) || modelAttempts.length === 0) return undefined;
+
+  const lastModelAttempt = modelAttempts[modelAttempts.length - 1];
+  const providerAttempts = isObject(lastModelAttempt)
+    ? lastModelAttempt.providerAttempts
+    : undefined;
+  if (!Array.isArray(providerAttempts) || providerAttempts.length < 2) return undefined;
+
+  const last = parseProviderAttempt(providerAttempts[providerAttempts.length - 1]);
+  if (last === undefined || last.success || last.credentialType !== "system") return undefined;
+
+  for (let index = providerAttempts.length - 2; index >= 0; index -= 1) {
+    const attempt = parseProviderAttempt(providerAttempts[index]);
+    if (
+      attempt !== undefined &&
+      !attempt.success &&
+      attempt.credentialType === "byok" &&
+      attempt.provider === last.provider
+    ) {
+      return {
+        message: attempt.error,
+        transient: attempt.statusCode === undefined || isRetryableHttpStatus(attempt.statusCode),
+      };
+    }
+  }
+
+  return undefined;
+}
+
+function parseProviderAttempt(value: unknown): GatewayProviderAttempt | undefined {
+  if (!isObject(value)) return undefined;
+  const provider = readStringField(value, "provider");
+  const credentialType = readStringField(value, "credentialType");
+  if (
+    provider === undefined ||
+    credentialType === undefined ||
+    typeof value.success !== "boolean"
+  ) {
+    return undefined;
+  }
+  const rawError = readStringField(value, "error")?.trim();
+  const error = rawError !== undefined && rawError.length > 0 ? rawError : undefined;
+  const statusCode =
+    typeof value.statusCode === "number" &&
+    Number.isFinite(value.statusCode) &&
+    value.statusCode > 0
+      ? value.statusCode
+      : undefined;
+  return { credentialType, error, provider, statusCode, success: value.success };
+}
+
 export function extractUpstreamRejectionMessage(error: unknown): UpstreamRejectionSummary | null {
   const signals = readModelCallErrorSignals(error);
+  const masked = readMaskedByokFailure(error);
+  if (masked?.message !== undefined) {
+    return {
+      name: upstreamRejectionName(signals),
+      message: truncateSnippet(masked.message, API_ERROR_SUMMARY_LIMIT),
+    };
+  }
 
   if (isTransientHttpStatus(signals.statusCode ?? signals.upstreamStatusCode)) {
     return null;
@@ -75,6 +168,10 @@ function upstreamRejectionName(signals: ModelCallErrorSignals): string {
 
 function isTransientHttpStatus(status: number | undefined): boolean {
   return status === 408 || status === 429 || (status !== undefined && status >= 500);
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 409 || status === 429 || status >= 500;
 }
 
 export function extractUnsupportedProviderToolTypes(error: unknown): readonly string[] {
@@ -299,6 +396,10 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
     return "recoverable";
   }
 
+  if (readMaskedByokFailure(error)?.transient === true) {
+    return "retry";
+  }
+
   if (hasRetryableFlag(error)) {
     return "retry";
   }
@@ -336,7 +437,7 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
 
   const status = signals.statusCode;
   if (status !== undefined) {
-    if (status === 408 || status === 409 || status === 429 || status >= 500) return "retry";
+    if (isRetryableHttpStatus(status)) return "retry";
     if (isAmbiguousGatewayInternalBadRequest(signals)) return "recoverable";
     if (status >= 400 && status < 500) return "terminal";
   }
