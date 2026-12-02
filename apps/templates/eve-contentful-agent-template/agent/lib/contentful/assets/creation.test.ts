@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { toolContext } from "#lib/testing/session";
 import { testState, installTestState } from "#lib/testing/state";
 
+import createTool from "../../../tools/create_contentful_entry";
 import type { JsonValue } from "../../json";
 import { isObject } from "../../values";
 import { configurationKey } from "../config";
@@ -1552,6 +1554,188 @@ describe("asset-backed creation recovery", () => {
     expect(result.assets[0].version).toBe(1);
     expect([f.assets.size, f.entries.size]).toEqual([1, 0]);
   });
+
+  it.each(["before-publish", "after-publish"] as const)(
+    "replays a supporting entry via create_contentful_entry with a new callId (%s) without duplicating",
+    async (crashPoint) => {
+      const f = createCmaFake({
+        contentTypes: (id) =>
+          contentType(id, [
+            { id: "name", name: "Name", required: true, type: "Symbol" },
+          ]),
+      });
+      const supportingInput = {
+        assets: null,
+        contentTypeId: "callout",
+        fields: [{ fieldId: "name", value: "Note" }],
+        resumeFrom: null,
+        space: "docs" as const,
+      };
+      if (crashPoint === "before-publish") {
+        f.failWhen(isEntryPublish, new Error("Process killed"), 1);
+      }
+      const first = await createTool.execute(supportingInput, {
+        ...toolContext(),
+        callId: "call-1",
+      });
+      expect("outcome" in first && first.outcome).toBe("created");
+      const firstEntryId = "entryId" in first ? first.entryId : "";
+
+      testState.reset();
+      const replayed = await createTool.execute(supportingInput, {
+        ...toolContext(),
+        callId: "call-2",
+      });
+      expect(replayed).toMatchObject({
+        entryId: firstEntryId,
+        outcome: "created",
+        publication: "published",
+        version: 2,
+      });
+      expect(f.entries.size).toBe(1);
+
+      const nextTurnBase = toolContext();
+      const nextTurn = await createTool.execute(supportingInput, {
+        ...nextTurnBase,
+        callId: "call-3",
+        session: {
+          ...nextTurnBase.session,
+          turn: { id: "turn-2", sequence: 2 },
+        },
+      });
+      expect("entryId" in nextTurn ? nextTurn.entryId : "").not.toBe(
+        firstEntryId
+      );
+      expect(f.entries.size).toBe(2);
+    }
+  );
+
+  it.each(["call-1", "call-2"])(
+    "reads back an already-created page draft on 409 when uncommitted state is lost (replay callId: %s)",
+    async (replayCallId) => {
+      const f = cma();
+      const first = await createTool.execute(pageInput, {
+        ...toolContext(),
+        callId: "call-1",
+      });
+      expect(first).toMatchObject({
+        complete: true,
+        entry: { stage: "created", version: 1 },
+        error: null,
+        publicationTarget: "draft",
+      });
+      const firstEntryId = "entry" in first ? first.entry.entryId : "";
+
+      testState.reset();
+      f.fetch.mockClear();
+      const replayed = await createTool.execute(pageInput, {
+        ...toolContext(),
+        callId: replayCallId,
+      });
+      expect(replayed).toMatchObject({
+        complete: true,
+        entry: { entryId: firstEntryId, stage: "created", version: 1 },
+        error: null,
+        publicationTarget: "draft",
+      });
+      expect(f.entries.size).toBe(1);
+      expect(f.writes().filter(isEntryPublish)).toHaveLength(0);
+    }
+  );
+
+  it.each([
+    [
+      "externally edited",
+      (entry: CmaResource) => {
+        entry.sys.version = 2;
+      },
+      "changed outside",
+    ],
+    [
+      "externally published",
+      (entry: CmaResource) => {
+        entry.sys.publishedVersion = 1;
+        entry.sys.version = 2;
+      },
+      "unexpected publication state",
+    ],
+    [
+      "archived",
+      (entry: CmaResource) => {
+        entry.sys.archivedVersion = 1;
+      },
+      "Invalid or archived",
+    ],
+    [
+      "modified fields",
+      (entry: CmaResource) => {
+        entry.fields.name = { "en-US": "Edited externally" };
+      },
+      "no longer matches",
+    ],
+  ] as const)(
+    "refuses to adopt an existing page on 409 when it was %s",
+    async (_case, mutate, message) => {
+      const f = cma();
+      const first = await create(pageInput);
+      const existing = f.entries.get(first.entry.entryId);
+      if (!existing) {
+        throw new Error("Missing page fixture");
+      }
+      mutate(existing);
+      testState.reset();
+      f.fetch.mockClear();
+
+      const replayed = await create(pageInput);
+      expect(replayed).toMatchObject({
+        complete: false,
+        entry: {
+          entryId: first.entry.entryId,
+          stage: "creating",
+          version: null,
+        },
+      });
+      expect(replayed.error).toContain(message);
+      expect(f.writes().filter(isEntryPublish)).toHaveLength(0);
+    }
+  );
+
+  it.each(["draft", "published"] as const)(
+    "reconciles an existing %s entry on 409 during asset-backed supporting-entry creation",
+    async (existingState) => {
+      const f = cma();
+      f.intercept(
+        isEntryCreate,
+        (request, proceed) => {
+          const id = request.id ?? "";
+          // SAFETY: request.body is the localized JSON fields payload built by executeContentfulAssetCreation.
+          const { fields = {} } = request.body as Partial<CmaResource>;
+          f.entries.set(id, {
+            fields,
+            sys: {
+              contentType: link("author", "ContentType"),
+              id,
+              ...(existingState === "published"
+                ? { publishedVersion: 1, version: 2 }
+                : { version: 1 }),
+            },
+          });
+          return proceed();
+        },
+        1
+      );
+      const result = await create();
+      expect(result).toMatchObject({
+        complete: true,
+        entry: { stage: "published", version: 2 },
+        error: null,
+      });
+      expect(f.entries.size).toBe(1);
+      expect(f.writes().filter(isEntryPublish)).toHaveLength(
+        existingState === "draft" ? 1 : 0
+      );
+    }
+  );
 });
 
 beforeEach(installTestState);
