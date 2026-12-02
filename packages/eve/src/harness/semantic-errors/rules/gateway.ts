@@ -70,6 +70,14 @@ export const GATEWAY_RULES: readonly SemanticErrorRule[] = [
     hint: "Wait for the free-tier limit to reset or upgrade your Vercel plan, then retry.",
   },
   {
+    id: "gateway-policy-refused",
+    name: "AI Gateway policy refused the request",
+    tags: ["gateway"],
+    when: typeIs("no_providers_available", "access_policy_denied"),
+    message: (link) => link.bodyMessage ?? link.message,
+    hint: "Switch to a model or provider the team's AI Gateway settings allow, or ask a team owner to change them.",
+  },
+  {
     id: "gateway-auth-invalid-api-key",
     name: GATEWAY_AUTH_FAILURE_SUMMARY_NAME,
     tags: ["gateway", "config"],

@@ -405,9 +405,9 @@ describe("renderBlockLines", () => {
     const lines = render({
       kind: "question",
       title: "Choose access",
-      body: "⎿  AI Gateway",
+      body: "└  AI Gateway",
     });
-    expect(lines).toEqual(["? Choose access", "   ⎿  AI Gateway"]);
+    expect(lines).toEqual(["? Choose access", "   └  AI Gateway"]);
   });
 
   it("renders a dim notice line", () => {
