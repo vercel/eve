@@ -1,7 +1,6 @@
 ---
 title: "Human-in-the-Loop"
 description: "Pause a run for a person — gate a tool on approval or have the agent ask a question — and resume durably when they answer."
-url: /human-in-the-loop
 ---
 
 Human-in-the-loop (HITL) is any point where the agent pauses and waits for a person. Two things cause a pause:

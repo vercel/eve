@@ -349,7 +349,7 @@ async function abandonSignIn(conversation: ChannelConversation) {
 const questionRules = [
   {
     rule: "a rendered question shows every option a person can choose",
-    source: "docs/tools/human-in-the-loop.md#questions",
+    source: "docs/human-in-the-loop.md#questions",
     requires: [],
     async run(conversation) {
       const options = await askWhichDay(conversation);
@@ -361,7 +361,7 @@ const questionRules = [
   },
   {
     rule: "pressing a rendered option answers the pending question with that option",
-    source: "docs/tools/human-in-the-loop.md#answering-from-a-client-or-channel",
+    source: "docs/human-in-the-loop.md#answering-from-a-client-or-channel",
     requires: ["buttons"],
     variesByConversation: true,
     async run(conversation) {
@@ -374,7 +374,7 @@ const questionRules = [
   },
   {
     rule: "a text reply matching an option answers the only pending question",
-    source: "docs/tools/human-in-the-loop.md#how-pause-and-resume-works",
+    source: "docs/human-in-the-loop.md#how-pause-and-resume-works",
     requires: ["text-replies"],
     variesByConversation: true,
     async run(conversation) {
@@ -385,7 +385,7 @@ const questionRules = [
   },
   {
     rule: "a text reply that matches no option answers the question with the person's words",
-    source: "docs/tools/human-in-the-loop.md#questions",
+    source: "docs/human-in-the-loop.md#questions",
     requires: ["text-replies"],
     variesByConversation: true,
     async run(conversation) {
@@ -396,7 +396,7 @@ const questionRules = [
   },
   {
     rule: "a text reply answers an open-ended question with the person's words",
-    source: "docs/tools/human-in-the-loop.md#questions",
+    source: "docs/human-in-the-loop.md#questions",
     requires: ["text-replies"],
     variesByConversation: true,
     async run(conversation) {
@@ -422,7 +422,7 @@ const questionRules = [
   },
   {
     rule: "text replies answer two pending questions one at a time, in the order shown",
-    source: "docs/tools/human-in-the-loop.md#several-requests-at-once",
+    source: "docs/human-in-the-loop.md#several-requests-at-once",
     requires: ["text-replies"],
     variesByConversation: true,
     async run(conversation) {
@@ -451,7 +451,7 @@ const questionRules = [
   },
   {
     rule: "a message while a question without free text is pending withdraws it, and the next message gets a reply",
-    source: "docs/tools/human-in-the-loop.md#how-pause-and-resume-works",
+    source: "docs/human-in-the-loop.md#how-pause-and-resume-works",
     requires: ["text-replies"],
     variesByConversation: true,
     async run(conversation) {
@@ -473,7 +473,7 @@ const questionRules = [
 const approvalRules = [
   {
     rule: "a tool approval shows the tool's prompt with a choice to approve and one to deny",
-    source: "docs/tools/human-in-the-loop.md#approvals",
+    source: "docs/human-in-the-loop.md#approvals",
     requires: [],
     async run(conversation) {
       const options = await askToDeploy(conversation);
@@ -492,7 +492,7 @@ const approvalRules = [
   },
   {
     rule: "pressing Approve runs the gated tool",
-    source: "docs/tools/human-in-the-loop.md#approvals",
+    source: "docs/human-in-the-loop.md#approvals",
     requires: ["buttons"],
     variesByConversation: true,
     async run(conversation) {
@@ -505,7 +505,7 @@ const approvalRules = [
   },
   {
     rule: "pressing Deny stops the gated tool without running it",
-    source: "docs/tools/human-in-the-loop.md#approvals",
+    source: "docs/human-in-the-loop.md#approvals",
     requires: ["buttons"],
     async run(conversation) {
       const options = await askToDeploy(conversation);
@@ -517,7 +517,7 @@ const approvalRules = [
   },
   {
     rule: "a text reply of approve runs the gated tool",
-    source: "docs/tools/human-in-the-loop.md#how-pause-and-resume-works",
+    source: "docs/human-in-the-loop.md#how-pause-and-resume-works",
     requires: ["text-replies"],
     variesByConversation: true,
     async run(conversation) {
@@ -528,7 +528,7 @@ const approvalRules = [
   },
   {
     rule: "a text reply of deny stops the gated tool without running it",
-    source: "docs/tools/human-in-the-loop.md#how-pause-and-resume-works",
+    source: "docs/human-in-the-loop.md#how-pause-and-resume-works",
     requires: ["text-replies"],
     variesByConversation: true,
     async run(conversation) {
@@ -539,7 +539,7 @@ const approvalRules = [
   },
   {
     rule: "pressing Approve twice runs the gated tool once",
-    source: "docs/tools/human-in-the-loop.md#approvals",
+    source: "docs/human-in-the-loop.md#approvals",
     requires: ["buttons"],
     async run(conversation) {
       const options = await askToDeploy(conversation);
@@ -553,7 +553,7 @@ const approvalRules = [
   },
   {
     rule: "pressing Approve on one of two pending approvals runs only that tool",
-    source: "docs/tools/human-in-the-loop.md#approvals",
+    source: "docs/human-in-the-loop.md#approvals",
     requires: ["buttons"],
     async run(conversation) {
       await conversation.say(DEPLOY_AND_PUBLISH);
@@ -567,7 +567,7 @@ const approvalRules = [
   },
   {
     rule: "text replies answer two pending approvals one at a time, in the order shown",
-    source: "docs/tools/human-in-the-loop.md#several-requests-at-once",
+    source: "docs/human-in-the-loop.md#several-requests-at-once",
     requires: ["text-replies"],
     variesByConversation: true,
     async run(conversation) {
@@ -579,7 +579,7 @@ const approvalRules = [
   },
   {
     rule: "answering an approval and a question pending together settles both",
-    source: "docs/tools/human-in-the-loop.md#how-pause-and-resume-works",
+    source: "docs/human-in-the-loop.md#how-pause-and-resume-works",
     requires: ["buttons"],
     async run(conversation) {
       await conversation.say(ASK_AND_DEPLOY);
@@ -589,7 +589,7 @@ const approvalRules = [
   },
   {
     rule: "text replies answer a question and an approval raised together, in the order shown",
-    source: "docs/tools/human-in-the-loop.md#several-requests-at-once",
+    source: "docs/human-in-the-loop.md#several-requests-at-once",
     requires: ["text-replies"],
     async run(conversation) {
       await conversation.say(ASK_AND_DEPLOY);
@@ -599,7 +599,7 @@ const approvalRules = [
   },
   {
     rule: "a message while an approval is pending cancels it, so typing approve afterwards runs nothing and the next message gets a reply",
-    source: "docs/tools/human-in-the-loop.md#how-pause-and-resume-works",
+    source: "docs/human-in-the-loop.md#how-pause-and-resume-works",
     requires: ["text-replies"],
     variesByConversation: true,
     async run(conversation) {
@@ -618,7 +618,7 @@ const approvalRules = [
   },
   {
     rule: "pressing Approve on an approval a message cancelled runs nothing",
-    source: "docs/tools/human-in-the-loop.md#how-pause-and-resume-works",
+    source: "docs/human-in-the-loop.md#how-pause-and-resume-works",
     requires: ["buttons", "text-replies"],
     variesByConversation: true,
     async run(conversation) {
@@ -1030,7 +1030,7 @@ const signInRules = [
 const approvalPermissionRules = [
   {
     rule: "the requester typing approve on a requester-only approval runs the tool",
-    source: "docs/tools/human-in-the-loop.md#authorizing-approval-responses",
+    source: "docs/human-in-the-loop.md#authorizing-approval-responses",
     requires: ["text-replies"],
     async run(conversation) {
       await askToReleaseHotfix(conversation);
@@ -1040,7 +1040,7 @@ const approvalPermissionRules = [
   },
   {
     rule: "another person pressing Deny or Approve on a requester-only approval leaves it pending",
-    source: "docs/tools/human-in-the-loop.md#authorizing-approval-responses",
+    source: "docs/human-in-the-loop.md#authorizing-approval-responses",
     requires: ["another-person", "buttons"],
     async run(conversation) {
       const options = await askToReleaseHotfix(conversation);
@@ -1054,7 +1054,7 @@ const approvalPermissionRules = [
   },
   {
     rule: "another person typing deny or approve doesn't settle a requester-only approval",
-    source: "docs/tools/human-in-the-loop.md#how-pause-and-resume-works",
+    source: "docs/human-in-the-loop.md#how-pause-and-resume-works",
     requires: ["another-person", "text-replies"],
     async run(conversation) {
       await askToReleaseHotfix(conversation);
@@ -1067,7 +1067,7 @@ const approvalPermissionRules = [
   },
   {
     rule: "another person's rejected press leaves the approval's buttons in place",
-    source: "docs/tools/human-in-the-loop.md#authorizing-approval-responses",
+    source: "docs/human-in-the-loop.md#authorizing-approval-responses",
     requires: ["another-person", "buttons"],
     async run(conversation) {
       const options = await askToReleaseHotfix(conversation);
@@ -1078,7 +1078,7 @@ const approvalPermissionRules = [
   },
   {
     rule: "another person pressing Approve on an open approval runs the tool",
-    source: "docs/tools/human-in-the-loop.md#authorizing-approval-responses",
+    source: "docs/human-in-the-loop.md#authorizing-approval-responses",
     requires: ["another-person", "buttons"],
     async run(conversation) {
       const options = await askToRollBack(conversation);
