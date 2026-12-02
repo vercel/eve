@@ -7,6 +7,8 @@ import {
 } from "#connections/errors.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import {
+  AuthorizationCompletionsKey,
+  type AuthorizationResult,
   type AuthorizationSignal,
   consumeAuthorizationResult,
   createAuthorizationAttempt,
@@ -271,14 +273,53 @@ export async function evictScopedToken(input: ScopedAuthorization): Promise<void
   } catch {}
 }
 
-export async function completeScopedAuthorization(input: ScopedAuthorization): Promise<boolean> {
-  const { scope, authorization, connection } = input;
+const inFlightCompletions = new WeakMap<AlsContext, Map<string, Promise<boolean>>>();
+
+function completionKey(scope: string, instanceId: string | undefined): string {
+  return JSON.stringify([scope, instanceId ?? null]);
+}
+
+export async function completeScopedAuthorization(
+  input: ScopedAuthorization,
+  afterComplete?: () => Promise<void> | void,
+): Promise<boolean> {
+  const { scope, authorization } = input;
   if (!supportsInteractiveAuthorization(authorization)) return false;
+
+  const ctx: AlsContext = loadContext();
+  const key = completionKey(scope, input.instanceId);
+  const batch = ctx.get(AuthorizationCompletionsKey);
+  const existing = batch?.get(key) ?? inFlightCompletions.get(ctx)?.get(key);
+  if (existing !== undefined) return await existing;
 
   const result = consumeAuthorizationResult(scope, input.instanceId);
   if (result === undefined) return false;
 
-  const ctx: AlsContext = loadContext();
+  const completion = runAuthorizationCompletion(ctx, input, result, afterComplete);
+  completion.catch(() => {});
+  if (batch !== undefined) {
+    batch.set(key, completion);
+  } else {
+    let active = inFlightCompletions.get(ctx);
+    if (active === undefined) {
+      active = new Map();
+      inFlightCompletions.set(ctx, active);
+    }
+    active.set(key, completion);
+    void completion.finally(() => {
+      if (active.get(key) === completion) active.delete(key);
+    });
+  }
+  return await completion;
+}
+
+async function runAuthorizationCompletion(
+  ctx: AlsContext,
+  input: ScopedAuthorization,
+  result: AuthorizationResult,
+  afterComplete?: () => Promise<void> | void,
+): Promise<boolean> {
+  const { scope, authorization, connection } = input;
   const report = ctx.get(SignInCompletedKey);
   try {
     if (result.callback.params.error === SIGN_IN_DECLINED)
@@ -302,6 +343,7 @@ export async function completeScopedAuthorization(input: ScopedAuthorization): P
     throw error;
   }
   await report?.(result);
+  await afterComplete?.();
   return true;
 }
 

@@ -173,6 +173,10 @@ export type SignInCompleted = (result: AuthorizationResult, failure?: Error) => 
 
 export const SignInCompletedKey = new ContextKey<SignInCompleted>("eve.signInCompleted");
 
+export const AuthorizationCompletionsKey = new ContextKey<Map<string, Promise<boolean>>>(
+  "eve.authorizationCompletions",
+);
+
 export const CallbackBaseUrlKey = new ContextKey<string>("eve.callbackBaseUrl");
 
 export const AuthorizationHookKey = new ContextKey<string>("eve.authorizationHook");

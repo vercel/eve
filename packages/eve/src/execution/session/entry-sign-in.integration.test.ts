@@ -101,7 +101,12 @@ describe("workflowEntry sign-ins", () => {
   });
 
   it("settles a sign-in once when two calls in one step wait on it, and runs both", async () => {
-    const { executions, runtime } = await createWeatherAuthRuntime("workflow-entry-auth-shared");
+    const { completeCalls, executions, runtime } = await createWeatherAuthRuntime(
+      "workflow-entry-auth-shared",
+      {
+        completeDelayMs: 25,
+      },
+    );
 
     await runtime.run(async () => {
       const run = await startWeatherRun(
@@ -117,10 +122,15 @@ describe("workflowEntry sign-ins", () => {
           kind: "authorization-callback",
           payloads: [weatherCallback(signInId(beforeSignIn))],
         });
-        const afterSignIn = await stream.nextUntil("turn after sign-in", isTurnSettled);
+        const afterSignIn = await stream.nextUntil(
+          "turn after sign-in",
+          (event) => isTurnSettled(event) || isSignInOpened(event),
+        );
 
         const events = [...beforeSignIn, ...afterSignIn];
         expect(events.filter(isSignInOpened)).toHaveLength(1);
+        expect(afterSignIn.at(-1)?.type).toBe("turn.settled");
+        expect(completeCalls()).toBe(1);
         expect(
           filterEventsByType(events, "interaction.settled").filter(
             (event) => event.data.interactionId === signInId(beforeSignIn),
@@ -128,6 +138,85 @@ describe("workflowEntry sign-ins", () => {
         ).toMatchObject([{ data: { outcome: "accepted" } }]);
         expect(executions()).toHaveLength(2);
         expect(filterEventsByType(events, "model.requested")).toHaveLength(2);
+      } finally {
+        stream.dispose();
+        await run.cancel();
+      }
+    });
+  });
+
+  it("reports a shared sign-in failure without re-prompting when the second-listed call consumes the code", async () => {
+    let resumedAfterCallback = false;
+    const resumedOrder: string[] = [];
+    let forecastEntered = () => {};
+    const waitForForecast = new Promise<void>((resolve) => {
+      forecastEntered = resolve;
+    });
+    const { completeCalls, executions, runtime } = await createWeatherAuthRuntime(
+      "workflow-entry-auth-shared-failure",
+      {
+        beforeGetToken: async (name) => {
+          if (!resumedAfterCallback) return;
+          if (name === "get_forecast") {
+            resumedOrder.push(name);
+            forecastEntered();
+          } else {
+            await waitForForecast;
+            resumedOrder.push(name);
+          }
+        },
+        completeDelayMs: 25,
+        completeError: new ConnectionAuthorizationFailedError("weather", {
+          message: "Authorization code exchange failed.",
+          reason: "invalid_grant",
+          retryable: false,
+        }),
+      },
+    );
+
+    await runtime.run(async () => {
+      const run = await startWeatherRun(
+        "http:workflow-entry-auth-shared-failure",
+        "Call tools in parallel: get_weather, get_forecast",
+      );
+      const stream = captureEvents(run);
+
+      try {
+        const beforeSignIn = await stream.nextUntil("sign-in", isSignInOpened);
+        await stream.nextUntil("sign-in hold", (event) => event.type === "turn.paused");
+        resumedAfterCallback = true;
+        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
+          kind: "authorization-callback",
+          payloads: [weatherCallback(signInId(beforeSignIn))],
+        });
+        const afterSignIn = await stream.nextUntil(
+          "turn after failed sign-in",
+          (event) => isTurnSettled(event) || isSignInOpened(event),
+        );
+
+        const events = [...beforeSignIn, ...afterSignIn];
+        expect(resumedOrder).toEqual(["get_forecast", "get_weather"]);
+        expect(events.filter(isSignInOpened)).toHaveLength(1);
+        expect(afterSignIn.at(-1)?.type).toBe("turn.settled");
+        expect(completeCalls()).toBe(1);
+        expect(
+          filterEventsByType(events, "interaction.settled").filter(
+            (event) => event.data.interactionId === signInId(beforeSignIn),
+          ),
+        ).toMatchObject([
+          {
+            data: {
+              interactionId: signInId(beforeSignIn),
+              outcome: "failed",
+              reason: "invalid_grant",
+              response: { retryable: false },
+            },
+          },
+        ]);
+        const settledCalls = filterEventsByType(afterSignIn, "call.settled");
+        expect(settledCalls).toHaveLength(2);
+        expect(settledCalls.every((event) => event.data.outcome === "failed")).toBe(true);
+        expect(executions()).toEqual([]);
       } finally {
         stream.dispose();
         await run.cancel();
@@ -283,7 +372,12 @@ interface WeatherAuthRuntime {
 
 async function createWeatherAuthRuntime(
   agentName: string,
-  options: { readonly approval?: Approval } = {},
+  options: {
+    readonly approval?: Approval;
+    readonly beforeGetToken?: (toolName: string) => Promise<void>;
+    readonly completeDelayMs?: number;
+    readonly completeError?: Error;
+  } = {},
 ): Promise<WeatherAuthRuntime> {
   let completeCalls = 0;
   const executions: { city: string }[] = [];
@@ -304,6 +398,12 @@ async function createWeatherAuthRuntime(
     },
     async completeAuthorization({ callback, resume }): Promise<TokenResult> {
       completeCalls += 1;
+      if (options.completeDelayMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, options.completeDelayMs));
+      }
+      if (options.completeError !== undefined) {
+        throw options.completeError;
+      }
       if (callback.params.error === "access_denied") {
         throw new ConnectionAuthorizationFailedError("weather", {
           reason: "access_denied",
@@ -321,6 +421,7 @@ async function createWeatherAuthRuntime(
       scope: name,
       async execute(rawInput, rawCtx) {
         const ctx = rawCtx as ToolContext;
+        await options.beforeGetToken?.(name);
         const token = await ctx.getToken(weatherAuth, {
           authKey: "weather",
           displayName: "Weather",

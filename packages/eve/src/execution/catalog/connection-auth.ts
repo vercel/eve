@@ -8,6 +8,7 @@ import type { ConnectionRegistry } from "#runtime/connections/registry-types.js"
 import { passesToolFilter } from "#runtime/connections/tool-filter.js";
 import { resolveConnectionAuthorization } from "#runtime/connections/resolve-authorization.js";
 import {
+  completeScopedAuthorization,
   createAuthorizationExecution,
   type ScopedAuthorization,
 } from "#runtime/connections/scoped-authorization.js";
@@ -34,10 +35,14 @@ export async function completeConnectionSignIn(
 ): Promise<ConnectionSession> {
   assertPendingSignInInstance(connection);
   const scoped = await interactiveAuthorization(connection);
-  const auth = createAuthorizationExecution();
+  const auth = createAuthorizationExecution({
+    completeAuthorization: (input) =>
+      completeScopedAuthorization(input, () =>
+        registry.getClient(connection.connectionName).close(),
+      ),
+  });
   if (scoped !== undefined) await auth.complete(scoped);
   const client = registry.getClient(connection.connectionName);
-  if (scoped !== undefined && auth.isJustAuthorized(scoped)) await client.close();
   return { auth, client, scoped };
 }
 
