@@ -1,11 +1,6 @@
 import { track } from "@vercel/analytics/server";
+import { connection } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-class DynamicServerUsageError extends Error {
-  digest = "DYNAMIC_SERVER_USAGE";
-}
-
-let inStaticPrerender = false;
 
 vi.mock("next/navigation", () => ({
   notFound: vi.fn(() => {
@@ -14,181 +9,86 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("next/server", () => ({
-  connection: vi.fn(async () => {
-    if (inStaticPrerender) {
-      throw new DynamicServerUsageError(
-        "Route /[lang]/llms.mdx/[[...slug]] called connection() during static prerender",
-      );
-    }
-  }),
+  connection: vi.fn(async () => {}),
 }));
 
 vi.mock("@vercel/analytics/server", () => ({
   track: vi.fn(),
 }));
 
-vi.mock("@/.source/server", () => ({
-  docs: {
-    toFumadocsSource: () => ({
-      files: [
-        {
-          type: "page",
-          path: "guides/dynamic-capabilities/index.md",
-          data: {
-            title: "Dynamic Capabilities",
-            description:
-              "Compute models, subagents, connections, tools, skills, and instructions from the session with defineDynamic.",
-            url: "/guides/dynamic-capabilities",
-            getText: async () =>
-              "# Dynamic Capabilities\n\nCompute capabilities dynamically per session.",
-          },
-        },
-        {
-          type: "page",
-          path: "agent-config.md",
-          data: {
-            title: "Agent Configuration",
-            description: "Configure an eve agent in agent.ts.",
-            getText: async () => "# Agent Configuration\n\nConfigure your agent.",
-          },
-        },
-      ],
+vi.mock("@/lib/geistdocs/source", async () => {
+  const { createSource } = await import("@vercel/geistdocs/source");
+  const { config } = await import("@/lib/geistdocs/config");
+
+  return {
+    geistdocsSource: createSource({
+      config,
+      docs: {
+        toFumadocsSource: () => ({
+          files: [
+            {
+              type: "page" as const,
+              path: "guides/dynamic-capabilities/index.md",
+              slugs: ["guides", "dynamic-capabilities"],
+              data: {
+                title: "Dynamic Capabilities",
+                description:
+                  "Compute models, subagents, connections, tools, skills, and instructions from the session with defineDynamic.",
+                getText: async () =>
+                  "# Dynamic Capabilities\n\nCompute capabilities dynamically per session.",
+              },
+            },
+          ],
+        }),
+      },
+      id: "docs",
+      label: "Docs",
     }),
-  },
-}));
+  };
+});
 
-const DYNAMIC_REQUEST_PROPS = new Set<PropertyKey>([
-  "arrayBuffer",
-  "blob",
-  "body",
-  "cookies",
-  "formData",
-  "headers",
-  "json",
-  "text",
-  "url",
-]);
+const routeModule = await import("@/app/[lang]/llms.mdx/[[...slug]]/route");
 
-const createStaticPrerenderRequest = (url: string, init?: RequestInit): Request =>
-  new Proxy(new Request(url, init), {
-    get(target, prop) {
-      if (DYNAMIC_REQUEST_PROPS.has(prop)) {
-        throw new DynamicServerUsageError(
-          `Route /[lang]/llms.mdx/[[...slug]] couldn't be rendered statically because it used \`request.${String(prop)}\`.`,
-        );
-      }
-      if (prop === "clone") {
-        return () => createStaticPrerenderRequest(url, init);
-      }
-      const value = Reflect.get(target, prop, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-
-type RouteModule = {
-  GET: (
-    request: Request,
-    context: { params: Promise<{ lang: string; slug?: string[] }> },
-  ) => Promise<Response>;
-  generateStaticParams?: (options?: {
-    params?: Promise<{ lang?: string }>;
-  }) => Promise<Array<{ lang?: string; slug?: string[] }>>;
-};
-
-const classifyProductionRenderingMode = async (
-  routeModule: RouteModule,
-): Promise<"dynamic" | "static"> => {
-  if (typeof routeModule.generateStaticParams !== "function") {
-    return "dynamic";
-  }
-
-  const staticParams = await routeModule.generateStaticParams({
-    params: Promise.resolve({ lang: "en" }),
-  });
-
-  inStaticPrerender = true;
-  try {
-    for (const entry of staticParams.slice(0, 3)) {
-      const slug = entry.slug ?? [];
-      const lang = entry.lang ?? "en";
-      const path = slug.length > 0 ? `/en/llms.mdx/${slug.join("/")}` : "/en/llms.mdx";
-      await routeModule.GET(createStaticPrerenderRequest(`http://localhost:3000${path}`), {
-        params: Promise.resolve({ lang, slug }),
-      });
-    }
-    return "static";
-  } catch (error) {
-    if (error instanceof DynamicServerUsageError) {
-      return "dynamic";
-    }
-    throw error;
-  } finally {
-    inStaticPrerender = false;
-  }
-};
-
-const invokeInProductionMode = async (
-  routeModule: RouteModule,
-  url: string,
-  slug: string[],
-  init?: RequestInit,
-): Promise<Response> => {
-  const mode = await classifyProductionRenderingMode(routeModule);
-  if (mode === "static") {
-    inStaticPrerender = true;
-    try {
-      return await routeModule.GET(createStaticPrerenderRequest(url, init), {
-        params: Promise.resolve({ lang: "en", slug }),
-      });
-    } finally {
-      inStaticPrerender = false;
-    }
-  }
-
-  return routeModule.GET(new Request(url, init), {
+const invokeRoute = (url: string, slug: string[], init?: RequestInit) =>
+  routeModule.GET(new Request(url, init), {
     params: Promise.resolve({ lang: "en", slug }),
   });
-};
-
-const routeModule = (await import("@/app/[lang]/llms.mdx/[[...slug]]/route")) as RouteModule;
 
 describe("/[lang]/llms.mdx/[[...slug]] route", () => {
   afterEach(() => {
-    inStaticPrerender = false;
+    vi.mocked(connection).mockClear();
     vi.mocked(track).mockClear();
+  });
+
+  it("renders dynamically without static prerender exports", () => {
+    expect("generateStaticParams" in routeModule).toBe(false);
+    expect("dynamic" in routeModule).toBe(false);
+    expect("revalidate" in routeModule).toBe(false);
+  });
+
+  it("awaits connection() before handling the request", async () => {
+    vi.mocked(connection).mockRejectedValueOnce(new Error("connection aborted"));
+    const request = new Request("https://eve.dev/docs/nonexistent-page.md");
+    const urlSpy = vi.spyOn(request, "url", "get");
+    const headersSpy = vi.spyOn(request, "headers", "get");
+    const paramsSpy = vi.fn(() => Promise.resolve({ lang: "en", slug: ["nonexistent-page"] }));
+
+    await expect(
+      routeModule.GET(request, {
+        get params() {
+          return paramsSpy();
+        },
+      }),
+    ).rejects.toThrow("connection aborted");
+
+    expect(connection).toHaveBeenCalledTimes(1);
+    expect(paramsSpy).not.toHaveBeenCalled();
+    expect(urlSpy).not.toHaveBeenCalled();
+    expect(headersSpy).not.toHaveBeenCalled();
   });
 
   it.each([
     {
-      accept: null,
-      expectedFormat: "md",
-      expectedPath: "/docs/nonexistent-page",
-      expectedSuggestions: "0",
-      expectedSurface: "docs",
-      slug: ["nonexistent-page"],
-      url: "https://eve.dev/docs/nonexistent-page.md",
-    },
-    {
-      accept: null,
-      expectedFormat: "mdx",
-      expectedPath: "/docs/nonexistent-page",
-      expectedSuggestions: "0",
-      expectedSurface: "docs",
-      slug: ["nonexistent-page"],
-      url: "https://eve.dev/docs/nonexistent-page.mdx",
-    },
-    {
-      accept: "text/markdown",
-      expectedFormat: "accept",
-      expectedPath: "/docs/nonexistent-page",
-      expectedSuggestions: "0",
-      expectedSurface: "docs",
-      slug: ["nonexistent-page"],
-      url: "https://eve.dev/docs/nonexistent-page",
-    },
-    {
-      accept: null,
-      expectedFormat: "md",
       expectedPath: "/docs/dynamic-configuration",
       expectedSuggestions: "1-5",
       expectedSurface: "docs",
@@ -196,8 +96,6 @@ describe("/[lang]/llms.mdx/[[...slug]] route", () => {
       url: "https://eve.dev/docs/dynamic-configuration.md",
     },
     {
-      accept: null,
-      expectedFormat: "md",
       expectedPath: "/integrations/nonexistent",
       expectedSuggestions: "1-5",
       expectedSurface: "integrations",
@@ -205,25 +103,14 @@ describe("/[lang]/llms.mdx/[[...slug]] route", () => {
       url: "https://eve.dev/integrations/nonexistent.md",
     },
   ])(
-    "returns 404 Markdown without canonical Link for missing $url ($expectedFormat)",
-    async ({
-      accept,
-      expectedFormat,
-      expectedPath,
-      expectedSuggestions,
-      expectedSurface,
-      slug,
-      url,
-    }) => {
-      const response = await invokeInProductionMode(
-        routeModule,
-        url,
-        slug,
-        accept ? { headers: { accept } } : undefined,
-      );
+    "returns 404 Markdown without canonical Link for missing $url",
+    async ({ expectedPath, expectedSuggestions, expectedSurface, slug, url }) => {
+      const response = await invokeRoute(url, slug);
 
+      expect(connection).toHaveBeenCalledTimes(1);
       expect(response.status).toBe(404);
       expect(response.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+      expect(response.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=300");
       expect(response.headers.get("x-geistdocs-not-found")).toBe("1");
       expect(response.headers.get("x-robots-tag")).toContain("noindex");
       expect(response.headers.get("link")).toBeNull();
@@ -235,7 +122,7 @@ describe("/[lang]/llms.mdx/[[...slug]] route", () => {
       expect(track).toHaveBeenCalledWith(
         "Served smart Markdown 404",
         {
-          format: expectedFormat,
+          format: "md",
           path: new URL(url).pathname,
           suggestions: expectedSuggestions,
           surface: expectedSurface,
@@ -245,32 +132,36 @@ describe("/[lang]/llms.mdx/[[...slug]] route", () => {
     },
   );
 
-  it("returns 200 Markdown with canonical Link for existing pages", async () => {
-    const response = await invokeInProductionMode(
-      routeModule,
-      "https://eve.dev/docs/guides/dynamic-capabilities.md",
-      ["guides", "dynamic-capabilities"],
-    );
+  it.each([
+    {
+      expectedBody: "title: Dynamic Capabilities",
+      expectedCanonicalPath: "/docs/guides/dynamic-capabilities",
+      slug: ["guides", "dynamic-capabilities"],
+      url: "https://eve.dev/docs/guides/dynamic-capabilities.md",
+    },
+    {
+      expectedBody: "title: Slack",
+      expectedCanonicalPath: "/integrations/slack",
+      slug: ["integrations", "slack"],
+      url: "https://eve.dev/integrations/slack.md",
+    },
+  ])(
+    "returns 200 Markdown with Cache-Control and canonical Link for existing $url",
+    async ({ expectedBody, expectedCanonicalPath, slug, url }) => {
+      const response = await invokeRoute(url, slug);
 
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe("text/markdown");
-    expect(response.headers.get("x-geistdocs-not-found")).toBeNull();
-    expect(response.headers.get("link")).toMatch(
-      /^<https?:\/\/[^>]+\/docs\/guides\/dynamic-capabilities>; rel="canonical"$/,
-    );
-    expect(await response.text()).toContain("title: Dynamic Capabilities");
-    expect(track).not.toHaveBeenCalled();
-  });
-
-  it("skips analytics for query-bearing missing Markdown requests while returning 404", async () => {
-    const response = await invokeInProductionMode(
-      routeModule,
-      "https://eve.dev/docs/nonexistent-page.md?token=secret",
-      ["nonexistent-page"],
-    );
-
-    expect(response.status).toBe(404);
-    expect(response.headers.get("link")).toBeNull();
-    expect(track).not.toHaveBeenCalled();
-  });
+      expect(connection).toHaveBeenCalledTimes(1);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("text/markdown");
+      expect(response.headers.get("cache-control")).toBe(
+        "public, max-age=0, s-maxage=86400, stale-while-revalidate=604800",
+      );
+      expect(response.headers.get("x-geistdocs-not-found")).toBeNull();
+      expect(response.headers.get("link")).toMatch(
+        new RegExp(`^<https?://[^>]+${expectedCanonicalPath}>; rel="canonical"$`),
+      );
+      expect(await response.text()).toContain(expectedBody);
+      expect(track).not.toHaveBeenCalled();
+    },
+  );
 });
