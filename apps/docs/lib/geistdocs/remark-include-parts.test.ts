@@ -55,9 +55,9 @@ describe("remarkIncludeParts", () => {
       const parentPath = join(dir, "guide.mdx");
       const source = '[Missing](./_parts/missing.mdx "eve:include")\n';
       const processor = await configuredProcessor();
-      await expect(
-        processor.run(processor.parse(source), { path: parentPath, value: source } as never),
-      ).rejects.toThrow(/missing include target/);
+      await expect(processor.process({ path: parentPath, value: source } as never)).rejects.toThrow(
+        /missing include target/,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
