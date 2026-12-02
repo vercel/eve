@@ -1,5 +1,5 @@
 ---
-"eve": patch
+"eve": minor
 ---
 
 Add `createEveHandle()` to proxy eve requests through a SvelteKit app's own origin in non-Vercel production.

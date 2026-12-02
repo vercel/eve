@@ -13,11 +13,13 @@ export interface EveSvelteKitHandleEvent {
   readonly url: URL;
 }
 
+/** SvelteKit's request event and the resolver to call for non-eve routes. */
 export interface EveSvelteKitHandleInput<TEvent extends EveSvelteKitHandleEvent> {
   readonly event: TEvent;
   readonly resolve: (event: TEvent) => Response | Promise<Response>;
 }
 
+/** Configure a shared upstream or separate upstreams for named eve agents. */
 export interface EveSvelteKitHandleOptions {
   /**
    * Origin hosting eve under its public paths (`/eve/v1` or
@@ -78,13 +80,10 @@ function createProxyHeaders(source: Headers): Headers {
 
 function createForwardedRequest(request: Request, target: URL): Request {
   const headers = createProxyHeaders(request.headers);
-  // The eve service answers on its own origin; a stale Host breaks its
-  // absolute URL construction and any host-based routing in front of it.
   headers.delete("host");
 
   return new Request(target, {
     body: request.body,
-    // Streaming request bodies need the half-duplex opt-in under Node.
     duplex: "half",
     headers,
     method: request.method,
@@ -121,7 +120,6 @@ export function createEveHandle(options: EveSvelteKitHandleOptions = {}) {
 
     const upstream = await fetch(createForwardedRequest(input.event.request, target));
     const headers = createProxyHeaders(upstream.headers);
-    // fetch decodes the body but retains the upstream's encoded representation headers.
     headers.delete("content-encoding");
     headers.delete("content-length");
     return new Response(upstream.body, {

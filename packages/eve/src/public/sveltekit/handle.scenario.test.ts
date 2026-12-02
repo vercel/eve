@@ -88,7 +88,6 @@ describe("createEveHandle HTTP transport", () => {
           duplex: "half",
         } as RequestInit & { duplex: "half" }),
       );
-      // Observe rejections immediately, even if fetch rejects before accepting the upload.
       void responsePromise.catch((error: unknown) => firstChunk.reject(error));
       await writer.write(new TextEncoder().encode('{"message":'));
       await firstChunk.promise;
@@ -102,7 +101,6 @@ describe("createEveHandle HTTP transport", () => {
       expect(headers.authorization).toBe("Bearer session");
       expect(headers.cookie).toBe("session=alice");
       expect(headers["content-type"]).toBe("application/json");
-      // fetch supplies its own Connection and Transfer-Encoding for the new hop.
       for (const name of [
         "keep-alive",
         "proxy-authenticate",
