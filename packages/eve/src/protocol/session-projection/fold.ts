@@ -389,9 +389,23 @@ function foldSpecifics(
       view.runs[runId] = { ...view.runs[runId]!, step };
       return;
     }
-    case "model.settled":
-      if (previews !== undefined) dropRunPreviews(view, previews, fact.data.runId);
+    case "model.settled": {
+      const { outcome, runId } = fact.data;
+      if (previews !== undefined) dropRunPreviews(view, previews, runId);
+      if (outcome === "abandoned") {
+        const owner = view.runs[runId]?.owner;
+        const turn =
+          owner !== undefined && "turnId" in owner ? view.turns[owner.turnId] : undefined;
+        if (turn !== undefined && turn.status !== "settled" && turn.reply !== undefined) {
+          const reply = turn.reply.filter((id) => view.parts[id]?.runId !== runId);
+          if (reply.length !== turn.reply.length) {
+            const { reply: _dropped, ...rest } = turn;
+            view.turns[turn.turnId] = reply.length > 0 ? { ...rest, reply } : rest;
+          }
+        }
+      }
       return;
+    }
     case "call.requested":
     case "call.settled":
       if (previews !== undefined) delete previews.calls[fact.data.callId];
@@ -454,7 +468,9 @@ function foldProgress(view: SessionView, previews: MutablePreviews, raw: unknown
       if (preview !== undefined) {
         previews.parts[partId] = { ...preview, text: preview.text + delta };
       } else if (kind !== undefined) {
-        previews.parts[partId] = { kind, partId, runId: progress.scope?.runId, text: delta };
+        const runId = progress.scope?.runId;
+        if (runId !== undefined && view.runs[runId]?.status === "settled") return;
+        previews.parts[partId] = { kind, partId, runId, text: delta };
       }
       return;
     }
@@ -465,7 +481,9 @@ function foldProgress(view: SessionView, previews: MutablePreviews, raw: unknown
       if (preview !== undefined) {
         previews.calls[callId] = { ...preview, input: preview.input + delta };
       } else if (name !== undefined) {
-        const announced: CallPreview = { callId, input: delta, name, runId: progress.scope?.runId };
+        const runId = progress.scope?.runId;
+        if (runId !== undefined && view.runs[runId]?.status === "settled") return;
+        const announced: CallPreview = { callId, input: delta, name, runId };
         previews.calls[callId] = kind === undefined ? announced : { ...announced, kind };
       }
       return;

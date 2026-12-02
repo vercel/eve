@@ -69,7 +69,11 @@ export function assistantMessages(
     }
   }
 
+  const abandonedRun = (runId: string | undefined) =>
+    runId !== undefined && view.runs[runId]?.outcome === "abandoned";
+
   for (const row of Object.values(view.parts)) {
+    if (abandonedRun(row.runId)) continue;
     const at = partPlace(view, row);
     if (!shows(at?.turnId)) continue;
     if (row.kind === "result") results.set(at.turnId, row.value);
@@ -97,6 +101,7 @@ export function assistantMessages(
   }
 
   for (const preview of Object.values(previews.parts)) {
+    if (abandonedRun(preview.runId)) continue;
     const at = runPlace(view, preview.runId);
     const type = textKind(preview.kind);
     if (!shows(at?.turnId) || type === undefined) continue;
@@ -113,6 +118,7 @@ export function assistantMessages(
     });
   }
   for (const preview of Object.values(previews.calls)) {
+    if (abandonedRun(preview.runId)) continue;
     const at = runPlace(view, preview.runId);
     if (
       !shows(at?.turnId) ||

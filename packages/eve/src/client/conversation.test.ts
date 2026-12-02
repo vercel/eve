@@ -287,6 +287,90 @@ describe("the conversation", () => {
     expect(tool(conversation)).toBeUndefined();
   });
 
+  it("drops streamed and completed parts from an abandoned model run", () => {
+    const replacement = { runId: "run_1", turnId };
+    const initial: SessionEvent[] = [
+      ...started,
+      {
+        data: { kind: "reasoning", partId: "r_0", phase: "narration", runId, value: "Checking." },
+        scope,
+        type: "content.completed",
+      },
+      text("p_0", "Looking."),
+      {
+        data: { kind: "result", partId: "res_0", phase: "reply", runId, value: { draft: true } },
+        scope,
+        type: "content.completed",
+      },
+      { data: { delta: "The", kind: "text", partId: "p_1" }, scope, type: "content.delta" },
+    ];
+    const conversation = observe(initial);
+    expect(assistantParts(conversation)).toHaveLength(3);
+
+    const abandoned: SessionEvent[] = [
+      { data: { outcome: "abandoned", runId }, scope, type: "model.settled" },
+    ];
+    observe(abandoned, conversation);
+    expect(assistantParts(conversation)).toEqual([]);
+    expect(
+      conversation.state.messages.find((message) => message.role === "assistant")?.metadata?.result,
+    ).toBeUndefined();
+
+    const retried: SessionEvent[] = [
+      { data: { owner: { turnId }, runId: "run_1" }, scope: replacement, type: "model.requested" },
+      {
+        data: {
+          kind: "reasoning",
+          partId: "r_1",
+          phase: "narration",
+          runId: "run_1",
+          value: "Checking.",
+        },
+        scope: replacement,
+        type: "content.completed",
+      },
+      {
+        data: { kind: "text", partId: "p_2", phase: "reply", runId: "run_1", value: "Here it is." },
+        scope: replacement,
+        type: "content.completed",
+      },
+      { data: { outcome: "completed", runId: "run_1" }, scope: replacement, type: "model.settled" },
+    ];
+    observe(retried, conversation);
+    const expected = [
+      { id: "r_1", state: "done", text: "Checking.", type: "reasoning" },
+      { id: "p_2", state: "done", text: "Here it is.", type: "text" },
+    ];
+    expect(assistantParts(conversation)).toMatchObject(expected);
+
+    const replayed = conversationOf(
+      [...initial, ...abandoned, ...retried].map((event, index) => stampTestEvent(event, index)),
+    );
+    expect(replayed.messages.find((message) => message.role === "assistant")?.parts).toMatchObject(
+      expected,
+    );
+
+    const interrupted = observe([
+      ...started,
+      {
+        data: {
+          interrupted: true,
+          kind: "reasoning",
+          partId: "r_int",
+          phase: "narration",
+          runId,
+          value: "Stopped.",
+        },
+        scope,
+        type: "content.completed",
+      },
+      { data: { outcome: "interrupted", runId }, scope, type: "model.settled" },
+    ]);
+    expect(assistantParts(interrupted)).toMatchObject([
+      { id: "r_int", state: "done", text: "Stopped.", type: "reasoning" },
+    ]);
+  });
+
   it("shows an approval on its call, and every other interaction as a part of its own", () => {
     const conversation = observe([
       ...started,
