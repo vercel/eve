@@ -331,7 +331,7 @@ async function startNitroDevelopmentServer(
         log: (message) => console.warn(`[eve:dev] ${message}`),
       }),
   );
-  const builds = createDevelopmentBuilds();
+  const builds = createDevelopmentBuilds({ output: options.output });
   const build = builds.begin();
   cleanup.defer(() => build.close());
   cleanup.defer(() => builds.close());
@@ -356,7 +356,7 @@ async function startNitroDevelopmentServer(
       }
     });
     pruneLocalSandboxTemplatesInBackground(preparedHost.appRoot);
-    const devServer = new DevHostSupervisor();
+    const devServer = new DevHostSupervisor(console, { output: options.output });
     cleanup.defer(async () => {
       try {
         await devServer.close();
@@ -456,6 +456,7 @@ async function startNitroDevelopmentServer(
           await import("#internal/nitro/host/dev-authored-source-watcher.js");
         return startAuthoredSourceWatcher({
           coordinator: rebuildCoordinator,
+          log: options.output === "stderr" ? (message) => console.error(message) : undefined,
           preparedHost,
         });
       },

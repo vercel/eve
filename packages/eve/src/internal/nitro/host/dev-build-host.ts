@@ -87,13 +87,16 @@ export function prewarmDevelopmentBuildProcess(): void {
   }
 }
 
-export function createDevelopmentBuilds(): DevelopmentBuilds {
+export function createDevelopmentBuilds(
+  options: { readonly output?: "stderr" | "stdout" } = {},
+): DevelopmentBuilds {
   if (isSourceCheckout()) {
     return { begin: createInProcessSession, close() {} };
   }
 
-  let spare = prewarmedProcess;
-  prewarmedProcess = undefined;
+  const output = options.output;
+  let spare = output === "stderr" ? undefined : prewarmedProcess;
+  if (spare !== undefined) prewarmedProcess = undefined;
   const active = new Set<DevelopmentBuildProcess>();
   let closed = false;
 
@@ -102,7 +105,7 @@ export function createDevelopmentBuilds(): DevelopmentBuilds {
       if (closed) {
         throw new Error("The dev server is closed, so it cannot start another build.");
       }
-      const buildProcess = spare?.alive === true ? spare : new DevelopmentBuildProcess();
+      const buildProcess = spare?.alive === true ? spare : new DevelopmentBuildProcess(output);
       if (spare !== buildProcess) spare?.close();
       spare = undefined;
       active.add(buildProcess);
@@ -124,7 +127,7 @@ export function createDevelopmentBuilds(): DevelopmentBuilds {
           ended = true;
           active.delete(buildProcess);
           buildProcess.close();
-          if (!closed) spare ??= new DevelopmentBuildProcess();
+          if (!closed) spare ??= new DevelopmentBuildProcess(output);
         },
       };
     },
@@ -159,10 +162,10 @@ class DevelopmentBuildProcess {
     { readonly reject: (error: Error) => void; readonly resolve: (value: unknown) => void }
   >();
 
-  constructor() {
+  constructor(output?: "stderr" | "stdout") {
     this.#child = fork(fileURLToPath(new URL("./dev-build-process.js", import.meta.url)), [], {
       serialization: "advanced",
-      stdio: ["ignore", "inherit", "inherit", "ipc"],
+      stdio: ["ignore", output === "stderr" ? 2 : "inherit", "inherit", "ipc"],
       windowsHide: true,
     });
     this.#child.on("message", (message: Partial<DevelopmentBuildResponse> | null) => {
