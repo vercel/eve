@@ -3,7 +3,7 @@ import type { AskQuestionInput, AskQuestionOutput } from "#tools/provided/ask-qu
 
 export async function askQuestionBody(
   input: AskQuestionInput,
-  ctx: WorkflowToolContext,
+  ctx: Pick<WorkflowToolContext, "ask">,
 ): Promise<AskQuestionOutput> {
   const answer = await ctx.ask(toAskQuestionRequest(input));
   return toAskQuestionOutput(answer);
