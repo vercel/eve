@@ -4,7 +4,8 @@ import {
   extractModelCallErrorDetails,
   extractUpstreamRejectionMessage,
 } from "#harness/model-call/errors.js";
-import type { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
+import type { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
+import type { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import { createErrorId, createLogger, formatError } from "#internal/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { Step } from "#harness/step/context.js";
@@ -136,7 +137,7 @@ function withoutTurnInput(
 
 export async function reportCompactionFailure(
   step: Step,
-  error: CompactionOverLimitError,
+  error: CompactionOverLimitError | CompactionOverflowError,
 ): Promise<StepResult> {
   const { sessionId } = step.session;
   log.error(error.message, { sessionId, turnId: step.position().turnId });
