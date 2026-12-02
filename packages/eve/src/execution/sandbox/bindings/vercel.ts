@@ -146,12 +146,9 @@ export function createVercelSandbox(
           sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
         });
         if (sandbox === null) return;
-        try {
-          await stopVercelSandbox(sandbox, signal);
-        } catch (error) {
-          if (!isVercelSandboxMissingError(error)) throw error;
-        }
+        await stopVercelSandbox(sandbox, signal);
       } catch (error) {
+        if (isVercelSandboxMissingError(error)) return;
         throw toVercelRateLimitRetryableError(error) ?? error;
       }
     },
@@ -203,19 +200,15 @@ export function createVercelSandbox(
           mountsDoNotShadowBaseRuntime(sandbox.mounts) &&
           mountsDoNotShadowBaseRuntime(createOptions.mounts);
         if (!canSkipBaseSetup) {
-          try {
-            await ensureVercelSandboxBaseRuntime(sandbox);
-          } catch (error) {
-            if (isVercelSnapshotNotFoundError(error)) {
-              throw new SandboxSessionGoneError(
-                `Vercel sandbox session "${state.sandboxName}" can no longer resume: its snapshot expired or was deleted.`,
-              );
-            }
-            throw error;
-          }
+          await ensureVercelSandboxBaseRuntime(sandbox);
         }
         return createVercelConnection(sandbox);
       } catch (error) {
+        if (isVercelSnapshotNotFoundError(error)) {
+          throw new SandboxSessionGoneError(
+            `Vercel sandbox session "${state.sandboxName}" can no longer resume: its snapshot expired or was deleted.`,
+          );
+        }
         throw toVercelRateLimitRetryableError(error) ?? error;
       }
     },

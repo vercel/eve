@@ -1,5 +1,6 @@
 import { RetryableError } from "#compiled/@workflow/errors/index.js";
 import { errorMessage } from "#execution/sandbox/bindings/vercel-options.js";
+import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 
 export function toVercelRateLimitRetryableError(
@@ -19,7 +20,7 @@ export function isVercelSnapshotUnavailableError(error: unknown): boolean {
 }
 
 export function isVercelSnapshotNotFoundError(error: unknown): boolean {
-  for (const candidate of walkErrorChain(error)) {
+  for (const candidate of walkCauseChain(error)) {
     if (readErrorStatus(candidate) !== 410 || !isObject(candidate)) continue;
     const body =
       isObject(candidate.json) && isObject(candidate.json.error) ? candidate.json.error : undefined;
@@ -29,7 +30,7 @@ export function isVercelSnapshotNotFoundError(error: unknown): boolean {
 }
 
 export function isVercelSandboxNameConflictError(error: unknown): boolean {
-  for (const candidate of walkErrorChain(error)) {
+  for (const candidate of walkCauseChain(error)) {
     const status = readErrorStatus(candidate);
     if (status === 409) return true;
     if (
@@ -57,64 +58,48 @@ export function isVercelSandboxMissingError(error: unknown): boolean {
 }
 
 function errorChainContainsStatus(error: unknown, expectedStatus: number): boolean {
-  for (const candidate of walkErrorChain(error)) {
+  for (const candidate of walkCauseChain(error)) {
     if (readErrorStatus(candidate) === expectedStatus) return true;
   }
   return false;
 }
 
 function readVercelRateLimitRetryAfter(error: unknown): Date | undefined {
-  for (const candidate of walkErrorChain(error)) {
-    if (readErrorStatus(candidate) !== 429) continue;
-    const header = readRetryAfterHeader(candidate);
-    if (header === undefined) continue;
-    const retryAfter = parseRetryAfter(header);
-    if (retryAfter !== undefined) return retryAfter;
+  for (const candidate of walkCauseChain(error)) {
+    if (readErrorStatus(candidate) !== 429 || !isObject(candidate)) continue;
+    for (const headers of [
+      isObject(candidate.response) ? candidate.response.headers : undefined,
+      candidate.headers,
+      candidate.responseHeaders,
+    ]) {
+      const retryAfter = parseRetryAfter(readRetryAfterHeader(headers));
+      if (retryAfter !== undefined) return retryAfter;
+    }
   }
   return undefined;
 }
 
-function readRetryAfterHeader(value: unknown): string | undefined {
-  if (!isObject(value)) return undefined;
-  const sources = [
-    isObject(value.response) ? value.response.headers : undefined,
-    value.headers,
-    value.responseHeaders,
-  ];
-  for (const headers of sources) {
-    const header = readRetryAfterFromHeaders(headers);
-    if (header !== undefined) return header;
-  }
-  return undefined;
-}
-
-function readRetryAfterFromHeaders(headers: unknown): string | undefined {
+function readRetryAfterHeader(headers: unknown): unknown {
   if (!isObject(headers)) return undefined;
   const get = Reflect.get(headers, "get");
   if (typeof get === "function") {
-    const value: unknown =
-      Reflect.apply(get, headers, ["retry-after"]) ?? Reflect.apply(get, headers, ["Retry-After"]);
-    return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+    return (
+      Reflect.apply(get, headers, ["retry-after"]) ?? Reflect.apply(get, headers, ["Retry-After"])
+    );
   }
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() !== "retry-after") continue;
-    if (typeof value === "string" && value.trim().length > 0) return value;
-  }
-  return undefined;
+  return Object.entries(headers).find(([key]) => key.toLowerCase() === "retry-after")?.[1];
 }
 
-function parseRetryAfter(value: string): Date | undefined {
+function parseRetryAfter(value: unknown): Date | undefined {
+  if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
-  if (trimmed.length === 0) return undefined;
-  if (/^\d+$/.test(trimmed)) {
-    const seconds = Number(trimmed);
-    if (!Number.isSafeInteger(seconds)) return undefined;
-    const retryAt = new Date(Date.now() + seconds * 1_000);
-    return Number.isNaN(retryAt.getTime()) ? undefined : retryAt;
-  }
-  if (!/[A-Za-z]/.test(trimmed)) return undefined;
-  const timestamp = Date.parse(trimmed);
-  return Number.isFinite(timestamp) ? new Date(timestamp) : undefined;
+  const timestamp = /^\d+$/.test(trimmed)
+    ? Date.now() + Number(trimmed) * 1_000
+    : /[A-Za-z].*\d{2}:\d{2}:\d{2}/.test(trimmed)
+      ? Date.parse(trimmed)
+      : Number.NaN;
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
 function readErrorStatus(value: unknown): number | undefined {
@@ -124,14 +109,4 @@ function readErrorStatus(value: unknown): number | undefined {
   return isObject(value.response) && typeof value.response.status === "number"
     ? value.response.status
     : undefined;
-}
-
-function* walkErrorChain(error: unknown): Generator<unknown> {
-  let current = error;
-  const seen = new Set<unknown>();
-  while (current !== undefined && current !== null && !seen.has(current)) {
-    seen.add(current);
-    yield current;
-    current = isObject(current) ? current.cause : undefined;
-  }
 }
