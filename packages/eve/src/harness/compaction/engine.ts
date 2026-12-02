@@ -11,7 +11,12 @@ import {
   stubContentOutputFileParts,
   TRANSCRIPT_PAYLOAD_LIMIT,
 } from "#harness/compaction/prompt.js";
-import { createFrameworkUserMessage, isFrameworkUserMessage } from "#harness/messages.js";
+import {
+  createFrameworkUserMessage,
+  isFrameworkUserMessage,
+  isUserModelMessage,
+  turnAnchorOf,
+} from "#harness/messages.js";
 import { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
 import { awaitsProviderToolResult } from "#harness/provider-tool-history.js";
 import { estimateTokens } from "#harness/token-estimate.js";
@@ -214,7 +219,10 @@ type CompactionHeuristicOutcome =
 
 type CompactionHeuristic = (input: CompactionHeuristicInput) => Promise<CompactionHeuristicOutcome>;
 
-const COMPACTION_HEURISTICS: readonly CompactionHeuristic[] = [fixedTailHeuristic];
+const COMPACTION_HEURISTICS: readonly CompactionHeuristic[] = [
+  currentTurnHeuristic,
+  fixedTailHeuristic,
+];
 
 export async function compactMessages(
   messages: ModelMessage[],
@@ -240,6 +248,114 @@ export async function compactMessages(
     }
   }
   throw overLimitError(config);
+}
+
+async function currentTurnHeuristic({
+  config,
+  conversation,
+  forceSummary,
+  previousCheckpoint,
+  resume,
+  summarize,
+  transcriptBudgetTokens,
+}: CompactionHeuristicInput): Promise<CompactionHeuristicOutcome> {
+  if (!resume || forceSummary || config.lastStage !== undefined) {
+    return { type: "insufficient" };
+  }
+
+  const currentIndex = findLastRealUserIndex(conversation);
+  if (currentIndex <= 0) {
+    return { type: "insufficient" };
+  }
+
+  const turnStart = currentTurnStart(conversation, currentIndex);
+  const earlier = conversation.slice(0, turnStart);
+  if (!earlier.some((message) => !isFrameworkUserMessage(message))) {
+    return { type: "insufficient" };
+  }
+
+  const currentTurn = conversation.slice(turnStart);
+  if (
+    currentIndex === conversation.length - 1 &&
+    estimateTokens(currentTurn) <= keptTailBudget(config)
+  ) {
+    return { type: "insufficient" };
+  }
+
+  const build = (summaryText: string) =>
+    resumeAfter([...checkpointHead(summaryText), ...currentTurn], undefined, config.threshold);
+  if (evaluateThreshold(build(""), config).type !== "within-limit") {
+    return { type: "insufficient" };
+  }
+
+  const summaryPrompt = createCompactionPrompt({
+    messages: capToolResults(earlier),
+    previousCheckpoint,
+    transcriptBudgetTokens: transcriptBudgetTokens ?? config.threshold,
+  });
+
+  const summary = await summarize({
+    messages: [createFrameworkUserMessage("context.compaction", summaryPrompt.prompt)],
+    system: summaryPrompt.system,
+  });
+
+  const kept = build(summary);
+  const messages =
+    evaluateThreshold(kept, config).type === "within-limit"
+      ? kept
+      : (clipSummaryToFit(summary, build, config) ?? build(""));
+  return { messages, stage: "tail", type: "compacted" };
+}
+
+function currentTurnStart(conversation: readonly ModelMessage[], currentIndex: number): number {
+  const current = conversation[currentIndex];
+  const turnId =
+    current !== undefined && isUserModelMessage(current) ? turnAnchorOf(current) : undefined;
+  if (turnId === undefined) {
+    return currentIndex;
+  }
+
+  let start = currentIndex;
+  while (start > 0) {
+    const previous = conversation[start - 1];
+    if (
+      previous === undefined ||
+      !isFrameworkUserMessage(previous) ||
+      turnAnchorOf(previous) !== turnId
+    ) {
+      break;
+    }
+    start -= 1;
+  }
+
+  return start;
+}
+
+function clipSummaryToFit(
+  summary: string,
+  build: (summaryText: string) => ModelMessage[],
+  config: CompactionConfig,
+): ModelMessage[] | undefined {
+  const fits = (candidate: readonly ModelMessage[]) =>
+    evaluateThreshold(candidate, config).type === "within-limit";
+  const render = (chars: number) =>
+    build(
+      chars < MIN_CLIP_CHARS ? sliceUtf16Safe(summary, chars) : clipMiddleUtf16Safe(summary, chars),
+    );
+  if (!fits(render(0))) {
+    return undefined;
+  }
+  let low = 0;
+  let high = summary.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(render(mid))) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return render(low);
 }
 
 async function fixedTailHeuristic({
@@ -342,32 +458,12 @@ async function fixedTailHeuristic({
     return { messages: noTail, stage: "summary-only", type: "compacted" };
   }
 
-  const withClippedSummary = (request: ModelMessage | undefined): ModelMessage[] | undefined => {
-    const build = (chars: number) =>
-      withResumptionGuard(
-        checkpointHead(
-          chars < MIN_CLIP_CHARS
-            ? sliceUtf16Safe(summary, chars)
-            : clipMiddleUtf16Safe(summary, chars),
-        ),
-        request,
-        config.threshold,
-      );
-    if (!fits(build(0))) {
-      return undefined;
-    }
-    let low = 0;
-    let high = summary.length;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      if (fits(build(mid))) {
-        low = mid;
-      } else {
-        high = mid - 1;
-      }
-    }
-    return build(low);
-  };
+  const withClippedSummary = (request: ModelMessage | undefined): ModelMessage[] | undefined =>
+    clipSummaryToFit(
+      summary,
+      (summaryText) => withResumptionGuard(checkpointHead(summaryText), request, config.threshold),
+      config,
+    );
 
   const clipped = withClippedSummary(replay);
   if (clipped !== undefined) {
