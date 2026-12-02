@@ -11,9 +11,7 @@ export interface AddressGuard {
 export async function loadAddressGuardedDispatcher(
   guard: AddressGuard,
 ): Promise<(() => Dispatcher1Wrapper) | undefined> {
-  const undici = await import("undici").catch(() => undefined);
-  if (undici === undefined) return undefined;
-  const { Agent, Dispatcher1Wrapper } = undici;
+  const { Agent, Dispatcher1Wrapper } = await import("undici");
   return () =>
     new Dispatcher1Wrapper(new Agent({ connect: { lookup: createGuardedLookup(guard) } }));
 }
