@@ -5,6 +5,7 @@ import type { SessionAuthContext } from "#channel/types.js";
 import { readForwardedParentSessionBaggage } from "#protocol/baggage.js";
 import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
 import {
+  RemoteAgentSessionGoneError,
   cancelRemoteAgentTurn,
   continueRemoteAgentSession,
   resetRemoteAgentSession,
@@ -1185,6 +1186,64 @@ describe("respondToRemoteAgentSession", () => {
       ],
     });
   });
+
+  it.each([
+    {
+      gone: true,
+      label: "HTTP 404",
+      response: () => new Response("session not found", { status: 404 }),
+    },
+    {
+      gone: true,
+      label: "HTTP 410",
+      response: () => new Response("session expired", { status: 410 }),
+    },
+    {
+      gone: true,
+      label: "HTTP 409 session_not_active",
+      response: () => Response.json({ code: "session_not_active", ok: false }, { status: 409 }),
+    },
+    {
+      gone: true,
+      label: "HTTP 409 session_stranded",
+      response: () => Response.json({ code: "session_stranded", ok: false }, { status: 409 }),
+    },
+    {
+      gone: false,
+      label: "HTTP 409 session_not_ready",
+      response: () => Response.json({ code: "session_not_ready", ok: false }, { status: 409 }),
+    },
+    {
+      gone: false,
+      label: "HTTP 409 without a terminal session code",
+      response: () => new Response("conflict", { status: 409 }),
+    },
+    {
+      gone: false,
+      label: "HTTP 503",
+      response: () => new Response("unavailable", { status: 503 }),
+    },
+  ])(
+    "classifies $label when forwarding remote answers (gone=$gone)",
+    async ({ gone, response }) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => response()),
+      );
+      const error = await respondToRemoteAgentSession({
+        auth: null,
+        headers: {},
+        remote: {
+          name: "research",
+          sessionId: "remote-session",
+          url: "https://remote.example.com",
+        },
+        responses: [{ interactionId: "approval-1", optionId: "approve" }],
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof RemoteAgentSessionGoneError).toBe(gone);
+    },
+  );
 });
 
 describe("continueRemoteAgentSession", () => {

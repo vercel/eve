@@ -295,6 +295,27 @@ function buildForwardedTraceAssertion(input: {
   };
 }
 
+export class RemoteAgentSessionGoneError extends Error {
+  override readonly name = "RemoteAgentSessionGoneError";
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function isRemoteSessionGoneResponse(response: Response): Promise<boolean> {
+  if (response.status === 404 || response.status === 410) return true;
+  if (response.status !== 409) return false;
+  const body: unknown = await response.json().catch(() => undefined);
+  const code =
+    typeof body === "object" && body !== null && !Array.isArray(body)
+      ? Reflect.get(body, "code")
+      : undefined;
+  return code === "session_not_active" || code === "session_stranded";
+}
+
 export async function respondToRemoteAgentSession(input: {
   readonly remote: RemoteAgentBinding & { readonly sessionId: string };
   readonly headers: Record<string, string>;
@@ -327,10 +348,13 @@ export async function respondToRemoteAgentSession(input: {
       redirect: "error",
     },
   );
-  if (!response.ok)
-    throw new Error(
-      `Remote agent "${input.remote.name}" input answer failed with HTTP ${response.status}.`,
-    );
+  if (!response.ok) {
+    const message = `Remote agent "${input.remote.name}" input answer failed with HTTP ${response.status}.`;
+    if (await isRemoteSessionGoneResponse(response)) {
+      throw new RemoteAgentSessionGoneError(message, response.status);
+    }
+    throw new Error(message);
+  }
   if (input.remote.earlierProtocol !== undefined) return undefined;
   const receipt = AnswerReceiptResponseSchema.safeParse(await response.json().catch(() => null));
   return receipt.success && receipt.data.sessionId === input.remote.sessionId
