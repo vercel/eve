@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import { readdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { basename, join } from "node:path";
@@ -8,13 +8,11 @@ import {
   defaultDevelopmentExtensions,
   type DevelopmentExtensionSelection,
 } from "#compiler/development-extensions.js";
-import {
-  isCompiledChannel,
-  setChannelInstrumentationKind,
-  type CompiledChannel,
-} from "#channel/compiled-channel.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
-import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
+import {
+  getDevelopmentEnvironmentFilePaths,
+  loadDevelopmentEnvironmentFiles,
+} from "#cli/dev/environment.js";
 import {
   startInProcessHttpServer,
   type InProcessHttpServerHandle,
@@ -115,7 +113,9 @@ export async function startInProcessDev(
     }
     watched = await watchAgent(agentRoot, {
       appRoot: options.appRoot,
+      beforeReload: () => loadDevelopmentEnvironmentFiles(options.appRoot),
       developmentExtensions: options.developmentExtensions ?? defaultDevelopmentExtensions(),
+      extraWatchPaths: getDevelopmentEnvironmentFilePaths(options.appRoot),
       onError: options.onError,
       onReload: options.onReload,
     });
@@ -171,14 +171,28 @@ export function createInProcessDevelopmentServer(
 ): InProcessDevelopmentServer {
   let devHandle: InProcessDevHandle | undefined;
   let httpServer: InProcessHttpServerHandle | undefined;
+  let activePreboundServer: Server | undefined;
   let restoreBaseUrl: (() => void) | undefined;
   let wroteServerState = false;
+  let closed = false;
   const serverState = new DevelopmentServerState({ appRoot });
   const serverId = randomUUID();
+  const closePreboundServer = async (): Promise<void> => {
+    const server = activePreboundServer;
+    activePreboundServer = undefined;
+    if (server === undefined) return;
+    await new Promise<void>((resolveClose) => {
+      server.closeAllConnections?.();
+      server.close(() => resolveClose());
+    });
+  };
 
   return {
     async start(): Promise<DevelopmentServerHandle> {
       const existing = await serverState.read();
+      if (closed) {
+        throw new Error("In-process development server was closed during startup.");
+      }
       if (existing !== undefined) {
         let alive = false;
         try {
@@ -211,6 +225,7 @@ export function createInProcessDevelopmentServer(
         const bindHost = options.host ?? "127.0.0.1";
         const bindPort = options.port ?? 0;
         const preboundServer = createServer();
+        activePreboundServer = preboundServer;
         await new Promise<void>((resolveReady, rejectReady) => {
           preboundServer.once("error", rejectReady);
           preboundServer.listen(bindPort, bindHost, () => {
@@ -218,6 +233,9 @@ export function createInProcessDevelopmentServer(
             resolveReady();
           });
         });
+        if (closed) {
+          throw new Error("In-process development server was closed during startup.");
+        }
         const boundAddress = preboundServer.address();
         const boundPort =
           boundAddress !== null && typeof boundAddress === "object" ? boundAddress.port : bindPort;
@@ -268,22 +286,15 @@ export function createInProcessDevelopmentServer(
           throw error;
         }
         devHandle = dev;
-        const currentRevision = async () => `${await dev.watched.agent.revision()}:${generation}`;
-        const compiledChannels = dev.watched.agent.compiled?.resolvedAgent.channels ?? [];
-        const channels: Record<string, CompiledChannel> = {};
-        for (const entry of compiledChannels) {
-          if (entry.definition !== undefined && isCompiledChannel(entry.definition)) {
-            if (entry.name !== "eve") {
-              setChannelInstrumentationKind(entry.definition, `channel:${entry.name}`);
-            }
-            channels[entry.name] = entry.definition;
-          }
+        if (closed) {
+          throw new Error("In-process development server was closed during startup.");
         }
+        const currentRevision = async () => `${await dev.watched.agent.revision()}:${generation}`;
         httpServer = await startInProcessHttpServer({
           agent: dev.watched.agent,
           agentInfo: dev.initialAgentInfo,
           agentRoot: join(appRoot, "agent"),
-          ...(Object.keys(channels).length > 0 ? { channels } : {}),
+          appRoot,
           getAgent: () => dev.watched.agent,
           host: bindHost,
           onReload: async () => {
@@ -301,7 +312,12 @@ export function createInProcessDevelopmentServer(
           readRevision: currentRevision,
           server: preboundServer,
           serverId,
+          useCompiledChannels: true,
         });
+        activePreboundServer = undefined;
+        if (closed) {
+          throw new Error("In-process development server was closed during startup.");
+        }
         const queueBaseUrl = process.env.VERCEL_QUEUE_BASE_URL;
         const queueToken = process.env.VERCEL_QUEUE_TOKEN;
         if (queueBaseUrl && queueToken) {
@@ -373,6 +389,7 @@ export function createInProcessDevelopmentServer(
           await serverState.remove().catch(() => undefined);
           wroteServerState = false;
         }
+        await closePreboundServer().catch(() => undefined);
         await httpServer?.close().catch(() => undefined);
         await devHandle?.close().catch(() => undefined);
         restoreBaseUrl?.();
@@ -383,14 +400,18 @@ export function createInProcessDevelopmentServer(
       }
     },
     async close(): Promise<void> {
+      closed = true;
       if (wroteServerState) {
         await serverState.remove().catch(() => undefined);
         wroteServerState = false;
       }
+      await closePreboundServer().catch(() => undefined);
       await httpServer?.close();
       await devHandle?.close();
       restoreBaseUrl?.();
       restoreBaseUrl = undefined;
+      httpServer = undefined;
+      devHandle = undefined;
     },
     get initialAgentInfo() {
       return devHandle?.initialAgentInfo;

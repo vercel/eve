@@ -294,6 +294,7 @@ export function registerDevelopmentCommand(input: {
     buildProgress?.update("Starting your agent");
 
     let server: DevelopmentServer | undefined;
+    let startSettled = true;
     let closePromise: Promise<void> | undefined;
     const closeServer = () => {
       if (server === undefined) return Promise.resolve();
@@ -341,7 +342,22 @@ export function registerDevelopmentCommand(input: {
             ? { developmentExtensions: noDevelopmentExtensions() }
             : {}),
         });
-        const started = await inProcessServer.start();
+        server = inProcessServer;
+        startSettled = false;
+        const startPromise = inProcessServer.start().finally(() => {
+          startSettled = true;
+        });
+        void startPromise.catch(() => undefined);
+        const startedOutcome = await Promise.race([
+          startPromise.then((handle) => ({ handle })),
+          lifecycle.stopped.then(() => ({ handle: undefined })),
+        ]);
+        const started = startedOutcome.handle;
+        if (started === undefined || lifecycle.signal.aborted) {
+          tuiStartup = await tuiStartupPromise?.catch(() => undefined);
+          await tuiStartup?.shutdown();
+          return;
+        }
         try {
           let onboardingOpened = false;
           const reportOnboardingEnded = (result: StartupOnboardingResult | undefined) => {
@@ -418,8 +434,13 @@ export function registerDevelopmentCommand(input: {
         onBootProgress,
         port: options.port,
       });
+      startSettled = false;
+      const startPromise = server.start().finally(() => {
+        startSettled = true;
+      });
+      void startPromise.catch(() => undefined);
       const started = Promise.race([
-        server.start().then((handle) => ({ handle })),
+        startPromise.then((handle) => ({ handle })),
         lifecycle.stopped.then(() => ({ handle: undefined })),
       ]);
       const stopOnboarding = new AbortController();
@@ -542,7 +563,7 @@ export function registerDevelopmentCommand(input: {
         await tuiStartup?.shutdown();
       }
       await closeServer();
-      lifecycle.dispose();
+      lifecycle.dispose({ keepBackstop: lifecycle.signal.aborted && !startSettled });
     }
   });
 }

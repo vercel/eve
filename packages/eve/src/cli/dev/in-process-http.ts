@@ -7,8 +7,10 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import {
   getChannelInstrumentationKind,
   isCompiledChannel,
+  setChannelInstrumentationKind,
   type CompiledChannel,
 } from "#channel/compiled-channel.js";
+import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import { sessionAuthFromResult } from "#channel/auth/result.js";
 import { createCrossChannelToFn, type CrossChannelTarget } from "#channel/cross-channel-receive.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
@@ -16,6 +18,7 @@ import { createChannelRouteArgs } from "#channel/route-args.js";
 import type { HttpRouteDefinition } from "#channel/routes.js";
 import { expectScheduleRun, ScheduleDispatcher } from "#channel/schedule.js";
 import type { SessionAuthContext } from "#channel/types.js";
+import type { CompiledChannelPreflightDefinition } from "#compiler/manifest.js";
 import { eveChannel } from "#eve-channel/index.js";
 import { parseOptionalJsonRequest, rejectUnknownFields } from "#eve-channel/request.js";
 import { getEveChannelAuth, sessionCommandErrorResponse } from "#eve-channel/support.js";
@@ -29,6 +32,7 @@ import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
 import { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
 import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
+import { handleDevelopmentModelCredentialRequest } from "#internal/model-auth/development-broker-server.js";
 import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
 import { createDevelopmentNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { handleConnectionEventRequest } from "#internal/nitro/routes/connection-events.js";
@@ -55,6 +59,7 @@ export interface InProcessHttpServerOptions {
   readonly agent: SessionAgent;
   readonly agentInfo?: AgentInfoResult;
   readonly agentRoot?: string;
+  readonly appRoot?: string;
   readonly channel?: ReturnType<typeof eveChannel>;
   readonly channels?: Readonly<Record<string, CompiledChannel>>;
   readonly getAgent?: () => SessionAgent;
@@ -68,6 +73,7 @@ export interface InProcessHttpServerOptions {
   readonly readRevision?: () => Promise<string>;
   readonly server?: Server;
   readonly serverId?: string;
+  readonly useCompiledChannels?: boolean;
 }
 
 export interface InProcessHttpServerHandle {
@@ -96,33 +102,130 @@ export async function startInProcessHttpServer(
     eveChannel({
       auth: async (): Promise<EveAuthResult> => ({ ...caller, allowAgentInfo: true }),
     });
-  const allChannels: Record<string, CompiledChannel> = { ...options.channels };
-  if (allChannels.eve === undefined && isCompiledChannel(defaultEveChannel)) {
-    allChannels.eve = defaultEveChannel;
+  interface MountedRoute {
+    readonly adapter: ChannelAdapter;
+    readonly channel: CompiledChannel;
+    readonly channelName: string;
+    readonly cors?: NormalizedChannelCorsOptions;
+    readonly route: HttpRouteDefinition;
   }
-  const extraAdapters = new Map<string, ChannelAdapter>();
-  const crossChannelTargets: CrossChannelTarget[] = [];
-  for (const [name, ch] of Object.entries(allChannels)) {
-    const chAdapter: ChannelAdapter = isCompiledChannel(ch) ? ch.adapter : { kind: "http" };
-    extraAdapters.set(chAdapter.kind, chAdapter);
-    crossChannelTargets.push({
-      adapter: chAdapter,
-      definition: ch,
-      name,
-      receive: ch.receive,
-      turnPolicy: ch.turnPolicy,
-    });
+  interface ChannelRoutingSnapshot {
+    readonly agent: SessionAgent;
+    readonly allChannels: Record<string, CompiledChannel>;
+    readonly crossChannelTargets: CrossChannelTarget[];
+    readonly extraAdapters: Map<string, ChannelAdapter>;
+    readonly mountedRoutes: MountedRoute[];
+    readonly preflightRoutes: readonly CompiledChannelPreflightDefinition[];
+    to?: ReturnType<typeof createCrossChannelToFn>;
   }
   const getAgent = options.getAgent ?? (() => agent);
   let runtime!: ReturnType<typeof createInProcessRuntime>;
+  const buildChannelSnapshot = (current: SessionAgent): ChannelRoutingSnapshot => {
+    const allChannels: Record<string, CompiledChannel> = {};
+    const compiledChannels =
+      options.useCompiledChannels === true ? current.compiled?.resolvedAgent.channels : undefined;
+    if (compiledChannels !== undefined) {
+      for (const entry of compiledChannels) {
+        if (entry.definition !== undefined && isCompiledChannel(entry.definition)) {
+          if (entry.name !== "eve") {
+            setChannelInstrumentationKind(entry.definition, `channel:${entry.name}`);
+          }
+          allChannels[entry.name] = entry.definition;
+        }
+      }
+    } else if (options.channels !== undefined) {
+      Object.assign(allChannels, options.channels);
+    }
+    if (allChannels.eve === undefined && isCompiledChannel(defaultEveChannel)) {
+      allChannels.eve = defaultEveChannel;
+    }
+    const extraAdapters = new Map<string, ChannelAdapter>();
+    const crossChannelTargets: CrossChannelTarget[] = [];
+    for (const [name, ch] of Object.entries(allChannels)) {
+      const chAdapter: ChannelAdapter = isCompiledChannel(ch) ? ch.adapter : { kind: "http" };
+      extraAdapters.set(chAdapter.kind, chAdapter);
+      crossChannelTargets.push({
+        adapter: chAdapter,
+        definition: ch,
+        name,
+        receive: ch.receive,
+        turnPolicy: ch.turnPolicy,
+      });
+    }
+    const manifest =
+      current.compiled?.compiledArtifactsSource.kind === "memory"
+        ? current.compiled.compiledArtifactsSource.manifest
+        : undefined;
+    const mountedRoutes: MountedRoute[] = [];
+    const mountedChannels = new Set<string>();
+    if (manifest !== undefined && compiledChannels !== undefined) {
+      for (const eff of manifest.channelRoutes.effective) {
+        if (eff.method === "WEBSOCKET") continue;
+        const resolved = compiledChannels.find(
+          (candidate) =>
+            candidate.sourceId === eff.sourceId &&
+            candidate.method === eff.method &&
+            candidate.urlPath === eff.urlPath,
+        );
+        const ch = resolved?.definition ?? allChannels[eff.name];
+        if (ch === undefined || !isCompiledChannel(ch)) continue;
+        const route = ch.routes.find(
+          (candidate): candidate is HttpRouteDefinition =>
+            candidate.transport !== "websocket" &&
+            candidate.method === eff.method &&
+            candidate.path === eff.urlPath,
+        );
+        if (route === undefined) continue;
+        mountedChannels.add(eff.name);
+        mountedRoutes.push({
+          adapter: ch.adapter,
+          channel: ch,
+          channelName: eff.name,
+          cors: eff.cors,
+          route,
+        });
+      }
+    }
+    for (const [name, ch] of Object.entries(allChannels)) {
+      if (mountedChannels.has(name)) continue;
+      const chAdapter: ChannelAdapter = isCompiledChannel(ch) ? ch.adapter : { kind: "http" };
+      for (const route of ch.routes) {
+        if (route.transport === "websocket") continue;
+        mountedRoutes.push({
+          adapter: chAdapter,
+          channel: ch,
+          channelName: name,
+          route,
+        });
+      }
+    }
+    return {
+      agent: current,
+      allChannels,
+      crossChannelTargets,
+      extraAdapters,
+      mountedRoutes,
+      preflightRoutes: manifest?.channelRoutes.preflight ?? [],
+    };
+  };
+  let cachedSnapshot: ChannelRoutingSnapshot | undefined;
+  const getChannelSnapshot = (): ChannelRoutingSnapshot => {
+    const current = getAgent();
+    if (cachedSnapshot === undefined || cachedSnapshot.agent !== current) {
+      cachedSnapshot = buildChannelSnapshot(current);
+    }
+    return cachedSnapshot;
+  };
   const liveAgent: SessionAgent = new Proxy(agent, {
     get(_target, prop) {
-      if (prop === "crossChannelTargets") return crossChannelTargets;
+      if (prop === "crossChannelTargets") return getChannelSnapshot().crossChannelTargets;
       if (prop === "crossChannelRuntime") return runtime;
       const current = getAgent();
       if (prop === "adapters") {
         const merged = new Map(current.adapters.adaptersByKind);
-        for (const [kind, chAdapter] of extraAdapters) merged.set(kind, chAdapter);
+        for (const [kind, chAdapter] of getChannelSnapshot().extraAdapters) {
+          merged.set(kind, chAdapter);
+        }
         return { adaptersByKind: merged };
       }
       const value = Reflect.get(current, prop, current);
@@ -169,26 +272,6 @@ export async function startInProcessHttpServer(
   const subscriptions = createInProcessSubscriptionOwners({ runtime });
   const unregisterRuntime = registerInProcessRuntime(runtime);
   const unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
-  const to = createCrossChannelToFn(runtime, crossChannelTargets);
-  interface MountedRoute {
-    readonly adapter: ChannelAdapter;
-    readonly channel: CompiledChannel;
-    readonly channelName: string;
-    readonly route: HttpRouteDefinition;
-  }
-  const mountedRoutes: MountedRoute[] = [];
-  for (const [name, ch] of Object.entries(allChannels)) {
-    const chAdapter: ChannelAdapter = isCompiledChannel(ch) ? ch.adapter : { kind: "http" };
-    for (const route of ch.routes) {
-      if (route.transport === "websocket") continue;
-      mountedRoutes.push({
-        adapter: chAdapter,
-        channel: ch,
-        channelName: name,
-        route,
-      });
-    }
-  }
   const routeTools = createInProcessRouteTools({
     agentRoot: options.agentRoot,
     callbackBaseUrl: url,
@@ -196,6 +279,16 @@ export async function startInProcessHttpServer(
   });
 
   handleRequest = async (request: Request, requestIp: string | null = null): Promise<Response> => {
+    const devSecret = process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV];
+    if (options.appRoot !== undefined && devSecret !== undefined) {
+      const credentialResponse = await handleDevelopmentModelCredentialRequest(request, {
+        appRoot: options.appRoot,
+        secret: devSecret,
+      });
+      if (credentialResponse !== undefined) return credentialResponse;
+    }
+    const snapshot = getChannelSnapshot();
+    snapshot.to ??= createCrossChannelToFn(runtime, snapshot.crossChannelTargets);
     const pathname = new URL(request.url).pathname;
     const webhookPrefix = "/.well-known/workflow/v1/webhook/";
     if (pathname.startsWith(webhookPrefix)) {
@@ -257,7 +350,7 @@ export async function startInProcessHttpServer(
           { status: 403 },
         );
       }
-      const eveChannel = allChannels.eve!;
+      const eveChannel = snapshot.allChannels.eve!;
       const eveAuth = getEveChannelAuth(eveChannel);
       const authResult: EveAuthResult | Response =
         eveAuth === undefined ? localCaller : await routeAuth(request, eveAuth);
@@ -351,15 +444,19 @@ export async function startInProcessHttpServer(
     if (connectionEventsMatch !== null) {
       const connectionName = decodeURIComponent(connectionEventsMatch[1]!);
       const compiled = getAgent().compiled;
+      if (compiled === undefined) {
+        return new Response(null, { status: 404 });
+      }
       const appRootForEvents =
-        compiled?.compiledArtifactsSource.kind === "disk" ||
-        compiled?.compiledArtifactsSource.kind === "memory"
+        compiled.compiledArtifactsSource.kind === "disk" ||
+        compiled.compiledArtifactsSource.kind === "memory"
           ? (compiled.compiledArtifactsSource.sandboxAppRoot ??
             compiled.compiledArtifactsSource.appRoot)
-          : process.cwd();
+          : (options.appRoot ?? process.cwd());
       return await handleConnectionEventRequest(
         {
           artifactsConfig: createDevelopmentNitroArtifactsConfig({ appRoot: appRootForEvents }),
+          bundle: compiled,
           connectionName,
         },
         request,
@@ -445,14 +542,21 @@ export async function startInProcessHttpServer(
         sessionIds: result.sessions.map((session) => session.sessionId),
       });
     }
-    for (const mounted of mountedRoutes) {
+    if (request.method === "OPTIONS") {
+      for (const preflight of snapshot.preflightRoutes) {
+        if (matchRoutePath(preflight.urlPath, pathname) !== undefined) {
+          return createCorsPreflightResponse(request, preflight.cors);
+        }
+      }
+    }
+    for (const mounted of snapshot.mountedRoutes) {
       const { adapter, channelName, route } = mounted;
       const methodMatches =
         (route.method as string) === "ALL" ||
         route.method === request.method ||
         (request.method === "HEAD" && route.method === "GET");
       if (!methodMatches) continue;
-      const params = matchRoute(route, pathname);
+      const params = matchRoutePath(route.path, pathname);
       if (params === undefined) continue;
       const currentAgent = getAgent();
       const args = createChannelRouteArgs({
@@ -489,7 +593,7 @@ export async function startInProcessHttpServer(
         requestIp,
         runtime,
         ...(routeTools.skillFiles !== undefined && { skillFiles: routeTools.skillFiles }),
-        to,
+        to: snapshot.to,
         turnPolicy: mounted.channel.turnPolicy,
         waitUntil: (task) => {
           void Promise.resolve(task).catch((error: unknown) =>
@@ -498,15 +602,25 @@ export async function startInProcessHttpServer(
         },
       });
       try {
-        return await route.handler(request, args);
+        const response = await route.handler(request, args);
+        return mounted.cors === undefined
+          ? response
+          : applyCorsToResponse(request, response, mounted.cors);
       } catch (error) {
         const commandError = sessionCommandErrorResponse(error);
-        if (commandError !== undefined) return commandError;
+        if (commandError !== undefined) {
+          return mounted.cors === undefined
+            ? commandError
+            : applyCorsToResponse(request, commandError, mounted.cors);
+        }
         const errorId = logError(log, "in-process dev route failed", error, { pathname });
-        return Response.json(
+        const errorResponse = Response.json(
           { error: "Channel handler failed.", errorId, ok: false },
           { status: 500 },
         );
+        return mounted.cors === undefined
+          ? errorResponse
+          : applyCorsToResponse(request, errorResponse, mounted.cors);
       }
     }
     return Response.json({ error: "Not found.", ok: false }, { status: 404 });
@@ -535,11 +649,107 @@ export async function startInProcessHttpServer(
   };
 }
 
-function matchRoute(
-  route: HttpRouteDefinition,
+function resolveCorsOrigin(
+  request: Request,
+  cors: NormalizedChannelCorsOptions,
+): { readonly origin?: string; readonly vary: boolean } {
+  const requestOrigin = request.headers.get("origin");
+  if (cors.origin === undefined || cors.origin === "*") {
+    if (cors.credentials === true) {
+      return requestOrigin === null ? { vary: true } : { origin: requestOrigin, vary: true };
+    }
+    return { origin: "*", vary: false };
+  }
+  if (cors.origin === "null") {
+    return requestOrigin === "null" ? { origin: "null", vary: true } : { vary: true };
+  }
+  if (requestOrigin !== null && cors.origin.includes(requestOrigin)) {
+    return { origin: requestOrigin, vary: true };
+  }
+  return { vary: true };
+}
+
+function appendVaryHeader(headers: Headers, value: string): void {
+  const existing = headers.get("vary");
+  if (existing === null) {
+    headers.set("vary", value);
+    return;
+  }
+  const parts = existing.split(",").map((part) => part.trim().toLowerCase());
+  if (!parts.includes(value.toLowerCase())) {
+    headers.set("vary", `${existing}, ${value}`);
+  }
+}
+
+function createCorsPreflightResponse(
+  request: Request,
+  cors: NormalizedChannelCorsOptions,
+): Response {
+  const headers = new Headers();
+  const { origin, vary } = resolveCorsOrigin(request, cors);
+  if (vary) appendVaryHeader(headers, "origin");
+  if (origin !== undefined) {
+    headers.set("access-control-allow-origin", origin);
+    if (cors.credentials === true) {
+      headers.set("access-control-allow-credentials", "true");
+    }
+  }
+  headers.set(
+    "access-control-allow-methods",
+    cors.methods === undefined || cors.methods === "*" ? "*" : cors.methods.join(","),
+  );
+  if (cors.allowHeaders === undefined || cors.allowHeaders === "*") {
+    const requestedHeaders = request.headers.get("access-control-request-headers");
+    if (requestedHeaders !== null) {
+      headers.set("access-control-allow-headers", requestedHeaders);
+      appendVaryHeader(headers, "access-control-request-headers");
+    } else {
+      headers.set("access-control-allow-headers", "*");
+    }
+  } else {
+    headers.set("access-control-allow-headers", cors.allowHeaders.join(","));
+  }
+  if (typeof cors.maxAge === "string") {
+    headers.set("access-control-max-age", cors.maxAge);
+  }
+  return new Response(null, {
+    headers,
+    status: cors.preflight?.statusCode ?? 204,
+  });
+}
+
+function applyCorsToResponse(
+  request: Request,
+  response: Response,
+  cors: NormalizedChannelCorsOptions,
+): Response {
+  const headers = new Headers(response.headers);
+  const { origin, vary } = resolveCorsOrigin(request, cors);
+  if (vary) appendVaryHeader(headers, "origin");
+  if (origin !== undefined) {
+    headers.set("access-control-allow-origin", origin);
+    if (cors.credentials === true) {
+      headers.set("access-control-allow-credentials", "true");
+    }
+  }
+  if (cors.exposeHeaders !== undefined) {
+    headers.set(
+      "access-control-expose-headers",
+      cors.exposeHeaders === "*" ? "*" : cors.exposeHeaders.join(","),
+    );
+  }
+  return new Response(response.body, {
+    headers,
+    status: response.status,
+    statusText: response.statusText,
+  });
+}
+
+function matchRoutePath(
+  routePath: string,
   pathname: string,
 ): Readonly<Record<string, string>> | undefined {
-  const patternParts = route.path.split("/").filter(Boolean);
+  const patternParts = routePath.split("/").filter(Boolean);
   const pathParts = pathname.split("/").filter(Boolean);
   const params: Record<string, string> = {};
   for (let i = 0; i < patternParts.length; i += 1) {
