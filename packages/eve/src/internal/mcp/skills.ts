@@ -45,6 +45,10 @@ function warnOnce(message: string): void {
   log.warn(message);
 }
 
+function unservedMessage(skillName: string, reason: string): string {
+  return `mcpChannel does not serve the skill "${skillName}": ${reason}.`;
+}
+
 export interface McpSkillSource {
   readonly skills: readonly AgentSkillDescription[];
   readonly files: SkillFileSource;
@@ -79,6 +83,7 @@ interface SnapshotFile {
 
 interface SkillSnapshot {
   readonly name: string;
+  readonly sourceName: string;
   readonly description: string;
   readonly entry: McpSkillEntry;
   readonly document: ServedFile;
@@ -91,29 +96,119 @@ interface SkillCatalog {
   skill(name: string): Promise<SkillSnapshot | undefined>;
 }
 
-const snapshotCache = new WeakMap<
-  readonly AgentSkillDescription[],
-  Map<string, Promise<SkillSnapshot | undefined>>
->();
+interface ResolvedSkillCatalog {
+  readonly byServedName: ReadonlyMap<string, AgentSkillDescription>;
+  readonly warnings: readonly string[];
+  readonly warningsByLookup: ReadonlyMap<string, readonly string[]>;
+}
+
+interface CachedCatalog {
+  readonly resolved: ResolvedSkillCatalog;
+  readonly snapshots: Map<string, Promise<SkillSnapshot | undefined>>;
+}
+
+const catalogCache = new WeakMap<readonly AgentSkillDescription[], CachedCatalog>();
+
+function resolveSkillCatalog(skills: readonly AgentSkillDescription[]): ResolvedSkillCatalog {
+  const byServedName = new Map<string, AgentSkillDescription>();
+  const warnings: string[] = [];
+  const warningsByLookup = new Map<string, string[]>();
+  const groups = new Map<string, AgentSkillDescription[]>();
+  const recordLookupWarning = (key: string, message: string) => {
+    const list = warningsByLookup.get(key) ?? [];
+    list.push(message);
+    warningsByLookup.set(key, list);
+  };
+  const reject = (sourceName: string, servedName: string | undefined, message: string) => {
+    warnings.push(message);
+    recordLookupWarning(sourceName, message);
+    if (servedName !== undefined && servedName !== sourceName) {
+      recordLookupWarning(servedName, message);
+    }
+  };
+
+  for (const skill of skills) {
+    const servedName = toServedSkillName(skill.name);
+    if (servedName === undefined) {
+      const reason = isSafeSegment(skill.name)
+        ? "its name does not meet the Agent Skills format (1 to 64 lowercase letters, digits, and single hyphens)"
+        : "its name is not a valid skill:// segment";
+      reject(skill.name, undefined, unservedMessage(skill.name, reason));
+      continue;
+    }
+    const group = groups.get(servedName) ?? [];
+    group.push(skill);
+    groups.set(servedName, group);
+  }
+
+  for (const [servedName, group] of groups) {
+    if (group.length === 1) {
+      byServedName.set(servedName, group[0]!);
+      continue;
+    }
+    const exact = group.filter((skill) => skill.name === servedName);
+    if (exact.length === 1) {
+      const winner = exact[0]!;
+      byServedName.set(servedName, winner);
+      for (const skill of group) {
+        if (skill === winner) continue;
+        reject(
+          skill.name,
+          undefined,
+          unservedMessage(
+            skill.name,
+            `its MCP name "${servedName}" conflicts with "${winner.name}"`,
+          ),
+        );
+      }
+      continue;
+    }
+    const sorted = [...group].sort((left, right) => comparePaths(left.name, right.name));
+    for (const skill of sorted) {
+      const others = sorted
+        .filter((entry) => entry !== skill)
+        .map((entry) => JSON.stringify(entry.name))
+        .join(", ");
+      reject(
+        skill.name,
+        servedName,
+        unservedMessage(skill.name, `its MCP name "${servedName}" conflicts with ${others}`),
+      );
+    }
+  }
+
+  warnings.sort(comparePaths);
+  return { byServedName, warnings, warningsByLookup };
+}
 
 function createSkillCatalog({ files, skills }: McpSkillSource): SkillCatalog {
-  const snapshots =
-    snapshotCache.get(skills) ?? new Map<string, Promise<SkillSnapshot | undefined>>();
-  snapshotCache.set(skills, snapshots);
-  const snapshot = async (name: string) => {
-    const skill = skills.find((entry) => entry.name === name);
-    if (skill === undefined) return undefined;
-    let pending = snapshots.get(name);
+  let cached = catalogCache.get(skills);
+  if (cached === undefined) {
+    cached = {
+      resolved: resolveSkillCatalog(skills),
+      snapshots: new Map(),
+    };
+    catalogCache.set(skills, cached);
+  }
+  const { resolved, snapshots } = cached;
+  const snapshot = async (servedName: string) => {
+    const skill = resolved.byServedName.get(servedName);
+    if (skill === undefined) {
+      for (const warning of resolved.warningsByLookup.get(servedName) ?? []) warnOnce(warning);
+      return undefined;
+    }
+    let pending = snapshots.get(servedName);
     if (pending === undefined) {
-      pending = snapshotSkill(files, skill);
-      snapshots.set(name, pending);
-      pending.catch(() => snapshots.delete(name));
+      pending = snapshotSkill(files, skill, servedName);
+      snapshots.set(servedName, pending);
+      pending.catch(() => snapshots.delete(servedName));
     }
     return await pending;
   };
   return {
     async served() {
-      const names = skills.map((skill) => skill.name).sort(comparePaths);
+      for (const warning of resolved.warnings) warnOnce(warning);
+      const names = [...resolved.byServedName.keys()].sort(comparePaths);
       const result: SkillSnapshot[] = [];
       for (const name of names) {
         const built = await snapshot(name);
@@ -202,7 +297,7 @@ function registerSkillHandlers(
     const served =
       parsed.path === SKILL_ENTRY_FILE_NAME
         ? snapshot.document
-        : toServedFile(await readListedFile(files, snapshot.name, parsed.path, uri));
+        : toServedFile(await readListedFile(files, snapshot.sourceName, parsed.path, uri));
     const contents =
       served.text === undefined
         ? { uri, mimeType: file.mimeType, blob: Buffer.from(served.bytes).toString("base64") }
@@ -247,11 +342,9 @@ function decodeText(bytes: Uint8Array): string | undefined {
 }
 
 function servedPaths(
-  skill: string,
   files: readonly SkillFileEntry[],
   directories: readonly string[],
 ): Map<string, string> | string {
-  if (!isSafeSegment(skill)) return "its name is not a valid skill:// segment";
   const unsafe = directories.find((path) => !path.split("/").every(isSafeSegment));
   if (unsafe !== undefined) return `its directory "${unsafe}" is not a valid skill:// path`;
   if (files.length > MCP_SKILL_MAX_RESOURCES) {
@@ -281,16 +374,17 @@ function servedPaths(
 async function snapshotSkill(
   source: SkillFileSource,
   skill: AgentSkillDescription,
+  servedName: string,
 ): Promise<SkillSnapshot | undefined> {
   const unserved = (reason: string) => {
-    warnOnce(`mcpChannel does not serve the skill "${skill.name}": ${reason}.`);
+    warnOnce(unservedMessage(skill.name, reason));
     return undefined;
   };
   const [listed, directories] = await Promise.all([
     source.listFiles(skill.name),
     source.listDirectories(skill.name),
   ]);
-  const paths = servedPaths(skill.name, listed, directories);
+  const paths = servedPaths(listed, directories);
   if (typeof paths === "string") return unserved(paths);
 
   const entries = [...paths.entries()].sort(([left], [right]) => comparePaths(left, right));
@@ -307,7 +401,7 @@ async function snapshotSkill(
   const files = read as ServedFile[];
 
   const entryIndex = entries.findIndex(([path]) => path === SKILL_ENTRY_FILE_NAME);
-  const document = entryDocument(skill, files[entryIndex]!);
+  const document = entryDocument(servedName, skill.description, files[entryIndex]!);
   if (document === undefined) {
     return unserved(
       `its ${SKILL_ENTRY_FILE_NAME} is not UTF-8 text with frontmatter that meets the Agent Skills format`,
@@ -328,17 +422,18 @@ async function snapshotSkill(
     const file = files[index]!;
     served.set(path, { mimeType: servedMimeType(path, file), size: file.bytes.byteLength });
     resources.push({
-      uri: skillFileUri(skill.name, path),
+      uri: skillFileUri(servedName, path),
       digest: `sha256:${createHash("sha256").update(file.bytes).digest("hex")}`,
       size: file.bytes.byteLength,
     });
   }
   return {
-    name: skill.name,
+    name: servedName,
+    sourceName: skill.name,
     description: document.description,
     document,
     entry: {
-      uri: skillFileUri(skill.name, SKILL_ENTRY_FILE_NAME),
+      uri: skillFileUri(servedName, SKILL_ENTRY_FILE_NAME),
       frontmatter: document.frontmatter,
       resources,
     },
@@ -353,13 +448,17 @@ interface EntryDocument extends ServedFile {
   readonly frontmatter: JsonObject;
 }
 
-function entryDocument(skill: AgentSkillDescription, raw: ServedFile): EntryDocument | undefined {
+function entryDocument(
+  servedName: string,
+  fallbackDescription: string,
+  raw: ServedFile,
+): EntryDocument | undefined {
   if (raw.text === undefined) return undefined;
   const parsed = parseFrontmatterJson(raw.text);
   if (parsed === undefined) return undefined;
   if (
     parsed.present &&
-    parsed.data.name === skill.name &&
+    parsed.data.name === servedName &&
     typeof parsed.data.description === "string"
   ) {
     return conforming({
@@ -370,11 +469,11 @@ function entryDocument(skill: AgentSkillDescription, raw: ServedFile): EntryDocu
     });
   }
   const description =
-    typeof parsed.data.description === "string" ? parsed.data.description : skill.description;
+    typeof parsed.data.description === "string" ? parsed.data.description : fallbackDescription;
   const { name: _name, description: _description, ...rest } = parsed.data;
-  const text = `---\n${renderFrontmatter({ name: skill.name, description, ...rest })}---\n${parsed.content}`;
+  const text = `---\n${renderFrontmatter({ name: servedName, description, ...rest })}---\n${parsed.content}`;
   const reparsed = parseFrontmatterJson(text);
-  if (reparsed === undefined || reparsed.data.name !== skill.name) return undefined;
+  if (reparsed === undefined || reparsed.data.name !== servedName) return undefined;
   return conforming({
     bytes: new TextEncoder().encode(text),
     description,
@@ -385,10 +484,23 @@ function entryDocument(skill: AgentSkillDescription, raw: ServedFile): EntryDocu
 
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 
+function isAgentSkillName(name: string): boolean {
+  return Array.from(name).length <= 64 && SKILL_NAME_PATTERN.test(name);
+}
+
+function toServedSkillName(name: string): string | undefined {
+  if (isAgentSkillName(name)) return name;
+  if (!name.includes("__")) return undefined;
+  const parts = name.split("__");
+  if (!parts.every((part) => SKILL_NAME_PATTERN.test(part))) return undefined;
+  const served = parts.join("-");
+  return isAgentSkillName(served) ? served : undefined;
+}
+
 function conforming(entry: EntryDocument): EntryDocument | undefined {
   const { name, description } = entry.frontmatter;
   if (typeof name !== "string" || typeof description !== "string") return undefined;
-  if (Array.from(name).length > 64 || !SKILL_NAME_PATTERN.test(name)) return undefined;
+  if (!isAgentSkillName(name)) return undefined;
   if (description.trim().length === 0 || Array.from(description).length > 1024) return undefined;
   return entry;
 }
