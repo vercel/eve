@@ -3,7 +3,7 @@ import { defineDynamic, defineInstructions, type DynamicContext } from "eve/inst
 import { renderAlwaysOnSection, renderUnavailableNote } from "../lib/render.ts";
 import { loadMemoizedTurnSkills, type ScopeSkills } from "../lib/runtime.ts";
 
-function renderAlwaysOn(scopes: readonly ScopeSkills[]): string | null {
+function renderAlwaysOn(scopes: readonly ScopeSkills[]): string {
   const sections = scopes.flatMap(({ scope, skills }) => {
     const section = renderAlwaysOnSection(
       skills.filter((skill) => skill.applicationMode === "always"),
@@ -15,10 +15,10 @@ function renderAlwaysOn(scopes: readonly ScopeSkills[]): string | null {
   if (unavailable.length > 0) {
     sections.push(renderUnavailableNote(unavailable.map(({ scope }) => scope)));
   }
-  return sections.length > 0 ? sections.join("\n\n") : null;
+  return sections.join("\n\n");
 }
 
 export default defineDynamic(async (ctx: DynamicContext) => {
   const content = await loadMemoizedTurnSkills(ctx, renderAlwaysOn);
-  return content !== null ? defineInstructions({ content }) : null;
+  return content ? defineInstructions({ content }) : null;
 });

@@ -7,7 +7,6 @@ import { inMemory, type MemoryDocumentBackend } from "eve/memory/file";
 import extension from "../../extension/extension.ts";
 import alwaysOn from "../../extension/instructions/always-on.ts";
 import { documentRepository } from "../../extension/lib/document-repository.ts";
-import { loadTurnSkills } from "../../extension/lib/runtime.ts";
 import { spaceScope } from "../../extension/lib/scopes.ts";
 import type {
   SkillApprovalRule,
@@ -359,28 +358,39 @@ test("a person can inspect, publish, roll back, and change the mode of their own
 
 test("a scope whose storage fails is skipped for the turn, with a note for the model", async () => {
   const backend = inMemory();
+  let failChannel = false;
   const failing: MemoryDocumentBackend = {
     async read(input) {
-      if (input.key.includes("space~3a")) throw new Error("Blob is down");
+      if (failChannel && input.key.includes("space~3a")) throw new Error("Blob is down");
       return backend.read(input);
     },
     write: backend.write,
   };
   mount({ storage: failing });
   await run(create, { ...deploy }, context());
-
-  const loaded = await loadTurnSkills({
-    session: { id: "session-1", auth: { current: alice, initiator: alice } },
-    conversation: inChannel,
-    turn: { id: "turn-9" },
-  });
-  assert.deepEqual(
-    loaded.map(({ scope, skills, unavailable }) => [scope.name, skills.length, unavailable]),
-    [
-      ["personal", 1, undefined],
-      ["channel", 0, true],
-    ],
+  await run(
+    create,
+    { ...deploy, name: "triage", instructions: "Channel triage.", scope: "channel" },
+    context({ approvedBy: alice }),
   );
+  failChannel = true;
+
+  const memoFor = createMemoStore();
+  const offered = await resolveCustom(dynamicContext({ id: "turn-9" }, memoFor("custom")));
+  const instructions = await resolveAlwaysOn(
+    dynamicContext({ id: "turn-9" }, memoFor("always-on")),
+  );
+  assert.deepEqual(Object.keys(offered ?? {}), ["deploy"]);
+  assert.match(String(instructions?.content), /Custom skills unavailable[\s\S]*channel/);
+
+  failChannel = false;
+  mount({ storage: failing });
+  const recovered = await resolveCustom(dynamicContext({ id: "turn-9" }, memoFor("custom")));
+  const recoveredInstructions = await resolveAlwaysOn(
+    dynamicContext({ id: "turn-9" }, memoFor("always-on")),
+  );
+  assert.deepEqual(Object.keys(recovered ?? {}).sort(), ["channel_triage", "deploy"]);
+  assert.equal(recoveredInstructions, null);
 });
 
 test("a requester can approve their own shared change", async () => {
@@ -413,9 +423,11 @@ test("scope resolvers see the turn and the parent session, from tools and per-tu
   };
   const child = { session: { ...(context() as { session: object }).session, parent } };
   await run(list, {}, { ...(context() as object), ...child });
-  await loadTurnSkills({
+  const memoFor = createMemoStore();
+  await resolveCustom({
     session: { id: "session-1", auth: { current: alice, initiator: alice }, parent },
     turn: { id: "turn-2" },
+    memo: memoFor("custom"),
   });
   const resolved = seen.map(
     ({ turn, session }) => `${turn?.id} in ${session.parent?.rootSessionId}`,
@@ -614,10 +626,18 @@ test("dynamic skills and always-on instructions memoize per turn across cold wor
 });
 
 test("dynamic skills fall back without exceeding the memo size cap when skills are large", async () => {
-  const storage = inMemory();
+  const inner = inMemory();
+  let reads = 0;
+  const storage: MemoryDocumentBackend = {
+    async read(input) {
+      reads += 1;
+      return inner.read(input);
+    },
+    write: inner.write,
+  };
   mount({ storage });
   const bigBody = "x".repeat(20_000);
-  for (let index = 0; index < 45; index += 1) {
+  for (let index = 0; index < 55; index += 1) {
     await run(
       create,
       {
@@ -629,19 +649,15 @@ test("dynamic skills fall back without exceeding the memo size cap when skills a
       context(),
     );
   }
-  const memoFor = createMemoStore();
-  let memoCalls = 0;
-  const memo = memoFor("custom");
-  const trackedMemo: typeof memo = (key, fn) => {
-    memoCalls += 1;
-    return memo(key, fn);
-  };
-  const step1 = await resolveCustom(dynamicContext({ id: "turn-1" }, trackedMemo));
-  assert.equal(memoCalls, 1);
-  assert.equal(Object.keys(step1 ?? {}).length, 45);
+  const memo = createMemoStore()("custom");
+  reads = 0;
+  const step1 = await resolveCustom(dynamicContext({ id: "turn-1" }, memo));
+  assert.equal(Object.keys(step1 ?? {}).length, 55);
+  assert.ok(reads > 0);
 
   mount({ storage });
-  const step2 = await resolveCustom(dynamicContext({ id: "turn-1" }, trackedMemo));
-  assert.equal(memoCalls, 2);
-  assert.equal(Object.keys(step2 ?? {}).length, 45);
+  reads = 0;
+  const step2 = await resolveCustom(dynamicContext({ id: "turn-1" }, memo));
+  assert.equal(Object.keys(step2 ?? {}).length, 55);
+  assert.ok(reads > 0);
 });

@@ -309,24 +309,17 @@ export class SkillLifecycle {
   async listSummaries(scope: SkillScope): Promise<SkillSummary[]> {
     const { heads } = await this.#repository.listHeads(scope);
     const refs: SkillVersionRef[] = [];
-    const refIndexes = new Map<string, number>();
-    const indexOf = (id: string, version: number): number => {
-      const key = `${id}\0${version}`;
-      const existing = refIndexes.get(key);
-      if (existing !== undefined) return existing;
-      const index = refs.length;
-      refs.push({ id, version });
-      refIndexes.set(key, index);
-      return index;
-    };
-    const indices = heads.map((head) => ({
-      shown: indexOf(head.id, head.liveVersion ?? head.latestVersion),
-      latest: indexOf(head.id, head.latestVersion),
-    }));
+    const pairs = heads.map((head) => {
+      const shown = refs.push({ id: head.id, version: head.liveVersion ?? head.latestVersion }) - 1;
+      const latest =
+        head.liveVersion === null || head.liveVersion === head.latestVersion
+          ? shown
+          : refs.push({ id: head.id, version: head.latestVersion }) - 1;
+      return { head, shown, latest };
+    });
     const versions = await this.#repository.getVersions(scope, refs);
-    return heads
-      .flatMap((head, index): SkillSummary[] => {
-        const { shown, latest } = indices[index]!;
+    return pairs
+      .flatMap(({ head, shown, latest }): SkillSummary[] => {
         const shownVersion = versions[shown];
         if (!shownVersion) return [];
         const firstDraft = (head.liveVersion ?? 0) + 1;

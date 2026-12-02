@@ -49,14 +49,16 @@ export function requireSkillLifecycle(): SkillLifecycle {
   return lifecycle;
 }
 
-export async function skillScopes(ctx: SkillScopeContext): Promise<readonly SkillScope[]> {
+export async function skillScopes(
+  ctx: Omit<SkillScopeContext, "turn"> & { readonly turn?: { readonly id: string } | null },
+): Promise<readonly SkillScope[]> {
   const scopes = await (skillConfig().scopes ?? defaultScopes)({
     session: {
       id: ctx.session.id,
       auth: ctx.session.auth,
       ...(ctx.session.parent !== undefined && { parent: ctx.session.parent }),
     },
-    ...(ctx.turn !== undefined && { turn: { id: ctx.turn.id } }),
+    ...(ctx.turn != null && { turn: { id: ctx.turn.id } }),
     ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
   });
   const names = new Set<string>();
@@ -111,15 +113,26 @@ async function readTurnSkills(
   );
 }
 
+function scopeSignature(scopes: readonly SkillScope[]) {
+  return scopes.map(({ key, name, label, shared, loadPrefix }) => [
+    key,
+    name,
+    label,
+    shared,
+    loadPrefix ?? null,
+  ]);
+}
+
 function cachedTurnSkills(
   lifecycle: SkillLifecycle,
   sessionId: string,
   turnId: string,
   scopes: readonly SkillScope[],
+  signature: ReturnType<typeof scopeSignature>,
 ): Promise<ScopeSkills[]> {
   let cache = turnCaches.get(lifecycle);
   if (!cache) turnCaches.set(lifecycle, (cache = new Map()));
-  const key = JSON.stringify([sessionId, turnId, scopes.map(({ key }) => key)]);
+  const key = JSON.stringify([sessionId, turnId, signature]);
   const cached = cache.get(key);
   if (cached) return cached;
   const pending = readTurnSkills(lifecycle, scopes);
@@ -135,55 +148,31 @@ function cachedTurnSkills(
   return pending;
 }
 
-export async function loadTurnSkills(ctx: SkillScopeContext): Promise<ScopeSkills[]> {
-  const lifecycle = skillLifecycle();
-  if (!lifecycle) return [];
-  const scopes = await skillScopes(ctx);
-  if (scopes.length === 0) return [];
-  if (!ctx.turn) return readTurnSkills(lifecycle, scopes);
-  return cachedTurnSkills(lifecycle, ctx.session.id, ctx.turn.id, scopes);
-}
-
-type MemoizedTurnValue<T> =
-  | { readonly cached: true; readonly value: T }
-  | { readonly cached: false };
-
-export async function loadMemoizedTurnSkills<T>(
+export async function loadMemoizedTurnSkills<T extends NonNullable<unknown>>(
   ctx: Pick<DynamicContext, "session" | "conversation" | "turn" | "memo">,
   project: (scopes: readonly ScopeSkills[]) => T,
 ): Promise<T> {
   const lifecycle = skillLifecycle();
   if (!lifecycle) return project([]);
-  const scopes = await skillScopes({
-    session: ctx.session,
-    ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
-    ...(ctx.turn !== null && { turn: { id: ctx.turn.id } }),
-  });
+  const scopes = await skillScopes(ctx);
   if (scopes.length === 0) return project([]);
   if (ctx.turn === null) return project(await readTurnSkills(lifecycle, scopes));
 
   const turnId = ctx.turn.id;
-  const memoKey = [
-    turnId,
-    scopes.map(({ key, name, label, shared, loadPrefix }) => [
-      key,
-      name,
-      label,
-      shared,
-      loadPrefix ?? null,
-    ]),
-  ];
+  const signature = scopeSignature(scopes);
+  const loaded = () => cachedTurnSkills(lifecycle, ctx.session.id, turnId, scopes, signature);
   let uncached: T | undefined;
-  const result = await ctx.memo<MemoizedTurnValue<T>>(memoKey, async () => {
-    const value = project(await cachedTurnSkills(lifecycle, ctx.session.id, turnId, scopes));
+  const memoized = await ctx.memo<T | null>([turnId, signature], async () => {
+    const turnSkills = await loaded();
+    const value = project(turnSkills);
     uncached = value;
-    if (Buffer.byteLength(JSON.stringify(value) ?? "") > MAX_MEMO_BYTES) {
-      return { cached: false };
+    if (
+      turnSkills.some((scope) => scope.unavailable === true) ||
+      Buffer.byteLength(JSON.stringify(value)) > MAX_MEMO_BYTES
+    ) {
+      return null;
     }
-    return { cached: true, value };
+    return value;
   });
-  if (result.cached) return result.value;
-  return uncached !== undefined
-    ? uncached
-    : project(await cachedTurnSkills(lifecycle, ctx.session.id, turnId, scopes));
+  return memoized ?? uncached ?? project(await loaded());
 }

@@ -322,7 +322,8 @@ test("reading a scope's skills reads catalog.json once and deduplicates version 
     },
     write: inner.write,
   };
-  const { skills } = setup(counting);
+  const repository = documentRepository({ backend: counting });
+  const skills = new SkillLifecycle({ repository });
   const saved = await skills.save(
     alice,
     { name: "deploy", description: ROUTING, markdown: "Deploy." },
@@ -361,8 +362,25 @@ test("reading a scope's skills reads catalog.json once and deduplicates version 
     versionReads: 2,
   });
 
+  await skills.remove(alice, [{ id: saved.skill.id, name: "deploy" }]);
+  let removedRecords: Awaited<ReturnType<typeof repository.getVersions>> | undefined;
+  assert.deepEqual(
+    await count(async () => {
+      removedRecords = await repository.getVersions(alice, [{ id: saved.skill.id, version: 1 }]);
+    }),
+    { catalogReads: 1, versionReads: 0 },
+  );
+  assert.deepEqual(removedRecords, [null]);
+
+  const recreated = await skills.save(
+    alice,
+    { name: "deploy", description: ROUTING, markdown: "Deploy again." },
+    { savedBy },
+  );
+  assert.equal((await skills.listLive(alice)).length, 1);
+
   const otherWorker = setup(inner).skills;
-  await otherWorker.remove(alice, [{ id: saved.skill.id, name: "deploy" }]);
+  await otherWorker.remove(alice, [{ id: recreated.skill.id, name: "deploy" }]);
   assert.deepEqual(await skills.listLive(alice), []);
   assert.deepEqual(await skills.listSummaries(alice), []);
 });
