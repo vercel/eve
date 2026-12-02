@@ -68,7 +68,7 @@ See [How a stranded session ends](#how-a-stranded-session-ends) for details.
 
 For a root session, what happens next depends on how the message is addressed:
 
-- **A channel address**, such as a Slack thread or any `from(address).send(...)`, ends the stranded session and starts one fresh session at the same address. Concurrent messages also get one fresh session. The message becomes its first turn. The fresh session names the session it replaced, and your instructions can read its recorded conversation; see [What a replacement session receives](#what-a-replacement-session-receives). A send that carries answers to pending requests throws `SessionStrandedError` and leaves the stranded session in place. A fresh session has no request for those answers. See [custom channels](../channels/custom#channel-operations-and-session-handles).
+- **A channel address**, such as a Slack thread or any `from(address).send(...)`, ends the stranded session and starts one fresh session at the same address. Concurrent messages also get one fresh session. The message becomes its first turn. The fresh session names the session it replaced, and your instructions can read its recorded conversation when its run data is retained; see [What a replacement session receives](#what-a-replacement-session-receives). A send that carries answers to pending requests throws `SessionStrandedError` and leaves the stranded session in place. A fresh session has no request for those answers. See [custom channels](../channels/custom#channel-operations-and-session-handles).
 - **`create()` on a channel address** throws `SessionStrandedError` and leaves the stranded session in place. Call `end()` on the address, then `create()` again; see [Start from prior history](../channels/eve#start-from-prior-history).
 - **A session ID** is never ended implicitly. The eve HTTP channel returns `409` with `code: "session_stranded"` and the `eveVersion` that built the session when it recorded one. `Session.send()` and `Session.respond()` throw `SessionStrandedError` from `eve/channels`, and the TypeScript client's `ClientSession.send()` and `respond()` throw `ClientSessionStrandedError` from `eve/client`. Nothing is delivered, and the stranded run keeps its status and event log. See [Start and continue a session](../channels/eve#start-and-continue-a-session).
 - **Following a stream** of a stranded session returns the same `409 session_stranded`. The TypeScript client stops reconnecting and reports `ClientSessionStrandedError`, and the TUI explains how to recover. An existing connection learns this when it reconnects. Messages accepted before the upgrade are not redelivered.
@@ -86,7 +86,7 @@ Ending a session can't be undone. A fresh session started by a message can read 
 
 A replacement session is a new session with its own ID, stream, auth, channel binding, and state. It starts with no history from the stranded session. `ctx.session.predecessor` and the `session.started` event's `data.predecessor` name the session it replaced: `{ sessionId }`.
 
-To let the model continue the conversation, read the stranded session's stream with `sessions.attach()` from `eve/server`. Turn it into a transcript with `transcriptOf()` from `eve/client`. Return the result from a [dynamic user-role instruction](../instructions#dynamic-instructions), memoized by the predecessor's ID:
+To let the model continue the conversation when the stranded session's run data is retained, read its stream with `sessions.attach()` from `eve/server`. Turn it into a transcript with `transcriptOf()` from `eve/client`. Return the result from a [dynamic user-role instruction](../instructions#dynamic-instructions), memoized by the predecessor's ID:
 
 ```ts title="agent/instructions/replaced-conversation.ts"
 import { transcriptOf } from "eve/client";
@@ -132,7 +132,14 @@ The read and the prompt are yours to bound:
 
 - `startIndex: -2000` requests the newest 2,000 stored lines, not 2,000 events. The `signal` limits read time, including for older-history conversion. The example returns `null` when the read throws or times out, so the instruction contributes nothing and the turn continues. A memo that throws fails the turn instead, and eve tries it again at the next model call.
 - Keep the instruction's role `"user"` and label the text as historical data, so text the earlier user wrote never reaches the model as system instructions.
-- `sessions` reads any session ID, including a session that set `experimental.workflow.retention: 0`, until its data is deleted. Skip such sessions if your agent sets zero retention. Pass only the ID eve provides in `ctx.session.predecessor`, never one taken from a request or a model.
+- Pass only the ID eve provides in `ctx.session.predecessor`, never one taken from a request or a model. `sessions` reads any session ID, including a zero-retention session until the world deletes its data.
+
+Reading the predecessor's stream requires retained run data. eve ends the stranded session before it starts the replacement. On a supporting Workflow world, a zero-retention session loses its stream data when it ends, so `sessions.attach(predecessor.sessionId).stream()` fails or returns nothing. Outside development, every private and unknown-audience session defaults to zero retention; see [Run data retention](../agent-config#run-data-retention).
+
+Two approaches keep the earlier conversation readable across upgrades:
+
+- Set `experimental.workflow.retention: "default"` in `agent.ts`, or record both inputs and outputs in your trace policy, in the release that starts those sessions. A session keeps the retention it started with, so adding `"default"` during the upgrade doesn't preserve already-stranded sessions.
+- In a custom channel, read the stranded session before ending it to keep zero retention. Look up the session with `resolveSession(address)` and catch `SessionStrandedError` on `session.send()`. Read `session.stream({ follow: false })`, call `session.end()`, and pass the `transcriptOf()` messages as [`history`](../channels/eve#start-from-prior-history) to `from(address).send()`. Built-in channels replace stranded sessions automatically on the next message, so their replacement instructions require retained run data.
 
 To use other context instead, such as a summary your application stored for the earlier session, look it up by `ctx.session.predecessor.sessionId`.
 
