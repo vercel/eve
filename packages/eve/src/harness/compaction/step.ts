@@ -1,4 +1,4 @@
-import { type ModelMessage, streamText } from "ai";
+import { type LanguageModel, type ModelMessage, streamText } from "ai";
 
 import { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
 import { estimateTokens } from "#harness/token-estimate.js";
@@ -105,7 +105,7 @@ export async function compactHistory(step: Step): Promise<StepResult> {
       change,
       compact: true,
       messages,
-      summaryModel: () => summaryModelFor(step, () => credentialedModel(resolvedModel.model)),
+      turnModel: () => credentialedModel(resolvedModel.model),
       promptMessages: messages,
       requestEnvelopeTokens: compaction.requestEnvelopeTokens,
     });
@@ -124,7 +124,8 @@ interface HistoryBeforeCallInput {
   readonly force?: boolean;
   readonly messages: readonly HarnessModelMessage[];
   readonly promptMessages: readonly HarnessModelMessage[];
-  readonly summaryModel: () => Promise<CredentialedModel>;
+  readonly model: LanguageModel;
+  readonly renew?: (rejection: unknown) => Promise<void>;
   readonly requestEnvelopeTokens: number;
 }
 
@@ -201,7 +202,7 @@ async function compactUnder(
     ...(input.force === true && { compact: true as const, reactive: true as const }),
     compaction: effectiveConfig,
     messages: input.messages,
-    summaryModel: input.summaryModel,
+    turnModel: async () => ({ model: input.model, renew: input.renew }),
     promptMessages: prompt,
     requestEnvelopeTokens: input.requestEnvelopeTokens,
     telemetryTurnId: activeTurnId(step.position()),
@@ -250,7 +251,7 @@ async function summarizeHistory(
     readonly compaction: CompactionConfig;
     readonly messages: readonly HarnessModelMessage[];
     readonly reactive?: true;
-    readonly summaryModel: () => Promise<CredentialedModel>;
+    readonly turnModel: () => Promise<CredentialedModel>;
     readonly promptMessages: readonly HarnessModelMessage[];
     readonly requestEnvelopeTokens: number | undefined;
     readonly telemetryTurnId?: string;
@@ -380,24 +381,19 @@ function historyConfig(
   };
 }
 
-function summaryReference(step: Step): RuntimeModelReference {
-  return agentSettings(step).compactionModel ?? stepReference(step);
-}
-
-export async function summaryModelFor(
+async function compactionModel(
   step: Step,
-  turnModel: () => Promise<CredentialedModel>,
+  reference: RuntimeModelReference,
 ): Promise<CredentialedModel> {
-  const reference = summaryReference(step);
-  if (reference === stepReference(step)) return await turnModel();
-  return await credentialedModel(await step.config.resolveModel(reference));
+  const resolved = await step.config.resolveModel(reference);
+  return await credentialedModel(resolved);
 }
 
 async function summaryExecutor(
   step: Step,
   input: {
     readonly change: { readonly runId: string };
-    readonly summaryModel: () => Promise<CredentialedModel>;
+    readonly turnModel: () => Promise<CredentialedModel>;
     readonly telemetryTurnId?: string;
   },
 ): Promise<{
@@ -405,8 +401,10 @@ async function summaryExecutor(
   summarize(prompt: CompactionSummaryPrompt): ReturnType<typeof streamCompactionSummary>;
 }> {
   const { config, session } = step;
-  const reference = summaryReference(step);
-  const { model, renew } = await input.summaryModel();
+  const turnReference = stepReference(step);
+  const reference = agentSettings(step).compactionModel ?? turnReference;
+  const { model, renew } =
+    reference === turnReference ? await input.turnModel() : await compactionModel(step, reference);
   const profile = resolveModelProfile(model);
   const attempt = step.instrumentation?.prepareAttempt({
     attempt: 0,

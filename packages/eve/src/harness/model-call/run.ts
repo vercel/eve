@@ -83,7 +83,6 @@ export async function runModelStep(
     generation,
     model: resolved.model,
     renewCredential: resolved.renew,
-    scoped: resolved.scoped,
     newRun: async () => {
       const next = await requestRun(step, prompt);
       if (next !== undefined) throw new Error("eve couldn't request the replacement model run.");
@@ -122,13 +121,11 @@ export async function runModelStep(
         step.session = changeHistory(step.session, { extend: messages });
       });
     }
-    const compactionFailed = await caller.failIfCompactionFailed();
+    const perUserModel = resolved.scoped !== undefined;
+    const compactionFailed = await caller.failIfCompactionFailed(perUserModel);
     if (compactionFailed !== undefined) return compactionFailed;
     if (generation.interrupted) return caller.steered();
-    return reportModelCallFailure(step, error, {
-      perUserModel: resolved.scoped !== undefined,
-      usage: caller.takeUnkeptUsage(),
-    });
+    return reportModelCallFailure(step, error, { perUserModel, usage: caller.takeUnkeptUsage() });
   } finally {
     await earlyUsageRecord?.catch(() => {});
   }

@@ -67,14 +67,8 @@ import { agentSettings } from "#execution/effective-agent-config.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { getInputTokenCount } from "#harness/compaction/engine.js";
 import { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
-import {
-  compactedTurnInput,
-  historyBeforeCall,
-  summaryModelFor,
-} from "#harness/compaction/step.js";
+import { compactedTurnInput, historyBeforeCall } from "#harness/compaction/step.js";
 import { reportCompactionFailure, reportModelCallFailure } from "./failure.js";
-import type { CredentialedModel } from "./credential.js";
-import type { ScopedAuthorization } from "#runtime/connections/scoped-authorization.js";
 import { buildGatewayAttributionHeaders, withGatewayTraceContext } from "./model.js";
 import {
   isEmptyModelResponse,
@@ -126,7 +120,6 @@ interface ModelCallerInput {
   readonly newRun: () => Promise<void>;
   readonly onBeforeInlineCalls?: (usage: Usage | undefined) => void;
   readonly renewCredential?: (rejection: unknown) => Promise<void>;
-  readonly scoped?: ScopedAuthorization;
   readonly startRun: (attempt: number) => Promise<void>;
 }
 
@@ -141,7 +134,6 @@ export class ModelCaller {
   private system: string | readonly string[] = "";
   private unkeptUsage: Usage | undefined;
   private compactionFailure: { readonly error: unknown } | undefined;
-  private summaryModel: CredentialedModel | undefined;
   private attemptIndex = 0;
   private started: number | undefined;
   private acceptedOutput = false;
@@ -263,14 +255,14 @@ export class ModelCaller {
     await step.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
   }
 
-  async failIfCompactionFailed(): Promise<StepResult | undefined> {
+  async failIfCompactionFailed(perUserTurnModel: boolean): Promise<StepResult | undefined> {
     if (this.compactionFailure === undefined) return undefined;
     const { error } = this.compactionFailure;
     if (error instanceof CompactionOverLimitError) {
       return reportCompactionFailure(this.step, error);
     }
     return reportModelCallFailure(this.step, error, {
-      perUserModel: this.summaryModel?.scoped !== undefined,
+      perUserModel: perUserTurnModel && agentSettings(this.step).compactionModel === undefined,
     });
   }
 
@@ -369,7 +361,8 @@ export class ModelCaller {
     try {
       compacted = await historyBeforeCall(step, {
         messages: prompt.messages,
-        summaryModel: () => this.resolveSummaryModel(),
+        model: this.input.model,
+        renew: this.input.renewCredential,
         promptMessages: withClientContext(prompt),
         requestEnvelopeTokens: this.requestEnvelopeTokens,
       });
@@ -386,12 +379,6 @@ export class ModelCaller {
     return await this.prepare(options);
   }
 
-  private async resolveSummaryModel(): Promise<CredentialedModel> {
-    const { model, renewCredential: renew, scoped } = this.input;
-    this.summaryModel = await summaryModelFor(this.step, async () => ({ model, renew, scoped }));
-    return this.summaryModel;
-  }
-
   private async compactOnOverflow(): Promise<boolean> {
     const { step, prompt } = this;
     if (prompt.messages.length <= 1) return false;
@@ -404,7 +391,8 @@ export class ModelCaller {
       compacted = await historyBeforeCall(step, {
         force: true,
         messages: prompt.messages,
-        summaryModel: () => this.resolveSummaryModel(),
+        model: this.input.model,
+        renew: this.input.renewCredential,
         promptMessages: withClientContext(prompt),
         requestEnvelopeTokens: this.requestEnvelopeTokens,
       });
