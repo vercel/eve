@@ -1,5 +1,5 @@
 import { lookup } from "node:dns";
-import type { LookupFunction } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 
 import type { Dispatcher1Wrapper } from "undici";
 
@@ -26,6 +26,38 @@ export function assertPublicHostname(hostname: string, policy: PublicDestination
   if (isBlockedDestinationHost(hostname, policy)) {
     throw new UnsafeDestinationError();
   }
+}
+
+export async function resolvesToBlockedDestination(
+  hostname: string,
+  policy: PublicDestinationPolicy,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (isBlockedDestinationHost(hostname, policy)) {
+    return true;
+  }
+  const normalized = hostname.trim().replace(/^\[(.*)\]$/u, "$1");
+  if (isIP(normalized) !== 0) {
+    return false;
+  }
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (blocked: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(blocked);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    timer.unref?.();
+    try {
+      createPublicLookup(policy)(normalized, { all: true }, (error) => {
+        finish(error instanceof UnsafeDestinationError);
+      });
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 export async function createPublicDispatcher(
