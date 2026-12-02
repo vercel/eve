@@ -92,7 +92,9 @@ function createHook<T = unknown>(options?: { readonly token?: string }) {
       onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | null,
       onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
     ): Promise<TResult1 | TResult2> {
-      return nextValue().then(onfulfilled, onrejected);
+      return nextValue()
+        .finally(() => hook.dispose())
+        .then(onfulfilled, onrejected);
     },
     [Symbol.asyncIterator](): AsyncIterator<T> {
       return iterator;
@@ -149,7 +151,9 @@ function createWebhook(options?: {
       onfulfilled?: ((value: RequestWithResponse) => TResult1 | PromiseLike<TResult1>) | null,
       onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
     ): Promise<TResult1 | TResult2> {
-      return nextRequest().then(onfulfilled, onrejected);
+      return nextRequest()
+        .finally(() => dispose())
+        .then(onfulfilled, onrejected);
     },
     [Symbol.asyncIterator](): AsyncIterator<RequestWithResponse, void> {
       return {
@@ -202,13 +206,20 @@ export function inProcessCreateWebhook(options?: {
   };
 }
 
+const hostStartTimes = new WeakMap<RunHost, Date>();
+
 export function inProcessWorkflowMetadata() {
   const host = requireHost("getWorkflowMetadata");
+  let startedAt = hostStartTimes.get(host);
+  if (startedAt === undefined) {
+    startedAt = new Date();
+    hostStartTimes.set(host, startedAt);
+  }
   return {
     url: process.env.WORKFLOW_LOCAL_BASE_URL ?? "http://127.0.0.1:3000",
     workflowName: "in-process",
     workflowRunId: host.runId(),
-    workflowStartedAt: new Date(),
+    workflowStartedAt: startedAt,
   };
 }
 
@@ -222,6 +233,7 @@ export interface InProcessWorkflowShim {
   readonly sleep: typeof inProcessSleep;
   readonly getWorkflowMetadata: typeof inProcessWorkflowMetadata;
   readonly resumeHook: (token: string, payload: unknown) => Promise<boolean>;
+  readonly resumeWebhook: typeof dispatchInProcessWebhook;
   readonly start: <TArgs extends unknown[], TResult>(
     workflow: (...args: TArgs) => Promise<TResult>,
     args?: TArgs,
@@ -272,6 +284,7 @@ export function installInProcessWorkflowShim(
     getWorkflowMetadata: inProcessWorkflowMetadata,
     hasHost: hasInProcessWorkflowHost,
     resumeHook,
+    resumeWebhook: dispatchInProcessWebhook,
     sleep: inProcessSleep,
     async start(workflow, args) {
       const runId = `wrun_in_process_${createUlid()}`;

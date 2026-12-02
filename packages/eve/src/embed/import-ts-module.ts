@@ -12,11 +12,15 @@ export interface ImportReloadableModuleOptions {
 }
 
 const WORKFLOW_SHIM_ID = "\0eve-workflow-shim";
-const WORKFLOW_SHIM_SOURCE = `const shim = globalThis[Symbol.for("eve.in-process-workflow-shim")];
-export const sleep = (...a) => shim.sleep(...a);
-export const createHook = (...a) => shim.createHook(...a);
-export const createWebhook = (...a) => shim.createWebhook(...a);
-export const getWorkflowMetadata = (...a) => shim.getWorkflowMetadata(...a);
+const WORKFLOW_SHIM_SOURCE = `function requireShim(name) {
+  const shim = globalThis[Symbol.for("eve.in-process-workflow-shim")];
+  if (!shim) throw new Error(\`"\${name}()" requires an active in-process workflow run.\`);
+  return shim;
+}
+export const sleep = (...a) => requireShim("sleep").sleep(...a);
+export const createHook = (...a) => requireShim("createHook").createHook(...a);
+export const createWebhook = (...a) => requireShim("createWebhook").createWebhook(...a);
+export const getWorkflowMetadata = (...a) => requireShim("getWorkflowMetadata").getWorkflowMetadata(...a);
 export const getStepMetadata = () => ({ attempt: 1, stepId: "in-process-step", stepStartedAt: new Date() });
 export const getWritable = () => { throw new Error("getWritable is not supported in in-process dev mode."); };
 export class FatalError extends Error { constructor(m) { super(m); this.name = "FatalError"; this.fatal = true; } }
@@ -24,10 +28,14 @@ export class RetryableError extends Error { constructor(m, o) { super(m); this.n
 `;
 
 const WORKFLOW_API_SHIM_ID = "\0eve-workflow-api-shim";
-const WORKFLOW_API_SHIM_SOURCE = `const shim = globalThis[Symbol.for("eve.in-process-workflow-shim")];
-export const start = (...a) => shim.start(...a);
-export const resumeHook = (...a) => shim.resumeHook(...a);
-export const resumeWebhook = (...a) => shim.resumeHook(...a);
+const WORKFLOW_API_SHIM_SOURCE = `function requireShim(name) {
+  const shim = globalThis[Symbol.for("eve.in-process-workflow-shim")];
+  if (!shim) throw new Error(\`"\${name}()" requires an active in-process workflow run.\`);
+  return shim;
+}
+export const start = (...a) => requireShim("start").start(...a);
+export const resumeHook = (...a) => requireShim("resumeHook").resumeHook(...a);
+export const resumeWebhook = (...a) => requireShim("resumeWebhook").resumeWebhook(...a);
 `;
 
 function isExternalSpecifier(id: string, entryPath: string, isResolved: boolean): boolean {

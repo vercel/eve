@@ -23,6 +23,7 @@ import {
 } from "#internal/bundler/extension-mount-plugin.js";
 import { createAuthoredModuleBundleError } from "#internal/authored-module-bundle.js";
 import { createAuthoredModuleEvaluationError } from "#internal/authored-module-evaluation-error.js";
+import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import {
   createAuthoredPlugins,
   resolveAuthoredTsConfigPath,
@@ -563,12 +564,11 @@ export function createAuthoredWorkflowDirectivePlugin(input: {
   readonly fixedExtensionMount?: WorkflowExtensionMount;
   readonly recorder?: AuthoredWorkflowSourceRecorder;
 }): Plugin {
+  const inProcess = isInProcessCompile();
   return {
     name: "eve-authored-workflow-directives",
     async transform(source: string, id: string) {
-      if (
-        (globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-compile")] === true
-      ) {
+      if (inProcess || isInProcessCompile()) {
         return undefined;
       }
       const { filePath } = parseExtensionMountId(id);

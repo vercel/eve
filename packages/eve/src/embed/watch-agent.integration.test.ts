@@ -106,7 +106,7 @@ export default defineTool({
       expect(seenSystem[2]).toContain("Version two instructions.");
       expect(seenToolOutputs[1]).toContain("hello v2");
     } finally {
-      await session.close();
+      await session.end().catch(() => {});
       await watched.close();
     }
   });
@@ -198,7 +198,7 @@ export default defineTool({
       await (await session.send("Run greet again.")).result();
       expect(seenToolOutputs[1]).toContain("helper v2");
     } finally {
-      await session.close();
+      await session.end().catch(() => {});
       await watched.close();
     }
   });

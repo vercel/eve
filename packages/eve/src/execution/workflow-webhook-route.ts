@@ -1,5 +1,6 @@
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 
+import { dispatchInProcessWebhook } from "#execution/in-process/workflow-shim.js";
 import { resumeWebhook } from "#internal/workflow/runtime.js";
 import type { RouteContext } from "#public/definitions/channel.js";
 import { walkCauseChain } from "#shared/errors.js";
@@ -23,6 +24,10 @@ export async function handleWorkflowWebhookRequest(
       signal: request.signal,
       duplex: "half",
     } as RequestInit & { duplex: "half" });
+    const inProcessResponse = await dispatchInProcessWebhook(token, callback);
+    if (inProcessResponse !== undefined) {
+      return inProcessResponse;
+    }
     return await resumeWebhook(token, callback);
   } catch (error) {
     for (const candidate of walkCauseChain(error)) {

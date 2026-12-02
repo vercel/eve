@@ -15,12 +15,10 @@ import {
   computeExtensionModuleMapFingerprint,
   loadCompiledModuleMapFromAuthoredSource,
 } from "#internal/authored-module-map-loader.js";
+import { runWithInProcessCompile } from "#internal/in-process-compile-scope.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import {
-  createMemoryRuntimeCompiledArtifactsSource,
-  type RuntimeMemoryCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
+import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { loadModelMetadata } from "#runtime/loaders/model-metadata.js";
 import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
@@ -53,72 +51,63 @@ export async function loadAgent(
   const generationKey = sha256Hex(`${agentRoot}:${options.cacheBust ?? "0"}`).slice(0, 12);
   const snapshotRoot = join(appRoot, ".eve", "in-process", generationKey);
   const artifactRoot = join(snapshotRoot, ".eve");
-  const inProcessCompileKey = Symbol.for("eve.in-process-compile");
-  const inProcessCompileCountKey = Symbol.for("eve.in-process-compile-count");
-  const globals = globalThis as Record<PropertyKey, unknown>;
-  const nextCount = ((globals[inProcessCompileCountKey] as number | undefined) ?? 0) + 1;
-  globals[inProcessCompileCountKey] = nextCount;
-  globals[inProcessCompileKey] = true;
-  let compileResult: Awaited<ReturnType<typeof compileAgentInWorkspace>>["compileResult"];
-  let moduleGraph: Awaited<ReturnType<typeof compileAgentInWorkspace>>["moduleGraph"];
-  let compiledArtifactsSource: RuntimeMemoryCompiledArtifactsSource;
-  let moduleMap: CompiledModuleMap;
-  try {
-    ({ compileResult, moduleGraph } = await compileAgentInWorkspace({
-      artifactLocations: {
-        publishedRoot: artifactRoot,
-        writeRoot: artifactRoot,
-      },
-      developmentExtensions: options.developmentExtensions,
-      startPath: agentRoot,
-      writeToDisk: false,
-    }));
-    const modelMetadata: ModelMetadata = compileResult.modelMetadata ?? {
-      fetchedAt: null,
-      kind: "eve-model-metadata",
-      models: [],
-      providerAliases: {},
-      version: 1,
-    };
-    const provisionalArtifactsSource = createMemoryRuntimeCompiledArtifactsSource({
-      appRoot: snapshotRoot,
-      id: generationKey,
-      manifest: compileResult.manifest,
-      metadata: compileResult.metadata,
-      modelMetadata,
-      sandboxAppRoot: appRoot,
+  const { compileResult, compiledArtifactsSource, moduleGraph, moduleMap } =
+    await runWithInProcessCompile(async () => {
+      const compiled = await compileAgentInWorkspace({
+        artifactLocations: {
+          publishedRoot: artifactRoot,
+          writeRoot: artifactRoot,
+        },
+        developmentExtensions: options.developmentExtensions,
+        startPath: agentRoot,
+        writeToDisk: false,
+      });
+      const modelMetadata: ModelMetadata = compiled.compileResult.modelMetadata ?? {
+        fetchedAt: null,
+        kind: "eve-model-metadata",
+        models: [],
+        providerAliases: {},
+        version: 1,
+      };
+      const provisionalArtifactsSource = createMemoryRuntimeCompiledArtifactsSource({
+        appRoot: snapshotRoot,
+        id: generationKey,
+        manifest: compiled.compileResult.manifest,
+        metadata: compiled.compileResult.metadata,
+        modelMetadata,
+        sandboxAppRoot: appRoot,
+      });
+      const nextFingerprint = computeExtensionModuleMapFingerprint(
+        compiled.compileResult.manifest,
+        appRoot,
+      );
+      const prevState =
+        options.previous === undefined ? undefined : loadedModuleState.get(options.previous);
+      const loadedModuleMap =
+        prevState !== undefined && prevState.fingerprint === nextFingerprint
+          ? prevState.moduleMap
+          : await loadCompiledModuleMapFromAuthoredSource({
+              authoredAppRoot: appRoot,
+              compiledArtifactsSource: provisionalArtifactsSource,
+              manifest: compiled.compileResult.manifest,
+              moduleGraph: compiled.moduleGraph,
+            });
+      const memoryArtifactsSource = createMemoryRuntimeCompiledArtifactsSource({
+        appRoot: snapshotRoot,
+        id: generationKey,
+        manifest: compiled.compileResult.manifest,
+        metadata: compiled.compileResult.metadata,
+        modelMetadata,
+        moduleMap: loadedModuleMap,
+        sandboxAppRoot: appRoot,
+      });
+      return {
+        compileResult: compiled.compileResult,
+        compiledArtifactsSource: memoryArtifactsSource,
+        moduleGraph: compiled.moduleGraph,
+        moduleMap: loadedModuleMap,
+      };
     });
-    const nextFingerprint = computeExtensionModuleMapFingerprint(compileResult.manifest, appRoot);
-    const prevState =
-      options.previous === undefined ? undefined : loadedModuleState.get(options.previous);
-    moduleMap =
-      prevState !== undefined && prevState.fingerprint === nextFingerprint
-        ? prevState.moduleMap
-        : await loadCompiledModuleMapFromAuthoredSource({
-            authoredAppRoot: appRoot,
-            compiledArtifactsSource: provisionalArtifactsSource,
-            manifest: compileResult.manifest,
-            moduleGraph,
-          });
-    compiledArtifactsSource = createMemoryRuntimeCompiledArtifactsSource({
-      appRoot: snapshotRoot,
-      id: generationKey,
-      manifest: compileResult.manifest,
-      metadata: compileResult.metadata,
-      modelMetadata,
-      moduleMap,
-      sandboxAppRoot: appRoot,
-    });
-  } finally {
-    const remaining = Math.max(
-      0,
-      ((globals[inProcessCompileCountKey] as number | undefined) ?? 1) - 1,
-    );
-    globals[inProcessCompileCountKey] = remaining;
-    if (remaining === 0) {
-      delete globals[inProcessCompileKey];
-    }
-  }
   const graph = await resolveRuntimeAgentGraph({
     manifest: compileResult.manifest,
     moduleMap,

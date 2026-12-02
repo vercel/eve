@@ -4,6 +4,7 @@ import {
   type WorkflowToolEntryPoint,
 } from "#tools/workflow-definition.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
+import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import { TASK_ID_INPUT, withTaskIdSchema } from "#execution/tasks/task-id-input.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
@@ -218,11 +219,7 @@ function readCompiledWorkflowEntry(
   const [entryPoint] = readWorkflowToolEntryPoints(record);
   const fn = entryPoint === undefined ? undefined : record[entryPoint];
   let workflowId = typeof fn === "function" ? readWorkflowFunctionId(fn) : undefined;
-  if (
-    workflowId === undefined &&
-    typeof fn === "function" &&
-    (globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-compile")] === true
-  ) {
+  if (workflowId === undefined && typeof fn === "function" && isInProcessCompile()) {
     workflowId = `in-process-workflow:${entryPoint}:${message}`;
   }
   if (entryPoint === undefined || workflowId === undefined) {

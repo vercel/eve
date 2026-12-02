@@ -117,7 +117,7 @@ describe("loadAgent", () => {
       try {
         await (await session.send("What's in the release?")).result();
       } finally {
-        await session.close();
+        await session.end().catch(() => {});
       }
     });
 
@@ -159,7 +159,7 @@ export default defineChannel({
       });
       expect(loaded.length).toBeGreaterThan(0);
     } finally {
-      await session.close();
+      await session.end().catch(() => {});
     }
   });
 
@@ -177,7 +177,7 @@ export default defineChannel({
       try {
         await (await session.send("Roll it back.")).result();
       } finally {
-        await session.close();
+        await session.end().catch(() => {});
       }
     });
     expect(JSON.stringify(loaded[0]!.prompt)).toContain("- rollback: Roll a release back.");
@@ -210,7 +210,7 @@ export default defineHook({
       });
       expect(seenEvents).toContain("turn.started");
     } finally {
-      await session.close();
+      await session.end().catch(() => {});
     }
   });
 
@@ -266,7 +266,7 @@ Run deploy carefully.
       expect(system).toContain("Secondary guidance.");
       expect(JSON.stringify(seen[0]!.prompt)).toContain("deploy");
     } finally {
-      await embedded.close();
+      await embedded.end().catch(() => {});
       if (prev === undefined) delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
       else (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = prev;
     }
@@ -314,7 +314,7 @@ export default defineWorkflowTool({
       expect(result.status).toBe("completed");
       expect(JSON.stringify(observedToolOutput)).toContain('"shipped":true');
     } finally {
-      await session.close();
+      await session.end().catch(() => {});
     }
   });
 });

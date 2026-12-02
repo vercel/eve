@@ -22,6 +22,7 @@ import {
   bundleAuthoredModuleMapForGeneration,
   loadAuthoredModuleNamespace,
 } from "#internal/authored-module-loader.js";
+import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import {
   createAuthoredModuleGraph,
   type AuthoredModuleGraph,
@@ -76,9 +77,7 @@ async function hydrateCompiledModuleMapFromManifest(
       (node) => node.extensionMounts.length > 0,
     )
   ) {
-    const inProcessCompile =
-      (globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-compile")] === true;
-    if (inProcessCompile && supportsInMemoryEsm()) {
+    if (isInProcessCompile() && supportsInMemoryEsm()) {
       const moduleMapPath = join(runtimeAppRoot, ".eve", "compile", "authored-module-map.mjs");
       const { code } = await bundleAuthoredModuleMapForGeneration({
         appRoot: authoredAppRoot,
