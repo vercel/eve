@@ -200,6 +200,68 @@ describe("just-bash sandbox file API", () => {
     });
   });
 
+  it(
+    "settles parallel bash calls and concurrent writes on the same session root",
+    { timeout: 10_000 },
+    async () => {
+      const appRoot = await createTemporaryCacheDirectory("parallel-bash");
+      const provider = createJustBashProvider();
+      await provider.prepare({ appRoot });
+      const { state, ...first } = await provider.start({
+        appRoot,
+        sandboxName: "session-parallel-bash",
+      });
+      const second = await provider.openSession({
+        appRoot,
+        existing: state,
+        sandboxName: "session-parallel-bash",
+      });
+
+      try {
+        const [firstEcho, secondEcho] = await Promise.all([
+          executeBashOnSandbox(first.sandbox, { command: "echo a" }),
+          executeBashOnSandbox(first.sandbox, { command: "echo b" }),
+        ]);
+
+        expect(firstEcho).toEqual({
+          exitCode: 0,
+          status: "completed",
+          stderr: "",
+          stdout: "a\n",
+          truncated: false,
+        });
+        expect(secondEcho).toEqual({
+          exitCode: 0,
+          status: "completed",
+          stderr: "",
+          stdout: "b\n",
+          truncated: false,
+        });
+
+        const [writtenFromFirst, failedMutation, writtenFromSecond] = await Promise.all([
+          executeBashOnSandbox(first.sandbox, { command: "echo from-first > first.txt" }),
+          executeBashOnSandbox(first.sandbox, { command: "rm missing.txt" }),
+          executeBashOnSandbox(second.sandbox, { command: "echo from-second > second.txt" }),
+          first.sandbox.writeTextFile({ content: "from-api\n", path: "api.txt" }),
+        ]);
+
+        expect(writtenFromFirst).toMatchObject({ exitCode: 0, status: "completed" });
+        expect(failedMutation).toMatchObject({ exitCode: 1, status: "completed" });
+        expect(writtenFromSecond).toMatchObject({ exitCode: 0, status: "completed" });
+        await expect(first.sandbox.readTextFile({ path: "first.txt" })).resolves.toBe(
+          "from-first\n",
+        );
+        await expect(first.sandbox.readTextFile({ path: "second.txt" })).resolves.toBe(
+          "from-second\n",
+        );
+        await expect(first.sandbox.readTextFile({ path: "api.txt" })).resolves.toBe("from-api\n");
+      } finally {
+        await first.connection.stop();
+        await second.connection.stop();
+      }
+    },
+  );
+
   it("passes env vars to a process spawned via the public session", async () => {
     const cacheDirectory = await createTemporaryCacheDirectory("spawn-env");
     const handle = await createPrewarmedLocalHandle({

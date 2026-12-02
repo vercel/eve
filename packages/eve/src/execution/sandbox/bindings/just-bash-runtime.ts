@@ -1,5 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, relative, sep } from "node:path";
 
 import { pathExists } from "#execution/sandbox/bindings/local-provider-utils.js";
 import { adaptMultiplexedCommandToSandboxProcess } from "#execution/sandbox/multiplexed-command.js";
@@ -87,6 +88,9 @@ export async function createBashSandbox(input: {
       throw new Error("Failed to create the custom just-bash filesystem.", { cause: error });
     }
   }
+
+  const mutationRoot = filesystem === defaultFilesystem ? await realpath(filesystemRootPath) : null;
+  filesystem = serializeFilesystemMutations(filesystem, mutationRoot);
 
   await filesystem.mkdir(WORKSPACE_ROOT, { recursive: true });
 
@@ -214,4 +218,152 @@ async function writeLocalMetadata(
 
 function isStringRecord(value: unknown): value is Readonly<Record<string, string>> {
   return isObject(value) && Object.values(value).every((entry) => typeof entry === "string");
+}
+
+const nativePromiseThen = Promise.prototype.then;
+const scheduleMicrotask = queueMicrotask;
+
+interface PendingFilesystemMutation {
+  readonly root: string | null;
+  readonly start: () => void;
+}
+
+const activeMutationRoots = new Set<string | null>();
+const pendingMutations: PendingFilesystemMutation[] = [];
+
+function isSameOrChildPath(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function mutationRootsOverlap(a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return true;
+  if (a === b) return true;
+  return isSameOrChildPath(a, b) || isSameOrChildPath(b, a);
+}
+
+function hasActiveOverlappingMutation(root: string | null): boolean {
+  for (const activeRoot of activeMutationRoots) {
+    if (mutationRootsOverlap(root, activeRoot)) return true;
+  }
+  return false;
+}
+
+function drainPendingMutations(): void {
+  for (let index = 0; index < pendingMutations.length;) {
+    const entry = pendingMutations[index];
+    if (entry === undefined) break;
+    if (hasActiveOverlappingMutation(entry.root)) {
+      index += 1;
+      continue;
+    }
+    pendingMutations.splice(index, 1);
+    entry.start();
+  }
+}
+
+function runSerializedMutation<T>(root: string | null, operation: () => Promise<T>): Promise<T> {
+  const restoreContext = AsyncLocalStorage.snapshot();
+  return new Promise<T>((resolve, reject) => {
+    const release = () => {
+      activeMutationRoots.delete(root);
+      scheduleMicrotask(drainPendingMutations);
+    };
+
+    const start = () => {
+      activeMutationRoots.add(root);
+      restoreContext(() => {
+        let result: Promise<T>;
+        try {
+          result = operation();
+        } catch (error) {
+          release();
+          reject(error);
+          return;
+        }
+        nativePromiseThen.call(
+          Promise.resolve(result),
+          (value) => {
+            release();
+            resolve(value);
+          },
+          (error) => {
+            release();
+            reject(error);
+          },
+        );
+      });
+    };
+
+    pendingMutations.push({ root, start });
+    drainPendingMutations();
+  });
+}
+
+type OptionalJustBashFilesystemMethods = {
+  readonly createExclusive?: (
+    path: string,
+    options: { readonly directory?: boolean; readonly mode: number },
+  ) => Promise<void>;
+  readonly readFileBytes?: (path: string) => Promise<unknown>;
+};
+
+function serializeFilesystemMutations(
+  filesystem: JustBashFilesystem,
+  mutationRoot: string | null,
+): JustBashFilesystem {
+  const optional = filesystem as JustBashFilesystem & OptionalJustBashFilesystemMethods;
+  const readdirWithFileTypes = filesystem.readdirWithFileTypes?.bind(filesystem);
+  const readFileBytes =
+    typeof optional.readFileBytes === "function"
+      ? optional.readFileBytes.bind(filesystem)
+      : undefined;
+  const createExclusive =
+    typeof optional.createExclusive === "function"
+      ? optional.createExclusive.bind(filesystem)
+      : undefined;
+
+  const serialized: JustBashFilesystem & {
+    createExclusive?: OptionalJustBashFilesystemMethods["createExclusive"];
+    readFileBytes?: OptionalJustBashFilesystemMethods["readFileBytes"];
+  } = {
+    appendFile: (path, content, options) =>
+      runSerializedMutation(mutationRoot, () => filesystem.appendFile(path, content, options)),
+    chmod: (path, mode) => runSerializedMutation(mutationRoot, () => filesystem.chmod(path, mode)),
+    cp: (source, destination, options) =>
+      runSerializedMutation(mutationRoot, () => filesystem.cp(source, destination, options)),
+    exists: (path) => filesystem.exists(path),
+    getAllPaths: () => filesystem.getAllPaths(),
+    link: (existingPath, newPath) =>
+      runSerializedMutation(mutationRoot, () => filesystem.link(existingPath, newPath)),
+    lstat: (path) => filesystem.lstat(path),
+    mkdir: (path, options) =>
+      runSerializedMutation(mutationRoot, () => filesystem.mkdir(path, options)),
+    mv: (source, destination) =>
+      runSerializedMutation(mutationRoot, () => filesystem.mv(source, destination)),
+    readFile: (path, options) => filesystem.readFile(path, options),
+    readFileBuffer: (path) => filesystem.readFileBuffer(path),
+    readdir: (path) => filesystem.readdir(path),
+    readlink: (path) => filesystem.readlink(path),
+    realpath: (path) => filesystem.realpath(path),
+    resolvePath: (base, path) => filesystem.resolvePath(base, path),
+    rm: (path, options) => runSerializedMutation(mutationRoot, () => filesystem.rm(path, options)),
+    stat: (path) => filesystem.stat(path),
+    symlink: (target, linkPath) =>
+      runSerializedMutation(mutationRoot, () => filesystem.symlink(target, linkPath)),
+    utimes: (path, accessTime, modificationTime) =>
+      runSerializedMutation(mutationRoot, () =>
+        filesystem.utimes(path, accessTime, modificationTime),
+      ),
+    writeFile: (path, content, options) =>
+      runSerializedMutation(mutationRoot, () => filesystem.writeFile(path, content, options)),
+    ...(readdirWithFileTypes !== undefined && { readdirWithFileTypes }),
+    ...(readFileBytes !== undefined && { readFileBytes }),
+    ...(createExclusive !== undefined && {
+      createExclusive: (path, options) =>
+        runSerializedMutation(mutationRoot, () => createExclusive(path, options)),
+    }),
+  };
+
+  return serialized;
 }
