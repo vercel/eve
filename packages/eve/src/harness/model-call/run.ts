@@ -7,6 +7,7 @@ import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { stepCatalog } from "#definitions/step.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
+import type { ModelProfile } from "#harness/model-profile.js";
 import { enforceBudget, humanInputContext } from "#harness/hitl/index.js";
 import { failModelCredential, pauseForModelSignIn } from "./credential-failure.js";
 import { isScopedAuthorizationRequiredError } from "#runtime/connections/scoped-authorization.js";
@@ -48,6 +49,7 @@ export interface ModelResponse {
   readonly catalog: StepCatalog;
   readonly durableModelPromptMessageCount?: number;
   readonly endsTurnTools: EndsTurnTools;
+  readonly profile: ModelProfile;
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly requestEnvelopeTokens?: number;
   readonly result: HarnessStepResult;
@@ -142,6 +144,7 @@ export async function runModelStep(
           ? caller.request.history.length
           : undefined,
       endsTurnTools: endsTurnTools(catalog, step.endsTurn),
+      profile: caller.profile,
       promptMessages: caller.request.history,
       requestEnvelopeTokens: caller.requestEnvelopeTokens,
       result,
