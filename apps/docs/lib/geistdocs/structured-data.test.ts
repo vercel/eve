@@ -5,6 +5,7 @@ import {
   challengeStructuredData,
   docsArticleStructuredData,
   docsBreadcrumbs,
+  enterpriseStructuredData,
   eventsStructuredData,
   integrationsCollectionStructuredData,
   integrationStructuredData,
@@ -309,6 +310,34 @@ describe("structured data", () => {
           name: "eve Benchmarks",
           dateModified: "2026-08-01T00:00:00.000Z",
           url: `${origin}/benchmarks`,
+        },
+        { "@type": "BreadcrumbList" },
+      ],
+    });
+
+    expect(
+      enterpriseStructuredData({
+        description: "Build governed enterprise agents with eve.",
+        faqs: [{ question: "Does eve lock us in?", answer: "No, eve is Apache-2.0." }],
+      }),
+    ).toMatchObject({
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebPage",
+          name: "eve for Enterprise",
+          description: "Build governed enterprise agents with eve.",
+          url: `${origin}/enterprise`,
+        },
+        {
+          "@type": "FAQPage",
+          mainEntity: [
+            {
+              "@type": "Question",
+              name: "Does eve lock us in?",
+              acceptedAnswer: { "@type": "Answer", text: "No, eve is Apache-2.0." },
+            },
+          ],
         },
         { "@type": "BreadcrumbList" },
       ],
