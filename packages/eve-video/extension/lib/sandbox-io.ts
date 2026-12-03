@@ -197,7 +197,7 @@ export async function readSandboxBounded(
   const nonceBytes = Buffer.from(nonce, "ascii");
   const maxB64Chars = Math.ceil(limit / 3) * 4;
   const maxEncodedBytes = maxB64Chars + Math.ceil(maxB64Chars / 60) + 64;
-  const command = `p=${shellQuote(path)}; if [ ! -e "$p" ]; then exit 43; fi; if [ ! -f "$p" ]; then exit 44; fi; command -v head >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1 || exit 127; printf '%s' ${shellQuote(nonce)}; head -c ${limit + 1} -- "$p" | base64`;
+  const command = `PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"; p=${shellQuote(path)}; if [ ! -e "$p" ]; then exit 43; fi; if [ ! -f "$p" ]; then exit 44; fi; printf '%s' ${shellQuote(nonce)}; head -c ${limit + 1} -- "$p" | base64`;
   const proc = await sandbox.spawn({ command, signal });
 
   let foundNonce = false;
@@ -267,9 +267,6 @@ export async function readSandboxBounded(
   signal.throwIfAborted();
   if (exitCode === 43) return null;
   if (exitCode === 44) throw new Error(`Path "${path}" is not a regular file.`);
-  if (exitCode === 127) {
-    return readViaReadFile(sandbox, path, limit, signal, limitErrorMessage);
-  }
   if (exitCode !== 0) {
     const stderrText = Buffer.concat(stderrChunks).toString("utf8").trim();
     throw new Error(

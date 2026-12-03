@@ -12,7 +12,7 @@ export const MANIFEST_SANDBOX_PATH = ".eve/video-manifest.json";
 export const MAX_MANIFEST_ASSETS = 200;
 
 export type ManifestSandbox = Pick<SandboxSession, "readFile" | "writeBinaryFile"> &
-  Partial<Pick<SandboxSession, "spawn" | "readBinaryFile">>;
+  Partial<Pick<SandboxSession, "spawn">>;
 
 export interface SessionManifestOptions {
   readonly sessionId: string;
