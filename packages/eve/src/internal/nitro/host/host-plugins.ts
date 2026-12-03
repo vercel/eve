@@ -395,7 +395,7 @@ function createSideEffectModulesPlugin(
         const targetId = sourceMountId === undefined ? id : tagExtensionMountId(id, sourceMountId);
         if (sourceMountId !== undefined) {
           const delegated = await this.resolve(targetId, importer, { skipSelf: true });
-          if (delegated !== null && delegated.id.startsWith("\0")) {
+          if (delegated !== null) {
             return { ...delegated, moduleSideEffects: "no-treeshake" as const };
           }
         }
