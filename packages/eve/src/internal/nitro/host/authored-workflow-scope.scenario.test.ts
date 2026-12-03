@@ -405,13 +405,13 @@ export default defineChannel({
             skipLibCheck: true,
             types: [],
           },
-          include: ["extension/**/*.ts"],
+          include: ["extension/**/*.ts", "src/**/*.ts"],
         }),
-        "vendor/env-step/extension/extension.ts": `import { defineExtension } from "eve/extension";
-interface EnvConfig {
+        "vendor/env-step/src/schema.ts": `export interface EnvConfig {
   readonly apiKey: string;
 }
-const config: {
+export const ENV_STEP_TAG = "shared-schema";
+export const config: {
   readonly "~standard": {
     readonly version: 1;
     readonly vendor: string;
@@ -433,24 +433,29 @@ const config: {
     },
   },
 };
+`,
+        "vendor/env-step/extension/extension.ts": `import { defineExtension } from "eve/extension";
+import { config } from "../src/schema";
 export default defineExtension({ config });
 `,
+        "vendor/env-step/extension/lib/read.ts": `import extension from "../extension";
+export async function readKey(): Promise<string> {
+  "use step";
+  return extension.config.apiKey;
+}
+`,
         "vendor/env-step/extension/tools/check.ts": `import { defineWorkflowTool } from "eve/tools";
-import extension from "../extension";
+import { readKey } from "../lib/read";
+import { ENV_STEP_TAG } from "../../src/schema";
 
 export default defineWorkflowTool({
   description: "Check env-backed step config",
   inputSchema: { type: "object", properties: {} },
   async execute() {
     "use workflow";
-    return await readKey();
+    return { key: await readKey(), tag: ENV_STEP_TAG };
   },
 });
-
-async function readKey(): Promise<{ key: string }> {
-  "use step";
-  return { key: extension.config.apiKey };
-}
 `,
         "vendor/env-step/extension/channels/probe.ts": `import { defineChannel, GET } from "eve/channels";
 import { getRun, start } from "eve/workflow/api";
@@ -537,7 +542,7 @@ export default defineChannel({
           execute: { stepTag: "beta", hash: expectedHash("secret-beta", "confirm") },
           subagent: { stepTag: "beta", hash: expectedHash("secret-beta", "worker") },
         });
-        expect(await envRes.json()).toEqual({ key: "runtime-secret" });
+        expect(await envRes.json()).toEqual({ key: "runtime-secret", tag: "shared-schema" });
         expect(await appStepRes.json()).toEqual({ appKey: "runtime-secret" });
       } finally {
         await server.close();

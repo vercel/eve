@@ -363,7 +363,10 @@ function createPackageRelativeTransformFilename(path: string): string | undefine
   return undefined;
 }
 
-function createSideEffectModulesPlugin(rootDir: string, paths: readonly string[]) {
+function createSideEffectModulesPlugin(
+  rootDir: string,
+  paths: readonly string[],
+): NitroBuildPlugin {
   const { match, specifierFilter } = createModulePathMatcher(rootDir, paths);
   const windows = process.platform === "win32";
   const toKey = (resolved: string, mountId: string | undefined) =>
@@ -378,7 +381,7 @@ function createSideEffectModulesPlugin(rootDir: string, paths: readonly string[]
     name: "eve:side-effect-modules",
     resolveId: {
       filter: { id: specifierFilter },
-      handler(source: string, importer: string | undefined) {
+      async handler(source: string, importer: string | undefined) {
         const sourceMountId = parseExtensionMountId(source).mountId;
         if (
           sourceMountId === undefined &&
@@ -389,8 +392,15 @@ function createSideEffectModulesPlugin(rootDir: string, paths: readonly string[]
         }
         const id = match(source, importer);
         if (id === null || !targetKeys.has(toKey(id, sourceMountId))) return null;
+        const targetId = sourceMountId === undefined ? id : tagExtensionMountId(id, sourceMountId);
+        if (sourceMountId !== undefined) {
+          const delegated = await this.resolve(targetId, importer, { skipSelf: true });
+          if (delegated !== null) {
+            return { ...delegated, moduleSideEffects: "no-treeshake" as const };
+          }
+        }
         return {
-          id: sourceMountId === undefined ? id : tagExtensionMountId(id, sourceMountId),
+          id: targetId,
           moduleSideEffects: "no-treeshake" as const,
         };
       },

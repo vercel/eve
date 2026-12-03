@@ -315,6 +315,172 @@ describe("extension-scope plugin (bundled)", () => {
     expect({ alpha: result.alpha, beta: result.beta }).toEqual({ alpha: "alpha", beta: "beta" });
   });
 
+  it("binds chunk-hoisted handle imports independently across duplicate mounts and consumer entrypoints when bindHandles is enabled", async () => {
+    const { sourceRoot } = scratchModule("export const unused = 1;");
+    const dir = join(sourceRoot, "..");
+    const pkgRoot = join(dir, "node_modules", "chunk-ext");
+    const distRoot = join(pkgRoot, "dist");
+    const distExt = join(distRoot, "extension");
+    const distChunks = join(distRoot, "_chunks");
+    mkdirSync(join(distExt, "lib"), { recursive: true });
+    mkdirSync(distChunks, { recursive: true });
+    writeFileSync(
+      join(pkgRoot, "package.json"),
+      JSON.stringify({ name: "chunk-ext", type: "module", exports: { ".": "./dist/index.mjs" } }),
+    );
+    writeFileSync(
+      join(distChunks, "extension-abc123.mjs"),
+      [
+        "let bound;",
+        "const h = (v) => { bound = v; };",
+        'Object.defineProperty(h, "config", { get: () => bound ?? { name: "DEFAULT" } });',
+        'const shared = "SCHEMA_TAG";',
+        "export { shared as n, h as t };",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(distExt, "extension.mjs"),
+      'export { t as default } from "../_chunks/extension-abc123.mjs";',
+    );
+    writeFileSync(
+      join(distRoot, "index.mjs"),
+      'export { t as default, t as chunkExt } from "./_chunks/extension-abc123.mjs";',
+    );
+    writeFileSync(
+      join(distExt, "lib", "read.mjs"),
+      'import { t as ext } from "../../_chunks/extension-abc123.mjs"; export const name = ext.config.name;',
+    );
+    writeFileSync(
+      join(distExt, "lib", "read_facade.mjs"),
+      'import ext from "../extension.mjs"; export const facadeName = ext.config.name;',
+    );
+    const alphaMount = join(dir, "alpha.mjs");
+    const betaMount = join(dir, "beta.mjs");
+    writeFileSync(
+      alphaMount,
+      'import ext from "chunk-ext"; export default ext({ name: "CONFIGURED_ALPHA" });',
+    );
+    writeFileSync(
+      betaMount,
+      'import ext from "chunk-ext"; export default ext({ name: "CONFIGURED_BETA" });',
+    );
+    const entry = join(dir, "entry.mjs");
+    writeFileSync(
+      entry,
+      [
+        `export { name as alpha } from ${JSON.stringify(join(distExt, "lib", "read.mjs") + "?eve-mount=extensions%2Falpha")};`,
+        `export { name as beta } from ${JSON.stringify(join(distExt, "lib", "read.mjs") + "?eve-mount=extensions%2Fbeta")};`,
+        `export { facadeName as alphaFacade } from ${JSON.stringify(join(distExt, "lib", "read_facade.mjs") + "?eve-mount=extensions%2Falpha")};`,
+      ].join("\n"),
+    );
+    const code = await bundle(entry, [
+      createExtensionMountPlugin(
+        [
+          {
+            mountId: "extensions/alpha",
+            mountSourcePath: alphaMount,
+            packageName: "chunk-ext",
+            sourceRoot: distExt,
+            specifier: "chunk-ext",
+          },
+          {
+            mountId: "extensions/beta",
+            mountSourcePath: betaMount,
+            packageName: "chunk-ext",
+            sourceRoot: distExt,
+            specifier: "chunk-ext",
+          },
+        ],
+        new Map(),
+        { bindHandles: true },
+      ),
+    ]);
+    const result = (await import(`data:text/javascript,${encodeURIComponent(code)}`)) as {
+      alpha: string;
+      alphaFacade: string;
+      beta: string;
+    };
+    expect({
+      alpha: result.alpha,
+      alphaFacade: result.alphaFacade,
+      beta: result.beta,
+    }).toEqual({
+      alpha: "CONFIGURED_ALPHA",
+      alphaFacade: "CONFIGURED_ALPHA",
+      beta: "CONFIGURED_BETA",
+    });
+
+    const consumerEntry = join(dir, "consumer-entry.mjs");
+    writeFileSync(
+      consumerEntry,
+      'import ext from "chunk-ext"; export const consumerName = ext.config.name;',
+    );
+    const consumerCode = await bundle(consumerEntry, [
+      createExtensionMountPlugin(
+        [
+          {
+            mountId: "extensions/alpha",
+            mountSourcePath: alphaMount,
+            packageName: "chunk-ext",
+            sourceRoot: distExt,
+            specifier: "chunk-ext",
+          },
+        ],
+        new Map(),
+        { bindHandles: true },
+      ),
+    ]);
+    const consumerResult = (await import(
+      `data:text/javascript,${encodeURIComponent(consumerCode)}`
+    )) as { consumerName: string };
+    expect(consumerResult.consumerName).toBe("CONFIGURED_ALPHA");
+  });
+
+  it("handles CommonJS extension declarations and entrypoints under bindHandles", async () => {
+    const { sourceRoot } = scratchModule("export const unused = 1;");
+    const dir = join(sourceRoot, "..");
+    const pkgRoot = join(dir, "node_modules", "cjs-ext");
+    const distExt = join(pkgRoot, "extension");
+    mkdirSync(distExt, { recursive: true });
+    writeFileSync(
+      join(pkgRoot, "package.json"),
+      JSON.stringify({ name: "cjs-ext", main: "./extension/extension.cjs" }),
+    );
+    writeFileSync(
+      join(distExt, "extension.cjs"),
+      [
+        "if (false) return;",
+        "let bound;",
+        "const h = (v) => { bound = v; };",
+        'Object.defineProperty(h, "config", { get: () => bound ?? { name: "DEFAULT" } });',
+        "module.exports = h;",
+      ].join("\n"),
+    );
+    const mountFile = join(dir, "mount.mjs");
+    writeFileSync(mountFile, 'import ext from "cjs-ext"; export default ext({ name: "BOUND" });');
+    const entry = join(dir, "entry.mjs");
+    writeFileSync(entry, 'import ext from "cjs-ext"; export const name = ext.config.name;');
+    const code = await bundle(entry, [
+      createExtensionMountPlugin(
+        [
+          {
+            mountId: "extensions/cjs",
+            mountSourcePath: mountFile,
+            packageName: "cjs-ext",
+            sourceRoot: distExt,
+            specifier: "cjs-ext",
+          },
+        ],
+        new Map(),
+        { bindHandles: true },
+      ),
+    ]);
+    const result = (await import(`data:text/javascript,${encodeURIComponent(code)}`)) as {
+      name: string;
+    };
+    expect(result.name).toBe("BOUND");
+  });
+
   it("bakes the namespace via the fixed-namespace (dev per-module) plugin", async () => {
     const { modulePath } = scratchModule(STATE_MODULE);
     const code = await bundle(modulePath, [

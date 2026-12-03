@@ -1,12 +1,14 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
-import type { Plugin } from "rolldown";
+import type { Plugin, PluginContext } from "rolldown";
 
 import { escapeRegex, prefixRegex } from "#internal/bundler/filters.js";
+import { parseWithRolldownModule } from "#internal/bundler/rolldown.js";
 
 const MOUNT_QUERY = "?eve-mount=";
 const MOUNT_BIND_PREFIX = "\0eve-mount-bind:";
+const MOUNT_BIND_SUFFIX = ".mjs";
 const EXTENSION_DECLARATION_BASENAME = /^extension\.[cm]?[jt]sx?$/;
 
 export const EXTENSION_CHUNK_DIRECTORY = "_chunks";
@@ -91,6 +93,87 @@ function isExtensionDeclarationFile(canonicalFilePath: string, canonicalRoot: st
   );
 }
 
+type ParsedRolldownModule = Awaited<ReturnType<typeof parseWithRolldownModule>>;
+
+function lookupStaticImport(
+  parsed: ParsedRolldownModule,
+  localName: string,
+  propertyName?: string,
+): { readonly source: string; readonly importedName: string } | undefined {
+  for (const statement of parsed.module.staticImports) {
+    for (const entry of statement.entries) {
+      if (entry.isType || entry.localName.value !== localName) continue;
+      if (propertyName !== undefined) {
+        if (entry.importName.kind === "NamespaceObject") {
+          return { source: statement.moduleRequest.value, importedName: propertyName };
+        }
+        continue;
+      }
+      if (entry.importName.kind === "Default") {
+        return { source: statement.moduleRequest.value, importedName: "default" };
+      }
+      if (entry.importName.kind === "Name" && entry.importName.name !== null) {
+        return { source: statement.moduleRequest.value, importedName: entry.importName.name };
+      }
+    }
+  }
+  return undefined;
+}
+
+function findReexportedBindingOrigin(
+  parsed: ParsedRolldownModule,
+  exportName: string,
+): { readonly source: string; readonly importedName: string } | undefined {
+  for (const statement of parsed.module.staticExports) {
+    for (const entry of statement.entries) {
+      if (entry.isType) continue;
+      const matches =
+        entry.exportName.kind === "Default"
+          ? exportName === "default"
+          : entry.exportName.kind === "Name" && entry.exportName.name === exportName;
+      if (!matches) continue;
+      if (entry.moduleRequest !== null) {
+        if (entry.importName.kind === "Name" && entry.importName.name !== null) {
+          return { source: entry.moduleRequest.value, importedName: entry.importName.name };
+        }
+        return undefined;
+      }
+      if (entry.exportName.kind !== "Default") return undefined;
+      if (entry.localName.name !== null) {
+        return lookupStaticImport(parsed, entry.localName.name);
+      }
+      if (parsed.module.staticImports.length === 0) return undefined;
+      const declaration = parsed.program.body.find(
+        (node) => node.type === "ExportDefaultDeclaration",
+      )?.declaration;
+      if (declaration === undefined) return undefined;
+      let expression = declaration;
+      while (
+        expression.type === "ParenthesizedExpression" ||
+        expression.type === "TSAsExpression" ||
+        expression.type === "TSSatisfiesExpression" ||
+        expression.type === "TSNonNullExpression" ||
+        expression.type === "TSTypeAssertion"
+      ) {
+        expression = expression.expression;
+      }
+      if (expression.type === "Identifier") {
+        return lookupStaticImport(parsed, expression.name);
+      }
+      if (
+        expression.type === "MemberExpression" &&
+        !expression.computed &&
+        expression.object.type === "Identifier" &&
+        expression.property.type === "Identifier"
+      ) {
+        return lookupStaticImport(parsed, expression.object.name, expression.property.name);
+      }
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 export function createExtensionMountPlugin(
   mounts: readonly Mount[],
   overridePaths: ReadonlyMap<string, string> = new Map(),
@@ -119,6 +202,56 @@ export function createExtensionMountPlugin(
     [...overridePaths].map(([path, id]) => [canonical(path), byId.get(id)]),
   );
   const packageEntryPaths = new Set<string>();
+  const handleFilesByRoot = new Map<string, Promise<ReadonlySet<string>>>();
+  const resolveHandleFiles = (
+    canonicalRoot: string,
+    resolveImport: (source: string, importer: string) => ReturnType<PluginContext["resolve"]>,
+  ): Promise<ReadonlySet<string>> => {
+    let cached = handleFilesByRoot.get(canonicalRoot);
+    if (cached !== undefined) return cached;
+    cached = (async () => {
+      const files = new Set<string>();
+      let entries: string[];
+      try {
+        entries = readdirSync(canonicalRoot);
+      } catch {
+        return files;
+      }
+      const declarationNames = entries
+        .filter((entry) => EXTENSION_DECLARATION_BASENAME.test(entry))
+        .sort();
+      for (const name of declarationNames) {
+        const visited = new Set<string>();
+        let currentPath = canonical(join(canonicalRoot, name));
+        let exportName = "default";
+        while (!visited.has(`${currentPath}\0${exportName}`)) {
+          visited.add(`${currentPath}\0${exportName}`);
+          files.add(currentPath);
+          let sourceText: string;
+          try {
+            sourceText = readFileSync(currentPath, "utf8");
+          } catch {
+            break;
+          }
+          const parsed = await parseWithRolldownModule(currentPath, sourceText);
+          if (parsed.errors.length > 0) break;
+          const origin = findReexportedBindingOrigin(parsed, exportName);
+          if (origin === undefined) break;
+          const resolved = await resolveImport(origin.source, currentPath);
+          if (resolved === null || Boolean(resolved.external) || resolved.id.startsWith("\0")) {
+            break;
+          }
+          const nextPath = canonical(resolved.id);
+          if (!isExtensionModule(nextPath, canonicalRoot)) break;
+          currentPath = nextPath;
+          exportName = origin.importedName;
+        }
+      }
+      return files;
+    })();
+    handleFilesByRoot.set(canonicalRoot, cached);
+    return cached;
+  };
   const loadFilter = bindHandles
     ? [new RegExp(escapeRegex(MOUNT_QUERY)), prefixRegex(MOUNT_BIND_PREFIX)]
     : new RegExp(escapeRegex(MOUNT_QUERY));
@@ -197,7 +330,14 @@ export function createExtensionMountPlugin(
         (inherited !== undefined &&
           importerPath !== undefined &&
           packageEntryPaths.has(importerPath));
-      const tagTarget = (
+      const isHandleFile = async (filePath: string, canonicalRoot: string): Promise<boolean> => {
+        if (isExtensionDeclarationFile(filePath, canonicalRoot)) return true;
+        const handleFiles = await resolveHandleFiles(canonicalRoot, (specifier, from) =>
+          this.resolve(specifier, from, { skipSelf: true, kind: "import-statement" }),
+        );
+        return handleFiles.has(filePath);
+      };
+      const tagTarget = async (
         targetMount: (typeof roots)[number],
         isSourceSpecifier: boolean,
         preserveSideEffects: boolean,
@@ -206,10 +346,15 @@ export function createExtensionMountPlugin(
         if (
           bindHandles &&
           !isBindBypassImporter &&
-          (isSourceSpecifier || isExtensionDeclarationFile(path, targetMount.root))
+          (isSourceSpecifier || (await isHandleFile(path, targetMount.root))) &&
+          !(
+            inherited === targetMount.mountId &&
+            importerPath !== undefined &&
+            (await isHandleFile(importerPath, targetMount.root))
+          )
         ) {
           return {
-            id: `${MOUNT_BIND_PREFIX}${encodeURIComponent(targetMount.mountId)}:${resolved.id}`,
+            id: `${MOUNT_BIND_PREFIX}${encodeURIComponent(targetMount.mountId)}:${resolved.id}${MOUNT_BIND_SUFFIX}`,
           };
         }
         const taggedId = tagExtensionMountId(resolved.id, targetMount.mountId);
@@ -223,7 +368,7 @@ export function createExtensionMountPlugin(
           (fromMountBind && packageEntryPaths.has(path)) ||
           (!override && isExtensionModule(path, mount.root)))
       ) {
-        return tagTarget(mount, sourceMount !== undefined, false);
+        return await tagTarget(mount, sourceMount !== undefined, false);
       }
       if (override) return resolved;
       if (mount === undefined && (importer === undefined || importer.startsWith("\0"))) {
@@ -238,7 +383,7 @@ export function createExtensionMountPlugin(
             .sort((left, right) => right.mountId.length - left.mountId.length)[0] ??
           (owners.length === 1 ? owners[0] : undefined);
         if (owner !== undefined)
-          return tagTarget(owner, false, fromMountBind || isMountDeclaration);
+          return await tagTarget(owner, false, fromMountBind || isMountDeclaration);
         return fromMountBind || isMountDeclaration
           ? { id: resolved.id, moduleSideEffects: "no-treeshake" as const }
           : resolved;
@@ -252,13 +397,13 @@ export function createExtensionMountPlugin(
           `Import "${source}" from "${importer}" refers to multiple extension mounts (${candidates.map((owner) => owner.mountId).join(", ")}). Import it from an owned mount or contribution instead.`,
         );
       }
-      return candidates.length === 1 ? tagTarget(candidates[0]!, false, false) : undefined;
+      return candidates.length === 1 ? await tagTarget(candidates[0]!, false, false) : undefined;
     },
     load: {
       filter: { id: loadFilter },
-      handler(id: string) {
-        if (bindHandles && id.startsWith(MOUNT_BIND_PREFIX)) {
-          const rest = id.slice(MOUNT_BIND_PREFIX.length);
+      async handler(id: string) {
+        if (bindHandles && id.startsWith(MOUNT_BIND_PREFIX) && id.endsWith(MOUNT_BIND_SUFFIX)) {
+          const rest = id.slice(MOUNT_BIND_PREFIX.length, -MOUNT_BIND_SUFFIX.length);
           const separator = rest.indexOf(":");
           if (separator < 0) return undefined;
           const mountId = decodeURIComponent(rest.slice(0, separator));
@@ -285,11 +430,13 @@ export function createExtensionMountPlugin(
               );
             }
           }
-          const targetSpecifier = JSON.stringify(tagExtensionMountId(targetFile, mountId));
-          lines.push(
-            `export * from ${targetSpecifier};`,
-            `export { default } from ${targetSpecifier};`,
-          );
+          const targetId = tagExtensionMountId(targetFile, mountId);
+          const targetInfo = await this.load({ id: targetId });
+          const targetSpecifier = JSON.stringify(targetId);
+          lines.push(`export * from ${targetSpecifier};`);
+          if (targetInfo.exports.includes("default") || targetInfo.inputFormat !== "es") {
+            lines.push(`export { default } from ${targetSpecifier};`);
+          }
           return {
             code: `${lines.join("\n")}\n`,
             moduleSideEffects: "no-treeshake" as const,
