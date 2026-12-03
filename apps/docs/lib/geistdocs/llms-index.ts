@@ -34,6 +34,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Base eve Channel](${EVE_ORIGIN}/docs/channels/eve.md): Understand the HTTP API exposed by each running eve app.
 - [Skills](${EVE_ORIGIN}/docs/skills.md): Add procedures that the model loads on demand.
 - [Tools](${EVE_ORIGIN}/docs/tools.md): Define typed actions and gate sensitive calls on human approval.
+- [Code Mode](${EVE_ORIGIN}/docs/tools/code-mode.md): Let the model write one JavaScript program to compose tools, connections, approvals, and subagents across pauses and restarts.
 - [Connections](${EVE_ORIGIN}/docs/connections.md): Connect external MCP and OpenAPI servers without exposing credentials to the model.
 - [Sandbox](${EVE_ORIGIN}/docs/sandbox.md): Configure the isolated shell, filesystem, lifecycle, and network policy.
 - [Memory](${EVE_ORIGIN}/docs/memory.md): Give an agent cross-session context through eve-managed slots backed by Supermemory, the built-in file provider, or your own provider.

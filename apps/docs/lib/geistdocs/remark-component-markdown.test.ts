@@ -182,4 +182,35 @@ describe("component Markdown export", () => {
       ),
     ).toHaveLength(2);
   });
+
+  it("exports code mode interactive components as readable Markdown without raw JSX", async () => {
+    const processor = await configuredProcessor();
+    const source = [
+      "<CodeModeLoopCompare />",
+      "",
+      "<CodeModeLifecycleExplorer />",
+      "",
+      "<CodeModeHarnessMatrix />",
+      "",
+      "```mdx",
+      "<CodeModeLoopCompare />",
+      "```",
+    ].join("\n");
+    const tree = processor.parse(source);
+    const markdown = toMarkdown(tree, {
+      extensions: (processor.data() as { toMarkdownExtensions?: Options[] }).toMarkdownExtensions,
+    });
+
+    expect(markdown).toContain("**Release readiness**");
+    expect(markdown).toContain("**Batched Promise.all**");
+    expect(markdown).toContain("```js");
+    expect(markdown).toContain("| Feature | Standard loop | Stateless runner | eve code mode |");
+    expect(markdown).toContain("```mdx\n<CodeModeLoopCompare />\n```");
+    expect(markdown.match(/<CodeMode/g)).toHaveLength(1);
+    expect(
+      tree.children.filter(
+        (node) => node.type === "mdxJsxFlowElement" && node.name?.startsWith("CodeMode"),
+      ),
+    ).toHaveLength(3);
+  });
 });

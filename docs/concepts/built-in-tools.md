@@ -395,6 +395,19 @@ export default disableTool();
 
 [Discovery, Task, Subscription, and Opt-in Framework Tools](./_parts/built-in-tools/discovery-tasks-and-opt-in.md "eve:include")
 
+### `workflow`
+
+`workflow` lets the model write an isolated JavaScript program at runtime. Export `workflow({ mode: "execute", tools: true })` from `eve/tools/workflow` to enable [code mode](/docs/tools/code-mode), where programs call your tools, connections, and subagents in parallel with zero-compute pauses and crash recovery. Omit `tools: true` to orchestrate child agents, questions, timers, and progress updates in the background; see [Workflows as tools](/docs/tools/workflows#add-a-runtime-generated-workflow-tool).
+
+```ts title="agent/tools/workflow.ts"
+import { workflow } from "eve/tools/workflow";
+
+export default workflow({
+  mode: "execute",
+  tools: true,
+});
+```
+
 ## What to read next
 
 - [Tools](../tools): define your own tools, gate them on approval, and shape their output with `toModelOutput`
