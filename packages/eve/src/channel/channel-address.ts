@@ -269,7 +269,7 @@ export function createChannelAddress<TState = undefined>(input: {
         command,
         continuationToken: namespacedToken,
       });
-      return commandDelivery(input.runtime, result, command.deliveryId, { follow: false });
+      return commandDelivery(input.runtime, result, command.deliveryId);
     },
     async resolveSession() {
       const owner = await input.runtime.resolveContinuation(namespacedToken);

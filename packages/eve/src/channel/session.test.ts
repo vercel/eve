@@ -224,6 +224,68 @@ describe("fixed session operations", () => {
     });
   });
 
+  it("follows the event stream when observing end() settlement", async () => {
+    const runtime = createRuntime();
+    let capturedDeliveryId = "";
+    vi.mocked(runtime.dispatchSession).mockImplementation(async ({ command, sessionId }) => {
+      if (command.kind === "reset") {
+        capturedDeliveryId = command.deliveryId;
+        return { previousSessionId: sessionId, status: "reset" };
+      }
+      return { sessionId, status: "accepted" };
+    });
+    vi.mocked(runtime.getEventStream).mockImplementation(async (_sessionId, options) => {
+      return new ReadableStream({
+        start(controller) {
+          if (options?.follow === false) {
+            controller.close();
+            return;
+          }
+          controller.enqueue({
+            data: { deliveryId: capturedDeliveryId, source: { control: "reset" } },
+            meta: {
+              at: "2026-12-03T00:00:00.000Z",
+              endOfLine: false,
+              position: { index: 0, line: 1 },
+            },
+            type: "delivery.admitted",
+          });
+          controller.enqueue({
+            data: { deliveryId: capturedDeliveryId, outcome: "applied" },
+            meta: {
+              at: "2026-12-03T00:00:00.000Z",
+              endOfLine: false,
+              position: { index: 1, line: 1 },
+            },
+            type: "delivery.settled",
+          });
+          controller.enqueue({
+            data: { cause: { deliveryId: capturedDeliveryId }, outcome: "completed" },
+            meta: {
+              at: "2026-12-03T00:00:00.000Z",
+              endOfLine: true,
+              position: { index: 2, line: 1 },
+            },
+            type: "session.ended",
+          });
+          controller.close();
+        },
+      });
+    });
+
+    const session = createSession("sess_1", runtime);
+    const result = await (await session.end()).result();
+
+    expect(result).toMatchObject({
+      deliveryId: capturedDeliveryId,
+      outcome: "applied",
+      sessionEnded: true,
+      sessionId: "sess_1",
+      status: "completed",
+    });
+    expect(runtime.getEventStream).toHaveBeenCalledWith("sess_1", { signal: undefined });
+  });
+
   it("maps internal callback metadata onto turn routing", async () => {
     const runtime = createRuntime();
     const session = createSession("sess_1", runtime);

@@ -248,7 +248,7 @@ export function createSession(
     async end(options) {
       const command = controlCommand({ kind: "reset" as const, reason: options?.reason }, options);
       const result = await runtime.dispatchSession({ command, sessionId: id });
-      return commandDelivery(runtime, result, command.deliveryId, { follow: false });
+      return commandDelivery(runtime, result, command.deliveryId);
     },
     stream(options?: SessionStreamOptions) {
       return {

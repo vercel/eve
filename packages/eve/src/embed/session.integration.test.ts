@@ -88,7 +88,15 @@ describe("in-process SessionHandle", () => {
         }
         expect(events).toContain("session.started");
         expect(events).toContain("turn.settled");
-        await (await handle.end()).result();
+        const ended = await handle.end();
+        const endEvents: string[] = [];
+        for await (const event of ended.stream()) endEvents.push(event.type);
+        expect(endEvents).toContain("session.ended");
+        await expect(ended.result()).resolves.toMatchObject({
+          outcome: "applied",
+          sessionEnded: true,
+          status: "completed",
+        });
       } finally {
         await embedded.end().catch(() => {});
       }

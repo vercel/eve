@@ -80,6 +80,98 @@ describe("EveTUIRunner with a stranded session", () => {
     expect(server.requestsTo("POST", "/session_1/end")).toHaveLength(1);
     expect(server.sessionId).toBe("session_2");
   });
+
+  it("finishes /new and /reset when session.ended arrives after POST /end returns", async () => {
+    for (const command of ["/new", "/reset"] as const) {
+      const server = new FakeEveServer();
+      const baseFetch = server.fetch;
+      vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        if (init?.method === "POST" && url.pathname.endsWith("/end")) {
+          const sessionId = url.pathname.split("/").at(-2)!;
+          const deliveryId = `control_async_${command.slice(1)}`;
+          setTimeout(() => {
+            server.emit(
+              [
+                {
+                  type: "delivery.admitted",
+                  data: { deliveryId, source: { control: "reset" } },
+                },
+                { type: "delivery.settled", data: { deliveryId, outcome: "applied" } },
+                {
+                  type: "session.ended",
+                  data: { cause: { deliveryId }, outcome: "completed" },
+                },
+              ],
+              deliveryId,
+              sessionId,
+            );
+          }, 10);
+          return Response.json({ ok: true, sessionId, deliveryId }, { status: 202 });
+        }
+        return await baseFetch(input, init);
+      });
+      const outcomes: unknown[] = [];
+      await new EveTUIRunner({
+        client: new Client({ baseUrl: "http://localhost:3000" }),
+        renderer: turnTaking(["Hello.", command, "Fresh start.", undefined], {
+          finishCommand: (outcome) => outcomes.push(outcome),
+        }).renderer,
+      }).run();
+
+      expect(outcomes).toEqual([{ kind: "dismiss" }]);
+      expect(server.sessionId).toBe("session_2");
+    }
+  });
+
+  it("starts a fresh session on /new when the active session already ended on the server", async () => {
+    const server = new FakeEveServer();
+    const baseFetch = server.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (init?.method === "POST" && url.pathname === "/eve/v1/session/session_1/end") {
+        return Response.json(
+          {
+            code: "session_not_active",
+            error: "The session is no longer active. Start a new session.",
+            ok: false,
+          },
+          { status: 409 },
+        );
+      }
+      return await baseFetch(input, init);
+    });
+    const outcomes: unknown[] = [];
+    await new EveTUIRunner({
+      client: new Client({ baseUrl: "http://localhost:3000" }),
+      renderer: turnTaking(["Hello.", "/new", "Fresh start.", undefined], {
+        finishCommand: (outcome) => outcomes.push(outcome),
+      }).renderer,
+    }).run();
+
+    expect(outcomes).toEqual([{ kind: "dismiss" }]);
+    expect(server.sessionId).toBe("session_2");
+  });
+
+  it("skips calling end() on /new when the session stream has already ended", async () => {
+    const replied = reply("Done.");
+    const server = new FakeEveServer((request) => [
+      ...replied(request),
+      { type: "session.ended", data: { outcome: "completed" } },
+    ]);
+    vi.stubGlobal("fetch", server.fetch);
+    const outcomes: unknown[] = [];
+    await new EveTUIRunner({
+      client: new Client({ baseUrl: "http://localhost:3000" }),
+      renderer: turnTaking(["Hello.", "/new", "Fresh start.", undefined], {
+        finishCommand: (outcome) => outcomes.push(outcome),
+      }).renderer,
+    }).run();
+
+    expect(outcomes).toEqual([{ kind: "dismiss" }]);
+    expect(server.requestsTo("POST", "/session_1/end")).toHaveLength(0);
+    expect(server.sessionId).toBe("session_2");
+  });
 });
 
 describe("EveTUIRunner diagnostics", () => {

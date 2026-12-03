@@ -2,7 +2,7 @@ import { StreamDelivery } from "#client/delivery.js";
 import { deliveryEvents } from "#client/delivery-events.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import { controlCommand, type SessionControlOptions } from "#channel/types.js";
-import { readSessionEventHistory, streamSessionEvents } from "#execution/session-event-stream.js";
+import { readSessionEventStream, streamSessionEvents } from "#execution/session-event-stream.js";
 import { prewarmWorkflowSession } from "#execution/session-prewarm.js";
 import {
   assertFollowableSession,
@@ -71,7 +71,7 @@ export const sessions = {
       deliveryId: command.deliveryId,
       createStream: async function* (read) {
         yield* deliveryEvents(
-          readSessionEventHistory(endedSessionId, undefined, read?.signal),
+          readSessionEventStream(endedSessionId, undefined, read?.signal),
           command.deliveryId,
           read?.signal,
         );

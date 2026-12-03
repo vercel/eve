@@ -8,7 +8,6 @@ export function commandDelivery(
   runtime: Runtime,
   result: SessionCommandResult<Exclude<SessionCommand, { readonly kind: "prewarm" }>>,
   deliveryId: string,
-  options: { readonly follow?: boolean } = {},
 ): Delivery {
   if (result.status !== "accepted" && result.status !== "reset") {
     throw new SessionNotActiveError();
@@ -20,7 +19,7 @@ export function commandDelivery(
     deliveryId,
     createStream: async function* (read) {
       yield* deliveryEvents(
-        await runtime.getEventStream(sessionId, { ...options, signal: read?.signal }),
+        await runtime.getEventStream(sessionId, { signal: read?.signal }),
         deliveryId,
         read?.signal,
       );
