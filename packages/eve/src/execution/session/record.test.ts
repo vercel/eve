@@ -6,7 +6,6 @@ import {
 } from "#execution/session/checkpoint.js";
 import { OPEN_TURN_SCHEMA_VERSION, type OpenTurn } from "#execution/session/open-turn.js";
 import {
-  createInMemoryHistoryChunkStore,
   deleteObsoleteHistoryChunks,
   readSessionRecord,
   SESSION_RECORD_VERSION,
@@ -34,6 +33,20 @@ function makeCheckpoint(history: HarnessModelMessage[]): SessionCheckpoint {
 }
 
 const msg = (text: string): HarnessModelMessage => ({ role: "user", content: text }) as never;
+
+function createInMemoryHistoryChunkStore() {
+  const entries = new Map<string, Uint8Array>();
+  return {
+    entries,
+    get: async (k: string) => entries.get(k),
+    put: async (k: string, v: Uint8Array) => {
+      entries.set(k, v);
+    },
+    delete: async (k: string) => {
+      entries.delete(k);
+    },
+  };
+}
 
 describe("chunked SessionRecord", () => {
   it("appends only new history messages on subsequent steps (O(1) writes)", async () => {

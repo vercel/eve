@@ -25,22 +25,6 @@ export function openAfter(result: TurnStepResult): OpenTurn | undefined {
   }
 }
 
-export function deliveriesReadBy(open: OpenTurn | undefined): readonly string[] {
-  switch (open?.at) {
-    case "step":
-      return [
-        ...(open.input?.delivery?.deliveryMetadata ?? []).map(({ deliveryId }) => deliveryId),
-        ...(open.input?.controlDelivery === undefined
-          ? []
-          : [open.input.controlDelivery.deliveryId]),
-      ];
-    case "cancel":
-      return open.control === undefined ? [] : [open.control.deliveryId];
-    default:
-      return [];
-  }
-}
-
 function turnPauseOf(paused: TurnPause): TurnPause {
   switch (paused.on) {
     case "interaction":

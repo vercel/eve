@@ -204,24 +204,6 @@ export async function readSessionRecord(input: {
   };
 }
 
-export function createInMemoryHistoryChunkStore(): HistoryChunkStore & {
-  readonly entries: Map<string, Uint8Array>;
-} {
-  const entries = new Map<string, Uint8Array>();
-  return {
-    entries,
-    async get(key) {
-      return entries.get(key);
-    },
-    async put(key, bytes) {
-      entries.set(key, bytes);
-    },
-    async delete(key) {
-      entries.delete(key);
-    },
-  };
-}
-
 async function writeChunk(
   sessionId: string,
   id: string,
