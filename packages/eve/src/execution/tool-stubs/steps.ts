@@ -1,5 +1,9 @@
 import { resumeSessionInbox } from "#execution/session-inbox/resume.js";
 import { getWritable } from "#compiled/@workflow/core/index.js";
+import {
+  readInProcessMatchedStubRules,
+  readInProcessStubFailure,
+} from "#execution/in-process/tool-stubs.js";
 import { getRun, resumeHook } from "#internal/workflow/runtime.js";
 import type { StubRequest } from "#execution/tool-stubs/playback.js";
 import {
@@ -112,7 +116,7 @@ export async function readStubFailure(sessionId: string): Promise<string | undef
       reader.releaseLock();
     }
   } catch (error) {
-    if (isMissingWorkflowWorld(error)) return undefined;
+    if (isMissingWorkflowWorld(error)) return readInProcessStubFailure(sessionId);
     throw error;
   }
 }
@@ -126,6 +130,8 @@ export async function failStubSessionStep(sessionId: string): Promise<void> {
 }
 
 export async function readMatchedStubRules(sessionId: string): Promise<readonly string[]> {
+  const inProcess = readInProcessMatchedStubRules(sessionId);
+  if (inProcess !== undefined) return inProcess;
   try {
     const stream = getRun(sessionId).getReadable<string>({ namespace: STUB_MATCHES_NAMESPACE });
     const tail = await stream.getTailIndex();
