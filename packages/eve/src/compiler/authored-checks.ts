@@ -147,11 +147,11 @@ async function scanConnectionApproval(sourcePath: string): Promise<ConnectionApp
   let operations: ConnectionApprovalScan["operations"];
   visitAst(await readAuthoredAst(sourcePath, "approval"), (node) => {
     if (node.type !== "ObjectExpression") return;
-    const properties = (node.properties as readonly AstNode[]).filter(
-      (property) => property.type === "Property",
-    );
+    const properties = node.properties as readonly AstNode[];
     const approval = unwrapExpression(
-      properties.find((property) => propertyName(property) === "approval")?.value,
+      properties.find(
+        (property) => property.type === "Property" && propertyName(property) === "approval",
+      )?.value,
     );
     if (!isFunctionNode(approval)) return;
     const matchesToolName = toolNameMatcher(approval!);
@@ -219,9 +219,13 @@ function comparedLiterals(node: AstNode, matchesToolName: (node: unknown) => boo
 function readOperationsFilter(
   properties: readonly AstNode[],
 ): ConnectionApprovalScan["operations"] | undefined {
-  const operations = unwrapExpression(
-    properties.find((property) => propertyName(property) === "operations")?.value,
+  const lastPossibleOperations = properties.findLast(
+    (property) =>
+      property.type === "SpreadElement" ||
+      (property.type === "Property" && propertyName(property) === "operations"),
   );
+  if (lastPossibleOperations?.type !== "Property") return undefined;
+  const operations = unwrapExpression(lastPossibleOperations.value);
   if (operations?.type !== "ObjectExpression") return undefined;
   const operationProperties = operations.properties as readonly AstNode[];
   if (operationProperties.some((property) => property.type === "SpreadElement")) return undefined;

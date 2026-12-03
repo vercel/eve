@@ -429,6 +429,10 @@ const CONTROLS: readonly {
 }[] = [
   { id: "the baseline agent" },
   {
+    id: "an oversized Next.js config skipped by the project check",
+    files: { "next.config.ts": `export default {};\n${" ".repeat(1024 * 1024)}` },
+  },
+  {
     id: "a web frontend with src/agent.ts and src/tools/ built on eve/client",
     files: {
       "src/agent.ts": `import { Client } from "eve/client";\nexport const agent = new Client({ baseUrl: "/" });\n`,

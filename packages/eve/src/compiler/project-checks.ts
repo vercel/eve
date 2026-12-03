@@ -1,5 +1,7 @@
-import { readdir, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
+import { buffer } from "node:stream/consumers";
 
 import type { CompilerDiagnostic } from "#compiler/diagnostics.js";
 import { ROOT_COMPILED_AGENT_NODE_ID, type CompiledAgentManifest } from "#compiler/manifest.js";
@@ -19,6 +21,8 @@ const NEXT_CONFIG_FILE_NAMES = [
 ];
 
 const AGENT_SOURCE_DIRECTORY_NAMES = ["channels", "connections", "skills", "subagents", "tools"];
+
+const MAX_PROJECT_CHECK_FILE_BYTES = 1024 * 1024;
 
 const AUTHORING_IMPORT =
   /from\s+["']eve(?:\/(?:channels|connections|hooks|instructions|memory|sandbox|schedules|skills|tools)(?:\/[^"']*)?)?["']/;
@@ -51,8 +55,10 @@ function warning(code: string, message: string, sourcePath: string): CompilerDia
 }
 
 async function readPackageScripts(appRoot: string): Promise<Record<string, string>> {
-  const scripts = await readFile(join(appRoot, "package.json"), "utf8")
-    .then((text) => (JSON.parse(text) as { scripts?: unknown }).scripts)
+  const scripts = await readProjectCheckFile(join(appRoot, "package.json"))
+    .then((text) =>
+      text === undefined ? undefined : (JSON.parse(text) as { scripts?: unknown }).scripts,
+    )
     .catch(() => undefined);
   if (typeof scripts !== "object" || scripts === null) return {};
   return Object.fromEntries(
@@ -72,7 +78,7 @@ function diagnoseBuildScript(appRoot: string, build: string | undefined): Compil
   return [
     warning(
       PROJECT_BUILD_SCRIPT_SKIPS_EVE,
-      `package.json "build" runs ${JSON.stringify(build)}, which only compiles TypeScript and doesn't build the agent. Use "eve build", or "tsc --noEmit && eve build" to keep the type check.`,
+      `package.json "build" only compiles TypeScript and doesn't build the agent. Use "eve build", or "tsc --noEmit && eve build" to keep the type check.`,
       packageJsonPath,
     ),
   ];
@@ -85,7 +91,8 @@ async function diagnoseNextConfig(
   const configName = NEXT_CONFIG_FILE_NAMES.find((name) => entries.has(name));
   if (configName === undefined || entries.has("vercel.ts")) return [];
   const configPath = join(appRoot, configName);
-  if ((await readFile(configPath, "utf8")).includes("withEve")) return [];
+  const config = await readProjectCheckFile(configPath);
+  if (config === undefined || config.includes("withEve")) return [];
   return [
     warning(
       PROJECT_NEXT_CONFIG_MISSING_WITH_EVE,
@@ -105,7 +112,7 @@ async function diagnoseAgentFilesInSrc(
     if (
       entry.isFile() &&
       getSupportedModuleBaseName(entry.name) === "agent" &&
-      AUTHORING_IMPORT.test(await readFile(join(srcPath, entry.name), "utf8"))
+      (await importsEveAuthoringInFile(join(srcPath, entry.name)))
     ) {
       found.push(`src/${entry.name}`);
     }
@@ -130,10 +137,34 @@ async function diagnoseAgentFilesInSrc(
 async function importsEveAuthoring(directoryPath: string): Promise<boolean> {
   for (const entry of await readdir(directoryPath, { withFileTypes: true }).catch(() => [])) {
     if (!entry.isFile() || getSupportedModuleBaseName(entry.name) === null) continue;
-    const source = await readFile(join(directoryPath, entry.name), "utf8");
-    if (AUTHORING_IMPORT.test(source)) return true;
+    if (await importsEveAuthoringInFile(join(directoryPath, entry.name))) return true;
   }
   return false;
+}
+
+async function importsEveAuthoringInFile(path: string): Promise<boolean> {
+  const source = await readProjectCheckFile(path);
+  return source !== undefined && AUTHORING_IMPORT.test(source);
+}
+
+async function readProjectCheckFile(path: string): Promise<string | undefined> {
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size > MAX_PROJECT_CHECK_FILE_BYTES) return undefined;
+      const contents = await buffer(
+        file.createReadStream({ autoClose: false, end: MAX_PROJECT_CHECK_FILE_BYTES }),
+      );
+      return contents.length <= MAX_PROJECT_CHECK_FILE_BYTES
+        ? contents.toString("utf8")
+        : undefined;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return undefined;
+  }
 }
 
 async function readDirectoryNames(directoryPath: string): Promise<Set<string>> {
