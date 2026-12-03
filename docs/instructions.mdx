@@ -59,7 +59,7 @@ A dynamic user instruction joins the conversation history only when its content 
 
 See [Dynamic capabilities](./guides/dynamic-capabilities) for examples and failure behavior.
 
-A session that replaced a [stranded session](./concepts/execution-model-and-durability#what-a-replacement-session-receives) can receive the earlier conversation. In a user-role instruction, read the earlier session's stream with `sessions.attach()` and `transcriptOf()`, memoized by that session's ID.
+A session that replaced a [stranded session](./concepts/execution-model-and-durability#what-a-replacement-session-receives) can receive the earlier conversation when the stranded session's run data is retained. In a user-role instruction, read the earlier session's stream with `sessions.attach()` and `transcriptOf()`, memoized by that session's ID.
 
 ## History controls and prompt caching
 
