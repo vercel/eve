@@ -94,6 +94,7 @@ export async function notifyCancelledTaskCallerStep(input: {
       usageDelta,
     },
     output: error,
+    ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
     subagentName: input.caller.subagentName,
   };
   const result = input.usage === undefined ? base : { ...base, usage: input.usage };
@@ -132,6 +133,7 @@ function createSettledTurnResult(input: {
         usageDelta,
       },
       output: error,
+      ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
       subagentName: input.caller.subagentName,
     };
   }
@@ -147,6 +149,7 @@ function createSettledTurnResult(input: {
       usageDelta,
     },
     output,
+    ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
     subagentName: input.caller.subagentName,
   };
   return input.settled.usage === undefined ? result : { ...result, usage: input.settled.usage };
@@ -184,6 +187,7 @@ export async function resolveInitialTurnCallerStep(input: {
 
   return {
     callId: adapter.state.callId,
+    ...(typeof adapter.state.replyId === "string" && { replyId: adapter.state.replyId }),
     replyTo: { kind: "hook", token: adapter.state.parentContinuationToken },
     subagentName: adapter.state.subagentName,
   };
@@ -213,10 +217,14 @@ export function bindTurnCallerContext(
   ) {
     throw new Error("Delegated local turn is missing its subagent adapter binding.");
   }
-  const state = Reflect.get(adapter, "state") as SubagentAdapterState;
+  const { replyId: _previousReplyId, ...restState } = Reflect.get(
+    adapter,
+    "state",
+  ) as SubagentAdapterState;
   const nextState: SubagentAdapterState = {
-    ...state,
+    ...restState,
     callId: caller.callId,
+    ...(caller.replyId !== undefined && { replyId: caller.replyId }),
     parentContinuationToken: caller.replyTo.token,
     subagentName: caller.subagentName,
   };
