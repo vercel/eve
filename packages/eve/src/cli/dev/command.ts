@@ -327,6 +327,9 @@ export function registerDevelopmentCommand(input: {
         : undefined;
 
     try {
+      if (tuiStartupPromise !== undefined) {
+        await tuiStartupPromise;
+      }
       const startHost = runtime.startHost ?? (await loadStartHost());
       const useInProcessSession =
         runtime.startHost === undefined &&

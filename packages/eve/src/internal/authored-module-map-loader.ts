@@ -18,10 +18,7 @@ import {
   type CompiledModuleMap,
 } from "#compiler/module-map.js";
 import { loadFrameworkProgrammaticModule } from "#framework/sources/registry.js";
-import {
-  bundleAuthoredModuleMapForGeneration,
-  loadAuthoredModuleNamespace,
-} from "#internal/authored-module-loader.js";
+import { loadAuthoredModuleNamespace } from "#internal/authored-module-loader.js";
 import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import {
   createAuthoredModuleGraph,
@@ -77,6 +74,8 @@ async function hydrateCompiledModuleMapFromManifest(
       (node) => node.extensionMounts.length > 0,
     )
   ) {
+    const { bundleAuthoredModuleMapForGeneration } =
+      await import("#internal/authored-module-loader.js");
     const moduleMapPath = join(runtimeAppRoot, ".eve", "compile", "authored-module-map.mjs");
     const { code } = await bundleAuthoredModuleMapForGeneration({
       appRoot: authoredAppRoot,

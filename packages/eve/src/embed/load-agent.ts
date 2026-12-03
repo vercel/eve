@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
-import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
@@ -10,7 +9,6 @@ import {
   registerCodeWorkflow,
   type CodeWorkflowFunction as WorkflowFunction,
 } from "#execution/in-process/code-workflows.js";
-import { prewarmAppSandboxes } from "#execution/sandbox/prewarm.js";
 import {
   computeExtensionModuleMapFingerprint,
   loadCompiledModuleMapFromAuthoredSource,
@@ -46,14 +44,16 @@ export async function loadAgent(
   options: LoadAgentOptions = {},
 ): Promise<SessionAgent> {
   const appRoot = options.appRoot ?? dirname(agentRoot);
+  const modeKey = `${agentRoot}:${JSON.stringify(options.developmentExtensions ?? null)}:${process.env.EVE_E2E_MODEL ?? ""}`;
   const generationKey = createHash("sha256")
-    .update(`${agentRoot}:${options.cacheBust ?? "0"}`)
+    .update(`${modeKey}:${options.cacheBust ?? "0"}`)
     .digest("hex")
     .slice(0, 12);
   const snapshotRoot = join(appRoot, ".eve", "in-process", generationKey);
   const artifactRoot = join(snapshotRoot, ".eve");
   const { compileResult, compiledArtifactsSource, fingerprint, moduleGraph, moduleMap } =
     await runWithInProcessCompile(async () => {
+      const { compileAgentInWorkspace } = await import("#compiler/compile-agent.js");
       const compiled = await compileAgentInWorkspace({
         artifactLocations: {
           publishedRoot: artifactRoot,
@@ -144,15 +144,19 @@ export async function loadAgent(
   let prewarmPromise: Promise<void> | undefined;
   const ensurePrewarmed = (): Promise<void> => {
     if (prewarmPromise === undefined) {
-      prewarmPromise = prewarmAppSandboxes({
-        appRoot,
-        compiledArtifactsSource,
-        loadAgentGraph: async () => graph,
-        moduleGraph,
-      }).catch((error: unknown) => {
-        prewarmPromise = undefined;
-        throw error;
-      });
+      prewarmPromise = import("#execution/sandbox/prewarm.js")
+        .then(({ prewarmAppSandboxes }) =>
+          prewarmAppSandboxes({
+            appRoot,
+            compiledArtifactsSource,
+            loadAgentGraph: async () => graph,
+            moduleGraph,
+          }),
+        )
+        .catch((error: unknown) => {
+          prewarmPromise = undefined;
+          throw error;
+        });
     }
     return prewarmPromise;
   };

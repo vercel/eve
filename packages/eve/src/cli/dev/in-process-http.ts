@@ -41,6 +41,7 @@ import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-a
 export interface InProcessHttpServerOptions {
   readonly agent: SessionAgent;
   readonly appRoot?: string;
+  readonly attachRequestListener?: boolean;
   readonly getAgent?: () => SessionAgent;
   readonly host?: string;
   readonly onReload?: () => Promise<string>;
@@ -48,6 +49,7 @@ export interface InProcessHttpServerOptions {
   readonly onResume?: () => Promise<void>;
   readonly port?: number;
   readonly readRevision?: () => Promise<string>;
+  readonly runtime?: InProcessRuntime;
   readonly server?: Server;
   readonly serverId?: string;
 }
@@ -56,6 +58,8 @@ export interface InProcessHttpServerHandle {
   readonly port: number;
   readonly runtime: InProcessRuntime;
   readonly url: string;
+  handleRequest(req: IncomingMessage, res: ServerResponse): void;
+  handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void;
   close(): Promise<void>;
 }
 
@@ -152,8 +156,9 @@ export async function startInProcessHttpServer(
     process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] = randomUUID();
   }
 
+  const ownsRuntime = options.runtime === undefined;
   let release: (() => void) | undefined;
-  let runtime: InProcessRuntime | undefined;
+  let runtime: InProcessRuntime | undefined = options.runtime;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
   let subscriptions: ReturnType<typeof createInProcessSubscriptionOwners> | undefined;
@@ -177,7 +182,9 @@ export async function startInProcessHttpServer(
         server!.close(() => resolveClose());
       });
     }
-    await runtime?.dispose().catch(() => {});
+    if (ownsRuntime) {
+      await runtime?.dispose().catch(() => {});
+    }
     release?.();
   };
 
@@ -214,13 +221,15 @@ export async function startInProcessHttpServer(
       },
     });
     release = agent.reference.kind === "runtime" ? holdSessionAgent(agent) : () => {};
-    runtime = createInProcessRuntime(
-      { agent: liveAgent },
-      { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
-    );
-    unregisterRuntime = registerInProcessRuntime(runtime);
-    subscriptions = createInProcessSubscriptionOwners();
-    unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
+    if (runtime === undefined) {
+      runtime = createInProcessRuntime(
+        { agent: liveAgent },
+        { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
+      );
+      unregisterRuntime = registerInProcessRuntime(runtime);
+      subscriptions = createInProcessSubscriptionOwners();
+      unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
+    }
 
     const resolveAppRoot = (): string => {
       const compiled = getAgent().compiled;
@@ -436,7 +445,7 @@ export async function startInProcessHttpServer(
 
     mountedState = await buildRouterState(getAgent());
 
-    server.on("request", (req: IncomingMessage, res: ServerResponse) => {
+    const handleRequest = (req: IncomingMessage, res: ServerResponse) => {
       stampDevelopmentClientAddress(
         req.headers,
         req.socket.remoteAddress,
@@ -453,9 +462,9 @@ export async function startInProcessHttpServer(
             res.end(JSON.stringify({ error: "Internal server error.", ok: false }));
           }
         });
-    });
+    };
 
-    server.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
+    const handleUpgrade = (req: IncomingMessage, socket: Socket, head: Buffer) => {
       stampDevelopmentClientAddress(
         req.headers,
         req.socket.remoteAddress,
@@ -473,9 +482,16 @@ export async function startInProcessHttpServer(
         .catch(() => {
           socket.destroy();
         });
-    });
+    };
+
+    if (options.attachRequestListener !== false) {
+      server.on("request", handleRequest);
+      server.on("upgrade", handleUpgrade);
+    }
 
     return {
+      handleRequest,
+      handleUpgrade,
       port: address.port,
       runtime,
       url,

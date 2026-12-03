@@ -1,4 +1,3 @@
-import { watch } from "#compiled/chokidar/index.js";
 import { loadAgent, type LoadAgentOptions } from "#embed/load-agent.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
@@ -32,6 +31,7 @@ export async function watchAgent(
   agentRoot: string,
   options: WatchAgentOptions = {},
 ): Promise<WatchedAgent> {
+  const chokidarPromise = import("#compiled/chokidar/index.js");
   let generation = 0;
   let current = await loadAgent(agentRoot, {
     appRoot: options.appRoot,
@@ -85,11 +85,6 @@ export async function watchAgent(
     options.extraWatchPaths !== undefined && options.extraWatchPaths.length > 0
       ? [agentRoot, ...options.extraWatchPaths]
       : agentRoot;
-  const watcher = watch(watchTargets, {
-    ignoreInitial: true,
-    ignored: IGNORED_PATTERN,
-  });
-
   const scheduleReload = (changedPath: string) => {
     if (closed) return;
     if (!/\.(md|mdx)$/i.test(changedPath)) {
@@ -110,17 +105,34 @@ export async function watchAgent(
     }, debounceMs);
   };
 
-  watcher.on("add", scheduleReload);
-  watcher.on("change", scheduleReload);
-  watcher.on("unlink", scheduleReload);
-
-  await new Promise<void>((resolveReady) => {
-    watcher.once("ready", () => resolveReady());
-    watcher.on("error", (error) => {
+  let watcher: { close(): Promise<void> } | undefined;
+  const watcherReady = chokidarPromise
+    .then(
+      ({ watch }) =>
+        new Promise<void>((resolveReady) => {
+          if (closed) {
+            resolveReady();
+            return;
+          }
+          const instance = watch(watchTargets, {
+            ignoreInitial: true,
+            ignored: IGNORED_PATTERN,
+          });
+          instance.on("add", scheduleReload);
+          instance.on("change", scheduleReload);
+          instance.on("unlink", scheduleReload);
+          instance.once("ready", () => resolveReady());
+          instance.on("error", (error) => {
+            options.onError?.(error);
+            resolveReady();
+          });
+          watcher = instance;
+        }),
+    )
+    .catch((error) => {
       options.onError?.(error);
-      resolveReady();
     });
-  });
+  await watcherReady;
 
   return {
     get agent() {
@@ -158,7 +170,8 @@ export async function watchAgent(
         clearTimeout(timer);
         timer = undefined;
       }
-      await watcher.close();
+      await watcherReady;
+      await watcher?.close();
       await inflight.catch(() => {});
       releaseCurrent();
     },

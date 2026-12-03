@@ -6,6 +6,7 @@ type WorkflowSandboxModule = Pick<
 >;
 
 let installedWorkflowSandboxModule: WorkflowSandboxModule | undefined;
+let installedWorkflowSandboxLoader: (() => Promise<WorkflowSandboxModule>) | undefined;
 
 export function installWorkflowSandboxModule(module: WorkflowSandboxModule): () => void {
   const previous = installedWorkflowSandboxModule;
@@ -17,11 +18,29 @@ export function installWorkflowSandboxModule(module: WorkflowSandboxModule): () 
   };
 }
 
+export function installWorkflowSandboxLoader(
+  loader: () => Promise<WorkflowSandboxModule>,
+): () => void {
+  const previousLoader = installedWorkflowSandboxLoader;
+  const previousModule = installedWorkflowSandboxModule;
+  installedWorkflowSandboxLoader = loader;
+  return () => {
+    if (installedWorkflowSandboxLoader === loader) {
+      installedWorkflowSandboxLoader = previousLoader;
+      installedWorkflowSandboxModule = previousModule;
+    }
+  };
+}
+
 export async function loadWorkflowSandboxModule(): Promise<WorkflowSandboxModule> {
-  if (installedWorkflowSandboxModule === undefined) {
-    throw new Error(
-      "The workflow program runtime is not installed in this server. eve installs it only for agents whose manifest declares a generated-program tool; rebuild with `eve build` after adding one.",
-    );
+  if (installedWorkflowSandboxModule !== undefined) {
+    return installedWorkflowSandboxModule;
   }
-  return installedWorkflowSandboxModule;
+  if (installedWorkflowSandboxLoader !== undefined) {
+    installedWorkflowSandboxModule = await installedWorkflowSandboxLoader();
+    return installedWorkflowSandboxModule;
+  }
+  throw new Error(
+    "The workflow program runtime is not installed in this server. eve installs it only for agents whose manifest declares a generated-program tool; rebuild with `eve build` after adding one.",
+  );
 }
