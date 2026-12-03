@@ -11,6 +11,9 @@ import {
 type ToolingSandbox = Pick<SandboxSession, "resolvePath" | "run" | "writeTextFile">;
 
 const MIN_GH_VERSION = [2, 82, 1] as const;
+const GH_VERSION = "2.106.0";
+const GH_SHA256_AMD64 = "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033";
+const GH_SHA256_ARM64 = "5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67";
 
 /** Install CLI wrappers and signed commits. */
 export async function installCodeTooling(
@@ -47,47 +50,25 @@ function toolingInstallCommand(
   const paths = toolingPaths(sandbox);
   const quote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
   const [minMajor, minMinor, minPatch] = MIN_GH_VERSION;
-  const minGhVersion = MIN_GH_VERSION.join(".");
+  const ghVersionCheck = `[ -x /usr/bin/gh ] && /usr/bin/gh --version 2>/dev/null | awk 'NR==1 && $1=="gh" && $2=="version" && $3 ~ /^[0-9]+\\.[0-9]+\\.[0-9]+$/ { split($3, v, "."); ok = v[1]+0 > ${minMajor} || (v[1]+0 == ${minMajor} && (v[2]+0 > ${minMinor} || (v[2]+0 == ${minMinor} && v[3]+0 >= ${minPatch}))) } END { exit !ok }'`;
   return [
     "set -e",
     `mkdir -p ${quote(paths.root)}`,
     'if [ "$(id -u)" = 0 ]; then SUDO=; else SUDO="sudo -n"; fi',
     'INSTALL="$SUDO install"',
-    "check_gh() {",
-    "  GH_VERSION=",
-    '  [ -x "/usr/bin/gh" ] || return 1',
-    '  gh_line="$("/usr/bin/gh" --version 2>/dev/null | head -n 1)"',
-    '  case "$gh_line" in "gh version "*) ;; *) return 1 ;; esac',
-    '  gh_raw="${gh_line#gh version }"',
-    '  gh_raw="${gh_raw%% *}"',
-    '  gh_ver="${gh_raw%%[-+]*}"',
-    '  case "$gh_ver" in *[!0-9.]*|.*|*.|*..*|*.*.*.*) return 1 ;; *.*.*) ;; *) return 1 ;; esac',
-    '  GH_VERSION="$gh_raw"',
-    '  gh_major="${gh_ver%%.*}"; gh_rest="${gh_ver#*.}"; gh_minor="${gh_rest%%.*}"; gh_patch="${gh_rest#*.}"',
-    `  [ "$gh_major" -ne ${minMajor} ] && { [ "$gh_major" -gt ${minMajor} ] && return 0 || return 1; }`,
-    `  [ "$gh_minor" -ne ${minMinor} ] && { [ "$gh_minor" -gt ${minMinor} ] && return 0 || return 1; }`,
-    `  [ "$gh_patch" -ne ${minPatch} ] && { [ "$gh_patch" -gt ${minPatch} ] && return 0 || return 1; }`,
-    '  case "${gh_raw%%+*}" in *-*) return 1 ;; esac',
-    "}",
-    "if ! check_gh; then",
-    `  command -v apt-get >/dev/null 2>&1 || { echo "eve-code requires gh >= ${minGhVersion} at /usr/bin/gh\${GH_VERSION:+ (found $GH_VERSION)} or apt-get to install it" >&2; exit 1; }`,
-    '  [ -z "$SUDO" ] || command -v sudo >/dev/null 2>&1 || { echo "eve-code needs root or sudo to install gh" >&2; exit 1; }',
-    '  APT_INSTALL="$SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends"',
-    "  command -v curl >/dev/null 2>&1 && [ -s /etc/ssl/certs/ca-certificates.crt ] || { $SUDO apt-get update; $APT_INSTALL ca-certificates curl; }",
+    `if ! { ${ghVersionCheck}; }; then`,
+    '  case "$(uname -m)" in',
+    `    x86_64|amd64) GH_ARCH=amd64; GH_SHA256=${quote(GH_SHA256_AMD64)} ;;`,
+    `    aarch64|arm64) GH_ARCH=arm64; GH_SHA256=${quote(GH_SHA256_ARM64)} ;;`,
+    '    *) echo "eve-code: unsupported architecture for gh: $(uname -m)" >&2; exit 1 ;;',
+    "  esac",
+    `  GH_DIR="gh_${GH_VERSION}_linux_\${GH_ARCH}"`,
     '  GH_TMP="$(mktemp -d)"',
-    "  trap 'rm -rf \"$GH_TMP\"' EXIT",
-    '  curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o "$GH_TMP/githubcli-archive-keyring.gpg"',
-    '  GH_ARCH="$(dpkg --print-architecture)"',
-    '  [ -n "$GH_ARCH" ] || { echo "eve-code could not determine package architecture for gh" >&2; exit 1; }',
-    "  $INSTALL -d -m 755 /etc/apt/keyrings /etc/apt/sources.list.d /etc/apt/preferences.d",
-    '  $INSTALL -m 644 "$GH_TMP/githubcli-archive-keyring.gpg" /etc/apt/keyrings/githubcli-archive-keyring.gpg',
-    '  printf \'deb [arch=%s signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\\n\' "$GH_ARCH" > "$GH_TMP/github-cli.list"',
-    '  $INSTALL -m 644 "$GH_TMP/github-cli.list" /etc/apt/sources.list.d/github-cli.list',
-    "  printf 'Package: gh\\nPin: origin cli.github.com\\nPin-Priority: 1000\\n' > \"$GH_TMP/github-cli\"",
-    '  $INSTALL -m 644 "$GH_TMP/github-cli" /etc/apt/preferences.d/github-cli',
-    "  $SUDO apt-get update",
-    "  $APT_INSTALL gh",
-    `  check_gh || { echo "eve-code requires gh >= ${minGhVersion} at /usr/bin/gh\${GH_VERSION:+ (found $GH_VERSION)}" >&2; exit 1; }`,
+    `  trap 'rm -rf "$GH_TMP"' EXIT`,
+    `  curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/\${GH_DIR}.tar.gz" -o "$GH_TMP/gh.tar.gz"`,
+    '  echo "${GH_SHA256}  $GH_TMP/gh.tar.gz" | sha256sum -c - >/dev/null',
+    '  tar -xzf "$GH_TMP/gh.tar.gz" -C "$GH_TMP" "${GH_DIR}/bin/gh"',
+    '  $INSTALL -m 755 "$GH_TMP/${GH_DIR}/bin/gh" /usr/bin/gh',
     "fi",
     `chmod 755 ${quote(paths.ghWrapper)} ${quote(paths.signedCommit)}`,
     `$INSTALL -d -o root -g root -m 755 ${quote(paths.trustedRoot)}`,

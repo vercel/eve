@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -39,88 +39,53 @@ test("tooling installer shell parses without executing an installation", async (
   }
 });
 
-test("tooling installer upgrades outdated system gh from the official apt repo and enforces the minimum version", async () => {
-  const [
-    upgraded,
-    fresh,
-    exactMin,
-    threeDigitMinor,
-    boundaryOutdated,
-    prereleaseOutdated,
-    staleAfterApt,
-  ] = await Promise.all([
+test("tooling installer downloads pinned gh tarball when missing or below 2.82.1 and skips when current", async () => {
+  const [upgraded, fresh, exactMin, threeDigitMinor, prerelease, badChecksum] = await Promise.all([
     runInstallerScenario({
       initialGhVersion: "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)",
-      hasApt: true,
-      officialAptGhVersion: "gh version 2.89.0 (2026-04-01)",
       shell: "sh",
-      uid: 1000,
     }),
     runInstallerScenario({
       initialGhVersion: null,
-      hasApt: true,
-      hasCaCerts: false,
-      officialAptGhVersion: "gh version 2.89.0 (2026-04-01)",
       shell: "bash",
     }),
     runInstallerScenario({
       initialGhVersion: "gh version 2.82.1 (2025-10-22)",
-      hasApt: true,
-      officialAptGhVersion: "gh version 2.89.0 (2026-04-01)",
     }),
     runInstallerScenario({
       initialGhVersion: "gh version 2.100.0 (2026-10-01)",
-      hasApt: true,
-      officialAptGhVersion: "gh version 2.89.0 (2026-04-01)",
-    }),
-    runInstallerScenario({
-      initialGhVersion: "gh version 2.82.0 (2025-10-20)",
-      hasApt: false,
     }),
     runInstallerScenario({
       initialGhVersion: "gh version 2.82.1-rc.1 (2025-10-21)",
-      hasApt: false,
     }),
     runInstallerScenario({
-      initialGhVersion: "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)",
-      hasApt: true,
-      officialAptGhVersion: "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)",
+      initialGhVersion: null,
+      verifyRealSha256: true,
     }),
   ]);
 
   assert.equal(upgraded.error, null);
-  assert.match(upgraded.installedGhVersion, /^gh version 2\.89\.0/u);
-  assert.deepEqual(upgraded.aptLog, ["update", "install -y --no-install-recommends gh"]);
+  assert.equal(upgraded.downloaded, true);
+  assert.equal(upgraded.installedGhVersion, "gh version 2.106.0 (2026-04-01)");
 
   assert.equal(fresh.error, null);
-  assert.match(fresh.installedGhVersion, /^gh version 2\.89\.0/u);
-  assert.deepEqual(fresh.aptLog, [
-    "update",
-    "install -y --no-install-recommends ca-certificates curl",
-    "update",
-    "install -y --no-install-recommends gh",
-  ]);
+  assert.equal(fresh.downloaded, true);
+  assert.equal(fresh.installedGhVersion, "gh version 2.106.0 (2026-04-01)");
 
   assert.equal(exactMin.error, null);
+  assert.equal(exactMin.downloaded, false);
   assert.equal(exactMin.installedGhVersion, "gh version 2.82.1 (2025-10-22)");
-  assert.deepEqual(exactMin.aptLog, []);
 
   assert.equal(threeDigitMinor.error, null);
+  assert.equal(threeDigitMinor.downloaded, false);
   assert.equal(threeDigitMinor.installedGhVersion, "gh version 2.100.0 (2026-10-01)");
-  assert.deepEqual(threeDigitMinor.aptLog, []);
 
-  assert.match(
-    boundaryOutdated.error?.message ?? "",
-    /gh >= 2\.82\.1 at \/usr\/bin\/gh \(found 2\.82\.0\)/u,
-  );
-  assert.match(
-    prereleaseOutdated.error?.message ?? "",
-    /gh >= 2\.82\.1 at \/usr\/bin\/gh \(found 2\.82\.1-rc\.1\)/u,
-  );
-  assert.match(
-    staleAfterApt.error?.message ?? "",
-    /gh >= 2\.82\.1 at \/usr\/bin\/gh \(found 2\.46\.0\)/u,
-  );
+  assert.equal(prerelease.error, null);
+  assert.equal(prerelease.downloaded, true);
+  assert.equal(prerelease.installedGhVersion, "gh version 2.106.0 (2026-04-01)");
+
+  assert.match(badChecksum.error?.message ?? "", /tooling installation failed/u);
+  assert.equal(badChecksum.installedGhVersion, "");
 });
 
 test("signed commit missing-token error names the authenticated gh invocation", async () => {
@@ -291,82 +256,46 @@ function assertSignedCommitSourceOrder() {
   assert.doesNotMatch(GH_SIGNED_COMMIT_SOURCE, /git\("reset", "--hard"/u);
 }
 
-interface InstallerScenarioOptions {
-  readonly hasApt: boolean;
-  readonly hasCaCerts?: boolean;
+async function runInstallerScenario(options: {
   readonly initialGhVersion: string | null;
-  readonly officialAptGhVersion?: string;
   readonly shell?: "bash" | "sh";
-  readonly uid?: number;
-}
-
-const SYSTEM_TOOLS = [
-  "mkdir",
-  "chmod",
-  "cp",
-  "cat",
-  "head",
-  "rm",
-  "mktemp",
-  "env",
-  "sh",
-  "bash",
-] as const;
-let resolvedSystemTools: Promise<readonly (readonly [string, string])[]> | undefined;
-
-function getSystemTools(): Promise<readonly (readonly [string, string])[]> {
-  resolvedSystemTools ??= Promise.all(
-    SYSTEM_TOOLS.map(
-      async (tool) =>
-        [
-          tool,
-          (await execFileAsync("sh", ["-c", 'command -v "$1"', "_", tool])).stdout.trim(),
-        ] as const,
-    ),
-  );
-  return resolvedSystemTools;
-}
-
-async function runInstallerScenario(options: InstallerScenarioOptions): Promise<{
-  readonly aptLog: readonly string[];
+  readonly verifyRealSha256?: boolean;
+}): Promise<{
+  readonly downloaded: boolean;
   readonly error: Error | null;
   readonly installedGhVersion: string;
 }> {
   const root = await mkdtemp(join(tmpdir(), "eve-code-installer-"));
   const workspace = join(root, "workspace");
   const fakeBin = join(root, "bin");
-  const sysBin = join(root, "sysbin");
   const usrBin = join(root, "usr", "bin");
   const usrLocalBin = join(root, "usr", "local", "bin");
-  const caBundlePath = join(root, "etc", "ssl", "certs", "ca-certificates.crt");
-  const aptLogPath = join(root, "apt.log");
-  const uid = options.uid ?? 0;
+  const tarballPath = join(root, "fixture-gh.tar.gz");
+  const curlMarker = join(root, "curled");
   try {
+    const pkgDir = join(root, "pkg", "gh_2.106.0_linux_amd64", "bin");
     await Promise.all([
       mkdir(workspace, { recursive: true }),
       mkdir(fakeBin, { recursive: true }),
-      mkdir(sysBin, { recursive: true }),
       mkdir(usrBin, { recursive: true }),
       mkdir(usrLocalBin, { recursive: true }),
+      mkdir(pkgDir, { recursive: true }),
     ]);
 
-    const tools = await getSystemTools();
-    await Promise.all(tools.map(([tool, target]) => symlink(target, join(sysBin, tool))));
+    await writeExecutable(
+      join(pkgDir, "gh"),
+      '#!/bin/sh\necho "gh version 2.106.0 (2026-04-01)"\n',
+    );
+    await execFileAsync("tar", [
+      "-czf",
+      tarballPath,
+      "-C",
+      join(root, "pkg"),
+      "gh_2.106.0_linux_amd64",
+    ]);
 
-    if (options.hasCaCerts !== false) {
-      await mkdir(dirname(caBundlePath), { recursive: true });
-      await writeFile(caBundlePath, "fake-ca\n");
-    }
-
-    await writeExecutable(join(fakeBin, "id"), `#!/bin/sh\necho ${uid}\n`);
-    await writeExecutable(join(fakeBin, "dpkg"), "#!/bin/sh\necho amd64\n");
-    if (uid !== 0) {
-      await writeExecutable(
-        join(fakeBin, "sudo"),
-        '#!/bin/sh\nif [ "$1" = "-n" ]; then shift; fi\nexec "$@"\n',
-      );
-    }
-
+    await writeExecutable(join(fakeBin, "id"), "#!/bin/sh\necho 0\n");
+    await writeExecutable(join(fakeBin, "uname"), "#!/bin/sh\necho x86_64\n");
     await writeExecutable(
       join(fakeBin, "install"),
       `#!/bin/sh
@@ -378,52 +307,22 @@ done
 if [ "$dir" = 1 ]; then mkdir -p "$@"; [ -z "$mode" ] || chmod "$mode" "$@"; else cp "$1" "$2"; [ -z "$mode" ] || chmod "$mode" "$2"; fi
 `,
     );
-
     await writeExecutable(
       join(fakeBin, "curl"),
       `#!/bin/sh
 set -e
-[ -s ${JSON.stringify(caBundlePath)} ] || { echo "missing ca-certificates" >&2; exit 60; }
 out=; url=
 while [ $# -gt 0 ]; do
   case "$1" in -o) out="$2"; shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac
 done
-[ "$url" = "https://cli.github.com/packages/githubcli-archive-keyring.gpg" ] && [ -n "$out" ] || { echo "unexpected curl: $*" >&2; exit 1; }
-printf "fake-gh-keyring\\n" > "$out"
+[ "$url" = "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz" ] && [ -n "$out" ] || { echo "unexpected curl: $*" >&2; exit 1; }
+cp ${JSON.stringify(tarballPath)} "$out"
+printf ok > ${JSON.stringify(curlMarker)}
 `,
     );
-
-    if (options.hasApt) {
-      const keyringPath = join(root, "etc", "apt", "keyrings", "githubcli-archive-keyring.gpg");
-      const listPath = join(root, "etc", "apt", "sources.list.d", "github-cli.list");
-      const prefPath = join(root, "etc", "apt", "preferences.d", "github-cli");
-      const officialUpdatedPath = join(root, "official-updated");
-      const expectedList = `deb [arch=amd64 signed-by=${keyringPath}] https://cli.github.com/packages stable main`;
-      const officialVersion = options.officialAptGhVersion ?? "gh version 2.89.0 (2026-04-01)";
-      await writeExecutable(
-        join(fakeBin, "apt-get"),
-        `#!/bin/sh
-set -e
-printf '%s\\n' "$*" >> ${JSON.stringify(aptLogPath)}
-if [ "$1" = "update" ]; then
-  if [ -f ${JSON.stringify(keyringPath)} ] && [ "$(cat ${JSON.stringify(keyringPath)})" = "fake-gh-keyring" ] && [ -f ${JSON.stringify(listPath)} ] && [ "$(cat ${JSON.stringify(listPath)})" = ${JSON.stringify(expectedList)} ] && [ -f ${JSON.stringify(prefPath)} ] && [ "$(cat ${JSON.stringify(prefPath)})" = "$(printf 'Package: gh\\nPin: origin cli.github.com\\nPin-Priority: 1000')" ]; then
-    printf 'ok\\n' > ${JSON.stringify(officialUpdatedPath)}
-  fi
-  exit 0
-fi
-[ "$1" = "install" ] || exit 0
-for arg in "$@"; do
-  if [ "$arg" = "ca-certificates" ]; then mkdir -p ${JSON.stringify(dirname(caBundlePath))}; printf 'fake-ca\\n' > ${JSON.stringify(caBundlePath)}; fi
-  if [ "$arg" = "gh" ]; then
-    if [ -f ${JSON.stringify(officialUpdatedPath)} ]; then ver=${JSON.stringify(officialVersion)}; else ver="gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)"; fi
-    printf '#!/bin/sh\\necho %s\\n' "'$ver'" > ${JSON.stringify(join(usrBin, "gh"))}
-    chmod 755 ${JSON.stringify(join(usrBin, "gh"))}
-  fi
-done
-`,
-      );
+    if (!options.verifyRealSha256) {
+      await writeExecutable(join(fakeBin, "sha256sum"), "#!/bin/sh\nexit 0\n");
     }
-
     if (options.initialGhVersion !== null) {
       await writeExecutable(
         join(usrBin, "gh"),
@@ -443,28 +342,20 @@ done
           const sandboxedCommand = command
             .replaceAll("/usr/bin/gh", join(root, "usr/bin/gh"))
             .replaceAll("/usr/local/lib/eve-code", join(root, "usr/local/lib/eve-code"))
-            .replaceAll("/usr/local/bin/", `${join(root, "usr/local/bin")}/`)
-            .replaceAll("/etc/apt/", `${join(root, "etc/apt")}/`)
-            .replaceAll("/etc/ssl/", `${join(root, "etc/ssl")}/`);
+            .replaceAll("/usr/local/bin/", `${join(root, "usr/local/bin")}/`);
           try {
             const { stdout, stderr } = await execFileAsync(
               options.shell ?? "sh",
               ["-c", sandboxedCommand],
-              {
-                env: { PATH: `${fakeBin}:${usrBin}:${sysBin}`, TMPDIR: root },
-              },
+              { env: { PATH: `${fakeBin}:${process.env.PATH ?? ""}`, TMPDIR: root } },
             );
-            return {
-              exitCode: 0,
-              stdout: stdout.replaceAll(root, ""),
-              stderr: stderr.replaceAll(root, ""),
-            };
+            return { exitCode: 0, stdout, stderr };
           } catch (error: unknown) {
             const failed = error as { code?: number; stdout?: string; stderr?: string };
             return {
               exitCode: typeof failed.code === "number" ? failed.code : 1,
-              stdout: String(failed.stdout ?? "").replaceAll(root, ""),
-              stderr: String(failed.stderr ?? "").replaceAll(root, ""),
+              stdout: String(failed.stdout ?? ""),
+              stderr: String(failed.stderr ?? ""),
             };
           }
         },
@@ -473,8 +364,10 @@ done
       caught = error instanceof Error ? error : new Error(String(error));
     }
 
-    const aptLogRaw = await readFile(aptLogPath, "utf8").catch(() => "");
-    const aptLog = aptLogRaw.split("\n").filter((line) => line.length > 0);
+    const downloaded = await readFile(curlMarker, "utf8").then(
+      () => true,
+      () => false,
+    );
     let installedGhVersion = "";
     try {
       installedGhVersion = (
@@ -482,7 +375,7 @@ done
       ).stdout.trim();
     } catch {}
 
-    return { aptLog, error: caught, installedGhVersion };
+    return { downloaded, error: caught, installedGhVersion };
   } finally {
     await rm(root, { force: true, recursive: true });
   }
