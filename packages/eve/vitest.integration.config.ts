@@ -4,9 +4,13 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 import { SHARED_STATE_USE } from "./test/setup/shared-state-use.js";
+import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
 import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
 
-import { workflow } from "./src/internal/testing/workflow-vitest-plugin.js";
+import {
+  createWorkflowVitestAliases,
+  workflow,
+} from "./src/internal/testing/workflow-vitest-plugin.js";
 
 const INTEGRATION_TESTS = ["src/**/*.integration.test.ts", "test/**/*.integration.test.ts"];
 const LINUX_ONLY_MARKER = "// @linux-only:";
@@ -38,13 +42,21 @@ if (linuxOnlyTests.length === 0) {
   );
 }
 
-function isolatedIntegrationTests(): string[] {
-  return integrationTestFiles()
-    .filter((file) => SHARED_STATE_USE.test(readFileSync(ROOT + file, "utf8")))
-    .sort();
-}
+const fastIsolatedTests: string[] = [];
+const fastSharedTests: string[] = [];
+const workflowIsolatedTests: string[] = [];
+const workflowSharedTests: string[] = [];
 
-const isolatedTests = isolatedIntegrationTests();
+for (const file of integrationTestFiles().sort()) {
+  const source = readFileSync(ROOT + file, "utf8");
+  const isolated = SHARED_STATE_USE.test(source);
+  const usesWorkflow = isWorkflowIntegrationTest(file, source);
+  if (usesWorkflow) {
+    (isolated ? workflowIsolatedTests : workflowSharedTests).push(file);
+  } else {
+    (isolated ? fastIsolatedTests : fastSharedTests).push(file);
+  }
+}
 
 const EXCLUDE = [
   "**/node_modules/**",
@@ -54,13 +66,17 @@ const EXCLUDE = [
     : []),
 ];
 
-const SETUP_FILES = ["./test/setup/mock-ai-gateway.ts", "./test/setup/workflow-setup.ts"];
+const FAST_SETUP_FILES = [
+  "./src/internal/testing/reset-test-realm.ts",
+  "./test/setup/mock-ai-gateway.ts",
+];
+const WORKFLOW_SETUP_FILES = [...FAST_SETUP_FILES, "./test/setup/workflow-setup.ts"];
 
 export default defineConfig({
-  plugins: [workflow()],
   resolve: {
     alias: [
       ...workspaceChannelPackages,
+      ...createWorkflowVitestAliases(),
       {
         find: /^#compiled\/(.+)\.js$/,
         replacement: new URL("./.generated/compiled/$1.js", import.meta.url).pathname,
@@ -74,7 +90,6 @@ export default defineConfig({
   test: {
     env: { EVE_CHECK_SESSION_EVENTS: "1" },
     environment: "node",
-    globalSetup: ["./test/setup/clear-workflow-cache.ts"],
     server: {
       deps: {
         inline: [/@beeper\/chat-adapter-matrix/u],
@@ -85,23 +100,49 @@ export default defineConfig({
       {
         extends: true,
         test: {
-          name: "integration-isolated",
-          include: isolatedTests,
+          name: "integration-fast-isolated",
+          include: fastIsolatedTests,
           exclude: EXCLUDE,
-          setupFiles: ["./src/internal/testing/reset-test-realm.ts", ...SETUP_FILES],
+          setupFiles: FAST_SETUP_FILES,
         },
       },
       {
         extends: true,
         test: {
-          name: "integration-shared",
-          include: INTEGRATION_TESTS,
-          exclude: [...EXCLUDE, ...isolatedTests],
+          name: "integration-fast-shared",
+          include: fastSharedTests,
+          exclude: EXCLUDE,
           isolate: false,
           setupFiles: [
             "./src/internal/testing/reset-test-realm.ts",
             "./test/setup/shared-state-guard.ts",
-            ...SETUP_FILES,
+            "./test/setup/mock-ai-gateway.ts",
+          ],
+        },
+      },
+      {
+        extends: true,
+        plugins: [workflow()],
+        test: {
+          name: "integration-workflow-isolated",
+          include: workflowIsolatedTests,
+          exclude: EXCLUDE,
+          setupFiles: WORKFLOW_SETUP_FILES,
+        },
+      },
+      {
+        extends: true,
+        plugins: [workflow()],
+        test: {
+          name: "integration-workflow-shared",
+          include: workflowSharedTests,
+          exclude: EXCLUDE,
+          isolate: false,
+          setupFiles: [
+            "./src/internal/testing/reset-test-realm.ts",
+            "./test/setup/shared-state-guard.ts",
+            "./test/setup/mock-ai-gateway.ts",
+            "./test/setup/workflow-setup.ts",
           ],
         },
       },

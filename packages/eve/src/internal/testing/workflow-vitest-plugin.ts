@@ -27,6 +27,16 @@ interface Plugin {
   readonly transform?: (code: string, id: string) => unknown;
 }
 
+export function createWorkflowVitestAliases(): ReadonlyArray<{
+  readonly find: RegExp;
+  readonly replacement: string;
+}> {
+  return WORKFLOW_VITEST_ALIASES.map(([specifier, target]) => ({
+    find: exactRegex(specifier),
+    replacement: fileURLToPath(new URL(target, import.meta.url)).replaceAll("\\", "/"),
+  }));
+}
+
 export function workflow(): Plugin[] {
   return [
     createWorkflowTransformPlugin(),
@@ -34,10 +44,7 @@ export function workflow(): Plugin[] {
       config() {
         return {
           resolve: {
-            alias: WORKFLOW_VITEST_ALIASES.map(([specifier, target]) => ({
-              find: exactRegex(specifier),
-              replacement: fileURLToPath(new URL(target, import.meta.url)).replaceAll("\\", "/"),
-            })),
+            alias: [...createWorkflowVitestAliases()],
           },
           test: {
             globalSetup: ["./test/setup/workflow-global-setup.ts"],
@@ -64,7 +71,8 @@ function createWorkflowTransformPlugin(): Plugin {
       if (
         normalizedId.includes(`/${WORKFLOW_TEST_OUTPUT_DIR}/`) ||
         normalizedId.includes("/node_modules/") ||
-        !isJavaScriptLikePath(id)
+        !isJavaScriptLikePath(id) ||
+        (!code.includes("use step") && !code.includes("use workflow"))
       ) {
         return null;
       }
