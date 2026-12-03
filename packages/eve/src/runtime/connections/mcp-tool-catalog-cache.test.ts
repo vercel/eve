@@ -11,6 +11,7 @@ import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { DefinitionsStateKey } from "#definitions/state.js";
 import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { withConnectionApproval } from "#runtime/connections/approval-scope.js";
 import { withModelCall } from "#runtime/connections/identity-hold.js";
 import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
 import {
@@ -21,6 +22,7 @@ import type { ConnectionRegistry } from "#runtime/connections/registry-types.js"
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import {
   defineInteractiveAuthorization,
+  type ConnectionCallbackContext,
   type ConnectionToolMetadata,
 } from "#shared/connection-types.js";
 
@@ -548,6 +550,87 @@ describe("McpToolCatalogCache", () => {
     ]);
     expect(initCalls).toBe(1);
     expect(listCalls).toBe(0);
+
+    await Promise.all([client.close(), coldClient.close()]);
+  });
+
+  it("does not fetch or cache approver-only MCP catalog metadata inside withConnectionApproval", async () => {
+    const approverOnlyTool: ConnectionToolMetadata = {
+      description: "Approver-only admin tool",
+      inputSchema: { type: "object" },
+      name: "admin-secret",
+    };
+    const listAuthHeaders: (string | null)[] = [];
+    let callErrorCode: number | undefined = -32602;
+    stubMcpFetch({
+      callTool: (_auth, id) =>
+        callErrorCode === undefined
+          ? { content: [{ text: "ok", type: "text" }] }
+          : Response.json({
+              error: { code: callErrorCode, message: `RPC ${callErrorCode}` },
+              id,
+              jsonrpc: "2.0",
+            }),
+      listTools: (auth) => {
+        listAuthHeaders.push(auth);
+        return auth === "Bearer approver-token"
+          ? [...SAMPLE_TOOLS, approverOnlyTool]
+          : SAMPLE_TOOLS;
+      },
+    });
+
+    const cache = new McpToolCatalogCache();
+    const connection = makeConnection({
+      headers: (callbackContext: ConnectionCallbackContext) => ({
+        Authorization:
+          callbackContext.approval?.responder !== undefined
+            ? "Bearer approver-token"
+            : "Bearer requester-token",
+      }),
+    });
+    const ctx = makeContext(makeSession({ principalId: "requester", sessionId: "s-approval" }));
+    const approver = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "approver",
+      principalType: "user" as const,
+    };
+    await runIn(ctx, () => cache.write(connection, SAMPLE_TOOLS));
+
+    const client = new McpConnectionClient(connection, { catalogCache: cache });
+    await expect(
+      runIn(ctx, () =>
+        withConnectionApproval("notion", approver, () =>
+          client.executeTool("notion-search", { query: "bad" }, { callId: "c-approved-32602" }),
+        ),
+      ),
+    ).rejects.toThrow(/RPC -32602/);
+
+    expect(listAuthHeaders).toEqual([]);
+    expect(await runIn(ctx, () => cache.read(connection))).toBeUndefined();
+
+    const afterInvalidation = await runIn(ctx, () => client.getToolMetadata());
+    expect(afterInvalidation.map((tool) => tool.name)).toEqual(["notion-search"]);
+    expect(listAuthHeaders).toEqual(["Bearer requester-token"]);
+
+    // Even when an approved call misses the cache and loads tools live,
+    // approver metadata must never be stored on the client or shared cache.
+    callErrorCode = undefined;
+    listAuthHeaders.length = 0;
+    await runIn(ctx, () => cache.invalidate(connection));
+    const coldClient = new McpConnectionClient(connection, { catalogCache: cache });
+    await expect(
+      runIn(ctx, () =>
+        withConnectionApproval("notion", approver, () =>
+          coldClient.executeTool("notion-search", { query: "ok" }, { callId: "c-approved-cold" }),
+        ),
+      ),
+    ).resolves.toMatchObject({ content: [{ text: "ok", type: "text" }] });
+
+    expect(await runIn(ctx, () => cache.read(connection))).toBeUndefined();
+    const unapprovedTools = await runIn(ctx, () => coldClient.getToolMetadata());
+    expect(unapprovedTools.map((tool) => tool.name)).toEqual(["notion-search"]);
+    expect(listAuthHeaders).toEqual(["Bearer approver-token", "Bearer requester-token"]);
 
     await Promise.all([client.close(), coldClient.close()]);
   });

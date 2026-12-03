@@ -4,6 +4,7 @@ import { type AlsContext, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionKey, type Session } from "#context/keys.js";
 import { entryVersions, readDefinitionsState, slotsOf } from "#definitions/state.js";
+import { hasConnectionApproval } from "#runtime/connections/approval-scope.js";
 import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
 import { principalKey, resolveConnectionPrincipal } from "#runtime/connections/principal.js";
 import { resolveConnectionAuthorization } from "#runtime/connections/resolve-authorization.js";
@@ -91,6 +92,7 @@ export class McpToolCatalogCache {
     connection: ResolvedConnectionDefinition,
     metadata: readonly ConnectionToolMetadata[],
   ): Promise<void> {
+    if (hasConnectionApproval()) return;
     const ctx = contextStorage.getStore();
     if (ctx === undefined) return;
     const key = await resolveCatalogKey(connection, ctx);

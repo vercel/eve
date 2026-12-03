@@ -11,7 +11,10 @@ import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
 import type { McpToolCatalogCache } from "#runtime/connections/mcp-tool-catalog-cache.js";
 import { evictScopedToken, resolveScopedToken } from "#runtime/connections/scoped-authorization.js";
 import { resolveConnectionAuthorization } from "#runtime/connections/resolve-authorization.js";
-import { buildConnectionCallbackContext } from "#runtime/connections/approval-scope.js";
+import {
+  buildConnectionCallbackContext,
+  hasConnectionApproval,
+} from "#runtime/connections/approval-scope.js";
 import { isObject } from "#shared/guards.js";
 import { readTurnPrincipals } from "#context/turn-principals.js";
 import {
@@ -250,7 +253,7 @@ export class McpConnectionClient implements ConnectionClient {
     }
     let result: unknown;
     try {
-      await this.#ensureToolCatalog(toolName);
+      let catalog: McpToolCatalog | undefined = await this.#ensureToolCatalog(toolName);
 
       const resolvedArgs = await resolveProvidedArguments({
         args,
@@ -260,7 +263,8 @@ export class McpConnectionClient implements ConnectionClient {
       });
 
       result = await this.#retryExpiredSession(async () => {
-        const execute = await this.#sdkTool(toolName);
+        const execute = await this.#sdkTool(toolName, catalog);
+        catalog = undefined;
         return await withMcpToolCallSpan({
           arguments: args,
           connectionName: this.#connection.connectionName,
@@ -273,7 +277,7 @@ export class McpConnectionClient implements ConnectionClient {
     } catch (error) {
       if (this.#catalog?.fromCache === true) {
         const rpcCode = readJsonRpcErrorCode(error);
-        if (rpcCode === -32601) {
+        if (rpcCode === -32601 || (rpcCode === -32602 && hasConnectionApproval())) {
           await this.invalidateToolMetadata();
         } else if (rpcCode === -32602) {
           await this.#reconcileCachedSchemaOnInvalidParams(this.#catalog.metadata);
@@ -314,8 +318,8 @@ export class McpConnectionClient implements ConnectionClient {
     return catalog;
   }
 
-  async #sdkTool(toolName: string) {
-    let catalog = await this.#ensureToolCatalog(toolName);
+  async #sdkTool(toolName: string, preloaded?: McpToolCatalog) {
+    let catalog = preloaded ?? (await this.#ensureToolCatalog(toolName));
     while (catalog.tools === undefined) {
       const client = await this.connect();
       if (this.#catalog === catalog) {
@@ -353,6 +357,12 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async #loadLiveTools(invalidate = false): Promise<McpToolCatalog> {
+    if (hasConnectionApproval()) {
+      if (invalidate) {
+        await this.invalidateToolMetadata();
+      }
+      return await this.#fetchTools({ writeCache: false });
+    }
     if (!invalidate && this.#catalog !== undefined && !this.#catalog.fromCache) {
       return this.#catalog;
     }
@@ -369,7 +379,7 @@ export class McpConnectionClient implements ConnectionClient {
       if (invalidate) {
         await this.#catalogCache?.invalidate(this.#connection);
       }
-      return await this.#fetchTools();
+      return await this.#fetchTools({ writeCache: true });
     })();
     this.#toolsPromise = pending;
     try {
@@ -383,9 +393,9 @@ export class McpConnectionClient implements ConnectionClient {
     }
   }
 
-  async #fetchTools(): Promise<McpToolCatalog> {
+  async #fetchTools(options: { readonly writeCache: boolean }): Promise<McpToolCatalog> {
     try {
-      return await this.#retryExpiredSession(() => this.#fetchToolsInner({ writeCache: true }), {
+      return await this.#retryExpiredSession(() => this.#fetchToolsInner(options), {
         preserveToolsPromise: true,
       });
     } catch (error) {
@@ -433,7 +443,7 @@ export class McpConnectionClient implements ConnectionClient {
         }),
     }));
 
-    if (options.writeCache && !this.#connectedAnonymous) {
+    if (options.writeCache && !this.#connectedAnonymous && !hasConnectionApproval()) {
       await this.#catalogCache?.write(this.#connection, metadata);
     }
 
