@@ -4,6 +4,7 @@ import {
   type CrossChannelToFn,
 } from "#channel/cross-channel-receive.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { installedInProcessRuntime } from "#execution/hosts.js";
 import type { CreateRuntime } from "#execution/node-step.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 
@@ -30,7 +31,8 @@ export function createToolChannelTo(input: {
           );
         }
         const to = createCrossChannelToFn(
-          input.createRuntime({ compiledArtifactsSource: compiled.compiledArtifactsSource }),
+          installedInProcessRuntime() ??
+            input.createRuntime({ compiledArtifactsSource: compiled.compiledArtifactsSource }),
           toCrossChannelTargets(compiled.graph.root.channels),
         );
         return await contextStorage.run(new ContextContainer(), () =>

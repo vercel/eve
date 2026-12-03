@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo, Socket } from "node:net";
+import { pathToFileURL } from "node:url";
 
 import {
   H3,
@@ -110,25 +111,30 @@ async function createCrosswsNodeAdapter(
   const localRequire = createRequire(import.meta.url);
   const nitroRequire = createRequire(localRequire.resolve("nitro"));
   const { default: nodeAdapter } = (await import(
-    nitroRequire.resolve("crossws/adapters/node")
+    pathToFileURL(nitroRequire.resolve("crossws/adapters/node")).href
   )) as {
     default: (options: {
       resolve: (info: {
         readonly req?: Request;
         readonly url: string;
-        readonly headers?: Record<string, string | string[] | undefined>;
+        readonly headers?: Headers | Record<string, string | string[] | undefined>;
       }) => Promise<WebSocketRouteHooks>;
     }) => CrosswsNodeAdapter;
   };
   return nodeAdapter({
     async resolve(info) {
       if (info.req instanceof Request) return await resolveHooks(info.req);
-      const headers = new Headers();
-      for (const [name, value] of Object.entries(info.headers ?? {})) {
-        if (Array.isArray(value)) {
-          for (const item of value) headers.append(name, item);
-        } else if (value !== undefined) {
-          headers.set(name, value);
+      let headers: Headers;
+      if (info.headers instanceof Headers) {
+        headers = new Headers(info.headers);
+      } else {
+        headers = new Headers();
+        for (const [name, value] of Object.entries(info.headers ?? {})) {
+          if (Array.isArray(value)) {
+            for (const item of value) headers.append(name, item);
+          } else if (value !== undefined) {
+            headers.set(name, value);
+          }
         }
       }
       return await resolveHooks(new Request(info.url, { headers }));
@@ -191,9 +197,25 @@ export async function startInProcessHttpServer(
     const urlHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
     const url = `http://${urlHost}:${address.port}`;
 
+    const liveAgent = new Proxy(agent, {
+      get(_target, prop, receiver) {
+        const current = getAgent();
+        const value = Reflect.get(current, prop, receiver);
+        return typeof value === "function" ? value.bind(current) : value;
+      },
+      getOwnPropertyDescriptor(_target, prop) {
+        return Reflect.getOwnPropertyDescriptor(getAgent(), prop);
+      },
+      has(_target, prop) {
+        return Reflect.has(getAgent(), prop);
+      },
+      ownKeys() {
+        return Reflect.ownKeys(getAgent());
+      },
+    });
     release = agent.reference.kind === "runtime" ? holdSessionAgent(agent) : () => {};
     runtime = createInProcessRuntime(
-      { agent },
+      { agent: liveAgent },
       { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
     );
     unregisterRuntime = registerInProcessRuntime(runtime);
@@ -244,7 +266,7 @@ export async function startInProcessHttpServer(
 
       const httpApp = new H3();
       const wsApp = new H3();
-      let resolvedWsHooks: WebSocketRouteHooks | undefined;
+      const resolvedWsHooks = new WeakMap<Request, WebSocketRouteHooks>();
 
       httpApp.use(async (event) => {
         const devSecret = process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV];
@@ -311,10 +333,9 @@ export async function startInProcessHttpServer(
           const routeKey = `${route.method.toUpperCase()} ${route.path}`;
           if (route.method === "WEBSOCKET") {
             wsApp.get(route.path, async (event) => {
-              resolvedWsHooks = await dispatchChannelWebSocketRequest(
-                event,
-                routeKey,
-                artifactsConfig,
+              resolvedWsHooks.set(
+                event.req,
+                await dispatchChannelWebSocketRequest(event, routeKey, artifactsConfig),
               );
               return new Response(null, { status: 204 });
             });
@@ -379,10 +400,9 @@ export async function startInProcessHttpServer(
         agent: currentAgent,
         httpHandler: toNodeHandler(httpApp),
         async resolveWebSocket(request) {
-          resolvedWsHooks = undefined;
           await wsApp.fetch(request);
           return (
-            resolvedWsHooks ?? {
+            resolvedWsHooks.get(request) ?? {
               upgrade() {
                 throw Response.json(
                   { error: "No matching websocket channel for this request.", ok: false },
