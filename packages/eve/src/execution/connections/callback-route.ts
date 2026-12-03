@@ -42,7 +42,7 @@ export async function handleConnectionCallbackRequest(
   }
 
   return buildAuthorizationCompletePage(
-    callback.params.error === undefined ? "authorized" : "failed",
+    callback.params.error === undefined ? "received" : "failed",
   );
 }
 
