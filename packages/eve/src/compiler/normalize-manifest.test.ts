@@ -1550,6 +1550,43 @@ describe("compileAgentManifest source graph", () => {
     expect(compiled.diagnosticsSummary.warnings).toBe(1);
   });
 
+  it("keeps route-less channels resolvable without mounting an HTTP route", async () => {
+    const receive = vi.fn();
+    const worker = defineChannel({ routes: [], receive });
+    const outbound = defineChannel({ routes: [], deliver: () => ({}) });
+    const sourceRegistry = registry([
+      { logicalPath: "channels/worker.ts", loadNamespace: async () => ({ default: worker }) },
+      { logicalPath: "channels/outbound.ts", loadNamespace: async () => ({ default: outbound }) },
+    ]);
+
+    const compiled = compiledAgentManifestSchema.parse(
+      JSON.parse(
+        JSON.stringify(
+          await compileAgentManifest(manifest(), { sourceRegistries: [sourceRegistry] }),
+        ),
+      ),
+    );
+    const moduleMap = await createProgrammaticCompiledModuleMap(compiled, [
+      frameworkAgentSourceRegistry,
+      sourceRegistry,
+    ]);
+    validateCompiledModuleMap(compiled, moduleMap);
+
+    const resolved = await resolveAgent({ manifest: compiled, moduleMap });
+    expect(resolved.channels.find((channel) => channel.name === "worker")).toMatchObject({
+      receive,
+      method: undefined,
+      urlPath: undefined,
+    });
+    expect(resolved.channels.find((channel) => channel.name === "outbound")).toMatchObject({
+      definition: outbound,
+      method: undefined,
+      urlPath: undefined,
+    });
+    expect(compiled.channelRoutes.effective.map((route) => route.name)).not.toContain("worker");
+    expect(compiled.channelRoutes.effective.map((route) => route.name)).not.toContain("outbound");
+  });
+
   it("rejects duplicate routes emitted by one selected channel", async () => {
     const sourceRegistry = registry([
       {

@@ -29,6 +29,7 @@ import {
   type CompiledSandboxDefinition,
   type CompiledSubagentNode,
   type CompiledToolDefinition,
+  type CompiledUnroutedChannelDefinition,
   createCompiledAgentManifest,
   createCompiledAgentNodeManifest,
   createCompiledAgentResources,
@@ -477,6 +478,7 @@ class AgentGraphCompiler {
     const schedules: CompiledScheduleDefinition[] = [];
     const scheduleCollections: CompiledScheduleCollectionDefinition[] = [];
     const channels: CompiledChannelDefinition[] = [];
+    const unroutedChannels: CompiledUnroutedChannelDefinition[] = [];
     const subscribingChannelNames = new Set<string>();
     let sandbox: CompiledSandboxDefinition | undefined;
     const selectedSourceIds = collectSelectedSourceIds(state.composed);
@@ -512,6 +514,7 @@ class AgentGraphCompiler {
             selectedSourceIds.delete(candidate.sourceId);
           } else {
             channels.push(...result.definitions);
+            if (result.unrouted !== undefined) unroutedChannels.push(result.unrouted);
             if (result.offersSubscriptions) subscribingChannelNames.add(result.name);
           }
           break;
@@ -665,7 +668,13 @@ class AgentGraphCompiler {
         .map((connection) => connection.connectionName),
     });
 
-    const channelRoutes = compileChannelRoutes(state, channels, this.diagnostics, input.nodeId);
+    const channelRoutes = compileChannelRoutes(
+      state,
+      channels,
+      unroutedChannels,
+      this.diagnostics,
+      input.nodeId,
+    );
     const extensionMounts = compileExtensionMounts(input.manifest, state.composed, input.nodePath);
     for (const mount of extensionMounts) {
       state.evaluation.requireRuntimeEntry(mount.mountSourceId);

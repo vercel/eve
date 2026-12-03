@@ -44,6 +44,7 @@ function manifest(
         urlPath,
       })),
       shadowed: [],
+      unrouted: [],
     },
     config: {
       name: "probe-agent",

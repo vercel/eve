@@ -4,7 +4,10 @@ import { normalizeChannelDefinition } from "#internal/authored-definition/channe
 import { getChannelBuildMetadata } from "#channel/compiled-channel.js";
 import { extractVercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import { type ChannelRouteMethod, isDisabledRouteSentinel } from "#public/definitions/channel.js";
-import type { CompiledChannelDefinition } from "#compiler/manifest.js";
+import type {
+  CompiledChannelDefinition,
+  CompiledUnroutedChannelDefinition,
+} from "#compiler/manifest.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import { workflowCallbackErrorMessage } from "#shared/workflow-tool-context.js";
 import {
@@ -23,6 +26,7 @@ export async function compileChannelDefinition(
       readonly kind: "channel";
       readonly name: string;
       readonly offersSubscriptions: boolean;
+      readonly unrouted: CompiledUnroutedChannelDefinition | undefined;
     }
 > {
   const rawValue = await loadModuleBackedDefinition({
@@ -53,24 +57,29 @@ export async function compileChannelDefinition(
     }
   }
 
+  const entry: CompiledUnroutedChannelDefinition = {
+    kind: "channel",
+    name: channelName,
+    logicalPath: source.logicalPath,
+    sourceId: source.sourceId,
+    sourceKind: "module",
+    exportName: source.exportName,
+    adapterKind: extractAdapterKind(definition.adapter),
+    manifest: buildMetadata?.manifest,
+    vercelConnect: extractVercelConnectMetadata(buildMetadata?.externalCredentials),
+  };
+
   return {
     definitions: definition.routes.map((route) => ({
-      kind: "channel" as const,
-      name: channelName,
-      logicalPath: source.logicalPath,
+      ...entry,
       method: route.method.toUpperCase() as ChannelRouteMethod,
       urlPath: route.path,
-      sourceId: source.sourceId,
-      sourceKind: "module" as const,
-      exportName: source.exportName,
-      adapterKind: extractAdapterKind(definition.adapter),
       cors: definition.cors,
-      manifest: buildMetadata?.manifest,
-      vercelConnect: extractVercelConnectMetadata(buildMetadata?.externalCredentials),
     })),
     kind: "channel",
     name: channelName,
     offersSubscriptions: definition.onEvent !== undefined,
+    unrouted: definition.routes.length === 0 ? entry : undefined,
   };
 }
 

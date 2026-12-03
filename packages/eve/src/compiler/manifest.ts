@@ -52,7 +52,7 @@ export const COMPILED_AGENT_MANIFEST_KIND = "eve-agent-compiled-manifest";
 
 export const ROOT_COMPILED_AGENT_NODE_ID = "__root__";
 
-export const COMPILED_AGENT_MANIFEST_VERSION = 57;
+export const COMPILED_AGENT_MANIFEST_VERSION = 58;
 
 export interface CompiledChannelDefinition {
   readonly kind: "channel";
@@ -83,10 +83,16 @@ export interface CompiledShadowedChannelRoute {
   readonly winnerSourceId: string;
 }
 
+export type CompiledUnroutedChannelDefinition = Omit<
+  CompiledChannelDefinition,
+  "cors" | "method" | "urlPath"
+>;
+
 export interface CompiledChannelRoutePlan {
   readonly effective: readonly CompiledChannelDefinition[];
   readonly preflight: readonly CompiledChannelPreflightDefinition[];
   readonly shadowed: readonly CompiledShadowedChannelRoute[];
+  readonly unrouted: readonly CompiledUnroutedChannelDefinition[];
 }
 
 export type CompiledRuntimeModelReference = InternalAgentModelDefinition & {
@@ -264,6 +270,7 @@ export function createCompiledAgentResources(
       effective: [...input.channelRoutes.effective],
       preflight: [...input.channelRoutes.preflight],
       shadowed: [...input.channelRoutes.shadowed],
+      unrouted: [...input.channelRoutes.unrouted],
     },
     connections: [...(input.connections ?? [])],
     definitions: [...(input.definitions ?? [])],

@@ -226,7 +226,7 @@ describe("dispatchChannelRequest", () => {
     await expect(response.text()).resolves.toBe("ok");
   });
 
-  it("hands the route handler a ctx.to() that hits another channel's receive", async () => {
+  it("hands the route handler a ctx.to() that hits a receive-only channel", async () => {
     const targetReceive = vi.fn().mockResolvedValue({
       id: "sess_target",
       async send() {
@@ -291,17 +291,14 @@ describe("dispatchChannelRequest", () => {
           urlPath: "/webhook",
         } satisfies ResolvedChannelDefinition,
         {
-          handler: async () => new Response("ok"),
-          fetch: async () => new Response("ok"),
+          fetch: async () => new Response(null, { status: 404 }),
           adapter: { kind: "channel:target" },
           definition: targetDefinition,
           receive: targetReceive,
           logicalPath: "agent/channels/target.ts",
-          method: "POST",
           name: "target",
           sourceId: "channel-target",
           sourceKind: "module",
-          urlPath: "/target",
         } satisfies ResolvedChannelDefinition,
       ],
       runtime,
