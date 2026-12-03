@@ -5,7 +5,6 @@ import {
   createActorsSessionHost,
   createActorsSessionWritable,
 } from "#execution/actors/actors-session-host.js";
-import { memoryActors } from "#execution/actors/memory.js";
 import {
   createMemorySessionStorage,
   historyChunkStoreFromStorage,
@@ -20,7 +19,7 @@ import { utf8Bytes, utf8String } from "#shared/bytes.js";
 
 describe("createStoreDurableHost, actorsInboxTransport, and createActorsSessionHost", () => {
   it("routes deliver, runStatus, cancelRun, and lineStore reads over Actors", async () => {
-    const actors = memoryActors();
+    const actors = storeActors(createMemorySessionStorage());
     const durable = createStoreDurableHost({
       actors,
       createRuntime: (() => {
