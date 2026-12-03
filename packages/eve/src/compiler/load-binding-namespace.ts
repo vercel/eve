@@ -1,4 +1,8 @@
 import {
+  isPrebuiltDevelopmentExtensionSourcePath,
+  loadPrebuiltDevelopmentExtensionModule,
+} from "#compiler/development-extensions.js";
+import {
   type AgentModuleBinding,
   type AgentSourceRegistry,
   loadProgrammaticModuleNamespace,
@@ -94,6 +98,16 @@ async function loadCompiledBindingNamespace(input: {
     const mount = mountId === undefined ? undefined : input.mounts?.get(mountId);
     if (mountId !== undefined && input.mounts !== undefined && mount === undefined) {
       throw new Error(`Missing mount "${mountId}" for extension contribution.`);
+    }
+    if (
+      input.binding.owner.kind === "extension" &&
+      mount?.entry === undefined &&
+      isPrebuiltDevelopmentExtensionSourcePath(input.binding.backing.sourcePath)
+    ) {
+      return await loadPrebuiltDevelopmentExtensionModule(
+        input.binding.backing.sourcePath,
+        input.binding.owner.namespace,
+      );
     }
     const extension: AuthoredModuleLoadOptions["extension"] =
       mountId === undefined

@@ -15,7 +15,6 @@ import {
   EVE_INIT_QUEUED_INPUT_ENV,
   type DevelopmentCliOptions,
 } from "./command-options.js";
-import { runInteractiveDevelopmentUi } from "./run-interactive-ui.js";
 import type { DevelopmentTuiStartup } from "./tui/startup.js";
 import type { StartupOnboardingResult } from "./tui/startup-onboarding.js";
 import type { RunDevelopmentTuiInput } from "./tui/tui.js";
@@ -233,6 +232,7 @@ export function registerRemoteCommands(input: {
       logger.log("");
       const lifecycle = installShutdownSignal({ exitAfterMs: FORCED_EXIT_BACKSTOP_MS });
       try {
+        const { runInteractiveDevelopmentUi } = await import("./run-interactive-ui.js");
         await runInteractiveDevelopmentUi({
           applicationRoot: applicationContext.root,
           lifecycle,
@@ -460,7 +460,8 @@ export function registerDevelopmentCommand(input: {
         handle,
         lifecycle,
         server,
-        runUi: async () =>
+        runUi: async () => {
+          const { runInteractiveDevelopmentUi } = await import("./run-interactive-ui.js");
           await runInteractiveDevelopmentUi({
             applicationRoot: applicationContext.root,
             lifecycle,
@@ -480,7 +481,8 @@ export function registerDevelopmentCommand(input: {
             },
             startup: tuiStartup,
             startupOnboarding,
-          }),
+          });
+        },
       });
     } finally {
       buildProgress?.stop();

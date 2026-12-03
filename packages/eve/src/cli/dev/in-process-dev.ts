@@ -19,9 +19,7 @@ import type { SessionAuthContext } from "#context/keys.js";
 import type { EmbeddedSession } from "#embed/session.js";
 import { watchAgent, type WatchAgentReloadEvent, type WatchedAgent } from "#embed/watch-agent.js";
 import { registerInProcessRuntime, registerInProcessSubscriptions } from "#execution/hosts.js";
-import { createInProcessRuntime, type InProcessRuntime } from "#execution/in-process/runtime.js";
-import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
-import { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
+import type { InProcessRuntime } from "#execution/in-process/runtime.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { createDevelopmentNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
@@ -30,13 +28,8 @@ import type {
   DevelopmentServerHandle,
   DevelopmentServerOptions,
 } from "#internal/nitro/host/types.js";
-import {
-  createEveScheduleQueueTrigger,
-  hasVercelScheduleCollections,
-} from "#internal/schedules/consumer-route.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { installInProcessLocalDevCapability } from "#runtime/local-dev-capability.js";
 import { holdSessionAgent } from "#runtime/sessions/session-agent.js";
 import type { SessionHandle } from "#shared/session.js";
@@ -55,6 +48,7 @@ export interface InProcessDevHandle {
   readonly watched: WatchedAgent;
   readonly initialAgentInfo?: AgentInfoResult;
   readonly readAgentInfo: () => Promise<AgentInfoResult | undefined>;
+  ensureInstrumentation(): Promise<void>;
   createSession(): Promise<SessionHandle>;
   close(): Promise<void>;
 }
@@ -107,11 +101,19 @@ export async function startInProcessDev(
   };
 
   let watched: WatchedAgent;
+  let instrumentationPromise: Promise<void> | undefined;
   let instrumentationLoaded = false;
-  try {
-    if (options.instrumentation === true) {
+  const ensureInstrumentation = (): Promise<void> => {
+    if (options.instrumentation !== true) return Promise.resolve();
+    instrumentationPromise ??= (async () => {
       instrumentationLoaded = true;
       await loadInProcessInstrumentation(options.appRoot, agentRoot, basename(options.appRoot));
+    })();
+    return instrumentationPromise;
+  };
+  try {
+    if (options.instrumentation === true && (await hasAuthoredInstrumentationFiles(agentRoot))) {
+      await ensureInstrumentation();
     }
     watched = await watchAgent(agentRoot, {
       appRoot: options.appRoot,
@@ -125,6 +127,7 @@ export async function startInProcessDev(
     });
   } catch (error) {
     if (instrumentationLoaded) {
+      await instrumentationPromise?.catch(() => undefined);
       const { shutdownInstrumentationProviders } = await import("#instrumentation/providers.js");
       await shutdownInstrumentationProviders().catch(() => undefined);
     }
@@ -162,15 +165,19 @@ export async function startInProcessDev(
       return undefined;
     }
   };
-  const initialAgentInfo = await readAgentInfo();
+  const initialAgentInfo = options.interactiveClient === false ? undefined : await readAgentInfo();
   const sessions = new Set<EmbeddedSession>();
 
   return {
+    ensureInstrumentation,
     initialAgentInfo,
     readAgentInfo,
     watched,
     async createSession(): Promise<SessionHandle> {
-      const { createSession } = await import("#embed/session.js");
+      const [{ createSession }] = await Promise.all([
+        import("#embed/session.js"),
+        ensureInstrumentation(),
+      ]);
       const session = await createSession(watched.agent, { identity: LOCAL_DEV_IDENTITY });
       sessions.add(session);
       return session;
@@ -181,6 +188,7 @@ export async function startInProcessDev(
       await Promise.allSettled(open.map((session) => session.end()));
       await watched.close();
       if (instrumentationLoaded) {
+        await instrumentationPromise?.catch(() => undefined);
         const { shutdownInstrumentationProviders } = await import("#instrumentation/providers.js");
         await shutdownInstrumentationProviders().catch(() => undefined);
       }
@@ -198,11 +206,14 @@ export function createInProcessDevelopmentServer(
   let httpServer: InProcessHttpServerHandle | undefined;
   let bootHttpPromise: Promise<InProcessHttpServerHandle> | undefined;
   let sharedRuntime: InProcessRuntime | undefined;
+  let bootRuntimePromise: Promise<InProcessRuntime> | undefined;
+  let ensureRuntimeFn: (() => Promise<InProcessRuntime>) | undefined;
   let releaseAgent: (() => void) | undefined;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
-  let subscriptions: ReturnType<typeof createInProcessSubscriptionOwners> | undefined;
+  let subscriptions: { close(): void } | undefined;
   let activePreboundServer: Server | undefined;
+  let rejectServerReady: ((error: unknown) => void) | undefined;
   let restoreEnv: (() => void) | undefined;
   let stopSchedulePoller: (() => void) | undefined;
   let wroteServerState = false;
@@ -221,12 +232,19 @@ export function createInProcessDevelopmentServer(
   };
 
   const cleanup = async (): Promise<void> => {
+    rejectServerReady?.(new Error("In-process development server is closing."));
+    rejectServerReady = undefined;
     stopSchedulePoller?.();
     stopSchedulePoller = undefined;
     if (bootHttpPromise !== undefined) {
       const pendingHttp = bootHttpPromise;
       bootHttpPromise = undefined;
       await pendingHttp.catch(() => undefined);
+    }
+    if (bootRuntimePromise !== undefined) {
+      const pendingRuntime = bootRuntimePromise;
+      bootRuntimePromise = undefined;
+      await pendingRuntime.catch(() => undefined);
     }
     if (wroteServerState) {
       await serverState.remove().catch(() => undefined);
@@ -244,6 +262,7 @@ export function createInProcessDevelopmentServer(
     restoreEnv = undefined;
     httpServer = undefined;
     sharedRuntime = undefined;
+    ensureRuntimeFn = undefined;
     releaseAgent = undefined;
     unregisterRuntime = undefined;
     unregisterSubscriptions = undefined;
@@ -298,6 +317,39 @@ export function createInProcessDevelopmentServer(
         activePreboundServer = preboundServer;
         if (closed) throw new Error("In-process development server was closed during startup.");
 
+        let resolveServerReady!: (bootHttp: () => Promise<InProcessHttpServerHandle>) => void;
+        const serverReady = new Promise<() => Promise<InProcessHttpServerHandle>>(
+          (resolveReady, rejectReady) => {
+            resolveServerReady = resolveReady;
+            rejectServerReady = rejectReady;
+          },
+        );
+        serverReady.catch(() => undefined);
+
+        preboundServer.on("request", (req: IncomingMessage, res: ServerResponse) => {
+          void serverReady
+            .then((bootHttp) => bootHttp())
+            .then((started) => started.handleRequest(req, res))
+            .catch(() => {
+              if (!res.headersSent) {
+                res.statusCode = 503;
+                res.setHeader("content-type", "application/json");
+              }
+              if (!res.writableEnded) {
+                res.end(JSON.stringify({ error: "Development server is starting.", ok: false }));
+              }
+            });
+        });
+
+        preboundServer.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
+          void serverReady
+            .then((bootHttp) => bootHttp())
+            .then((started) => started.handleUpgrade(req, socket, head))
+            .catch(() => {
+              socket.destroy();
+            });
+        });
+
         const address = preboundServer.address();
         const boundPort = typeof address === "object" && address !== null ? address.port : 0;
         const urlHost = bindHost === "0.0.0.0" || bindHost === "::" ? "127.0.0.1" : bindHost;
@@ -344,18 +396,72 @@ export function createInProcessDevelopmentServer(
             return Reflect.ownKeys(dev.watched.agent);
           },
         });
-        const runtime = createInProcessRuntime(
-          { agent: liveAgent },
-          { callbackBaseUrl: boundUrl, stepBoundary: passThroughBoundary },
-        );
-        sharedRuntime = runtime;
         releaseAgent =
           dev.watched.agent.reference.kind === "runtime"
             ? holdSessionAgent(dev.watched.agent)
             : () => {};
-        unregisterRuntime = registerInProcessRuntime(runtime);
-        subscriptions = createInProcessSubscriptionOwners();
-        unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
+
+        const ensureRuntime = (): Promise<InProcessRuntime> => {
+          bootRuntimePromise ??= (async () => {
+            const [
+              { createInProcessRuntime },
+              { passThroughBoundary },
+              { createInProcessSubscriptionOwners },
+            ] = await Promise.all([
+              import("#execution/in-process/runtime.js"),
+              import("#execution/in-process/step-boundary.js"),
+              import("#execution/in-process/subscriptions.js"),
+              dev.ensureInstrumentation(),
+            ]);
+            if (closed) {
+              throw new Error("In-process development server was closed during startup.");
+            }
+            const created = createInProcessRuntime(
+              { agent: liveAgent },
+              { callbackBaseUrl: boundUrl, stepBoundary: passThroughBoundary },
+            );
+            sharedRuntime = created;
+            const subs = createInProcessSubscriptionOwners();
+            subscriptions = subs;
+            unregisterSubscriptions = registerInProcessSubscriptions(subs.owners);
+            return created;
+          })();
+          return bootRuntimePromise;
+        };
+        ensureRuntimeFn = ensureRuntime;
+
+        const lazyRuntime: InProcessRuntime = {
+          createSession: async (input) => await (await ensureRuntime()).createSession(input),
+          dispatchContinuation: async (input) =>
+            await (await ensureRuntime()).dispatchContinuation(input),
+          dispatchSession: async (input) => await (await ensureRuntime()).dispatchSession(input),
+          resolveContinuation: async (token, opts) =>
+            await (await ensureRuntime()).resolveContinuation(token, opts),
+          getEventStream: async (sessionId, opts) =>
+            await (await ensureRuntime()).getEventStream(sessionId, opts),
+          getLineStream: async (sessionId, opts) =>
+            await (await ensureRuntime()).getLineStream(sessionId, opts),
+          getStreamTailIndex: async (sessionId) =>
+            await (await ensureRuntime()).getStreamTailIndex(sessionId),
+          readChildBinding: async (sessionId, childSessionId) =>
+            await (
+              await ensureRuntime()
+            ).readChildBinding!(sessionId, childSessionId),
+          settled: async (sessionId) => await (await ensureRuntime()).settled(sessionId),
+          holds: (token) => sharedRuntime?.holds(token) ?? false,
+          stepsRunning: (sessionId) => sharedRuntime?.stepsRunning(sessionId) ?? 0,
+          idle: async () => await (sharedRuntime?.idle() ?? Promise.resolve()),
+          startEntry: async (entry) => await (await ensureRuntime()).startEntry(entry),
+          registerWorkflow: (workflowId, body) => {
+            if (sharedRuntime !== undefined) {
+              sharedRuntime.registerWorkflow(workflowId, body);
+              return;
+            }
+            void ensureRuntime().then((resolved) => resolved.registerWorkflow(workflowId, body));
+          },
+          dispose: async () => await (sharedRuntime?.dispose() ?? Promise.resolve()),
+        };
+        unregisterRuntime = registerInProcessRuntime(lazyRuntime);
 
         const ensureHttpServer = (): Promise<InProcessHttpServerHandle> => {
           bootHttpPromise ??= import("#cli/dev/in-process-http.js").then(
@@ -381,7 +487,7 @@ export function createInProcessDevelopmentServer(
                 },
                 port: boundPort,
                 readRevision: currentRevision,
-                runtime,
+                runtime: lazyRuntime,
                 server: preboundServer,
                 serverId,
               });
@@ -397,27 +503,8 @@ export function createInProcessDevelopmentServer(
           return bootHttpPromise;
         };
 
-        preboundServer.on("request", (req: IncomingMessage, res: ServerResponse) => {
-          void ensureHttpServer()
-            .then((started) => started.handleRequest(req, res))
-            .catch(() => {
-              if (!res.headersSent) {
-                res.statusCode = 503;
-                res.setHeader("content-type", "application/json");
-              }
-              if (!res.writableEnded) {
-                res.end(JSON.stringify({ error: "Development server is starting.", ok: false }));
-              }
-            });
-        });
-
-        preboundServer.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
-          void ensureHttpServer()
-            .then((started) => started.handleUpgrade(req, socket, head))
-            .catch(() => {
-              socket.destroy();
-            });
-        });
+        rejectServerReady = undefined;
+        resolveServerReady(ensureHttpServer);
 
         if (options.interactiveClient === true) {
           setImmediate(() => {
@@ -435,9 +522,16 @@ export function createInProcessDevelopmentServer(
         const queueBaseUrl = process.env.VERCEL_QUEUE_BASE_URL;
         const queueToken = process.env.VERCEL_QUEUE_TOKEN;
         if (queueBaseUrl && queueToken) {
-          const [{ PollingQueueClient }, { createScheduleCollectionConsumer }] = await Promise.all([
+          const [
+            { PollingQueueClient },
+            { createScheduleCollectionConsumer },
+            { createEveScheduleQueueTrigger, hasVercelScheduleCollections },
+            { loadCompiledManifest },
+          ] = await Promise.all([
             import("#compiled/@vercel/queue/index.js"),
             import("#internal/nitro/routes/schedule-collection-consumer.js"),
+            import("#internal/schedules/consumer-route.js"),
+            import("#runtime/loaders/manifest.js"),
           ]);
           const endpoint = new URL(queueBaseUrl);
           const queue = new PollingQueueClient({
@@ -450,7 +544,7 @@ export function createInProcessDevelopmentServer(
             ...createDevelopmentNitroArtifactsConfig({ appRoot }),
             inProcess: {
               getAgent: () => dev.watched.agent,
-              runtime,
+              runtime: lazyRuntime,
             },
           });
           let closedPoller = false;
@@ -513,19 +607,31 @@ export function createInProcessDevelopmentServer(
     },
     readAgentInfo: async () => await devHandle?.readAgentInfo(),
     async createSession(): Promise<SessionHandle> {
-      if (devHandle === undefined || sharedRuntime === undefined) {
+      if (devHandle === undefined || ensureRuntimeFn === undefined) {
         throw new Error("In-process development server is not running.");
       }
-      const { createSession } = await import("#embed/session.js");
+      const [{ createSession }, runtime] = await Promise.all([
+        import("#embed/session.js"),
+        ensureRuntimeFn(),
+      ]);
       return await createSession(devHandle.watched.agent, {
         identity: LOCAL_DEV_IDENTITY,
-        runtime: sharedRuntime,
+        runtime,
       });
     },
   };
 }
 
 const INSTRUMENTATION_EXT = /\.(ts|mts|cts|js|mjs|cjs)$/;
+
+async function hasAuthoredInstrumentationFiles(agentRoot: string): Promise<boolean> {
+  try {
+    const entries = await readdir(join(agentRoot, "instrumentation"));
+    return entries.some((name) => INSTRUMENTATION_EXT.test(name));
+  } catch {
+    return false;
+  }
+}
 
 async function loadInProcessInstrumentation(
   appRoot: string,
