@@ -23,7 +23,11 @@ import {
 import { type WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { ChannelKey, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import {
+  ChannelKey,
+  compiledBundleOf,
+  SessionAgentKey,
+} from "#runtime/sessions/runtime-context-keys.js";
 import {
   resolveRemoteAgentStreamHeaders,
   respondToRemoteAgentSession,
@@ -270,8 +274,11 @@ async function routeProxiedDeliver(
       const remote = child.remote;
       if (remote !== undefined) {
         const ctx = await deserializeContext(serializedContext);
+        const bundle = compiledBundleOf(ctx);
         const headers = await resolveRemoteAgentStreamHeaders({
-          bundle: requireCompiledBundle(ctx),
+          bundle,
+          subagentRegistry:
+            bundle === undefined ? ctx.get(SessionAgentKey)?.roster({}).remote : undefined,
           name: remote.name,
           dynamicBinding: remote.dynamicBinding,
           resolverId: remote.resolverId,

@@ -1,3 +1,4 @@
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import {
   getStepMetadata,
   getWorkflowMetadata,
@@ -18,6 +19,10 @@ export async function completeWorkflowStepAuthorization(
   );
   if (result === undefined) {
     return false;
+  }
+
+  if (activeInProcessWorkflowShim() !== undefined) {
+    return await completeScopedAuthorization(scoped);
   }
 
   const { stepId, attempt } = getStepMetadata();

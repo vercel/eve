@@ -799,6 +799,145 @@ describe("McpConnectionClient without a token yet", () => {
   });
 });
 
+describe("McpConnectionClient tools/list pagination", () => {
+  beforeEach(() => {
+    createMCPClient.mockReset();
+  });
+
+  function mockPaginatedClient(
+    listToolsImpl: (options?: { params?: { cursor?: string } }) => Promise<{
+      nextCursor?: string;
+      tools: {
+        description?: string;
+        inputSchema: Record<string, unknown>;
+        name: string;
+      }[];
+    }>,
+  ) {
+    const listTools = vi.fn(listToolsImpl);
+    createMCPClient.mockResolvedValue({
+      close: vi.fn(),
+      listTools,
+      toolsFromDefinitions: vi.fn(() => ({})),
+    });
+    return listTools;
+  }
+
+  it("aggregates pages until nextCursor is empty, deduplicates repeated names, and caches the catalog", async () => {
+    const listTools = mockPaginatedClient(async (options) => {
+      if (options?.params?.cursor === undefined) {
+        return {
+          nextCursor: "page-2",
+          tools: [
+            { description: "Create issue", inputSchema: { type: "object" }, name: "createIssue" },
+            { description: "Old read", inputSchema: { type: "object" }, name: "getJiraIssue" },
+          ],
+        };
+      }
+      if (options.params.cursor === "page-2") {
+        return {
+          nextCursor: "",
+          tools: [
+            { description: "Latest read", inputSchema: { type: "object" }, name: "getJiraIssue" },
+            {
+              description: "Search issues",
+              inputSchema: { type: "object" },
+              name: "searchJiraIssuesUsingJql",
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected cursor: ${options.params.cursor}`);
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    const metadata = await mcpClient.getToolMetadata();
+    expect(metadata.map((tool) => [tool.name, tool.description])).toEqual([
+      ["createIssue", "Create issue"],
+      ["getJiraIssue", "Latest read"],
+      ["searchJiraIssuesUsingJql", "Search issues"],
+    ]);
+    await expect(mcpClient.getToolMetadata()).resolves.toEqual(metadata);
+
+    expect(listTools).toHaveBeenCalledTimes(2);
+    expect(listTools).toHaveBeenNthCalledWith(1);
+    expect(listTools).toHaveBeenNthCalledWith(2, { params: { cursor: "page-2" } });
+  });
+
+  it("does not cache a partial catalog when a later tools/list page fails", async () => {
+    let failSecondPage = true;
+    const listTools = mockPaginatedClient(async (options) => {
+      if (options?.params?.cursor === undefined) {
+        return {
+          nextCursor: "page-2",
+          tools: [{ inputSchema: { type: "object" }, name: "writeTool_1" }],
+        };
+      }
+      if (failSecondPage) {
+        throw new Error("HTTP 503 temporary failure");
+      }
+      return {
+        tools: [{ inputSchema: { type: "object" }, name: "getJiraIssue" }],
+      };
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow("HTTP 503 temporary failure");
+
+    failSecondPage = false;
+    const metadata = await mcpClient.getToolMetadata();
+    expect(metadata.map((tool) => tool.name)).toEqual(["writeTool_1", "getJiraIssue"]);
+    expect(listTools).toHaveBeenCalledTimes(4);
+  });
+
+  it("rejects repeated tools/list pagination cursors without caching partial results", async () => {
+    const listTools = mockPaginatedClient(async (options) => {
+      const cursor = options?.params?.cursor;
+      if (cursor === undefined) {
+        return {
+          nextCursor: "cursor-a",
+          tools: [{ inputSchema: { type: "object" }, name: "tool_1" }],
+        };
+      }
+      if (cursor === "cursor-a") {
+        return {
+          nextCursor: "cursor-b",
+          tools: [{ inputSchema: { type: "object" }, name: "tool_2" }],
+        };
+      }
+      return {
+        nextCursor: "cursor-a",
+        tools: [{ inputSchema: { type: "object" }, name: "tool_3" }],
+      };
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow(/repeated.*cursor/i);
+    expect(listTools).toHaveBeenCalledTimes(3);
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow(/repeated.*cursor/i);
+    expect(listTools).toHaveBeenCalledTimes(6);
+  });
+
+  it("stops tools/list pagination when a server exceeds the page limit", async () => {
+    let page = 0;
+    const listTools = mockPaginatedClient(async () => {
+      page += 1;
+      return {
+        nextCursor: `page-${page + 1}`,
+        tools: [{ inputSchema: { type: "object" }, name: `tool_${page}` }],
+      };
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.getToolMetadata()).rejects.toThrow(/100-page.*pagination limit/i);
+    expect(listTools).toHaveBeenCalledTimes(100);
+  });
+});
+
 describe("isMcpAuthChallengeResult", () => {
   it("detects error results carrying a WWW-Authenticate challenge", () => {
     const challenge = 'Bearer resource_metadata="https://mcp.example.com/.well-known/x"';

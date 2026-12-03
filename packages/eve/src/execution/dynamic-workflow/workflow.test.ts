@@ -324,6 +324,44 @@ describe("runJsProgram", () => {
     });
   });
 
+  it("reports a cancelled child turn as a failed ctx.agent() call", async () => {
+    mocks.runWorkflowProgramStep
+      .mockResolvedValueOnce({
+        continuation,
+        pending: [pending],
+        progress: [],
+        status: "interrupted",
+      })
+      .mockResolvedValueOnce({
+        logs: [],
+        progress: [],
+        result: "caught",
+        status: "completed",
+      });
+    agent.mockReturnValueOnce({
+      send: async () => ({
+        result: async () =>
+          ({
+            data: undefined,
+            reply: undefined,
+            sessionEnded: false,
+            status: "cancelled",
+          }) as never,
+      }),
+    });
+
+    await expect(runJsProgram("return 1", ctx, options)).resolves.toBe("caught");
+    expect(mocks.runWorkflowProgramStep.mock.lastCall![0].resume.resolutions).toEqual([
+      {
+        interruptionId: "interrupt-1",
+        value: {
+          error: 'Agent "researcher" was cancelled before completing.',
+          status: "failed",
+        },
+      },
+    ]);
+  });
+
   it("reports completed-call warning, call summary, and capped console logs when the program fails", async () => {
     mocks.runWorkflowProgramStep
       .mockResolvedValueOnce({
@@ -384,7 +422,7 @@ describe("runJsProgram", () => {
       if (kind === "agent") {
         reply.mockImplementation(async () => {
           controller.abort(new Error("owner cancelled"));
-          throw new Error("child stopped");
+          return "child finished";
         });
       } else {
         mocks.sleep.mockReturnValue(new Promise<void>(() => {}));

@@ -8,6 +8,7 @@ export interface ErrorLink {
   readonly statusCode?: number;
   readonly type?: string;
   readonly hint?: string;
+  readonly bodyMessage?: string;
 }
 
 export interface ErrorSignals {
@@ -32,6 +33,8 @@ export function extractErrorSignals(error: unknown): ErrorSignals {
     }
     const type = readErrorField(candidate, bodies, "type");
     if (type !== undefined) link.type = type;
+    const bodyMessage = bodies.map((body) => readBodyField(body, "message")).find(Boolean);
+    if (bodyMessage !== undefined) link.bodyMessage = bodyMessage;
     if (typeof candidate.hint === "string" && candidate.hint.length > 0) {
       link.hint = candidate.hint;
     }
@@ -64,10 +67,14 @@ function readErrorField(
   return undefined;
 }
 
-function readBodyField(value: unknown, field: "code" | "type"): string | undefined {
+function readBodyField(value: unknown, field: "code" | "message" | "type"): string | undefined {
   if (!isObject(value)) return undefined;
-  const nestedError = value.error;
-  if (isObject(nestedError) && typeof nestedError[field] === "string") {
+  const nestedError = isObject(value.error)
+    ? value.error
+    : isObject(value.response) && isObject(value.response.error)
+      ? value.response.error
+      : undefined;
+  if (nestedError !== undefined && typeof nestedError[field] === "string") {
     const nested = nestedError[field];
     return nested.length > 0 ? nested : undefined;
   }

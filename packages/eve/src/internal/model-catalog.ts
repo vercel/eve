@@ -9,6 +9,7 @@ export const catalogModelProviderSchema = z
     provider: z.string().min(1),
     providerModelId: z.string().min(1),
     contextWindowTokens: z.number().int().nonnegative().optional(),
+    maxOutputTokens: z.number().int().nonnegative().optional(),
   })
   .passthrough();
 
@@ -36,6 +37,7 @@ export interface ModelCatalog {
 
 export interface ModelCatalogEntry {
   readonly contextWindowTokens: number;
+  readonly maxOutputTokens?: number;
   readonly slug: string;
 }
 
@@ -52,6 +54,7 @@ export const modelMetadataSchema = z
               z
                 .object({
                   contextWindowTokens: z.number().int().positive(),
+                  maxOutputTokens: z.number().int().positive().optional(),
                   provider: z.string().min(1),
                   providerModelId: z.string().min(1),
                 })
@@ -73,12 +76,18 @@ export function createModelMetadata(
 ): ModelMetadata {
   const models: ModelMetadata["models"] = [];
   for (const model of input?.catalog.models ?? []) {
-    const providers = model.providers.flatMap(
-      ({ contextWindowTokens, provider, providerModelId }) =>
-        contextWindowTokens === undefined || contextWindowTokens <= 0
-          ? []
-          : [{ contextWindowTokens, provider, providerModelId }],
-    );
+    const providers = model.providers.flatMap((entry) => {
+      const contextWindowTokens = contextWindowOf(entry);
+      if (contextWindowTokens === null) return [];
+      const projected: ModelMetadata["models"][number]["providers"][number] = {
+        contextWindowTokens,
+        provider: entry.provider,
+        providerModelId: entry.providerModelId,
+      };
+      const maxOutputTokens = maxOutputOf(entry);
+      if (maxOutputTokens !== undefined) projected.maxOutputTokens = maxOutputTokens;
+      return [projected];
+    });
     if (providers.length > 0) models.push({ slug: model.slug, providers });
   }
   return {
@@ -115,29 +124,35 @@ export function lookupCatalogModelBySlug(
   if (model === undefined) return null;
   for (const provider of model.providers) {
     const contextWindowTokens = contextWindowOf(provider);
-    if (contextWindowTokens !== null) return { contextWindowTokens, slug: model.slug };
+    if (contextWindowTokens !== null) return entryOf(model.slug, contextWindowTokens, provider);
   }
   return null;
 }
+
+const BUILTIN_PROVIDER_ALIASES = new Map([
+  ["amazon-bedrock", "bedrock"],
+  ["google.vertex", "vertex"],
+  ["googleVertex", "vertex"],
+]);
 
 export function lookupCatalogModelByProviderModelId(
   catalog: ModelCatalog,
   provider: string,
   providerModelId: string,
 ): ModelCatalogEntry | null {
-  const baseProvider = provider.split(".")[0]!;
-  const resolvedProvider = catalog.providerAliases[baseProvider] ?? baseProvider;
   const normalizedModelId = normalizeCatalogModelId(providerModelId);
 
-  for (const model of catalog.models) {
-    for (const entry of model.providers) {
-      const contextWindowTokens = contextWindowOf(entry);
-      if (
-        contextWindowTokens !== null &&
-        entry.provider === resolvedProvider &&
-        normalizeCatalogModelId(entry.providerModelId) === normalizedModelId
-      ) {
-        return { contextWindowTokens, slug: model.slug };
+  for (const resolvedProvider of resolveCatalogProviders(catalog, provider)) {
+    for (const model of catalog.models) {
+      for (const entry of model.providers) {
+        const contextWindowTokens = contextWindowOf(entry);
+        if (
+          contextWindowTokens !== null &&
+          entry.provider === resolvedProvider &&
+          normalizeCatalogModelId(entry.providerModelId) === normalizedModelId
+        ) {
+          return entryOf(model.slug, contextWindowTokens, entry);
+        }
       }
     }
   }
@@ -145,8 +160,41 @@ export function lookupCatalogModelByProviderModelId(
   return null;
 }
 
+function resolveCatalogProviders(catalog: ModelCatalog, provider: string): Set<string> {
+  const [base = "", sub] = provider.split(".");
+  const alias = (key: string) =>
+    Object.hasOwn(catalog.providerAliases, key) ? catalog.providerAliases[key] : undefined;
+  const qualified = sub === undefined ? undefined : `${base}.${sub}`;
+  const baseAlias = alias(base);
+  const candidates = [
+    qualified === undefined
+      ? undefined
+      : (alias(qualified) ?? BUILTIN_PROVIDER_ALIASES.get(qualified)),
+    baseAlias ?? BUILTIN_PROVIDER_ALIASES.get(base),
+    baseAlias === undefined ? base : undefined,
+  ];
+  return new Set(candidates.filter((value): value is string => value !== undefined));
+}
+
 function contextWindowOf(provider: CatalogModelProvider): number | null {
   return provider.contextWindowTokens === undefined || provider.contextWindowTokens <= 0
     ? null
     : provider.contextWindowTokens;
+}
+
+function maxOutputOf(provider: CatalogModelProvider): number | undefined {
+  return provider.maxOutputTokens === undefined || provider.maxOutputTokens <= 0
+    ? undefined
+    : provider.maxOutputTokens;
+}
+
+function entryOf(
+  slug: string,
+  contextWindowTokens: number,
+  provider: CatalogModelProvider,
+): ModelCatalogEntry {
+  const maxOutputTokens = maxOutputOf(provider);
+  return maxOutputTokens === undefined
+    ? { contextWindowTokens, slug }
+    : { contextWindowTokens, maxOutputTokens, slug };
 }

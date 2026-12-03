@@ -15,8 +15,8 @@ vi.mock("#evals/runner/discover.js", () => ({
   findMisplacedEvalDirs: vi.fn(async () => []),
 }));
 
-vi.mock("#internal/nitro/host.js", () => ({
-  createDevelopmentServer: vi.fn(() => ({
+vi.mock("#cli/dev/in-process-dev.js", () => ({
+  createInProcessDevelopmentServer: vi.fn(() => ({
     close: vi.fn(async () => {}),
     start: vi.fn(async () => ({ url: "http://127.0.0.1:4000" })),
   })),
