@@ -71,6 +71,9 @@ class LoadCompileMetadataError extends Error {
 export async function loadCompileMetadata(
   input: LoadCompileMetadataInput,
 ): Promise<CompileMetadata | null> {
+  if (input.compiledArtifactsSource.kind === "memory") {
+    return input.compiledArtifactsSource.metadata;
+  }
   const metadataPath =
     input.compiledArtifactsSource.kind === "disk"
       ? resolveRuntimeCompilerArtifactPaths(input.compiledArtifactsSource.appRoot)

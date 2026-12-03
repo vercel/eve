@@ -293,6 +293,9 @@ function createImportSpecifier(input: {
     return normalizeEsmImportSpecifier(normalizeFilesystemPath(input.targetPath));
   }
   const relativeSpecifier = relativeFilesystemPath(input.fromDirectory, input.targetPath);
+  if (splitFilesystemPath(relativeSpecifier).root.length > 0) {
+    return normalizeEsmImportSpecifier(relativeSpecifier);
+  }
   return relativeSpecifier.startsWith(".") ? relativeSpecifier : `./${relativeSpecifier}`;
 }
 
