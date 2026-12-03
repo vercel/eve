@@ -156,7 +156,17 @@ export async function retireSessionSubscriptionsStep(input: {
   readonly sessionId: string;
 }): Promise<void> {
   "use step";
-  await resumeKey(SESSION_KEY_SOURCE, input.sessionId, { kind: "retire" });
+  try {
+    await resumeKey(SESSION_KEY_SOURCE, input.sessionId, { kind: "retire" });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes("Unsupported in eve: @workflow/core createWorld()")
+    ) {
+      return;
+    }
+    throw error;
+  }
 }
 
 export async function reportSessionSubscriptionRetireFailureStep(input: {
