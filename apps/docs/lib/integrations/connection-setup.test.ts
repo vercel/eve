@@ -203,6 +203,21 @@ describe("Tavily connection setup", () => {
   });
 });
 
+describe("Upstash connection setup", () => {
+  it("documents the installed MCP connection and the native Vercel Connect create command", () => {
+    const integration = getIntegration("upstash")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/upstash.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/upstash");
+    expect(markdown).toContain("vercel connect create upstash-redis --name upstash");
+    expect(markdown.replace(/\s+/g, " ")).toContain(source.trim().replace(/\s+/g, " "));
+  });
+});
+
 describe("Shopify connection setup", () => {
   it("uses hand-authored sections without generating authentication variants", () => {
     const integration = getIntegration("shopify")!;
