@@ -82,7 +82,10 @@ export function createCompiledSkillFileSource(input: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
 }): SkillFileSource {
-  if (input.compiledArtifactsSource.kind !== "disk") {
+  if (
+    input.compiledArtifactsSource.kind !== "disk" &&
+    input.compiledArtifactsSource.kind !== "memory"
+  ) {
     return bundledSkillFileSource;
   }
   const { compileDirectoryPath } = resolveRuntimeCompilerArtifactPaths(

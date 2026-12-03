@@ -37,11 +37,13 @@ export function withResult(
     return next;
   }
   const part = { ...result, toolName: asking.call.toolName };
-  const following = next[asking.index + 1];
+  let end = asking.index + 1;
+  while (next[end]?.role === "assistant") end += 1;
+  const following = next[end];
   if (following?.role === "tool") {
-    next[asking.index + 1] = { ...following, content: [...following.content, part] };
+    next[end] = { ...following, content: [...following.content, part] };
   } else {
-    next.splice(asking.index + 1, 0, { content: [part], role: "tool" });
+    next.splice(end, 0, { content: [part], role: "tool" });
   }
   return next;
 }

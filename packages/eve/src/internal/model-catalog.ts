@@ -129,29 +129,51 @@ export function lookupCatalogModelBySlug(
   return null;
 }
 
+const BUILTIN_PROVIDER_ALIASES = new Map([
+  ["amazon-bedrock", "bedrock"],
+  ["google.vertex", "vertex"],
+  ["googleVertex", "vertex"],
+]);
+
 export function lookupCatalogModelByProviderModelId(
   catalog: ModelCatalog,
   provider: string,
   providerModelId: string,
 ): ModelCatalogEntry | null {
-  const baseProvider = provider.split(".")[0]!;
-  const resolvedProvider = catalog.providerAliases[baseProvider] ?? baseProvider;
   const normalizedModelId = normalizeCatalogModelId(providerModelId);
 
-  for (const model of catalog.models) {
-    for (const entry of model.providers) {
-      const contextWindowTokens = contextWindowOf(entry);
-      if (
-        contextWindowTokens !== null &&
-        entry.provider === resolvedProvider &&
-        normalizeCatalogModelId(entry.providerModelId) === normalizedModelId
-      ) {
-        return entryOf(model.slug, contextWindowTokens, entry);
+  for (const resolvedProvider of resolveCatalogProviders(catalog, provider)) {
+    for (const model of catalog.models) {
+      for (const entry of model.providers) {
+        const contextWindowTokens = contextWindowOf(entry);
+        if (
+          contextWindowTokens !== null &&
+          entry.provider === resolvedProvider &&
+          normalizeCatalogModelId(entry.providerModelId) === normalizedModelId
+        ) {
+          return entryOf(model.slug, contextWindowTokens, entry);
+        }
       }
     }
   }
 
   return null;
+}
+
+function resolveCatalogProviders(catalog: ModelCatalog, provider: string): Set<string> {
+  const [base = "", sub] = provider.split(".");
+  const alias = (key: string) =>
+    Object.hasOwn(catalog.providerAliases, key) ? catalog.providerAliases[key] : undefined;
+  const qualified = sub === undefined ? undefined : `${base}.${sub}`;
+  const baseAlias = alias(base);
+  const candidates = [
+    qualified === undefined
+      ? undefined
+      : (alias(qualified) ?? BUILTIN_PROVIDER_ALIASES.get(qualified)),
+    baseAlias ?? BUILTIN_PROVIDER_ALIASES.get(base),
+    baseAlias === undefined ? base : undefined,
+  ];
+  return new Set(candidates.filter((value): value is string => value !== undefined));
 }
 
 function contextWindowOf(provider: CatalogModelProvider): number | null {

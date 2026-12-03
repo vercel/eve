@@ -100,6 +100,7 @@ import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
 import { installDefinitions, restoreDefinitions } from "#definitions/kernel.js";
+import { forgetSessionLive } from "#definitions/state.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
 import { CallbackBaseUrlKey, PendingAuthorizationResultKey } from "#harness/authorization.js";
 import {
@@ -216,9 +217,13 @@ async function runSessionStep(
   host: SessionStepHost,
 ): Promise<DurableStepResult> {
   const pendingAttributes: PendingStepAttributes = {};
+  let keepLive = false;
   try {
-    return await runSessionStepBody(input, pendingAttributes, host);
+    const result = await runSessionStepBody(input, pendingAttributes, host);
+    keepLive = result.action === "continue" || result.action === "paused";
+    return result;
   } finally {
+    if (!keepLive) forgetSessionLive(input.sessionState.sessionId);
     const usageWrite = writePendingUsage(pendingAttributes, host);
     try {
       await pendingAttributes.title;
@@ -646,7 +651,12 @@ async function runSessionStepBody(
         try {
           const revision = await agent.revision();
           await contextStorage.run(ctx, () =>
-            restoreDefinitions(ctx, { abortSignal, conversation: session.history, revision }),
+            restoreDefinitions(ctx, {
+              abortSignal,
+              conversation: session.history,
+              restoreLive: !startedBetweenTurns,
+              revision,
+            }),
           );
         } catch (error) {
           await instrumentation?.flush();

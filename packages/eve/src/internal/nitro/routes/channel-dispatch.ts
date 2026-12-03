@@ -256,7 +256,10 @@ export async function resolveAcceptedDeploymentId(
   const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
   if (hosted !== undefined && hosted.length > 0) return validateDeploymentId(hosted);
 
-  if (config.kind === "development" && process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] === undefined) {
+  if (
+    config.kind === "development" &&
+    (config.inProcess !== undefined || process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] === undefined)
+  ) {
     return undefined;
   }
   return validateDeploymentId(await (await getWorld()).getDeploymentId());

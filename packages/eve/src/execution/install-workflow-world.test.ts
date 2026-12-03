@@ -12,6 +12,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { trace as vendoredTrace } from "#compiled/@opentelemetry/api/index.js";
 import { registerOTel } from "#compiled/@vercel/otel/index.js";
+import { createWorld } from "#compiled/@workflow/world-local/index.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { closeWorkflowWorld, installWorkflowWorld } from "#execution/install-workflow-world.js";
 import { WORKFLOW_ENTRY_NAME } from "#execution/stable-workflow-names.js";
@@ -156,31 +157,22 @@ describe("installWorkflowWorld", () => {
       spanProcessors: [new SimpleSpanProcessor(exporter)],
     } as never);
 
-    const deliverySettled: Promise<void>[] = [];
+    const localWorld = createWorld({
+      baseUrl: "http://127.0.0.1",
+      dataDir: "",
+      queueAuthKey: "read",
+      recoverActiveRuns: false,
+    });
+    expect(localWorld.queueAuthMode).toBe("loopback");
     const batchSpanIds: (string | undefined)[] = [];
     const startSpanIds: (string | undefined)[] = [];
     await installWorkflowWorld({
       world: {
-        close: async () => {},
-        createQueueHandler: () => async () => new Response(),
-        events: {},
-        queue: async () => {
-          deliverySettled.push(
-            (async () => {
-              const response = await fetch("http://127.0.0.1/.well-known/workflow/v1/flow", {
-                method: "POST",
-              });
-              await response.text();
-            })(),
-          );
-          return { messageId: "msg_1" };
-        },
+        ...localWorld,
         queueBatch: async () => {
           batchSpanIds.push(vendoredTrace.getActiveSpan()?.spanContext().spanId);
           return { messageIds: ["msg_2"] };
         },
-        queueAuthMode: "loopback",
-        specVersion: 10,
         start: async () => {
           startSpanIds.push(vendoredTrace.getActiveSpan()?.spanContext().spanId);
         },
@@ -197,12 +189,16 @@ describe("installWorkflowWorld", () => {
       try {
         await tracer.startActiveSpan("queue.publish", async (publishSpan) => {
           try {
-            await world.queue("__wkf_workflow_test" as never, { runId: "wrun_1" } as never);
+            await world.queue(
+              "__wkf_workflow_test" as never,
+              { runId: "wrun_1", runSpecVersion: 10 } as never,
+            );
             await world.queueBatch?.(
               "__wkf_workflow_test" as never,
               [{ runId: "wrun_2" }] as never,
             );
             await world.start?.();
+            await vi.waitFor(() => expect(deliveries).toHaveLength(1));
           } finally {
             publishSpan.end();
           }
@@ -212,9 +208,7 @@ describe("installWorkflowWorld", () => {
       }
     });
 
-    expect(deliveries).toHaveLength(1);
     deliveries[0]!.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-    await Promise.all(deliverySettled);
 
     await vi.waitFor(() =>
       expect(

@@ -22,6 +22,7 @@ import {
   getRuntimeCompiledArtifactsSandboxAppRoot,
   type RuntimeCompiledArtifactsSource,
   type RuntimeDiskCompiledArtifactsSource,
+  type RuntimeMemoryCompiledArtifactsSource,
 } from "#runtime/compiled-artifacts-source.js";
 import {
   getResolvedRuntimeAgentNode,
@@ -153,7 +154,9 @@ export async function prewarmAppSandboxes(input: {
   readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly loadAgentGraph?: (
     input: Readonly<{
-      compiledArtifactsSource: RuntimeDiskCompiledArtifactsSource;
+      compiledArtifactsSource:
+        | RuntimeDiskCompiledArtifactsSource
+        | RuntimeMemoryCompiledArtifactsSource;
       moduleGraph?: AuthoredModuleGraph;
     }>,
   ) => Promise<ResolvedAgentGraphBundle>;
@@ -165,8 +168,8 @@ export async function prewarmAppSandboxes(input: {
   const compiledArtifactsSource =
     input.compiledArtifactsSource ??
     createAuthoredSourceRuntimeCompiledArtifactsSource(input.appRoot);
-  if (compiledArtifactsSource.kind !== "disk") {
-    throw new Error("prewarmAppSandboxes requires disk-backed compiled artifacts.");
+  if (compiledArtifactsSource.kind !== "disk" && compiledArtifactsSource.kind !== "memory") {
+    throw new Error("prewarmAppSandboxes requires disk- or memory-backed compiled artifacts.");
   }
   const graph = await (input.loadAgentGraph ?? loadGraphFromArtifacts)({
     compiledArtifactsSource,
@@ -360,7 +363,9 @@ function describeIdentityValue(value: unknown): string {
 }
 
 async function loadGraphFromArtifacts(input: {
-  readonly compiledArtifactsSource: RuntimeDiskCompiledArtifactsSource;
+  readonly compiledArtifactsSource:
+    | RuntimeDiskCompiledArtifactsSource
+    | RuntimeMemoryCompiledArtifactsSource;
   readonly moduleGraph?: AuthoredModuleGraph;
 }): Promise<ResolvedAgentGraphBundle> {
   const [manifest, moduleMap] = await Promise.all([

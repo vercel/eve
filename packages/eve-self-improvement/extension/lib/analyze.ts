@@ -49,6 +49,8 @@ export function rankFindings(evidence: Evidence, baseline?: Evidence): Finding[]
         finding("failure", failures, `${failures}/${calls.length} observed executions failed`),
       );
 
+    if (!evidence.observationsComplete) continue;
+
     if (corrected.size) {
       const priorCalls =
         baseline?.observations.filter(

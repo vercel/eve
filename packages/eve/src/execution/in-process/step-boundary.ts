@@ -12,6 +12,11 @@ export const structuredCloneBoundary: StepBoundary = {
   receive: async ({ carried }) => structuredClone(carried),
 };
 
+export const passThroughBoundary: StepBoundary = {
+  send: async (carried) => ({ carried }),
+  receive: async ({ carried }) => carried,
+};
+
 export async function received<T>(boundary: StepBoundary, crossing: Crossing): Promise<T> {
   return (await boundary.receive(crossing)) as T;
 }
