@@ -12,7 +12,7 @@ import {
 } from "#execution/agent-sessions/steps.js";
 
 const mocks = vi.hoisted(() => ({
-  bundle: { graph: {} } as Record<string, unknown>,
+  bundle: { compiledArtifactsSource: { kind: "bundled" }, graph: {} } as Record<string, unknown>,
   createSession: vi.fn(),
   dispatch: vi.fn(),
   resolveSessionInbox: vi.fn(),
@@ -100,7 +100,7 @@ const message = {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.bundle = { graph: {} };
+  mocks.bundle = { compiledArtifactsSource: { kind: "bundled" }, graph: {} };
   mocks.runtimeConfig = undefined;
   mocks.targetKind = "local";
 });
@@ -211,6 +211,7 @@ describe("openAgentSessionStep with an agent({ models }) option", () => {
 
   beforeEach(() => {
     mocks.bundle = {
+      compiledArtifactsSource: { kind: "bundled" },
       graph: {},
       modelMetadata: async () => ({ fetchedAt: null, models: [] }),
       moduleMap: {

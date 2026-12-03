@@ -26,7 +26,7 @@ import {
   createWorkflowToolRuntime,
 } from "#internal/testing/workflow-tool-run-harness.js";
 import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
+import type { SpecExtraModule as ProgrammaticAgentModule } from "#compiler/normalize-manifest.js";
 import { defineChannel, isChannel, POST } from "#public/channels/index.js";
 import { callSlackApi, openCodeChannel } from "#public/channels/slack/index.js";
 import { type SlackChannel, slackChannel } from "#public/channels/slack/slackChannel.js";

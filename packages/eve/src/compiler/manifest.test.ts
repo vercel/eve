@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
 import { resolveAgent } from "#runtime/resolve-agent.js";
 import { resolveSessionUsageLimit } from "#execution/effective-agent-config.js";
-import { compiledRemoteAgentNodeSchema } from "#compiler/remote-agent-node.js";
+import { compiledRemoteAgentNodeSchema } from "#compiler/manifest-schema.js";
 import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
 import {
   COMPILED_AGENT_MANIFEST_VERSION,

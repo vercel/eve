@@ -27,11 +27,11 @@ import { checkToolCallInput, toolCallModelOutput } from "#harness/tool-call-io.j
 import { normalizeToolJsonOutput } from "#harness/tool-model-output.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { createLogger, logError } from "#internal/logging.js";
+import type { AgentNodeBundle } from "#runtime/graph.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { JsonObject } from "#shared/json.js";
@@ -49,13 +49,17 @@ import type { ToolModelOutput } from "#tools/model-output.js";
 const log = createLogger("invoke-tool");
 
 export interface InvokeToolRuntime {
-  readonly bundle?: CompiledRuntimeAgentBundle;
+  readonly appRoot?: string;
+  readonly bundle?: AgentNodeBundle;
   readonly callbackBaseUrl: string;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly manifest: InvokeToolManifest;
   readonly nodeId: string;
   readonly agentName: string;
   readonly origin?: InvokeToolTraceOrigin;
+  readonly preparedArtifacts?: () =>
+    | import("#shared/sandbox-prepared-artifacts.js").SandboxPreparedArtifactsManifest
+    | null;
   readonly sandboxRegistry: RuntimeSandboxRegistry;
   readonly tools: HarnessToolMap;
 }
@@ -199,9 +203,13 @@ interface CallSandbox {
 
 async function keyedSandbox(runtime: InvokeToolRuntime, sessionId: string): Promise<CallSandbox> {
   const access = await ensureSandboxAccess({
+    ...(runtime.appRoot !== undefined && { appRoot: runtime.appRoot }),
     compiledArtifactsSource: runtime.compiledArtifactsSource,
     nodeId: runtime.nodeId,
     ownsSandbox: false,
+    ...(runtime.preparedArtifacts !== undefined && {
+      preparedArtifacts: runtime.preparedArtifacts,
+    }),
     registry: runtime.sandboxRegistry,
     sessionId,
     shutdownTracking: "call",
@@ -212,9 +220,13 @@ async function keyedSandbox(runtime: InvokeToolRuntime, sessionId: string): Prom
 
 async function callSandbox(runtime: InvokeToolRuntime, sessionId: string): Promise<CallSandbox> {
   const access = await ensureSandboxAccess({
+    ...(runtime.appRoot !== undefined && { appRoot: runtime.appRoot }),
     compiledArtifactsSource: runtime.compiledArtifactsSource,
     nodeId: runtime.nodeId,
     ownsSandbox: true,
+    ...(runtime.preparedArtifacts !== undefined && {
+      preparedArtifacts: runtime.preparedArtifacts,
+    }),
     registry: runtime.sandboxRegistry,
     sessionId,
     state: null,

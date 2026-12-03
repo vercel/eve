@@ -459,7 +459,7 @@ export function createInProcessDevelopmentServer(
           const pollOnce = async () => {
             try {
               const bundle = dev.watched.agent.compiled;
-              if (!closedPoller && bundle !== undefined) {
+              if (!closedPoller && bundle?.compiledArtifactsSource !== undefined) {
                 const manifest = await loadCompiledManifest({
                   compiledArtifactsSource: bundle.compiledArtifactsSource,
                 });

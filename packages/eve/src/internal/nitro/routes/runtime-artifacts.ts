@@ -30,7 +30,7 @@ export function resolveNitroCompiledArtifactsSource(
   if (config.kind === "development") {
     if (config.inProcess !== undefined) {
       const compiled = config.inProcess.getAgent().compiled;
-      if (compiled === undefined) {
+      if (compiled?.compiledArtifactsSource === undefined) {
         throw new Error("In-process development agent is missing a compiled runtime bundle.");
       }
       return compiled.compiledArtifactsSource;

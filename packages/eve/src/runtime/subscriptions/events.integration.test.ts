@@ -1041,7 +1041,7 @@ it("links callback sends to the callback span through durable channel delivery m
   await watch();
   initial = { ...initial, serializedContext: serializeContext(ctx) };
   const runtime = workflowRuntime.createWorkflowRuntime({
-    compiledArtifactsSource: requireCompiledBundle(ctx).compiledArtifactsSource,
+    compiledArtifactsSource: requireCompiledBundle(ctx).compiledArtifactsSource!,
   });
   const send = vi.fn().mockResolvedValue({ status: "accepted" });
   vi.spyOn(workflowRuntime, "createWorkflowRuntime").mockReturnValue({

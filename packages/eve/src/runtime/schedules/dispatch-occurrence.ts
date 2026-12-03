@@ -9,9 +9,9 @@ import type {
 } from "#public/schedules/subscription.js";
 import type { ScheduleCollectionPayload } from "#runtime/schedules/payload.js";
 import type { ScheduleProviderContext } from "#runtime/schedules/provider-types.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import type { AgentNodeBundle } from "#runtime/graph.js";
 
-type ScheduleDispatchBundle = Pick<CompiledRuntimeAgentBundle, "compiledArtifactsSource" | "graph">;
+type ScheduleDispatchBundle = Pick<AgentNodeBundle, "compiledArtifactsSource" | "graph">;
 
 export async function dispatchScheduledOccurrence(input: {
   readonly bundle: ScheduleDispatchBundle;

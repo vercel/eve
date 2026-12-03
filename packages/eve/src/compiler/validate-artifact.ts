@@ -1,14 +1,20 @@
-import type {
-  CompiledAgentManifest,
-  CompiledAgentNodeManifest,
-  CompiledAgentResources,
-  CompiledChannelDefinition,
-  CompiledSubagentNode,
+import {
+  normalizeRoutePattern,
+  routePatternsOverlap,
+  routesOverlap,
+} from "#compiler/channel-route-plan.js";
+import {
+  ROOT_COMPILED_AGENT_NODE_ID,
+  type CompiledAgentManifest,
+  type CompiledAgentNodeManifest,
+  type CompiledAgentResources,
+  type CompiledSubagentNode,
 } from "#compiler/manifest.js";
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
+import {
+  collectRuntimeModuleBindingsForManifest,
+  type CompiledModuleMap,
+} from "#compiler/module-map.js";
 import type { CompiledModuleBinding } from "#compiler/source-graph.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
-import { collectRuntimeModuleBindingsForManifest } from "#compiler/module-map.js";
 import {
   findReservedEveNamespaceCollision,
   HOST_HTTP_INVENTORY,
@@ -19,68 +25,54 @@ type CompiledNode = CompiledAgentNodeManifest | CompiledAgentResources;
 
 export function validateCompiledAgentManifest(manifest: CompiledAgentManifest): void {
   const nodes = new Map<string, CompiledNode>([[ROOT_COMPILED_AGENT_NODE_ID, manifest]]);
+  const parentByNodeId = new Map<string, string>();
   for (const subagent of manifest.subagents) {
-    if (nodes.has(subagent.nodeId)) {
-      fail(`subagent node id "${subagent.nodeId}" is duplicated`);
-    }
+    if (nodes.has(subagent.nodeId)) fail(`subagent node id "${subagent.nodeId}" is duplicated`);
     nodes.set(subagent.nodeId, subagent.agent);
+    parentByNodeId.set(subagent.nodeId, subagent.parentNodeId);
     validateSubagentRecord(subagent);
   }
-  validateSubagentTree(manifest, nodes);
-
-  validateCompiledAgentResources(manifest, {
-    activeResourceSourceIds: manifest.subagents
-      .filter((node) => node.parentNodeId === ROOT_COMPILED_AGENT_NODE_ID)
-      .map((node) => node.sourceId),
-  });
-  for (const subagent of manifest.subagents) {
-    validateCompiledAgentResources(subagent.agent, {
-      additionalModuleSources:
-        subagent.configResolver === undefined ? [] : [subagent.configResolver],
-      activeResourceSourceIds: manifest.subagents
-        .filter((node) => node.parentNodeId === subagent.nodeId)
-        .map((node) => node.sourceId),
-    });
-  }
-
-  for (const [nodeId, node] of nodes) {
-    validateUniqueIdentities(
-      [
-        ...node.tools.map((tool) => ({ identity: tool.name, kind: "tool" })),
-        ...node.remoteAgents.map((agent) => ({ identity: agent.name, kind: "remote agent" })),
-        ...manifest.subagents
-          .filter((agent) => agent.parentNodeId === nodeId)
-          .map((agent) => ({ identity: agent.name, kind: "local agent" })),
-      ],
-      "tool and subagent public name",
-    );
-  }
-}
-
-function validateSubagentTree(
-  manifest: CompiledAgentManifest,
-  nodes: ReadonlyMap<string, CompiledNode>,
-): void {
-  const parentByNodeId = new Map(
-    manifest.subagents.map((subagent) => [subagent.nodeId, subagent.parentNodeId]),
-  );
   for (const subagent of manifest.subagents) {
     if (!nodes.has(subagent.parentNodeId)) {
       fail(`subagent node "${subagent.nodeId}" has missing parent "${subagent.parentNodeId}"`);
     }
     const lineage = new Set<string>();
-    let nodeId = subagent.nodeId;
-    while (nodeId !== ROOT_COMPILED_AGENT_NODE_ID) {
-      if (lineage.has(nodeId)) {
-        fail(`subagent graph contains a cycle at node "${nodeId}"`);
-      }
-      lineage.add(nodeId);
-      const parentNodeId = parentByNodeId.get(nodeId);
-      if (parentNodeId === undefined) {
+    let id = subagent.nodeId;
+    while (id !== ROOT_COMPILED_AGENT_NODE_ID) {
+      if (lineage.has(id)) fail(`subagent graph contains a cycle at node "${id}"`);
+      lineage.add(id);
+      const parent = parentByNodeId.get(id);
+      if (parent === undefined)
         fail(`subagent node "${subagent.nodeId}" is not reachable from the root`);
-      }
-      nodeId = parentNodeId;
+      id = parent;
     }
+  }
+
+  validateCompiledAgentResources(manifest, {
+    activeResourceSourceIds: manifest.subagents
+      .filter((n) => n.parentNodeId === ROOT_COMPILED_AGENT_NODE_ID)
+      .map((n) => n.sourceId),
+  });
+  for (const subagent of manifest.subagents) {
+    validateCompiledAgentResources(subagent.agent, {
+      activeResourceSourceIds: manifest.subagents
+        .filter((n) => n.parentNodeId === subagent.nodeId)
+        .map((n) => n.sourceId),
+      additionalModuleSources:
+        subagent.configResolver === undefined ? [] : [subagent.configResolver],
+    });
+  }
+  for (const [nodeId, node] of nodes) {
+    validateUniqueIdentities(
+      [
+        ...node.tools.map((t) => ({ identity: t.name, kind: "tool" })),
+        ...node.remoteAgents.map((a) => ({ identity: a.name, kind: "remote agent" })),
+        ...manifest.subagents
+          .filter((a) => a.parentNodeId === nodeId)
+          .map((a) => ({ identity: a.name, kind: "local agent" })),
+      ],
+      "tool and subagent public name",
+    );
   }
 }
 
@@ -89,37 +81,24 @@ export function validateCompiledModuleMap(
   moduleMap: CompiledModuleMap,
 ): void {
   const expected = new Map<string, Set<string>>([
-    [
-      "__root__",
-      new Set(collectRuntimeModuleBindingsForManifest(manifest).map((binding) => binding.sourceId)),
-    ],
+    ["__root__", new Set(collectRuntimeModuleBindingsForManifest(manifest).map((b) => b.sourceId))],
     ...manifest.subagents.map(
-      (subagent) =>
+      (s) =>
         [
-          subagent.nodeId,
-          new Set(
-            collectRuntimeModuleBindingsForManifest(subagent.agent).map(
-              (binding) => binding.sourceId,
-            ),
-          ),
+          s.nodeId,
+          new Set(collectRuntimeModuleBindingsForManifest(s.agent).map((b) => b.sourceId)),
         ] as const,
     ),
   ]);
   const actualNodeIds = Object.keys(moduleMap.nodes);
-  if (
-    actualNodeIds.length !== expected.size ||
-    actualNodeIds.some((nodeId) => !expected.has(nodeId))
-  ) {
+  if (actualNodeIds.length !== expected.size || actualNodeIds.some((id) => !expected.has(id))) {
     fail("compiled module map node set does not match the manifest");
   }
   for (const [nodeId, sourceIds] of expected) {
     const actual = moduleMap.nodes[nodeId];
     if (actual === undefined) fail(`compiled module map node "${nodeId}" is missing`);
-    const actualSourceIds = Object.keys(actual.modules);
-    if (
-      actualSourceIds.length !== sourceIds.size ||
-      actualSourceIds.some((sourceId) => !sourceIds.has(sourceId))
-    ) {
+    const actualIds = Object.keys(actual.modules);
+    if (actualIds.length !== sourceIds.size || actualIds.some((id) => !sourceIds.has(id))) {
       fail(`compiled module map sources for node "${nodeId}" do not match its bindings`);
     }
   }
@@ -137,19 +116,19 @@ export function validateCompiledAgentResources(
   } = {},
 ): void {
   validateUniqueIdentities(
-    node.tools.map((entry) => ({ identity: entry.name, kind: "tool" })),
+    node.tools.map((e) => ({ identity: e.name, kind: "tool" })),
     "tool name",
   );
   validateUniqueIdentities(
-    node.skills.map((entry) => ({ identity: entry.name, kind: "skill" })),
+    node.skills.map((e) => ({ identity: e.name, kind: "skill" })),
     "skill name",
   );
   validateUniqueIdentities(
-    node.instructions.map((entry) => ({ identity: entry.name, kind: "instructions" })),
+    node.instructions.map((e) => ({ identity: e.name, kind: "instructions" })),
     "instructions name",
   );
   validateUniqueIdentities(
-    node.connections.map((entry) => ({ identity: entry.connectionName, kind: "connection" })),
+    node.connections.map((e) => ({ identity: e.connectionName, kind: "connection" })),
     "connection name",
   );
   validateUniqueIdentities(
@@ -157,55 +136,54 @@ export function validateCompiledAgentResources(
     "definition",
   );
   validateUniqueIdentities(
-    node.schedules.map((entry) => ({ identity: entry.name, kind: "schedule" })),
+    node.schedules.map((e) => ({ identity: e.name, kind: "schedule" })),
     "schedule name",
   );
   validateUniqueIdentities(
-    node.scheduleCollections.map((entry) => ({
-      identity: entry.name,
-      kind: "schedule collection",
-    })),
+    node.scheduleCollections.map((e) => ({ identity: e.name, kind: "schedule collection" })),
     "schedule collection name",
   );
-  const referencedModuleSources = collectReferencedModuleSources(node);
-  for (const source of options.additionalModuleSources ?? []) {
-    referencedModuleSources.set(source.sourceId, { logicalPath: source.logicalPath });
+
+  const referenced = collectReferencedModuleSources(node);
+  for (const s of options.additionalModuleSources ?? []) {
+    referenced.set(s.sourceId, { logicalPath: s.logicalPath });
   }
-  for (const [sourceId, reference] of referencedModuleSources) {
+  for (const [sourceId, ref] of referenced) {
     const binding = node.bindings[sourceId];
     if (binding === undefined) fail(`module source "${sourceId}" has no compiled binding`);
-    validateBinding(sourceId, reference.logicalPath, binding);
+    validateBinding(sourceId, ref.logicalPath, binding);
   }
   for (const sourceId of Object.keys(node.bindings)) {
-    if (!referencedModuleSources.has(sourceId)) {
+    if (!referenced.has(sourceId))
       fail(`compiled binding "${sourceId}" is not referenced by its node manifest`);
-    }
   }
 
-  const activeSourceIds = new Set([
-    ...referencedModuleSources.keys(),
-    ...collectActiveResourceSourceIds(node),
-    ...node.remoteAgents.map((remote) => remote.sourceId),
+  const activeIds = new Set([
+    ...referenced.keys(),
+    ...node.instructions.filter((v) => v.sourceKind !== "module").map((v) => v.sourceId),
+    ...node.skills.filter((v) => v.sourceKind !== "module").map((v) => v.sourceId),
+    ...node.schedules.filter((v) => v.sourceKind !== "module").map((v) => v.sourceId),
+    ...node.sandboxWorkspaces.map((v) => v.sourceId),
+    ...node.remoteAgents.map((r) => r.sourceId),
     ...(options.activeResourceSourceIds ?? []),
   ]);
-  const disabledSourceIds = new Set<string>();
+  const disabledIds = new Set<string>();
   for (const entry of node.sourceComposition.entries) {
     if (entry.kind === "disabled") {
-      if (disabledSourceIds.has(entry.source.sourceId)) {
+      if (disabledIds.has(entry.source.sourceId)) {
         fail(`disabled composition source "${entry.source.sourceId}" is duplicated`);
       }
-      disabledSourceIds.add(entry.source.sourceId);
+      disabledIds.add(entry.source.sourceId);
       if (node.bindings[entry.source.sourceId] !== undefined) {
         fail(`disabled source "${entry.source.sourceId}" retains an active binding`);
       }
       continue;
     }
     if (
-      !activeSourceIds.has(entry.winnerSourceId) &&
-      !disabledSourceIds.has(entry.winnerSourceId) &&
+      !activeIds.has(entry.winnerSourceId) &&
+      !disabledIds.has(entry.winnerSourceId) &&
       !node.sourceComposition.entries.some(
-        (candidate) =>
-          candidate.kind === "disabled" && candidate.source.sourceId === entry.winnerSourceId,
+        (c) => c.kind === "disabled" && c.source.sourceId === entry.winnerSourceId,
       ) &&
       options.allowUnknownResourceWinners !== true
     ) {
@@ -222,18 +200,16 @@ export function validateCompiledAgentResources(
 }
 
 function validateSubagentRecord(subagent: CompiledSubagentNode): void {
-  if (subagent.name === "agent") {
+  if (subagent.name === "agent")
     fail('subagent name "agent" is reserved for the built-in root-copy target');
-  }
   if (subagent.backing.kind !== "resource" || subagent.backing.sourcePath.length === 0) {
     fail(`subagent "${subagent.nodeId}" has no physical resource backing`);
   }
   if (subagent.parentNodeId.length === 0) fail(`subagent "${subagent.nodeId}" has no parent`);
   if (subagent.configResolver !== undefined) {
     const binding = subagent.agent.bindings[subagent.configResolver.sourceId];
-    if (binding === undefined) {
+    if (binding === undefined)
       fail(`dynamic subagent "${subagent.nodeId}" config resolver has no binding`);
-    }
     validateBinding(subagent.configResolver.sourceId, subagent.configResolver.logicalPath, binding);
   }
 }
@@ -262,72 +238,56 @@ function collectReferencedModuleSources(
   node: CompiledNode,
 ): Map<string, { readonly logicalPath: string }> {
   const sources = new Map<string, { readonly logicalPath: string }>();
-  const add = (source: { readonly sourceId: string; readonly logicalPath: string }) => {
-    const existing = sources.get(source.sourceId);
-    if (existing !== undefined && existing.logicalPath !== source.logicalPath) {
-      fail(`module source "${source.sourceId}" is referenced with two logical paths`);
+  const add = (s: { readonly sourceId: string; readonly logicalPath: string }) => {
+    const existing = sources.get(s.sourceId);
+    if (existing !== undefined && existing.logicalPath !== s.logicalPath) {
+      fail(`module source "${s.sourceId}" is referenced with two logical paths`);
     }
-    sources.set(source.sourceId, { logicalPath: source.logicalPath });
+    sources.set(s.sourceId, { logicalPath: s.logicalPath });
   };
   if ("config" in node) {
     add(node.config.source);
     if (node.config.model?.source !== undefined) add(node.config.model.source);
     if (node.config.dynamicModel !== undefined) add(node.config.dynamicModel);
   }
-  for (const route of node.channelRoutes.effective) add(route);
-  for (const route of node.channelRoutes.shadowed) {
-    if (route.source.backing.kind !== "resource") add(route.source);
+  for (const r of node.channelRoutes.effective) add(r);
+  for (const r of node.channelRoutes.shadowed)
+    if (r.source.backing.kind !== "resource") add(r.source);
+  for (const v of [
+    ...node.connections,
+    ...node.definitions,
+    ...node.tools,
+    ...node.scheduleCollections,
+    node.sandbox,
+  ])
+    add(v);
+  for (const v of [...node.instructions, ...node.skills, ...node.schedules]) {
+    if (v.sourceKind === "module") add(v);
   }
-  for (const value of node.connections) add(value);
-  for (const value of node.definitions) add(value);
-  for (const value of node.tools) add(value);
-  for (const value of node.instructions) if (value.sourceKind === "module") add(value);
-  for (const value of node.skills) if (value.sourceKind === "module") add(value);
-  for (const value of node.schedules) if (value.sourceKind === "module") add(value);
-  for (const value of node.scheduleCollections) add(value);
-  add(node.sandbox);
-  for (const mount of node.extensionMounts) {
-    add({ logicalPath: mount.mountLogicalPath, sourceId: mount.mountSourceId });
-  }
+  for (const m of node.extensionMounts)
+    add({ logicalPath: m.mountLogicalPath, sourceId: m.mountSourceId });
   return sources;
-}
-
-function collectActiveResourceSourceIds(node: CompiledNode): string[] {
-  return [
-    ...node.instructions
-      .filter((value) => value.sourceKind !== "module")
-      .map((value) => value.sourceId),
-    ...node.skills.filter((value) => value.sourceKind !== "module").map((value) => value.sourceId),
-    ...node.schedules
-      .filter((value) => value.sourceKind !== "module")
-      .map((value) => value.sourceId),
-    ...node.sandboxWorkspaces.map((value) => value.sourceId),
-  ];
 }
 
 function validateChannelRoutePlan(node: CompiledNode): void {
   const effectiveKeys = new Set<string>();
   const effectiveSourceIds = new Set<string>();
   for (const route of node.channelRoutes.effective) {
-    const key = routeIdentity(route);
+    const key = `${route.method} ${normalizeRoutePattern(route.urlPath)}`;
     if (effectiveKeys.has(key)) fail(`effective channel route "${key}" is duplicated`);
     effectiveKeys.add(key);
     effectiveSourceIds.add(route.sourceId);
-    if (node.bindings[route.sourceId] === undefined) {
+    const binding = node.bindings[route.sourceId];
+    if (binding === undefined)
       fail(`effective channel route source "${route.sourceId}" has no binding`);
-    }
-    const reserved = HOST_HTTP_INVENTORY.find(
-      (host) =>
-        methodsOverlap(route.method, host.method) && patternsOverlap(route.urlPath, host.path),
-    );
-    if (reserved !== undefined) {
+    if (HOST_HTTP_INVENTORY.some((host) => routesOverlap(route, host))) {
       fail(`effective route ${route.method} ${route.urlPath} overlaps reserved host route`);
     }
-    const binding = node.bindings[route.sourceId];
-    const namespaceCollision = findReservedEveNamespaceCollision(route.urlPath, {
-      allowEveProtocol: isRootEveChannel(route, binding?.owner.kind),
-    });
-    if (namespaceCollision !== undefined) {
+    if (
+      findReservedEveNamespaceCollision(route.urlPath, {
+        allowEveProtocol: isRootEveChannel(route, binding.owner.kind),
+      }) !== undefined
+    ) {
       fail(`effective route ${route.method} ${route.urlPath} overlaps reserved eve namespace`);
     }
   }
@@ -338,55 +298,21 @@ function validateChannelRoutePlan(node: CompiledNode): void {
   }
   const preflightKeys = new Set<string>();
   for (const preflight of node.channelRoutes.preflight) {
-    const key = normalizePattern(preflight.urlPath);
+    const key = normalizeRoutePattern(preflight.urlPath);
     if (preflightKeys.has(key)) fail(`generated preflight "${key}" is duplicated`);
     preflightKeys.add(key);
     if (preflight.sourceIds.length === 0) fail(`generated preflight "${key}" has no causes`);
     for (const sourceId of preflight.sourceIds) {
       const cause = node.channelRoutes.effective.find(
-        (route) =>
-          route.sourceId === sourceId &&
-          route.cors !== undefined &&
-          route.method !== "WEBSOCKET" &&
-          patternsOverlap(route.urlPath, preflight.urlPath),
+        (r) =>
+          r.sourceId === sourceId &&
+          r.cors !== undefined &&
+          r.method !== "WEBSOCKET" &&
+          routePatternsOverlap(r.urlPath, preflight.urlPath),
       );
       if (cause === undefined) fail(`generated preflight "${key}" has invalid cause "${sourceId}"`);
     }
   }
-}
-
-function routeIdentity(route: CompiledChannelDefinition): string {
-  return `${route.method} ${normalizePattern(route.urlPath)}`;
-}
-
-function normalizePattern(path: string): string {
-  return splitPath(path)
-    .map((segment) => (isParameter(segment) ? ":" : segment))
-    .join("/");
-}
-
-function patternsOverlap(left: string, right: string): boolean {
-  const leftParts = splitPath(left);
-  const rightParts = splitPath(right);
-  return (
-    leftParts.length === rightParts.length &&
-    leftParts.every(
-      (part, index) =>
-        part === rightParts[index] || isParameter(part) || isParameter(rightParts[index]!),
-    )
-  );
-}
-
-function splitPath(path: string): string[] {
-  return path.replace(/^\/+|\/+$/g, "").split("/");
-}
-
-function isParameter(segment: string): boolean {
-  return segment.startsWith(":") || /^\[[^\]]+\]$/.test(segment);
-}
-
-function methodsOverlap(left: string, right: string): boolean {
-  return left === "ALL" || right === "ALL" || left === right;
 }
 
 function validateUniqueIdentities(

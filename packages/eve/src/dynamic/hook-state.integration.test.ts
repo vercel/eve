@@ -5,7 +5,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
+import type { SpecExtraModule as ProgrammaticAgentModule } from "#compiler/normalize-manifest.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import {
   finalizeInstrumentationProviders,

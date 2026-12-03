@@ -5,7 +5,7 @@ import {
 } from "#internal/testing/compile-from-memory.js";
 import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
+import type { SpecExtraModule } from "#compiler/normalize-manifest.js";
 import type { SessionParent, SessionTurn } from "#context/keys.js";
 import { installBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
@@ -40,7 +40,7 @@ interface TestAppDescriptor {
     readonly name?: string;
   };
   readonly tools?: readonly ResolvedToolDefinition[];
-  readonly modules?: readonly ProgrammaticAgentModule[];
+  readonly modules?: readonly SpecExtraModule[];
   readonly beforeSandboxStart?: (sessionId: string) => Promise<void>;
   readonly sandboxIdle?: {
     readonly idleTimeoutMs?: number | false;

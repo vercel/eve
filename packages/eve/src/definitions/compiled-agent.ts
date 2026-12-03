@@ -1,12 +1,19 @@
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
 import { resolveSessionUsageLimit } from "#execution/effective-agent-config.js";
+import {
+  registerCodeWorkflow,
+  type CodeWorkflowFunction as WorkflowFunction,
+} from "#execution/in-process/code-workflows.js";
 import { memoryDefinition, memoryToolsDefinition } from "#memory/definition.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
+import { createAgentNodeBundle, type AgentGraph, type AgentNodeBundle } from "#runtime/graph.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import type { SessionAgent, SessionAgentSettings } from "#runtime/sessions/session-agent.js";
+import { type SessionAgent, type SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import { declared, type ResolvedScheduleCollection } from "#runtime/types.js";
 import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
+import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 import { type AgentContents, settingsOf } from "./agent-definitions.js";
 import { createSessionAgent } from "./session-agent.js";
 import { connectionDefinition } from "./connections.js";
@@ -19,15 +26,83 @@ import { subagentDefinition } from "./subagents.js";
 import { toolDefinition, toolsDefinition } from "./tools.js";
 
 const agents = new WeakMap<CompiledBundle, SessionAgent>();
+const graphAgents = new WeakMap<AgentGraph, Map<string, SessionAgent>>();
+const registeredWorkflowGraphs = new WeakSet<AgentGraph>();
+
+function registerGraphWorkflowTools(graph: AgentGraph): void {
+  if (registeredWorkflowGraphs.has(graph)) return;
+  registeredWorkflowGraphs.add(graph);
+  const entries = [
+    { node: graph.root, nodeId: ROOT_COMPILED_AGENT_NODE_ID },
+    ...[...graph.nodesByNodeId.entries()].map(([nodeId, node]) => ({ node, nodeId })),
+  ];
+  for (const { node, nodeId } of entries) {
+    const modules = graph.moduleMap?.nodes[nodeId]?.modules;
+    for (const entry of node.toolRegistry.toolsByName.values()) {
+      const handling = entry.prepared.behavior?.handling;
+      if (handling?.kind !== "dispatch" || handling.target.kind !== "workflow-tool-call") {
+        continue;
+      }
+      const { entryPoint, workflowId } = handling.target;
+      const definition =
+        entry.definition.workflowDefinition ??
+        modules?.[entry.prepared.sourceId]?.default ??
+        entry.definition;
+      if (!isWorkflowToolDefinition(definition)) continue;
+      const fn = Reflect.get(definition, entryPoint);
+      if (typeof fn === "function") {
+        registerCodeWorkflow(workflowId, fn as WorkflowFunction);
+      }
+    }
+  }
+}
+
+export interface FromAgentGraphOptions {
+  readonly nodeId?: string;
+  readonly runtimeReferenceId?: string;
+}
+
+export function fromAgentGraph(
+  graph: AgentGraph,
+  options: FromAgentGraphOptions = {},
+): SessionAgent {
+  if (graph.compiledArtifactsSource.kind === "memory") {
+    registerGraphWorkflowTools(graph);
+  }
+  const cacheKey = `${options.nodeId ?? ""}\0${options.runtimeReferenceId ?? ""}`;
+  let byKey = graphAgents.get(graph);
+  if (byKey === undefined) {
+    byKey = new Map();
+    graphAgents.set(graph, byKey);
+  }
+  const known = byKey.get(cacheKey);
+  if (known !== undefined) return known;
+
+  const bundle = createAgentNodeBundle(graph, options.nodeId);
+  const agent = createSessionAgentFromBundle(bundle, graph, options.runtimeReferenceId);
+  byKey.set(cacheKey, agent);
+  return agent;
+}
 
 export function fromCompiledBundle(bundle: CompiledBundle): SessionAgent {
   const known = agents.get(bundle);
   if (known !== undefined) return known;
+  const agent = createSessionAgentFromBundle(bundle, bundle.agentGraph, undefined);
+  agents.set(bundle, agent);
+  return agent;
+}
+
+function createSessionAgentFromBundle(
+  bundle: AgentNodeBundle,
+  graph: AgentGraph | undefined,
+  runtimeReferenceId: string | undefined,
+): SessionAgent {
+  const isMemory = bundle.compiledArtifactsSource?.kind === "memory";
   const agent = createSessionAgent({
     adapters: bundle.adapterRegistry,
     compiled: bundle,
     connections: () => {
-      const node = bundle.graph.root.agent;
+      const node = (bundle.node ?? bundle.graph.root).agent;
       if (node === undefined) return undefined;
       const hasDynamic = node.definitions.some(({ kind }) => kind === "connection");
       return node.connections.length === 0 && !hasDynamic ? undefined : node.connections;
@@ -37,25 +112,41 @@ export function fromCompiledBundle(bundle: CompiledBundle): SessionAgent {
     id: () => bundle.turnAgent.id,
     name: () => bundle.resolvedAgent.config?.name,
     nodeId: () => bundle.nodeId,
-    reference: () => ({
-      kind: "bundle",
-      nodeId: bundle.nodeId,
-      source: bundle.compiledArtifactsSource,
-    }),
+    reference: () => {
+      if (runtimeReferenceId !== undefined) {
+        return { id: runtimeReferenceId, kind: "runtime" };
+      }
+      if (isMemory) {
+        const graphId = graph?.id ?? bundle.compiledArtifactsSource.id;
+        return { id: `graph:${graphId}:${bundle.nodeId ?? "__root__"}`, kind: "runtime" };
+      }
+      return {
+        kind: "bundle",
+        nodeId: bundle.nodeId,
+        source: bundle.compiledArtifactsSource,
+      };
+    },
     revision: async () => {
       const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-      return deploymentId
-        ? `deployment:${deploymentId}`
-        : await resolveRuntimeCompiledArtifactsVersionedCacheKey(bundle.compiledArtifactsSource);
+      if (deploymentId) return `deployment:${deploymentId}`;
+      return await resolveRuntimeCompiledArtifactsVersionedCacheKey(bundle.compiledArtifactsSource);
     },
     roster: (dynamicSelections) => compiledAgentRoster(bundle, dynamicSelections),
-    sandbox: async () => ({
-      registry: bundle.graph.root.sandboxRegistry,
-      template: { compiledArtifactsSource: bundle.compiledArtifactsSource },
-    }),
+    sandbox: async () => {
+      await graph?.prepareSandboxes?.();
+      return {
+        registry: (bundle.node ?? bundle.graph.root).sandboxRegistry,
+        template: {
+          ...(graph !== undefined && { appRoot: graph.appRoot }),
+          compiledArtifactsSource: bundle.compiledArtifactsSource,
+          ...(graph?.sandboxPreparedArtifacts !== undefined && {
+            preparedArtifacts: graph.sandboxPreparedArtifacts,
+          }),
+        },
+      };
+    },
     settings: () => compiledSettings(bundle),
   });
-  agents.set(bundle, agent);
   return agent;
 }
 
