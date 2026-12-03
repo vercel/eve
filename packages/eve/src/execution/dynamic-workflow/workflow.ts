@@ -142,6 +142,7 @@ async function callProgramAgent(
     signal: ctx.abortSignal,
   });
   const result = await response.result();
+  ctx.abortSignal.throwIfAborted();
   if (result.status === "failed") {
     throw new Error(`Agent "${call.target}" failed to handle the message: ${result.error.message}`);
   }

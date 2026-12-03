@@ -338,41 +338,28 @@ describe("runJsProgram", () => {
         result: "caught",
         status: "completed",
       });
-    const cancelledAgent = vi.fn(() => ({
+    agent.mockReturnValueOnce({
       send: async () => ({
-        result: async () => ({
-          data: undefined,
-          reply: undefined,
-          sessionEnded: false,
-          status: "cancelled" as const,
-        }),
+        result: async () =>
+          ({
+            data: undefined,
+            reply: undefined,
+            sessionEnded: false,
+            status: "cancelled",
+          }) as never,
       }),
-    }));
+    });
 
-    const cancelledCtx = {
-      abortSignal: new AbortController().signal,
-      agent: cancelledAgent,
-      agents: { researcher: { description: "Researches topics" } },
-      ask,
-      callId: "workflow-call",
-    } as never;
-
-    await expect(runJsProgram("return 1", cancelledCtx, options)).resolves.toBe("caught");
-    expect(mocks.runWorkflowProgramStep).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        resume: expect.objectContaining({
-          resolutions: [
-            {
-              interruptionId: "interrupt-1",
-              value: {
-                error: 'Agent "researcher" was cancelled before completing.',
-                status: "failed",
-              },
-            },
-          ],
-        }),
-      }),
-    );
+    await expect(runJsProgram("return 1", ctx, options)).resolves.toBe("caught");
+    expect(mocks.runWorkflowProgramStep.mock.lastCall![0].resume.resolutions).toEqual([
+      {
+        interruptionId: "interrupt-1",
+        value: {
+          error: 'Agent "researcher" was cancelled before completing.',
+          status: "failed",
+        },
+      },
+    ]);
   });
 
   it("reports completed-call warning, call summary, and capped console logs when the program fails", async () => {
@@ -435,7 +422,7 @@ describe("runJsProgram", () => {
       if (kind === "agent") {
         reply.mockImplementation(async () => {
           controller.abort(new Error("owner cancelled"));
-          throw new Error("child stopped");
+          return "child finished";
         });
       } else {
         mocks.sleep.mockReturnValue(new Promise<void>(() => {}));
