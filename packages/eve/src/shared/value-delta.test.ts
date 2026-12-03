@@ -5,6 +5,7 @@ import type { CallRow, SessionView } from "#protocol/session-projection/tables.j
 import {
   applyValueDelta,
   diffValue,
+  isDeeplyFrozen,
   snapshotMutableParts,
   snapshotValue,
 } from "#shared/value-delta.js";
@@ -28,6 +29,25 @@ describe("value deltas", () => {
     expect(diffValue(snapshotMutableParts(history), history)).toStrictEqual(
       diffValue(snapshotValue(history), history),
     );
+  });
+
+  it("detect a mutable node deep inside frozen state, also after a cached check", () => {
+    const leaf = { notes: ["Alice's draft"] };
+    const frozenTree = (depth: number): unknown =>
+      Object.freeze(
+        depth === 0
+          ? Object.freeze(Array.from({ length: 40 }, (_, index) => Object.freeze({ index })))
+          : Object.freeze({ child: frozenTree(depth - 1), sibling: Object.freeze([depth]) }),
+      );
+    const state = Object.freeze({ deep: frozenTree(6), open: leaf });
+    expect(isDeeplyFrozen(state)).toBe(false);
+    expect(isDeeplyFrozen(state.deep)).toBe(true);
+    expect(isDeeplyFrozen(state.deep)).toBe(true);
+    expect(isDeeplyFrozen(Object.freeze({ deep: state.deep, open: Object.freeze(leaf) }))).toBe(
+      false,
+    );
+    expect(snapshotMutableParts(state).deep).toBe(state.deep);
+    expect(snapshotMutableParts(state).open).not.toBe(leaf);
   });
 
   it("rebuild the next value exactly after crossing a serialization boundary", () => {

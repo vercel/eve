@@ -35,22 +35,34 @@ export function snapshotMutableParts<T>(value: T): T {
 const deeplyFrozen = new WeakSet<object>();
 
 const CACHED_FROZEN_DEPTH = 1;
+const CACHED_FROZEN_NODES = 32;
+const NOT_FROZEN = -1;
 
-function isDeeplyFrozen(value: unknown, depth = 0): boolean {
-  if (!Array.isArray(value) && !isPlainObject(value)) return true;
-  if (deeplyFrozen.has(value)) return true;
-  if (!Object.isFrozen(value)) return false;
+export function isDeeplyFrozen(value: unknown): boolean {
+  return frozenNodeCount(value, 0) !== NOT_FROZEN;
+}
+
+function frozenNodeCount(value: unknown, depth: number): number {
+  if (!Array.isArray(value) && !isPlainObject(value)) return 0;
+  if (deeplyFrozen.has(value)) return 1;
+  if (!Object.isFrozen(value)) return NOT_FROZEN;
+  let nodes = 1;
   if (Array.isArray(value)) {
-    if (!value.every((entry) => isDeeplyFrozen(entry, depth + 1))) return false;
+    for (const entry of value) {
+      const counted = frozenNodeCount(entry, depth + 1);
+      if (counted === NOT_FROZEN) return NOT_FROZEN;
+      nodes += counted;
+    }
   } else {
     for (const key in value) {
-      if (Object.hasOwn(value, key) && !isDeeplyFrozen((value as PlainObject)[key], depth + 1)) {
-        return false;
-      }
+      if (!Object.hasOwn(value, key)) continue;
+      const counted = frozenNodeCount((value as PlainObject)[key], depth + 1);
+      if (counted === NOT_FROZEN) return NOT_FROZEN;
+      nodes += counted;
     }
   }
-  if (depth <= CACHED_FROZEN_DEPTH) deeplyFrozen.add(value);
-  return true;
+  if (depth <= CACHED_FROZEN_DEPTH || nodes >= CACHED_FROZEN_NODES) deeplyFrozen.add(value);
+  return nodes;
 }
 
 export function diffValue(base: unknown, next: unknown): ValueDelta | undefined {

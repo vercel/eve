@@ -51,6 +51,21 @@ describe("estimateTokens", () => {
     expect(estimateTokens([message])).toBe(serializedTokens([message]));
   });
 
+  it("measures a frozen message again when a nested part changes", () => {
+    const content = [{ type: "tool-result", toolCallId: "c1", output: "short" }];
+    const message = Object.freeze({ role: "tool", content });
+    const before = estimateTokens([message]);
+    content.push({ type: "tool-result", toolCallId: "c2", output: "x".repeat(40_000) });
+    expect(estimateTokens([message])).toBe(serializedTokens([message]));
+    expect(estimateTokens([message])).toBeGreaterThan(before + 9_000);
+  });
+
+  it("counts an item whose toJSON returns undefined as null", () => {
+    const value = [{ toJSON: () => undefined }, Object.freeze({ toJSON: () => undefined })];
+    expect(estimateTokens(value)).toBe(serializedTokens(value));
+    expect(estimateTokens(value)).toBe(serializedTokens(value));
+  });
+
   it("drops encrypted provider content and counts file parts as media", () => {
     const opaque = {
       type: "custom",
