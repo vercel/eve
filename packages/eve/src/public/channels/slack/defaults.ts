@@ -271,6 +271,7 @@ export async function showSlackSignIn(event: SignIn, channel: SlackEventContext)
       cancel,
       displayName,
       instructions,
+      removeOnConnect: true,
       url: challengeUrl,
       userCode: event.userCode,
     };
