@@ -131,6 +131,50 @@ describe("materializeWorkspaceResources", () => {
     ).toBe("shared ref\n");
   });
 
+  it("materializes SKILL.md when symlinked to another file inside the same skill package", async (context) => {
+    const app = await createAppRoot("eve-workspace-resource-internal-skill-link-", {
+      files: {
+        "agent/agent.mjs":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
+        "agent/instructions.md": "Help with notes.",
+        "agent/skills/review/README.md": [
+          "---",
+          "description: Review notes.",
+          "---",
+          "Read README before reviewing.",
+        ].join("\n"),
+      },
+    });
+    try {
+      await symlink("README.md", join(app.agentRoot, "skills/review/SKILL.md"));
+    } catch (error) {
+      if (
+        process.platform === "win32" &&
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error.code === "EACCES" || error.code === "EPERM")
+      ) {
+        context.skip("Windows does not permit file symlinks in this environment.");
+        return;
+      }
+      throw error;
+    }
+
+    const { paths } = await compileAgent({ startPath: app.appRoot });
+    const manifest = await loadCompiledManifest({
+      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
+    });
+    const resourceRoot = join(
+      paths.compileDirectoryPath,
+      manifest.workspaceResourceRoot.logicalPath,
+    );
+
+    expect(await readFile(join(resourceRoot, "skills/review/SKILL.md"), "utf8")).toContain(
+      "Read README before reviewing.",
+    );
+  });
+
   it("rejects skill package symlinks that resolve outside the application root", async (context) => {
     const externalRoot = await mkdtemp(join(tmpdir(), "eve-external-host-secret-"));
     try {

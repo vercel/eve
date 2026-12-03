@@ -166,7 +166,11 @@ async function copySkillPackageDirectory(input: {
     let copyFrom = entryPath;
     if (entry.isSymbolicLink()) {
       const resolvedTarget = await realpath(entryPath).catch(() => undefined);
-      if (resolvedTarget !== undefined && isOutsideDirectory(canonicalSourceRoot, resolvedTarget)) {
+      const isSkillMarkdown = entry.name.toLowerCase() === "skill.md";
+      if (
+        resolvedTarget !== undefined &&
+        (isSkillMarkdown || isOutsideDirectory(canonicalSourceRoot, resolvedTarget))
+      ) {
         if (isOutsideDirectory(input.canonicalAppRoot, resolvedTarget)) {
           throw new Error(
             `Skill package symlink "${entryPath}" resolves outside the application root.`,
