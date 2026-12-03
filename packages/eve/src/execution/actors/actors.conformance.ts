@@ -104,10 +104,10 @@ export function defineActorsConformanceSuite(name: string, createActors: () => A
         });
       });
 
-      expect(await actors.dueAlarms(500)).toEqual([]);
-      expect(await actors.dueAlarms(1000)).toEqual([
-        { actorId: "stream-actor", alarm: { at: 1000, token: "wake-1" } },
-      ]);
+      expect((await actors.readState("stream-actor"))?.alarm).toEqual({
+        at: 1000,
+        token: "wake-1",
+      });
 
       await actors.activate<{ step: number }>("stream-actor", async (act) => {
         await act.flushLines([utf8Bytes("line-2")]);
@@ -116,7 +116,40 @@ export function defineActorsConformanceSuite(name: string, createActors: () => A
 
       await tailPromise;
       expect(collected).toEqual(["line-1", "line-2"]);
-      expect(await actors.dueAlarms(2000)).toEqual([]);
+      expect((await actors.readState("stream-actor"))?.alarm).toBeUndefined();
+    });
+
+    it("assigns every concurrent delivery its own contiguous seq", async () => {
+      const actors = createActors();
+      const delivered = await Promise.all(
+        Array.from({ length: 6 }, (_, index) =>
+          actors.deliver("busy", { kind: "msg", payload: `m${index}` }),
+        ),
+      );
+      expect(delivered.map((d) => d.seq).toSorted((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6]);
+
+      await actors.activate<{ seen: number }>("busy", async (act) => {
+        const items = await act.readInbox(0);
+        expect(items.map((item) => item.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+        await act.checkpoint({ state: { seen: 6 }, consumedThrough: 6 });
+      });
+      expect((await actors.deliver("busy", { kind: "msg", payload: "late" })).seq).toBe(7);
+    });
+
+    it("resumes the stream after lines an earlier writer flushed without checkpointing", async () => {
+      const actors = createActors();
+      await expect(
+        actors.activate<{ n: number }>("resume", async (act) => {
+          await act.flushLines([utf8Bytes("a"), utf8Bytes("b")]);
+          throw new Error("crash after flush");
+        }),
+      ).rejects.toThrow("crash after flush");
+      await actors.activate<{ n: number }>("resume", async (act) => {
+        await act.flushLines([utf8Bytes("c")]);
+        await act.checkpoint({ state: { n: 1 }, consumedThrough: 0 });
+      });
+      expect((await actors.readStream("resume")).map(utf8String)).toEqual(["a", "b", "c"]);
+      expect((await actors.readStream("resume", 2)).map(utf8String)).toEqual(["c"]);
     });
   });
 }

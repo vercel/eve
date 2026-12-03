@@ -4,7 +4,7 @@ export interface SessionStorage {
   get(key: string): Promise<Uint8Array | undefined>;
   put(key: string, value: Uint8Array): Promise<void>;
   delete(key: string): Promise<void>;
-  list(prefix: string): Promise<readonly string[]>;
+  getMany?(keys: readonly string[]): Promise<readonly (Uint8Array | undefined)[]>;
   compareAndSet?(key: string, expected: Uint8Array | undefined, next: Uint8Array): Promise<boolean>;
   subscribe?(channel: string, onMessage: () => void): () => void;
 }
@@ -12,6 +12,7 @@ export interface SessionStorage {
 export interface MemorySessionStorageOptions {
   readonly cas?: boolean;
   readonly subscribe?: boolean;
+  readonly getMany?: boolean;
 }
 
 function bytesEqual(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
@@ -56,14 +57,6 @@ export function createMemorySessionStorage(
       entries.delete(key);
       notify(key);
     },
-    async list(prefix) {
-      const keys: string[] = [];
-      for (const key of entries.keys()) {
-        if (key.startsWith(prefix)) keys.push(key);
-      }
-      keys.sort();
-      return keys;
-    },
   };
 
   if (options.cas !== false) {
@@ -76,6 +69,9 @@ export function createMemorySessionStorage(
     };
   }
 
+  if (options.getMany !== false) {
+    base.getMany = async (keys) => await Promise.all(keys.map((key) => base.get(key)));
+  }
   if (options.subscribe !== false) {
     base.subscribe = (channel, onMessage) => {
       let set = listeners.get(channel);
