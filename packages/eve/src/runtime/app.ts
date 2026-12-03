@@ -12,11 +12,6 @@ export interface App {
   readonly lifetime: Lifetime;
 }
 
-export interface Session {
-  readonly id: string;
-  readonly lifetime: Lifetime;
-}
-
 export interface AppInstrumentation {
   runtime: InstrumentationRuntime | undefined;
   setup: Promise<void> | undefined;
@@ -51,10 +46,6 @@ export function createProcessApp(): ProcessApp {
   };
 }
 
-export function openSession(app: App, id: string): Session {
-  return { id, lifetime: createLifetime(app.lifetime) };
-}
-
 const PROCESS_APP = Symbol.for("eve.app");
 
 interface ProcessAppHolder {
@@ -65,16 +56,6 @@ const holder = globalThis as ProcessAppHolder;
 
 export function processApp(): ProcessApp {
   return (holder[PROCESS_APP] ??= createProcessApp());
-}
-
-export function startedApp(): App {
-  const { started } = processApp();
-  if (started === undefined) {
-    throw new Error(
-      "A Workflow step ran in a process that has not started its eve app. The step bundle must load the generated boot modules, which start the app before any step runs.",
-    );
-  }
-  return started;
 }
 
 export function stepApp(): App | undefined {

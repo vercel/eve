@@ -26,10 +26,6 @@ function selected(): ProcessPlatform {
   return holder[PROCESS_PLATFORM];
 }
 
-export function selectedProcessPlatformNow(): Entities {
-  return processPlatformNow();
-}
-
 export async function processPlatform(): Promise<Entities> {
   const platform = selected();
   if (platform.entities !== undefined) return platform.entities;

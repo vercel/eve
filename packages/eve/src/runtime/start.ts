@@ -8,8 +8,6 @@ const INSTRUMENTATION_PHASE = {
   },
 } as const satisfies BootPhase<undefined>;
 
-export const BOOT_PHASES = [...PROCESS_PHASES, INSTRUMENTATION_PHASE] as const;
-
 export async function start(): Promise<App> {
   const app = processApp();
   if (app.bootedPhases < PROCESS_PHASES.length) {
