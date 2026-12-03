@@ -141,7 +141,7 @@ Filter raw records inside JavaScript and return only the summary needed to answe
 
 ## Pauses, approvals, and crash recovery
 
-Code mode runs inside eve's turn engine rather than a one-shot script request. Step through how eve handles batched approvals, OAuth sign-ins, worker crashes, and user steering below.
+Code mode runs inside eve's durable session workflow rather than a one-shot script request. Step through how eve handles batched approvals, OAuth sign-ins, worker crashes, and user steering below.
 
 <CodeModeLifecycleExplorer />
 
@@ -155,7 +155,7 @@ Every tool or connection called from JavaScript runs through its own [approval p
 - Denying an inner call rejects its promise with a catchable `ToolError` (`Tool execution was denied.`). The script can catch it and finish the approved work.
 - If a connection requires OAuth midway through a script, eve saves VM state, prompts the user to sign in, and resumes at the exact `await` line afterward.
 
-### Zero-compute parking and crash replay
+### Durable pauses and crash replay
 
 Whenever a program waits on approvals, OAuth sign-ins, authored [workflow tools](/docs/tools/workflows), or [subagents](/docs/subagents), eve saves VM state (valid up to 365 days) and releases compute.
 
@@ -173,9 +173,9 @@ If the worker crashes before a checkpoint, recovery does not ask the model to re
 
 ## How eve compares to other harnesses
 
-Standard loops spend a model pass and prompt tokens on every intermediate hop. Stateless code runners collapse one-shot API loops, but time out or lose state when a script pauses for human approval, OAuth sign-in, a subagent, or a worker crash.
+Standard loops spend a model call and prompt tokens on every step. Stateless code runners collapse one-shot API loops, but time out or lose state when a program pauses for human approval, OAuth sign-in, a subagent, or a worker crash.
 
-eve runs code mode inside its turn engine on Vercel or self-hosted Postgres, keeping pauses zero-compute and crash recovery deterministic.
+eve runs code mode inside its durable session workflow on Vercel or self-hosted Postgres, releasing compute while paused and making crash recovery deterministic.
 
 <CodeModeHarnessMatrix />
 
@@ -207,7 +207,7 @@ QuickJS-WASM enforces fixed bounds automatically. Time spent parked on approvals
 | Captured `console.*` output             | 64 KiB                  |
 | Single call input or final return JSON  | 1 MiB                   |
 | Single tool or child-agent output JSON  | 4 MiB                   |
-| Saved continuation state across waits   | 8 MiB                   |
+| Saved VM state across waits             | 8 MiB                   |
 | Model-facing result before truncation   | 10,000 estimated tokens |
 
 ## Troubleshooting

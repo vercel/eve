@@ -1,6 +1,26 @@
+import {
+  IconCheck,
+  IconClock,
+  IconRefreshCounterClockwise,
+  IconStopCircle,
+  IconWarning,
+} from "@vercel/geistdocs/assets/icons";
 import { cn } from "@vercel/geistdocs/utils";
 import type { JSX, ReactNode } from "react";
-import type { LineBadge, LineBadgeTone } from "@/lib/geistdocs/code-mode-diagrams";
+
+export type SnippetAnnotationKind =
+  | "inline"
+  | "parked"
+  | "replayed"
+  | "crashed"
+  | "steered"
+  | "skipped";
+
+export interface SnippetAnnotation {
+  readonly label: string;
+  readonly detail: ReactNode;
+  readonly kind: SnippetAnnotationKind;
+}
 
 const TOKEN_RE =
   /(\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:const|let|await|async|return|try|catch|true|false|null)\b|\b(?:tools|search|ctx|Promise)\b|\b\d+(?:\.\d+)?\b)/g;
@@ -9,14 +29,30 @@ const KEYWORDS = new Set(["const", "let", "await", "async", "return", "try", "ca
 const LITERALS = new Set(["true", "false", "null"]);
 const RUNTIME_APIS = new Set(["tools", "search", "ctx", "Promise"]);
 
-const BADGE_MARKERS: Record<LineBadgeTone, { glyph: string; emphasized: boolean }> = {
-  completed: { glyph: "✓", emphasized: true },
-  parked: { glyph: "○", emphasized: false },
-  replayed: { glyph: "↺", emphasized: true },
-  abandoned: { glyph: "!", emphasized: true },
-  rejected: { glyph: "×", emphasized: false },
-  steered: { glyph: "×", emphasized: false },
+const ANNOTATION_LABEL_STYLES: Record<SnippetAnnotationKind, string> = {
+  inline: "text-gray-1000",
+  parked: "text-blue-900",
+  replayed: "text-blue-900",
+  crashed: "text-red-900",
+  steered: "text-amber-900",
+  skipped: "text-gray-900",
 };
+
+function annotationIcon(kind: SnippetAnnotationKind): JSX.Element {
+  switch (kind) {
+    case "inline":
+      return <IconCheck aria-hidden size={12} />;
+    case "parked":
+      return <IconClock aria-hidden size={12} />;
+    case "replayed":
+      return <IconRefreshCounterClockwise aria-hidden size={12} />;
+    case "crashed":
+    case "steered":
+      return <IconWarning aria-hidden size={12} />;
+    case "skipped":
+      return <IconStopCircle aria-hidden size={12} />;
+  }
+}
 
 function renderTemplateLiteral(token: string, baseKey: number): ReactNode[] {
   const out: ReactNode[] = [];
@@ -26,13 +62,13 @@ function renderTemplateLiteral(token: string, baseKey: number): ReactNode[] {
     const start = match.index ?? 0;
     if (start > last) {
       out.push(
-        <span className="text-gray-900" key={`${baseKey}-s-${last}`}>
+        <span className="text-green-900" key={`${baseKey}-s-${last}`}>
           {token.slice(last, start)}
         </span>,
       );
     }
     out.push(
-      <span className="font-medium text-gray-1000" key={`${baseKey}-i-${start}`}>
+      <span className="text-blue-900" key={`${baseKey}-i-${start}`}>
         {match[0]}
       </span>,
     );
@@ -40,7 +76,7 @@ function renderTemplateLiteral(token: string, baseKey: number): ReactNode[] {
   }
   if (last < token.length) {
     out.push(
-      <span className="text-gray-900" key={`${baseKey}-e-${last}`}>
+      <span className="text-green-900" key={`${baseKey}-e-${last}`}>
         {token.slice(last)}
       </span>,
     );
@@ -48,7 +84,7 @@ function renderTemplateLiteral(token: string, baseKey: number): ReactNode[] {
   return out;
 }
 
-/** Monochrome Tufte-inspired typographic emphasis for interactive JavaScript snippets. */
+/** Lightweight Geist-themed syntax highlighting for interactive JavaScript snippets. */
 export function HighlightJsLine({ line }: { line: string }): JSX.Element {
   const parts: ReactNode[] = [];
   let lastIndex = 0;
@@ -74,19 +110,25 @@ export function HighlightJsLine({ line }: { line: string }): JSX.Element {
       parts.push(...renderTemplateLiteral(token, start));
     } else if (token.startsWith('"') || token.startsWith("'")) {
       parts.push(
-        <span className="text-gray-900" key={start}>
+        <span className="text-green-900" key={start}>
           {token}
         </span>,
       );
-    } else if (!isMemberOrKey && (KEYWORDS.has(token) || RUNTIME_APIS.has(token))) {
+    } else if (!isMemberOrKey && KEYWORDS.has(token)) {
       parts.push(
-        <span className="font-semibold text-gray-1000" key={start}>
+        <span className="text-pink-900" key={start}>
+          {token}
+        </span>,
+      );
+    } else if (!isMemberOrKey && RUNTIME_APIS.has(token)) {
+      parts.push(
+        <span className="text-blue-900" key={start}>
           {token}
         </span>,
       );
     } else if ((!isMemberOrKey && LITERALS.has(token)) || /^\d/.test(token)) {
       parts.push(
-        <span className="font-medium text-gray-1000" key={start}>
+        <span className="text-amber-900" key={start}>
           {token}
         </span>,
       );
@@ -104,106 +146,113 @@ export function HighlightJsLine({ line }: { line: string }): JSX.Element {
   return <>{parts}</>;
 }
 
-/** Shared hairline-framed JavaScript specimen with monochrome line highlights and margin annotations. */
+interface CodeChunk {
+  readonly lines: { readonly lineNumber: number; readonly text: string }[];
+  readonly annotationAfter?: SnippetAnnotation;
+}
+
+function groupCodeChunks(
+  codeLines: readonly string[],
+  annotations?: Readonly<Record<number, SnippetAnnotation>>,
+): CodeChunk[] {
+  const chunks: CodeChunk[] = [];
+  let current: { readonly lineNumber: number; readonly text: string }[] = [];
+
+  for (let index = 0; index < codeLines.length; index += 1) {
+    const lineNumber = index + 1;
+    current.push({ lineNumber, text: codeLines[index]! });
+    const annotation = annotations?.[lineNumber];
+    if (annotation) {
+      chunks.push({ lines: current, annotationAfter: annotation });
+      current = [];
+    }
+  }
+
+  if (current.length > 0) {
+    chunks.push({ lines: current });
+  }
+
+  return chunks;
+}
+
+/** Shared numbered JavaScript viewer with Geist syntax highlighting and optional inline runtime callouts. */
 export function CodeModeSnippet({
   title,
   subtitle,
   codeLines,
-  activeLines,
-  linkedLine,
-  lineBadges,
-  onHoverLine,
+  annotations,
 }: {
-  title: string;
-  subtitle: string;
+  title?: string;
+  subtitle?: string;
   codeLines: readonly string[];
-  activeLines: ReadonlySet<number>;
-  linkedLine?: number | null;
-  lineBadges?: Readonly<Record<number, LineBadge>>;
-  onHoverLine?: (line: number | null) => void;
+  annotations?: Readonly<Record<number, SnippetAnnotation>>;
 }): JSX.Element {
-  const mobileBadges = lineBadges
-    ? Object.entries(lineBadges).map(([line, badge]) => ({ line: Number(line), badge }))
-    : [];
+  const chunks = groupCodeChunks(codeLines, annotations);
 
   return (
-    <div className="border-gray-300 border-y bg-background-100">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 border-gray-200 border-b px-1 py-1.5 font-mono text-[11px] leading-4 text-gray-900">
-        <span className="font-medium text-gray-1000">{title}</span>
-        <span>{subtitle}</span>
-      </div>
-
-      {mobileBadges.length > 0 ? (
-        <div className="flex flex-wrap gap-x-3 gap-y-1 border-gray-200 border-b px-1 py-2 font-mono text-[11px] leading-4 md:hidden">
-          {mobileBadges.map(({ line, badge }) => {
-            const marker = BADGE_MARKERS[badge.tone];
-            return (
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1 tabular-nums",
-                  marker.emphasized ? "font-medium text-gray-1000" : "text-gray-900",
-                )}
-                key={line}
-              >
-                <span aria-hidden="true">{marker.glyph}</span>
-                <span>L{line}</span>
-                <span>{badge.label}</span>
-              </span>
-            );
-          })}
+    <div className="bg-background-100">
+      {title || subtitle ? (
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-gray-alpha-400 border-b bg-background-200/50 px-4 py-2 font-mono text-[11px] leading-4 text-gray-900">
+          <span className="font-medium text-gray-1000">{title}</span>
+          <span>{subtitle}</span>
         </div>
       ) : null}
 
-      <div className="overflow-x-auto py-2">
-        <pre className="m-0 bg-transparent! p-0! font-mono text-[12px] leading-6 text-gray-1000">
-          <code className="block bg-transparent! p-0!">
-            {codeLines.map((line, index) => {
-              const lineNumber = index + 1;
-              const isLinked = linkedLine === lineNumber;
-              const isActive = activeLines.has(lineNumber);
-              const badge = lineBadges?.[lineNumber];
-              const marker = badge ? BADGE_MARKERS[badge.tone] : null;
-              return (
+      <div className={annotations ? undefined : "py-2"}>
+        {chunks.map((chunk, chunkIndex) => {
+          const annotation = chunk.annotationAfter;
+          const isLastChunk = chunkIndex === chunks.length - 1;
+          return (
+            <div key={chunk.lines[0]?.lineNumber ?? chunkIndex}>
+              <div className={cn("overflow-x-auto", annotations ? "py-2" : undefined)}>
+                <pre className="m-0 bg-transparent! p-0! font-mono text-[12px] leading-6 text-gray-1000">
+                  <code className="block bg-transparent! p-0!">
+                    {chunk.lines.map(({ lineNumber, text }) => (
+                      <div className="flex min-w-max items-baseline px-4" key={lineNumber}>
+                        <span
+                          aria-hidden="true"
+                          className="w-6 shrink-0 select-none pr-3 text-right text-gray-900 tabular-nums"
+                        >
+                          {lineNumber}
+                        </span>
+                        <span className="whitespace-pre text-gray-1000">
+                          <HighlightJsLine line={text} />
+                        </span>
+                      </div>
+                    ))}
+                  </code>
+                </pre>
+              </div>
+
+              {annotation ? (
                 <div
                   className={cn(
-                    "flex min-w-max items-center justify-between gap-6 px-2 transition-colors motion-reduce:transition-none",
-                    isLinked
-                      ? "bg-gray-200/80 shadow-[inset_3px_0_0_0_var(--ds-gray-1000)]"
-                      : isActive
-                        ? "bg-gray-100/70 shadow-[inset_2px_0_0_0_var(--ds-gray-1000)]"
-                        : "",
+                    "flex items-start border-gray-alpha-300 border-t bg-background-200/60 px-4 py-2 text-xs leading-5",
+                    isLastChunk ? "" : "border-b",
                   )}
-                  key={lineNumber}
-                  onMouseEnter={onHoverLine ? () => onHoverLine(lineNumber) : undefined}
-                  onMouseLeave={onHoverLine ? () => onHoverLine(null) : undefined}
                 >
-                  <span className="flex items-baseline">
-                    <span
-                      aria-hidden="true"
-                      className="w-6 shrink-0 select-none pr-3 text-right text-gray-900 tabular-nums"
-                    >
-                      {lineNumber}
-                    </span>
-                    <span className="whitespace-pre text-gray-1000">
-                      <HighlightJsLine line={line} />
-                    </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "flex h-5 w-6 shrink-0 items-center justify-end pr-3",
+                      ANNOTATION_LABEL_STYLES[annotation.kind],
+                    )}
+                  >
+                    {annotationIcon(annotation.kind)}
                   </span>
-                  {badge && marker ? (
+                  <p className="m-0 min-w-0 flex-1 text-gray-900">
                     <span
-                      className={cn(
-                        "hidden shrink-0 items-center gap-1 font-mono text-[11px] leading-4 md:inline-flex",
-                        marker.emphasized ? "font-medium text-gray-1000" : "text-gray-900",
-                      )}
+                      className={cn("mr-1.5 font-medium", ANNOTATION_LABEL_STYLES[annotation.kind])}
                     >
-                      <span aria-hidden="true">{marker.glyph}</span>
-                      <span>{badge.label}</span>
+                      {annotation.label}
                     </span>
-                  ) : null}
+                    {annotation.detail}
+                  </p>
                 </div>
-              );
-            })}
-          </code>
-        </pre>
+              ) : null}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

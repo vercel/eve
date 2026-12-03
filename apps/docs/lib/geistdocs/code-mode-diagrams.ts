@@ -42,7 +42,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
       "Check 12 production services, review any with error rate above 1%, and request deploy approval for the API.",
     summary:
       "Collapses 14 tool calls, in-memory filtering, a subagent review, and an approval gate into one program.",
-    deltaBadge: "99% less context · 2.5× fewer passes",
+    deltaBadge: "99% less context · 2.5× fewer model calls",
     codeLines: [
       "const services = await tools.ops__list_services({});",
       "const checks = await Promise.all(",
@@ -62,12 +62,12 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
       roundTrips: 5,
       upfrontSchemas: "36 tools upfront",
       contextPayloadKb: 188,
-      approvalsOrWaits: "Sequential waits across turns",
+      approvalsOrWaits: "Sequential waits across steps",
       steps: [
         {
           id: "std-1",
           shortLabel: "List services",
-          label: "Pass 1 · Model reads all schemas and calls ops__list_services",
+          label: "Model call 1 · Reads all tool schemas and calls ops__list_services",
           detail: "All 12 service records (48 KB raw JSON) enter model context.",
           kind: "model",
           passesSoFar: 1,
@@ -76,7 +76,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "std-2",
           shortLabel: "12 metrics",
-          label: "Pass 2 · Model requests 12 ops__get_metrics calls",
+          label: "Model call 2 · Requests 12 ops__get_metrics calls",
           detail: "12 raw telemetry payloads (132 KB) stream back into model context.",
           kind: "tool",
           passesSoFar: 2,
@@ -85,9 +85,8 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "std-3",
           shortLabel: "Filter & review",
-          label: "Pass 3 · Model filters in tokens and invokes release-reviewer",
-          detail:
-            "Model re-reads 180 KB of raw JSON to pick 3 services, then waits on the subagent.",
+          label: "Model call 3 · Filters in tokens and calls release-reviewer",
+          detail: "Re-reads 180 KB of raw JSON to pick 3 services, then waits on the subagent.",
           kind: "model",
           passesSoFar: 3,
           contextDeltaKb: 6,
@@ -95,8 +94,8 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "std-4",
           shortLabel: "Deploy gate",
-          label: "Pass 4 · Model calls gated_deploy and pauses for approval",
-          detail: "Approval waits behind the previous subagent turn.",
+          label: "Model call 4 · Calls gated_deploy and waits for approval",
+          detail: "Approval waits behind the previous subagent step.",
           kind: "park",
           passesSoFar: 4,
           contextDeltaKb: 2,
@@ -104,8 +103,8 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "std-5",
           shortLabel: "Final reply",
-          label: "Pass 5 · Model writes final response",
-          detail: "5 model passes; 188 KB of intermediate payloads billed as input tokens.",
+          label: "Model call 5 · Writes final response",
+          detail: "5 model calls; 188 KB of intermediate payloads billed as input tokens.",
           kind: "result",
           passesSoFar: 5,
         },
@@ -115,14 +114,14 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
       roundTrips: 2,
       upfrontSchemas: "workflow + catalog search",
       contextPayloadKb: 1.4,
-      approvalsOrWaits: "1 batched zero-compute pause",
+      approvalsOrWaits: "1 batched pause",
       keptInMemoryKb: 186.6,
       steps: [
         {
           id: "cm-1",
-          shortLabel: "Emit JS",
-          label: "Pass 1 · Model writes one JavaScript program",
-          detail: "Control flow, parallel fan-out, and filtering are expressed once in JavaScript.",
+          shortLabel: "Write program",
+          label: "Model call 1 · Writes one JavaScript program",
+          detail: "Control flow, parallel calls, and filtering are expressed once in JavaScript.",
           kind: "model",
           passesSoFar: 1,
           activeLines: [1],
@@ -130,8 +129,8 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "cm-2",
           shortLabel: "12× parallel",
-          label: "QuickJS · Fetch 12 service metrics and filter in memory",
-          detail: "Promise.all runs up to 32 inline calls concurrently inside the program step.",
+          label: "QuickJS · Fetches 12 service metrics and filters in memory",
+          detail: "Promise.all runs up to 32 inline calls concurrently inside one step.",
           kind: "runtime",
           passesSoFar: 1,
           memoryNote: "186.6 KB stays in QuickJS memory",
@@ -139,10 +138,10 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         },
         {
           id: "cm-3",
-          shortLabel: "Zero-compute park",
+          shortLabel: "Paused",
           label: "Paused · Subagent review finishes, then deploy approval opens",
           detail:
-            "eve runs the un-gated subagent first, opens the approval gate, and holds zero compute until resolved.",
+            "eve runs the un-gated subagent first, opens the approval prompt, and releases compute until resolved.",
           kind: "park",
           passesSoFar: 1,
           activeLines: [6, 7, 8, 9, 10, 11, 12],
@@ -150,7 +149,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "cm-4",
           shortLabel: "Return & reply",
-          label: "Pass 2 · Return 1.4 KB JSON summary and answer",
+          label: "Model call 2 · Receives 1.4 KB JSON summary and answers",
           detail:
             "Only the 1.4 KB return value enters model context; raw metrics stay out of the prompt.",
           kind: "result",
@@ -168,7 +167,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
       "Search connected Linear and Stripe MCP servers, join 50 open bugs with customer MRR, and return the top 5.",
     summary:
       "Finds only the needed tools from a 120-tool MCP catalog via search() and joins 50 records in memory.",
-    deltaBadge: "99.6% less context · 2× fewer passes",
+    deltaBadge: "99.6% less context · 2× fewer model calls",
     codeLines: [
       'const found = await search({ query: "linear__ issues" });',
       "const listIssues = found.results[0].tool;",
@@ -190,7 +189,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "mcp-std-1",
           shortLabel: "Load schemas",
-          label: "Pass 1 · Model reads 120 MCP tool schemas and calls list_issues",
+          label: "Model call 1 · Reads 120 MCP tool schemas and calls list_issues",
           detail: "50 full issue objects with descriptions and metadata (92 KB) enter context.",
           kind: "model",
           passesSoFar: 1,
@@ -199,7 +198,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "mcp-std-2",
           shortLabel: "50 billing calls",
-          label: "Pass 2 · Model issues 50 stripe__get_customer calls",
+          label: "Model call 2 · Issues 50 stripe__get_customer calls",
           detail: "50 billing payloads (140 KB) enter context before any sorting happens.",
           kind: "tool",
           passesSoFar: 2,
@@ -208,7 +207,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "mcp-std-3",
           shortLabel: "Sort in tokens",
-          label: "Pass 3 · Model sorts 50 customers in output tokens",
+          label: "Model call 3 · Sorts 50 customers in output tokens",
           detail: "Re-reads 232 KB of raw JSON to rank accounts instead of running Array.sort.",
           kind: "model",
           passesSoFar: 3,
@@ -216,8 +215,8 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "mcp-std-4",
           shortLabel: "Final reply",
-          label: "Pass 4 · Model writes top 5 summary",
-          detail: "4 passes and 232 KB of raw JSON across the model boundary for a 5-row answer.",
+          label: "Model call 4 · Writes top 5 summary",
+          detail: "4 model calls and 232 KB of raw JSON in context for a 5-row answer.",
           kind: "result",
           passesSoFar: 4,
         },
@@ -227,13 +226,13 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
       roundTrips: 2,
       upfrontSchemas: "0 MCP upfront · search()",
       contextPayloadKb: 0.9,
-      approvalsOrWaits: "Mid-script OAuth sign-in if needed",
+      approvalsOrWaits: "Mid-program OAuth sign-in if needed",
       keptInMemoryKb: 231.1,
       steps: [
         {
           id: "mcp-cm-1",
           shortLabel: "Discover in JS",
-          label: "Pass 1 · Model writes one search, join, and sort script",
+          label: "Model call 1 · Writes one search, join, and sort program",
           detail: "search() returns matching tool names and TypeScript signatures inside QuickJS.",
           kind: "model",
           passesSoFar: 1,
@@ -242,7 +241,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "mcp-cm-2",
           shortLabel: "Join 50 records",
-          label: "QuickJS · Fetch 50 issues and enrich with Stripe MRR",
+          label: "QuickJS · Fetches 50 issues and joins with Stripe MRR",
           detail:
             "Raw JSON outputs bypass toModelOutput and validate against declared outputSchema.",
           kind: "runtime",
@@ -253,7 +252,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "mcp-cm-3",
           shortLabel: "Sort top 5",
-          label: "Return top 5 · 0.9 KB sorted slice enters context",
+          label: "QuickJS · Sorts and returns top 5 slice",
           detail: "Exact numeric sorting runs in JavaScript rather than token prediction.",
           kind: "runtime",
           passesSoFar: 1,
@@ -263,8 +262,8 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "mcp-cm-4",
           shortLabel: "Final reply",
-          label: "Pass 2 · Model presents the top 5 bugs",
-          detail: "2 model passes total with deterministic numeric ranking.",
+          label: "Model call 2 · Presents the top 5 bugs",
+          detail: "2 model calls total with deterministic numeric ranking.",
           kind: "result",
           passesSoFar: 2,
           activeLines: [10],
@@ -278,8 +277,8 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
     prompt:
       "Classify 18 open support tickets using a fast subagent model and summarize only P0 escalations.",
     summary:
-      "Fans out 18 structured child-agent calls in Promise.all and returns only the escalated items.",
-    deltaBadge: "99.5% less context · 2× fewer passes",
+      "Runs 18 structured subagent calls in Promise.all and returns only the escalated items.",
+    deltaBadge: "99.5% less context · 2× fewer model calls",
     codeLines: [
       "const tickets = await tools.helpdesk__list_open({ limit: 18 });",
       "const classified = await Promise.all(",
@@ -297,12 +296,12 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
       roundTrips: 4,
       upfrontSchemas: "Helpdesk + agent tools",
       contextPayloadKb: 112,
-      approvalsOrWaits: "18 task receipts and wake-ups",
+      approvalsOrWaits: "18 background task receipts",
       steps: [
         {
           id: "tri-std-1",
           shortLabel: "Fetch 18 tickets",
-          label: "Pass 1 · Model fetches 18 full ticket threads",
+          label: "Model call 1 · Fetches 18 full ticket threads",
           detail: "All 18 ticket bodies (76 KB) enter the root conversation.",
           kind: "tool",
           passesSoFar: 1,
@@ -311,7 +310,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "tri-std-2",
           shortLabel: "Start 18 tasks",
-          label: "Pass 2 · Model emits 18 agent tool calls",
+          label: "Model call 2 · Starts 18 subagent calls",
           detail: "Each call returns a background task receipt into the root context.",
           kind: "model",
           passesSoFar: 2,
@@ -320,8 +319,8 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "tri-std-3",
           shortLabel: "18 replies",
-          label: "Pass 3 · 18 task.result messages wake the root model",
-          detail: "Every child reply (including non-P0 tickets) enters the root context.",
+          label: "Model call 3 · 18 subagent results return to the root model",
+          detail: "Every subagent reply (including non-P0 tickets) enters the root context.",
           kind: "park",
           passesSoFar: 3,
           contextDeltaKb: 26,
@@ -329,7 +328,7 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "tri-std-4",
           shortLabel: "Filter & reply",
-          label: "Pass 4 · Root model filters and summarizes P0 tickets",
+          label: "Model call 4 · Root model filters and summarizes P0 tickets",
           detail: "112 KB passed through the root model for 2 escalations.",
           kind: "result",
           passesSoFar: 4,
@@ -340,13 +339,13 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
       roundTrips: 2,
       upfrontSchemas: "workflow + agent({ models })",
       contextPayloadKb: 0.6,
-      approvalsOrWaits: "1 wait for all 18 children",
+      approvalsOrWaits: "1 wait for all 18 subagents",
       keptInMemoryKb: 111.4,
       steps: [
         {
           id: "tri-cm-1",
-          shortLabel: "Emit JS",
-          label: "Pass 1 · Model submits fan-out/fan-in program",
+          shortLabel: "Write program",
+          label: "Model call 1 · Writes one program to run subagents in parallel",
           detail: "Routes classification to a fast model key while keeping root context clean.",
           kind: "model",
           passesSoFar: 1,
@@ -355,8 +354,9 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "tri-cm-2",
           shortLabel: "18× subagents",
-          label: "Paused · 18 child sessions run in parallel",
-          detail: "Program releases compute until all 18 structured replies finish.",
+          label: "Paused · 18 subagent sessions run in parallel",
+          detail:
+            "The program parks without holding compute until all 18 structured replies finish.",
           kind: "park",
           passesSoFar: 1,
           memoryNote: "111.4 KB kept out of root context",
@@ -365,8 +365,9 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "tri-cm-3",
           shortLabel: "Filter P0s",
-          label: "Resume & filter · Only 2 P0 escalations return",
-          detail: "Each child reply matches outputSchema before filtering in JavaScript.",
+          label: "QuickJS · Filters to the 2 P0 escalations",
+          detail:
+            "Each subagent reply validates against outputSchema before filtering in JavaScript.",
           kind: "runtime",
           passesSoFar: 1,
           contextDeltaKb: 0.6,
@@ -375,8 +376,8 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "tri-cm-4",
           shortLabel: "Final reply",
-          label: "Pass 2 · Root model writes escalation brief",
-          detail: "2 model passes total; no task receipt clutter in conversation history.",
+          label: "Model call 2 · Root model writes escalation brief",
+          detail: "2 model calls total; no task receipt clutter in conversation history.",
           kind: "result",
           passesSoFar: 2,
           activeLines: [11],
@@ -483,7 +484,7 @@ export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...Lifecyc
       parked: {
         id: "parked",
         phaseTitle: "Subagent finished; parked on batched approvals",
-        runtimeBadge: "Parked · 0 compute held",
+        runtimeBadge: "Parked · no compute held",
         runtimeTone: "parked",
         explanation:
           "Line 1 finished inline, and the un-gated release-note subagent ran first. Once it finished, eve opened both approval-gated tools in one batched prompt and saved the VM state.",
@@ -495,7 +496,7 @@ export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...Lifecyc
           6: { label: "completed", tone: "completed" },
         },
         continuationNote:
-          "Saved continuation survives restarts and redeploys (up to 8 MiB and 365 days).",
+          "Saved VM state survives restarts and redeploys (up to 8 MiB and 365 days).",
         traceSpans: [
           {
             id: "call-1",
@@ -544,8 +545,8 @@ export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...Lifecyc
       },
       "approved-both": {
         id: "approved-both",
-        phaseTitle: "Resumed from continuation and completed",
-        runtimeBadge: "Completed · 1 turn",
+        phaseTitle: "Resumed from saved state and completed",
+        runtimeBadge: "Completed",
         runtimeTone: "success",
         explanation:
           "Both approved tools finished. eve restored the VM at line 7 with all three values—neither line 1 nor the subagent re-ran—and returned one JSON payload to the model.",
@@ -674,7 +675,7 @@ export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...Lifecyc
         runtimeBadge: "Parked · sign-in required",
         runtimeTone: "parked",
         explanation:
-          "Line 1 finished locally. On line 2, the Linear connection requested authorization. eve saved repo inside the continuation and prompted the user to sign in.",
+          "Line 1 finished locally. On line 2, the Linear connection requested authorization. eve saved repo with the VM state and prompted the user to sign in.",
         activeLines: [2],
         lineBadges: {
           1: { label: "completed", tone: "completed" },
@@ -860,7 +861,7 @@ export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...Lifecyc
             label: "workflow",
             kind: "workflow",
             status: "completed",
-            note: "0 extra model turns",
+            note: "0 extra model calls",
           },
           {
             id: "call-1/1",
@@ -1010,18 +1011,18 @@ export const codeModeHarnessComparison: readonly HarnessComparisonRow[] = [
     id: "round-trips",
     category: "composition",
     feature: "Multi-step loops & filtering",
-    standardLoop: "1 round-trip per hop; raw payloads enter context",
-    statelessRunner: "1 script; intermediate data stays in VM",
-    eveCodeMode: "1 script; up to 1,024 calls",
+    standardLoop: "1 model call per step; raw payloads enter context",
+    statelessRunner: "1 program; intermediate data stays in VM",
+    eveCodeMode: "1 program; up to 1,024 calls",
     eveDetail:
-      "Inside the isolated JavaScript runtime, scripts loop, map, filter, and join raw JSON payloads up to 4 MiB per call while returning only a compact summary (truncated over 10,000 estimated tokens).",
+      "Inside the isolated JavaScript runtime, programs loop, map, filter, and join raw JSON payloads up to 4 MiB per call while returning only a compact summary (truncated over 10,000 estimated tokens).",
   },
   {
     id: "discovery",
     category: "composition",
     feature: "Large MCP & OpenAPI catalogs",
-    standardLoop: "Upfront schemas or extra search turns",
-    statelessRunner: "Progressive search inside script",
+    standardLoop: "Upfront schemas or extra search steps",
+    statelessRunner: "Progressive search inside program",
     eveCodeMode: "On-demand search() with TS signatures",
     eveDetail:
       "Deferred tools, MCP servers, and OpenAPI connections stay out of the prompt until search({ query }) returns matching flat catalog names and TypeScript input/output signatures.",
@@ -1029,18 +1030,18 @@ export const codeModeHarnessComparison: readonly HarnessComparisonRow[] = [
   {
     id: "zero-compute-pauses",
     category: "pauses",
-    feature: "Zero-compute pauses",
+    feature: "Durable pauses",
     standardLoop: "Often holds open requests or workers",
     statelessRunner: "Stateless isolates time out across waits",
-    eveCodeMode: "Saved state parks up to 365 days",
+    eveCodeMode: "Saved VM state parks up to 365 days",
     eveDetail:
-      "When a program awaits an approval, OAuth sign-in, workflow tool, or child subagent, eve saves VM state (up to 8 MiB) in turn state and releases compute until the wait finishes.",
+      "When a program awaits an approval, OAuth sign-in, workflow tool, or subagent, eve saves VM state (up to 8 MiB) in the session workflow and releases compute until the wait finishes.",
   },
   {
     id: "parallel-approvals",
     category: "pauses",
     feature: "Parallel Promise.all approvals",
-    standardLoop: "Separate turns for tools, waits, and agents",
+    standardLoop: "Separate steps for tools, waits, and subagents",
     statelessRunner: "Often limited to sequential calls on pause",
     eveCodeMode: "Batched approvals & sign-ins in Promise.all",
     eveDetail:
@@ -1106,8 +1107,8 @@ export function renderCodeModeLoopCompareMarkdown(): string {
         "",
         `Prompt: "${scenario.prompt}"`,
         "",
-        `- **Standard tool loop**: ${scenario.standard.roundTrips} model passes, ~${scenario.standard.contextPayloadKb} KB entering model context (${scenario.standard.upfrontSchemas}; ${scenario.standard.approvalsOrWaits}).`,
-        `- **eve code mode**: ${scenario.codeMode.roundTrips} model passes, ~${scenario.codeMode.contextPayloadKb} KB entering model context (${scenario.codeMode.keptInMemoryKb} KB kept in VM memory; ${scenario.codeMode.upfrontSchemas}; ${scenario.codeMode.approvalsOrWaits}).`,
+        `- **Standard tool loop**: ${scenario.standard.roundTrips} model calls, ~${scenario.standard.contextPayloadKb} KB entering model context (${scenario.standard.upfrontSchemas}; ${scenario.standard.approvalsOrWaits}).`,
+        `- **eve code mode**: ${scenario.codeMode.roundTrips} model calls, ~${scenario.codeMode.contextPayloadKb} KB entering model context (${scenario.codeMode.keptInMemoryKb} KB kept in VM memory; ${scenario.codeMode.upfrontSchemas}; ${scenario.codeMode.approvalsOrWaits}).`,
         "",
         "```js",
         ...scenario.codeLines,
