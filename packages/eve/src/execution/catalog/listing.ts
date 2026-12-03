@@ -31,7 +31,7 @@ interface Capped<T> {
 
 interface CatalogListing {
   readonly connections: Capped<ListedConnection>;
-  readonly hasUnnamespacedEntries: boolean;
+  readonly hasUnnamespacedEntries?: true;
   readonly kinds: readonly Kind[];
   readonly namespaces: Capped<string>;
   readonly subscriptions?: Capped<string>;
@@ -83,7 +83,9 @@ function listCatalog(catalog: Listed): CatalogListing {
   ].sort(compareCodeUnits);
   return {
     connections: capped(connections, MAX_LISTED_CONNECTIONS),
-    hasUnnamespacedEntries: deferredNames(catalog).some((name) => namespaceOf(name) === ""),
+    hasUnnamespacedEntries: deferredNames(catalog).some((name) => namespaceOf(name) === "")
+      ? true
+      : undefined,
     kinds,
     namespaces: { ...namespaces, items: [...namespaces.items].sort(compareCodeUnits) },
     subscriptions:
