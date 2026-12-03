@@ -198,10 +198,6 @@ export function teamsInvokeResponse(
   };
 }
 
-/**
- * Whether the card offers its options as an `Input.ChoiceSet`: always for `display: "select"`,
- * and for any other display with more options than Teams shows as card actions, so none drop.
- */
 function rendersChoiceSet(request: Interaction): boolean {
   const options = request.request.options;
   return (
@@ -231,7 +227,6 @@ function renderInputs(request: Interaction): readonly Record<string, unknown>[] 
       type: "Input.ChoiceSet",
     };
     if (options.some((option) => option.id === initialOptionId)) choiceSet.value = initialOptionId;
-    // A select keeps its single choice set; an overflowed button card keeps its free-text answer.
     return request.request.display !== "select" && request.request.allowFreeform === true
       ? [choiceSet, freeform]
       : [choiceSet];
