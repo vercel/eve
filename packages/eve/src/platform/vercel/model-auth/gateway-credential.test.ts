@@ -10,20 +10,21 @@ const mocks = vi.hoisted(() => ({
   refreshCli: vi.fn(),
 }));
 vi.mock("#compiled/@vercel/oidc/index.js", () => ({ getVercelOidcToken: mocks.oidc }));
-vi.mock("./store.js", () => ({
+vi.mock("#internal/model-auth/store.js", () => ({
   readModelSecret: mocks.readSecret,
   readVercelSession: mocks.readSession,
   writeVercelSession: vi.fn(),
   modelKeySecretName: (name: string) => (name === "ai-gateway-key" ? name : `${name}-key`),
 }));
-vi.mock("./vercel-cli.js", () => ({
+vi.mock("#platform/vercel/model-auth/cli.js", () => ({
   readVercelCliConnection: mocks.readCli,
   refreshVercelCliConnection: mocks.refreshCli,
 }));
 
-import { isMissingModelCredentialError } from "./development-broker-protocol.js";
-import { resolveGatewayModelCredential } from "./gateway-credential.js";
-import { localGatewayModel } from "./transport.js";
+import { isMissingModelCredentialError } from "#internal/model-auth/development-broker-protocol.js";
+import { localGatewayModel } from "#internal/model-auth/transport.js";
+import { resolveGatewayModelCredential } from "#platform/vercel/model-auth/gateway-credential.js";
+import { vercelNetwork } from "#platform/vercel/network.js";
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -69,7 +70,9 @@ it.each([
 ])("marks %s as terminal missing gateway credentials", async (_label, connection, setup) => {
   if (connection) vi.stubEnv("EVE_MODEL_CONNECTION", connection);
   setup();
-  const error = await resolveGatewayModelCredential().catch((thrown: unknown) => thrown);
+  const error = await resolveGatewayModelCredential(vercelNetwork).catch(
+    (thrown: unknown) => thrown,
+  );
   expect(isMissingModelCredentialError(error)).toBe(true);
   expect(summarizeKnownError(error)?.id).toBe("gateway-auth-missing-credentials");
   expect(classifyModelCallError(error)).toBe("terminal");
@@ -114,7 +117,9 @@ it.each([
 ])("keeps %s distinct from missing gateway credentials", async (_label, connection, setup) => {
   if (connection) vi.stubEnv("EVE_MODEL_CONNECTION", connection);
   setup();
-  const error = await resolveGatewayModelCredential().catch((thrown: unknown) => thrown);
+  const error = await resolveGatewayModelCredential(vercelNetwork).catch(
+    (thrown: unknown) => thrown,
+  );
   expect(error).toBeInstanceOf(Error);
   expect(isMissingModelCredentialError(error)).toBe(false);
 });
