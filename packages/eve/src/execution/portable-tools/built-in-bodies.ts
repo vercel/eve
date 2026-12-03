@@ -86,3 +86,33 @@ export async function runPortableAgentRouter(
   }
   return response?.reply ?? null;
 }
+
+export interface PortableBuiltInDispatcherDeps<TBashHandoff = unknown, TBashResult = unknown> {
+  readonly bash?: PortableBashJobDeps<TBashHandoff, TBashResult>;
+  readonly agentRouter?: PortableAgentRouterDeps;
+}
+
+export type PortableBuiltInHandler = (input: unknown, ctx: PortableToolContext) => Promise<unknown>;
+
+export function resolvePortableBuiltInHandler(
+  toolName: string,
+  deps: PortableBuiltInDispatcherDeps = {},
+): PortableBuiltInHandler | undefined {
+  switch (toolName) {
+    case "sleep":
+      return (input, ctx) => runPortableSleep(input as SleepToolInput, ctx);
+    case "ask_question":
+      return (input, ctx) => runPortableAskQuestion(input as AskQuestionInput, ctx);
+    case "bash":
+      return deps.bash === undefined
+        ? undefined
+        : (input, ctx) => runPortableBashJob(input, ctx, deps.bash!);
+    case "agent":
+      return deps.agentRouter === undefined
+        ? undefined
+        : (input, ctx) =>
+            runPortableAgentRouter(input as PortableAgentRouterInput, ctx, deps.agentRouter!);
+    default:
+      return undefined;
+  }
+}

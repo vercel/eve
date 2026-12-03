@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { ContextContainer, contextStorage } from "#context/container.js";
-import { SessionKey } from "#context/keys.js";
 import { createMemorySessionStorage } from "#execution/actors/session-storage.js";
 import { storeActors } from "#execution/actors/store-actors.js";
 import {
@@ -8,12 +6,17 @@ import {
   wakePortableToolActor,
 } from "#execution/portable-tools/actor-runner.js";
 import {
+  resolvePortableBuiltInHandler,
   runPortableAgentRouter,
   runPortableAskQuestion,
   runPortableBashJob,
   runPortableSleep,
 } from "#execution/portable-tools/built-in-bodies.js";
-import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
+import {
+  asPortableToolHandler,
+  defineDurableTool,
+  isDurableToolDefinition,
+} from "#execution/portable-tools/durable-tool.js";
 
 describe("portable built-in tool bodies on store(kv)", () => {
   it("runs sleep across a simulated restart without Workflow", async () => {
@@ -164,28 +167,53 @@ describe("portable built-in tool bodies on store(kv)", () => {
     expect(second.output).toBe("Summary complete.");
   });
 
-  it("populates ctx.step inline and throws actionable errors for suspending helpers in createToolExecuteWithAuth", async () => {
-    const runner = createToolExecuteWithAuth<{ readonly mode: "step" | "sleep" }>({
-      scope: "demo",
-      execute: async (input, ctx) => {
-        if (input.mode === "step") {
-          return await ctx.step!("compute", async () => 42);
-        }
-        await ctx.sleep!(100);
-        return 0;
+  it("defines experimental portable durable tools and resolves built-ins on non-default platforms", async () => {
+    const tool = defineDurableTool<{ readonly label: string }, string>({
+      description: "Experimental durable probe",
+      inputSchema: {
+        type: "object",
+        properties: { label: { type: "string" } },
+        required: ["label"],
+      },
+      background: true,
+      async execute(input, ctx) {
+        const value = await ctx.step("prep", async () => input.label.toUpperCase());
+        await ctx.sleep(250);
+        return value;
       },
     });
-    const container = new ContextContainer();
-    container.set(SessionKey, {
-      sessionId: "sess-1",
-      auth: { authenticated: false },
-      turn: { id: "turn-1", startedAt: "2026-01-01T00:00:00.000Z" },
-    } as never);
-    await contextStorage.run(container, async () => {
-      await expect(runner({ mode: "step" }, { messages: [], toolCallId: "c1" })).resolves.toBe(42);
-      await expect(runner({ mode: "sleep" }, { messages: [], toolCallId: "c2" })).rejects.toThrow(
-        /outside a durable tool runner/u,
-      );
+    expect(isDurableToolDefinition(tool)).toBe(true);
+    expect(isDurableToolDefinition({ description: "plain" })).toBe(false);
+    expect(resolvePortableBuiltInHandler("sleep")).toBeDefined();
+    expect(resolvePortableBuiltInHandler("ask_question")).toBeDefined();
+    expect(resolvePortableBuiltInHandler("unknown")).toBeUndefined();
+
+    const storage = createMemorySessionStorage();
+    let now = 10_000;
+    const actors = storeActors(storage, { now: () => now });
+    const first = await activatePortableToolActor({
+      actors,
+      actorId: "tool:durable:1",
+      initialInput: { label: "ok" },
+      handler: asPortableToolHandler(tool),
+      now: () => now,
     });
+    expect(first.status).toBe("suspended");
+    if (first.status !== "suspended" || first.wait?.kind !== "sleep") return;
+
+    now = first.wait.wakeAt;
+    await wakePortableToolActor(actors, "tool:durable:1", {
+      kind: "sleep.fired",
+      key: first.wait.key,
+    });
+    const second = await activatePortableToolActor({
+      actors,
+      actorId: "tool:durable:1",
+      initialInput: { label: "ok" },
+      handler: asPortableToolHandler(tool),
+      now: () => now,
+    });
+    expect(second.status).toBe("done");
+    expect(second.output).toBe("OK");
   });
 });
