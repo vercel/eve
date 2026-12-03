@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 async function importImages() {
@@ -17,6 +18,12 @@ describe("eve sandbox image", () => {
 
     expect(tag).toMatch(/^dockerfile-[0-9a-f]{12}$/);
     expect(images.VERCEL_EVE_SANDBOX_IMAGE).toBe(`vcr.vercel.com/vercel/eve/base:${tag}`);
+  });
+
+  it("installs pinned Corepack in the default sandbox image", async () => {
+    const dockerfile = await readFile(new URL("../../../../Dockerfile", import.meta.url), "utf8");
+
+    expect(dockerfile).toMatch(/^\s*npm install --global corepack@\d+\.\d+\.\d+\b/m);
   });
 
   it("uses EVE_SANDBOX_IMAGE_TAG for both registries", async () => {

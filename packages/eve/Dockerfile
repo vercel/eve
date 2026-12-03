@@ -103,3 +103,8 @@ ENV PATH=/home/vercel-sandbox/.local/bin:${PATH}
 
 USER vercel-sandbox
 WORKDIR /workspace
+
+RUN set -eux; \
+  npm install --global corepack@0.36.0 --ignore-scripts --cache /tmp/eve-npm-cache; \
+  rm -rf /tmp/eve-npm-cache; \
+  corepack --version
