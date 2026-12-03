@@ -170,19 +170,17 @@ export async function settleHumanInput(
   });
   await step.apply(settled);
   const view = step.view();
-  const resumed = view.turn.suspended.flatMap((parked) =>
-    runnableCalls(view, parked).map((approval) => ({ approval, step: parked })),
-  );
-  if (
-    callerApprovedSettled(step, [
-      ...settled.approved,
-      ...resumed.filter(({ approval }) => approval.interactionId !== undefined),
-    ])
-  ) {
+  const approved = [
+    ...settled.approved,
+    ...view.turn.suspended.flatMap((parked) =>
+      runnableCalls(view, parked).map((approval) => ({ approval, step: parked })),
+    ),
+  ];
+  if (callerApprovedSettled(step, approved)) {
     clearSteeredBy(step);
   }
   return {
-    approved: [...settled.approved, ...resumed],
+    approved,
     limit: limit.limit,
     settledApprovals: settled.answered,
   };
@@ -511,6 +509,7 @@ function callerApprovedSettled(step: Step, approved: readonly RunnableCall[]): b
   const caller = step.ctx.get(AuthKey) ?? step.ctx.get(SessionKey)?.auth.current ?? null;
   if (caller === null || caller.principalType === "anonymous") return false;
   return approved.some(({ approval, step: parked }) => {
+    if (approval.interactionId === undefined) return false;
     const responder = approval.responder ?? parked.requester ?? null;
     return responder !== null && sameResponder(caller, responder);
   });

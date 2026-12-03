@@ -39,7 +39,14 @@ export {
   type HumanInputIntake,
 } from "./intake.js";
 export { openDeferredApprovals, queueInput } from "./approvals.js";
-export { compactInput, turnInputOnly, withoutTurnInput } from "./delivery.js";
+export {
+  compactInput,
+  isEmptyInput,
+  turnInputOnly,
+  typedResponseId,
+  withoutSettledInput,
+  withoutTurnInput,
+} from "./delivery.js";
 export type { PendingResponder } from "./responders.js";
 
 export async function askStepApprovals(

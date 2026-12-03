@@ -19,9 +19,11 @@ import {
   normalizeMessage,
   TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
+import { compactInput, isEmptyInput, withoutSettledInput } from "#harness/hitl/index.js";
 import { supersede } from "#harness/session-machine/cascade.js";
 import { isProgramCall, programsOf } from "#harness/session-machine/programs.js";
 import { stepCallIds } from "#harness/session-machine/suspended-steps.js";
+import { answeredCallIds } from "#harness/session-machine/view.js";
 import { rowOf, type Ref } from "#protocol/session-projection/tree.js";
 import {
   applyTransition,
@@ -243,7 +245,7 @@ export async function recoverInterruptedStep(input: {
     });
   }
 
-  const stop = stopInterruptedSteps(view(), { ...attempt, answers: input.stepInput?.answers });
+  const stop = stopInterruptedSteps(view(), attempt);
   const programs = programsOf(stop.turn).map(({ callId }) => callId);
   const programCall = (callId: string) =>
     programs.some((program) => isProgramCall(program, callId));
@@ -252,7 +254,7 @@ export async function recoverInterruptedStep(input: {
   );
   const stoppedCalls = new Set([
     ...stop.stopped.flatMap((step) => [...stepCallIds(step)]),
-    ...stop.closedCallIds,
+    ...stop.turn.suspended.flatMap((step) => [...answeredCallIds(step.messages)]),
   ]);
   await closeAttempt(({ family, id }, row) => {
     switch (family) {
@@ -273,9 +275,31 @@ export async function recoverInterruptedStep(input: {
     }
   });
 
+  const tables = currentProjection(ctx).view;
+  const coalescedDeliveryId =
+    input.stepInput?.message === undefined
+      ? input.stepInput?.deliveries?.at(-1)?.deliveryId
+      : undefined;
+  const queued = withoutSettledInput(tables, attempt.settledInteractions, stop.turn.queued, {
+    coalescedDeliveryId,
+    since: attempt.since,
+  });
+  const stepInput = withoutSettledInput(tables, attempt.settledInteractions, input.stepInput, {
+    since: attempt.since,
+  });
+  const transition =
+    queued === stop.turn.queued
+      ? stop
+      : {
+          ...stop,
+          turn: {
+            ...stop.turn,
+            queued: queued === undefined || isEmptyInput(queued) ? undefined : compactInput(queued),
+          },
+        };
   const turnId = activeTurnIdOf(currentProjection(ctx));
   const interruptions = turnId === undefined ? 0 : turnInterruptions(session.state, turnId) + 1;
-  session = saveTransition(session, stop);
+  session = saveTransition(session, transition);
   const note = interruptedAttemptNote(
     new Map(
       [...attempt.calls].filter(([callId]) => !programs.includes(callId) && !programCall(callId)),
@@ -284,25 +308,21 @@ export async function recoverInterruptedStep(input: {
   if (note !== undefined) session = changeHistory(session, { append: [note] });
   const stopped = input.failed?.stopped === true;
   if (stopped || (input.failed === undefined && interruptions <= MAX_TURN_INTERRUPTIONS)) {
-    const { settledInteractions } = attempt;
-    const answers = input.stepInput?.answers?.filter(
-      (answer) => !settledInteractions.has(answer.interactionId),
-    );
     return {
       session:
         turnId === undefined ? session : withTurnInterruptions(session, turnId, interruptions),
-      stepInput: input.stepInput === undefined ? undefined : { ...input.stepInput, answers },
+      stepInput,
     };
   }
 
   if (input.admission.length > 0) await publish(input.admission);
-  const deliveries = (input.stepInput?.deliveries ?? []).filter(
+  const deliveries = (stepInput?.deliveries ?? []).filter(
     ({ deliveryId }) => currentProjection(ctx).view.deliveries[deliveryId]?.status === "admitted",
   );
   if (deliveries.length > 0) await publish(commitTransitions([receive(view(), { deliveries })]));
   const failing = activeTurnIdOf(currentProjection(ctx));
   if (failing === undefined) return finish({ next: null, session });
-  session = await preserveStoppedTurnMessage(ctx, session, input.stepInput);
+  session = await preserveStoppedTurnMessage(ctx, session, stepInput);
   const failure =
     input.failed === undefined
       ? {

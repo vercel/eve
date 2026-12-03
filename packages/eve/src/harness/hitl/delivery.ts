@@ -136,6 +136,42 @@ export function typedResponseId(deliveryId: string, index: number): string {
   return `response_${deliveryId}_typed_${String(index)}`;
 }
 
+export function withoutSettledInput(
+  view: SessionTables,
+  settledInteractions: ReadonlySet<string>,
+  stepInput: HarnessStepInput | undefined,
+  options?: { readonly coalescedDeliveryId?: string; readonly since?: number },
+): HarnessStepInput | undefined {
+  if (stepInput === undefined) return undefined;
+  const answers = stepInput.answers?.filter(
+    (answer) => !settledInteractions.has(answer.interactionId),
+  );
+  const since = options?.since ?? 0;
+  const settledTyped = (deliveryId: string, approvalOnly: boolean) => {
+    const response = view.responses[typedResponseId(deliveryId, 0)];
+    return (
+      response !== undefined &&
+      response.introducedAt >= since &&
+      settledInteractions.has(response.interactionId) &&
+      (!approvalOnly || view.interactions[response.interactionId]?.request.kind === "approval")
+    );
+  };
+  const typedSettled =
+    stepInput.deliveries?.some((delivery) => settledTyped(delivery.deliveryId, false)) === true ||
+    (options?.coalescedDeliveryId !== undefined && settledTyped(options.coalescedDeliveryId, true));
+  if (!typedSettled) {
+    return answers?.length === stepInput.answers?.length ? stepInput : { ...stepInput, answers };
+  }
+  return {
+    ...stepInput,
+    answers,
+    context: undefined,
+    deliveries: withoutHistory(stepInput.deliveries),
+    history: undefined,
+    message: undefined,
+  };
+}
+
 export function isEmptyInput(input: HarnessStepInput): boolean {
   return Object.keys(compactInput(input)).length === 0;
 }

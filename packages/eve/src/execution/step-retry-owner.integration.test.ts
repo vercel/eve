@@ -372,5 +372,7 @@ it("closes an unstarted approved workflow call when a sibling call interrupts th
     },
   );
   expect(ran).toEqual(["notify"]);
-  expect(prompts[1]).toContain("approved");
+  expect(prompts[1]).toContain(
+    "This call was approved, but the step was interrupted before it started.",
+  );
 });

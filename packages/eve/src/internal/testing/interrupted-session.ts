@@ -166,6 +166,25 @@ export async function withInterruptedSession(
     const commandInbox = sessionInboxHookToken(sessionCommandHookToken(run.runId));
     const stream = captureTurnEvents(run);
     try {
+      const read = async (label: string, pending: Promise<SessionStreamEvent[]>) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const batch = await Promise.race([
+          pending,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `Timed out waiting for ${label} after: ${events.map((event) => event.type).join(", ")}`,
+                  ),
+                ),
+              60_000,
+            );
+          }),
+        ]).finally(() => clearTimeout(timer));
+        events.push(...batch);
+        return batch;
+      };
       await body({
         async answer(interactionId, optionId) {
           await resumeRoutedHook(commandInbox, {
@@ -185,44 +204,8 @@ export async function withInterruptedSession(
         events: () => events,
         failedWrites: () => failed.writes,
         interrupted: () => interrupted,
-        async next(label) {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const read = await Promise.race([
-            stream.nextTurn(),
-            new Promise<never>((_resolve, reject) => {
-              timer = setTimeout(
-                () =>
-                  reject(
-                    new Error(
-                      `Timed out waiting for ${label} after: ${events.map((event) => event.type).join(", ")}`,
-                    ),
-                  ),
-                60_000,
-              );
-            }),
-          ]).finally(() => clearTimeout(timer));
-          events.push(...read);
-          return read;
-        },
-        async until(label, matches) {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const read = await Promise.race([
-            stream.nextUntil(matches),
-            new Promise<never>((_resolve, reject) => {
-              timer = setTimeout(
-                () =>
-                  reject(
-                    new Error(
-                      `Timed out waiting for ${label} after: ${events.map((event) => event.type).join(", ")}`,
-                    ),
-                  ),
-                60_000,
-              );
-            }),
-          ]).finally(() => clearTimeout(timer));
-          events.push(...read);
-          return read;
-        },
+        next: (label) => read(label, stream.nextTurn()),
+        until: (label, matches) => read(label, stream.nextUntil(matches)),
         async send(message) {
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
             auth: ALICE,
