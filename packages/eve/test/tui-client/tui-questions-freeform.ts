@@ -55,11 +55,11 @@ run({ app: "agent-tui-client", kind: "local-build" }, async (target) => {
 
   input.enter();
 
-  await screen.waitForText(`⎿  ${FREEFORM_ANSWER}`, 5_000);
+  await screen.waitForText(`└  ${FREEFORM_ANSWER}`, 5_000);
   console.log(theme.muted("[tui-freeform] freeform answer recorded in body"));
 
   await waitForCondition(
-    () => assistantReplyAfter(screen.snapshot(), `⎿  ${FREEFORM_ANSWER}`, FREEFORM_ANSWER),
+    () => assistantReplyAfter(screen.snapshot(), `└  ${FREEFORM_ANSWER}`, FREEFORM_ANSWER),
     {
       timeoutMs: 60_000,
       label: "follow-up assistant section echoing the freeform answer",

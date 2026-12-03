@@ -49,7 +49,11 @@ export interface ValueRun {
   readonly conversation: readonly ModelMessage[];
 }
 
-export async function evaluateStepValues(step: StepSource, run: ValueRun): Promise<void> {
+export async function evaluateStepValues(
+  step: StepSource,
+  run: ValueRun,
+  options?: { readonly keepModel?: boolean },
+): Promise<void> {
   const container = step.ctx as ContextContainer;
   const definitions = await sessionDefinitions(container);
   const contributions = contributionsOf(
@@ -58,7 +62,7 @@ export async function evaluateStepValues(step: StepSource, run: ValueRun): Promi
     { history: run.conversation, signal: run.abortSignal, step: stepInfo(step) },
     "evaluate",
   );
-  await chooseModel(contributions, container);
+  if (options?.keepModel !== true) await chooseModel(contributions, container);
   const draft = draftOf(contributions);
   await draft.tools();
   const settled = await Promise.allSettled([

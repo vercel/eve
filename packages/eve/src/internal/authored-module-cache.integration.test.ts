@@ -1,6 +1,7 @@
-import { readdir, realpath, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, realpath, utimes, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 
 import { describe, expect, it } from "vitest";
 
@@ -72,5 +73,107 @@ describe("authored-module cache", () => {
     await pruneAuthoredModuleCache();
     const afterwards = await listBundles();
     expect([...firstBundles].some((name) => !afterwards.has(name))).toBe(true);
+  });
+
+  it("publishes new bundles atomically when concurrent workers race on an empty or recreated cache", async () => {
+    const app = await createAppRoot("eve-authored-module-cache-race-", { files: {} });
+    const cacheDirectory = join(await realpath(app.appRoot), AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH);
+    await mkdir(cacheDirectory, { recursive: true });
+
+    const workers = 4;
+    const coldRounds = 20;
+    const totalRounds = 40;
+    const padding = JSON.stringify("x".repeat(512 * 1024));
+    const cacheModuleUrl = new URL("./authored-module-cache.ts", import.meta.url).href;
+    const barrier = new SharedArrayBuffer(8);
+
+    const workerScript = `
+      import { readdirSync, rmSync } from "node:fs";
+      import { pathToFileURL } from "node:url";
+      import { parentPort, workerData } from "node:worker_threads";
+
+      const { writeAuthoredModuleCacheFile } = await import(workerData.cacheModuleUrl);
+      const state = new Int32Array(workerData.barrier);
+      const failures = [];
+
+      for (let round = 0; round < workerData.totalRounds; round++) {
+        const expectedArrivals = (round + 1) * workerData.workers;
+        if (Atomics.add(state, 0, 1) + 1 === expectedArrivals) {
+          if (round >= workerData.coldRounds) {
+            try {
+              for (const name of readdirSync(workerData.cacheDirectory)) {
+                if (name.endsWith(".tmp")) {
+                  failures.push(\`round \${round - 1}: leaked temp file \${name}\`);
+                }
+              }
+            } catch {}
+            rmSync(workerData.cacheDirectory, {
+              force: true,
+              maxRetries: 5,
+              recursive: true,
+              retryDelay: 20,
+            });
+          }
+          Atomics.store(state, 1, round + 1);
+          Atomics.notify(state, 1);
+        } else {
+          while (Atomics.load(state, 1) < round + 1) {
+            Atomics.wait(state, 1, round, 100);
+          }
+        }
+
+        const code = \`const padding = \${workerData.padding};\\nexport default { ok: true, round: \${round}, length: padding.length };\\n\`;
+        try {
+          const filePath = writeAuthoredModuleCacheFile(
+            workerData.cacheDirectory,
+            \`module-\${round}.mjs\`,
+            code,
+          );
+          const imported = await import(pathToFileURL(filePath).href);
+          if (imported.default?.ok !== true || imported.default?.round !== round) {
+            failures.push(\`round \${round}: unexpected export \${JSON.stringify(Object.keys(imported))}\`);
+          }
+        } catch (error) {
+          failures.push(\`round \${round}: \${error instanceof Error ? error.message : String(error)}\`);
+        }
+      }
+
+      parentPort.postMessage(failures);
+    `;
+
+    const spawned: Worker[] = [];
+    try {
+      const results = await Promise.all(
+        Array.from({ length: workers }, () => {
+          const worker = new Worker(workerScript, {
+            eval: true,
+            execArgv: [],
+            workerData: {
+              barrier,
+              cacheDirectory,
+              cacheModuleUrl,
+              coldRounds,
+              padding,
+              totalRounds,
+              workers,
+            },
+          });
+          spawned.push(worker);
+          return new Promise<string[]>((resolve, reject) => {
+            worker.once("message", (failures: string[]) => resolve(failures));
+            worker.once("error", reject);
+            worker.once("exit", (code) => {
+              if (code !== 0) reject(new Error(`Worker exited with code ${code}`));
+            });
+          });
+        }),
+      );
+
+      expect(results.flat()).toEqual([]);
+      const entries = await readdir(cacheDirectory);
+      expect(entries.filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    } finally {
+      await Promise.all(spawned.map((worker) => worker.terminate()));
+    }
   });
 });
