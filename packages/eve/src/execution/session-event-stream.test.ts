@@ -188,4 +188,40 @@ describe("sessions.attach().stream()", () => {
     expect(events.map((event) => event.meta.position.line)).toEqual([0, 1]);
     expect(stream.cancelled).toContain(0);
   });
+
+  it("does not open the stream when aborted during the bounded tail lookup", async () => {
+    const startIndexes: Array<number | undefined> = [];
+    let resolveTail!: (tailIndex: number) => void;
+    const tailRequested = new Promise<void>((resolve) => {
+      getRunMock.mockImplementation(() => ({
+        getReadable(readOptions?: { startIndex?: number }) {
+          const startIndex = readOptions?.startIndex;
+          const readable = new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (startIndex === undefined) return;
+              startIndexes.push(startIndex);
+              controller.close();
+            },
+          });
+          return Object.assign(readable, {
+            getTailIndex: () => {
+              resolve();
+              return new Promise<number>((done) => {
+                resolveTail = done;
+              });
+            },
+          });
+        },
+      }));
+    });
+    const abort = new AbortController();
+    const reading = collect(
+      sessions.attach("wrun_1").stream({ follow: false, signal: abort.signal }),
+    );
+    await tailRequested;
+    abort.abort();
+    resolveTail(1);
+    await expect(reading).resolves.toEqual([]);
+    expect(startIndexes).toEqual([]);
+  });
 });

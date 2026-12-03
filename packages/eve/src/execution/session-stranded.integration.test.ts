@@ -456,9 +456,10 @@ describe("stranded sessions", () => {
     });
   });
 
-  it("fails a reset before cancelling when the history read stalls", async () => {
+  it("retires a stranded session and starts a fresh one when the history read times out", async () => {
     const test = await createTestRuntime({ agent: { name: "stranded-session-stalled-read" } });
     await test.run(async () => {
+      const logs = captureLogRecords();
       const continuationToken = "http:stranded-session-stalled-read";
       const stranded = await parkStrandedOwner(continuationToken);
       const runtime = channelRuntime();
@@ -471,34 +472,60 @@ describe("stranded sessions", () => {
         stalled();
         return new Promise(() => {});
       });
+      let freshSessionId: string | undefined;
       vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const reset = runtime.dispatchSession({
-          command: { deliveryId: "reset-delivery", kind: "reset" },
-          sessionId: stranded.runId,
-        });
-        const outcome = expect(reset).rejects.toThrow(
-          `Timed out reading the history of stranded session "${stranded.runId}". Nothing was ended; retry the request.`,
+        const delivery = httpAddress(runtime, "stranded-session-stalled-read").send(
+          "Alice follows up after the upgrade.",
+          { auth: null },
         );
+        delivery.catch(() => {});
         await reached;
         await vi.advanceTimersByTimeAsync(30_000);
-        await outcome;
         vi.useRealTimers();
+        const fresh = await delivery;
+        freshSessionId = fresh.sessionId;
         stall.mockRestore();
 
-        await expect(stranded.status).resolves.toBe("running");
+        expect(fresh.sessionId).not.toBe(stranded.runId);
+        await expect(stranded.status).resolves.toBe("cancelled");
+        await waitForHook(
+          { runId: fresh.sessionId },
+          { token: sessionInboxHookToken(continuationToken) },
+        );
+        await expect(runtime.resolveContinuation(continuationToken)).resolves.toEqual({
+          sessionId: fresh.sessionId,
+        });
+        await expect(
+          waitForReceivedMessages(fresh.sessionId, ["Alice follows up after the upgrade."]),
+        ).resolves.toEqual([]);
         const types: string[] = [];
         for await (const event of streamSessionEvents(stranded.runId, { follow: false })) {
           types.push(event.type);
         }
         expect(types).not.toContain("session.ended");
-
-        await expect(resetSession(runtime, stranded.runId)).resolves.toBeUndefined();
-        await expect(stranded.status).resolves.toBe("cancelled");
+        expect(logs.records).toContainEqual(
+          expect.objectContaining({
+            fields: { sessionId: stranded.runId },
+            level: "warn",
+            message: "Timed out reading the stranded session history",
+          }),
+        );
+        expect(logs.records).toContainEqual(
+          expect.objectContaining({
+            fields: expect.objectContaining({
+              previousSessionId: stranded.runId,
+              trigger: "message",
+            }),
+            level: "warn",
+            message: "Reset stranded session",
+          }),
+        );
       } finally {
         vi.useRealTimers();
         stall.mockRestore();
         await cancelIfActive(stranded);
+        await resetSession(runtime, freshSessionId);
       }
     });
   });
