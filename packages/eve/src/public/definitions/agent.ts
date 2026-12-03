@@ -1,4 +1,5 @@
 import type {
+  AgentExperimentalDefinition,
   PublicAgentDefinition,
   PublicAgentStaticModelDefinition,
 } from "#shared/agent-definition.js";
@@ -43,9 +44,26 @@ export type {
 export type AgentDefinition = PublicAgentDefinition;
 
 /** Literal-preserving value returned by {@link defineAgent}, carrying its brand. */
-export type DefinedAgent<TAgent extends AgentDefinition = AgentDefinition> = TAgent & {
+export type DefinedAgent<TAgent extends object = AgentDefinition> = TAgent & {
   readonly [DEFINED_AGENT]: true;
 };
+
+/**
+ * `TAgent` with its `experimental` field typed as {@link AgentExperimentalDefinition}, so a
+ * declaration file for `export default defineAgent({ ...base, experimental: { ...base.experimental } })`
+ * names that exported type and not the types of its members.
+ */
+type WithNamedExperimental<TAgent extends object> = "experimental" extends keyof TAgent
+  ? {
+      [K in keyof TAgent as K extends "experimental" ? never : K]: TAgent[K];
+    } & (TAgent extends { readonly experimental: unknown }
+      ? {
+          readonly experimental:
+            | AgentExperimentalDefinition
+            | Extract<TAgent["experimental"], undefined>;
+        }
+      : { readonly experimental?: AgentExperimentalDefinition })
+  : TAgent;
 
 /**
  * Agent configuration returned by a dynamic subagent resolver: `defineAgent({ description, model })`.
@@ -90,7 +108,7 @@ export const defineDynamic = defineDynamicBase;
  */
 export function defineAgent<TAgent extends AgentDefinition>(
   definition: ExactDefinition<TAgent, AgentDefinition>,
-): DefinedAgent<TAgent>;
+): DefinedAgent<WithNamedExperimental<TAgent>>;
 export function defineAgent(definition: AgentDefinition): DefinedAgent {
   Object.defineProperty(definition, DEFINED_AGENT, { configurable: true, value: true });
   return definition as DefinedAgent;

@@ -38,12 +38,11 @@ import type { StepResult } from "#harness/types.js";
 import { stepReference } from "#harness/step/context.js";
 import { ModelCaller } from "./call.js";
 import { type CredentialedModel, credentialedModel } from "./credential.js";
-import { credentialErrorIn, ModelCredentialFailure, refusesCredential } from "./errors.js";
+import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
 import { type EndsTurnTools, endsTurnTools, frameworkToolNames } from "./tools.js";
 import { reportModelCallFailure } from "./failure.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
-import { recordModelUsage } from "./usage.js";
-import { turnUsage } from "#harness/session-usage.js";
+import { modelUsageRecorder } from "./usage.js";
 
 export interface ModelResponse {
   readonly catalog: StepCatalog;
@@ -77,12 +76,11 @@ export async function runModelStep(
   const catalog = await stepCatalog(step);
   step.frameworkToolNames = frameworkToolNames(catalog);
   const { approvalMemory } = humanInputContext(step);
-  const turnId = activeTurnId(step.position());
-  const usageBefore =
-    step.config.setAttributes === undefined
-      ? undefined
-      : turnUsage(step.view().projection.view, turnId);
-  let earlyUsageRecord: Promise<void> | undefined;
+  const recordUsage = modelUsageRecorder(step, {
+    model: resolved.model,
+    tools: catalog.advertised.size,
+  });
+  let earlyUsageRecord: Promise<boolean> | undefined;
   const caller = new ModelCaller(step, prompt, {
     approvalMemory,
     catalog,
@@ -94,23 +92,19 @@ export async function runModelStep(
       if (next !== undefined) throw new Error("eve couldn't request the replacement model run.");
     },
     onBeforeInlineCalls: (pendingUsage) => {
-      earlyUsageRecord = recordModelUsage(step, {
-        model: resolved.model,
-        pendingUsage,
-        tools: catalog.advertised.size,
-      });
-      void earlyUsageRecord.catch(() => {});
+      earlyUsageRecord = recordUsage({ pendingUsage }).then(
+        () => true,
+        () => false,
+      );
     },
     startRun: async (attempt) => await startRun(step, attempt),
     projectedMessages,
     turnMessages: input.turn.messages,
   });
 
-  let result: HarnessStepResult;
-  let called = false;
+  let result: HarnessStepResult | undefined;
   try {
     result = await caller.call();
-    called = true;
   } catch (error) {
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(step.config.abortSignal);
@@ -129,27 +123,24 @@ export async function runModelStep(
         step.session = changeHistory(step.session, { extend: messages });
       });
     }
-    const compactionFailed = await caller.failIfCompactionFailed();
+    const perUserModel = resolved.scoped !== undefined;
+    const compactionFailed = await caller.failIfCompactionFailed(perUserModel);
     if (compactionFailed !== undefined) return compactionFailed;
     if (generation.interrupted) return await caller.steered();
-    if (resolved.scoped !== undefined && refusesCredential(error))
-      return await failModelCredential(step, "MODEL_AUTHORIZATION_FAILED", error, resolved.scoped);
-    return await reportModelCallFailure(step, error, caller.takeUnkeptUsage());
+    return await reportModelCallFailure(step, error, {
+      perUserModel,
+      usage: caller.takeUnkeptUsage(),
+    });
   } finally {
-    await earlyUsageRecord?.catch(() => {});
-    if (!called && usageBefore !== undefined) {
-      await recordModelUsage(step, {
-        model: resolved.model,
-        previousUsage: usageBefore,
-        tools: catalog.advertised.size,
-        turnId,
-      }).catch(() => {});
+    const earlyRecorded = await earlyUsageRecord;
+    if (result === undefined && !earlyRecorded) {
+      await recordUsage({ ifChanged: true }).catch(() => {});
     }
   }
 
   let stepResult: StepResult;
   try {
-    await recordModelUsage(step, { model: resolved.model, tools: catalog.advertised.size });
+    await recordUsage();
     generation.check();
     stepResult = await handleStepResult(step, {
       catalog,

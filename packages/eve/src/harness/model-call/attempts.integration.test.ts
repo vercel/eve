@@ -251,6 +251,26 @@ describe("model attempts", () => {
   });
 });
 
+const lookupCall = (): StreamResult =>
+  streamOf([
+    { type: "stream-start", warnings: [] },
+    { input: "{}", toolCallId: "call_0", toolName: "lookup", type: "tool-call" },
+    { finishReason: { raw: undefined, unified: "tool-calls" }, type: "finish", usage },
+  ]);
+
+const lookupTools = (execute = async () => "The weekly summary.") =>
+  new Map([
+    [
+      "lookup",
+      {
+        description: "Looks up a report.",
+        execute,
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "lookup",
+      },
+    ],
+  ]);
+
 describe("run attributes", () => {
   it("tags the turn's run with what its model call spent, through the sink it's given", async () => {
     const setAttributes = vi.fn(async () => {});
@@ -260,17 +280,7 @@ describe("run attributes", () => {
       resolveModel: async () =>
         new MockLanguageModelV3({ doStream: async () => streamOf(reply("Here it is.")) }),
       setAttributes,
-      tools: new Map([
-        [
-          "lookup",
-          {
-            description: "Looks up a report.",
-            execute: async () => "The weekly summary.",
-            inputSchema: jsonSchema({ type: "object" }),
-            name: "lookup",
-          },
-        ],
-      ]),
+      tools: lookupTools(),
     })(
       {
         compaction: {},
@@ -320,6 +330,89 @@ describe("run attributes", () => {
         "$eve.output_tokens": 300,
       }),
     );
+  });
+
+  it("keeps early inline-call usage attributes when cancelled after a prior retried attempt", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const abortController = new AbortController();
+    const setAttributes = vi.fn(async () => {});
+    const doStream = vi
+      .fn<MockLanguageModelV3["doStream"]>()
+      .mockResolvedValueOnce(billedEmpty("other"))
+      .mockResolvedValueOnce(lookupCall());
+
+    await expect(
+      createTestKernel({
+        abortSignal: abortController.signal,
+        agent: { model: { id: "m" } },
+        handleEvent: async () => {},
+        resolveModel: async () => new MockLanguageModelV3({ doStream }),
+        setAttributes,
+        tools: lookupTools(async () => {
+          abortController.abort();
+          return "The weekly summary.";
+        }),
+      })(
+        {
+          compaction: {},
+          continuationToken: "http:early-cancel-attributes",
+          history: [],
+          sessionId: "early-cancel-attributes",
+        },
+        { message: "Alice asks for the weekly summary." },
+      ),
+    ).rejects.toThrow();
+
+    expect(setAttributes).toHaveBeenCalledTimes(1);
+    expect(setAttributes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        "$eve.cache_read_tokens": 2_000,
+        "$eve.cost_usd": 0.05,
+        "$eve.input_tokens": 12_010,
+        "$eve.output_tokens": 302,
+      }),
+    );
+  });
+
+  it("skips usage attributes when a later step in the same turn fails without spending tokens", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const setAttributes = vi.fn(async () => {});
+    const doStream = vi
+      .fn<MockLanguageModelV3["doStream"]>()
+      .mockResolvedValueOnce(lookupCall())
+      .mockRejectedValueOnce(
+        new APICallError({
+          isRetryable: false,
+          message: "Bad Request",
+          requestBodyValues: {},
+          statusCode: 400,
+          url: "https://provider.example/v1/messages",
+        }),
+      );
+    const kernel = createTestKernel({
+      agent: { model: { id: "m" } },
+      handleEvent: async () => {},
+      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      setAttributes,
+      tools: lookupTools(),
+    });
+
+    const first = await kernel(
+      {
+        compaction: {},
+        continuationToken: "http:later-step-zero-spend",
+        history: [],
+        sessionId: "later-step-zero-spend",
+      },
+      { message: "Alice asks for the weekly summary." },
+    );
+    expect(typeof first.next).toBe("function");
+    setAttributes.mockClear();
+
+    await kernel(first.session, {});
+
+    expect(setAttributes).not.toHaveBeenCalled();
   });
 });
 
