@@ -39,7 +39,6 @@ vi.mock("#internal/nitro/routes/agent-info/load-agent-info-data.js", () => ({
 
 const ROUTE_INPUT = {
   appRoot: "/tmp/app",
-  devRuntimeArtifactsPointerPath: "/tmp/app/.eve/dev-runtime/current.json",
   kind: "development",
   moduleMapLoaderPath: "/tmp/eve/src/internal/authored-module-map-loader.ts",
 } as const;

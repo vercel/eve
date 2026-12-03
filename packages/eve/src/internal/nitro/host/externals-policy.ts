@@ -28,7 +28,6 @@ export interface ExternalsPolicy {
 
 export function createExternalsPolicy(input: {
   readonly manifest: CompiledAgentManifest;
-  readonly development: boolean;
   readonly preset: "vercel" | undefined;
 }): ExternalsPolicy {
   const { manifest } = input;
@@ -50,14 +49,13 @@ export function createExternalsPolicy(input: {
     ),
   ];
 
-  const production = !input.development;
   return {
-    checkedExternals: production ? configuredExternals : [],
-    pruneDevelopmentRuntime: production,
+    checkedExternals: configuredExternals,
+    pruneDevelopmentRuntime: true,
     pruneSandboxProviders:
       input.preset === "vercel" &&
       ![...backendNames].some((backendName) => LOCAL_SANDBOX_BACKEND_NAMES.has(backendName)),
-    traceDeps: production ? collectHostTracedDependencies(manifest) : [],
+    traceDeps: collectHostTracedDependencies(manifest),
     untracedExternals,
   };
 }

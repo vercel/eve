@@ -13,7 +13,6 @@ import {
 } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#runtime/schedules/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
-import { createDevelopmentNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
@@ -47,7 +46,7 @@ vi.mock("#internal/nitro/routes/schedule-task.js", () => ({
 }));
 
 const createDirectory = useTemporaryDirectories();
-const artifactsConfig = createDevelopmentNitroArtifactsConfig({ appRoot: "/app" });
+const artifactsConfig = { appRoot: "/app", kind: "development" as const };
 
 function channel(
   method: ChannelRouteMethod,
@@ -318,13 +317,13 @@ describe("rendered host routes", () => {
     { world: undefined, registered: false },
     { world: "@workflow/world-postgres", registered: true },
   ])(
-    "registers the dev workflow bundle on the worker's own queue: $registered",
+    "registers the production workflow bundle on the worker's own queue for custom worlds: $registered",
     async ({ registered, world }) => {
       const registerHandler = vi.fn();
       vi.doMock(resolveWorkflowModulePath("workflow/runtime"), () => ({
         getWorld: async () => ({ registerHandler }),
       }));
-      const host = await serve({ mode: "development", world });
+      const host = await serve({ mode: "production", world });
 
       await host.load(
         host.routes.handlers.find((entry) => entry.route === EVE_WORKFLOW_FLOW_ROUTE_PATH)!.handler,

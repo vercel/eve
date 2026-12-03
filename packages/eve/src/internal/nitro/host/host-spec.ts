@@ -13,18 +13,15 @@ import { createHostRouteTable, type HostRouteTable } from "#internal/nitro/host/
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import type { HostRuntime } from "#internal/nitro/host/runtime-plugin.js";
 import { createEveVercelOptions } from "#internal/nitro/host/vercel-build-output-config.js";
-import { usesLocalVercelSchedules } from "#internal/schedules/consumer-route.js";
 import type { AgentWorkflowWorldDefinition } from "#shared/agent-definition.js";
 
-export type HostMode =
-  | { readonly kind: "development" }
-  | {
-      readonly kind: "production";
-      readonly preset: "vercel" | undefined;
-      readonly publicRoutePrefix?: string;
-      readonly vercelService?: boolean;
-      readonly workspaceMember?: boolean;
-    };
+export interface HostMode {
+  readonly kind: "production";
+  readonly preset: "vercel" | undefined;
+  readonly publicRoutePrefix?: string;
+  readonly vercelService?: boolean;
+  readonly workspaceMember?: boolean;
+}
 
 export interface HostDirectories {
   readonly buildDir: string;
@@ -34,7 +31,6 @@ export interface HostDirectories {
 export type HostRuntimePlugin =
   | "connection-drain"
   | "instrumentation"
-  | "local-schedules"
   | "timezone-schedules"
   | "sandbox-shutdown"
   | "skill-files";
@@ -42,7 +38,6 @@ export type HostRuntimePlugin =
 export interface HostSpec {
   readonly agentName: string;
   readonly authored: HostAuthoredSources;
-  readonly development: boolean;
   readonly extensionMounts: readonly CompiledExtensionMount[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly externals: ExternalsPolicy;
@@ -80,37 +75,32 @@ export function createHostSpec(
   const { appRoot, compiledArtifacts } = preparedHost;
   const { manifest, paths } = preparedHost.compileResult;
   const packageRoot = findAuthoredPackageRoot(appRoot) ?? appRoot;
-  const development = mode.kind === "development";
-  const preset = mode.kind === "production" ? mode.preset : undefined;
+  const { preset } = mode;
   const instrumented = compiledArtifacts.instrumentationPluginPath !== undefined;
   const nodes = [manifest, ...manifest.subagents.map((subagent) => subagent.agent)];
   const routes = createHostRouteTable({
     manifest,
-    mode: mode.kind,
+    mode: "production",
     scheduleRegistrations: preparedHost.scheduleRegistrations,
     vercel: preset === "vercel",
-    vercelService: mode.kind === "production" && mode.vercelService === true,
+    vercelService: mode.vercelService === true,
   });
   const runtimePlugins: HostRuntimePlugin[] = [
-    ...(development ? [] : (["skill-files"] as const)),
+    "skill-files",
     ...(instrumented ? (["instrumentation"] as const) : []),
-    ...(development && usesLocalVercelSchedules(manifest) ? (["local-schedules"] as const) : []),
-    ...(!development &&
-    preset !== "vercel" &&
-    routes.scheduleTasks.some((task) => task.timezone !== undefined)
+    ...(preset !== "vercel" && routes.scheduleTasks.some((task) => task.timezone !== undefined)
       ? (["timezone-schedules"] as const)
       : []),
-    ...(development ? [] : (["sandbox-shutdown"] as const)),
-    ...(!development && preset !== "vercel" ? (["connection-drain"] as const) : []),
+    "sandbox-shutdown",
+    ...(preset !== "vercel" ? (["connection-drain"] as const) : []),
   ];
 
   return {
     agentName: manifest.config.name,
     authored: { packageRoot, tsconfig: resolveAuthoredTsConfigPath(packageRoot) },
-    development,
     extensionMounts: nodes.flatMap((node) => node.extensionMounts),
     extensionOverridePaths: extensionOverridePaths(manifest),
-    externals: createExternalsPolicy({ development, manifest, preset }),
+    externals: createExternalsPolicy({ manifest, preset }),
     instrumented,
     locations: {
       appRoot,
@@ -127,19 +117,18 @@ export function createHostSpec(
     preset,
     routes,
     runtime: {
-      localTracing: development && !instrumented,
       workflowSandbox: hasWorkflowProgram(manifest),
     },
     runtimePlugins,
-    skills: development ? [] : manifest.skills.map((skill) => skill.name),
+    skills: manifest.skills.map((skill) => skill.name),
     vercel: createEveVercelOptions({
       agentName: manifest.config.name,
       enabled: preset === "vercel",
-      publicRoutePrefix: mode.kind === "production" ? mode.publicRoutePrefix : undefined,
+      publicRoutePrefix: mode.publicRoutePrefix,
       routeTable: routes,
-      workspaceMember: mode.kind === "production" ? mode.workspaceMember : undefined,
+      workspaceMember: mode.workspaceMember,
     }),
-    websocket: development || routes.routes.some((route) => route.method === "WEBSOCKET"),
+    websocket: routes.routes.some((route) => route.method === "WEBSOCKET"),
     world: manifest.config.experimental?.workflow?.world,
   };
 }

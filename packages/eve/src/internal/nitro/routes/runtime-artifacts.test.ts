@@ -30,7 +30,6 @@ describe("resolveNitroCompiledArtifactsSource", () => {
       expect(
         resolveNitroCompiledArtifactsSource({
           appRoot: "/tmp/dev-app",
-          devRuntimeArtifactsPointerPath: "/tmp/dev-app/.eve/dev-runtime/current.json",
           kind: "development",
           moduleMapLoaderPath,
         }),

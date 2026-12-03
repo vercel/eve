@@ -117,7 +117,7 @@ function agentContext(callId: string): AgentSessionContext {
   return {
     agents: { reviewer: { description: "Review the plan." } },
     capabilities: { requestInput: true },
-    bundle: { source: { kind: "development" } },
+    bundle: { source: { kind: "bundled" } },
     dynamicSelections: {},
     ...(remoteAgents !== undefined && { remoteAgents }),
     sandbox: { sessionId: "session" },

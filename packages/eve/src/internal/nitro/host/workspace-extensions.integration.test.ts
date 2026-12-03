@@ -18,7 +18,7 @@ import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   isAuthoredSourcePath,
   resolveDevelopmentSourceRoot,
-} from "#internal/nitro/dev-runtime-source-snapshot.js";
+} from "#internal/nitro/host/workspace-extensions.js";
 import { tryReadExtensionBuildConfig } from "#internal/nitro/host/build-extension.js";
 import { resolveExtensionBuildLockPath } from "#internal/nitro/host/extension-build-lock.js";
 

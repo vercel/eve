@@ -1,5 +1,4 @@
 import { compileAgentInWorkspace, type CompileAgentResult } from "#compiler/compile-agent.js";
-import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import { createScheduleRegistrations } from "#runtime/schedules/register.js";
 import { resolveSchedules } from "#runtime/schedules/resolve-schedule.js";
@@ -10,98 +9,9 @@ import {
   type BuiltInWorkflowWorldTarget,
   writeCompiledArtifactsData,
   writeCompiledArtifactsFiles,
-  writeDevelopmentCompiledArtifactsFiles,
 } from "#internal/application/compiled-artifacts.js";
-import {
-  discardDevelopmentGeneration,
-  stageDevelopmentGeneration,
-} from "#internal/nitro/development-generation.js";
-import {
-  createDevelopmentHostWorkspace,
-  type DevelopmentHostWorkspace,
-  removeDevelopmentHostWorkspace,
-} from "#internal/nitro/host/dev-host-workspace.js";
-import {
-  buildWorkspaceExtensions,
-  prepareDevelopmentWorkspaceExtensions,
-  type WorkspaceExtension,
-} from "#internal/nitro/host/workspace-extensions.js";
-import type {
-  PreparedApplicationHost,
-  PreparedDevelopmentApplicationHost,
-} from "#internal/nitro/host/types.js";
-
-export async function prepareDevelopmentApplicationHost(
-  appRoot: string,
-  options: {
-    readonly changedPaths?: readonly string[];
-    readonly developmentExtensions?: DevelopmentExtensionSelection;
-    readonly previousExtensions?: readonly WorkspaceExtension[];
-    readonly workspace?: DevelopmentHostWorkspace;
-  } = {},
-): Promise<PreparedDevelopmentApplicationHost> {
-  const extensionPreparation: {
-    appRoot: string;
-    changedPaths?: readonly string[];
-    previousExtensions?: readonly WorkspaceExtension[];
-  } = { appRoot };
-  if (options.changedPaths !== undefined) {
-    extensionPreparation.changedPaths = options.changedPaths;
-  }
-  if (options.previousExtensions !== undefined) {
-    extensionPreparation.previousExtensions = options.previousExtensions;
-  }
-  const workspaceExtensions = await prepareDevelopmentWorkspaceExtensions(extensionPreparation);
-  const workspace = options.workspace ?? (await createDevelopmentHostWorkspace(appRoot));
-  let generation: Awaited<ReturnType<typeof stageDevelopmentGeneration>> | undefined;
-
-  try {
-    const { compileResult } = await compileAgentInWorkspace({
-      artifactLocations: {
-        publishedRoot: join(appRoot, ".eve"),
-        writeRoot: workspace.compilerArtifactsDir,
-      },
-      developmentExtensions: options.developmentExtensions,
-      startPath: appRoot,
-    });
-    const schedules = await resolveSchedules({ manifest: compileResult.manifest });
-    generation = await stageDevelopmentGeneration(compileResult);
-    const compiledArtifacts = await writeDevelopmentCompiledArtifactsFiles({
-      authoredWorkflowModules: generation.authoredWorkflowModules,
-      compileResult,
-      outDir: workspace.artifactsDir,
-      runtimeAppRoot: generation.runtimeAppRoot,
-    });
-    return {
-      ...createPreparedApplicationHost({
-        compileResult,
-        compiledArtifacts,
-        schedules,
-        workflowBuildDir: workspace.workflowBuildDir,
-      }),
-      generation,
-      workspaceExtensions,
-      workspace,
-    };
-  } catch (error) {
-    const cleanupOperations: Promise<void>[] = [removeDevelopmentHostWorkspace(workspace)];
-    if (generation !== undefined) {
-      cleanupOperations.push(discardDevelopmentGeneration(generation));
-    }
-    const cleanup = await Promise.allSettled(cleanupOperations);
-    const cleanupErrors = cleanup.flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : [],
-    );
-    if (cleanupErrors.length > 0) {
-      throw new AggregateError(
-        [error, ...cleanupErrors],
-        "Failed to prepare and discard a development host candidate.",
-        { cause: error },
-      );
-    }
-    throw error;
-  }
-}
+import { buildWorkspaceExtensions } from "#internal/nitro/host/workspace-extensions.js";
+import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 
 export async function prepareProductionApplicationHost(
   workspace: ApplicationBuildWorkspace,

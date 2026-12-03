@@ -56,7 +56,6 @@ const mockedReadVercelProjectLink = vi.mocked(readVercelProjectLink);
 const runtime = {} as Runtime;
 const DEVELOPMENT_ARTIFACTS_CONFIG = {
   appRoot: "/app/agent",
-  devRuntimeArtifactsPointerPath: "/app/agent/.eve/dev-runtime/current.json",
   kind: "development",
   moduleMapLoaderPath: "/eve/src/internal/authored-module-map-loader.ts",
 } as const;

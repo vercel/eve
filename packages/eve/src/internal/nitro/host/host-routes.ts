@@ -34,7 +34,6 @@ import {
 } from "#internal/schedules/consumer-route.js";
 import type { WorkflowArtifacts } from "#internal/workflow-bundle/builder.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
-import { usesParentDevelopmentWorkflowWorld } from "#internal/workflow/development-world-protocol.js";
 import { deriveEveWorkflowQueuePrefix } from "#internal/workflow/queue-namespace.js";
 
 export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
@@ -183,9 +182,7 @@ function assertUniqueScheduleNames(tasks: readonly HostScheduleTask[]): void {
 
 function hasDirectWorkflowQueue(input: HostRouteTableInput): boolean {
   const configuredWorld = input.manifest.config.experimental?.workflow?.world;
-  return input.mode === "development"
-    ? !usesParentDevelopmentWorkflowWorld(configuredWorld)
-    : !input.vercel && configuredWorld !== undefined;
+  return input.mode === "production" && !input.vercel && configuredWorld !== undefined;
 }
 
 function withHeadAllow(route: HostRoute, routes: readonly HostRoute[]): HostRoute {

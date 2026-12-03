@@ -10,7 +10,7 @@ import {
   registerInstrumentationProvider,
   seedInstrumentationProviders,
 } from "#instrumentation/providers.js";
-import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { otelIntegration } from "#public/instrumentation/otel.js";
 
 const temporaryDirectories: string[] = [];
