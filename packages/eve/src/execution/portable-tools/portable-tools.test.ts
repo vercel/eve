@@ -52,9 +52,10 @@ describe("portable tool runner", () => {
     expect(s.wait).toEqual({ kind: "sleep", key: "i0:sleep:500#1", wakeAt: 1_500 });
     expect(chargeCalls).toBe(1);
     expect(parallelCalls).toBe(2);
-    expect(await actors.dueAlarms(1_500)).toEqual([
-      { actorId: "tool-1", alarm: { at: 1_500, token: "i0:sleep:500#1" } },
-    ]);
+    expect((await actors.readState("tool-1"))?.alarm).toEqual({
+      at: 1_500,
+      token: "i0:sleep:500#1",
+    });
 
     await wakePortableToolActor(actors, "tool-1", { kind: "sleep.fired", key: "i0:sleep:500#1" });
     s = await activatePortableToolActor({ actors, actorId: "tool-1", handler, now: () => 1_500 });
