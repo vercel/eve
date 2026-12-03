@@ -107,4 +107,5 @@ WORKDIR /workspace
 RUN set -eux; \
   npm install --global corepack@0.36.0 --ignore-scripts --cache /tmp/eve-npm-cache; \
   rm -rf /tmp/eve-npm-cache; \
+  rm -f /home/vercel-sandbox/.local/bin/pnpm /home/vercel-sandbox/.local/bin/pnpx /home/vercel-sandbox/.local/bin/yarn /home/vercel-sandbox/.local/bin/yarnpkg; \
   corepack --version
