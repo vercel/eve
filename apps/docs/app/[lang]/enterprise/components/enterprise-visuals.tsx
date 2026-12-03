@@ -33,7 +33,7 @@ const SANDBOX_ITEMS = ["MicroVM or Docker container", "Isolated /workspace", "Eg
 export function EnterpriseHeroArchitecture(): JSX.Element {
   return (
     <AppWindow title="eve trust boundary">
-      <div className="flex flex-col gap-3.5 bg-background-200 p-4 sm:p-5">
+      <div className="@container flex flex-col gap-3.5 bg-background-200 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-300 bg-background-100 px-3.5 py-2.5">
           <span className="flex items-center gap-2 font-medium text-gray-1000 text-label-13">
             <IconMessage aria-hidden size={14} />
@@ -42,14 +42,14 @@ export function EnterpriseHeroArchitecture(): JSX.Element {
           <span className="font-mono text-gray-800 text-label-13">OIDC · Slack · Teams · Web</span>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 @lg:grid-cols-2">
           <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-gray-400 bg-background-100 p-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2 font-medium text-gray-1000 text-label-13">
-                <IconShieldCheck aria-hidden size={15} />
+              <span className="flex min-w-0 items-center gap-2 whitespace-nowrap font-medium text-gray-1000 text-label-13">
+                <IconShieldCheck aria-hidden className="shrink-0" size={15} />
                 App runtime
               </span>
-              <span className="rounded-full bg-gray-1000 px-2 py-0.5 font-medium text-[11px] text-background-100">
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-gray-1000 px-2 py-0.5 font-medium text-[11px] text-background-100">
                 Trusted
               </span>
             </div>
@@ -65,11 +65,11 @@ export function EnterpriseHeroArchitecture(): JSX.Element {
 
           <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-gray-400 border-dashed bg-background-200 p-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2 font-medium text-gray-1000 text-label-13">
-                <IconSandbox aria-hidden size={15} />
+              <span className="flex min-w-0 items-center gap-2 whitespace-nowrap font-medium text-gray-1000 text-label-13">
+                <IconSandbox aria-hidden className="shrink-0" size={15} />
                 Sandbox
               </span>
-              <span className="rounded-full border border-gray-400 bg-background-100 px-2 py-0.5 font-medium text-[11px] text-gray-900">
+              <span className="shrink-0 whitespace-nowrap rounded-full border border-gray-400 bg-background-100 px-2 py-0.5 font-medium text-[11px] text-gray-900">
                 No secrets
               </span>
             </div>
