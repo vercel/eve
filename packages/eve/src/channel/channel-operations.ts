@@ -89,7 +89,7 @@ export interface ChannelReceiveContext<TState = undefined> {
   readonly resolveSession: ChannelResolveSession;
 }
 
-/** Options for a message send already bound to one conversation. Omit `auth` to send as the message's author. */
+/** Options for a message send already bound to one conversation. Omit `auth` to use the person who triggered the hook. */
 export type BoundChannelSendOptions<TState = undefined> = Omit<
   ChannelSendOptions<TState>,
   "auth" | "state"
@@ -97,7 +97,7 @@ export type BoundChannelSendOptions<TState = undefined> = Omit<
   readonly auth?: SessionAuthContext | null;
 };
 
-/** Options for an input response already bound to one conversation. Omit `auth` to answer as the message's author. */
+/** Options for an input response already bound to one conversation. Omit `auth` to use the person who triggered the hook. */
 export type BoundChannelRespondOptions<TState = undefined> = Omit<
   ChannelRespondOptions<TState>,
   "auth"
