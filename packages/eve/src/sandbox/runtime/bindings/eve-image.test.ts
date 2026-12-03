@@ -20,10 +20,13 @@ describe("eve sandbox image", () => {
     expect(images.VERCEL_EVE_SANDBOX_IMAGE).toBe(`vcr.vercel.com/vercel/eve/base:${tag}`);
   });
 
-  it("installs pinned Corepack in the default sandbox image", async () => {
+  it("installs pinned Corepack in the default sandbox image without conflicting shims", async () => {
     const dockerfile = await readFile(new URL("../../../../Dockerfile", import.meta.url), "utf8");
 
     expect(dockerfile).toMatch(/^\s*npm install --global corepack@\d+\.\d+\.\d+\b/m);
+    expect(dockerfile).toContain(
+      "rm -f /home/vercel-sandbox/.local/bin/pnpm /home/vercel-sandbox/.local/bin/pnpx /home/vercel-sandbox/.local/bin/yarn /home/vercel-sandbox/.local/bin/yarnpkg",
+    );
   });
 
   it("uses EVE_SANDBOX_IMAGE_TAG for both registries", async () => {
