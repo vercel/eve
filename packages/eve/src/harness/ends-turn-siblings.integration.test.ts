@@ -70,7 +70,10 @@ function searchResultThenText(text: string) {
   };
 }
 
-function setup(tools: readonly HarnessToolDefinition[], options: { readonly search?: true } = {}) {
+function setup(
+  tools: readonly HarnessToolDefinition[],
+  options: { readonly answeredAnthropicSearch?: true; readonly search?: true } = {},
+) {
   const events: SessionEvent[] = [];
   const calls = [
     ...tools.map((tool) => ({
@@ -81,28 +84,63 @@ function setup(tools: readonly HarnessToolDefinition[], options: { readonly sear
     ...(options.search ? [searchCall] : []),
   ];
   let searched = options.search !== true;
+  const firstStep = () =>
+    options.answeredAnthropicSearch
+      ? {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              { ...searchCall, type: "tool-call" },
+              {
+                result: { results: [] },
+                toolCallId: searchCall.toolCallId,
+                toolName: searchCall.toolName,
+                type: "tool-result",
+              },
+              { id: "note", type: "text-start" },
+              { delta: "Checked.", id: "note", type: "text-delta" },
+              { id: "note", type: "text-end" },
+              ...calls.map((call) => ({ ...call, type: "tool-call" as const })),
+              { finishReason: { raw: undefined, unified: "tool-calls" }, type: "finish", usage },
+            ] satisfies StreamPart[],
+          }),
+        }
+      : toolCallsStreamResult(calls);
+  const modelId = options.answeredAnthropicSearch ? "anthropic/claude-opus-5.5" : "ends-turn-model";
   const model = new MockLanguageModelV4({
     doStream: vi
       .fn()
-      .mockImplementationOnce(async () => toolCallsStreamResult(calls))
+      .mockImplementationOnce(async () => firstStep())
       .mockImplementation(async () => {
         if (searched) return textStreamResult("Nothing was posted.");
         searched = true;
         return searchResultThenText("Searched.");
       }),
-    modelId: "ends-turn-model",
-    provider: "eve-integration-mock",
+    modelId,
+    provider: options.answeredAnthropicSearch ? "gateway" : "eve-integration-mock",
   });
   const recorder = createProjectionRecorder();
+  const toolEntries: [string, HarnessToolDefinition][] = tools.map((tool) => [tool.name, tool]);
+  if (options.answeredAnthropicSearch) {
+    toolEntries.push([
+      searchCall.toolName,
+      {
+        behavior: { availability: [], handling: { kind: "provider-tool", provider: "native" } },
+        description: searchCall.toolName,
+        inputSchema: jsonSchema({ type: "object" }),
+        name: searchCall.toolName,
+      },
+    ]);
+  }
   const config: TestKernelConfig = {
-    agent: { model: { id: "ends-turn-model" } },
+    agent: { model: { id: modelId } },
     capabilities: { requestInput: true },
     handleEvent: eachEvent(async (event) => {
       recorder.record(event);
       events.push(event);
     }),
     resolveModel: async () => model,
-    tools: new Map(tools.map((tool) => [tool.name, tool])),
+    tools: new Map(toolEntries),
   };
   const session: HarnessSession = {
     compaction: {},
@@ -202,6 +240,16 @@ describe("an endsTurn call beside other calls", () => {
       expect(result.settledTurn?.output).toBe("");
     },
   );
+
+  it("ends the turn when a parked workflow call that ends it settles beside an answered Anthropic provider tool", async () => {
+    const fixture = setup([workflow({ endsTurn: true })], { answeredAnthropicSearch: true });
+    const parked = await fixture.run(fixture.session, { message: "Check and deploy." });
+
+    const result = await fixture.run(parked.session, deployed);
+
+    expect(fixture.model.doStreamCalls).toHaveLength(1);
+    expect(result.settledTurn?.output).toBe("");
+  });
 
   it("lets the model read a message that arrives with the parked results while a provider result is still to come", async () => {
     const fixture = setup([noReply, workflow()], { search: true });

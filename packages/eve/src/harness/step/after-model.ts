@@ -90,6 +90,7 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
   }
   const normalizedProviderHistory = normalizeProviderToolHistory({
     messages: rawResponseMessages,
+    profile: input.profile,
     providerExecutedOutcomeIds,
   });
   const responseMessages = await stageToolResultMedia(normalizedProviderHistory.messages);
