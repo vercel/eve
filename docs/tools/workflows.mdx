@@ -678,7 +678,7 @@ The model supplies an async function body through the tool's `js` input. Omit `m
 call as a [task](#run-calls-as-tasks-task) that delivers its output in a `task.result` message. Set
 `mode: "execute"` to run the program in the foreground so the turn waits for the result directly.
 
-Set `tools: true` alongside `mode: "execute"` for code mode: programs call the agent's tools,
+Set `tools: true` alongside `mode: "execute"` for [Code Mode](/docs/tools/code-mode): programs call the agent's tools,
 connections, and agents directly in the turn:
 
 ```ts title="agent/tools/workflow.ts"

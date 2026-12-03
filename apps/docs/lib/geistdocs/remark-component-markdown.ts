@@ -5,6 +5,11 @@ import { eveBenchmark } from "../evals/eve-results";
 import { templateManifest } from "../templates/manifest";
 import { renderAgentRuntimeDiagramMarkdown } from "./agent-runtime-diagram";
 import { renderAmbientListeningFlowMarkdown } from "./ambient-listening-flow";
+import {
+  renderCodeModeHarnessMatrixMarkdown,
+  renderCodeModeLifecycleExplorerMarkdown,
+  renderCodeModeLoopCompareMarkdown,
+} from "./code-mode-diagrams";
 
 type CardProps = Partial<Record<string, string>>;
 
@@ -49,6 +54,10 @@ export function remarkComponentMarkdown(this: { data(): unknown }): void {
       mdxJsxFlowElement(node: MdxJsxFlowElement, parent, state, info) {
         if (node.name === "AgentRuntimeDiagram") return renderAgentRuntimeDiagramMarkdown();
         if (node.name === "AmbientListeningFlow") return renderAmbientListeningFlowMarkdown();
+        if (node.name === "CodeModeLoopCompare") return renderCodeModeLoopCompareMarkdown();
+        if (node.name === "CodeModeLifecycleExplorer")
+          return renderCodeModeLifecycleExplorerMarkdown();
+        if (node.name === "CodeModeHarnessMatrix") return renderCodeModeHarnessMatrixMarkdown();
         if (node.name === "EveBenchmark") {
           const dataset = node.attributes.find(
             (attribute) => attribute.type === "mdxJsxAttribute" && attribute.name === "dataset",

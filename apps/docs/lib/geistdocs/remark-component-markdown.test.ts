@@ -181,4 +181,23 @@ describe("component Markdown export", () => {
       ),
     ).toHaveLength(2);
   });
+
+  it("exports code mode interactive components as readable Markdown without raw JSX", async () => {
+    const processor = await configuredProcessor();
+    const source = [
+      "<CodeModeLoopCompare />",
+      "",
+      "<CodeModeLifecycleExplorer />",
+      "",
+      "<CodeModeHarnessMatrix />",
+    ].join("\n");
+    const markdown = toMarkdown(processor.parse(source), {
+      extensions: (processor.data() as { toMarkdownExtensions?: Options[] }).toMarkdownExtensions,
+    });
+
+    expect(markdown).toContain("#### Release readiness");
+    expect(markdown).toContain("#### Batched Promise.all");
+    expect(markdown).toContain("| Capability | Standard loop | Stateless runner | eve Code Mode |");
+    expect(markdown).not.toMatch(/<CodeMode/);
+  });
 });

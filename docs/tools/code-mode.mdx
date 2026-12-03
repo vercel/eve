@@ -1,0 +1,195 @@
+---
+title: "Code Mode"
+description: "Let the model write one durable JavaScript program to compose tools, MCP connections, approvals, and subagents in a single turn."
+url: /tools/code-mode
+keywords:
+  - code mode
+  - programmatic tool calling
+  - workflow tool
+  - mcp code mode
+---
+
+Code mode lets the model write one JavaScript program that discovers tools, calls them in parallel, filters large payloads in memory, and returns a compact JSON result. Enable it by exporting `workflow({ mode: "execute", tools: true })` from `agent/tools/workflow.ts`.
+
+In a standard tool-calling loop, every step sends raw tool payloads back through the model and burns another inference round-trip. Code mode moves control flow, retries, loops, and data filtering into an isolated JavaScript runtime, while eve makes that program survive pauses, approvals, OAuth sign-ins, subagent calls, and server restarts.
+
+<CodeModeLoopCompare />
+
+## Enable code mode
+
+Add one file under `agent/tools/` exporting `workflow({ mode: "execute", tools: true })` from `eve/tools/workflow`. The filename becomes the tool name the model sees.
+
+```text
+agent/
+├── agent.ts
+└── tools/
+    └── workflow.ts   # exposes the `workflow` tool in code mode
+```
+
+```ts title="agent/tools/workflow.ts"
+import { workflow } from "eve/tools/workflow";
+
+export default workflow({
+  mode: "execute", // required when tools is true
+  tools: true, // exposes tools.<name>, search(), and ctx.agent()
+  maxSubagents: 20, // 1–128; omit for 100
+});
+```
+
+- `workflow()` is opt-in and is not part of the default tool set. Agents that do not export a `workflow()` tool pay no bundle or runtime cost for the JavaScript engine.
+- Setting `tools: true` requires `mode: "execute"`. Omitting `mode` or passing `mode: "task"` fails TypeScript checks and throws a `TypeError` at runtime.
+- Programs execute inside a bundled QuickJS-WASM runtime with no external sandbox, container, or worker binding to provision.
+
+## What eve adds over a standard harness
+
+Most harnesses either keep a traditional one-call-per-turn tool loop or run model-written scripts in a stateless isolate or container. Stateless code runners save tokens on one-shot API loops, yet they break down as soon as a backend workflow hits human approval, an OAuth sign-in, a child subagent, or a worker crash.
+
+eve builds code mode directly into the durable turn engine, so the same JavaScript program runs on Vercel or self-hosted Postgres with zero-compute pauses and deterministic recovery.
+
+<CodeModeHarnessMatrix />
+
+## Inside a code-mode program
+
+When the model calls `workflow({ js })`, eve evaluates `js` as the body of an `async` function inside QuickJS-WASM. Supply statements and a `return` value directly without wrapping them in an outer function declaration.
+
+| Global                                                | What it does                                                                                                               |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `tools.<name>(input)`                                 | Calls any direct tool, deferred tool, MCP/OpenAPI connection tool, workflow tool, or subagent by its flat catalog name.    |
+| `tools["name"](input)`                                | Calls tools whose catalog name is not a JavaScript identifier, such as hyphenated connections (`"public-catalog__list"`).  |
+| `search({ query, limit? })`                           | Searches deferred tools, MCP servers, and OpenAPI connections and returns matching tool names, descriptions, and TS types. |
+| `ctx.agent(name, { message, outputSchema?, model? })` | Alias for calling an agent tool. Pass `outputSchema` for structured JSON and `model` when the target tool declares models. |
+| `console.log` / `info` / `warn` / `error` / `debug`   | Captures up to 64 KiB of log lines and attaches them as `logs` on the program result.                                      |
+
+```js
+// Discover unlisted MCP tools on demand without loading every schema upfront
+await search({ query: "catalog items" });
+
+// Run independent calls together in Promise.all
+const items = await tools["public-catalog__list_items"]({});
+const flagged = items.filter((item) => item.stock < 5);
+
+const [deploy, summary] = await Promise.all([
+  tools.gated_deploy({ service: "api", lowStockCount: flagged.length }),
+  ctx.agent("release-reviewer", {
+    message: JSON.stringify(flagged),
+    outputSchema: {
+      type: "object",
+      properties: {
+        ready: { type: "boolean" },
+        risks: { type: "array", items: { type: "string" } },
+      },
+      required: ["ready", "risks"],
+    },
+  }),
+]);
+
+return { lowStockCount: flagged.length, deploy, summary };
+```
+
+### Progressive discovery and typed outputs
+
+Code mode keeps the `workflow` tool schema cache-stable instead of regenerating one massive declaration file on every turn:
+
+- Non-deferred tools with an `outputSchema` automatically advertise their TypeScript return type (`tools.<name>(input) resolves to: ...`) in their tool description.
+- Deferred tools, [MCP servers](/docs/connections/mcp), and [OpenAPI connections](/docs/connections/openapi) stay out of the prompt until the program calls `await search({ query })`, which returns ranked matches with rendered TypeScript input and output signatures.
+- Inside a program, tools return raw structured JSON instead of their `toModelOutput` text projection. If a direct tool, MCP tool (returning structured JSON rather than content blocks), or `2xx` OpenAPI response violates its declared `outputSchema`, eve throws a catchable `ToolError` prefixed with `InvalidToolOutput:`.
+
+### Program return shape and bounds
+
+Return values and tool inputs serialize through `JSON.stringify` (`undefined` returns as `null`).
+
+- On success, the model receives `{ result, logs?, calls, notCompleted? }`.
+- On uncaught failure, the model receives `{ error, logs?, calls, notCompleted? }` as a tool error with the line number and a note whenever earlier calls already completed (`Calls that completed before this are not undone.`).
+- `calls` counts outcomes across the run (`completed`, `failed`, `rejected`, `interrupted`, `abandoned`), and `notCompleted` lists calls that did not complete.
+- Serialized results larger than 10,000 estimated tokens are truncated to their first 75% and last 25% UTF-8 bytes when shown to the model.
+
+### Isolation and disallowed calls
+
+Programs run in QuickJS-WASM with no ambient `fetch`, filesystem access, timers (`setTimeout`), module imports, or access to `process.env` credentials. App secrets and OAuth tokens remain inside the trusted app runtime.
+
+- Await every call before returning. Leaving a call unresolved, such as the losing branch of `Promise.race` or `Promise.any`, fails the program.
+- Programs cannot call reserved `eve__*` tools (use `search()` instead of `eve__search`), tools with `endsTurn: true` (such as `no_reply`), non-agent `serve` workflow tools, another `workflow()` tool, or skills (load skills directly with `eve__skill`).
+- Each `ctx.agent` call starts a fresh child session and rejects `taskId`.
+- Calling `bash` inside a code-mode program runs in the foreground without promoting to a background task; commands still running after the foreground wait return `status: "running"`.
+
+## Durable pauses, approvals, and crash recovery
+
+Code mode runs inside eve's durable turn execution rather than a short-lived script request. Explore how eve handles batched approvals, OAuth sign-ins, worker crashes, and user steering below.
+
+<CodeModeLifecycleExplorer />
+
+### Batched approvals and sign-ins
+
+Every tool or connection called from JavaScript still runs through its own [approval policy](/docs/human-in-the-loop) and OAuth authorization flow:
+
+- Independent gated calls inside `Promise.all` pause together in one batched approval prompt rather than forcing serial back-and-forth turns.
+- When you configure an agent-wide `approval` policy on `defineAgent`, eve skips prompting on the outer `workflow` wrapper (unless the policy explicitly denies it or you attach a per-tool `approval` to `workflow` itself) and enforces approval on each inner tool call instead.
+- If a person denies an inner tool call, its promise rejects with a catchable `ToolError`. The script can handle the denial in `try`/`catch` or `.catch()` and continue with approved work.
+- If a connected MCP or OpenAPI tool requires sign-in midway through the script, eve saves the QuickJS VM state into a signed continuation, prompts the user to authenticate, and resumes at the exact `await` line afterward.
+
+### Zero-compute parking and crash replay
+
+Whenever a program waits on approvals, OAuth sign-ins, authored [workflow tools](/docs/tools/workflows), or [subagents](/docs/subagents), eve checkpoints the QuickJS VM into a signed continuation (valid up to 365 days) and releases compute. The wait survives server restarts and redeploys.
+
+If the worker crashes before a checkpoint, recovery does not ask the model to rewrite the script:
+
+1. Completed calls replay their recorded output from the session log without running again.
+2. Calls that started before the crash without finishing reject with an `abandoned` `ToolError` so side effects are not silently duplicated.
+3. Calls that never started execute normally under the same deterministic ID (`<programCallId>/<index>`).
+
+### Steering and observability
+
+- **Steering:** If the user sends a new message while a program is running or parked, eve cancels pending waits, finishes the program with `Stopped early because a new message arrived.`, preserves completed call counts in `calls`, and hands control back to the model.
+- **Traces:** Every nested tool and subagent call emits standard `call.requested`, `call.started`, and `call.settled` events parented to the outer `workflow` call. Both Vercel [**Agent Runs**](/docs/observability/agent-runs) and local [`eve traces`](/docs/reference/cli#eve-traces) display every inner call nested under the `workflow` span.
+- **Channel status:** Built-in channels suppress typing-indicator churn for nested program calls while still surfacing approvals, questions, and sign-in prompts normally.
+
+## Options and limits
+
+### Factory options
+
+Pass options to `workflow()` from `eve/tools/workflow`:
+
+| Option         | Type                  | Default  | Behavior                                                                                                        |
+| -------------- | --------------------- | -------- | --------------------------------------------------------------------------------------------------------------- |
+| `mode`         | `"task" \| "execute"` | `"task"` | Must be `"execute"` when `tools` is `true`. Runs the program in the foreground so the turn waits for output.    |
+| `tools`        | `boolean`             | `false`  | Set `true` to expose `tools.<name>`, `search()`, and `ctx.agent()`. Omit or set `false` for agent-only mode.    |
+| `maxSubagents` | `number` (`1`–`128`)  | `100`    | Maximum number of child-agent calls one program may invoke before rejecting with `EXECUTE_AGENT_LIMIT_REACHED`. |
+
+### Fixed runtime limits
+
+Execution bounds are enforced automatically inside QuickJS-WASM. Parked waits for approvals, OAuth sign-ins, workflow tools, and subagents do not count toward CPU or wall-clock limits.
+
+| Limit                                      | Value                   |
+| ------------------------------------------ | ----------------------- |
+| Total calls per program                    | 1,024                   |
+| Concurrent inline tool calls               | 32                      |
+| Maximum child-agent calls (`maxSubagents`) | 128 (default 100)       |
+| JavaScript CPU time per start or resume    | 30 seconds              |
+| Wall-clock time per start or resume        | 5 minutes               |
+| QuickJS heap memory                        | 64 MiB                  |
+| QuickJS call stack                         | 2 MiB                   |
+| Program source size (`js`)                 | 256 KiB                 |
+| Captured `console.*` output                | 64 KiB                  |
+| Single call input or final return JSON     | 1 MiB                   |
+| Single tool or child-agent output JSON     | 4 MiB                   |
+| Continuation state across waits            | 8 MiB                   |
+| Model-facing result before truncation      | 10,000 estimated tokens |
+
+## Troubleshooting
+
+| What you see                                                        | What to do                                                                                                                                             |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TypeError: workflow({ tools: true }) requires mode: "execute".`    | Add `mode: "execute"` to your `workflow(...)` call in `agent/tools/workflow.ts`, because code mode runs in the foreground of the turn.                 |
+| `InvalidToolOutput` error inside the program                        | Fix the tool or remote API response to match its declared `outputSchema`, or catch the `ToolError` inside the script when partial failure is expected. |
+| Program fails with a detached pending call error                    | Await every call created in the script before returning, and replace `Promise.race` or `Promise.any` with `Promise.all` or `Promise.allSettled`.       |
+| `EXECUTE_REPLAY_DIVERGED` after an interrupted step                 | Keep call order deterministic before awaits; non-deterministic branching between calls causes replay to see a different tool at the same index.        |
+| `EXECUTE_CALL_LIMIT_REACHED` or `EXECUTE_AGENT_LIMIT_REACHED`       | Batch lookups in your tool APIs, paginate smaller batches across turns, or raise `maxSubagents` up to `128`.                                           |
+| `bash` returns `status: "running"` instead of running in background | Call `bash` directly outside the workflow program when a shell command may exceed the foreground timeout and promote to a background task.             |
+
+## When to use another tool
+
+Code mode adds a script-generation step, so ordinary single-step lookups are still fastest as direct tool calls. Use another surface when the task fits it better:
+
+- **[Tools](/docs/tools):** Use `defineTool` for direct single-step calls where the model does not need to loop, filter, or chain many calls together.
+- **[Workflows as tools](/docs/tools/workflows):** Use `defineWorkflowTool` when you want fixed, version-controlled TypeScript orchestration with `"use workflow"`, webhooks, or timers authored ahead of time. Use `workflow()` without `tools: true` when you want background task execution with `ctx.sleep()` and `ctx.progress()`.
+- **[Tasks](/docs/tools/tasks):** Use background tasks when the root agent should receive a receipt immediately and continue chatting while long-running work finishes asynchronously.
