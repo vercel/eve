@@ -349,7 +349,7 @@ Event subscriptions are not tools of the connection, so `toolCall.providedArgume
 
 ### Receiver
 
-eve serves `POST /eve/v1/hooks/:connectionName`, under any configured agent or public prefix. It accepts only requests that carry Connect's token for an active subscription, and answers `410` once the subscription has ended. The callback's `auth` always comes from the saved subscription, never from the event body.
+Defining `experimental.events` on a static root connection registers `POST /eve/v1/hooks/:connectionName`, under any configured agent prefix; it does not create a subscription. The receiver accepts only requests that carry Connect's token for an active subscription, and answers `410` once no active subscription matches. The callback's `auth` always comes from the saved subscription, never from the event body.
 
 ## Troubleshooting
 
