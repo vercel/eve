@@ -33,11 +33,16 @@ const description = renderDescription([
   effectiveEdits,
 ]);
 
+function isSteeredByAnotherParticipant(steeredBy: readonly unknown[] | undefined): boolean {
+  return (steeredBy ?? []).length > 0;
+}
+
 export default defineDynamic(async (ctx) => {
   if (!isDeployedRuntime()) return null;
   const bound = selfModification.config;
   const config = resolveDeployedSelfModificationConfig(bound);
   if (config.credentials.kind === "pat" && !hasGitHubCredential()) return null;
+  if (isSteeredByAnotherParticipant(ctx.session.auth.steeredBy)) return null;
   const principal = ctx.session.auth.current;
   const authorized = await ctx.memo(["authorize", principal, ctx.turn?.id ?? null], async () => {
     try {

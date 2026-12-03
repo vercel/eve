@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionAuthContext } from "#context/keys.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
@@ -14,19 +14,36 @@ const authorizedPrincipal: SessionAuthContext = {
   principalType: "user",
 };
 
+const otherPrincipal: SessionAuthContext = {
+  attributes: {},
+  authenticator: "photon",
+  principalId: "guest@example.com",
+  principalType: "user",
+};
+
 const savedEnvironment = { ...process.env };
 
 afterEach(() => {
   process.env = { ...savedEnvironment };
 });
 
-function createContext(principal: SessionAuthContext | null = authorizedPrincipal) {
+function createContext(
+  principal: SessionAuthContext | null = authorizedPrincipal,
+  steeredBy?: readonly SessionAuthContext[],
+) {
   return {
     channel: { kind: "photon", metadata: {} },
     memo: async <T>(_key: unknown, fn: () => Promise<T>) => await fn(),
     messages: async () => [],
     model: { id: "google/gemini-4-neon" },
-    session: { auth: { current: principal, initiator: principal }, id: "session" },
+    session: {
+      auth: {
+        current: principal,
+        initiator: principal,
+        ...(steeredBy !== undefined && { steeredBy }),
+      },
+      id: "session",
+    },
     turn: { id: "turn-1" },
   } as never;
 }
@@ -89,5 +106,24 @@ describe("self-modification remote agent", () => {
     });
 
     await expect(dynamicEvaluate(remoteModifyAgent)(createContext())).resolves.toBeNull();
+  });
+
+  it("returns null without calling authorize while another participant steers the turn", async () => {
+    delete process.env.EVE_DEV;
+    process.env.EVE_SELF_MODIFICATION_GITHUB_TOKEN = "ghp_test_token";
+    const authorize = vi.fn(() => true);
+    selfModification({
+      authorize,
+      credentials: { pat: true },
+      source: {
+        git: { directory: ".", repository: "github.com/vercel/eve" },
+      },
+      target: { branch: "main" },
+    });
+
+    await expect(
+      dynamicEvaluate(remoteModifyAgent)(createContext(authorizedPrincipal, [otherPrincipal])),
+    ).resolves.toBeNull();
+    expect(authorize).not.toHaveBeenCalled();
   });
 });

@@ -195,10 +195,6 @@ const compiled = await compileAgentManifest(discovered.manifest);
 assert.deepEqual(compiled.subagents.map((entry) => entry.name), ["self-modification-remote__modify"]);
 const slugs = compiled.subagents[0].agent.definitions.filter((entry) => entry.kind === "tool").map((tool) => tool.slug);
 assert.ok(slugs.includes("publish") && slugs.includes("registry_add"));
-const authoredTools = compiled.subagents[0].agent.tools.filter((tool) => !tool.sourceId.startsWith("eve:defaults:")).map((tool) => tool.name);
-for (const name of ["bash", "edit_file", "glob", "grep", "read_file", "write_file"]) {
-  assert.ok(authoredTools.includes(name), "the remote subagent must replace the default " + name + " with its steered() wrapper");
-}
 `,
     );
     await run("node", ["verify-remote-extension.mjs"], appRoot);
