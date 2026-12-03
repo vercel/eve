@@ -1748,6 +1748,26 @@ describe("createVercelSandbox", () => {
         { pointer: false, credentials: { npm: true } },
       ]);
     });
+
+    it("lets open() withhold the environment's managed credentials from sessions", async () => {
+      const fake = createFakeVercelProvider();
+      const provider = createTestVercelSandbox({
+        createOptions: { credentials: { npm: true } },
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      });
+
+      const prepared = await provider.prepare({ appRoot: "/tmp/test-app-root" });
+      await provider.start({
+        appRoot: "/tmp/test-app-root",
+        prepared,
+        sandboxName: "session-key",
+        options: { credentials: {} },
+      });
+
+      const creates = fake.sandboxModule.Sandbox.create.mock.calls.map(([options]) => options);
+      expect(creates.at(0)).toMatchObject({ credentials: { npm: true } });
+      expect(creates.at(-1)).toMatchObject({ credentials: {} });
+    });
   });
 
   it("forwards author source to template create as the base layer", async () => {

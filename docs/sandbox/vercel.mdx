@@ -158,9 +158,13 @@ export const environment = VercelSandbox.environment({
 });
 ```
 
-Pass it to `open()` instead to give only session sandboxes the credential.
+Pass it to `open()` instead to give only session sandboxes the credential. To install private packages in `prepare` but keep the credential from sessions, where the agent runs code, set it on the environment and pass `credentials: {}` to `open()`:
 
-Vercel Sandbox reads `NPM_RC` or `NPM_TOKEN` from the project's environment variables, then from the team's shared variables, and adds the credential to npm registry reads at the network boundary, so the token never enters the sandbox. Sandbox creation fails when neither variable exists in the environment the agent runs in, so set one for development too. The sandbox keeps the credential when it resumes. Code in the sandbox can download every package that token can read.
+```ts
+return environment.open({ credentials: {} });
+```
+
+Vercel Sandbox reads `NPM_RC` or `NPM_TOKEN` from the project's environment variables, then from the team's shared variables, and adds the credential to npm registry reads at the network boundary, so the token never enters the sandbox. Sandbox creation fails when neither variable exists in the environment the agent runs in, so set one for development too. The sandbox keeps the credential when it resumes. Code in the sandbox can download every package that token can read, so use a read-only token scoped to the packages the agent needs.
 
 The network policy must allow the registries, both at creation and in every later `setNetworkPolicy()` call. Vercel Sandbox rejects a policy that blocks them, such as `"deny-all"`.
 
