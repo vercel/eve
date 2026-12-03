@@ -66,6 +66,19 @@ export function createChannelRouteShadowedDiagnostic(input: {
   };
 }
 
+export function createToolInputSchemaInvalidDiagnostic(input: {
+  readonly nodeId: string;
+  readonly problem: string;
+  readonly source: AgentSourceDescriptor;
+}): CompilerDiagnostic {
+  return {
+    code: "compile/tool-input-schema-invalid",
+    message: `Tool "${input.source.logicalPath}" has an invalid inputSchema: ${input.problem}, so eve can't validate the tool's input.`,
+    severity: "error",
+    sources: [toDiagnosticSource(input.nodeId, input.source)],
+  };
+}
+
 export function summarizeCompilerDiagnostics(
   diagnostics: readonly CompilerDiagnostic[],
 ): DiscoverDiagnosticsSummary {
@@ -76,6 +89,12 @@ export function summarizeCompilerDiagnostics(
     else warnings += 1;
   }
   return { errors, warnings };
+}
+
+export function formatDiagnosticSources(diagnostic: CompilerDiagnostic): string {
+  return diagnostic.sources
+    .map((source) => source.sourcePath ?? source.logicalPath ?? source.sourceId ?? source.nodeId)
+    .join(", ");
 }
 
 function toDiagnosticSource(

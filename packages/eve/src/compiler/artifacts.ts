@@ -14,6 +14,7 @@ import {
 } from "#compiler/artifact-contract.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import {
+  formatDiagnosticSources,
   projectDiscoverDiagnostic,
   summarizeCompilerDiagnostics,
   type CompilerDiagnostic,
@@ -25,6 +26,7 @@ import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import { materializeWorkspaceResources } from "#compiler/workspace-resources.js";
+import { toErrorMessage } from "#shared/errors.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 
 const COMPILER_DIAGNOSTICS_ARTIFACT_KIND = "eve-compiler-diagnostics";
@@ -182,6 +184,22 @@ export async function writeCompilerArtifacts(
     developmentExtensions: input.developmentExtensions,
     diagnostics,
     modelCatalog,
+  }).catch((error: unknown) => {
+    const discoveryErrors = diagnostics.filter(
+      (diagnostic) => diagnostic.severity === "error" && diagnostic.code.startsWith("discover/"),
+    );
+    if (discoveryErrors.length === 0) throw error;
+    throw new Error(
+      [
+        `Discovery failed with ${discoveryErrors.length} error(s):`,
+        ...discoveryErrors.map(
+          (diagnostic) =>
+            `- ${diagnostic.message}\n  source: ${formatDiagnosticSources(diagnostic)}`,
+        ),
+        `Compilation then stopped: ${toErrorMessage(error)}`,
+      ].join("\n"),
+      { cause: error },
+    );
   });
   const shouldMaterialize =
     input.writeToDisk !== false || hasMaterializableWorkspaceResources(compiled.manifest);
