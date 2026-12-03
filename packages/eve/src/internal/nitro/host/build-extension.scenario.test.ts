@@ -168,6 +168,15 @@ export const config: {
       "utf8",
     );
     await writeFile(
+      join(root, "src", "client.ts"),
+      `import extension from "../extension/extension";
+export function readClientName(): string {
+  return extension.config.name;
+}
+`,
+      "utf8",
+    );
+    await writeFile(
       join(root, "extension", "extension.ts"),
       `import { defineExtension } from "eve/extension";
 import { config } from "../src/schema";
@@ -178,11 +187,24 @@ export default defineExtension({ config });
     await writeFile(
       join(root, "extension", "tools", "crm_search.ts"),
       `import extension from "../extension";
+import { readClientName } from "../../src/client";
 import { SHARED_TAG } from "../../src/schema";
 export default {
   description: "Search the CRM.",
   async execute() {
-    return { name: extension.config.name, tag: SHARED_TAG };
+    return { name: extension.config.name, client: readClientName(), tag: SHARED_TAG };
+  },
+};
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "extension", "tools", "crm_get.ts"),
+      `import { readClientName } from "../../src/client";
+export default {
+  description: "Get a CRM record.",
+  async execute() {
+    return { client: readClientName() };
   },
 };
 `,
@@ -201,11 +223,22 @@ export default {
     const toolModule = await readFile(join(outDir, "extension", "tools", "crm_search.mjs"), "utf8");
     expect(toolModule).toMatch(/from\s+["']\.\.\/extension\.mjs["']/);
 
+    const chunkNames = await readdir(join(outDir, "_chunks"));
+    for (const chunkName of chunkNames) {
+      const chunkCode = await readFile(join(outDir, "_chunks", chunkName), "utf8");
+      expect(chunkCode).not.toMatch(/from\s+["']eve\/extension["']/);
+    }
+
     const exportedIndex = (await import(pathToFileURL(join(outDir, "index.mjs")).href)) as Record<
       string,
       unknown
     >;
     expect(Object.keys(exportedIndex).sort()).toEqual(["crm", "default"]);
+
+    const exportedExtension = (await import(
+      pathToFileURL(join(outDir, "extension", "extension.mjs")).href
+    )) as Record<string, unknown>;
+    expect(Object.keys(exportedExtension)).toEqual(["default"]);
   });
 
   it("retains explicitly imported test modules without a tsconfig", async () => {

@@ -221,8 +221,6 @@ export async function deliver() {
           'import video from "@acme/video";\nexport default video({ apiKey: "secret-beta", tag: "beta" });\n',
         "agent/extensions/env_only.ts":
           'import envStep from "@acme/env-step";\nexport default envStep({ apiKey: process.env.EVE_TEST_EXT_KEY ?? "fallback-key" });\n',
-        "agent/extensions/shared_schema.ts":
-          'import sharedSchema from "@acme/shared-schema";\nexport default sharedSchema({ name: "CONFIGURED" });\n',
         "agent/tools/app_reads_ext.ts": `import { defineWorkflowTool } from "eve/tools";
 import envStep from "@acme/env-step";
 
@@ -414,13 +412,13 @@ export default defineChannel({
             skipLibCheck: true,
             types: [],
           },
-          include: ["extension/**/*.ts"],
+          include: ["extension/**/*.ts", "src/**/*.ts"],
         }),
-        "vendor/env-step/extension/extension.ts": `import { defineExtension } from "eve/extension";
-interface EnvConfig {
+        "vendor/env-step/src/schema.ts": `export interface EnvConfig {
   readonly apiKey: string;
 }
-const config: {
+export const ENV_STEP_TAG = "shared-schema";
+export const config: {
   readonly "~standard": {
     readonly version: 1;
     readonly vendor: string;
@@ -442,24 +440,29 @@ const config: {
     },
   },
 };
+`,
+        "vendor/env-step/extension/extension.ts": `import { defineExtension } from "eve/extension";
+import { config } from "../src/schema";
 export default defineExtension({ config });
 `,
+        "vendor/env-step/extension/lib/read.ts": `import extension from "../extension";
+export async function readKey(): Promise<string> {
+  "use step";
+  return extension.config.apiKey;
+}
+`,
         "vendor/env-step/extension/tools/check.ts": `import { defineWorkflowTool } from "eve/tools";
-import extension from "../extension";
+import { readKey } from "../lib/read";
+import { ENV_STEP_TAG } from "../../src/schema";
 
 export default defineWorkflowTool({
   description: "Check env-backed step config",
   inputSchema: { type: "object", properties: {} },
   async execute() {
     "use workflow";
-    return await readKey();
+    return { key: await readKey(), tag: ENV_STEP_TAG };
   },
 });
-
-async function readKey(): Promise<{ key: string }> {
-  "use step";
-  return { key: extension.config.apiKey };
-}
 `,
         "vendor/env-step/extension/channels/probe.ts": `import { defineChannel, GET } from "eve/channels";
 import { getRun, start } from "eve/workflow/api";
@@ -470,98 +473,6 @@ export default defineChannel({
     GET("/env-step/probe", async () => {
       const run = await start(check.execute as never);
       return Response.json(await getRun(run.runId).returnValue);
-    }),
-  ],
-});
-`,
-        "vendor/shared-schema/package.json": JSON.stringify({
-          name: "@acme/shared-schema",
-          version: "1.0.0",
-          type: "module",
-          eve: { extension: { source: "extension", dist: "dist/extension" } },
-          peerDependencies: { eve: "*" },
-        }),
-        "vendor/shared-schema/tsconfig.json": JSON.stringify({
-          compilerOptions: {
-            module: "esnext",
-            moduleResolution: "bundler",
-            skipLibCheck: true,
-            types: [],
-          },
-          include: ["extension/**/*.ts", "src/**/*.ts"],
-        }),
-        "vendor/shared-schema/src/schema.ts": `export interface SharedConfig {
-  readonly name: string;
-}
-export const SHARED_SCHEMA_TAG = "shared-schema";
-export const config: {
-  readonly "~standard": {
-    readonly version: 1;
-    readonly vendor: string;
-    readonly types?: {
-      readonly input: { readonly name?: string };
-      readonly output: SharedConfig;
-    };
-    readonly validate: (value: unknown) => { readonly value: SharedConfig };
-  };
-} = {
-  "~standard": {
-    version: 1,
-    vendor: "test",
-    validate: (value: unknown) => {
-      const record = (value ?? {}) as Record<string, unknown>;
-      return { value: { name: typeof record.name === "string" ? record.name : "DEFAULT" } };
-    },
-  },
-};
-`,
-        "vendor/shared-schema/extension/extension.ts": `import { defineExtension } from "eve/extension";
-import { config } from "../src/schema";
-export default defineExtension({ config });
-`,
-        "vendor/shared-schema/extension/lib/read.ts": `import extension from "../extension";
-export async function readConfiguredName(): Promise<string> {
-  "use step";
-  return extension.config.name;
-}
-`,
-        "vendor/shared-schema/extension/tools/plain.ts": `import { defineTool } from "eve/tools";
-import extension from "../extension";
-import { SHARED_SCHEMA_TAG } from "../../src/schema";
-
-export default defineTool({
-  description: "Read config from a plain tool",
-  inputSchema: { type: "object", properties: {} },
-  async execute() {
-    return { name: extension.config.name, tag: SHARED_SCHEMA_TAG };
-  },
-});
-`,
-        "vendor/shared-schema/extension/tools/step.ts": `import { defineWorkflowTool } from "eve/tools";
-import { readConfiguredName } from "../lib/read";
-
-export default defineWorkflowTool({
-  description: "Read config from a step helper",
-  inputSchema: { type: "object", properties: {} },
-  async execute() {
-    "use workflow";
-    return await readConfiguredName();
-  },
-});
-`,
-        "vendor/shared-schema/extension/channels/probe.ts": `import { defineChannel, GET } from "eve/channels";
-import { getRun, start } from "eve/workflow/api";
-import plain from "../tools/plain";
-import step from "../tools/step";
-
-export default defineChannel({
-  routes: [
-    GET("/shared-schema/probe", async () => {
-      const run = await start(step.execute as never);
-      return Response.json({
-        fromPlain: await plain.execute({}, {} as never),
-        fromStep: await getRun(run.runId).returnValue,
-      });
     }),
   ],
 });
@@ -582,7 +493,6 @@ export default defineChannel({
     for (const [dirName, pkgName, installMode] of [
       ["video", "video", "symlink"],
       ["env-step", "env-step", "copy"],
-      ["shared-schema", "shared-schema", "copy"],
     ] as const) {
       const extRoot = join(appRoot, "vendor", dirName);
       await mkdir(join(extRoot, "node_modules"), { recursive: true });
@@ -634,20 +544,16 @@ export default defineChannel({
         const expectedHash = (apiKey: string, prompt: string) =>
           createHash("sha256").update(`${apiKey}:${prompt}`).digest("hex").slice(0, 12);
 
-        const [alphaRes, betaRes, envRes, appStepRes, sharedSchemaRes] = await Promise.all([
+        const [alphaRes, betaRes, envRes, appStepRes] = await Promise.all([
           fetch(new URL("/alpha/probe", server.url), { signal: AbortSignal.timeout(30_000) }),
           fetch(new URL("/beta/probe", server.url), { signal: AbortSignal.timeout(30_000) }),
           fetch(new URL("/env-step/probe", server.url), { signal: AbortSignal.timeout(30_000) }),
           fetch(new URL("/app-step/probe", server.url), { signal: AbortSignal.timeout(30_000) }),
-          fetch(new URL("/shared-schema/probe", server.url), {
-            signal: AbortSignal.timeout(30_000),
-          }),
         ]);
         expect(alphaRes.status).toBe(200);
         expect(betaRes.status).toBe(200);
         expect(envRes.status).toBe(200);
         expect(appStepRes.status).toBe(200);
-        expect(sharedSchemaRes.status).toBe(200);
 
         expect(await alphaRes.json()).toEqual({
           serveWorkflowId: "workflow//@eve-mount/[extensions/alpha]/tools/session//serve",
@@ -669,12 +575,8 @@ export default defineChannel({
           execute: { stepTag: "beta", hash: expectedHash("secret-beta", "confirm") },
           subagent: { stepTag: "beta", hash: expectedHash("secret-beta", "worker") },
         });
-        expect(await envRes.json()).toEqual({ key: "runtime-secret" });
+        expect(await envRes.json()).toEqual({ key: "runtime-secret", tag: "shared-schema" });
         expect(await appStepRes.json()).toEqual({ appKey: "runtime-secret" });
-        expect(await sharedSchemaRes.json()).toEqual({
-          fromPlain: { name: "CONFIGURED", tag: "shared-schema" },
-          fromStep: "CONFIGURED",
-        });
       } finally {
         await server.close();
       }

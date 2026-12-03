@@ -232,6 +232,7 @@ export async function bundleExtensionDistributionGraph(input: {
       input: Object.fromEntries(input.entries.map((entry) => [entry.name, entry.path])),
       platform: "node",
       plugins,
+      preserveEntrySignatures: "allow-extension",
       resolve: {
         extensions: [...RESOLVE_EXTENSIONS],
       },
@@ -247,6 +248,7 @@ export async function bundleExtensionDistributionGraph(input: {
             {
               name: "shared",
               entriesAware: true,
+              includeDependenciesRecursively: false,
               minShareCount: 2,
               test: (id) => !id.startsWith("\0") && !entryPaths.has(canonicalizePath(id)),
             },

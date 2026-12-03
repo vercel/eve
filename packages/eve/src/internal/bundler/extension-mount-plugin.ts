@@ -1,13 +1,14 @@
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
-import type { Plugin } from "rolldown";
+import type { Plugin, PluginContext } from "rolldown";
 
 import { escapeRegex, prefixRegex } from "#internal/bundler/filters.js";
-import { parseWithRolldownAst } from "#internal/bundler/rolldown.js";
+import { parseWithRolldownModule } from "#internal/bundler/rolldown.js";
 
 const MOUNT_QUERY = "?eve-mount=";
 const MOUNT_BIND_PREFIX = "\0eve-mount-bind:";
+const MOUNT_BIND_SUFFIX = ".mjs";
 const EXTENSION_DECLARATION_BASENAME = /^extension\.[cm]?[jt]sx?$/;
 
 export const EXTENSION_CHUNK_DIRECTORY = "_chunks";
@@ -92,129 +93,85 @@ function isExtensionDeclarationFile(canonicalFilePath: string, canonicalRoot: st
   );
 }
 
-interface ModuleAstNode {
-  readonly type: string;
-  readonly body?: readonly ModuleAstNode[];
-  readonly computed?: boolean;
-  readonly declaration?: ModuleAstNode | null;
-  readonly exportKind?: string;
-  readonly exported?: ModuleAstNode;
-  readonly importKind?: string;
-  readonly imported?: ModuleAstNode;
-  readonly local?: ModuleAstNode;
-  readonly name?: string;
-  readonly object?: ModuleAstNode;
-  readonly property?: ModuleAstNode;
-  readonly source?: { readonly value?: unknown } | null;
-  readonly specifiers?: readonly ModuleAstNode[];
-  readonly value?: unknown;
-}
+type ParsedRolldownModule = Awaited<ReturnType<typeof parseWithRolldownModule>>;
 
-function astIdentifierOrLiteralName(node: ModuleAstNode | undefined): string | undefined {
-  if (node === undefined) return undefined;
-  if (node.type === "Identifier" && typeof node.name === "string") return node.name;
-  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+function lookupStaticImport(
+  parsed: ParsedRolldownModule,
+  localName: string,
+  propertyName?: string,
+): { readonly source: string; readonly importedName: string } | undefined {
+  for (const statement of parsed.module.staticImports) {
+    for (const entry of statement.entries) {
+      if (entry.isType || entry.localName.value !== localName) continue;
+      if (propertyName !== undefined) {
+        if (entry.importName.kind === "NamespaceObject") {
+          return { source: statement.moduleRequest.value, importedName: propertyName };
+        }
+        continue;
+      }
+      if (entry.importName.kind === "Default") {
+        return { source: statement.moduleRequest.value, importedName: "default" };
+      }
+      if (entry.importName.kind === "Name" && entry.importName.name !== null) {
+        return { source: statement.moduleRequest.value, importedName: entry.importName.name };
+      }
+    }
+  }
   return undefined;
 }
 
 function findReexportedBindingOrigin(
-  program: ModuleAstNode,
+  parsed: ParsedRolldownModule,
   exportName: string,
 ): { readonly source: string; readonly importedName: string } | undefined {
-  const body = program.body;
-  if (!Array.isArray(body)) return undefined;
-  const imports = new Map<string, { readonly source: string; readonly importedName: string }>();
-  const namespaceImports = new Map<string, string>();
-  for (const statement of body) {
-    if (
-      statement.type !== "ImportDeclaration" ||
-      statement.importKind === "type" ||
-      typeof statement.source?.value !== "string"
-    ) {
-      continue;
-    }
-    const source = statement.source.value;
-    for (const specifier of statement.specifiers ?? []) {
-      if (specifier.importKind === "type") continue;
-      const localName = astIdentifierOrLiteralName(specifier.local);
-      if (localName === undefined) continue;
-      if (specifier.type === "ImportDefaultSpecifier") {
-        imports.set(localName, { source, importedName: "default" });
-      } else if (specifier.type === "ImportSpecifier") {
-        const importedName = astIdentifierOrLiteralName(specifier.imported);
-        if (importedName !== undefined) {
-          imports.set(localName, { source, importedName });
+  for (const statement of parsed.module.staticExports) {
+    for (const entry of statement.entries) {
+      if (entry.isType) continue;
+      const matches =
+        entry.exportName.kind === "Default"
+          ? exportName === "default"
+          : entry.exportName.kind === "Name" && entry.exportName.name === exportName;
+      if (!matches) continue;
+      if (entry.moduleRequest !== null) {
+        if (entry.importName.kind === "Name" && entry.importName.name !== null) {
+          return { source: entry.moduleRequest.value, importedName: entry.importName.name };
         }
-      } else if (specifier.type === "ImportNamespaceSpecifier") {
-        namespaceImports.set(localName, source);
+        return undefined;
       }
-    }
-  }
-  for (const statement of body) {
-    if (statement.type === "ExportDefaultDeclaration" && exportName === "default") {
-      const declaration = statement.declaration;
-      if (declaration?.type === "Identifier" && typeof declaration.name === "string") {
-        return imports.get(declaration.name);
+      if (entry.exportName.kind !== "Default") return undefined;
+      if (entry.localName.name !== null) {
+        return lookupStaticImport(parsed, entry.localName.name);
+      }
+      if (parsed.module.staticImports.length === 0) return undefined;
+      const declaration = parsed.program.body.find(
+        (node) => node.type === "ExportDefaultDeclaration",
+      )?.declaration;
+      if (declaration === undefined) return undefined;
+      let expression = declaration;
+      while (
+        expression.type === "ParenthesizedExpression" ||
+        expression.type === "TSAsExpression" ||
+        expression.type === "TSSatisfiesExpression" ||
+        expression.type === "TSNonNullExpression" ||
+        expression.type === "TSTypeAssertion"
+      ) {
+        expression = expression.expression;
+      }
+      if (expression.type === "Identifier") {
+        return lookupStaticImport(parsed, expression.name);
       }
       if (
-        declaration?.type === "MemberExpression" &&
-        declaration.computed !== true &&
-        declaration.object?.type === "Identifier" &&
-        typeof declaration.object.name === "string"
+        expression.type === "MemberExpression" &&
+        !expression.computed &&
+        expression.object.type === "Identifier" &&
+        expression.property.type === "Identifier"
       ) {
-        const source = namespaceImports.get(declaration.object.name);
-        const importedName = astIdentifierOrLiteralName(declaration.property);
-        if (source !== undefined && importedName !== undefined) {
-          return { source, importedName };
-        }
+        return lookupStaticImport(parsed, expression.object.name, expression.property.name);
       }
       return undefined;
     }
-    if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") {
-      continue;
-    }
-    for (const specifier of statement.specifiers ?? []) {
-      if (specifier.exportKind === "type") continue;
-      if (astIdentifierOrLiteralName(specifier.exported) !== exportName) continue;
-      const localName = astIdentifierOrLiteralName(specifier.local);
-      if (localName === undefined) continue;
-      if (typeof statement.source?.value === "string") {
-        return { source: statement.source.value, importedName: localName };
-      }
-      return imports.get(localName);
-    }
   }
   return undefined;
-}
-
-function programHasDefaultExport(program: ModuleAstNode): boolean {
-  const body = program.body;
-  if (!Array.isArray(body)) return true;
-  let hasEsmValueExport = false;
-  for (const statement of body) {
-    if (statement.type === "ExportDefaultDeclaration") {
-      return true;
-    }
-    if (statement.type === "ExportAllDeclaration" && statement.exportKind !== "type") {
-      hasEsmValueExport = true;
-      continue;
-    }
-    if (statement.type !== "ExportNamedDeclaration" || statement.exportKind === "type") {
-      continue;
-    }
-    if (statement.declaration != null) {
-      hasEsmValueExport = true;
-      continue;
-    }
-    for (const specifier of statement.specifiers ?? []) {
-      if (specifier.exportKind === "type") continue;
-      hasEsmValueExport = true;
-      if (astIdentifierOrLiteralName(specifier.exported) === "default") {
-        return true;
-      }
-    }
-  }
-  return !hasEsmValueExport;
 }
 
 export function createExtensionMountPlugin(
@@ -246,13 +203,9 @@ export function createExtensionMountPlugin(
   );
   const packageEntryPaths = new Set<string>();
   const handleFilesByRoot = new Map<string, Promise<ReadonlySet<string>>>();
-  const defaultExportByFile = new Map<string, Promise<boolean>>();
   const resolveHandleFiles = (
     canonicalRoot: string,
-    resolveImport: (
-      source: string,
-      importer: string,
-    ) => Promise<{ readonly id: string; readonly external?: boolean | string } | null>,
+    resolveImport: (source: string, importer: string) => ReturnType<PluginContext["resolve"]>,
   ): Promise<ReadonlySet<string>> => {
     let cached = handleFilesByRoot.get(canonicalRoot);
     if (cached !== undefined) return cached;
@@ -280,8 +233,9 @@ export function createExtensionMountPlugin(
           } catch {
             break;
           }
-          const program = (await parseWithRolldownAst(currentPath, sourceText)) as ModuleAstNode;
-          const origin = findReexportedBindingOrigin(program, exportName);
+          const parsed = await parseWithRolldownModule(currentPath, sourceText);
+          if (parsed.errors.length > 0) break;
+          const origin = findReexportedBindingOrigin(parsed, exportName);
           if (origin === undefined) break;
           const resolved = await resolveImport(origin.source, currentPath);
           if (resolved === null || Boolean(resolved.external) || resolved.id.startsWith("\0")) {
@@ -296,24 +250,6 @@ export function createExtensionMountPlugin(
       return files;
     })();
     handleFilesByRoot.set(canonicalRoot, cached);
-    return cached;
-  };
-  const targetHasDefaultExport = (filePath: string): Promise<boolean> => {
-    const key = canonical(filePath);
-    let cached = defaultExportByFile.get(key);
-    if (cached !== undefined) return cached;
-    cached = (async () => {
-      if (filePath.endsWith(".json")) return true;
-      let sourceText: string;
-      try {
-        sourceText = readFileSync(filePath, "utf8");
-      } catch {
-        return true;
-      }
-      const program = (await parseWithRolldownAst(filePath, sourceText)) as ModuleAstNode;
-      return programHasDefaultExport(program);
-    })();
-    defaultExportByFile.set(key, cached);
     return cached;
   };
   const loadFilter = bindHandles
@@ -416,7 +352,7 @@ export function createExtensionMountPlugin(
           )
         ) {
           return {
-            id: `${MOUNT_BIND_PREFIX}${encodeURIComponent(targetMount.mountId)}:${resolved.id}`,
+            id: `${MOUNT_BIND_PREFIX}${encodeURIComponent(targetMount.mountId)}:${resolved.id}${MOUNT_BIND_SUFFIX}`,
           };
         }
         const taggedId = tagExtensionMountId(resolved.id, targetMount.mountId);
@@ -464,8 +400,8 @@ export function createExtensionMountPlugin(
     load: {
       filter: { id: loadFilter },
       async handler(id: string) {
-        if (bindHandles && id.startsWith(MOUNT_BIND_PREFIX)) {
-          const rest = id.slice(MOUNT_BIND_PREFIX.length);
+        if (bindHandles && id.startsWith(MOUNT_BIND_PREFIX) && id.endsWith(MOUNT_BIND_SUFFIX)) {
+          const rest = id.slice(MOUNT_BIND_PREFIX.length, -MOUNT_BIND_SUFFIX.length);
           const separator = rest.indexOf(":");
           if (separator < 0) return undefined;
           const mountId = decodeURIComponent(rest.slice(0, separator));
@@ -492,9 +428,11 @@ export function createExtensionMountPlugin(
               );
             }
           }
-          const targetSpecifier = JSON.stringify(tagExtensionMountId(targetFile, mountId));
+          const targetId = tagExtensionMountId(targetFile, mountId);
+          const targetInfo = await this.load({ id: targetId });
+          const targetSpecifier = JSON.stringify(targetId);
           lines.push(`export * from ${targetSpecifier};`);
-          if (await targetHasDefaultExport(targetFile)) {
+          if (targetInfo.exports.includes("default") || targetInfo.inputFormat !== "es") {
             lines.push(`export { default } from ${targetSpecifier};`);
           }
           return {

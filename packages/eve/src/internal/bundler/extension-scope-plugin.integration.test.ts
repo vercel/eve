@@ -393,6 +393,51 @@ describe("extension-scope plugin (bundled)", () => {
     expect(consumerResult.consumerName).toBe("CONFIGURED_ALPHA");
   });
 
+  it("handles CommonJS extension declarations and entrypoints under bindHandles", async () => {
+    const { sourceRoot } = scratchModule("export const unused = 1;");
+    const dir = join(sourceRoot, "..");
+    const pkgRoot = join(dir, "node_modules", "cjs-ext");
+    const distExt = join(pkgRoot, "extension");
+    mkdirSync(distExt, { recursive: true });
+    writeFileSync(
+      join(pkgRoot, "package.json"),
+      JSON.stringify({ name: "cjs-ext", main: "./extension/extension.cjs" }),
+    );
+    writeFileSync(
+      join(distExt, "extension.cjs"),
+      [
+        "if (false) return;",
+        "let bound;",
+        "const h = (v) => { bound = v; };",
+        'Object.defineProperty(h, "config", { get: () => bound ?? { name: "DEFAULT" } });',
+        "module.exports = h;",
+      ].join("\n"),
+    );
+    const mountFile = join(dir, "mount.mjs");
+    writeFileSync(mountFile, 'import ext from "cjs-ext"; export default ext({ name: "BOUND" });');
+    const entry = join(dir, "entry.mjs");
+    writeFileSync(entry, 'import ext from "cjs-ext"; export const name = ext.config.name;');
+    const code = await bundle(entry, [
+      createExtensionMountPlugin(
+        [
+          {
+            mountId: "extensions/cjs",
+            mountSourcePath: mountFile,
+            packageName: "cjs-ext",
+            sourceRoot: distExt,
+            specifier: "cjs-ext",
+          },
+        ],
+        new Map(),
+        { bindHandles: true },
+      ),
+    ]);
+    const result = (await import(`data:text/javascript,${encodeURIComponent(code)}`)) as {
+      name: string;
+    };
+    expect(result.name).toBe("BOUND");
+  });
+
   it("bakes the namespace via the fixed-namespace (dev per-module) plugin", async () => {
     const { modulePath } = scratchModule(STATE_MODULE);
     const code = await bundle(modulePath, [
