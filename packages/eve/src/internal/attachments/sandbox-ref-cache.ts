@@ -1,4 +1,4 @@
-import { posix } from "node:path";
+import { normalizePosix } from "#runtime-env/posix-path.js";
 
 import type { SandboxRef } from "#internal/attachments/sandbox-refs.js";
 
@@ -29,7 +29,7 @@ function deleteEntry(key: string, entry: CachedRefEntry): void {
 }
 
 function normalizePath(path: string): string {
-  const normalized = posix.normalize(path);
+  const normalized = normalizePosix(path);
   return normalized.length > 1 && normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
 }
 
