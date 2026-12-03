@@ -8,14 +8,28 @@
 
 /** Simulated service latency, per call, in milliseconds. */
 export const LATENCY_MS = {
+  /** Selecting the session's model tier (dynamic model, once per session). */
+  modelRoute: 15,
+  /** Resolving the researcher subagent definition (dynamic subagent, once per session). */
+  dynamicSubagent: 15,
   /** The tenant's policy, looked up once per session (a system instruction). */
   tenantPolicy: 25,
   /** Recalled memory, looked up once per turn (a user-role instruction). */
   recall: 40,
+  /** Checking account entitlements (dynamic tool, once per session + per call). */
+  entitlements: 20,
+  /** Loading the tenant's dynamic skill playbook (once per session). */
+  skill: 20,
   /** The CRM's account lookup (an inline tool). */
   lookupAccount: 80,
   /** The docs search (an inline tool). */
   searchDocs: 120,
+  /** The billing invoice lookup (a deferred tool). */
+  lookupInvoice: 40,
+  /** Each durable step inside the escalation workflow tool. */
+  escalationStep: 25,
+  /** Executing an approved refund. */
+  issueRefund: 30,
   /** The ticket system, reached over MCP (the tool behind the loopback connection). */
   getTicket: 60,
   /** Minting the MCP connection's token. */
@@ -61,3 +75,15 @@ export const supportReply = (accountId: string) =>
 export const delegationReply = (topic: string) => `Research on ${topic} is in.`;
 /** The reply after a sandbox turn. */
 export const sandboxReply = (accountId: string) => `Notes for ${accountId} saved and checked.`;
+/** The reply after checking dynamic entitlements and loading static + dynamic skills. */
+export const dynamicAndSkillsReply = (accountId: string) =>
+  `Entitlements and playbooks verified for ${accountId}.`;
+/** The reply after discovering and calling a deferred billing tool. */
+export const discoveryReply = (invoiceId: string) => `Invoice ${invoiceId} verified as paid.`;
+/** The reply after a durable workflow-tool escalation. */
+export const workflowToolReply = (accountId: string) =>
+  `Escalation ESC-${accountId} filed durably.`;
+/** The reply after an approved refund. */
+export const approvalReply = (invoiceId: string) => `Refund for ${invoiceId} approved and issued.`;
+/** The reply after compaction. */
+export const compactionReply = (accountId: string) => `Continued ${accountId} after compaction.`;
