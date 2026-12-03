@@ -1,28 +1,21 @@
 import { randomUUID } from "node:crypto";
 
-import { SUBSCRIPTION_CHANNEL_KIND } from "#channel/delivery-metadata.js";
-import { createAttachSessionFn } from "#channel/session.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
-import type { Runtime } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { serializeDurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { serializeDurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
 import { SessionAgentKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import { deliveryIdempotencyKey, openIdempotencyKey } from "#runtime/subscriptions/keys.js";
+import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { subscriptionSource } from "#runtime/subscriptions/sources/index.js";
 import {
   sourceRef,
-  type ChannelSubscriptionSource,
   type OpenedSubscription,
   type SubscriptionBinding,
   type SubscriptionEvent,
   type SubscriptionOccurrence,
   type SubscriptionSourceRef,
 } from "#runtime/subscriptions/state.js";
-import type { ChannelEvent, ChannelSubscription } from "#shared/channel-subscriptions.js";
-import { parseJsonObject } from "#shared/json.js";
 
 interface ActiveSubscriptionEntry {
   readonly binding: SubscriptionBinding;
@@ -42,7 +35,7 @@ function makeContext(binding: SubscriptionBinding, bundle: CompiledBundle): Cont
   return ctx;
 }
 
-export function createInProcessSubscriptionOwners(input: { readonly runtime: Runtime }): {
+export function createInProcessSubscriptionOwners(): {
   readonly owners: SubscriptionOwners;
   readonly close: () => void;
 } {
@@ -78,55 +71,6 @@ export function createInProcessSubscriptionOwners(input: { readonly runtime: Run
         deploymentId: "in-process",
       },
     };
-    if (binding.source.kind === "channel") {
-      const channelSource: ChannelSubscriptionSource = binding.source;
-      const onEvent = bundle.resolvedAgent.channels.find(
-        (channel) => channel.name === channelSource.name,
-      )?.definition?.onEvent;
-      if (onEvent === undefined) return;
-      const channelEvent: ChannelEvent = {
-        data: parseJsonObject(event.data),
-        id: event.id,
-        name: channelSource.event,
-      };
-      const subscription: ChannelSubscription = {
-        channelName: channelSource.name,
-        event: channelSource.event,
-        id: binding.id,
-        input: channelSource.input,
-      };
-      const decision = await contextStorage.run(makeContext(binding, entry.bundle), () =>
-        onEvent({
-          auth: binding.auth,
-          event: channelEvent,
-          sessionId: binding.sessionId,
-          subscription,
-        }),
-      );
-      if (decision === null) return;
-      if (typeof decision !== "string" || decision === "") {
-        throw new Error(
-          `The "${channelSource.name}" channel's onEvent must return a message or null, not ${decision === "" ? "an empty string" : typeof decision}.`,
-        );
-      }
-      const attach = createAttachSessionFn(input.runtime, {
-        channelKind: SUBSCRIPTION_CHANNEL_KIND,
-        channelName: channelSource.name,
-        requestId: event.id,
-        turnPolicy: "queue",
-      });
-      try {
-        await attach(binding.sessionId).send(decision, {
-          auth: binding.auth,
-          idempotencyKey: deliveryIdempotencyKey(binding.id, event.id),
-          turnPolicy: "queue",
-        });
-      } catch (error) {
-        if (!SessionNotActiveError.is(error) || error.retryable) throw error;
-        await owners.retire(binding.id);
-      }
-      return;
-    }
     const ctx = makeContext(binding, bundle);
     await contextStorage.run(ctx, () =>
       subscriptionSource(binding.source.kind).deliver({ binding, ctx, event }),

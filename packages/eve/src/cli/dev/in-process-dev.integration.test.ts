@@ -1,5 +1,5 @@
 // @linux-only: exercises HostSandbox write_file and POSIX file watching
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
@@ -197,24 +197,5 @@ export default defineTool({
     } finally {
       await dev.close();
     }
-  });
-
-  it("throws a clear error at boot for unsupported build-only features", async () => {
-    const app = await createAppRoot("eve-in-process-dev-fallback-", {
-      files: {
-        "agent/agent.ts": AGENT_TS,
-        "agent/instructions.md": "You are Ada.\n",
-      },
-    });
-    await mkdir(join(app.agentRoot, "subagents/helper"), { recursive: true });
-    await writeFile(
-      join(app.agentRoot, "subagents/helper/agent.ts"),
-      `import { defineAgent } from "eve";
-export default defineAgent({ model: "anthropic/claude-sonnet-4-5", tool: { name: "custom" } as never });\n`,
-    );
-
-    await expect(startInProcessDev({ appRoot: app.appRoot })).rejects.toThrow(
-      'Expected "tool" to be true, false, or "deferred"',
-    );
   });
 });

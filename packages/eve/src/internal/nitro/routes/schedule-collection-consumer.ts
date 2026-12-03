@@ -31,11 +31,7 @@ import {
 } from "#runtime/schedules/load-collection.js";
 import { parseSchedulePayload } from "#runtime/schedules/payload.js";
 import { deriveEveScheduleQueueTopic } from "#runtime/schedules/queue-namespace.js";
-import {
-  getCompiledRuntimeAgentBundle,
-  type CompiledRuntimeAgentBundle,
-} from "#runtime/sessions/compiled-agent-cache.js";
-import type { Runtime } from "#channel/types.js";
+import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 
 export async function handleScheduleCollectionConsumer(
   config: NitroArtifactsConfig,
@@ -45,13 +41,7 @@ export async function handleScheduleCollectionConsumer(
   return await handleCallback(handler, { retry })(request);
 }
 
-export function createScheduleCollectionConsumer(
-  config: NitroArtifactsConfig,
-  overrides?: {
-    readonly getBundle: () => CompiledRuntimeAgentBundle | undefined;
-    readonly runtime: Runtime;
-  },
-): {
+export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): {
   readonly handler: MessageHandler<unknown>;
   readonly retry: RetryHandler;
 } {
@@ -60,7 +50,8 @@ export function createScheduleCollectionConsumer(
       const queue = expectScheduleQueueMessage(message);
       const application = queue.payload.eve.application;
       const collection = queue.payload.eve.collection;
-      const overrideBundle = overrides?.getBundle();
+      const inProcess = config.kind === "development" ? config.inProcess : undefined;
+      const overrideBundle = inProcess?.getAgent().compiled;
       const source =
         overrideBundle?.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config);
       const [bundle, manifest] = await Promise.all([
@@ -107,7 +98,7 @@ export function createScheduleCollectionConsumer(
         await dispatchScheduledOccurrence({
           bundle,
           runtime:
-            overrides?.runtime ??
+            inProcess?.runtime ??
             createWorkflowRuntime({
               compiledArtifactsSource: bundle.compiledArtifactsSource,
             }),

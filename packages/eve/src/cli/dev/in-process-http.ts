@@ -12,13 +12,8 @@ import {
   type H3Event,
 } from "nitro/h3";
 
-import type { CompiledChannel } from "#channel/compiled-channel.js";
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { WebSocketRouteHooks } from "#channel/routes.js";
-import { expectScheduleRun, ScheduleDispatcher } from "#channel/schedule.js";
-import type { SessionAuthContext } from "#channel/types.js";
-import type { AgentInfoResult } from "#client/agent-info-types.js";
-import type { eveChannel } from "#eve-channel/index.js";
 import { registerInProcessRuntime, registerInProcessSubscriptions } from "#execution/hosts.js";
 import { createInProcessRuntime, type InProcessRuntime } from "#execution/in-process/runtime.js";
 import { passThroughBoundary } from "#execution/in-process/step-boundary.js";
@@ -34,35 +29,26 @@ import {
   dispatchChannelWebSocketRequest,
 } from "#internal/nitro/routes/channel-dispatch.js";
 import { handleConnectionEventRequest } from "#internal/nitro/routes/connection-events.js";
+import { handleDevScheduleDispatchRequest } from "#internal/nitro/routes/dev-schedule-dispatch.js";
 import { handleDevSessionCreateRequest } from "#internal/nitro/routes/dev-session-create.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 import { localDev, routeAuth } from "#public/channels/auth.js";
 import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
-import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
-import { createScheduleRegistrations } from "#runtime/schedules/register.js";
-import { loadResolvedCompiledSchedules } from "#runtime/schedules/resolve-schedule.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 
 export interface InProcessHttpServerOptions {
   readonly agent: SessionAgent;
-  readonly agentInfo?: AgentInfoResult;
-  readonly agentRoot?: string;
   readonly appRoot?: string;
-  readonly channel?: ReturnType<typeof eveChannel>;
-  readonly channels?: Readonly<Record<string, CompiledChannel>>;
   readonly getAgent?: () => SessionAgent;
-  readonly caller?: SessionAuthContext;
   readonly host?: string;
   readonly onReload?: () => Promise<string>;
   readonly onSuspend?: () => void;
   readonly onResume?: () => Promise<void>;
-  readonly readAgentInfo?: () => Promise<AgentInfoResult | undefined>;
   readonly port?: number;
   readonly readRevision?: () => Promise<string>;
   readonly server?: Server;
   readonly serverId?: string;
-  readonly useCompiledChannels?: boolean;
 }
 
 export interface InProcessHttpServerHandle {
@@ -159,13 +145,6 @@ export async function startInProcessHttpServer(
   if (!previousDevSecret) {
     process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] = randomUUID();
   }
-  const restoreDevSecret = () => {
-    if (previousDevSecret === undefined) {
-      delete process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV];
-    } else {
-      process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] = previousDevSecret;
-    }
-  };
 
   let release: (() => void) | undefined;
   let runtime: InProcessRuntime | undefined;
@@ -175,6 +154,26 @@ export async function startInProcessHttpServer(
   let server: Server | undefined;
   let wsAdapterPromise: Promise<CrosswsNodeAdapter> | undefined;
   let wsAdapter: CrosswsNodeAdapter | undefined;
+
+  const cleanup = async (closeServer: boolean): Promise<void> => {
+    if (previousDevSecret === undefined) {
+      delete process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV];
+    } else {
+      process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] = previousDevSecret;
+    }
+    wsAdapter?.closeAll?.();
+    unregisterSubscriptions?.();
+    subscriptions?.close();
+    unregisterRuntime?.();
+    if (closeServer && server !== undefined) {
+      await new Promise<void>((resolveClose) => {
+        server!.closeAllConnections?.();
+        server!.close(() => resolveClose());
+      });
+    }
+    await runtime?.dispose().catch(() => {});
+    release?.();
+  };
 
   try {
     server = options.server ?? createServer();
@@ -198,7 +197,7 @@ export async function startInProcessHttpServer(
       { callbackBaseUrl: url, stepBoundary: passThroughBoundary },
     );
     unregisterRuntime = registerInProcessRuntime(runtime);
-    subscriptions = createInProcessSubscriptionOwners({ runtime });
+    subscriptions = createInProcessSubscriptionOwners();
     unregisterSubscriptions = registerInProcessSubscriptions(subscriptions.owners);
 
     const resolveAppRoot = (): string => {
@@ -220,73 +219,6 @@ export async function startInProcessHttpServer(
         runtime: runtime!,
       },
     });
-
-    const dispatchInProcessSchedule = async (scheduleId: string): Promise<Response> => {
-      const bundle = getAgent().compiled;
-      if (bundle === undefined) {
-        return Response.json(
-          { error: "Compiled artifacts are not available.", ok: false },
-          { status: 500 },
-        );
-      }
-      const schedules = await loadResolvedCompiledSchedules({
-        compiledArtifactsSource: bundle.compiledArtifactsSource,
-      });
-      const registrations = createScheduleRegistrations(schedules);
-      const registration = registrations.find((entry) => entry.scheduleId === scheduleId);
-      if (registration === undefined) {
-        const availableScheduleIds = registrations.map((entry) => entry.scheduleId);
-        const suffix =
-          availableScheduleIds.length === 0
-            ? "No schedules are defined in this app."
-            : `Available schedules: ${availableScheduleIds.map((id) => `"${id}"`).join(", ")}.`;
-        return Response.json(
-          { availableScheduleIds, error: `Unknown schedule "${scheduleId}". ${suffix}` },
-          { status: 404 },
-        );
-      }
-      const schedule = schedules.find((entry) => entry.name === scheduleId);
-      if (schedule === undefined) {
-        return Response.json({ error: `Unknown schedule "${scheduleId}".` }, { status: 404 });
-      }
-      const dispatcher = new ScheduleDispatcher({
-        channels: bundle.graph.root.channels,
-        runtime: runtime!,
-      });
-      const dispatchInput: {
-        markdown?: string;
-        run?: Awaited<ReturnType<typeof expectScheduleRun>>;
-        scheduleId: string;
-      } = { scheduleId: schedule.name };
-      if (schedule.hasRun && schedule.sourceKind === "module") {
-        const exportValue = await loadResolvedModuleExport({
-          definition: {
-            exportName: schedule.exportName,
-            logicalPath: schedule.logicalPath,
-            sourceId: schedule.sourceId,
-          },
-          kindLabel: "schedule",
-          moduleMap: bundle.moduleMap,
-          nodeId: undefined,
-        });
-        dispatchInput.run = expectScheduleRun(
-          exportValue,
-          schedule.logicalPath,
-          schedule.exportName,
-        );
-      }
-      if (schedule.markdown !== undefined) {
-        dispatchInput.markdown = schedule.markdown;
-      }
-      const result = await dispatcher.trigger(dispatchInput);
-      if (result.waitUntilTasks.length > 0) {
-        await Promise.allSettled(result.waitUntilTasks);
-      }
-      return Response.json({
-        scheduleId: schedule.name,
-        sessionIds: result.sessions.map((entry) => entry.sessionId),
-      });
-    };
 
     let mountedState: MountedRouterState | undefined;
     let buildingState: Promise<MountedRouterState> | undefined;
@@ -389,7 +321,7 @@ export async function startInProcessHttpServer(
             continue;
           }
           const corsOptions = route.cors === undefined ? undefined : toH3CorsOptions(route.cors);
-          const handler = async (event: H3Event) => {
+          httpApp.on(route.method, route.path, async (event: H3Event) => {
             if (corsOptions !== undefined) {
               const corsResponse = handleCors(event, corsOptions);
               if (corsResponse !== false) return corsResponse;
@@ -405,8 +337,7 @@ export async function startInProcessHttpServer(
               });
             }
             return await dispatchChannelRequest(event, routeKey, artifactsConfig);
-          };
-          httpApp.on(route.method, route.path, handler);
+          });
           continue;
         }
         if (route.kind === "channel-preflight") {
@@ -420,11 +351,7 @@ export async function startInProcessHttpServer(
         if (route.kind === "connection-event") {
           httpApp.post(route.path, async (event) => {
             return await handleConnectionEventRequest(
-              {
-                artifactsConfig,
-                bundle: getAgent().compiled,
-                connectionName: route.connectionName,
-              },
+              { artifactsConfig, connectionName: route.connectionName },
               event.req,
             );
           });
@@ -443,11 +370,7 @@ export async function startInProcessHttpServer(
               "Dev schedule dispatch is only available to local development callers.",
             );
             if (denied !== undefined) return denied;
-            const { scheduleId } = getRouterParams(event, { decode: true });
-            if (typeof scheduleId !== "string" || scheduleId.length === 0) {
-              return Response.json({ error: "Missing schedule id." }, { status: 400 });
-            }
-            return await dispatchInProcessSchedule(scheduleId);
+            return await handleDevScheduleDispatchRequest(artifactsConfig, event.req);
           });
         }
       }
@@ -493,7 +416,7 @@ export async function startInProcessHttpServer(
 
     mountedState = await buildRouterState(getAgent());
 
-    const handleHttpRequest = (req: IncomingMessage, res: ServerResponse) => {
+    server.on("request", (req: IncomingMessage, res: ServerResponse) => {
       stampDevelopmentClientAddress(
         req.headers,
         req.socket.remoteAddress,
@@ -510,9 +433,9 @@ export async function startInProcessHttpServer(
             res.end(JSON.stringify({ error: "Internal server error.", ok: false }));
           }
         });
-    };
+    });
 
-    const handleUpgrade = (req: IncomingMessage, socket: Socket, head: Buffer) => {
+    server.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
       stampDevelopmentClientAddress(
         req.headers,
         req.socket.remoteAddress,
@@ -530,42 +453,16 @@ export async function startInProcessHttpServer(
         .catch(() => {
           socket.destroy();
         });
-    };
-
-    server.on("request", handleHttpRequest);
-    server.on("upgrade", handleUpgrade);
+    });
 
     return {
       port: address.port,
       runtime,
       url,
-      async close() {
-        restoreDevSecret();
-        wsAdapter?.closeAll?.();
-        unregisterSubscriptions?.();
-        subscriptions?.close();
-        unregisterRuntime?.();
-        await new Promise<void>((resolveClose) => {
-          server!.closeAllConnections?.();
-          server!.close(() => resolveClose());
-        });
-        await runtime!.dispose();
-        release?.();
-      },
+      close: () => cleanup(true),
     };
   } catch (error) {
-    restoreDevSecret();
-    unregisterSubscriptions?.();
-    subscriptions?.close();
-    unregisterRuntime?.();
-    await runtime?.dispose().catch(() => {});
-    release?.();
-    if (server !== undefined && options.server === undefined) {
-      await new Promise<void>((resolveClose) => {
-        server!.closeAllConnections?.();
-        server!.close(() => resolveClose());
-      });
-    }
+    await cleanup(options.server === undefined);
     throw error;
   }
 }

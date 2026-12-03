@@ -7,10 +7,7 @@ import {
 import { createLogger, logError } from "#internal/logging.js";
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
-import {
-  getCompiledRuntimeAgentBundle,
-  type CompiledRuntimeAgentBundle,
-} from "#runtime/sessions/compiled-agent-cache.js";
+import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { connectionEventDestination } from "#runtime/subscriptions/path.js";
 import { installedDurableHost, installedSubscriptionOwners } from "#execution/hosts.js";
 import { isObject } from "#shared/guards.js";
@@ -19,7 +16,6 @@ import { parseJsonValue } from "#shared/json.js";
 export async function handleConnectionEventRequest(
   input: {
     artifactsConfig: NitroArtifactsConfig;
-    bundle?: CompiledRuntimeAgentBundle;
     connectionName: string;
   },
   request: Request,
@@ -29,8 +25,12 @@ export async function handleConnectionEventRequest(
     let stage = "load";
     let identifiers: Record<string, string> = {};
     try {
+      const inProcessBundle =
+        input.artifactsConfig.kind === "development"
+          ? input.artifactsConfig.inProcess?.getAgent().compiled
+          : undefined;
       const bundle =
-        input.bundle ??
+        inProcessBundle ??
         (await getCompiledRuntimeAgentBundle({
           compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.artifactsConfig),
         }));
@@ -63,7 +63,7 @@ export async function handleConnectionEventRequest(
       for (const [key, value] of Object.entries(identifiers)) span?.setAttribute(key, value);
       stage = "handler";
       const requestTraceContext = connectionEventTraceContext(span?.spanContext());
-      const owners = installedSubscriptionOwners() ?? installedDurableHost()?.subscriptions;
+      const owners = installedSubscriptionOwners?.() ?? installedDurableHost()?.subscriptions;
       if (owners === undefined) throw new Error("This host keeps no subscriptions.");
       const delivered = await owners.deliver(
         origin.bindingId,

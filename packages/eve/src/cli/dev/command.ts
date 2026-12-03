@@ -327,107 +327,18 @@ export function registerDevelopmentCommand(input: {
         : undefined;
 
     try {
-      const tryInProcess =
+      const startHost = runtime.startHost ?? (await loadStartHost());
+      const useInProcessSession =
         runtime.startHost === undefined &&
         mode === "tui" &&
         options.port === undefined &&
         options.host === undefined &&
         options.url === undefined;
-      if (tryInProcess) {
-        const { createInProcessDevelopmentServer } = await import("./in-process-dev.js");
-        const inProcessServer = createInProcessDevelopmentServer(applicationContext.root, {
-          existing: "attach-if-unconfigured",
-          interactiveClient: true,
-          ...(options.defaultExtensions === false
-            ? { developmentExtensions: noDevelopmentExtensions() }
-            : {}),
-        });
-        server = inProcessServer;
-        startSettled = false;
-        const startPromise = inProcessServer.start().finally(() => {
-          startSettled = true;
-        });
-        void startPromise.catch(() => undefined);
-        const startedOutcome = await Promise.race([
-          startPromise.then((handle) => ({ handle })),
-          lifecycle.stopped.then(() => ({ handle: undefined })),
-        ]);
-        const started = startedOutcome.handle;
-        if (started === undefined || lifecycle.signal.aborted) {
-          tuiStartup = await tuiStartupPromise?.catch(() => undefined);
-          await tuiStartup?.shutdown();
-          return;
-        }
-        try {
-          let onboardingOpened = false;
-          const reportOnboardingEnded = (result: StartupOnboardingResult | undefined) => {
-            if (!onboardingOpened) return;
-            const outcome = result?.outcome;
-            telemetry.trackSetupTerminal({
-              flow: "onboarding",
-              step: "model_provider",
-              result:
-                result === undefined || outcome?.cancelled
-                  ? "cancelled"
-                  : outcome?.failed === true
-                    ? "error"
-                    : "completed",
-            });
-          };
-          const startup = await tuiStartupPromise;
-          tuiStartup = startup;
-          const startupOnboarding =
-            options.onboarded === true
-              ? { outcome: undefined, reported: true as const }
-              : options.onboard === true && startup !== undefined
-                ? await runOnboardingWhileServerStarts({
-                    applicationRoot: applicationContext.root,
-                    onOnboardingStep: (event) => {
-                      onboardingOpened = true;
-                      telemetry.trackSetupStep(event);
-                    },
-                    signal: lifecycle.signal,
-                    startup,
-                  })
-                : undefined;
-          if (lifecycle.signal.aborted) {
-            reportOnboardingEnded(startupOnboarding);
-            await tuiStartup?.shutdown();
-            return;
-          }
-          const runTui =
-            runtime.runDevelopmentTui ?? (await import("#cli/dev/tui/tui.js")).runDevelopmentTui;
-          await runTui({
-            ...resolveTuiDisplayOptions(options),
-            ...(started.kind === "started" && {
-              createSession: () => inProcessServer.createSession(),
-              initialAgentInfo: inProcessServer.initialAgentInfo,
-              readAgentInfo: () => inProcessServer.readAgentInfo(),
-            }),
-            initialInput: options.input,
-            lifecycle,
-            onboard: options.onboard === true,
-            onBootProgress,
-            startup,
-            startupOnboarding,
-            target: {
-              kind: "local",
-              serverUrl: started.url,
-              workspaceRoot: applicationContext.root,
-            },
-          });
-          reportOnboardingEnded(startupOnboarding);
-          return;
-        } finally {
-          await inProcessServer.close();
-        }
-      }
-
-      const startHost = runtime.startHost ?? (await loadStartHost());
       server = startHost(applicationContext.root, {
         ...(options.defaultExtensions === false
           ? { developmentExtensions: noDevelopmentExtensions() }
           : {}),
+        ...(useInProcessSession && { interactiveClient: true }),
         resume: options.resume,
         existing: mode === "tui" ? "attach-if-unconfigured" : "reject",
         host: options.host,
@@ -538,6 +449,10 @@ export function registerDevelopmentCommand(input: {
         return;
       }
 
+      const inProcessServer =
+        useInProcessSession && handle.kind === "started" && "createSession" in server
+          ? (server as import("./in-process-dev.js").InProcessDevelopmentServer)
+          : undefined;
       await waitForUiOrServer({
         handle,
         lifecycle,
@@ -551,7 +466,15 @@ export function registerDevelopmentCommand(input: {
             options,
             report: onBootProgress,
             runDevelopmentTui: runtime.runDevelopmentTui,
-            server: { appRoot: handle.appRoot, serverUrl: handle.url },
+            server: {
+              appRoot: handle.appRoot,
+              ...(inProcessServer !== undefined && {
+                createSession: () => inProcessServer.createSession(),
+                initialAgentInfo: inProcessServer.initialAgentInfo,
+                readAgentInfo: () => inProcessServer.readAgentInfo(),
+              }),
+              serverUrl: handle.url,
+            },
             startup: tuiStartup,
             startupOnboarding,
           }),
