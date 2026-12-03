@@ -156,7 +156,7 @@ how they capture it.
 | [Supermemory](#supermemory)             | `@supermemory/eve`            | Semantic search over stored memories                   | Automatic after each turn, plus tools                |
 | [Upstash AgentKit](#upstash-agentkit)   | `@upstash/agentkit-eve`       | Ranked Redis Search recall or a Redis document backend | Automatic user-message capture or model-driven tools |
 | [Kybernesis Arcana](#kybernesis-arcana) | `@kybernesis/arcana`          | Semantic search and brain notes                        | Model-driven tools or optional automatic capture     |
-| [Hindsight](#hindsight)                 | `@vectorize-io/hindsight-eve` | Semantic recall per scope (one bank per scope)         | Automatic after each turn, plus `hindsight__reflect` |
+| [Hindsight](#hindsight)                 | `@vectorize-io/hindsight-eve` | Semantic recall per scope, plus `hindsight__reflect`   | Automatic after each turn                            |
 | [memco](#memco)                         | `@memco/eve`                  | Briefing and reminders; search through tools           | Model-driven tools only                              |
 | [claude-mem](#claude-mem)               | `claude-mem`                  | Scope's newest memory and matching records each turn   | Automatic after each turn, plus `remember`           |
 | [Your own provider](#build-your-own)    | Your code                     | Whatever your store returns                            | Whatever rules you implement                         |
@@ -293,8 +293,9 @@ export default defineMemory({
 });
 ```
 
-Set `HINDSIGHT_API_KEY` for Hindsight Cloud, or `HINDSIGHT_API_URL` (with
-`apiKey: null` if unauthenticated) for a self-hosted server. See the
+Set `HINDSIGHT_API_KEY` for Hindsight Cloud, or set `HINDSIGHT_API_URL` (and
+pass `apiKey: null` to `hindsightMemory()` when the server has no
+authentication) for a self-hosted server. See the
 [Hindsight integration page](/integrations/hindsight) for recall options and
 bank isolation rules.
 
