@@ -8,11 +8,83 @@ import {
   inlinesSandboxRefAsBytes,
   isSandboxRefUrl,
 } from "#internal/attachments/sandbox-refs.js";
+import { isDeeplyFrozenData } from "#shared/value-delta.js";
 
 const HEADER_BASE64_CHARS = 96 * 1024;
 const REMOTE_URL = /^https?:\/\//i;
 
 export function estimateTokens(value: unknown): number {
+  const { bytes, mediaTokens } = Array.isArray(value)
+    ? measureArray(value)
+    : isPlainRecord(value)
+      ? measureRecord(value)
+      : measure(value);
+  return Math.ceil(bytes / 4) + mediaTokens;
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (value === null || typeof value !== "object" || "toJSON" in value) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return (
+    (prototype === Object.prototype || prototype === null) &&
+    !isOpaqueProviderPart(value) &&
+    estimateFilePartTokens(value) === undefined
+  );
+}
+
+function measureRecord(record: Readonly<Record<string, unknown>>): Measurement {
+  const shell: Record<string, unknown> = {};
+  let bytes = 0;
+  let mediaTokens = 0;
+  for (const [key, item] of Object.entries(record)) {
+    if (!Array.isArray(item)) {
+      shell[key] = item;
+      continue;
+    }
+    shell[key] = [];
+    const measured = measureArray(item);
+    bytes += measured.bytes - 2;
+    mediaTokens += measured.mediaTokens;
+  }
+  const measured = measure(shell);
+  return { bytes: bytes + measured.bytes, mediaTokens: mediaTokens + measured.mediaTokens };
+}
+
+interface Measurement {
+  readonly bytes: number;
+  readonly mediaTokens: number;
+}
+
+const NULL_ITEM: Measurement = { bytes: 4, mediaTokens: 0 };
+
+const itemMeasurements = new WeakMap<object, Measurement>();
+
+function measureArray(items: readonly unknown[]): Measurement {
+  let bytes = 2 + Math.max(0, items.length - 1);
+  let mediaTokens = 0;
+  for (const item of items) {
+    const measured = measureItem(item);
+    bytes += measured.bytes;
+    mediaTokens += measured.mediaTokens;
+  }
+  return { bytes, mediaTokens };
+}
+
+function measureItem(item: unknown): Measurement {
+  if (item === null || typeof item !== "object") return measureArrayItem(item);
+  const cached = itemMeasurements.get(item);
+  if (cached !== undefined) return cached;
+  const measured = measureArrayItem(item);
+  if (isDeeplyFrozenData(item)) itemMeasurements.set(item, measured);
+  return measured;
+}
+
+function measureArrayItem(item: unknown): Measurement {
+  const measured = measure(item);
+  return measured.bytes === 0 ? NULL_ITEM : measured;
+}
+
+function measure(value: unknown): Measurement {
   let mediaTokens = 0;
   const serialized = JSON.stringify(value, (_key, candidate: unknown) => {
     if (isOpaqueProviderPart(candidate)) return withoutEncryptedContent(candidate);
@@ -25,7 +97,7 @@ export function estimateTokens(value: unknown): number {
     };
     return { mediaType, type };
   });
-  return Math.ceil(Buffer.byteLength(serialized ?? "") / 4) + mediaTokens;
+  return { bytes: Buffer.byteLength(serialized ?? ""), mediaTokens };
 }
 
 interface OpaqueProviderPart {

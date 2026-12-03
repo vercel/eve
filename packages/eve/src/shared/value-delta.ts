@@ -22,6 +22,62 @@ export function snapshotValue<T>(value: T): T {
   ) as T;
 }
 
+export function snapshotMutableParts<T>(value: T): T {
+  if (isDeeplyFrozen(value)) return value;
+  if (Array.isArray(value)) return value.map((entry: unknown) => snapshotMutableParts(entry)) as T;
+  if (!isPlainObject(value)) return value;
+  return objectLike(
+    value,
+    Object.keys(value).map((key) => [key, snapshotMutableParts(value[key])]),
+  ) as T;
+}
+
+const deeplyFrozen = new WeakSet<object>();
+const deeplyFrozenData = new WeakSet<object>();
+
+const CACHED_FROZEN_DEPTH = 1;
+const CACHED_FROZEN_NODES = 32;
+const NOT_FROZEN = -1;
+
+export function isDeeplyFrozen(value: unknown): boolean {
+  return frozenNodeCount(value, 0, deeplyFrozen, true) !== NOT_FROZEN;
+}
+
+export function isDeeplyFrozenData(value: unknown): boolean {
+  return frozenNodeCount(value, 0, deeplyFrozenData, false) !== NOT_FROZEN;
+}
+
+function frozenNodeCount(
+  value: unknown,
+  depth: number,
+  cache: WeakSet<object>,
+  opaqueObjectsFrozen: boolean,
+): number {
+  if (!Array.isArray(value) && !isPlainObject(value)) {
+    return opaqueObjectsFrozen || value === null || typeof value !== "object" ? 0 : NOT_FROZEN;
+  }
+  if (cache.has(value)) return 1;
+  if (!Object.isFrozen(value)) return NOT_FROZEN;
+  let nodes = 1;
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const counted = frozenNodeCount(entry, depth + 1, cache, opaqueObjectsFrozen);
+      if (counted === NOT_FROZEN) return NOT_FROZEN;
+      nodes += counted;
+    }
+  } else {
+    for (const key in value) {
+      if (!Object.hasOwn(value, key)) continue;
+      const entry = (value as PlainObject)[key];
+      const counted = frozenNodeCount(entry, depth + 1, cache, opaqueObjectsFrozen);
+      if (counted === NOT_FROZEN) return NOT_FROZEN;
+      nodes += counted;
+    }
+  }
+  if (depth <= CACHED_FROZEN_DEPTH || nodes >= CACHED_FROZEN_NODES) cache.add(value);
+  return nodes;
+}
+
 export function diffValue(base: unknown, next: unknown): ValueDelta | undefined {
   if (Object.is(base, next)) return undefined;
   if (Array.isArray(base) && Array.isArray(next)) return diffArray(base, next);

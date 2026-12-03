@@ -1,0 +1,96 @@
+import { describe, expect, it } from "vitest";
+
+import { estimateTokens } from "#harness/token-estimate.js";
+
+function serializedTokens(value: unknown): number {
+  return Math.ceil(Buffer.byteLength(JSON.stringify(value) ?? "") / 4);
+}
+
+const text = (role: string, value: string) =>
+  Object.freeze({ role, content: [Object.freeze({ type: "text", text: value })] });
+
+describe("estimateTokens", () => {
+  const history = [
+    text("user", "héllo wörld ✓ ".repeat(40)),
+    text("assistant", "a".repeat(1001)),
+    Object.freeze({
+      role: "tool",
+      content: [{ type: "tool-result", toolCallId: "c1", output: { rows: [1, 2, { x: null }] } }],
+    }),
+    { role: "user", content: 'mutable "quoted" \\ text\n' },
+  ];
+
+  it("measures arrays exactly as one JSON document", () => {
+    for (const value of [history, [], [undefined, () => 1, null, 3, "s"], [[1, [2]], { a: [] }]]) {
+      expect(estimateTokens(value)).toBe(serializedTokens(value));
+    }
+  });
+
+  it("measures records with array fields exactly as one JSON document", () => {
+    const envelope = {
+      instructions: "Be brief.",
+      messages: history,
+      skipped: undefined,
+      tools: [{ name: "fetch", description: "Fetch.", inputSchema: { type: "object" } }],
+    };
+    expect(estimateTokens(envelope)).toBe(serializedTokens(envelope));
+    expect(estimateTokens({ messages: [] })).toBe(serializedTokens({ messages: [] }));
+  });
+
+  it("returns the same estimate when frozen messages are measured again", () => {
+    const first = estimateTokens(history);
+    expect(estimateTokens(history)).toBe(first);
+    expect(estimateTokens(history.slice(1))).toBe(serializedTokens(history.slice(1)));
+  });
+
+  it("sees changes to messages that are not frozen", () => {
+    const message = { role: "user", content: "short" };
+    const before = estimateTokens([message]);
+    message.content = "much longer content ".repeat(20);
+    expect(estimateTokens([message])).toBeGreaterThan(before);
+    expect(estimateTokens([message])).toBe(serializedTokens([message]));
+  });
+
+  it("measures a frozen message again when a nested part changes", () => {
+    const content = [{ type: "tool-result", toolCallId: "c1", output: "short" }];
+    const message = Object.freeze({ role: "tool", content });
+    const before = estimateTokens([message]);
+    content.push({ type: "tool-result", toolCallId: "c2", output: "x".repeat(40_000) });
+    expect(estimateTokens([message])).toBe(serializedTokens([message]));
+    expect(estimateTokens([message])).toBeGreaterThan(before + 9_000);
+  });
+
+  it("measures a frozen message holding a URL or bytes again when they change", () => {
+    const url = new URL("https://example.com/a.png");
+    const bytes = new Uint8Array(8);
+    const message = Object.freeze({
+      role: "user",
+      content: Object.freeze([
+        Object.freeze({ type: "file", mediaType: "text/plain", data: url, bytes }),
+      ]),
+    });
+    estimateTokens([message]);
+    url.pathname = "/" + "b".repeat(4000);
+    bytes[0] = 100;
+    expect(estimateTokens([message])).toBe(serializedTokens([message]));
+  });
+
+  it("counts an item whose toJSON returns undefined as null", () => {
+    const value = [{ toJSON: () => undefined }, Object.freeze({ toJSON: () => undefined })];
+    expect(estimateTokens(value)).toBe(serializedTokens(value));
+    expect(estimateTokens(value)).toBe(serializedTokens(value));
+  });
+
+  it("drops encrypted provider content and counts file parts as media", () => {
+    const opaque = {
+      type: "custom",
+      providerOptions: { openai: { encryptedContent: "x".repeat(5000), itemId: "i" } },
+    };
+    expect(estimateTokens([opaque])).toBeLessThan(100);
+    const file = { type: "file", mediaType: "application/pdf", data: "QUJD".repeat(4000) };
+    const media = estimateTokens([file]) - estimateTokens([]);
+    expect(
+      Math.abs(estimateTokens({ messages: [file] }) - estimateTokens({ messages: [] }) - media),
+    ).toBeLessThanOrEqual(1);
+  });
+});
