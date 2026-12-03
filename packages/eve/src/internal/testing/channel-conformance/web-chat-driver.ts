@@ -299,7 +299,7 @@ async function installTemplate(): Promise<string> {
   return appRoot;
 }
 
-async function bundleTemplate(): Promise<string> {
+export async function bundleTemplate(): Promise<string> {
   const { build, defaultClientConditions } = await import("vite");
   const appRoot = await installTemplate();
   const outDir = await mkdtemp(join(tmpdir(), "eve-web-chat-"));
@@ -346,7 +346,7 @@ async function bundleTemplate(): Promise<string> {
   return outDir;
 }
 
-async function servePage(host: string, assets: string) {
+export async function servePage(host: string, assets: string) {
   const server = createServer((request, response) => {
     void handle(request, response).catch((error: unknown) => {
       if (!response.headersSent) response.writeHead(500);
