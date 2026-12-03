@@ -36,6 +36,7 @@ export interface SessionView {
   readonly projection: SessionProjection;
   readonly relayedRequestIds: ReadonlySet<string>;
   readonly responders: Readonly<Record<string, PendingResponder>>;
+  readonly responderContext?: Readonly<Record<string, readonly string[]>>;
   readonly signIns: readonly AuthorizationChallenge[];
 }
 

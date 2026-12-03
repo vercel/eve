@@ -96,6 +96,15 @@ export function awaitsProviderToolResult(messages: readonly ModelMessage[]): boo
   return awaitedProviderToolCallIds(messages).size > 0;
 }
 
+export function awaitedProviderToolCallIndex(
+  messages: readonly ModelMessage[],
+): number | undefined {
+  if (awaitedProviderToolCallIds(messages).size === 0) return undefined;
+  let index = messages.length;
+  while (index > 0 && messages[index - 1]!.role === "tool") index -= 1;
+  return index - 1;
+}
+
 export function awaitedProviderToolCallIds(messages: readonly ModelMessage[]): ReadonlySet<string> {
   let index = messages.length;
   while (index > 0 && messages[index - 1]!.role === "tool") index -= 1;

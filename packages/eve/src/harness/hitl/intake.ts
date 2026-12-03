@@ -54,6 +54,7 @@ import { checkResponders, weighResponders } from "./responders.js";
 import {
   compactInput,
   deliver,
+  isEmptyInput,
   resolveTextInput,
   resolveTypedApproval,
   type ResolvedStepInput,
@@ -62,6 +63,11 @@ import {
 import { decideApproval } from "#harness/tools.js";
 import { changedSinceOffered, changedToolMessage, failedCall } from "#harness/approval-outcome.js";
 import { settleCall } from "#harness/session-machine/calls.js";
+import {
+  attachClientContext,
+  omitClientContext,
+  readClientContext,
+} from "#internal/client-context.js";
 
 export type HumanInputIntake =
   | { readonly kind: "stop"; readonly result: StepResult }
@@ -94,6 +100,9 @@ export async function admitHumanInput(
     tools: () => toolsOf(step),
   });
   await step.apply(weighed);
+  if (weighed.clientContext !== undefined) {
+    await step.apply(queueInput(step.view(), attachClientContext({}, weighed.clientContext)));
+  }
   if (weighed.unavailable.length > 0) {
     const searchable = (await toolsOf(step)).get(SEARCH_TOOL_NAME) !== undefined;
     await step.apply(
@@ -115,6 +124,7 @@ export async function admitHumanInput(
     return { kind: "stop", result: await park(step) };
   }
   const typedAnswers = config.typedAnswers !== false;
+  const priorQueued = options.takeQueued ? step.view().turn.queued : undefined;
   const delivered = deliver(step.view(), input, { ...options, typedAnswers });
   if (delivered.takeQueued && step.view().turn.queued !== undefined) {
     await step.apply(transition({ events: [], turn: { ...step.view().turn, queued: undefined } }));
@@ -132,19 +142,56 @@ export async function admitHumanInput(
       ? steered
       : resolveTextInput(step.view().projection.view, steered);
   const check = checkResponders(step.view(), answered, Date.now());
-  await step.apply(admitAnswers(step.view(), { check, delivery: answered }));
-  if (Object.keys(check.weigh).length > 0) {
-    await step.apply(queueInput(step.view(), compactInput(withoutResponses(answered))));
+  const consumedMessage = answered?.messageConsumed === true;
+  const answerOnly =
+    input !== undefined &&
+    !hasRunnableInput(input, consumedMessage) &&
+    delivered.displayMessage === undefined;
+  const incomingContext = readClientContext(input);
+  const weighIds = Object.keys(check.weigh);
+  const contextId = weighIds[0];
+  const deferContextToWeigh =
+    answerOnly &&
+    check.admit.length === 0 &&
+    contextId !== undefined &&
+    incomingContext !== undefined;
+  const checked = deferContextToWeigh
+    ? {
+        ...check,
+        weigh: Object.fromEntries(
+          Object.entries(check.weigh).map(([id, pending]) => [id, { ...pending, contextId }]),
+        ),
+      }
+    : check;
+  await step.apply(
+    admitAnswers(step.view(), {
+      check: checked,
+      delivery: answered,
+      ...(deferContextToWeigh && { responderContext: { [contextId]: incomingContext } }),
+    }),
+  );
+  if (Object.keys(checked.weigh).length > 0) {
+    const queued = deferContextToWeigh
+      ? attachClientContext(
+          omitClientContext(compactInput(withoutResponses(answered))),
+          readClientContext(priorQueued),
+        )
+      : compactInput(withoutResponses(answered));
+    await step.apply(queueInput(step.view(), queued));
     return { kind: "stop", result: { next: step.runStep, session: step.session } };
   }
-  const consumedMessage = answered?.messageConsumed === true;
   if (step.ctx.get(DeferCallerSteeredClearKey) === true) {
     step.ctx.delete(DeferCallerSteeredClearKey);
     if (!consumedMessage && messaged) clearSteeredBy(step);
   }
+  const droppedIncoming =
+    answerOnly &&
+    ((input.answers?.length ?? 0) > 0 || (consumedMessage && priorQueued?.message === undefined)) &&
+    check.admit.length === 0;
+  const remaining = withoutResponses(answered);
   return {
     consumedMessage,
-    input: withoutResponses(answered),
+    input: droppedIncoming ? withoutUnadmittedIncoming(remaining, input, priorQueued) : remaining,
     kind: "run",
     message: consumedMessage ? undefined : (delivered.displayMessage ?? delivered.input?.message),
     opensTurn: hasTurnInput(delivered.input) || hasTurnInput(steered),
@@ -486,6 +533,44 @@ async function withdrawSteeredSignIns(
 function hasTurnInput(input: HarnessStepInput | undefined): boolean {
   if (input === undefined) return false;
   return input.message !== undefined || (input.answers?.length ?? 0) > 0;
+}
+
+function hasRunnableInput(input: HarnessStepInput | undefined, consumedMessage: boolean): boolean {
+  if (input === undefined) return false;
+  return (
+    (input.message !== undefined && !consumedMessage) ||
+    (input.context?.length ?? 0) > 0 ||
+    (input.history?.length ?? 0) > 0 ||
+    input.outputSchema !== undefined ||
+    (input.runtimeActionResults?.length ?? 0) > 0
+  );
+}
+
+function withoutUnadmittedIncoming(
+  base: HarnessStepInput | undefined,
+  incoming: HarnessStepInput,
+  priorQueued: HarnessStepInput | undefined,
+): HarnessStepInput | undefined {
+  if (base === undefined) return undefined;
+  const priorDeliveries = new Set(priorQueued?.deliveries?.map(({ deliveryId }) => deliveryId));
+  const incomingDeliveries = new Set(
+    (incoming.deliveries ?? [])
+      .map(({ deliveryId }) => deliveryId)
+      .filter((deliveryId) => !priorDeliveries.has(deliveryId)),
+  );
+  const deliveries = base.deliveries?.filter(
+    ({ deliveryId }) => !incomingDeliveries.has(deliveryId),
+  );
+  const stripped = attachClientContext(
+    omitClientContext(
+      compactInput({
+        ...base,
+        deliveries: deliveries !== undefined && deliveries.length > 0 ? deliveries : undefined,
+      }),
+    ),
+    readClientContext(priorQueued),
+  );
+  return isEmptyInput(stripped) ? undefined : stripped;
 }
 
 function clearSteeredBy(step: Step): void {

@@ -195,6 +195,7 @@ export function admitAnswers(
   input: {
     readonly delivery: ResolvedStepInput | undefined;
     readonly check: ResponderCheck;
+    readonly responderContext?: Readonly<Record<string, readonly string[]>>;
   },
 ): Transition {
   const { check, delivery } = input;
@@ -224,6 +225,7 @@ export function admitAnswers(
   return transition({
     events: [...responses.facts(), ...refused],
     responders: check.weigh,
+    ...(input.responderContext !== undefined && { responderContext: input.responderContext }),
     turn: view.turn,
   });
 }

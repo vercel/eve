@@ -17,3 +17,9 @@ export function attachClientContext<T extends object>(
 export function readClientContext(target: object | undefined): readonly string[] | undefined {
   return (target as ClientContextCarrier | undefined)?.[clientContextKey];
 }
+
+export function omitClientContext<T extends object>(target: T): T {
+  if (readClientContext(target) === undefined) return target;
+  const { [clientContextKey]: _clientContext, ...rest } = target as T & ClientContextCarrier;
+  return rest as T;
+}

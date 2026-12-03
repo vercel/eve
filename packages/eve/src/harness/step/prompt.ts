@@ -12,6 +12,7 @@ import {
   validateHarnessModelMessages,
 } from "#harness/messages.js";
 import { hasUnansweredToolCall } from "#harness/model-call/response.js";
+import { awaitedProviderToolCallIndex } from "#shared/provider-tool-history.js";
 import { repairToolHistory } from "#harness/tool-history-repair.js";
 import {
   getTurnClientContextState,
@@ -109,7 +110,10 @@ function turnClientContext(
 ): ClientContext | undefined {
   if (turn.clientContext === undefined) return turn.storedClientContext;
   return {
-    insertionIndex: turn.storedClientContext?.insertionIndex ?? messages.length,
+    insertionIndex:
+      turn.storedClientContext?.insertionIndex ??
+      awaitedProviderToolCallIndex(messages) ??
+      messages.length,
     messages: turn.clientContext,
     turnId: turn.turnId,
   };

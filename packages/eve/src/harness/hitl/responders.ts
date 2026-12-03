@@ -48,6 +48,7 @@ export interface PendingResponder {
   readonly responder: SessionAuthContext;
   readonly expiresAt: number;
   readonly challenges?: readonly AuthorizationChallenge[];
+  readonly contextId?: string;
 }
 
 export interface ResponderCheck {
@@ -109,6 +110,7 @@ export function checkResponders(
 
 export interface WeighedResponders extends Transition {
   readonly challenges: readonly AuthorizationChallenge[];
+  readonly clientContext?: readonly string[];
   readonly unavailable: readonly string[];
 }
 
@@ -123,6 +125,8 @@ export async function weighResponders(
   const recorded = view.responders;
   const events: SessionEvent[] = [];
   const challenges: AuthorizationChallenge[] = [];
+  const clientContext: string[] = [];
+  const clearedContext: Record<string, undefined> = {};
   const unavailable: string[] = [];
   const upsert: Record<string, PendingResponder> = {};
   const revised = revisedAnswers(view, input.now);
@@ -157,6 +161,13 @@ export async function weighResponders(
     switch (weighed.kind) {
       case "allowed":
         events.push(responseAdmitted(responseId));
+        if (pending.contextId !== undefined && !(pending.contextId in clearedContext)) {
+          const context = view.responderContext?.[pending.contextId];
+          if (context !== undefined) {
+            clearedContext[pending.contextId] = undefined;
+            clientContext.push(...context);
+          }
+        }
         break;
       case "refused":
         events.push(responseSettled(responseId, "refused", weighed.reason));
@@ -187,6 +198,7 @@ export async function weighResponders(
   }
   return transition({
     challenges,
+    ...(clientContext.length > 0 && { clientContext, responderContext: clearedContext }),
     events,
     responders: upsert,
     turn: view.turn,

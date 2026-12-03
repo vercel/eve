@@ -1,6 +1,5 @@
 import { runtimeWait, type SessionView, ownOpenRequestIds } from "#harness/session-machine/view.js";
 import type { HarnessStepInput, StepResult } from "#harness/types.js";
-import { readClientContext } from "#internal/client-context.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { runnableProgram } from "#harness/session-machine/programs.js";
 import type { Step } from "./context.js";
@@ -25,7 +24,6 @@ export function hasQueuedTurnInput(view: SessionView): boolean {
     (queued.message !== undefined ||
       (queued.context?.length ?? 0) > 0 ||
       queued.outputSchema !== undefined ||
-      readClientContext(queued) !== undefined ||
       (queued.runtimeActionResults?.length ?? 0) > 0)
   );
 }
