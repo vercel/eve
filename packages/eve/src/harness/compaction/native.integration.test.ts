@@ -638,6 +638,26 @@ describe("where a text summary goes", () => {
     ).toBeLessThan(at - 1);
   });
 
+  it("puts it after the kept messages when compaction.model writes the summary on an OpenAI Responses agent", async () => {
+    const bodies: ResponsesBody[] = [];
+    const session = await run(() =>
+      turn(
+        kernelFor(undefined, openaiWithFetch(bodies, answering()), [], {
+          ...eager,
+          compactionModelId: "gpt-5-mini",
+        }),
+        padded(),
+        ASK,
+      ),
+    );
+
+    const at = summaryAt(session);
+    expect(bodies.some(isCompactionTrigger)).toBe(false);
+    expect(at).toBeGreaterThan(1);
+    expect(isMarker(session.history[at - 1]!)).toBe(true);
+    expect(session.history.slice(0, at - 1).some(isMarker)).toBe(false);
+  });
+
   it("keeps it first on a model that is not OpenAI Responses", async () => {
     const bodies: Record<string, unknown>[] = [];
     const session = await run(() =>

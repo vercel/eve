@@ -113,8 +113,6 @@ export function nativeCompactionFor(model: {
   return supportsOpenAICompaction(model) ? openaiNativeCompaction : undefined;
 }
 
-// OpenAI Responses drops the reasoning of kept messages when anything before them changes or they
-// are rewritten, so a text checkpoint goes after them and they stay unedited.
 export function appendCompactionCheckpointFor(model: {
   readonly provider: string;
   readonly modelId: string;

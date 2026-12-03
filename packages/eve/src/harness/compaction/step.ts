@@ -307,6 +307,7 @@ async function decideHistory(
     estimateRatio: estimateScale(compaction),
     fixedTokens,
     identity,
+    reader: turnIdentity,
     overflow: run.overflow,
     requested: run.requested,
     summaryRatio: estimateRatio(compaction),

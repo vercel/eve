@@ -29,6 +29,7 @@ export interface StrategyRun extends Pick<
   readonly sessionId: string;
   call(request: CompactionCallRequest): Promise<CompactionCallResult>;
   identity(): Promise<Pick<CompactionContext["model"], "provider" | "modelId">>;
+  reader(): Promise<Pick<CompactionContext["model"], "provider" | "modelId">>;
 }
 
 export async function compactionContext(
@@ -40,7 +41,7 @@ export async function compactionContext(
   }
   const identity = await run.identity();
   const nativeCompaction = nativeCompactionFor(identity);
-  const appendCheckpoint = appendCompactionCheckpointFor(identity);
+  const appendCheckpoint = appendCompactionCheckpointFor(await run.reader());
   return withCompactionInternals(
     {
       abortSignal: run.abortSignal,

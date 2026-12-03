@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { compactionContext, type StrategyRun } from "#harness/compaction/strategy.js";
-import { isRecompacting } from "#shared/compaction-strategy.js";
+import { appendCheckpointOf, isRecompacting } from "#shared/compaction-strategy.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { estimateTokens } from "#harness/token-estimate.js";
 
@@ -16,6 +16,7 @@ function run(overrides: Partial<StrategyRun> = {}): StrategyRun {
     identity: () => Promise.resolve({ modelId: "gpt-5", provider: "openai.responses" }),
     model: { contextWindowTokens: 200_000, maxOutputTokens: 8_000 },
     overflow: false,
+    reader: () => Promise.resolve({ modelId: "gpt-5", provider: "openai.responses" }),
     recompacting: false,
     requested: false,
     sessionId: "s",
@@ -71,6 +72,18 @@ describe("compactionContext", () => {
       requested: false,
       ...flags,
     });
+  });
+
+  it("places the checkpoint by the model that reads the history, not the one that summarizes", async () => {
+    const summarizer = () => Promise.resolve({ modelId: "gpt-5", provider: "compaction.model" });
+    const openai = () => Promise.resolve({ modelId: "gpt-5", provider: "openai.responses" });
+    const anthropic = () => Promise.resolve({ modelId: "claude", provider: "anthropic.messages" });
+
+    const internals = async (overrides: Partial<StrategyRun>) =>
+      appendCheckpointOf(await compactionContext(run(overrides), { history, tokens: 10 }));
+
+    expect(await internals({ identity: summarizer, reader: openai })).toBe(true);
+    expect(await internals({ identity: summarizer, reader: anthropic })).toBe(false);
   });
 
   it("rejects a compaction that is requested and an overflow retry at once", async () => {

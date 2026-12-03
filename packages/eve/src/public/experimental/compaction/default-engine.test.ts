@@ -16,6 +16,7 @@ import { shouldCompact } from "#internal/testing/compaction-trigger.js";
 import type { CompactionConfig as HarnessCompactionConfig } from "#harness/types.js";
 
 type CompactionConfig = HarnessCompactionConfig & {
+  readonly appendCheckpoint?: boolean;
   readonly lastStage?: CompactionStage;
   readonly recentWindowSize: number;
   readonly target: number;
@@ -28,6 +29,7 @@ const compactMessages = (
   ...rest: [CompactionSummarizer, boolean?, boolean?]
 ) => {
   const budget: CompactionBudget = {
+    ...(config.appendCheckpoint === true && { appendCheckpoint: true }),
     estimate: estimateTokens,
     lastStage: config.lastStage,
     recentWindowSize: config.recentWindowSize,
@@ -183,6 +185,7 @@ async function compact(
 
   const threshold = overrides.threshold ?? ROOMY;
   const compactionConfig: CompactionConfig = {
+    appendCheckpoint: overrides.appendCheckpoint,
     lastKnownInputTokens: overrides.lastKnownInputTokens,
     lastKnownPromptMessageCount: overrides.lastKnownPromptMessageCount,
     lastStage: overrides.lastStage,
@@ -781,6 +784,18 @@ describe("compactMessages: deferred provider tool results", () => {
       ],
       { recentWindowSize: 5, threshold: TIGHT_THRESHOLD },
     );
+  });
+
+  it("does not keep a tail that waits on a provider result when the summary goes after the kept messages", async () => {
+    const waiting = [user("Earlier question."), assistant("Earlier answer."), ...searchRun];
+    const options = { recentWindowSize: 3, threshold: TIGHT_THRESHOLD };
+
+    const before = await compact(waiting, options);
+    const after = await compact(waiting, { ...options, appendCheckpoint: true });
+
+    expect(before.stage).toBe("tail");
+    expect(after.stage).toBe("summary-only");
+    expect(after.result.some((message) => message.role === "tool")).toBe(false);
   });
 
   it("ends on the local result while the search waits", async () => {
