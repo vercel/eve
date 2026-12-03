@@ -1,6 +1,7 @@
 import { ContextKey } from "#context/key.js";
 import { type AlsContext, loadContext } from "#context/container.js";
 import { isInWorkflowStep } from "#context/workflow-step.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 /**
  * Typed handle returned by {@link defineState}. Reads and updates a
@@ -69,15 +70,22 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
 
   return {
     get(): T {
-      return loadStateContext().ensure(key, initial);
+      return editableState(loadStateContext(), key, initial);
     },
 
     update(fn: (current: T) => T): void {
       const ctx = loadStateContext();
-      const current = ctx.ensure(key, initial);
+      const current = editableState(ctx, key, initial);
       ctx.set(key, fn(current));
     },
   };
+}
+
+function editableState<T>(ctx: AlsContext, key: ContextKey<T>, initial: () => T): T {
+  const current = ctx.ensure(key, initial);
+  return current !== null && typeof current === "object" && Object.isFrozen(current)
+    ? ctx.set(key, snapshotValue(current))
+    : current;
 }
 
 function loadStateContext(): AlsContext {

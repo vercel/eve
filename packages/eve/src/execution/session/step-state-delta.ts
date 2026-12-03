@@ -17,7 +17,6 @@ import {
   applyValueDelta,
   diffValue,
   snapshotMutableParts,
-  snapshotValue,
   type ValueDelta,
 } from "#shared/value-delta.js";
 
@@ -93,14 +92,7 @@ export async function withSessionStateDelta(
       sessionWritable,
     });
   }
-  const editable = <T>(value: T): T =>
-    value !== null && typeof value === "object" && Object.isFrozen(value)
-      ? snapshotValue(value)
-      : value;
-  const given = { ...step };
-  if ("serializedContext" in step) given.serializedContext = editable(step.serializedContext);
-  if ("sessionState" in step) given.sessionState = editable(step.sessionState);
-  const { serializedContext, sessionState, history, ...result } = await work(given);
+  const { serializedContext, sessionState, history, ...result } = await work(step);
   const candidateState = sessionState ?? base.sessionState;
   const next = {
     serializedContext,
