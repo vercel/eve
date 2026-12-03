@@ -2,7 +2,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import type { ContextAccessor, ContextReader } from "#context/key.js";
 import { AppKey } from "#context/keys.js";
 import type { Entities } from "#platform/entities.js";
-import { selectedProcessPlatformNow } from "#platform/process.js";
+import { processPlatformNow } from "#platform/process.js";
 import { stepApp, type App } from "#runtime/app.js";
 
 export { AppKey } from "#context/keys.js";
@@ -26,7 +26,7 @@ export function requireApp(ctx: ContextReader | undefined): App {
 }
 
 export function ambientPlatform(): Entities {
-  return (appOf(contextStorage.getStore()) ?? stepApp())?.platform ?? selectedProcessPlatformNow();
+  return (appOf(contextStorage.getStore()) ?? stepApp())?.platform ?? processPlatformNow();
 }
 
 export function bindApp(ctx: ContextAccessor, app: App): void {
