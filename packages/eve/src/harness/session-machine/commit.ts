@@ -69,6 +69,7 @@ export function sessionView(
     projection,
     relayedRequestIds: new Set(hitl.relays.keys()),
     responders: hitl.responders,
+    responderContext: hitl.responderContext,
     signIns: hitl.signIns.filter(
       (challenge) =>
         projection.view.interactions[signInInteractionId(challenge)]?.status !== "settled",

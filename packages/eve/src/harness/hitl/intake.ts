@@ -148,23 +148,28 @@ export async function admitHumanInput(
     !hasRunnableInput(input, consumedMessage) &&
     delivered.displayMessage === undefined;
   const incomingContext = readClientContext(input);
+  const weighIds = Object.keys(check.weigh);
+  const contextId = weighIds[0];
   const deferContextToWeigh =
     answerOnly &&
     check.admit.length === 0 &&
-    Object.keys(check.weigh).length > 0 &&
+    contextId !== undefined &&
     incomingContext !== undefined;
   const checked = deferContextToWeigh
     ? {
         ...check,
         weigh: Object.fromEntries(
-          Object.entries(check.weigh).map(([id, pending]) => [
-            id,
-            { ...pending, clientContext: incomingContext },
-          ]),
+          Object.entries(check.weigh).map(([id, pending]) => [id, { ...pending, contextId }]),
         ),
       }
     : check;
-  await step.apply(admitAnswers(step.view(), { check: checked, delivery: answered }));
+  await step.apply(
+    admitAnswers(step.view(), {
+      check: checked,
+      delivery: answered,
+      ...(deferContextToWeigh && { responderContext: { [contextId]: incomingContext } }),
+    }),
+  );
   if (Object.keys(checked.weigh).length > 0) {
     const queued = deferContextToWeigh
       ? attachClientContext(

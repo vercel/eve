@@ -12,7 +12,7 @@ import {
   validateHarnessModelMessages,
 } from "#harness/messages.js";
 import { hasUnansweredToolCall } from "#harness/model-call/response.js";
-import { awaitedProviderToolCallIndex } from "#harness/provider-tool-history.js";
+import { awaitedProviderToolCallIndex } from "#shared/provider-tool-history.js";
 import { repairToolHistory } from "#harness/tool-history-repair.js";
 import {
   getTurnClientContextState,

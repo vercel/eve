@@ -48,7 +48,7 @@ export interface PendingResponder {
   readonly responder: SessionAuthContext;
   readonly expiresAt: number;
   readonly challenges?: readonly AuthorizationChallenge[];
-  readonly clientContext?: readonly string[];
+  readonly contextId?: string;
 }
 
 export interface ResponderCheck {
@@ -126,7 +126,7 @@ export async function weighResponders(
   const events: SessionEvent[] = [];
   const challenges: AuthorizationChallenge[] = [];
   const clientContext: string[] = [];
-  const seenDeliveries = new Set<string>();
+  const clearedContext: Record<string, undefined> = {};
   const unavailable: string[] = [];
   const upsert: Record<string, PendingResponder> = {};
   const revised = revisedAnswers(view, input.now);
@@ -161,9 +161,12 @@ export async function weighResponders(
     switch (weighed.kind) {
       case "allowed":
         events.push(responseAdmitted(responseId));
-        if (pending.clientContext !== undefined && !seenDeliveries.has(row.deliveryId)) {
-          seenDeliveries.add(row.deliveryId);
-          clientContext.push(...pending.clientContext);
+        if (pending.contextId !== undefined && !(pending.contextId in clearedContext)) {
+          const context = view.responderContext?.[pending.contextId];
+          if (context !== undefined) {
+            clearedContext[pending.contextId] = undefined;
+            clientContext.push(...context);
+          }
         }
         break;
       case "refused":
@@ -193,18 +196,9 @@ export async function weighResponders(
       }
     }
   }
-  if (seenDeliveries.size > 0) {
-    for (const [responseId, pending] of Object.entries(upsert)) {
-      const deliveryId = tables.responses[responseId]?.deliveryId;
-      if (deliveryId !== undefined && seenDeliveries.has(deliveryId)) {
-        const { clientContext: _clientContext, ...withoutContext } = pending;
-        upsert[responseId] = withoutContext;
-      }
-    }
-  }
   return transition({
     challenges,
-    ...(clientContext.length > 0 && { clientContext }),
+    ...(clientContext.length > 0 && { clientContext, responderContext: clearedContext }),
     events,
     responders: upsert,
     turn: view.turn,
