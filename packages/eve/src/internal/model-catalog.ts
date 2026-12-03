@@ -129,11 +129,11 @@ export function lookupCatalogModelBySlug(
   return null;
 }
 
-const BUILTIN_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
-  "amazon-bedrock": "bedrock",
-  "google.vertex": "vertex",
-  googleVertex: "vertex",
-};
+const BUILTIN_PROVIDER_ALIASES = new Map([
+  ["amazon-bedrock", "bedrock"],
+  ["google.vertex", "vertex"],
+  ["googleVertex", "vertex"],
+]);
 
 export function lookupCatalogModelByProviderModelId(
   catalog: ModelCatalog,
@@ -160,39 +160,20 @@ export function lookupCatalogModelByProviderModelId(
   return null;
 }
 
-function resolveCatalogProviders(catalog: ModelCatalog, provider: string): readonly string[] {
-  const segments = provider.split(".");
-  const baseProvider = segments[0]!;
-  const qualifiedProvider = segments.length >= 2 ? `${baseProvider}.${segments[1]!}` : undefined;
-  const candidates: string[] = [];
-  const add = (value: string | undefined): void => {
-    if (value !== undefined && !candidates.includes(value)) {
-      candidates.push(value);
-    }
-  };
-
-  if (qualifiedProvider !== undefined) {
-    add(
-      readProviderAlias(catalog.providerAliases, qualifiedProvider) ??
-        readProviderAlias(BUILTIN_PROVIDER_ALIASES, qualifiedProvider),
-    );
-  }
-  const baseAlias = readProviderAlias(catalog.providerAliases, baseProvider);
-  if (baseAlias !== undefined) {
-    add(baseAlias);
-  } else {
-    add(readProviderAlias(BUILTIN_PROVIDER_ALIASES, baseProvider));
-    add(baseProvider);
-  }
-
-  return candidates;
-}
-
-function readProviderAlias(
-  aliases: Readonly<Record<string, string>>,
-  provider: string,
-): string | undefined {
-  return Object.hasOwn(aliases, provider) ? aliases[provider] : undefined;
+function resolveCatalogProviders(catalog: ModelCatalog, provider: string): Set<string> {
+  const [base = "", sub] = provider.split(".");
+  const alias = (key: string) =>
+    Object.hasOwn(catalog.providerAliases, key) ? catalog.providerAliases[key] : undefined;
+  const qualified = sub === undefined ? undefined : `${base}.${sub}`;
+  const baseAlias = alias(base);
+  const candidates = [
+    qualified === undefined
+      ? undefined
+      : (alias(qualified) ?? BUILTIN_PROVIDER_ALIASES.get(qualified)),
+    baseAlias ?? BUILTIN_PROVIDER_ALIASES.get(base),
+    baseAlias === undefined ? base : undefined,
+  ];
+  return new Set(candidates.filter((value): value is string => value !== undefined));
 }
 
 function contextWindowOf(provider: CatalogModelProvider): number | null {

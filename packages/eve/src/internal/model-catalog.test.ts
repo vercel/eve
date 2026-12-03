@@ -217,37 +217,39 @@ describe("lookupCatalogModelByProviderModelId", () => {
     });
   });
 
-  it("prefers catalog providerAliases over built-in provider aliases", () => {
-    const overriddenCatalog: ModelCatalog = {
-      models: [
-        {
-          slug: "anthropic/claude-opus-5",
-          providers: [
-            {
-              provider: "vertex",
-              providerModelId: "claude-opus-5",
-              contextWindowTokens: 1_000_000,
-            },
-            {
-              provider: "vertex-override",
-              providerModelId: "claude-opus-5",
-              contextWindowTokens: 500_000,
-            },
-          ],
-        },
-      ],
-      providerAliases: { googleVertex: "vertex-override" },
-    };
+  it.each([
+    ["googleVertex", "googleVertex.anthropic.messages"],
+    ["google.vertex", "google.vertex.chat"],
+  ])(
+    "prefers catalog providerAliases (%s) over built-in provider aliases",
+    (aliasKey, provider) => {
+      const overriddenCatalog: ModelCatalog = {
+        models: [
+          {
+            slug: "anthropic/claude-opus-5",
+            providers: [
+              {
+                provider: "vertex",
+                providerModelId: "claude-opus-5",
+                contextWindowTokens: 1_000_000,
+              },
+              {
+                provider: "vertex-override",
+                providerModelId: "claude-opus-5",
+                contextWindowTokens: 500_000,
+              },
+            ],
+          },
+        ],
+        providerAliases: { [aliasKey]: "vertex-override" },
+      };
 
-    expect(
-      lookupCatalogModelByProviderModelId(
-        overriddenCatalog,
-        "googleVertex.anthropic.messages",
-        "claude-opus-5",
-      ),
-    ).toEqual({
-      contextWindowTokens: 500_000,
-      slug: "anthropic/claude-opus-5",
-    });
-  });
+      expect(
+        lookupCatalogModelByProviderModelId(overriddenCatalog, provider, "claude-opus-5"),
+      ).toEqual({
+        contextWindowTokens: 500_000,
+        slug: "anthropic/claude-opus-5",
+      });
+    },
+  );
 });
