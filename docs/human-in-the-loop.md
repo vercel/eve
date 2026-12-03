@@ -403,11 +403,11 @@ Cancelling the turn ends its approvals as `interrupted`. The call doesn't run, a
 
 For `ctx.ask()` questions and prompts passed up from subagents, a follow-up message can answer the first open request; see [Several requests at once](#several-requests-at-once). The message answers when it matches an option or the question allows free text. Otherwise, the message follows the session's `turnPolicy`.
 
-A steering message, the default, aborts the `ctx.abortSignal` of each `execute` workflow tool call that the turn waits on. A question from such a call, such as `ask_question`'s, ends as `withdrawn`. The model reads the message after those calls finish.
+A steering message, the default, aborts the `ctx.abortSignal` of each `execute` workflow tool call that the turn waits on. A question from such a call, such as `ask_question`'s, ends as `withdrawn`. Steering doesn't stop running subagent tasks, so approvals and questions passed up from a subagent stay open. The model reads the message after those calls finish.
 
-For approvals, a follow-up message that matches no option steers the turn, even with `turnPolicy: "queue"`, because the turn can't end until the person acts:
+For the turn's own approvals, a follow-up message that matches no option steers the turn, even with `turnPolicy: "queue"`, because the turn can't end until the person acts:
 
-- eve withdraws every unanswered approval. The request ends as `withdrawn`, its call ends as `rejected` without running, and the model reads the message next.
+- eve withdraws every unanswered approval owned by the turn. The request ends as `withdrawn`, its call ends as `rejected` without running, and the model reads the message next.
 - Approvals that already have an answer use that answer, so approved calls still run.
 - A message from anyone other than the person the turn serves waits until the turn ends.
 
