@@ -5,6 +5,7 @@ import {
 } from "#runtime/connections/openapi-schema.js";
 import type { SecurityPlacement } from "#runtime/connections/openapi-security.js";
 import { isObject } from "#shared/guards.js";
+import { MAX_TOOL_NAME_LENGTH, sanitizeToolName } from "#shared/openapi-tool-name.js";
 
 export const HTTP_METHODS = ["get", "put", "post", "delete", "patch", "head", "options"] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
@@ -113,15 +114,6 @@ export function declaredOperationId(operation: Record<string, unknown>): string 
   return typeof operation.operationId === "string" && operation.operationId.length > 0
     ? operation.operationId
     : undefined;
-}
-
-const MAX_TOOL_NAME_LENGTH = 64;
-
-function sanitizeToolName(name: string): string {
-  return name
-    .replace(/[^a-zA-Z0-9_-]+/g, "_")
-    .replace(/^[_-]+|[_-]+$/g, "")
-    .slice(0, MAX_TOOL_NAME_LENGTH);
 }
 
 export function uniqueName(name: string, used: Set<string>): string {

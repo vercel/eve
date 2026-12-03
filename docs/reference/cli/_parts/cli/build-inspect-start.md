@@ -12,6 +12,13 @@ Run `eve info` first when something behaves unexpectedly. It shows which files e
 
 `eve info` loads the agent's authored modules and exits with code 1 when the agent fails to compile. Use it as a check before `eve build`.
 
+Besides discovery problems, the compile reports:
+
+- tool `inputSchema` values whose root isn't `type: "object"`, which model providers reject
+- a workflow tool that calls `ctx.agent("name")` for an agent it can't reach
+- a connection `approval` that compares `toolName` to a name the connection never produces, such as one missing the `<connection>__` prefix or an operation outside a literal `operations.allow` list
+- warnings for likely setup mistakes: a misspelled agent directory such as `tool/`, agent files under `src/`, a `build` script that runs only `tsc`, and a `next.config` without `withEve()` when no `package.json` script runs eve
+
 ### JSON output
 
 `eve info --json` prints one JSON object, so scripts and CI checks don't need to read files under `.eve/`:
@@ -40,7 +47,7 @@ Each diagnostic item has `{ severity, code, message, source }`. `severity` is `e
 
 Each schema is the form eve sends to the model:
 
-- Validation-library schemas such as Zod set `additionalProperties: false` on closed objects.
+- Validation-library schemas such as Zod set `additionalProperties: false` on closed objects and `type: "object"` on a root union of objects.
 - Plain JSON Schema stays as written.
 - Tools that run as `serve` tasks, including agent tools, include the optional `taskId` input.
 
