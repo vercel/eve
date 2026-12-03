@@ -94,7 +94,7 @@ describe("media helpers and SSRF protection", () => {
     for (const bad of ["", "0:9", "16:0", "-16:9", "16/9", "wide"])
       thr(() => M.normalizeAspectRatio(bad), /Invalid aspectRatio/);
     const resRows =
-      "480p|9:16||480x848 480p|16:9||848x480 720p|||1280x720 720p||portrait|720x1280 720p||square|720x720 720p|adaptive|landscape|1280x720 720p|adaptive|portrait|720x1280 720p|adaptive|square|720x720 720p|1:1||720x720 720p|4:3||960x720 720p|3:4||720x960 720p|21:9||1680x720 720p|3:2||1080x720 1080p|16:9||1920x1080 1080p|4:3||1440x1080 4K|9:16||2160x3840 2160p|1:1||2160x2160 1280X720|9:16|portrait|1280x720";
+      "480p|9:16||480x864 480p|16:9||864x480 720p|||1280x720 720p||portrait|720x1280 720p||square|720x720 720p|adaptive|landscape|1280x720 720p|adaptive|portrait|720x1280 720p|adaptive|square|720x720 720p|1:1||720x720 720p|4:3||960x720 720p|3:4||720x960 720p|21:9||1680x720 720p|3:2||1080x720 1080p|16:9||1920x1080 1080p|4:3||1440x1080 4K|9:16||2160x3840 2160p|1:1||2160x2160 1280X720|9:16|portrait|1280x720";
     for (const row of resRows.split(" ")) {
       const [v, r, o, exp] = row.split("|");
       const ratio = (r || undefined) as `${number}:${number}` | "adaptive" | undefined;

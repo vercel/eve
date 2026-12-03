@@ -421,7 +421,8 @@ async function writeSessionAssets(
           assets: entryAssets,
         } satisfies SessionManifest),
       );
-      const entryName = `${String(Date.now()).padStart(16, "0")}-${randomUUID().replaceAll("-", "").slice(0, 12)}.json`;
+      const seq = counters.video + counters.keyframe + counters.published;
+      const entryName = `${String(Date.now()).padStart(16, "0")}-${String(seq).padStart(6, "0")}-${randomUUID().replaceAll("-", "").slice(0, 12)}.json`;
       await runWrite(() =>
         opts.storage!.put({
           key: `${sessionManifestEntriesPrefix(opts.sessionId)}${entryName}`,
