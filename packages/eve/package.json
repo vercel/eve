@@ -760,6 +760,7 @@
     "commander": "15.1.0",
     "croner": "11.0.0",
     "dd-trace": "6.24.0",
+    "devalue": "6.0.3",
     "emulate": "0.13.1",
     "env-runner": "0.3.11",
     "eventsource-parser": "4.1.3",

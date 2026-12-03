@@ -27,7 +27,8 @@ import {
   nextTurnControl,
   type TurnControl,
 } from "#execution/session/turn-control.js";
-import { SessionStateCursor } from "#execution/session/state-cursor.js";
+import type { OpenTurn } from "#execution/session/open-turn.js";
+import { SessionStateCursor, type SessionRecordWriter } from "#execution/session/state-cursor.js";
 import { cancelWorkingTasks, sessionTaskTable } from "#execution/tasks/session.js";
 import { workingTasks } from "#execution/tasks/table.js";
 import type { TurnOutcome, TurnStepPayload } from "#execution/session/turn-step-types.js";
@@ -60,7 +61,8 @@ export type SessionAnchor =
 export type SessionStart =
   | { readonly kind: "turn"; readonly input: DeliverHookPayload | undefined }
   | { readonly kind: "first-message" }
-  | { readonly kind: "parked" };
+  | { readonly kind: "parked" }
+  | { readonly kind: "resume"; readonly from: OpenTurn };
 
 export interface SessionBoot {
   readonly admittedDeliveryKeys: readonly string[];
@@ -119,6 +121,7 @@ const RETAINED: SessionMoves = {
 
 export interface SessionHost extends SessionTurnHost {
   readonly moves?: SessionMoves;
+  readonly record?: SessionRecordWriter;
   readonly toolStubs?: ToolStubHost;
 }
 
@@ -134,6 +137,8 @@ export async function runPreparedSession(
   const cursor = new SessionStateCursor({
     history: boot.history,
     inbox,
+    open: boot.start.kind === "resume" ? boot.start.from : undefined,
+    record: host.record,
     sessionWritable: boot.sessionWritable,
     serializedContext: boot.serializedContext,
     sessionState: boot.sessionState,
@@ -494,6 +499,18 @@ async function runSessionLoop(
       case "turn": {
         const { input } = boot.start;
         const action = await runTurn(input === undefined ? undefined : { delivery: input });
+        return { action, kind: "action" };
+      }
+      case "resume": {
+        const action = await execution.resumeTurn(boot.start.from, {
+          caller: progress.caller,
+          control: turnControl,
+        });
+        if (action.kind === "park" && action.cancelled === true && turnControl !== undefined) {
+          turnControl = nextTurnControl(turnControl);
+        }
+        progress.caller = action.caller;
+        if (action.compacted === true) compactionHandoffDue = true;
         return { action, kind: "action" };
       }
     }
