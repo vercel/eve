@@ -86,6 +86,15 @@ describe("compactionContext", () => {
     expect(await internals({ identity: summarizer, reader: anthropic })).toBe(false);
   });
 
+  it("places the checkpoint first when the model that reads the history is unavailable", async () => {
+    const ctx = await compactionContext(run({ reader: () => Promise.resolve(undefined) }), {
+      history,
+      tokens: 10,
+    });
+
+    expect(appendCheckpointOf(ctx)).toBe(false);
+  });
+
   it("rejects a compaction that is requested and an overflow retry at once", async () => {
     await expect(
       compactionContext(run({ overflow: true, requested: true }), { history, tokens: 10 }),

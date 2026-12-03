@@ -40,6 +40,8 @@ import {
   withGatewayTraceContext,
 } from "#harness/model-call/model.js";
 import { type CredentialedModel, credentialedModel } from "#harness/model-call/credential.js";
+import { ModelCredentialFailure } from "#harness/model-call/errors.js";
+import { isScopedAuthorizationRequiredError } from "#runtime/connections/scoped-authorization.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { estimateRatio, estimateScale, getInputTokenCount } from "#harness/compaction/engine.js";
 import { takeBlockingFailure } from "#definitions/kernel.js";
@@ -297,6 +299,16 @@ async function decideHistory(
   });
   const fixedTokens = fixedPartTokens(input);
   const turnIdentity = async () => modelIdentity((await turnModel()).model);
+  const readerIdentity: StrategyRun["reader"] = async () => {
+    try {
+      return await turnIdentity();
+    } catch (error) {
+      if (error instanceof ModelCredentialFailure || isScopedAuthorizationRequiredError(error)) {
+        return undefined;
+      }
+      throw error;
+    }
+  };
   const builtInIdentity = async () =>
     settings.compactionModel === undefined
       ? turnIdentity()
@@ -307,7 +319,7 @@ async function decideHistory(
     estimateRatio: estimateScale(compaction),
     fixedTokens,
     identity,
-    reader: turnIdentity,
+    reader: readerIdentity,
     overflow: run.overflow,
     requested: run.requested,
     summaryRatio: estimateRatio(compaction),
