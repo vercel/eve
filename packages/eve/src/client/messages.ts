@@ -1,4 +1,4 @@
-import { callState } from "#protocol/session-projection/selectors.js";
+import { callRun, callState } from "#protocol/session-projection/selectors.js";
 import type { Interaction } from "#protocol/session-projection/reader.js";
 import { callLabel } from "#protocol/session-projection/selectors.js";
 import type { EveMessage, EveMessagePart, EveToolPart } from "#client/message-types.js";
@@ -87,7 +87,7 @@ export function assistantMessages(
   }
 
   for (const row of Object.values(view.calls)) {
-    if (row.outcome === "abandoned") continue;
+    if (row.outcome === "abandoned" || abandonedRun(callRun(view, row))) continue;
     const at = callPlace(view, row.callId);
     if (!shows(at?.turnId)) continue;
     const part = toolPart(
@@ -101,7 +101,6 @@ export function assistantMessages(
   }
 
   for (const preview of Object.values(previews.parts)) {
-    if (abandonedRun(preview.runId)) continue;
     const at = runPlace(view, preview.runId);
     const type = textKind(preview.kind);
     if (!shows(at?.turnId) || type === undefined) continue;
@@ -118,7 +117,6 @@ export function assistantMessages(
     });
   }
   for (const preview of Object.values(previews.calls)) {
-    if (abandonedRun(preview.runId)) continue;
     const at = runPlace(view, preview.runId);
     if (
       !shows(at?.turnId) ||

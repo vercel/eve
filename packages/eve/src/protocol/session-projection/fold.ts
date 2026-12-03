@@ -392,17 +392,13 @@ function foldSpecifics(
     case "model.settled": {
       const { outcome, runId } = fact.data;
       if (previews !== undefined) dropRunPreviews(view, previews, runId);
-      if (outcome === "abandoned") {
-        const owner = view.runs[runId]?.owner;
-        const turn =
-          owner !== undefined && "turnId" in owner ? view.turns[owner.turnId] : undefined;
-        if (turn !== undefined && turn.status !== "settled" && turn.reply !== undefined) {
-          const reply = turn.reply.filter((id) => view.parts[id]?.runId !== runId);
-          if (reply.length !== turn.reply.length) {
-            const { reply: _dropped, ...rest } = turn;
-            view.turns[turn.turnId] = reply.length > 0 ? { ...rest, reply } : rest;
-          }
-        }
+      if (outcome !== "abandoned") return;
+      const owner = view.runs[runId]?.owner;
+      const turn = owner !== undefined && "turnId" in owner ? view.turns[owner.turnId] : undefined;
+      if (turn === undefined || turn.status === "settled") return;
+      if (turn.reply?.some((id) => view.parts[id]?.runId === runId)) {
+        const { reply: _dropped, ...rest } = turn;
+        view.turns[turn.turnId] = rest;
       }
       return;
     }

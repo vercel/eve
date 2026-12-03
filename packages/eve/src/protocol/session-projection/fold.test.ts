@@ -416,6 +416,25 @@ describe("the shared fold", () => {
     expect(previews.parts.p_late).toBeUndefined();
     expect(reply(view, "turn_0")).toEqual([]);
     expect(view.turns.turn_0?.reply).toBeUndefined();
+
+    foldLines(
+      view,
+      [
+        {
+          at,
+          facts: [
+            {
+              data: { outcome: "completed", reply: ["p_reply"], turnId: "turn_0" },
+              scope: { turnId: "turn_0" },
+              type: "turn.settled",
+            },
+          ],
+        },
+      ],
+      view.position,
+      { previews },
+    );
+    expect(reply(view, "turn_0")).toEqual([]);
   });
 
   it("records a run's current attempt, each retry's start moving it on", () => {

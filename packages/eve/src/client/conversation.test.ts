@@ -302,10 +302,16 @@ describe("the conversation", () => {
         scope,
         type: "content.completed",
       },
+      requested,
+      {
+        data: { callId: "call_0", outcome: "completed", output: { ok: true } },
+        scope,
+        type: "call.settled",
+      },
       { data: { delta: "The", kind: "text", partId: "p_1" }, scope, type: "content.delta" },
     ];
     const conversation = observe(initial);
-    expect(assistantParts(conversation)).toHaveLength(3);
+    expect(assistantParts(conversation)).toHaveLength(4);
 
     const abandoned: SessionEvent[] = [
       { data: { outcome: "abandoned", runId }, scope, type: "model.settled" },
