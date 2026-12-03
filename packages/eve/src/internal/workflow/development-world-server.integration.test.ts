@@ -2,8 +2,16 @@ import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import { DevelopmentRunUnavailableError } from "#internal/workflow/development-run-unavailable-error.js";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  context as apiContext,
+  propagation as apiPropagation,
+  trace as apiTrace,
+} from "@opentelemetry/api";
+import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { trace as vendoredTrace } from "#compiled/@opentelemetry/api/index.js";
+import { registerOTel } from "#compiled/@vercel/otel/index.js";
 import { EntityConflictError, RunExpiredError } from "#compiled/@workflow/errors/index.js";
 import { workflowEntryReference } from "#execution/workflow-references.js";
 import {
@@ -109,6 +117,51 @@ describe("parent development Workflow World", () => {
       await expect(access(join(appRoot, ".workflow-data"))).rejects.toMatchObject({
         code: "ENOENT",
       });
+    } finally {
+      await world.close();
+    }
+  });
+
+  it("detaches real local World queue deliveries from the caller OpenTelemetry span", async () => {
+    onTestFinished(() => {
+      apiTrace.disable();
+      apiContext.disable();
+      apiPropagation.disable();
+    });
+    const exporter = new InMemorySpanExporter();
+    registerOTel({
+      instrumentations: [],
+      serviceName: "parent-dev-world-otel",
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    } as never);
+
+    const deliveredSpanIds: (string | undefined)[] = [];
+    process.env.WORKFLOW_LOCAL_BASE_URL = "http://eve-dev.local";
+    globalThis.fetch = (async () => {
+      deliveredSpanIds.push(vendoredTrace.getActiveSpan()?.spanContext().spanId);
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+
+    const appRoot = await createScratchDirectory("eve-parent-workflow-otel-");
+    const world = createWorld({ activeGenerationId: () => "generation-a", appRoot });
+    try {
+      await world.start();
+      const tracer = apiTrace.getTracer("workflow");
+      await tracer.startActiveSpan("queue.publish", async (publishSpan) => {
+        try {
+          expect(vendoredTrace.getActiveSpan()?.spanContext().spanId).toBe(
+            publishSpan.spanContext().spanId,
+          );
+          await callWorld(world, "queue", [
+            `${QUEUE_PREFIX}${workflowEntryReference.workflowId}`,
+            { runId: RUN_ID },
+          ]);
+        } finally {
+          publishSpan.end();
+        }
+      });
+
+      await expect.poll(() => deliveredSpanIds).toEqual([undefined]);
     } finally {
       await world.close();
     }

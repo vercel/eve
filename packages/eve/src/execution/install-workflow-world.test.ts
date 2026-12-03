@@ -115,6 +115,19 @@ describe("installWorkflowWorld", () => {
     const originalHttpGet = http.get;
     const originalHttpsRequest = https.request;
     const originalHttpsGet = https.get;
+    onTestFinished(async () => {
+      await closeWorkflowWorld();
+      http.request = originalHttpRequest;
+      http.get = originalHttpGet;
+      https.request = originalHttpsRequest;
+      https.get = originalHttpsGet;
+      vi.unstubAllGlobals();
+      apiTrace.disable();
+      apiContext.disable();
+      apiPropagation.disable();
+      diag.disable();
+    });
+
     const deliveries: { resolve: (response: Response) => void }[] = [];
     vi.stubGlobal(
       "fetch",
@@ -143,20 +156,9 @@ describe("installWorkflowWorld", () => {
       spanProcessors: [new SimpleSpanProcessor(exporter)],
     } as never);
 
-    onTestFinished(async () => {
-      await closeWorkflowWorld();
-      http.request = originalHttpRequest;
-      http.get = originalHttpGet;
-      https.request = originalHttpsRequest;
-      https.get = originalHttpsGet;
-      vi.unstubAllGlobals();
-      apiTrace.disable();
-      apiContext.disable();
-      apiPropagation.disable();
-      diag.disable();
-    });
-
     const deliverySettled: Promise<void>[] = [];
+    const batchSpanIds: (string | undefined)[] = [];
+    const startSpanIds: (string | undefined)[] = [];
     await installWorkflowWorld({
       world: {
         close: async () => {},
@@ -173,8 +175,15 @@ describe("installWorkflowWorld", () => {
           );
           return { messageId: "msg_1" };
         },
+        queueBatch: async () => {
+          batchSpanIds.push(vendoredTrace.getActiveSpan()?.spanContext().spanId);
+          return { messageIds: ["msg_2"] };
+        },
         queueAuthMode: "loopback",
         specVersion: 10,
+        start: async () => {
+          startSpanIds.push(vendoredTrace.getActiveSpan()?.spanContext().spanId);
+        },
       },
     } as never);
 
@@ -189,6 +198,11 @@ describe("installWorkflowWorld", () => {
         await tracer.startActiveSpan("queue.publish", async (publishSpan) => {
           try {
             await world.queue("__wkf_workflow_test" as never, { runId: "wrun_1" } as never);
+            await world.queueBatch?.(
+              "__wkf_workflow_test" as never,
+              [{ runId: "wrun_2" }] as never,
+            );
+            await world.start?.();
           } finally {
             publishSpan.end();
           }
@@ -213,22 +227,24 @@ describe("installWorkflowWorld", () => {
     expect(diagnostics.filter((entry) => entry.includes("ended Span"))).toEqual([]);
     expect(fetchSpan?.spanContext().traceId).not.toBe(flowTraceId);
     expect(fetchSpan?.attributes["http.status_code"]).toBe(200);
+    expect(batchSpanIds).toEqual([undefined]);
+    expect(startSpanIds).toEqual([undefined, undefined]);
   });
 
   it("preserves the caller span for non-loopback worlds during queue enqueue", async () => {
-    const exporter = new InMemorySpanExporter();
-    registerOTel({
-      instrumentations: [],
-      serviceName: "remote-queue-otel",
-      spanProcessors: [new SimpleSpanProcessor(exporter)],
-    } as never);
-
     onTestFinished(async () => {
       await closeWorkflowWorld();
       apiTrace.disable();
       apiContext.disable();
       apiPropagation.disable();
     });
+
+    const exporter = new InMemorySpanExporter();
+    registerOTel({
+      instrumentations: [],
+      serviceName: "remote-queue-otel",
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    } as never);
 
     let seenTraceId: string | undefined;
     await installWorkflowWorld({
