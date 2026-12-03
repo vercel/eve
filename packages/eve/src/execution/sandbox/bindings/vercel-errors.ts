@@ -15,7 +15,7 @@ const TRANSIENT_NETWORK_CODES = new Set([
 
 export function isVercelSandboxConnectionUnhealthyError(error: unknown): boolean {
   if (SandboxSessionGoneError.is(error)) return true;
-  for (const candidate of walkErrorChain(error)) {
+  for (const candidate of walkCauseChain(error)) {
     if (candidate instanceof TypeError) return true;
     const status = readErrorStatus(candidate);
     if (
