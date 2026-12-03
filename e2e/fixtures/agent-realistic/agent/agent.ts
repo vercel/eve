@@ -9,14 +9,15 @@ const { experimental, model, modelContextWindowTokens } = e2eAgentConfig({
   mock: respondAsSupportAgent,
 });
 
-export default defineAgent({
-  ...(experimental === undefined ? {} : { experimental }),
-  // Dynamic model selection, memoized per session so model routing runs once per session.
-  model: defineDynamic(async (ctx) => {
-    await ctx.memo(["model-tier", ctx.session.id], async () => {
-      await sleep(LATENCY_MS.modelRoute);
-      return "standard";
-    });
-    return modelContextWindowTokens === undefined ? { model } : { model, modelContextWindowTokens };
-  }),
+// Dynamic model selection, memoized per session so model routing runs once per session.
+const dynamicModel = defineDynamic(async (ctx) => {
+  await ctx.memo(["model-tier", ctx.session.id], async () => {
+    await sleep(LATENCY_MS.modelRoute);
+    return "standard";
+  });
+  return modelContextWindowTokens === undefined ? { model } : { model, modelContextWindowTokens };
 });
+
+export default defineAgent(
+  experimental === undefined ? { model: dynamicModel } : { experimental, model: dynamicModel },
+);
