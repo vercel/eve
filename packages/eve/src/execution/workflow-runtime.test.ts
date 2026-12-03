@@ -563,7 +563,7 @@ describe("createWorkflowRuntime#createSession", () => {
         },
         deploymentId: "dpl_current",
         experimental_retention: 0,
-        experimental_hook: {
+        hook: {
           metadata: { sessionId: OWNER_RUN_ID },
           token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
         },
@@ -808,7 +808,7 @@ describe("createWorkflowRuntime#createSession", () => {
         },
         deploymentId: "dpl_current",
         experimental_retention: 0,
-        experimental_hook: {
+        hook: {
           metadata: { sessionId: OWNER_RUN_ID },
           token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
         },
@@ -862,7 +862,7 @@ describe("createWorkflowRuntime#createSession", () => {
       },
       deploymentId: "dpl_current",
       experimental_retention: 0,
-      experimental_hook: {
+      hook: {
         metadata: { sessionId: OWNER_RUN_ID },
         token: sessionInboxHookToken("subagent:parent-session:call-1"),
       },
@@ -896,7 +896,7 @@ describe("createWorkflowRuntime#createSession", () => {
       },
       deploymentId: "dpl_current",
       experimental_retention: 0,
-      experimental_hook: {
+      hook: {
         metadata: { sessionId: OWNER_RUN_ID },
         token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
       },
