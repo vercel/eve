@@ -19,6 +19,7 @@ import {
 } from "#internal/nitro/development-generation.js";
 import { prepareProductionApplicationHost } from "#internal/nitro/host/prepare-application-host.js";
 import { useScenarioApp } from "#internal/testing/scenario-app.js";
+import { resolveAgent } from "#runtime/resolve-agent.js";
 
 describe("authored runtime artifacts", () => {
   const scenarioApp = useScenarioApp();
@@ -177,6 +178,86 @@ describe("authored runtime artifacts", () => {
       if (developmentGeneration !== undefined) {
         await discardDevelopmentGeneration(developmentGeneration);
       }
+      await removeApplicationBuildWorkspace(workspace);
+    }
+  });
+
+  it("resolves OpenAPI baseUrl and MCP url from the runtime environment after build", async () => {
+    const app = await scenarioApp({
+      files: {
+        "agent/agent.ts":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+        "agent/instructions.md": "Use configured connections.\n",
+        "agent/connections/northstar.ts": [
+          'import { defineOpenAPIConnection } from "eve/connections";',
+          "export default defineOpenAPIConnection({",
+          "  baseUrl: process.env.EVE_TEST_OPENAPI_BASE_URL,",
+          '  description: "Northstar API",',
+          "  spec: {",
+          '    openapi: "3.0.3",',
+          '    info: { title: "Northstar", version: "1.0.0" },',
+          '    servers: [{ url: "https://spec-default.example" }],',
+          "    paths: {},",
+          "  },",
+          "});",
+          "",
+        ].join("\n"),
+        "agent/connections/tracker.ts": [
+          'import { defineMcpClientConnection } from "eve/connections";',
+          "export default defineMcpClientConnection({",
+          '  url: process.env.EVE_TEST_MCP_URL ?? "http://127.0.0.1:4000/mcp",',
+          '  description: "Tracker MCP",',
+          "});",
+          "",
+        ].join("\n"),
+      },
+      installDependencies: true,
+      name: "runtime-connection-urls",
+    });
+    const workspace = await createApplicationBuildWorkspace(app.appRoot);
+    const previousOpenApiUrl = process.env.EVE_TEST_OPENAPI_BASE_URL;
+    const previousMcpUrl = process.env.EVE_TEST_MCP_URL;
+    delete process.env.EVE_TEST_OPENAPI_BASE_URL;
+    delete process.env.EVE_TEST_MCP_URL;
+
+    try {
+      const productionHost = await prepareProductionApplicationHost(workspace);
+      const manifest = productionHost.compileResult.manifest;
+
+      expect(
+        manifest.connections.find((connection) => connection.connectionName === "northstar")?.url,
+      ).toBe("");
+      expect(
+        manifest.connections.find((connection) => connection.connectionName === "tracker")?.url,
+      ).toBe("http://127.0.0.1:4000/mcp");
+
+      process.env.EVE_TEST_OPENAPI_BASE_URL = "http://127.0.0.1:45678";
+      process.env.EVE_TEST_MCP_URL = "https://runtime.tracker.example/mcp";
+
+      const productionModulePath = join(
+        workspace.host.artifactsDir,
+        "compiled-artifacts-module-map.mjs",
+      );
+      const productionNamespace = (await import(
+        `${pathToFileURL(productionModulePath).href}?scenario=runtime-connection-urls`
+      )) as { readonly default: CompiledModuleMap };
+
+      const resolved = await resolveAgent({
+        manifest,
+        moduleMap: productionNamespace.default,
+      });
+
+      expect(
+        resolved.connections.find((connection) => connection.connectionName === "northstar")?.url,
+      ).toBe("http://127.0.0.1:45678");
+      expect(
+        resolved.connections.find((connection) => connection.connectionName === "tracker")?.url,
+      ).toBe("https://runtime.tracker.example/mcp");
+    } finally {
+      if (previousOpenApiUrl === undefined) delete process.env.EVE_TEST_OPENAPI_BASE_URL;
+      else process.env.EVE_TEST_OPENAPI_BASE_URL = previousOpenApiUrl;
+      if (previousMcpUrl === undefined) delete process.env.EVE_TEST_MCP_URL;
+      else process.env.EVE_TEST_MCP_URL = previousMcpUrl;
       await removeApplicationBuildWorkspace(workspace);
     }
   });

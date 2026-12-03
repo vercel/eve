@@ -57,7 +57,7 @@ export function normalizeMcpClientConnectionDefinition(
   const record = expectObjectRecord(value, message);
   expectOnlyKnownKeys(record, KNOWN_TOP_LEVEL_KEYS, message);
 
-  validateUrl(record, message);
+  validateMcpConnectionUrl(record, message);
   validateDescription(record, message);
   validateInstanceKey(record, message);
 
@@ -224,8 +224,8 @@ export function normalizeOpenApiConnectionDefinition(
   const record = expectObjectRecord(value, message);
   expectOnlyKnownKeys(record, KNOWN_OPENAPI_TOP_LEVEL_KEYS, message);
 
-  validateSpec(record, message);
-  validateBaseUrl(record, message);
+  validateOpenApiSpec(record, message);
+  validateOpenApiBaseUrl(record, message);
   validateDescription(record, message);
   validateInstanceKey(record, message);
 
@@ -278,7 +278,7 @@ export function normalizeOpenApiConnectionDefinition(
   return result;
 }
 
-function validateSpec(record: Record<string, unknown>, message: string): void {
+export function validateOpenApiSpec(record: Record<string, unknown>, message: string): void {
   const spec = record.spec;
   if (typeof spec === "string") {
     if (!URL.canParse(spec)) {
@@ -299,7 +299,7 @@ function validateSpec(record: Record<string, unknown>, message: string): void {
   }
 }
 
-function validateBaseUrl(record: Record<string, unknown>, message: string): void {
+export function validateOpenApiBaseUrl(record: Record<string, unknown>, message: string): void {
   if (record.baseUrl === undefined) {
     return;
   }
@@ -315,7 +315,7 @@ function validateBaseUrl(record: Record<string, unknown>, message: string): void
   }
 }
 
-function validateUrl(record: Record<string, unknown>, message: string): void {
+export function validateMcpConnectionUrl(record: Record<string, unknown>, message: string): void {
   if (typeof record.url !== "string" || !URL.canParse(record.url)) {
     throw new Error(`${message} The "url" field must be a valid URL.`);
   }
