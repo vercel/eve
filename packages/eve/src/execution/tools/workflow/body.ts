@@ -1,3 +1,4 @@
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
 import { callToolStub } from "#execution/tool-stub-host.js";
@@ -131,14 +132,7 @@ export function startCallBody(input: WorkflowBodyInput): StartedWorkflowBody {
   const agentSessions = createAgentSessions(run, usage);
   const ctx = createCallContext(input, signals, agentSessions.open);
   attachWorkflowToolRunContext(ctx, run);
-  const inProcessShim = (globalThis as Record<PropertyKey, unknown>)[
-    Symbol.for("eve.in-process-workflow-shim")
-  ] as
-    | {
-        readonly hasHost: () => boolean;
-        readonly runBody?: <T>(ctx: WorkflowCallContext, fn: () => Promise<T>) => Promise<T>;
-      }
-    | undefined;
+  const inProcessShim = activeInProcessWorkflowShim();
   return {
     asks,
     close: async () => {
@@ -150,7 +144,9 @@ export function startCallBody(input: WorkflowBodyInput): StartedWorkflowBody {
       ctx,
       signals,
       from,
-      inProcessShim?.hasHost() ? inProcessShim.runBody : undefined,
+      inProcessShim?.runBody as
+        | (<T>(ctx: WorkflowCallContext, fn: () => Promise<T>) => Promise<T>)
+        | undefined,
     ),
     usage,
   };

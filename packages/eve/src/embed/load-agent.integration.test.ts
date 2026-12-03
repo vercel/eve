@@ -152,8 +152,6 @@ export default defineChannel({
     });
     const session = await createSession(await loadAgent(app.agentRoot));
     try {
-      const recorded = recordingModel();
-      (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = recorded.model;
       const loaded = await requestsOf(async () => {
         await (await session.send("Hello.")).result();
       });

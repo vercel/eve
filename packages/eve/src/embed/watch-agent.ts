@@ -34,7 +34,6 @@ export async function watchAgent(
   let current = await loadAgent(agentRoot, {
     appRoot: options.appRoot,
     developmentExtensions: options.developmentExtensions,
-    version: "0",
   });
   let releaseCurrent = holdSessionAgent(current);
   let closed = false;
@@ -58,7 +57,6 @@ export async function watchAgent(
           cacheBust: token,
           developmentExtensions: options.developmentExtensions,
           ...(isMarkdownAsset && { previous: current }),
-          version: String(nextGeneration),
         });
         if (closed) return current;
         const releaseNext = holdSessionAgent(next);
@@ -107,6 +105,14 @@ export async function watchAgent(
   watcher.on("add", scheduleReload);
   watcher.on("change", scheduleReload);
   watcher.on("unlink", scheduleReload);
+
+  await new Promise<void>((resolveReady) => {
+    watcher.once("ready", () => resolveReady());
+    watcher.on("error", (error) => {
+      options.onError?.(error);
+      resolveReady();
+    });
+  });
 
   return {
     get agent() {

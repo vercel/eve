@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
@@ -24,7 +24,6 @@ import { loadModelMetadata } from "#runtime/loaders/model-metadata.js";
 import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
 import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
-import { sha256Hex } from "#shared/digest.js";
 import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
@@ -35,7 +34,6 @@ export interface LoadAgentOptions {
   readonly developmentExtensions?: DevelopmentExtensionSelection;
   readonly previous?: SessionAgent;
   readonly cacheBust?: string;
-  readonly version?: string;
 }
 
 const loadedModuleState = new WeakMap<
@@ -48,10 +46,13 @@ export async function loadAgent(
   options: LoadAgentOptions = {},
 ): Promise<SessionAgent> {
   const appRoot = options.appRoot ?? dirname(agentRoot);
-  const generationKey = sha256Hex(`${agentRoot}:${options.cacheBust ?? "0"}`).slice(0, 12);
+  const generationKey = createHash("sha256")
+    .update(`${agentRoot}:${options.cacheBust ?? "0"}`)
+    .digest("hex")
+    .slice(0, 12);
   const snapshotRoot = join(appRoot, ".eve", "in-process", generationKey);
   const artifactRoot = join(snapshotRoot, ".eve");
-  const { compileResult, compiledArtifactsSource, moduleGraph, moduleMap } =
+  const { compileResult, compiledArtifactsSource, fingerprint, moduleGraph, moduleMap } =
     await runWithInProcessCompile(async () => {
       const compiled = await compileAgentInWorkspace({
         artifactLocations: {
@@ -104,6 +105,7 @@ export async function loadAgent(
       return {
         compileResult: compiled.compileResult,
         compiledArtifactsSource: memoryArtifactsSource,
+        fingerprint: nextFingerprint,
         moduleGraph: compiled.moduleGraph,
         moduleMap: loadedModuleMap,
       };
@@ -232,7 +234,7 @@ export async function loadAgent(
   };
 
   loadedModuleState.set(wrappedAgent, {
-    fingerprint: computeExtensionModuleMapFingerprint(compileResult.manifest, appRoot),
+    fingerprint,
     moduleMap,
   });
   return wrappedAgent;

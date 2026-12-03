@@ -1,3 +1,4 @@
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import {
   getStepMetadata,
   getWorkflowMetadata,
@@ -20,10 +21,7 @@ export async function completeWorkflowStepAuthorization(
     return false;
   }
 
-  const inProcessShim = (globalThis as Record<PropertyKey, unknown>)[
-    Symbol.for("eve.in-process-workflow-shim")
-  ] as { readonly hasHost: () => boolean } | undefined;
-  if (inProcessShim?.hasHost()) {
+  if (activeInProcessWorkflowShim() !== undefined) {
     return await completeScopedAuthorization(scoped);
   }
 

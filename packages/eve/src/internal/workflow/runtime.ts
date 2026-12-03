@@ -1,19 +1,5 @@
 import * as workflowRuntime from "#compiled/@workflow/core/runtime.js";
-
-interface InProcessWorkflowRuntimeShim {
-  readonly hasHost: () => boolean;
-  readonly resumeHook: (token: string, payload: unknown) => Promise<boolean>;
-  readonly start: (
-    workflow: (...args: unknown[]) => Promise<unknown>,
-    args?: unknown[],
-  ) => Promise<unknown>;
-}
-
-function inProcessRuntimeShim(): InProcessWorkflowRuntimeShim | undefined {
-  return (globalThis as Record<PropertyKey, unknown>)[
-    Symbol.for("eve.in-process-workflow-shim")
-  ] as InProcessWorkflowRuntimeShim | undefined;
-}
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 
 export * from "#compiled/@workflow/core/runtime.js";
 export type {
@@ -27,8 +13,8 @@ export const start: typeof workflowRuntime.start = (async (
   args?: unknown[],
   options?: unknown,
 ) => {
-  const shim = inProcessRuntimeShim();
-  if (shim?.hasHost() === true) {
+  const shim = activeInProcessWorkflowShim();
+  if (shim !== undefined) {
     return await shim.start(workflow, args);
   }
   return await (

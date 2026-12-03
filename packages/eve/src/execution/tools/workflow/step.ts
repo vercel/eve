@@ -3,6 +3,7 @@ import {
   createHook as workflowCreateHook,
   getWorkflowMetadata as workflowGetMetadata,
 } from "#compiled/@workflow/core/index.js";
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 import type { ToolContext } from "#tools/definition.js";
@@ -30,26 +31,15 @@ interface WorkflowContextArgument {
   readonly run: WorkflowToolRunContext;
 }
 
-interface InProcessStepShim {
-  readonly hasHost: () => boolean;
-  readonly createHook: typeof workflowCreateHook;
-  readonly getWorkflowMetadata: typeof workflowGetMetadata;
-}
-
-function inProcessStepShim(): InProcessStepShim | undefined {
-  const shim = (globalThis as Record<PropertyKey, unknown>)[
-    Symbol.for("eve.in-process-workflow-shim")
-  ] as InProcessStepShim | undefined;
-  return shim?.hasHost() ? shim : undefined;
-}
-
 function createStepHook<T = unknown>(options?: { readonly token?: string }) {
-  const shim = inProcessStepShim();
-  return shim !== undefined ? shim.createHook<T>(options) : workflowCreateHook<T>(options);
+  const shim = activeInProcessWorkflowShim();
+  return shim !== undefined
+    ? (shim.createHook(options) as ReturnType<typeof workflowCreateHook<T>>)
+    : workflowCreateHook<T>(options);
 }
 
 function stepWorkflowMetadata() {
-  const shim = inProcessStepShim();
+  const shim = activeInProcessWorkflowShim();
   return shim !== undefined ? shim.getWorkflowMetadata() : workflowGetMetadata();
 }
 

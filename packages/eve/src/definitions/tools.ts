@@ -112,7 +112,6 @@ export function toolEntries(
 }
 
 export interface ToolSource {
-  readonly allowFrameworkTool?: boolean;
   readonly extensionNamespace?: string;
   readonly logicalPath: string;
   readonly slug: string;
@@ -149,7 +148,7 @@ interface CompiledWorkflow {
 }
 
 function compiledWorkflow(source: ToolSource, name: string, entry: object): CompiledWorkflow {
-  if (isFrameworkTool(entry) && source.allowFrameworkTool !== true) {
+  if (isFrameworkTool(entry)) {
     throw new Error(
       `The defineDynamic() in "${source.logicalPath}" returned eve's built-in workflow tool "${name}", which only works as a static tool. Export it from its own file under agent/tools/ instead.`,
     );

@@ -49,8 +49,7 @@ const FRAMEWORK_BODIES = new Map(
   FRAMEWORK_WORKFLOW_BODIES.map(({ body, workflowId }) => [workflowId, body]),
 );
 
-import { lookupCodeWorkflow, registerCodeWorkflow } from "#execution/in-process/code-workflows.js";
-export { registerCodeWorkflow };
+import { lookupCodeWorkflow } from "#execution/in-process/code-workflows.js";
 
 interface Run {
   readonly runId: string;

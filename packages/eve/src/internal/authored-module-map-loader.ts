@@ -77,14 +77,14 @@ async function hydrateCompiledModuleMapFromManifest(
       (node) => node.extensionMounts.length > 0,
     )
   ) {
+    const moduleMapPath = join(runtimeAppRoot, ".eve", "compile", "authored-module-map.mjs");
+    const { code } = await bundleAuthoredModuleMapForGeneration({
+      appRoot: authoredAppRoot,
+      manifest,
+      moduleMapPath,
+      resolveExternalPaths: true,
+    });
     if (isInProcessCompile() && supportsInMemoryEsm()) {
-      const moduleMapPath = join(runtimeAppRoot, ".eve", "compile", "authored-module-map.mjs");
-      const { code } = await bundleAuthoredModuleMapForGeneration({
-        appRoot: authoredAppRoot,
-        manifest,
-        moduleMapPath,
-        resolveExternalPaths: true,
-      });
       const moduleNamespace = (await importInMemoryEsm({
         code,
         parentPath: join(authoredAppRoot, "package.json"),
@@ -97,13 +97,6 @@ async function hydrateCompiledModuleMapFromManifest(
       }
       return parsed.data;
     }
-    const moduleMapPath = join(runtimeAppRoot, ".eve", "compile", "authored-module-map.mjs");
-    const { code } = await bundleAuthoredModuleMapForGeneration({
-      appRoot: authoredAppRoot,
-      manifest,
-      moduleMapPath,
-      resolveExternalPaths: true,
-    });
     const hash = createHash("sha256").update(code).digest("hex");
     const fileName = `authored-module-map-${hash}.mjs`;
     const outputPath = join(runtimeAppRoot, ".eve", "compile", fileName);
