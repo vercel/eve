@@ -38,6 +38,7 @@ export interface ApprovedCall {
 
 export interface SuspendedStep {
   readonly event: StepCoordinates;
+  readonly excludedTools?: readonly string[];
   readonly messages: readonly ModelMessage[];
   readonly requests: readonly ApprovalAsk[];
   readonly approved?: readonly ApprovedCall[];
@@ -72,6 +73,7 @@ export interface RecoveredProgramCall {
 
 export interface ProgramRun {
   readonly callId: string;
+  readonly excludedTools?: readonly string[];
   readonly toolName: string;
   readonly code: string;
   readonly maxSubagents: number;

@@ -46,6 +46,7 @@ export async function askStepApprovals(
   step: Step,
   input: {
     readonly event: StepCoordinates;
+    readonly excludedTools?: readonly string[];
     readonly messages: readonly ModelMessage[];
     readonly requests: readonly ApprovalAsk[];
     readonly tasks: readonly RuntimeWorkflowTaskRequest[];
@@ -57,6 +58,7 @@ export async function askStepApprovals(
   const transition = askApprovals(step.view(), {
     endsTurn: input.endsTurn,
     event: input.event,
+    ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
     messages: input.messages,
     program: input.program,
     requests: input.requests,

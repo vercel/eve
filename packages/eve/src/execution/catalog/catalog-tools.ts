@@ -73,6 +73,7 @@ export function programInputIssue(
 export async function programSearch(callable: Callable, input: unknown): Promise<SearchOutput> {
   const skills = [...callable.skills.values()].filter((skill) => skill.deferred);
   const tool = createSearchTool({
+    connections: callable.connections,
     deferred: [...callable.deferred.values()],
     describe: callable.describe,
     reach: {
@@ -122,6 +123,7 @@ export function catalogTools(
     tools.set(SEARCH_TOOL_NAME, {
       announcements: announcements.catalog,
       definition: createSearchTool({
+        connections: callable.connections,
         deferred: [...callable.deferred.values()],
         describe: callable.describe,
         reach: {
