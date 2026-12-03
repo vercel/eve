@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 import { normalizeScheduleCollectionDefinition } from "#internal/authored-definition/schedule-collection.js";
+import { callableJsonSchema } from "#internal/testing/callable-schema.js";
 import { defineDynamicSchedules } from "#public/schedules/subscription.js";
 import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";
 
@@ -15,6 +16,11 @@ describe("normalizeScheduleCollectionDefinition", () => {
   it.each([
     ["no auth", { auth: undefined }, '"auth" is required'],
     ["no input schema", { inputSchema: undefined }, '"inputSchema" is required'],
+    [
+      "a function without schema metadata",
+      { inputSchema: () => ({}) },
+      '"inputSchema" is required',
+    ],
     ["a malformed schema", { inputSchema: { "~standard": {} } }, "validate function"],
     ["no run", { run: undefined }, '"run" is required'],
     [
@@ -117,9 +123,13 @@ describe("normalizeScheduleCollectionDefinition", () => {
     expect(normalizeScheduleCollectionDefinition(definition, "Invalid.").id).toBe(id);
   });
 
-  it("accepts a schema and callback without configured deliveries", () => {
+  it("accepts a callable Standard Schema and callback without configured deliveries", () => {
+    const inputSchema = callableJsonSchema<{ task: string }>({ type: "object" });
     expect(() =>
-      normalizeScheduleCollectionDefinition(defineDynamicSchedules(valid), "Invalid."),
+      normalizeScheduleCollectionDefinition(
+        defineDynamicSchedules({ ...valid, inputSchema }),
+        "Invalid.",
+      ),
     ).not.toThrow();
   });
 });

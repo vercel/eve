@@ -216,7 +216,7 @@ export function toModelSchema(
   schema: FlexibleSchema | undefined,
   direction: SchemaDirection,
 ): FlexibleSchema | undefined {
-  if (schema === undefined || typeof schema === "function" || !("~standard" in schema)) {
+  if (typeof getStandardSchemaProperties(schema)?.validate !== "function") {
     return schema;
   }
   const source = schema as StandardSchemaV1;
