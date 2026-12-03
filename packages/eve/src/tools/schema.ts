@@ -15,7 +15,12 @@ import type {
 
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
-import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import {
+  isJsonObjectValue,
+  parseJsonObject,
+  type JsonObject,
+  type JsonValue,
+} from "#shared/json.js";
 import {
   emitJsonSchema,
   getStandardSchemaProperties,
@@ -216,7 +221,7 @@ export function toModelSchema(
   schema: FlexibleSchema | undefined,
   direction: SchemaDirection,
 ): FlexibleSchema | undefined {
-  if (schema === undefined || typeof schema === "function" || !("~standard" in schema)) {
+  if (typeof getStandardSchemaProperties(schema)?.validate !== "function") {
     return schema;
   }
   const source = schema as StandardSchemaV1;
@@ -439,6 +444,34 @@ const SUBSCHEMA_MAP_KEYWORDS = [
   "patternProperties",
   "properties",
 ] as const;
+
+export function rebaseLocalJsonSchemaRefs(schema: JsonObject, prefix: string): JsonObject {
+  if (typeof schema.$id === "string" && schema.$id !== "" && !schema.$id.startsWith("#"))
+    return schema;
+
+  const node = { ...schema };
+  const { $ref } = node;
+  if (typeof $ref === "string" && ($ref === "#" || $ref.startsWith("#/"))) {
+    node.$ref = prefix + $ref.slice(1);
+  }
+
+  const rebase = (value: JsonValue): JsonValue =>
+    isJsonObjectValue(value) ? rebaseLocalJsonSchemaRefs(value, prefix) : value;
+  for (const keyword of ["items", ...SUBSCHEMA_KEYWORDS, ...SUBSCHEMA_LIST_KEYWORDS]) {
+    const value = node[keyword];
+    if (value !== undefined)
+      node[keyword] = Array.isArray(value) ? value.map(rebase) : rebase(value);
+  }
+  for (const keyword of SUBSCHEMA_MAP_KEYWORDS) {
+    const value = node[keyword];
+    if (isJsonObjectValue(value)) {
+      node[keyword] = Object.fromEntries(
+        Object.entries(value).map(([key, subschema]) => [key, rebase(subschema)]),
+      );
+    }
+  }
+  return node;
+}
 
 function prepareForValidation(schema: unknown): string | undefined {
   if (typeof schema === "boolean") return undefined;
