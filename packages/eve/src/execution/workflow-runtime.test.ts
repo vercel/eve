@@ -37,7 +37,6 @@ const getHookByTokenMock = vi.fn();
 const getRunRecordMock = vi.fn();
 const world = {
   capabilities: { atomicStartHook: { active: true }, deploymentAffinity: true },
-  createRunId: () => "owner-run",
   getDeploymentId: vi.fn(async () => "dpl_current"),
   runs: { get: getRunRecordMock },
 };
@@ -563,13 +562,14 @@ describe("createWorkflowRuntime#createSession", () => {
         },
         deploymentId: "dpl_current",
         experimental_retention: 0,
-        hook: {
-          metadata: { sessionId: OWNER_RUN_ID },
-          token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
-        },
-        world: expect.any(Object),
+        hook: expect.any(Function),
       },
     );
+    const selectedRunId = "wrun_sdk-selected-owner";
+    expect(startMock.mock.calls[0]![2].hook({ runId: selectedRunId })).toEqual({
+      metadata: { sessionId: selectedRunId },
+      token: sessionInboxHookToken(sessionCommandHookToken(selectedRunId)),
+    });
   });
 
   it("refuses to start a session on a world without atomic start hooks", async () => {
@@ -808,11 +808,7 @@ describe("createWorkflowRuntime#createSession", () => {
         },
         deploymentId: "dpl_current",
         experimental_retention: 0,
-        hook: {
-          metadata: { sessionId: OWNER_RUN_ID },
-          token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
-        },
-        world: expect.any(Object),
+        hook: expect.any(Function),
       },
     );
   });
@@ -862,11 +858,12 @@ describe("createWorkflowRuntime#createSession", () => {
       },
       deploymentId: "dpl_current",
       experimental_retention: 0,
-      hook: {
-        metadata: { sessionId: OWNER_RUN_ID },
-        token: sessionInboxHookToken("subagent:parent-session:call-1"),
-      },
-      world: expect.any(Object),
+      hook: expect.any(Function),
+    });
+    const selectedRunId = "wrun_sdk-selected-child";
+    expect(startMock.mock.calls[0]![2].hook({ runId: selectedRunId })).toEqual({
+      metadata: { sessionId: selectedRunId },
+      token: sessionInboxHookToken("subagent:parent-session:call-1"),
     });
   });
 
@@ -896,11 +893,7 @@ describe("createWorkflowRuntime#createSession", () => {
       },
       deploymentId: "dpl_current",
       experimental_retention: 0,
-      hook: {
-        metadata: { sessionId: OWNER_RUN_ID },
-        token: sessionInboxHookToken(sessionCommandHookToken(OWNER_RUN_ID)),
-      },
-      world: expect.any(Object),
+      hook: expect.any(Function),
     });
   });
 

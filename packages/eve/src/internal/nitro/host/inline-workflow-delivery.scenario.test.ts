@@ -26,6 +26,12 @@ interface RuntimeProbe {
     readonly initial: ProbePhase;
     readonly optedOut: ProbePhase;
     readonly result: { readonly marker: string; readonly childRunId: string } | null;
+    readonly session: {
+      readonly sessionId: string;
+      readonly statuses: readonly number[];
+      readonly calls: readonly QueueCall[][];
+      readonly replies: readonly string[];
+    };
   };
   readonly disabled: {
     readonly initial: ProbePhase;
@@ -63,6 +69,7 @@ async function probeHost(appRoot, outputDir, runtimeFlag, exerciseRuntimeOptOut)
   const holdWorld = {
     ...baseWorld,
     capabilities: { ...baseWorld.capabilities, experimental_queueHold: true },
+    getDeploymentId: async () => process.env.VERCEL_DEPLOYMENT_ID,
     async queue(name, message, options) {
       const runId = message.runId;
       const held = options?.experimental_hold !== undefined;
@@ -97,9 +104,9 @@ async function probeHost(appRoot, outputDir, runtimeFlag, exerciseRuntimeOptOut)
   };
   setWorld(holdWorld);
   globalThis[requestContextKey] = { get: () => requestContext };
-  const send = () => {
+  const send = (path = "/inline-probe", init) => {
     requestContext = { waitUntil: (promise) => waiting.push(promise) };
-    return server.fetch(new Request("https://example.com/inline-probe"), requestContext);
+    return server.fetch(new Request("https://example.com" + path, init), requestContext);
   };
   const settle = async () => {
     let count;
@@ -121,7 +128,43 @@ async function probeHost(appRoot, outputDir, runtimeFlag, exerciseRuntimeOptOut)
     const held = initial.calls.filter((call) => call.held);
     const result = held.length === 1 ? await getRun(held[0].runId).returnValue : null;
     let optedOut;
+    let session;
     if (exerciseRuntimeOptOut) {
+      const headers = {
+        authorization: "Basic " + Buffer.from("alice:fixture").toString("base64"),
+        "content-type": "application/json",
+      };
+      const createOffset = calls.length;
+      const created = await send("/eve/v1/session", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ message: "first" }),
+      });
+      const body = await created.json();
+      if (typeof body.sessionId !== "string") throw new Error(JSON.stringify(body));
+      await settle();
+      const createCalls = calls.slice(createOffset);
+      const followUpOffset = calls.length;
+      const followed = await send("/eve/v1/session/" + body.sessionId, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ message: "second" }),
+      });
+      await followed.body?.cancel();
+      await settle();
+      const followUpCalls = calls.slice(followUpOffset);
+      const stream = await send("/eve/v1/session/" + body.sessionId + "/stream?follow=false", {
+        headers,
+      });
+      const lines = await stream.text();
+      session = {
+        sessionId: body.sessionId,
+        statuses: [created.status, followed.status, stream.status],
+        calls: [createCalls, followUpCalls],
+        replies: lines.trim().split("\n").flatMap((line) => JSON.parse(line).facts ?? [])
+          .filter((event) => event.type === "content.completed" && event.data.kind === "text")
+          .map((event) => event.data.value),
+      };
       process.env.WORKFLOW_INLINE_DELIVERY = "0";
       const offset = calls.length;
       const response = await send();
@@ -134,7 +177,7 @@ async function probeHost(appRoot, outputDir, runtimeFlag, exerciseRuntimeOptOut)
         runtimeFlag: process.env.WORKFLOW_INLINE_DELIVERY,
       };
     }
-    return { initial, optedOut, result };
+    return { initial, optedOut, result, session };
   } finally {
     globalThis[requestContextKey] = previousContext;
     setWorld(baseWorld);
@@ -155,9 +198,15 @@ async function buildProbeApplication(flag: "0" | undefined) {
     files: {
       "agent/agent.ts": [
         'import { defineAgent } from "eve";',
-        'export default defineAgent({ model: "openai/gpt-5.4-mini", experimental: { workflow: { world: "local" } } });',
+        'import { mockModel } from "eve/evals";',
+        'export default defineAgent({ model: mockModel(({ lastUserMessage }) => "session:" + lastUserMessage), modelContextWindowTokens: 32_000, limits: { sessionTimeoutMs: false }, experimental: { workflow: { world: "local" } } });',
       ].join("\n"),
       "agent/instructions.md": "Reply briefly.\n",
+      "agent/channels/eve.ts": [
+        'import { httpBasic } from "eve/channels/auth";',
+        'import { eveChannel } from "eve/channels/eve";',
+        'export default eveChannel({ auth: httpBasic({ username: "alice", password: "fixture" }) });',
+      ].join("\n"),
       "agent/tools/probe.ts": [
         'import { defineWorkflowTool } from "eve/tools";',
         'import { run } from "../../lib/run";',
@@ -238,6 +287,16 @@ describe("inline Workflow delivery", () => {
       initial.calls.find((call) => call.runId === report.enabled.result?.childRunId)?.held,
     ).toBe(false);
     expect(initial.calls).toHaveLength(3);
+    expect(report.enabled.session.statuses).toEqual([202, 202, 200]);
+    for (const calls of report.enabled.session.calls) {
+      expect(calls).toContainEqual(
+        expect.objectContaining({ runId: report.enabled.session.sessionId, held: true }),
+      );
+    }
+    expect(report.enabled.session.replies).toEqual([
+      expect.stringMatching(/\bfirst\s*$/),
+      expect.stringMatching(/\bsecond\s*$/),
+    ]);
     expectQueued(report.enabled.optedOut);
     expectQueued(report.disabled.initial);
     expect(report.disabled.initial.runtimeFlag).toBe("0");

@@ -2,10 +2,15 @@ name: E2E Tests (Vercel)
 
 on:
   workflow_dispatch:
+    inputs:
+      inline_benchmark:
+        description: Compare held and queued Workflow delivery on hosted stress and live-model fixtures
+        type: boolean
+        default: false
   pull_request:
 
 concurrency:
-  group: e2e-vercel-${{ github.ref }}
+  group: e2e-vercel-${{ github.ref }}-${{ inputs.inline_benchmark || false }}
   cancel-in-progress: true
 
 permissions:
@@ -49,7 +54,7 @@ jobs:
     name: discover-fixtures
     runs-on: ubuntu-latest
     outputs:
-      world_matrix: ${{ steps.discover.outputs.world_matrix_vercel }}
+      world_matrix: ${{ steps.select.outputs.world_matrix }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,6 +65,18 @@ jobs:
         id: discover
         run: node .github/scripts/discover-e2e-fixtures.mjs
 
+      - name: Select hosted fixtures
+        id: select
+        env:
+          WORLD_MATRIX: ${{ steps.discover.outputs.world_matrix_vercel }}
+          INLINE_BENCHMARK: ${{ inputs.inline_benchmark || false }}
+        run: |
+          if [ "$INLINE_BENCHMARK" = "true" ]; then
+            WORLD_MATRIX="$(jq -c '[.[] | select(.name == "agent-workflow-stress" or .name == "agent-basic-runtime")]' <<<"$WORLD_MATRIX")"
+            test "$(jq 'length' <<<"$WORLD_MATRIX")" = 2
+          fi
+          echo "world_matrix=$WORLD_MATRIX" >> "$GITHUB_OUTPUT"
+
   # The Vercel world suite: every fixture deploys and runs once with
   # deterministic mock models (EVE_E2E_MODEL=mock), so this matrix proves the
   # deployed world's infrastructure — build, deploy, boot, streaming,
@@ -68,6 +85,7 @@ jobs:
   e2e:
     name: e2e-vercel (${{ matrix.name }})
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.inline_benchmark && 90 || 360 }}
     needs: [changes, discover-fixtures]
     environment:
       name: eve-ci
@@ -77,6 +95,7 @@ jobs:
     # seconds without running setup or evals.
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.inline_benchmark && 1 || 256 }}
       matrix:
         include: ${{ fromJSON(needs.discover-fixtures.outputs.world_matrix) }}
 
@@ -156,6 +175,8 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          INLINE_BENCHMARK: ${{ inputs.inline_benchmark || false }}
+          FIXTURE_NAME: ${{ matrix.name }}
         run: |
           set -euo pipefail
           mkdir -p "$EVE_EVAL_JUNIT_DIR"
@@ -180,6 +201,12 @@ jobs:
           vercel link --yes --project "$VERCEL_PROJECT_ID" "${team_args[@]}" "${token_args[@]}"
           vercel env pull --yes --environment=preview "${token_args[@]}"
           VERCEL_OIDC_TOKEN="$(node --env-file=.env.local -p 'process.env.VERCEL_OIDC_TOKEN ?? ""')"
+          if [ "$INLINE_BENCHMARK" = "true" ]; then
+            export WORKFLOW_INLINE_DELIVERY=1 EVE_INLINE_BENCHMARK=1
+            if [ "$FIXTURE_NAME" = "agent-basic-runtime" ]; then
+              export EVE_E2E_MODEL="$(jq -r '.models[0].id' "$GITHUB_WORKSPACE/e2e/matrix.json")"
+            fi
+          fi
           # Sandbox templates key on VERCEL_PROJECT_ID (present at build and
           # runtime). Do not add VERCEL_TEAM_ID: it does not exist at runtime,
           # so the deployed function could not resolve a team-scoped template.
@@ -188,11 +215,6 @@ jobs:
             VERCEL_TARGET_ENV=preview \
             VERCEL_PROJECT_ID="$VERCEL_PROJECT_ID" \
             pnpm exec eve build --profile "$EVE_BUILD_PROFILE"
-          DEPLOYMENT_URL="$(vercel deploy --prebuilt --yes --target=preview \
-            --env "EVE_E2E_MODEL=$EVE_E2E_MODEL" \
-            "${image_env_args[@]}" \
-            "${token_args[@]}" | tail -n 1)"
-
           wait_for_target() {
             local target="$1"
             local attempt status
@@ -212,6 +234,61 @@ jobs:
             return 1
           }
 
+          if [ "$INLINE_BENCHMARK" = "true" ]; then
+            benchmark_root="$GITHUB_WORKSPACE/.artifacts/inline-benchmark/$FIXTURE_NAME"
+            mkdir -p "$benchmark_root/on" "$benchmark_root/off"
+            deploy_arm() {
+              vercel deploy --prebuilt --force --yes --target=preview --regions iad1 \
+                --env "EVE_E2E_MODEL=$EVE_E2E_MODEL" \
+                --env "EVE_INLINE_BENCHMARK=1" \
+                --env "WORKFLOW_INLINE_DELIVERY=$1" \
+                "${image_env_args[@]}" "${token_args[@]}" | tail -n 1
+            }
+            on_url="$(deploy_arm 1)"
+            off_url="$(deploy_arm 0)"
+            wait_for_target "$on_url"
+            wait_for_target "$off_url"
+            for arm in on off; do
+              jq -n --arg sha "$GITHUB_SHA" --arg fixture "$FIXTURE_NAME" \
+                --arg model "$EVE_E2E_MODEL" --arg arm "$arm" \
+                --arg on "$on_url" --arg off "$off_url" \
+                '{sha: $sha, fixture: $fixture, model: $model, arm: $arm, region: "iad1", buildInline: "1", deployments: {on: $on, off: $off}, order: ["on", "off", "off", "on"]}' \
+                > "$benchmark_root/$arm/metadata.json"
+            done
+            benchmark_failed=0
+            pass=0
+            for arm in on off off on; do
+              pass=$((pass + 1))
+              target="$on_url"
+              if [ "$arm" = "off" ]; then target="$off_url"; fi
+              run_dir="$benchmark_root/$arm/pass-$pass"
+              mkdir -p "$run_dir"
+              eval_args=(--exclude-tag real-model)
+              if [ "$FIXTURE_NAME" = "agent-basic-runtime" ]; then
+                eval_args=(runtime/first-chat runtime/client-context --repeat 3 --timeout 180000)
+              fi
+              status=0
+              pnpm exec eve eval "${eval_args[@]}" --strict --verbose --max-concurrency 1 \
+                --url "$target" --junit "$run_dir/junit.xml" || status=$?
+              if [ "$FIXTURE_NAME" = "agent-workflow-stress" ] && [ "$status" = 0 ]; then
+                node "$GITHUB_WORKSPACE/scripts/workflow-stress-report.mjs" \
+                  --artifacts .eve/evals --json "$run_dir/stress.json" \
+                  --markdown "$run_dir/stress.md" || status=$?
+              fi
+              jq -n --arg arm "$arm" --argjson pass "$pass" --argjson exitCode "$status" \
+                '{arm: $arm, pass: $pass, exitCode: $exitCode}' > "$run_dir/result.json"
+              if [ -d .eve/evals ]; then mv .eve/evals "$run_dir/evals"; fi
+              if [ "$status" != 0 ]; then benchmark_failed=1; fi
+            done
+            echo "Inline benchmark: $FIXTURE_NAME, model $EVE_E2E_MODEL, iad1; order on/off/off/on." >> "$GITHUB_STEP_SUMMARY"
+            echo "Enabled: $on_url; disabled: $off_url. Raw timings and captures are in the per-arm artifacts." >> "$GITHUB_STEP_SUMMARY"
+            exit "$benchmark_failed"
+          fi
+
+          DEPLOYMENT_URL="$(vercel deploy --prebuilt --yes --target=preview \
+            --env "EVE_E2E_MODEL=$EVE_E2E_MODEL" \
+            "${image_env_args[@]}" \
+            "${token_args[@]}" | tail -n 1)"
           wait_for_target "$DEPLOYMENT_URL"
           npx eve eval --strict --verbose --exclude-tag real-model \
             --url "$DEPLOYMENT_URL" \
@@ -248,7 +325,7 @@ jobs:
             --output-format build-time
 
       - name: Report Workflow stress performance
-        if: success() && needs.changes.outputs.relevant == 'true' && matrix.name == 'agent-workflow-stress'
+        if: success() && needs.changes.outputs.relevant == 'true' && matrix.name == 'agent-workflow-stress' && !inputs.inline_benchmark
         run: |
           node ./scripts/workflow-stress-report.mjs \
             --artifacts e2e/fixtures/agent-workflow-stress/.eve/evals \
@@ -257,7 +334,7 @@ jobs:
           cat .artifacts/workflow-stress-report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Workflow stress performance
-        if: success() && needs.changes.outputs.relevant == 'true' && matrix.name == 'agent-workflow-stress'
+        if: success() && needs.changes.outputs.relevant == 'true' && matrix.name == 'agent-workflow-stress' && !inputs.inline_benchmark
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: workflow-stress-performance
@@ -267,6 +344,26 @@ jobs:
             e2e/fixtures/agent-workflow-stress/.eve/evals
           include-hidden-files: true
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload enabled inline benchmark
+        if: always() && needs.changes.outputs.relevant == 'true' && inputs.inline_benchmark
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: inline-benchmark-${{ matrix.name }}-on
+          path: .artifacts/inline-benchmark/${{ matrix.name }}/on
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload disabled inline benchmark
+        if: always() && needs.changes.outputs.relevant == 'true' && inputs.inline_benchmark
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: inline-benchmark-${{ matrix.name }}-off
+          path: .artifacts/inline-benchmark/${{ matrix.name }}/off
+          include-hidden-files: true
+          if-no-files-found: warn
           retention-days: 30
 
       - name: Upload eval artifacts
