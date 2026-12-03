@@ -1,7 +1,10 @@
 [
   "Build",
   "Compute",
+  "DefinedDurableTool",
   "Deployment",
+  "DurableToolContext",
+  "DurableToolDefinition",
   "Identity",
   "ModelCredentials",
   "Network",
@@ -12,7 +15,9 @@
   "StorePlatformHost",
   "Telemetry",
   "Triggers",
+  "defineDurableTool",
   "definePlatform",
+  "isDurableToolDefinition",
   "memory",
   "store",
   "vercel"

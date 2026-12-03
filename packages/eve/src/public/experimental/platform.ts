@@ -10,6 +10,13 @@ import {
 } from "#execution/actors/store-durable.js";
 import type { Actors } from "#execution/actors/types.js";
 import type { DurableHost } from "#execution/hosts.js";
+import {
+  defineDurableTool as defineDurableToolInternal,
+  isDurableToolDefinition as isDurableToolDefinitionInternal,
+  type DefinedDurableTool,
+  type DurableToolContext,
+  type DurableToolDefinition,
+} from "#execution/portable-tools/durable-tool.js";
 import type { HistoryChunkStore } from "#execution/session/record.js";
 import {
   definePlatform as definePlatformInternal,
@@ -43,6 +50,13 @@ export interface StorePlatformHost {
 /** Declares a custom hosting platform for `agent/platform.ts`. */
 export const definePlatform: typeof definePlatformInternal = definePlatformInternal;
 
+/** Declares an experimental portable durable tool that runs without `"use workflow"` transforms. */
+export const defineDurableTool: typeof defineDurableToolInternal = defineDurableToolInternal;
+
+/** Returns `true` when `value` was created by `defineDurableTool()`. */
+export const isDurableToolDefinition: typeof isDurableToolDefinitionInternal =
+  isDurableToolDefinitionInternal;
+
 /** Builds a durable host over any key-value `SessionStorage` implementation. */
 export function store(storage: SessionStorage, options?: StoreActorsOptions): StorePlatformHost {
   const actors = storeActors(storage, options);
@@ -67,7 +81,10 @@ export const vercel: PlatformDeclaration = vercelPlatform;
 export type {
   Build,
   Compute,
+  DefinedDurableTool,
   Deployment,
+  DurableToolContext,
+  DurableToolDefinition,
   Identity,
   ModelCredentials,
   Network,

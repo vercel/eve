@@ -22,7 +22,14 @@ import {
 } from "#execution/session/record.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { classifyAgentRootEntry } from "#discover/filesystem.js";
-import { definePlatform, memory, store, vercel } from "#public/experimental/platform.js";
+import {
+  defineDurableTool,
+  definePlatform,
+  isDurableToolDefinition,
+  memory,
+  store,
+  vercel,
+} from "#public/experimental/platform.js";
 
 const msg = (text: string): HarnessModelMessage => ({ role: "user", content: text }) as never;
 
@@ -56,6 +63,16 @@ describe("eve/experimental/platform self-hosting parity", () => {
     expect(custom.deployment).toBeDefined();
     expect(vercel.deployment).toBeDefined();
     expect(memory().actors).toBeDefined();
+    const durable = defineDurableTool({
+      description: "Experimental durable probe",
+      inputSchema: { type: "object", properties: {} },
+      background: true,
+      async execute(_input, ctx) {
+        await ctx.sleep(100);
+        return "ok";
+      },
+    });
+    expect(isDurableToolDefinition(durable)).toBe(true);
     expect(classifyAgentRootEntry("platform.ts", "file")).toBe("platform-module");
 
     const process1 = store(kv);
