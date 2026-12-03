@@ -4,7 +4,7 @@ import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbo
 import { resumeRunnableHook } from "#execution/session-inbox/owner.js";
 
 import type { RouteContext } from "#public/definitions/channel.js";
-import { buildAuthorizationCompletePage } from "#runtime/connections/authorization-complete-page.js";
+import { buildAuthorizationCallbackPage } from "#runtime/connections/authorization-callback-page.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 
 export async function handleConnectionCallbackRequest(
@@ -41,8 +41,8 @@ export async function handleConnectionCallbackRequest(
     return callbackNotPending();
   }
 
-  return buildAuthorizationCompletePage(
-    callback.params.error === undefined ? "authorized" : "failed",
+  return buildAuthorizationCallbackPage(
+    callback.params.error === undefined ? "received" : "failed",
   );
 }
 
