@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, readdir, readFile, rm } from "node:fs/promises";
-import { join, posix as pathPosix } from "node:path";
+import { cp, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { isAbsolute, join, posix as pathPosix, relative } from "node:path";
 
 import type {
   CompiledAgentManifest,
@@ -117,7 +117,7 @@ async function materializeSkill(input: {
   const skillRoot = join(input.nodeRoot, RESOURCE_SKILLS_DIRECTORY, input.skill.name);
 
   if (input.skill.sourceKind === "skill-package") {
-    await cp(input.skill.rootPath, skillRoot, { recursive: true, verbatimSymlinks: true });
+    await copySkillPackageDirectory({ sourcePath: input.skill.rootPath, targetPath: skillRoot });
     return;
   }
 
@@ -125,6 +125,34 @@ async function materializeSkill(input: {
     rootPath: input.nodeRoot,
     skill: normalizeSkillPackage(input.skill),
   });
+}
+
+async function copySkillPackageDirectory(input: {
+  readonly sourcePath: string;
+  readonly targetPath: string;
+}): Promise<void> {
+  const sourceRoot = await realpath(input.sourcePath);
+  const entries = await readdir(sourceRoot, { withFileTypes: true });
+  await mkdir(input.targetPath, { recursive: true });
+  for (const entry of entries) {
+    const entryPath = join(sourceRoot, entry.name);
+    let copyFrom = entryPath;
+    if (entry.isSymbolicLink()) {
+      const resolvedTarget = await realpath(entryPath).catch(() => undefined);
+      if (resolvedTarget !== undefined && isOutsideDirectory(sourceRoot, resolvedTarget)) {
+        copyFrom = resolvedTarget;
+      }
+    }
+    await cp(copyFrom, join(input.targetPath, entry.name), {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
+  }
+}
+
+function isOutsideDirectory(rootPath: string, candidatePath: string): boolean {
+  const rel = relative(rootPath, candidatePath);
+  return rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
 }
 
 function stripSkillPackageFiles(skill: CompiledSkillDefinition): CompiledSkillDefinition {

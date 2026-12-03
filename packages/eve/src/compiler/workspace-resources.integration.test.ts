@@ -1,4 +1,4 @@
-import { readlink, symlink } from "node:fs/promises";
+import { mkdir, readFile, readlink, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -43,5 +43,90 @@ describe("materializeWorkspaceResources", () => {
     expect(await readlink(join(resourceRoot, "skills/review/references/latest.md"))).toBe(
       "guide.md",
     );
+  });
+
+  it("materializes contents of symlinked skill package directories and external skill links", async (context) => {
+    const app = await createAppRoot("eve-workspace-resource-linked-skills-", {
+      files: {
+        "agent/agent.mjs":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
+        "agent/instructions.md": "Help with notes.",
+      },
+    });
+    const sharedRoot = join(app.appRoot, "shared-skills");
+    await mkdir(join(sharedRoot, "linked-package", "references"), { recursive: true });
+    await mkdir(join(sharedRoot, "shared-refs"), { recursive: true });
+    await mkdir(join(app.agentRoot, "skills", "linked-entries"), { recursive: true });
+    await Promise.all([
+      writeFile(
+        join(sharedRoot, "linked-package", "SKILL.md"),
+        "---\ndescription: Shared package skill.\n---\nUse shared package.\n",
+        "utf8",
+      ),
+      writeFile(
+        join(sharedRoot, "linked-package", "references", "guide.md"),
+        "shared package guide\n",
+        "utf8",
+      ),
+      writeFile(
+        join(sharedRoot, "entry-skill.md"),
+        "---\ndescription: Linked entry skill.\n---\nUse linked entry.\n",
+        "utf8",
+      ),
+      writeFile(join(sharedRoot, "shared-refs", "ref.md"), "shared ref\n", "utf8"),
+    ]);
+    try {
+      const dirLinkType = process.platform === "win32" ? "junction" : "dir";
+      await Promise.all([
+        symlink(
+          join(sharedRoot, "linked-package"),
+          join(app.agentRoot, "skills", "linked-package"),
+          dirLinkType,
+        ),
+        symlink(
+          join(sharedRoot, "entry-skill.md"),
+          join(app.agentRoot, "skills", "linked-entries", "SKILL.md"),
+        ),
+        symlink(
+          join(sharedRoot, "shared-refs"),
+          join(app.agentRoot, "skills", "linked-entries", "references"),
+          dirLinkType,
+        ),
+      ]);
+    } catch (error) {
+      if (
+        process.platform === "win32" &&
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error.code === "EACCES" || error.code === "EPERM")
+      ) {
+        context.skip("Windows does not permit file symlinks in this environment.");
+        return;
+      }
+      throw error;
+    }
+
+    const { paths } = await compileAgent({ startPath: app.appRoot });
+    const manifest = await loadCompiledManifest({
+      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
+    });
+    const resourceRoot = join(
+      paths.compileDirectoryPath,
+      manifest.workspaceResourceRoot.logicalPath,
+    );
+
+    expect(await readFile(join(resourceRoot, "skills/linked-package/SKILL.md"), "utf8")).toContain(
+      "Use shared package.",
+    );
+    expect(
+      await readFile(join(resourceRoot, "skills/linked-package/references/guide.md"), "utf8"),
+    ).toBe("shared package guide\n");
+    expect(await readFile(join(resourceRoot, "skills/linked-entries/SKILL.md"), "utf8")).toContain(
+      "Use linked entry.",
+    );
+    expect(
+      await readFile(join(resourceRoot, "skills/linked-entries/references/ref.md"), "utf8"),
+    ).toBe("shared ref\n");
   });
 });
