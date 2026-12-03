@@ -46,6 +46,7 @@ const workflowLineStore: SessionLineStore = {
         run.expiredAt,
       );
     }
+    return { terminal: run.status !== "pending" && run.status !== "running" };
   },
   async streamVersion(sessionId) {
     const world = await getWorld();

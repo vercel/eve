@@ -2,7 +2,11 @@ import { StreamDelivery } from "#client/delivery.js";
 import { deliveryEvents } from "#client/delivery-events.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import { controlCommand, type SessionControlOptions } from "#channel/types.js";
-import { readSessionEventStream, streamSessionEvents } from "#execution/session-event-stream.js";
+import {
+  readSessionEventHistory,
+  readSessionEventStream,
+  streamSessionEvents,
+} from "#execution/session-event-stream.js";
 import { prewarmWorkflowSession } from "#execution/session-prewarm.js";
 import {
   assertFollowableSession,
@@ -47,8 +51,12 @@ export const sessions = {
     return {
       id: sessionId,
       async *stream(options) {
-        if (options?.follow !== false) await assertFollowableSession(sessionId);
-        yield* streamSessionEvents(sessionId, options);
+        let follow = options?.follow;
+        if (follow !== false) {
+          const { terminal } = await assertFollowableSession(sessionId);
+          if (terminal) follow = false;
+        }
+        yield* streamSessionEvents(sessionId, { ...options, follow });
       },
     };
   },
@@ -70,8 +78,11 @@ export const sessions = {
       sessionId: endedSessionId,
       deliveryId: command.deliveryId,
       createStream: async function* (read) {
+        const { terminal } = await assertFollowableSession(endedSessionId);
         yield* deliveryEvents(
-          readSessionEventStream(endedSessionId, undefined, read?.signal),
+          terminal
+            ? readSessionEventHistory(endedSessionId, undefined, read?.signal)
+            : readSessionEventStream(endedSessionId, undefined, read?.signal),
           command.deliveryId,
           read?.signal,
         );

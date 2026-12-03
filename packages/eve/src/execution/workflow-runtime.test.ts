@@ -1316,6 +1316,44 @@ describe("createWorkflowRuntime#getLineStream", () => {
     expect(cancel).toHaveBeenCalled();
   });
 
+  it("bounds a followed line stream at its tail when the run is already terminal", async () => {
+    getRunRecordMock.mockResolvedValue({ status: "cancelled" });
+    const openCancel = vi.fn();
+    let reads = 0;
+    getRunMock.mockReturnValue({
+      getReadable: () => {
+        reads += 1;
+        if (reads === 1) {
+          return new ReadableStream<Uint8Array>({
+            pull: () => new Promise(() => {}),
+            cancel: openCancel,
+          });
+        }
+        let sent = false;
+        return Object.assign(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (!sent) {
+                sent = true;
+                controller.enqueue(encoder.encode(`${JSON.stringify({ line: 1 })}\n`));
+              }
+            },
+          }),
+          { getTailIndex: async () => 0 },
+        );
+      },
+    });
+
+    const lines = await createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    }).getLineStream("session-1");
+    const reader = lines.getReader();
+
+    expect(openCancel).toHaveBeenCalled();
+    expect(await reader.read()).toEqual({ done: false, value: { line: 1 } });
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+  });
+
   it("pulls a historical stream in parallel with its tail lookup", async () => {
     let releaseRun: (run: unknown) => void = () => {};
     getRunRecordMock.mockReturnValue(new Promise((resolve) => (releaseRun = resolve)));
