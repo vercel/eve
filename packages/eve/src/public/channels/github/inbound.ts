@@ -109,7 +109,7 @@ export function extractGitHubCommentTrigger(input: {
     kind: "mention",
     message: join(stripped),
     token,
-    typedText: join(stripped.filter((line) => !line.quoted)),
+    typedText: join(stripped.filter((line, i) => !(i < index && line.quoted))),
   };
 }
 

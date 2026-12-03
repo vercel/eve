@@ -327,6 +327,17 @@ describe("GitHub inbound parsing", () => {
     });
   });
 
+  it("keeps quoted lines typed after the mention so freeform answers retain them", () => {
+    const body = "@testbot use these settings:\n> timeout: 30\n> retries: 3";
+
+    expect(extractGitHubCommentTrigger({ body, botName: "testbot" })).toEqual({
+      kind: "mention",
+      message: "use these settings:\n> timeout: 30\n> retries: 3",
+      token: "@testbot",
+      typedText: "use these settings:\n> timeout: 30\n> retries: 3",
+    });
+  });
+
   it("ignores bot and hidden-marker comments in default dispatch", () => {
     expect(
       shouldDispatchGitHubComment({
