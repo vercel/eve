@@ -1,5 +1,5 @@
 import type { ModelMessage } from "ai";
-import { evaluateValues } from "#definitions/step.js";
+import { evaluateValues, stepCatalog } from "#definitions/step.js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -372,6 +372,59 @@ describe("evaluateValues", () => {
 
     expect(slotsOf(ctx, "instructions")).toEqual([]);
     expect(slotsOf(ctx, "tool")).toHaveLength(1);
+  });
+
+  it("skips live evaluation when restoreLive is false, then restores lazily with step history", async () => {
+    const seen: number[] = [];
+    const policy: Evaluate = () => defineInstructions({ content: "Policy." });
+    const ctx = session(
+      async (evalCtx) => {
+        const count = (await evalCtx.messages()).length;
+        seen.push(count);
+        return countTool(count);
+      },
+      [],
+      [policy],
+    );
+    await beforeCall(ctx, [user("a"), user("b")]);
+    expect(seen).toEqual([2]);
+
+    const bundle = compiledBundleOf(ctx)!;
+    ctx.set(
+      SessionAgentKey,
+      fromCompiledBundle({
+        ...bundle,
+        resolvedAgent: {
+          ...bundle.resolvedAgent,
+          definitions: bundle.resolvedAgent.definitions.filter(
+            ({ kind }) => kind !== "instructions",
+          ),
+        },
+      } as never),
+    );
+    forgetSessionLive(ctx.get(SessionIdKey)!);
+    await contextStorage.run(ctx, () =>
+      restoreDefinitions(ctx, {
+        conversation: [user("a"), user("b")],
+        restoreLive: false,
+        revision: "r2",
+      }),
+    );
+
+    expect(slotsOf(ctx, "instructions")).toEqual([]);
+    expect(readDefinitionsState(ctx).revision).toBe("r2");
+    expect(seen).toEqual([2]);
+
+    const catalog = await contextStorage.run(ctx, () =>
+      stepCatalog({
+        config: { tools: new Map() },
+        ctx,
+        finalReplyOnly: false,
+        session: { history: [user("a"), user("b")], rootSessionId: ctx.get(SessionIdKey)! },
+      }),
+    );
+    expect(seen).toEqual([2, 2]);
+    expect(catalog.get("count")?.description).toBe("Count 2.");
   });
 
   it("fails without changing what's installed, keeps nothing for a failed memo, and runs it again", async () => {

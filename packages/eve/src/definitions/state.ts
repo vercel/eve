@@ -131,34 +131,18 @@ export function sessionIdOf(ctx: Pick<ContextReader, "get">): string {
   return id;
 }
 
-function touchSessionLive(sessionId: string): Map<string, LiveEntry> | undefined {
-  const entries = liveSessions.get(sessionId);
-  if (entries === undefined) return undefined;
-  liveSessions.delete(sessionId);
-  liveSessions.set(sessionId, entries);
-  return entries;
-}
-
-function sessionLive(ctx: Pick<ContextReader, "get">): Map<string, LiveEntry> {
-  const sessionId = sessionIdOf(ctx);
-  let entries = touchSessionLive(sessionId);
-  if (entries === undefined) {
-    entries = new Map();
-    liveSessions.set(sessionId, entries);
-    if (liveSessions.size > MAX_CACHED_SESSIONS) {
-      liveSessions.delete(liveSessions.keys().next().value!);
-    }
-  }
-  return entries;
-}
-
 export function readLive(
   ctx: Pick<ContextReader, "get">,
   id: string,
   slot: Slot,
 ): { readonly live: unknown } | undefined {
-  const entry = touchSessionLive(sessionIdOf(ctx))?.get(id);
+  const sessionId = sessionIdOf(ctx);
+  const entries = liveSessions.get(sessionId);
+  if (entries === undefined) return undefined;
+  const entry = entries.get(id);
   if (entry === undefined || entry.digest !== slot.digest) return undefined;
+  liveSessions.delete(sessionId);
+  liveSessions.set(sessionId, entries);
   return { live: entry.live };
 }
 
@@ -168,7 +152,14 @@ export function writeLive(
   slot: Slot,
   live: unknown,
 ): void {
-  sessionLive(ctx).set(id, { digest: slot.digest, live });
+  const sessionId = sessionIdOf(ctx);
+  const entries = liveSessions.get(sessionId) ?? new Map<string, LiveEntry>();
+  liveSessions.delete(sessionId);
+  liveSessions.set(sessionId, entries);
+  if (liveSessions.size > MAX_CACHED_SESSIONS) {
+    liveSessions.delete(liveSessions.keys().next().value!);
+  }
+  entries.set(id, { digest: slot.digest, live });
 }
 
 export function clearLive(ctx: Pick<ContextReader, "get">, id: string): void {

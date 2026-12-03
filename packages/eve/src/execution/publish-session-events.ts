@@ -633,7 +633,10 @@ export async function publishTerminalSessionEvent(input: {
   readonly turnId?: string;
   readonly projection?: SessionProjection;
 }): Promise<void> {
-  const sessionId = (input.serializedContext["eve.sessionId"] as string | undefined) ?? "";
+  const sessionId =
+    (input.serializedContext["eve.sessionId"] as string | undefined) ??
+    input.sessionState?.sessionId ??
+    "";
   if (sessionId.length > 0) forgetSessionLive(sessionId);
   const fields = { errorId: input.errorId, sessionId };
   const type = "session.ended";
