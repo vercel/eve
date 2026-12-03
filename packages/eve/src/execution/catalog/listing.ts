@@ -31,6 +31,7 @@ interface Capped<T> {
 
 interface CatalogListing {
   readonly connections: Capped<ListedConnection>;
+  readonly hasUnnamespacedEntries: boolean;
   readonly kinds: readonly Kind[];
   readonly namespaces: Capped<string>;
   readonly subscriptions?: Capped<string>;
@@ -82,6 +83,7 @@ function listCatalog(catalog: Listed): CatalogListing {
   ].sort(compareCodeUnits);
   return {
     connections: capped(connections, MAX_LISTED_CONNECTIONS),
+    hasUnnamespacedEntries: deferredNames(catalog).some((name) => namespaceOf(name) === ""),
     kinds,
     namespaces: { ...namespaces, items: [...namespaces.items].sort(compareCodeUnits) },
     subscriptions:
@@ -156,7 +158,7 @@ function renderCatalogAnnouncement(
 }
 
 function renderListing(
-  { connections, kinds, namespaces, subscriptions }: CatalogListing,
+  { connections, hasUnnamespacedEntries, kinds, namespaces, subscriptions }: CatalogListing,
   programTool: string | undefined,
 ): string {
   const subscribable =
@@ -183,6 +185,11 @@ function renderListing(
     const listed = [...namespaces.items, ...(namespaces.more ? ["and more"] : [])];
     lines.push(
       `Namespaces, whose entries are named <namespace>__<name>; search one with "<namespace>__": ${listed.join(", ")}`,
+    );
+  }
+  if (hasUnnamespacedEntries) {
+    lines.push(
+      "Some entries have no namespace; search with words describing the capability you need.",
     );
   }
   if (connections.items.length > 0) {
