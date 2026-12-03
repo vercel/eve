@@ -192,4 +192,55 @@ describe("portable tool runner", () => {
     expect(sideEffects).toBe(1);
     expect(sleeps).toEqual([150]);
   });
+
+  it("runs nested ctx.step() inline without replay counter drift and rejects suspending inside ctx.step()", async () => {
+    const actors = storeActors(createMemorySessionStorage());
+    let outerRuns = 0;
+    const handler: PortableToolHandler<Record<string, never>, string> = async (_input, ctx) => {
+      const a = await ctx.step("outer", async () => {
+        outerRuns += 1;
+        return await ctx.step("fetch", () => "inner");
+      });
+      await ctx.sleep(100);
+      const b = await ctx.step("fetch", () => "sibling");
+      return `${a}:${b}`;
+    };
+
+    const s1 = await activatePortableToolActor({
+      actors,
+      actorId: "tool-nested",
+      handler,
+      initialInput: {},
+      now: () => 1_000,
+    });
+    expect(s1.status).toBe("suspended");
+    if (s1.status !== "suspended" || s1.wait?.kind !== "sleep") return;
+
+    await wakePortableToolActor(actors, "tool-nested", {
+      kind: "sleep.fired",
+      key: s1.wait.key,
+    });
+    const s2 = await activatePortableToolActor({
+      actors,
+      actorId: "tool-nested",
+      handler,
+      now: () => 1_100,
+    });
+    expect(s2.status).toBe("done");
+    expect(s2.output).toBe("inner:sibling");
+    expect(outerRuns).toBe(1);
+
+    const bad = await activatePortableToolActor({
+      actors,
+      actorId: "tool-nested-sleep",
+      handler: async (_input, ctx) =>
+        await ctx.step("outer", async () => {
+          await ctx.sleep(100);
+          return "unreachable";
+        }),
+      initialInput: {},
+    });
+    expect(bad.status).toBe("failed");
+    expect(bad.errorMessage).toMatch(/Cannot call ctx\.sleep\(\) inside ctx\.step\(\)/u);
+  });
 });
