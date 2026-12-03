@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { TakenOverError } from "#execution/actors/types.js";
 import { createInitialSessionValues } from "#execution/initial-session-values.js";
 import { finalizeSession } from "#execution/session/finalization.js";
 import {
@@ -128,5 +129,25 @@ describe("runPreparedSession deferred session timeout", () => {
       expect.objectContaining({ error: failure, kind: "failed" }),
       expect.anything(),
     );
+  });
+});
+
+describe("runPreparedSession ownership loss", () => {
+  it("stops without finalizing when a newer writer takes the session over", async () => {
+    const timeout: SessionTimeoutControl = {
+      dispose: vi.fn(async () => {}),
+      getDeadline: () => new Date(),
+      handleTimerElapsed: async () => "expired",
+      recordActivity: vi.fn(),
+      start: vi.fn(async () => {}),
+    };
+    const takenOver = new TakenOverError("session:session-1", 1, 2);
+    const host = makeHost("done");
+    host.runTurnStep = vi.fn(async () => {
+      throw takenOver;
+    });
+
+    await expect(runPreparedSession(makeBoot(timeout), makeInbox(), host)).rejects.toBe(takenOver);
+    expect(finalizeSession).not.toHaveBeenCalled();
   });
 });

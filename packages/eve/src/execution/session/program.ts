@@ -1,4 +1,5 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
+import { TakenOverError } from "#execution/actors/types.js";
 import { settleControlDeliveryStep } from "#execution/session/settle-control-delivery-step.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
@@ -170,6 +171,7 @@ export async function runPreparedSession(
     });
     return result;
   } catch (error) {
+    if (error instanceof TakenOverError) throw error;
     if (!finalizing) {
       await finalizeSession(
         { error, kind: "failed", turnId: progress.turnId },

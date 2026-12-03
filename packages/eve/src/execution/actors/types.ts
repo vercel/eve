@@ -70,7 +70,4 @@ export interface Actors {
     actorId: string,
     options?: { readonly afterIndex?: number; readonly signal?: AbortSignal },
   ): AsyncIterable<Uint8Array>;
-  dueAlarms(
-    now?: number,
-  ): Promise<readonly { readonly actorId: string; readonly alarm: ActorAlarm }[]>;
 }

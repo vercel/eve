@@ -4,14 +4,14 @@ import { defineActorsConformanceSuite } from "#execution/actors/actors.conforman
 import { createMemorySessionStorage } from "#execution/actors/session-storage.js";
 import { storeActors } from "#execution/actors/store-actors.js";
 
-defineActorsConformanceSuite("store(kv) single-writer 4-method", () =>
-  storeActors(createMemorySessionStorage({ cas: false, subscribe: false }), {
+defineActorsConformanceSuite("store(kv) single-writer get/put/delete", () =>
+  storeActors(createMemorySessionStorage({ cas: false, subscribe: false, getMany: false }), {
     pollIntervalMs: 5,
     singleWriter: true,
   }),
 );
 
-defineActorsConformanceSuite("store(kv) CAS + subscribe", () =>
+defineActorsConformanceSuite("store(kv) CAS + subscribe + getMany", () =>
   storeActors(createMemorySessionStorage({ cas: true, subscribe: true })),
 );
 
