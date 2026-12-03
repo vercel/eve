@@ -119,7 +119,7 @@ describe("withoutDeclinedContent", () => {
       withoutDeclinedContent(searched, { recordInputs: true, recordOutputs: false }),
     ).toBeUndefined();
   });
-  it.fails("redacts the AI SDK prompt, transcription, and decision content attributes", () => {
+  it("redacts the AI SDK prompt, transcription, and decision content attributes", () => {
     const span = {
       "ai.decision.answers": '["yes"]',
       "ai.decision.questions": '["Continue?"]',
