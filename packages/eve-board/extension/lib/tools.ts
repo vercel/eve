@@ -7,9 +7,8 @@ import { z } from "zod";
 import type { BoardAuthorizeAction } from "./authorize.ts";
 import {
   listAccessibleBoards,
+  matchesBoard,
   resolveBoards,
-  resolveSessionBoard,
-  selectBoard,
   selectBoardAsync,
   type ResolvedBoardConfig,
 } from "./boards.ts";
@@ -31,6 +30,7 @@ import {
   BOARD_NAME_PATTERN,
   BOARD_UPLOAD_LIMIT,
   boardAllows,
+  boardErrorCode,
   boardPostId,
   type BoardClient,
   type BoardMessage,
@@ -108,12 +108,16 @@ async function clientFor(
   return { board: resolved, client: boardClients(resolved).model };
 }
 
-function threadOrCurrent(id: string | undefined, ctx: ToolContext, targetKey: string): string {
+function threadOrCurrent(
+  id: string | undefined,
+  ctx: ToolContext,
+  target: ResolvedBoardConfig,
+): string {
   if (id !== undefined) return id;
   const sessionKey = sessionBoard(ctx);
-  if (sessionKey !== undefined && sessionKey !== targetKey) {
+  if (sessionKey !== undefined && !matchesBoard(target, sessionKey)) {
     throw new Error(
-      `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${targetKey}".`,
+      `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${target.key}".`,
     );
   }
   const thread = currentThread(ctx);
@@ -141,29 +145,30 @@ async function replyTarget(
   if (meta.boardThread) {
     const { board, client } = await clientFor(settings, boardKey, ctx);
     const sessionKey = meta.board || undefined;
-    if (sessionKey !== undefined && sessionKey !== board.key) {
-      throw new Error(
-        `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${board.key}".`,
-      );
+    if (sessionKey !== undefined) {
+      if (!matchesBoard(board, sessionKey)) {
+        throw new Error(
+          `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${board.key}".`,
+        );
+      }
+    } else if (boardKey !== undefined && !board.shorthand) {
+      const own = await selectBoardAsync(settings(), undefined, undefined).catch(() => undefined);
+      if (own === undefined || !matchesBoard(board, own.key)) {
+        throw new Error(
+          `Pass the thread's \`id\`: this session's thread isn't on board "${board.key}".`,
+        );
+      }
     }
     return { board, client, targetId: meta.boardThread };
   }
   const held = activeSessionClaim();
   if (held !== null) {
-    if (boardKey !== undefined) {
-      const resolved = await selectBoardAsync(settings(), boardKey, held.board);
-      if (resolved.key !== held.board) {
-        throw new Error(
-          `Pass the thread's \`id\`: this session holds task #${held.claim.taskId} on board "${held.board}", not "${resolved.key}".`,
-        );
-      }
-      return {
-        board: resolved,
-        client: boardClients(resolved).model,
-        targetId: held.claim.taskId,
-      };
+    const resolved = await selectBoardAsync(settings(), boardKey, held.board);
+    if (boardKey !== undefined && !matchesBoard(resolved, held.board)) {
+      throw new Error(
+        `Pass the thread's \`id\`: this session holds task #${held.claim.taskId} on board "${held.board}", not "${resolved.key}".`,
+      );
     }
-    const resolved = resolveSessionBoard(settings(), held.board);
     return {
       board: resolved,
       client: boardClients(resolved).model,
@@ -212,9 +217,9 @@ async function settleSessionTask(
   stopClaimRenewal(held.claim.token);
   let resolved: ResolvedBoardConfig;
   try {
-    resolved = resolveSessionBoard(settings(), held.board);
+    resolved = await selectBoardAsync(settings(), undefined, held.board);
   } catch (error) {
-    clearSessionClaim();
+    if (boardErrorCode(error) === undefined) clearSessionClaim();
     throw error;
   }
   const client = boardClients(resolved).deployment;
@@ -583,7 +588,7 @@ export function defineBoardScheduleTool(settings: Settings) {
     async execute({ board: boardKey, id, sync, ...timing }, ctx) {
       const { board: resolved, client: board } = await clientFor(settings, boardKey, ctx);
       const schedule = await board.schedule(
-        { re: threadOrCurrent(id, ctx, resolved.key) },
+        { re: threadOrCurrent(id, ctx, resolved) },
         { ...timing, noSync: sync !== true },
       );
       return { id: schedule.id, next: schedule.next, re: schedule.re };
@@ -621,7 +626,8 @@ export function defineBoardSchedulesTool(settings: Settings) {
     async execute({ board: boardKey, id, channel }, ctx) {
       const { board: resolved, client: board } = await clientFor(settings, boardKey, ctx);
       const sessionKey = sessionBoard(ctx);
-      const sameBoard = sessionKey === undefined || sessionKey === resolved.key;
+      const sameBoard =
+        sessionKey === undefined ? boardKey === undefined : matchesBoard(resolved, sessionKey);
       const re = id ?? (channel === undefined && sameBoard ? currentThread(ctx) : undefined);
       const schedules = await board.schedules(
         re !== undefined
@@ -806,7 +812,7 @@ async function watchAuthorizationDenial(
     const callerBoard =
       typeof caller.attributes.board_key === "string" ? caller.attributes.board_key : undefined;
     if (
-      (callerBoard !== undefined && callerBoard !== board.key) ||
+      (callerBoard !== undefined && !matchesBoard(board, callerBoard)) ||
       (callerBoard === undefined && !board.shorthand)
     ) {
       return claiming
@@ -943,22 +949,23 @@ export function defineBoardWatchesTool(settings: Settings) {
       const set = resolveBoards(currentSettings);
       const sessionKey = sessionBoard(ctx);
       if (
-        set.discover ||
+        set.fallback !== undefined ||
         boardKey !== undefined ||
         sessionKey !== undefined ||
         set.byKey.size === 1
       ) {
-        const resolved = set.discover
-          ? await selectBoardAsync(currentSettings, boardKey, sessionKey, { needsMetadata: true })
-          : selectBoard(set, boardKey, sessionKey);
-        await assertWatchAuthorized(resolved, "watches", ctx);
-        const { deployment, watchChannel } = boardClients(resolved);
+        const { config, deployment, watchChannel } = await authorizingWatch(
+          () => currentSettings,
+          boardKey,
+          "watches",
+          ctx,
+        );
         const watches = await listWatches({
           client: deployment,
           details: details === true,
           watchChannel,
         });
-        return set.shorthand ? { watches } : { board: resolved.key, watches };
+        return config.shorthand ? { watches } : { board: config.key, watches };
       }
       const checked = await Promise.all(
         [...set.byKey.values()].map(async (entry) => ({

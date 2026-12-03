@@ -1,15 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { ChannelFrom } from "eve/channels";
-
-import {
-  createBoardChannel,
-  type BoardChannelContext,
-  type BoardChannelState,
-  type BoardReceiveTarget,
-} from "../extension/lib/board-channel.ts";
-import { createBoardClient, listTeamBoards, type BoardSettings } from "../extension/lib/client.ts";
+import { createBoardChannel, type BoardChannelState } from "../extension/lib/board-channel.ts";
+import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
 import {
   defineBoardBoardsTool,
   defineBoardClaimTaskTool,
@@ -20,54 +13,15 @@ import {
   defineBoardWatchesTool,
   defineBoardWatchTool,
 } from "../extension/lib/tools.ts";
-import { recorder, runTool, startTeamBoards } from "./helpers.ts";
-
-interface CompiledDiscoveryChannel {
-  readonly routes: readonly {
-    readonly method: string;
-    readonly path: string;
-    handler(
-      request: Request,
-      args: {
-        from: ChannelFrom<BoardChannelState>;
-        params: Readonly<Record<string, string>>;
-        waitUntil(promise: Promise<unknown>): void;
-      },
-    ): Promise<Response>;
-  }[];
-  receive(
-    input: { message: string; target: BoardReceiveTarget },
-    ctx: { from: ChannelFrom<BoardChannelState> },
-  ): Promise<unknown>;
-  readonly adapter: {
-    createAdapterContext(base: { state: BoardChannelState; session: unknown }): BoardChannelContext;
-    fetchFile(url: string): Promise<{ bytes: Buffer; mediaType?: string } | null>;
-  };
-}
-
-const compiledOf = (channel: unknown) => channel as CompiledDiscoveryChannel;
-
-async function triggerWake(
-  route: CompiledDiscoveryChannel["routes"][number],
-  url: string,
-  params: Readonly<Record<string, string>>,
-  from: ChannelFrom<BoardChannelState>,
-  deliveries: readonly unknown[],
-) {
-  const pending: Promise<unknown>[] = [];
-  const waitUntil = (promise: Promise<unknown>) => void pending.push(promise);
-  for (let attempt = 0; attempt < 10 && deliveries.length === 0; attempt += 1) {
-    pending.length = 0;
-    const response = await route.handler(new Request(url, { method: "POST" }), {
-      from,
-      params,
-      waitUntil,
-    });
-    assert.equal(response.status, 202);
-    await Promise.all(pending);
-    if (deliveries.length === 0) await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
+import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
+import {
+  compiledChannel,
+  recorder,
+  runTool,
+  startBoard,
+  startTeamBoards,
+  triggerWake,
+} from "./helpers.ts";
 
 test("default config discovers newly created boards, defaults omitted board to General, wakes by immutable ID across renames, and keeps legacy General wakes working", async () => {
   const team = await startTeamBoards([
@@ -128,7 +82,7 @@ test("default config discovers newly created boards, defaults omitted board to G
   );
   assert.equal(aiWatch.board, "brd_aigw");
 
-  const channel = compiledOf(createBoardChannel(settings));
+  const channel = compiledChannel(createBoardChannel(settings));
   const namedWake = channel.routes.find((route) => route.path === "/eve/v1/board/:board/wake")!;
   const shorthandWake = channel.routes.find((route) => route.path === "/eve/v1/board/wake")!;
 
@@ -173,8 +127,16 @@ test("default config discovers newly created boards, defaults omitted board to G
     name: "log.txt",
     type: "text/plain",
   });
-  const fetched = await channel.adapter.fetchFile(`board-attachment:brd_aigw/${uploaded.id}`);
+  const fetched = await channel.adapter.fetchFile(`board-attachment:brd_aigw/${uploaded.id}`, {
+    state: { board: "brd_aigw" },
+  });
   assert.deepEqual(fetched?.bytes, Buffer.from([65, 66, 67]));
+  assert.equal(
+    await channel.adapter.fetchFile(`board-attachment:brd_aigw/${uploaded.id}`, {
+      state: { board: "brd_infra" },
+    }),
+    null,
+  );
   assert.equal(await channel.adapter.fetchFile(`board-attachment:unknown/${uploaded.id}`), null);
 
   const generalMsg = (
@@ -209,9 +171,9 @@ test("default config discovers newly created boards, defaults omitted board to G
   assert.equal(team.boardCalls.length, boardCallsBeforeMiss);
 });
 
-test("boards overrides apply regardless of key, name, or ID, '*' sets fallback defaults, and cross-team static entries coexist with discovery", async () => {
+test("boards overrides apply across key, name, ID, renames, cold-start replies, and a renamed default board without creating missing boards", async () => {
   const team = await startTeamBoards([
-    { default: true, id: "brd_gen", name: "General" },
+    { default: true, id: "brd_main", name: "Main" },
     { id: "brd_sec", name: "Security", visibility: "private" },
     { id: "brd_ops", name: "Operations" },
     { id: "brd_aigw", name: "AI Gateway" },
@@ -225,14 +187,53 @@ test("boards overrides apply regardless of key, name, or ID, '*' sets fallback d
     },
     boards: {
       "*": { can: ["read", "post", "label"] },
+      general: { can: ["read"] },
+      missing: { can: ["read"] },
       ops: { can: ["read"], id: "brd_ops" },
       partner: { can: ["read", "post"], name: "shared", team: "acme-partner" },
       security: { can: ["read"] },
     },
     profile: "helper",
+    team: "vercel",
   };
   const settings = () => config;
   const post = defineBoardPostTool(settings);
+
+  const mainRoot = (
+    await team.byId.get("brd_main")!.as("alice", "/messages", { channel: "dev", text: "On Main." })
+  ).message;
+  const readMain = await runTool(
+    defineBoardReadTool(settings),
+    { id: mainRoot.id },
+    { callId: "rd-main" },
+  );
+  assert.equal(readMain.message.text, "On Main.");
+  await assert.rejects(
+    runTool(post, { channel: "dev", text: "Blocked by general override." }, { callId: "p-main" }),
+    /not allowed|forbidden|can't|may not/iu,
+  );
+
+  await assert.rejects(
+    runTool(
+      defineBoardReadTool(settings),
+      { board: "missing", channel: "dev" },
+      { callId: "rd-missing" },
+    ),
+    /no board named missing/u,
+  );
+
+  const secRoot = (
+    await team.byId.get("brd_sec")!.as("alice", "/messages", { channel: "alerts", text: "Sec" })
+  ).message;
+  const coldChannel = compiledChannel(createBoardChannel(settings));
+  const coldCtx = coldChannel.adapter.createAdapterContext({
+    session: { id: "s-sec" },
+    state: { board: "brd_sec", channel: "alerts", task: null, threadId: secRoot.id },
+  });
+  await assert.rejects(
+    coldCtx.board.reply("Cold bypass?"),
+    /not allowed|forbidden|can't|may not/iu,
+  );
 
   for (const ref of ["security", "Security", "brd_sec"]) {
     await assert.rejects(
@@ -273,26 +274,86 @@ test("boards overrides apply regardless of key, name, or ID, '*' sets fallback d
     { board: "brd_sec", channel: "alerts", instructions: "Watch security read-only." },
     { callId: "w-sec" },
   );
+  await runTool(
+    defineBoardWatchTool(settings),
+    { board: "ops", channel: "deploys", instructions: "Watch ops." },
+    { callId: "w-ops" },
+  );
   assert.deepEqual(authEvents, [
-    { board: "brd_aigw", boardName: "AI Gateway", team: undefined },
-    { board: "security", boardName: "security", team: undefined },
+    { board: "brd_aigw", boardName: "AI Gateway", team: "vercel" },
+    { board: "security", boardName: "Security", team: "vercel" },
+    { board: "ops", boardName: "Platform Ops", team: "vercel" },
   ]);
+  assert.deepEqual([...new Set(team.listCalls.map((call) => call.team))].sort(), [
+    "acme-partner",
+    "vercel",
+  ]);
+
+  const opsThread = (
+    await team.byId.get("brd_ops")!.as("alice", "/messages", { channel: "deploys", text: "Ship" })
+  ).message;
+  const opsPerson = {
+    attributes: {
+      actor_kind: "person",
+      board: "brd_ops",
+      board_key: "brd_ops",
+      principal: "vercel:user:alice",
+    },
+    authenticator: "board-watcher",
+    principalId: "vercel:user:alice+notes",
+    principalType: "user",
+  };
+  const opsWatches = await runTool(
+    defineBoardWatchesTool(() => ({ ...config, authorize: undefined })),
+    {},
+    {
+      auth: opsPerson,
+      callId: "ws-ops",
+      metadata: { board: "brd_ops", boardThread: opsThread.id },
+    },
+  );
+  assert.equal(opsWatches.board, "ops");
 
   const listed = await runTool(defineBoardBoardsTool(settings), {}, { callId: "ls-all" });
   const keys = listed.boards.map((entry: { board: string }) => entry.board);
-  assert.ok(keys.includes("brd_gen"));
+  assert.ok(keys.includes("general"));
   assert.ok(keys.includes("security"));
   assert.ok(keys.includes("ops"));
   assert.ok(keys.includes("brd_aigw"));
   assert.ok(keys.includes("partner"));
   assert.ok(!keys.includes("brd_sec"));
   assert.ok(!keys.includes("brd_ops"));
+  assert.ok(!keys.includes("brd_main"));
 });
 
-test("forged wake requests return 404 without pulling matches and throttle miss refreshes while allowing newly created boards", async () => {
+test("a name-based override applies by board ID when its team is written differently from the discovery team", async () => {
+  await startTeamBoards([
+    { default: true, id: "brd_gen", name: "General" },
+    { id: "brd_sec", name: "Security" },
+  ]);
+  for (const team of ["vercel", "team_vercel"]) {
+    const settings = (): BoardSettings => ({
+      boards: { security: { can: ["read"], team } },
+      profile: "helper",
+    });
+    for (const ref of ["security", "Security", "brd_sec"]) {
+      await assert.rejects(
+        runTool(
+          defineBoardPostTool(settings),
+          { board: ref, channel: "alerts", text: "Bypass?" },
+          { callId: `${team}-${ref}` },
+        ),
+        /can't|may not|forbidden/iu,
+        `${team} ${ref}`,
+      );
+    }
+  }
+});
+
+test("forged wake requests return 404 without pulling matches and throttle miss refreshes while allowing newly created boards on cache miss", async () => {
   const team = await startTeamBoards([{ default: true, id: "brd_gen", name: "General" }]);
   const settings = (): BoardSettings => ({ profile: "helper" });
-  const channel = compiledOf(createBoardChannel(settings));
+  const channel = compiledChannel(createBoardChannel(settings));
   const namedWake = channel.routes.find((route) => route.path === "/eve/v1/board/:board/wake")!;
   const { from } = recorder();
   const pending: Promise<unknown>[] = [];
@@ -310,12 +371,21 @@ test("forged wake requests return 404 without pulling matches and throttle miss 
   assert.equal(team.listCalls.length, 0);
   assert.equal(pending.length, 0);
 
+  await runTool(defineBoardBoardsTool(settings), {}, { callId: "warm-cache" });
+  assert.equal(team.listCalls.length, 1);
+
   const newlyCreated = await team.addBoard({ id: "brd_fresh", name: "Fresh Board" });
-  const freshWatch = await runTool(
-    defineBoardWatchTool(settings),
-    { board: "Fresh Board", channel: "dev", instructions: "Handle fresh events." },
-    { callId: "w-fresh" },
-  );
+  const freshWatch = await createWatch({
+    action: { type: "converse" },
+    boardKey: "brd_fresh",
+    client: createBoardClient({ id: "brd_fresh", profile: "helper" }),
+    id: "w-fresh1",
+    instructions: "Handle fresh events.",
+    tail: "dev",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  assert.equal(team.listCalls.length, 1);
+
   const posted = (
     await newlyCreated.as("alice", "/messages", { channel: "dev", text: "New board event." })
   ).message;
@@ -327,6 +397,7 @@ test("forged wake requests return 404 without pulling matches and throttle miss 
     freshRecorder.from,
     freshRecorder.deliveries,
   );
+  assert.equal(team.listCalls.length, 2);
   assert.equal(freshRecorder.deliveries.length, 1);
   assert.equal(
     freshRecorder.deliveries[0]!.address,
@@ -385,7 +456,7 @@ test("claim_task, reply, complete_task, and proactive to(boardChannel()) work on
   );
   assert.equal(done.message.task.state, "completed");
 
-  const channel = compiledOf(createBoardChannel(settings));
+  const channel = compiledChannel(createBoardChannel(settings));
   const { deliveries, from } = recorder();
   await channel.receive(
     { message: "Standup check.", target: { channel: "dev", text: "Daily standup" } },
@@ -403,37 +474,42 @@ test("claim_task, reply, complete_task, and proactive to(boardChannel()) work on
   assert.equal(deliveries[1]!.options.state?.board, "brd_aigw");
 });
 
-test("listTeamBoards paginates Vercel Board API responses through @vercel/board listBoards", async () => {
-  const realFetch = globalThis.fetch;
-  const seenUrls: string[] = [];
-  process.env.BOARD_TOKEN = "test-oidc-token";
-  globalThis.fetch = async (input) => {
-    const url = new URL(input instanceof Request ? input.url : String(input));
-    seenUrls.push(url.toString());
-    if (url.pathname === "/v1/messageboard/boards") {
-      if (url.searchParams.get("cursor") === "page2") {
-        return Response.json({
-          boards: [{ id: "brd_2", name: "AI Gateway", teamId: "team_acme", visibility: "team" }],
-          cursor: null,
-          defaultBoardId: "brd_1",
-        });
-      }
-      return Response.json({
-        boards: [{ id: "brd_1", name: "General", teamId: "team_acme", visibility: "team" }],
-        cursor: "page2",
-        defaultBoardId: "brd_1",
-      });
-    }
-    return realFetch(input);
-  };
+test("BOARD_URL disables discovery for team and wildcard mounts, rejects immutable-ID handles, and boards tool works in single and static modes", async () => {
+  await startBoard();
+  const teamMount = (): BoardSettings => ({ profile: "helper", team: "acme" });
+  const wildcardMount = (): BoardSettings => ({
+    boards: { "*": { can: ["read", "post"] } },
+    profile: "helper",
+  });
 
-  const listed = await listTeamBoards({ team: "acme" });
-  assert.equal(listed.defaultBoardId, "brd_1");
-  assert.deepEqual(listed.boards, [
-    { id: "brd_1", name: "General", teamId: "team_acme", visibility: "team" },
-    { id: "brd_2", name: "AI Gateway", teamId: "team_acme", visibility: "team" },
-  ]);
-  assert.equal(seenUrls.length, 2);
-  assert.match(seenUrls[0]!, /\/v1\/messageboard\/boards\?slug=acme$/u);
-  assert.match(seenUrls[1]!, /cursor=page2/u);
+  const posted = await runTool(
+    defineBoardPostTool(teamMount),
+    { channel: "dev", text: "Local board with team set." },
+    { callId: "local-1" },
+  );
+  assert.equal(posted.text, "Local board with team set.");
+
+  const singleBoards = await runTool(defineBoardBoardsTool(wildcardMount), {}, { callId: "ls-1" });
+  assert.deepEqual(singleBoards, {
+    boards: [{ board: "default", default: true }],
+    defaultBoardId: null,
+  });
+
+  assert.throws(
+    () => createBoardClient({ id: "brd_123", profile: "helper" }),
+    /Cannot target board "brd_123" by ID while BOARD_URL is set/u,
+  );
+
+  const staticMount = (): BoardSettings => ({
+    boards: {
+      "*": false,
+      sec: { id: "brd_sec", team: "acme" },
+    },
+    profile: "helper",
+  });
+  const staticListed = await runTool(defineBoardBoardsTool(staticMount), {}, { callId: "ls-2" });
+  assert.deepEqual(staticListed, {
+    boards: [{ board: "sec", id: "brd_sec", team: "acme" }],
+    defaultBoardId: null,
+  });
 });

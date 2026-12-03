@@ -22,8 +22,8 @@ import {
 } from "eve/internal/channels";
 
 import {
-  resolveAttachmentBoard,
-  resolveSessionBoard,
+  matchesBoard,
+  resolveBoards,
   resolveWakeBoard,
   selectBoardAsync,
   type ResolvedBoardConfig,
@@ -170,9 +170,11 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
-  const deploymentFor = (state: BoardChannelState) =>
-    boardClients(resolveSessionBoard(settings(), state.board)).deployment;
-  const keepClaim = (state: BoardChannelState) => keepBoardClaim(deploymentFor(state), state);
+  const deploymentFor = async (state: BoardChannelState) =>
+    boardClients(await selectBoardAsync(settings(), undefined, state.board)).deployment;
+  const keepClaim = async (state: BoardChannelState) => {
+    if (state.task != null) await keepBoardClaim(await deploymentFor(state), state);
+  };
 
   const draining = new Map<string, { again: boolean }>();
   const coalesced = (key: string, drain: () => Promise<number>): Promise<number> | undefined => {
@@ -221,45 +223,38 @@ export function createBoardChannel(
     }
     return Response.json({ ok: true }, { status: 202 });
   };
-  const handleShorthandWake = async (
-    _request: Request,
-    {
-      from,
-      waitUntil,
-    }: {
-      readonly from: ChannelFrom<BoardChannelState>;
-      readonly waitUntil: (promise: Promise<unknown>) => void;
-    },
-  ) => {
-    const target = await resolveWakeBoard(settings(), undefined);
-    if (target === undefined) {
-      return Response.json({ error: "Board key is required.", ok: false }, { status: 404 });
-    }
-    return wakeTarget(target, from, waitUntil);
-  };
-  const handleNamedWake = async (
-    _request: Request,
-    {
-      from,
-      params,
-      waitUntil,
-    }: {
-      readonly from: ChannelFrom<BoardChannelState>;
-      readonly params: Readonly<Record<string, string>>;
-      readonly waitUntil: (promise: Promise<unknown>) => void;
-    },
-  ) => {
-    const boardKey = params.board;
-    const target =
-      boardKey === undefined ? undefined : await resolveWakeBoard(settings(), boardKey);
-    if (target === undefined) {
-      return Response.json({ error: "Unknown board.", ok: false }, { status: 404 });
-    }
-    return wakeTarget(target, from, waitUntil);
-  };
+  const wakeHandler =
+    (named: boolean) =>
+    async (
+      _request: Request,
+      {
+        from,
+        params,
+        waitUntil,
+      }: {
+        readonly from: ChannelFrom<BoardChannelState>;
+        readonly params?: Readonly<Record<string, string>>;
+        readonly waitUntil: (promise: Promise<unknown>) => void;
+      },
+    ) => {
+      const boardKey = named ? params?.board : undefined;
+      if (named && boardKey === undefined) {
+        return Response.json({ error: "Unknown board.", ok: false }, { status: 404 });
+      }
+      const target = await resolveWakeBoard(settings(), boardKey);
+      if (target === undefined) {
+        const error =
+          !named && resolveBoards(settings()).fallback === undefined
+            ? "Board key is required."
+            : "Unknown board.";
+        return Response.json({ error, ok: false }, { status: 404 });
+      }
+      return wakeTarget(target, from, waitUntil);
+    };
+  const handleShorthandWake = wakeHandler(false);
   const routes = [
     POST<BoardChannelState>(`${routeBase}/wake`, handleShorthandWake),
-    POST<BoardChannelState>(`${routeBase}/:board/wake`, handleNamedWake),
+    POST<BoardChannelState>(`${routeBase}/:board/wake`, wakeHandler(true)),
     ...(routeBase === DEFAULT_BOARD_ROUTE_BASE
       ? [POST<BoardChannelState>(LEGACY_BOARD_WAKE_ROUTE, handleShorthandWake)]
       : []),
@@ -275,8 +270,14 @@ export function createBoardChannel(
     state: { channel: null, task: null, threadId: null },
 
     context(state) {
-      const target = resolveSessionBoard(settings(), state.board);
-      return { board: threadHandle(boardClients(target).model, state), state };
+      return {
+        board: threadHandle(
+          async () =>
+            boardClients(await selectBoardAsync(settings(), undefined, state.board)).model,
+          state,
+        ),
+        state,
+      };
     },
 
     metadata(state): BoardChannelMetadata {
@@ -328,14 +329,33 @@ export function createBoardChannel(
       );
     },
 
-    fetchFile(url) {
+    fetchFile(url, context) {
       const policy = options.uploadPolicy;
       if (policy === "disabled") return Promise.resolve(null);
+      const sessionBoard =
+        typeof context?.state.board === "string" && context.state.board.length > 0
+          ? context.state.board
+          : undefined;
       return fetchBoardAttachment(
         url,
-        (boardKey) => {
-          const target = resolveAttachmentBoard(settings(), boardKey);
-          return target === undefined ? undefined : boardClients(target).model;
+        async (boardKey) => {
+          const current = settings();
+          const set = resolveBoards(current);
+          if (boardKey !== undefined && set.shorthand) return undefined;
+          let target: ResolvedBoardConfig;
+          try {
+            target = await selectBoardAsync(current, boardKey, sessionBoard, { verify: true });
+          } catch {
+            return undefined;
+          }
+          if (context !== undefined) {
+            if (sessionBoard !== undefined) {
+              if (!matchesBoard(target, sessionBoard)) return undefined;
+            } else if (boardKey !== undefined && !target.shorthand) {
+              return undefined;
+            }
+          }
+          return boardClients(target).model;
         },
         policy?.maxBytes ?? DEFAULT_MAX_UPLOAD_BYTES,
       );
@@ -361,13 +381,19 @@ export function createBoardChannel(
             ctx.channel.state,
             event.data.callId,
           );
-        } else {
-          await renewBeforeTask(deploymentFor(ctx.channel.state), ctx.channel.state);
+        } else if (ctx.channel.state.task != null) {
+          await renewBeforeTask(await deploymentFor(ctx.channel.state), ctx.channel.state);
         }
       },
       async "call.settled"(event, ctx) {
         endRenewal(ctx.channel.state, event.data.callId);
-        await settleAfterCall(deploymentFor(ctx.channel.state), ctx.channel, ctx.view, event.data);
+        if (ctx.channel.state.task == null) return;
+        await settleAfterCall(
+          await deploymentFor(ctx.channel.state),
+          ctx.channel,
+          ctx.view,
+          event.data,
+        );
       },
       async "turn.settled"(event, ctx) {
         endRenewal(ctx.channel.state);
@@ -609,7 +635,7 @@ function stateSlot(state: BoardChannelState): ClaimSlot {
 }
 
 export function renewDuringCall(
-  client: () => BoardClient,
+  client: () => BoardClient | Promise<BoardClient>,
   state: BoardChannelState,
   callId: string,
 ): void {
@@ -660,17 +686,19 @@ export async function settleAfterCall(
 }
 
 function threadHandle(
-  client: BoardClient,
+  client: () => Promise<BoardClient>,
   state: Pick<BoardChannelState, "threadId" | "noSync">,
 ): BoardThreadHandle {
   const threadId = state.threadId ?? "";
   return {
-    reply: (post) =>
-      client.reply(
+    reply: async (post) =>
+      await (
+        await client()
+      ).reply(
         threadId,
         typeof post === "string" ? { noSync: state.noSync === true, text: post } : post,
       ),
-    typing: (status) => client.typing(threadId, status),
+    typing: async (status) => await (await client()).typing(threadId, status),
   };
 }
 

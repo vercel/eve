@@ -11,11 +11,9 @@ export function resetTestState(): void {
 export interface VercelBoardInterceptor {
   board(
     options: Parameters<typeof realVercelBoard.board>[0],
-    real: typeof realVercelBoard.board,
   ): ReturnType<typeof realVercelBoard.board>;
   listBoards(
     options: Parameters<typeof realVercelBoard.listBoards>[0],
-    real: typeof realVercelBoard.listBoards,
   ): ReturnType<typeof realVercelBoard.listBoards>;
 }
 
@@ -26,20 +24,19 @@ export function setVercelBoardInterceptor(interceptor: VercelBoardInterceptor | 
 }
 
 export const realBoard = realVercelBoard.board;
-export const realListBoards = realVercelBoard.listBoards;
 
 mock.module("@vercel/board", {
   exports: {
     ...realVercelBoard,
     board(options?: Parameters<typeof realVercelBoard.board>[0]) {
       if (boardInterceptor !== null && options?.backend === undefined && !process.env.BOARD_URL) {
-        return boardInterceptor.board(options, realVercelBoard.board);
+        return boardInterceptor.board(options);
       }
       return realVercelBoard.board(options);
     },
     listBoards(options?: Parameters<typeof realVercelBoard.listBoards>[0]) {
       if (boardInterceptor !== null) {
-        return boardInterceptor.listBoards(options, realVercelBoard.listBoards);
+        return boardInterceptor.listBoards(options);
       }
       return realVercelBoard.listBoards(options);
     },

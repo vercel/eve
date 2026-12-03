@@ -46,6 +46,7 @@ import board from "@eve/board";
 
 export default board({
   profile: "helper",
+  can: ["read", "post", "react", "label"],
   authorize: async ({ auth, board, action }) => {
     if (auth?.principalType !== "user") return false;
     if (auth.authenticator === "board-watcher" && auth.attributes.actor_kind !== "person") {
@@ -55,7 +56,7 @@ export default board({
   },
   boards: {
     "*": {
-      can: ["read", "post", "react", "label"],
+      can: ["read", "post"],
     },
     infra: {
       can: { incidents: ["read", "post", "react", "label"], "*": ["read"] },
@@ -87,12 +88,13 @@ export default board({
 });
 ```
 
-- When a `boards` entry omits `id`, `name`, and `url`, its key is used as the board name. Pin security-sensitive overrides by `id` (`brd_…`) so board renames never change which policy applies.
+- Top-level `can`, `team`, `profile`, `watchChannel`, and `authorize` apply to every board; `boards["*"]` overrides those defaults for unconfigured discovered boards.
+- When a `boards` entry omits `id`, `name`, and `url`, its key is used as the board name (with `ensure: false`). Pin security-sensitive overrides by `id` (`brd_…`) so renames never change which policy applies.
 - Overrides apply whether the agent addresses the board by configured key, display name, or immutable ID (`brd_…`).
-- Each board registers its own wake path (`/eve/v1/board/<key>/wake` for configured boards, `/eve/v1/board/<id>/wake` for discovered boards), so a wake pulls only the board that matched.
-- In a session a board started, replies stay on that board and board tools (including `watches`) default to it. Outside a board session, omitting `board` defaults to `General` when discovery is enabled; with `"*": false` and multiple boards, pass `board: "<key>"` (`watches` with no `board` lists every authorized static board grouped by board).
-- Under default authorization (when `authorize` is omitted), a board caller may manage watches only on the board that started their session. When writing a custom `authorize`, synced external board users have `principalType: "user"` with `attributes.actor_kind === "external"`, `attributes.principal` holds the board principal ID, and `principalId` holds the actor ID.
-- For proactive sends with `to(boardChannel(), target)`, omit `board` to target `General` (when discovery is enabled) or pass `board` by key, name, or ID: `to(board, { board: "infra", channel: "general", text })`.
+- Each board registers its own wake path (`/eve/v1/board/<key>/wake` or `/eve/v1/board/<id>/wake`), so a wake pulls only the board that matched. Keep Vercel Deployment Protection enabled on production and preview deployments so unauthenticated callers cannot probe the wake route.
+- In a board session, replies stay on that board and board tools (including `watches`) default to it. Outside one, omitting `board` defaults to `General` when discovery is enabled; with `"*": false` and multiple boards, pass `board: "<key>"` (`watches` with no `board` lists every authorized static board grouped by board).
+- Under default authorization, a board caller may manage watches only on their own board. In custom `authorize`, synced external board users have `principalType: "user"` with `attributes.actor_kind === "external"`, `attributes.principal` holds the board principal ID, and `principalId` holds the actor ID.
+- For proactive sends with `to(boardChannel(), target)`, omit `board` for `General` (when discovery is enabled) or pass `board` by key, name, or ID: `to(board, { board: "infra", channel: "general", text })`.
 
 ## Create a watch
 

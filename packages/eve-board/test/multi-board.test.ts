@@ -1,15 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { ChannelFrom } from "eve/channels";
-
 import extension from "../extension/extension.ts";
-import {
-  createBoardChannel,
-  type BoardChannelContext,
-  type BoardChannelState,
-  type BoardReceiveTarget,
-} from "../extension/lib/board-channel.ts";
+import { createBoardChannel, type BoardChannelState } from "../extension/lib/board-channel.ts";
 import { formatConfiguredBoards, resolveBoards } from "../extension/lib/boards.ts";
 import { boardChannel } from "../extension/lib/channel.ts";
 import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
@@ -28,33 +21,7 @@ import {
   defineBoardWatchTool,
 } from "../extension/lib/tools.ts";
 import { registrationWhere } from "../extension/lib/watches.ts";
-import { recorder, runTool, startBoards } from "./helpers.ts";
-
-interface CompiledMultiBoardChannel {
-  readonly routes: readonly {
-    readonly method: string;
-    readonly path: string;
-    handler(
-      request: Request,
-      args: {
-        from: ChannelFrom<BoardChannelState>;
-        params: Readonly<Record<string, string>>;
-        waitUntil(promise: Promise<unknown>): void;
-      },
-    ): Promise<Response>;
-  }[];
-  receive(
-    input: { message: string; target: BoardReceiveTarget },
-    ctx: { from: ChannelFrom<BoardChannelState> },
-  ): Promise<unknown>;
-  readonly adapter: {
-    createAdapterContext(base: { state: BoardChannelState; session: unknown }): BoardChannelContext;
-    fetchFile(url: string): Promise<{ bytes: Buffer; mediaType?: string } | null>;
-    readonly instrumentation: { metadata(state: BoardChannelState): Record<string, unknown> };
-  };
-}
-
-const compiledOf = (channel: unknown) => channel as CompiledMultiBoardChannel;
+import { compiledChannel, recorder, runTool, startBoards, triggerWake } from "./helpers.ts";
 
 test("two boards wake independently on /eve/v1/board/:board/wake without touching the other board", async () => {
   const { a, b } = await startBoards(["a", "b"] as const);
@@ -78,22 +45,16 @@ test("two boards wake independently on /eve/v1/board/:board/wake without touchin
 
   const posted = (await a.as("alice", "/messages", { channel: "incidents", text: "DB down." }))
     .message;
-  const channel = compiledOf(createBoardChannel(settings));
+  const channel = compiledChannel(createBoardChannel(settings));
   const namedWake = channel.routes.find((route) => route.path === "/eve/v1/board/:board/wake")!;
   const { deliveries, from } = recorder();
-  const pending: Promise<unknown>[] = [];
-  const waitUntil = (promise: Promise<unknown>) => void pending.push(promise);
-
-  for (let attempt = 0; attempt < 10 && deliveries.length === 0; attempt += 1) {
-    pending.length = 0;
-    const response = await namedWake.handler(
-      new Request("https://agent.test/eve/v1/board/a/wake", { method: "POST" }),
-      { from, params: { board: "a" }, waitUntil },
-    );
-    assert.equal(response.status, 202);
-    await Promise.all(pending);
-    if (deliveries.length === 0) await new Promise((resolve) => setTimeout(resolve, 25));
-  }
+  await triggerWake(
+    namedWake,
+    "https://agent.test/eve/v1/board/a/wake",
+    { board: "a" },
+    from,
+    deliveries,
+  );
 
   assert.equal(deliveries.length, 1);
   const [delivery] = deliveries;
@@ -117,7 +78,7 @@ test("unknown keys, prototype keys, and unkeyed wakes return 404 and pull nothin
     },
     profile: "helper",
   };
-  const channel = compiledOf(createBoardChannel(() => config));
+  const channel = compiledChannel(createBoardChannel(() => config));
   const namedWake = channel.routes.find((route) => route.path === "/eve/v1/board/:board/wake")!;
   const shorthandWake = channel.routes.find((route) => route.path === "/eve/v1/board/wake")!;
   const { from } = recorder();
@@ -140,7 +101,7 @@ test("unknown keys, prototype keys, and unkeyed wakes return 404 and pull nothin
   assert.deepEqual(a.calls, []);
   assert.deepEqual(b.calls, []);
 
-  const shorthandChannel = compiledOf(
+  const shorthandChannel = compiledChannel(
     createBoardChannel(() => ({ name: "alpha", profile: "helper" })),
   );
   const shorthandNamed = shorthandChannel.routes.find(
@@ -287,7 +248,7 @@ test("a reply, schedule, and attachment in a board B session stay on board B, an
     /this session's thread is on board "b", not "a"/u,
   );
 
-  const channel = compiledOf(createBoardChannel(settings));
+  const channel = compiledChannel(createBoardChannel(settings));
   const stateB: BoardChannelState = {
     board: "b",
     channel: "sec",
@@ -328,8 +289,8 @@ test("to(boardChannel(), { board: 'b', ... }) starts a thread on board B and kee
     },
     profile: "helper",
   };
-  const mounted = compiledOf(createBoardChannel(() => config));
-  const unbound = compiledOf(boardChannel());
+  const mounted = compiledChannel(createBoardChannel(() => config));
+  const unbound = compiledChannel(boardChannel());
   assert.deepEqual(
     mounted.routes.map((route) => `${route.method} ${route.path}`).sort(),
     unbound.routes.map((route) => `${route.method} ${route.path}`).sort(),
@@ -465,7 +426,7 @@ test("per-board registration paths, async authorize, instructions, and schema va
   assert.equal(resolvedWatchChannels.byKey.get("b")?.watchChannel, "eve-config/b");
   assert.deepEqual(resolvedWatchChannels.byKey.get("a")?.can, ["read"]);
   assert.equal(resolvedWatchChannels.byKey.get("a")?.team, "acme");
-  assert.equal(resolvedWatchChannels.discover, true);
+  assert.notEqual(resolvedWatchChannels.fallback, undefined);
 
   assert.equal(
     parses({

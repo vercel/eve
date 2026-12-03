@@ -131,98 +131,58 @@ export default defineExtension({
         .optional(),
     })
     .superRefine((value, ctx) => {
-      if (value.configurers !== undefined) {
-        ctx.addIssue({ code: "custom", message: CONFIGURERS_REMOVED, path: ["configurers"] });
-      }
-      if (value.id !== undefined && value.name !== undefined) {
-        ctx.addIssue({
-          code: "custom",
-          message: "Cannot combine `id` and `name`; pass one of them.",
-          path: ["id"],
-        });
-      }
-      if (value.id !== undefined && value.url !== undefined) {
-        ctx.addIssue({
-          code: "custom",
-          message: "Cannot combine `id` and `url`; pass one of them.",
-          path: ["id"],
-        });
-      }
+      const fail = (path: string[], message: string) =>
+        ctx.addIssue({ code: "custom", message, path });
+      const checkIdConflicts = (
+        entry: { readonly id?: string; readonly name?: string; readonly url?: string },
+        path: string[],
+        prefix: string,
+      ) => {
+        if (entry.id === undefined) return;
+        if (entry.name !== undefined) {
+          fail([...path, "id"], `${prefix}combine \`id\` and \`name\`; pass one of them.`);
+        }
+        if (entry.url !== undefined) {
+          fail([...path, "id"], `${prefix}combine \`id\` and \`url\`; pass one of them.`);
+        }
+      };
+
+      if (value.configurers !== undefined) fail(["configurers"], CONFIGURERS_REMOVED);
+      checkIdConflicts(value, [], "Cannot ");
       if (value.boards === undefined) return;
       if (value.id !== undefined || value.name !== undefined || value.url !== undefined) {
-        ctx.addIssue({
-          code: "custom",
-          message:
-            "Cannot combine `boards` with top-level `id`, `name`, or `url`; set those fields on each entry in `boards`.",
-          path: ["boards"],
-        });
-      }
-      const entries = Object.entries(value.boards);
-      const namedEntries: [string, z.infer<typeof boardEntry>][] = [];
-      let discoveryDisabled = false;
-      for (const [key, entry] of entries) {
-        if (key === "*") {
-          if (typeof entry === "boolean") {
-            discoveryDisabled = entry === false;
-            continue;
-          }
-          if (entry.configurers !== undefined) {
-            ctx.addIssue({
-              code: "custom",
-              message: CONFIGURERS_REMOVED,
-              path: ["boards", "*", "configurers"],
-            });
-          }
-          if (entry.id !== undefined || entry.name !== undefined || entry.url !== undefined) {
-            ctx.addIssue({
-              code: "custom",
-              message:
-                '`boards["*"]` configures the fallback for discovered boards and cannot set `id`, `name`, or `url`.',
-              path: ["boards", "*"],
-            });
-          }
-          continue;
-        }
-        if (typeof entry === "boolean") {
-          ctx.addIssue({
-            code: "custom",
-            message: `Only \`boards["*"]\` may be a boolean; configure board "${key}" with an object.`,
-            path: ["boards", key],
-          });
-          continue;
-        }
-        if (entry.configurers !== undefined) {
-          ctx.addIssue({
-            code: "custom",
-            message: CONFIGURERS_REMOVED,
-            path: ["boards", key, "configurers"],
-          });
-        }
-        if (entry.id !== undefined && entry.name !== undefined) {
-          ctx.addIssue({
-            code: "custom",
-            message: `Board "${key}" cannot combine \`id\` and \`name\`; pass one of them.`,
-            path: ["boards", key, "id"],
-          });
-        }
-        if (entry.id !== undefined && entry.url !== undefined) {
-          ctx.addIssue({
-            code: "custom",
-            message: `Board "${key}" cannot combine \`id\` and \`url\`; pass one of them.`,
-            path: ["boards", key, "id"],
-          });
-        }
-        namedEntries.push([key, entry]);
-      }
-      if (discoveryDisabled && namedEntries.length === 0) {
-        ctx.addIssue({
-          code: "custom",
-          message: 'boards with `"*": false` must configure at least one board.',
-          path: ["boards"],
-        });
+        fail(
+          ["boards"],
+          "Cannot combine `boards` with top-level `id`, `name`, or `url`; set those fields on each entry in `boards`.",
+        );
       }
       const seenTargets = new Map<string, string>();
-      for (const [key, entry] of namedEntries) {
+      let namedCount = 0;
+      let discoveryDisabled = false;
+      for (const [key, entry] of Object.entries(value.boards)) {
+        if (typeof entry === "boolean") {
+          if (key === "*") discoveryDisabled = !entry;
+          else {
+            fail(
+              ["boards", key],
+              `Only \`boards["*"]\` may be a boolean; configure board "${key}" with an object.`,
+            );
+          }
+          continue;
+        }
+        if (entry.configurers !== undefined)
+          fail(["boards", key, "configurers"], CONFIGURERS_REMOVED);
+        if (key === "*") {
+          if (entry.id !== undefined || entry.name !== undefined || entry.url !== undefined) {
+            fail(
+              ["boards", "*"],
+              '`boards["*"]` configures the fallback for discovered boards and cannot set `id`, `name`, or `url`.',
+            );
+          }
+          continue;
+        }
+        namedCount += 1;
+        checkIdConflicts(entry, ["boards", key], `Board "${key}" cannot `);
         let target: string;
         if (entry.url !== undefined) {
           const parsed = new URL(entry.url.trim());
@@ -231,21 +191,23 @@ export default defineExtension({
             `${parsed.origin}${parsed.pathname.replace(/\/+$/u, "")}`,
           ]);
         } else if (entry.id !== undefined) {
-          target = JSON.stringify(["vercel-id", entry.team ?? value.team ?? null, entry.id]);
+          target = JSON.stringify(["vercel-id", entry.id]);
         } else {
           const effectiveName = normalizeBoardName(entry.name ?? key).toLowerCase();
           target = JSON.stringify(["vercel", entry.team ?? value.team ?? null, effectiveName]);
         }
         const previous = seenTargets.get(target);
         if (previous !== undefined) {
-          ctx.addIssue({
-            code: "custom",
-            message: `boards "${previous}" and "${key}" target the same board; give each entry a distinct \`id\`, \`name\`, \`team\`, or \`url\`.`,
-            path: ["boards", key],
-          });
+          fail(
+            ["boards", key],
+            `boards "${previous}" and "${key}" target the same board; give each entry a distinct \`id\`, \`name\`, \`team\`, or \`url\`.`,
+          );
         } else {
           seenTargets.set(target, key);
         }
+      }
+      if (discoveryDisabled && namedCount === 0) {
+        fail(["boards"], 'boards with `"*": false` must configure at least one board.');
       }
     }),
 });

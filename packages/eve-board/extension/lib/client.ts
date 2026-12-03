@@ -319,7 +319,7 @@ export const BOARD_TAIL_LIMIT = 1_000;
 export const BOARD_UPLOAD_LIMIT = 4 * 1024 * 1024;
 export const BOARD_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9-]{0,31}$/u;
 export const BOARD_ID_PATTERN = /^brd_[^\s/]+$/u;
-export const VERCEL_BOARD_NAME_PATTERN = /^[^/]{1,64}$/u;
+const VERCEL_BOARD_NAME_PATTERN = /^[^/]{1,64}$/u;
 export const BOARD_CHANNEL_SELECTOR = /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/?$/u;
 export const BOARD_TASK_NOTE_LIMIT = 1_000;
 export const BOARD_HOLD_KIND_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,63}$/u;
@@ -377,7 +377,7 @@ const MAX_CACHED_HANDLES = 256;
 const handles = new Map<string, BoardHandle>();
 const principals = new Map<string, Promise<{ principal: string; actor: string }>>();
 
-function getCached<T>(cache: Map<string, T>, key: string): T | undefined {
+export function getCached<T>(cache: Map<string, T>, key: string): T | undefined {
   const value = cache.get(key);
   if (value === undefined) return undefined;
   cache.delete(key);
@@ -385,10 +385,15 @@ function getCached<T>(cache: Map<string, T>, key: string): T | undefined {
   return value;
 }
 
-function setCached<T>(cache: Map<string, T>, key: string, value: T): void {
+export function setCached<T>(
+  cache: Map<string, T>,
+  key: string,
+  value: T,
+  max = MAX_CACHED_HANDLES,
+): void {
   cache.delete(key);
   cache.set(key, value);
-  if (cache.size > MAX_CACHED_HANDLES) {
+  if (cache.size > max) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
@@ -401,16 +406,23 @@ type BoardRef = Pick<BoardSettings, "id" | "name" | "team" | "url" | "profile"> 
 function handleKey({ ensure, id, name, team, url }: BoardRef): string {
   return JSON.stringify([
     id ?? null,
-    name ?? null,
-    ensure ?? null,
+    id !== undefined ? null : (name ?? null),
+    id !== undefined ? null : (ensure ?? null),
     team ?? null,
     url?.trim().replace(/\/+$/u, "") || process.env.BOARD_URL?.trim().replace(/\/+$/u, "") || null,
     process.env.BOARD_TOKEN ?? null,
+    process.env.VERCEL_ORG_ID ?? null,
+    process.env.VERCEL_AUTH_TOKEN ?? null,
   ]);
 }
 
 function createBoardHandle(board: BoardRef): BoardHandle {
   const { ensure, id, name, team, url } = board;
+  if (id !== undefined && url === undefined && Boolean(process.env.BOARD_URL?.trim())) {
+    throw new Error(
+      `Cannot target board "${id}" by ID while BOARD_URL is set; unset BOARD_URL to reach Vercel Board by ID.`,
+    );
+  }
   const options =
     id !== undefined
       ? { id, ...(team !== undefined && { team }) }
