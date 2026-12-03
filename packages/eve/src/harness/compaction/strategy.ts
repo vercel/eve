@@ -1,6 +1,7 @@
 import type { SystemModelMessage, ToolSet } from "ai";
 
 import type { HarnessModelMessage } from "#harness/messages.js";
+import { nativeCompactionFor } from "#harness/model-profile.js";
 import { estimateTokens } from "#harness/token-estimate.js";
 import type {
   CompactionCallRequest,
@@ -37,6 +38,8 @@ export async function compactionContext(
   if (run.requested && run.overflow) {
     throw new Error("A compaction is either requested or an overflow retry, never both.");
   }
+  const identity = await run.identity();
+  const nativeCompaction = nativeCompactionFor(identity);
   return withCompactionInternals(
     {
       abortSignal: run.abortSignal,
@@ -45,7 +48,7 @@ export async function compactionContext(
         estimateTokens(messages as HarnessModelMessage[]) * run.estimateRatio,
       fixedTokens: run.fixedTokens * run.estimateRatio,
       history: cloneValue(input.history) as StoredHistoryMessage[],
-      model: { ...run.model, ...(await run.identity()) },
+      model: { ...run.model, ...identity },
       overflow: run.overflow,
       requested: run.requested,
       session: { id: run.sessionId },
@@ -53,6 +56,7 @@ export async function compactionContext(
     },
     {
       estimateRatio: run.estimateRatio,
+      ...(nativeCompaction !== undefined && { nativeCompaction }),
       recompacting: run.recompacting,
       summaryRatio: run.summaryRatio,
     },

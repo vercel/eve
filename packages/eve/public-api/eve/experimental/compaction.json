@@ -3,7 +3,10 @@
   "CompactionContext",
   "CompactionOverflowError",
   "CompactionStrategy",
+  "DefaultCompactionOptions",
   "StoredHistoryMessage",
+  "TextCompactionOptions",
   "defaultCompaction",
+  "textCompaction",
   "withoutInjected"
 ]

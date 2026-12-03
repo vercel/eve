@@ -14,7 +14,7 @@ import {
   thresholdTokens,
 } from "./budget.js";
 import { COMPACTION_PROMPT_OVERHEAD_TOKENS } from "./checkpoint-prompt.js";
-import { defaultCompaction } from "./default.js";
+import { textCompaction } from "./text.js";
 
 describe("thresholdTokens", () => {
   it("is a share of the model's context window", () => {
@@ -187,32 +187,32 @@ function context(overrides: Partial<CompactionContext> & { window?: number | nul
   return { call, ctx };
 }
 
-describe("defaultCompaction() budget", () => {
+describe("textCompaction() budget", () => {
   it("makes no model call while the request is within the threshold", async () => {
     const { call, ctx } = context({ tokens: 9_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS });
 
-    expect(await defaultCompaction()(ctx)).toBeUndefined();
+    expect(await textCompaction()(ctx)).toBeUndefined();
     expect(call).not.toHaveBeenCalled();
   });
 
   it("compacts past the threshold", async () => {
     const { call, ctx } = context();
 
-    expect(await defaultCompaction()(ctx)).toBeDefined();
+    expect(await textCompaction()(ctx)).toBeDefined();
     expect(call).toHaveBeenCalledOnce();
   });
 
   it("compacts against the whole window when the fixed part exceeds the threshold but not the window", async () => {
     const { call, ctx } = context({ fixedTokens: 9_500, tokens: 9_900 });
 
-    expect(await defaultCompaction()(ctx)).toBeDefined();
+    expect(await textCompaction()(ctx)).toBeDefined();
     expect(call).toHaveBeenCalledOnce();
   });
 
   it("throws when the fixed part leaves no room in the window either", async () => {
     const { call, ctx } = context({ fixedTokens: 10_000, tokens: 10_500 });
 
-    await expect(defaultCompaction()(ctx)).rejects.toThrow(
+    await expect(textCompaction()(ctx)).rejects.toThrow(
       /leave no room for the conversation in this model's ~10000-token context window/,
     );
     expect(call).not.toHaveBeenCalled();
@@ -221,19 +221,19 @@ describe("defaultCompaction() budget", () => {
   it("sends the request as it is when the window is unknown and the fixed part exceeds 100k", async () => {
     const { call, ctx } = context({ fixedTokens: 100_000, tokens: 101_000, window: null });
 
-    expect(await defaultCompaction()(ctx)).toBeUndefined();
+    expect(await textCompaction()(ctx)).toBeUndefined();
     expect(call).not.toHaveBeenCalled();
   });
 
   it("throws for a requested compaction instead of falling back to the window", async () => {
     const { call, ctx } = context({ fixedTokens: 9_500, requested: true });
 
-    await expect(defaultCompaction()(ctx)).rejects.toThrow(CompactionOverLimitError);
+    await expect(textCompaction()(ctx)).rejects.toThrow(CompactionOverLimitError);
     expect(call).not.toHaveBeenCalled();
   });
 
   it.each([-0.1, 1.5, Number.NaN])("rejects threshold %s when it is created", (threshold) => {
-    expect(() => defaultCompaction({ threshold })).toThrow(
+    expect(() => textCompaction({ threshold })).toThrow(
       "a fraction of the context window from 0 to 1",
     );
   });

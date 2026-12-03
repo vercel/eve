@@ -2491,4 +2491,28 @@ describe("a compaction strategy and the built-in compaction below it", () => {
 
     expect(result.session.history).toEqual(history);
   });
+
+  it("keeps the history when a strategy hides a dead session stream behind another error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const events: SessionEvent[] = [];
+    const model = new MockLanguageModelV3({
+      doStream: async () => {
+        throw new SessionStreamWriteError(new Error("HTTP 503"));
+      },
+    });
+
+    const result = await compactOn(
+      async (ctx) => {
+        try {
+          return (await ctx.call({ messages: ctx.history })).messages;
+        } catch {
+          throw new Error("the summary failed");
+        }
+      },
+      { events, model },
+    );
+
+    expect(events.map((event) => event.type)).not.toContain("context.settled");
+    expect(result.session.history).toEqual(history);
+  });
 });

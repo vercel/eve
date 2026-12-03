@@ -13,6 +13,10 @@ export interface CompactionCallRequest {
   readonly system?: string;
   /** Provider options for this call, merged over the turn's. */
   readonly providerOptions?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** `"turn"` sends the turn's tools, so the request matches the turn's cached prefix. Defaults to no tools. */
+  readonly tools?: "turn";
+  /** `"turn"` keeps the turn's prompt cache settings. Defaults to `"none"`, which turns the cache off. */
+  readonly promptCache?: "turn" | "none";
 }
 
 /** What `ctx.call()` returns: the assistant messages the model answered with, and their text. */
@@ -97,8 +101,19 @@ export function compactionStrategy(value: unknown, field: string): CompactionStr
   return value as CompactionStrategy;
 }
 
+export interface NativeCompaction {
+  compact(
+    ctx: CompactionContext,
+    fraction: number,
+  ): Promise<readonly StoredHistoryMessage[] | undefined>;
+  keepRecord(
+    summarize: (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined>,
+  ): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined>;
+}
+
 interface CompactionInternals {
   readonly estimateRatio: number;
+  readonly nativeCompaction: NativeCompaction | undefined;
   readonly recompacting: boolean;
   readonly summaryRatio: number;
 }
@@ -109,6 +124,7 @@ export function withCompactionInternals(
   ctx: CompactionContext,
   internals: {
     readonly estimateRatio?: number;
+    readonly nativeCompaction?: NativeCompaction;
     readonly recompacting: boolean;
     readonly summaryRatio?: number;
   },
@@ -116,10 +132,15 @@ export function withCompactionInternals(
   const estimateRatio = internals.estimateRatio ?? 1;
   INTERNALS.set(ctx, {
     estimateRatio,
+    nativeCompaction: internals.nativeCompaction,
     recompacting: internals.recompacting,
     summaryRatio: internals.summaryRatio ?? estimateRatio,
   });
   return ctx;
+}
+
+export function nativeCompactionOf(ctx: CompactionContext): NativeCompaction | undefined {
+  return INTERNALS.get(ctx)?.nativeCompaction;
 }
 
 export function isRecompacting(ctx: CompactionContext): boolean {
