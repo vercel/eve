@@ -1,7 +1,13 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { Plugin, PluginContext, ResolvedId, ResolveIdExtraOptions } from "rolldown";
+import type {
+  ImportKind,
+  Plugin,
+  PluginContext,
+  ResolvedId,
+  ResolveIdExtraOptions,
+} from "rolldown";
 import { describe, expect, it } from "vitest";
 
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
@@ -16,7 +22,7 @@ async function resolveThrough(
   resolve: PluginContext["resolve"],
   source: string,
   importer: string,
-  kind: ResolveIdExtraOptions["kind"] = "import-statement",
+  kind: ImportKind = "import-statement",
 ): Promise<unknown> {
   const hook = plugin.resolveId;
   if (typeof hook !== "function") throw new Error(`Plugin "${plugin.name}" has no resolveId.`);
@@ -86,12 +92,37 @@ describe("createGenerationPackageBoundaryPlugin", () => {
     const resolve: PluginContext["resolve"] = async (source) =>
       source === "zod" ? ({ id: installedEntry } as ResolvedId) : null;
 
-    await expect(
-      resolveThrough(plugin, resolve, "zod", join(PACKAGE_ROOT, "agent/tools/probe.ts")),
-    ).resolves.toEqual({
-      external: true,
-      id: normalizeEsmImportSpecifier(installedEntry),
+    for (const kind of ["import-statement", "dynamic-import"] as const) {
+      await expect(
+        resolveThrough(plugin, resolve, "zod", join(PACKAGE_ROOT, "agent/tools/probe.ts"), kind),
+      ).resolves.toEqual({
+        external: true,
+        id: normalizeEsmImportSpecifier(installedEntry),
+      });
+    }
+  });
+
+  it("keeps CommonJS require edges inline for host bundles instead of emitting resolved paths", async () => {
+    const externalPackageRoots = new Set<string>();
+    const plugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+      hostBundle: { tracedDependencies: [], externalPackageRoots },
     });
+    const resolve: PluginContext["resolve"] = async () => {
+      throw new Error("require-call edges should stay inline without host-bundle resolution");
+    };
+
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "zod",
+        join(PACKAGE_ROOT, "node_modules/inlined-cjs/index.cjs"),
+        "require-call",
+      ),
+    ).resolves.toBeUndefined();
+    expect([...externalPackageRoots]).toEqual([]);
   });
 
   it("leaves installed packages to the bundle when Node loads the output directly", async () => {

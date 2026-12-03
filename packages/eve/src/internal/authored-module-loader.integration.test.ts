@@ -1371,6 +1371,87 @@ export const result = true;
     );
   });
 
+  it("inlines CommonJS require dependencies of inlined packages for host bundles", async () => {
+    const app = await createApp({
+      files: {
+        "agent/tools/use_cjs_sdk.ts": [
+          'import { mode } from "dual-pkg";',
+          'import sdk from "cjs-sdk";',
+          "",
+          "export const values = { mode, sdk };",
+          "",
+        ].join("\n"),
+      },
+      name: "host-bundle-inlined-cjs-requires",
+    });
+    const packages: Record<string, Record<string, string>> = {
+      "traced-ext": {
+        "index.cjs": 'module.exports = { traced: "traced-value" };\n',
+        "package.json": JSON.stringify({ name: "traced-ext", main: "index.cjs" }),
+      },
+      "plain-cjs": {
+        "index.cjs": 'module.exports = { plain: "plain-cjs-value" };\n',
+        "package.json": JSON.stringify({ name: "plain-cjs", main: "index.cjs" }),
+      },
+      "dual-pkg": {
+        "index.js": 'export const mode = "esm-import";\n',
+        "index.cjs": 'module.exports = { mode: "cjs-require" };\n',
+        "package.json": JSON.stringify({
+          name: "dual-pkg",
+          type: "module",
+          main: "./index.cjs",
+          module: "./index.js",
+          exports: { ".": { import: "./index.js", require: "./index.cjs" } },
+        }),
+      },
+      "cjs-sdk": {
+        "index.cjs": [
+          'const traced = require("traced-ext");',
+          'const plain = require("plain-cjs");',
+          'const dual = require("dual-pkg");',
+          "module.exports = { traced, plain, dual };",
+          "",
+        ].join("\n"),
+        "package.json": JSON.stringify({
+          name: "cjs-sdk",
+          main: "index.cjs",
+          dependencies: {
+            "traced-ext": "1.0.0",
+            "plain-cjs": "1.0.0",
+            "dual-pkg": "1.0.0",
+          },
+        }),
+      },
+    };
+    for (const [name, files] of Object.entries(packages)) {
+      const root = join(app.appRoot, "node_modules", name);
+      await mkdir(root, { recursive: true });
+      for (const [file, content] of Object.entries(files)) {
+        await writeFile(join(root, file), content);
+      }
+    }
+
+    const externalPackageRoots = new Set<string>();
+    const code = await bundleAuthoredModuleForGeneration(
+      join(app.appRoot, "agent", "tools", "use_cjs_sdk.ts"),
+      {
+        externalDependencies: ["traced-ext"],
+        hostBundle: { tracedDependencies: ["traced-ext"], externalPackageRoots },
+      },
+    );
+
+    expect(code).toContain('("traced-ext")');
+    expect(code).toContain("plain-cjs-value");
+    expect(code).toContain("cjs-require");
+    expect(code).not.toContain("esm-import");
+    expect(code).not.toMatch(/node_modules[/\\]+plain-cjs/);
+    expect(code).not.toMatch(/dual-pkg[/\\]+index\.cjs/);
+    expect(code).not.toMatch(/__require\((?:"|')(?:\/|[A-Za-z]:[\\/]|file:)/);
+    expect(code).toContain("node_modules/dual-pkg/index.js");
+    const appNodeModules = join(await realpath(app.appRoot), "node_modules");
+    expect([...externalPackageRoots]).toEqual([join(appNodeModules, "dual-pkg")]);
+  });
+
   it("resolves store siblings for generation bundles entered at node_modules paths", async () => {
     const app = await createApp({
       files: {

@@ -98,7 +98,7 @@ export function createGenerationPackageBoundaryPlugin(input: {
         };
       }
 
-      if (input.hostBundle === undefined) return undefined;
+      if (input.hostBundle === undefined || !isHostBundleImportKind(options.kind)) return undefined;
       const resolved = await this.resolve(source, importer, {
         kind: options.kind,
         skipSelf: true,
@@ -119,7 +119,7 @@ export function createGenerationPackageBoundaryPlugin(input: {
         if (packageRoot !== undefined) input.hostBundle.externalPackageRoots.add(packageRoot);
         return {
           external: true,
-          id: toExternalModuleId(normalizeEsmImportSpecifier(resolved.id), options.kind),
+          id: normalizeEsmImportSpecifier(resolved.id),
         };
       }
 
@@ -371,6 +371,10 @@ function nearestPackageName(filePath: string): string | undefined {
   const packageRoot = nearestPackageRoot(filePath);
   const name = packageRoot === undefined ? undefined : readPackageJson(packageRoot)?.name;
   return typeof name === "string" && name.length > 0 ? name : undefined;
+}
+
+function isHostBundleImportKind(kind: ImportKind): boolean {
+  return kind === "import-statement" || kind === "dynamic-import";
 }
 
 function canHostBundleInstalledPackage(
