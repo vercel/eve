@@ -1,5 +1,6 @@
 import type { HistoryChunkStore } from "#execution/session/record.js";
 
+/** Minimal key-value storage contract backing non-replay sessions and actors. */
 export interface SessionStorage {
   get(key: string): Promise<Uint8Array | undefined>;
   put(key: string, value: Uint8Array): Promise<void>;

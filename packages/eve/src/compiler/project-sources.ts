@@ -166,6 +166,7 @@ export function projectAgentSources(input: {
 export function listApplicationModulePaths(manifest: AgentSourceManifest): string[] {
   const sources: readonly { readonly logicalPath: string; readonly sourceKind: string }[] = [
     ...(manifest.configModule === undefined ? [] : [manifest.configModule]),
+    ...(manifest.platformModule === undefined ? [] : [manifest.platformModule]),
     ...manifest.sources,
   ];
   return [
@@ -343,6 +344,9 @@ function projectManifest(input: {
       input.manifest.configModule,
       canonicalSourceSlot(logicalPath) === "agent" ? undefined : "agent.ts",
     );
+  }
+  if (input.manifest.platformModule !== undefined) {
+    pushModule(input.manifest.platformModule);
   }
   const resolvedNamespaces = new Set(
     input.manifest.resolvedExtensions.map((mount) => mount.namespace),

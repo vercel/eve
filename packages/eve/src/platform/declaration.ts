@@ -26,6 +26,7 @@ export interface PlatformFields<Context> {
 
 const DECLARATION: unique symbol = Symbol.for("eve.platform-declaration");
 
+/** Declared hosting platform returned by `definePlatform()`. */
 export type PlatformDeclaration<Context = undefined> = Readonly<PlatformFields<Context>> & {
   readonly [DECLARATION]: true;
 };

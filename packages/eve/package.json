@@ -470,6 +470,12 @@
       "import": "./dist/src/public/experimental/workflow/index.js",
       "default": "./dist/src/public/experimental/workflow/index.js"
     },
+    "./experimental/platform": {
+      "eve-source": "./src/public/experimental/platform.ts",
+      "types": "./dist/src/public/experimental/platform.d.ts",
+      "import": "./dist/src/public/experimental/platform.js",
+      "default": "./dist/src/public/experimental/platform.js"
+    },
     "./experimental/sandbox/just-bash": {
       "eve-source": "./src/public/experimental/sandbox/just-bash.ts",
       "types": "./dist/src/public/experimental/sandbox/just-bash.d.ts",

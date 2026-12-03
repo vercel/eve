@@ -3,6 +3,7 @@ import type { ToolSchemaSource } from "#tools/schema.js";
 
 const DURABLE_TOOL_BRAND = Symbol.for("eve.experimental.durable-tool");
 
+/** Durable execution context passed to `defineDurableTool()` handlers. */
 export interface DurableToolContext {
   readonly signal?: AbortSignal;
   step<T>(name: string, fn: () => Promise<T> | T, options?: PortableStepOptions): Promise<T>;
@@ -13,6 +14,7 @@ export interface DurableToolContext {
   continueAsNew(nextInput: unknown): Promise<never>;
 }
 
+/** Definition for an experimental portable durable tool. */
 export interface DurableToolDefinition<TInput = unknown, TOutput = unknown> {
   readonly description: string;
   readonly inputSchema: ToolSchemaSource;
@@ -21,6 +23,7 @@ export interface DurableToolDefinition<TInput = unknown, TOutput = unknown> {
   execute(input: TInput, ctx: DurableToolContext): Promise<TOutput> | TOutput;
 }
 
+/** Branded durable tool definition returned by `defineDurableTool()`. */
 export interface DefinedDurableTool<
   TInput = unknown,
   TOutput = unknown,
@@ -28,6 +31,7 @@ export interface DefinedDurableTool<
   readonly [DURABLE_TOOL_BRAND]: true;
 }
 
+/** Declares an experimental portable durable tool that runs without `"use workflow"` transforms. */
 export function defineDurableTool<TInput = unknown, TOutput = unknown>(
   definition: DurableToolDefinition<TInput, TOutput>,
 ): DefinedDurableTool<TInput, TOutput> {
@@ -37,6 +41,7 @@ export function defineDurableTool<TInput = unknown, TOutput = unknown>(
   };
 }
 
+/** Returns `true` when `value` was created by `defineDurableTool()`. */
 export function isDurableToolDefinition(value: unknown): value is DefinedDurableTool {
   return typeof value === "object" && value !== null && DURABLE_TOOL_BRAND in value;
 }
