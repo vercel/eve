@@ -1,9 +1,8 @@
 import type { JsonObject } from "#shared/json.js";
 import {
   classifyModelCallError,
+  describeModelCallError,
   extractModelCallErrorDetails,
-  extractUpstreamRejectionMessage,
-  readMaskedByokFailure,
   refusesOnlyTheCaller,
 } from "#harness/model-call/errors.js";
 import type { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
@@ -15,7 +14,6 @@ import type { StepResult } from "#harness/types.js";
 import type { ErrorInfo, Usage } from "#protocol/session-events/envelope.js";
 import { extractWorkflowStreamWriteErrorDetails } from "#harness/workflow-stream-error.js";
 import { fail } from "#harness/session-machine/transitions.js";
-import { summarizeKnownError } from "#harness/semantic-errors/index.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
   createFrameworkUserMessage,
@@ -24,13 +22,6 @@ import {
 } from "#harness/messages.js";
 
 const log = createLogger("harness.tool-loop");
-
-function describeModelCallError(error: unknown) {
-  const summary = readMaskedByokFailure(error) === undefined ? summarizeKnownError(error) : null;
-  const rejection = summary === null ? extractUpstreamRejectionMessage(error) : null;
-  const message = summary?.message ?? rejection?.message ?? toErrorMessage(error);
-  return { message, rejection, summary };
-}
 
 export function modelCallErrorInfo(error: unknown): ErrorInfo {
   return { code: "MODEL_CALL_FAILED", message: describeModelCallError(error).message };
@@ -66,7 +57,7 @@ export async function reportModelCallFailure(
     return { next: null, session: step.session };
   }
 
-  const { message, rejection, summary } = describeModelCallError(error);
+  const { message, refused, rejection, summary } = describeModelCallError(error);
   const output = summary?.hint === undefined ? message : `${message} ${summary.hint}`;
   const diagnostics = extractModelCallErrorDetails(error);
   const details: JsonObject =
@@ -112,7 +103,7 @@ export async function reportModelCallFailure(
         : { done: true, output: "" },
       session: step.session,
     };
-  if (summary?.tags.includes("refused") === true && turnId !== undefined) {
+  if (refused && turnId !== undefined) {
     const rewrite = withoutTurnInput(step.session.history, turnId);
     if (rewrite !== undefined) step.session = changeHistory(step.session, { rewrite });
   }

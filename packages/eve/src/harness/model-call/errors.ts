@@ -1,8 +1,8 @@
 import { isObject } from "#shared/guards.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import { toError, walkCauseChain } from "#shared/errors.js";
-import { summarizeKnownError } from "#harness/semantic-errors/index.js";
+import { toError, toErrorMessage, walkCauseChain } from "#shared/errors.js";
+import { summarizeKnownError, type SemanticErrorSummary } from "#harness/semantic-errors/index.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import {
   isScopedAuthorizationRequiredError,
@@ -27,19 +27,6 @@ export interface UpstreamRejectionSummary {
   readonly message: string;
 }
 
-export interface MaskedByokFailure {
-  readonly message?: string;
-  readonly transient: boolean;
-}
-
-interface GatewayProviderAttempt {
-  readonly credentialType: string;
-  readonly error?: string;
-  readonly provider: string;
-  readonly statusCode?: number;
-  readonly success: boolean;
-}
-
 interface ModelCallErrorSignals {
   readonly apiCallError: boolean;
   readonly apiErrorMessage?: string;
@@ -53,50 +40,54 @@ interface ModelCallErrorSignals {
   readonly upstreamType?: string;
 }
 
-export function readMaskedByokFailure(error: unknown): MaskedByokFailure | undefined {
+function readMaskedByokFailure(error: unknown) {
   for (const candidate of walkCauseChain(error)) {
-    const fromData = readMaskedByokFailureFromBody(readObjectField(candidate, "data"));
-    if (fromData !== undefined) return fromData;
-
-    const responseBody = readStringField(candidate, "responseBody");
-    if (responseBody === undefined) continue;
-    try {
-      const fromBody = readMaskedByokFailureFromBody(JSON.parse(responseBody));
-      if (fromBody !== undefined) return fromBody;
-    } catch {
-      continue;
-    }
+    const masked = readParsedErrorBody(candidate, readMaskedByokFailureFromBody);
+    if (masked !== undefined) return masked;
   }
   return undefined;
 }
 
-function readMaskedByokFailureFromBody(body: unknown): MaskedByokFailure | undefined {
-  const providerMetadata = readObjectField(body, "providerMetadata");
-  const gateway = readObjectField(providerMetadata, "gateway");
-  const routing = readObjectField(gateway, "routing");
-  const modelAttempts = routing?.modelAttempts;
-  if (!Array.isArray(modelAttempts) || modelAttempts.length === 0) return undefined;
-
-  const lastModelAttempt = modelAttempts[modelAttempts.length - 1];
+function readMaskedByokFailureFromBody(body: unknown) {
+  const routing = readObjectField(
+    readObjectField(readObjectField(body, "providerMetadata"), "gateway"),
+    "routing",
+  );
+  const lastModelAttempt = Array.isArray(routing?.modelAttempts)
+    ? routing.modelAttempts.at(-1)
+    : undefined;
   const providerAttempts = isObject(lastModelAttempt)
     ? lastModelAttempt.providerAttempts
     : undefined;
   if (!Array.isArray(providerAttempts) || providerAttempts.length < 2) return undefined;
 
-  const last = parseProviderAttempt(providerAttempts[providerAttempts.length - 1]);
-  if (last === undefined || last.success || last.credentialType !== "system") return undefined;
+  const last = providerAttempts.at(-1);
+  const provider = readStringField(last, "provider");
+  if (
+    !isObject(last) ||
+    last.success !== false ||
+    last.credentialType !== "system" ||
+    provider === undefined
+  ) {
+    return undefined;
+  }
 
   for (let index = providerAttempts.length - 2; index >= 0; index -= 1) {
-    const attempt = parseProviderAttempt(providerAttempts[index]);
+    const attempt = providerAttempts[index];
     if (
-      attempt !== undefined &&
-      !attempt.success &&
+      isObject(attempt) &&
+      attempt.success === false &&
       attempt.credentialType === "byok" &&
-      attempt.provider === last.provider
+      attempt.provider === provider
     ) {
+      const status = readStatusCode(attempt);
       return {
-        message: attempt.error,
-        transient: attempt.statusCode === undefined || isRetryableHttpStatus(attempt.statusCode),
+        message: readStringField(attempt, "error")?.trim() || undefined,
+        transient:
+          status === undefined ||
+          !Number.isFinite(status) ||
+          status <= 0 ||
+          isRetryableHttpStatus(status),
       };
     }
   }
@@ -104,35 +95,34 @@ function readMaskedByokFailureFromBody(body: unknown): MaskedByokFailure | undef
   return undefined;
 }
 
-function parseProviderAttempt(value: unknown): GatewayProviderAttempt | undefined {
-  if (!isObject(value)) return undefined;
-  const provider = readStringField(value, "provider");
-  const credentialType = readStringField(value, "credentialType");
-  if (
-    provider === undefined ||
-    credentialType === undefined ||
-    typeof value.success !== "boolean"
-  ) {
-    return undefined;
-  }
-  const rawError = readStringField(value, "error")?.trim();
-  const error = rawError !== undefined && rawError.length > 0 ? rawError : undefined;
-  const statusCode =
-    typeof value.statusCode === "number" &&
-    Number.isFinite(value.statusCode) &&
-    value.statusCode > 0
-      ? value.statusCode
-      : undefined;
-  return { credentialType, error, provider, statusCode, success: value.success };
+export function describeModelCallError(error: unknown): {
+  readonly message: string;
+  readonly refused: boolean;
+  readonly rejection: UpstreamRejectionSummary | null;
+  readonly summary: SemanticErrorSummary | null;
+} {
+  const masked = readMaskedByokFailure(error);
+  const known = summarizeKnownError(error);
+  const summary = masked?.message === undefined ? known : null;
+  const rejection = summary === null ? extractUpstreamRejection(error, masked?.message) : null;
+  const message = summary?.message ?? rejection?.message ?? toErrorMessage(error);
+  const refused = masked?.transient !== true && known?.tags.includes("refused") === true;
+  return { message, refused, rejection, summary };
 }
 
 export function extractUpstreamRejectionMessage(error: unknown): UpstreamRejectionSummary | null {
+  return extractUpstreamRejection(error, readMaskedByokFailure(error)?.message);
+}
+
+function extractUpstreamRejection(
+  error: unknown,
+  maskedMessage?: string,
+): UpstreamRejectionSummary | null {
   const signals = readModelCallErrorSignals(error);
-  const masked = readMaskedByokFailure(error);
-  if (masked?.message !== undefined) {
+  if (maskedMessage !== undefined) {
     return {
       name: upstreamRejectionName(signals),
-      message: truncateSnippet(masked.message, API_ERROR_SUMMARY_LIMIT),
+      message: truncateSnippet(maskedMessage, API_ERROR_SUMMARY_LIMIT),
     };
   }
 
@@ -458,7 +448,7 @@ function readModelCallErrorSignals(error: unknown): ModelCallErrorSignals {
   const gatewayError = findGatewayError(error);
   const upstreamError = findUpstreamApiCallError(error);
   const responseBody = readStringField(upstreamError, "responseBody");
-  const upstreamBody = readGatewayErrorBody(upstreamError);
+  const upstreamBody = readParsedErrorBody(upstreamError, readGatewayErrorBodyFromValue);
 
   return {
     apiCallError: upstreamError !== undefined,
@@ -506,26 +496,18 @@ function findUpstreamApiCallError(error: unknown): unknown {
   return undefined;
 }
 
-function readGatewayErrorBody(error: unknown):
-  | {
-      readonly apiErrorMessage?: string;
-      readonly generationId?: string;
-      readonly message?: string;
-      readonly type?: string;
-    }
-  | undefined {
-  const dataBody = readGatewayErrorBodyFromValue(readObjectField(error, "data"));
-  if (dataBody !== undefined) {
-    return dataBody;
-  }
+function readParsedErrorBody<T>(
+  error: unknown,
+  read: (body: unknown) => T | undefined,
+): T | undefined {
+  const fromData = read(readObjectField(error, "data"));
+  if (fromData !== undefined) return fromData;
 
   const responseBody = readStringField(error, "responseBody");
-  if (responseBody === undefined) {
-    return undefined;
-  }
+  if (responseBody === undefined) return undefined;
 
   try {
-    return readGatewayErrorBodyFromValue(JSON.parse(responseBody));
+    return read(JSON.parse(responseBody));
   } catch {
     return undefined;
   }
