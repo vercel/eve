@@ -65,17 +65,21 @@ describe("withSessionStateDelta", () => {
 
   it("passes frozen session values to step code by reference", async () => {
     const kept = Object.freeze({ n: 1 });
+    const history = Object.freeze([Object.freeze(message("user", "hello"))]);
     const sessionState = Object.freeze({ turn: 1, kept });
     const serializedContext = Object.freeze({ memos: Object.freeze({ a: 1 }) });
-    const result = await run({ serializedContext, sessionState }, async (input) => {
+    const result = await run({ history, serializedContext, sessionState }, async (input) => {
+      expect(input.history).toBe(history);
       expect(input.sessionState).toBe(sessionState);
       expect(input.serializedContext).toBe(serializedContext);
       return {
+        history: input.history,
         serializedContext: input.serializedContext,
         sessionState: { ...input.sessionState, turn: 2 },
       };
     });
 
+    expect(result.stateDelta.history).toBeUndefined();
     expect(result.stateDelta.serializedContext).toBeUndefined();
     const next = applyValueDelta(sessionState, result.stateDelta.sessionState);
     expect(next).toEqual({ turn: 2, kept: { n: 1 } });

@@ -30,6 +30,7 @@ import type { WorkflowToolCallEntry } from "#shared/action-types.js";
 import type { JsonObject } from "#shared/json.js";
 import { taskCancelTool } from "#tools/provided/task-cancel.js";
 import { taskWaitTool } from "#tools/provided/task-wait.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 export function isTaskTool(definition: HarnessToolDefinition | undefined): boolean {
   return (
@@ -174,7 +175,7 @@ async function projectOutput(
     result.calls ?? [],
     async () =>
       renderModelOutputText(
-        await definition.toModelOutput!(result.output, outputContext(tool, callId)),
+        await definition.toModelOutput!(snapshotValue(result.output), outputContext(tool, callId)),
       ),
     () => renderModelOutputText(result.output),
   );

@@ -49,11 +49,8 @@ export function instrumentationStateSlot(
   const key = stateKey(provider, idempotencyKey);
   let active = true;
   return {
-    get: () => {
-      if (!active) return undefined;
-      const value = contextStorage.getStore()?.get(InstrumentationStateKey)?.[key]?.value;
-      return value === undefined ? undefined : cloneAndFreezeJson(value);
-    },
+    get: () =>
+      active ? contextStorage.getStore()?.get(InstrumentationStateKey)?.[key]?.value : undefined,
     revoke: () => {
       active = false;
     },

@@ -19,6 +19,7 @@ import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { JsonObject } from "#shared/json.js";
 import { executeWithToolStub } from "#tool-stubs/execute.js";
 import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 const log = createLogger("harness.tools");
 
@@ -176,7 +177,11 @@ export async function decideApproval(
             ...buildCallbackContext(),
             abortSignal: call.abortSignal ?? new AbortController().signal,
             callId: call.callId,
-            toolInput: isObject(call.input) ? call.input : undefined,
+            toolInput: isObject(call.input)
+              ? call.recheck === true || Object.isFrozen(call.input)
+                ? snapshotValue(call.input)
+                : call.input
+              : undefined,
             toolName: definition.name,
           },
           { memory: call.approvalMemory, recheck: call.recheck },

@@ -187,8 +187,7 @@ export function resolveTelegramAnswers(
       const requestId = state.pendingFreeformReplies?.[messageId];
       if (requestId !== undefined && response.text !== undefined) {
         resolved.push({ interactionId: requestId, text: response.text });
-        const { [messageId]: _, ...rest } = state.pendingFreeformReplies ?? {};
-        state.pendingFreeformReplies = rest;
+        delete state.pendingFreeformReplies?.[messageId];
       }
       continue;
     }

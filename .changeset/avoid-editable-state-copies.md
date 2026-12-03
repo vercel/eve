@@ -2,4 +2,4 @@
 "eve": patch
 ---
 
-Stop deep-cloning frozen `sessionState` and `serializedContext` on every step in `withSessionStateDelta`, letting step diffs skip unchanged subtrees by reference while thawing only channel state and accessed `defineState` slots.
+Reduce per-step CPU and allocation by passing frozen session state and context by reference instead of deep-cloning them on every step, while keeping channel state, `defineState()` values, and resumed tool inputs editable.

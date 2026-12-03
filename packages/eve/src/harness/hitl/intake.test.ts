@@ -2,6 +2,8 @@ import { jsonSchema } from "ai";
 import { expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
+import { SessionKey } from "#context/keys.js";
+import { weighResponders } from "#harness/hitl/responders.js";
 import {
   type AuthorizationChallenge,
   type AuthorizationResult,
@@ -210,4 +212,76 @@ it("keeps the reporter for a step still running after another step's calls fail"
   expect(seenWhileHeld).toBe(1);
   expect(settled("attempt-b")).toBe(1);
   expect(step.ctx.get(SignInCompletedKey)).toBeUndefined();
+});
+
+it("gives approval response policies an editable copy of frozen tool input", async () => {
+  const frozenInput = Object.freeze({ items: Object.freeze(["b", "a"]) });
+  const responder = Object.freeze({
+    attributes: Object.freeze({}),
+    authenticator: "test",
+    principalId: "bob",
+    principalType: "user" as const,
+  });
+  let sorted: string[] | undefined;
+  const definition: HarnessToolDefinition = {
+    approval: {
+      request: () => "user-approval",
+      response: ({ request }) => {
+        sorted = (request.toolInput as { items: string[] }).items.sort();
+        return { status: "allowed" };
+      },
+    },
+    description: "sorter",
+    execute: async () => "done",
+    inputSchema: jsonSchema({ type: "object" }),
+    name: "sorter",
+  } as HarnessToolDefinition;
+
+  const tables = emptySessionView();
+  (tables.responses as Record<string, unknown>)["resp-1"] = {
+    interactionId: "ask-1",
+    introducedAt: 1,
+    responseId: "resp-1",
+    status: "submitted",
+    value: { optionId: "approve" },
+  };
+  const view: SessionView = {
+    projection: { ...initialSessionProjection(), view: tables },
+    relayedRequestIds: new Set(),
+    responders: { "resp-1": { expiresAt: 10_000, responder } },
+    signIns: [],
+    turn: {
+      remembered: {},
+      suspended: [
+        Object.freeze({
+          ...parked(0),
+          requests: [
+            Object.freeze({
+              call: Object.freeze({ callId: "call-1", input: frozenInput, toolName: "sorter" }),
+              interactionId: "ask-1",
+              request: { kind: "approval" as const, prompt: "Approve?" },
+            }),
+          ],
+          responseAuthRequiredRequestIds: ["ask-1"],
+        }),
+      ],
+    },
+  };
+  const ctx = new ContextContainer();
+  ctx.set(SessionKey, {
+    auth: { current: responder, initiator: responder },
+    sessionId: "session-1",
+    turn: { id: "turn-0", sequence: 0 },
+  });
+
+  const weighed = await contextStorage.run(ctx, () =>
+    weighResponders(view, {
+      now: 100,
+      tools: async () => new Map([["sorter", definition]]),
+    }),
+  );
+
+  expect(sorted).toEqual(["a", "b"]);
+  expect(frozenInput).toEqual({ items: ["b", "a"] });
+  expect(weighed.events.map((event) => event.type)).toEqual(["response.admitted"]);
 });

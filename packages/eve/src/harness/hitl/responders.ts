@@ -30,6 +30,7 @@ import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
 import { createLogger, logError } from "#internal/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Answer } from "#shared/input.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 const UNAUTHENTICATED_FEEDBACK = "Authentication is required to respond to this approval.";
 const INVALID_FEEDBACK = "Respond to this approval with Approve or Cancel.";
@@ -267,7 +268,7 @@ async function weigh(input: {
       callId: input.request.call.callId,
       interactionId: input.request.interactionId,
       principal: input.step.requester ?? null,
-      toolInput: input.request.call.input,
+      toolInput: snapshotValue(input.request.call.input),
       toolName: input.request.call.toolName,
     };
     const responseContext = { decision: input.decision, principal: input.pending.responder };

@@ -1,10 +1,12 @@
 import { createTestSessionState } from "#internal/testing/session-state.js";
 import { describe, expect, it, vi } from "vitest";
 
+import { freeze } from "#compiled/immer/index.js";
 import { ContinuationHookTokensKey } from "#context/keys.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
+import type { HarnessModelMessage } from "#harness/messages.js";
 
 const stableToken = "eve:session:session-1:inbox";
 
@@ -93,6 +95,66 @@ describe("SessionStateCursor", () => {
       serializedContext: cursor.serializedContext,
       sessionState: cursor.sessionState,
     }).toStrictEqual(returned);
+  });
+
+  it("carries deeply frozen values by reference across steps while sharing unchanged subtrees", async () => {
+    const firstMessage = freeze(
+      { content: "Alice asks for the status.", kind: "user" as const, role: "user" as const },
+      true,
+    );
+    const keptContext = freeze({ memos: { a: "cached" } }, true);
+    const initialHistory = freeze([firstMessage], true) as HarnessModelMessage[];
+    const initialContext = freeze({ "eve.reactions": keptContext, turn: 1 }, true);
+    const initialState = freeze(state("channel:initial"), true);
+    const cursor = new SessionStateCursor({
+      history: initialHistory,
+      inbox: { claimSessionHooks: vi.fn(async () => {}) },
+      sessionWritable: new WritableStream<Uint8Array>(),
+      serializedContext: initialContext,
+      sessionState: initialState,
+    });
+
+    await cursor.advanceWithHistory((input) =>
+      withSessionStateDelta(input, async (values) => {
+        expect(values.history).toBe(initialHistory);
+        expect(values.sessionState).toBe(initialState);
+        expect(values.serializedContext).toBe(initialContext);
+        return {
+          history: [...values.history, { content: "Bob's reply", role: "assistant" as const }],
+          serializedContext: { ...values.serializedContext, turn: 2 },
+          sessionState: { ...values.sessionState, continuationToken: "channel:next" },
+        };
+      }),
+    );
+
+    const afterFirst = {
+      history: cursor.history,
+      serializedContext: cursor.serializedContext,
+      sessionState: cursor.sessionState,
+    };
+    expect(Object.isFrozen(afterFirst.history)).toBe(true);
+    expect(Object.isFrozen(afterFirst.serializedContext)).toBe(true);
+    expect(Object.isFrozen(afterFirst.sessionState)).toBe(true);
+    expect(afterFirst.history[0]).toBe(firstMessage);
+    expect(afterFirst.serializedContext["eve.reactions"]).toBe(keptContext);
+    expect(afterFirst.sessionState.snapshot).toBe(initialState.snapshot);
+
+    await cursor.advanceWithHistory((input) =>
+      withSessionStateDelta(input, async (values) => {
+        expect(values.history).toBe(afterFirst.history);
+        expect(values.sessionState).toBe(afterFirst.sessionState);
+        expect(values.serializedContext).toBe(afterFirst.serializedContext);
+        return {
+          history: values.history,
+          serializedContext: values.serializedContext,
+          sessionState: values.sessionState,
+        };
+      }),
+    );
+
+    expect(cursor.history).toBe(afterFirst.history);
+    expect(cursor.serializedContext).toBe(afterFirst.serializedContext);
+    expect(cursor.sessionState).toBe(afterFirst.sessionState);
   });
 
   it("rejects a history change from a step that was not given the history", async () => {

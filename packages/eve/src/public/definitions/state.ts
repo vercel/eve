@@ -82,14 +82,10 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
 }
 
 function editableState<T>(ctx: AlsContext, key: ContextKey<T>, initial: () => T): T {
-  const had = ctx.has(key);
   const current = ctx.ensure(key, initial);
-  if (!had || current === null || typeof current !== "object" || !Object.isFrozen(current)) {
-    return current;
-  }
-  const copy = snapshotValue(current);
-  ctx.set(key, copy);
-  return copy;
+  return current !== null && typeof current === "object" && Object.isFrozen(current)
+    ? ctx.set(key, snapshotValue(current))
+    : current;
 }
 
 function loadStateContext(): AlsContext {

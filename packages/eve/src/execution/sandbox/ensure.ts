@@ -18,6 +18,7 @@ import { createConnectionSession } from "#execution/sandbox/session.js";
 import { evictCachedRefs } from "#internal/attachments/sandbox-ref-cache.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
+import { snapshotValue } from "#shared/value-delta.js";
 import {
   getRuntimeCompiledArtifactsSandboxAppRoot,
   type RuntimeCompiledArtifactsSource,
@@ -268,7 +269,7 @@ export async function ensureSandboxAccess(
       );
     }
     const artifact = await loadArtifact(provider);
-    const state = persisted.state;
+    const state = snapshotValue(persisted.state);
     opening = provider.implementation
       .resume(context, artifact, state)
       .then((connection) => openSandbox(provider, context, connection, state))
@@ -420,7 +421,7 @@ export async function ensureSandboxAccess(
     const state =
       persisted?.providerName === provider.providerName &&
       persisted.stateProtocolVersion === provider.stateProtocolVersion
-        ? persisted.state
+        ? snapshotValue(persisted.state)
         : null;
     return await resolveRecordedSandboxProvider(provider, state, () =>
       loadSandboxPreparedArtifact({
