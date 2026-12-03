@@ -141,8 +141,8 @@ function modelCan(can: BoardCan | undefined, watchChannel: string): BoardCan {
 
 export type BoardClientConfig = Pick<
   BoardSettings,
-  "can" | "name" | "profile" | "team" | "url" | "watchChannel"
->;
+  "can" | "id" | "name" | "profile" | "team" | "url" | "watchChannel"
+> & { readonly ensure?: boolean };
 
 export function boardClients(settings: BoardClientConfig) {
   const watchChannel = settings.watchChannel ?? DEFAULT_WATCH_CHANNEL;

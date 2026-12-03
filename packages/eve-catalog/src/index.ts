@@ -517,7 +517,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     slug: "agentcard",
     name: "Agentcard",
     kind: "connection",
-    tagline: "let agents buy online",
+    tagline: "Shop online and issue single-use virtual cards.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description:
@@ -606,7 +606,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     slug: "context",
     name: "context.dev",
     kind: "connection",
-    tagline: "search, scrape, extract, and monitor live web data.",
+    tagline: "Search, scrape, extract, and monitor live web data.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description:
@@ -969,6 +969,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "Todoist: search, complete, and manage tasks.",
       mcp: { url: "https://ai.todoist.net/mcp" },
+    },
+  },
+  {
+    slug: "upstash",
+    name: "Upstash",
+    kind: "connection",
+    tagline: "Manage and query Upstash Redis, QStash, Workflow, Vector, Search, Box, and Blob.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Upstash: manage and query Redis, QStash, Workflow, Vector, Search, Box, and Blob resources.",
+      mcp: { url: "https://mcp.upstash.com/mcp" },
     },
   },
   {

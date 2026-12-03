@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  defineBoardBoardsTool,
   defineBoardChannelsTool,
   defineBoardClaimTaskTool,
   defineBoardCompleteTaskTool,
@@ -565,6 +566,7 @@ test("rare tools are deferred, and task tools are offered only while the session
     defineBoardScheduleTool,
     defineBoardCancelScheduleTool,
     defineBoardSchedulesTool,
+    defineBoardBoardsTool,
     defineBoardChannelsTool,
     defineBoardActorsTool,
     defineBoardCreateTaskTool,

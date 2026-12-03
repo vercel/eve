@@ -50,7 +50,7 @@ catalog:
   "@vercel/connect": "2.9.2"
   "@vercel/otel": "2.3.0"
   "@vercel/sandbox": "4.0.0"
-  "@workflow/world-postgres": "5.5.0"
+  "@workflow/world-postgres": "5.5.3"
   ai: "^7.0.172"
   better-auth: "1.7.21"
   marked: "18.2.0"
@@ -77,17 +77,6 @@ overrides:
   # @vercel/cli-config, which @vercel/oidc uses, pins its own Zod 4 release,
   # and the vendor build fails on a second copy.
   "@vercel/cli-config>zod": "catalog:"
-  # The previews use registry releases for unchanged sibling packages. Core's
-  # World factories are stubbed; eve selects its own Vercel World preview.
-  "@workflow/core@5.8.1-516f98d>@workflow/errors": "5.2.1"
-  "@workflow/core@5.8.1-516f98d>@workflow/serde": "5.0.1"
-  "@workflow/core@5.8.1-516f98d>@workflow/utils": "5.1.1"
-  "@workflow/core@5.8.1-516f98d>@workflow/world": "5.4.1"
-  "@workflow/core@5.8.1-516f98d>@workflow/world-local": "5.6.1"
-  "@workflow/core@5.8.1-516f98d>@workflow/world-vercel": "5.8.1"
-  "@workflow/world-vercel@5.8.1-516f98d>@workflow/errors": "5.2.1"
-  "@workflow/world-vercel@5.8.1-516f98d>@workflow/utils": "5.1.1"
-  "@workflow/world-vercel@5.8.1-516f98d>@workflow/world": "5.4.1"
   # Third-party packages such as @vercel/connect and capable-kit peer on eve.
   # Without an override, pnpm can resolve those peers to a published eve from
   # npm when the importer does not link the workspace package. Since pnpm 12.9,
@@ -104,7 +93,6 @@ minimumReleaseAgeExclude:
   - "@vercel/*"
   - "@workflow/*"
   - workflow
-  - "quickjs-wasi@3.7.1"
   - nitro
   - "@memco/eve@0.2.0"
   - "@memco/memcoai@0.4.0"

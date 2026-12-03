@@ -16,6 +16,7 @@ const direct = {
   gateway: false,
   googleSearchDropsTools: false,
   nativeCompaction: undefined,
+  rejectsAssistantFinalPrompt: false,
 };
 
 const openai = openaiNativeCompaction;
@@ -30,7 +31,7 @@ describe("resolveModelProfile", () => {
     [
       "a Gateway instance used by local auth",
       createGateway({ apiKey: "test-key" })("anthropic/claude-opus-5"),
-      { ...direct, gateway: true, provider: "anthropic" },
+      { ...direct, gateway: true, provider: "anthropic", rejectsAssistantFinalPrompt: true },
     ],
     [
       "a namespaced Gateway provider",
@@ -40,12 +41,22 @@ describe("resolveModelProfile", () => {
     [
       "direct Anthropic",
       model("anthropic.messages"),
-      { ...direct, anthropicCache: { ttl: "5m" }, provider: "anthropic" },
+      {
+        ...direct,
+        anthropicCache: { ttl: "5m" },
+        provider: "anthropic",
+        rejectsAssistantFinalPrompt: true,
+      },
     ],
     [
       "Vertex Anthropic",
       model("vertex.anthropic"),
-      { ...direct, anthropicCache: { ttl: "5m" }, provider: "vertex" },
+      {
+        ...direct,
+        anthropicCache: { ttl: "5m" },
+        provider: "vertex",
+        rejectsAssistantFinalPrompt: true,
+      },
     ],
     [
       "Bedrock Converse with an Anthropic model id",
@@ -54,6 +65,7 @@ describe("resolveModelProfile", () => {
         ...direct,
         anthropicCache: { ttl: "5m" },
         provider: "amazon-bedrock",
+        rejectsAssistantFinalPrompt: true,
       },
     ],
     [
@@ -105,13 +117,19 @@ describe("resolveModelProfile", () => {
         ...direct,
         anthropicCache: { ttl: "5m" },
         provider: "amazon-bedrock",
+        rejectsAssistantFinalPrompt: true,
       },
       { anthropic: {} },
     ],
     [
       "direct Anthropic with a 1-hour cache",
       model("anthropic.messages"),
-      { ...direct, anthropicCache: { ttl: "1h" }, provider: "anthropic" },
+      {
+        ...direct,
+        anthropicCache: { ttl: "1h" },
+        provider: "anthropic",
+        rejectsAssistantFinalPrompt: true,
+      },
       { anthropic: { ttl: "1h" } },
     ],
     [
@@ -122,13 +140,14 @@ describe("resolveModelProfile", () => {
         anthropicCache: { ttl: "1h" },
         gateway: true,
         provider: "anthropic",
+        rejectsAssistantFinalPrompt: true,
       },
       { anthropic: { ttl: "1h" } },
     ],
     [
       "a Gateway Anthropic model with the default 5-minute cache, which stays on Gateway's automatic caching",
       "anthropic/claude-opus-5",
-      { ...direct, gateway: true, provider: "anthropic" },
+      { ...direct, gateway: true, provider: "anthropic", rejectsAssistantFinalPrompt: true },
       { anthropic: {} },
     ],
   ])("describes %s", (_, input, expected, promptCache) => {

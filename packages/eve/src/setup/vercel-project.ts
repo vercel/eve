@@ -90,7 +90,7 @@ export async function resolveProjectByNameOrId(
   if (isNotFoundApiFailure(result.failure)) {
     return null;
   }
-  if (isForbiddenApiFailure(result.failure)) requireVercelTeamAccess(result.failure);
+  if (isForbiddenApiFailure(result.failure)) requireVercelTeamAccess(result.failure, team);
   throw new Error(
     `Could not resolve project "${projectNameOrId}" in ${team}. ${result.failure.message}`,
   );
@@ -273,12 +273,10 @@ export async function resolveTeam(
 }
 
 export async function validateTeam(
-  prompter: Prompter,
   projectRoot: string,
   team: string | undefined,
   options: VercelProjectOperationOptions = {},
 ): Promise<void> {
-  void prompter;
   if (team === undefined) return;
   const teams = await listTeams(projectRoot, options);
   if (teams.length > 0 && !teams.some((entry) => entry.slug === team)) {
@@ -295,7 +293,7 @@ export async function pickTeam(
   options: PickTeamOptions = {},
 ): Promise<string> {
   if (presetTeam !== undefined) {
-    await validateTeam(prompter, projectRoot, presetTeam, options);
+    await validateTeam(projectRoot, presetTeam, options);
     const team = await resolveTeam(projectRoot, presetTeam, options);
     if (options.teamRequirement) {
       const issue = await checkTeamRequirement(projectRoot, team, options.teamRequirement, options);

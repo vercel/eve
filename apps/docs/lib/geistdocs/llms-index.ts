@@ -34,6 +34,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Base eve Channel](${EVE_ORIGIN}/docs/channels/eve.md): Understand the HTTP API exposed by each running eve app.
 - [Skills](${EVE_ORIGIN}/docs/skills.md): Add procedures that the model loads on demand.
 - [Tools](${EVE_ORIGIN}/docs/tools.md): Define typed actions and gate sensitive calls on human approval.
+- [Code Mode](${EVE_ORIGIN}/docs/tools/code-mode.md): Let the model write one JavaScript program to compose tools, connections, approvals, and subagents across pauses and restarts.
 - [Connections](${EVE_ORIGIN}/docs/connections.md): Connect external MCP and OpenAPI servers without exposing credentials to the model.
 - [Sandbox](${EVE_ORIGIN}/docs/sandbox.md): Configure the isolated shell, filesystem, lifecycle, and network policy.
 - [Memory](${EVE_ORIGIN}/docs/memory.md): Give an agent cross-session context through eve-managed slots backed by Supermemory, the built-in file provider, or your own provider.
@@ -71,6 +72,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 - [Self-Hosting](${EVE_ORIGIN}/docs/guides/deployment/self-hosting.md): Run eve as a Node service or container.
 - [Workflow Worlds](${EVE_ORIGIN}/docs/guides/deployment/workflow-worlds.md): Choose the local, Postgres, or another Workflow world for self-hosted sessions.
 - [Self-Hosted Operations](${EVE_ORIGIN}/docs/guides/deployment/self-hosted-operations.md): Upgrade, scale, and troubleshoot a self-hosted agent.
+- [Run Multiple Deployments on Postgres](${EVE_ORIGIN}/docs/guides/deployment/postgres-multi-deployment.md): Release new builds while previous deployments finish their work.
 - [Authentication](${EVE_ORIGIN}/docs/guides/auth-and-route-protection.md): Secure an agent's HTTP routes and establish caller identity.
 - [Instrumentation](${EVE_ORIGIN}/docs/observability/instrumentation.md): Configure lifecycle instrumentation and OpenTelemetry destinations.
 - [Terminal UI](${EVE_ORIGIN}/docs/guides/dev-tui.md): Work with a local or deployed agent from the interactive terminal UI.

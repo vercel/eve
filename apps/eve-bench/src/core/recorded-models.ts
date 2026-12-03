@@ -23,7 +23,7 @@ export function contenderModels(result: JobResult): ContenderModels | undefined 
   }
   const path = result.provenance?.source?.path;
   return {
-    agent: path ? basename(path) : result.harness,
+    agent: path && path !== "." ? basename(path) : result.harness,
     root: [...root].sort(),
     delegates: Object.fromEntries([...delegates].map(([name, ids]) => [name, [...ids].sort()])),
   };
@@ -97,9 +97,9 @@ export function describeModels(models: ContenderModels | undefined): string {
 /** Installed eve per agent service, read from declared harness settings. */
 export function describeEve(result: JobResult): string {
   const settings = result.provenance?.harnessSettings ?? {};
+  const path = result.provenance?.source?.path;
   const agent =
-    contenderModels(result)?.agent ??
-    (result.provenance?.source?.path ? basename(result.provenance.source.path) : result.harness);
+    contenderModels(result)?.agent ?? (path && path !== "." ? basename(path) : result.harness);
   const parts = [`${agent}: ${String(settings.eve ?? "not recorded")}`];
   if (typeof settings.delegateEve === "string") {
     try {

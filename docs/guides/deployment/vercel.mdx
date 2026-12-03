@@ -144,6 +144,8 @@ Vercel configures these services from the build output:
 - **Vercel Schedules**: runs authored [schedules](../../schedules#on-vercel) through a private function
 - **Vercel Sandbox**: runs sandbox sessions selected by the default sandbox environment
 
+Prebuilt deployments don't upload eve's agent summary, so the project overview card can show zero tools, connections, channels, and schedules. To populate it, use a hosted build: `eve deploy`, `vercel deploy --prod` without `--prebuilt`, or a Git-connected deployment.
+
 ## Inline Workflow delivery
 
 Production eve hosts enable inline Workflow delivery by default, without an environment setting. Eligible workflow starts and hook resumes can execute their first delivery in the calling request. Other deliveries use the queue.

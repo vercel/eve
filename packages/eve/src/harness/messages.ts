@@ -170,6 +170,8 @@ function nextImportedCallIndex(sessionHistory: readonly HarnessModelMessage[]): 
   return next;
 }
 
+export const CONTINUATION_MESSAGE = "Continue.";
+
 export function createFrameworkUserMessage(
   kind: FrameworkMessageKind,
   content: UserContent,

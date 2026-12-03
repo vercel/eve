@@ -22,6 +22,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const MAIN_REPOSITORY = "https://github.com/vercel/eve.git";
 const SOURCE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const DOCS_RE = /^docs\/.*\.mdx?$/;
+const INCLUDE_DIRECTIVE_RE = /^\[[^\]]+\]\(\.\/_parts\/[^\s)]+\s+"eve:include"\)$/gm;
 const CHANGESET_RE = /^\.changeset\/(?!README\.md$)[^/]+\.md$/;
 
 const require = createRequire(import.meta.url);
@@ -66,6 +67,12 @@ function jsDocLines(file) {
   return collectComments(file)
     .filter((comment) => comment.text.startsWith("/**") && !comment.text.startsWith("/**/"))
     .reduce((total, comment) => total + comment.text.split("\n").length, 0);
+}
+
+/** @param {string | undefined} text */
+function countIncludeDirectives(text) {
+  if (!text) return 0;
+  return (text.match(INCLUDE_DIRECTIVE_RE) ?? []).length;
 }
 
 /** @param {string} text */
@@ -185,30 +192,6 @@ export function measureDocsGrowth(range) {
     });
   const paths = [...numstat.map((item) => item.path), ...untracked];
 
-  const docs = { added: 0, deleted: 0, files: new Map() };
-  for (const item of numstat) {
-    if (!DOCS_RE.test(item.path)) continue;
-    docs.added += item.added;
-    docs.deleted += item.deleted;
-    docs.files.set(item.path, item.added - item.deleted);
-  }
-
-  for (const path of untracked) {
-    if (DOCS_RE.test(path) && existsSync(join(root, path))) {
-      const lines = countLines(readFileSync(join(root, path), "utf8"));
-      docs.added += lines;
-      docs.files.set(path, lines);
-    }
-  }
-
-  const present = [
-    ...git(["diff", "--name-only", "--no-renames", "--diff-filter=AM", ...args]).split("\n"),
-    ...untracked,
-  ];
-  const bumps = present
-    .filter((path) => CHANGESET_RE.test(path))
-    .flatMap((path) => changesetBumps(readFile(path)));
-
   const readBase = (path) => {
     try {
       return git(["show", `${range.base}:${path}`]);
@@ -223,6 +206,36 @@ export function measureDocsGrowth(range) {
       return undefined;
     }
   };
+
+  const docs = { added: 0, deleted: 0, files: new Map() };
+  for (const item of numstat) {
+    if (!DOCS_RE.test(item.path)) continue;
+    const includeDelta = Math.max(
+      0,
+      countIncludeDirectives(readTarget(item.path)) - countIncludeDirectives(readBase(item.path)),
+    );
+    const added = Math.max(0, item.added - includeDelta);
+    docs.added += added;
+    docs.deleted += item.deleted;
+    docs.files.set(item.path, added - item.deleted);
+  }
+
+  for (const path of untracked) {
+    if (DOCS_RE.test(path) && existsSync(join(root, path))) {
+      const content = readFileSync(join(root, path), "utf8");
+      const lines = Math.max(0, countLines(content) - countIncludeDirectives(content));
+      docs.added += lines;
+      docs.files.set(path, lines);
+    }
+  }
+
+  const present = [
+    ...git(["diff", "--name-only", "--no-renames", "--diff-filter=AM", ...args]).split("\n"),
+    ...untracked,
+  ];
+  const bumps = present
+    .filter((path) => CHANGESET_RE.test(path))
+    .flatMap((path) => changesetBumps(readFile(path)));
 
   const jsdoc = { added: 0, deleted: 0, files: new Map() };
   let changesCode = false;

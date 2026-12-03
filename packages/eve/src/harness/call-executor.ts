@@ -49,6 +49,7 @@ import {
 } from "#tools/task-handoff.js";
 import { projectToolLabel } from "#harness/action-presentation.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 export interface CallResult {
   readonly part: SkillLoadResultPart;
@@ -100,7 +101,8 @@ export async function executeToolCall(
   },
   approval: CallApproval,
 ): Promise<CallOutcome> {
-  const { callId, toolName, input: args } = call;
+  const { callId, toolName } = call;
+  const args = approval === "recheck" ? snapshotValue(call.input) : call.input;
   const { definition } = input;
   const settled: CallResult[] = [];
   const toolResults: TypedToolResult<ToolSet>[] = [];
@@ -673,8 +675,8 @@ export function approvalRequest(
       display: "confirmation",
       kind: "approval",
       options: [
-        { id: "approve", label: "Approve" },
-        { id: "deny", label: "Deny" },
+        { id: "approve", label: "Approve", style: "primary" },
+        { id: "deny", label: "Deny", style: "danger" },
       ],
       prompt: prompt ?? `Approve ${label}?`,
     },
@@ -703,7 +705,11 @@ function authoredApprovalPrompt(
     typeof call.input === "object" && call.input !== null && !Array.isArray(call.input)
       ? (call.input as Record<string, unknown>)
       : {};
-  const prompt = approval.prompt?.({ callId: call.toolCallId, input, toolName: call.toolName });
+  const prompt = approval.prompt?.({
+    callId: call.toolCallId,
+    input: snapshotValue(input),
+    toolName: call.toolName,
+  });
   if (prompt !== undefined && typeof prompt !== "string") {
     throw new Error(`Tool "${call.toolName}" approval prompt must return a string.`);
   }

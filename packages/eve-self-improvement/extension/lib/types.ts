@@ -10,6 +10,7 @@ export interface Check {
   reason: string;
   url?: string;
 }
+/** Fixed evidence time range in Unix epoch seconds (`[from, to)`). */
 export interface Window {
   from: number;
   to: number;
@@ -159,6 +160,7 @@ export interface Experiment {
   createdAt: number;
   updatedAt: number;
   rootSession: string;
+  runId?: string;
   coordinatorSession?: string;
   writerSession?: string;
   status:
@@ -214,7 +216,10 @@ export interface Report {
   status: string;
   checks: Check[];
   findings: Finding[];
-  experiment?: Pick<Experiment, "id" | "status" | "reason" | "candidate" | "release">;
+  experiment?: Pick<
+    Experiment,
+    "id" | "status" | "reason" | "hypothesis" | "candidate" | "release"
+  >;
   usage?: { runs: number; pricedRuns: number; reportedCostUsd: number | null };
 }
 
@@ -236,8 +241,10 @@ export interface SelfImprovementOptions {
   owner: { authenticator: string; principalId: string };
   models: { analyst: RoleModel; maintainer: RoleModel };
 
-  /** Standard five-field UTC cron; a fixed expression shifts local time across DST. */
+  /** Standard five-field cron expression for the built-in schedule; defaults to "0 10 * * *". */
   cron?: string;
+  /** Optional IANA timezone for the built-in schedule; defaults to UTC. */
+  timezone?: string;
   credentials?: { github?: () => Promise<string>; vercel?: () => Promise<string> };
 
   /** Private Blob by default; select Postgres explicitly with database or databaseUrl. */
@@ -279,6 +286,9 @@ export interface SelfImprovementOptions {
     delivery?: (input: { id: string; deployment: Deployment }) => Promise<Receipt>;
     publisher?: (input: { sha: string; deployment: Deployment }) => Promise<Check>;
   };
+
+  /** Optional host-provided findings (for example thumbs-down feedback or online evals) merged into ranking. */
+  signals?: (window: Window) => Promise<Finding[]>;
 
   /** Reports through the host bot/connector with a stable idempotency ID and confirmed receipt. */
   report?: (report: Report) => Promise<Receipt>;

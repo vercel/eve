@@ -1,0 +1,235 @@
+## CORS
+
+The eve channel sends no CORS headers by default. When browser clients call the channel directly, pass `cors: true` for permissive CORS with preflight handling, or an options object to narrow origins, methods, and headers. Route auth still runs on the session requests.
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel } from "eve/channels/eve";
+import { localDev, vercelOidc } from "eve/channels/auth";
+
+export default eveChannel({
+  auth: [vercelOidc(), localDev()],
+  cors: {
+    origin: "https://app.example.com",
+    methods: ["GET", "POST"],
+    allowHeaders: ["authorization", "content-type"],
+  },
+});
+```
+
+## Audience
+
+The eve channel sets each new session's audience from its caller. The audience controls whether traces may capture session content, not who may call the endpoint:
+
+| Session creator                        | Default audience |
+| -------------------------------------- | ---------------- |
+| Anonymous caller                       | `unknown`        |
+| `user`, `service`, or `runtime` caller | `private`        |
+| Any other caller type                  | `unknown`        |
+
+`user`, `service`, and `runtime` sessions are `private` because they belong to one identified party. For `unknown` sessions, traces record metadata but leave out content by default in preview and production. Set a constant `audience: "public"` only when every conversation on the endpoint is intentionally public:
+
+```ts title="agent/channels/eve.ts"
+import { vercelOidc } from "eve/channels/auth";
+import { eveChannel } from "eve/channels/eve";
+
+export default eveChannel({
+  auth: [vercelOidc()],
+  audience: "public",
+});
+```
+
+`audience` also accepts a function that receives `caller`, channel, and deployment environment. The audience is fixed when the session is created, so a later turn from a different caller doesn't change it. For an audience that depends on channel state or verified application data, use a [custom channel audience](/docs/channels/custom#conversation-audience).
+
+Audience also selects the default [run-data retention](/docs/agent-config#run-data-retention). Outside development, private and unknown-audience sessions request deletion when they end, if the Workflow world supports deletion.
+
+For a remote agent, a trusted caller can forward the original audience and its trace-content ceiling. See [Preserving trace content](/docs/guides/remote-agents#preserving-trace-content).
+
+## Customization
+
+Use `onMessage` to add request-specific context before the agent sees the user message, and `events` to observe stream events from sessions this channel created:
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel, defaultEveAuth } from "eve/channels/eve";
+import { localDev, vercelOidc } from "eve/channels/auth";
+
+export default eveChannel({
+  auth: [vercelOidc(), localDev()],
+  onMessage(ctx, message) {
+    const callerId = ctx.eve.caller?.principalId ?? "anonymous";
+    return {
+      auth: defaultEveAuth(ctx),
+      context: [`HTTP caller ${callerId} sent: ${message}`],
+    };
+  },
+  events: {
+    "turn.settled"(event, ctx) {
+      console.log("eve turn settled", {
+        outcome: event.data.outcome,
+        sessionId: ctx.session.id,
+      });
+    },
+  },
+});
+```
+
+`onMessage` must return an auth result, so every accepted message starts or continues a session. Return `title` alongside `auth` to set the session title. It applies when the message creates the session, or is the first message to one created without a message.
+
+### Refuse a message
+
+To refuse a message, throw an [`HttpError`](/docs/guides/auth-and-route-protection#the-ordered-auth-walk) from `onMessage`. eve answers with that error's status and creates no session and sends no message. Any other thrown error answers `500`. Use it for checks that need both the caller and the message, such as a per-user rate limit:
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel, defaultEveAuth } from "eve/channels/eve";
+import { TooManyRequestsError, vercelOidc } from "eve/channels/auth";
+
+import { isOverRateLimit } from "../lib/rate-limit";
+
+export default eveChannel({
+  auth: [vercelOidc()],
+  async onMessage(ctx) {
+    const auth = defaultEveAuth(ctx);
+    if (await isOverRateLimit(auth)) throw new TooManyRequestsError({ retryAfter: 60 });
+    return { auth };
+  },
+});
+```
+
+The client receives `429` with `retry-after: 60` and `{ "ok": false, "code": "rate_limited", "error": "Too many requests. Try again later." }`. Answers to approvals and questions skip `onMessage`, so this check doesn't block them. A retry with the same `idempotencyKey` runs `onMessage` again, so it counts against the limit too.
+
+### Turn context
+
+`context` strings are saved as user messages in session history. For context that applies to one turn only, return `clientContext`. It replaces the request's [`clientContext`](/docs/guides/client/messages) for every model call in the turn and isn't kept in session history.
+
+`ctx.eve.clientContext` holds the request's `clientContext` as sent, or `undefined`. Use it to check or correct client-supplied state before the model sees it:
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel, defaultEveAuth } from "eve/channels/eve";
+import { vercelOidc } from "eve/channels/auth";
+
+import { getVerifiedPlan } from "../lib/billing";
+
+export default eveChannel({
+  auth: [vercelOidc()],
+  async onMessage(ctx) {
+    const auth = defaultEveAuth(ctx);
+    const plan = await getVerifiedPlan(auth);
+    return { auth, clientContext: [`The user's plan is ${plan}.`] };
+  },
+});
+```
+
+- Omit `clientContext` to keep the request's context. Return `[]` to drop it.
+- The returned value has the request's `ClientContextValue` shape, exported from `eve/channels/eve`: a string, an array of strings, or a JSON object.
+- eve labels client-supplied entries `Client context:` for the model. Returned context is sent without the label.
+- `onMessage` runs only for requests with a message. An answer keeps the context its request sent.
+- Return `turnPolicy` from `onMessage` to replace the channel's and request's `turnPolicy` for that message, such as `{ mode: "steer", principal: "retain" }`. Read `ctx.eve.turnPolicy` to inspect the mode (`"steer"` or `"queue"`) the client requested.
+
+### Start from prior history
+
+Pass `history` to bring in conversation eve didn't produce, such as a stored transcript or a branch of an earlier exchange. The model sees each entry as a real user or assistant turn.
+
+Call `create()` on a channel address to create a session from stored history. No turn runs until a message arrives:
+
+```ts title="agent/channels/app.ts"
+import { defineChannel, POST } from "eve/channels";
+
+export default defineChannel({
+  routes: [
+    POST("/conversations/:id/session", async (req, { from, params }) => {
+      const auth = await authenticate(req);
+      // Load only conversations this caller may read.
+      const conversation = await db.conversations.findForUser(params.id!, auth);
+      const { created, session } = await from(`conversation:${conversation.id}`).create({
+        auth,
+        history: conversation.messages.map((message) => ({
+          id: message.id,
+          role: message.role, // "user" | "assistant"
+          text: message.body,
+        })),
+      });
+      if (!created) {
+        return Response.json({ error: "Conversation already has a session." }, { status: 409 });
+      }
+      return Response.json({ sessionId: session.id });
+    }),
+  ],
+});
+```
+
+The client then resumes the session by id, for example with `useEveAgent({ initialSession: { sessionId, streamIndex: 0 }, resume: true })`. `created` is `false` when another session already owned the address or another `create()` or `send()` claimed it first. That session comes back unchanged, without your `history`. Use a new address for each new conversation or branch.
+
+`create()` returns once a session owns the address, so an immediate `send()` reaches it. The new session takes the address as it starts, so `create()` doesn't wait for the session to boot. On a [stranded](/docs/guides/deployment/self-hosted-operations#recover-a-stranded-session) session, `create()` throws `SessionStrandedError` instead of replacing a conversation you may mean to import; call `end()` on the address, then `create()` again.
+
+`send()` accepts the same `history` option and adds the entries right before that message and its `context`, whether it creates or continues the session. The eve channel's `onMessage` can return `history` too, which applies to every message it's returned for.
+
+Each entry has a `role` of `"user"` or `"assistant"`, an optional `id` unique within the call, and either non-empty `text` or a non-empty `parts` array. eve rejects unknown fields, so map stored messages to the contract. Invalid history throws `InvalidSessionHistoryError`, exported from `eve/channels`, naming the entry and the broken rule. eve doesn't cap entries or text on server calls, so trim long conversations in your route. Reasoning isn't supported.
+
+Use `parts` on a user entry to include file attachments (using the same `{ type: "file", mediaType, filename?, data }` shape as `send()`), and on an assistant entry to include completed tool exchanges in order alongside text:
+
+```ts
+const history = [
+  {
+    role: "user",
+    parts: [
+      { type: "text", text: "What are the payment terms in this contract?" },
+      {
+        type: "file",
+        mediaType: "application/pdf",
+        filename: "contract.pdf",
+        data: "https://example.com/contract.pdf",
+      },
+    ],
+  },
+  {
+    role: "assistant",
+    parts: [
+      {
+        type: "tool",
+        name: "lookup_account",
+        input: { id: "A-1" },
+        output: { tier: "enterprise" },
+      },
+      {
+        type: "tool",
+        name: "list_amendments",
+        input: { id: "A-1" },
+        error: "The amendments service timed out.",
+      },
+      {
+        type: "text",
+        text: "The contract sets Net 30 for enterprise account A-1, but amendments didn't load.",
+      },
+    ],
+  },
+];
+```
+
+Each user `{ type: "file" }` part resolves through the channel's `fetchFile` hook or eve's public HTTPS download (sharing one 10-download limit across the imported history) and stages into the sandbox like an uploaded message file, enforcing the channel's `uploadPolicy`. `delivery.consumed` records only file metadata (`mediaType`, `filename`, `size`, and public `url` when present) and never writes inline bytes or internal ref schemes to the stream.
+
+Each assistant `{ type: "tool" }` part takes a `name` (1 to 64 ASCII letters, digits, underscores, or dashes), an optional JSON object `input` that defaults to `{}`, and either `output` (any JSON value) or non-empty `error`. Consecutive `tool` parts group into one parallel step; a `text` part right before a `tool` part joins that step as narration, and a `text` part after a `tool` part follows its result. Tool-only steps need no placeholder text. eve runs no tool, approval, hook, or `toModelOutput` for imported calls, and emits no `call.*` events for them.
+
+eve never accepts `history` from a client request body. Resolve it on the server and authorize the caller against the stored conversation.
+
+The stream records the entries in `data.history` on the `delivery.consumed` of the message that brought them (keeping `text` populated alongside `parts` when structured parts are supplied). History from `create()` is recorded with the first accepted message. When one turn takes in several messages, the model reads all their history first. `transcriptOf()` from `eve/client` returns text entries in that order as `{ role, text }` messages you can pass back as `history` to branch a session.
+
+Frontend `messages` show imported entries before their message, with `metadata.imported` set and your `id` in `metadata.historyId`. Structured `parts` render as text, file attachments, and completed or failed tool parts in order. Imported messages have no `metadata.turnId`, so a turn's reply never streams into one. Their message ids stay unique even when a later call reuses an `id`. Compaction, `clear()`, and handoffs treat them like any other history.
+
+## Replace or disable the defaults
+
+An authored `agent/channels/eve.ts` replaces the whole default eve channel. An `eveChannel(...)` replacement keeps the standard routes with your options. A `defineChannel(...)` replacement serves only the routes you declare, without the health, info, callback, or workflow webhook routes. Removing those callback and workflow webhook routes disables connection sign-in callbacks, remote subagent callbacks, and `createWebhook()` webhooks across the agent.
+
+Export `disableRoute()` to remove every default eve channel route:
+
+```ts title="agent/channels/eve.ts"
+import { disableRoute } from "eve/channels";
+
+export default disableRoute();
+```
+
+The default home page at `GET /` and `HEAD /` is a separate `home` channel. Author `agent/channels/home.ts` to replace it, or export `disableRoute()` there to remove it without affecting `/eve/v1`.
+
+## Clients
+
+The browser side of this API lives in the [Frontend](/docs/guides/frontend) docs, where `useEveAgent` drives the eve channel from React UI.
+
+For scripts, server-to-server calls, evals, tests, and custom clients, use the [Client SDK](/docs/guides/client), which wraps the session routes, stream cursor, and reconnect loop.

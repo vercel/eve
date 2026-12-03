@@ -16,6 +16,7 @@ import { ConnectionAuthorizationTokensKey } from "#runtime/connections/authoriza
 import {
   isMcpAuthChallengeResult,
   isMcpAuthRequiredError,
+  MCP_RESPONSE_PARSE_ERROR_MESSAGE,
   McpConnectionClient,
   resolveHeaders,
 } from "#runtime/connections/mcp-client.js";
@@ -336,6 +337,32 @@ describe("McpConnectionClient", () => {
     });
   });
 
+  it("preserves the HTTP failure when the SSE fallback is unsupported", async () => {
+    const httpError = new Error(
+      "MCP HTTP Transport Error: POSTing to endpoint (HTTP 400): unsupported protocol version",
+    );
+    const sseError = new Error("MCP SSE Transport Error: 405 Method Not Allowed");
+    createMCPClient.mockRejectedValueOnce(httpError).mockRejectedValueOnce(sseError);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.connect()).rejects.toBe(httpError);
+    expect(createMCPClient).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates a non-transport SSE fallback failure", async () => {
+    const httpError = new Error(
+      "MCP HTTP Transport Error: POSTing to endpoint (HTTP 400): bad request",
+    );
+    const sseError = new Error("MCP SSE Transport Error: Connection closed unexpectedly");
+    createMCPClient.mockRejectedValueOnce(httpError).mockRejectedValueOnce(sseError);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.connect()).rejects.toBe(sseError);
+    expect(createMCPClient).toHaveBeenCalledTimes(2);
+  });
+
   it("falls back to SSE when HTTP transport reports method not allowed", async () => {
     const client = {
       close: vi.fn(),
@@ -530,6 +557,41 @@ describe("McpConnectionClient authorization recovery", () => {
     await mcpClient.executeTool("do_thing", {}, { callId: "call-1" }).catch(() => undefined);
 
     expect(mcpClient.reusable).toBe(false);
+  });
+
+  it("matches the parse-error message the vendored @ai-sdk/mcp bundle throws", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const bundlePath = new URL(
+      "../../../.generated/compiled/@ai-sdk/mcp/index.js",
+      import.meta.url,
+    );
+    const bundle = await readFile(bundlePath, "utf8");
+
+    expect(bundle).toContain(MCP_RESPONSE_PARSE_ERROR_MESSAGE);
+  });
+
+  it("reports the connection name and origin without leaking credentials in path or query", async () => {
+    const parseError = new Error(MCP_RESPONSE_PARSE_ERROR_MESSAGE, {
+      cause: new Error("Invalid input: expected array, received undefined"),
+    });
+    createMCPClient.mockResolvedValue(clientWhoseToolFails(parseError));
+
+    const mcpClient = new McpConnectionClient(
+      makeConnection({
+        url: "https://user:pass@mcp.example.com/secret-path-token/v1?api_key=sk_secret#frag",
+      }),
+    );
+    const err = await mcpClient.executeTool("do_thing", {}, { callId: "call-1" }).catch((e) => e);
+
+    expect(err).toEqual(
+      new Error(
+        'Couldn\'t parse the response from MCP connection "test" (https://mcp.example.com). Check the MCP server response and try again.',
+        { cause: parseError },
+      ),
+    );
+    expect(String(err)).not.toContain("secret-path-token");
+    expect(String(err)).not.toContain("sk_secret");
+    expect(String(err)).not.toContain("pass");
   });
 
   it("stays reusable when the server answers with a JSON-RPC error", async () => {

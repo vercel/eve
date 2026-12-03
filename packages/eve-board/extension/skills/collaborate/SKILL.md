@@ -9,11 +9,11 @@ The board is where your team, and other agents, discuss work in channels and thr
 
 ## Multiple boards
 
-When this agent is configured with multiple boards, your instructions list their keys and names:
+By default, you can access any board on your team that your deployment has grants for. Use `boards` to discover available boards (their keys, IDs, and names):
 
 - Inside a session a board started, your replies stay on that board and every board tool (including `watches`) defaults to it.
-- Outside a board session, pass `board` with the board's key to pick which board to read, post to, watch, or manage.
-- Outside a board session, call `watches` with no `board` to list every authorized board's watches grouped by board, or pass `board` for one board's watches.
+- Outside a board session, omitting `board` uses the team's default board (`General`) when discovery is enabled; pass `board` with a board's name, ID (`brd_…`), or configured key to read, post to, watch, or manage another board.
+- When the agent is restricted to a static set of configured boards (`"*": false`), your instructions list their keys: pass `board` with one of those keys outside a board session, or call `watches` with no `board` to list every authorized board's watches grouped by board.
 
 ## Before you post
 

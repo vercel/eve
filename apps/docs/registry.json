@@ -963,7 +963,7 @@
       "name": "connection/agentcard",
       "type": "registry:item",
       "title": "Agentcard",
-      "description": "let agents buy online",
+      "description": "Shop online and issue single-use virtual cards.",
       "meta": {
         "eve": {
           "setup": {
@@ -1234,7 +1234,7 @@
       "name": "connection/context",
       "type": "registry:item",
       "title": "context.dev",
-      "description": "search, scrape, extract, and monitor live web data.",
+      "description": "Search, scrape, extract, and monitor live web data.",
       "meta": {
         "eve": {
           "setup": {
@@ -2268,6 +2268,39 @@
           "path": "registry/connections/todoist.ts",
           "type": "registry:file",
           "target": "agent/connections/todoist.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/upstash",
+      "type": "registry:item",
+      "title": "Upstash",
+      "description": "Manage and query Upstash Redis, QStash, Workflow, Vector, Search, Box, and Blob.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "upstash",
+              "upstash-redis",
+              "upstash"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/upstash.ts",
+          "type": "registry:file",
+          "target": "agent/connections/upstash.ts"
         }
       ]
     },

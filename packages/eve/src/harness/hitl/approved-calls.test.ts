@@ -6,6 +6,9 @@ import {
   runApprovedCalls,
   signInReports,
 } from "#harness/hitl/approved-calls.js";
+import { approvalAsk } from "#harness/call-executor.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionKey } from "#context/keys.js";
 import type { AuthorizationChallenge, AuthorizationResult } from "#harness/authorization.js";
 import { eventsOf } from "#harness/publication.js";
 import type { ApprovedCall } from "#harness/session-machine/state.js";
@@ -256,4 +259,87 @@ it("settles a sign-in once when two calls complete it at the same time", async (
   expect(session.settled("attempt-shared").map((event) => event.data)).toEqual([
     expect.objectContaining({ interactionId: "attempt-shared", outcome: "accepted" }),
   ]);
+});
+
+it("gives approved tools, policies, prompts, and labels editable copies of frozen checkpoint inputs", async () => {
+  const frozenInput = Object.freeze({ items: Object.freeze(["b", "a"]) });
+  let policyMutated: string[] | undefined;
+  let executeSeen: string[] | undefined;
+  const published: SessionEvent[] = [];
+  const sorter: HarnessToolDefinition = {
+    approval: ({ toolInput }) => {
+      const items = (toolInput as { items: string[] }).items;
+      items.push("policy-only");
+      policyMutated = items;
+      return "approved";
+    },
+    description: "sorter",
+    execute: async (input: unknown) => {
+      const { items } = input as { items: string[] };
+      executeSeen = [...items];
+      items.sort();
+      return items.join(",");
+    },
+    inputSchema: jsonSchema({ type: "object" }),
+    label: {
+      complete: (input) => (input as { items: string[] }).items.sort().join(","),
+      start: (input) => (input as { items: string[] }).items.sort().join(","),
+    },
+    name: "sorter",
+  } as HarnessToolDefinition;
+
+  const ctx = new ContextContainer();
+  ctx.set(SessionKey, {
+    auth: { current: null, initiator: null },
+    sessionId: "session-1",
+    turn: { id: "turn-1", sequence: 0 },
+  });
+
+  const result = await contextStorage.run(ctx, () =>
+    runApprovedCalls({
+      abortSignal: undefined,
+      messages: [],
+      publish: async (publication) => {
+        published.push(...eventsOf(publication));
+      },
+      view,
+      approvals: [
+        {
+          ...approval("call-sort", "sorter"),
+          call: { callId: "call-sort", input: frozenInput, toolName: "sorter" },
+        },
+      ],
+      tools: new Map([["sorter", sorter]]),
+    }),
+  );
+
+  expect(policyMutated).toEqual(["b", "a", "policy-only"]);
+  expect(executeSeen).toEqual(["b", "a"]);
+  expect(result.settled.map(({ part }) => [part.toolCallId, part.output])).toEqual([
+    ["call-sort", { type: "text", value: "a,b" }],
+  ]);
+  expect(published.find((event) => event.type === "call.settled")?.data).toMatchObject({
+    label: "a,b",
+  });
+
+  const labelAsk = approvalAsk(
+    { input: frozenInput, toolCallId: "call-sort", toolName: "sorter" },
+    sorter,
+    {},
+  );
+  expect(labelAsk.request.prompt).toBe("Approve a,b?");
+
+  const promptAsk = approvalAsk(
+    { input: frozenInput, toolCallId: "call-sort", toolName: "sorter" },
+    {
+      ...sorter,
+      approval: {
+        prompt: ({ input }) => (input.items as string[]).sort().join(","),
+        request: () => "user-approval",
+      },
+    },
+    {},
+  );
+  expect(promptAsk.request.prompt).toBe("a,b");
+  expect(frozenInput).toEqual({ items: ["b", "a"] });
 });

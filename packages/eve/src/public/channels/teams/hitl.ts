@@ -1,5 +1,6 @@
 import { parseAnswer, type ValidatedAnswer } from "#shared/input.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
+import type { InteractionOption } from "#protocol/session-events/families/interaction.js";
 import type {
   TeamsActivity,
   TeamsInvokeActivity,
@@ -261,6 +262,7 @@ function renderActions(
       },
       title: truncate(option.label, TEAMS_ADAPTIVE_CARD_ACTION_TITLE_MAX_LENGTH),
       type: "Action.Submit",
+      ...teamsActionStyle(option.style),
     }));
   }
 
@@ -273,6 +275,12 @@ function renderActions(
       type: "Action.Submit",
     },
   ];
+}
+
+function teamsActionStyle(style: InteractionOption["style"]): { style?: string } {
+  if (style === "primary") return { style: "positive" };
+  if (style === "danger") return { style: "destructive" };
+  return {};
 }
 
 function readActivityValue(activity: TeamsActivity): Record<string, unknown> | null {

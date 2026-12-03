@@ -8,7 +8,7 @@ import {
   instrumentationEntries,
   memoryEntries,
 } from "@eve/catalog";
-import { compareByName } from "./gallery";
+import { compareForGallery } from "./gallery";
 import type { LogoKey } from "./logos";
 
 /**
@@ -3081,6 +3081,27 @@ The MCP method signs each user in to their own Tavily account. Tool calls use th
     keywords: ["mcp", "tasks", "projects", "todo", "oauth", "connect"],
     authModes: ["user"],
   },
+  upstash: {
+    logo: "upstash",
+    docsHref: "https://upstash.com/docs/agent-resources/mcp",
+    keywords: [
+      "mcp",
+      "redis",
+      "qstash",
+      "workflow",
+      "vector",
+      "search",
+      "serverless",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "upstash-redis/upstash", service: "upstash-redis", name: "upstash" },
+    },
+    configureNote:
+      "Upstash's MCP server can delete databases and run arbitrary Redis commands. Choose a read-only grant during OAuth consent unless the agent needs write access. To limit which product tools the agent sees, append a feature group such as `?features=redis` to the MCP URL; this does not make the connection read-only.",
+  },
   webflow: {
     logo: "webflow",
     docsHref: "/docs/connections/mcp",
@@ -3529,27 +3550,27 @@ function buildInstrumentation(entry: IntegrationEntry): Integration {
 const channels: Integration[] = channelEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildChannel)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const connections: Integration[] = connectionEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildConnection)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const extensions: Integration[] = extensionEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildExtension)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const memory: Integration[] = memoryEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildMemory)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 const instrumentation: Integration[] = instrumentationEntries()
   .filter((entry) => entry.surfaces.gallery)
   .map(buildInstrumentation)
-  .sort(compareByName);
+  .sort(compareForGallery);
 
 /** Display label for each connection protocol. */
 export const protocolLabel: Record<ConnectionProtocol, string> = {

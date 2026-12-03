@@ -26,9 +26,11 @@ import { fileURLToPath } from "node:url";
 
 const DEFAULT_DOCS_DIR = resolve(fileURLToPath(new URL("../docs", import.meta.url)));
 
-// Only the top-level README.md is excluded. Directory landing pages should use
-// `index.md` / `index.mdx` so their rendered URL matches their filesystem path.
-const isExcluded = (relPath) => relPath === "README.md";
+// Only the top-level README.md and `_parts/` partials are excluded from
+// frontmatter/sidebar checks. Directory landing pages should use `index.md` /
+// `index.mdx` so their rendered URL matches their filesystem path.
+const isPart = (relPath) => relPath.split("/").includes("_parts");
+const isExcluded = (relPath) => relPath === "README.md" || isPart(relPath);
 
 function walkMarkdown(dir) {
   const out = [];
@@ -242,25 +244,67 @@ export function validateDocs(rootDir = DEFAULT_DOCS_DIR, options = {}) {
   //    under docs/ so coding agents reading node_modules/eve/docs/ never hit
   //    dead paths.
   const urlToRelPath = new Map();
-  for (const abs of allFiles) {
-    const rel = relative(rootDir, abs).split("\\").join("/");
-    if (isExcluded(rel)) continue;
-    const source = readFileSync(abs, "utf8");
-    urlToRelPath.set(renderedUrl(rel, source), rel);
-  }
-
+  const partParentUrl = new Map();
   for (const abs of allFiles) {
     const rel = relative(rootDir, abs).split("\\").join("/");
     if (isExcluded(rel)) continue;
     const source = readFileSync(abs, "utf8");
     const sourceUrl = renderedUrl(rel, source);
+    urlToRelPath.set(sourceUrl, rel);
+    for (const rawTarget of extractInternalLinks(source)) {
+      const includeMatch = rawTarget.match(/^(\S+)\s+"eve:include"$/);
+      if (!includeMatch) continue;
+      const absInc = resolve(dirname(abs), includeMatch[1]);
+      if (existsSync(absInc) && statSync(absInc).isFile()) {
+        partParentUrl.set(relative(rootDir, absInc).split("\\").join("/"), sourceUrl);
+      }
+    }
+  }
+
+  for (const abs of allFiles) {
+    const rel = relative(rootDir, abs).split("\\").join("/");
+    if (rel === "README.md") continue;
+    const partial = isPart(rel);
+    const source = readFileSync(abs, "utf8");
+    const sourceUrl = partial ? partParentUrl.get(rel) : renderedUrl(rel, source);
+    if (partial && !sourceUrl) {
+      failures.push({
+        root: "docs",
+        file: rel,
+        issue: "orphaned _parts/ file is not referenced by any `eve:include` directive",
+      });
+      continue;
+    }
     for (const rawTarget of extractInternalLinks(source)) {
       if (!rawTarget) continue;
-      const isRel = rawTarget.startsWith("./") || rawTarget.startsWith("../");
-      const isSite = rawTarget.startsWith("/docs/") || rawTarget === "/docs";
+      const includeMatch = rawTarget.match(/^(\S+)\s+"eve:include"$/);
+      if (includeMatch) {
+        const incPath = includeMatch[1];
+        const absInc = resolve(dirname(abs), incPath);
+        if (!existsSync(absInc) || !statSync(absInc).isFile()) {
+          failures.push({
+            root: "docs",
+            file: rel,
+            issue: `broken eve:include target → \`${incPath}\` (no such partial file)`,
+          });
+        }
+        continue;
+      }
+      const unquoted = rawTarget.replace(/\s+"[^"]*"$/, "").trim();
+      const isRel = unquoted.startsWith("./") || unquoted.startsWith("../");
+      const isSite = unquoted.startsWith("/docs/") || unquoted === "/docs";
       if (!isRel && !isSite) continue;
-      const target = rawTarget.split("#")[0].split("?")[0];
+      const target = unquoted.split("#")[0].split("?")[0];
       if (!target || target === "/docs") continue;
+
+      if (partial && isRel) {
+        failures.push({
+          root: "docs",
+          file: rel,
+          issue: `relative link inside _parts/ → \`${rawTarget}\` breaks when read on disk; use a site-absolute \`/docs/...\` link instead`,
+        });
+        continue;
+      }
 
       const resolvedUrl = new URL(target, `https://eve.dev${sourceUrl}`).pathname
         .replace(/\/$/, "")

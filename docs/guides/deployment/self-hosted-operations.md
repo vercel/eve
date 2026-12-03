@@ -7,7 +7,9 @@ Use this guide after your agent runs with [`eve start`](./self-hosting). It cove
 
 ## Upgrade a self-hosted agent
 
-A self-hosted Workflow world serves one eve version at a time. Deploying a new build of your agent on the same eve release keeps existing sessions running. Upgrading eve strands sessions started by the previous version: their recorded history remains readable (until they end under [zero retention](../../agent-config#run-data-retention)), but they cannot resume. See [Recover a stranded session](#recover-a-stranded-session) for how a new channel message starts a replacement.
+Without deployment routing, a self-hosted Workflow world serves one eve version at a time. To keep old and new builds running side by side, see [Run multiple deployments on Postgres](./postgres-multi-deployment).
+
+Deploying a new build of your agent on the same eve release keeps existing sessions running. Upgrading eve strands sessions started by the previous version: their recorded history remains readable (until they end under [zero retention](../../agent-config#run-data-retention)), but they cannot resume. See [Recover a stranded session](#recover-a-stranded-session) for how a new channel message starts a replacement.
 
 To deploy a new build:
 
@@ -23,7 +25,7 @@ A session is **stranded** when another eve version built its workflow run, so th
 
 ## Run replicas
 
-Use the [Postgres world](./workflow-worlds#use-the-postgres-world) to serve an agent from several `eve start` processes. Every process connected to the database runs queued work, so any replica can continue any session. The local world serves one process.
+Use the [Postgres world](./workflow-worlds#use-the-postgres-world) to serve an agent from several `eve start` processes. Replicas of the same deployment share queued work, so any of those replicas can continue its sessions. The local world serves one process.
 
 Configure each replica the same way, with two differences:
 

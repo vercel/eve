@@ -7,6 +7,7 @@ import type { SlackChannelState } from "#public/channels/slack/slackChannel.js";
 import {
   dispatchSignInCancel,
   SIGN_IN_CANCEL_ACTION_ID,
+  SIGN_IN_CONNECT_ACTION_ID,
 } from "#public/channels/slack/sign-in-cancel.js";
 
 const logger = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn() }));
@@ -118,6 +119,33 @@ describe("dispatchSignInCancel", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("removes the private prompt without cancelling the turn when Connect is clicked", async () => {
+    const fetchMock = stubFetch();
+    const dispatchContinuation = vi.fn();
+    const runtime = createRuntime(dispatchContinuation);
+    const { from } = createChannelOperations<SlackChannelState>({
+      adapter: { kind: "slack" },
+      channelName: "slack",
+      runtime,
+    });
+    const tasks: Promise<unknown>[] = [];
+
+    expect(
+      dispatchSignInCancel(
+        {
+          actions: [{ action_id: SIGN_IN_CONNECT_ACTION_ID }],
+          response_url: RESPONSE_URL,
+          type: "block_actions",
+        },
+        { from, waitUntil: (task) => tasks.push(task) },
+      ),
+    ).toBe(true);
+    await Promise.all(tasks);
+
+    expect(dispatchContinuation).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledWith(...deletePost);
+  });
+
   it("keeps the prompt when the cancel cannot be dispatched", async () => {
     const fetchMock = stubFetch();
     const runtime = createRuntime(vi.fn().mockRejectedValue(new Error("runtime unavailable")));
@@ -134,7 +162,7 @@ describe("dispatchSignInCancel", () => {
     await clickCancel(runtime);
 
     expect(fetchMock).toHaveBeenCalledWith(...deletePost);
-    expect(logger.warn).toHaveBeenCalledWith("failed to remove the cancelled sign-in prompt", {
+    expect(logger.warn).toHaveBeenCalledWith("failed to remove the sign-in prompt", {
       error: expect.objectContaining({ status: 404 }),
     });
   });

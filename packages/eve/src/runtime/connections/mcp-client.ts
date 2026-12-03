@@ -146,10 +146,17 @@ export class McpConnectionClient implements ConnectionClient {
       if (!isMcpHttpFallbackRetryableError(error)) {
         throw error;
       }
-      return await createMCPClient({
-        protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
-        transport: { fetch, headers, type: "sse", url },
-      });
+      try {
+        return await createMCPClient({
+          protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
+          transport: { fetch, headers, type: "sse", url },
+        });
+      } catch (fallbackError) {
+        if (isMcpSseTransportUnsupportedError(fallbackError)) {
+          throw error;
+        }
+        throw fallbackError;
+      }
     }
   }
 
@@ -366,6 +373,17 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async #rethrowClassified(error: unknown, aborted = false): Promise<never> {
+    if (isMcpResponseParseError(error)) {
+      const endpoint = formatSanitizedMcpEndpoint(this.#connection.url);
+      const target =
+        endpoint === undefined
+          ? `MCP connection "${this.#connection.connectionName}"`
+          : `MCP connection "${this.#connection.connectionName}" (${endpoint})`;
+      throw new Error(
+        `Couldn't parse the response from ${target}. Check the MCP server response and try again.`,
+        { cause: error },
+      );
+    }
     if (!isMcpAuthRequiredError(error)) {
       if (this.#sessionExpired || (!aborted && isTransportFailure(error))) this.#failed = true;
       throw error;
@@ -411,6 +429,23 @@ export class McpConnectionClient implements ConnectionClient {
   }
 }
 
+export const MCP_RESPONSE_PARSE_ERROR_MESSAGE = "Failed to parse server response";
+
+function isMcpResponseParseError(error: unknown): boolean {
+  for (const candidate of walkErrorChain(error)) {
+    if (isObject(candidate) && candidate.message === MCP_RESPONSE_PARSE_ERROR_MESSAGE) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatSanitizedMcpEndpoint(rawUrl: string): string | undefined {
+  const parsed = URL.parse(rawUrl);
+  if (parsed === null || parsed.origin === "null") return undefined;
+  return parsed.origin;
+}
+
 export function isMcpAuthRequiredError(error: unknown): boolean {
   return readHttpStatus(error) === 401;
 }
@@ -436,6 +471,11 @@ function isMcpHttpFallbackRetryableError(error: unknown): boolean {
   return status === 400 || status === 404 || status === 405;
 }
 
+function isMcpSseTransportUnsupportedError(error: unknown): boolean {
+  const status = readHttpStatus(error);
+  return status === 404 || status === 405;
+}
+
 export function readHttpStatus(error: unknown): number | undefined {
   for (const candidate of walkErrorChain(error)) {
     if (!isObject(candidate)) {
@@ -459,6 +499,10 @@ export function readHttpStatus(error: unknown): number | undefined {
       const match = /\bHTTP\s+(\d{3})\b/u.exec(candidate.message);
       if (match?.[1] !== undefined) {
         return Number(match[1]);
+      }
+      const transportMatch = /\bTransport Error:\s*(\d{3})\b/u.exec(candidate.message);
+      if (transportMatch?.[1] !== undefined) {
+        return Number(transportMatch[1]);
       }
     }
   }

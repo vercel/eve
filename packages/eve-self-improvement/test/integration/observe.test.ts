@@ -454,3 +454,64 @@ test("call.settled still updates currentTargets when pseudonymization fails", as
     activeConfig = c;
   }
 });
+
+test("call.settled records delegated subagent targets for observations and explicit feedback", async () => {
+  samples.length = 0;
+  scope = {
+    current: "turn",
+    previous: null,
+    currentTargets: [],
+    previousTargets: [],
+    pendingObservations: [],
+  } as typeof scope;
+  const agentView = foldEvents(
+    emptySessionView(),
+    [
+      { type: "session.started", data: {} },
+      {
+        type: "turn.started",
+        data: { turnId: "turn", cause: { deliveryId: "delivery" }, follows: null },
+      },
+      {
+        type: "call.requested",
+        data: {
+          callId: "agent-call",
+          owner: { turnId: "turn" },
+          capability: { kind: "agent", name: "analyst" },
+        },
+      },
+      { type: "call.started", data: { callId: "agent-call" } },
+      { type: "call.settled", data: { callId: "agent-call", outcome: "failed", output: {} } },
+    ].map((fact, line) => ({
+      ...fact,
+      meta: { position: { line, index: 0 }, at: "2026-11-20T00:00:00Z", endOfLine: true },
+    })) as ReceivedEvent[],
+  );
+  await hook.events!["call.settled"]!(
+    { data: { callId: "agent-call", outcome: "failed" } } as never,
+    {
+      view: agentView,
+      now: new Date("2026-11-20T00:00:00Z"),
+      session: { id: "agent-session", auth: { current: null } },
+      occurrence: { idempotencyKey: "agent-fail" },
+    } as never,
+  );
+  assert.equal(scope.currentTargets.length, 1);
+  assert.deepEqual(scope.currentTargets, ["analyst"]);
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].target, "analyst");
+  assert.equal(samples[0].outcome, "failed");
+});
+
+test("observation hooks skip recording on non-production Vercel deployments", async () => {
+  samples.length = 0;
+  const previousEnv = process.env.VERCEL_ENV;
+  process.env.VERCEL_ENV = "preview";
+  try {
+    await record("preview-session", null);
+    assert.equal(samples.length, 0);
+  } finally {
+    if (previousEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = previousEnv;
+  }
+});

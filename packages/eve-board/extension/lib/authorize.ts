@@ -9,9 +9,9 @@ export interface BoardAuthorizeRequest {
   readonly action: BoardAuthorizeAction;
   /** The session's current caller, or `null` when the session has none. */
   readonly auth: SessionAuthContext | null;
-  /** The configured board key (or `"default"` for a shorthand mount). */
+  /** The board identifier: a configured board key, a discovered board ID (`brd_…`), or `"default"` for a pinned single-board mount. */
   readonly board: string;
-  /** The board's configured name, when set. */
+  /** The board's display or configured name, when known. */
   readonly boardName?: string;
   /** The board's configured team, when set. */
   readonly team?: string;

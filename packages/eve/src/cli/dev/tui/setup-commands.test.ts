@@ -510,19 +510,22 @@ describe("runTuiSetupCommand", () => {
     });
   });
 
-  it("routes a forbidden (SSO) scope error to /deploy with a re-auth message", async () => {
+  it.each([
+    ["acme", 'Vercel team "acme"'],
+    [undefined, "the current Vercel scope"],
+  ])("names the denied Vercel scope (%s) and offers recovery guidance", async (scope, label) => {
     const flows = fakeFlows({
       runDeployFlow: vi.fn<TuiSetupFlows["runDeployFlow"]>(async () => {
         throw new HumanActionRequiredError({
           kind: "vercel-forbidden",
           command: "vercel login",
-          reason: "Vercel denied access to this scope. Re-authenticate to complete SSO.",
+          reason: "Access denied.",
+          scope,
         });
       }),
     });
     await expect(run({ command: "deploy", flows })).resolves.toEqual({
-      message:
-        "Vercel denied access to that team — check your team access and SSO, then retry /deploy.",
+      message: `Access denied to ${label}. Check your team access and SSO, then retry /deploy.`,
       summary: "Couldn't deploy",
       failed: true,
       preserveFlowDiagnostics: true,

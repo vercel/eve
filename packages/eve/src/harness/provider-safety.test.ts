@@ -107,6 +107,7 @@ describe("resolveCallProviderOptions", () => {
     googleSearchDropsTools: false,
     nativeCompaction: undefined,
     provider: "openai",
+    rejectsAssistantFinalPrompt: false,
   };
   const resolve = (
     profile: ModelProfile,

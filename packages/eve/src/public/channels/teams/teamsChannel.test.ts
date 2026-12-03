@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 import { buildAdapterContext } from "#channel/adapter-context.js";
+import type { ChannelFrom } from "#channel/channel-operations.js";
 import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
 import { INACTIVE_REQUEST_NOTICE } from "#channel/inactive-prompt.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
@@ -33,6 +34,7 @@ async function firePost(
   channel: unknown,
   body: Record<string, unknown>,
   overrides: {
+    readonly from?: ChannelFrom<TeamsChannelState>;
     readonly resolveSession?: (continuationToken: string) => Promise<unknown>;
   } = {},
 ): Promise<{
@@ -64,7 +66,7 @@ async function firePost(
     {
       ...mockAgentRouteArgs(),
       from(continuationToken) {
-        return baseFrom(continuationToken);
+        return (overrides.from ?? baseFrom)(continuationToken);
       },
       resolveSession: (continuationToken) =>
         (overrides.resolveSession ?? vi.fn().mockResolvedValue(undefined))(
@@ -230,6 +232,80 @@ describe("teamsChannel", () => {
 
     expect(observed).toEqual([true]);
     expect(resolveSession).toHaveBeenCalledWith("TENANT:CONV:THREAD_ROOT");
+  });
+
+  it("binds session operations on the onMessage context to the message's thread", async () => {
+    const calls: unknown[][] = [];
+    const from: ChannelFrom<TeamsChannelState> = (token) => {
+      const record =
+        (operation: string) =>
+        async (...args: unknown[]) => {
+          calls.push([token, operation, args.at(-1)]);
+          return { status: "ok" } as never;
+        };
+      return {
+        cancel: record("cancel"),
+        clear: record("clear"),
+        compact: record("compact"),
+        create: record("create"),
+        end: record("end"),
+        respond: record("respond"),
+        send: record("send"),
+      };
+    };
+    const resolveSession = vi.fn().mockResolvedValue({ id: "SESSION" });
+    const observed: unknown[] = [];
+    const channel = teamsChannel({
+      credentials: { webhookVerifier: () => true },
+      async onMessage(ctx) {
+        observed.push(await ctx.resolveSession());
+        await ctx.cancel({ turnId: "TURN" });
+        await ctx.compact();
+        await ctx.clear();
+        await ctx.end({ reason: "reset" });
+        await ctx.send("again", { auth: null });
+        await ctx.respond([{ interactionId: "REQ", optionId: "approve" }]);
+        return null;
+      },
+    });
+    const raw = messageActivity({ conversationType: "channel" });
+    raw.conversation = { conversationType: "channel", id: "CONV;messageid=THREAD_ROOT" };
+
+    await firePost(channel, raw, { from, resolveSession });
+
+    const token = "TENANT:CONV:THREAD_ROOT";
+    const sender = expect.objectContaining({ principalId: "teams:TENANT:USER" });
+    expect(observed).toEqual([{ id: "SESSION" }]);
+    expect(resolveSession).toHaveBeenCalledWith(token);
+    expect(calls).toEqual([
+      [token, "cancel", { turnId: "TURN" }],
+      [token, "compact", undefined],
+      [token, "clear", undefined],
+      [token, "end", { reason: "reset" }],
+      [
+        token,
+        "send",
+        {
+          auth: null,
+          state: expect.objectContaining({
+            conversationId: "CONV;messageid=THREAD_ROOT",
+            replyToActivityId: "THREAD_ROOT",
+          }),
+        },
+      ],
+      [
+        token,
+        "respond",
+        {
+          auth: sender,
+          state: {
+            approvalResponderAccounts: {
+              "teams:TENANT:USER": expect.objectContaining({ id: "USER", name: "Ada" }),
+            },
+          },
+        },
+      ],
+    ]);
   });
 
   it("allows a mention-or-subscription onMessage policy", async () => {

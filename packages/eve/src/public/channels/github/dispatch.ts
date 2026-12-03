@@ -281,6 +281,7 @@ async function dispatchCommentTurn(input: {
     event: input.event,
     isMentioned: trigger !== null,
     message,
+    typedText: trigger?.typedText,
     context: mergeGitHubContext({
       github: await buildPullRequestContext(input.config, input.state, input.event.delivery.id),
       hook: result.context,
@@ -321,6 +322,7 @@ async function sendGitHubTurn(input: {
   readonly state: GitHubChannelState;
   readonly title: string | undefined;
   readonly turnPolicy?: TurnPolicy;
+  readonly typedText?: string;
 }): Promise<void> {
   const contextBlock = formatGitHubContextBlock({
     botName: input.botName,
@@ -336,6 +338,7 @@ async function sendGitHubTurn(input: {
 
   try {
     await input.from(continuationTokenFromState(input.state)).send(input.message, {
+      answerText: input.typedText,
       auth: input.auth,
       context: [contextBlock, ...(input.context ?? [])],
       history: input.history,
