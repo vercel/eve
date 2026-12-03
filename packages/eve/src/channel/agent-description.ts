@@ -14,7 +14,9 @@ import {
 } from "#runtime/compiled-artifacts-source.js";
 import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
+import type { ResolvedAgent } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
+import { serializeInputSchema, serializeOutputSchema } from "#tools/schema.js";
 
 /** One compiled tool a caller can invoke outside a turn. */
 export interface AgentToolDescription {
@@ -91,10 +93,18 @@ export async function loadDescribedAgent(
   return await agent;
 }
 
-export function createAgentDescriptionRouteArgs(
-  resolveCompiledArtifactsSource: () => RuntimeCompiledArtifactsSource,
-): { readonly args: AgentDescriptionRouteArgs; readonly skillFiles: SkillFileSource } {
-  const load = () => loadDescribedAgent(resolveCompiledArtifactsSource());
+const EMPTY_SKILL_FILE_SOURCE: SkillFileSource = {
+  listDirectories: async () => [],
+  listFiles: async () => [],
+  readFile: async (skill, path) => {
+    throw new SkillReadError("unknown-file", `Skill "${skill}" has no file "${path}".`);
+  },
+};
+
+function createDescribedAgentRouteArgs(load: () => Promise<DescribedAgent>): {
+  readonly args: AgentDescriptionRouteArgs;
+  readonly skillFiles: SkillFileSource;
+} {
   const skillFiles: SkillFileSource = {
     listFiles: async (skill) => await (await load()).files.listFiles(skill),
     listDirectories: async (skill) => await (await load()).files.listDirectories(skill),
@@ -120,6 +130,62 @@ export function createAgentDescriptionRouteArgs(
     },
     skillFiles,
   };
+}
+
+export function createAgentDescriptionRouteArgs(
+  resolveCompiledArtifactsSource: () => RuntimeCompiledArtifactsSource,
+): { readonly args: AgentDescriptionRouteArgs; readonly skillFiles: SkillFileSource } {
+  return createDescribedAgentRouteArgs(() => loadDescribedAgent(resolveCompiledArtifactsSource()));
+}
+
+export function createResolvedAgentDescriptionRouteArgs(
+  resolveAgent: () => { readonly agent: ResolvedAgent; readonly fallbackName?: string },
+): { readonly args: AgentDescriptionRouteArgs; readonly skillFiles: SkillFileSource } {
+  return createDescribedAgentRouteArgs(async () => {
+    const { agent, fallbackName } = resolveAgent();
+    return {
+      description: describeResolvedAgent(agent, fallbackName),
+      files: EMPTY_SKILL_FILE_SOURCE,
+    };
+  });
+}
+
+export function describeResolvedAgent(
+  agent: ResolvedAgent,
+  fallbackName?: string,
+): AgentDescription {
+  const tools = agent.tools
+    .filter(
+      (tool) =>
+        tool.execute !== undefined &&
+        tool.behavior?.handling === undefined &&
+        tool.owner.kind !== "framework",
+    )
+    .sort((left, right) => comparePaths(left.name, right.name))
+    .map((tool): AgentToolDescription => {
+      const description: { -readonly [K in keyof AgentToolDescription]: AgentToolDescription[K] } =
+        {
+          approval: tool.approval !== undefined,
+          description: tool.description,
+          inputSchema: serializeInputSchema(tool.inputSchema) ?? {},
+          name: tool.name,
+        };
+      const outputSchema = serializeOutputSchema(tool.outputSchema);
+      if (outputSchema !== undefined) description.outputSchema = outputSchema;
+      return description;
+    });
+  const skills = [...agent.skills]
+    .sort((left, right) => comparePaths(left.name, right.name))
+    .map(({ name, description }) => ({ name, description }));
+  const result: { -readonly [K in keyof AgentDescription]: AgentDescription[K] } = {
+    name: agent.config?.name ?? fallbackName ?? "eve",
+    skills,
+    tools,
+  };
+  if (agent.config?.description !== undefined) {
+    result.description = agent.config.description;
+  }
+  return result;
 }
 
 export function describeCompiledAgent(manifest: CompiledAgentManifest): AgentDescription {
