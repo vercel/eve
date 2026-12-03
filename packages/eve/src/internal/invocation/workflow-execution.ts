@@ -366,6 +366,7 @@ function statusMessage(view: SessionView, previews: SessionPreviews): string | u
     (part) =>
       part.kind === "reasoning" &&
       typeof part.value === "string" &&
+      (part.runId === undefined || view.runs[part.runId]?.outcome !== "abandoned") &&
       partTurn(view, part) === turnId,
   );
   const maxLength = STATUS_MESSAGE_MAX_LENGTH;

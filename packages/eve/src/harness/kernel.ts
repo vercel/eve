@@ -26,6 +26,7 @@ import { runProgramStep, stopProgram } from "#harness/program-step.js";
 import { runnableProgram } from "#harness/session-machine/programs.js";
 import {
   clear,
+  clearQueuedClientContext,
   controlDeliveryFor,
   controlled,
   join,
@@ -36,7 +37,8 @@ import {
   turnPosition,
 } from "#harness/session-machine/view.js";
 import { createStep, failTurnForEffect, openTurn, type Step } from "#harness/step/context.js";
-import { prepareTurnInput, settleRuntimeWork } from "#harness/step/intake.js";
+import { prepareTurnInput, settleRuntimeWork, type TurnInput } from "#harness/step/intake.js";
+import { readClientContext } from "#internal/client-context.js";
 import { settleTurn } from "#harness/step/after-model.js";
 import { workingTaskIds } from "#execution/tasks/model-step.js";
 import type {
@@ -49,7 +51,7 @@ import type {
 import type { InstrumentationStepScope } from "#instrumentation/runtime.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { eventsOf } from "#harness/publication.js";
-import { awaitsProviderToolResult } from "#harness/provider-tool-history.js";
+import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 
 const environment = process.env.NODE_ENV ?? "unknown";
 const eveVersion = resolveInstalledPackageInfo().version;
@@ -165,7 +167,7 @@ export function createKernel(config: KernelConfig): StepFn {
     }
     return runModelStep(step, {
       generation,
-      turn,
+      turn: await takeQueuedClientContext(step, turn),
     });
   }
 
@@ -256,4 +258,20 @@ function deliveriesOf(
 function hasStepInput(input: HarnessStepInput | undefined): boolean {
   if (input === undefined) return false;
   return input.message !== undefined || (input.answers?.length ?? 0) > 0;
+}
+
+async function takeQueuedClientContext(step: Step, turn: TurnInput): Promise<TurnInput> {
+  const view = step.view();
+  const queued = readClientContext(view.turn.queued);
+  if (
+    queued === undefined ||
+    (awaitsProviderToolResult(step.session.history) && hasQueuedTurnInput(view))
+  ) {
+    return turn;
+  }
+  await step.apply(clearQueuedClientContext(view));
+  return {
+    ...turn,
+    clientContext: turn.clientContext === undefined ? queued : [...queued, ...turn.clientContext],
+  };
 }

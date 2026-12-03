@@ -1,10 +1,12 @@
 import type { JsonObject } from "#shared/json.js";
 import {
   classifyModelCallError,
+  describeModelCallError,
   extractModelCallErrorDetails,
-  extractUpstreamRejectionMessage,
+  refusesOnlyTheCaller,
 } from "#harness/model-call/errors.js";
-import type { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
+import type { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
+import type { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import { createErrorId, createLogger, formatError } from "#internal/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { Step } from "#harness/step/context.js";
@@ -12,7 +14,6 @@ import type { StepResult } from "#harness/types.js";
 import type { ErrorInfo, Usage } from "#protocol/session-events/envelope.js";
 import { extractWorkflowStreamWriteErrorDetails } from "#harness/workflow-stream-error.js";
 import { fail } from "#harness/session-machine/transitions.js";
-import { summarizeKnownError } from "#harness/semantic-errors/index.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
   createFrameworkUserMessage,
@@ -23,18 +24,15 @@ import {
 const log = createLogger("harness.tool-loop");
 
 export function modelCallErrorInfo(error: unknown): ErrorInfo {
-  const message =
-    summarizeKnownError(error)?.message ??
-    extractUpstreamRejectionMessage(error)?.message ??
-    toErrorMessage(error);
-  return { code: "MODEL_CALL_FAILED", message };
+  return { code: "MODEL_CALL_FAILED", message: describeModelCallError(error).message };
 }
 
 export async function reportModelCallFailure(
   step: Step,
   error: unknown,
-  usage?: Usage,
+  options: { readonly perUserModel: boolean; readonly usage?: Usage },
 ): Promise<StepResult> {
+  const { usage } = options;
   step.instrumentation?.recordError(error);
   if (step.emit === undefined) throw error;
   const { sessionId } = step.session;
@@ -59,9 +57,7 @@ export async function reportModelCallFailure(
     return { next: null, session: step.session };
   }
 
-  const summary = summarizeKnownError(error);
-  const rejection = summary === null ? extractUpstreamRejectionMessage(error) : null;
-  const message = summary?.message ?? rejection?.message ?? toErrorMessage(error);
+  const { message, refused, rejection, summary } = describeModelCallError(error);
   const output = summary?.hint === undefined ? message : `${message} ${summary.hint}`;
   const diagnostics = extractModelCallErrorDetails(error);
   const details: JsonObject =
@@ -77,7 +73,7 @@ export async function reportModelCallFailure(
       : rejection !== null
         ? { errorId, message: toErrorMessage(error), name: rejection.name, ...diagnostics }
         : { ...formatError(error, errorId), ...diagnostics };
-  const terminal = classifyModelCallError(error) === "terminal";
+  const terminal = endsSession(error, options.perUserModel);
   if (terminal && summary !== null) {
     log.error(`${summary.name}: ${summary.message}`, { ...coordinates, hint: summary.hint });
   } else {
@@ -107,12 +103,17 @@ export async function reportModelCallFailure(
         : { done: true, output: "" },
       session: step.session,
     };
-  if (summary?.tags.includes("refused") === true && turnId !== undefined) {
+  if (refused && turnId !== undefined) {
     const rewrite = withoutTurnInput(step.session.history, turnId);
     if (rewrite !== undefined) step.session = changeHistory(step.session, { rewrite });
   }
   step.session = { ...step.session, outputSchema: undefined };
   return { next: null, session: step.session, settledTurn: { isError: true, output } };
+}
+
+function endsSession(error: unknown, perUserModel: boolean): boolean {
+  if (refusesOnlyTheCaller(error, perUserModel)) return false;
+  return classifyModelCallError(error) === "terminal";
 }
 
 const REFUSED_TURN_NOTE = createFrameworkUserMessage(
@@ -136,7 +137,7 @@ function withoutTurnInput(
 
 export async function reportCompactionFailure(
   step: Step,
-  error: CompactionOverLimitError,
+  error: CompactionOverLimitError | CompactionOverflowError,
 ): Promise<StepResult> {
   const { sessionId } = step.session;
   log.error(error.message, { sessionId, turnId: step.position().turnId });

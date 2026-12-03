@@ -4,6 +4,7 @@ import {
   type CrossChannelToFn,
 } from "#channel/cross-channel-receive.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { installedInProcessRuntime } from "#execution/hosts.js";
 import type { CreateRuntime } from "#execution/node-step.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 
@@ -22,15 +23,17 @@ export function createToolChannelTo(input: {
     }
     return {
       async send(message, options) {
-        const bundle = (await input.loadAgent()).compiled;
-        if (bundle === undefined) {
+        const agent = await input.loadAgent();
+        const { compiled } = agent;
+        if (compiled === undefined) {
           throw new Error(
             "ctx.to() reaches the channels of an agent compiled from files; an agent this process holds has none.",
           );
         }
         const to = createCrossChannelToFn(
-          input.createRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
-          toCrossChannelTargets(bundle.graph.root.channels),
+          installedInProcessRuntime() ??
+            input.createRuntime({ compiledArtifactsSource: compiled.compiledArtifactsSource }),
+          toCrossChannelTargets(compiled.graph.root.channels),
         );
         return await contextStorage.run(new ContextContainer(), () =>
           to(channel, target).send(message, options),

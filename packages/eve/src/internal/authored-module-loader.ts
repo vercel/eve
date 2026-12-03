@@ -23,6 +23,7 @@ import {
 } from "#internal/bundler/extension-mount-plugin.js";
 import { createAuthoredModuleBundleError } from "#internal/authored-module-bundle.js";
 import { createAuthoredModuleEvaluationError } from "#internal/authored-module-evaluation-error.js";
+import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import {
   createAuthoredPlugins,
   resolveAuthoredTsConfigPath,
@@ -37,6 +38,7 @@ import {
   createGenerationPackageBoundaryPlugin,
   type GenerationHostBundle,
   createRuntimeLoaderPackageBoundaryPlugin,
+  findAuthoredPackageRoot,
   isNodeModulesPath,
   normalizeExternalDependencies,
   resolveAuthoredPackageRoot,
@@ -154,6 +156,9 @@ export async function bundleAuthoredModuleCode(
     packageBoundaryPlugin: createRuntimeLoaderPackageBoundaryPlugin({
       externalDependencies: normalizeExternalDependencies(options.externalDependencies),
       packageRoot,
+      ownedPackageRoots: mountChain
+        .map((entry) => findAuthoredPackageRoot(entry.sourceRoot))
+        .filter((root): root is string => root !== undefined),
       extensionSpecifiers: new Set(mountChain.map((entry) => entry.specifier)),
     }),
     plugins: [
@@ -226,19 +231,34 @@ export async function bundleExtensionDistributionGraph(input: {
   ];
 
   try {
+    const entryPaths = new Set(input.entries.map((entry) => canonicalizePath(entry.path)));
     const result = await buildWithRolldown({
       cwd: input.packageRoot,
       input: Object.fromEntries(input.entries.map((entry) => [entry.name, entry.path])),
       platform: "node",
       plugins,
+      preserveEntrySignatures: "allow-extension",
       resolve: {
         extensions: [...RESOLVE_EXTENSIONS],
       },
       tsconfig: resolveAuthoredTsConfigPath(input.packageRoot),
       write: false,
       output: {
-        chunkFileNames: `${EXTENSION_CHUNK_DIRECTORY}/[name]-[hash].mjs`,
-        codeSplitting: true,
+        chunkFileNames: (chunk) => {
+          const base = chunk.name.split("~", 1)[0]!.replace(/[^A-Za-z0-9_-]/g, "_");
+          return `${EXTENSION_CHUNK_DIRECTORY}/${base.length > 0 ? base : "chunk"}-[hash].mjs`;
+        },
+        codeSplitting: {
+          groups: [
+            {
+              name: "shared",
+              entriesAware: true,
+              includeDependenciesRecursively: false,
+              minShareCount: 2,
+              test: (id) => !id.startsWith("\0") && !entryPaths.has(canonicalizePath(id)),
+            },
+          ],
+        },
         comments: false,
         entryFileNames: "[name].mjs",
         format: "esm",
@@ -563,9 +583,13 @@ export function createAuthoredWorkflowDirectivePlugin(input: {
   readonly fixedExtensionMount?: WorkflowExtensionMount;
   readonly recorder?: AuthoredWorkflowSourceRecorder;
 }): Plugin {
+  const inProcess = isInProcessCompile();
   return {
     name: "eve-authored-workflow-directives",
     async transform(source: string, id: string) {
+      if (inProcess || isInProcessCompile()) {
+        return undefined;
+      }
       const { filePath } = parseExtensionMountId(id);
       if (!AUTHORED_BUNDLED_MODULE_EXTENSION.test(filePath)) {
         return undefined;

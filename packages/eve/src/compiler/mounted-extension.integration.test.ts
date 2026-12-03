@@ -1001,4 +1001,56 @@ describe("mounted extension subagent resources", () => {
     expect(nodeDirectory).toMatch(/^[^<>:"/\\|?*]+$/);
     await expect(stat(join(paths.compileDirectoryPath, logicalPath))).resolves.toMatchObject({});
   });
+
+  it("keeps lazy import() and require() of CommonJS externals deferred when an extension is mounted", async () => {
+    const app = await createAppRoot("eve-mounted-lazy-cjs-external-", {
+      files: {
+        "agent/agent.mjs":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4", build: { externalDependencies: ["throwing-cjs"] } });',
+        "agent/instructions.md": "Work with tools.",
+        "agent/extensions/crm.mjs": 'import ext from "@acme/crm"; export default ext({});',
+        "agent/tools/lazy_external.ts": [
+          'import { defineTool } from "eve/tools";',
+          "export default defineTool({",
+          '  description: "Lazily loads an optional external CommonJS dependency.",',
+          "  inputSchema: { type: 'object' },",
+          "  async execute(input: { mode?: string }) {",
+          '    if (input?.mode === "dynamic") return await import("throwing-cjs");',
+          '    if (input?.mode === "require") return require("throwing-cjs");',
+          '    return "deferred";',
+          "  },",
+          "});",
+          "",
+        ].join("\n"),
+        "node_modules/throwing-cjs/package.json": JSON.stringify({
+          main: "index.cjs",
+          name: "throwing-cjs",
+        }),
+        "node_modules/throwing-cjs/index.cjs":
+          'throw new Error("throwing-cjs must not be eagerly evaluated");\n',
+        "node_modules/@acme/crm/package.json": JSON.stringify({
+          name: "@acme/crm",
+          type: "module",
+          eve: { extension: { source: "source", dist: "extension" } },
+          exports: { ".": "./extension/extension.mjs" },
+        }),
+        "node_modules/@acme/crm/extension/_manifest.json": compatibilityManifest(),
+        "node_modules/@acme/crm/extension/extension.mjs":
+          'import { defineExtension } from "eve/extension"; export default defineExtension({});',
+      },
+    });
+
+    const { manifest, moduleMap } = await compileRuntimeGraph(app.appRoot);
+    const tool = manifest.tools.find((entry) => entry.name === "lazy_external")!;
+    const definition = moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modules[tool.sourceId]
+      ?.default as { execute(input: { mode?: string }): Promise<unknown> };
+
+    await expect(definition.execute({})).resolves.toBe("deferred");
+    await expect(definition.execute({ mode: "dynamic" })).rejects.toThrow(
+      "throwing-cjs must not be eagerly evaluated",
+    );
+    await expect(definition.execute({ mode: "require" })).rejects.toThrow(
+      "throwing-cjs must not be eagerly evaluated",
+    );
+  });
 });

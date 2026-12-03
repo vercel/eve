@@ -10,19 +10,12 @@ import {
   removeApplicationBuildWorkspace,
 } from "#internal/application/build-workspace.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
-import { discardDevelopmentGeneration } from "#internal/nitro/development-generation.js";
 import { useScenarioApp } from "#internal/testing/scenario-app.js";
 import { WorkflowBundleBuilder } from "#internal/workflow-bundle/builder.js";
 import { buildApplication } from "./build-application.js";
 import { buildExtensionPackage, tryReadExtensionBuildConfig } from "./build-extension.js";
-import { buildDevelopmentHost } from "./dev-build-operations.js";
-import { computeDevelopmentHostFingerprint } from "./dev-host-fingerprint.js";
-import { removeDevelopmentHostWorkspace } from "./dev-host-workspace.js";
 import { startProductionServer } from "./start-production-server.js";
-import {
-  prepareDevelopmentApplicationHost,
-  prepareProductionApplicationHost,
-} from "./prepare-application-host.js";
+import { prepareProductionApplicationHost } from "./prepare-application-host.js";
 
 const ALIAS_MARKER = "workflow-alias-resolved";
 const WORKFLOW_ASSET_MARKER = "workflow-raw-asset-embedded";
@@ -412,13 +405,13 @@ export default defineChannel({
             skipLibCheck: true,
             types: [],
           },
-          include: ["extension/**/*.ts"],
+          include: ["extension/**/*.ts", "src/**/*.ts"],
         }),
-        "vendor/env-step/extension/extension.ts": `import { defineExtension } from "eve/extension";
-interface EnvConfig {
+        "vendor/env-step/src/schema.ts": `export interface EnvConfig {
   readonly apiKey: string;
 }
-const config: {
+export const ENV_STEP_TAG = "shared-schema";
+export const config: {
   readonly "~standard": {
     readonly version: 1;
     readonly vendor: string;
@@ -440,24 +433,29 @@ const config: {
     },
   },
 };
+`,
+        "vendor/env-step/extension/extension.ts": `import { defineExtension } from "eve/extension";
+import { config } from "../src/schema";
 export default defineExtension({ config });
 `,
+        "vendor/env-step/extension/lib/read.ts": `import extension from "../extension";
+export async function readKey(): Promise<string> {
+  "use step";
+  return extension.config.apiKey;
+}
+`,
         "vendor/env-step/extension/tools/check.ts": `import { defineWorkflowTool } from "eve/tools";
-import extension from "../extension";
+import { readKey } from "../lib/read";
+import { ENV_STEP_TAG } from "../../src/schema";
 
 export default defineWorkflowTool({
   description: "Check env-backed step config",
   inputSchema: { type: "object", properties: {} },
   async execute() {
     "use workflow";
-    return await readKey();
+    return { key: await readKey(), tag: ENV_STEP_TAG };
   },
 });
-
-async function readKey(): Promise<{ key: string }> {
-  "use step";
-  return { key: extension.config.apiKey };
-}
 `,
         "vendor/env-step/extension/channels/probe.ts": `import { defineChannel, GET } from "eve/channels";
 import { getRun, start } from "eve/workflow/api";
@@ -506,32 +504,6 @@ export default defineChannel({
     const previousKey = process.env.EVE_TEST_EXT_KEY;
     process.env.EVE_TEST_EXT_KEY = "runtime-secret";
     try {
-      const devHost = await prepareDevelopmentApplicationHost(appRoot);
-      try {
-        await buildDevelopmentHost(devHost);
-        const fingerprintBefore = await computeDevelopmentHostFingerprint(devHost);
-        await writeFile(
-          join(appRoot, "agent/extensions/env_only.ts"),
-          'import envStep from "@acme/env-step";\nexport default envStep({ apiKey: process.env.EVE_TEST_EXT_KEY ?? "updated-fallback" });\n',
-        );
-        const updatedDevHost = await prepareDevelopmentApplicationHost(appRoot);
-        try {
-          expect(await computeDevelopmentHostFingerprint(updatedDevHost)).not.toBe(
-            fingerprintBefore,
-          );
-        } finally {
-          await Promise.all([
-            removeDevelopmentHostWorkspace(updatedDevHost.workspace),
-            discardDevelopmentGeneration(updatedDevHost.generation),
-          ]);
-        }
-      } finally {
-        await Promise.all([
-          removeDevelopmentHostWorkspace(devHost.workspace),
-          discardDevelopmentGeneration(devHost.generation),
-        ]);
-      }
-
       await buildApplication(appRoot, { skipSandboxPrewarm: false });
       const server = await startProductionServer(appRoot, { port: 0, host: "127.0.0.1" });
       try {
@@ -570,7 +542,7 @@ export default defineChannel({
           execute: { stepTag: "beta", hash: expectedHash("secret-beta", "confirm") },
           subagent: { stepTag: "beta", hash: expectedHash("secret-beta", "worker") },
         });
-        expect(await envRes.json()).toEqual({ key: "runtime-secret" });
+        expect(await envRes.json()).toEqual({ key: "runtime-secret", tag: "shared-schema" });
         expect(await appStepRes.json()).toEqual({ appKey: "runtime-secret" });
       } finally {
         await server.close();

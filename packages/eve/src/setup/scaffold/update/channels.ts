@@ -6,7 +6,7 @@ import { appendEnv } from "../../append-env.js";
 import type { PackageManagerKind } from "../../package-manager.js";
 import { pinnedNodeEngineMajor, type NodeEngineOverride } from "../../node-engine.js";
 import { pathExists, writeTextFile } from "../files.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION, resolveVersionToken } from "../version-tokens.js";
+import { resolveConnectPackageVersion, resolveVersionToken } from "../version-tokens.js";
 import {
   applyPackageManagerWorkspaceConfiguration,
   isPackageManagerWorkspaceMember,
@@ -559,14 +559,10 @@ async function ensureSlackChannel(
 
   if (credentials === "vercel-connect") {
     if (!options.skipDependencyMutation) {
-      const connectPackageVersion = resolveVersionToken(
-        "connectPackageVersion",
-        options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-      );
       packageJsonUpdated = await ensurePackageDependency(
         join(options.projectRoot, "package.json"),
         CONNECT_PACKAGE_NAME,
-        connectPackageVersion,
+        resolveConnectPackageVersion(options.connectPackageVersion),
       );
     }
     const connectorUid = options.slackConnectorUid ?? `slack/${slug}`;

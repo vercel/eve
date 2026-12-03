@@ -1,6 +1,6 @@
 {
   "name": "eve",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "private": false,
   "description": "Filesystem-first framework for durable backend AI agents. Run `eve init <name> --non-interactive` first to create a new project (scaffolds config, AGENTS.md, and bundled docs).",
   "keywords": [
@@ -480,6 +480,12 @@
       "import": "./dist/src/public/experimental/channels/discord/gateway.js",
       "default": "./dist/src/public/experimental/channels/discord/gateway.js"
     },
+    "./experimental/compaction": {
+      "eve-source": "./src/public/experimental/compaction/index.ts",
+      "types": "./dist/src/public/experimental/compaction/index.d.ts",
+      "import": "./dist/src/public/experimental/compaction/index.js",
+      "default": "./dist/src/public/experimental/compaction/index.js"
+    },
     "./experimental/schedules/testing": {
       "eve-source": "./src/public/schedules/testing.ts",
       "types": "./dist/src/public/schedules/testing.d.ts",
@@ -702,9 +708,9 @@
     "@ai-sdk/provider": "catalog:",
     "@ai-sdk/provider-utils": "catalog:",
     "@cfworker/json-schema": "4.1.6",
-    "@chat-adapter/slack": "4.44.0",
-    "@chat-adapter/state-memory": "4.44.0",
-    "@chat-adapter/twilio": "4.44.0",
+    "@chat-adapter/slack": "4.45.0",
+    "@chat-adapter/state-memory": "4.45.0",
+    "@chat-adapter/twilio": "4.45.0",
     "@clack/core": "1.6.0",
     "@eve/catalog": "workspace:*",
     "@linqapp/chat-sdk-adapter": "^0.5.1",
@@ -741,7 +747,7 @@
     "@workflow/world-local": "5.6.1",
     "@workflow/world-vercel": "https://workflow-tarballs-finvg7io9.labs.vercel.dev/workflow-world-vercel.tgz",
     "ai": "catalog:",
-    "chat": "4.44.0",
+    "chat": "4.45.0",
     "chokidar": "6.0.0",
     "commander": "15.1.0",
     "croner": "11.0.0",

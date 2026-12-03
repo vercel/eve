@@ -407,7 +407,7 @@ describe("protocolTwoAnswersSettledOnForward", () => {
           { interactionId: "budget-1", optionId: "continue" },
           { interactionId: "budget-2", optionId: "deny" },
         ],
-        decidedHere: "budget-2",
+        decidedHere: new Set(["budget-2"]),
         kindOf: (interactionId) => kinds[interactionId],
       }),
     ).toEqual([

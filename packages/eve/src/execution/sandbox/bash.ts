@@ -282,6 +282,7 @@ export async function pollBashJobOnSandbox(
       ...buildStreamReadCommands(marker, quoted, '"$code"'),
     ].join("\n"),
     maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
+    mutates: true,
   });
   if (new RegExp(`(?:^|\\n)${marker} running(?:\\n|$)`).test(raw.stdout)) {
     return { status: "running" };
@@ -321,6 +322,7 @@ export async function cancelBashJobOnSandbox(
     await runInternalCommand(sandbox, {
       command: `${killProcessGroupShell(pid)}${remove}`,
       maxOutputBytes: MAX_BASH_CONTROL_OUTPUT_BYTES,
+      mutates: true,
     });
   } catch {}
 }
@@ -341,6 +343,7 @@ export async function timeoutBashJobOnSandbox(
         ...buildStreamReadCommands(marker, quoted, "124"),
       ].join("\n"),
       maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
+      mutates: true,
     });
     const parsed = parseReadStreamsOutput(raw, marker, handoff.directory);
     if (parsed !== undefined) {
@@ -384,6 +387,7 @@ async function runCommand(
           `case "$p" in ''|*[!0-9]*) ;; *) kill -TERM -- -"$p" 2>/dev/null; sleep 0.2; kill -KILL -- -"$p" 2>/dev/null ;; esac; ` +
           `rm -rf ${quotedDir}`,
         maxOutputBytes: MAX_BASH_CONTROL_OUTPUT_BYTES,
+        mutates: true,
       }),
     ).catch(() => {});
   };
@@ -494,6 +498,7 @@ async function claimRunningJob(
       `tail -c ${MAX_OUTPUT_BYTES} stderr >&2`,
     ].join("\n"),
     maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
+    mutates: true,
   });
   const match = new RegExp(`(?:^|\\n)${marker} (\\d+) (\\d+) (\\d+)\\n`).exec(raw.stdout);
   if (match === null) return undefined;

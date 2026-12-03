@@ -30,6 +30,7 @@ import { createHostSpec } from "#internal/nitro/host/host-spec.js";
 import {
   isForwardedVercelServiceRoute,
   normalizeVercelServiceOutput,
+  stageVercelSandboxTemplates,
 } from "#internal/nitro/host/vercel-output.js";
 import { emitVercelAgentSummary } from "#internal/nitro/host/build-vercel-agent-summary.js";
 import { emitConnectManifest } from "#internal/external-resources.js";
@@ -324,19 +325,19 @@ async function buildApplicationInWorkspace(
   const nitro = await measureBuildPhase(profiler, "nitro.create", () => createHostNitro(spec));
 
   try {
-    if (!options.skipSandboxPrewarm) {
+    const compiledArtifactsSource = options.skipSandboxPrewarm
+      ? undefined
+      : createDiskRuntimeCompiledArtifactsSource(workspace.compiler.rootDir, {
+          moduleMapLoaderPath: resolvePackageSourceFilePath(
+            "src/internal/authored-module-map-loader.ts",
+          ),
+          sandboxAppRoot: preparedHost.appRoot,
+          sandboxScope,
+        });
+    if (compiledArtifactsSource !== undefined) {
       const prewarmInput = {
         appRoot: preparedHost.appRoot,
-        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(
-          workspace.compiler.rootDir,
-          {
-            moduleMapLoaderPath: resolvePackageSourceFilePath(
-              "src/internal/authored-module-map-loader.ts",
-            ),
-            sandboxAppRoot: preparedHost.appRoot,
-            sandboxScope,
-          },
-        ),
+        compiledArtifactsSource,
         log(message: string) {
           console.log(message);
         },
@@ -355,6 +356,15 @@ async function buildApplicationInWorkspace(
     if (servicePrefix !== undefined) {
       await measureBuildPhase(profiler, "vercel.functions.normalize", () =>
         normalizeVercelServiceOutput(workspace.publication.output.stagedDir, spec.routes),
+      );
+    }
+    if (isVercelBuild && compiledArtifactsSource !== undefined) {
+      await measureBuildPhase(profiler, "vercel.sandbox-templates.stage", () =>
+        stageVercelSandboxTemplates({
+          appRoot: preparedHost.appRoot,
+          compiledArtifactsSource,
+          outputDir: workspace.publication.output.stagedDir,
+        }),
       );
     }
     const vercelServiceOutput = options.vercelServiceOutput;

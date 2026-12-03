@@ -36,6 +36,7 @@ export interface SessionView {
   readonly projection: SessionProjection;
   readonly relayedRequestIds: ReadonlySet<string>;
   readonly responders: Readonly<Record<string, PendingResponder>>;
+  readonly responderContext?: Readonly<Record<string, readonly string[]>>;
   readonly signIns: readonly AuthorizationChallenge[];
 }
 
@@ -185,8 +186,8 @@ export function parkedCallsAnswered(
         content.every(
           (part) =>
             part.type !== "tool-call" ||
-            (part.providerExecuted !== true &&
-              (answered.has(part.toolCallId) || settledIds.has(part.toolCallId))),
+            answered.has(part.toolCallId) ||
+            (part.providerExecuted !== true && settledIds.has(part.toolCallId)),
         ),
     );
   });

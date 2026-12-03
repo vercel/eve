@@ -162,20 +162,11 @@ function stubCoreQuickJSEntrypoint() {
   };
 }
 
-function preserveCoreInlineEntry() {
-  return {
-    name: "eve:preserve-core-inline-entry",
-    resolveId(source, importer) {
-      if (source !== "@workflow/core/inline-entry" || importer === undefined) return null;
-      return { id: source, external: true };
-    },
-  };
-}
-
 export default {
   packageName: "@workflow/core",
   compiledPath: "@workflow/core",
-  plugins: [stubCoreWorldFactories(), stubCoreQuickJSEntrypoint(), preserveCoreInlineEntry()],
+  external: ["@workflow/core/inline-entry"],
+  plugins: [stubCoreWorldFactories(), stubCoreQuickJSEntrypoint()],
   entries: [
     { entry: "dist/serialization.js", outputPath: "serialization" },
     { entry: "dist/version.js", outputPath: "version" },

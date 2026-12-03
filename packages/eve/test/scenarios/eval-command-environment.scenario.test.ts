@@ -35,8 +35,8 @@ vi.mock("../../src/evals/target.js", async (importOriginal) => ({
   resolveEvalTargetHandle: mockedEvalDependencies.resolveEvalTargetHandle,
 }));
 
-vi.mock("../../src/internal/nitro/host.js", () => ({
-  createDevelopmentServer: mockedEvalDependencies.createDevelopmentServer,
+vi.mock("../../src/cli/dev/in-process-dev.js", () => ({
+  createInProcessDevelopmentServer: mockedEvalDependencies.createDevelopmentServer,
 }));
 
 const createScratchDirectory = useTemporaryDirectories();

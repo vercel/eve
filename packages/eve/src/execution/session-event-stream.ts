@@ -171,6 +171,7 @@ export async function* streamSessionLines(
   let startIndex = requestedStartIndex;
   if (!follow || requestedStartIndex < 0) {
     tailIndex = await readSessionStreamTailIndex(sessionId);
+    if (signal?.aborted) return;
     if (requestedStartIndex < 0) startIndex = Math.max(0, tailIndex + 1 + requestedStartIndex);
   }
   if (!follow && tailIndex !== undefined && startIndex > tailIndex) return;

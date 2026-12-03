@@ -1,5 +1,18 @@
 # @eve/self-improvement
 
+## 0.1.3
+
+Released 2026-12-03 · [Compare with 0.1.2](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.1.2...%40eve%2Fself-improvement%400.1.3)
+
+### Bug Fixes
+
+- Allow GitHub App installation tokens (which omit `repo.permissions` on `GET /repos`) to pass `doctor`'s GitHub source access check, and resolve candidate/PR tree entries non-recursively by path instead of fetching truncated recursive root trees on large monorepos. ([#7052](https://github.com/vercel/eve/pull/7052))
+- Harden `@eve/self-improvement` for high-traffic agents and monorepos: avoid reading live observation blobs during purge, tolerate individual Blob read/delete failures in purge and observation queries, scope `doctor` purge to control records, raise default Agent Runs pagination to 100 pages, preserve concrete failure/correction findings on partial observation windows, prevent `propose`-mode `update-branch` loops, filter subdirectory `pnpm` installs, bound check-run payloads, and log sanitized failure diagnostics. ([#7086](https://github.com/vercel/eve/pull/7086))
+
+### Dependencies
+
+- Updated eve to 1.7.0.
+
 ## 0.1.2
 
 Released 2026-12-01 · [Compare with 0.1.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.1.1...%40eve%2Fself-improvement%400.1.2)

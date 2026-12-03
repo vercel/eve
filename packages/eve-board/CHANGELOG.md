@@ -1,5 +1,17 @@
 # @eve/board
 
+## 0.3.0
+
+Released 2026-12-03 · [Compare with 0.2.1](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.2.1...%40eve%2Fboard%400.3.0)
+
+### Features
+
+- Add `tasks`, `claim_task`, and `release_task`, and extend held-task renewal and settlement across all channels via extension state and hooks so eve agents can find, claim, work, and settle or release board tasks from any session, not only claim watches. `authorize` now also receives `claim_task` with `claimChannel` (and `taskId` when claiming by ID), and default authorization for watches and `claim_task` also denies `anonymous` callers. ([#6892](https://github.com/vercel/eve/pull/6892))
+
+### Dependencies
+
+- Updated eve to 1.7.0.
+
 ## 0.2.1
 
 Released 2026-11-28 · [Compare with 0.2.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.2.0...%40eve%2Fboard%400.2.1)

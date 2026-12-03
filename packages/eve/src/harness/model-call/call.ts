@@ -30,15 +30,22 @@ import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import { interruptStreamOnFailure } from "#harness/interruptible-stream.js";
-import type { HarnessModelMessage } from "#harness/messages.js";
+import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import {
   ContentFilteredModelResponseError,
   EmptyModelResponseError,
   ModelStreamStalledError,
   rejectsCredential,
+  isContextOverflowError,
 } from "#harness/model-call/errors.js";
-import { type ModelProfile, resolveModelProfile } from "#harness/model-profile.js";
-import { awaitsProviderToolResult } from "#harness/provider-tool-history.js";
+import {
+  modelIdentity,
+  type ModelProfile,
+  prepareNativeCompactionRequest,
+  resolveModelProfile,
+  unreadableCompactionWarning,
+} from "#harness/model-profile.js";
+import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import { estimateRequestEnvelope } from "#harness/request-envelope.js";
 import { summarizeKnownError } from "#harness/semantic-errors/index.js";
 import { retryRun } from "#harness/session-machine/runs.js";
@@ -66,7 +73,8 @@ import { stepReference } from "#harness/step/context.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { getInputTokenCount } from "#harness/compaction/engine.js";
-import { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
+import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
+import { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import { compactedTurnInput, historyBeforeCall } from "#harness/compaction/step.js";
 import { reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import { buildGatewayAttributionHeaders, withGatewayTraceContext } from "./model.js";
@@ -76,13 +84,19 @@ import {
   resolveMaxOutputTokens,
   rethrowNoOutputAsEmptyResponse,
 } from "./recovery.js";
-import { stepDraft, stepMessages, stepSystem } from "#definitions/step.js";
+import {
+  evaluateStepValues,
+  stepCatalog,
+  stepDraft,
+  stepMessages,
+  stepSystem,
+} from "#definitions/step.js";
 import { modelInstructions, type RequestMessages, withTrailingUserNote } from "./request.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
 import { ALLOW_RETRY, runModelCallWithRetries, STOP_RETRY } from "./retry.js";
 import { withUniqueCallIds } from "./unique-call-ids.js";
 import { modelCallErrorInfo } from "./failure.js";
-import { prepareModelTools } from "./tools.js";
+import { frameworkToolNames, prepareModelTools } from "./tools.js";
 import {
   executeInlineCalls,
   type InlineCallResults,
@@ -128,12 +142,15 @@ export class ModelCaller {
   private readonly attributionHeaders: Record<string, string> | undefined;
   private projectedMessages: HarnessModelMessage[];
   private turnMessages: readonly HarnessModelMessage[];
+  catalog: StepCatalog;
   request: RequestMessages;
+  private providerOptions: ReturnType<typeof stepReference>["providerOptions"];
   modelMessages: ModelMessage[] = [];
   requestEnvelopeTokens = 0;
   private system: string | readonly string[] = "";
   private unkeptUsage: Usage | undefined;
   private compactionFailure: { readonly error: unknown } | undefined;
+  private overflowPending = false;
   private attemptIndex = 0;
   private started: number | undefined;
   private acceptedOutput = false;
@@ -149,10 +166,17 @@ export class ModelCaller {
     this.input = input;
 
     this.profile = resolveModelProfile(input.model, stepReference(step).promptCache);
+    const unreadable = unreadableCompactionWarning(
+      this.profile,
+      prompt.messages,
+      modelIdentity(input.model),
+    );
+    if (unreadable !== undefined) log.warn(unreadable, { sessionId: step.session.sessionId });
     this.attributionHeaders = buildGatewayAttributionHeaders(
       this.profile,
       step.config.runtimeIdentity,
     );
+    this.catalog = input.catalog;
     this.projectedMessages = input.projectedMessages;
     this.turnMessages = input.turnMessages;
     this.request = {
@@ -197,14 +221,14 @@ export class ModelCaller {
         }
         if (
           !options.compactedAfterOverflow &&
-          summarizeKnownError(error)?.id === "model-context-overflow"
+          this.prompt.messages.length > 1 &&
+          !this.acceptedOutput &&
+          isContextOverflowError(error)
         ) {
-          const compacted = await this.compactOnOverflow();
-          if (compacted) {
-            await this.prepareRetry(error);
-            options = { ...options, compactedAfterOverflow: true };
-            continue;
-          }
+          await this.prepareRetry(error);
+          options = { ...options, compactedAfterOverflow: true };
+          this.overflowPending = true;
+          continue;
         }
         const recovery = recoverModelCall(error, options, {
           ...diagnostics,
@@ -248,6 +272,7 @@ export class ModelCaller {
     if (this.acceptedOutput) {
       await step.apply(discardAttempt(step.view(), { ending: "retried", runId, usage }));
       this.acceptedOutput = false;
+      this.input.generation.discardAttempt();
       await this.input.newRun();
       return;
     }
@@ -255,13 +280,15 @@ export class ModelCaller {
     await step.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
   }
 
-  async failIfCompactionFailed(): Promise<StepResult | undefined> {
+  async failIfCompactionFailed(perUserTurnModel: boolean): Promise<StepResult | undefined> {
     if (this.compactionFailure === undefined) return undefined;
     const { error } = this.compactionFailure;
-    if (error instanceof CompactionOverLimitError) {
+    if (error instanceof CompactionOverLimitError || error instanceof CompactionOverflowError) {
       return reportCompactionFailure(this.step, error);
     }
-    return reportModelCallFailure(this.step, error);
+    return reportModelCallFailure(this.step, error, {
+      perUserModel: perUserTurnModel && agentSettings(this.step).compactionModel === undefined,
+    });
   }
 
   async abandon(): Promise<readonly ModelMessage[]> {
@@ -298,8 +325,7 @@ export class ModelCaller {
   }
 
   private async buildRequest(): Promise<void> {
-    const { prompt, step } = this;
-    const { catalog } = this.input;
+    const { catalog, prompt, step } = this;
     const call = {
       skillCatalog: catalog.advertised.has(SKILL_TOOL_NAME) ? catalog.skills : undefined,
       currentInput: new Set(this.turnMessages),
@@ -315,11 +341,16 @@ export class ModelCaller {
           visibleSkillNotice(message, catalog.skills),
         ),
     });
+    const prepared = prepareNativeCompactionRequest(this.profile, {
+      messages: messages.view,
+      providerOptions: stepReference(step).providerOptions,
+    });
     this.request = {
       history: messages.record,
       historyState: messages.historyState,
-      nonSystemMessages: messages.view,
+      nonSystemMessages: prepared.messages,
     };
+    this.providerOptions = prepared.providerOptions;
   }
 
   private framing(options: ModelCallOptions, messages: readonly ModelMessage[]) {
@@ -339,14 +370,18 @@ export class ModelCaller {
   }
 
   private async prepare(options: ModelCallOptions): Promise<ToolSet> {
+    this.step.frameworkToolNames = frameworkToolNames(this.catalog);
     const tools = await prepareModelTools(this.step, {
-      catalog: this.input.catalog,
+      catalog: this.catalog,
       disabledProviderTools: options.disabledProviderTools,
       profile: this.profile,
     });
     await this.buildRequest();
     this.requestEnvelopeTokens = await estimateRequestEnvelope({
-      history: this.projectedMessages,
+      history: prepareNativeCompactionRequest(this.profile, {
+        messages: this.projectedMessages,
+        providerOptions: undefined,
+      }).messages,
       ...this.framing(options, this.request.nonSystemMessages),
       tools,
     });
@@ -362,56 +397,46 @@ export class ModelCaller {
         model: this.input.model,
         renew: this.input.renewCredential,
         promptMessages: withClientContext(prompt),
+        request: {
+          instructions: this.framing(options, this.request.nonSystemMessages).instructions,
+          tools,
+        },
         requestEnvelopeTokens: this.requestEnvelopeTokens,
+        ...(this.overflowPending && { overflow: true as const }),
       });
     } catch (error) {
       this.compactionFailure = { error };
       throw error;
     }
+    this.overflowPending = false;
     if (compacted === undefined) return tools;
     compactPrompt(step, prompt, compacted);
     const turnInput = compactedTurnInput(prompt.messages);
     this.turnMessages =
       turnInput === undefined ? this.input.turnMessages : [...this.input.turnMessages, turnInput];
     this.projectedMessages = projectPrompt(prompt);
-    return await this.prepare(options);
-  }
-
-  private async compactOnOverflow(): Promise<boolean> {
-    const { step, prompt } = this;
-    if (prompt.messages.length <= 1) return false;
-    log.warn("model call overflowed context window; running reactive compaction", {
-      sessionId: step.session.sessionId,
-      turnId: step.position().turnId,
-    });
-    let compacted: HarnessModelMessage[] | undefined;
+    throwIfTurnAborted(step.config.abortSignal);
+    const conversation = validateHarnessModelMessages(withClientContext(prompt));
     try {
-      compacted = await historyBeforeCall(step, {
-        force: true,
-        messages: prompt.messages,
-        model: this.input.model,
-        renew: this.input.renewCredential,
-        promptMessages: withClientContext(prompt),
-        requestEnvelopeTokens: this.requestEnvelopeTokens,
-      });
+      await evaluateStepValues(
+        step,
+        { abortSignal: step.config.abortSignal, conversation },
+        { keepModel: true },
+      );
+      this.catalog = await stepCatalog(step);
     } catch (error) {
-      if (error instanceof CompactionOverLimitError) return false;
       this.compactionFailure = { error };
       throw error;
     }
-    if (compacted === undefined) return false;
-    compactPrompt(step, prompt, compacted);
-    const turnInput = compactedTurnInput(prompt.messages);
-    this.turnMessages =
-      turnInput === undefined ? this.input.turnMessages : [...this.input.turnMessages, turnInput];
-    this.projectedMessages = projectPrompt(prompt);
-    return true;
+    return await this.prepare(options);
   }
 
   private async attempt(options: ModelCallOptions): Promise<HarnessStepResult> {
     const { step } = this;
     const { generation, model } = this.input;
     const tools = await this.compact(options, await this.prepare(options));
+    const reference = stepReference(step);
+    const requestReference = { ...reference, providerOptions: this.providerOptions };
     const attemptIndex = this.attemptIndex++;
     await this.input.startRun(attemptIndex);
     this.started = attemptIndex;
@@ -448,7 +473,7 @@ export class ModelCaller {
 
     const hooks = buildStepHooks({
       auth: step.ctx.get(AuthKey) ?? null,
-      model: stepReference(step),
+      model: requestReference,
       profile: this.profile,
       session: step.session,
     });
@@ -524,8 +549,8 @@ export class ModelCaller {
     stepResultPromise: Promise<HarnessStepResult>,
     telemetry: TelemetryOptions | undefined,
   ): Promise<HarnessStepResult> {
-    const { step } = this;
-    const { catalog, generation } = this.input;
+    const { catalog, step } = this;
+    const { generation } = this.input;
     const excludedActionToolNames = new Set([REPLY_TOOL_NAME]);
     const streamResult = await agent.stream({ abortSignal: generation.signal, messages });
     const publish: typeof step.publish = async (publication, published) => {
@@ -607,7 +632,7 @@ export class ModelCaller {
       publish: step.publish,
       telemetry: options.telemetry,
       toolCalls: (stepResult.toolCalls ?? []) as TypedToolCall<ToolSet>[],
-      tools: this.input.catalog,
+      tools: this.catalog,
     });
     throwIfTurnAborted(step.config.abortSignal);
     return results;

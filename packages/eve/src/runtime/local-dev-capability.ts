@@ -15,6 +15,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 
 const LOCAL_DEV_APP_ROOT_ENV = "EVE_DEV_APP_ROOT";
 const LOCAL_DEV_CONTROL_URL_ENV = "EVE_DEV_CONTROL_URL";
+const IN_PROCESS_CAPABILITY_KEY = Symbol.for("eve.local-dev.in-process-capability");
 export const LOCAL_DEV_INTERACTIVE_CLIENT_HEADER = "x-eve-dev-interactive-client";
 
 /**
@@ -83,6 +84,19 @@ export async function withLocalDevRequestScope<T>(
   );
 }
 
+export function installInProcessLocalDevCapability(capability: LocalDevCapability): () => void {
+  const host = globalThis as Record<symbol, unknown>;
+  const previous = host[IN_PROCESS_CAPABILITY_KEY];
+  host[IN_PROCESS_CAPABILITY_KEY] = capability;
+  return () => {
+    if (previous === undefined) {
+      delete host[IN_PROCESS_CAPABILITY_KEY];
+    } else {
+      host[IN_PROCESS_CAPABILITY_KEY] = previous;
+    }
+  };
+}
+
 /**
  * Resolves local development host facilities, or `undefined` when this host
  * lacks the authored root or watcher control origin installed by `eve dev`.
@@ -97,6 +111,12 @@ export async function withLocalDevRequestScope<T>(
 export function getLocalDevCapability(
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): LocalDevCapability | undefined {
+  if (environment === process.env) {
+    const inProcess = (globalThis as Record<symbol, unknown>)[IN_PROCESS_CAPABILITY_KEY] as
+      | LocalDevCapability
+      | undefined;
+    if (inProcess !== undefined) return inProcess;
+  }
   const appRoot = environment[LOCAL_DEV_APP_ROOT_ENV];
   const controlUrl = environment[LOCAL_DEV_CONTROL_URL_ENV];
   if (appRoot === undefined || appRoot === "" || controlUrl === undefined || controlUrl === "") {

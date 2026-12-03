@@ -23,6 +23,7 @@ type RolldownParserLanguage = "js" | "jsx" | "ts" | "tsx";
 
 let rolldownPromise: Promise<typeof import("rolldown")> | undefined;
 let rolldownParseAstPromise: Promise<typeof import("rolldown/parseAst")> | undefined;
+let rolldownUtilsPromise: Promise<typeof import("rolldown/utils")> | undefined;
 
 function loadRolldown(): Promise<typeof import("rolldown")> {
   rolldownPromise ??= import("rolldown");
@@ -36,6 +37,11 @@ export function resolveRolldownPackageDir(): string {
 function loadRolldownParseAst(): Promise<typeof import("rolldown/parseAst")> {
   rolldownParseAstPromise ??= import("rolldown/parseAst");
   return rolldownParseAstPromise;
+}
+
+function loadRolldownUtils(): Promise<typeof import("rolldown/utils")> {
+  rolldownUtilsPromise ??= import("rolldown/utils");
+  return rolldownUtilsPromise;
 }
 
 export function inferRolldownParserLanguage(filename: string): RolldownParserLanguage {
@@ -57,6 +63,25 @@ export async function parseWithRolldownAst(filename: string, sourceText: string)
     },
     filename,
   );
+}
+
+export async function parseWithRolldownModule(filename: string, sourceText: string) {
+  const { parseSync } = await loadRolldownUtils();
+  return parseSync(filename, sourceText, {
+    lang: inferRolldownParserLanguage(filename),
+    sourceType: "module",
+  });
+}
+
+export async function hasEsmModuleSyntaxWithRolldown(
+  filename: string,
+  sourceText: string,
+): Promise<boolean> {
+  const { parseSync } = await loadRolldownUtils();
+  return parseSync(filename, sourceText, {
+    lang: inferRolldownParserLanguage(filename),
+    sourceType: "unambiguous",
+  }).module.hasModuleSyntax;
 }
 
 export async function buildWithRolldown(options: BuildOptions): Promise<RolldownOutput> {

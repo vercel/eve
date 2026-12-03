@@ -4,7 +4,6 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readStampedPackageVersion } from "#internal/application/stamped-package-version.js";
-import { version as workflowCoreVersion } from "#compiled/@workflow/core/version.js";
 import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
 
 let cachedPackageInfo: InstalledPackageInfo | undefined;
@@ -420,10 +419,6 @@ export function resolveInstalledPackageInfo(): InstalledPackageInfo {
   };
 
   return cachedPackageInfo;
-}
-
-export function resolveExpectedWorkflowVersion(): string {
-  return workflowCoreVersion;
 }
 
 export function resolveWorkflowModulePath(specifier: string): string {

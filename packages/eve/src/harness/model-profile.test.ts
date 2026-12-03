@@ -2,6 +2,7 @@ import { createGateway, type LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
+import { openaiNativeCompaction } from "#harness/compaction/openai.js";
 import { type ModelProfile, resolveModelProfile } from "#harness/model-profile.js";
 import type { AgentPromptCacheDefinition } from "#shared/agent-definition.js";
 
@@ -14,11 +15,18 @@ const direct = {
   filesOutsideToolResults: false,
   gateway: false,
   googleSearchDropsTools: false,
+  nativeCompaction: undefined,
 };
+
+const openai = openaiNativeCompaction;
 
 describe("resolveModelProfile", () => {
   it.each<[string, LanguageModel, ModelProfile, AgentPromptCacheDefinition?]>([
-    ["a bare Gateway id", "openai/gpt-5", { ...direct, gateway: true, provider: "openai" }],
+    [
+      "a bare Gateway id",
+      "openai/gpt-5",
+      { ...direct, gateway: true, nativeCompaction: openai, provider: "openai" },
+    ],
     [
       "a Gateway instance used by local auth",
       createGateway({ apiKey: "test-key" })("anthropic/claude-opus-5"),
@@ -53,7 +61,11 @@ describe("resolveModelProfile", () => {
       model("amazon-bedrock", "amazon.nova-pro-v1:0"),
       { ...direct, provider: "amazon-bedrock" },
     ],
-    ["OpenAI Responses", model("openai.responses"), { ...direct, provider: "openai" }],
+    [
+      "OpenAI Responses",
+      model("openai.responses"),
+      { ...direct, nativeCompaction: openai, provider: "openai" },
+    ],
     [
       "OpenAI Chat Completions",
       model("openai.chat"),
@@ -63,6 +75,11 @@ describe("resolveModelProfile", () => {
       "OpenAI-compatible Chat Completions",
       model("openai-compatible"),
       { ...direct, filesOutsideToolResults: true, provider: "openai-compatible" },
+    ],
+    [
+      "a Gateway OpenAI model reached through a namespaced provider",
+      model("gateway.language-model", "openai/gpt-5"),
+      { ...direct, gateway: true, nativeCompaction: openai, provider: "openai" },
     ],
     ["the ChatGPT subscription", model("codex.responses"), { ...direct, provider: "codex" }],
     [

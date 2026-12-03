@@ -27,7 +27,15 @@ export async function runInteractiveDevelopmentUi(input: {
   readonly runDevelopmentTui?: (input: RunDevelopmentTuiInput) => Promise<void>;
   readonly onOnboardingStep?: (input: EveCliSetupStepEvent) => void;
   readonly onOnboardingTerminal?: (input: EveCliSetupTerminalEvent) => void;
-  readonly server: { readonly appRoot?: string; readonly serverUrl: string };
+  readonly server: {
+    readonly appRoot?: string;
+    readonly createSession?: () => Promise<import("#shared/session.js").SessionHandle>;
+    readonly initialAgentInfo?: import("#client/agent-info-types.js").AgentInfoResult;
+    readonly readAgentInfo?: () => Promise<
+      import("#client/agent-info-types.js").AgentInfoResult | undefined
+    >;
+    readonly serverUrl: string;
+  };
   readonly startup?: DevelopmentTuiStartup;
   readonly startupOnboarding?: StartupOnboardingResult | undefined;
 }): Promise<void> {
@@ -57,6 +65,15 @@ export async function runInteractiveDevelopmentUi(input: {
     onOnboardingStep: input.onOnboardingStep,
     onOnboardingTerminal: input.onOnboardingTerminal,
     lifecycle: input.lifecycle,
+    ...(input.server.createSession !== undefined && {
+      createSession: input.server.createSession,
+      ...(input.server.initialAgentInfo !== undefined && {
+        initialAgentInfo: input.server.initialAgentInfo,
+      }),
+      ...(input.server.readAgentInfo !== undefined && {
+        readAgentInfo: input.server.readAgentInfo,
+      }),
+    }),
     ...display,
   };
   if (input.startup !== undefined) tuiInput.startup = input.startup;
