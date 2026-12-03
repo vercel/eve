@@ -78,15 +78,15 @@ overrides:
   # and the vendor build fails on a second copy.
   "@vercel/cli-config>zod": "catalog:"
   # Use registry builds for unchanged Workflow packages referenced by preview tarballs.
-  "@workflow/core@5.9.0-99ebcaf>@workflow/errors": "5.2.2"
-  "@workflow/core@5.9.0-99ebcaf>@workflow/serde": "5.0.1"
-  "@workflow/core@5.9.0-99ebcaf>@workflow/utils": "5.2.0"
-  "@workflow/core@5.9.0-99ebcaf>@workflow/world": "5.4.2"
-  "@workflow/core@5.9.0-99ebcaf>@workflow/world-local": "5.6.2"
-  "@workflow/core@5.9.0-99ebcaf>@workflow/world-vercel": "5.9.0"
-  "@workflow/world-vercel@5.9.0-99ebcaf>@workflow/errors": "5.2.2"
-  "@workflow/world-vercel@5.9.0-99ebcaf>@workflow/utils": "5.2.0"
-  "@workflow/world-vercel@5.9.0-99ebcaf>@workflow/world": "5.4.2"
+  "@workflow/core@5.9.0-80dd735>@workflow/errors": "5.2.2"
+  "@workflow/core@5.9.0-80dd735>@workflow/serde": "5.0.1"
+  "@workflow/core@5.9.0-80dd735>@workflow/utils": "5.2.0"
+  "@workflow/core@5.9.0-80dd735>@workflow/world": "5.4.2"
+  "@workflow/core@5.9.0-80dd735>@workflow/world-local": "5.6.2"
+  "@workflow/core@5.9.0-80dd735>@workflow/world-vercel": "5.9.0"
+  "@workflow/world-vercel@5.9.0-80dd735>@workflow/errors": "5.2.2"
+  "@workflow/world-vercel@5.9.0-80dd735>@workflow/utils": "5.2.0"
+  "@workflow/world-vercel@5.9.0-80dd735>@workflow/world": "5.4.2"
   # Third-party packages such as @vercel/connect and capable-kit peer on eve.
   # Without an override, pnpm can resolve those peers to a published eve from
   # npm when the importer does not link the workspace package. Since pnpm 12.9,

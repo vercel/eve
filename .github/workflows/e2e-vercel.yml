@@ -264,12 +264,16 @@ jobs:
               run_dir="$benchmark_root/$arm/pass-$pass"
               mkdir -p "$run_dir"
               eval_args=(--exclude-tag real-model)
+              repetitions=1
               if [ "$FIXTURE_NAME" = "agent-basic-runtime" ]; then
-                eval_args=(runtime/first-chat runtime/client-context --repeat 3 --timeout 180000)
+                eval_args=(runtime/first-chat runtime/client-context --timeout 180000)
+                repetitions=3
               fi
               status=0
-              pnpm exec eve eval "${eval_args[@]}" --strict --verbose --max-concurrency 1 \
-                --url "$target" --junit "$run_dir/junit.xml" || status=$?
+              for repetition in $(seq 1 "$repetitions"); do
+                pnpm exec eve eval "${eval_args[@]}" --strict --verbose --max-concurrency 1 \
+                  --url "$target" --junit "$run_dir/junit-$repetition.xml" || status=$?
+              done
               if [ "$FIXTURE_NAME" = "agent-workflow-stress" ] && [ "$status" = 0 ]; then
                 node "$GITHUB_WORKSPACE/scripts/workflow-stress-report.mjs" \
                   --artifacts .eve/evals --json "$run_dir/stress.json" \
