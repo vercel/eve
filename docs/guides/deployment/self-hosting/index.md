@@ -62,9 +62,7 @@ You can instead run `eve build` where Docker is reachable and copy the output in
 Forward both runtime route prefixes through your reverse proxy or ingress without rewriting their paths:
 
 - `/eve/` serves health, sessions, streams, channels, tools, and subagents
-- `/.well-known/workflow/` receives workflow callbacks
-
-If the proxy forwards only `/eve/`, a session starts but the run stalls because its workflow callback can’t reach eve.
+- `/.well-known/workflow/` receives incoming Workflow webhooks, including `/.well-known/workflow/v1/webhook/:token`
 
 ## Verify the service
 
@@ -113,7 +111,7 @@ Connection sign-in links and the callback URLs a parent passes to [remote agents
 WORKFLOW_LOCAL_BASE_URL=https://support.example.com eve start --host 0.0.0.0
 ```
 
-With the local world, queued work is also delivered to that origin, so those deliveries pass through your proxy. Forward both [proxy route prefixes](#configure-proxy-routes), and keep a single process behind that origin; see [Use the local world](/docs/guides/deployment/workflow-worlds#use-the-local-world). The Postgres world delivers queued work inside each process, so its deliveries don't use this origin.
+The local and Postgres worlds deliver queued work in process, not through your public origin or proxy.
 
 For an agent mounted under a path prefix, also set `EVE_PUBLIC_ROUTE_PREFIX`; see [Run workspace members](/docs/guides/deployment/self-hosted-operations#run-workspace-members).
 
