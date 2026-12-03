@@ -244,6 +244,25 @@
  *             to a published workspace version passes on `main` (where that
  *             version exists on npm) but breaks release PRs when `pnpm update`
  *             tries to fetch the bumped, unpublished version from npm.
+ *   rule 70 — `packages/eve` keeps minimal runtime dependencies (`nitro`,
+ *             `rolldown`, `undici`), and private bundled extension packages
+ *             (`@eve/code`, `@eve/computer-use`, `@eve/custom-skills`,
+ *             `@eve/git`) stay `"private": true` and out of `eve`'s runtime
+ *             dependencies.
+ *   rule 71 — Every template under `apps/templates/*` matches root
+ *             `packageManager`, and every `package.json` under `apps/templates/`
+ *             that declares `eve` pins the exact same published version.
+ *   rule 72 — Extension package architectural boundaries: public `eve/*`
+ *             imports only (explicit allowlist for internal adapters), SDK
+ *             isolation (`@vercel/board` in `client.ts`, `@vercel/blob` in
+ *             `storage/vercel-blob.ts`), sandbox helper isolation in
+ *             `@eve/agent-desktop`, storage-independent `lifecycle.ts` in
+ *             `@eve/custom-skills`, no computer-use imports in `@eve/code`,
+ *             and no test files inside bundled `extension/` trees.
+ *   rule 73 — `apps/docs` Geistdocs invariants: `next.config.ts` wraps with
+ *             `createGeistdocs` and enables `cacheComponents` and
+ *             `partialPrefetching`; `apps/docs/app/**` never exports `dynamic`,
+ *             `dynamicParams`, `revalidate`, or `fetchCache`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -255,6 +274,12 @@ import { createRequire } from "node:module";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load as loadYaml } from "js-yaml";
+import {
+  checkRule70EveRuntimeDependencies,
+  checkRule71TemplateVersionParity,
+  checkRule72ExtensionBoundaries,
+  checkRule73DocsAppInvariants,
+} from "./agent-rules-guards.mjs";
 import { parseSummary } from "./changeset-format.mjs";
 import { checkComments } from "./comment-policy.mjs";
 import { checkPublicExports } from "./public-exports.mjs";
@@ -288,6 +313,7 @@ function startsWithFrontmatter(content) {
 const SKIP_DIRS = new Set([
   "node_modules",
   ".git",
+  ".delta",
   ".turbo",
   ".eve",
   ".next",
@@ -2563,6 +2589,10 @@ async function main() {
 
   violations.push(...(await checkComments()));
   violations.push(...(await checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames)));
+  violations.push(...(await checkRule70EveRuntimeDependencies(REPO_ROOT)));
+  violations.push(...(await checkRule71TemplateVersionParity(REPO_ROOT)));
+  violations.push(...(await checkRule72ExtensionBoundaries(REPO_ROOT)));
+  violations.push(...(await checkRule73DocsAppInvariants(REPO_ROOT)));
 
   if (violations.length === 0) {
     process.stdout.write("[eve:guard:invariants] ok — all mechanical lints passed.\n");

@@ -228,6 +228,14 @@ export function validateDocs(rootDir = DEFAULT_DOCS_DIR, options = {}) {
         });
       }
     }
+    if (source.includes("[VERIFY]")) {
+      failures.push({
+        root: "docs",
+        file: relPath,
+        issue:
+          "contains unresolved `[VERIFY]` marker; verify the claim against source or remove it",
+      });
+    }
     if (!isCoveredByNav(relPath, nav)) {
       failures.push({
         root: "docs",

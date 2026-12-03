@@ -166,3 +166,18 @@ test("rejects broken JSX href links outside fenced code blocks", () => {
     },
   );
 });
+
+test("rejects unresolved [VERIFY] markers in docs pages", () => {
+  withFixture(
+    {
+      "meta.json": JSON.stringify({ pages: ["guide"] }),
+      "guide.md": page("Guide", "Supports up to 100 items [VERIFY]."),
+    },
+    (dir) => {
+      const { failures } = validateDocs(dir, { checkChannelHub: false, checkReadme: false });
+      assert.equal(failures.length, 1);
+      assert.equal(failures[0].file, "guide.md");
+      assert.match(failures[0].issue, /\[VERIFY\]/);
+    },
+  );
+});
