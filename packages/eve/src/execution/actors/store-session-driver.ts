@@ -53,7 +53,7 @@ export function createStoreSessionDriver<TResult = void>(
       let wakeResult: StoreSessionWakeResult<TResult> | undefined;
       await input.actors.activate<SessionRecordHead>(sessionId, async (activation) => {
         const storedHead = activation.state;
-        const observedSeq = activation.consumedThrough;
+        let observedSeq = activation.consumedThrough;
         let boot: SessionBoot | undefined;
         let recoveredFrom: StoreSessionRecovery;
         let admittedKeys: readonly string[] = [];
@@ -78,7 +78,9 @@ export function createStoreSessionDriver<TResult = void>(
           });
         }
 
-        const inbox = createActorsInboxTransport(activation);
+        const inbox = createActorsInboxTransport(activation, (seq) => {
+          if (seq > observedSeq) observedSeq = seq;
+        });
         const host = createActorsSessionHost({
           sessionId,
           activation,
