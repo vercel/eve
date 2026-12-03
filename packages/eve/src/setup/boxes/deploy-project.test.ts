@@ -36,6 +36,10 @@ function createDeps() {
     ),
     detectDeployment: vi.fn<DeployProjectDeps["detectDeployment"]>(async () => DEPLOYED),
     syncHostFrameworkPreset: vi.fn<DeployProjectDeps["syncHostFrameworkPreset"]>(async () => {}),
+    checkDeployEnvironment: vi.fn<DeployProjectDeps["checkDeployEnvironment"]>(async () => ({
+      checked: true,
+      missing: [],
+    })),
   };
 }
 
@@ -94,6 +98,39 @@ describe("deployProject box", () => {
     });
     expect(next.deploymentPending).toBe(false);
     expect(next.deploymentDependenciesInstalled).toBe(true);
+  });
+
+  it("warns before deploying when local variable names are missing from Vercel Production", async () => {
+    const deps = createDeps();
+    deps.checkDeployEnvironment.mockResolvedValue({
+      checked: true,
+      missing: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"],
+    });
+    const prompter = createPrompter();
+
+    await runHeadless([headlessBox({ deps, prompter })], pendingState(), silentSink);
+
+    const warning = vi.mocked(prompter.log.warning);
+    expect(warning).toHaveBeenCalledWith(
+      expect.stringContaining("ANTHROPIC_API_KEY\n  OPENAI_API_KEY"),
+    );
+    expect(warning).toHaveBeenCalledWith(
+      expect.stringContaining("Add them to the Vercel project Production environment"),
+    );
+    expect(warning.mock.invocationCallOrder[0]).toBeLessThan(
+      deps.runVercel.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("deploys without a warning when the Production environment check is unavailable", async () => {
+    const deps = createDeps();
+    deps.checkDeployEnvironment.mockResolvedValue({ checked: false, missing: [] });
+    const prompter = createPrompter();
+
+    const next = await runHeadless([headlessBox({ deps, prompter })], pendingState(), silentSink);
+
+    expect(next.project).toMatchObject({ kind: "deployed" });
+    expect(prompter.log.warning).not.toHaveBeenCalled();
   });
 
   it("uses Vercel non-interactive confirmation flags when headless", async () => {

@@ -149,7 +149,7 @@ eve deploy
 eve deploy --non-interactive --yes [--project <name-or-id>] [--team <team-id-or-slug>]
 ```
 
-Deploys the agent to Vercel production (`vercel deploy --prod`), installing dependencies first and pulling environment variables after. A linked project deploys with or without a TTY. In a terminal, an unlinked project signs in to Vercel if needed and runs the `eve link` pickers.
+Deploys the agent to Vercel production (`vercel deploy --prod`), installing dependencies first and pulling environment variables after. Before deploying, eve warns if variable names from local development env files are missing from the Vercel project's Production environment. The Vercel CLI can return non-sensitive values, but eve only compares and reports names. Missing variables or an unavailable check don't block deployment. A linked project deploys with or without a TTY. In a terminal, an unlinked project signs in to Vercel if needed and runs the `eve link` pickers.
 
 For CI or an agent, pass `--non-interactive --yes`; `--yes` confirms the production deployment. `--project` links that Vercel project and pulls its environment before deploying, and `--team` works as in `eve link`. Without `--project`, the directory must already be linked. This mode never opens a picker, browser, or login flow.
 

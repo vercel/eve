@@ -7,6 +7,7 @@ import {
 } from "#setup/primitives/pm/run.js";
 import { runVercel } from "#setup/primitives/run-vercel.js";
 
+import { checkDeployEnvironment } from "../deploy-environment-check.js";
 import {
   detectDeployment,
   isProjectResolved,
@@ -29,6 +30,7 @@ export interface DeployProjectDeps {
   runPackageManagerInstall: typeof runPackageManagerInstall;
   detectDeployment: typeof detectDeployment;
   syncHostFrameworkPreset: typeof syncHostFrameworkPreset;
+  checkDeployEnvironment: typeof checkDeployEnvironment;
 }
 
 interface DeployProjectOptions {
@@ -58,6 +60,7 @@ export function deployProject(
     runPackageManagerInstall,
     detectDeployment,
     syncHostFrameworkPreset,
+    checkDeployEnvironment,
   };
 
   return {
@@ -119,6 +122,14 @@ export function deployProject(
           signal?.throwIfAborted();
           throw new Error("Dependency installation failed. Deployment did not start.");
         }
+      }
+
+      const { missing } = await deps.checkDeployEnvironment(projectPath, { signal });
+      if (missing.length > 0) {
+        const names = missing.map((key) => `  ${key}`).join("\n");
+        log.warning(
+          `Local environment variables missing from Vercel Production:\n${names}\nThe deployed agent may behave differently from local development. Add them to the Vercel project Production environment before deploying.`,
+        );
       }
 
       const deployArgs = [
