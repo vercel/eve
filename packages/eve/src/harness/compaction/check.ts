@@ -49,8 +49,11 @@ export function checkHistory(
   const checkpoints = messages.flatMap((message, index) =>
     isCheckpointMarker(message) ? [index] : [],
   );
-  if (checkpoints.some((index) => index !== 0) || checkpoints.length > 1) {
-    throw new Error(`${subject} has a checkpoint after other messages. A checkpoint goes first.`);
+  const afterOpaque = leadingOpaqueItems(messages);
+  if (checkpoints.some((index) => index !== afterOpaque) || checkpoints.length > 1) {
+    throw new Error(
+      `${subject} has a checkpoint after other messages. A checkpoint goes first, or right after the provider-opaque items that open the history.`,
+    );
   }
   const size = estimateTokens(messages);
   if (size > input.limit) {
@@ -80,4 +83,14 @@ function isCheckpointMarker(message: ModelMessage): boolean {
     message.kind === "context.compaction" &&
     message.content === COMPACTION_CHECKPOINT_MARKER
   );
+}
+
+function leadingOpaqueItems(messages: readonly ModelMessage[]): number {
+  const end = messages.findIndex(
+    (message) =>
+      message.role !== "assistant" ||
+      !Array.isArray(message.content) ||
+      !message.content.every((part) => part.type === "custom"),
+  );
+  return end === -1 ? messages.length : end;
 }

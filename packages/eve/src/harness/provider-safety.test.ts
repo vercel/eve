@@ -105,6 +105,7 @@ describe("resolveCallProviderOptions", () => {
     filesOutsideToolResults: false,
     gateway: false,
     googleSearchDropsTools: false,
+    nativeCompaction: undefined,
     provider: "openai",
   };
   const resolve = (

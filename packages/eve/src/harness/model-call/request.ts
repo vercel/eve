@@ -8,7 +8,7 @@ import { applySystemCacheBreakpoint } from "#harness/prompt-cache.js";
 export interface RequestMessages {
   readonly history: readonly HarnessModelMessage[];
   readonly historyState: HistoryState;
-  readonly nonSystemMessages: readonly HarnessModelMessage[];
+  readonly nonSystemMessages: readonly ModelMessage[];
 }
 
 export function modelInstructions(input: {

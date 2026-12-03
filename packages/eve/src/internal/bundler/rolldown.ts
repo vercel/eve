@@ -65,6 +65,14 @@ export async function parseWithRolldownAst(filename: string, sourceText: string)
   );
 }
 
+export async function parseWithRolldownModule(filename: string, sourceText: string) {
+  const { parseSync } = await loadRolldownUtils();
+  return parseSync(filename, sourceText, {
+    lang: inferRolldownParserLanguage(filename),
+    sourceType: "module",
+  });
+}
+
 export async function hasEsmModuleSyntaxWithRolldown(
   filename: string,
   sourceText: string,

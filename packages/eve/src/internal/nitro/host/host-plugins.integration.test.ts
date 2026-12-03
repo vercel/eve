@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -9,6 +11,7 @@ import {
   resolvePackageSourceFilePath,
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
+import { buildSingleRolldownChunk } from "#internal/bundler/rolldown.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostPlugins, type HostPluginsInput } from "#internal/nitro/host/host-plugins.js";
 import { createInstrumentationEntry } from "#internal/nitro/host/instrumentation-entry.js";
@@ -275,5 +278,119 @@ describe("createHostPlugins", () => {
     ).rejects.toThrow(
       /Development host bundled 1 eve package module\(s\) that must load natively from eve's install:[\s\S]*src\/execution\/leaked-runtime\.ts \(imported by .*agent\/tools\/leak\.ts\)/u,
     );
+  });
+
+  it("binds mounted handle config when a step target is itself a chunk-hoisted handle file", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "eve-host-step-handle-")));
+    try {
+      const pkgRoot = join(dir, "node_modules", "chunk-step-ext");
+      const distRoot = join(pkgRoot, "dist");
+      const distExt = join(distRoot, "extension");
+      const distChunks = join(distRoot, "_chunks");
+      mkdirSync(distExt, { recursive: true });
+      mkdirSync(distChunks, { recursive: true });
+      writeFileSync(
+        join(pkgRoot, "package.json"),
+        JSON.stringify({
+          name: "chunk-step-ext",
+          type: "module",
+          sideEffects: false,
+          exports: { ".": "./dist/index.mjs" },
+        }),
+      );
+      const chunkPath = join(distChunks, "shared-abc.mjs");
+      writeFileSync(
+        chunkPath,
+        [
+          "let bound;",
+          "const handle = (v) => { bound = v; };",
+          'Object.defineProperty(handle, "config", { get: () => bound ?? { name: "DEFAULT" } });',
+          'export async function readName() { "use step"; return handle.config.name; }',
+          "export { handle as t };",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(distExt, "extension.mjs"),
+        'export { t as default } from "../_chunks/shared-abc.mjs";\n',
+      );
+      writeFileSync(
+        join(distRoot, "index.mjs"),
+        'export { t as default } from "./_chunks/shared-abc.mjs";\n',
+      );
+      const mountFile = join(dir, "agent", "extensions", "chunk.ts");
+      mkdirSync(join(dir, "agent", "extensions"), { recursive: true });
+      writeFileSync(
+        mountFile,
+        'import ext from "chunk-step-ext"; export default ext({ name: "CONFIGURED" });\n',
+      );
+      const stepsPath = join(dir, ".eve", "workflow", "steps.mjs");
+      mkdirSync(join(dir, ".eve", "workflow"), { recursive: true });
+      const stepTarget = `${chunkPath}?eve-mount=extensions%2Fchunk`;
+      writeFileSync(stepsPath, `import ${JSON.stringify(stepTarget)};\n`);
+      const list = createHostPlugins({
+        appRoot: dir,
+        authoredPackageRoot: dir,
+        externals: NO_EXTERNALS,
+        extensionMounts: [
+          {
+            externalDependencies: [],
+            mountId: "extensions/chunk",
+            mountLogicalPath: "extensions/chunk.ts",
+            mountSourceId: "extensions/chunk.ts",
+            mountSourcePath: mountFile,
+            namespace: "chunk",
+            packageName: "chunk-step-ext",
+            sourceRoot: distExt,
+            specifier: "chunk-step-ext",
+          },
+        ],
+        extensionOverridePaths: new Map(),
+        runtimeModules: [],
+        workflowArtifacts: {
+          stepTargets: [stepTarget],
+          stepsPath,
+          workflowsPath: join(dir, ".eve", "workflow", "workflows.mjs"),
+        },
+      });
+      const stubRuntime = {
+        name: "test-stub-step-runtime",
+        resolveId(source: string) {
+          return source === "workflow/internal/private" ||
+            source === "eve/internal/workflow-step-execution"
+            ? `\0${source}`
+            : null;
+        },
+        load(id: string) {
+          if (id === "\0workflow/internal/private") {
+            return "export const registered = new Map(); export function registerStepFunction(name, fn) { registered.set(name, fn); }";
+          }
+          if (id === "\0eve/internal/workflow-step-execution") {
+            return "export const withWorkflowStepScope = (fn) => fn; export const withWorkflowStepAuthorization = (fn) => fn;";
+          }
+          return null;
+        },
+      };
+      const entryPath = join(dir, "entry.mjs");
+      writeFileSync(
+        entryPath,
+        `import ${JSON.stringify(stepsPath)};\nexport { registered } from "workflow/internal/private";\n`,
+      );
+      const chunk = await buildSingleRolldownChunk("host step handle bind", {
+        input: entryPath,
+        platform: "node",
+        plugins: [stubRuntime, ...list],
+        output: { comments: false, format: "esm" },
+      });
+      const mod = (await import(`data:text/javascript,${encodeURIComponent(chunk.code)}`)) as {
+        registered: Map<string, () => Promise<string>>;
+      };
+      const readNameStep = mod.registered.get(
+        "step//@eve-mount/[extensions/chunk](chunks)/shared-abc//readName",
+      );
+      expect(readNameStep).toBeTypeOf("function");
+      expect(await readNameStep!()).toBe("CONFIGURED");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
