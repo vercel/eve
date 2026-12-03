@@ -565,7 +565,7 @@ describe("teamsChannel", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it.fails("warns when it drops a HITL response because onMessage is set without onAnswers", async () => {
+  it("warns when it drops a HITL response because onMessage is set without onAnswers", async () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const channel = teamsChannel({
