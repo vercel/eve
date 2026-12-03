@@ -11,7 +11,7 @@ const PAGES = {
   },
 } as const;
 
-export function buildAuthorizationCompletePage(outcome: keyof typeof PAGES): Response {
+export function buildAuthorizationCallbackPage(outcome: keyof typeof PAGES): Response {
   const page = PAGES[outcome];
   const html = `<!doctype html>
 <html lang="en">
