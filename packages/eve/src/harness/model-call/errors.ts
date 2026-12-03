@@ -114,6 +114,20 @@ export function extractUpstreamRejectionMessage(error: unknown): UpstreamRejecti
   return extractUpstreamRejection(error, readMaskedByokFailure(error)?.message);
 }
 
+export function isImageRejection(error: unknown): boolean {
+  if (hasRetryableFlag(error) || summarizeKnownError(error) !== null) return false;
+  const { apiErrorMessage, statusCode } = readModelCallErrorSignals(error);
+  if (statusCode !== 400 && statusCode !== 413 && statusCode !== 422) return false;
+  const message = apiErrorMessage ?? readErrorMessage(error);
+  return (
+    /\b(?:invalid_image|image_too_large|image_parse_error|unsupported_image)\b/i.test(message) ||
+    (/\b(?:input_)?images?(?:_url)?\b/i.test(message) &&
+      /\b(?:dimensions?|size|pixels?|resolution|bytes?|(?:too many|number of|maximum) images?|limit|invalid|unsupported|not supported|format|(?:de|en)code|unreadable)\b/i.test(
+        message,
+      ))
+  );
+}
+
 function extractUpstreamRejection(
   error: unknown,
   maskedMessage?: string,

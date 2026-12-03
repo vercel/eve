@@ -90,6 +90,21 @@ describe("recoverModelCall", () => {
     expect(recovered.maxOutputTokensOverride).toBeNull();
   });
 
+  it("applies image fallback only once and preserves the other recovery changes", () => {
+    const error = Object.assign(new Error("Image exceeds the size limit"), { statusCode: 413 });
+    const disabled = recoverModelCall(includeRejection(), {}, diagnostics)!;
+    const fallback = recoverModelCall(error, disabled, diagnostics)!;
+    expect(fallback.imagesAsPaths).toBe(true);
+    expect(fallback.extraSystemNote).toContain(disabled.extraSystemNote!);
+    expect(fallback.extraSystemNote).not.toContain(error.message);
+    expect(recoverModelCall(error, fallback, diagnostics)).toBeUndefined();
+
+    const nudged = recoverModelCall(new EmptyModelResponseError(), fallback, diagnostics)!;
+    expect(nudged.imagesAsPaths).toBe(true);
+    expect(nudged.extraSystemNote).toBe(fallback.extraSystemNote);
+    expect(recoverModelCall(error, nudged, diagnostics)).toBeUndefined();
+  });
+
   it("does not change a request to recover an unrelated failure", () => {
     expect(recoverModelCall(new Error("broken"), {}, diagnostics)).toBeUndefined();
   });

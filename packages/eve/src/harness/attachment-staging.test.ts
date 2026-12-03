@@ -507,6 +507,48 @@ describe("hydrateSandboxAttachments", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it("omits unstaged images on recovery while still sending PDFs", async () => {
+    const pdf = {
+      data: Buffer.from("%PDF-1.7"),
+      mediaType: "application/pdf",
+      type: "file",
+    } as const;
+    const messages: ModelMessage[] = [
+      { content: [{ image: pngBytes(16, 16), type: "image" }, pdf], role: "user" },
+      {
+        content: [
+          {
+            output: {
+              type: "content",
+              value: [
+                {
+                  data: { type: "url", url: new URL("https://example.com/chart.png") },
+                  filename: "chart.png",
+                  mediaType: "image/png",
+                  type: "file",
+                },
+              ],
+            },
+            toolCallId: "call_0",
+            toolName: "lookup",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+
+    const hydrated = await hydrateSandboxAttachments(messages, true);
+    expect(hydrated[0]?.content).toEqual([{ text: "Image omitted.", type: "text" }, pdf]);
+    expect(hydrated[1]).toMatchObject({
+      content: [
+        {
+          output: { type: "content", value: [{ text: "Image chart.png omitted.", type: "text" }] },
+        },
+      ],
+    });
+  });
+
   it("does not serve bytes cached for one session to another", async () => {
     const image = await stageInSession(
       sessionContext("ses_owner", mockSandbox()),

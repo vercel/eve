@@ -151,20 +151,30 @@ export async function stageToolResultMedia<T extends ModelMessage>(
 
 export async function hydrateSandboxAttachments(
   input: readonly ModelMessage[],
+  imagesAsPaths = false,
 ): Promise<ModelMessage[]> {
   const messages = replaceUnresolvedFileParts(input);
-  if (!messagesContainSandboxRef(messages)) {
+  if (!imagesAsPaths && !messagesContainSandboxRef(messages)) {
     return messages;
   }
 
-  const context = loadContext();
-  const read = sandboxRefReader(context.get(SandboxKey), context.get(SessionIdKey));
+  let reader: SandboxRefReader | undefined;
+  const read: SandboxRefReader = (ref) => {
+    if (reader === undefined) {
+      const context = loadContext();
+      reader = sandboxRefReader(context.get(SandboxKey), context.get(SessionIdKey));
+    }
+    return reader(ref);
+  };
   return Promise.all(
     messages.map(async (message) => {
-      if (!messageContainsSandboxRef(message)) {
+      if (
+        !Array.isArray(message.content) ||
+        (!imagesAsPaths && !messageContainsSandboxRef(message))
+      ) {
         return message;
       }
-      const content = await hydrateMessageContent(message.content, read);
+      const content = await hydrateMessageContent(message.content, read, imagesAsPaths);
       return { ...message, content } as ModelMessage;
     }),
   );
@@ -321,25 +331,35 @@ function unstoredFileNote(part: ToolOutputFilePart): ToolOutputContentPart {
   };
 }
 
-function isSandboxRefFilePart(part: unknown): part is FilePart {
-  return (
-    part !== null &&
-    typeof part === "object" &&
-    (part as { type?: unknown }).type === "file" &&
-    isSandboxRefUrl((part as FilePart).data)
-  );
+type MessageContentPart = Exclude<ModelMessage["content"], string>[number];
+
+function isSandboxRefFilePart(part: MessageContentPart): part is FilePart & { data: URL } {
+  return part.type === "file" && isSandboxRefUrl(part.data);
 }
 
-async function hydrateMessageContent(content: unknown, read: SandboxRefReader): Promise<unknown> {
-  if (!Array.isArray(content)) {
-    return content;
-  }
+function isImageMediaType(mediaType: string): boolean {
+  return /^image(?:\/|$)/i.test(mediaType);
+}
+
+function omittedImage(filename?: string): TextPart {
+  return { text: filename ? `Image ${filename} omitted.` : "Image omitted.", type: "text" };
+}
+
+function shouldInlineRef(ref: SandboxRef, imagesAsPaths: boolean): boolean {
+  return !(imagesAsPaths && isImageMediaType(ref.mediaType)) && inlinesSandboxRefAsBytes(ref);
+}
+
+async function hydrateMessageContent(
+  content: Exclude<ModelMessage["content"], string>,
+  read: SandboxRefReader,
+  imagesAsPaths: boolean,
+): Promise<unknown[]> {
   const hydrated = await Promise.all(
     content.map(async (part): Promise<unknown[]> => {
       if (isSandboxRefFilePart(part)) {
-        const ref = decodeSandboxRef(part.data as URL);
+        const ref = decodeSandboxRef(part.data);
         const label = renderSandboxRefAsTextPart(ref);
-        if (!inlinesSandboxRefAsBytes(ref)) {
+        if (!shouldInlineRef(ref, imagesAsPaths)) {
           return [label];
         }
         const bytes = await read(ref);
@@ -347,9 +367,14 @@ async function hydrateMessageContent(content: unknown, read: SandboxRefReader): 
           ? [renderMissingSandboxRef(ref)]
           : [label, { ...part, data: bytes, mediaType: ref.mediaType }];
       }
-      if ((part as { type?: unknown }).type === "tool-result") {
-        const toolResult = part as ToolResultPart;
-        return [{ ...toolResult, output: await hydrateToolOutput(toolResult.output, read) }];
+      if (imagesAsPaths) {
+        if (part.type === "image") return [omittedImage()];
+        if (part.type === "file" && isImageMediaType(part.mediaType)) {
+          return [omittedImage(part.filename)];
+        }
+      }
+      if (part.type === "tool-result") {
+        return [{ ...part, output: await hydrateToolOutput(part.output, read, imagesAsPaths) }];
       }
       return [part];
     }),
@@ -360,16 +385,28 @@ async function hydrateMessageContent(content: unknown, read: SandboxRefReader): 
 async function hydrateToolOutput(
   output: ToolResultOutput,
   read: SandboxRefReader,
+  imagesAsPaths: boolean,
 ): Promise<ToolResultOutput> {
-  if (output.type !== "content" || !output.value.some(isToolOutputRefFile)) {
+  if (output.type !== "content" || (!imagesAsPaths && !output.value.some(isToolOutputRefFile))) {
     return output;
   }
   const value = await Promise.all(
     output.value.map(async (part): Promise<ToolOutputContentPart[]> => {
-      if (!isToolOutputRefFile(part) || part.data.type !== "url") return [part];
+      if (!isToolOutputRefFile(part) || part.data.type !== "url") {
+        if (
+          imagesAsPaths &&
+          (part.type.startsWith("image-") ||
+            ("mediaType" in part &&
+              part.mediaType !== undefined &&
+              isImageMediaType(part.mediaType)))
+        ) {
+          return [omittedImage("filename" in part ? part.filename : undefined)];
+        }
+        return [part];
+      }
       const ref = decodeSandboxRef(part.data.url);
       const label = renderSandboxRefAsTextPart(ref);
-      if (!inlinesSandboxRefAsBytes(ref)) return [label];
+      if (!shouldInlineRef(ref, imagesAsPaths)) return [label];
       const bytes = await read(ref);
       if (bytes === null) return [renderMissingSandboxRef(ref)];
       return [

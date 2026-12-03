@@ -8,6 +8,7 @@ import {
   EmptyModelResponseError,
   extractModelCallErrorDetails,
   extractUnsupportedProviderToolTypes,
+  isImageRejection,
   isNoOutputGeneratedError,
   ModelStreamStalledError,
   normalizeModelStreamError,
@@ -637,6 +638,39 @@ describe("classifyModelCallError", () => {
 
     expect(classifyModelCallError(otherProvider)).toBe("terminal");
     expect(classifyModelCallError(otherModel)).toBe("terminal");
+  });
+});
+
+describe("isImageRejection", () => {
+  it("recognizes a direct provider rejecting an image URL", () => {
+    expect(
+      isImageRejection(
+        directApiCallError({ message: "Invalid image_url format", statusCode: 422 }),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not treat a policy refusal mentioning an image as an attachment error", () => {
+    const message = "This image was flagged for possible cybersecurity risk.";
+    expect(
+      isImageRejection(
+        directApiCallError({
+          data: { error: { ...cyberPolicyBody, message } },
+          statusCode: 400,
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("does not treat an incidental image mention as an attachment error", () => {
+    expect(
+      isImageRejection(
+        directApiCallError({
+          message: "Tool choice is required with images",
+          statusCode: 400,
+        }),
+      ),
+    ).toBe(false);
   });
 });
 

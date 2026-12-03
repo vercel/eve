@@ -3,7 +3,12 @@ import { APICallError, jsonSchema, TypeValidationError } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SandboxKey } from "#context/keys.js";
+import { foldPublication } from "#harness/session-machine/current.js";
 import { createTestKernel } from "#internal/testing/kernel.js";
+import { pngBytes } from "#internal/testing/media-fixtures.js";
+import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import type { HarnessSession } from "#harness/types.js";
 import { eachEvent } from "#internal/testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -183,6 +188,77 @@ describe("model attempts", () => {
       ]);
     },
   );
+
+  it("completes a model call after retrying a rejected image as its sandbox path", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const message =
+      "At least one of the image dimensions exceed max allowed size for many-image requests: 3000 pixels";
+    const upstream = new APICallError({
+      data: { error: { message, type: "invalid_request_error" } },
+      message: "Bad Request",
+      requestBodyValues: {},
+      statusCode: 400,
+      url: "https://provider.example/v1/messages",
+    });
+    const rejection = Object.assign(new Error("Invalid request", { cause: upstream }), {
+      name: "GatewayInvalidRequestError",
+      statusCode: 400,
+    });
+    const doStream = vi
+      .fn<MockLanguageModelV3["doStream"]>()
+      .mockRejectedValueOnce(rejection)
+      .mockResolvedValueOnce(streamOf(reply("Here it is.")));
+    const ctx = new ContextContainer();
+    const sandbox = mockSandbox();
+    ctx.set(SandboxKey, sandbox.access);
+    const run = createTestKernel({
+      agent: { model: { id: "m" } },
+      handleEvent: async (publication) => {
+        foldPublication(ctx, publication);
+      },
+      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      tools: new Map(),
+    });
+    const result = await contextStorage.run(ctx, () =>
+      run(
+        {
+          compaction: {},
+          continuationToken: "http:rejected-image",
+          history: [],
+          sessionId: "rejected-image",
+        },
+        {
+          message: [
+            { text: "Describe this attachment.", type: "text" },
+            {
+              data: pngBytes(4000, 64),
+              filename: "chart.png",
+              mediaType: "image/png",
+              type: "file",
+            },
+          ],
+        },
+      ),
+    );
+
+    expect(doStream).toHaveBeenCalledTimes(2);
+    const [initial, retry] = doStream.mock.calls.map(([call]) => call.prompt);
+    const userParts = (prompt: NonNullable<typeof initial>) =>
+      prompt.flatMap((message) => (message.role === "user" ? message.content : []));
+    expect(userParts(initial!)).toContainEqual(
+      expect.objectContaining({ mediaType: "image/png", type: "file" }),
+    );
+    expect(userParts(retry!)).not.toContainEqual(expect.objectContaining({ type: "file" }));
+    expect(JSON.stringify(retry)).toContain(`Attached file ${sandbox.writes[0]?.path} (image/png)`);
+    expect(JSON.stringify(retry)).toContain("rejected an image");
+    expect(result.session.history).toContainEqual(
+      expect.objectContaining({
+        content: [expect.objectContaining({ text: "Here it is.", type: "text" })],
+        role: "assistant",
+      }),
+    );
+  });
 
   it("gives up a run whose attempt published output, and its replacement counts on", async () => {
     const execute = vi.fn(async () => "The weekly summary.");

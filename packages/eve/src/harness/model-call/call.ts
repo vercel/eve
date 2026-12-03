@@ -118,6 +118,7 @@ export interface ModelCallOptions {
   readonly disabledProviderTools?: ReadonlySet<string>;
   readonly emptyResponseAttempts?: number;
   readonly extraSystemNote?: string;
+  readonly imagesAsPaths?: boolean;
   readonly maxOutputTokensOverride?: number | null;
   readonly reasoningOverride?: AgentReasoningDefinition;
   readonly retryReason?: "empty-response";
@@ -446,7 +447,10 @@ export class ModelCaller {
         (estimateTokens(this.request.history) - estimateTokens(this.prompt.messages)),
     );
     generation.begin();
-    this.modelMessages = await hydrateSandboxAttachments(this.request.nonSystemMessages);
+    this.modelMessages = await hydrateSandboxAttachments(
+      this.request.nonSystemMessages,
+      options.imagesAsPaths,
+    );
     if (this.profile.filesOutsideToolResults) {
       this.modelMessages = moveToolResultFilesToUserMessages(this.modelMessages);
     }

@@ -203,7 +203,7 @@ To let the agent answer voice notes and other audio, add a tool that transcribes
 
 In the last two cases, the file never enters session history.
 
-The model keeps seeing attachments from earlier turns. Each call sends the same bytes, so the provider's prompt cache stays valid. Compaction replaces files in older tool results with their text reference. `read_file` returns images and PDFs to the model as files. The agent can use it to reopen an attachment after compaction, or to view a PDF that `bash` wrote.
+Calls normally resend the same attachment bytes for prompt caching. If a provider rejects an image, eve retries the step once with sandbox paths in place of images and omits images without a path. Compaction replaces older tool-result files with text references; `read_file` lets the agent reopen those images and PDFs, or view a PDF that `bash` wrote.
 
 ## Custom providers
 

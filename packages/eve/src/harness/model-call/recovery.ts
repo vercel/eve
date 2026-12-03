@@ -3,6 +3,7 @@ import {
   EmptyModelResponseError,
   extractMaxOutputTokensRejection,
   extractUnsupportedProviderToolTypes,
+  isImageRejection,
   isNoOutputGeneratedError,
 } from "#harness/model-call/errors.js";
 import type { HarnessStepResult } from "#harness/step-hooks.js";
@@ -17,6 +18,9 @@ const MAX_EMPTY_RESPONSE_RETRIES = 3;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 32_768;
 const MIN_MAX_OUTPUT_TOKENS = 4_096;
 const OUTPUT_WINDOW_HEADROOM_TOKENS = 4_096;
+
+const REJECTED_IMAGE_NOTE =
+  "The model provider rejected an image, so images were replaced by sandbox paths where available and omitted otherwise. Continue without viewing them, or resize or convert a sandbox copy if needed.";
 
 export function resolveMaxOutputTokens(
   contextWindowTokens: number | undefined,
@@ -87,7 +91,9 @@ export function recoverModelCall(
       return {
         ...options,
         disabledProviderTools: new Set(disabled),
-        extraSystemNote: buildDisabledToolNote(disabled),
+        extraSystemNote: options.imagesAsPaths
+          ? `${buildDisabledToolNote(disabled)}\n\n${REJECTED_IMAGE_NOTE}`
+          : buildDisabledToolNote(disabled),
       };
     }
   }
@@ -104,6 +110,19 @@ export function recoverModelCall(
     return {
       ...options,
       maxOutputTokensOverride: maxOutputAdjustment.next,
+    };
+  }
+  if (!options.imagesAsPaths && isImageRejection(error)) {
+    log.warn("model provider rejected an image; retrying step once without image data", {
+      sessionId: diagnostics.sessionId,
+      turnId: diagnostics.turnId,
+    });
+    return {
+      ...options,
+      extraSystemNote: [options.extraSystemNote, REJECTED_IMAGE_NOTE]
+        .filter((note) => note !== undefined)
+        .join("\n\n"),
+      imagesAsPaths: true,
     };
   }
   if (!(error instanceof EmptyModelResponseError)) return undefined;
