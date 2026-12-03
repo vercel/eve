@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, readdir, readFile, rm } from "node:fs/promises";
-import { join, posix as pathPosix } from "node:path";
+import { cp, lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { isAbsolute, join, posix as pathPosix, relative } from "node:path";
 
 import type {
   CompiledAgentManifest,
@@ -22,8 +22,12 @@ export async function materializeWorkspaceResources(input: {
 }): Promise<CompiledAgentManifest> {
   const resourcesRoot = join(input.compileDirectoryPath, RESOURCES_DIRECTORY);
   await rm(resourcesRoot, { force: true, recursive: true });
+  const canonicalAppRoot = await realpath(input.manifest.appRoot).catch(
+    () => input.manifest.appRoot,
+  );
 
   const rootAgent = await materializeNode({
+    canonicalAppRoot,
     nodeId: ROOT_COMPILED_AGENT_NODE_ID,
     resourcesRoot,
     manifest: input.manifest,
@@ -34,6 +38,7 @@ export async function materializeWorkspaceResources(input: {
         return {
           ...subagent,
           agent: await materializeNode({
+            canonicalAppRoot,
             nodeId: subagent.nodeId,
             resourcesRoot,
             manifest: subagent.agent,
@@ -43,6 +48,7 @@ export async function materializeWorkspaceResources(input: {
       return {
         ...subagent,
         agent: await materializeNode({
+          canonicalAppRoot,
           nodeId: subagent.nodeId,
           resourcesRoot,
           manifest: subagent.agent,
@@ -78,6 +84,7 @@ function createResourceRoot(
 }
 
 async function materializeNode<TManifest extends CompiledAgentResources>(input: {
+  readonly canonicalAppRoot: string;
   readonly manifest: TManifest;
   readonly nodeId: string;
   readonly resourcesRoot: string;
@@ -98,7 +105,11 @@ async function materializeNode<TManifest extends CompiledAgentResources>(input: 
   }
 
   for (const skill of input.manifest.skills) {
-    await materializeSkill({ nodeRoot, skill });
+    await materializeSkill({
+      canonicalAppRoot: input.canonicalAppRoot,
+      nodeRoot,
+      skill,
+    });
   }
 
   const contentHash = await hashWorkspaceResourceRoot(nodeRoot);
@@ -111,13 +122,18 @@ async function materializeNode<TManifest extends CompiledAgentResources>(input: 
 }
 
 async function materializeSkill(input: {
+  readonly canonicalAppRoot: string;
   readonly nodeRoot: string;
   readonly skill: CompiledSkillDefinition;
 }): Promise<void> {
   const skillRoot = join(input.nodeRoot, RESOURCE_SKILLS_DIRECTORY, input.skill.name);
 
   if (input.skill.sourceKind === "skill-package") {
-    await cp(input.skill.rootPath, skillRoot, { recursive: true, verbatimSymlinks: true });
+    await copySkillPackageDirectory({
+      canonicalAppRoot: input.canonicalAppRoot,
+      sourcePath: input.skill.rootPath,
+      targetPath: skillRoot,
+    });
     return;
   }
 
@@ -125,6 +141,54 @@ async function materializeSkill(input: {
     rootPath: input.nodeRoot,
     skill: normalizeSkillPackage(input.skill),
   });
+}
+
+async function copySkillPackageDirectory(input: {
+  readonly canonicalAppRoot: string;
+  readonly sourcePath: string;
+  readonly targetPath: string;
+}): Promise<void> {
+  const rootStats = await lstat(input.sourcePath);
+  const canonicalSourceRoot = await realpath(input.sourcePath);
+  if (
+    rootStats.isSymbolicLink() &&
+    isOutsideDirectory(input.canonicalAppRoot, canonicalSourceRoot)
+  ) {
+    throw new Error(
+      `Skill package symlink "${input.sourcePath}" resolves outside the application root.`,
+    );
+  }
+  const sourceRoot = rootStats.isSymbolicLink() ? canonicalSourceRoot : input.sourcePath;
+  const entries = await readdir(sourceRoot, { withFileTypes: true });
+  await mkdir(input.targetPath, { recursive: true });
+  for (const entry of entries) {
+    const entryPath = join(sourceRoot, entry.name);
+    let copyFrom = entryPath;
+    if (entry.isSymbolicLink()) {
+      const resolvedTarget = await realpath(entryPath).catch(() => undefined);
+      const isSkillMarkdown = entry.name.toLowerCase() === "skill.md";
+      if (
+        resolvedTarget !== undefined &&
+        (isSkillMarkdown || isOutsideDirectory(canonicalSourceRoot, resolvedTarget))
+      ) {
+        if (isOutsideDirectory(input.canonicalAppRoot, resolvedTarget)) {
+          throw new Error(
+            `Skill package symlink "${entryPath}" resolves outside the application root.`,
+          );
+        }
+        copyFrom = resolvedTarget;
+      }
+    }
+    await cp(copyFrom, join(input.targetPath, entry.name), {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
+  }
+}
+
+function isOutsideDirectory(rootPath: string, candidatePath: string): boolean {
+  const rel = relative(rootPath, candidatePath);
+  return rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
 }
 
 function stripSkillPackageFiles(skill: CompiledSkillDefinition): CompiledSkillDefinition {
