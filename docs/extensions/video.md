@@ -144,8 +144,8 @@ To edit or extend an earlier clip, call `<mount>__generate` with `video` set to 
 
 - **`spacexai/grok-imagine-video` (default, and direct xAI models):** forwards `video` via `providerOptions.xai.videoUrl` and sets `mode: "extend-video"` when `extend: true`. On edits, `resolution` is also omitted because Grok rejects it. Local bytes and `storageKey` inputs stage automatically or sign via `storage.getSignedUrl` (including on private Vercel Blob stores).
 - **`bytedance/seedance-2.5` and `bytedance/seedance-2.5-flash`:** prepends `video` as the first entry of `inputReferences` (before additional `references`) and omits `aspectRatio` (including from `defaults`) on extensions as well as edits.
-- **`bfl/flux-3-video`, `google/veo-3.1-generate-001` / `google/veo-3.1-fast-generate-001` (`extend: true`), `topaz/*`, and other models:** prepends `video` as the first entry of `inputReferences` with explicit `mediaType`, staging large local inputs to public HTTPS storage on AI Gateway async models. Non-lite Veo models allow `extend: true` but block in-place edits without `extend: true`.
-- **Generation-only models (such as `spacexai/grok-imagine-video-1.5*` and `google/veo-3.1-lite`):** iterate by generating a new take with a refined `prompt`, optionally reusing `seed`, `start`, `end`, or image `references`.
+- **`bfl/flux-3-video`, `topaz/*`, and other models:** prepends `video` as the first entry of `inputReferences` with explicit `mediaType`, staging large local inputs to public HTTPS storage on AI Gateway async models.
+- **Generation-only models (such as `spacexai/grok-imagine-video-1.5*` and `google/veo-*`):** iterate by generating a new take with a refined `prompt`, reusing `seed`, `start`, `end`, or image `references`, or chaining from an extracted last frame via `<mount>__inspect`.
 
 ### Inspect takes and chain frames
 

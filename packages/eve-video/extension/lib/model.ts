@@ -38,7 +38,7 @@ const MODEL_GUIDANCE: readonly [RegExp, string][] = [
   ],
   [
     /(?:^|\/)veo-/i,
-    "Resolutions: 720p, 1080p, or 4k. Aspect ratios: 16:9 or 9:16 only. Durations: 4, 6, or 8s only. Supports `start`/`end` frames, up to 3 JPG/PNG image `references` (do not combine `references` with `start`/`end`), and `extend: true` on `veo-3.1-generate-001` / `veo-3.1-fast-generate-001` (no in-place video edit).",
+    "Resolutions: 720p, 1080p, or 4k. Aspect ratios: 16:9 or 9:16 only. Durations: 4, 6, or 8s (8s when passing `references`). Supports `start`/`end` frames and up to 3 JPG/PNG image `references` (do not combine `references` with `start`/`end`); does not support `video` edit or extend.",
   ],
   [
     /(?:^|\/)kling-v(?:3\.0|2\.6|2\.5).*motion-control/i,

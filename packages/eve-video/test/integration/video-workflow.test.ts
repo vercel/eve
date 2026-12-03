@@ -397,9 +397,14 @@ describe("pre-flight gating before paid submission", () => {
     eq(arbitraryModel.startCalls.length, 1);
 
     const clipSb = mkSb({ "clips/in.mp4": H.MP4_BYTES });
-    for (const modelId of ["spacexai/grok-imagine-video-1.5", "google/veo-3.1-lite"]) {
+    for (const [modelId, provider] of [
+      ["spacexai/grok-imagine-video-1.5", "gateway"],
+      ["google/veo-3.1-lite", "gateway"],
+      ["google/veo-3.1-generate-001", "gateway"],
+      ["veo-3.1-generate-001", "google.video"],
+    ] as const) {
       const staged = inMemory({ baseUrl: "https://cdn.test/no-edit" });
-      const f = mkAsync({ modelId, provider: "gateway" });
+      const f = mkAsync({ modelId, provider });
       extension({ model: f.model, storage: staged });
       for (const extend of [undefined, true] as const) {
         await failStep(
@@ -409,28 +414,6 @@ describe("pre-flight gating before paid submission", () => {
       }
       deq([f.startCalls.length, staged.keys()], [0, []]);
     }
-
-    const veoStaged = inMemory({ baseUrl: "https://cdn.test/veo-extend" });
-    const veo = mkAsync({ modelId: "google/veo-3.1-generate-001", provider: "gateway" });
-    extension({ model: veo.model, storage: veoStaged });
-    await failStep(
-      () => sub({ prompt: "Edit", video: "clips/in.mp4" }, { sandbox: clipSb }),
-      /does not support in-place video editing via "video"/,
-    );
-    deq([veo.startCalls.length, veoStaged.keys()], [0, []]);
-    const veoExt = await sub(
-      { prompt: "Continue shot", video: "clips/in.mp4", extend: true, duration: 6 },
-      { sandbox: clipSb },
-    );
-    eq(veoExt.kind, "async");
-    eq(veo.startCalls.length, 1);
-    eq(veo.startCalls[0].duration, 6);
-    const veoRefs = veo.startCalls[0].inputReferences as readonly {
-      type: string;
-      mediaType?: string;
-    }[];
-    eq(veoRefs.length, 1);
-    eq(veoRefs[0].mediaType, "video/mp4");
 
     const origFetch = globalThis.fetch;
     globalThis.fetch = async () =>

@@ -83,7 +83,6 @@ export async function submitToolVideoJob(
   const { modelId, model, isCustomInstance } = resolveVideoModelForCall(config, input.model);
   const isAsync = typeof model.doStart === "function" && typeof model.doStatus === "function";
   const isGrok15 = /(?:^|\/)grok-imagine-video-1\.5(?:$|-)/i.test(modelId);
-  const isVeoLite = /(?:^|\/)veo-3\.1.*lite/i.test(modelId);
   const isVeo = /(?:^|\/)veo-/i.test(modelId);
   const grokEditCapable =
     !isGrok15 &&
@@ -113,14 +112,9 @@ export async function submitToolVideoJob(
       throw new Error(`Input "${k}" must be a non-empty string.`);
     }
   }
-  if (input.video !== undefined && (isGrok15 || isVeoLite)) {
+  if (input.video !== undefined && (isGrok15 || isVeo)) {
     throw new Error(
-      `Model "${modelId}" does not support video editing or extension via "video". Choose a video-editing model (such as spacexai/grok-imagine-video or bytedance/seedance-2.5) or generate a new take from prompt or frames.`,
-    );
-  }
-  if (isEdit && isVeo) {
-    throw new Error(
-      `Model "${modelId}" does not support in-place video editing via "video". Pass extend: true to continue from the last frame, or choose a video-editing model (such as spacexai/grok-imagine-video or bytedance/seedance-2.5).`,
+      `Model "${modelId}" does not support video editing or extension via "video". Choose a video-editing model (such as spacexai/grok-imagine-video or bytedance/seedance-2.5) or extract a frame with inspect and generate a new take from "start".`,
     );
   }
   if (input.references && input.references.length > media.MAX_REFERENCE_COUNT) {

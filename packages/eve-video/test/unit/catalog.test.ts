@@ -274,7 +274,7 @@ describe("@eve/video model catalog and filtering", () => {
 
     const veo = res.models.find((m) => m.id === "google/veo-3.1-generate-001")!;
     deq(veo.aliases, ["hero"]);
-    assert.match(veo.guidance ?? "", /extend: true/);
+    assert.match(veo.guidance ?? "", /does not support `video` edit or extend/);
 
     const customVidEntry = res.models.find((m) => m.id === "acme/custom-render")!;
     eq(customVidEntry.provider, "acme");

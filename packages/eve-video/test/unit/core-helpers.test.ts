@@ -249,7 +249,7 @@ describe("model resolution, webhook verification, and in-memory storage", () => 
     );
     assert.match(
       Mod.formatConfiguredModelGuidance({ model: "google/veo-3.1-generate-001" }),
-      /4, 6, or 8s only.*up to 3 JPG\/PNG image `references`/,
+      /4, 6, or 8s.*up to 3 JPG\/PNG image `references`/,
     );
     assert.match(
       Mod.formatConfiguredModelGuidance({ model: "acme/custom-video" }),
@@ -377,7 +377,7 @@ describe("model resolution, webhook verification, and in-memory storage", () => 
     );
     assert.match(
       Mod.formatConfiguredModelGuidance({ model: "google/veo-3.1-generate-001" }),
-      /extend: true.*veo-3\.1-generate-001/,
+      /does not support `video` edit or extend/,
     );
   });
 
