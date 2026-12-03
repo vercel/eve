@@ -3,35 +3,107 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 
 import { WebSocketServer } from "ws";
+import type { WsSocket } from "ws";
 import { AhpClient } from "@microsoft/agent-host-protocol/client";
+import type { RootState } from "@microsoft/agent-host-protocol";
 import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 
-import { AhpHost } from "../extension/lib/host.ts";
+import type { WebSocketRouteHooks } from "eve/channels";
+
+import { ahpChannel } from "../extension/lib/channel.ts";
 import { FakeRuntime } from "./fake.ts";
 
-async function startServer() {
-  const host = new AhpHost({
-    provider: "eve",
-    name: "ws test agent",
-    description: "Test agent",
+function routeArgs(runtime: FakeRuntime) {
+  const sourceOf = (address: string) => ({
+    async create() {
+      return { created: true, session: runtime.session(address) };
+    },
+    async send(message: string, options: { readonly idempotencyKey?: string }) {
+      await runtime
+        .session(address)
+        .send(message, { idempotencyKey: options.idempotencyKey ?? "ws" });
+      return {
+        sessionId: "s",
+        deliveryId: "d",
+        stream: async function* () {},
+        result: Promise.resolve({}),
+      };
+    },
   });
+  return {
+    describe: async () => ({
+      name: "Described agent",
+      description: "Described by eve",
+      tools: [],
+      skills: [],
+    }),
+    from: (address: string) => sourceOf(address),
+    resolveSession: async (address: string) => runtime.session(address),
+    attachSession: (id: string) => runtime.attach(id),
+    params: {},
+    requestIp: null,
+    waitUntil: () => void 0,
+    experimental: { subscriptions: { emit: async () => false } },
+    invokeTool: async () => {
+      throw new Error("unused");
+    },
+    listSkillFiles: async () => [],
+    readSkill: async () => new Uint8Array(),
+    to: async () => {
+      throw new Error("unused");
+    },
+  };
+}
+
+async function startServer() {
+  const channel = ahpChannel({ route: "/ahp" });
+  const route = channel.routes[0]!;
+  if (route.transport !== "websocket") throw new Error("expected a websocket route");
   const runtime = new FakeRuntime();
   const server = new WebSocketServer({ port: 0 });
   await new Promise<void>((resolve) => server.once("listening", resolve));
+  const peers = new Map<
+    WsSocket,
+    {
+      readonly hooks: WebSocketRouteHooks;
+      readonly peer: { readonly id: string; send(data: string): void; close(): void };
+    }
+  >();
+  let peerIndex = 0;
   server.on("connection", (socket) => {
-    const connection = host.connect(
-      {
-        send: (data) => socket.send(data),
+    void (async () => {
+      const hooks = await route.handler(
+        new Request("http://agent.test/ahp"),
+        routeArgs(runtime) as never,
+      );
+      peerIndex += 1;
+      const peer = {
+        id: `peer-${peerIndex}`,
+        send: (data: string) => socket.send(data),
         close: () => socket.close(),
-      },
-      runtime,
-    );
-    socket.on("message", (data) => connection.receive(data.toString()));
-    socket.on("close", () => connection.close());
+      };
+      peers.set(socket, { hooks, peer });
+      await hooks.open?.(peer as never);
+    })();
+    socket.on("message", (data) => {
+      const entry = peers.get(socket);
+      if (entry === undefined) return;
+      void entry.hooks.message?.(
+        entry.peer as never,
+        {
+          text: () => data.toString(),
+        } as never,
+      );
+    });
+    socket.on("close", () => {
+      const entry = peers.get(socket);
+      if (entry === undefined) return;
+      void entry.hooks.close?.(entry.peer as never, { code: 1000, reason: "done" });
+      peers.delete(socket);
+    });
   });
   const port = (server.address() as AddressInfo).port;
   return {
-    host,
     runtime,
     url: `ws://127.0.0.1:${port}`,
     async close() {
@@ -47,7 +119,7 @@ async function openClient(url: string) {
   return client;
 }
 
-test("official WebSocketTransport completes initialize, createSession, and listSessions", async () => {
+test("the actual ahpChannel WS() route serves initialize, createSession, and listSessions", async () => {
   const server = await startServer();
   const client = await openClient(server.url);
   try {
@@ -57,7 +129,9 @@ test("official WebSocketTransport completes initialize, createSession, and listS
       initialSubscriptions: ["ahp-root://"],
     });
     assert.equal(initialized.protocolVersion, "1.1.0");
-    assert.ok(initialized.snapshots.some((snapshot) => snapshot.resource === "ahp-root://"));
+    const root = initialized.snapshots.find((snapshot) => snapshot.resource === "ahp-root://")!;
+    assert.equal((root.state as RootState).agents[0]!.displayName, "Described agent");
+    assert.equal((root.state as RootState).agents[0]!.description, "Described by eve");
 
     await client.request("createSession", { channel: "ahp-session:/ws" });
     const listed = await client.request("listSessions", { channel: "ahp-root://" });
@@ -75,7 +149,7 @@ test("official WebSocketTransport completes initialize, createSession, and listS
       type: "chat/turnStarted",
       turnId: "ws-turn",
       startedAt: new Date().toISOString(),
-      message: { text: "Say hello", origin: { kind: "user" } },
+      message: { text: "Say hello", origin: { kind: "user" } } as never,
     } as never);
     const start = Date.now();
     while (!actions.includes("chat/turnComplete") && Date.now() - start < 3_000) {
@@ -89,7 +163,7 @@ test("official WebSocketTransport completes initialize, createSession, and listS
   }
 });
 
-test("reconnect works on a brand-new WebSocket without initialize", async () => {
+test("reconnect works on a brand-new WebSocket through the channel route without initialize", async () => {
   const server = await startServer();
   const first = await openClient(server.url);
   let lastSeen = 0;
@@ -99,12 +173,22 @@ test("reconnect works on a brand-new WebSocket without initialize", async () => 
       protocolVersions: ["1.1.0"],
     });
     await first.request("createSession", { channel: "ahp-session:/ws-reconnect" });
-    await first.subscribe("ahp-chat:/ws-reconnect");
+    const { subscription } = await first.subscribe("ahp-chat:/ws-reconnect");
+    const actions: string[] = [];
+    void (async () => {
+      for await (const event of subscription) {
+        if (event.type === "action") actions.push(event.params.action.type);
+      }
+    })();
     lastSeen = initialized.serverSeq;
-    const fake = server.runtime.sessions.get("ahp:ws-reconnect:ws-reconnect")!;
-    fake.emit("content.delta", { partId: "p1", kind: "text", delta: "after" });
+    first.dispatch("ahp-chat:/ws-reconnect", {
+      type: "chat/turnStarted",
+      turnId: "ws-reconnect-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Say hello", origin: { kind: "user" } } as never,
+    } as never);
     const start = Date.now();
-    while (server.host.serverSeq <= lastSeen && Date.now() - start < 3_000) {
+    while (!actions.includes("chat/turnComplete") && Date.now() - start < 3_000) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
   } finally {

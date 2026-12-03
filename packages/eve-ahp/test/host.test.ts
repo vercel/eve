@@ -6,6 +6,7 @@ import type { ActionEnvelope, ChatState, SessionState } from "@microsoft/agent-h
 
 import { AhpHost } from "../extension/lib/host.ts";
 import { createAhpChannelInternal } from "../extension/lib/create.ts";
+import { ClientMirror } from "./mirror.ts";
 import { FakeRuntime, eventFrame } from "./fake.ts";
 
 function makeHost(runtime = new FakeRuntime()) {
@@ -138,11 +139,16 @@ test("streams response parts and deltas without double-emitting the dispatched t
   try {
     await client.client.initialize({ clientId: "streamer", protocolVersions: ["1.1.0"] });
     await client.client.request("createSession", { channel: "ahp-session:/s1" });
-    const { subscription } = await client.client.subscribe("ahp-chat:/s1");
+    const { result, subscription } = await client.client.subscribe("ahp-chat:/s1");
+    const mirror = new ClientMirror();
+    mirror.applySnapshot(result.snapshot!);
     const actions: ActionEnvelope[] = [];
     void (async () => {
       for await (const event of subscription) {
-        if (event.type === "action") actions.push(event.params);
+        if (event.type === "action") {
+          actions.push(event.params);
+          mirror.apply(event.params);
+        }
       }
     })();
 
@@ -176,6 +182,12 @@ test("streams response parts and deltas without double-emitting the dispatched t
       ["Hel", "lo"],
     );
     assert.ok(actions.some((event) => event.action.type === "chat/reasoning"));
+    const state = mirror.chats.get("ahp-chat:/s1")!;
+    assert.equal(state.turns.length, 1);
+    assert.equal(state.turns[0]!.message.text, "Say hello");
+    assert.equal(state.turns[0]!.state, "complete");
+    assert.ok(state.turns[0]!.responseParts.some((part) => part.kind === "markdown"));
+    assert.ok(state.turns[0]!.responseParts.some((part) => part.kind === "reasoning"));
   } finally {
     await client.close();
   }
@@ -231,18 +243,30 @@ test("approvals surface pending-confirmation in an initial subscribe and accept 
   try {
     await client.client.initialize({ clientId: "approver", protocolVersions: ["1.1.0"] });
     await client.client.request("createSession", { channel: "ahp-session:/approval" });
-    const { subscription } = await client.client.subscribe("ahp-chat:/approval");
+    const { result: chatSnapshot, subscription } =
+      await client.client.subscribe("ahp-chat:/approval");
+    const chatMirror = new ClientMirror();
+    chatMirror.applySnapshot(chatSnapshot.snapshot!);
     const actions: ActionEnvelope[] = [];
     void (async () => {
       for await (const event of subscription) {
-        if (event.type === "action") actions.push(event.params);
+        if (event.type === "action") {
+          actions.push(event.params);
+          chatMirror.apply(event.params);
+        }
       }
     })();
-    const { subscription: sessionSub } = await client.client.subscribe("ahp-session:/approval");
+    const { result: sessionSnapshot, subscription: sessionSub } =
+      await client.client.subscribe("ahp-session:/approval");
+    const sessionMirror = new ClientMirror();
+    sessionMirror.applySnapshot(sessionSnapshot.snapshot!);
     const sessionActions: ActionEnvelope[] = [];
     void (async () => {
       for await (const event of sessionSub) {
-        if (event.type === "action") sessionActions.push(event.params);
+        if (event.type === "action") {
+          sessionActions.push(event.params);
+          sessionMirror.apply(event.params);
+        }
       }
     })();
     client.client.dispatch("ahp-chat:/approval", {
@@ -258,14 +282,39 @@ test("approvals surface pending-confirmation in an initial subscribe and accept 
     );
     assert.ok(pending);
 
-    const { result } = await client.client.subscribe("ahp-session:/approval");
-    const state = result.snapshot!.state as SessionState;
-    assert.equal(state.inputNeeded?.length, 1);
-    assert.equal((state.inputNeeded![0] as { kind: string }).kind, "toolConfirmation");
+    const pendingChat = chatMirror.chats.get("ahp-chat:/approval")!;
+    const pendingTool = pendingChat.activeTurn!.responseParts.find(
+      (part) => part.kind === "toolCall",
+    );
+    assert.ok(pendingTool && pendingTool.kind === "toolCall");
+    assert.equal(pendingTool.toolCall.status, "pending-confirmation");
+    assert.equal(pendingTool.toolCall.confirmationTitle, "Write file");
+    assert.equal(pendingTool.toolCall.invocationMessage, "Allow writing a.txt?");
+    const pendingSession = sessionMirror.sessions.get("ahp-session:/approval")!;
+    assert.equal(pendingSession.inputNeeded?.length, 1);
+    assert.equal(pendingSession.inputNeeded![0]!.kind, "toolConfirmation");
+
+    const fresh = await connect(host, runtime);
+    try {
+      await fresh.client.initialize({ clientId: "fresh-approver", protocolVersions: ["1.1.0"] });
+      const freshChat = await fresh.client.subscribe("ahp-chat:/approval");
+      const freshChatState = freshChat.result.snapshot!.state as ChatState;
+      const freshTool = freshChatState.activeTurn!.responseParts.find(
+        (part) => part.kind === "toolCall",
+      );
+      assert.ok(freshTool && freshTool.kind === "toolCall");
+      assert.equal(freshTool.toolCall.status, "pending-confirmation");
+      assert.equal(freshTool.toolCall.invocationMessage, "Allow writing a.txt?");
+      const freshSession = await fresh.client.subscribe("ahp-session:/approval");
+      const freshSessionState = freshSession.result.snapshot!.state as SessionState;
+      assert.equal(freshSessionState.inputNeeded![0]!.kind, "toolConfirmation");
+    } finally {
+      await fresh.close();
+    }
 
     const fake = runtime.sessions.get("ahp:approval:approval")!;
     fake.respondHook = () => {
-      const turnId = "turn-2";
+      const turnId = fake.lastTurnId ?? "turn-2";
       fake.emit("interaction.settled", { interactionId: "int-1", outcome: "accepted" });
       fake.emit("call.started", { callId: "call-1" });
       fake.emit("call.settled", { callId: "call-1", outcome: "completed", output: { ok: true } });
@@ -305,6 +354,11 @@ test("approvals surface pending-confirmation in an initial subscribe and accept 
       sessionActions.filter((event) => event.action.type === "session/inputNeededRemoved").length,
       1,
     );
+    const doneState = chatMirror.chats.get("ahp-chat:/approval")!;
+    const doneTool = doneState.turns[0]!.responseParts.find((part) => part.kind === "toolCall");
+    assert.ok(doneTool && doneTool.kind === "toolCall");
+    assert.equal(doneTool.toolCall.status, "completed");
+    assert.equal(sessionMirror.sessions.get("ahp-session:/approval")!.inputNeeded, undefined);
   } finally {
     await client.close();
   }
@@ -316,18 +370,30 @@ test("interaction prompts mirror to session inputNeeded and complete", async () 
   try {
     await client.client.initialize({ clientId: "asker", protocolVersions: ["1.1.0"] });
     await client.client.request("createSession", { channel: "ahp-session:/ask" });
-    const { subscription: sessionSub } = await client.client.subscribe("ahp-session:/ask");
+    const { result: sessionSnapshot, subscription: sessionSub } =
+      await client.client.subscribe("ahp-session:/ask");
+    const sessionMirror = new ClientMirror();
+    sessionMirror.applySnapshot(sessionSnapshot.snapshot!);
     const sessionActions: ActionEnvelope[] = [];
     void (async () => {
       for await (const event of sessionSub) {
-        if (event.type === "action") sessionActions.push(event.params);
+        if (event.type === "action") {
+          sessionActions.push(event.params);
+          sessionMirror.apply(event.params);
+        }
       }
     })();
-    const { subscription: chatSub } = await client.client.subscribe("ahp-chat:/ask");
+    const { result: chatSnapshot, subscription: chatSub } =
+      await client.client.subscribe("ahp-chat:/ask");
+    const chatMirror = new ClientMirror();
+    chatMirror.applySnapshot(chatSnapshot.snapshot!);
     const chatActions: ActionEnvelope[] = [];
     void (async () => {
       for await (const event of chatSub) {
-        if (event.type === "action") chatActions.push(event.params);
+        if (event.type === "action") {
+          chatActions.push(event.params);
+          chatMirror.apply(event.params);
+        }
       }
     })();
 
@@ -347,15 +413,17 @@ test("interaction prompts mirror to session inputNeeded and complete", async () 
       "inputNeededSet",
     );
     assert.equal((needed.action as { request: { kind: string } }).request.kind, "chatInput");
-
-    const { result } = await client.client.subscribe("ahp-session:/ask");
-    const state = result.snapshot!.state as SessionState;
-    assert.equal((state.inputNeeded![0] as { kind: string }).kind, "chatInput");
+    const asking = chatMirror.chats.get("ahp-chat:/ask")!;
+    assert.ok(asking.activeTurn!.responseParts.some((part) => part.kind === "inputRequest"));
+    assert.equal(
+      sessionMirror.sessions.get("ahp-session:/ask")!.inputNeeded![0]!.kind,
+      "chatInput",
+    );
 
     const fake = runtime.sessions.get("ahp:ask:ask")!;
     fake.respondHook = () => {
       fake.emit("interaction.settled", { interactionId: "int-ask", outcome: "accepted" });
-      fake.emit("turn.settled", { turnId: "turn-2", outcome: "completed" });
+      fake.emit("turn.settled", { turnId: fake.lastTurnId ?? "turn-2", outcome: "completed" });
     };
     client.client.dispatch(
       "ahp-chat:/ask",
@@ -378,6 +446,13 @@ test("interaction prompts mirror to session inputNeeded and complete", async () 
       sessionActions.filter((event) => event.action.type === "session/inputNeededRemoved").length,
       1,
     );
+    const completed = chatMirror.chats.get("ahp-chat:/ask")!;
+    const requestPart = completed.turns[0]!.responseParts.find(
+      (part) => part.kind === "inputRequest",
+    );
+    assert.ok(requestPart && requestPart.kind === "inputRequest");
+    assert.equal(requestPart.response, "accept");
+    assert.equal(sessionMirror.sessions.get("ahp-session:/ask")!.inputNeeded, undefined);
   } finally {
     await client.close();
   }
@@ -438,18 +513,29 @@ test("subagent worker chats appear as read-only chats and background work", asyn
   try {
     await client.client.initialize({ clientId: "subagent-user", protocolVersions: ["1.1.0"] });
     await client.client.request("createSession", { channel: "ahp-session:/tree" });
-    const { subscription } = await client.client.subscribe("ahp-chat:/tree");
+    const { result: chatSnapshot, subscription } = await client.client.subscribe("ahp-chat:/tree");
+    const chatMirror = new ClientMirror();
+    chatMirror.applySnapshot(chatSnapshot.snapshot!);
     const actions: ActionEnvelope[] = [];
     void (async () => {
       for await (const event of subscription) {
-        if (event.type === "action") actions.push(event.params);
+        if (event.type === "action") {
+          actions.push(event.params);
+          chatMirror.apply(event.params);
+        }
       }
     })();
-    const { subscription: sessionSub } = await client.client.subscribe("ahp-session:/tree");
+    const { result: sessionSnapshot, subscription: sessionSub } =
+      await client.client.subscribe("ahp-session:/tree");
+    const sessionMirror = new ClientMirror();
+    sessionMirror.applySnapshot(sessionSnapshot.snapshot!);
     const sessionActions: ActionEnvelope[] = [];
     void (async () => {
       for await (const event of sessionSub) {
-        if (event.type === "action") sessionActions.push(event.params);
+        if (event.type === "action") {
+          sessionActions.push(event.params);
+          sessionMirror.apply(event.params);
+        }
       }
     })();
 
@@ -478,6 +564,14 @@ test("subagent worker chats appear as read-only chats and background work", asyn
       "read-only",
     );
 
+    const childMirror = chatMirror.chats.get("ahp-chat:/tree")!;
+    const subagent = childMirror.backgroundWork?.find((item) => item.kind === "subagent");
+    assert.ok(subagent && subagent.kind === "subagent");
+    assert.equal(subagent.chat, "ahp-chat:/child-1");
+    const childChat = sessionMirror.sessions
+      .get("ahp-session:/tree")!
+      .chats.find((chat) => chat.resource === "ahp-chat:/child-1");
+    assert.equal(childChat?.interactivity, "read-only");
     const { result } = await client.client.subscribe("ahp-chat:/child-1");
     const state = result.snapshot!.state as ChatState;
     assert.equal(state.interactivity, "read-only");
@@ -546,11 +640,16 @@ test("terminal errors become chat/error with the failing turn", async () => {
   try {
     await client.client.initialize({ clientId: "error-user", protocolVersions: ["1.1.0"] });
     await client.client.request("createSession", { channel: "ahp-session:/err" });
-    const { subscription } = await client.client.subscribe("ahp-chat:/err");
+    const { result, subscription } = await client.client.subscribe("ahp-chat:/err");
+    const mirror = new ClientMirror();
+    mirror.applySnapshot(result.snapshot!);
     const actions: ActionEnvelope[] = [];
     void (async () => {
       for await (const event of subscription) {
-        if (event.type === "action") actions.push(event.params);
+        if (event.type === "action") {
+          actions.push(event.params);
+          mirror.apply(event.params);
+        }
       }
     })();
     client.client.dispatch("ahp-chat:/err", {
@@ -565,6 +664,9 @@ test("terminal errors become chat/error with the failing turn", async () => {
     );
     assert.equal((failed.action as { part: { kind: string } }).part.kind, "error");
     assert.equal((failed.action as { turnId: string }).turnId, "err-turn");
+    const state = mirror.chats.get("ahp-chat:/err")!;
+    assert.equal(state.turns[0]!.state, "error");
+    assert.ok(state.turns[0]!.responseParts.some((part) => part.kind === "error"));
   } finally {
     await client.close();
   }
@@ -592,11 +694,16 @@ test("queuedMessages surface deliveries admitted while a turn is running", async
   try {
     await client.client.initialize({ clientId: "queue-user", protocolVersions: ["1.1.0"] });
     await client.client.request("createSession", { channel: "ahp-session:/queue" });
-    const { subscription } = await client.client.subscribe("ahp-chat:/queue");
+    const { result, subscription } = await client.client.subscribe("ahp-chat:/queue");
+    const mirror = new ClientMirror();
+    mirror.applySnapshot(result.snapshot!);
     const actions: ActionEnvelope[] = [];
     void (async () => {
       for await (const event of subscription) {
-        if (event.type === "action") actions.push(event.params);
+        if (event.type === "action") {
+          actions.push(event.params);
+          mirror.apply(event.params);
+        }
       }
     })();
     const fake = runtime.sessions.get("ahp:queue:queue")!;
@@ -612,8 +719,8 @@ test("queuedMessages surface deliveries admitted while a turn is running", async
       () => actions.find((event) => event.action.type === "chat/pendingMessageSet"),
       "pendingMessageSet",
     );
-    assert.ok("pending" in pending.action);
-    assert.equal((pending.action.pending as { kind: string }).kind, "queued");
+    assert.equal((pending.action as { kind: string }).kind, "queued");
+    assert.equal(mirror.chats.get("ahp-chat:/queue")!.queuedMessages?.length, 1);
 
     fake.emit("delivery.consumed", {
       deliveryId: "d2",
@@ -624,8 +731,7 @@ test("queuedMessages surface deliveries admitted while a turn is running", async
       () => actions.find((event) => event.action.type === "chat/pendingMessageRemoved"),
       "pendingMessageRemoved",
     );
-    const { result } = await client.client.subscribe("ahp-session:/queue");
-    assert.ok(result.snapshot);
+    assert.equal(mirror.chats.get("ahp-chat:/queue")!.queuedMessages?.length, undefined);
   } finally {
     await client.close();
   }
@@ -633,7 +739,7 @@ test("queuedMessages surface deliveries admitted while a turn is running", async
 
 test("sessions created by another channel are shared with AHP clients", async () => {
   const { host, runtime } = makeHost();
-  const { channel } = createAhpChannelInternal({ provider: "eve", name: "shared" }, host);
+  const { channel } = createAhpChannelInternal(() => ({ provider: "eve", name: "shared" }), host);
   const client = await connect(host, runtime);
   try {
     await client.client.initialize({ clientId: "cross-channel", protocolVersions: ["1.1.0"] });
@@ -689,7 +795,7 @@ test("sessions created by another channel are shared with AHP clients", async ()
 
 test("the channel exposes a configurable WS() route that serves AHP frames", async () => {
   const { host, runtime } = makeHost();
-  const { channel } = createAhpChannelInternal({ route: "/custom/ahp" }, host);
+  const { channel } = createAhpChannelInternal(() => ({ route: "/custom/ahp" }), host);
   const route = channel.routes[0]!;
   assert.equal(route.path, "/custom/ahp");
   assert.equal(route.transport, "websocket");
@@ -742,5 +848,264 @@ test("the channel exposes a configurable WS() route that serves AHP frames", asy
   } finally {
     await client.shutdown();
     await hooks.close?.(peer as never, { code: 1000, reason: "done" });
+  }
+});
+
+test("client turn cancellation and queued dispatch emit one turnStarted and one turnCancelled", async () => {
+  const { host, runtime } = makeHost();
+  const client = await connect(host, runtime);
+  try {
+    await client.client.initialize({ clientId: "cancel-user", protocolVersions: ["1.1.0"] });
+    await client.client.request("createSession", { channel: "ahp-session:/cancel" });
+    const { result, subscription } = await client.client.subscribe("ahp-chat:/cancel");
+    const mirror = new ClientMirror();
+    mirror.applySnapshot(result.snapshot!);
+    const actions: ActionEnvelope[] = [];
+    void (async () => {
+      for await (const event of subscription) {
+        if (event.type === "action") {
+          actions.push(event.params);
+          mirror.apply(event.params);
+        }
+      }
+    })();
+
+    client.client.dispatch(
+      "ahp-chat:/cancel",
+      {
+        type: "chat/turnStarted",
+        turnId: "hold-turn",
+        startedAt: new Date().toISOString(),
+        message: { text: "Please hold", origin: { kind: "user" } } as never,
+      } as never,
+      7,
+    );
+    const started = await waitFor(
+      () => actions.find((event) => event.action.type === "chat/turnStarted"),
+      "turnStarted",
+    );
+    assert.equal(started.origin?.clientId, "cancel-user");
+    assert.equal(started.origin?.clientSeq, 7);
+
+    client.client.dispatch(
+      "ahp-chat:/cancel",
+      {
+        type: "chat/turnStarted",
+        turnId: "queued-turn",
+        startedAt: new Date().toISOString(),
+        message: { text: "Queued message", origin: { kind: "user" } } as never,
+      } as never,
+      8,
+    );
+    const queued = await waitFor(
+      () => actions.find((event) => event.action.type === "chat/pendingMessageSet"),
+      "pendingMessageSet",
+    );
+    assert.equal((queued.action as { message: { text: string } }).message.text, "Queued message");
+    assert.equal(actions.filter((event) => event.action.type === "chat/turnStarted").length, 1);
+
+    client.client.dispatch(
+      "ahp-chat:/cancel",
+      {
+        type: "chat/turnCancelled",
+        turnId: "hold-turn",
+        duration: 1,
+      } as never,
+      9,
+    );
+    await waitFor(
+      () => actions.find((event) => event.action.type === "chat/turnCancelled"),
+      "turnCancelled",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(actions.filter((event) => event.action.type === "chat/turnCancelled").length, 1);
+    assert.equal(mirror.chats.get("ahp-chat:/cancel")!.queuedMessages?.length, 1);
+  } finally {
+    await client.close();
+  }
+});
+
+test("rejected confirmations emit one chat/toolCallConfirmed and reduce to cancelled", async () => {
+  const { host, runtime } = makeHost();
+  const client = await connect(host, runtime);
+  try {
+    await client.client.initialize({ clientId: "denier", protocolVersions: ["1.1.0"] });
+    await client.client.request("createSession", { channel: "ahp-session:/deny" });
+    const { result, subscription } = await client.client.subscribe("ahp-chat:/deny");
+    const mirror = new ClientMirror();
+    mirror.applySnapshot(result.snapshot!);
+    const actions: ActionEnvelope[] = [];
+    void (async () => {
+      for await (const event of subscription) {
+        if (event.type === "action") {
+          actions.push(event.params);
+          mirror.apply(event.params);
+        }
+      }
+    })();
+
+    client.client.dispatch("ahp-chat:/deny", {
+      type: "chat/turnStarted",
+      turnId: "deny-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Please approve", origin: { kind: "user" } } as never,
+    } as never);
+    await waitFor(
+      () => actions.find((event) => event.action.type === "chat/toolCallReady"),
+      "toolCallReady",
+    );
+    const fake = runtime.sessions.get("ahp:deny:deny")!;
+    fake.respondHook = () => {
+      const turnId = fake.lastTurnId ?? "turn-0";
+      fake.emit("interaction.settled", { interactionId: "int-1", outcome: "declined" });
+      fake.emit("call.settled", { callId: "call-1", outcome: "rejected" });
+      fake.emit("turn.settled", { turnId, outcome: "completed" });
+    };
+    client.client.dispatch(
+      "ahp-chat:/deny",
+      {
+        type: "chat/toolCallConfirmed",
+        turnId: "deny-turn",
+        toolCallId: "call-1",
+        approved: false,
+        reason: "denied",
+      } as never,
+      4,
+    );
+    await waitFor(() => fake.answers.length > 0, "deny response");
+    await waitFor(
+      () => actions.find((event) => event.action.type === "chat/turnComplete"),
+      "turnComplete",
+    );
+    assert.equal(
+      actions.filter((event) => event.action.type === "chat/toolCallConfirmed").length,
+      1,
+    );
+    const state = mirror.chats.get("ahp-chat:/deny")!;
+    const tool = state.turns[0]!.responseParts.find((part) => part.kind === "toolCall");
+    assert.ok(tool && tool.kind === "toolCall");
+    assert.equal(tool.toolCall.status, "cancelled");
+  } finally {
+    await client.close();
+  }
+});
+
+test("fetchTurns pages older turns into the chat through chat/turnsLoaded", async () => {
+  const { host, runtime } = makeHost();
+  const client = await connect(host, runtime);
+  try {
+    await client.client.initialize({ clientId: "pager", protocolVersions: ["1.1.0"] });
+    await client.client.request("createSession", { channel: "ahp-session:/pages" });
+    const fake = runtime.sessions.get("ahp:pages:pages")!;
+    for (let index = 0; index < 45; index += 1) fake.emitTurn(index, `question ${index}`);
+    await waitFor(
+      () =>
+        host.sessions.get("pages")?.chats.get("pages")?.tracker.finishedTurns.size === 45
+          ? true
+          : undefined,
+      "45 turns",
+    );
+
+    const { result, subscription } = await client.client.subscribe("ahp-chat:/pages");
+    const mirror = new ClientMirror();
+    mirror.applySnapshot(result.snapshot!);
+    const actions: ActionEnvelope[] = [];
+    void (async () => {
+      for await (const event of subscription) {
+        if (event.type === "action") {
+          actions.push(event.params);
+          mirror.apply(event.params);
+        }
+      }
+    })();
+    let state = mirror.chats.get("ahp-chat:/pages")!;
+    assert.equal(state.turns.length, 20);
+    assert.ok(state.turnsNextCursor);
+
+    await client.client.request("fetchTurns", {
+      channel: "ahp-chat:/pages",
+      cursor: state.turnsNextCursor,
+    });
+    const firstPage = await waitFor(
+      () => actions.find((event) => event.action.type === "chat/turnsLoaded"),
+      "first turns page",
+    );
+    assert.equal((firstPage.action as { turns: unknown[] }).turns.length, 20);
+    state = mirror.chats.get("ahp-chat:/pages")!;
+    assert.equal(state.turns.length, 40);
+    assert.ok(state.turnsNextCursor);
+
+    await client.client.request("fetchTurns", {
+      channel: "ahp-chat:/pages",
+      cursor: state.turnsNextCursor,
+    });
+    await waitFor(
+      () => actions.filter((event) => event.action.type === "chat/turnsLoaded").length === 2,
+      "second turns page",
+    );
+    state = mirror.chats.get("ahp-chat:/pages")!;
+    assert.equal(state.turns.length, 45);
+    assert.equal(state.turnsNextCursor, undefined);
+    assert.equal(state.turns[0]!.message.text, "question 0");
+
+    await assert.rejects(
+      client.client.request("fetchTurns", { channel: "ahp-chat:/pages", cursor: "bad" }),
+      (error: unknown) => error instanceof RpcError && error.code === -32602,
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("a fresh AhpHost hydrates durable session and chat state for reconnect", async () => {
+  const { host, runtime } = makeHost();
+  const first = await connect(host, runtime);
+  try {
+    await first.client.initialize({ clientId: "durable", protocolVersions: ["1.1.0"] });
+    await first.client.request("createSession", { channel: "ahp-session:/durable" });
+    first.client.dispatch("ahp-chat:/durable", {
+      type: "chat/turnStarted",
+      turnId: "durable-turn",
+      startedAt: new Date().toISOString(),
+      message: { text: "Survive a restart", origin: { kind: "user" } } as never,
+    } as never);
+    await waitFor(
+      () =>
+        host.sessions.get("durable")?.chats.get("durable")?.tracker.finishedTurns.size === 1
+          ? true
+          : undefined,
+      "durable turn",
+    );
+  } finally {
+    await first.close();
+  }
+
+  const second = new AhpHost({
+    provider: "eve",
+    name: "eve test agent",
+    description: "Test agent",
+    models: ["test-model"],
+  });
+  const reconnected = await connect(second, runtime);
+  try {
+    const result = await reconnected.client.reconnect({
+      clientId: "durable",
+      lastSeenServerSeq: -1,
+      subscriptions: ["ahp-session:/durable", "ahp-chat:/durable"],
+    });
+    assert.equal(result.type, "snapshot");
+    const mirror = new ClientMirror();
+    if (result.type === "snapshot") {
+      for (const snapshot of result.snapshots) mirror.applySnapshot(snapshot);
+    }
+    const chat = mirror.chats.get("ahp-chat:/durable")!;
+    assert.equal(chat.turns.length, 1);
+    assert.equal(chat.turns[0]!.message.text, "Survive a restart");
+    assert.ok(mirror.sessions.has("ahp-session:/durable"));
+
+    const subscribed = await reconnected.client.subscribe("ahp-chat:/durable");
+    assert.equal((subscribed.result.snapshot!.state as ChatState).turns.length, 1);
+  } finally {
+    await reconnected.close();
   }
 });

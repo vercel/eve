@@ -4,10 +4,10 @@
     "build": {
       "tags": ["ci"]
     },
-    "test": {
+    "typecheck": {
       "dependsOn": ["eve#build"]
     },
-    "typecheck": {
+    "test:integration": {
       "dependsOn": ["eve#build"]
     }
   }

@@ -16,6 +16,8 @@ export class FakeSession implements AhpSessionOps {
   readonly sent: { text: string; idempotencyKey: string }[] = [];
   readonly address: string;
   active = false;
+  activeTurnId: string | undefined;
+  lastTurnId: string | undefined;
   ended = false;
   respondHook: ((answers: readonly Answer[]) => void | Promise<void>) | undefined;
   private line = 0;
@@ -50,6 +52,11 @@ export class FakeSession implements AhpSessionOps {
   private async simulate(text: string): Promise<void> {
     const turnId = `turn-${this.line}`;
     const deliveryId = `d-${this.line}`;
+    this.lastTurnId = turnId;
+    if (this.active) {
+      this.emit("delivery.admitted", { deliveryId, source: { channel: "ahp" } });
+      return;
+    }
     this.emit("delivery.admitted", { deliveryId, source: { channel: "ahp" } });
     this.emit("delivery.consumed", {
       deliveryId,
@@ -58,6 +65,11 @@ export class FakeSession implements AhpSessionOps {
     });
     this.emit("turn.started", { turnId, cause: { kind: "delivery" }, follows: null });
     this.active = true;
+    this.activeTurnId = turnId;
+    if (text.includes("hold")) {
+      this.emit("content.delta", { partId: `p-${turnId}`, kind: "text", delta: "Working" });
+      return;
+    }
     if (text.includes("fail")) {
       this.emit("content.completed", {
         partId: `p-${this.line}`,
@@ -71,6 +83,7 @@ export class FakeSession implements AhpSessionOps {
         error: { code: "TURN_FAILED", message: "Turn failed" },
       });
       this.active = false;
+      this.activeTurnId = undefined;
       return;
     }
     if (text.includes("approve")) {
@@ -155,6 +168,7 @@ export class FakeSession implements AhpSessionOps {
       });
       this.emit("turn.settled", { turnId, outcome: "completed" });
       this.active = false;
+      this.activeTurnId = undefined;
       return;
     }
     this.emit("content.delta", { partId: `p-${this.line}`, kind: "text", delta: "Hel" });
@@ -168,6 +182,26 @@ export class FakeSession implements AhpSessionOps {
     });
     this.emit("turn.settled", { turnId, outcome: "completed" });
     this.active = false;
+    this.activeTurnId = undefined;
+  }
+
+  emitTurn(index: number, text: string): void {
+    const turnId = `page-turn-${index}`;
+    const deliveryId = `page-delivery-${index}`;
+    this.emit("delivery.admitted", { deliveryId, source: { channel: "ahp" } });
+    this.emit("delivery.consumed", {
+      deliveryId,
+      turnId,
+      parts: [{ kind: "text", text }],
+    });
+    this.emit("turn.started", { turnId, cause: { kind: "delivery" }, follows: null });
+    this.emit("content.completed", {
+      partId: `page-part-${index}`,
+      kind: "text",
+      phase: "reply",
+      value: `reply ${index}`,
+    });
+    this.emit("turn.settled", { turnId, outcome: "completed" });
   }
 
   async respond(answers: readonly Answer[]): Promise<void> {
@@ -177,9 +211,10 @@ export class FakeSession implements AhpSessionOps {
   }
 
   async cancel(): Promise<void> {
-    const turnId = `turn-${this.line}`;
+    const turnId = this.activeTurnId ?? `turn-${this.line}`;
     this.emit("turn.settled", { turnId, outcome: "cancelled" });
     this.active = false;
+    this.activeTurnId = undefined;
   }
 
   async end(): Promise<void> {

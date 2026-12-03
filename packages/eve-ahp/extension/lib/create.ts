@@ -1,12 +1,12 @@
 import { defineChannel, WS, type Channel } from "eve/channels";
-import type { StateAction } from "@microsoft/agent-host-protocol";
+import { ActionType } from "@microsoft/agent-host-protocol";
 
 import { createReceiveRuntime, createRouteRuntime } from "./adapter.ts";
 import { AhpHost, AhpChatRecord, type AhpHostOptions } from "./host.ts";
 import type { AhpChannelState } from "./runtime.ts";
 import { channelAddress, chatUri } from "./uri.ts";
 
-/** Configuration for the AHP channel: the identity advertised on `ahp-root://` and its route. */
+/** Configuration for the AHP channel: identity advertised on `ahp-root://` and its route. */
 export interface AhpChannelConfig {
   readonly provider?: string;
   readonly name?: string;
@@ -50,16 +50,17 @@ export function hostOptions(config: AhpChannelConfig): AhpHostOptions {
   };
 }
 
-function actionOf(value: unknown): StateAction {
-  return value as StateAction;
-}
-
 export function createAhpChannelInternal(
-  config: AhpChannelConfig,
-  host: AhpHost,
+  settings: () => AhpChannelConfig,
+  existingHost?: AhpHost,
 ): { channel: AhpChannel; host: AhpHost } {
-  const route = normalizeRoute(config.route);
+  const route = normalizeRoute(settings().route);
   const peers = new Map<string, ReturnType<AhpHost["connect"]>>();
+  let host = existingHost;
+  const hostOf = (): AhpHost => {
+    host ??= new AhpHost(hostOptions(settings()));
+    return host;
+  };
 
   const channel = defineChannel<AhpChannelState, void, AhpReceiveTarget, AhpChannelMetadata>({
     state: { ...EMPTY_STATE },
@@ -67,12 +68,13 @@ export function createAhpChannelInternal(
       return {
         ahpSession: state.ahpSession.length > 0 ? state.ahpSession : null,
         ahpChat: state.ahpChat.length > 0 ? state.ahpChat : null,
-        provider: host.provider,
+        provider: hostOf().provider,
       };
     },
-    async receive({ message, target, idempotencyKey }, { from, resolveSession }) {
+    async receive({ message, target, auth, idempotencyKey }, { from, resolveSession }) {
+      const current = hostOf();
       const runtime = createReceiveRuntime({ from, resolveSession });
-      const sessionRecord = host.ensureSession({ id: target.session, title: target.title });
+      const sessionRecord = current.ensureSession({ id: target.session, title: target.title });
       const chatId = target.chat ?? target.session;
       let chat = sessionRecord.chats.get(chatId);
       const address = channelAddress(target.session, chatId);
@@ -98,23 +100,36 @@ export function createAhpChannelInternal(
         });
         sessionRecord.chats.set(chatId, chat);
         void chat.start();
-        host.broadcastAction(
-          sessionRecord.uri,
-          actionOf({ type: "session/chatAdded", summary: chat.summary() }),
-        );
-        host.summaryChanged(sessionRecord);
+        current.broadcastAction(sessionRecord.uri, {
+          type: ActionType.SessionChatAdded,
+          summary: chat.summary(),
+        });
+        current.summaryChanged(sessionRecord);
       }
       return await from(address).send(textOf(message), {
-        auth: null,
+        auth,
         ...(idempotencyKey !== undefined && { idempotencyKey }),
       });
     },
     routes: [
-      WS<AhpChannelState>(route, (_request, args) => {
-        const runtime = createRouteRuntime(args as never);
+      WS<AhpChannelState>(route, async (_request, args) => {
+        const current = hostOf();
+        const config = settings();
+        if (config.name === undefined || config.description === undefined) {
+          try {
+            const described = await args.describe();
+            current.setIdentity({
+              name: config.name ?? described.name,
+              description: config.description ?? described.description,
+            });
+          } catch {
+            void 0;
+          }
+        }
+        const runtime = createRouteRuntime(args);
         return {
           open(peer) {
-            peers.set(peer.id, host.connect({ send: (data) => peer.send(data) }, runtime));
+            peers.set(peer.id, current.connect({ send: (data) => peer.send(data) }, runtime));
           },
           message(peer, incoming) {
             peers.get(peer.id)?.receive(incoming.text());
@@ -132,7 +147,12 @@ export function createAhpChannelInternal(
     ],
   });
 
-  return { channel, host };
+  return {
+    channel,
+    get host() {
+      return hostOf();
+    },
+  };
 }
 
 export function normalizeRoute(route: string | undefined): string {

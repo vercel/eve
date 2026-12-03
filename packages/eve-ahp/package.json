@@ -35,19 +35,16 @@
       "types": "./dist/extension/lib/channel.d.ts",
       "default": "./dist/extension/lib/channel.mjs"
     },
-    "./package.json": "./package.json",
-    "./tools": {
-      "types": "./dist/tools/index.d.ts",
-      "default": "./dist/tools/index.mjs"
-    }
+    "./package.json": "./package.json"
   },
   "publishConfig": {
     "access": "public"
   },
   "scripts": {
-    "build": "eve extension build && node ../../scripts/copy-package-license.mjs .",
-    "test": "node --import ./test/setup.ts --test \"test/*.test.ts\"",
-    "typecheck": "tsc"
+    "build": "eve extension build && node scripts/strip-tools-export.mjs && node ../../scripts/copy-package-license.mjs .",
+    "test": "pnpm run test:integration",
+    "typecheck": "tsc",
+    "test:integration": "node --import ./test/setup.ts --test \"test/*.test.ts\""
   },
   "dependencies": {
     "@microsoft/agent-host-protocol": "^1.1.0",
