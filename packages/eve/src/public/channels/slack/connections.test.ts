@@ -9,6 +9,7 @@ import {
 import {
   parseSignInCancelTarget,
   SIGN_IN_CANCEL_ACTION_ID,
+  SIGN_IN_CONNECT_ACTION_ID,
 } from "#public/channels/slack/sign-in-cancel.js";
 
 describe("formatConnectionDisplayName", () => {
@@ -102,6 +103,7 @@ describe("buildAuthEphemeralBlocks", () => {
         elements: [
           {
             type: "button",
+            action_id: SIGN_IN_CONNECT_ACTION_ID,
             text: { type: "plain_text", text: "Connect Linear" },
             url: "https://connect.example.com/authorize/sca_abc",
             style: "primary",
@@ -172,5 +174,17 @@ describe("buildAuthEphemeralBlocks", () => {
         { type: "mrkdwn", text: "If Notion asks for a confirmation code, enter `OTB-DGO`." },
       ],
     });
+    const actions = blocks[1] as { elements: Array<Record<string, unknown>> };
+    expect(actions.elements[0]).not.toHaveProperty("action_id");
+  });
+
+  it("keeps the Connect button static when instructions are present", () => {
+    const blocks = buildAuthEphemeralBlocks({
+      displayName: "Notion",
+      instructions: "Pick the workspace named Acme.",
+      url: "https://connect.example.com/authorize/sca_abc",
+    });
+    const actions = blocks[1] as { elements: Array<Record<string, unknown>> };
+    expect(actions.elements[0]).not.toHaveProperty("action_id");
   });
 });

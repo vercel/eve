@@ -3,6 +3,7 @@ import type { InteractionOutcome } from "#protocol/session-events/families/inter
 import { truncatePlainText } from "#public/channels/slack/limits.js";
 import {
   SIGN_IN_CANCEL_ACTION_ID,
+  SIGN_IN_CONNECT_ACTION_ID,
   type SignInCancelTarget,
 } from "#public/channels/slack/sign-in-cancel.js";
 import { displayProperName } from "#protocol/session-projection/display-name.js";
@@ -68,28 +69,27 @@ export function buildAuthEphemeralBlocks(
       },
     },
   ];
-  const buttons = [
-    ...(!hasText(input.url)
-      ? []
-      : [
-          {
-            type: "button",
-            text: { type: "plain_text", text: truncatePlainText(`Connect ${input.displayName}`) },
-            url: input.url,
-            style: "primary",
-          },
-        ]),
-    ...(input.cancel === undefined
-      ? []
-      : [
-          {
-            type: "button",
-            action_id: SIGN_IN_CANCEL_ACTION_ID,
-            text: { type: "plain_text", text: "Cancel" },
-            value: JSON.stringify(input.cancel),
-          },
-        ]),
-  ];
+  const buttons: Record<string, unknown>[] = [];
+  if (hasText(input.url)) {
+    const connect: Record<string, unknown> = {
+      type: "button",
+      text: { type: "plain_text", text: truncatePlainText(`Connect ${input.displayName}`) },
+      url: input.url,
+      style: "primary",
+    };
+    if (!hasText(input.userCode) && !hasText(input.instructions)) {
+      connect.action_id = SIGN_IN_CONNECT_ACTION_ID;
+    }
+    buttons.push(connect);
+  }
+  if (input.cancel !== undefined) {
+    buttons.push({
+      type: "button",
+      action_id: SIGN_IN_CANCEL_ACTION_ID,
+      text: { type: "plain_text", text: "Cancel" },
+      value: JSON.stringify(input.cancel),
+    });
+  }
   if (buttons.length > 0) blocks.push({ type: "actions", elements: buttons });
   if (hasText(input.userCode)) {
     blocks.push({
