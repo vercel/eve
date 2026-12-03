@@ -275,6 +275,54 @@ function heldToolInput(toolName: string, release: Promise<void>): StreamResult {
   };
 }
 
+function failingToolInput(toolName: string): StreamResult {
+  const id = "call_failed_input";
+  return {
+    stream: simulateReadableStream({
+      chunks: [
+        { type: "stream-start", warnings: [] },
+        { id, toolName, type: "tool-input-start" },
+        { delta: '{"contents":"#!/bin/sh', id, type: "tool-input-delta" },
+        {
+          error: {
+            code: "gateway_stream_terminated",
+            message: "Upstream stream ended before terminal chunk",
+            origin: "gateway",
+            upstream_finish_received: false,
+          },
+          type: "error",
+        },
+      ],
+    }) as StreamResult["stream"],
+  };
+}
+
+function heldReasoningThenToolCall(toolName: string, release: Promise<void>): StreamResult {
+  return {
+    stream: new ReadableStream({
+      async start(controller) {
+        controller.enqueue({ type: "stream-start", warnings: [] });
+        controller.enqueue({ id: "r_held", type: "reasoning-start" });
+        controller.enqueue({ delta: "Planning the script", id: "r_held", type: "reasoning-delta" });
+        await release;
+        controller.enqueue({ id: "r_held", type: "reasoning-end" });
+        controller.enqueue({
+          input: '{"contents":"#!/bin/sh\\necho done"}',
+          toolCallId: "call_after_reasoning",
+          toolName,
+          type: "tool-call",
+        });
+        controller.enqueue({
+          finishReason: { raw: undefined, unified: "tool-calls" },
+          type: "finish",
+          usage,
+        });
+        controller.close();
+      },
+    }) as StreamResult["stream"],
+  };
+}
+
 interface ToolSpec {
   readonly name: string;
   readonly approval?: boolean;
@@ -1108,6 +1156,47 @@ describe("calls in flight", () => {
     expect(ran).toEqual(["write_file"]);
     expect(finalPrompt).toContain("Also add a comment at the top.");
     expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+  });
+
+  it("stops a retried call that is only reasoning after a failed attempt streamed tool input", async () => {
+    const release = gate();
+    let attempts = 0;
+    const { events, ran } = await withSession(
+      "edge-steer-retry-after-tool-input",
+      {
+        message: "Write a long script.",
+        model: scriptedModel(({ said }, raw) => {
+          if (said("Skip the write")) return "Skipped the write.";
+          if (raw.some((message) => message.role === "tool")) return "Saved the script.";
+          attempts += 1;
+          return attempts === 1
+            ? failingToolInput("write_file")
+            : heldReasoningThenToolCall("write_file", release.wait);
+        }),
+        tools: [{ name: "write_file" }],
+      },
+      async (session) => {
+        await session.until(
+          "retrying",
+          (event) => event.type === "content.delta" && event.data.kind === "reasoning",
+        );
+        await session.send("Skip the write.");
+        try {
+          await session.until("done", (event) => event.type === "turn.settled");
+        } finally {
+          release.open();
+        }
+      },
+    );
+
+    expect(attempts).toBe(2);
+    expect(ran).toEqual([]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+    expect(
+      ofType(events, "content.completed")
+        .filter((event) => event.data.kind === "text")
+        .map((event) => event.data.value),
+    ).toEqual(["Skipped the write."]);
   });
 });
 
