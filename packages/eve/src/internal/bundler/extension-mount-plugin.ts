@@ -125,7 +125,7 @@ export function createExtensionMountPlugin(
   return {
     name: "eve-extension-mount",
     async resolveId(source, importer, resolveOptions) {
-      if (source === "eve/context" || source.startsWith(MOUNT_BIND_PREFIX)) return undefined;
+      if (source === "eve/context" || source.startsWith("\0")) return undefined;
       const fromMountBind = importer?.startsWith(MOUNT_BIND_PREFIX) === true;
       const { filePath: cleanSource, mountId: tagged } = parseExtensionMountId(source);
       const parsedImporter = importer === undefined ? undefined : parseExtensionMountId(importer);
@@ -179,6 +179,7 @@ export function createExtensionMountPlugin(
           skipSelf: true,
           kind:
             sourceMount !== undefined || fromMountBind ? "import-statement" : resolveOptions.kind,
+          attributes: resolveOptions.attributes,
         },
       );
       if (resolved === null || resolved.id.startsWith("\0")) return resolved;

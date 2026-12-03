@@ -61,6 +61,7 @@ export function createAuthoredPackageTsConfigPathsPlugin(input: {
       async handler(source, importer, options) {
         if (
           importer === undefined ||
+          importer.startsWith("\0") ||
           !isPackageImport(source) ||
           eveModule?.test(importer) === true ||
           (input.authoredSourceOnly === true &&

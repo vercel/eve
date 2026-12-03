@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { ImportKind, Plugin, PluginContext } from "rolldown";
@@ -11,6 +11,8 @@ import {
   resolvePackageRoot,
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
+import { prefixRegex } from "#internal/bundler/filters.js";
+import { hasEsmModuleSyntaxWithRolldown } from "#internal/bundler/rolldown.js";
 import { matchesHostTracedDependency } from "#internal/host-traced-dependencies.js";
 import {
   type InstalledPackage,
@@ -41,6 +43,59 @@ export interface GenerationHostBundle {
   readonly externalPackageRoots: Set<string>;
 }
 
+const VIRTUAL_CJS_EXTERNAL_PREFIX = "\0eve-cjs-external:";
+const VIRTUAL_CJS_EXTERNAL_RAW_PREFIX = "\0eve-cjs-external-raw:";
+const VIRTUAL_CJS_EXTERNAL_SUFFIX = ".proxy";
+
+const commonJsExternalProxyLoadHook = {
+  filter: {
+    id: [prefixRegex(VIRTUAL_CJS_EXTERNAL_PREFIX), prefixRegex(VIRTUAL_CJS_EXTERNAL_RAW_PREFIX)],
+  },
+  handler(id: string) {
+    if (!id.endsWith(VIRTUAL_CJS_EXTERNAL_SUFFIX)) {
+      return undefined;
+    }
+    if (id.startsWith(VIRTUAL_CJS_EXTERNAL_PREFIX)) {
+      const target = id.slice(
+        VIRTUAL_CJS_EXTERNAL_PREFIX.length,
+        -VIRTUAL_CJS_EXTERNAL_SUFFIX.length,
+      );
+      const rawId = `${VIRTUAL_CJS_EXTERNAL_RAW_PREFIX}${target}${VIRTUAL_CJS_EXTERNAL_SUFFIX}`;
+      return {
+        code: `import d from ${JSON.stringify(target)}; export default d; export * from ${JSON.stringify(rawId)}; export * from ${JSON.stringify(target)};`,
+        moduleType: "js" as const,
+      };
+    }
+    if (id.startsWith(VIRTUAL_CJS_EXTERNAL_RAW_PREFIX)) {
+      const target = id.slice(
+        VIRTUAL_CJS_EXTERNAL_RAW_PREFIX.length,
+        -VIRTUAL_CJS_EXTERNAL_SUFFIX.length,
+      );
+      return {
+        code: `import d from ${JSON.stringify(target)}; module.exports = d;`,
+        moduleType: "js" as const,
+      };
+    }
+    return undefined;
+  },
+};
+
+function resolveCommonJsExternalProxyEdge(
+  source: string,
+  importer: string | undefined,
+): { readonly external: true; readonly id: string } | { readonly id: string } | undefined {
+  if (source.startsWith(VIRTUAL_CJS_EXTERNAL_RAW_PREFIX)) {
+    return { id: source };
+  }
+  if (
+    importer?.startsWith(VIRTUAL_CJS_EXTERNAL_PREFIX) === true ||
+    importer?.startsWith(VIRTUAL_CJS_EXTERNAL_RAW_PREFIX) === true
+  ) {
+    return { external: true, id: source };
+  }
+  return undefined;
+}
+
 export function createGenerationPackageBoundaryPlugin(input: {
   readonly externalDependencies: readonly string[];
   readonly packageRoot: string;
@@ -49,9 +104,18 @@ export function createGenerationPackageBoundaryPlugin(input: {
   readonly hostBundle?: GenerationHostBundle;
 }): Plugin {
   const dependencyClosures = new Map<string, readonly InstalledPackage[]>();
+  const commonJsByFilePath = new Map<string, boolean>();
   return {
     name: "eve-generation-package-boundary",
+    buildStart() {
+      commonJsByFilePath.clear();
+    },
     async resolveId(source, importer, options) {
+      const proxyEdge = resolveCommonJsExternalProxyEdge(source, importer);
+      if (proxyEdge !== undefined) {
+        return proxyEdge;
+      }
+
       if (!isPackageImport(source)) {
         return undefined;
       }
@@ -87,15 +151,17 @@ export function createGenerationPackageBoundaryPlugin(input: {
         source,
       });
       if (externalModule !== undefined) {
-        return {
-          external: true,
-          id: input.resolveExternalPaths
-            ? toExternalModuleId(
-                normalizeEsmImportSpecifier(externalModule.resolvedId),
-                options.kind,
-              )
-            : source,
-        };
+        const resolvedId =
+          resolveExistingExternalFilePath(externalModule.resolvedId) ?? externalModule.resolvedId;
+        const externalId = input.resolveExternalPaths
+          ? toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind)
+          : source;
+        return await resolveExternalWithCommonJsInterop(
+          externalId,
+          resolvedId,
+          options,
+          commonJsByFilePath,
+        );
       }
 
       if (input.hostBundle === undefined || !isHostBundleImportKind(options.kind)) return undefined;
@@ -125,6 +191,7 @@ export function createGenerationPackageBoundaryPlugin(input: {
 
       return undefined;
     },
+    load: commonJsExternalProxyLoadHook,
   };
 }
 
@@ -138,11 +205,21 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
   const canonicalOwnedPackageRoots = [
     ...new Set([canonicalPackageRoot, ...(input.ownedPackageRoots ?? []).map(toCanonicalPath)]),
   ];
+  const commonJsByFilePath = new Map<string, boolean>();
   const packageTypeByDirectory = new Map<string, boolean>();
 
   return {
     name: "eve-runtime-loader-package-boundary",
+    buildStart() {
+      commonJsByFilePath.clear();
+      packageTypeByDirectory.clear();
+    },
     async resolveId(source, importer, options) {
+      const proxyEdge = resolveCommonJsExternalProxyEdge(source, importer);
+      if (proxyEdge !== undefined) {
+        return proxyEdge;
+      }
+
       if (!isPackageImport(source)) {
         return undefined;
       }
@@ -180,11 +257,16 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
       if (externalModule !== undefined) {
         const resolvedId =
           resolveExistingExternalFilePath(externalModule.resolvedId) ?? externalModule.resolvedId;
-
-        return {
-          external: true,
-          id: toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind),
-        };
+        const externalId = toExternalModuleId(
+          normalizeEsmImportSpecifier(resolvedId),
+          options.kind,
+        );
+        return await resolveExternalWithCommonJsInterop(
+          externalId,
+          resolvedId,
+          options,
+          commonJsByFilePath,
+        );
       }
 
       if (importer === undefined || importer.startsWith("\0")) {
@@ -206,7 +288,14 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
           );
         }
 
-        return isNodeModulesPath(resolved.id) ? { external: true, id: source } : undefined;
+        return isNodeModulesPath(resolved.id)
+          ? await resolveExternalWithCommonJsInterop(
+              source,
+              resolved.id,
+              options,
+              commonJsByFilePath,
+            )
+          : undefined;
       }
 
       if (
@@ -235,6 +324,7 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
 
       return undefined;
     },
+    load: commonJsExternalProxyLoadHook,
   };
 }
 
@@ -397,16 +487,82 @@ function canHostBundleInstalledPackage(
   );
 }
 
-function nearestPackageRoot(filePath: string, stopAtNodeModules = false): string | undefined {
+function nearestPackageRoot(filePath: string): string | undefined {
   if (!isAbsolute(filePath)) return undefined;
   let directory = dirname(toCanonicalPath(filePath));
-  while (!stopAtNodeModules || basename(directory) !== "node_modules") {
+  while (basename(directory) !== "node_modules") {
     if (existsSync(join(directory, "package.json"))) return directory;
     const parent = dirname(directory);
     if (parent === directory) return undefined;
     directory = parent;
   }
   return undefined;
+}
+
+async function resolveExternalWithCommonJsInterop(
+  externalId: string,
+  resolvedFilePath: string,
+  options: { readonly kind: ImportKind },
+  commonJsByFilePath: Map<string, boolean>,
+): Promise<{ readonly external: true; readonly id: string } | { readonly id: string }> {
+  if (
+    options.kind === "import-statement" &&
+    (await isCommonJsModuleFile(resolvedFilePath, commonJsByFilePath))
+  ) {
+    return {
+      id: `${VIRTUAL_CJS_EXTERNAL_PREFIX}${externalId}${VIRTUAL_CJS_EXTERNAL_SUFFIX}`,
+    };
+  }
+  return { external: true, id: externalId };
+}
+
+async function isCommonJsModuleFile(
+  filePath: string,
+  cache: Map<string, boolean>,
+): Promise<boolean> {
+  const cleanPath = stripPathQuery(filePath);
+  const cached = cache.get(cleanPath);
+  if (cached !== undefined) return cached;
+  const result = await detectCommonJsModuleFile(cleanPath);
+  cache.set(cleanPath, result);
+  return result;
+}
+
+async function detectCommonJsModuleFile(cleanPath: string): Promise<boolean> {
+  const extension = extname(cleanPath).toLowerCase();
+  if (extension === ".cjs" || extension === ".cts") return true;
+  if (
+    extension === ".mjs" ||
+    extension === ".mts" ||
+    extension === ".json" ||
+    extension === ".wasm" ||
+    extension === ".node"
+  ) {
+    return false;
+  }
+
+  const packageType = nearestPackageType(cleanPath);
+  if (packageType === "module") return false;
+  if (packageType === "commonjs") return true;
+
+  let source: string;
+  try {
+    source = readFileSync(cleanPath, "utf8");
+  } catch {
+    return false;
+  }
+  return !(await hasEsmModuleSyntaxWithRolldown(cleanPath, source));
+}
+
+function nearestPackageType(filePath: string): "commonjs" | "module" | undefined {
+  const packageRoot = nearestPackageRoot(filePath);
+  if (packageRoot === undefined) return undefined;
+  const type = readPackageJson(packageRoot)?.type;
+  return type === "module" || type === "commonjs" ? type : undefined;
+}
+
+function stripPathQuery(filePath: string): string {
+  return existsSync(filePath) ? filePath : (filePath.split(/[?#]/u, 1)[0] ?? filePath);
 }
 
 function resolvePackageImport(
@@ -449,7 +605,7 @@ function isInstalledEsmModule(
 ): boolean {
   if (filePath.endsWith(".mjs")) return true;
   if (!filePath.endsWith(".js")) return false;
-  const packageScope = nearestPackageRoot(filePath, true);
+  const packageScope = nearestPackageRoot(filePath);
   if (packageScope === undefined) return false;
   const cached = packageTypeByDirectory.get(packageScope);
   if (cached !== undefined) return cached;
