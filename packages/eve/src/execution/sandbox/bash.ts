@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID } from "#runtime-env/uuid.js";
 
 import { bashJobTaskWorkflowReference } from "#execution/sandbox/bash-job-reference.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";

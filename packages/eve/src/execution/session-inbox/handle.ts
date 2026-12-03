@@ -1,6 +1,8 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { HookSchema } from "#compiled/@workflow/world/index.js";
 import type { Hook } from "#internal/workflow/runtime.js";
+import { readEnv } from "#runtime-env/env.js";
+import { fromBase64, toBase64Url, utf8Bytes, utf8String } from "#shared/bytes.js";
+import { constantTimeEqual, hmacSha256 } from "#shared/digest.js";
 
 const DOMAIN = "eve:inbox:v1:";
 const MAX_HANDLE_LENGTH = 8_192;
@@ -15,12 +17,12 @@ function parseInboxHook(value: unknown): InboxHook | undefined {
 }
 
 function signingKey(): string | undefined {
-  const key = process.env.EVE_INBOX_HANDLE_SECRET;
+  const key = readEnv("EVE_INBOX_HANDLE_SECRET");
   return key !== undefined && key.length >= 32 ? key : undefined;
 }
 
-function signature(body: string, key: string): Buffer {
-  return createHmac("sha256", key).update(DOMAIN).update(body).digest();
+function signature(body: string, key: string): Uint8Array {
+  return hmacSha256(key, `${DOMAIN}${body}`);
 }
 
 export function issueInboxHandle(hook: unknown): string | undefined {
@@ -32,8 +34,8 @@ export function issueInboxHandle(hook: unknown): string | undefined {
     ...parsed,
     resumeContext: { ...parsed.resumeContext, traceCarrier: undefined },
   };
-  const body = Buffer.from(JSON.stringify(descriptor)).toString("base64url");
-  const handle = `v1.${body}.${signature(body, key).toString("base64url")}`;
+  const body = toBase64Url(utf8Bytes(JSON.stringify(descriptor)));
+  const handle = `v1.${body}.${toBase64Url(signature(body, key))}`;
   return handle.length <= MAX_HANDLE_LENGTH ? handle : undefined;
 }
 
@@ -44,10 +46,10 @@ export function readInboxHandle(handle: string): InboxHook | undefined {
   if (version !== "v1" || body === undefined || mac === undefined || extra !== undefined)
     return undefined;
   const expected = signature(body, key);
-  const received = Buffer.from(mac, "base64url");
-  if (expected.length !== received.length || !timingSafeEqual(expected, received)) return undefined;
+  const received = fromBase64(mac);
+  if (!constantTimeEqual(expected, received)) return undefined;
   try {
-    return parseInboxHook(JSON.parse(Buffer.from(body, "base64url").toString("utf8")));
+    return parseInboxHook(JSON.parse(utf8String(fromBase64(body))));
   } catch {
     return undefined;
   }

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Base64Url } from "#shared/digest.js";
 
 import type {
   MemoryRecallResult,
@@ -145,8 +145,8 @@ function uint32(value: number): Buffer {
   return result;
 }
 
-function digest(prefix: string, value: Buffer): string {
-  return `${prefix}${createHash("sha256").update(value).digest("base64url")}`;
+function digest(prefix: string, value: Uint8Array): string {
+  return `${prefix}${sha256Base64Url(value)}`;
 }
 
 function utf8Bytes(value: string): number {

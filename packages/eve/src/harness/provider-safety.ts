@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Base64Url } from "#shared/digest.js";
 
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ModelProfile } from "#harness/model-profile.js";
@@ -62,7 +62,7 @@ function mergeOpenAIPromptCacheKey(
   providerOptions: Readonly<Record<string, unknown>> | undefined,
   sessionId: string,
 ): Record<string, unknown> {
-  const promptCacheKey = createHash("sha256").update(sessionId, "utf8").digest("base64url");
+  const promptCacheKey = sha256Base64Url(sessionId);
   return mergeObjects({ openai: { promptCacheKey } }, providerOptions);
 }
 

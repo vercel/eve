@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "#shared/digest.js";
 
 import type { LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
@@ -673,7 +673,7 @@ function listPromptAttachments(prompt: BootstrapPrompt): readonly Record<string,
           bytes: bytes.length,
           mediaType: part.mediaType,
           name,
-          sha256: createHash("sha256").update(bytes).digest("hex").slice(0, 16),
+          sha256: sha256Hex(bytes).slice(0, 16),
         },
       ];
     });

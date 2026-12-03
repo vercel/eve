@@ -1,4 +1,4 @@
-import { setTimeout as delay } from "node:timers/promises";
+import { delay } from "#runtime-env/delay.js";
 
 import { createLogger } from "#internal/logging.js";
 import { classifyModelCallError } from "#harness/model-call/errors.js";
@@ -122,7 +122,7 @@ export async function runModelCallWithRetries<T>(
         error,
       });
       await diag.onRetry?.(error);
-      await delay(delayMs, undefined, { signal });
+      await delay(delayMs, signal);
     }
   }
 }

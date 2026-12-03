@@ -1,4 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "#runtime-env/uuid.js";
+import { concatBytes, utf8Bytes } from "#shared/bytes.js";
+import { sha256Hex } from "#shared/digest.js";
 import { scheduleDisplayName } from "#runtime/schedules/record.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
@@ -123,11 +125,9 @@ export class ScheduleDispatcher {
       `${run.channelName ? `${run.channelName}:` : ""}eve-scheduled-send:${
         run.idempotencyKey === undefined
           ? randomUUID()
-          : createHash("sha256")
-              .update(
-                JSON.stringify([occurrence.scheduleId, run.continuationToken, run.idempotencyKey]),
-              )
-              .digest("hex")
+          : sha256Hex(
+              JSON.stringify([occurrence.scheduleId, run.continuationToken, run.idempotencyKey]),
+            )
       }`;
     const repeats = new Map<unknown, Map<string, number>>();
     const occurrenceKey = (channel: unknown, target: unknown, message: MessageContent): string => {
@@ -137,9 +137,7 @@ export class ScheduleDispatcher {
       const slot = JSON.stringify([target, digest]);
       const repeat = sent.get(slot) ?? 0;
       sent.set(slot, repeat + 1);
-      return `eve-occurrence:${createHash("sha256")
-        .update(JSON.stringify([occurrence.executionId, digest, repeat]))
-        .digest("hex")}`;
+      return `eve-occurrence:${sha256Hex(JSON.stringify([occurrence.executionId, digest, repeat]))}`;
     };
     const freshRun = (run: RunInput): RunInput => ({
       ...run,
@@ -260,10 +258,10 @@ export class ScheduleDispatcher {
 }
 
 function messageDigest(message: MessageContent): string {
-  const hash = createHash("sha256");
+  const chunks: Uint8Array[] = [];
   const field = (value: string | Uint8Array) => {
-    hash.update(`${typeof value === "string" ? Buffer.byteLength(value) : value.byteLength}:`);
-    hash.update(value);
+    const bytes = typeof value === "string" ? utf8Bytes(value) : value;
+    chunks.push(utf8Bytes(`${bytes.byteLength}:`), bytes);
   };
   for (const part of typeof message === "string"
     ? [{ type: "text", text: message } as const]
@@ -287,7 +285,7 @@ function messageDigest(message: MessageContent): string {
       field(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
     }
   }
-  return hash.digest("hex");
+  return sha256Hex(concatBytes(chunks));
 }
 
 function resolveCreatorAuth(

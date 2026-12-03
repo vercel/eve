@@ -43,7 +43,7 @@ import { type CredentialedModel, credentialedModel } from "#harness/model-call/c
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { estimateRatio, estimateScale, getInputTokenCount } from "#harness/compaction/engine.js";
 import { takeBlockingFailure } from "#definitions/kernel.js";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual } from "#runtime-env/deep-equal.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 import {
