@@ -27,7 +27,7 @@ it("reveals only the sign-in on the pressed card to its requester in a shared ch
     url: "https://linear.example/bob",
   };
   pending.signIns = [alice, bob];
-  const status = renderTelegramAuthorizationStatus(alice, "42");
+  const status = renderTelegramAuthorizationStatus(alice, "-123");
   const buttons = status.reply_markup?.inline_keyboard as [[{ callback_data: string }]];
   const [[button]] = buttons;
   const postEphemeral = vi.fn();

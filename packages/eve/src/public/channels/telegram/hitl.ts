@@ -32,6 +32,7 @@ export interface TelegramHitlState {
   pendingFreeformReplies?: Record<string, string>;
   /** @internal Posted prompts with inline keyboards, keyed by requestId, until eve resolves them. */
   hitlPrompts?: Record<string, TelegramHitlPrompt>;
+  settledHitlMessageIds?: Record<string, string>;
 }
 
 /** What a posted prompt needs so its message can be edited once eve resolves it. */
@@ -118,6 +119,10 @@ export function takeTelegramResolvedPrompt(
   if (prompt === undefined) return undefined;
   const { [resolution.interactionId]: _, ...rest } = state.hitlPrompts ?? {};
   state.hitlPrompts = rest;
+  state.settledHitlMessageIds = {
+    ...state.settledHitlMessageIds,
+    [resolution.interactionId]: prompt.messageId,
+  };
   return {
     messageId: prompt.messageId,
     text: telegramResolvedPromptText(
@@ -181,12 +186,11 @@ export function resolveTelegramAnswers(
       if (separator < 0) continue;
       const messageId = callback.slice(0, separator);
       const mapped = state.hitlCallbacks?.[callback.slice(separator + 1)];
-      if (
-        mapped !== undefined &&
-        state.hitlPrompts?.[mapped.interactionId]?.messageId === messageId
-      ) {
-        resolved.push(mapped);
-      }
+      if (mapped === undefined) continue;
+      const postedMessageId =
+        state.hitlPrompts?.[mapped.interactionId]?.messageId ??
+        state.settledHitlMessageIds?.[mapped.interactionId];
+      if (postedMessageId === messageId) resolved.push(mapped);
       continue;
     }
 

@@ -25,11 +25,13 @@ export function renderTelegramAuthorizationPrompt(
 
 export function renderTelegramAuthorizationStatus(
   signIn: SignIn,
-  requesterUserId: string | null | undefined,
+  chatId: string,
 ): { readonly reply_markup?: Readonly<Record<string, unknown>>; readonly text: string } {
-  const callbackData = requesterUserId
-    ? `${TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX}${requesterUserId}:${telegramAuthorizationAttempt(signIn)}`
-    : undefined;
+  const requesterUserId = telegramAuthorizationRequester(signIn, chatId);
+  const callbackData =
+    requesterUserId !== undefined
+      ? `${TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX}${requesterUserId}:${telegramAuthorizationAttempt(signIn)}`
+      : undefined;
   return {
     reply_markup:
       callbackData === undefined
@@ -37,6 +39,13 @@ export function renderTelegramAuthorizationStatus(
         : { inline_keyboard: [[{ callback_data: callbackData, text: "Authorize" }]] },
     text: `Authorization required for ${signIn.displayName}. The requester must sign in to resume.`,
   };
+}
+
+export function telegramAuthorizationRequester(signIn: SignIn, chatId: string): string | undefined {
+  const prefix = `telegram:${chatId}:`;
+  if (!signIn.principalId?.startsWith(prefix)) return undefined;
+  const userId = signIn.principalId.slice(prefix.length);
+  return /^\d+$/u.test(userId) ? userId : undefined;
 }
 
 export function telegramAuthorizationAttempt(signIn: SignIn): string {

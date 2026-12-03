@@ -1,3 +1,4 @@
+import type { ChannelResolveSession } from "#channel/channel-operations.js";
 import { telegramContinuationToken } from "#public/channels/telegram/api.js";
 import type {
   TelegramCallbackQuery,
@@ -54,6 +55,22 @@ export function telegramContinuationTokenFromState(state: TelegramChannelState):
     conversationId: state.conversationId ?? undefined,
     messageThreadId: state.messageThreadId ?? undefined,
   });
+}
+
+export function telegramPostedMessageToken(chatId: string, messageId: string): string {
+  return `message:${chatId}:${messageId}`;
+}
+
+export async function resolveTelegramContinuationToken(
+  state: TelegramChannelState,
+  messageId: string | null | undefined,
+  resolveSession: ChannelResolveSession,
+): Promise<string> {
+  if (state.chatId && messageId) {
+    const alias = telegramPostedMessageToken(state.chatId, messageId);
+    if ((await resolveSession(alias)) !== undefined) return alias;
+  }
+  return telegramContinuationTokenFromState(state);
 }
 
 export function initialTelegramState(botUsername: string | undefined): TelegramChannelState {

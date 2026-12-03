@@ -54,7 +54,9 @@ function inlineOptions(call: PlatformCall): RenderedOption[] {
   );
 }
 
-export function telegramDriver(surface: Exclude<Surface, "public"> = "shared"): ChannelDriver {
+export function telegramDriver(
+  surface: Exclude<Surface, "public"> = "shared",
+): ChannelDriver & { readonly chatId: number } {
   const group = surface === "shared";
   nextChatId += 1;
   const CHAT = group
@@ -145,6 +147,7 @@ export function telegramDriver(surface: Exclude<Surface, "public"> = "shared"): 
 
   return {
     name: group ? "telegram" : "telegram-dm",
+    chatId: CHAT.id,
     space: group
       ? { id: `telegram:${CHAT.id}`, type: "shared" }
       : { id: `telegram:${CHAT.id}`, type: "direct", visibility: "private" },

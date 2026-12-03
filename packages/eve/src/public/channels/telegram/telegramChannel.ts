@@ -64,9 +64,11 @@ import {
 } from "#public/channels/upload-policy.js";
 import {
   initialTelegramState,
+  resolveTelegramContinuationToken,
   stateFromTelegramCallbackQuery,
   stateFromTelegramMessage,
   telegramContinuationTokenFromState,
+  telegramPostedMessageToken,
   telegramUserName,
 } from "#public/channels/telegram/state.js";
 import { verifyTelegramRequest } from "#public/channels/telegram/verify.js";
@@ -255,8 +257,8 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
       policy: uploadPolicy,
     }),
 
-    context(state) {
-      return { state, telegram: buildTelegramHandle({ config, state }) };
+    context(state, { continuation }) {
+      return { state, telegram: buildTelegramHandle({ config, continuation, state }) };
     },
 
     routes: [
@@ -285,6 +287,7 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
                 onMessage,
                 uploadPolicy,
                 from,
+                resolveSession,
               }),
             );
             return new Response("ok");
@@ -351,6 +354,7 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
 
 function buildTelegramHandle(input: {
   readonly config: TelegramChannelConfig;
+  readonly continuation?: ChannelContinuationOps["continuation"];
   readonly state: TelegramChannelState;
 }): TelegramHandle {
   const api = input.config.api;
@@ -360,6 +364,9 @@ function buildTelegramHandle(input: {
   async function sendOne(body: TelegramMessageBody): Promise<TelegramMessageResult> {
     const posted = await sendMessage(body);
     state.chatType ??= posted.chatType ?? null;
+    if (state.conversationId && state.chatId && posted.id) {
+      input.continuation?.alias(telegramPostedMessageToken(state.chatId, posted.id));
+    }
     return posted;
   }
 
@@ -514,6 +521,7 @@ async function dispatchMessage(input: {
   readonly message: TelegramMessage;
   readonly onMessage: NonNullable<TelegramChannelConfig["onMessage"]>;
   readonly from: ChannelFrom<TelegramChannelState>;
+  readonly resolveSession: ChannelResolveSession;
   readonly uploadPolicy: UploadPolicy;
 }): Promise<void> {
   if (input.message.from?.isBot === true) return;
@@ -548,7 +556,12 @@ async function dispatchMessage(input: {
   const channelContext = result.context ?? [];
 
   try {
-    await input.from(telegramContinuationTokenFromState(state)).send(turnMessage, {
+    const token = await resolveTelegramContinuationToken(
+      state,
+      state.replyToBotMessageId,
+      input.resolveSession,
+    );
+    await input.from(token).send(turnMessage, {
       auth: result.auth,
       context: [contextBlock, ...channelContext],
       history: result.history,
@@ -574,7 +587,11 @@ async function dispatchCallbackQuery(input: {
 
   if (input.query.data?.startsWith(TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX) === true) {
     await dispatchTelegramAuthorizationCallback({
-      continuationToken: telegramContinuationTokenFromState(state),
+      continuationToken: await resolveTelegramContinuationToken(
+        state,
+        input.query.message?.messageId,
+        input.resolveSession,
+      ),
       query: input.query,
       resolveSession: input.resolveSession,
       telegram: telegram.telegram,
@@ -588,9 +605,15 @@ async function dispatchCallbackQuery(input: {
     const answer =
       message && state.chatId
         ? await respondOrRetireInactivePrompt(
-            () =>
+            async () =>
               input
-                .from(telegramContinuationTokenFromState(state))
+                .from(
+                  await resolveTelegramContinuationToken(
+                    state,
+                    message.messageId,
+                    input.resolveSession,
+                  ),
+                )
                 .respond([telegramCallbackAnswer(data, message.messageId)], {
                   auth: defaultTelegramAuth({ ...message, from: input.query.from }),
                   state: { triggeringUserName: telegramUserName(input.query.from) },
