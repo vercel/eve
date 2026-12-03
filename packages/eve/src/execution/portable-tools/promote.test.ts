@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
+import { defineDurableTool } from "#execution/portable-tools/durable-tool.js";
 import {
   runToolInlineOrPromote,
   UnsteppedSideEffectError,
 } from "#execution/portable-tools/promote.js";
-import { defineTool } from "#tools/definition.js";
 
 describe("promote-on-suspend & defineTool({ background })", () => {
   it("runs plain tools inline with zero promotion overhead", async () => {
@@ -47,13 +47,13 @@ describe("promote-on-suspend & defineTool({ background })", () => {
     ).rejects.toBeInstanceOf(UnsteppedSideEffectError);
   });
 
-  it("accepts background: true on defineTool without breaking existing overloads", () => {
-    const tool = defineTool({
+  it("accepts background: true on defineDurableTool", () => {
+    const tool = defineDurableTool({
       description: "Long-running portable task",
       background: true,
       inputSchema: { type: "object", properties: {} },
       async execute(_input, ctx) {
-        await ctx.sleep?.(1_000);
+        await ctx.sleep(1_000);
         return { ok: true };
       },
     });
