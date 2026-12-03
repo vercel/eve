@@ -28,7 +28,6 @@ const KNOWN_TOP_LEVEL_KEYS = [
   "tools",
   "url",
 ] as const;
-const MAX_LISTING_TIMEOUT_MS = 120_000;
 const KNOWN_OPENAPI_TOP_LEVEL_KEYS = [
   "approval",
   "auth",
@@ -51,6 +50,7 @@ const KNOWN_AUTHORIZATION_KEYS = [
   "vercelConnect",
 ] as const;
 const KNOWN_TOOL_CALL_KEYS = ["providedArguments", "toModelOutput"] as const;
+const MAX_LISTING_TIMEOUT_MS = 120_000;
 
 export function normalizeMcpClientConnectionDefinition(
   value: unknown,
