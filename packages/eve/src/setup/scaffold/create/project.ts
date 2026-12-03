@@ -8,7 +8,7 @@ import { parseChatGptModelSelection } from "../../../shared/chatgpt-model.js";
 import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "../update/module-files.js";
 import { pathExists, writeTextFile } from "../files.js";
 import { blockingCreateInPlaceEntries } from "../create-in-place.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION, resolveVersionToken } from "../version-tokens.js";
+import { resolveConnectPackageVersion, resolveVersionToken } from "../version-tokens.js";
 import {
   applyPackageManagerWorkspaceConfiguration,
   isPackageManagerWorkspaceMember,
@@ -22,7 +22,6 @@ import { SCAFFOLDED_AGENT_PATHS } from "./agent-paths.js";
 export const CURRENT_DIRECTORY_PROJECT_NAME = ".";
 
 export const DEFAULT_AI_PACKAGE_VERSION = "__AI_SDK_VERSION__";
-export { DEFAULT_CONNECT_PACKAGE_VERSION } from "../version-tokens.js";
 export const DEFAULT_ZOD_PACKAGE_VERSION = "__ZOD_VERSION__";
 const DEFAULT_TYPESCRIPT_PACKAGE_VERSION = "__TYPESCRIPT_VERSION__";
 
@@ -395,10 +394,7 @@ export async function scaffoldBaseProject(options: ScaffoldBaseProjectOptions): 
       "aiPackageVersion",
       options.aiPackageVersion ?? DEFAULT_AI_PACKAGE_VERSION,
     ),
-    connectPackageVersion: resolveVersionToken(
-      "connectPackageVersion",
-      options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-    ),
+    connectPackageVersion: resolveConnectPackageVersion(options.connectPackageVersion),
     zodPackageVersion: resolveVersionToken(
       "zodPackageVersion",
       options.zodPackageVersion ?? DEFAULT_ZOD_PACKAGE_VERSION,

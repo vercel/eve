@@ -17,8 +17,6 @@ function bareToken(name: string): string {
 
 const NODE_ENGINE_TOKEN = bareToken("NODE_ENGINE");
 
-export const DEFAULT_CONNECT_PACKAGE_VERSION = "__CONNECT_VERSION__";
-
 const TOKEN_SOURCES: Readonly<Record<string, TokenSource>> = {
   [versionToken("EVE_PACKAGE")]: { kind: "eve-version" },
   [versionToken("EVE_PACKAGE_DEPENDENCY")]: { kind: "eve-version" },
@@ -125,4 +123,8 @@ export function resolveVersionToken(field: string, value: string): string {
   }
   resolvedTokens.set(value, resolved);
   return resolved;
+}
+
+export function resolveConnectPackageVersion(version?: string): string {
+  return resolveVersionToken("connectPackageVersion", version ?? "__CONNECT_VERSION__");
 }

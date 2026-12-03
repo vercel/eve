@@ -18,10 +18,7 @@ import {
 } from "#self-modification/setup.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import { ensurePackageDependencies } from "#setup/scaffold/index.js";
-import {
-  DEFAULT_CONNECT_PACKAGE_VERSION,
-  resolveVersionToken,
-} from "#setup/scaffold/version-tokens.js";
+import { resolveConnectPackageVersion } from "#setup/scaffold/version-tokens.js";
 
 import { describeIntegrationSetupEnvironment } from "../shared/environment.js";
 import { installScaffoldDependencies } from "../shared/scaffold.js";
@@ -207,10 +204,7 @@ export async function applySelfModificationSetup(
   await operations.attachConnector(connector, plan.project);
   const packageJsonUpdated = await deps.ensurePackageDependencies({
     dependencies: {
-      "@vercel/connect": resolveVersionToken(
-        "connectPackageVersion",
-        DEFAULT_CONNECT_PACKAGE_VERSION,
-      ),
+      "@vercel/connect": resolveConnectPackageVersion(),
     },
     projectRoot: context.appRoot,
   });
