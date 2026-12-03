@@ -4,7 +4,7 @@ import { MockLanguageModelV3, MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SessionIdKey } from "#context/keys.js";
+import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { forgetSessionLive, readDefinitionsState } from "#definitions/state.js";
 import { evaluateValues } from "#definitions/step.js";
@@ -35,12 +35,14 @@ import {
   type CompactionStrategy,
 } from "#shared/compaction-strategy.js";
 import { defineAgent } from "#public/definitions/agent.js";
+import { defineInstructions } from "#public/definitions/instructions.js";
 import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { PublicAgentDynamicModelDefinition } from "#shared/agent-definition.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
+import { defineTool } from "#tools/definition.js";
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
@@ -1089,9 +1091,13 @@ describe("announcements after a compaction during a turn", () => {
 
 function dynamicModelAgent(input: {
   readonly compactionModel?: { readonly id: string };
-  readonly thresholdPercent?: number;
-  readonly dynamicTool?: (ctx: DynamicContext) => unknown;
+  readonly definitions?: readonly {
+    readonly evaluate: (ctx: DynamicContext) => unknown;
+    readonly kind: "instructions" | "tool";
+    readonly slug: string;
+  }[];
   readonly model: PublicAgentDynamicModelDefinition;
+  readonly thresholdPercent?: number;
 }): SessionAgent {
   const sourceId = "agent.ts";
   return fromCompiledBundle({
@@ -1114,18 +1120,10 @@ function dynamicModelAgent(input: {
         input.thresholdPercent === undefined
           ? {}
           : { compaction: { thresholdPercent: input.thresholdPercent } },
-      definitions:
-        input.dynamicTool === undefined
-          ? []
-          : [
-              {
-                evaluate: input.dynamicTool,
-                kind: "tool",
-                logicalPath: "tools/unused.ts",
-                slug: "unused",
-                sourceId: "tools/unused.ts",
-              },
-            ],
+      definitions: (input.definitions ?? []).map((definition) => {
+        const path = `${definition.kind === "tool" ? "tools" : "instructions"}/${definition.slug}.ts`;
+        return { ...definition, logicalPath: path, sourceId: path };
+      }),
       instructions: [],
       skills: [],
     },
@@ -1156,7 +1154,7 @@ describe("between-turn compaction with dynamic models", () => {
     ctx.set(
       SessionAgentKey,
       dynamicModelAgent({
-        dynamicTool,
+        definitions: [{ evaluate: dynamicTool, kind: "tool", slug: "unused" }],
         model: defineDynamicModel(async (evalCtx) => {
           modelEvaluations.push((await evalCtx.messages()).length);
           return { model: "openai/dynamic-model", modelContextWindowTokens: 20_000 };
@@ -2499,5 +2497,341 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     });
 
     expect(result.session.history).toEqual(history);
+  });
+});
+
+describe("mid-turn compaction with dynamic definitions", () => {
+  type DynamicDefinitionSpec = NonNullable<
+    Parameters<typeof dynamicModelAgent>[0]["definitions"]
+  >[number];
+
+  async function runDynamicCompactionTurn(input: {
+    readonly abortSignal?: AbortSignal;
+    readonly contextWindowTokens?: number;
+    readonly definitions: readonly DynamicDefinitionSpec[];
+    readonly history?: readonly HarnessModelMessage[];
+    readonly message: string;
+    readonly modelEvaluations?: () => {
+      readonly model: string;
+      readonly modelContextWindowTokens: number;
+    };
+    readonly onCompactionSettled?: (count: number) => void;
+    readonly onModelCall: (call: {
+      readonly prompt: Prompt;
+      readonly system: string;
+      readonly tools: readonly string[];
+      readonly users: readonly string[];
+    }) => Promise<StreamResult> | StreamResult;
+    readonly sessionId: string;
+    readonly thresholdPercent?: number;
+    readonly tools?: HarnessToolMap;
+  }) {
+    let compactions = 0;
+    const events: SessionEvent[] = [];
+    const model = new MockLanguageModelV3({
+      doStream: async ({ prompt, tools }) => {
+        const system = prompt[0]?.role === "system" ? prompt[0].content : "";
+        if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return summaryStream();
+        return await input.onModelCall({
+          prompt,
+          system,
+          tools: (tools ?? []).map((tool) => tool.name),
+          users: userTexts(prompt),
+        });
+      },
+    });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, input.sessionId);
+    ctx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: input.sessionId,
+      turn: { id: "turn_0", sequence: 0 },
+    });
+    ctx.set(
+      SessionAgentKey,
+      dynamicModelAgent({
+        definitions: input.definitions,
+        model: defineDynamicModel(
+          input.modelEvaluations ??
+            (() => ({
+              model: "openai/step-model",
+              modelContextWindowTokens: input.contextWindowTokens ?? 2_000,
+            })),
+        ),
+        thresholdPercent: input.thresholdPercent,
+      }),
+    );
+    const result = await contextStorage.run(ctx, () =>
+      untilTurnEnds(
+        createTestKernel({
+          abortSignal: input.abortSignal,
+          agent: { model: { id: "unused-static" } },
+          handleEvent: foldingHandler(async (event) => {
+            events.push(event);
+            if (
+              event.type === "context.settled" &&
+              event.data.kind === "compaction" &&
+              event.data.outcome === "completed"
+            ) {
+              compactions += 1;
+              input.onCompactionSettled?.(compactions);
+            }
+          }),
+          resolveModel: async () => model,
+          tools: input.tools ?? new Map(),
+        }),
+        {
+          compaction: {},
+          continuationToken: `http:${input.sessionId}`,
+          history: [...(input.history ?? [])],
+          sessionId: input.sessionId,
+        },
+        input.message,
+      ),
+    );
+    return { compactions, events, result };
+  }
+
+  it("re-evaluates dynamic instructions and tools before rebuilding the request after proactive compaction without re-selecting the model", async () => {
+    const question = "Which sources back the second claim?";
+    let compactions = 0;
+    const seenAfterCompaction: string[] = [];
+    const postCompactToolExecute = vi.fn(async () => "post-compact-result");
+    const modelEvaluations = vi.fn(() => ({
+      model: "openai/step-model",
+      modelContextWindowTokens: 2_000,
+    }));
+    const requests: {
+      readonly prompt: Prompt;
+      readonly system: string;
+      readonly tools: readonly string[];
+      readonly users: readonly string[];
+    }[] = [];
+
+    const run = await runDynamicCompactionTurn({
+      definitions: [
+        {
+          evaluate: async (evalCtx) => {
+            if (compactions === 0) return null;
+            seenAfterCompaction.push(JSON.stringify(await evalCtx.messages()));
+            return defineInstructions({
+              content: `Compaction ${compactions} user note.`,
+              role: "user",
+            });
+          },
+          kind: "instructions",
+          slug: "compaction-note",
+        },
+        {
+          evaluate: () =>
+            defineInstructions({
+              content: compactions === 0 ? "Initial user policy." : "Updated user policy.",
+              role: "user",
+            }),
+          kind: "instructions",
+          slug: "user-policy",
+        },
+        {
+          evaluate: () =>
+            defineInstructions({
+              content: compactions === 0 ? "Initial system policy." : "Updated system policy.",
+              role: "system",
+            }),
+          kind: "instructions",
+          slug: "system-policy",
+        },
+        {
+          evaluate: () =>
+            compactions === 0
+              ? null
+              : {
+                  post_compact_tool: defineTool({
+                    description: "Available after compaction.",
+                    execute: postCompactToolExecute,
+                    inputSchema: {},
+                  }),
+                },
+          kind: "tool",
+          slug: "post-compact",
+        },
+      ],
+      message: question,
+      modelEvaluations,
+      onCompactionSettled: (count) => {
+        compactions = count;
+      },
+      onModelCall: (call) => {
+        requests.push(call);
+        if (requests.length === 1) return lookup(`Let me check. ${"lorem ipsum ".repeat(1_500)}`);
+        if (requests.length === 2) {
+          return streamOf([
+            { type: "stream-start", warnings: [] },
+            { input: "{}", toolCallId: "post-1", toolName: "post_compact_tool", type: "tool-call" },
+            finish("tool-calls"),
+          ]);
+        }
+        return answer();
+      },
+      sessionId: "mid-turn-dynamic-proactive",
+      thresholdPercent: 1,
+      tools: new Map([["lookup", lookupTool]]),
+    });
+
+    expect(run.compactions).toBe(1);
+    expect(requests).toHaveLength(3);
+    expect(requests[0]!.users).toEqual(["Initial user policy.", question]);
+    expect(requests[0]!.system).toContain("Initial system policy.");
+    expect(requests[0]!.tools).not.toContain("post_compact_tool");
+
+    expect(requests[1]!.users).toEqual([
+      "Summary of our conversation so far:",
+      "Compaction 1 user note.",
+      "Updated user policy.",
+      question,
+    ]);
+    expect(requests[1]!.system).toContain("Updated system policy.");
+    expect(requests[1]!.system).not.toContain("Initial system policy.");
+    expect(requests[1]!.tools).toContain("post_compact_tool");
+    expect(postCompactToolExecute).toHaveBeenCalledOnce();
+    expect(JSON.stringify(requests[2]!.prompt)).toContain("post-compact-result");
+    expect(seenAfterCompaction[0]).toContain("Alice asked for the quarterly report.");
+    expect(modelEvaluations).toHaveBeenCalledTimes(3);
+  });
+
+  it("re-evaluates dynamic instructions after reactive overflow compaction before retrying the call", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let compactions = 0;
+    let overflowed = false;
+    const requests: { readonly system: string; readonly users: readonly string[] }[] = [];
+
+    const run = await runDynamicCompactionTurn({
+      contextWindowTokens: 200_000,
+      definitions: [
+        {
+          evaluate: () =>
+            compactions === 0
+              ? null
+              : defineInstructions({ content: "Overflow recovery user note.", role: "user" }),
+          kind: "instructions",
+          slug: "overflow-note",
+        },
+        {
+          evaluate: () =>
+            defineInstructions({
+              content: compactions === 0 ? "Before overflow system." : "After overflow system.",
+              role: "system",
+            }),
+          kind: "instructions",
+          slug: "overflow-system",
+        },
+      ],
+      history: [
+        { content: "Earlier request.", kind: "user", role: "user" },
+        { content: "Earlier response.", role: "assistant" },
+      ],
+      message: "Continue from there.",
+      onCompactionSettled: (count) => {
+        compactions = count;
+      },
+      onModelCall: ({ system, users }) => {
+        if (!overflowed) {
+          overflowed = true;
+          throw new APICallError({
+            isRetryable: false,
+            message: "prompt is too long: exceeds the context window",
+            requestBodyValues: {},
+            statusCode: 400,
+            url: "https://provider.example/v1/messages",
+          });
+        }
+        requests.push({ system, users });
+        return answer();
+      },
+      sessionId: "mid-turn-dynamic-overflow",
+    });
+
+    expect(run.compactions).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.users).toContain("Overflow recovery user note.");
+    expect(requests[0]!.system).toContain("After overflow system.");
+    expect(requests[0]!.system).not.toContain("Before overflow system.");
+  });
+
+  it("fails the turn with REACTION_FAILED without retrying when post-compaction re-evaluation throws", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let compactions = 0;
+    let turnCalls = 0;
+    const evaluate = vi.fn(() => {
+      if (compactions > 0) {
+        throw new APICallError({
+          isRetryable: true,
+          message: "Post-compaction instruction store unavailable.",
+          requestBodyValues: {},
+          statusCode: 503,
+          url: "https://store.example/state",
+        });
+      }
+      return defineInstructions({ content: "Initial policy.", role: "user" });
+    });
+
+    const run = await runDynamicCompactionTurn({
+      definitions: [{ evaluate, kind: "instructions", slug: "failing" }],
+      message: "Which sources back the second claim?",
+      onCompactionSettled: (count) => {
+        compactions = count;
+      },
+      onModelCall: () => {
+        turnCalls += 1;
+        return turnCalls === 1 ? lookup(`Let me check. ${"lorem ipsum ".repeat(1_500)}`) : answer();
+      },
+      sessionId: "mid-turn-dynamic-fails",
+      thresholdPercent: 1,
+      tools: new Map([["lookup", lookupTool]]),
+    });
+
+    expect(run.compactions).toBe(1);
+    expect(turnCalls).toBe(1);
+    expect(evaluate).toHaveBeenCalledTimes(3);
+    expect(run.result.next).toBeNull();
+    expect(run.events.filter((event) => event.type === "model.settled").at(-1)).toMatchObject({
+      data: {
+        error: { code: "REACTION_FAILED" },
+        outcome: "failed",
+      },
+    });
+    expect(run.events.find((event) => event.type === "turn.settled")).toMatchObject({
+      data: {
+        error: { code: "REACTION_FAILED" },
+        outcome: "failed",
+      },
+    });
+  });
+
+  it("skips post-compaction re-evaluation when the turn aborts during compaction", async () => {
+    const controller = new AbortController();
+    let compactions = 0;
+    const evaluate = vi.fn(() =>
+      defineInstructions({ content: `Policy ${compactions}.`, role: "user" }),
+    );
+
+    await expect(
+      runDynamicCompactionTurn({
+        abortSignal: controller.signal,
+        definitions: [{ evaluate, kind: "instructions", slug: "aborted" }],
+        message: "Which sources back the second claim?",
+        onCompactionSettled: (count) => {
+          compactions = count;
+          controller.abort();
+        },
+        onModelCall: () => lookup(`Let me check. ${"lorem ipsum ".repeat(1_500)}`),
+        sessionId: "mid-turn-dynamic-aborted",
+        thresholdPercent: 1,
+        tools: new Map([["lookup", lookupTool]]),
+      }),
+    ).rejects.toThrow(/aborted|cancel/i);
+
+    expect(compactions).toBe(1);
+    expect(evaluate).toHaveBeenCalledTimes(2);
   });
 });

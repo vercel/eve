@@ -60,26 +60,30 @@ function readGatewayMetadata(
 
 export function modelUsageRecorder(
   step: Step,
-  input: { readonly model: LanguageModel; readonly tools: number },
-): (options?: { readonly ifChanged?: true; readonly pendingUsage?: Usage }) => Promise<void> {
+  model: LanguageModel,
+): (options: {
+  readonly ifChanged?: true;
+  readonly pendingUsage?: Usage;
+  readonly tools: number;
+}) => Promise<void> {
   const { setAttributes } = step.config;
   if (setAttributes === undefined) return async () => {};
   const turnId = activeTurnId(step.position());
   const before = turnUsage(step.view().projection.view, turnId);
-  const model = gatewayModelId(input.model);
+  const modelId = gatewayModelId(model);
   return async (options) => {
     const base = turnUsage(step.view().projection.view, turnId);
     const usage =
-      options?.pendingUsage === undefined ? base : addTokenUsage(base, options.pendingUsage);
-    if (options?.ifChanged && sameTokenUsage(usage, before)) return;
+      options.pendingUsage === undefined ? base : addTokenUsage(base, options.pendingUsage);
+    if (options.ifChanged && sameTokenUsage(usage, before)) return;
     await setAttributes({
-      "$eve.model": model,
+      "$eve.model": modelId,
       "$eve.input_tokens": usage.inputTokens,
       "$eve.output_tokens": usage.outputTokens,
       "$eve.cache_read_tokens": usage.cacheReadTokens,
       "$eve.cache_write_tokens": usage.cacheWriteTokens,
       "$eve.cost_usd": usage.costUsd,
-      "$eve.tool_count": input.tools,
+      "$eve.tool_count": options.tools,
     });
   };
 }
