@@ -45,7 +45,7 @@ import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
 import { type EndsTurnTools, endsTurnTools } from "./tools.js";
 import { reportModelCallFailure } from "./failure.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
-import { recordModelUsage } from "./usage.js";
+import { modelUsageRecorder } from "./usage.js";
 
 export interface ModelResponse {
   readonly catalog: StepCatalog;
@@ -79,7 +79,8 @@ export async function runModelStep(
   const projectedMessages = projectPrompt(prompt);
   const catalog = await stepCatalog(step);
   const { approvalMemory } = humanInputContext(step);
-  let earlyUsageRecord: Promise<void> | undefined;
+  const recordUsage = modelUsageRecorder(step, resolved.model);
+  let earlyUsageRecord: Promise<boolean> | undefined;
   const caller = new ModelCaller(step, prompt, {
     approvalMemory,
     catalog,
@@ -91,28 +92,30 @@ export async function runModelStep(
       if (next !== undefined) throw new Error("eve couldn't request the replacement model run.");
     },
     onBeforeInlineCalls: (pendingUsage) => {
-      earlyUsageRecord = recordModelUsage(step, {
-        model: resolved.model,
+      earlyUsageRecord = recordUsage({
         pendingUsage,
         tools: caller.catalog.advertised.size,
-      });
-      void earlyUsageRecord.catch(() => {});
+      }).then(
+        () => true,
+        () => false,
+      );
     },
     startRun: async (attempt) => await startRun(step, attempt),
     projectedMessages,
     turnMessages: input.turn.messages,
   });
 
-  let result: HarnessStepResult;
+  let result: HarnessStepResult | undefined;
   try {
     result = await caller.call();
   } catch (error) {
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(step.config.abortSignal);
-    if (error instanceof DefinitionFailedError) return failTurn(step, error, "REACTION_FAILED");
+    if (error instanceof DefinitionFailedError)
+      return await failTurn(step, error, "REACTION_FAILED");
     const credentialError = credentialErrorIn(error);
     if (credentialError !== undefined) {
-      if (generation.interrupted) return caller.steered();
+      if (generation.interrupted) return await caller.steered();
       if (credentialError instanceof ModelCredentialFailure)
         return await failModelCredential(
           step,
@@ -128,15 +131,24 @@ export async function runModelStep(
     const perUserModel = resolved.scoped !== undefined;
     const compactionFailed = await caller.failIfCompactionFailed(perUserModel);
     if (compactionFailed !== undefined) return compactionFailed;
-    if (generation.interrupted) return caller.steered();
-    return reportModelCallFailure(step, error, { perUserModel, usage: caller.takeUnkeptUsage() });
+    if (generation.interrupted) return await caller.steered();
+    return await reportModelCallFailure(step, error, {
+      perUserModel,
+      usage: caller.takeUnkeptUsage(),
+    });
   } finally {
-    await earlyUsageRecord?.catch(() => {});
+    const earlyRecorded = await earlyUsageRecord;
+    if (result === undefined && !earlyRecorded) {
+      await recordUsage({
+        ifChanged: true,
+        tools: caller.catalog.advertised.size,
+      }).catch(() => {});
+    }
   }
 
   let stepResult: StepResult;
   try {
-    await recordModelUsage(step, { model: resolved.model, tools: caller.catalog.advertised.size });
+    await recordUsage({ tools: caller.catalog.advertised.size });
     generation.check();
     stepResult = await handleStepResult(step, {
       catalog: caller.catalog,

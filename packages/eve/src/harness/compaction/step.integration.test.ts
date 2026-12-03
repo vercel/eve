@@ -278,11 +278,13 @@ describe("compaction summary call", () => {
       },
     );
     const doStream = vi.fn(async () => summaryStream());
+    const setAttributes = vi.fn(async () => {});
     const events: SessionEvent[] = [];
     const result = await createTestKernel({
       agent: { model: { contextWindowTokens: 2_000, id: "summary-model" }, thresholdPercent: 1 },
       handleEvent: async (publication) => void events.push(...eventsOf(publication)),
       resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      setAttributes,
       tools: new Map(),
     })(
       {
@@ -307,6 +309,13 @@ describe("compaction summary call", () => {
     expect(events.filter((event) => event.type === "usage.recorded")).toMatchObject([
       { data: { usage: { inputTokens: 120, outputTokens: 8 } } },
     ]);
+    expect(setAttributes).toHaveBeenCalledOnce();
+    expect(setAttributes).toHaveBeenCalledWith(
+      expect.objectContaining({
+        "$eve.input_tokens": 120,
+        "$eve.output_tokens": 8,
+      }),
+    );
   });
 
   it("disables prompt caching and cache routing on standalone compaction calls", async () => {
