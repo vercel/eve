@@ -4,8 +4,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import { cancelBashJobOnSandbox, pollBashJobOnSandbox } from "#execution/sandbox/bash.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
-import { spawnBoundedCommand } from "#execution/sandbox/internal-shell.js";
+import {
+  spawnBoundedCommand,
+  withConnectionFastPaths,
+  type ConnectionFastPaths,
+} from "#execution/sandbox/internal-shell.js";
 import { decodeSandboxRef, isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
 import { pngBytes } from "#internal/testing/media-fixtures.js";
 import { type MockSandbox, mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
@@ -16,6 +21,7 @@ import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { SandboxState } from "#sandbox/state.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
+import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
 import {
   hydrateSandboxAttachments,
   moveToolResultFilesToUserMessages,
@@ -550,13 +556,10 @@ describe("hydrateSandboxAttachments", () => {
 
   async function withEnsuredSandbox<T>(
     sessionId: string,
-    options: {
-      readonly onRun?: (command: string, backing: MockSandbox) => Promise<void> | void;
-    },
     fn: (args: {
+      readonly access: Awaited<ReturnType<typeof ensureSandboxAccess>>;
       readonly ctx: ContextContainer;
       readonly getBacking: () => MockSandbox;
-      readonly access: Awaited<ReturnType<typeof ensureSandboxAccess>>;
       readonly openAccess: (
         overrides?: Partial<{
           readonly contextSessionId: string;
@@ -568,14 +571,18 @@ describe("hydrateSandboxAttachments", () => {
         readonly ctx: ContextContainer;
       }>;
     }) => Promise<T>,
+    options: {
+      readonly fastPaths?: (backing: MockSandbox) => ConnectionFastPaths;
+      readonly onResume?: () => Promise<void> | void;
+    } = {},
   ): Promise<T> {
-    const createBacking = () =>
-      mockSandbox({
-        run: async ({ command }) => {
-          await options.onRun?.(command, backing);
-          return { exitCode: 0, stderr: "", stdout: "" };
-        },
-      });
+    const createBacking = () => {
+      const next = mockSandbox();
+      if (options.fastPaths !== undefined) {
+        withConnectionFastPaths(next.connection, options.fastPaths(next));
+      }
+      return next;
+    };
     let backing = createBacking();
     const provider = defineSandboxProvider({
       name: "test-attachment-cache",
@@ -584,7 +591,10 @@ describe("hydrateSandboxAttachments", () => {
           backing = createBacking();
         },
         prepare: async () => null,
-        resume: async () => backing.connection,
+        resume: async () => {
+          await options.onResume?.();
+          return backing.connection;
+        },
         start: async () => ({ connection: backing.connection, state: null }),
       }),
     });
@@ -611,29 +621,7 @@ describe("hydrateSandboxAttachments", () => {
       ]),
     };
     return await withBundledCompiledArtifacts(artifacts, async () => {
-      const bindSessionContext = (
-        access: Awaited<ReturnType<typeof ensureSandboxAccess>>,
-        contextSessionId: string,
-      ): ContextContainer => {
-        const nextCtx = new ContextContainer();
-        nextCtx.set(SessionIdKey, contextSessionId);
-        nextCtx.set(SessionKey, {
-          auth: { current: null, initiator: null },
-          sessionId: contextSessionId,
-          turn: { id: "turn_1", sequence: 1 },
-        });
-        nextCtx.set(SandboxKey, access);
-        return nextCtx;
-      };
-      const access = await ensureSandboxAccess({
-        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-        nodeId: "__root__",
-        ownsSandbox: true,
-        registry,
-        sessionId,
-        shutdownTracking: "none",
-        state: null,
-      });
+      let primary: Awaited<ReturnType<typeof ensureSandboxAccess>> | undefined;
       const openAccess = async (
         overrides: Partial<{
           readonly contextSessionId: string;
@@ -641,7 +629,12 @@ describe("hydrateSandboxAttachments", () => {
           readonly state: SandboxState | null;
         }> = {},
       ) => {
-        const state = overrides.state !== undefined ? overrides.state : await access.captureState();
+        const state =
+          overrides.state !== undefined
+            ? overrides.state
+            : primary === undefined
+              ? null
+              : await primary.captureState();
         const next = await ensureSandboxAccess({
           compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
           nodeId: "__root__",
@@ -651,14 +644,22 @@ describe("hydrateSandboxAttachments", () => {
           shutdownTracking: "none",
           state,
         });
-        return {
-          access: next,
-          ctx: bindSessionContext(next, overrides.contextSessionId ?? sessionId),
-        };
+        const contextSessionId = overrides.contextSessionId ?? sessionId;
+        const nextCtx = new ContextContainer();
+        nextCtx.set(SessionIdKey, contextSessionId);
+        nextCtx.set(SessionKey, {
+          auth: { current: null, initiator: null },
+          sessionId: contextSessionId,
+          turn: { id: "turn_1", sequence: 1 },
+        });
+        nextCtx.set(SandboxKey, next);
+        return { access: next, ctx: nextCtx };
       };
+      const initial = await openAccess({ state: null });
+      primary = initial.access;
       return await fn({
-        access,
-        ctx: bindSessionContext(access, sessionId),
+        access: initial.access,
+        ctx: initial.ctx,
         getBacking: () => backing,
         openAccess,
       });
@@ -666,7 +667,7 @@ describe("hydrateSandboxAttachments", () => {
   }
 
   it("degrades to FileNotFound after removePath deletes a staged attachment while keeping unrelated cached refs (#6920)", async () => {
-    await withEnsuredSandbox("ses_removed_6920", {}, async ({ ctx, getBacking, openAccess }) => {
+    await withEnsuredSandbox("ses_removed_6920", async ({ ctx, getBacking, openAccess }) => {
       const pdfBytes = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n", "utf8");
       const keepBytes = pngBytes(24, 24, 64);
       const pdf = await stageInSession(ctx, {
@@ -704,7 +705,7 @@ describe("hydrateSandboxAttachments", () => {
   });
 
   it("degrades to FileNotFound after writeBinaryFile or writeFiles overwrites a staged attachment (#6920)", async () => {
-    await withEnsuredSandbox("ses_overwritten_6920", {}, async ({ access, ctx }) => {
+    await withEnsuredSandbox("ses_overwritten_6920", async ({ access, ctx }) => {
       const firstBytes = pngBytes(32, 32, 64);
       const secondBytes = pngBytes(16, 16, 64);
       const first = await stageInSession(ctx, png("first.png", firstBytes));
@@ -723,97 +724,240 @@ describe("hydrateSandboxAttachments", () => {
     });
   });
 
-  it("degrades to FileNotFound after sandbox.run or spawn removes a staged attachment (#6920)", async () => {
+  it("degrades to FileNotFound after sandbox.run, spawnBounded, and killed spawn processes remove attachments (#6920)", async () => {
     await withEnsuredSandbox(
       "ses_shell_6920",
-      {
-        onRun: async (command, backing) => {
-          const target = command.replace(/^rm -rf /, "");
-          await backing.session.removePath({ path: target, recursive: true });
-        },
-      },
-      async ({ access, ctx }) => {
-        const first = await stageInSession(ctx, png("first.png", pngBytes(32, 32, 64)));
-        const second = await stageInSession(ctx, png("second.png", pngBytes(16, 16, 64)));
+      async ({ access, ctx, getBacking }) => {
         const liveSandbox = (await access.get())!;
 
+        const first = await stageInSession(ctx, png("first.png", pngBytes(32, 32, 64)));
         await liveSandbox.run({ command: `rm -rf ${dirname(first.filename!)}` });
-        const afterRun = await hydrate(ctx, [first]);
-        expect(afterRun[0]?.content).toEqual([fileNotFound(first)]);
+        expect((await hydrate(ctx, [first]))[0]?.content).toEqual([fileNotFound(first)]);
 
-        const process = await spawnBoundedCommand(liveSandbox, {
+        const second = await stageInSession(ctx, png("second.png", pngBytes(16, 16, 64)));
+        const readSpy = vi.spyOn(getBacking().connection, "readFile");
+        await hydrate(ctx, [second]);
+        expect(readSpy).not.toHaveBeenCalled();
+
+        const bounded = await spawnBoundedCommand(liveSandbox, {
           command: `rm -rf ${dirname(second.filename!)}`,
         });
-        await process.wait();
-        const afterSpawn = await hydrate(ctx, [second]);
-        expect(afterSpawn[0]?.content).toEqual([fileNotFound(second)]);
+        await bounded.wait();
+        expect((await hydrate(ctx, [second]))[0]?.content).toEqual([fileNotFound(second)]);
+
+        const third = await stageInSession(ctx, png("third.png", pngBytes(20, 20, 64)));
+        const spawned = await liveSandbox.spawn({ command: "long-running" });
+        await hydrate(ctx, [third]);
+        await getBacking().session.removePath({ path: dirname(third.filename!), recursive: true });
+        await spawned.kill();
+        expect((await hydrate(ctx, [third]))[0]?.content).toEqual([fileNotFound(third)]);
+      },
+      {
+        fastPaths: (backing) => ({
+          runLogin: async ({ command }) => {
+            await backing.session.removePath({
+              path: command.replace(/^rm -rf /, ""),
+              recursive: true,
+            });
+            return { exitCode: 0, stderr: "", stdout: "" };
+          },
+          spawnBounded: async ({ command }) => {
+            await backing.session.removePath({
+              path: command.replace(/^rm -rf /, ""),
+              recursive: true,
+            });
+            return {
+              kill: async () => {},
+              stderr: new ReadableStream({ start: (controller) => controller.close() }),
+              stdout: new ReadableStream({ start: (controller) => controller.close() }),
+              wait: async () => ({ exitCode: 0 }),
+            };
+          },
+        }),
       },
     );
   });
 
-  it("degrades to FileNotFound after sandbox.delete or when a newer sandbox generation arrives (#6920)", async () => {
-    await withEnsuredSandbox("ses_deleted_6920", {}, async ({ access, ctx, openAccess }) => {
-      const bytes = pngBytes(32, 32, 64);
-      const image = await stageInSession(ctx, png("logo.png", bytes));
+  it("evicts cached attachments on background bash job poll while running and on cancel (#6920)", async () => {
+    await withEnsuredSandbox(
+      "ses_bash_job_6920",
+      async ({ access, ctx, getBacking }) => {
+        const liveSandbox = (await access.get())!;
+        const first = await stageInSession(ctx, png("running.png", pngBytes(32, 32, 64)));
+        await hydrate(ctx, [first]);
+        await getBacking().session.removePath({ path: dirname(first.filename!), recursive: true });
 
-      const replica = await openAccess({
-        state: {
-          session: {
-            generation: "recreated-elsewhere",
-            providerName: "test-attachment-cache",
-            state: null,
-            stateProtocolVersion: 1,
+        const polled = await pollBashJobOnSandbox(liveSandbox, {
+          directory: "/tmp/.eve/jobs/job-1",
+          pid: 42,
+        });
+        expect(polled).toEqual({ status: "running" });
+        expect((await hydrate(ctx, [first]))[0]?.content).toEqual([fileNotFound(first)]);
+
+        const second = await stageInSession(ctx, png("cancel.png", pngBytes(16, 16, 64)));
+        await hydrate(ctx, [second]);
+        await getBacking().session.removePath({ path: dirname(second.filename!), recursive: true });
+        await cancelBashJobOnSandbox(liveSandbox, { directory: "/tmp/.eve/jobs/job-2", pid: 43 });
+        expect((await hydrate(ctx, [second]))[0]?.content).toEqual([fileNotFound(second)]);
+      },
+      {
+        fastPaths: () => ({
+          runFast: async ({ command }) => {
+            const marker = /eve-bash-poll:[0-9a-f-]+/.exec(command)?.[0];
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: marker === undefined ? "" : `${marker} running\n`,
+            };
           },
-        },
-      });
-      const replicaOpen = vi.spyOn(replica.access, "open");
-      await hydrate(replica.ctx, [image]);
-      expect(replicaOpen).toHaveBeenCalledTimes(1);
-
-      await access.delete!();
-      expect((await hydrate(ctx, [image]))[0]?.content).toEqual([fileNotFound(image)]);
-    });
+        }),
+      },
+    );
   });
 
-  it("invalidates parent cached attachments when a subagent sharing the sandbox removes them (#6920)", async () => {
-    await withEnsuredSandbox("ses_parent_6920", {}, async ({ ctx, openAccess }) => {
-      const image = await stageInSession(ctx, png("shared.png", pngBytes(32, 32, 64)));
+  it("evicts on delete, end, gone resume, and separates generations including legacy null state (#6920)", async () => {
+    let failResume = false;
+    await withEnsuredSandbox(
+      "ses_lifecycle_6920",
+      async ({ access, ctx, getBacking, openAccess }) => {
+        const bytes = pngBytes(32, 32, 64);
+        const image = await stageInSession(ctx, png("logo.png", bytes));
+
+        const replica = await openAccess({
+          state: {
+            session: {
+              generation: "recreated-elsewhere",
+              providerName: "test-attachment-cache",
+              state: null,
+              stateProtocolVersion: 1,
+            },
+          },
+        });
+        const replicaOpen = vi.spyOn(replica.access, "open");
+        await hydrate(replica.ctx, [image]);
+        expect(replicaOpen).toHaveBeenCalledTimes(1);
+
+        const switched = await openAccess({
+          state: {
+            session: {
+              ...(await access.captureState()).session!,
+              providerName: "other-provider",
+            },
+          },
+        });
+        const switchedOpen = vi.spyOn(switched.access, "open");
+        await hydrate(switched.ctx, [image]);
+        expect(switchedOpen).toHaveBeenCalledTimes(1);
+
+        await access.delete!();
+        expect((await hydrate(ctx, [image]))[0]?.content).toEqual([fileNotFound(image)]);
+
+        const ended = await openAccess({ state: null });
+        const second = await stageInSession(ended.ctx, png("ended.png", bytes));
+        await ended.access.end("completed");
+        expect((await hydrate(ended.ctx, [second]))[0]?.content).toEqual([fileNotFound(second)]);
+
+        const legacy = await openAccess({
+          state: {
+            session: {
+              providerName: "test-attachment-cache",
+              state: null,
+              stateProtocolVersion: 1,
+            },
+          },
+        });
+        const third = await stageElsewhere(getBacking(), png("legacy.png", bytes));
+        await hydrate(legacy.ctx, [third]);
+        const absent = await openAccess({ state: { session: null } });
+        const absentOpen = vi.spyOn(absent.access, "open");
+        await hydrate(absent.ctx, [third]);
+        expect(absentOpen).toHaveBeenCalledTimes(1);
+
+        const gone = await openAccess({ state: await legacy.access.captureState() });
+        failResume = true;
+        await expect(gone.access.get()).resolves.not.toBeNull();
+        failResume = false;
+        await getBacking().session.removePath({ path: dirname(third.filename!), recursive: true });
+        expect((await hydrate(legacy.ctx, [third]))[0]?.content).toEqual([fileNotFound(third)]);
+      },
+      {
+        onResume: () => {
+          if (failResume) throw new SandboxSessionGoneError("gone");
+        },
+      },
+    );
+  });
+
+  it("shares cache invalidation scope between parent and subagent across both directions (#6920)", async () => {
+    await withEnsuredSandbox("ses_parent_6920", async ({ access, ctx, openAccess }) => {
+      const parentImage = await stageInSession(ctx, png("parent.png", pngBytes(32, 32, 64)));
       const child = await openAccess({ contextSessionId: "ses_child_6920", ownsSandbox: false });
       const childSandbox = (await child.access.get())!;
-      await childSandbox.removePath({ path: dirname(image.filename!), recursive: true });
+      await childSandbox.removePath({ path: dirname(parentImage.filename!), recursive: true });
+      expect((await hydrate(ctx, [parentImage]))[0]?.content).toEqual([fileNotFound(parentImage)]);
 
-      expect((await hydrate(ctx, [image]))[0]?.content).toEqual([fileNotFound(image)]);
+      const childImage = await stageInSession(child.ctx, png("child.png", pngBytes(16, 16, 64)));
+      const parentSandbox = (await access.get())!;
+      await parentSandbox.removePath({ path: dirname(childImage.filename!), recursive: true });
+      expect((await hydrate(child.ctx, [childImage]))[0]?.content).toEqual([
+        fileNotFound(childImage),
+      ]);
     });
   });
 
-  it("does not repopulate the cache when removePath runs while hydration is reading (#6920)", async () => {
-    await withEnsuredSandbox("ses_race_6920", {}, async ({ access, ctx, getBacking }) => {
+  it("drops in-flight cache fill on target mutation without interfering with other sessions (#6920)", async () => {
+    await withEnsuredSandbox("ses_race_6920", async ({ access, ctx, getBacking }) => {
       const bytes = pngBytes(32, 32, 64);
-      const image = await stageElsewhere(getBacking(), png("race.png", bytes));
+      const raced = await stageElsewhere(getBacking(), png("race.png", bytes));
       const liveSandbox = (await access.get())!;
+
+      const originalReadFile = getBacking().connection.readFile;
+      const readSpy = vi.spyOn(getBacking().connection, "readFile");
       let releaseRead!: () => void;
-      const readStarted = new Promise<void>((resolve) => {
-        const originalReadFile = getBacking().connection.readFile;
-        vi.spyOn(getBacking().connection, "readFile").mockImplementationOnce(async (options) => {
-          const snapshot = await originalReadFile(options);
-          resolve();
-          await new Promise<void>((done) => {
-            releaseRead = done;
+      const pauseNextRead = () =>
+        new Promise<void>((resolve) => {
+          readSpy.mockImplementationOnce(async (options) => {
+            const snapshot = await originalReadFile(options);
+            resolve();
+            await new Promise<void>((done) => {
+              releaseRead = done;
+            });
+            return snapshot;
           });
-          return snapshot;
         });
+
+      const firstStarted = pauseNextRead();
+      const inFlight = hydrate(ctx, [raced]);
+      await firstStarted;
+      const removePromise = liveSandbox.removePath({
+        path: dirname(raced.filename!),
+        recursive: true,
       });
-
-      const inFlight = hydrate(ctx, [image]);
-      await readStarted;
-      await liveSandbox.removePath({ path: dirname(image.filename!), recursive: true });
       releaseRead();
+      await Promise.all([inFlight, removePromise]);
       expect((await inFlight)[0]?.content).toEqual([
-        { text: `Attached file ${image.filename} (image/png)`, type: "text" },
-        { ...image, data: bytes, mediaType: "image/png" },
+        { text: `Attached file ${raced.filename} (image/png)`, type: "text" },
+        { ...raced, data: bytes, mediaType: "image/png" },
       ]);
+      expect((await hydrate(ctx, [raced]))[0]?.content).toEqual([fileNotFound(raced)]);
 
-      expect((await hydrate(ctx, [image]))[0]?.content).toEqual([fileNotFound(image)]);
+      const isolated = await stageElsewhere(getBacking(), png("isolated.png", bytes));
+      const secondStarted = pauseNextRead();
+      const isolatedRead = hydrate(ctx, [isolated]);
+      await secondStarted;
+      await liveSandbox.writeTextFile({ content: "unrelated", path: "notes.txt" });
+      await withEnsuredSandbox("ses_other_6920", async ({ access: otherAccess }) => {
+        await (await otherAccess.get())!.run({ command: "echo hi" });
+      });
+      releaseRead();
+      await isolatedRead;
+
+      readSpy.mockClear();
+      expect((await hydrate(ctx, [isolated]))[0]?.content).toEqual([
+        { text: `Attached file ${isolated.filename} (image/png)`, type: "text" },
+        { ...isolated, data: bytes, mediaType: "image/png" },
+      ]);
+      expect(readSpy).not.toHaveBeenCalled();
     });
   });
 });

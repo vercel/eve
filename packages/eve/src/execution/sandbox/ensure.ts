@@ -14,15 +14,8 @@ import {
   untrackActiveSandboxConnection,
 } from "#execution/sandbox/active-connections.js";
 import { sandboxConnectionDisposal } from "#execution/sandbox/connection-disposal.js";
-import {
-  createConnectionSession,
-  type SandboxSessionMutation,
-} from "#execution/sandbox/session.js";
-import {
-  evictCachedRefPath,
-  evictCachedRefPaths,
-  evictCachedRefsForScope,
-} from "#internal/attachments/sandbox-ref-cache.js";
+import { createConnectionSession } from "#execution/sandbox/session.js";
+import { evictCachedRefs } from "#internal/attachments/sandbox-ref-cache.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import {
@@ -313,7 +306,7 @@ export async function ensureSandboxAccess(
           providerName: persisted.providerName,
           sessionId: input.sessionId,
         });
-        evictCachedRefsForScope(input.sessionId);
+        evictCachedRefs(input.sessionId);
         persisted = null;
       }
     }
@@ -419,7 +412,6 @@ export async function ensureSandboxAccess(
     forgetOpened();
     stopped = undefined;
     untrackActiveSandboxConnection({ providerName, sessionId: input.sessionId });
-    evictCachedRefsForScope(input.sessionId);
     persisted = null;
     running = false;
   }
@@ -447,7 +439,17 @@ export async function ensureSandboxAccess(
       if (opening !== undefined) await opening;
       return captured();
     },
-    currentGeneration: () => persisted?.generation ?? null,
+    currentGeneration() {
+      if (persisted === null || ownerDefinition.kind !== "independent") return null;
+      const provider = getSandboxEnvironmentRuntime(ownerDefinition.environment);
+      if (
+        persisted.providerName !== provider.providerName ||
+        persisted.stateProtocolVersion !== provider.stateProtocolVersion
+      ) {
+        return null;
+      }
+      return persisted.generation ?? "";
+    },
     async delete(deleteOptions) {
       if (input.ownsSandbox === false)
         throw new Error("Only the owning session can delete this sandbox.");
@@ -479,7 +481,7 @@ export async function ensureSandboxAccess(
           },
         );
       } finally {
-        evictCachedRefsForScope(input.sessionId);
+        evictCachedRefs(input.sessionId);
       }
       forgetSandbox(provider.providerName);
     },
@@ -551,18 +553,9 @@ export async function ensureSandboxAccess(
     state: SandboxJson,
   ): Promise<OpenedSandbox> {
     const dispose = sandboxConnectionDisposal(connection);
-    const onMutation = (mutation: SandboxSessionMutation) => {
-      if (mutation.kind === "all") {
-        evictCachedRefsForScope(input.sessionId);
-      } else if (mutation.kind === "remove") {
-        evictCachedRefPath(input.sessionId, mutation.path);
-      } else {
-        evictCachedRefPaths(input.sessionId, mutation.paths);
-      }
-    };
     let session: SandboxSession;
     try {
-      session = createConnectionSession(connection, { onMutation });
+      session = createConnectionSession(connection, input.sessionId);
     } catch (error) {
       await dispose?.().catch(() => undefined);
       await connection.close?.().catch((closeError: unknown) => {
@@ -590,7 +583,7 @@ export async function ensureSandboxAccess(
               reason: "deleted",
             });
           } finally {
-            evictCachedRefsForScope(input.sessionId);
+            evictCachedRefs(input.sessionId);
           }
         }
       },

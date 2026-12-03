@@ -17,7 +17,7 @@ import {
 } from "#execution/sandbox/bash.js";
 import { bashJobTaskWorkflowReference } from "#execution/sandbox/bash-job-reference.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
-import { evictCachedRefsForScope } from "#internal/attachments/sandbox-ref-cache.js";
+import { evictCachedRefs } from "#internal/attachments/sandbox-ref-cache.js";
 import type {
   WorkflowStepContext,
   WorkflowStepSandbox,
@@ -53,7 +53,6 @@ export async function pollBashJobStep(
 
   return await withStepSandbox(sandboxRef, session, async (sandbox) => {
     const polled = await pollBashJobOnSandbox(sandbox, handoff);
-    if (polled.status === "completed") evictCachedRefsForScope(sandboxRef.sessionId);
     return polled.status === "running" ? { atMs: Date.now(), status: "running" } : polled;
   });
 }
@@ -65,13 +64,7 @@ export async function cancelBashJobStep(
 ): Promise<void> {
   "use step";
 
-  try {
-    await withStepSandbox(sandboxRef, session, (sandbox) =>
-      cancelBashJobOnSandbox(sandbox, handoff),
-    );
-  } finally {
-    evictCachedRefsForScope(sandboxRef.sessionId);
-  }
+  await withStepSandbox(sandboxRef, session, (sandbox) => cancelBashJobOnSandbox(sandbox, handoff));
 }
 
 export async function timeoutBashJobStep(
@@ -82,13 +75,9 @@ export async function timeoutBashJobStep(
 ): Promise<BashCompletedResult> {
   "use step";
 
-  try {
-    return await withStepSandbox(sandboxRef, session, (sandbox) =>
-      timeoutBashJobOnSandbox(sandbox, handoff, message),
-    );
-  } finally {
-    evictCachedRefsForScope(sandboxRef.sessionId);
-  }
+  return await withStepSandbox(sandboxRef, session, (sandbox) =>
+    timeoutBashJobOnSandbox(sandbox, handoff, message),
+  );
 }
 
 export async function cancelUndispatchedBashTasks(
@@ -139,6 +128,7 @@ async function withAgentSandbox<T>(
     if (active === null) throw new Error("The session's sandbox could not be opened.");
     return await work(active);
   } finally {
+    evictCachedRefs(target.sandboxSessionId);
     await access.release();
   }
 }

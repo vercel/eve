@@ -26,7 +26,7 @@ import { deserializeUrlFilePart, isSerializedUrlFilePart } from "#internal/attac
 import {
   cacheRefBytes,
   readCachedRefBytes,
-  readRefCacheVersion,
+  readThroughRefCache,
 } from "#internal/attachments/sandbox-ref-cache.js";
 import {
   decodeSandboxRef,
@@ -172,28 +172,17 @@ export async function hydrateSandboxAttachments(
 
 type SandboxRefReader = (ref: SandboxRef) => Promise<Uint8Array | null>;
 
-function sandboxCacheScope(
-  access: SandboxAccess | undefined,
-  sessionId: string | undefined,
-): string | undefined {
-  return access?.sessionId ?? sessionId;
-}
-
-function sandboxCacheGeneration(access: SandboxAccess | undefined): string | null {
-  return access?.currentGeneration?.() ?? null;
-}
-
 function sandboxRefReader(
   access: SandboxAccess | undefined,
   sessionId: string | undefined,
 ): SandboxRefReader {
   let sandbox: Promise<SandboxSession | null> | undefined;
-  const scope = sandboxCacheScope(access, sessionId);
+  const scope = access?.sessionId ?? sessionId;
   return async (ref) => {
     const cached =
       scope === undefined
         ? undefined
-        : readCachedRefBytes(scope, sandboxCacheGeneration(access), ref);
+        : readCachedRefBytes(scope, access?.currentGeneration?.(), ref);
     if (cached !== undefined) return cached;
     if (access === undefined) {
       throw new Error(
@@ -201,13 +190,14 @@ function sandboxRefReader(
           "Hydration must run inside a step scope with the framework sandbox provider installed.",
       );
     }
-    const version = readRefCacheVersion();
-    sandbox ??= activeSandbox(access);
-    const bytes = await readSandboxRefBytes(ref, await sandbox);
-    if (bytes !== null && scope !== undefined) {
-      cacheRefBytes(scope, sandboxCacheGeneration(access), ref, bytes, version);
-    }
-    return bytes;
+    const active = await (sandbox ??= activeSandbox(access));
+    if (scope === undefined) return await readSandboxRefBytes(ref, active);
+    return await readThroughRefCache(
+      scope,
+      ref,
+      () => readSandboxRefBytes(ref, active),
+      () => access.currentGeneration?.(),
+    );
   };
 }
 
@@ -561,9 +551,9 @@ async function writeSandboxRef(
   const ref = { ...readMediaMetadata(bytes, mediaType), path: sandbox.resolvePath(authored) };
   const store = contextStorage.getStore();
   const access = store?.get(SandboxKey);
-  const scope = sandboxCacheScope(access, store?.get(SessionIdKey));
+  const scope = access?.sessionId ?? store?.get(SessionIdKey);
   if (scope !== undefined && inlinesSandboxRefAsBytes(ref)) {
-    cacheRefBytes(scope, sandboxCacheGeneration(access), ref, bytes);
+    cacheRefBytes(scope, access?.currentGeneration?.(), ref, bytes);
   }
   return ref;
 }

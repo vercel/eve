@@ -22,6 +22,7 @@ import {
   withSessionFastPaths,
   type InternalCommandOptions,
 } from "#execution/sandbox/internal-shell.js";
+import { evictCachedRefs } from "#internal/attachments/sandbox-ref-cache.js";
 import { bufferToStream, streamToBuffer } from "./stream-utils.js";
 
 const MAX_INTERNAL_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -33,20 +34,13 @@ const MAX_INTERNAL_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024;
  */
 export const SANDBOX_AGENT_ENV: Readonly<Record<string, string>> = { AI_AGENT: "eve" };
 
-export type SandboxSessionMutation =
-  | { readonly kind: "all" }
-  | { readonly kind: "remove"; readonly path: string }
-  | { readonly kind: "write"; readonly paths: readonly string[] };
-
-export interface CreateConnectionSessionOptions {
-  readonly onMutation?: (mutation: SandboxSessionMutation) => void;
-}
-
 export function createConnectionSession<Extensions extends object>(
   connection: SandboxConnection<Extensions>,
-  sessionOptions?: CreateConnectionSessionOptions,
+  cacheScope?: string,
 ): SandboxSession & Extensions {
-  const onMutation = sessionOptions?.onMutation;
+  const evict = (paths?: readonly string[]) => {
+    if (cacheScope !== undefined) evictCachedRefs(cacheScope, paths);
+  };
   const workspaceRoot = connection.workspaceRoot ?? WORKSPACE_ROOT;
   if (!posix.isAbsolute(workspaceRoot)) {
     throw new Error(
@@ -65,33 +59,42 @@ export function createConnectionSession<Extensions extends object>(
     if (content === null) return null;
     return ArrayBuffer.isView(content) ? Buffer.from(content) : await streamToBuffer(content);
   }
+  async function writeFiles(options: SandboxWriteFilesOptions) {
+    const files = options.files.map((file) => ({
+      content: file.content,
+      path: resolveSandboxPath(file.path),
+    }));
+    try {
+      await connection.writeFiles({ signal: options.signal, files });
+    } finally {
+      evict(files.map((file) => file.path));
+    }
+  }
   async function write(
     options: { readonly signal?: AbortSignal; readonly path: string },
     content: Uint8Array,
   ) {
-    const path = resolveSandboxPath(options.path);
-    try {
-      await connection.writeFiles({
-        signal: options.signal,
-        files: [{ content, path }],
-      });
-    } finally {
-      onMutation?.({ kind: "write", paths: [path] });
-    }
+    await writeFiles({ signal: options.signal, files: [{ content, path: options.path }] });
   }
   function trackSpawnedProcess(process: SandboxProcess): SandboxProcess {
-    if (onMutation === undefined) return process;
+    if (cacheScope === undefined) return process;
     return {
       ...(process.pid !== undefined && { pid: process.pid }),
       ...(process.stdin !== undefined && { stdin: process.stdin }),
-      kill: () => process.kill(),
+      async kill() {
+        try {
+          await process.kill();
+        } finally {
+          evict();
+        }
+      },
       stderr: process.stderr,
       stdout: process.stdout,
       async wait() {
         try {
           return await process.wait();
         } finally {
-          onMutation({ kind: "all" });
+          evict();
         }
       },
     };
@@ -111,22 +114,18 @@ export function createConnectionSession<Extensions extends object>(
     return process;
   }
   async function spawnMutating(start: () => Promise<SandboxProcess>): Promise<SandboxProcess> {
-    onMutation?.({ kind: "all" });
+    evict();
     try {
       return trackSpawnedProcess(await start());
-    } catch (error) {
-      onMutation?.({ kind: "all" });
-      throw error;
+    } finally {
+      evict();
     }
-  }
-  async function spawn(options: SandboxSpawnOptions) {
-    return await spawnMutating(() => rawSpawn(options));
   }
   const fastPaths = getConnectionFastPaths(connection);
   const session: SandboxSession = {
     resolvePath: resolveSandboxPath,
     async run(options: SandboxRunOptions) {
-      onMutation?.({ kind: "all" });
+      evict();
       try {
         if (fastPaths?.runLogin !== undefined) {
           return await fastPaths.runLogin({
@@ -138,10 +137,10 @@ export function createConnectionSession<Extensions extends object>(
         }
         return await runSpawnedCommand(rawSpawn, options);
       } finally {
-        onMutation?.({ kind: "all" });
+        evict();
       }
     },
-    spawn,
+    spawn: (options: SandboxSpawnOptions) => spawnMutating(() => rawSpawn(options)),
     async readFile(options: SandboxReadFileOptions) {
       const content = await read(options);
       if (content === null || !ArrayBuffer.isView(content)) return content;
@@ -164,17 +163,7 @@ export function createConnectionSession<Extensions extends object>(
       const encoding = (options.encoding ?? "utf-8") as BufferEncoding;
       await write(options, Buffer.from(options.content, encoding));
     },
-    async writeFiles(options: SandboxWriteFilesOptions) {
-      const files = options.files.map((file) => ({
-        content: file.content,
-        path: resolveSandboxPath(file.path),
-      }));
-      try {
-        await connection.writeFiles({ signal: options.signal, files });
-      } finally {
-        onMutation?.({ kind: "write", paths: files.map((file) => file.path) });
-      }
-    },
+    writeFiles,
     async removePath(options: SandboxRemovePathOptions) {
       const path = resolveSandboxPath(options.path);
       try {
@@ -185,7 +174,7 @@ export function createConnectionSession<Extensions extends object>(
           recursive: options.recursive,
         });
       } finally {
-        onMutation?.({ kind: "remove", path });
+        evict([path]);
       }
     },
   };
@@ -216,29 +205,36 @@ export function createConnectionSession<Extensions extends object>(
   withSessionFastPaths(combined, {
     ...(connectionJobsRoot !== undefined && { jobsRoot: connectionJobsRoot }),
     runFast: async (options: InternalCommandOptions) => {
-      if (connectionRunFast !== undefined) {
-        const result = await connectionRunFast({
-          command: options.command,
-          env: options.env ?? {},
-          signal: options.signal,
-          workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
-        });
-        if (options.maxOutputBytes !== undefined) {
-          const maxBytes = resolveInternalMaxOutputBytes(options.maxOutputBytes);
-          if (
-            Buffer.byteLength(result.stdout) > maxBytes ||
-            Buffer.byteLength(result.stderr) > maxBytes
-          ) {
-            throw new Error(`Sandbox internal command output exceeded the ${maxBytes}-byte limit.`);
+      if (options.mutates === true) evict();
+      try {
+        if (connectionRunFast !== undefined) {
+          const result = await connectionRunFast({
+            command: options.command,
+            env: options.env ?? {},
+            signal: options.signal,
+            workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
+          });
+          if (options.maxOutputBytes !== undefined) {
+            const maxBytes = resolveInternalMaxOutputBytes(options.maxOutputBytes);
+            if (
+              Buffer.byteLength(result.stdout) > maxBytes ||
+              Buffer.byteLength(result.stderr) > maxBytes
+            ) {
+              throw new Error(
+                `Sandbox internal command output exceeded the ${maxBytes}-byte limit.`,
+              );
+            }
           }
+          return result;
         }
-        return result;
+        return await runSpawnedCommand(
+          rawSpawn,
+          options,
+          resolveInternalMaxOutputBytes(options.maxOutputBytes),
+        );
+      } finally {
+        if (options.mutates === true) evict();
       }
-      return await runSpawnedCommand(
-        rawSpawn,
-        options,
-        resolveInternalMaxOutputBytes(options.maxOutputBytes),
-      );
     },
     ...(connectionSkillsRoot !== undefined && { skillsRoot: connectionSkillsRoot }),
     ...(connectionSpawnBounded !== undefined && {
