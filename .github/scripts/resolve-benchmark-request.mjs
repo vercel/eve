@@ -113,9 +113,9 @@ function request({ dataset, harnesses, families }, models, sha, pr) {
   return {
     harness: harnesses.join(","),
     slug: harnesses.join("+"),
-    // eve-bench builds the agent checkout only for eve and rejects agent
-    // inputs without it. Such a run is measured but never published or compared
-    // with stored results, which are keyed by the agent repository.
+    // Only eve checks out and builds agent-paths; peer-only runs still pass
+    // agent-repository and agent-ref so eve-bench publishes and compares
+    // against stored baselines.
     agentSource,
     // Authoring tasks with eve pack packages/eve from the tested commit's checkout;
     // standalone peer-harness runs pin the commit's immutable pkg.eve.dev tarball

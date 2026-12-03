@@ -178,11 +178,11 @@ jobs:
         uses: ./apps/eve-bench
         with:
           harness: ${{ needs.request.outputs.harness }}
-          # Only eve reads the agent source; eve-bench rejects these inputs
-          # for a run of other harnesses alone.
-          agent-repository: ${{ needs.request.outputs.agent-source == 'true' && 'vercel/eve' || '' }}
+          # Every run passes the repository and commit so eve-bench can publish
+          # and compare against stored baselines; only eve builds agent-paths.
+          agent-repository: vercel/eve
           agent-paths: ${{ needs.request.outputs.agent-source == 'true' && '["apps/bench-agent"]' || '' }}
-          agent-ref: ${{ needs.request.outputs.agent-source == 'true' && needs.request.outputs.sha || '' }}
+          agent-ref: ${{ needs.request.outputs.sha }}
           dataset: ${{ needs.request.outputs.dataset }}
           eve: ${{ needs.request.outputs.eve }}
           # The PR comment's ranking tables show these plus each dimension's winner.

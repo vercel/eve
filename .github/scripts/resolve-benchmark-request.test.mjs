@@ -364,7 +364,7 @@ test("authoring runs use installed eve with agentSource and pin the commit tarba
   });
 });
 
-test("only a run with eve passes the agent source, which eve-bench rejects otherwise", async () => {
+test("only a run with eve passes agent-paths; peer-only runs still identify the commit", async () => {
   const input = fixture({ eventName: "workflow_dispatch" });
   input.context.payload.inputs = { harness: "opencode", dataset: "deepswe-lean" };
   assert.equal((await resolve(input)).agentSource, false);
@@ -454,10 +454,8 @@ test("workflow names and concurrency preserve independent authorized harness run
   // Each dataset's attempts run in waves of the action's maximum of 16 sandboxes.
   assert.match(workflow, /attempts: \$\{\{ needs\.request\.outputs\.attempts \}\}/u);
   assert.match(workflow, /concurrency: "16"/u);
-  assert.match(
-    workflow,
-    /agent-ref: \$\{\{ needs\.request\.outputs\.agent-source == 'true' && needs\.request\.outputs\.sha \|\| '' \}\}/u,
-  );
+  assert.match(workflow, /agent-repository: vercel\/eve\n/u);
+  assert.match(workflow, /agent-ref: \$\{\{ needs\.request\.outputs\.sha \}\}\n/u);
 });
 
 test("the consumer runs the in-repo eve-bench action and owns its model selection", async () => {
