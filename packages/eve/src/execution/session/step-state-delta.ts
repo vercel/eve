@@ -13,7 +13,13 @@ import type {
   WithSessionStateDelta,
 } from "#execution/session/state-delta.js";
 import { freeze, isDraftable, produce } from "#compiled/immer/index.js";
-import { applyValueDelta, diffValue, snapshotValue, type ValueDelta } from "#shared/value-delta.js";
+import {
+  applyValueDelta,
+  diffValue,
+  snapshotMutableParts,
+  snapshotValue,
+  type ValueDelta,
+} from "#shared/value-delta.js";
 
 const SESSION_VALUE_KEYS = ["serializedContext", "sessionState", "history"] as const;
 
@@ -73,7 +79,7 @@ export async function withSessionStateDelta(
   work: (step: Entered<StepValues>) => Promise<Partial<SessionStateValues>>,
 ): Promise<SessionStateTransition> {
   const base = Object.fromEntries(
-    SESSION_VALUE_KEYS.map((key) => [key, snapshotValue(input[key])]),
+    SESSION_VALUE_KEYS.map((key) => [key, snapshotMutableParts(input[key])]),
   );
   const step = enterSessionStep(input);
   const { sessionWritable } = step;

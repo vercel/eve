@@ -22,6 +22,37 @@ export function snapshotValue<T>(value: T): T {
   ) as T;
 }
 
+export function snapshotMutableParts<T>(value: T): T {
+  if (isDeeplyFrozen(value)) return value;
+  if (Array.isArray(value)) return value.map((entry: unknown) => snapshotMutableParts(entry)) as T;
+  if (!isPlainObject(value)) return value;
+  return objectLike(
+    value,
+    Object.keys(value).map((key) => [key, snapshotMutableParts(value[key])]),
+  ) as T;
+}
+
+const deeplyFrozen = new WeakSet<object>();
+
+const CACHED_FROZEN_DEPTH = 1;
+
+function isDeeplyFrozen(value: unknown, depth = 0): boolean {
+  if (!Array.isArray(value) && !isPlainObject(value)) return true;
+  if (deeplyFrozen.has(value)) return true;
+  if (!Object.isFrozen(value)) return false;
+  if (Array.isArray(value)) {
+    if (!value.every((entry) => isDeeplyFrozen(entry, depth + 1))) return false;
+  } else {
+    for (const key in value) {
+      if (Object.hasOwn(value, key) && !isDeeplyFrozen((value as PlainObject)[key], depth + 1)) {
+        return false;
+      }
+    }
+  }
+  if (depth <= CACHED_FROZEN_DEPTH) deeplyFrozen.add(value);
+  return true;
+}
+
 export function diffValue(base: unknown, next: unknown): ValueDelta | undefined {
   if (Object.is(base, next)) return undefined;
   if (Array.isArray(base) && Array.isArray(next)) return diffArray(base, next);

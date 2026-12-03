@@ -2,9 +2,34 @@ import { describe, expect, it } from "vitest";
 
 import { copyView, emptySessionView } from "#protocol/session-projection/fold.js";
 import type { CallRow, SessionView } from "#protocol/session-projection/tables.js";
-import { applyValueDelta, diffValue, snapshotValue } from "#shared/value-delta.js";
+import {
+  applyValueDelta,
+  diffValue,
+  snapshotMutableParts,
+  snapshotValue,
+} from "#shared/value-delta.js";
 
 describe("value deltas", () => {
+  it("share deeply frozen parts of a snapshot and copy the parts that can change", () => {
+    const message = Object.freeze({ role: "user", content: Object.freeze(["Alice's note"]) });
+    const thawed = { role: "assistant", content: ["Bob's reply"] };
+    const shallow = Object.freeze({ role: "tool", output: { rows: [1] } });
+    const history = [message, thawed, shallow];
+
+    const snapshot = snapshotMutableParts(history);
+    thawed.content.push("edited");
+    shallow.output.rows.push(2);
+
+    expect(snapshot).not.toBe(history);
+    expect(snapshot[0]).toBe(message);
+    expect(snapshot[1]).toStrictEqual({ role: "assistant", content: ["Bob's reply"] });
+    expect(snapshot[2]).toStrictEqual({ role: "tool", output: { rows: [1] } });
+    expect(snapshotMutableParts(Object.freeze([message]))).toStrictEqual([message]);
+    expect(diffValue(snapshotMutableParts(history), history)).toStrictEqual(
+      diffValue(snapshotValue(history), history),
+    );
+  });
+
   it("rebuild the next value exactly after crossing a serialization boundary", () => {
     for (let seed = 1; seed <= 300; seed++) {
       const random = seededRandom(seed);
