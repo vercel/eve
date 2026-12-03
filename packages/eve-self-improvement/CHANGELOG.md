@@ -1,5 +1,17 @@
 # @eve/self-improvement
 
+## 0.2.0
+
+Released 2026-12-03 · [Compare with 0.1.3](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.1.3...%40eve%2Fself-improvement%400.2.0)
+
+### Features
+
+- Allow the authenticated configured owner to invoke `self-improvement__cycle` ad-hoc in a private direct conversation or from a personal schedule, add optional `timezone`, sub-daily cron analysis slots, prior-window baseline comparison, and host `signals` findings, include analyst hypotheses in reports, isolate observations to production deployments, count explicit `failure` feedback, and record delegated subagent calls in observation and feedback targets. ([#7242](https://github.com/vercel/eve/pull/7242))
+
+### Dependencies
+
+- Updated eve to 1.8.0.
+
 ## 0.1.3
 
 Released 2026-12-03 · [Compare with 0.1.2](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.1.2...%40eve%2Fself-improvement%400.1.3)
