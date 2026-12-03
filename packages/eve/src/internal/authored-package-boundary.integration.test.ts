@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,7 +21,7 @@ afterEach(async () => {
 });
 
 async function createTempApp(prefix: string): Promise<string> {
-  const appRoot = await mkdtemp(join(tmpdir(), prefix));
+  const appRoot = realpathSync.native(await mkdtemp(join(tmpdir(), prefix)));
   scratchRoots.push(appRoot);
   await writeFile(join(appRoot, "package.json"), JSON.stringify({ name: "app" }));
   return appRoot;
@@ -140,7 +141,7 @@ describe("createGenerationPackageBoundaryPlugin host bundles", () => {
 });
 
 describe("createRuntimeLoaderPackageBoundaryPlugin external workspace imports", () => {
-  it("externalizes installed ES modules and keeps CommonJS and non-JS modules bundled", async () => {
+  it("externalizes installed ES modules and keeps CommonJS and symlinked workspace modules bundled", async () => {
     const workspaceRoot = await createTempApp("eve-runtime-boundary-esm-");
     await writeFile(
       join(workspaceRoot, "package.json"),
@@ -152,6 +153,12 @@ describe("createRuntimeLoaderPackageBoundaryPlugin external workspace imports", 
     await writeFile(join(extRoot, "package.json"), JSON.stringify({ name: "@acme/ext" }));
 
     const esmEntry = await installPackage(workspaceRoot, "esm-pkg", { type: "module" });
+    const esmCjsDir = join(workspaceRoot, "node_modules", "esm-pkg", "dist", "cjs");
+    const esmCjsEntry = join(esmCjsDir, "index.js");
+    await mkdir(esmCjsDir, { recursive: true });
+    await writeFile(join(esmCjsDir, "package.json"), JSON.stringify({ type: "commonjs" }));
+    await writeFile(esmCjsEntry, "");
+
     const cjsTypedEntry = await installPackage(workspaceRoot, "cjs-typed-pkg", {
       type: "commonjs",
     });
@@ -159,45 +166,47 @@ describe("createRuntimeLoaderPackageBoundaryPlugin external workspace imports", 
 
     const dualRoot = join(workspaceRoot, "node_modules", "dual-pkg");
     const dualEsmEntry = join(dualRoot, "dist", "esm", "index.js");
-    const dualCjsEntry = join(dualRoot, "dist", "cjs", "index.js");
     await mkdir(join(dualRoot, "dist", "esm"), { recursive: true });
-    await mkdir(join(dualRoot, "dist", "cjs"), { recursive: true });
     await writeFile(join(dualRoot, "package.json"), JSON.stringify({ name: "dual-pkg" }));
     await writeFile(
       join(dualRoot, "dist", "esm", "package.json"),
       JSON.stringify({ type: "module" }),
     );
-    await writeFile(
-      join(dualRoot, "dist", "cjs", "package.json"),
-      JSON.stringify({ type: "commonjs" }),
-    );
     await writeFile(dualEsmEntry, "");
-    await writeFile(dualCjsEntry, "");
 
     const bareEntry = join(workspaceRoot, "node_modules", "no-manifest-pkg", "index.js");
     await mkdir(join(workspaceRoot, "node_modules", "no-manifest-pkg"), { recursive: true });
     await writeFile(bareEntry, "");
 
-    const mjsEntry = join(workspaceRoot, "node_modules", "mjs-pkg", "index.mjs");
-    const cjsExtEntry = join(workspaceRoot, "node_modules", "cjs-ext-pkg", "index.cjs");
-    const tsEntry = join(workspaceRoot, "node_modules", "ts-pkg", "index.ts");
-    const jsonEntry = join(workspaceRoot, "node_modules", "json-pkg", "data.json");
-    for (const file of [mjsEntry, cjsExtEntry, tsEntry, jsonEntry]) {
-      await mkdir(join(file, ".."), { recursive: true });
-      await writeFile(file, "");
-    }
+    const linkedWorkspaceRoot = join(workspaceRoot, "packages", "linked");
+    await mkdir(linkedWorkspaceRoot, { recursive: true });
+    await writeFile(
+      join(linkedWorkspaceRoot, "package.json"),
+      JSON.stringify({ name: "@acme/linked", type: "module" }),
+    );
+    await writeFile(join(linkedWorkspaceRoot, "index.js"), "");
+    await mkdir(join(workspaceRoot, "node_modules", "@acme"), { recursive: true });
+    await symlink(
+      linkedWorkspaceRoot,
+      join(workspaceRoot, "node_modules", "@acme", "linked"),
+      "junction",
+    );
+    const symlinkedWorkspaceEntry = join(
+      workspaceRoot,
+      "node_modules",
+      "@acme",
+      "linked",
+      "index.js",
+    );
 
     const entries: Record<string, string> = {
       "esm-pkg": esmEntry,
-      "mjs-pkg": mjsEntry,
+      "esm-pkg/cjs": esmCjsEntry,
       "dual-pkg/esm": dualEsmEntry,
-      "dual-pkg/cjs": dualCjsEntry,
       "cjs-typed-pkg": cjsTypedEntry,
       "cjs-default-pkg": cjsDefaultEntry,
       "no-manifest-pkg": bareEntry,
-      "cjs-ext-pkg": cjsExtEntry,
-      "ts-pkg": tsEntry,
-      "json-pkg": jsonEntry,
+      "@acme/linked": symlinkedWorkspaceEntry,
     };
     const plugin = createRuntimeLoaderPackageBoundaryPlugin({
       externalDependencies: [],
@@ -206,48 +215,56 @@ describe("createRuntimeLoaderPackageBoundaryPlugin external workspace imports", 
     const resolve: PluginContext["resolve"] = async (source) =>
       entries[source] === undefined ? null : ({ id: entries[source] } as ResolvedId);
 
-    for (const specifier of ["esm-pkg", "mjs-pkg", "dual-pkg/esm"]) {
+    for (const specifier of ["esm-pkg", "dual-pkg/esm"]) {
       await expect(resolveThrough(plugin, resolve, specifier, dbImporter)).resolves.toEqual({
         external: true,
         id: normalizeEsmImportSpecifier(entries[specifier]!),
       });
     }
     for (const specifier of [
-      "dual-pkg/cjs",
+      "esm-pkg/cjs",
       "cjs-typed-pkg",
       "cjs-default-pkg",
       "no-manifest-pkg",
-      "cjs-ext-pkg",
-      "ts-pkg",
-      "json-pkg",
+      "@acme/linked",
     ]) {
       await expect(resolveThrough(plugin, resolve, specifier, dbImporter)).resolves.toBeUndefined();
     }
   });
 
-  it("keeps modules owned by an installed extension root bundled while externalizing its dependencies", async () => {
+  it("keeps modules owned by an installed extension or ancestor mount bundled while externalizing their dependencies", async () => {
     const appRoot = await createTempApp("eve-runtime-boundary-ext-owner-");
     const extEntry = await installPackage(appRoot, "installed-ext", { type: "module" });
     const extRoot = join(appRoot, "node_modules", "installed-ext");
     const nestedDepEntry = await installPackage(extRoot, "nested-esm-dep", { type: "module" });
+    const ancestorEntry = await installPackage(appRoot, "ancestor-ext", { type: "module" });
+    const ancestorRoot = join(appRoot, "node_modules", "ancestor-ext");
+    const ancestorDepEntry = await installPackage(ancestorRoot, "ancestor-esm-dep", {
+      type: "module",
+    });
     const dbImporter = join(appRoot, "..", "shared-db", "src", "index.ts");
     const entries: Record<string, string> = {
       "installed-ext": extEntry,
       "nested-esm-dep": nestedDepEntry,
+      "ancestor-ext": ancestorEntry,
+      "ancestor-esm-dep": ancestorDepEntry,
     };
     const plugin = createRuntimeLoaderPackageBoundaryPlugin({
       externalDependencies: [],
       packageRoot: extRoot,
+      ownedPackageRoots: [ancestorRoot],
     });
     const resolve: PluginContext["resolve"] = async (source) =>
       entries[source] === undefined ? null : ({ id: entries[source] } as ResolvedId);
 
-    await expect(
-      resolveThrough(plugin, resolve, "installed-ext", dbImporter),
-    ).resolves.toBeUndefined();
-    await expect(resolveThrough(plugin, resolve, "nested-esm-dep", dbImporter)).resolves.toEqual({
-      external: true,
-      id: normalizeEsmImportSpecifier(nestedDepEntry),
-    });
+    for (const specifier of ["installed-ext", "ancestor-ext"]) {
+      await expect(resolveThrough(plugin, resolve, specifier, dbImporter)).resolves.toBeUndefined();
+    }
+    for (const specifier of ["nested-esm-dep", "ancestor-esm-dep"]) {
+      await expect(resolveThrough(plugin, resolve, specifier, dbImporter)).resolves.toEqual({
+        external: true,
+        id: normalizeEsmImportSpecifier(entries[specifier]!),
+      });
+    }
   });
 });

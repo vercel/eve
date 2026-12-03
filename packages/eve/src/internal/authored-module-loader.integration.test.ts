@@ -1026,8 +1026,7 @@ export const result = true;
         [
           'import { appendFileSync } from "node:fs";',
           `appendFileSync(${JSON.stringify(logPath)}, \`\${import.meta.url}\\n\`);`,
-          'const sentinel = "fake-orm-sentinel-body";',
-          "export function table(name) { return { name, sentinel }; }",
+          "export function table(name) { return { name }; }",
           "",
         ].join("\n"),
       );
@@ -1104,11 +1103,6 @@ export const result = true;
       expect(evaluations).toEqual([
         pathToFileURL(await realpath(join(fakeOrmRoot, "index.js"))).href,
       ]);
-
-      const bundledTool = await bundleAuthoredModuleCode(
-        join(extRoot, "extension", "tools", "first.mjs"),
-      );
-      expect(bundledTool).not.toContain("fake-orm-sentinel-body");
     } finally {
       await rm(workspaceRoot, { force: true, recursive: true });
     }

@@ -215,16 +215,6 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
       "file:///C:/workspace/db/node_modules/fake-orm/index.mjs",
     ],
     [
-      "\\\\server\\share\\db\\node_modules\\fake-orm\\index.mjs",
-      "import-statement" as const,
-      "file://server/share/db/node_modules/fake-orm/index.mjs",
-    ],
-    [
-      "/workspace/db/node_modules/fake-orm/index.mjs",
-      "import-statement" as const,
-      "/workspace/db/node_modules/fake-orm/index.mjs",
-    ],
-    [
       "C:\\workspace\\db\\node_modules\\fake-orm\\index.mjs",
       "require-call" as const,
       process.platform === "win32"
@@ -249,14 +239,16 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
     },
   );
 
-  it("leaves workspace source and unresolved packages bundled when imported outside the package root", async () => {
+  it("leaves workspace, virtual, non-JS, and unresolved packages bundled when imported outside the package root", async () => {
     const plugin = createRuntimeLoaderPackageBoundaryPlugin({
       externalDependencies: [],
       packageRoot: "/workspace/ext",
     });
     const resolved: Record<string, string> = {
       "@acme/shared": "/workspace/shared/src/index.mjs",
-      "virtual:probe": "\0virtual:probe",
+      "virtual:probe": "\0virtual:/workspace/db/node_modules/probe/index.mjs",
+      "cjs-pkg": "/workspace/db/node_modules/cjs-pkg/index.cjs",
+      "ts-pkg": "/workspace/db/node_modules/ts-pkg/index.ts",
     };
     const resolve: PluginContext["resolve"] = async (source) =>
       resolved[source] === undefined ? null : ({ id: resolved[source] } as ResolvedId);

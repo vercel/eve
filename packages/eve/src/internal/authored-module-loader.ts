@@ -37,6 +37,7 @@ import {
   createGenerationPackageBoundaryPlugin,
   type GenerationHostBundle,
   createRuntimeLoaderPackageBoundaryPlugin,
+  findAuthoredPackageRoot,
   isNodeModulesPath,
   normalizeExternalDependencies,
   resolveAuthoredPackageRoot,
@@ -154,6 +155,9 @@ export async function bundleAuthoredModuleCode(
     packageBoundaryPlugin: createRuntimeLoaderPackageBoundaryPlugin({
       externalDependencies: normalizeExternalDependencies(options.externalDependencies),
       packageRoot,
+      ownedPackageRoots: mountChain
+        .map((entry) => findAuthoredPackageRoot(entry.sourceRoot))
+        .filter((root): root is string => root !== undefined),
       extensionSpecifiers: new Set(mountChain.map((entry) => entry.specifier)),
     }),
     plugins: [
