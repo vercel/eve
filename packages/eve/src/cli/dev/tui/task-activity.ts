@@ -123,7 +123,7 @@ export function renderTaskPanelRows(
       clipVisible(`${lead}${c.bold(`${ownership}${taskLabel(entry)}`)} ${c.dim(elapsed)}`, width),
     );
     const activity = currentActivity(entry);
-    const detailLead = `    ${nested ? "  " : ""}${theme.glyph.elbow} `;
+    const detailLead = `    ${nested ? "  " : ""}${c.dim(theme.glyph.elbow)} `;
     const text = truncate(activity.text, Math.max(0, width - visibleLength(detailLead)));
     const color = activity.attention ? c.yellow : c.dim;
     if (text.length > 0) rows.push(clipVisible(`${detailLead}${color(text)}`, width));

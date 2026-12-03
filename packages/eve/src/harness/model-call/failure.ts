@@ -3,8 +3,10 @@ import {
   classifyModelCallError,
   extractModelCallErrorDetails,
   extractUpstreamRejectionMessage,
+  refusesOnlyTheCaller,
 } from "#harness/model-call/errors.js";
-import type { CompactionOverLimitError } from "#harness/compaction/over-limit-error.js";
+import type { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
+import type { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import { createErrorId, createLogger, formatError } from "#internal/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { Step } from "#harness/step/context.js";
@@ -33,8 +35,9 @@ export function modelCallErrorInfo(error: unknown): ErrorInfo {
 export async function reportModelCallFailure(
   step: Step,
   error: unknown,
-  usage?: Usage,
+  options: { readonly perUserModel: boolean; readonly usage?: Usage },
 ): Promise<StepResult> {
+  const { usage } = options;
   step.instrumentation?.recordError(error);
   if (step.emit === undefined) throw error;
   const { sessionId } = step.session;
@@ -77,7 +80,7 @@ export async function reportModelCallFailure(
       : rejection !== null
         ? { errorId, message: toErrorMessage(error), name: rejection.name, ...diagnostics }
         : { ...formatError(error, errorId), ...diagnostics };
-  const terminal = classifyModelCallError(error) === "terminal";
+  const terminal = endsSession(error, options.perUserModel);
   if (terminal && summary !== null) {
     log.error(`${summary.name}: ${summary.message}`, { ...coordinates, hint: summary.hint });
   } else {
@@ -115,6 +118,11 @@ export async function reportModelCallFailure(
   return { next: null, session: step.session, settledTurn: { isError: true, output } };
 }
 
+function endsSession(error: unknown, perUserModel: boolean): boolean {
+  if (refusesOnlyTheCaller(error, perUserModel)) return false;
+  return classifyModelCallError(error) === "terminal";
+}
+
 const REFUSED_TURN_NOTE = createFrameworkUserMessage(
   "context.instruction",
   "The model provider refused a response in this turn, so the turn ended with an error and the request that started it was removed from this conversation. Any tool calls that follow ran before the refusal.",
@@ -136,7 +144,7 @@ function withoutTurnInput(
 
 export async function reportCompactionFailure(
   step: Step,
-  error: CompactionOverLimitError,
+  error: CompactionOverLimitError | CompactionOverflowError,
 ): Promise<StepResult> {
   const { sessionId } = step.session;
   log.error(error.message, { sessionId, turnId: step.position().turnId });

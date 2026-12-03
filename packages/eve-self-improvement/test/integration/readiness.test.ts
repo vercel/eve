@@ -4,6 +4,7 @@ import { config, evidence, BASE } from "./fixtures.js";
 
 const c = config();
 const records = new Map<string, unknown>();
+let lastPurgeOptions: { recordsOnly?: boolean } | undefined;
 const db = {
   async put(key: string, value: unknown) {
     records.set(key, value);
@@ -11,7 +12,8 @@ const db = {
   async hasRecord(key: string) {
     return records.has(key);
   },
-  async purge() {
+  async purge(options?: { recordsOnly?: boolean }) {
+    lastPurgeOptions = options;
     records.clear();
   },
   async get() {
@@ -64,4 +66,14 @@ test("GitHub source access verifies push authority when reported and accepts omi
   repoPermissions = { push: false };
   check = (await checkReadiness(c)).find((entry) => entry.name === "GitHub source access")!;
   assert.equal(check.status, "failed");
+});
+
+test("durable storage readiness probe purges control records without scanning observations", async () => {
+  lastPurgeOptions = undefined;
+  repoPermissions = { push: true };
+  const check = (await checkReadiness(c)).find(
+    (entry) => entry.name === "durable storage and retention deletion",
+  )!;
+  assert.equal(check.status, "passed");
+  assert.deepEqual(lastPurgeOptions, { recordsOnly: true });
 });
