@@ -2,14 +2,15 @@
 
 A session is stranded when a different eve version built the workflow run that holds it. Only the eve version that started a run can replay it. The conversation stays stored, but the current deployment can't process a new message. On worlds without per-deployment routing, eve checks the run's eve version first, so channel messages and input responses never reach a session that can't answer.
 
-eve treats every world other than Vercel Workflow as running one eve version at a time, so a stranded session there never runs again:
+Without per-deployment routing, eve treats the world as running one eve version at a time:
 
-| World                        | When a session is stranded                                                                                                                                                                                                     |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Vercel Workflow              | eve does not check. Each run keeps executing on the deployment that started it, and handoff moves idle sessions to newer deployments. See [Sessions on a deleted Vercel deployment](#sessions-on-a-deleted-vercel-deployment). |
-| Local world with `eve start` | After any upgrade that changes the eve version.                                                                                                                                                                                |
-| Postgres and other worlds    | Same as the local world. Serve one world from one eve version at a time, because eve doesn't route runs between deployments.                                                                                                   |
-| `eve dev`                    | After an eve version change. A session from an earlier `eve dev` run on the same version stays dormant until you restart with [`--resume`](/docs/reference/cli#local-workflow-recovery).                                       |
+| World                                                                                 | When a session is stranded                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Vercel Workflow                                                                       | eve does not check. Each run keeps executing on the deployment that started it, and handoff moves idle sessions to newer deployments. See [Sessions on a deleted Vercel deployment](#sessions-on-a-deleted-vercel-deployment). |
+| Local world with `eve start`                                                          | After any upgrade that changes the eve version.                                                                                                                                                                                |
+| Postgres with [deployment routing](/docs/guides/deployment/postgres-multi-deployment) | eve skips the version check. Keep each deployment running until its runs end; Postgres doesn't report a deployment with no workers as missing.                                                                                 |
+| Postgres without deployment routing and other worlds without routing                  | Same as the local world. Serve one world from one eve version at a time.                                                                                                                                                       |
+| `eve dev`                                                                             | After an eve version change. A session from an earlier `eve dev` run on the same version stays dormant until you restart with [`--resume`](/docs/reference/cli#local-workflow-recovery).                                       |
 
 eve ends a stranded session without running any of its code. When it ends depends on the kind of run:
 
@@ -32,7 +33,7 @@ For a root session, what happens next depends on how the message is addressed:
 
 Each retirement logs a `warn` record, `Reset stranded session`, with the previous session ID, both eve versions, and the `trigger`: `message`, `reset`, or `timeout`. The `trigger` for an explicit `end()` is `reset`.
 
-Ending a session can't be undone. A fresh session started by a message can read at most the stranded conversation's text. After an explicit end, the next session has no link to the stranded one. Rolling back to the eve version that built a session helps only before the session ends. On a world other than Vercel Workflow, pin the exact eve version in `package.json` so upgrades happen only when you choose.
+Ending a session can't be undone. A fresh session started by a message can read at most the stranded conversation's text. After an explicit end, the next session has no link to the stranded one. Rolling back to the eve version that built a session helps only before the session ends. On a world without deployment routing, pin the exact eve version in `package.json` so upgrades happen only when you choose.
 
 #### What a replacement session receives
 
