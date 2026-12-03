@@ -298,7 +298,7 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
   const filesPolicy = normalizeTeamsFilesPolicy(config.files);
   const onMessage = config.onMessage ?? defaultOnMessage;
   const onAnswers =
-    config.onAnswers ?? (config.onMessage === undefined ? defaultOnAnswers : rejectInput);
+    config.onAnswers ?? (config.onMessage === undefined ? defaultOnAnswers : dropUnmappedAnswer);
   const mergedEvents: TeamsChannelEvents = { ...defaultEvents, ...config.events };
 
   return defineChannel<
@@ -856,7 +856,10 @@ function defaultOnAnswers(
   return { auth: defaultTeamsAuth(activity) };
 }
 
-function rejectInput(): null {
+function dropUnmappedAnswer(): null {
+  log.warn(
+    "dropped a Teams input response: onMessage is customized but onAnswers is not; set onAnswers to accept card submissions",
+  );
   return null;
 }
 
