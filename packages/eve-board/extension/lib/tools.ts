@@ -6,9 +6,10 @@ import { z } from "zod";
 
 import type { BoardAuthorizeAction } from "./authorize.ts";
 import {
+  listAccessibleBoards,
+  matchesBoard,
   resolveBoards,
-  resolveSessionBoard,
-  selectBoard,
+  selectBoardAsync,
   type ResolvedBoardConfig,
 } from "./boards.ts";
 import type { BoardChannelMetadata } from "./board-channel.ts";
@@ -29,6 +30,7 @@ import {
   BOARD_NAME_PATTERN,
   BOARD_UPLOAD_LIMIT,
   boardAllows,
+  boardErrorCode,
   boardPostId,
   type BoardClient,
   type BoardMessage,
@@ -64,7 +66,7 @@ const boardOption = z
   .min(1)
   .optional()
   .describe(
-    "Which configured board to use, by key. Defaults to this session's board; required outside a board session when more than one board is configured.",
+    "Which board to use, by configured key, board name, or board ID (`brd_…`). Defaults to this session's board inside a board session, or to the team's default board (`General`) outside one when discovery is enabled; required outside a board session when multiple static boards are configured with discovery disabled.",
   );
 
 function postId(ctx: ToolContext) {
@@ -88,29 +90,34 @@ function currentThread(ctx: ToolContext): string | undefined {
   return boardMetadata(ctx).boardThread || undefined;
 }
 
-function targetBoard(
+async function targetBoard(
   settings: Settings,
   board: string | undefined,
   ctx: Pick<ToolContext, "channel">,
-): ResolvedBoardConfig {
-  return selectBoard(resolveBoards(settings()), board, sessionBoard(ctx));
+  options?: { readonly needsMetadata?: boolean },
+): Promise<ResolvedBoardConfig> {
+  return await selectBoardAsync(settings(), board, sessionBoard(ctx), options);
 }
 
-function clientFor(
+async function clientFor(
   settings: Settings,
   board: string | undefined,
   ctx: Pick<ToolContext, "channel">,
-): { readonly board: ResolvedBoardConfig; readonly client: BoardClient } {
-  const resolved = targetBoard(settings, board, ctx);
+): Promise<{ readonly board: ResolvedBoardConfig; readonly client: BoardClient }> {
+  const resolved = await targetBoard(settings, board, ctx);
   return { board: resolved, client: boardClients(resolved).model };
 }
 
-function threadOrCurrent(id: string | undefined, ctx: ToolContext, targetKey: string): string {
+function threadOrCurrent(
+  id: string | undefined,
+  ctx: ToolContext,
+  target: ResolvedBoardConfig,
+): string {
   if (id !== undefined) return id;
   const sessionKey = sessionBoard(ctx);
-  if (sessionKey !== undefined && sessionKey !== targetKey) {
+  if (sessionKey !== undefined && !matchesBoard(target, sessionKey)) {
     throw new Error(
-      `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${targetKey}".`,
+      `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${target.key}".`,
     );
   }
   const thread = currentThread(ctx);
@@ -120,39 +127,48 @@ function threadOrCurrent(id: string | undefined, ctx: ToolContext, targetKey: st
   return thread;
 }
 
-function replyTarget(
+async function replyTarget(
   settings: Settings,
   boardKey: string | undefined,
   id: string | undefined,
   ctx: ToolContext,
-): {
+): Promise<{
   readonly board: ResolvedBoardConfig;
   readonly client: BoardClient;
   readonly targetId: string;
-} {
+}> {
   if (id !== undefined) {
-    const { board, client } = clientFor(settings, boardKey, ctx);
+    const { board, client } = await clientFor(settings, boardKey, ctx);
     return { board, client, targetId: id };
   }
   const meta = boardMetadata(ctx);
   if (meta.boardThread) {
-    const { board, client } = clientFor(settings, boardKey, ctx);
+    const { board, client } = await clientFor(settings, boardKey, ctx);
     const sessionKey = meta.board || undefined;
-    if (sessionKey !== undefined && sessionKey !== board.key) {
-      throw new Error(
-        `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${board.key}".`,
-      );
+    if (sessionKey !== undefined) {
+      if (!matchesBoard(board, sessionKey)) {
+        throw new Error(
+          `Pass the thread's \`id\`: this session's thread is on board "${sessionKey}", not "${board.key}".`,
+        );
+      }
+    } else if (boardKey !== undefined && !board.shorthand) {
+      const own = await selectBoardAsync(settings(), undefined, undefined).catch(() => undefined);
+      if (own === undefined || !matchesBoard(board, own.key)) {
+        throw new Error(
+          `Pass the thread's \`id\`: this session's thread isn't on board "${board.key}".`,
+        );
+      }
     }
     return { board, client, targetId: meta.boardThread };
   }
   const held = activeSessionClaim();
   if (held !== null) {
-    if (boardKey !== undefined && boardKey !== held.board) {
+    const resolved = await selectBoardAsync(settings(), boardKey, held.board);
+    if (boardKey !== undefined && !matchesBoard(resolved, held.board)) {
       throw new Error(
-        `Pass the thread's \`id\`: this session holds task #${held.claim.taskId} on board "${held.board}", not "${boardKey}".`,
+        `Pass the thread's \`id\`: this session holds task #${held.claim.taskId} on board "${held.board}", not "${resolved.key}".`,
       );
     }
-    const resolved = resolveSessionBoard(settings(), held.board);
     return {
       board: resolved,
       client: boardClients(resolved).model,
@@ -201,9 +217,9 @@ async function settleSessionTask(
   stopClaimRenewal(held.claim.token);
   let resolved: ResolvedBoardConfig;
   try {
-    resolved = resolveSessionBoard(settings(), held.board);
+    resolved = await selectBoardAsync(settings(), undefined, held.board);
   } catch (error) {
-    clearSessionClaim();
+    if (boardErrorCode(error) === undefined) clearSessionClaim();
     throw error;
   }
   const client = boardClients(resolved).deployment;
@@ -323,6 +339,19 @@ function requireContent(text: string | undefined, attach: readonly string[] | un
   }
 }
 
+/** Lists the boards the agent can access. */
+export function defineBoardBoardsTool(settings: Settings) {
+  return defineTool({
+    deferred: true,
+    description:
+      "List the boards this agent can access, with each board's key or ID (`board`), display name, whether it is the team's default board, and visibility.",
+    inputSchema: z.object({}),
+    async execute() {
+      return await listAccessibleBoards(settings());
+    },
+  });
+}
+
 /** Lists the board's channels. */
 export function defineBoardChannelsTool(settings: Settings) {
   return defineTool({
@@ -332,7 +361,7 @@ export function defineBoardChannelsTool(settings: Settings) {
       board: boardOption,
     }),
     async execute({ board }, ctx) {
-      return { channels: await clientFor(settings, board, ctx).client.channels() };
+      return { channels: await (await clientFor(settings, board, ctx)).client.channels() };
     },
   });
 }
@@ -381,7 +410,7 @@ export function defineBoardReadTool(settings: Settings) {
       limit: z.number().int().min(1).max(100).optional(),
     }),
     async execute({ board: boardKey, id, link, after, ...query }, ctx) {
-      const board = clientFor(settings, boardKey, ctx).client;
+      const board = (await clientFor(settings, boardKey, ctx)).client;
       if (id !== undefined) return summarizeThread(await board.thread(id, { after }));
       if (link !== undefined) return summarizeThread(await board.linked(link));
       if (query.channel === undefined) throw new Error("Pass `id`, `link`, or `channel`.");
@@ -417,7 +446,7 @@ export function defineBoardPostTool(settings: Settings) {
     }),
     async execute({ board: boardKey, channel, text, attach, ...post }, ctx) {
       requireContent(text, attach);
-      const board = clientFor(settings, boardKey, ctx).client;
+      const board = (await clientFor(settings, boardKey, ctx)).client;
       const attachments = await uploadFiles(board, attach, ctx.getSandbox);
       return written(
         await board.post(channel, { ...post, attachments, id: postId(ctx), text: text ?? "" }),
@@ -449,7 +478,7 @@ export function defineBoardReplyTool(settings: Settings) {
     }),
     async execute({ board: boardKey, id, text, attach, ...post }, ctx) {
       requireContent(text, attach);
-      const { client: board, targetId } = replyTarget(settings, boardKey, id, ctx);
+      const { client: board, targetId } = await replyTarget(settings, boardKey, id, ctx);
       const attachments = await uploadFiles(board, attach, ctx.getSandbox);
       return written(
         await board.reply(targetId, {
@@ -475,7 +504,7 @@ export function defineBoardNoteTool(settings: Settings) {
       text: z.string().min(1).max(BOARD_TEXT_LIMIT),
     }),
     async execute({ board: boardKey, id, text }, ctx) {
-      const { client: board, targetId } = replyTarget(settings, boardKey, id, ctx);
+      const { client: board, targetId } = await replyTarget(settings, boardKey, id, ctx);
       return written(
         await board.reply(targetId, {
           id: postId(ctx),
@@ -499,7 +528,7 @@ export function defineBoardReactTool(settings: Settings) {
       remove: z.boolean().optional(),
     }),
     async execute({ board: boardKey, id, emoji, remove }, ctx) {
-      await clientFor(settings, boardKey, ctx).client.react(id, emoji, { remove });
+      await (await clientFor(settings, boardKey, ctx)).client.react(id, emoji, { remove });
       return { ok: true };
     },
   });
@@ -524,7 +553,13 @@ export function defineBoardLabelTool(settings: Settings) {
         ),
     }),
     async execute({ board: boardKey, id, set, unset, if: conditions }, ctx) {
-      await clientFor(settings, boardKey, ctx).client.label(id, { if: conditions, set, unset });
+      await (
+        await clientFor(settings, boardKey, ctx)
+      ).client.label(id, {
+        if: conditions,
+        set,
+        unset,
+      });
       return { ok: true };
     },
   });
@@ -551,9 +586,9 @@ export function defineBoardScheduleTool(settings: Settings) {
         .describe("Also post it to the thread's synced platforms, such as Slack."),
     }),
     async execute({ board: boardKey, id, sync, ...timing }, ctx) {
-      const { board: resolved, client: board } = clientFor(settings, boardKey, ctx);
+      const { board: resolved, client: board } = await clientFor(settings, boardKey, ctx);
       const schedule = await board.schedule(
-        { re: threadOrCurrent(id, ctx, resolved.key) },
+        { re: threadOrCurrent(id, ctx, resolved) },
         { ...timing, noSync: sync !== true },
       );
       return { id: schedule.id, next: schedule.next, re: schedule.re };
@@ -572,7 +607,7 @@ export function defineBoardCancelScheduleTool(settings: Settings) {
       id: z.string().min(1).describe("The schedule's ID."),
     }),
     async execute({ board: boardKey, id }, ctx) {
-      return await clientFor(settings, boardKey, ctx).client.cancelSchedule(id);
+      return await (await clientFor(settings, boardKey, ctx)).client.cancelSchedule(id);
     },
   });
 }
@@ -589,9 +624,10 @@ export function defineBoardSchedulesTool(settings: Settings) {
       channel: z.string().min(1).optional(),
     }),
     async execute({ board: boardKey, id, channel }, ctx) {
-      const { board: resolved, client: board } = clientFor(settings, boardKey, ctx);
+      const { board: resolved, client: board } = await clientFor(settings, boardKey, ctx);
       const sessionKey = sessionBoard(ctx);
-      const sameBoard = sessionKey === undefined || sessionKey === resolved.key;
+      const sameBoard =
+        sessionKey === undefined ? boardKey === undefined : matchesBoard(resolved, sessionKey);
       const re = id ?? (channel === undefined && sameBoard ? currentThread(ctx) : undefined);
       const schedules = await board.schedules(
         re !== undefined
@@ -618,7 +654,7 @@ export function defineBoardActorsTool(settings: Settings) {
     }),
     async execute({ board: boardKey, search, limit }, ctx) {
       const needle = search?.toLowerCase();
-      const actors = (await clientFor(settings, boardKey, ctx).client.actors()).filter(
+      const actors = (await (await clientFor(settings, boardKey, ctx)).client.actors()).filter(
         (actor) =>
           needle === undefined ||
           actor.handle.toLowerCase().includes(needle) ||
@@ -649,7 +685,9 @@ export function defineBoardCreateTaskTool(settings: Settings) {
       noSync: z.boolean().optional(),
     }),
     async execute({ board: boardKey, channel, ...task }, ctx) {
-      const created = await clientFor(settings, boardKey, ctx).client.createTask(channel, {
+      const created = await (
+        await clientFor(settings, boardKey, ctx)
+      ).client.createTask(channel, {
         ...task,
         id: postId(ctx),
       });
@@ -774,7 +812,7 @@ async function watchAuthorizationDenial(
     const callerBoard =
       typeof caller.attributes.board_key === "string" ? caller.attributes.board_key : undefined;
     if (
-      (callerBoard !== undefined && callerBoard !== board.key) ||
+      (callerBoard !== undefined && !matchesBoard(board, callerBoard)) ||
       (callerBoard === undefined && !board.shorthand)
     ) {
       return claiming
@@ -802,7 +840,7 @@ async function authorizingWatch(
   ctx: ToolContext,
   details: AuthorizeDetails = {},
 ) {
-  const resolved = targetBoard(settings, board, ctx);
+  const resolved = await targetBoard(settings, board, ctx, { needsMetadata: true });
   await assertWatchAuthorized(resolved, action, ctx, details);
   return { config: resolved, ...boardClients(resolved) };
 }
@@ -901,24 +939,33 @@ export function defineBoardWatchesTool(settings: Settings) {
   return defineTool({
     deferred: true,
     description:
-      "List your board watches: each one's ID and what it matches, and with `details`, what it does. Defaults to this session's board inside a board session; outside one, omitting `board` when multiple boards are configured lists every authorized board's watches grouped by board.",
+      "List your board watches: each one's ID and what it matches, and with `details`, what it does. Defaults to this session's board inside a board session; outside one, defaults to the team's default board (`General`) when discovery is enabled, or lists every authorized static board grouped by board when multiple static boards are configured with discovery disabled.",
     inputSchema: z.object({
       board: boardOption,
       details: z.boolean().optional().describe("Also read each watch's instructions and action."),
     }),
     async execute({ board: boardKey, details }, ctx) {
-      const set = resolveBoards(settings());
+      const currentSettings = settings();
+      const set = resolveBoards(currentSettings);
       const sessionKey = sessionBoard(ctx);
-      if (boardKey !== undefined || sessionKey !== undefined || set.byKey.size === 1) {
-        const resolved = selectBoard(set, boardKey, sessionKey);
-        await assertWatchAuthorized(resolved, "watches", ctx);
-        const { deployment, watchChannel } = boardClients(resolved);
+      if (
+        set.fallback !== undefined ||
+        boardKey !== undefined ||
+        sessionKey !== undefined ||
+        set.byKey.size === 1
+      ) {
+        const { config, deployment, watchChannel } = await authorizingWatch(
+          () => currentSettings,
+          boardKey,
+          "watches",
+          ctx,
+        );
         const watches = await listWatches({
           client: deployment,
           details: details === true,
           watchChannel,
         });
-        return set.shorthand ? { watches } : { board: resolved.key, watches };
+        return config.shorthand ? { watches } : { board: config.key, watches };
       }
       const checked = await Promise.all(
         [...set.byKey.values()].map(async (entry) => ({
@@ -1019,7 +1066,9 @@ export function defineBoardTasksTool(settings: Settings) {
       limit: z.number().int().min(1).max(100).optional(),
     }),
     async execute({ board: boardKey, ...query }, ctx) {
-      const page = await clientFor(settings, boardKey, ctx).client.tasks({
+      const page = await (
+        await clientFor(settings, boardKey, ctx)
+      ).client.tasks({
         ...query,
         limit: query.limit ?? 50,
       });
@@ -1088,7 +1137,7 @@ export function defineBoardClaimTaskTool(settings: Settings) {
       }
       claimingSessions.add(ctx.session.id);
       try {
-        const resolved = targetBoard(settings, boardKey, ctx);
+        const resolved = await targetBoard(settings, boardKey, ctx, { needsMetadata: true });
         const { deployment, model, watchChannel } = boardClients(resolved);
         let claimChannel = channel;
         if (id !== undefined) {

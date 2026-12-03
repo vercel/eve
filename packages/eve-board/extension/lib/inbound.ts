@@ -109,7 +109,11 @@ export function boardMessageContent(message: BoardMessage, boardKey?: string): M
 
 export async function fetchBoardAttachment(
   url: string,
-  client: BoardClient | ((boardKey: string | undefined) => BoardClient | undefined),
+  client:
+    | BoardClient
+    | ((
+        boardKey: string | undefined,
+      ) => BoardClient | undefined | Promise<BoardClient | undefined>),
   maxBytes: number,
 ): Promise<FetchFileResult | null> {
   if (!url.startsWith(ATTACHMENT_URL)) return null;
@@ -133,7 +137,7 @@ export async function fetchBoardAttachment(
     return null;
   }
   if (attachmentId.length === 0 || attachmentId.includes("/")) return null;
-  const resolved = typeof client === "function" ? client(boardKey) : client;
+  const resolved = typeof client === "function" ? await client(boardKey) : client;
   if (resolved === undefined) return null;
   const response = await resolved.download(attachmentId);
   return {
