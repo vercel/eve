@@ -121,21 +121,31 @@ import { defineAgent, defineDynamic } from "eve";
 
 export default defineAgent({
   model: defineDynamic(async (ctx) => {
-    const hasImage = (await ctx.messages()).some(
-      (message) =>
-        message.role === "user" &&
-        Array.isArray(message.content) &&
-        message.content.some(
+    const hasImage = (await ctx.messages()).some((message) => {
+      if (message.role === "user" && Array.isArray(message.content)) {
+        return message.content.some(
           (part) =>
             part.type === "image" || (part.type === "file" && part.mediaType.startsWith("image/")),
-        ),
-    );
+        );
+      }
+      if (message.role === "tool") {
+        return message.content.some(
+          (part) =>
+            part.type === "tool-result" &&
+            part.output.type === "content" &&
+            part.output.value.some(
+              (item) => item.type === "file" && item.mediaType.startsWith("image/"),
+            ),
+        );
+      }
+      return false;
+    });
     return hasImage ? "google/gemini-3.5-flash" : "zai/glm-5.2";
   }),
 });
 ```
 
-Changing models can reduce prompt-cache reuse. Use a session- or turn-keyed memo for a decision that should stay fixed. See [Choose the model dynamically](/docs/agent-config#choose-the-model-dynamically).
+Inspect `role === "tool"` results in addition to user messages, because `read_file` and tools using `toolOutputPart.file()` return images inside `tool-result` content outputs. Changing models can reduce prompt-cache reuse. Use a session- or turn-keyed memo for a decision that should stay fixed. See [Choose the model dynamically](/docs/agent-config#choose-the-model-dynamically).
 
 ## Dynamic subagents
 
