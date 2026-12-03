@@ -127,6 +127,7 @@ export function createHostSpec(
     preset,
     routes,
     runtime: {
+      inlineWorkflowDelivery: !development && (process.env.WORKFLOW_INLINE_DELIVERY ?? "1") === "1",
       localTracing: development && !instrumented,
       workflowSandbox: hasWorkflowProgram(manifest),
     },

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 import type { World } from "#compiled/@workflow/world/index.js";
-import { resolveExpectedWorkflowVersion } from "#internal/application/package.js";
+import { version as expectedWorkflowVersion } from "#compiled/@workflow/core/version.js";
 import {
   assertWorkflowWorldCompatibility,
   type WorkflowWorldManifest,
@@ -26,12 +26,6 @@ export function validateWorkflowWorld(input: ValidateWorkflowWorldInput): assert
 
 function assertConfiguredWorldCompatibility(packageName: string | undefined): void {
   if (packageName === undefined) {
-    return;
-  }
-
-  const expectedWorkflowVersion = resolveExpectedWorkflowVersion();
-
-  if (expectedWorkflowVersion === undefined) {
     return;
   }
 

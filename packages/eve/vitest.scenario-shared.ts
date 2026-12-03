@@ -60,6 +60,7 @@ export const PRODUCTION_BUILD_SCENARIO_FILES = [
   "src/internal/nitro/host/host-config-isolation.scenario.test.ts",
   "src/internal/nitro/host/host-routes.scenario.test.ts",
   "src/internal/nitro/host/instrumentation-entry.scenario.test.ts",
+  "src/internal/nitro/host/inline-workflow-delivery.scenario.test.ts",
   "src/internal/nitro/host/react-server-module-map.scenario.test.ts",
   "src/internal/nitro/host/relocated-production.scenario.test.ts",
   "src/internal/nitro/host/start-production-server.scenario.test.ts",

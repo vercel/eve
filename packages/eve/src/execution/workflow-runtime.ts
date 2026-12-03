@@ -44,7 +44,7 @@ import {
   type WorkflowFunction,
   type WorkflowMetadata,
 } from "#internal/workflow/runtime.js";
-import { assertStartClaims, pinRunId } from "#internal/workflow/start-claim.js";
+import { assertStartClaims } from "#internal/workflow/start-claim.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 import { normalizeEveAttributes } from "#runtime/attributes/normalize.js";
@@ -512,19 +512,10 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
       deploymentId,
     };
     if (claim === undefined) return await start(workflow, args, startOptions);
-    const pinned = pinRunId(await getWorld(), startOptions);
-    const run = await start(workflow, args, {
+    return await start(workflow, args, {
       ...startOptions,
-      hook: claim(pinned.runId),
-      world: pinned.world,
+      hook: ({ runId }) => claim(runId),
     });
-    if (run.runId !== pinned.runId) {
-      await run.cancel().catch(() => {});
-      throw new Error(
-        `Workflow started run "${run.runId}" instead of the pinned "${pinned.runId}", so its claimed hook names the wrong run.`,
-      );
-    }
-    return run;
   });
 }
 

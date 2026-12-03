@@ -18,6 +18,7 @@ const WORKFLOW_SOURCE_MODULE_ALIASES: Readonly<Record<string, string>> = {
   "workflow/internal/builtins": "src/internal/workflow/builtins.ts",
 };
 const WORKFLOW_MODULE_ALIASES: Readonly<Record<string, string>> = {
+  "@workflow/core/inline-entry": "src/compiled/@workflow/core/inline-entry.js",
   "workflow/errors": "src/compiled/@workflow/errors/index.js",
   "workflow/internal/private": "src/compiled/@workflow/core/private.js",
 };
@@ -418,50 +419,6 @@ export function resolveInstalledPackageInfo(): InstalledPackageInfo {
   };
 
   return cachedPackageInfo;
-}
-
-const EXPECTED_WORKFLOW_VERSION_PACKAGE = "@workflow/core";
-
-function readWorkflowVersionFromManifest(value: unknown): string | undefined {
-  const manifest = value as {
-    dependencies?: Record<string, unknown>;
-    devDependencies?: Record<string, unknown>;
-    peerDependencies?: Record<string, unknown>;
-  };
-
-  for (const section of [
-    manifest.devDependencies,
-    manifest.dependencies,
-    manifest.peerDependencies,
-  ]) {
-    const declared = section?.[EXPECTED_WORKFLOW_VERSION_PACKAGE];
-
-    if (typeof declared === "string" && declared.trim().length > 0) {
-      return declared;
-    }
-  }
-
-  return undefined;
-}
-
-export function resolveExpectedWorkflowVersion(): string | undefined {
-  const packageRoot = tryResolvePackageRoot();
-
-  if (packageRoot !== undefined) {
-    try {
-      return readWorkflowVersionFromManifest(
-        JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")),
-      );
-    } catch {}
-  }
-
-  try {
-    return readWorkflowVersionFromManifest(
-      JSON.parse(readFileSync(packageRequire.resolve(`${EVE_PACKAGE_NAME}/package.json`), "utf8")),
-    );
-  } catch {
-    return undefined;
-  }
 }
 
 export function resolveWorkflowModulePath(specifier: string): string {

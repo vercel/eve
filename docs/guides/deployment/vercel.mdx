@@ -146,6 +146,14 @@ Vercel configures these services from the build output:
 
 Prebuilt deployments don't upload eve's agent summary, so the project overview card can show zero tools, connections, channels, and schedules. To populate it, use a hosted build: `eve deploy`, `vercel deploy --prod` without `--prebuilt`, or a Git-connected deployment.
 
+## Inline Workflow delivery
+
+Production eve hosts enable inline Workflow delivery by default, without an environment setting. Eligible workflow starts and hook resumes can execute their first delivery in the calling request. Other deliveries use the queue.
+
+Only one eligible inline attempt is allowed per request. Additional starts or resumes, including child runs, use the queue because request observability associates one Workflow run with a request. A failed or refused hold does not restore the attempt.
+
+Set `WORKFLOW_INLINE_DELIVERY=0` at runtime to disable inline delivery. Set it to `0` when building to omit the caller-bundle import; rebuild without `0` to restore the default. Development builds use queued delivery.
+
 ## Verify the deployment
 
 For a single unnamed agent, check the health route and connect the development TUI:

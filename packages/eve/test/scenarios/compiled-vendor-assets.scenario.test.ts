@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
-import { parseWithRolldownAst } from "../../src/internal/bundler/rolldown.js";
+import { buildWithRolldown, parseWithRolldownAst } from "../../src/internal/bundler/rolldown.js";
 import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
 
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
@@ -195,6 +195,77 @@ type Note = 'request from "./not-an-import"';`,
 
     const { answer } = await import(pathToFileURL(join(compiledRoot, "library", "index.js")).href);
     expect(answer).toBe(42);
+  });
+
+  it("vendors the Node workflow runtime with a replaceable inline entry", async () => {
+    const root = await createTemporaryDirectory("eve-vendor-workflow-inline-");
+    const coreRoot = join(root, "node_modules", "@workflow", "core");
+    const compiledRoot = join(root, "compiled");
+    await mkdir(join(coreRoot, "dist", "runtime"), { recursive: true });
+    await writeFile(join(root, "package.json"), JSON.stringify({ type: "module" }));
+    await writeFile(
+      join(coreRoot, "package.json"),
+      JSON.stringify({
+        name: "@workflow/core",
+        version: "0.0.0",
+        type: "module",
+        exports: {
+          ".": "./dist/runtime.js",
+          "./runtime": "./dist/runtime.js",
+          "./inline-entry": "./dist/inline-entry.js",
+        },
+      }),
+    );
+    await writeFile(
+      join(coreRoot, "dist", "runtime.js"),
+      'import { registerBundledQuickJSEngine } from "./runtime/quickjs-engine.js"; registerBundledQuickJSEngine(); export const load = () => import("@workflow/core/inline-entry");',
+    );
+    await writeFile(
+      join(coreRoot, "dist", "runtime", "quickjs-engine.js"),
+      'export const registerBundledQuickJSEngine = () => import("./quickjs-runtime.js");',
+    );
+    await writeFile(join(coreRoot, "dist", "inline-entry.js"), "export {};");
+    const [{ runVendor }, { default: coreVendor }] = await Promise.all([
+      import(
+        pathToFileURL(join(EVE_PACKAGE_ROOT, "scripts", "vendor-compiled", "_shared.mjs")).href
+      ),
+      import(
+        pathToFileURL(join(EVE_PACKAGE_ROOT, "scripts", "vendor-compiled", "@workflow", "core.mjs"))
+          .href
+      ),
+    ]);
+    await runVendor({
+      packageRoot: root,
+      compiledRoot,
+      scriptFiles: [],
+      modules: [
+        {
+          ...coreVendor,
+          entries: coreVendor.entries.filter((entry: { outputPath: string }) =>
+            ["runtime", "inline-entry"].includes(entry.outputPath),
+          ),
+          copyDeclarations: undefined,
+        },
+      ],
+    });
+
+    const replacement = join(root, "replacement.mjs");
+    await writeFile(replacement, 'export const registration = "inline";');
+    for (const [mode, target] of [
+      ["queued", join(compiledRoot, "@workflow", "core", "inline-entry.js")],
+      ["inline", replacement],
+    ] as const) {
+      const output = join(root, `${mode}.mjs`);
+      await buildWithRolldown({
+        input: join(compiledRoot, "@workflow", "core", "runtime.js"),
+        platform: "node",
+        resolve: { alias: { "@workflow/core/inline-entry": target } },
+        output: { file: output, format: "esm", codeSplitting: false },
+      });
+      const { load } = await import(pathToFileURL(output).href);
+      const loaded = await load();
+      expect(loaded.registration ?? "queued").toBe(mode);
+    }
   });
 
   it("leaves Zod's process-global configuration to the app", async () => {

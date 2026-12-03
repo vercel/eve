@@ -170,6 +170,20 @@ afterEach(() => {
 });
 
 describe("createHostSpec", () => {
+  it.each([
+    [undefined, VERCEL, true],
+    ["0", VERCEL, false],
+    ["true", VERCEL, false],
+    ["1", DEVELOPMENT, false],
+    ["1", VERCEL, true],
+  ] as const)(
+    "applies the production inline delivery default with %s",
+    async (flag, mode, expected) => {
+      vi.stubEnv("WORKFLOW_INLINE_DELIVERY", flag);
+      expect(spec(await compileAgent(), mode).runtime.inlineWorkflowDelivery).toBe(expected);
+    },
+  );
+
   it("captures traces locally in dev and adds no other runtime plugin", async () => {
     const development = spec(await compileAgent(), DEVELOPMENT);
     expect(development.runtime.localTracing).toBe(true);

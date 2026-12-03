@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  resolveExpectedWorkflowVersion,
-  resolveWorkflowModulePath,
-} from "#internal/application/package.js";
+import { version as workflowCoreVersion } from "#compiled/@workflow/core/version.js";
+import { resolveWorkflowModulePath } from "#internal/application/package.js";
 
 describe("resolveWorkflowModulePath", () => {
   it("resolves historical workflow specifiers to narrowed runtime modules", () => {
@@ -23,8 +21,8 @@ describe("resolveWorkflowModulePath", () => {
   });
 });
 
-describe("resolveExpectedWorkflowVersion", () => {
-  it("reads the @workflow/core line from eve's own package.json", () => {
-    expect(resolveExpectedWorkflowVersion()).toMatch(/^\d+\.\d+\.\d+/);
+describe("vendored Workflow version", () => {
+  it("returns a semantic version for the vendored Core runtime", () => {
+    expect(workflowCoreVersion).toMatch(/^\d+\.\d+\.\d+/);
   });
 });
