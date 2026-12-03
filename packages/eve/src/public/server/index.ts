@@ -4,7 +4,10 @@ import { SessionNotActiveError } from "#channel/session-not-active-error.js";
 import { controlCommand, type SessionControlOptions } from "#channel/types.js";
 import { readSessionEventHistory, streamSessionEvents } from "#execution/session-event-stream.js";
 import { prewarmWorkflowSession } from "#execution/session-prewarm.js";
-import { dispatchWorkflowSessionCommand } from "#execution/workflow-runtime.js";
+import {
+  assertFollowableSession,
+  dispatchWorkflowSessionCommand,
+} from "#execution/workflow-runtime.js";
 import { getWorld } from "#internal/workflow/runtime.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -43,7 +46,10 @@ export const sessions = {
   attach(sessionId: string): SessionReader {
     return {
       id: sessionId,
-      stream: (options) => streamSessionEvents(sessionId, options),
+      async *stream(options) {
+        if (options?.follow !== false) await assertFollowableSession(sessionId);
+        yield* streamSessionEvents(sessionId, options);
+      },
     };
   },
 
