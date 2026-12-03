@@ -86,6 +86,9 @@ describe("chunked SessionRecord", () => {
     });
     expect(loaded.checkpoint.history).toEqual([msg("one"), msg("two"), msg("three")]);
     expect(loaded.recovery).toBeUndefined();
+    expect(() => {
+      (loaded.checkpoint.history[0] as { content: string }).content = "edited";
+    }).toThrow(TypeError);
   });
 
   it("rewrites and reports obsolete chunks after compaction without deleting before commit", async () => {
