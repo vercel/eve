@@ -15,6 +15,8 @@ export interface VideoStoragePutInput {
   readonly metadata?: Readonly<Record<string, string>>;
   /** Optional retention time in days for backends that support automatic expiration. */
   readonly ttlDays?: number;
+  /** Optional Cache-Control max-age duration in seconds overriding the adapter default for this write. */
+  readonly cacheControlMaxAge?: number;
   /** Signal used to cancel the storage write. */
   readonly signal: AbortSignal;
 }
@@ -51,6 +53,8 @@ export interface StoredVideo {
 export interface VideoStorageGetInput {
   /** Storage key of the video to retrieve. */
   readonly key: string;
+  /** Optional hint to bypass backend CDN caching when reading mutable objects. */
+  readonly useCache?: boolean;
   /** Signal used to cancel the storage read. */
   readonly signal: AbortSignal;
 }

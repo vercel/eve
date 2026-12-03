@@ -271,7 +271,34 @@ describe("session media manifest", () => {
     const loaded = await loadSessionManifest(opts);
     eq(loaded?.assets.length, MAX_MANIFEST_ASSETS);
     eq(loaded?.counters.video, MAX_MANIFEST_ASSETS + 7);
-    assert.ok(storage.keys().includes(sessionManifestKey(sessionId)));
+    assert.ok(
+      storage.keys().some((k) => k.startsWith(`${sessionVideoPrefix(sessionId)}/manifest/`)),
+    );
+    eq(storage.keys().includes(sessionManifestKey(sessionId)), false);
+
+    const noListEntries = new Map<string, Uint8Array>();
+    let sawNoCacheGet = false;
+    let sawZeroCachePut = false;
+    const noListStorage: VideoStorage = {
+      async put(input) {
+        if (input.cacheControlMaxAge === 0) sawZeroCachePut = true;
+        noListEntries.set(input.key, Uint8Array.from(input.data));
+        return { key: input.key, mediaType: input.mediaType, bytes: input.data.byteLength };
+      },
+      async get(input) {
+        if (input.useCache === false) sawNoCacheGet = true;
+        const data = noListEntries.get(input.key);
+        return data
+          ? { key: input.key, data, mediaType: "application/json", bytes: data.byteLength }
+          : null;
+      },
+    };
+    const noListOpts = { sessionId: "sess-nolist", storage: noListStorage };
+    await recordSessionAssets(noListOpts, [{ kind: "video", mediaType: "video/mp4" }]);
+    eq((await findManifestAsset(noListOpts, "take-01"))?.id, "take-01");
+    eq(sawZeroCachePut, true);
+    eq(sawNoCacheGet, true);
+    assert.ok(noListEntries.has(sessionManifestKey("sess-nolist")));
   });
 
   test("falls back to sandbox (stripping foreign storageKeys), and to storage.list for legacy blobs", async () => {

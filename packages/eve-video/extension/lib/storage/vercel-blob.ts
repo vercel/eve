@@ -53,11 +53,19 @@ export function vercelBlob(options: VercelBlobVideoStorageOptions = {}): VideoSt
   const prefix = normalizeStorageKey(rawPrefix);
 
   return {
-    async put({ key: rawKey, data, mediaType, ttlDays: itemTtl, signal }) {
+    async put({
+      key: rawKey,
+      data,
+      mediaType,
+      ttlDays: itemTtl,
+      cacheControlMaxAge: itemCacheControl,
+      signal,
+    }) {
       signal.throwIfAborted();
       const key = normalizeStorageKey(rawKey);
       const body = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
       const ttlDays = itemTtl ?? options.ttlDays;
+      const cacheControlMaxAge = itemCacheControl ?? options.cacheControlMaxAge;
       const res = await put(`${prefix}/${key}`, body, {
         access,
         addRandomSuffix: options.addRandomSuffix ?? false,
@@ -66,9 +74,7 @@ export function vercelBlob(options: VercelBlobVideoStorageOptions = {}): VideoSt
         multipart: options.multipart ?? data.byteLength > 5 * 1024 * 1024,
         abortSignal: signal,
         ...creds(options),
-        ...(options.cacheControlMaxAge !== undefined && {
-          cacheControlMaxAge: options.cacheControlMaxAge,
-        }),
+        ...(cacheControlMaxAge !== undefined && { cacheControlMaxAge }),
         ...(ttlDays !== undefined && { ttlDays }),
       });
       const logicalKey = options.addRandomSuffix
@@ -85,10 +91,15 @@ export function vercelBlob(options: VercelBlobVideoStorageOptions = {}): VideoSt
         ...(res.expiresAt && { expiresAt: res.expiresAt.toISOString() }),
       };
     },
-    async get({ key: rawKey, signal }) {
+    async get({ key: rawKey, useCache, signal }) {
       signal.throwIfAborted();
       const key = normalizeStorageKey(rawKey);
-      const res = await get(`${prefix}/${key}`, { access, abortSignal: signal, ...creds(options) });
+      const res = await get(`${prefix}/${key}`, {
+        access,
+        ...(useCache !== undefined && { useCache }),
+        abortSignal: signal,
+        ...creds(options),
+      });
       if (!res) return null;
       if (res.statusCode !== 200 || !res.stream)
         throw new Error(`Vercel Blob returned ${res.statusCode} without a video stream.`);

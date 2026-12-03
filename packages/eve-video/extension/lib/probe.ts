@@ -30,9 +30,14 @@ const JPEG_SOF = new Set([
 export function probeVideoMetadata(bytes: Uint8Array): VideoContainerMetadata {
   try {
     if (bytes.byteLength < 8) return {};
-    return bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3
-      ? probeEbmlVideo(bytes)
-      : probeIsoBmffVideo(bytes);
+    const out =
+      bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3
+        ? probeEbmlVideo(bytes)
+        : probeIsoBmffVideo(bytes);
+    if (out.durationSeconds !== undefined) {
+      return { ...out, durationSeconds: Math.round(out.durationSeconds * 1000) / 1000 };
+    }
+    return out;
   } catch {
     return {};
   }

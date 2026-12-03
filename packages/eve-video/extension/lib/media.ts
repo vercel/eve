@@ -27,7 +27,7 @@ const RES_PRESETS: Record<
   string,
   { readonly shortSide: number; readonly dims: readonly `${number}x${number}`[] }
 > = {
-  "480p": { shortSide: 480, dims: ["854x480", "480x854", "480x480"] },
+  "480p": { shortSide: 480, dims: ["848x480", "480x848", "480x480"] },
   "720p": { shortSide: 720, dims: ["1280x720", "720x1280", "720x720"] },
   "1080p": { shortSide: 1080, dims: ["1920x1080", "1080x1920", "1080x1080"] },
   "4k": { shortSide: 2160, dims: ["3840x2160", "2160x3840", "2160x2160"] },

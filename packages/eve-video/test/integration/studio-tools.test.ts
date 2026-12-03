@@ -590,7 +590,8 @@ describe("video__publish, video__list, and multi-turn Slack iteration lifecycle"
     eq(take2Res.output.videos[0].id, "take-02");
     await deliverToSlack("call-t2", "video__generate", take2Res.output);
 
-    const keysBeforePromote = storage.keys().length;
+    const mediaKeys = () => storage.keys().filter((k) => !k.includes("/manifest/"));
+    const keysBeforePromote = mediaKeys().length;
     const promoted = await runTool(
       publishTool,
       {
@@ -601,7 +602,7 @@ describe("video__publish, video__list, and multi-turn Slack iteration lifecycle"
       },
       ctx,
     );
-    eq(storage.keys().length, keysBeforePromote);
+    eq(mediaKeys().length, keysBeforePromote);
     deq(
       [
         promoted.status,
