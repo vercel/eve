@@ -73,6 +73,17 @@ export async function parseWithRolldownModule(filename: string, sourceText: stri
   });
 }
 
+export async function hasEsmModuleSyntaxWithRolldown(
+  filename: string,
+  sourceText: string,
+): Promise<boolean> {
+  const { parseSync } = await loadRolldownUtils();
+  return parseSync(filename, sourceText, {
+    lang: inferRolldownParserLanguage(filename),
+    sourceType: "unambiguous",
+  }).module.hasModuleSyntax;
+}
+
 export async function buildWithRolldown(options: BuildOptions): Promise<RolldownOutput> {
   assertCustomRolldownConditionNames(options);
   const { build } = await loadRolldown();

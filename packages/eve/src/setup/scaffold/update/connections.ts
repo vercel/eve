@@ -11,7 +11,7 @@ import {
   type OpenApiEndpoint,
 } from "../connections/catalog.js";
 import { pathExists, writeTextFile } from "../files.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION, resolveVersionToken } from "../version-tokens.js";
+import { resolveConnectPackageVersion } from "../version-tokens.js";
 import { getSupportedModuleBaseName, matchesSupportedModuleBaseName } from "./module-files.js";
 import { patchPackageJson } from "./package-json.js";
 import type { PackageJsonMutation } from "./channels.js";
@@ -159,11 +159,10 @@ async function ensureConnectDependency(
 export async function ensureConnectionDependencies(
   options: EnsureConnectionDependenciesOptions,
 ): Promise<PackageJsonMutation[]> {
-  const version = resolveVersionToken(
-    "connectPackageVersion",
-    options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
+  return ensureConnectDependency(
+    join(options.projectRoot, "package.json"),
+    resolveConnectPackageVersion(options.connectPackageVersion),
   );
-  return ensureConnectDependency(join(options.projectRoot, "package.json"), version);
 }
 
 function envKeyPresent(source: string, key: string): boolean {
@@ -220,14 +219,10 @@ export async function ensureConnection(
 
   const packageJsonUpdated: PackageJsonMutation[] = [];
   if (auth.kind === "connect") {
-    const connectPackageVersion = resolveVersionToken(
-      "connectPackageVersion",
-      options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-    );
     packageJsonUpdated.push(
       ...(await ensureConnectDependency(
         join(options.projectRoot, "package.json"),
-        connectPackageVersion,
+        resolveConnectPackageVersion(options.connectPackageVersion),
       )),
     );
   }

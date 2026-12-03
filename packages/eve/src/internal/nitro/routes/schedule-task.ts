@@ -1,4 +1,5 @@
 import { expectScheduleRun, ScheduleDispatcher } from "#channel/schedule.js";
+import { installedInProcessRuntime } from "#execution/hosts.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
 import { loadResolvedCompiledScheduleByTaskName } from "#runtime/schedules/resolve-schedule.js";
@@ -44,7 +45,7 @@ export async function dispatchScheduleTaskFromArtifacts(
   });
 
   const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
-  const runtime = createWorkflowRuntime({ compiledArtifactsSource });
+  const runtime = installedInProcessRuntime() ?? createWorkflowRuntime({ compiledArtifactsSource });
   const dispatcher = new ScheduleDispatcher({
     runtime,
     channels: bundle.graph.root.channels,
@@ -63,10 +64,6 @@ export async function dispatchScheduleTaskFromArtifacts(
   }
 
   const result = await dispatcher.trigger(dispatchInput);
-
-  if (result.waitUntilTasks.length > 0) {
-    await Promise.allSettled(result.waitUntilTasks);
-  }
 
   return {
     scheduleId: schedule.name,

@@ -108,18 +108,30 @@ describe("routeDeliverPayload", () => {
     expect(kept.forSelf).toEqual({ message: "hello" });
   });
 
-  it("cancels the turn when a child's budget prompt is stopped", () => {
+  it("cancels the turn for every stopped child budget prompt in a payload", () => {
     const session = withRelays(
       withPublished(createSession(), [
         ...started,
-        opened("limit", { kind: "budget", prompt: "?" }),
+        opened("limit-1", { kind: "budget", prompt: "?" }),
+        opened("limit-2", { kind: "budget", prompt: "?" }),
       ]),
-      { limit: { childContinuationToken: "child" } },
+      {
+        "limit-1": { childContinuationToken: "child-1" },
+        "limit-2": { childContinuationToken: "child-2" },
+      },
     );
     const routed = routeDeliverPayload({
-      payload: { answers: [{ interactionId: "limit", optionId: "deny" }] },
+      payload: {
+        answers: [
+          { interactionId: "limit-1", optionId: "deny" },
+          { interactionId: "limit-2", optionId: "deny" },
+        ],
+      },
       state: session.state,
     });
-    expect(routed.parentAction).toMatchObject({ kind: "cancel-turn" });
+    expect(routed.parentActions).toMatchObject([
+      { answer: { interactionId: "limit-1", optionId: "deny" }, kind: "cancel-turn" },
+      { answer: { interactionId: "limit-2", optionId: "deny" }, kind: "cancel-turn" },
+    ]);
   });
 });

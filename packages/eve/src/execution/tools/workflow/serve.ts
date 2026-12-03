@@ -33,6 +33,7 @@ import type {
 import type { WorkflowToolRunInbox } from "#execution/tools/workflow/owner.js";
 import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+import { sameTokenUsage } from "#shared/token-usage-math.js";
 import type { ToolContext } from "#tools/definition.js";
 import type {
   WorkflowServeCall,
@@ -180,7 +181,7 @@ class WorkflowServeCalls implements WorkflowBodyControl {
     const { from } = this.latest;
     this.replies = this.replies.then(async () => {
       const usage = this.usage.total();
-      if (usage === undefined || isSameUsage(usage, this.carriedUsage)) return;
+      if (usage === undefined || sameTokenUsage(usage, this.carriedUsage)) return;
       this.carriedUsage = usage;
       await this.owner.send({ from, kind: "usage", usage });
     });
@@ -263,17 +264,6 @@ class WorkflowServeCalls implements WorkflowBodyControl {
       ...(usage !== undefined && { usage }),
     });
   }
-}
-
-function isSameUsage(total: TokenUsage, carried: TokenUsage | undefined): boolean {
-  return (
-    carried !== undefined &&
-    total.inputTokens === carried.inputTokens &&
-    total.outputTokens === carried.outputTokens &&
-    total.cacheReadTokens === carried.cacheReadTokens &&
-    total.cacheWriteTokens === carried.cacheWriteTokens &&
-    total.costUsd === carried.costUsd
-  );
 }
 
 export function startServeBody(input: WorkflowBodyInput): StartedWorkflowBody {

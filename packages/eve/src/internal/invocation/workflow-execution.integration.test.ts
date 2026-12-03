@@ -263,6 +263,24 @@ describe("statusMessage", () => {
     ).resolves.toBe("Checking the export");
   });
 
+  it("ignores reasoning from an abandoned model run while its retry starts", async () => {
+    await expect(
+      statusMessageOf(
+        completed("r-1", "reasoning", "**Checking Snowflake sources**"),
+        {
+          type: "model.settled",
+          data: { outcome: "abandoned", runId: "run-1" },
+          scope: { runId: "run-1", turnId: "turn-1" },
+        },
+        {
+          type: "model.requested",
+          data: { owner: { turnId: "turn-1" }, runId: "run-2" },
+          scope: { turnId: "turn-1" },
+        },
+      ),
+    ).resolves.toBe("Thinking...");
+  });
+
   it("keeps naming an approved call while it runs after the turn parked", async () => {
     await expect(
       statusMessageOf(

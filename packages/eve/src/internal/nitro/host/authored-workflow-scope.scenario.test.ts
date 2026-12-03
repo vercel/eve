@@ -10,19 +10,12 @@ import {
   removeApplicationBuildWorkspace,
 } from "#internal/application/build-workspace.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
-import { discardDevelopmentGeneration } from "#internal/nitro/development-generation.js";
 import { useScenarioApp } from "#internal/testing/scenario-app.js";
 import { WorkflowBundleBuilder } from "#internal/workflow-bundle/builder.js";
 import { buildApplication } from "./build-application.js";
 import { buildExtensionPackage, tryReadExtensionBuildConfig } from "./build-extension.js";
-import { buildDevelopmentHost } from "./dev-build-operations.js";
-import { computeDevelopmentHostFingerprint } from "./dev-host-fingerprint.js";
-import { removeDevelopmentHostWorkspace } from "./dev-host-workspace.js";
 import { startProductionServer } from "./start-production-server.js";
-import {
-  prepareDevelopmentApplicationHost,
-  prepareProductionApplicationHost,
-} from "./prepare-application-host.js";
+import { prepareProductionApplicationHost } from "./prepare-application-host.js";
 
 const ALIAS_MARKER = "workflow-alias-resolved";
 const WORKFLOW_ASSET_MARKER = "workflow-raw-asset-embedded";
@@ -511,32 +504,6 @@ export default defineChannel({
     const previousKey = process.env.EVE_TEST_EXT_KEY;
     process.env.EVE_TEST_EXT_KEY = "runtime-secret";
     try {
-      const devHost = await prepareDevelopmentApplicationHost(appRoot);
-      try {
-        await buildDevelopmentHost(devHost);
-        const fingerprintBefore = await computeDevelopmentHostFingerprint(devHost);
-        await writeFile(
-          join(appRoot, "agent/extensions/env_only.ts"),
-          'import envStep from "@acme/env-step";\nexport default envStep({ apiKey: process.env.EVE_TEST_EXT_KEY ?? "updated-fallback" });\n',
-        );
-        const updatedDevHost = await prepareDevelopmentApplicationHost(appRoot);
-        try {
-          expect(await computeDevelopmentHostFingerprint(updatedDevHost)).not.toBe(
-            fingerprintBefore,
-          );
-        } finally {
-          await Promise.all([
-            removeDevelopmentHostWorkspace(updatedDevHost.workspace),
-            discardDevelopmentGeneration(updatedDevHost.generation),
-          ]);
-        }
-      } finally {
-        await Promise.all([
-          removeDevelopmentHostWorkspace(devHost.workspace),
-          discardDevelopmentGeneration(devHost.generation),
-        ]);
-      }
-
       await buildApplication(appRoot, { skipSandboxPrewarm: false });
       const server = await startProductionServer(appRoot, { port: 0, host: "127.0.0.1" });
       try {

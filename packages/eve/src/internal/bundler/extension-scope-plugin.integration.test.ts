@@ -118,6 +118,49 @@ describe("extension-scope plugin (bundled)", () => {
       expect((await import(`data:text/javascript,${encodeURIComponent(code)}`)).format).toBe("esm");
     },
   );
+  it("preserves require-call resolution for bundled CommonJS dependencies in mounted extensions", async () => {
+    const { sourceRoot } = scratchModule(
+      'import cjsHelper from "cjs-helper";\nexport const format = cjsHelper.format;',
+    );
+    const dir = join(sourceRoot, "..");
+    const cjsHelperRoot = join(dir, "node_modules", "cjs-helper");
+    const dualDepRoot = join(dir, "node_modules", "dual-dep");
+    mkdirSync(cjsHelperRoot, { recursive: true });
+    mkdirSync(dualDepRoot, { recursive: true });
+    writeFileSync(
+      join(cjsHelperRoot, "package.json"),
+      JSON.stringify({ name: "cjs-helper", main: "./index.cjs" }),
+    );
+    writeFileSync(
+      join(cjsHelperRoot, "index.cjs"),
+      'const dual = require("dual-dep");\nmodule.exports = { format: dual.format };',
+    );
+    writeFileSync(
+      join(dualDepRoot, "package.json"),
+      JSON.stringify({
+        name: "dual-dep",
+        exports: { ".": { import: "./entry.mjs", require: "./entry.cjs" } },
+      }),
+    );
+    writeFileSync(join(dualDepRoot, "entry.mjs"), 'export const format = "esm";');
+    writeFileSync(join(dualDepRoot, "entry.cjs"), 'module.exports = { format: "cjs" };');
+    const entry = join(dir, "consumer.ts");
+    writeFileSync(
+      entry,
+      'export { format } from "./extension/tools/budget.ts?eve-mount=extensions%2Ftest";',
+    );
+    const code = await bundle(entry, [
+      createExtensionMountPlugin([
+        {
+          mountId: "extensions/test",
+          sourceRoot,
+          packageName: "@acme/test",
+          specifier: "@acme/test",
+        },
+      ]),
+    ]);
+    expect((await import(`data:text/javascript,${encodeURIComponent(code)}`)).format).toBe("cjs");
+  });
 
   it("rejects an application import with two possible mount owners", async () => {
     const { sourceRoot } = scratchModule("export const value = 1;");

@@ -26,6 +26,12 @@ export class LoadCompiledModuleMapError extends Error {
 export async function loadCompiledModuleMap(
   input: LoadCompiledModuleMapInput,
 ): Promise<CompiledModuleMap> {
+  if (
+    input.compiledArtifactsSource.kind === "memory" &&
+    input.compiledArtifactsSource.moduleMap !== undefined
+  ) {
+    return input.compiledArtifactsSource.moduleMap;
+  }
   const moduleMapPath =
     input.compiledArtifactsSource.kind === "disk"
       ? resolveRuntimeCompilerArtifactPaths(input.compiledArtifactsSource.appRoot).moduleMapPath

@@ -1,6 +1,6 @@
-import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { followClientSession, type ClientSession } from "#client/session.js";
+import type { SessionStoreTransport } from "#client/session-store-transport.js";
 import type { SessionStreamOptions } from "#client/types.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
 
 export interface SessionEventStreamOptions {
   readonly startIndex?: number;
@@ -18,22 +18,23 @@ export class SessionEventStream {
   #headers: SessionEventStreamOptions["headers"];
   #reconnectPolicy: SessionStreamOptions["reconnect"];
 
-  constructor(session: ClientSession, options: SessionEventStreamOptions) {
+  constructor(transport: SessionStoreTransport, options: SessionEventStreamOptions) {
     this.setOptions(options);
     void this.caughtUp.catch(() => {});
     void (async () => {
       let historical = true;
       try {
-        for await (const event of followClientSession(session, {
-          signal: this.#controller.signal,
-          resolveHeaders: () => this.#headers,
-          resolveReconnectPolicy: () => this.#reconnectPolicy,
-          startIndex: options.startIndex,
+        const events = transport.openStream({
           onCaughtUp: () => {
             historical = false;
             this.#caughtUp.resolve();
           },
-        })) {
+          resolveHeaders: () => this.#headers,
+          resolveReconnectPolicy: () => this.#reconnectPolicy,
+          signal: this.#controller.signal,
+          startIndex: options.startIndex,
+        });
+        for await (const event of events) {
           if (this.#controller.signal.aborted) return;
           options.onEvent(event, historical);
           if (event.type === "session.ended") break;

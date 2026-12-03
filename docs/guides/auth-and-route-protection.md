@@ -10,16 +10,30 @@ eve has two independent auth systems:
 
 ## Route auth
 
-The route-auth policy lives on the HTTP channel factory (`agent/channels/eve.ts`) and guards these route groups:
+The route-auth policy lives on `eveChannel()` in `agent/channels/eve.ts` and guards these routes:
 
-- `POST /eve/v1/session`
-- `POST /eve/v1/session/:sessionId`
-- `POST /eve/v1/session/:sessionId/{cancel,compact,clear,end}`
+- `GET /eve/v1/info` (also requires an operator caller or `allowAgentInfo: true`)
+- `POST /eve/v1/session` (`stubs` also requires `allowToolStubs: true`; `forwardedPrincipal` requires `trustedForwarders`)
+- `POST /eve/v1/session/:sessionId` (`forwardedPrincipal` also requires `trustedForwarders`)
+- `POST /eve/v1/session/:sessionId/{cancel,compact,clear,end,reset}`
+- `GET /eve/v1/session/:sessionId/stubs` (also requires `allowToolStubs: true`)
 - `GET /eve/v1/session/:sessionId/stream`
+- `GET /eve/v1/session/:sessionId/descendants/stream`
+- `GET /eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream`
 
 eve fails closed: production traffic is rejected unless an authenticator accepts it, and anonymous access requires an explicit `none()`.
 
-The health route created by `eveChannel()` is public and skips the walk, so load balancers and uptime monitors can probe it without credentials. Replacing `agent/channels/eve.ts` with a custom `defineChannel(...)` or disabling that slot also replaces or removes the health route.
+These `eveChannel()` routes skip the `auth` walk:
+
+| Methods                                 | Path                                                   | Guard               | Purpose                                         |
+| --------------------------------------- | ------------------------------------------------------ | ------------------- | ----------------------------------------------- |
+| `GET`, `HEAD`                           | `/eve/v1/health`                                       | Public              | Liveness probe for load balancers and monitors  |
+| `GET`, `POST`                           | `/eve/v1/connections/:name/callback/:attemptId/:token` | Path token          | Connection sign-in callback                     |
+| `GET`, `POST`                           | `/eve/v1/connections/:name/callback/:token`            | None (always `410`) | Reject expired connection sign-in callback URLs |
+| `POST`                                  | `/eve/v1/callback/:token`                              | Path token          | Remote subagent reply or input-request callback |
+| `GET`, `POST`, `PUT`, `PATCH`, `DELETE` | `/.well-known/workflow/v1/webhook/:token`              | Path token          | Workflow tool webhook from `createWebhook()`    |
+
+The path-token routes validate `:token` against an active callback or webhook target and return `404` when none matches; on connection sign-in callbacks, the session ignores requests whose `:name` and `:attemptId` don't match an open sign-in attempt even while the session is active. `GET` and `POST /eve/v1/connections/:name/callback/:token` always return `410` without reading or changing session state. Replacing `agent/channels/eve.ts` with `defineChannel(...)` or `disableRoute()` replaces or removes the health, info, callback, and workflow webhook routes along with the session routes (which also disables connection sign-in callbacks, remote subagent callbacks, and workflow tool webhooks). See [HTTP channel routes](../channels/eve#routes) for the complete route list.
 
 ```ts title="agent/channels/eve.ts"
 import { eveChannel } from "eve/channels/eve";

@@ -3,12 +3,14 @@ import type { ModelMessage, ToolModelMessage } from "ai";
 export function normalizeProviderToolHistory(input: {
   readonly messages: readonly ModelMessage[];
   readonly providerExecutedOutcomeIds: ReadonlySet<string>;
+  readonly profile?: { readonly gateway: boolean; readonly provider: string };
 }): { readonly messages: ModelMessage[]; readonly outcomeEndsResponse: boolean } {
   const toolCallIdsToNormalize = findProviderToolCallsToNormalize(input);
   if (input.providerExecutedOutcomeIds.size === 0) {
     return { messages: [...input.messages], outcomeEndsResponse: false };
   }
 
+  const splitAfterProviderResult = input.profile?.gateway !== false;
   const normalized: ModelMessage[] = [];
   let lastOutcomePosition = -1;
   let lastTextPosition = -1;
@@ -60,7 +62,9 @@ export function normalizeProviderToolHistory(input: {
         localCallParts.push(part);
       } else {
         flushTool();
-        if (afterProviderResult && part.type !== "tool-result") flushAssistant();
+        if (splitAfterProviderResult && afterProviderResult && part.type !== "tool-result") {
+          flushAssistant();
+        }
         afterProviderResult = part.type === "tool-result";
         assistantContent.push(
           part.type === "tool-call" && toolCallIdsToNormalize.has(part.toolCallId)
@@ -92,19 +96,32 @@ export function awaitsProviderToolResult(messages: readonly ModelMessage[]): boo
   return awaitedProviderToolCallIds(messages).size > 0;
 }
 
+export function awaitedProviderToolCallIndex(
+  messages: readonly ModelMessage[],
+): number | undefined {
+  if (awaitedProviderToolCallIds(messages).size === 0) return undefined;
+  let index = messages.length;
+  while (index > 0 && messages[index - 1]!.role === "tool") index -= 1;
+  return index - 1;
+}
+
 export function awaitedProviderToolCallIds(messages: readonly ModelMessage[]): ReadonlySet<string> {
   let index = messages.length;
   while (index > 0 && messages[index - 1]!.role === "tool") index -= 1;
-  const calls = messages[index - 1];
-  if (index === messages.length || calls?.role !== "assistant" || !Array.isArray(calls.content)) {
+  let assistantStart = index;
+  while (assistantStart > 0 && messages[assistantStart - 1]!.role === "assistant") {
+    assistantStart -= 1;
+  }
+  if (index === messages.length || assistantStart === index) {
     return new Set();
   }
+  const assistantParts = messages.slice(assistantStart, index).flatMap(contentParts);
   const answered = new Set<string>();
-  for (const part of [...calls.content, ...messages.slice(index).flatMap(toolContent)]) {
+  for (const part of messages.slice(assistantStart).flatMap(contentParts)) {
     if (part.type === "tool-result") answered.add(part.toolCallId);
   }
   return new Set(
-    calls.content.flatMap((part) =>
+    assistantParts.flatMap((part) =>
       part.type === "tool-call" && part.providerExecuted === true && !answered.has(part.toolCallId)
         ? [part.toolCallId]
         : [],
@@ -112,25 +129,31 @@ export function awaitedProviderToolCallIds(messages: readonly ModelMessage[]): R
   );
 }
 
-function toolContent(message: ModelMessage): ToolModelMessage["content"] {
-  return message.role === "tool" ? message.content : [];
+function contentParts(
+  message: ModelMessage,
+): readonly Extract<ModelMessage["content"], readonly unknown[]>[number][] {
+  return Array.isArray(message.content) ? message.content : [];
 }
 
 function findProviderToolCallsToNormalize(input: {
   readonly messages: readonly ModelMessage[];
   readonly providerExecutedOutcomeIds: ReadonlySet<string>;
+  readonly profile?: { readonly provider: string };
 }): ReadonlySet<string> {
   const result = new Set<string>();
+  const normalizeMixed = input.profile?.provider !== "anthropic";
 
   for (const message of input.messages) {
     if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
 
-    const hasLocalToolCall = message.content.some(
-      (part) =>
-        part.type === "tool-call" &&
-        part.providerExecuted !== true &&
-        !input.providerExecutedOutcomeIds.has(part.toolCallId),
-    );
+    const hasLocalToolCall =
+      normalizeMixed &&
+      message.content.some(
+        (part) =>
+          part.type === "tool-call" &&
+          part.providerExecuted !== true &&
+          !input.providerExecutedOutcomeIds.has(part.toolCallId),
+      );
 
     for (const part of message.content) {
       if (

@@ -194,6 +194,7 @@ export async function restoreDefinitions(
   input: {
     readonly abortSignal?: AbortSignal;
     readonly conversation?: readonly ModelMessage[];
+    readonly restoreLive?: boolean;
     readonly revision?: string;
   } = {},
 ): Promise<void> {
@@ -214,6 +215,7 @@ export async function restoreDefinitions(
   }
   const definitions = await sessionDefinitions(ctx);
   dropRemovedSlots(ctx, definitions);
+  if (input.restoreLive === false) return;
   const contributions = contributionsOf(definitions, ctx, {
     history: input.conversation,
     signal: input.abortSignal,

@@ -292,3 +292,45 @@ test("HMAC pseudonyms are stable per key without raw identifiers/arguments", () 
   assert.notEqual(pseudonym(c, "user@example.com"), pseudonym(other, "user@example.com"));
   assert.ok(!fingerprint(c, { password: "fixture-private" }).includes("fixture-private"));
 });
+
+test("Agent Runs pagination reads past 25 pages by default for high-traffic windows", async () => {
+  let calls = 0;
+  const fetcher = requestFixture(() => {
+    calls++;
+    return Response.json({
+      runs: [{ id: `run-${calls}`, status: "completed", createdAt: 150 }],
+      meta: { dataConfidence: "real" },
+      pageInfo:
+        calls < 30
+          ? {
+              hasMore: true,
+              nextOffsets: { otel: calls * 100, workflow: 0 },
+            }
+          : { hasMore: false },
+    });
+  });
+  const result = await readAgentRuns(config(), { from: 100, to: 200 }, fetcher);
+  assert.equal(calls, 30);
+  assert.equal(result.complete, true);
+  assert.equal(result.runs.length, 30);
+});
+
+test("partial observation windows still rank concrete failures and corrections without latency or redundancy", () => {
+  const partial = evidence(
+    [0, 1, 2, 3, 4].map((i) =>
+      observation(i, {
+        session: "one",
+        turn: "one",
+        durationMs: 30000,
+        fingerprint: "same",
+        outcome: i < 2 ? "failed" : "completed",
+      }),
+    ),
+  );
+  partial.observationsComplete = false;
+  const ranked = rankFindings(partial);
+  assert.deepEqual(
+    ranked.map((f) => f.metric),
+    ["failure"],
+  );
+});
