@@ -63,6 +63,9 @@ async function loadSandboxPreparedArtifactsManifest(
   if (source.kind === "bundled") {
     return readBundledCompiledArtifacts()?.sandboxPreparedArtifacts ?? null;
   }
+  if (source.kind === "memory") {
+    return source.sandboxPreparedArtifacts ?? null;
+  }
   const path = resolveRuntimeCompilerArtifactPaths(source.appRoot).sandboxPreparedArtifactsPath;
   try {
     return sandboxPreparedArtifactsManifestSchema.parse(JSON.parse(await readFile(path, "utf8")));

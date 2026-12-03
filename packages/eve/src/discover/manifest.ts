@@ -139,7 +139,7 @@ export interface AgentSourceManifest {
 
 export interface CreateAgentSourceManifestInput {
   agentId?: string;
-  agentRoot: string;
+  agentRoot?: string;
   appRoot: string;
   configModule?: ModuleSourceRef;
   diagnostics?: readonly DiscoverDiagnostic[];
@@ -176,10 +176,10 @@ interface CreateModuleSourceRefInput {
 }
 
 interface CreateLocalSubagentSourceRefInput {
-  entryPath: string;
+  entryPath?: string;
   logicalPath: string;
   manifest: AgentSourceManifest;
-  rootPath: string;
+  rootPath?: string;
   sourceId?: string;
   subagentId: string;
 }
@@ -188,7 +188,7 @@ export function createAgentSourceManifest(
   input: CreateAgentSourceManifestInput,
 ): AgentSourceManifest {
   const appRoot = resolve(input.appRoot);
-  const agentRoot = resolve(input.agentRoot);
+  const agentRoot = resolve(input.agentRoot ?? appRoot);
   const manifest: AgentSourceManifest = {
     agentId: input.agentId ?? deriveAgentIdFromRoots(appRoot, agentRoot, input.packageName),
     agentRoot,
@@ -260,12 +260,13 @@ export function createLocalSubagentSourceRef(
   input: CreateLocalSubagentSourceRefInput,
 ): LocalSubagentSourceRef {
   const logicalPath = normalizeLogicalPath(input.logicalPath);
+  const rootPath = input.rootPath ?? input.manifest.agentRoot;
 
   return {
-    entryPath: input.entryPath,
+    entryPath: input.entryPath ?? rootPath,
     logicalPath,
     manifest: input.manifest,
-    rootPath: input.rootPath,
+    rootPath,
     sourceId: input.sourceId ?? createPathDerivedSourceId(logicalPath),
     subagentId: input.subagentId,
   };

@@ -398,6 +398,12 @@ class AgentGraphCompiler {
       const framework = registry === frameworkAgentSourceRegistry;
       for (const registration of registry.registrations) {
         if (registration.applyTo === "root" && !input.isRoot) continue;
+        if (
+          typeof registration.applyTo === "object" &&
+          registration.applyTo.nodeId !== input.nodeId
+        ) {
+          continue;
+        }
         if (!framework && registration.applyTo === "all-local-nodes") {
           assertApplicationOverlayCanApplyToAllNodes(
             registration.source.modules.map((m) => m.logicalPath),

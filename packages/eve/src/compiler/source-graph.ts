@@ -45,7 +45,7 @@ export interface ProgrammaticAgentSource {
 }
 
 export interface AgentSourceRegistration {
-  readonly applyTo: "root" | "all-local-nodes";
+  readonly applyTo: "root" | "all-local-nodes" | { readonly nodeId: string };
   readonly source: ProgrammaticAgentSource;
 }
 

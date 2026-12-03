@@ -50,10 +50,15 @@ export function fromCompiledBundle(bundle: CompiledBundle): SessionAgent {
         : await resolveRuntimeCompiledArtifactsVersionedCacheKey(bundle.compiledArtifactsSource);
     },
     roster: (dynamicSelections) => compiledAgentRoster(bundle, dynamicSelections),
-    sandbox: async () => ({
-      registry: bundle.graph.root.sandboxRegistry,
-      template: { compiledArtifactsSource: bundle.compiledArtifactsSource },
-    }),
+    sandbox: async () => {
+      if (bundle.compiledArtifactsSource.kind === "memory") {
+        await bundle.compiledArtifactsSource.prepareSandboxes?.();
+      }
+      return {
+        registry: bundle.graph.root.sandboxRegistry,
+        template: { compiledArtifactsSource: bundle.compiledArtifactsSource },
+      };
+    },
     settings: () => compiledSettings(bundle),
   });
   agents.set(bundle, agent);
