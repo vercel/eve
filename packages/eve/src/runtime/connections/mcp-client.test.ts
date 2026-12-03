@@ -336,6 +336,32 @@ describe("McpConnectionClient", () => {
     });
   });
 
+  it("preserves the HTTP failure when the SSE fallback is unsupported", async () => {
+    const httpError = new Error(
+      "MCP HTTP Transport Error: POSTing to endpoint (HTTP 400): unsupported protocol version",
+    );
+    const sseError = new Error("MCP SSE Transport Error: 405 Method Not Allowed");
+    createMCPClient.mockRejectedValueOnce(httpError).mockRejectedValueOnce(sseError);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.connect()).rejects.toBe(httpError);
+    expect(createMCPClient).toHaveBeenCalledTimes(2);
+  });
+
+  it("propagates a non-transport SSE fallback failure", async () => {
+    const httpError = new Error(
+      "MCP HTTP Transport Error: POSTing to endpoint (HTTP 400): bad request",
+    );
+    const sseError = new Error("MCP SSE Transport Error: Connection closed unexpectedly");
+    createMCPClient.mockRejectedValueOnce(httpError).mockRejectedValueOnce(sseError);
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+
+    await expect(mcpClient.connect()).rejects.toBe(sseError);
+    expect(createMCPClient).toHaveBeenCalledTimes(2);
+  });
+
   it("falls back to SSE when HTTP transport reports method not allowed", async () => {
     const client = {
       close: vi.fn(),
