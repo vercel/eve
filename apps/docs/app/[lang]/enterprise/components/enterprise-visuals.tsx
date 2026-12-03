@@ -110,7 +110,7 @@ const POLICY_LINES: { n: number; added: boolean; tokens: Token[] }[] = [
       ["defineHook", "name"],
       [" } ", "muted"],
       ["from", "muted"],
-      [' "eve"', "muted"],
+      [' "eve/hooks"', "muted"],
       [";", "muted"],
     ],
   },
@@ -126,30 +126,33 @@ const POLICY_LINES: { n: number; added: boolean; tokens: Token[] }[] = [
   },
   {
     n: 4,
-    added: true,
+    added: false,
     tokens: [
-      ["  beforeToolCall", "name"],
-      [": ", "muted"],
-      ["requireApproval", "name"],
-      [",", "muted"],
+      ["  events", "name"],
+      [": {", "muted"],
     ],
   },
   {
     n: 5,
-    added: false,
+    added: true,
     tokens: [
-      ["  match", "name"],
-      [": ", "muted"],
-      ['"crm_write_*"', "muted"],
-      [",", "muted"],
+      ['    "call.settled"', "name"],
+      ["(event, ctx) {", "muted"],
     ],
   },
-  { n: 6, added: false, tokens: [["});", "muted"]] },
+  {
+    n: 6,
+    added: false,
+    tokens: [
+      ["      audit", "name"],
+      ["(ctx.session.id, event);", "muted"],
+    ],
+  },
 ];
 
 export function PolicyAsCodeVisual(): JSX.Element {
   return (
-    <Visual caption="Editor showing agent/hooks/approve-write.ts in git with a beforeToolCall approval policy.">
+    <Visual caption="Editor showing agent/hooks/audit.ts in git subscribing to call.settled events with defineHook from eve/hooks.">
       <div
         aria-hidden
         className="absolute inset-0 select-none font-mono text-[3.12cqw] [mask-composite:intersect] [mask-image:linear-gradient(to_bottom,black_88%,transparent),linear-gradient(to_right,black_82%,transparent)]"
