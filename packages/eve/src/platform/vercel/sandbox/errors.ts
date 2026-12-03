@@ -1,5 +1,5 @@
 import { RetryableError } from "#compiled/@workflow/errors/index.js";
-import { errorMessage } from "#execution/sandbox/bindings/vercel-options.js";
+import { errorMessage } from "#platform/vercel/sandbox/options.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 
