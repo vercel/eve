@@ -31,7 +31,7 @@ import { scheduleCollectionToolPrefix } from "#shared/schedule-collection-tools.
 import { always } from "#tools/approval/policies.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import type { DynamicToolEntry } from "#tools/dynamic.js";
-import { serializeInputSchema, type ToolSchema } from "#tools/schema.js";
+import { rebaseLocalJsonSchemaRefs, serializeInputSchema, type ToolSchema } from "#tools/schema.js";
 
 const PreparedWritesKey = new ContextKey<Readonly<Record<string, PreparedScheduleWrite>>>(
   "eve.schedulePreparedWrites",
@@ -368,7 +368,11 @@ function withPayloadSchema(
   const emit = () => {
     const schema = serializeInputSchema(fields);
     const properties = isObject(schema.properties) ? schema.properties : {};
-    return { ...schema, properties: { ...properties, payload: serializeInputSchema(payload) } };
+    const payloadSchema = rebaseLocalJsonSchemaRefs(
+      serializeInputSchema(payload),
+      "#/properties/payload",
+    );
+    return { ...schema, properties: { ...properties, payload: payloadSchema } };
   };
   return {
     "~standard": {
@@ -379,7 +383,8 @@ function withPayloadSchema(
         if (result.issues !== undefined || (!required && result.value.payload === undefined))
           return result;
         const checked = await payload["~standard"].validate(result.value.payload);
-        if (checked.issues === undefined) return result;
+        if (checked.issues === undefined)
+          return { value: { ...result.value, payload: checked.value } };
         return {
           issues: checked.issues.map((issue) => ({
             ...issue,
