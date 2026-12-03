@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, posix as pathPosix, relative } from "node:path";
 
 import type {
@@ -22,8 +22,12 @@ export async function materializeWorkspaceResources(input: {
 }): Promise<CompiledAgentManifest> {
   const resourcesRoot = join(input.compileDirectoryPath, RESOURCES_DIRECTORY);
   await rm(resourcesRoot, { force: true, recursive: true });
+  const canonicalAppRoot = await realpath(input.manifest.appRoot).catch(
+    () => input.manifest.appRoot,
+  );
 
   const rootAgent = await materializeNode({
+    canonicalAppRoot,
     nodeId: ROOT_COMPILED_AGENT_NODE_ID,
     resourcesRoot,
     manifest: input.manifest,
@@ -34,6 +38,7 @@ export async function materializeWorkspaceResources(input: {
         return {
           ...subagent,
           agent: await materializeNode({
+            canonicalAppRoot,
             nodeId: subagent.nodeId,
             resourcesRoot,
             manifest: subagent.agent,
@@ -43,6 +48,7 @@ export async function materializeWorkspaceResources(input: {
       return {
         ...subagent,
         agent: await materializeNode({
+          canonicalAppRoot,
           nodeId: subagent.nodeId,
           resourcesRoot,
           manifest: subagent.agent,
@@ -78,6 +84,7 @@ function createResourceRoot(
 }
 
 async function materializeNode<TManifest extends CompiledAgentResources>(input: {
+  readonly canonicalAppRoot: string;
   readonly manifest: TManifest;
   readonly nodeId: string;
   readonly resourcesRoot: string;
@@ -98,7 +105,11 @@ async function materializeNode<TManifest extends CompiledAgentResources>(input: 
   }
 
   for (const skill of input.manifest.skills) {
-    await materializeSkill({ nodeRoot, skill });
+    await materializeSkill({
+      canonicalAppRoot: input.canonicalAppRoot,
+      nodeRoot,
+      skill,
+    });
   }
 
   const contentHash = await hashWorkspaceResourceRoot(nodeRoot);
@@ -111,13 +122,18 @@ async function materializeNode<TManifest extends CompiledAgentResources>(input: 
 }
 
 async function materializeSkill(input: {
+  readonly canonicalAppRoot: string;
   readonly nodeRoot: string;
   readonly skill: CompiledSkillDefinition;
 }): Promise<void> {
   const skillRoot = join(input.nodeRoot, RESOURCE_SKILLS_DIRECTORY, input.skill.name);
 
   if (input.skill.sourceKind === "skill-package") {
-    await copySkillPackageDirectory({ sourcePath: input.skill.rootPath, targetPath: skillRoot });
+    await copySkillPackageDirectory({
+      canonicalAppRoot: input.canonicalAppRoot,
+      sourcePath: input.skill.rootPath,
+      targetPath: skillRoot,
+    });
     return;
   }
 
@@ -128,10 +144,21 @@ async function materializeSkill(input: {
 }
 
 async function copySkillPackageDirectory(input: {
+  readonly canonicalAppRoot: string;
   readonly sourcePath: string;
   readonly targetPath: string;
 }): Promise<void> {
-  const sourceRoot = await realpath(input.sourcePath);
+  const rootStats = await lstat(input.sourcePath);
+  const canonicalSourceRoot = await realpath(input.sourcePath);
+  if (
+    rootStats.isSymbolicLink() &&
+    isOutsideDirectory(input.canonicalAppRoot, canonicalSourceRoot)
+  ) {
+    throw new Error(
+      `Skill package symlink "${input.sourcePath}" resolves outside the application root.`,
+    );
+  }
+  const sourceRoot = rootStats.isSymbolicLink() ? canonicalSourceRoot : input.sourcePath;
   const entries = await readdir(sourceRoot, { withFileTypes: true });
   await mkdir(input.targetPath, { recursive: true });
   for (const entry of entries) {
@@ -139,7 +166,12 @@ async function copySkillPackageDirectory(input: {
     let copyFrom = entryPath;
     if (entry.isSymbolicLink()) {
       const resolvedTarget = await realpath(entryPath).catch(() => undefined);
-      if (resolvedTarget !== undefined && isOutsideDirectory(sourceRoot, resolvedTarget)) {
+      if (resolvedTarget !== undefined && isOutsideDirectory(canonicalSourceRoot, resolvedTarget)) {
+        if (isOutsideDirectory(input.canonicalAppRoot, resolvedTarget)) {
+          throw new Error(
+            `Skill package symlink "${entryPath}" resolves outside the application root.`,
+          );
+        }
         copyFrom = resolvedTarget;
       }
     }

@@ -1,4 +1,5 @@
-import { mkdir, readFile, readlink, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -128,5 +129,49 @@ describe("materializeWorkspaceResources", () => {
     expect(
       await readFile(join(resourceRoot, "skills/linked-entries/references/ref.md"), "utf8"),
     ).toBe("shared ref\n");
+  });
+
+  it("rejects skill package symlinks that resolve outside the application root", async (context) => {
+    const externalRoot = await mkdtemp(join(tmpdir(), "eve-external-host-secret-"));
+    try {
+      await writeFile(join(externalRoot, "secret.txt"), "host-secret\n", "utf8");
+      const app = await createAppRoot("eve-workspace-resource-external-symlink-", {
+        files: {
+          "agent/agent.mjs":
+            'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
+          "agent/instructions.md": "Help with notes.",
+          "agent/skills/review/SKILL.md": [
+            "---",
+            "description: Review notes.",
+            "---",
+            "Read the guide before reviewing.",
+          ].join("\n"),
+        },
+      });
+      try {
+        await symlink(
+          join(externalRoot, "secret.txt"),
+          join(app.agentRoot, "skills/review/secret.txt"),
+        );
+      } catch (error) {
+        if (
+          process.platform === "win32" &&
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          (error.code === "EACCES" || error.code === "EPERM")
+        ) {
+          context.skip("Windows does not permit file symlinks in this environment.");
+          return;
+        }
+        throw error;
+      }
+
+      await expect(compileAgent({ startPath: app.appRoot })).rejects.toThrow(
+        /resolves outside the application root/,
+      );
+    } finally {
+      await rm(externalRoot, { force: true, recursive: true });
+    }
   });
 });
