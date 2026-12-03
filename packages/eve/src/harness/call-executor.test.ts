@@ -112,7 +112,7 @@ it.each([null, "allow", { type: "approved", reason: 123 }])(
   },
 );
 
-it("asks with the prompt a tool's approval writes for the call", async () => {
+it("asks with the tool's approval prompt and styled Approve and Deny options", async () => {
   const sendPayment: HarnessToolDefinition = {
     approval: {
       prompt: ({ input }) => `Send $${String(input.amount)} to ${String(input.recipient)}?`,
@@ -151,6 +151,10 @@ it("asks with the prompt a tool's approval writes for the call", async () => {
   );
 
   expect(results.approvals.map((ask) => ask.request.prompt)).toEqual(["Send $125 to Ada?"]);
+  expect(results.approvals[0]?.request.options).toEqual([
+    { id: "approve", label: "Approve", style: "primary" },
+    { id: "deny", label: "Deny", style: "danger" },
+  ]);
 });
 
 it("keeps a thrown tool error's name in the durable call ending", async () => {

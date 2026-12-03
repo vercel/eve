@@ -409,17 +409,7 @@ function renderApprovalContainerBlock(
 }
 
 function cardButtonOptions(request: Interaction): CardButtonOption[] {
-  const options = request.request.options ?? [];
-  if (!isApprovalRequest(request)) return options.map(toCardButtonOption);
-
-  const allow = options.find((option) => option.id === "approve");
-  const deny = options.find((option) => option.id === "deny");
-  if (!allow || !deny) return options.map(toCardButtonOption);
-
-  return [
-    { id: deny.id, label: "Deny" },
-    { id: allow.id, label: "Approve", style: "primary" },
-  ];
+  return (request.request.options ?? []).map(toCardButtonOption);
 }
 
 function toCardButtonOption(option: SlackInteractionOption): CardButtonOption {
