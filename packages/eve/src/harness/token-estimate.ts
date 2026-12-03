@@ -14,12 +14,16 @@ const HEADER_BASE64_CHARS = 96 * 1024;
 const REMOTE_URL = /^https?:\/\//i;
 
 export function estimateTokens(value: unknown): number {
-  const { bytes, mediaTokens } = Array.isArray(value)
+  const { bytes, mediaTokens } = isPlainArray(value)
     ? measureArray(value)
     : isPlainRecord(value)
       ? measureRecord(value)
       : measure(value);
   return Math.ceil(bytes / 4) + mediaTokens;
+}
+
+function isPlainArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value) && !("toJSON" in value);
 }
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -33,11 +37,11 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
 }
 
 function measureRecord(record: Readonly<Record<string, unknown>>): Measurement {
-  const shell: Record<string, unknown> = {};
+  const shell: Record<string, unknown> = Object.create(null);
   let bytes = 0;
   let mediaTokens = 0;
   for (const [key, item] of Object.entries(record)) {
-    if (!Array.isArray(item)) {
+    if (!isPlainArray(item)) {
       shell[key] = item;
       continue;
     }
