@@ -171,8 +171,14 @@ async function serve(input: {
 }
 
 describe("rendered host routes", () => {
+  const registerHandler =
+    vi.fn<(prefix: string, handler: (request: Request) => Promise<Response>) => void>();
+
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.doMock(resolveWorkflowModulePath("workflow/runtime"), () => ({
+      getWorld: async () => ({ registerHandler }),
+    }));
   });
 
   it("answers HEAD on a GET-only path with 405 and its Allow set without running the route", async () => {
@@ -315,24 +321,24 @@ describe("rendered host routes", () => {
   });
 
   it.each([
-    { world: undefined, registered: false },
-    { world: "@workflow/world-postgres", registered: true },
-  ])(
-    "registers the dev workflow bundle on the worker's own queue: $registered",
-    async ({ registered, world }) => {
-      const registerHandler = vi.fn();
-      vi.doMock(resolveWorkflowModulePath("workflow/runtime"), () => ({
-        getWorld: async () => ({ registerHandler }),
-      }));
-      const host = await serve({ mode: "development", world });
-
-      await host.load(
-        host.routes.handlers.find((entry) => entry.route === EVE_WORKFLOW_FLOW_ROUTE_PATH)!.handler,
-      );
+    { mode: "development", world: undefined, registered: false },
+    { mode: "development", world: "@workflow/world-postgres", registered: true },
+    { mode: "production", world: undefined, registered: true },
+  ] as const)(
+    "registers the $mode workflow bundle on the server's own queue (world $world): $registered",
+    async ({ mode, registered, world }) => {
+      await serve({ mode, world });
 
       expect(registerHandler.mock.calls.map(([prefix]) => prefix)).toEqual(
         registered ? ["__eve70726f62652d6167656e74_wkf_workflow_"] : [],
       );
+      if (registered) {
+        const [, handler] = registerHandler.mock.calls[0]!;
+        const response = await handler(
+          new Request(`http://localhost${EVE_WORKFLOW_FLOW_ROUTE_PATH}`, { method: "POST" }),
+        );
+        expect(await response.text()).toBe("flow POST");
+      }
     },
   );
 

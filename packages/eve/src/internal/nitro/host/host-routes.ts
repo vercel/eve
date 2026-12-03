@@ -182,10 +182,10 @@ function assertUniqueScheduleNames(tasks: readonly HostScheduleTask[]): void {
 }
 
 function hasDirectWorkflowQueue(input: HostRouteTableInput): boolean {
-  const configuredWorld = input.manifest.config.experimental?.workflow?.world;
-  return input.mode === "development"
-    ? !usesParentDevelopmentWorkflowWorld(configuredWorld)
-    : !input.vercel && configuredWorld !== undefined;
+  if (input.mode === "development") {
+    return !usesParentDevelopmentWorkflowWorld(input.manifest.config.experimental?.workflow?.world);
+  }
+  return !input.vercel;
 }
 
 function withHeadAllow(route: HostRoute, routes: readonly HostRoute[]): HostRoute {
