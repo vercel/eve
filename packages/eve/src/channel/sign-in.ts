@@ -70,6 +70,7 @@ export interface SignInSurface {
   readonly private: boolean;
   postChallenge(signIn: SignIn): Promise<string | undefined>;
   deliverPrivately?(signIn: SignIn): Promise<boolean>;
+  endPrivately?(signIn: SignIn, text: string): Promise<void>;
   post(text: string): Promise<string | undefined>;
   postStatus?(signIn: SignIn, delivered: boolean): Promise<string | undefined>;
   edit?(messageId: string, text: string): Promise<void>;
@@ -118,8 +119,12 @@ export async function settleSignIn(
   if (posted === undefined) return;
   surface.posted.set(signIn.name, undefined);
   const text = signInEndedText({ ...signIn, outcome: data.outcome, reason: data.reason });
-  if (posted !== "" && surface.edit !== undefined) await surface.edit(posted, text);
-  else await surface.post(text);
+  try {
+    if (posted !== "" && surface.edit !== undefined) await surface.edit(posted, text);
+    else await surface.post(text);
+  } finally {
+    if (!surface.private) await surface.endPrivately?.(signIn, text);
+  }
   if (data.outcome === "accepted") await surface.typing?.("Connected. Resuming...");
 }
 

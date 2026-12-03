@@ -105,6 +105,26 @@ describe("a sign-in on a channel", () => {
     expect(posting.surface.typing).not.toHaveBeenCalled();
   });
 
+  it("ends the private challenge even when the shared status message is gone", async () => {
+    const view = waitingOnGitHub();
+    const editError = new Error("message_not_found");
+    const endPrivately = vi.fn(async () => {});
+    const group = {
+      ...surface({ delivers: true, private: false }).surface,
+      edit: vi.fn().mockRejectedValue(editError),
+      endPrivately,
+    };
+    await showSignIn(view, "sign-in-1", group);
+
+    await expect(
+      settleSignIn(view, { interactionId: "sign-in-1", outcome: "accepted" }, group),
+    ).rejects.toBe(editError);
+    expect(endPrivately).toHaveBeenCalledWith(
+      expect.objectContaining({ interactionId: "sign-in-1" }),
+      "Github connected.",
+    );
+  });
+
   it("reports a sign-in the runtime withdrew as cancelled, without its reason code", async () => {
     const view = waitingOnGitHub();
     const posting = surface({ private: true });
