@@ -38,6 +38,7 @@ import type { WorkflowToolEntryPoint } from "#tools/workflow-entry-point.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import { assertNoOwnTaskIdInput } from "#internal/authored-definition/schema-backed.js";
+import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";
 import { namedEntries, type EntryKind } from "./named.js";
 import { entryVersions, slotsOf } from "#definitions/state.js";
 import { sessionConnectionNames } from "./connections.js";
@@ -118,12 +119,21 @@ export interface ToolSource {
 }
 
 export function contributeTools(source: ToolSource, result: unknown, ctx: ContextContainer): Kept {
-  const tools = namedTools(source, result).map(({ entry, name }) => {
+  const built = namedTools(source, result).map(({ entry, name }) => {
     assertToolNameAvailable(ctx, source, name);
-    return liveTool(source, name, entry);
+    const tool = liveTool(source, name, entry);
+    return { declaration: declaration(tool), entry, name, tool };
   });
-  if (tools.length === 0) return { value: null };
-  return { live: tools, value: tools.map(declaration) };
+  if (built.length === 0) return { value: null };
+  const staticToolNames = compiledBundleOf(ctx)?.toolRegistry.toolsByName;
+  for (const { entry, name } of built) {
+    if (staticToolNames?.has(name) === true) continue;
+    registerDynamicDefinitionSource(entry, { kind: "tool", logicalPath: source.logicalPath, name });
+  }
+  return {
+    live: built.map(({ tool }) => tool),
+    value: built.map(({ declaration: value }) => value),
+  };
 }
 
 const TOOLS: EntryKind = {
