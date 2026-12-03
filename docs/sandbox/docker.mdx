@@ -31,11 +31,11 @@ Use `DockerSandbox.dockerfile()`, which takes no `image` option, to make the san
 
 ## eve's default image
 
-eve's default image runs Ubuntu with Node.js 26, npm, Python 3, git, ripgrep, jq, and curl. Commands run as the `vercel-sandbox` user in `/workspace`, with passwordless `sudo`. Docker pulls it from `ghcr.io/vercel/eve`, and [Vercel Sandbox](/docs/sandbox/vercel) uses the same image from `vcr.vercel.com/vercel/eve/base`.
+eve's default image runs Ubuntu with Node.js 26, npm, Corepack, Python 3, git, ripgrep, jq, and curl. Commands run as the `vercel-sandbox` user in `/workspace`, with passwordless `sudo`. Docker pulls it from `ghcr.io/vercel/eve`, and [Vercel Sandbox](/docs/sandbox/vercel) uses the same image from `vcr.vercel.com/vercel/eve/base`.
 
-The default image doesn't include pnpm or pip, so install them in `prepare` when your agent needs them:
+The default image doesn't bundle pnpm or pip. Use `prepare` to set up project dependencies:
 
-- `npm install -g pnpm` installs pnpm for the `vercel-sandbox` user.
+- In a repository with a `packageManager` pin, `corepack pnpm install --frozen-lockfile` uses that version of pnpm.
 - Ubuntu's system Python refuses `pip install`, so run `sudo apt-get install -y python3-venv` and use the pip inside a virtual environment.
 
 For example, this sandbox installs matplotlib once for every session:
