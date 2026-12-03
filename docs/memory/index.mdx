@@ -150,15 +150,16 @@ eve records only that key with recalled messages, never the raw scope values.
 Every slot needs a provider. Providers differ in how they recall context and in
 how they capture it.
 
-| Provider                                | Ships as                | Recall                                                 | Capture                                              |
-| --------------------------------------- | ----------------------- | ------------------------------------------------------ | ---------------------------------------------------- |
-| [File memory](#file-memory)             | Built into eve          | One bounded document per scope                         | Model-driven `save_memory` / `remove_memory`         |
-| [Supermemory](#supermemory)             | `@supermemory/eve`      | Semantic search over stored memories                   | Automatic after each turn, plus tools                |
-| [Upstash AgentKit](#upstash-agentkit)   | `@upstash/agentkit-eve` | Ranked Redis Search recall or a Redis document backend | Automatic user-message capture or model-driven tools |
-| [Kybernesis Arcana](#kybernesis-arcana) | `@kybernesis/arcana`    | Semantic search and brain notes                        | Model-driven tools or optional automatic capture     |
-| [memco](#memco)                         | `@memco/eve`            | Briefing and reminders; search through tools           | Model-driven tools only                              |
-| [claude-mem](#claude-mem)               | `claude-mem`            | Scope's newest memory and matching records each turn   | Automatic after each turn, plus `remember`           |
-| [Your own provider](#build-your-own)    | Your code               | Whatever your store returns                            | Whatever rules you implement                         |
+| Provider                                | Ships as                      | Recall                                                 | Capture                                              |
+| --------------------------------------- | ----------------------------- | ------------------------------------------------------ | ---------------------------------------------------- |
+| [File memory](#file-memory)             | Built into eve                | One bounded document per scope                         | Model-driven `save_memory` / `remove_memory`         |
+| [Supermemory](#supermemory)             | `@supermemory/eve`            | Semantic search over stored memories                   | Automatic after each turn, plus tools                |
+| [Upstash AgentKit](#upstash-agentkit)   | `@upstash/agentkit-eve`       | Ranked Redis Search recall or a Redis document backend | Automatic user-message capture or model-driven tools |
+| [Kybernesis Arcana](#kybernesis-arcana) | `@kybernesis/arcana`          | Semantic search and brain notes                        | Model-driven tools or optional automatic capture     |
+| [Hindsight](#hindsight)                 | `@vectorize-io/hindsight-eve` | Semantic recall per scope (one bank per scope)         | Automatic after each turn, plus `hindsight__reflect` |
+| [memco](#memco)                         | `@memco/eve`                  | Briefing and reminders; search through tools           | Model-driven tools only                              |
+| [claude-mem](#claude-mem)               | `claude-mem`                  | Scope's newest memory and matching records each turn   | Automatic after each turn, plus `remember`           |
+| [Your own provider](#build-your-own)    | Your code                     | Whatever your store returns                            | Whatever rules you implement                         |
 
 ### File memory
 
@@ -259,6 +260,43 @@ export default defineMemory({
 Set `capture: { enabled: true }` when you want Arcana to capture completed
 turns automatically. See the [Arcana package documentation](https://github.com/KybernesisAI/platform/tree/master/packages/arcana#readme)
 for provider options.
+
+### Hindsight
+
+[Hindsight](https://hindsight.vectorize.io/sdks/integrations/eve) connects a
+slot to Hindsight Cloud or a self-hosted Hindsight server. Each eve memory scope
+gets its own bank. Before every turn, it recalls memories relevant to the user's
+message, retains completed turns automatically, and exposes a
+`hindsight__reflect` tool.
+
+```bash
+eve add memory/hindsight
+```
+
+The command installs `@vectorize-io/hindsight-eve` and writes a `hindsight`
+slot:
+
+```ts title="agent/memory/hindsight.ts"
+import { hindsightMemory } from "@vectorize-io/hindsight-eve";
+import { defineMemory } from "eve/memory";
+import { byPrincipal } from "eve/memory/scope";
+
+const provider = hindsightMemory();
+
+export default defineMemory({
+  description: "Long-term memory about the current user.",
+  provider: {
+    ...provider,
+    recall: { "turn.started": provider.recall["turn.started"] },
+  },
+  scope: byPrincipal,
+});
+```
+
+Set `HINDSIGHT_API_KEY` for Hindsight Cloud, or `HINDSIGHT_API_URL` (with
+`apiKey: null` if unauthenticated) for a self-hosted server. See the
+[Hindsight integration page](/integrations/hindsight) for recall options and
+bank isolation rules.
 
 ### memco
 
