@@ -163,6 +163,29 @@ vercelOidc({
 
 `teamSlug` and `projectName` are the human-readable slugs in `sub`, not the `team_…` / `prj_…` IDs, and can't contain `:` or `*`. `environment` is `"production" | "preview" | "development" | "*"`. Hand-write the subject string only to match across teams with a wildcard.
 
+### `oidc()`
+
+Verifies a bearer JWT against any OIDC issuer's discovery document. Pass `issuer` and `audiences`, plus optional `subjects` and `claims` matchers. `discoveryUrl` overrides the default `<issuer>/.well-known/openid-configuration`, and `clockSkewSeconds` (default 30) sets the tolerance for `exp` and `nbf`:
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel } from "eve/channels/eve";
+import { localDev, oidc } from "eve/channels/auth";
+
+export default eveChannel({
+  auth: [
+    oidc({
+      issuer: "https://auth.example.com",
+      audiences: ["https://agent.example.com"],
+    }),
+    localDev(),
+  ],
+});
+```
+
+`oidc()` checks the signature, issuer, audience, `exp` when present, and configured `subjects` and `claims` matchers. Accepted tokens authenticate with `principalType: "service"` and `principalId` formatted as `<iss>:<sub>`. String and string-array claims other than `aud`, `exp`, `iat`, `iss`, `jti`, `nbf`, and `sub` are projected onto `ctx.session.auth.current.attributes`.
+
+Because user-scoped `connect("...")` connections require `principalType: "user"`, use a custom `AuthFn` calling `verifyOidc()` when you need to map verified human callers to `principalType: "user"`.
+
 ### Custom verifiers
 
 When no helper fits, write your own `AuthFn` (the array example above) or call the low-level verifiers directly.
