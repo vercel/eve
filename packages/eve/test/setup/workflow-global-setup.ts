@@ -10,9 +10,9 @@ export const WORKFLOW_TEST_AGENT_NAME = "eve-test";
 
 const SETUP_PROMISE = Symbol.for("eve.testing.workflow-global-setup");
 
-export default function setupWorkflowTests(): Promise<void> {
+export default async function setupWorkflowTests(): Promise<() => void> {
   const store = globalThis as { [SETUP_PROMISE]?: Promise<void> };
-  store[SETUP_PROMISE] ??= (async () => {
+  const promise = (store[SETUP_PROMISE] ??= (async () => {
     const packageRoot = resolvePackageRoot();
     const outDir = resolveWorkflowTestOutputDirectory(packageRoot);
     await Promise.all([
@@ -35,6 +35,16 @@ export default function setupWorkflowTests(): Promise<void> {
     });
 
     await builder.build();
-  })();
-  return store[SETUP_PROMISE];
+  })());
+
+  try {
+    await promise;
+  } catch (error) {
+    if (store[SETUP_PROMISE] === promise) delete store[SETUP_PROMISE];
+    throw error;
+  }
+
+  return () => {
+    if (store[SETUP_PROMISE] === promise) delete store[SETUP_PROMISE];
+  };
 }
