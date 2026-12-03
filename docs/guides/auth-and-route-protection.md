@@ -165,7 +165,7 @@ vercelOidc({
 
 ### `oidc()`
 
-Verifies a bearer JWT against any OIDC issuer's discovery document. Pass `issuer` and `audiences`, plus optional `subjects`, `claims`, and `discoveryUrl` matchers:
+Verifies a bearer JWT against any OIDC issuer's discovery document. Pass `issuer` and `audiences`, plus optional `subjects` and `claims` matchers. `discoveryUrl` overrides the default `<issuer>/.well-known/openid-configuration`, and `clockSkewSeconds` (default 30) sets the tolerance for `exp` and `nbf`:
 
 ```ts title="agent/channels/eve.ts"
 import { eveChannel } from "eve/channels/eve";
