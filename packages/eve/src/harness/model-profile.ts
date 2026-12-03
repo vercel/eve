@@ -33,6 +33,7 @@ export interface ModelProfile {
   readonly filesOutsideToolResults: boolean;
   readonly googleSearchDropsTools: boolean;
   readonly nativeCompaction: NativeCompactionProfile | undefined;
+  readonly appendCompactionCheckpoint: boolean;
 }
 
 export function modelIdentity(model: LanguageModel): {
@@ -55,6 +56,7 @@ export function resolveModelProfile(
     const vendor = modelId.split("/")[0]!;
     const oneHour = vendor === "anthropic" && promptCache?.anthropic?.ttl === "1h";
     return {
+      appendCompactionCheckpoint: appendCompactionCheckpointFor({ modelId, provider }),
       anthropicCache: oneHour ? { ttl: "1h" } : undefined,
       filesOutsideToolResults: false,
       gateway: true,
@@ -68,6 +70,7 @@ export function resolveModelProfile(
     provider.includes("anthropic") ||
     (provider.includes("bedrock") && modelId.includes("anthropic"));
   return {
+    appendCompactionCheckpoint: appendCompactionCheckpointFor({ modelId, provider }),
     anthropicCache: anthropic ? { ttl: promptCache?.anthropic?.ttl ?? "5m" } : undefined,
     filesOutsideToolResults: provider.endsWith(".chat") || provider.includes("openai-compatible"),
     gateway: false,
@@ -108,6 +111,13 @@ export function nativeCompactionFor(model: {
   readonly modelId: string;
 }): NativeCompactionProfile | undefined {
   return supportsOpenAICompaction(model) ? openaiNativeCompaction : undefined;
+}
+
+export function appendCompactionCheckpointFor(model: {
+  readonly provider: string;
+  readonly modelId: string;
+}): boolean {
+  return supportsOpenAICompaction(model);
 }
 
 const PRE_GEMINI_3_MODEL =

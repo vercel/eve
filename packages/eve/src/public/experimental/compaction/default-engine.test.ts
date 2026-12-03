@@ -16,6 +16,7 @@ import { shouldCompact } from "#internal/testing/compaction-trigger.js";
 import type { CompactionConfig as HarnessCompactionConfig } from "#harness/types.js";
 
 type CompactionConfig = HarnessCompactionConfig & {
+  readonly appendCheckpoint?: boolean;
   readonly lastStage?: CompactionStage;
   readonly recentWindowSize: number;
   readonly target: number;
@@ -28,6 +29,7 @@ const compactMessages = (
   ...rest: [CompactionSummarizer, boolean?, boolean?]
 ) => {
   const budget: CompactionBudget = {
+    ...(config.appendCheckpoint === true && { appendCheckpoint: true }),
     estimate: estimateTokens,
     lastStage: config.lastStage,
     recentWindowSize: config.recentWindowSize,
@@ -126,7 +128,7 @@ function isCheckpointHead(messages: readonly ModelMessage[]): boolean {
   return messages[0]?.content === CHECKPOINT_MARKER;
 }
 
-function checkpointHead(text: string): ModelMessage[] {
+function checkpoint(text: string): ModelMessage[] {
   return [compactionMarker(CHECKPOINT_MARKER), assistant(text)];
 }
 
@@ -183,6 +185,7 @@ async function compact(
 
   const threshold = overrides.threshold ?? ROOMY;
   const compactionConfig: CompactionConfig = {
+    appendCheckpoint: overrides.appendCheckpoint,
     lastKnownInputTokens: overrides.lastKnownInputTokens,
     lastKnownPromptMessageCount: overrides.lastKnownPromptMessageCount,
     lastStage: overrides.lastStage,
@@ -246,7 +249,7 @@ describe("compactMessages: summarizing a history over the trigger", () => {
     expect(summarizer).toHaveBeenCalledOnce();
     expect(stage).toBe("tail");
     expect(result).toEqual([
-      ...checkpointHead("checkpoint text"),
+      ...checkpoint("checkpoint text"),
       assistant("fixed"),
       user("what now?"),
     ]);
@@ -266,8 +269,8 @@ describe("compactMessages: target", () => {
     user("go on"),
   ];
   const history = [user("old notes ".repeat(500)), assistant("ok"), ...tail];
-  const verbatim = [...checkpointHead(summary), ...tail];
-  const textTail = [...checkpointHead(summary), user("question"), user("go on")];
+  const verbatim = [...checkpoint(summary), ...tail];
+  const textTail = [...checkpoint(summary), user("question"), user("go on")];
 
   it("judges the tail against the target in the estimate's own units", async () => {
     const atTarget = estimateTokens(verbatim);
@@ -299,7 +302,7 @@ describe("compactMessages: target", () => {
       const { result, stage } = await compact(history, { lastStage, recentWindowSize: 4 });
 
       expect(stage).toBe("summary-only");
-      expect(result).toEqual([...checkpointHead(summary), user("go on")]);
+      expect(result).toEqual([...checkpoint(summary), user("go on")]);
     },
   );
 
@@ -783,6 +786,18 @@ describe("compactMessages: deferred provider tool results", () => {
     );
   });
 
+  it("does not keep a tail that waits on a provider result when the summary goes after the kept messages", async () => {
+    const waiting = [user("Earlier question."), assistant("Earlier answer."), ...searchRun];
+    const options = { recentWindowSize: 3, threshold: TIGHT_THRESHOLD };
+
+    const before = await compact(waiting, options);
+    const after = await compact(waiting, { ...options, appendCheckpoint: true });
+
+    expect(before.stage).toBe("tail");
+    expect(after.stage).toBe("summary-only");
+    expect(after.result.some((message) => message.role === "tool")).toBe(false);
+  });
+
   it("ends on the local result while the search waits", async () => {
     const { result } = await compact(searchRun, {
       recentWindowSize: 2,
@@ -816,7 +831,7 @@ describe("compactMessages: summarization fallback", () => {
     const markerPast280 = "CRITICAL_STATE_AFTER_280_CHARACTERS";
     const previousCheckpoint = `${"completed work ".repeat(24)}${markerPast280}`;
     const messages = [
-      ...checkpointHead(previousCheckpoint),
+      ...checkpoint(previousCheckpoint),
       user(`new evidence ${"findings ".repeat(60)}`),
       assistant("latest response"),
     ];
@@ -864,7 +879,7 @@ describe("compactMessages: summarization fallback", () => {
     const task = user("Keep these requirements. ".repeat(25));
     const [call, resultMsg] = toolExchange({ callId: "call-1", payloadChars: 600 });
     const summary = "s".repeat(2_800);
-    const head = checkpointHead(summary);
+    const head = checkpoint(summary);
     const threshold =
       Math.floor(
         (estimateTokens([...head, task]) + estimateTokens([...head, call, resultMsg, task])) / 2,
@@ -1442,10 +1457,7 @@ describe("compactMessages: fixed kept-tail budget", () => {
   );
 
   it("cuts the request when the previous checkpoint is what pushes the history over the limit", async () => {
-    const history: ModelMessage[] = [
-      ...checkpointHead("p".repeat(12_000)),
-      user("r".repeat(34_000)),
-    ];
+    const history: ModelMessage[] = [...checkpoint("p".repeat(12_000)), user("r".repeat(34_000))];
 
     const result = await compactHistory(
       history,

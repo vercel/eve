@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { estimateTokens } from "#harness/token-estimate.js";
 import {
+  appendCheckpointOf,
   estimateRatioOf,
   summaryRatioOf,
   withCompactionInternals,
@@ -236,7 +237,11 @@ describe("openaiNativeCompaction.keepRecord", () => {
     return { seen, summarize };
   }
 
-  const context = (history: readonly StoredHistoryMessage[], overrides = {}) =>
+  const context = (
+    history: readonly StoredHistoryMessage[],
+    overrides = {},
+    internals: { readonly appendCheckpoint?: boolean } = {},
+  ) =>
     withCompactionInternals(
       {
         estimate: (messages: readonly StoredHistoryMessage[]) => estimateTokens(messages),
@@ -248,7 +253,13 @@ describe("openaiNativeCompaction.keepRecord", () => {
         tokens: 5_000,
         ...overrides,
       } as CompactionContext,
-      { estimateRatio: 1.5, recompacting: false, summaryRatio: 2 },
+      {
+        appendCheckpoint: true,
+        estimateRatio: 1.5,
+        recompacting: false,
+        summaryRatio: 2,
+        ...internals,
+      },
     );
 
   it("summarizes only what follows the last record and puts the record first", async () => {
@@ -280,6 +291,18 @@ describe("openaiNativeCompaction.keepRecord", () => {
 
     expect(estimateRatioOf(seen[0]!)).toBe(1.5);
     expect(summaryRatioOf(seen[0]!)).toBe(2);
+  });
+
+  it("keeps the context's place for the checkpoint", async () => {
+    const { seen, summarize } = summarizing();
+
+    await openaiNativeCompaction.keepRecord(summarize)(context([record, ask, answer]));
+    await openaiNativeCompaction.keepRecord(summarize)(
+      context([record, ask, answer], {}, { appendCheckpoint: false }),
+    );
+
+    expect(appendCheckpointOf(seen[0]!)).toBe(true);
+    expect(appendCheckpointOf(seen[1]!)).toBe(false);
   });
 
   it("summarizes the whole history when it holds no record, and does nothing when only the record is left", async () => {

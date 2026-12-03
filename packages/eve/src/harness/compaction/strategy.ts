@@ -1,7 +1,7 @@
 import type { SystemModelMessage, ToolSet } from "ai";
 
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { nativeCompactionFor } from "#harness/model-profile.js";
+import { appendCompactionCheckpointFor, nativeCompactionFor } from "#harness/model-profile.js";
 import { estimateTokens } from "#harness/token-estimate.js";
 import type {
   CompactionCallRequest,
@@ -29,6 +29,7 @@ export interface StrategyRun extends Pick<
   readonly sessionId: string;
   call(request: CompactionCallRequest): Promise<CompactionCallResult>;
   identity(): Promise<Pick<CompactionContext["model"], "provider" | "modelId">>;
+  reader(): Promise<Pick<CompactionContext["model"], "provider" | "modelId"> | undefined>;
 }
 
 export async function compactionContext(
@@ -40,6 +41,8 @@ export async function compactionContext(
   }
   const identity = await run.identity();
   const nativeCompaction = nativeCompactionFor(identity);
+  const reader = await run.reader();
+  const appendCheckpoint = reader !== undefined && appendCompactionCheckpointFor(reader);
   return withCompactionInternals(
     {
       abortSignal: run.abortSignal,
@@ -55,6 +58,7 @@ export async function compactionContext(
       tokens: input.tokens,
     },
     {
+      appendCheckpoint,
       estimateRatio: run.estimateRatio,
       ...(nativeCompaction !== undefined && { nativeCompaction }),
       recompacting: run.recompacting,

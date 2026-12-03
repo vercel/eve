@@ -3,6 +3,7 @@ import type { ModelMessage } from "ai";
 import type { NativeCompactionProfile } from "#harness/model-profile.js";
 import { belowThreshold, thresholdTokens } from "#public/experimental/compaction/budget.js";
 import {
+  appendCheckpointOf,
   type CompactionContext,
   estimateRatioOf,
   isRecompacting,
@@ -107,6 +108,7 @@ const keepRecord: NativeCompactionProfile["keepRecord"] = (summarize) => async (
         tokens: Math.max(0, ctx.tokens - keptTokens),
       } satisfies CompactionContext,
       {
+        appendCheckpoint: appendCheckpointOf(ctx),
         estimateRatio: estimateRatioOf(ctx),
         ...(nativeCompaction !== undefined && { nativeCompaction }),
         recompacting: isRecompacting(ctx),

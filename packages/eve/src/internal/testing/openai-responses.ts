@@ -175,6 +175,7 @@ export function kernelFor(
   providers: string[] = [],
   options: {
     readonly compactOnly?: true;
+    readonly compactionModelId?: string;
     readonly gatewayOptions?: { readonly only?: readonly string[] };
     readonly openaiOptions?: { readonly store?: boolean };
     readonly thresholdPercent?: number;
@@ -191,6 +192,9 @@ export function kernelFor(
     ...(options.compactOnly && { compactOnly: true }),
     agent: {
       ...(wrapped && { compactionStrategy: wrapped }),
+      ...(options.compactionModelId !== undefined && {
+        compactionModel: { id: options.compactionModelId },
+      }),
       instructions: "You help Alice.",
       model: {
         contextWindowTokens: 4_000,

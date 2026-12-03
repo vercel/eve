@@ -72,7 +72,7 @@ Without a strategy, eve runs the same compaction as `below()` and `defaultCompac
 
 ## What eve checks
 
-eve checks every result before it applies it, for every strategy. A result fails the compaction, and leaves the history as it was, when it drops a tool call's result or a call, puts a checkpoint after other messages (a checkpoint goes first, or right after the provider-opaque items that open the history), returns no messages from a history that had some, removes a user message's `kind`, or doesn't fit within the model's context window beside the instructions, tools and recall. In development and tests, a strategy that compacts what it already returned fails too. A failure leaves the history as it was.
+eve checks every result before it applies it, for every strategy. A result fails the compaction, and leaves the history as it was, when it drops a tool call's result or a call, keeps more than one checkpoint, returns no messages from a history that had some, removes a user message's `kind`, or doesn't fit within the model's context window beside the instructions, tools and recall. In development and tests, a strategy that compacts what it already returned fails too. A failure leaves the history as it was.
 
 What the model answers next is up to the strategy. Keep the turn's latest user message, or carry it in the summary and add a message, such as an `"execution.continuation"`, that tells the model to go on.
 
@@ -80,7 +80,7 @@ What the model answers next is up to the strategy. Keep the turn's latest user m
 
 `defaultCompaction({ model?, instructions?, threshold? })` is what eve runs when an agent sets no strategy, and what `below()` runs. On an OpenAI Responses model it compacts with OpenAI's compaction and, if that call fails, summarizes the history as text. On any other model it summarizes as text. Setting `model` or `instructions`, or the agent's `compaction.model`, makes it summarize as text on every model. `threshold` is the fraction of the window at which it compacts, 0.9 by default.
 
-`textCompaction({ model?, instructions?, threshold? })` always summarizes as text, on OpenAI models too. It caps oversized tool results in older history, and summarizes the older history when capping doesn't fit. `model` writes the summary with another model, and `instructions` adds to eve's checkpoint prompt. It counts the checkpoint prompt it adds, so it starts before the conversation alone reaches the threshold.
+`textCompaction({ model?, instructions?, threshold? })` always summarizes as text, on OpenAI models too. It caps oversized tool results in older history, and summarizes the older history when capping doesn't fit. On an OpenAI Responses model it keeps the messages it keeps exactly as they were and appends the summary after them, so OpenAI keeps their reasoning. On any other model the summary goes first. `model` writes the summary with another model, and `instructions` adds to eve's checkpoint prompt. It counts the checkpoint prompt it adds, so it starts before the conversation alone reaches the threshold.
 
 `withoutInjected(history)` removes the messages eve adds to every request (memory, instructions and state) and the previous checkpoint, its marker and its summary, from a history you send. eve adds memory, instructions and state again after the compaction but not the old checkpoint, so a strategy that wants the old summary to carry on puts it in the new one.
 

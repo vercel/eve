@@ -4,6 +4,7 @@ import { createLogger } from "#internal/logging.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import {
+  appendCheckpointOf,
   type CompactionContext,
   DEFAULT_COMPACTION_THRESHOLD,
   estimateRatioOf,
@@ -81,6 +82,7 @@ export function textCompaction(
     const { messages } = await compactMessages(
       history as ModelMessage[],
       {
+        appendCheckpoint: appendCheckpointOf(ctx),
         estimate: (messages) => own(messages as StoredHistoryMessage[]),
         lastStage:
           isRecompacting(ctx) && !ctx.requested ? stageOfPreviousResult(history) : undefined,

@@ -11,6 +11,7 @@ function model(provider: string, modelId = "test-model"): LanguageModel {
 }
 
 const direct = {
+  appendCompactionCheckpoint: false,
   anthropicCache: undefined,
   filesOutsideToolResults: false,
   gateway: false,
@@ -25,7 +26,13 @@ describe("resolveModelProfile", () => {
     [
       "a bare Gateway id",
       "openai/gpt-5",
-      { ...direct, gateway: true, nativeCompaction: openai, provider: "openai" },
+      {
+        ...direct,
+        gateway: true,
+        appendCompactionCheckpoint: true,
+        nativeCompaction: openai,
+        provider: "openai",
+      },
     ],
     [
       "a Gateway instance used by local auth",
@@ -64,7 +71,7 @@ describe("resolveModelProfile", () => {
     [
       "OpenAI Responses",
       model("openai.responses"),
-      { ...direct, nativeCompaction: openai, provider: "openai" },
+      { ...direct, appendCompactionCheckpoint: true, nativeCompaction: openai, provider: "openai" },
     ],
     [
       "OpenAI Chat Completions",
@@ -79,7 +86,13 @@ describe("resolveModelProfile", () => {
     [
       "a Gateway OpenAI model reached through a namespaced provider",
       model("gateway.language-model", "openai/gpt-5"),
-      { ...direct, gateway: true, nativeCompaction: openai, provider: "openai" },
+      {
+        ...direct,
+        gateway: true,
+        appendCompactionCheckpoint: true,
+        nativeCompaction: openai,
+        provider: "openai",
+      },
     ],
     ["the ChatGPT subscription", model("codex.responses"), { ...direct, provider: "codex" }],
     [

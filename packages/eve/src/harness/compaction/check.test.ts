@@ -40,22 +40,54 @@ describe("checkHistory", () => {
     expect(() => checkHistory(history, [], manual)).toThrow("is empty");
   });
 
-  it("rejects a checkpoint after other messages", () => {
-    expect(() =>
-      checkHistory(history, [latest, ...checkpoint("Alice got her report.")], manual),
-    ).toThrow("checkpoint after other messages");
+  it("accepts a checkpoint after the kept messages", () => {
+    const compacted = [latest, ...checkpoint("Alice got her report.")];
+    expect(checkHistory(history, compacted, manual)).toEqual(compacted);
   });
 
-  it("accepts a checkpoint right after the provider-opaque items that open the history, and nowhere later", () => {
+  it("rejects a second checkpoint", () => {
+    expect(() =>
+      checkHistory(
+        history,
+        [...checkpoint("Alice got her report."), latest, ...checkpoint("Bob asked.")],
+        manual,
+      ),
+    ).toThrow("more than one checkpoint");
+  });
+
+  it("rejects a second checkpoint that a custom strategy worded itself", () => {
+    const custom = (summary: string): HarnessModelMessage[] => [
+      createFrameworkUserMessage("context.compaction", "Earlier, in short:"),
+      { content: summary, role: "assistant" },
+    ];
+    expect(() =>
+      checkHistory(
+        history,
+        [...custom("Alice got her report."), latest, ...custom("Bob.")],
+        manual,
+      ),
+    ).toThrow("more than one checkpoint");
+  });
+
+  it("accepts a checkpoint after the provider-opaque items and the kept messages", () => {
     const record: HarnessModelMessage = {
       content: [{ kind: "provider.opaque", type: "custom" }],
       role: "assistant",
     } as HarnessModelMessage;
-    const onRecord = [record, ...checkpoint("Alice got her report."), latest];
-    expect(checkHistory(history, onRecord, automatic)).toEqual(onRecord);
-    expect(() => checkHistory(history, [record, latest, ...checkpoint("Late.")], manual)).toThrow(
-      "checkpoint after other messages",
-    );
+    for (const onRecord of [
+      [record, ...checkpoint("Alice got her report."), latest],
+      [record, latest, ...checkpoint("Alice got her report.")],
+    ]) {
+      expect(checkHistory(history, onRecord, automatic)).toEqual(onRecord);
+    }
+  });
+
+  it("accepts a checkpoint that a custom strategy worded itself", () => {
+    const custom: HarnessModelMessage[] = [
+      createFrameworkUserMessage("context.compaction", "Earlier, in short:"),
+      { content: "Alice got her report.", role: "assistant" },
+    ];
+    expect(checkHistory(history, [latest, ...custom], manual)).toEqual([latest, ...custom]);
   });
 
   it("rejects a call kept without its result, and a result kept without its call", () => {
