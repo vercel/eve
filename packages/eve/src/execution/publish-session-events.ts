@@ -6,6 +6,7 @@ import { callAdapterEventHandler, type ChannelAdapterContext } from "#channel/ad
 import { createBackgroundWork } from "#channel/background-work.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
 import { runEffects, type RunEffectsInput } from "#definitions/kernel.js";
+import { forgetSessionLive } from "#definitions/state.js";
 import {
   AuthKey,
   InitiatorAuthKey,
@@ -632,7 +633,11 @@ export async function publishTerminalSessionEvent(input: {
   readonly turnId?: string;
   readonly projection?: SessionProjection;
 }): Promise<void> {
-  const sessionId = (input.serializedContext["eve.sessionId"] as string | undefined) ?? "";
+  const sessionId =
+    (input.serializedContext["eve.sessionId"] as string | undefined) ??
+    input.sessionState?.sessionId ??
+    "";
+  if (sessionId.length > 0) forgetSessionLive(sessionId);
   const fields = { errorId: input.errorId, sessionId };
   const type = "session.ended";
   let projection =

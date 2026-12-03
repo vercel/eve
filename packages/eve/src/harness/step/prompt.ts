@@ -64,7 +64,7 @@ async function settleHistory(
       messages,
       outputContext: toolModelOutputContext,
       session,
-      tools: await stepCatalog(step),
+      tools: () => stepCatalog(step),
     });
     session = taskContext.session;
     messages.push(
