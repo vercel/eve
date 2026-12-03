@@ -56,22 +56,20 @@ async function loadDevelopmentTuiStartupModule() {
 }
 
 async function loadStartHost(): Promise<NonNullable<DevelopmentCommandRuntime["startHost"]>> {
-  return (await import("#cli/dev/local-server-process.js")).createDevelopmentServer;
+  return (await import("#cli/dev/in-process-dev.js")).createInProcessDevelopmentServer;
 }
 
 async function runOnboardingWhileServerStarts(input: {
   readonly applicationRoot: string;
   readonly onOnboardingStep: (event: EveCliSetupStepEvent) => void;
-  readonly started: Promise<{ readonly handle: { readonly url: string } | undefined }>;
+  readonly started?: Promise<{ readonly handle: { readonly url: string } | undefined }>;
   readonly signal: AbortSignal;
   readonly startup: DevelopmentTuiStartup;
 }): Promise<StartupOnboardingResult> {
-  const [{ runStartupOnboarding }, { withDevelopmentServerPaused }, { findEveProjectContext }] =
-    await Promise.all([
-      import("#cli/dev/tui/startup-onboarding.js"),
-      import("./run-interactive-ui.js"),
-      import("#internal/project-context.js"),
-    ]);
+  const [{ runStartupOnboarding }, { findEveProjectContext }] = await Promise.all([
+    import("#cli/dev/tui/startup-onboarding.js"),
+    import("#internal/project-context.js"),
+  ]);
   const projectContext = await findEveProjectContext(input.applicationRoot);
   return await runStartupOnboarding({
     startup: input.startup,
@@ -80,11 +78,15 @@ async function runOnboardingWhileServerStarts(input: {
       projectContext?.kind === "workspace-member" ? projectContext.member.appRoot : undefined,
     onOnboardingStep: input.onOnboardingStep,
     signal: input.signal,
-    withExclusiveTerminal: async (task) => {
-      const { handle } = await input.started;
-      if (handle === undefined) throw new Error("eve dev stopped before setup finished.");
-      return await withDevelopmentServerPaused(handle.url, task);
-    },
+    withExclusiveTerminal:
+      input.started === undefined
+        ? async (task) => await task()
+        : async (task) => {
+            const { withDevelopmentServerPaused } = await import("./run-interactive-ui.js");
+            const { handle } = await input.started!;
+            if (handle === undefined) throw new Error("eve dev stopped before setup finished.");
+            return await withDevelopmentServerPaused(handle.url, task);
+          },
   });
 }
 
@@ -292,6 +294,7 @@ export function registerDevelopmentCommand(input: {
     buildProgress?.update("Starting your agent");
 
     let server: DevelopmentServer | undefined;
+    let startSettled = true;
     let closePromise: Promise<void> | undefined;
     const closeServer = () => {
       if (server === undefined) return Promise.resolve();
@@ -325,18 +328,30 @@ export function registerDevelopmentCommand(input: {
 
     try {
       const startHost = runtime.startHost ?? (await loadStartHost());
+      const useInProcessSession =
+        runtime.startHost === undefined &&
+        mode === "tui" &&
+        options.port === undefined &&
+        options.host === undefined &&
+        options.url === undefined;
       server = startHost(applicationContext.root, {
         ...(options.defaultExtensions === false
           ? { developmentExtensions: noDevelopmentExtensions() }
           : {}),
+        ...(useInProcessSession && { interactiveClient: true }),
         resume: options.resume,
         existing: mode === "tui" ? "attach-if-unconfigured" : "reject",
         host: options.host,
         onBootProgress,
         port: options.port,
       });
+      startSettled = false;
+      const startPromise = server.start().finally(() => {
+        startSettled = true;
+      });
+      void startPromise.catch(() => undefined);
       const started = Promise.race([
-        server.start().then((handle) => ({ handle })),
+        startPromise.then((handle) => ({ handle })),
         lifecycle.stopped.then(() => ({ handle: undefined })),
       ]);
       const stopOnboarding = new AbortController();
@@ -434,6 +449,10 @@ export function registerDevelopmentCommand(input: {
         return;
       }
 
+      const inProcessServer =
+        useInProcessSession && handle.kind === "started" && "createSession" in server
+          ? (server as import("./in-process-dev.js").InProcessDevelopmentServer)
+          : undefined;
       await waitForUiOrServer({
         handle,
         lifecycle,
@@ -447,7 +466,15 @@ export function registerDevelopmentCommand(input: {
             options,
             report: onBootProgress,
             runDevelopmentTui: runtime.runDevelopmentTui,
-            server: { appRoot: handle.appRoot, serverUrl: handle.url },
+            server: {
+              appRoot: handle.appRoot,
+              ...(inProcessServer !== undefined && {
+                createSession: () => inProcessServer.createSession(),
+                initialAgentInfo: inProcessServer.initialAgentInfo,
+                readAgentInfo: () => inProcessServer.readAgentInfo(),
+              }),
+              serverUrl: handle.url,
+            },
             startup: tuiStartup,
             startupOnboarding,
           }),
@@ -459,7 +486,14 @@ export function registerDevelopmentCommand(input: {
         await tuiStartup?.shutdown();
       }
       await closeServer();
-      lifecycle.dispose();
+      const interruptedStartup = lifecycle.signal.aborted && !startSettled;
+      const stopSignal = interruptedStartup
+        ? await Promise.race([lifecycle.stopped, Promise.resolve(undefined)])
+        : undefined;
+      lifecycle.dispose({ keepBackstop: interruptedStartup });
+      if (stopSignal !== undefined) {
+        process.exit(stopSignal === "SIGINT" ? 130 : 143);
+      }
     }
   });
 }

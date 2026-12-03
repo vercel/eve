@@ -19,6 +19,20 @@ interface NitroChannelRuntimeBundle {
 export async function resolveNitroChannelRuntimeBundle(
   config: NitroArtifactsConfig,
 ): Promise<NitroChannelRuntimeBundle> {
+  if (config.kind === "development" && config.inProcess !== undefined) {
+    const agent = config.inProcess.getAgent();
+    const bundle = agent.compiled;
+    if (bundle === undefined) {
+      throw new Error("In-process development agent is missing a compiled runtime bundle.");
+    }
+    return {
+      agentName: agent.name ?? agent.id,
+      channels: bundle.graph.root.channels,
+      resolveRemoteAgentStreamHeaders: async (input) =>
+        await resolveRemoteAgentStreamHeaders({ bundle, ...input }),
+      runtime: config.inProcess.runtime,
+    };
+  }
   const compiledArtifactsSource = resolveNitroCompiledArtifactsSource(config);
   const bundle = await getCompiledRuntimeAgentBundle({
     compiledArtifactsSource,

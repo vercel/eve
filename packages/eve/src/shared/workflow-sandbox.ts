@@ -7,8 +7,14 @@ type WorkflowSandboxModule = Pick<
 
 let installedWorkflowSandboxModule: WorkflowSandboxModule | undefined;
 
-export function installWorkflowSandboxModule(module: WorkflowSandboxModule): void {
+export function installWorkflowSandboxModule(module: WorkflowSandboxModule): () => void {
+  const previous = installedWorkflowSandboxModule;
   installedWorkflowSandboxModule = module;
+  return () => {
+    if (installedWorkflowSandboxModule === module) {
+      installedWorkflowSandboxModule = previous;
+    }
+  };
 }
 
 export async function loadWorkflowSandboxModule(): Promise<WorkflowSandboxModule> {

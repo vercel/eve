@@ -9,7 +9,9 @@ export interface WatchAgentReloadEvent {
 }
 
 export interface WatchAgentOptions extends Omit<LoadAgentOptions, "cacheBust" | "version"> {
+  readonly beforeReload?: (changedPath?: string) => Promise<void> | void;
   readonly debounceMs?: number;
+  readonly extraWatchPaths?: readonly string[];
   readonly onReload?: (event: WatchAgentReloadEvent) => void;
   readonly onError?: (error: unknown, changedPath?: string) => void;
 }
@@ -50,6 +52,8 @@ export async function watchAgent(
       const nextGeneration = generation + 1;
       const token = `${nextGeneration}-${Date.now()}`;
       try {
+        await options.beforeReload?.(changedPath);
+        if (closed) return current;
         const isMarkdownAsset =
           forceFull !== true && changedPath !== undefined && /\.(md|mdx)$/i.test(changedPath);
         const next = await loadAgent(agentRoot, {
@@ -77,7 +81,11 @@ export async function watchAgent(
   };
 
   const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
-  const watcher = watch(agentRoot, {
+  const watchTargets =
+    options.extraWatchPaths !== undefined && options.extraWatchPaths.length > 0
+      ? [agentRoot, ...options.extraWatchPaths]
+      : agentRoot;
+  const watcher = watch(watchTargets, {
     ignoreInitial: true,
     ignored: IGNORED_PATTERN,
   });
