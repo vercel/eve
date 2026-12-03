@@ -274,6 +274,14 @@ test("deployment ownership, source, environment and clean origin are checked bef
 test("dependency verification requires a clean install with an exact package manager", () => {
   assert.equal(installCommand({ packageManager: "npm@11.6.2" }), "npx --yes npm@11.6.2 ci");
   assert.match(installCommand({ packageManager: "pnpm@11.0.0" }), /--frozen-lockfile/);
+  assert.equal(
+    installCommand({ packageManager: "pnpm@12.21.0", name: "candidate-name" }, "agents/v", "v"),
+    "npx --yes pnpm@12.21.0 --filter 'v...' install --frozen-lockfile",
+  );
+  assert.equal(
+    installCommand({ packageManager: "pnpm@12.21.0", name: "bad;echo hi" }, "agents/v"),
+    "npx --yes pnpm@12.21.0 install --frozen-lockfile",
+  );
   for (const manager of [undefined, "npm@latest", "npm@11.6.2;echo unsafe"])
     assert.throws(() => installCommand({ packageManager: manager }));
 });
@@ -430,4 +438,52 @@ test("path-scoped tree lookups resolve nested files without recursive root fetch
   );
   git.truncatedDir = true;
   await assert.rejects(git.tree(BASE, ["agents/v/a.ts"]), /GitHub tree incomplete/);
+});
+
+test("inspectCandidate skips annotation fetches for check runs reporting zero annotations", async () => {
+  const c = configured();
+  class MultiCheckGit extends FixtureGit {
+    override async api<T = any>(path: string, method = "GET", body?: unknown): Promise<T> {
+      if (path.includes("/check-runs?")) {
+        this.calls.push({ path, method, body });
+        return {
+          check_runs: [
+            {
+              id: 101,
+              name: "Zero Annotations",
+              head_sha: HEAD,
+              status: "completed",
+              conclusion: "success",
+              output: { summary: "Clean", annotations_count: 0 },
+            },
+            {
+              id: 102,
+              name: "Vercel Agent Review",
+              head_sha: HEAD,
+              status: "completed",
+              conclusion: "success",
+              output: { summary: "Has annotation", annotations_count: 1 },
+            },
+          ],
+        } as T;
+      }
+      return super.api(path, method, body);
+    }
+  }
+  const git = new MultiCheckGit(c);
+  const result = await inspectCandidate(c, candidate(), git);
+  assert.equal(
+    git.calls.some((call) => call.path.includes("/check-runs/101/annotations")),
+    false,
+  );
+  assert.equal(
+    git.calls.some((call) => call.path.includes("/check-runs/102/annotations")),
+    true,
+  );
+  assert.ok(result.outputs.some((o) => o.name === "Zero Annotations" && o.text === "Clean"));
+  assert.ok(
+    result.outputs.some(
+      (o) => o.name === "Vercel Agent Review" && o.text.includes("Inline setup diagnostic"),
+    ),
+  );
 });

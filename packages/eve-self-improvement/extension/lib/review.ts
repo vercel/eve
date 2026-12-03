@@ -96,21 +96,33 @@ export async function inspectCandidate(
     if (result.check_runs.length < 100) break;
     if (page === 10) throw new Error("Check-run pagination incomplete");
   }
-  for (const run of checkRuns) {
-    const annotations = await git.pages(`/repos/${git.repo}/check-runs/${run.id}/annotations`);
-    outputs.push({
-      name: run.name,
-      url: run.details_url,
-      text: [
-        run.output?.title,
-        run.output?.summary,
-        run.output?.text,
-        ...annotations.map((a) => a.message),
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    });
+  const rawOutputs: (ReviewInspection["outputs"][number] | null)[] = Array.from(
+    { length: checkRuns.length },
+    () => null,
+  );
+  for (let i = 0; i < checkRuns.length; i += 8) {
+    await Promise.all(
+      checkRuns.slice(i, i + 8).map(async (run, offset) => {
+        const annotations =
+          run.output?.annotations_count === 0
+            ? []
+            : await git.pages(`/repos/${git.repo}/check-runs/${run.id}/annotations`);
+        rawOutputs[i + offset] = {
+          name: run.name,
+          url: run.details_url,
+          text: [
+            run.output?.title,
+            run.output?.summary,
+            run.output?.text,
+            ...annotations.map((a) => a.message),
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        };
+      }),
+    );
   }
+  for (const output of rawOutputs) if (output) outputs.push(output);
   if (
     pr.head?.sha !== candidate.head ||
     pr.head?.ref !== candidate.branch ||
