@@ -17,6 +17,8 @@ export interface VideoStoragePutInput {
   readonly ttlDays?: number;
   /** Optional Cache-Control max-age duration in seconds overriding the adapter default for this write. */
   readonly cacheControlMaxAge?: number;
+  /** Optional flag overriding whether the backend appends a random suffix to this object key. */
+  readonly addRandomSuffix?: boolean;
   /** Signal used to cancel the storage write. */
   readonly signal: AbortSignal;
 }

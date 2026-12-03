@@ -86,9 +86,11 @@ function createMockFfmpegSandbox(
       if (command.startsWith("mkdir -p ")) {
         return { exitCode: 0, stdout: "", stderr: "" };
       }
-      if (command.startsWith("ffprobe ")) {
+      const ffprobeMatch = /^(?:printf '%s' '([^']+)';\s*)?ffprobe\s/.exec(command);
+      if (ffprobeMatch) {
         if (!ffprobePayload) return { exitCode: 1, stdout: "", stderr: "ffprobe failed" };
-        return { exitCode: 0, stdout: JSON.stringify(ffprobePayload), stderr: "" };
+        const prefix = ffprobeMatch[1] ? `motd banner\n${ffprobeMatch[1]}` : "";
+        return { exitCode: 0, stdout: `${prefix}${JSON.stringify(ffprobePayload)}`, stderr: "" };
       }
       if (command.startsWith("ffmpeg ")) {
         const args = parseQuotedArgs(command);
@@ -497,6 +499,70 @@ describe("video__inspect tool", () => {
         /Invalid outputDir|invalid characters/,
       );
     }
+
+    let runCalled = false;
+    let ffmpegKilled = false;
+    const mkBytesStream = (s: string) =>
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          if (s) c.enqueue(new TextEncoder().encode(s));
+          c.close();
+        },
+      });
+    const spawnSb = H.createFakeSandbox(undefined, {
+      onRun() {
+        runCalled = true;
+        return { exitCode: 127, stdout: "", stderr: "run should not be called" };
+      },
+      onSpawn(command) {
+        if (command.includes("__EVE_READ_")) {
+          return {
+            stdout: mkBytesStream(""),
+            stderr: mkBytesStream(""),
+            wait: async () => ({ exitCode: 43 }),
+            kill: async () => undefined,
+          };
+        }
+        if (command === "command -v ffmpeg" || command.startsWith("mkdir -p ")) {
+          return {
+            stdout: mkBytesStream("/usr/bin/ffmpeg\n"),
+            stderr: mkBytesStream(""),
+            wait: async () => ({ exitCode: 0 }),
+            kill: async () => undefined,
+          };
+        }
+        const m = /^printf '%s' '([^']+)';\s*ffprobe\s/.exec(command);
+        if (m) {
+          return {
+            stdout: mkBytesStream(`login banner\n${m[1]}${JSON.stringify(ffprobePayload)}`),
+            stderr: mkBytesStream(""),
+            wait: async () => ({ exitCode: 0 }),
+            kill: async () => undefined,
+          };
+        }
+        return {
+          stdout: mkBytesStream(""),
+          stderr: new ReadableStream<Uint8Array>({
+            pull(c) {
+              c.enqueue(new Uint8Array(64 * 1024));
+            },
+          }),
+          wait: async () => ({ exitCode: 137 }),
+          kill: async () => {
+            ffmpegKilled = true;
+          },
+        };
+      },
+    });
+    const spawnOut = await runTool(
+      inspectTool,
+      { video: minimalKey, frames: 1 },
+      H.createFakeStepContext({ sandbox: spawnSb, toolName: "video__inspect" }),
+    );
+    eq(runCalled, false);
+    eq(ffmpegKilled, true);
+    deq([spawnOut.width, spawnOut.height, spawnOut.durationSeconds], [1920, 1080, 8]);
+    assert.ok(spawnOut.warnings?.some((w) => /Could not extract frame/.test(w)));
   });
 });
 
@@ -590,7 +656,7 @@ describe("video__publish, video__list, and multi-turn Slack iteration lifecycle"
     eq(take2Res.output.videos[0].id, "take-02");
     await deliverToSlack("call-t2", "video__generate", take2Res.output);
 
-    const mediaKeys = () => storage.keys().filter((k) => !k.includes("/manifest/"));
+    const mediaKeys = () => storage.keys().filter((k) => !k.startsWith("_manifests/"));
     const keysBeforePromote = mediaKeys().length;
     const promoted = await runTool(
       publishTool,

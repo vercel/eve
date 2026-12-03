@@ -1,11 +1,16 @@
+import { randomUUID } from "node:crypto";
+
 import type { SandboxSession } from "eve/sandbox";
 import type { ToolModelOutput, ToolModelOutputContext } from "eve/tools";
 
 import * as media from "./media.ts";
 import { probeImageDimensions, probeVideoMetadata, type VideoContainerMetadata } from "./probe.ts";
 import * as sh from "./shared.ts";
+import { shellQuote } from "./shared.ts";
 import { resolveConfiguredStorage } from "./storage/default.ts";
 import type * as t from "./types.ts";
+
+export { shellQuote };
 
 export const DEFAULT_INSPECT_FRAMES = 6;
 export const MAX_INSPECT_FRAMES = 12;
@@ -19,10 +24,16 @@ const CONTACT_SHEET_MAX_COLS = 3;
 const CONTACT_SHEET_PADDING = 4;
 const LAST_FRAME_RE = /(?:^|\/)last-frame\.(?:png|jpe?g|webp)$/i;
 
+export type InspectSandbox = Pick<
+  SandboxSession,
+  "readFile" | "writeBinaryFile" | "run" | "removePath"
+> &
+  Partial<Pick<SandboxSession, "spawn" | "readBinaryFile">>;
+
 export interface InspectToolContext {
   readonly abortSignal: AbortSignal;
   readonly session: { readonly id: string };
-  getSandbox(): Promise<SandboxSession>;
+  getSandbox(): Promise<InspectSandbox>;
 }
 
 interface FramePlan {
@@ -131,7 +142,17 @@ export async function inspectVideo(
     );
     return finish();
   }
-  if ((await sandbox.run({ command: "command -v ffmpeg", signal })).exitCode !== 0) {
+  let ffmpegCheck: { readonly exitCode: number };
+  try {
+    ffmpegCheck = await sh.runBoundedSandboxCommand(sandbox, {
+      command: "command -v ffmpeg",
+      signal,
+    });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    ffmpegCheck = { exitCode: 1 };
+  }
+  if (ffmpegCheck.exitCode !== 0) {
     warnings.push("ffmpeg is not installed in the sandbox; returning container metadata only.");
     return finish();
   }
@@ -148,7 +169,7 @@ export async function inspectVideo(
       inputSandboxPath = tempSourcePath;
     }
 
-    const mkdirRes = await sandbox.run({
+    const mkdirRes = await sh.runBoundedSandboxCommand(sandbox, {
       command: `mkdir -p -- ${shellQuote(safeFfmpegPath(destDir))}`,
       signal,
     });
@@ -267,14 +288,16 @@ export async function buildInspectModelOutput(
 }
 
 async function probeWithFfprobe(
-  sandbox: SandboxSession,
+  sandbox: InspectSandbox,
   inputPath: string,
   signal: AbortSignal,
 ): Promise<VideoContainerMetadata> {
   try {
-    const res = await sandbox.run({
-      command: `ffprobe -v error -protocol_whitelist file -print_format json -show_format -show_streams -i ${shellQuote(safeFfmpegPath(inputPath))}`,
+    const marker = `__EVE_FFPROBE_${randomUUID().replaceAll("-", "")}__`;
+    const res = await sh.runBoundedSandboxCommand(sandbox, {
+      command: `printf '%s' ${shellQuote(marker)}; ffprobe -v error -protocol_whitelist file -print_format json -show_format -show_streams -i ${shellQuote(safeFfmpegPath(inputPath))}`,
       signal,
+      marker,
     });
     if (res.exitCode !== 0 || !res.stdout.trim()) return {};
     const root = sh.asRecord(JSON.parse(res.stdout));
@@ -315,7 +338,8 @@ async function probeWithFfprobe(
       ...(videoCodec !== undefined && { videoCodec }),
       ...(audioCodec !== undefined && { audioCodec }),
     };
-  } catch {
+  } catch (error) {
+    if (signal.aborted) throw error;
     return {};
   }
 }
@@ -383,7 +407,7 @@ function buildFramePlans(opts: {
 }
 
 async function readExtractedImage(
-  sandbox: SandboxSession,
+  sandbox: InspectSandbox,
   outPath: string,
   timestampSeconds: number,
   fallbackType: string,
@@ -404,7 +428,7 @@ async function readExtractedImage(
 }
 
 async function extractSingleFrame(
-  sandbox: SandboxSession,
+  sandbox: InspectSandbox,
   inputPath: string,
   outPath: string,
   plan: FramePlan,
@@ -424,7 +448,14 @@ async function extractSingleFrame(
     ]
       .filter(Boolean)
       .join(" ");
-    if ((await sandbox.run({ command: cmd, signal })).exitCode !== 0) return undefined;
+    let res: { readonly exitCode: number };
+    try {
+      res = await sh.runBoundedSandboxCommand(sandbox, { command: cmd, signal });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return undefined;
+    }
+    if (res.exitCode !== 0) return undefined;
     return readExtractedImage(sandbox, outPath, plan.timestampSeconds, plan.mediaType, signal);
   };
 
@@ -435,7 +466,7 @@ async function extractSingleFrame(
 }
 
 async function buildContactSheet(
-  sandbox: SandboxSession,
+  sandbox: InspectSandbox,
   frames: readonly t.InspectedFrameItem[],
   outPath: string,
   videoWidth: number | undefined,
@@ -465,13 +496,15 @@ async function buildContactSheet(
   const filter = `${scales};${paths.map((_p, i) => `[v${i}]`).join("")}concat=n=${paths.length}:v=1:a=0,tile=${cols}x${rows}:padding=${CONTACT_SHEET_PADDING}:margin=${CONTACT_SHEET_PADDING}:color=black[out]`;
 
   const cmd = `ffmpeg -y -v error -protocol_whitelist file ${inputs} -filter_complex ${shellQuote(filter)} -map '[out]' -frames:v 1 -update 1 -q:v 4 ${shellQuote(safeFfmpegPath(outPath))}`;
-  if ((await sandbox.run({ command: cmd, signal })).exitCode !== 0) return undefined;
+  let res: { readonly exitCode: number };
+  try {
+    res = await sh.runBoundedSandboxCommand(sandbox, { command: cmd, signal });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return undefined;
+  }
+  if (res.exitCode !== 0) return undefined;
   return readExtractedImage(sandbox, outPath, frames[0].timestampSeconds, "image/jpeg", signal);
-}
-
-export function shellQuote(value: string): string {
-  if (value.includes("\0")) throw new Error("Path contains an invalid NUL byte.");
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 function safeFfmpegPath(p: string): string {

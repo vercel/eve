@@ -77,7 +77,7 @@ describe("@eve/video built package and consumer eve build", () => {
       /formatConfiguredModelGuidance/,
     );
     const skill = await rf("dist/extension/skills/video-production/SKILL.md");
-    assert.match(skill, /^---\nname: video-production\n/);
+    assert.match(skill, /^---\r?\nname: video-production\r?\n/);
     assert.match(await rf("NOTICE"), /Vercel/);
     assert.match(await rf("dist/extension/tools/generate.mjs"), /["']use workflow["']/);
 

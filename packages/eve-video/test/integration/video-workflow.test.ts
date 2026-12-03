@@ -337,13 +337,15 @@ describe("pre-flight gating before paid submission", () => {
     let chunksPulled = 0;
     const hugeStreamSandbox: H.FakeSandbox = {
       ...mkSb(),
-      readFile: async () =>
-        new ReadableStream<Uint8Array>({
-          pull(c) {
-            chunksPulled += 1;
-            c.enqueue(new Uint8Array(64));
-          },
-        }),
+      readFile: async ({ path }) =>
+        path === "in/huge.png"
+          ? new ReadableStream<Uint8Array>({
+              pull(c) {
+                chunksPulled += 1;
+                c.enqueue(new Uint8Array(64));
+              },
+            })
+          : null,
     };
     const fStream = mkAsync();
     extension({ model: fStream.model, storage, limits: { maxInputBytes: 100 } });

@@ -11,6 +11,11 @@ import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import {
+  loadSessionManifest,
+  recordSessionAssets,
+  sessionManifestKey,
+} from "../../extension/lib/manifest.ts";
 import { resolveConfiguredStorage } from "../../extension/lib/storage/default.ts";
 import { localDisk } from "../../extension/lib/storage/local-disk.ts";
 import type { VideoStorage } from "../../extension/lib/storage/types.ts";
@@ -164,9 +169,13 @@ describe("vercelBlob storage adapter over local HTTP server", () => {
           };
         };
         if (method === "PUT" && parsed.pathname === "/") {
-          blobs.set(p, { data: body, ct });
+          const addSuffix = req.headers["x-add-random-suffix"] === "1";
+          const storedPath = addSuffix
+            ? p.replace(/(\.[^./]+)?$/, (_m, ext: string | undefined) => `-rnd123${ext ?? ""}`)
+            : p;
+          blobs.set(storedPath, { data: body, ct });
           const ttl = Number(req.headers["x-ttl-days"]);
-          const out: Record<string, unknown> = meta(p, ct, '"e1"');
+          const out: Record<string, unknown> = meta(storedPath, ct, '"e1"');
           if (Number.isFinite(ttl) && ttl > 0)
             out.expiresAt = new Date(Date.UTC(2026, 11, 1 + ttl)).toISOString();
           return json(res, 200, out);
@@ -406,5 +415,40 @@ describe("vercelBlob storage adapter over local HTTP server", () => {
       await putItem(single, "big-single.mp4", big);
       deq([reqs.length, reqs[0].method], [1, "PUT"]);
       assert.ok(reqs[0].url.startsWith("/?pathname=large%2Fbig-single.mp4"));
+    }));
+
+  test("honors per-write addRandomSuffix: false so non-list manifest index.bin keeps a stable key", () =>
+    withBlob(async () => {
+      const adapter = vercelBlob({
+        token: "vercel_blob_rw_storernd_sec",
+        prefix: "studio",
+        addRandomSuffix: true,
+      });
+      const clip = await putItem(adapter, "videos/clip.mp4");
+      eq(clip.key, "videos/clip-rnd123.mp4");
+      eq(reqs[0].headers["x-add-random-suffix"], "1");
+
+      reqs.length = 0;
+      const noListAdapter: VideoStorage = { put: adapter.put, get: adapter.get };
+      const opts = { sessionId: "sess-stable-manifest", storage: noListAdapter };
+      await recordSessionAssets(opts, [
+        { kind: "video", mediaType: "video/mp4", storageKey: clip.key },
+      ]);
+      await recordSessionAssets(opts, [
+        { kind: "video", mediaType: "video/mp4", storageKey: "videos/clip-2.mp4" },
+      ]);
+      const putReqs = reqs.filter((r) => r.method === "PUT");
+      eq(putReqs.length, 2);
+      for (const r of putReqs) {
+        eq(r.headers["x-add-random-suffix"], "0");
+        eq(r.headers["x-cache-control-max-age"], "0");
+      }
+      const manifestPath = `studio/${sessionManifestKey("sess-stable-manifest")}`;
+      assert.ok(blobs.has(manifestPath));
+      const loaded = await loadSessionManifest(opts);
+      deq(
+        loaded?.assets.map((a) => a.id),
+        ["take-01", "take-02"],
+      );
     }));
 });

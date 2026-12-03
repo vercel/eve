@@ -9,10 +9,13 @@ import {
   MAX_MANIFEST_ASSETS,
   recordSessionAssets,
   recordSessionAssetsBestEffort,
+  sessionManifestEntriesPrefix,
   sessionManifestKey,
   sessionVideoPrefix,
 } from "../../extension/lib/manifest.ts";
+import { StreamLimitExceededError } from "../../extension/lib/media.ts";
 import { probeImageDimensions, probeVideoMetadata } from "../../extension/lib/probe.ts";
+import { readSandboxBounded, runBoundedSandboxCommand } from "../../extension/lib/shared.ts";
 import { inMemory } from "../../extension/lib/storage/in-memory.ts";
 import type { VideoStorage } from "../../extension/lib/storage/types.ts";
 import * as H from "../helpers.ts";
@@ -272,16 +275,24 @@ describe("session media manifest", () => {
     eq(loaded?.assets.length, MAX_MANIFEST_ASSETS);
     eq(loaded?.counters.video, MAX_MANIFEST_ASSETS + 7);
     assert.ok(
-      storage.keys().some((k) => k.startsWith(`${sessionVideoPrefix(sessionId)}/manifest/`)),
+      storage
+        .keys()
+        .some((k) => k.startsWith(sessionManifestEntriesPrefix(sessionId)) && k.endsWith(".bin")),
     );
     eq(storage.keys().includes(sessionManifestKey(sessionId)), false);
+    eq(
+      storage.keys().some((k) => k.startsWith(sessionVideoPrefix(sessionId))),
+      false,
+    );
 
     const noListEntries = new Map<string, Uint8Array>();
     let sawNoCacheGet = false;
     let sawZeroCachePut = false;
+    let sawNoRandomSuffixPut = false;
     const noListStorage: VideoStorage = {
       async put(input) {
         if (input.cacheControlMaxAge === 0) sawZeroCachePut = true;
+        if (input.addRandomSuffix === false) sawNoRandomSuffixPut = true;
         noListEntries.set(input.key, Uint8Array.from(input.data));
         return { key: input.key, mediaType: input.mediaType, bytes: input.data.byteLength };
       },
@@ -289,7 +300,7 @@ describe("session media manifest", () => {
         if (input.useCache === false) sawNoCacheGet = true;
         const data = noListEntries.get(input.key);
         return data
-          ? { key: input.key, data, mediaType: "application/json", bytes: data.byteLength }
+          ? { key: input.key, data, mediaType: "application/octet-stream", bytes: data.byteLength }
           : null;
       },
     };
@@ -297,6 +308,7 @@ describe("session media manifest", () => {
     await recordSessionAssets(noListOpts, [{ kind: "video", mediaType: "video/mp4" }]);
     eq((await findManifestAsset(noListOpts, "take-01"))?.id, "take-01");
     eq(sawZeroCachePut, true);
+    eq(sawNoRandomSuffixPut, true);
     eq(sawNoCacheGet, true);
     assert.ok(noListEntries.has(sessionManifestKey("sess-nolist")));
   });
@@ -376,6 +388,201 @@ describe("session media manifest", () => {
     );
     eq(onlyVideos.length, 1);
     eq(onlyVideos[0].id, "take-01");
+    eq(
+      (await findManifestAsset({ sessionId: "sess-legacy", storage }, "take-01"))?.storageKey,
+      `${prefix}/2026-12-01/clip.mp4`,
+    );
+    eq(
+      (await findManifestAsset({ sessionId: "sess-legacy", storage }, "KF-01"))?.storageKey,
+      `${prefix}/keyframes/kf.png`,
+    );
+    eq(
+      (await findManifestAsset({ sessionId: "sess-legacy", storage }, "cut-01"))?.storageKey,
+      `${prefix}/published/final.mp4`,
+    );
+  });
+
+  test("encrypts storage manifests under _manifests/ without cleartext leaks, rejects tampering, and migrates legacy manifest.json", async () => {
+    const storage = inMemory({ baseUrl: "https://cdn.test" });
+    const sig = new AbortController().signal;
+    const sessionId = "sess-confidential-99";
+    const videoPrefix = sessionVideoPrefix(sessionId);
+    const manifestKey = sessionManifestKey(sessionId);
+    const entriesPrefix = sessionManifestEntriesPrefix(sessionId);
+    assert.ok(manifestKey.startsWith("_manifests/") && manifestKey.endsWith("/index.bin"));
+    assert.ok(entriesPrefix.startsWith("_manifests/") && entriesPrefix.endsWith("/entries/"));
+    eq(manifestKey.startsWith(videoPrefix), false);
+    eq(entriesPrefix.startsWith(videoPrefix), false);
+    eq(manifestKey.includes(videoPrefix.slice("videos/".length)), false);
+
+    await recordSessionAssets({ sessionId, storage }, [
+      {
+        kind: "video",
+        mediaType: "video/mp4",
+        storageKey: `${videoPrefix}/draft-secret.mp4`,
+        url: "https://cdn.test/sibling-draft-url-secret.mp4",
+        prompt: "confidential storyboard prompt text",
+      },
+    ]);
+
+    const entryKeys = storage.keys().filter((k) => k.startsWith(entriesPrefix));
+    eq(entryKeys.length, 1);
+    const raw = (await storage.get({ key: entryKeys[0], signal: sig }))!.data;
+    eq(Buffer.from(raw.subarray(0, 4)).toString("ascii"), "EVM1");
+    const rawText = Buffer.from(raw).toString("latin1");
+    eq(rawText.includes(sessionId), false);
+    eq(rawText.includes("confidential storyboard prompt text"), false);
+    eq(rawText.includes("sibling-draft-url-secret.mp4"), false);
+    eq(rawText.includes("draft-secret.mp4"), false);
+
+    const tampered = Uint8Array.from(raw);
+    tampered[tampered.byteLength - 1] ^= 0xff;
+    await storage.put({
+      key: entryKeys[0],
+      data: tampered,
+      mediaType: "application/octet-stream",
+      filename: "tampered.bin",
+      signal: sig,
+    });
+    eq(await loadSessionManifest({ sessionId, storage }), null);
+
+    const migrateSid = "sess-legacy-migrate";
+    const legacyKey = `${sessionVideoPrefix(migrateSid)}/manifest.json`;
+    await storage.put({
+      key: legacyKey,
+      data: enc(
+        JSON.stringify({
+          version: 1,
+          sessionId: migrateSid,
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          counters: { video: 1, keyframe: 0, published: 0 },
+          assets: [
+            {
+              id: "take-01",
+              kind: "video",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              mediaType: "video/mp4",
+              storageKey: `${sessionVideoPrefix(migrateSid)}/old.mp4`,
+            },
+          ],
+        }),
+      ),
+      mediaType: "application/json",
+      filename: "manifest.json",
+      signal: sig,
+    });
+    const migrated = await loadSessionManifest({ sessionId: migrateSid, storage });
+    eq(migrated?.assets[0].id, "take-01");
+    await recordSessionAssets({ sessionId: migrateSid, storage }, [
+      {
+        kind: "video",
+        mediaType: "video/mp4",
+        storageKey: `${sessionVideoPrefix(migrateSid)}/new.mp4`,
+      },
+    ]);
+    const afterMigrate = await loadSessionManifest({ sessionId: migrateSid, storage });
+    deq(
+      afterMigrate?.assets.map((a) => a.id),
+      ["take-01", "take-02"],
+    );
+  });
+
+  test("prunes oldest immutable entries above MAX_MANIFEST_ASSETS, preserves non-list history on get failure, and reads sandbox manifests boundedly", async () => {
+    const storage = inMemory();
+    const pruneSid = "sess-prune";
+    const entriesPrefix = sessionManifestEntriesPrefix(pruneSid);
+    for (let i = 0; i < MAX_MANIFEST_ASSETS + 5; i += 1) {
+      await recordSessionAssets({ sessionId: pruneSid, storage }, [
+        {
+          kind: "video",
+          mediaType: "video/mp4",
+          storageKey: `${sessionVideoPrefix(pruneSid)}/clip-${i}.mp4`,
+        },
+      ]);
+    }
+    const remainingKeys = storage.keys().filter((k) => k.startsWith(entriesPrefix));
+    eq(remainingKeys.length, MAX_MANIFEST_ASSETS);
+    const prunedLoaded = await loadSessionManifest({ sessionId: pruneSid, storage });
+    eq(prunedLoaded?.assets.length, MAX_MANIFEST_ASSETS);
+    eq(prunedLoaded?.counters.video, MAX_MANIFEST_ASSETS + 5);
+    eq(prunedLoaded?.assets[prunedLoaded.assets.length - 1].id, `take-${MAX_MANIFEST_ASSETS + 5}`);
+
+    const map = new Map<string, Uint8Array>();
+    let failGet = false;
+    let putCalls = 0;
+    const flakyNoList: VideoStorage = {
+      async put(input) {
+        putCalls += 1;
+        map.set(input.key, Uint8Array.from(input.data));
+        return { key: input.key, mediaType: input.mediaType, bytes: input.data.byteLength };
+      },
+      async get(input) {
+        if (failGet) throw new Error("transient read outage");
+        const data = map.get(input.key);
+        return data
+          ? { key: input.key, data, mediaType: "application/octet-stream", bytes: data.byteLength }
+          : null;
+      },
+    };
+    const flakyOpts = { sessionId: "sess-flaky", storage: flakyNoList };
+    await recordSessionAssets(flakyOpts, [
+      { kind: "video", mediaType: "video/mp4", storageKey: "k1.mp4" },
+    ]);
+    eq(putCalls, 1);
+    failGet = true;
+    await recordSessionAssetsBestEffort(flakyOpts, [
+      { kind: "video", mediaType: "video/mp4", storageKey: "k2.mp4" },
+    ]);
+    eq(putCalls, 1);
+    await rej(
+      () =>
+        recordSessionAssets(
+          flakyOpts,
+          [{ kind: "video", mediaType: "video/mp4", storageKey: "k3.mp4" }],
+          { strict: true },
+        ),
+      /transient read outage/,
+    );
+    eq(putCalls, 1);
+    failGet = false;
+    const intact = await loadSessionManifest(flakyOpts);
+    deq(
+      intact?.assets.map((a) => a.storageKey),
+      ["k1.mp4"],
+    );
+
+    let readBinaryCalled = false;
+    const baseSb = H.createFakeSandbox();
+    await recordSessionAssets({ sessionId: "sess-sb-bounded", sandbox: baseSb }, [
+      { kind: "video", mediaType: "video/mp4", path: "ok.mp4" },
+    ]);
+    const guardedSb = {
+      ...baseSb,
+      readBinaryFile: async () => {
+        readBinaryCalled = true;
+        throw new Error("readBinaryFile must not be called");
+      },
+    };
+    eq(
+      (await loadSessionManifest({ sessionId: "sess-sb-bounded", sandbox: guardedSb }))?.assets[0]
+        .path,
+      "ok.mp4",
+    );
+    eq(readBinaryCalled, false);
+
+    let pulledChunks = 0;
+    const oversizedSb = {
+      ...baseSb,
+      readFile: async () =>
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulledChunks += 1;
+            controller.enqueue(new Uint8Array(256 * 1024));
+          },
+        }),
+    };
+    eq(await loadSessionManifest({ sessionId: "sess-sb-bounded", sandbox: oversizedSb }), null);
+    assert.ok(pulledChunks <= 12);
   });
 
   test("best-effort recording swallows transient storage errors while strict mode surfaces them", async () => {
@@ -397,5 +604,192 @@ describe("session media manifest", () => {
         recordSessionAssets(opts, [{ kind: "video", mediaType: "video/mp4" }], { strict: true }),
       /storage offline/,
     );
+  });
+});
+
+describe("bounded sandbox streaming I/O via spawn", () => {
+  const mkStream = (chunks: readonly Uint8Array[]) =>
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const ch of chunks) c.enqueue(ch);
+        c.close();
+      },
+    });
+
+  test("readSandboxBounded strips login preamble with split nonce, maps exit 43/44, and kills process on overflow", async () => {
+    const sig = new AbortController().signal;
+    const normalSb = H.createFakeSandbox(undefined, {
+      onSpawn(command) {
+        const m = /'(__EVE_READ_[a-f0-9]+__)'/.exec(command);
+        assert.ok(m);
+        const nonce = m[1];
+        const half = Math.floor(nonce.length / 2);
+        return {
+          stdout: mkStream([
+            enc(`Welcome to bash!\n${nonce.slice(0, half)}`),
+            H.concatBytes(enc(nonce.slice(half)), H.PNG_BYTES),
+          ]),
+          stderr: mkStream([]),
+          wait: async () => ({ exitCode: 0 }),
+          kill: async () => undefined,
+        };
+      },
+    });
+    deq(await readSandboxBounded(normalSb, "frame.png", 1024, sig), H.PNG_BYTES);
+
+    const missingSb = H.createFakeSandbox(undefined, {
+      onSpawn() {
+        return {
+          stdout: mkStream([enc("Welcome!\n")]),
+          stderr: mkStream([]),
+          wait: async () => ({ exitCode: 43 }),
+          kill: async () => undefined,
+        };
+      },
+    });
+    eq(await readSandboxBounded(missingSb, "missing.png", 1024, sig), null);
+
+    const nonFileSb = H.createFakeSandbox(undefined, {
+      onSpawn() {
+        return {
+          stdout: mkStream([]),
+          stderr: mkStream([]),
+          wait: async () => ({ exitCode: 44 }),
+          kill: async () => undefined,
+        };
+      },
+    });
+    await rej(() => readSandboxBounded(nonFileSb, "/dev/zero", 1024, sig), /not a regular file/);
+
+    let killed = false;
+    let pulled = 0;
+    const overflowSb = H.createFakeSandbox(undefined, {
+      onSpawn(command) {
+        const nonce = /'(__EVE_READ_[a-f0-9]+__)'/.exec(command)![1];
+        let sentNonce = false;
+        return {
+          stdout: new ReadableStream<Uint8Array>({
+            pull(c) {
+              if (!sentNonce) {
+                sentNonce = true;
+                c.enqueue(enc(nonce));
+                return;
+              }
+              pulled += 1;
+              c.enqueue(new Uint8Array(1024));
+            },
+          }),
+          stderr: mkStream([]),
+          wait: async () => ({ exitCode: 137 }),
+          kill: async () => {
+            killed = true;
+          },
+        };
+      },
+    });
+    await rej(
+      () => readSandboxBounded(overflowSb, "huge.mp4", 2048, sig),
+      (err) => err instanceof StreamLimitExceededError,
+    );
+    eq(killed, true);
+    assert.ok(pulled <= 4);
+
+    let preambleKilled = false;
+    const noisyPreambleSb = H.createFakeSandbox(undefined, {
+      onSpawn() {
+        return {
+          stdout: new ReadableStream<Uint8Array>({
+            pull(c) {
+              c.enqueue(new Uint8Array(16 * 1024));
+            },
+          }),
+          stderr: mkStream([]),
+          wait: async () => ({ exitCode: 137 }),
+          kill: async () => {
+            preambleKilled = true;
+          },
+        };
+      },
+    });
+    await rej(
+      () => readSandboxBounded(noisyPreambleSb, "small.txt", 1024, sig),
+      (err) => err instanceof StreamLimitExceededError,
+    );
+    eq(preambleKilled, true);
+  });
+
+  test("runBoundedSandboxCommand strips preamble before marker and kills process on shared stdout+stderr overflow", async () => {
+    const sig = new AbortController().signal;
+    const marker = "__EVE_MARK_1234__";
+    const okSb = H.createFakeSandbox(undefined, {
+      onSpawn() {
+        return {
+          stdout: mkStream([enc(`login motd\n${marker}{"ok":`), enc("true}")]),
+          stderr: mkStream([enc("warn")]),
+          wait: async () => ({ exitCode: 0 }),
+          kill: async () => undefined,
+        };
+      },
+    });
+    deq(await runBoundedSandboxCommand(okSb, { command: "probe", signal: sig, marker }), {
+      exitCode: 0,
+      stdout: '{"ok":true}',
+      stderr: "warn",
+    });
+
+    let sharedKilled = false;
+    const sharedOverflowSb = H.createFakeSandbox(undefined, {
+      onSpawn() {
+        return {
+          stdout: mkStream([new Uint8Array(600)]),
+          stderr: mkStream([new Uint8Array(600)]),
+          wait: async () => ({ exitCode: 137 }),
+          kill: async () => {
+            sharedKilled = true;
+          },
+        };
+      },
+    });
+    await rej(
+      () =>
+        runBoundedSandboxCommand(sharedOverflowSb, {
+          command: "spam",
+          signal: sig,
+          maxBytes: 1024,
+        }),
+      (err) => err instanceof StreamLimitExceededError,
+    );
+    eq(sharedKilled, true);
+
+    let infKilled = false;
+    let infPulls = 0;
+    const infSb = H.createFakeSandbox(undefined, {
+      onSpawn() {
+        return {
+          stdout: new ReadableStream<Uint8Array>({
+            pull(c) {
+              infPulls += 1;
+              c.enqueue(new Uint8Array(1024));
+            },
+          }),
+          stderr: mkStream([]),
+          wait: async () => ({ exitCode: 137 }),
+          kill: async () => {
+            infKilled = true;
+          },
+        };
+      },
+    });
+    await rej(
+      () =>
+        runBoundedSandboxCommand(infSb, {
+          command: "yes",
+          signal: sig,
+          maxBytes: 2048,
+        }),
+      (err) => err instanceof StreamLimitExceededError,
+    );
+    eq(infKilled, true);
+    assert.ok(infPulls <= 4);
   });
 });

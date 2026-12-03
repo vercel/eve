@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 
 import type { SandboxSession } from "eve/sandbox";
 
 import { mediaKind, mediaTypeForPath } from "./media.ts";
+import { readSandboxBounded } from "./sandbox-io.ts";
 import { normalizeStorageKey } from "./storage/key.ts";
 import type { VideoStorage } from "./storage/types.ts";
 import type { SessionMediaAsset, SessionMediaAssetKind } from "./types.ts";
@@ -10,7 +11,8 @@ import type { SessionMediaAsset, SessionMediaAssetKind } from "./types.ts";
 export const MANIFEST_SANDBOX_PATH = ".eve/video-manifest.json";
 export const MAX_MANIFEST_ASSETS = 200;
 
-export type ManifestSandbox = Pick<SandboxSession, "readBinaryFile" | "writeBinaryFile">;
+export type ManifestSandbox = Pick<SandboxSession, "readFile" | "writeBinaryFile"> &
+  Partial<Pick<SandboxSession, "spawn" | "readBinaryFile">>;
 
 export interface SessionManifestOptions {
   readonly sessionId: string;
@@ -61,16 +63,53 @@ const KIND_BY_PREFIX: Record<string, SessionMediaAssetKind> = {
 const LABEL_RE = /^(take|kf|cut)-(\d+)$/i;
 const VALID_KINDS = new Set<string>(["video", "keyframe", "published"]);
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+const ENVELOPE_MAGIC = Buffer.from("EVM1", "ascii");
+const ENVELOPE_IV_BYTES = 12;
+const ENVELOPE_TAG_BYTES = 16;
+const ENVELOPE_HEADER_BYTES = ENVELOPE_MAGIC.byteLength + ENVELOPE_IV_BYTES + ENVELOPE_TAG_BYTES;
+const MAX_LIST_PAGES = 100;
+const ENTRY_READ_CONCURRENCY = 16;
 const SESSION_WRITE_CHAINS = new Map<string, Promise<unknown>>();
 
 export const sessionVideoPrefix = (sessionId: string): string =>
   `videos/${createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}`;
 
+const sessionManifestDirHash = (sessionId: string): string =>
+  createHash("sha256").update(`eve-video-manifest-dir:v1:${sessionId}`).digest("hex").slice(0, 32);
+
 export const sessionManifestKey = (sessionId: string): string =>
-  `${sessionVideoPrefix(sessionId)}/manifest.json`;
+  `_manifests/${sessionManifestDirHash(sessionId)}/index.bin`;
 
 export const sessionManifestEntriesPrefix = (sessionId: string): string =>
+  `_manifests/${sessionManifestDirHash(sessionId)}/entries/`;
+
+const legacySessionManifestKey = (sessionId: string): string =>
+  `${sessionVideoPrefix(sessionId)}/manifest.json`;
+
+const legacySessionManifestEntriesPrefix = (sessionId: string): string =>
   `${sessionVideoPrefix(sessionId)}/manifest/`;
+
+const manifestEncryptionKey = (sessionId: string): Buffer =>
+  createHash("sha256").update(`eve-video-manifest-key:v1:${sessionId}`).digest();
+
+function encryptManifestBytes(plaintext: Uint8Array, sessionId: string): Uint8Array {
+  const iv = randomBytes(ENVELOPE_IV_BYTES);
+  const cipher = createCipheriv("aes-256-gcm", manifestEncryptionKey(sessionId), iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const out = Buffer.concat([ENVELOPE_MAGIC, iv, tag, ciphertext]);
+  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+}
+
+function hasEnvelopeMagic(raw: Uint8Array): boolean {
+  return (
+    raw.byteLength >= ENVELOPE_MAGIC.byteLength &&
+    raw[0] === ENVELOPE_MAGIC[0] &&
+    raw[1] === ENVELOPE_MAGIC[1] &&
+    raw[2] === ENVELOPE_MAGIC[2] &&
+    raw[3] === ENVELOPE_MAGIC[3]
+  );
+}
 
 const formatAssetId = (kind: SessionMediaAssetKind, seq: number): string =>
   `${PREFIX_BY_KIND[kind]}-${String(seq).padStart(2, "0")}`;
@@ -193,6 +232,43 @@ function parseManifestBytes(
   }
 }
 
+function decodeManifestBytes(
+  raw: Uint8Array,
+  expectedSessionId: string,
+  fromSandbox: boolean,
+): SessionManifest | null {
+  if (hasEnvelopeMagic(raw)) {
+    if (
+      raw.byteLength < ENVELOPE_HEADER_BYTES ||
+      raw.byteLength > MAX_MANIFEST_BYTES + ENVELOPE_HEADER_BYTES
+    ) {
+      return null;
+    }
+    try {
+      const ivStart = ENVELOPE_MAGIC.byteLength;
+      const tagStart = ivStart + ENVELOPE_IV_BYTES;
+      const iv = raw.subarray(ivStart, tagStart);
+      const tag = raw.subarray(tagStart, ENVELOPE_HEADER_BYTES);
+      const ciphertext = raw.subarray(ENVELOPE_HEADER_BYTES);
+      const decipher = createDecipheriv(
+        "aes-256-gcm",
+        manifestEncryptionKey(expectedSessionId),
+        iv,
+      );
+      decipher.setAuthTag(tag);
+      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      return parseManifestBytes(
+        new Uint8Array(decrypted.buffer, decrypted.byteOffset, decrypted.byteLength),
+        expectedSessionId,
+        fromSandbox,
+      );
+    } catch {
+      return null;
+    }
+  }
+  return parseManifestBytes(raw, expectedSessionId, fromSandbox);
+}
+
 const resolveSignal = (signal: AbortSignal | undefined): AbortSignal =>
   signal ?? AbortSignal.timeout(15_000);
 
@@ -204,14 +280,25 @@ async function tryReadManifest(
 ): Promise<SessionManifest | null> {
   try {
     const data = await read();
-    return data?.byteLength ? parseManifestBytes(data, sessionId, fromSandbox) : null;
+    return data?.byteLength ? decodeManifestBytes(data, sessionId, fromSandbox) : null;
   } catch {
     if (signal.aborted) throw signal.reason;
     return null;
   }
 }
 
-const ENTRY_READ_CONCURRENCY = 16;
+async function readSandboxManifest(
+  sandbox: ManifestSandbox,
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<SessionManifest | null> {
+  return tryReadManifest(
+    () => readSandboxBounded(sandbox, MANIFEST_SANDBOX_PATH, MAX_MANIFEST_BYTES, signal),
+    sessionId,
+    true,
+    signal,
+  );
+}
 
 async function listManifestEntryKeys(
   storage: VideoStorage,
@@ -222,16 +309,21 @@ async function listManifestEntryKeys(
   const prefix = sessionManifestEntriesPrefix(sessionId);
   const keys: string[] = [];
   let cursor: string | undefined;
-  for (let page = 0; page < 10; page += 1) {
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
     const res = await storage.list({ prefix, limit: 100, cursor, signal });
     for (const entry of res.entries) {
-      if (entry.key.startsWith(prefix) && entry.key.endsWith(".json")) keys.push(entry.key);
+      if (
+        entry.key.startsWith(prefix) &&
+        (entry.key.endsWith(".bin") || entry.key.endsWith(".json"))
+      ) {
+        keys.push(entry.key);
+      }
     }
     if (!res.hasMore || !res.cursor) break;
     cursor = res.cursor;
   }
   keys.sort();
-  return keys.length > MAX_MANIFEST_ASSETS ? keys.slice(-MAX_MANIFEST_ASSETS) : keys;
+  return keys;
 }
 
 function mergeManifests(
@@ -273,14 +365,15 @@ async function loadImmutableManifestEntries(
   signal: AbortSignal,
 ): Promise<SessionManifest | null> {
   if (!storage.list || !storage.get) return null;
-  let keys: readonly string[];
+  let allKeys: readonly string[];
   try {
-    keys = await listManifestEntryKeys(storage, sessionId, signal);
+    allKeys = await listManifestEntryKeys(storage, sessionId, signal);
   } catch {
     if (signal.aborted) throw signal.reason;
     return null;
   }
-  if (!keys.length) return null;
+  if (!allKeys.length) return null;
+  const keys = allKeys.length > MAX_MANIFEST_ASSETS ? allKeys.slice(-MAX_MANIFEST_ASSETS) : allKeys;
   const parsed: SessionManifest[] = [];
   for (let i = 0; i < keys.length; i += ENTRY_READ_CONCURRENCY) {
     const batch = keys.slice(i, i + ENTRY_READ_CONCURRENCY);
@@ -306,7 +399,7 @@ export async function loadSessionManifest(
   if (opts.storage?.get) {
     const immutable = await loadImmutableManifestEntries(opts.storage, opts.sessionId, signal);
     if (immutable) return immutable;
-    const legacy = await tryReadManifest(
+    const current = await tryReadManifest(
       async () =>
         (
           await opts.storage!.get!({
@@ -319,15 +412,24 @@ export async function loadSessionManifest(
       false,
       signal,
     );
+    if (current) return current;
+    const legacy = await tryReadManifest(
+      async () =>
+        (
+          await opts.storage!.get!({
+            key: legacySessionManifestKey(opts.sessionId),
+            useCache: false,
+            signal,
+          })
+        )?.data,
+      opts.sessionId,
+      false,
+      signal,
+    );
     if (legacy) return legacy;
   }
   if (opts.sandbox) {
-    return tryReadManifest(
-      () => opts.sandbox!.readBinaryFile({ path: MANIFEST_SANDBOX_PATH, signal }),
-      opts.sessionId,
-      true,
-      signal,
-    );
+    return readSandboxManifest(opts.sandbox, opts.sessionId, signal);
   }
   return null;
 }
@@ -357,14 +459,47 @@ async function writeSessionAssets(
 ): Promise<readonly SessionMediaAsset[]> {
   const strict = Boolean(options?.strict);
   const signal = resolveSignal(opts.signal);
-  let base: SessionManifest;
-  try {
-    base = (await loadSessionManifest(opts)) ?? emptyManifest(opts.sessionId);
-  } catch (error) {
-    if (strict) throw error;
-    base = emptyManifest(opts.sessionId);
+  const hasRW = Boolean(opts.storage?.put && opts.storage?.get);
+
+  let loaded: SessionManifest | null = null;
+  let skipStorageOverwrite = false;
+
+  if (hasRW && opts.storage && !opts.storage.list) {
+    try {
+      const current = await opts.storage.get!({
+        key: sessionManifestKey(opts.sessionId),
+        useCache: false,
+        signal,
+      });
+      if (current?.data.byteLength) {
+        loaded = decodeManifestBytes(current.data, opts.sessionId, false);
+      }
+      if (!loaded) {
+        const legacy = await opts.storage.get!({
+          key: legacySessionManifestKey(opts.sessionId),
+          useCache: false,
+          signal,
+        });
+        if (legacy?.data.byteLength) {
+          loaded = decodeManifestBytes(legacy.data, opts.sessionId, false);
+        }
+      }
+    } catch (error) {
+      if (strict || signal.aborted) throw error;
+      skipStorageOverwrite = true;
+    }
+    if (!loaded && !skipStorageOverwrite && opts.sandbox) {
+      loaded = await readSandboxManifest(opts.sandbox, opts.sessionId, signal);
+    }
+  } else {
+    try {
+      loaded = await loadSessionManifest({ ...opts, signal });
+    } catch (error) {
+      if (strict || signal.aborted) throw error;
+    }
   }
 
+  const base = loaded ?? emptyManifest(opts.sessionId);
   const counters = { ...base.counters };
   const now = new Date().toISOString();
   const recorded: SessionMediaAsset[] = assets.map((item) => {
@@ -395,12 +530,13 @@ async function writeSessionAssets(
       2,
     ),
   );
-  const hasRW = Boolean(opts.storage?.put && opts.storage?.get);
   const runWrite = async (fn: () => PromiseLike<unknown>) => {
     try {
       await fn();
+      return true;
     } catch (error) {
       if (strict) throw error;
+      return false;
     }
   };
   if (hasRW && opts.storage) {
@@ -412,7 +548,7 @@ async function writeSessionAssets(
         existingKeys.length === 0 && base.assets.length > 0
           ? combined.slice(-MAX_MANIFEST_ASSETS)
           : recorded;
-      const entryBytes = new TextEncoder().encode(
+      const entryPlaintext = new TextEncoder().encode(
         JSON.stringify({
           version: 1,
           sessionId: opts.sessionId,
@@ -421,31 +557,45 @@ async function writeSessionAssets(
           assets: entryAssets,
         } satisfies SessionManifest),
       );
+      const entryBytes = encryptManifestBytes(entryPlaintext, opts.sessionId);
       const seq = counters.video + counters.keyframe + counters.published;
-      const entryName = `${String(Date.now()).padStart(16, "0")}-${String(seq).padStart(6, "0")}-${randomUUID().replaceAll("-", "").slice(0, 12)}.json`;
-      await runWrite(() =>
+      const entryName = `${String(Date.now()).padStart(16, "0")}-${String(seq).padStart(6, "0")}-${randomUUID().replaceAll("-", "")}.bin`;
+      const wrote = await runWrite(() =>
         opts.storage!.put({
           key: `${sessionManifestEntriesPrefix(opts.sessionId)}${entryName}`,
           data: entryBytes,
-          mediaType: "application/json",
+          mediaType: "application/octet-stream",
           filename: entryName,
+          addRandomSuffix: false,
           signal,
         }),
       );
-    } else {
+      if (wrote && existingKeys.length >= MAX_MANIFEST_ASSETS && opts.storage.delete) {
+        const excess = existingKeys.slice(0, existingKeys.length + 1 - MAX_MANIFEST_ASSETS);
+        for (let i = 0; i < excess.length; i += ENTRY_READ_CONCURRENCY) {
+          await Promise.allSettled(
+            excess
+              .slice(i, i + ENTRY_READ_CONCURRENCY)
+              .map((key) => opts.storage!.delete!({ key, signal })),
+          );
+        }
+      }
+    } else if (!skipStorageOverwrite) {
+      const encryptedSnapshot = encryptManifestBytes(encoded, opts.sessionId);
       await runWrite(() =>
         opts.storage!.put({
           key: sessionManifestKey(opts.sessionId),
-          data: encoded,
-          mediaType: "application/json",
-          filename: "manifest.json",
+          data: encryptedSnapshot,
+          mediaType: "application/octet-stream",
+          filename: "index.bin",
+          addRandomSuffix: false,
           cacheControlMaxAge: 0,
           signal,
         }),
       );
     }
   }
-  if (opts.sandbox && (!hasRW || opts.mirrorToSandbox)) {
+  if (opts.sandbox && (!hasRW || (opts.mirrorToSandbox && !skipStorageOverwrite))) {
     await runWrite(() =>
       opts.sandbox!.writeBinaryFile({ path: MANIFEST_SANDBOX_PATH, content: encoded, signal }),
     );
@@ -458,13 +608,68 @@ export const recordSessionAssetsBestEffort = (
   assets: readonly SessionMediaAssetInput[],
 ): Promise<readonly SessionMediaAsset[]> => recordSessionAssets(opts, assets, { strict: false });
 
+async function synthesizeLegacyStorageAssets(
+  opts: SessionManifestOptions,
+  signal: AbortSignal,
+): Promise<readonly SessionMediaAsset[]> {
+  if (!opts.storage?.list) return [];
+  const manifestKey = sessionManifestKey(opts.sessionId);
+  const entriesPrefix = sessionManifestEntriesPrefix(opts.sessionId);
+  const legacyKey = legacySessionManifestKey(opts.sessionId);
+  const legacyEntriesPrefix = legacySessionManifestEntriesPrefix(opts.sessionId);
+  const listed = await opts.storage.list({
+    prefix: `${sessionVideoPrefix(opts.sessionId)}/`,
+    limit: MAX_MANIFEST_ASSETS + 1,
+    signal,
+  });
+  const counters = { video: 0, keyframe: 0, published: 0 };
+  const synthesized: SessionMediaAsset[] = [];
+  for (const entry of listed.entries) {
+    if (
+      entry.key === manifestKey ||
+      entry.key.startsWith(entriesPrefix) ||
+      entry.key === legacyKey ||
+      entry.key.startsWith(legacyEntriesPrefix)
+    ) {
+      continue;
+    }
+    const mediaType = mediaTypeForPath(entry.key) ?? "application/octet-stream";
+    const kind: SessionMediaAssetKind =
+      entry.key.includes("/keyframes/") || mediaKind(mediaType) === "image"
+        ? "keyframe"
+        : entry.key.includes("/published/")
+          ? "published"
+          : "video";
+    synthesized.push({
+      id: formatAssetId(kind, (counters[kind] += 1)),
+      kind,
+      createdAt: entry.uploadedAt ?? new Date(0).toISOString(),
+      mediaType,
+      storageKey: entry.key,
+      ...(entry.url !== undefined && { url: entry.url }),
+      ...(entry.bytes !== undefined && { bytes: entry.bytes }),
+    });
+  }
+  return synthesized.slice(-MAX_MANIFEST_ASSETS);
+}
+
 export async function findManifestAsset(
   opts: SessionManifestOptions,
   keyOrId: string,
 ): Promise<SessionMediaAsset | undefined> {
   const needle = keyOrId.trim();
-  const assets = needle ? (await loadSessionManifest(opts))?.assets : undefined;
-  if (!assets?.length) return undefined;
+  if (!needle) return undefined;
+  const signal = resolveSignal(opts.signal);
+  const manifest = await loadSessionManifest({ ...opts, signal });
+  const assets = manifest
+    ? manifest.assets
+    : LABEL_RE.test(needle)
+      ? await synthesizeLegacyStorageAssets(opts, signal).catch((error) => {
+          if (signal.aborted) throw error;
+          return [] as readonly SessionMediaAsset[];
+        })
+      : [];
+  if (!assets.length) return undefined;
   const lower = needle.toLowerCase();
   const findLast = (pred: (a: SessionMediaAsset) => boolean) => {
     for (let i = assets.length - 1; i >= 0; i -= 1) if (pred(assets[i])) return assets[i];
@@ -482,42 +687,8 @@ export async function listSessionAssets(
   filter?: ListSessionAssetsFilter,
 ): Promise<readonly SessionMediaAsset[]> {
   const signal = resolveSignal(opts.signal);
-  const manifest = await loadSessionManifest(opts);
-  let assets: readonly SessionMediaAsset[] = [];
-
-  if (manifest) {
-    assets = manifest.assets;
-  } else if (opts.storage?.list) {
-    const manifestKey = sessionManifestKey(opts.sessionId);
-    const entriesPrefix = sessionManifestEntriesPrefix(opts.sessionId);
-    const listed = await opts.storage.list({
-      prefix: `${sessionVideoPrefix(opts.sessionId)}/`,
-      limit: MAX_MANIFEST_ASSETS + 1,
-      signal,
-    });
-    const counters = { video: 0, keyframe: 0, published: 0 };
-    const synthesized: SessionMediaAsset[] = [];
-    for (const entry of listed.entries) {
-      if (entry.key === manifestKey || entry.key.startsWith(entriesPrefix)) continue;
-      const mediaType = mediaTypeForPath(entry.key) ?? "application/octet-stream";
-      const kind: SessionMediaAssetKind =
-        entry.key.includes("/keyframes/") || mediaKind(mediaType) === "image"
-          ? "keyframe"
-          : entry.key.includes("/published/")
-            ? "published"
-            : "video";
-      synthesized.push({
-        id: formatAssetId(kind, (counters[kind] += 1)),
-        kind,
-        createdAt: entry.uploadedAt ?? new Date(0).toISOString(),
-        mediaType,
-        storageKey: entry.key,
-        ...(entry.url !== undefined && { url: entry.url }),
-        ...(entry.bytes !== undefined && { bytes: entry.bytes }),
-      });
-    }
-    assets = synthesized.slice(-MAX_MANIFEST_ASSETS);
-  }
+  const manifest = await loadSessionManifest({ ...opts, signal });
+  const assets = manifest ? manifest.assets : await synthesizeLegacyStorageAssets(opts, signal);
 
   const kind = filter?.kind;
   const filtered = kind && kind !== "all" ? assets.filter((a) => a.kind === kind) : assets;

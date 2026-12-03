@@ -1,5 +1,5 @@
 import { emptySessionView, foldEvents, type JsonValue } from "eve/events";
-import type { SandboxCommandResult, SandboxSession } from "eve/sandbox";
+import type { SandboxCommandResult, SandboxProcess, SandboxSession } from "eve/sandbox";
 import type { WorkflowStepToolContext } from "eve/tools";
 import type { ApprovalContext } from "eve/tools/approval";
 
@@ -416,6 +416,7 @@ export interface FakeSandbox extends Pick<
   SandboxSession,
   "readFile" | "readBinaryFile" | "writeBinaryFile" | "run" | "removePath"
 > {
+  readonly spawn?: SandboxSession["spawn"];
   readonly files: Map<string, Uint8Array>;
   readonly commands: string[];
 }
@@ -427,6 +428,11 @@ export function createFakeSandbox(
       command: string,
       files: Map<string, Uint8Array>,
     ) => SandboxCommandResult | Promise<SandboxCommandResult>;
+    readonly onSpawn?: (
+      command: string,
+      files: Map<string, Uint8Array>,
+      signal?: AbortSignal,
+    ) => SandboxProcess | Promise<SandboxProcess>;
   },
 ): FakeSandbox {
   const files = new Map(Object.entries(initial ?? {}).map(([k, v]) => [k, Uint8Array.from(v)]));
@@ -434,6 +440,13 @@ export function createFakeSandbox(
   return {
     files,
     commands,
+    ...(opts?.onSpawn && {
+      spawn: async ({ command, signal }) => {
+        signal?.throwIfAborted();
+        commands.push(command);
+        return await opts.onSpawn!(command, files, signal);
+      },
+    }),
     run: async ({ command, signal }) => {
       signal?.throwIfAborted();
       commands.push(command);

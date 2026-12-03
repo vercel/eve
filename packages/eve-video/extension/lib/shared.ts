@@ -9,13 +9,25 @@ import {
   type ToolModelOutputPart,
 } from "eve/tools";
 
-import { findManifestAsset, sessionVideoPrefix } from "./manifest.ts";
+import { findManifestAsset, type ManifestSandbox, sessionVideoPrefix } from "./manifest.ts";
 import * as media from "./media.ts";
 import type { ImageDimensions } from "./probe.ts";
+import { readSandboxBounded } from "./sandbox-io.ts";
 import { resolveConfiguredStorage } from "./storage/default.ts";
 import { normalizeStorageKey } from "./storage/key.ts";
 import type { StoredVideo, VideoStorage } from "./storage/types.ts";
 import type * as t from "./types.ts";
+
+export {
+  type BoundedCommandSandbox,
+  type BoundedReadSandbox,
+  type BoundedSandboxCommandResult,
+  DEFAULT_COMMAND_OUTPUT_BYTES,
+  readSandboxBounded,
+  type RunBoundedSandboxCommandOptions,
+  runBoundedSandboxCommand,
+  shellQuote,
+} from "./sandbox-io.ts";
 
 export const MAX_MODEL_OUTPUT_IMAGE_BYTES = 3 * 1024 * 1024;
 export const MAX_MODEL_OUTPUT_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -131,23 +143,6 @@ export async function cleanupStoredKeys(
   }
 }
 
-export async function readSandboxBounded(
-  sandbox: SandboxSession,
-  path: string,
-  maxBytes: number,
-  signal: AbortSignal,
-  limitErrorMessage: string,
-): Promise<Uint8Array | null> {
-  const stream = await sandbox.readFile({ path, signal });
-  if (!stream) return null;
-  try {
-    return await media.readBoundedStream(stream, maxBytes, { signal });
-  } catch (error) {
-    if (error instanceof media.StreamLimitExceededError) throw new Error(limitErrorMessage);
-    throw error;
-  }
-}
-
 export function formatWarnings(warnings: readonly unknown[] | undefined): string[] {
   const out = new Set<string>();
   for (const w of warnings ?? []) {
@@ -235,7 +230,7 @@ export function validateMediaKind(
 export interface ResolveSessionAssetOptions {
   readonly sessionId: string;
   readonly storage?: VideoStorage;
-  readonly sandbox?: SandboxSession;
+  readonly sandbox?: ManifestSandbox;
   readonly sandboxError?: Error;
   readonly signal: AbortSignal;
   readonly allowed: readonly ("image" | "video" | "audio")[];
@@ -321,7 +316,7 @@ export async function resolveSessionAssetInput(
   }
 
   const foundAsset =
-    storage?.get || sandbox
+    storage?.get || storage?.list || sandbox
       ? await findManifestAsset({ sessionId, storage, sandbox, signal }, trimmed)
       : undefined;
   const matchedByIdOrKey =

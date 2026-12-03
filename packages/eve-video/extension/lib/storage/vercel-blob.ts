@@ -59,6 +59,7 @@ export function vercelBlob(options: VercelBlobVideoStorageOptions = {}): VideoSt
       mediaType,
       ttlDays: itemTtl,
       cacheControlMaxAge: itemCacheControl,
+      addRandomSuffix: itemAddRandomSuffix,
       signal,
     }) {
       signal.throwIfAborted();
@@ -66,9 +67,10 @@ export function vercelBlob(options: VercelBlobVideoStorageOptions = {}): VideoSt
       const body = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
       const ttlDays = itemTtl ?? options.ttlDays;
       const cacheControlMaxAge = itemCacheControl ?? options.cacheControlMaxAge;
+      const addRandomSuffix = itemAddRandomSuffix ?? options.addRandomSuffix ?? false;
       const res = await put(`${prefix}/${key}`, body, {
         access,
-        addRandomSuffix: options.addRandomSuffix ?? false,
+        addRandomSuffix,
         allowOverwrite: options.allowOverwrite ?? true,
         contentType: mediaType,
         multipart: options.multipart ?? data.byteLength > 5 * 1024 * 1024,
@@ -77,7 +79,7 @@ export function vercelBlob(options: VercelBlobVideoStorageOptions = {}): VideoSt
         ...(cacheControlMaxAge !== undefined && { cacheControlMaxAge }),
         ...(ttlDays !== undefined && { ttlDays }),
       });
-      const logicalKey = options.addRandomSuffix
+      const logicalKey = addRandomSuffix
         ? res.pathname.startsWith(`${prefix}/`)
           ? res.pathname.slice(prefix.length + 1)
           : res.pathname

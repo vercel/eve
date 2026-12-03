@@ -5,12 +5,12 @@ import {
   experimental_getVideoStatus as getVideoStatus,
   experimental_startVideo as startVideo,
 } from "ai";
-import type { SandboxSession } from "eve/sandbox";
 import type { WorkflowStepToolContext } from "eve/tools";
 
 import {
   recordSessionAssetsBestEffort,
   sessionVideoPrefix,
+  type ManifestSandbox,
   type SessionMediaAssetInput,
 } from "./manifest.ts";
 import * as media from "./media.ts";
@@ -530,7 +530,7 @@ async function finalizeVideos(
   o: {
     modelId: string;
     storage?: VideoStorage;
-    sandbox?: Pick<SandboxSession, "readBinaryFile" | "writeBinaryFile">;
+    sandbox?: ManifestSandbox;
     input: t.GenerateVideoToolInput;
     path?: string;
     jobId?: string;
