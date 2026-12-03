@@ -29,8 +29,21 @@ export const BENCHMARK_DATASETS = {
 /** The dataset of every automatic run and of a request that names none. */
 export const DEFAULT_DATASET = "swe-lean";
 
-/** The dataset of the weekly run on main, which keeps its baselines fresh. */
-export const SCHEDULED_DATASET = "deepswe-lean";
+/**
+ * Each cron in the workflow's `schedule` trigger and the run it starts on main. The weekly
+ * run refreshes the default harnesses' deepswe-lean baselines on every model family. The
+ * daily run benchmarks how well a coding agent authors eve projects on the commit:
+ * Claude Code on the low-tier Anthropic model, as the nightly run of the retired
+ * authoring-benchmark.yml did.
+ */
+export const SCHEDULES = {
+  "0 6 * * 1": { dataset: "deepswe-lean", harnesses: DEFAULT_HARNESSES },
+  "41 12 * * *": {
+    dataset: "authoring",
+    harnesses: ["claude-code"],
+    families: ["anthropic-low"],
+  },
+};
 
 /**
  * Model families a benchmark can run; the workflow maps each to a model ID. The first is
@@ -122,7 +135,8 @@ function request({ dataset, harnesses, families }, models, sha, pr) {
 
 /**
  * Resolves the triggering event into benchmark inputs, or null when it must not run.
- * `models` maps every family in BENCHMARK_MODEL_FAMILIES to a model ID.
+ * `models` maps every family in BENCHMARK_MODEL_FAMILIES, and every family a schedule
+ * names, to a model ID.
  */
 export async function resolveBenchmarkRequest({ github, context, models }) {
   const { payload, eventName, repo, sha } = context;
@@ -162,7 +176,9 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
       families: model === "all" ? BENCHMARK_MODEL_FAMILIES : [parseFamily(model)],
     };
   } else if (eventName === "schedule") {
-    selection.dataset = SCHEDULED_DATASET;
+    const scheduled = SCHEDULES[payload.schedule];
+    if (!scheduled) throw new Error(`No benchmark is configured for schedule ${payload.schedule}.`);
+    selection = { ...selection, ...scheduled };
   } else {
     return null;
   }

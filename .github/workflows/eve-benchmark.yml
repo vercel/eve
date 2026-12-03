@@ -16,8 +16,12 @@ on:
     paths:
       - "apps/bench-agent/**"
       - "packages/eve/package.json"
+  # Each cron selects its run in SCHEDULES in
+  # .github/scripts/resolve-benchmark-request.mjs: weekly deepswe-lean baselines
+  # on every model family, and daily authoring with Claude Code on Haiku.
   schedule:
     - cron: "0 6 * * 1"
+    - cron: "41 12 * * *"
   issue_comment:
     types: [created]
   workflow_dispatch:
@@ -76,6 +80,8 @@ jobs:
           ANTHROPIC_MODEL: ${{ vars.EVE_BENCH_MODEL || vars.EVE_CODE_BENCH_MODEL || 'anthropic/claude-sonnet-5.5' }}
           OPENAI_MODEL: ${{ vars.EVE_BENCH_OPENAI_MODEL || vars.EVE_CODE_BENCH_OPENAI_MODEL || 'openai/gpt-6.2-sol' }}
           GOOGLE_MODEL: ${{ vars.EVE_BENCH_GOOGLE_MODEL || 'google/gemini-4-neon' }}
+          # The daily authoring run's model, as in the retired nightly authoring benchmark.
+          ANTHROPIC_LOW_MODEL: ${{ vars.EVE_BENCH_ANTHROPIC_LOW_MODEL || 'anthropic/claude-haiku-5.5' }}
         with:
           script: |
             const { pathToFileURL } = await import('node:url');
@@ -85,6 +91,7 @@ jobs:
               anthropic: process.env.ANTHROPIC_MODEL,
               openai: process.env.OPENAI_MODEL,
               google: process.env.GOOGLE_MODEL,
+              'anthropic-low': process.env.ANTHROPIC_LOW_MODEL,
             };
             const request = await resolveBenchmarkRequest({ github, context, models });
             core.setOutput('run', Boolean(request));

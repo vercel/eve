@@ -9,6 +9,7 @@ import {
   DEFAULT_DATASET,
   DEFAULT_HARNESSES,
   DEFAULT_MODEL_FAMILY,
+  SCHEDULES,
   resolveBenchmarkRequest,
 } from "./resolve-benchmark-request.mjs";
 
@@ -16,6 +17,7 @@ const models = {
   anthropic: "anthropic/claude-sonnet-5.5",
   openai: "openai/gpt-6.2-sol",
   google: "google/gemini-4-neon",
+  "anthropic-low": "anthropic/claude-haiku-5.5",
 };
 const anthropic = { family: "anthropic", model: models.anthropic };
 const openai = { family: "openai", model: models.openai };
@@ -60,7 +62,9 @@ function fixture({
           }
         : eventName === "pull_request"
           ? { pull_request: pull }
-          : { inputs: {} },
+          : eventName === "schedule"
+            ? { schedule: "0 6 * * 1" }
+            : { inputs: {} },
   };
   const github = {
     rest: {
@@ -398,6 +402,31 @@ test("the weekly schedule publishes deepswe-lean for the default harnesses on ev
     pr: "",
   });
   assert.deepEqual(input.calls, []);
+});
+
+test("the daily schedule publishes authoring for Claude Code on Haiku with the commit's eve package", async () => {
+  const input = fixture({ eventName: "schedule" });
+  input.context.payload.schedule = "41 12 * * *";
+  assert.deepEqual(await resolve(input), {
+    harness: "claude-code",
+    slug: "claude-code",
+    agentSource: false,
+    ...authoring,
+    eve: `https://pkg.eve.dev/${input.context.sha}/eve.tgz`,
+    models: [{ family: "anthropic-low", model: "anthropic/claude-haiku-5.5" }],
+    sha: input.context.sha,
+    pr: "",
+  });
+});
+
+test("every workflow cron has a configured scheduled run, and an unknown one fails", async () => {
+  const crons = [...(await workflow()).matchAll(/^ {4}- cron: "(.+)"$/gmu)].map(
+    (match) => match[1],
+  );
+  assert.deepEqual(crons, Object.keys(SCHEDULES));
+  const input = fixture({ eventName: "schedule" });
+  input.context.payload.schedule = "0 0 * * *";
+  await assert.rejects(resolve(input), /No benchmark is configured for schedule 0 0 \* \* \*/u);
 });
 
 test("a family without a configured model fails instead of running the wrong model", async () => {
