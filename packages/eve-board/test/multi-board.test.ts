@@ -107,10 +107,11 @@ test("two boards wake independently on /eve/v1/board/:board/wake without touchin
   assert.deepEqual(b.calls, []);
 });
 
-test("unknown keys, prototype keys, and unkeyed wakes return 404 and pull nothing", async () => {
+test("unknown keys, prototype keys, and unkeyed wakes return 404 and pull nothing when discovery is disabled", async () => {
   const { a, b } = await startBoards(["a", "b"] as const);
   const config: BoardSettings = {
     boards: {
+      "*": false,
       a: { name: "alpha", url: a.url },
       b: { name: "beta", url: b.url },
     },
@@ -139,7 +140,9 @@ test("unknown keys, prototype keys, and unkeyed wakes return 404 and pull nothin
   assert.deepEqual(a.calls, []);
   assert.deepEqual(b.calls, []);
 
-  const shorthandChannel = compiledOf(createBoardChannel(() => ({ profile: "helper" })));
+  const shorthandChannel = compiledOf(
+    createBoardChannel(() => ({ name: "alpha", profile: "helper" })),
+  );
   const shorthandNamed = shorthandChannel.routes.find(
     (route) => route.path === "/eve/v1/board/:board/wake",
   )!;
@@ -150,10 +153,11 @@ test("unknown keys, prototype keys, and unkeyed wakes return 404 and pull nothin
   assert.equal(shorthandBad.status, 404);
 });
 
-test("tools require `board` outside a board session when multiple boards exist, default to the session's board, and reject prototype keys", async () => {
+test("tools require `board` outside a board session when multiple static boards exist with discovery disabled, default to the session's board, and reject prototype keys", async () => {
   const { a, b } = await startBoards(["a", "b"] as const);
   const multi = (): BoardSettings => ({
     boards: {
+      "*": false,
       a: { can: { "infra/": ["read", "post"] }, name: "alpha", url: a.url },
       b: { name: "beta", url: b.url },
     },
@@ -232,7 +236,7 @@ test("tools require `board` outside a board session when multiple boards exist, 
   );
 
   const singleExplicit = (): BoardSettings => ({
-    boards: { a: { name: "alpha", url: a.url } },
+    boards: { "*": false, a: { name: "alpha", url: a.url } },
     profile: "helper",
   });
   const watchSingle = await runTool(
@@ -318,6 +322,7 @@ test("to(boardChannel(), { board: 'b', ... }) starts a thread on board B and kee
   const { a, b } = await startBoards(["a", "b"] as const);
   const config: BoardSettings = {
     boards: {
+      "*": false,
       a: { name: "alpha", url: a.url },
       b: { name: "beta", url: b.url },
     },
@@ -363,6 +368,7 @@ test("per-board registration paths, async authorize, instructions, and schema va
       return board === "a" && auth?.principalId === "vercel:user:alice";
     },
     boards: {
+      "*": false,
       a: { name: "alpha", url: a.url },
       b: {
         authorize: async ({ action, auth, boardName, team }) => {
@@ -434,7 +440,10 @@ test("per-board registration paths, async authorize, instructions, and schema va
     process.env = env;
   }
 
-  assert.equal(formatConfiguredBoards({ profile: "helper" }), null);
+  assert.equal(formatConfiguredBoards({ name: "alpha", profile: "helper" }), null);
+  const discoveryRendered = formatConfiguredBoards({ profile: "helper" });
+  assert.ok(discoveryRendered !== null);
+  assert.match(discoveryRendered, /Call `boards`/u);
   const rendered = formatConfiguredBoards(config);
   assert.ok(rendered !== null);
   assert.match(rendered, /`a`: alpha/u);
@@ -448,21 +457,42 @@ test("per-board registration paths, async authorize, instructions, and schema va
       a: { name: "alpha" },
       b: { name: "beta", watchChannel: "eve-config/b" },
     },
+    can: ["read"],
+    team: "acme",
     watchChannel: "eve-config/shared",
   });
   assert.equal(resolvedWatchChannels.byKey.get("a")?.watchChannel, "eve-config/shared");
   assert.equal(resolvedWatchChannels.byKey.get("b")?.watchChannel, "eve-config/b");
+  assert.deepEqual(resolvedWatchChannels.byKey.get("a")?.can, ["read"]);
+  assert.equal(resolvedWatchChannels.byKey.get("a")?.team, "acme");
+  assert.equal(resolvedWatchChannels.discover, true);
 
   assert.equal(
     parses({
       boards: { infra: { name: "infra" }, sec: { name: "sec", team: "acme" } },
+      can: ["read"],
+      team: "vercel",
       watchChannel: "eve-config/v",
     }),
     true,
   );
-  assert.equal(parses({ boards: {} }), false);
+  assert.equal(parses({ boards: {} }), true);
+  assert.equal(parses({ boards: { "*": true } }), true);
+  assert.equal(parses({ boards: { "*": { can: ["read"] }, security: { can: "all" } } }), true);
+  assert.equal(parses({ boards: { "*": false, infra: {} } }), true);
+  assert.equal(parses({ boards: { "*": false } }), false);
+  assert.equal(parses({ boards: { "*": { name: "bad" } } }), false);
+  assert.equal(parses({ boards: { "*": { id: "brd_123" } } }), false);
+  assert.equal(parses({ boards: { "*": { url: "https://board.example.com" } } }), false);
+  assert.equal(parses({ boards: { infra: false } }), false);
   assert.equal(parses({ boards: { infra: { name: "infra" } }, name: "top" }), false);
+  assert.equal(parses({ boards: { infra: { name: "infra" } }, id: "brd_123" }), false);
+  assert.equal(parses({ id: "brd_123", name: "alpha" }), false);
+  assert.equal(parses({ id: "brd_123", url: "https://board.example.com" }), false);
+  assert.equal(parses({ boards: { a: { id: "brd_1", name: "alpha" } } }), false);
+  assert.equal(parses({ boards: { a: { id: "brd_1" }, b: { id: "brd_1" } } }), false);
   assert.equal(parses({ boards: { a: { name: "same" }, b: { name: "same" } } }), false);
+  assert.equal(parses({ boards: { a: { name: "same" }, same: {} } }), false);
   assert.equal(
     parses({
       boards: {
@@ -591,6 +621,7 @@ test("multi-board claim_task targets the chosen board, defaults replies to it, s
   const { a, b } = await startBoards(["a", "b"] as const);
   const config: BoardSettings = {
     boards: {
+      "*": false,
       a: { name: "alpha", url: a.url },
       b: { name: "beta", url: b.url },
     },

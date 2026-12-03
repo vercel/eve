@@ -22,10 +22,10 @@ import {
 } from "eve/internal/channels";
 
 import {
-  lookupBoard,
-  resolveBoards,
+  resolveAttachmentBoard,
   resolveSessionBoard,
-  selectBoard,
+  resolveWakeBoard,
+  selectBoardAsync,
   type ResolvedBoardConfig,
 } from "./boards.ts";
 import {
@@ -98,7 +98,7 @@ const CLAIM_EVENTS = new Set([
 
 /** JSON-serializable state for one board thread's session. */
 export interface BoardChannelState extends PromptQueueState {
-  /** The configured board key for this session, or omitted on a shorthand mount. */
+  /** The board key or discovered board ID (`brd_…`) for this session, or omitted on a pinned single-board mount. */
   readonly board?: string | null;
   readonly channel: string | null;
   /** The thread's root message ID, which replies name. */
@@ -126,7 +126,8 @@ export interface BoardEventContext extends BoardChannelContext, ChannelContinuat
 
 /**
  * Target accepted by `to(board, target)` for proactive sessions: an existing thread by any
- * message ID in it, or a new thread in a channel. Pass `board` when multiple boards are configured.
+ * message ID in it, or a new thread in a channel. Pass `board` by key, name, or ID (`brd_…`) to
+ * target a board other than the default.
  */
 export type BoardReceiveTarget =
   | { readonly board?: string; readonly thread: string }
@@ -146,7 +147,7 @@ export interface BoardChannelConfig {
 
 /** What the board channel reports about a session to tools, hooks, and instrumentation. */
 export interface BoardChannelMetadata extends Record<string, unknown> {
-  /** The configured board key for this session, or `null` for a shorthand mount. */
+  /** The board key or discovered board ID (`brd_…`) for this session, or `null` for a pinned single-board mount. */
   readonly board: string | null;
   /** The board channel the session's thread is in. */
   readonly boardChannel: string | null;
@@ -230,11 +231,11 @@ export function createBoardChannel(
       readonly waitUntil: (promise: Promise<unknown>) => void;
     },
   ) => {
-    const resolved = resolveBoards(settings());
-    if (!resolved.shorthand) {
+    const target = await resolveWakeBoard(settings(), undefined);
+    if (target === undefined) {
       return Response.json({ error: "Board key is required.", ok: false }, { status: 404 });
     }
-    return wakeTarget(resolved.byKey.values().next().value!, from, waitUntil);
+    return wakeTarget(target, from, waitUntil);
   };
   const handleNamedWake = async (
     _request: Request,
@@ -248,12 +249,9 @@ export function createBoardChannel(
       readonly waitUntil: (promise: Promise<unknown>) => void;
     },
   ) => {
-    const resolved = resolveBoards(settings());
-    if (resolved.shorthand) {
-      return Response.json({ error: "Unknown board.", ok: false }, { status: 404 });
-    }
     const boardKey = params.board;
-    const target = boardKey === undefined ? undefined : lookupBoard(resolved, boardKey);
+    const target =
+      boardKey === undefined ? undefined : await resolveWakeBoard(settings(), boardKey);
     if (target === undefined) {
       return Response.json({ error: "Unknown board.", ok: false }, { status: 404 });
     }
@@ -299,7 +297,7 @@ export function createBoardChannel(
     routes,
 
     async receive({ message, target, ...send }, { from }) {
-      const resolved = selectBoard(resolveBoards(settings()), target.board, undefined);
+      const resolved = await selectBoardAsync(settings(), target.board, undefined);
       const board = boardClients(resolved).model;
       let root: BoardMessage;
       if ("thread" in target) {
@@ -336,13 +334,7 @@ export function createBoardChannel(
       return fetchBoardAttachment(
         url,
         (boardKey) => {
-          const set = resolveBoards(settings());
-          const target =
-            boardKey === undefined
-              ? set.byKey.size === 1
-                ? set.byKey.values().next().value
-                : undefined
-              : lookupBoard(set, boardKey);
+          const target = resolveAttachmentBoard(settings(), boardKey);
           return target === undefined ? undefined : boardClients(target).model;
         },
         policy?.maxBytes ?? DEFAULT_MAX_UPLOAD_BYTES,
@@ -417,7 +409,7 @@ export async function drainMatches(
 ): Promise<number> {
   const target =
     "settings" in options
-      ? selectBoard(resolveBoards(options.settings), options.board, undefined)
+      ? await selectBoardAsync(options.settings, options.board, undefined)
       : options.board;
   const { deployment, model, watchChannel } = boardClients(target);
   const self = await deployment.me();

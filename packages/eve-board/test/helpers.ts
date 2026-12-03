@@ -6,11 +6,12 @@ import { local } from "@vercel/board/backend-local";
 import type { ChannelFrom, ChannelSendOptions } from "eve/channels";
 
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
-import { resetTestState } from "./setup.ts";
+import { realBoard, resetTestState, setVercelBoardInterceptor } from "./setup.ts";
 
 const EVE_TOKEN = "deployment:prj_eve:production";
 const realFetch = globalThis.fetch;
 let boards = 0;
+let teamRuns = 0;
 
 export const EVE_PRINCIPAL = "vercel:project:prj_eve:production";
 
@@ -18,6 +19,7 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   delete process.env.BOARD_URL;
   delete process.env.BOARD_TOKEN;
+  setVercelBoardInterceptor(null);
   resetTestState();
 });
 
@@ -154,6 +156,203 @@ export async function startBoard(options: BoardOptions = {}) {
   const { default: instance } = await startBoards(["default"] as const, options);
   process.env.BOARD_URL = instance.url;
   return { as: instance.as, calls: instance.calls };
+}
+
+export interface TeamBoardSeed {
+  readonly id: string;
+  readonly name: string;
+  readonly default?: boolean;
+  readonly visibility?: "team" | "private";
+  readonly team?: string;
+}
+
+export interface RunningTeamBoard {
+  readonly id: string;
+  name: string;
+  readonly team: string;
+  readonly visibility: "team" | "private";
+  readonly url: string;
+  readonly calls: string[];
+  readonly as: (person: string, path: string, body?: unknown) => Promise<Record<string, any>>;
+}
+
+export async function startTeamBoards(
+  seeds: readonly TeamBoardSeed[],
+  options: { readonly defaultTeam?: string } = {},
+) {
+  teamRuns += 1;
+  const runToken = `${EVE_TOKEN}:team-${teamRuns}`;
+  const defaultTeam = options.defaultTeam ?? "team_vercel";
+  const registry = new Map<
+    string,
+    {
+      readonly board: RunningTeamBoard;
+      readonly teamHandle: ReturnType<typeof realBoard>;
+    }
+  >();
+  const byId = new Map<string, RunningTeamBoard>();
+  const defaultByTeam = new Map<string, string>();
+  const listCalls: Array<{ readonly team?: string }> = [];
+  const boardCalls: Array<Record<string, unknown>> = [];
+
+  async function addBoard(seed: TeamBoardSeed): Promise<RunningTeamBoard> {
+    boards += 1;
+    const url = `https://board-${boards}.test/api/board`;
+    const teamName = seed.team ?? defaultTeam;
+    const teamHandle = realBoard({
+      authenticate: ({ headers }) => {
+        const token = headers.get("authorization")?.replace(/^Bearer /u, "");
+        if (token === runToken || token === EVE_TOKEN) {
+          return { handle: "eve", id: EVE_PRINCIPAL, kind: "deployment" };
+        }
+        return token?.startsWith("person:")
+          ? { handle: token.slice(7), id: `vercel:user:${token.slice(7)}`, kind: "person" }
+          : null;
+      },
+      backend: local({ memory: true }),
+      url,
+    });
+    const as = async (person: string, path: string, body?: unknown) => {
+      const response = await teamHandle.fetch(
+        new Request(`${url}${path}`, {
+          body: body === undefined ? undefined : JSON.stringify(body),
+          headers: { authorization: `Bearer person:${person}`, "content-type": "application/json" },
+          method: body === undefined ? "GET" : "POST",
+        }),
+      );
+      assert.ok(response.ok, await response.clone().text());
+      return (await response.json()) as Record<string, any>;
+    };
+    await as("alice", "/grants", {
+      can: { "*": "all" },
+      principals: [{ environments: ["production"], kind: "project", project: "prj_eve" }],
+    });
+    const calls: string[] = [];
+    const entry: RunningTeamBoard = {
+      as,
+      calls,
+      id: seed.id,
+      name: seed.name,
+      team: teamName,
+      url,
+      visibility: seed.visibility ?? "team",
+    };
+    registry.set(url, { board: entry, teamHandle });
+    byId.set(seed.id, entry);
+    if (seed.default === true) defaultByTeam.set(teamName, seed.id);
+    return entry;
+  }
+
+  for (const seed of seeds) await addBoard(seed);
+
+  function removeBoard(id: string): void {
+    const existing = byId.get(id);
+    if (existing === undefined) return;
+    byId.delete(id);
+    registry.delete(existing.url);
+    if (defaultByTeam.get(existing.team) === id) defaultByTeam.delete(existing.team);
+  }
+
+  function renameBoard(id: string, name: string): void {
+    const existing = byId.get(id);
+    if (existing !== undefined) existing.name = name;
+  }
+
+  function handleForUrl(url: string): ReturnType<typeof realBoard> {
+    const previous = process.env.BOARD_URL;
+    process.env.BOARD_URL = url;
+    try {
+      return realBoard();
+    } finally {
+      if (previous === undefined) delete process.env.BOARD_URL;
+      else process.env.BOARD_URL = previous;
+    }
+  }
+
+  function findTarget(opts: {
+    readonly id?: string;
+    readonly name?: string;
+    readonly team?: string;
+  }): RunningTeamBoard | undefined {
+    const targetTeam = opts.team ?? defaultTeam;
+    if (opts.id !== undefined) {
+      const hit = byId.get(opts.id);
+      return hit !== undefined && hit.team === targetTeam ? hit : undefined;
+    }
+    const candidates = [...byId.values()].filter((b) => b.team === targetTeam);
+    if (opts.name === undefined) {
+      const defId = defaultByTeam.get(targetTeam);
+      return defId === undefined ? undefined : byId.get(defId);
+    }
+    const needle = opts.name.trim().normalize("NFC").toLowerCase();
+    const byName = candidates.find((b) => b.name.trim().normalize("NFC").toLowerCase() === needle);
+    if (byName !== undefined) return byName;
+    if (needle === "general") {
+      const defId = defaultByTeam.get(targetTeam);
+      return defId === undefined ? undefined : byId.get(defId);
+    }
+    return undefined;
+  }
+
+  delete process.env.BOARD_URL;
+  process.env.BOARD_TOKEN = runToken;
+
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    for (const [url, entry] of registry) {
+      if (!request.url.startsWith(url)) continue;
+      const path = new URL(request.url).pathname.slice(new URL(url).pathname.length);
+      entry.board.calls.push(`${request.method} ${path}`);
+      return await entry.teamHandle.fetch(request);
+    }
+    return await realFetch(request);
+  };
+
+  setVercelBoardInterceptor({
+    board(rawOptions) {
+      const opts = (rawOptions ?? {}) as {
+        readonly ensure?: boolean;
+        readonly id?: string;
+        readonly name?: string;
+        readonly team?: string;
+      };
+      boardCalls.push({ ...opts });
+      if (opts.id !== undefined && opts.name !== undefined) {
+        throw new Error("board: id and name each pick the board: pass one of them");
+      }
+      const found = findTarget(opts);
+      if (found !== undefined) return handleForUrl(found.url);
+      const err = Object.assign(
+        new Error(
+          opts.id !== undefined
+            ? `no board ${opts.id}`
+            : `no board named ${opts.name ?? "General"} on this team, or none you can see.`,
+        ),
+        { code: "no_board", status: 404 },
+      );
+      throw err;
+    },
+    async listBoards(rawOptions) {
+      const teamName = rawOptions?.team ?? defaultTeam;
+      listCalls.push({ ...(rawOptions?.team !== undefined && { team: rawOptions.team }) });
+      const listed = [...byId.values()]
+        .filter((b) => b.team === teamName)
+        .map((b) => ({ id: b.id, name: b.name, teamId: b.team, visibility: b.visibility }));
+      return {
+        boards: listed,
+        defaultBoardId: defaultByTeam.get(teamName) ?? null,
+      };
+    },
+  });
+
+  return {
+    addBoard,
+    boardCalls,
+    byId,
+    listCalls,
+    removeBoard,
+    renameBoard,
+  };
 }
 
 export type Executable = { execute(input: unknown, ctx: unknown): Promise<unknown> };

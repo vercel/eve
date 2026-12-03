@@ -4,6 +4,7 @@ import type extension from "../extension.ts";
 
 import {
   board as boardHandle,
+  listBoards,
   type Board as BoardHandle,
   type MatchView,
   type MessageView,
@@ -230,6 +231,18 @@ export interface BoardDiscovery {
   readonly wake_by_path?: boolean;
 }
 
+export interface ListedBoard {
+  readonly id: string;
+  readonly name: string;
+  readonly teamId?: string;
+  readonly visibility?: "team" | "private";
+}
+
+export interface ListedBoardsResult {
+  readonly boards: readonly ListedBoard[];
+  readonly defaultBoardId: string | null;
+}
+
 export type BoardCan =
   | "all"
   | readonly BoardPermission[]
@@ -305,10 +318,39 @@ export const BOARD_TEXT_LIMIT = 10_000;
 export const BOARD_TAIL_LIMIT = 1_000;
 export const BOARD_UPLOAD_LIMIT = 4 * 1024 * 1024;
 export const BOARD_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9-]{0,31}$/u;
+export const BOARD_ID_PATTERN = /^brd_[^\s/]+$/u;
+export const VERCEL_BOARD_NAME_PATTERN = /^[^/]{1,64}$/u;
 export const BOARD_CHANNEL_SELECTOR = /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*\/?$/u;
 export const BOARD_TASK_NOTE_LIMIT = 1_000;
 export const BOARD_HOLD_KIND_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,63}$/u;
 export const DEFAULT_BOARD_PROFILE = "eve";
+
+export function normalizeBoardName(name: string): string {
+  return name.trim().normalize("NFC");
+}
+
+export function isVercelBoardName(name: string): boolean {
+  return VERCEL_BOARD_NAME_PATTERN.test(normalizeBoardName(name));
+}
+
+export async function listTeamBoards(options?: {
+  readonly team?: string;
+}): Promise<ListedBoardsResult> {
+  try {
+    const listed = await listBoards(options?.team === undefined ? {} : { team: options.team });
+    return {
+      boards: listed.boards.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        ...(entry.teamId !== undefined && { teamId: entry.teamId }),
+        ...(entry.visibility !== undefined && { visibility: entry.visibility }),
+      })),
+      defaultBoardId: listed.defaultBoardId,
+    };
+  } catch (error) {
+    throw hinted(error);
+  }
+}
 
 export function boardPostId(key: string): string {
   return `eve-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
@@ -331,14 +373,36 @@ export function boardErrorCode(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+const MAX_CACHED_HANDLES = 256;
 const handles = new Map<string, BoardHandle>();
 const principals = new Map<string, Promise<{ principal: string; actor: string }>>();
 
-type BoardRef = Pick<BoardSettings, "name" | "team" | "url" | "profile">;
+function getCached<T>(cache: Map<string, T>, key: string): T | undefined {
+  const value = cache.get(key);
+  if (value === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
 
-function handleKey({ name, team, url }: BoardRef): string {
+function setCached<T>(cache: Map<string, T>, key: string, value: T): void {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > MAX_CACHED_HANDLES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
+type BoardRef = Pick<BoardSettings, "id" | "name" | "team" | "url" | "profile"> & {
+  readonly ensure?: boolean;
+};
+
+function handleKey({ ensure, id, name, team, url }: BoardRef): string {
   return JSON.stringify([
+    id ?? null,
     name ?? null,
+    ensure ?? null,
     team ?? null,
     url?.trim().replace(/\/+$/u, "") || process.env.BOARD_URL?.trim().replace(/\/+$/u, "") || null,
     process.env.BOARD_TOKEN ?? null,
@@ -346,11 +410,15 @@ function handleKey({ name, team, url }: BoardRef): string {
 }
 
 function createBoardHandle(board: BoardRef): BoardHandle {
-  const { name, team, url } = board;
-  const options = {
-    ...(name !== undefined && { name }),
-    ...(team !== undefined && { team }),
-  };
+  const { ensure, id, name, team, url } = board;
+  const options =
+    id !== undefined
+      ? { id, ...(team !== undefined && { team }) }
+      : {
+          ...(name !== undefined && { name }),
+          ...(name !== undefined && ensure !== undefined && { ensure }),
+          ...(team !== undefined && { team }),
+        };
   if (url === undefined) return boardHandle(options);
   const previous = process.env.BOARD_URL;
   process.env.BOARD_URL = url.trim();
@@ -370,10 +438,10 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     );
   }
   const key = handleKey(board);
-  let base = handles.get(key);
+  let base = getCached(handles, key);
   if (base === undefined) {
     base = createBoardHandle(board);
-    handles.set(key, base);
+    setCached(handles, key, base);
   }
   const handle = withHints(base.as(profile, can === undefined ? undefined : { can: can as never }));
   const meKey = `${key}\n${profile}`;
@@ -414,7 +482,7 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     profile,
     discovery: async () => await handle.discovery(),
     me: () => {
-      let me = principals.get(meKey);
+      let me = getCached(principals, meKey);
       if (me === undefined) {
         me = handle.me().then(
           ({ actor, principal }) => ({ actor, principal }),
@@ -423,7 +491,7 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
             throw error;
           },
         );
-        principals.set(meKey, me);
+        setCached(principals, meKey, me);
       }
       return me;
     },
