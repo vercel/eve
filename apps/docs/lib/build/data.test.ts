@@ -62,6 +62,13 @@ describe("build pages", () => {
     ]);
   });
 
+  it("gives every step a unique title, which the page uses as its key", () => {
+    for (const page of buildPages) {
+      const titles = page.steps.map(({ title }) => title);
+      expect(new Set(titles).size).toBe(titles.length);
+    }
+  });
+
   it("returns undefined for unknown slugs", () => {
     expect(getBuildPage("support-agent-fax")).toBeUndefined();
   });
