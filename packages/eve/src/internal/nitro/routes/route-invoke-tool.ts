@@ -21,6 +21,9 @@ export function createRouteInvokeTool(input: {
 }): InvokeToolFn {
   let runtime: Promise<LoadedInvokeToolRuntime> | undefined;
   return async (name, toolInput, options) => {
+    if (input.config.kind === "development" && input.config.inProcess !== undefined) {
+      await input.config.inProcess.getAgent().sandbox();
+    }
     runtime ??= loadInvokeToolRuntime({
       callbackBaseUrl: resolveWorkflowCallbackBaseUrl(new URL(input.requestUrl).origin),
       compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.config),

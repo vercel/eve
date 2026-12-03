@@ -87,12 +87,13 @@ export interface StartInProcessDevOptions {
 export async function startInProcessDev(
   options: StartInProcessDevOptions,
 ): Promise<InProcessDevHandle> {
-  installWorkflowSandboxModule(RunModule);
+  const restoreWorkflowSandbox = installWorkflowSandboxModule(RunModule);
   await loadDevelopmentEnvironmentFiles(options.appRoot);
   const agentRoot = options.agentRoot ?? join(options.appRoot, "agent");
   const previousEveDev = process.env.EVE_DEV;
   const previousWorkerAppRoot = process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV];
   const restoreDevEnv = () => {
+    restoreWorkflowSandbox();
     if (previousEveDev === undefined) {
       delete process.env.EVE_DEV;
     } else {
@@ -154,7 +155,7 @@ export async function startInProcessDev(
     async close(): Promise<void> {
       const open = [...sessions];
       sessions.clear();
-      await Promise.allSettled(open.map((session) => session.close()));
+      await Promise.allSettled(open.map((session) => session.end()));
       await watched.close();
       if (options.instrumentation === true) {
         await shutdownInstrumentationProviders().catch(() => undefined);
