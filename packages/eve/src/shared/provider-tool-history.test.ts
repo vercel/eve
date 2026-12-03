@@ -7,7 +7,7 @@ import {
   awaitedProviderToolCallIds,
   awaitsProviderToolResult,
   normalizeProviderToolHistory,
-} from "#harness/provider-tool-history.js";
+} from "./provider-tool-history.js";
 
 describe("normalizeProviderToolHistory", () => {
   it("preserves text ordering around provider-executed tool results", () => {

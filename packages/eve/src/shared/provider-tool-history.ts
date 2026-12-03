@@ -1,11 +1,14 @@
 import type { ModelMessage, ToolModelMessage } from "ai";
 
-import type { ModelProfile } from "#harness/model-profile.js";
+type ProviderToolHistoryProfile = {
+  readonly gateway: boolean;
+  readonly provider: string;
+};
 
 export function normalizeProviderToolHistory(input: {
   readonly messages: readonly ModelMessage[];
   readonly providerExecutedOutcomeIds: ReadonlySet<string>;
-  readonly profile?: Pick<ModelProfile, "gateway" | "provider">;
+  readonly profile?: ProviderToolHistoryProfile;
 }): { readonly messages: ModelMessage[]; readonly outcomeEndsResponse: boolean } {
   const toolCallIdsToNormalize = findProviderToolCallsToNormalize(input);
   if (input.providerExecutedOutcomeIds.size === 0) {
@@ -135,7 +138,7 @@ function toolContent(message: ModelMessage): ToolModelMessage["content"] {
 function findProviderToolCallsToNormalize(input: {
   readonly messages: readonly ModelMessage[];
   readonly providerExecutedOutcomeIds: ReadonlySet<string>;
-  readonly profile?: Pick<ModelProfile, "gateway" | "provider">;
+  readonly profile?: ProviderToolHistoryProfile;
 }): ReadonlySet<string> {
   const result = new Set<string>();
   const normalizeMixed = input.profile?.provider !== "anthropic";
