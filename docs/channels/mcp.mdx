@@ -163,7 +163,9 @@ export default mcpChannel({
 
 `verifyOidc()` checks the token signature and claims against the issuer's discovery document. Return `sessionAuth` to accept the request; that caller then owns the invocation. Return `null` to pass to the next strategy. When no strategy accepts, eve returns `401`.
 
-You can wrap any strategy in `oauthResource()`, including `vercelOidc()`, as long as the advertised authorization server issues tokens it accepts. `vercelOidc()` alone is Vercel workload identity and offers no interactive login.
+You can wrap any strategy in `oauthResource()`, including `vercelOidc()`, as long as the advertised authorization server issues tokens it accepts. `vercelOidc()` alone verifies Vercel OIDC JWTs and offers no interactive login.
+
+For [Sign in with Vercel](https://vercel.com/docs/sign-in-with-vercel), access tokens are opaque rather than JWTs, so `verifyOidc()` cannot verify them. Wrap a custom `AuthFn` in `oauthResource()` that validates the bearer token through Vercel's token introspection endpoint, checks that it is an active access token for your expected client or resource, and enforces user or team authorization before returning a `SessionAuthContext`.
 
 ### Protected-resource metadata
 
