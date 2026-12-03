@@ -1,3 +1,4 @@
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -205,6 +206,112 @@ describe("locateExtensionMountPackage", () => {
       "@acme/optional-peer-installed",
       "@acme/dep-and-optional-peer",
       "@acme/optional-and-required-peer",
+    ]);
+  });
+
+  it.each([
+    { specifier: "@acme/crm/mounts/b", packageName: "@acme/crm" },
+    { specifier: "ext-a/mounts/b", packageName: "ext-a" },
+  ])(
+    "rejects undeclared bare package subpath $specifier instead of mounting the package root",
+    async ({ specifier, packageName }) => {
+      const appRoot = "/repo/apps/agent";
+      const agentRoot = `${appRoot}/agent`;
+      const packageRoot = `${appRoot}/node_modules/${packageName}`;
+      const source = createMemoryProjectSource({
+        files: {
+          [`${agentRoot}/extensions/viasub.ts`]: `export { default } from "${specifier}";\n`,
+          [`${packageRoot}/package.json`]: JSON.stringify({
+            name: packageName,
+            eve: { extension: { source: "extension", dist: "dist/extension" } },
+          }),
+        },
+      });
+
+      const result = await locateExtensionMountPackage({
+        source,
+        agentRoot,
+        appRoot,
+        mount: createModuleSourceRef({ logicalPath: "extensions/viasub.ts" }),
+        namespace: "viasub",
+      });
+
+      expect(result.location).toBeUndefined();
+      expect(result.diagnostics).toEqual([
+        expect.objectContaining({
+          code: "discover/extension-mount-subpath-unsupported",
+          severity: "error",
+          sourcePath: join(agentRoot, "extensions/viasub.ts"),
+          message: expect.stringContaining(specifier),
+        }),
+      ]);
+      expect(result.diagnostics[0]?.message).toContain(`package "${packageName}"`);
+      expect(result.diagnostics[0]?.message).not.toContain(`from "${packageName}"`);
+    },
+  );
+
+  it.each([
+    { label: "relative", specifier: "../../../../packages/crm" },
+    { label: "absolute", specifier: "/repo/packages/crm" },
+  ])("resolves a $label package-directory mount", async ({ specifier }) => {
+    const appRoot = resolve("/repo/apps/agent");
+    const agentRoot = join(appRoot, "agent");
+    const packageRoot = resolve("/repo/packages/crm");
+    const source = createMemoryProjectSource({
+      files: {
+        [join(agentRoot, "extensions/crm.ts")]:
+          `export { default } from ${JSON.stringify(specifier)};\n`,
+        [join(packageRoot, "package.json")]: JSON.stringify({
+          name: "@acme/crm",
+          eve: { extension: { source: "extension", dist: "dist/extension" } },
+        }),
+      },
+    });
+
+    const result = await locateExtensionMountPackage({
+      source,
+      agentRoot,
+      appRoot,
+      mount: createModuleSourceRef({ logicalPath: "extensions/crm.ts" }),
+      namespace: "crm",
+    });
+
+    expect(result.diagnostics).toEqual([]);
+    expect(result.location).toMatchObject({
+      authoredSourceRoot: resolve(packageRoot, "extension"),
+      distRoot: resolve(packageRoot, "dist/extension"),
+      packageName: "@acme/crm",
+      packageRoot,
+      specifier,
+    });
+  });
+
+  it("keeps the non-extension package error for a subpath of a non-extension package", async () => {
+    const appRoot = "/repo/apps/agent";
+    const agentRoot = `${appRoot}/agent`;
+    const packageRoot = `${appRoot}/node_modules/helper`;
+    const source = createMemoryProjectSource({
+      files: {
+        [`${agentRoot}/extensions/viasub.ts`]: 'export { default } from "helper/mounts/b";\n',
+        [`${packageRoot}/package.json`]: JSON.stringify({ name: "helper" }),
+      },
+    });
+
+    const result = await locateExtensionMountPackage({
+      source,
+      agentRoot,
+      appRoot,
+      mount: createModuleSourceRef({ logicalPath: "extensions/viasub.ts" }),
+      namespace: "viasub",
+    });
+
+    expect(result.location).toBeUndefined();
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        code: "discover/extension-package-invalid",
+        severity: "error",
+        sourcePath: resolve(packageRoot, "package.json"),
+      }),
     ]);
   });
 });
