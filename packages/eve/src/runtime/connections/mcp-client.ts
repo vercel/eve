@@ -373,6 +373,17 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async #rethrowClassified(error: unknown, aborted = false): Promise<never> {
+    if (isMcpResponseParseError(error)) {
+      const endpoint = formatSanitizedMcpEndpoint(this.#connection.url);
+      const target =
+        endpoint === undefined
+          ? `MCP connection "${this.#connection.connectionName}"`
+          : `MCP connection "${this.#connection.connectionName}" (${endpoint})`;
+      throw new Error(
+        `Couldn't parse the response from ${target}. Check the MCP server response and try again.`,
+        { cause: error },
+      );
+    }
     if (!isMcpAuthRequiredError(error)) {
       if (this.#sessionExpired || (!aborted && isTransportFailure(error))) this.#failed = true;
       throw error;
@@ -416,6 +427,24 @@ export class McpConnectionClient implements ConnectionClient {
       scope: this.#connection.connectionName,
     });
   }
+}
+
+export const MCP_RESPONSE_PARSE_ERROR_MESSAGE = "Failed to parse server response";
+
+function isMcpResponseParseError(error: unknown): boolean {
+  for (const candidate of walkErrorChain(error)) {
+    if (isObject(candidate) && candidate.message === MCP_RESPONSE_PARSE_ERROR_MESSAGE) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatSanitizedMcpEndpoint(rawUrl: string): string | undefined {
+  const parsed = URL.parse(rawUrl);
+  if (parsed === null) return undefined;
+  const path = parsed.pathname === "/" ? "" : parsed.pathname;
+  return `${parsed.origin}${path}`;
 }
 
 export function isMcpAuthRequiredError(error: unknown): boolean {
