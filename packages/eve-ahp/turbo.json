@@ -1,0 +1,14 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "tags": ["ci"]
+    },
+    "test": {
+      "dependsOn": ["eve#build"]
+    },
+    "typecheck": {
+      "dependsOn": ["eve#build"]
+    }
+  }
+}
