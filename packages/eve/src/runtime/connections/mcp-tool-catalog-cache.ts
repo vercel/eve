@@ -4,10 +4,13 @@ import { type AlsContext, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionKey, type Session } from "#context/keys.js";
 import { entryVersions, readDefinitionsState, slotsOf } from "#definitions/state.js";
+import { getRuntimeCompiledArtifactsCacheKey } from "#runtime/compiled-artifacts-source.js";
 import { hasConnectionApproval } from "#runtime/connections/approval-scope.js";
 import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
 import { principalKey, resolveConnectionPrincipal } from "#runtime/connections/principal.js";
 import { resolveConnectionAuthorization } from "#runtime/connections/resolve-authorization.js";
+import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionToolMetadata, HeadersDefinition } from "#shared/connection-types.js";
 
@@ -172,6 +175,8 @@ async function resolveCatalogKey(
 ): Promise<string | undefined> {
   const session = ctx.get(SessionKey);
   if (session === undefined) return undefined;
+  const agentScope = resolveAgentScope(ctx);
+  if (agentScope === undefined) return undefined;
 
   const authorization = await resolveConnectionAuthorization(connection);
   if (connection.forwardPrincipal === true) {
@@ -183,10 +188,10 @@ async function resolveCatalogKey(
       : resolveConnectionPrincipal(connection.connectionName, authorization, ctx);
 
   const dynamicVersion = dynamicConnectionVersion(ctx, connection.connectionName);
-  const staticHeaderNames = staticHeaderNamesOf(connection.headers);
+  const staticHeadersDigest = staticHeadersFingerprint(connection.headers);
   const dynamicHeaders =
     connection.headers !== undefined &&
-    (staticHeaderNames === undefined || dynamicVersion !== undefined);
+    (staticHeadersDigest === undefined || dynamicVersion !== undefined);
   const callerScope = resolveCallerScope({
     authorization,
     connection,
@@ -207,15 +212,41 @@ async function resolveCatalogKey(
   return createHash("sha256")
     .update(
       JSON.stringify([
+        agentScope,
         instanceIdentity,
         connection.url,
         revision,
         providedArgs,
-        staticHeaderNames ?? null,
+        staticHeadersDigest ?? null,
         callerScope,
       ]),
     )
     .digest("base64url");
+}
+
+function resolveAgentScope(ctx: AlsContext): unknown {
+  const agent = ctx.get(SessionAgentKey);
+  if (agent === undefined) return undefined;
+  const nodeId = runtimeNodeId(agent);
+  const compiled = agent.compiled;
+  if (compiled !== undefined) {
+    const source = compiled.compiledArtifactsSource;
+    const bundleKey =
+      source === undefined
+        ? null
+        : [getRuntimeCompiledArtifactsCacheKey(source), source.sandboxScope ?? null];
+    return ["bundle", bundleKey, compiled.turnAgent?.id ?? null, nodeId];
+  }
+  const ref = agent.reference;
+  if (ref === undefined) return undefined;
+  if (ref.kind === "bundle") {
+    const bundleKey =
+      ref.source.kind === "development"
+        ? "development"
+        : [getRuntimeCompiledArtifactsCacheKey(ref.source), ref.source.sandboxScope ?? null];
+    return ["bundle", bundleKey, agent.id, ref.nodeId ?? nodeId];
+  }
+  return ["runtime", ref.id, agent.id, nodeId];
 }
 
 function resolveCallerScope(input: {
@@ -225,10 +256,17 @@ function resolveCallerScope(input: {
   readonly principalKeyValue: string | undefined;
   readonly session: Session;
 }): unknown {
+  const authKind =
+    input.authorization === undefined
+      ? "none"
+      : input.authorization.principalType === "app"
+        ? "app"
+        : "user";
   const connector = input.authorization?.vercelConnect?.connector ?? null;
   if (input.dynamicHeaders || typeof input.connection.authorization === "function") {
     return [
       "session",
+      authKind,
       input.session.sessionId,
       input.session.auth,
       input.principalKeyValue ?? null,
@@ -236,23 +274,31 @@ function resolveCallerScope(input: {
     ];
   }
   if (input.connection.forwardPrincipal === true) {
-    return ["forwarded", input.session.auth, input.principalKeyValue ?? null, connector];
+    return ["forwarded", authKind, input.session.auth, input.principalKeyValue ?? null, connector];
   }
-  if (input.authorization === undefined || input.authorization.principalType === "app") {
-    return ["shared", connector];
+  if (authKind === "none") {
+    return ["anonymous"];
+  }
+  if (authKind === "app") {
+    return ["app", connector];
   }
   return ["user", input.principalKeyValue ?? null, connector];
 }
 
-function staticHeaderNamesOf(
+function staticHeadersFingerprint(
   headers: Readonly<HeadersDefinition> | undefined,
-): readonly string[] | undefined {
+): string | undefined {
   if (headers === undefined || typeof headers === "function") return undefined;
-  if (Object.values(headers).some((value) => typeof value !== "string")) return undefined;
-  const names = Object.keys(headers)
-    .map((name) => name.toLowerCase())
-    .sort((a, b) => a.localeCompare(b));
-  return names;
+  const entries: [string, string][] = [];
+  for (const [name, value] of Object.entries(headers)) {
+    if (typeof value !== "string") return undefined;
+    entries.push([name.toLowerCase(), value]);
+  }
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return createHash("sha256")
+    .update("eve.mcpToolCatalog.staticHeaders\0")
+    .update(JSON.stringify(entries))
+    .digest("base64url");
 }
 
 function dynamicConnectionVersion(ctx: AlsContext, connectionName: string): string | undefined {

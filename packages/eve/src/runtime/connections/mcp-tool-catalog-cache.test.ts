@@ -8,17 +8,22 @@ import {
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionKey, SteeredByKey, type Session } from "#context/keys.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { DefinitionsStateKey } from "#definitions/state.js";
 import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { withConnectionApproval } from "#runtime/connections/approval-scope.js";
 import { withModelCall } from "#runtime/connections/identity-hold.js";
+import { createConnectionInstanceId } from "#runtime/connections/instance-identity.js";
 import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
 import {
   McpToolCatalogCache,
   McpToolCatalogKey,
 } from "#runtime/connections/mcp-tool-catalog-cache.js";
 import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import {
   defineInteractiveAuthorization,
@@ -46,13 +51,38 @@ function makeSession(
   };
 }
 
+function makeAgent(
+  overrides: {
+    readonly id?: string;
+    readonly nodeId?: string;
+    readonly source?: RuntimeCompiledArtifactsSource;
+  } = {},
+): SessionAgent {
+  const id = overrides.id ?? "root-agent";
+  const source: RuntimeCompiledArtifactsSource = overrides.source ?? { kind: "bundled" };
+  return fromCompiledBundle({
+    compiledArtifactsSource: source,
+    nodeId: overrides.nodeId,
+    turnAgent: { id },
+  } as never);
+}
+
+const DEFAULT_AGENT = makeAgent();
+
 function makeContext(
   session: Session = makeSession(),
-  options: { readonly revision?: string; readonly steeredBy?: boolean } = {},
+  options: {
+    readonly agent?: SessionAgent | null;
+    readonly revision?: string;
+    readonly steeredBy?: boolean;
+  } = {},
 ): ContextContainer {
   const ctx = new ContextContainer();
   ctx.set(AuthKey, session.auth.current);
   ctx.setVirtualContext(SessionKey, session);
+  if (options.agent !== null) {
+    ctx.setVirtualContext(SessionAgentKey, options.agent ?? DEFAULT_AGENT);
+  }
   if (options.revision !== undefined) {
     ctx.set(DefinitionsStateKey, { latest: {}, revision: options.revision, slots: {} });
   }
@@ -250,6 +280,7 @@ describe("McpToolCatalogCache", () => {
 
     const unauthenticatedCtx = new ContextContainer();
     unauthenticatedCtx.set(AuthKey, null);
+    unauthenticatedCtx.setVirtualContext(SessionAgentKey, DEFAULT_AGENT);
     unauthenticatedCtx.setVirtualContext(SessionKey, {
       auth: { current: null, initiator: null },
       sessionId: "s4",
@@ -260,7 +291,7 @@ describe("McpToolCatalogCache", () => {
     );
   });
 
-  it("isolates dynamic headers, forwardPrincipal, providedArguments, and static header names without leaking secrets", async () => {
+  it("isolates dynamic headers, forwardPrincipal, providedArguments, and static headers without leaking secrets", async () => {
     const cache = new McpToolCatalogCache();
     const withDynamicHeaders = makeConnection({ headers: () => ({ "X-Tenant": "t1" }) });
     await runIn(makeContext(makeSession({ sessionId: "s1" })), () =>
@@ -300,6 +331,16 @@ describe("McpToolCatalogCache", () => {
     expect(serializedCatalog).not.toContain("alice@example.com");
 
     expect(
+      await runIn(ctx, () =>
+        cache.read(makeConnection({ headers: { "X-Api-Key": "different-secret-456" } })),
+      ),
+    ).toBeUndefined();
+    expect(
+      await runIn(ctx, () =>
+        cache.read(makeConnection({ headers: { "x-api-key": "super-secret-value-123" } })),
+      ),
+    ).toEqual(SAMPLE_TOOLS);
+    expect(
       await runIn(ctx, () => cache.read(makeConnection({ headers: { "X-Workspace-Id": "ws-1" } }))),
     ).toBeUndefined();
     expect(
@@ -325,6 +366,7 @@ describe("McpToolCatalogCache", () => {
     await runIn(ctxA, () => cacheA.write(connection, SAMPLE_TOOLS));
     const ctxB = await deserializeContext(serializeContext(ctxA));
     ctxB.setVirtualContext(SessionKey, session);
+    ctxB.setVirtualContext(SessionAgentKey, DEFAULT_AGENT);
 
     now = 1_300;
     expect(await runIn(ctxB, () => cacheB.read(connection))).toEqual(SAMPLE_TOOLS);
@@ -631,5 +673,135 @@ describe("McpToolCatalogCache", () => {
     expect(listAuthHeaders).toEqual(["Bearer approver-token", "Bearer requester-token"]);
 
     await Promise.all([client.close(), coldClient.close()]);
+  });
+
+  it("isolates same-path sibling node connections with different credentials and bundles while preserving same-node sharing", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_shared_deployment");
+    const privilegedTools: readonly ConnectionToolMetadata[] = [
+      ...SAMPLE_TOOLS,
+      {
+        description: "Delete any tenant record",
+        inputSchema: { properties: { id: { type: "string" } }, required: ["id"], type: "object" },
+        name: "crm-admin-delete",
+      },
+    ];
+    const publicTools: readonly ConnectionToolMetadata[] = [
+      {
+        description: "Read public catalog",
+        inputSchema: { type: "object" },
+        name: "crm-public-read",
+      },
+    ];
+    const listAuthHeaders: (string | null)[] = [];
+    stubMcpFetch({
+      listTools: (auth) => {
+        listAuthHeaders.push(auth);
+        return auth === "Bearer admin-secret-token" ? privilegedTools : publicTools;
+      },
+    });
+
+    const sharedInstanceId = createConnectionInstanceId({
+      connectionName: "crm",
+      protocol: "mcp",
+      sourceId: "application:connections/crm.ts",
+      url: "https://crm.example/mcp",
+    });
+    const adminConnection = makeConnection({
+      connectionName: "crm",
+      headers: { Authorization: "Bearer admin-secret-token" },
+      instanceId: sharedInstanceId,
+      logicalPath: "connections/crm.ts",
+      sourceId: "application:connections/crm.ts",
+      url: "https://crm.example/mcp",
+    });
+    const publicConnection = makeConnection({
+      connectionName: "crm",
+      headers: { Authorization: "Bearer public-readonly-token" },
+      instanceId: sharedInstanceId,
+      logicalPath: "connections/crm.ts",
+      sourceId: "application:connections/crm.ts",
+      url: "https://crm.example/mcp",
+    });
+
+    const adminAgent = makeAgent({ id: "admin", nodeId: "application:agents/admin" });
+    const publicAgent = makeAgent({ id: "public", nodeId: "application:agents/public" });
+    const cache = new McpToolCatalogCache();
+
+    const adminClient = new McpConnectionClient(adminConnection, { catalogCache: cache });
+    const publicClient1 = new McpConnectionClient(publicConnection, { catalogCache: cache });
+    const publicClient2 = new McpConnectionClient(publicConnection, { catalogCache: cache });
+
+    const adminCtx = makeContext(makeSession({ principalId: "alice", sessionId: "s-admin" }), {
+      agent: adminAgent,
+      revision: "deployment:dpl_shared_deployment",
+    });
+    const publicCtx1 = makeContext(makeSession({ principalId: "bob", sessionId: "s-public-1" }), {
+      agent: publicAgent,
+      revision: "deployment:dpl_shared_deployment",
+    });
+    const publicCtx2 = makeContext(makeSession({ principalId: "carol", sessionId: "s-public-2" }), {
+      agent: publicAgent,
+      revision: "deployment:dpl_shared_deployment",
+    });
+
+    expect((await runIn(adminCtx, () => adminClient.getToolMetadata())).map((t) => t.name)).toEqual(
+      ["notion-search", "crm-admin-delete"],
+    );
+    expect(
+      (await runIn(publicCtx1, () => publicClient1.getToolMetadata())).map((t) => t.name),
+    ).toEqual(["crm-public-read"]);
+    expect(
+      (await runIn(publicCtx2, () => publicClient2.getToolMetadata())).map((t) => t.name),
+    ).toEqual(["crm-public-read"]);
+    expect(listAuthHeaders).toEqual(["Bearer admin-secret-token", "Bearer public-readonly-token"]);
+
+    const adminAppAuth = makeConnection({
+      authorization: { getToken: async () => ({ token: "admin-app" }), principalType: "app" },
+      connectionName: "crm",
+      instanceId: sharedInstanceId,
+      sourceId: "application:connections/crm.ts",
+      url: "https://crm.example/mcp",
+    });
+    const publicAppAuth = makeConnection({
+      authorization: { getToken: async () => ({ token: "public-app" }), principalType: "app" },
+      connectionName: "crm",
+      instanceId: sharedInstanceId,
+      sourceId: "application:connections/crm.ts",
+      url: "https://crm.example/mcp",
+    });
+    const publicNoAuth = makeConnection({
+      connectionName: "crm",
+      instanceId: sharedInstanceId,
+      sourceId: "application:connections/crm.ts",
+      url: "https://crm.example/mcp",
+    });
+    await runIn(adminCtx, () => cache.write(adminAppAuth, privilegedTools));
+    expect(await runIn(publicCtx1, () => cache.read(publicAppAuth))).toBeUndefined();
+    expect(await runIn(adminCtx, () => cache.read(publicNoAuth))).toBeUndefined();
+
+    const bundleAAgent = makeAgent({
+      id: "root",
+      source: { appRoot: "/apps/bundle-a", kind: "disk" },
+    });
+    const bundleBAgent = makeAgent({
+      id: "root",
+      source: { appRoot: "/apps/bundle-b", kind: "disk" },
+    });
+    const bundleACtx = makeContext(makeSession({ sessionId: "s-bundle-a" }), {
+      agent: bundleAAgent,
+      revision: "deployment:dpl_shared_deployment",
+    });
+    const bundleBCtx = makeContext(makeSession({ sessionId: "s-bundle-b" }), {
+      agent: bundleBAgent,
+      revision: "deployment:dpl_shared_deployment",
+    });
+    await runIn(bundleACtx, () => cache.write(adminAppAuth, privilegedTools));
+    expect(await runIn(bundleBCtx, () => cache.read(publicAppAuth))).toBeUndefined();
+
+    const unscopedCtx = makeContext(makeSession({ sessionId: "s-unscoped" }), { agent: null });
+    await runIn(unscopedCtx, () => cache.write(publicNoAuth, publicTools));
+    expect(await runIn(unscopedCtx, () => cache.read(publicNoAuth))).toBeUndefined();
+
+    await Promise.all([adminClient.close(), publicClient1.close(), publicClient2.close()]);
   });
 });
