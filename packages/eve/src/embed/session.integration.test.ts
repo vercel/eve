@@ -90,7 +90,7 @@ describe("in-process SessionHandle", () => {
         expect(events).toContain("turn.settled");
         await (await handle.end()).result();
       } finally {
-        await embedded.close();
+        await embedded.end().catch(() => {});
       }
     });
   });

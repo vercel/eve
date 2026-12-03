@@ -37,17 +37,27 @@ export interface SessionRespondTurnOptions {
   readonly outputSchema?: JsonObject;
 }
 
-export interface ChildSessionReader extends SessionReader {
-  agent?(target: { readonly data: { readonly sessionId: string } } | string): ChildSessionReader;
+export interface SessionCancelOptions {
+  readonly turnId?: string | null;
+}
+
+export interface SubagentReadable {
+  agent(target: { readonly data: { readonly sessionId: string } } | string): ChildSessionReader;
+}
+
+export interface ChildSessionReader extends SessionReader, SubagentReadable {}
+
+export function isSubagentReadable(value: unknown): value is SubagentReadable {
+  return (
+    typeof value === "object" && value !== null && typeof Reflect.get(value, "agent") === "function"
+  );
 }
 
 export interface SessionHandle extends SessionReader {
   send(message: MessageContent, options?: SessionSendTurnOptions): Promise<Delivery>;
   respond(answers: readonly Answer[], options?: SessionRespondTurnOptions): Promise<Delivery>;
-  cancel(): Promise<Delivery>;
+  cancel(options?: SessionCancelOptions): Promise<Delivery>;
   clear(): Promise<Delivery>;
   compact(): Promise<Delivery>;
   end(): Promise<Delivery>;
-  close?(): Promise<void>;
-  agent?(target: { readonly data: { readonly sessionId: string } } | string): ChildSessionReader;
 }

@@ -1,9 +1,8 @@
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { AgentRoster } from "#execution/agent-sessions/roster.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
-import type { CrossChannelTarget } from "#channel/cross-channel-receive.js";
-import type { Runtime } from "#channel/types.js";
 import type { ContextReader } from "#context/key.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import type { Definition } from "#definitions/definition.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
@@ -56,7 +55,6 @@ export interface AgentSandbox {
 export interface SessionAgent {
   readonly id: string;
   readonly name?: string;
-  readonly description?: string;
   readonly reference: SessionAgentReference;
   readonly nodeId?: string;
   readonly revision: () => Promise<string>;
@@ -68,8 +66,6 @@ export interface SessionAgent {
   sandbox(): Promise<AgentSandbox | undefined>;
   connections(): readonly ResolvedConnectionDefinition[] | undefined;
   readonly compiled?: CompiledRuntimeAgentBundle;
-  readonly crossChannelRuntime?: Runtime;
-  readonly crossChannelTargets?: readonly CrossChannelTarget[];
 }
 
 export function runtimeNodeId(agent: Pick<SessionAgent, "nodeId">): string {
@@ -81,10 +77,7 @@ interface HeldAgent {
   count: number;
 }
 
-const HELD_AGENTS_GLOBAL_KEY = Symbol.for("eve.held-session-agents");
-const held = ((globalThis as { [HELD_AGENTS_GLOBAL_KEY]?: Map<string, HeldAgent> })[
-  HELD_AGENTS_GLOBAL_KEY
-] ??= new Map());
+const held = eveGlobal("eve.held-session-agents", () => new Map<string, HeldAgent>());
 
 export function holdSessionAgent(agent: SessionAgent): () => void {
   if (agent.reference.kind !== "runtime")

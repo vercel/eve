@@ -1,5 +1,5 @@
 import type { ClientAgentSession } from "#client/agent-session.js";
-import type { ChildSessionReader, SessionHandle } from "#shared/session.js";
+import type { ChildSessionReader, SessionReader, SubagentReadable } from "#shared/session.js";
 import { ClientError } from "#client/client-error.js";
 import {
   DEFAULT_STREAM_RECONNECT_POLICY,
@@ -24,7 +24,10 @@ interface Edge {
   child?: Node;
   excluded?: AgentObservationReason;
 }
-type FollowableReader = SessionHandle | ChildSessionReader | ClientAgentSession;
+type FollowableReader =
+  | (SessionReader & Partial<SubagentReadable>)
+  | ChildSessionReader
+  | ClientAgentSession;
 
 interface Node {
   reader: FollowableReader;
@@ -54,7 +57,7 @@ export class AgentStreamFollower {
   #timer?: ReturnType<typeof setTimeout>;
 
   constructor(options: {
-    session: SessionHandle;
+    session: FollowableReader;
     conversation: Conversation;
     policy: FollowAgents;
     onChange: () => void;

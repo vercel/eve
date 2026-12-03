@@ -14,8 +14,11 @@ import type {
 } from "#client/session-event-stream.js";
 import { OptimisticMessageSubmissions } from "#client/optimistic-message-submissions.js";
 import { ConversationClient } from "#client/conversation-client.js";
-import { ClientSession, sendFollowedClientSession } from "#client/session.js";
-import { serializeOutputSchema, type ToolSchemaSource } from "#tools/schema.js";
+import {
+  createHandleSessionTransport,
+  createHttpSessionTransport,
+  type SessionStoreTransport,
+} from "#client/session-store-transport.js";
 import type { SessionHandle } from "#shared/session.js";
 import {
   assertAnswerable,
@@ -63,7 +66,7 @@ export class SessionStore {
   #creation: Promise<Delivery | undefined> | undefined;
   #preparation: { lifetime: AbortController; promise: Promise<void> } | undefined;
   #resumePromise: Promise<void> | undefined;
-  #session: SessionHandle | undefined;
+  #session: SessionStoreTransport | undefined;
   #createHandle: (() => Promise<SessionHandle>) | undefined;
   #error: Error | undefined;
   #events: readonly SessionStreamEvent[];
@@ -99,7 +102,7 @@ export class SessionStore {
       (submissions) => this.#conversationClient.showSubmissions(submissions),
       init.optimistic ?? true,
     );
-    this.#session =
+    const initialHttpSession =
       init.session ??
       (init.initialSession === undefined
         ? undefined
@@ -107,6 +110,8 @@ export class SessionStore {
             streamIndex: init.initialSession.streamIndex,
             inbox: init.initialSession.inbox,
           }));
+    this.#session =
+      initialHttpSession === undefined ? undefined : createHttpSessionTransport(initialHttpSession);
     this.#error = this.#recordedFailure();
     this.#snapshot = this.#createSnapshot();
   }
@@ -285,11 +290,7 @@ export class SessionStore {
       activeTurn(this.#conversationClient.view)?.turnId ??
       (await this.#submittedTurn(lifetime.signal));
     throwIfAborted(lifetime.signal);
-    return this.#control((session) =>
-      session instanceof ClientSession
-        ? session.cancel({ turnId: turnId ?? null })
-        : session.cancel(),
-    );
+    return this.#control((session) => session.cancel({ turnId: turnId ?? null }));
   }
 
   async #submittedTurn(signal: AbortSignal): Promise<string | undefined> {
@@ -335,7 +336,9 @@ export class SessionStore {
     return this.#control((session) => session.end());
   }
 
-  async #control(dispatch: (session: SessionHandle) => Promise<Delivery>): Promise<Delivery> {
+  async #control(
+    dispatch: (session: SessionStoreTransport) => Promise<Delivery>,
+  ): Promise<Delivery> {
     const lifetime = this.#controller;
     if (this.#session === undefined && this.#creation !== undefined) {
       await waitWithSignal(
@@ -390,25 +393,25 @@ export class SessionStore {
     this.#streamingWhenDetached = this.#conversationClient.streaming;
     this.#stop();
     if (!this.#externalSession && this.#createHandle !== undefined) {
-      const previous = this.#session;
-      this.#session = undefined;
-      void previous?.close?.().catch(() => undefined);
-      this.#accepted.clear();
-      this.#finishedTurns.clear();
-      this.#events = [];
-      this.#conversationClient.reset();
-      this.#messageSubmissions.reset();
-      this.#error = undefined;
+      this.#clearSessionState(true);
     }
     this.#publish();
   }
 
   newSession(): void {
     this.#stop();
-    if (!this.#externalSession) {
+    this.#clearSessionState(!this.#externalSession);
+    if (this.#attached) this.#followAgents();
+    this.#callbacks.onSessionChange?.(this.#sessionState);
+    this.#publish();
+    if (this.#autoPrewarm && this.#attached) void this.prewarm().catch(() => {});
+  }
+
+  #clearSessionState(disposePrevious: boolean): void {
+    if (disposePrevious) {
       const previous = this.#session;
       this.#session = undefined;
-      void previous?.close?.().catch(() => undefined);
+      void previous?.dispose?.().catch(() => undefined);
     }
     this.#accepted.clear();
     this.#finishedTurns.clear();
@@ -416,10 +419,6 @@ export class SessionStore {
     this.#conversationClient.reset();
     this.#messageSubmissions.reset();
     this.#error = undefined;
-    if (this.#attached) this.#followAgents();
-    this.#callbacks.onSessionChange?.(this.#sessionState);
-    this.#publish();
-    if (this.#autoPrewarm && this.#attached) void this.prewarm().catch(() => {});
   }
 
   #stop(): void {
@@ -451,47 +450,41 @@ export class SessionStore {
       return Promise.reject(new Error("This store cannot create a session."));
     const lifetime = this.#controller;
     const signal = input?.signal ?? lifetime.signal;
-    const promise = (async () => {
-      let session: SessionHandle;
-      let delivery: Delivery | undefined;
-      if (createHandle !== undefined) {
-        session = await createHandle();
-        if (lifetime.signal.aborted || signal?.aborted === true) {
-          void session.close?.().catch(() => undefined);
-          throwIfAborted(lifetime.signal);
-          if (signal !== undefined) throwIfAborted(signal);
-        }
+    const promise = (async (): Promise<Delivery | undefined> => {
+      const activate = (session: SessionStoreTransport) => {
         this.#session = session;
         this.#error = undefined;
         this.#callbacks.onSessionChange?.(this.#sessionState);
         this.#followAgents();
         this.#publish();
+      };
+      if (createHandle !== undefined) {
+        const session = createHandleSessionTransport(await createHandle());
+        if (lifetime.signal.aborted || signal?.aborted === true) {
+          void session.dispose?.().catch(() => undefined);
+          throwIfAborted(lifetime.signal);
+          if (signal !== undefined) throwIfAborted(signal);
+        }
+        activate(session);
         if (input?.message !== undefined) {
           this.#ensureStream(input);
-          const outputSchema =
-            input.outputSchema === undefined
-              ? undefined
-              : serializeOutputSchema(input.outputSchema as ToolSchemaSource);
-          delivery = await session.send(input.message, {
-            outputSchema,
-            turnPolicy: input.turnPolicy,
-          });
+          return await session.sendTurn(input);
         }
-        return delivery;
+        return undefined;
       }
-      if (input?.message === undefined) ({ session } = await client!.sessions.create({ signal }));
-      else
-        ({ session, delivery } = await client!.sessions.create({
-          ...input,
-          message: input.message,
-          signal,
-        }));
+      if (input?.message === undefined) {
+        const { session } = await client!.sessions.create({ signal });
+        throwIfAborted(lifetime.signal);
+        activate(createHttpSessionTransport(session));
+        return undefined;
+      }
+      const { session, delivery } = await client!.sessions.create({
+        ...input,
+        message: input.message,
+        signal,
+      });
       throwIfAborted(lifetime.signal);
-      this.#session = session;
-      this.#error = undefined;
-      this.#callbacks.onSessionChange?.(this.#sessionState);
-      this.#followAgents();
-      this.#publish();
+      activate(createHttpSessionTransport(session));
       return delivery;
     })();
     this.#creation = promise;
@@ -502,11 +495,11 @@ export class SessionStore {
     return promise;
   }
 
-  #prepare(session: SessionHandle): Promise<void> {
-    if (!(session instanceof ClientSession)) return Promise.resolve();
+  #prepare(session: SessionStoreTransport): Promise<void> {
+    if (session.prepare === undefined) return Promise.resolve();
     const lifetime = this.#controller;
     if (this.#preparation?.lifetime === lifetime) return this.#preparation.promise;
-    const promise = session.prewarm({ signal: lifetime.signal }).then(() => undefined);
+    const promise = session.prepare(lifetime.signal);
     const preparation = { lifetime, promise };
     this.#preparation = preparation;
     const clear = () => {
@@ -533,22 +526,7 @@ export class SessionStore {
       return delivery;
     }
     this.#ensureStream(input);
-    if (this.#session instanceof ClientSession) {
-      return await sendFollowedClientSession(this.#session, input);
-    }
-    const outputSchema =
-      input.outputSchema === undefined
-        ? undefined
-        : serializeOutputSchema(input.outputSchema as ToolSchemaSource);
-    if (input.message !== undefined) {
-      return await this.#session.send(input.message, {
-        outputSchema,
-        turnPolicy: input.turnPolicy,
-      });
-    }
-    return await this.#session.respond(input.answers ?? [], {
-      outputSchema,
-    });
+    return await this.#session.sendTurn(input);
   }
 
   #ensureStream(
@@ -694,7 +672,7 @@ export class SessionStore {
     if (this.#session === undefined) return (this.#observedSession = undefined);
     const sessionId = this.#session.id;
     const streamIndex = this.#conversationClient.view.position;
-    const inbox = this.#session instanceof ClientSession ? this.#session.state.inbox : undefined;
+    const inbox = this.#session.readInbox?.();
     if (
       this.#observedSession?.sessionId !== sessionId ||
       this.#observedSession.streamIndex !== streamIndex ||
@@ -757,7 +735,8 @@ export class SessionStore {
     readonly session?: SessionHandle;
   }): void {
     this.#client = undefined;
-    this.#session = options.session;
+    this.#session =
+      options.session === undefined ? undefined : createHandleSessionTransport(options.session);
     this.#createHandle = options.createSession;
     this.#externalSession = options.session !== undefined && options.createSession === undefined;
     this.#snapshot = this.#createSnapshot();

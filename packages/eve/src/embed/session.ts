@@ -11,17 +11,22 @@ import {
 } from "#protocol/session-projection/public-view.js";
 import type { Interaction } from "#protocol/session-projection/reader.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { Delivery } from "#shared/delivery.js";
 import { parseAnswers } from "#shared/input.js";
-import type { ChildSessionReader, SessionHandle, SessionStreamOptions } from "#shared/session.js";
+import type {
+  ChildSessionReader,
+  SessionHandle,
+  SessionStreamOptions,
+  SubagentReadable,
+} from "#shared/session.js";
 
 export interface EmbeddedSessionOptions {
   readonly identity?: SessionAuthContext | null;
   readonly runtime?: InProcessRuntime;
 }
 
-export interface EmbeddedSession extends SessionHandle {
+export interface EmbeddedSession extends SessionHandle, SubagentReadable {
   pending(): Promise<readonly Interaction[]>;
-  close(): Promise<void>;
 }
 
 const CHANNEL_NAME = "embedded";
@@ -33,6 +38,12 @@ export async function createSession(
   const auth = options.identity ?? null;
   const ownsRuntime = options.runtime === undefined;
   const runtime = options.runtime ?? createInProcessRuntime({ agent });
+  let disposePromise: Promise<void> | undefined;
+  const disposeOwned = (): Promise<void> => {
+    if (!ownsRuntime) return Promise.resolve();
+    disposePromise ??= runtime.dispose();
+    return disposePromise;
+  };
   try {
     const address = createChannelAddress({
       adapter: { kind: "http" },
@@ -73,10 +84,24 @@ export async function createSession(
         await session.send(message, { ...sendOptions, auth }),
       respond: async (answers, respondOptions = {}) =>
         await session.respond(parseAnswers(answers), { ...respondOptions, auth }),
-      cancel: async () => await session.cancel({ auth }),
+      cancel: async (cancelOptions = {}) => await session.cancel({ ...cancelOptions, auth }),
       clear: async () => await session.clear({ auth }),
       compact: async () => await session.compact({ auth }),
-      end: async () => await session.end({ auth }),
+      async end(): Promise<Delivery> {
+        let delivery: Delivery;
+        try {
+          delivery = await session.end({ auth });
+        } catch (error) {
+          await disposeOwned().catch(() => {});
+          throw error;
+        }
+        const settled = delivery.result().finally(() => disposeOwned());
+        void settled.catch(() => {});
+        return {
+          ...delivery,
+          result: () => settled,
+        };
+      },
       stream: (streamOptions) => session.stream(streamOptions),
       async pending() {
         const reader = (await runtime.getEventStream(id, { follow: false })).getReader();
@@ -85,22 +110,9 @@ export async function createSession(
           events.push(next.value);
         return openInteractions(foldEvents(emptySessionView(), events));
       },
-      async close() {
-        try {
-          const delivery = await session.end({ auth });
-          await delivery.result().catch(() => {});
-        } catch {
-        } finally {
-          if (ownsRuntime) {
-            await runtime.dispose();
-          }
-        }
-      },
     };
   } catch (error) {
-    if (ownsRuntime) {
-      await runtime.dispose().catch(() => {});
-    }
+    await disposeOwned().catch(() => {});
     throw error;
   }
 }

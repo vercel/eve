@@ -1,7 +1,6 @@
-import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { ClientSession, followClientSession } from "#client/session.js";
+import type { SessionStoreTransport } from "#client/session-store-transport.js";
 import type { SessionStreamOptions } from "#client/types.js";
-import type { SessionHandle } from "#shared/session.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
 
 export interface SessionEventStreamOptions {
   readonly startIndex?: number;
@@ -19,63 +18,28 @@ export class SessionEventStream {
   #headers: SessionEventStreamOptions["headers"];
   #reconnectPolicy: SessionStreamOptions["reconnect"];
 
-  constructor(session: SessionHandle, options: SessionEventStreamOptions) {
+  constructor(transport: SessionStoreTransport, options: SessionEventStreamOptions) {
     this.setOptions(options);
     void this.caughtUp.catch(() => {});
     void (async () => {
       let historical = true;
       try {
-        if (session instanceof ClientSession) {
-          const events = followClientSession(session, {
-            signal: this.#controller.signal,
-            resolveHeaders: () => this.#headers,
-            resolveReconnectPolicy: () => this.#reconnectPolicy,
-            startIndex: options.startIndex,
-            onCaughtUp: () => {
-              historical = false;
-              this.#caughtUp.resolve();
-            },
-          });
-          for await (const event of events) {
-            if (this.#controller.signal.aborted) return;
-            options.onEvent(event, historical);
-            if (event.type === "session.ended") break;
-          }
-          this.#caughtUp.resolve();
-        } else {
-          let nextIndex = options.startIndex ?? 0;
-          let ended = false;
-          for await (const event of session.stream({
-            follow: false,
-            signal: this.#controller.signal,
-            startIndex: options.startIndex,
-          })) {
-            if (this.#controller.signal.aborted) return;
-            options.onEvent(event, true);
-            if (typeof event.meta?.next === "number") {
-              nextIndex = event.meta.next;
-            } else if (typeof event.meta?.position?.line === "number") {
-              nextIndex = Math.max(nextIndex, event.meta.position.line + 1);
-            }
-            if (event.type === "session.ended") {
-              ended = true;
-              break;
-            }
-          }
-          historical = false;
-          this.#caughtUp.resolve();
-          if (!ended) {
-            for await (const event of session.stream({
-              follow: true,
-              signal: this.#controller.signal,
-              startIndex: nextIndex,
-            })) {
-              if (this.#controller.signal.aborted) return;
-              options.onEvent(event, false);
-              if (event.type === "session.ended") break;
-            }
-          }
+        const events = transport.openStream({
+          onCaughtUp: () => {
+            historical = false;
+            this.#caughtUp.resolve();
+          },
+          resolveHeaders: () => this.#headers,
+          resolveReconnectPolicy: () => this.#reconnectPolicy,
+          signal: this.#controller.signal,
+          startIndex: options.startIndex,
+        });
+        for await (const event of events) {
+          if (this.#controller.signal.aborted) return;
+          options.onEvent(event, historical);
+          if (event.type === "session.ended") break;
         }
+        this.#caughtUp.resolve();
       } catch (error) {
         this.#ended = true;
         this.#caughtUp.reject(error);
