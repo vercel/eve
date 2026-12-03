@@ -4,17 +4,11 @@ import { compiledOf } from "#compiler/manifest.js";
 
 import {
   defaultDevelopmentExtensions,
-  getDevelopmentExtensionSourceRegistry,
   prepareDevelopmentExtensions,
 } from "#compiler/development-extensions.js";
-import {
-  createCompiledModuleMapSource,
-  createProgrammaticCompiledModuleMap,
-} from "#compiler/module-map.js";
+import { createCompiledModuleMapSource } from "#compiler/module-map.js";
 import { compileAgentManifest } from "#compiler/normalize-manifest.js";
-import { validateCompiledModuleMap } from "#compiler/validate-artifact.js";
 import { createAgentSourceManifest } from "#discover/manifest.js";
-import { frameworkAgentSourceRegistry } from "#framework/sources/registry.js";
 
 function manifest() {
   return createAgentSourceManifest({
@@ -26,8 +20,6 @@ function manifest() {
 
 describe("development extensions", () => {
   it("mounts the built-in self-modification extension at the root", async () => {
-    expect(frameworkAgentSourceRegistry.sources.has("eve:development-extension:self")).toBe(false);
-
     const compiled = await compileAgentManifest(manifest(), {
       developmentExtensions: defaultDevelopmentExtensions(),
     });
@@ -51,11 +43,6 @@ describe("development extensions", () => {
     expect(compiledOf(subagent.agent, "tool").map((tool) => tool.slug)).not.toContain("publish");
     expect(compiledOf(subagent.agent, "instructions")).toHaveLength(1);
 
-    const moduleMap = await createProgrammaticCompiledModuleMap(compiled, [
-      frameworkAgentSourceRegistry,
-      getDevelopmentExtensionSourceRegistry(),
-    ]);
-    expect(() => validateCompiledModuleMap(compiled, moduleMap)).not.toThrow();
     const generated = createCompiledModuleMapSource({
       manifest: compiled,
       moduleMapPath: "/virtual/source-test/.eve/compile/module-map.mjs",

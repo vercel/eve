@@ -1,5 +1,9 @@
 import type { DurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
-import type { HeldReference, SessionAgentReference } from "#runtime/sessions/session-agent.js";
+import type {
+  GraphReference,
+  HeldReference,
+  SessionAgentReference,
+} from "#runtime/sessions/session-agent.js";
 
 export interface AgentSessionBundle {
   readonly nodeId?: string;
@@ -8,12 +12,13 @@ export interface AgentSessionBundle {
 
 export type AgentSessionOwner =
   | { readonly bundle: AgentSessionBundle; readonly agent?: never }
-  | { readonly agent: HeldReference; readonly bundle?: never };
+  | { readonly agent: HeldReference | GraphReference; readonly bundle?: never };
 
 export function agentSessionOwner(reference: SessionAgentReference): AgentSessionOwner {
   switch (reference.kind) {
     case "bundle":
       return { bundle: { nodeId: reference.nodeId, source: reference.source } };
+    case "graph":
     case "runtime":
       return { agent: reference };
   }

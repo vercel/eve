@@ -215,16 +215,12 @@ async function createDistributionEntries(input: {
 
   const barrelRoot = join(input.transactionRoot, "barrels");
   entries.push(
-    await stageRuntimeBarrel({
+    await stageExtensionEntryBarrel({
       barrelPath: join(barrelRoot, "index.mjs"),
+      declarationPath: join(input.sourceRoot, input.declarationModule.logicalPath),
       name: "index",
-      reexports: [
-        { name: "default", path: join(input.sourceRoot, input.declarationModule.logicalPath) },
-        {
-          name: input.shortName,
-          path: join(input.sourceRoot, input.declarationModule.logicalPath),
-        },
-      ],
+      outputPrefix,
+      shortName: input.shortName,
     }),
     await stageRuntimeBarrel({
       barrelPath: join(barrelRoot, "tools.mjs"),
@@ -236,6 +232,32 @@ async function createDistributionEntries(input: {
     }),
   );
   return entries;
+}
+
+async function stageExtensionEntryBarrel(input: {
+  readonly barrelPath: string;
+  readonly declarationPath: string;
+  readonly name: string;
+  readonly outputPrefix: string;
+  readonly shortName: string;
+}): Promise<ExtensionDistributionGraphEntry> {
+  await mkdir(dirname(input.barrelPath), { recursive: true });
+  const specifier = relativeImport(dirname(input.barrelPath), input.declarationPath);
+  const lines = [
+    `import { fileURLToPath } from "node:url";`,
+    `import _ext from ${JSON.stringify(specifier)};`,
+    `if ((typeof _ext === "function" || (typeof _ext === "object" && _ext !== null)) && !Reflect.has(_ext, Symbol.for("eve.extension-source-root"))) {`,
+    `  Object.defineProperty(_ext, Symbol.for("eve.extension-source-root"), {`,
+    `    configurable: true,`,
+    `    enumerable: false,`,
+    `    value: fileURLToPath(new URL(${JSON.stringify(`./${input.outputPrefix}`)}, import.meta.url)),`,
+    `  });`,
+    `}`,
+    `export default _ext;`,
+    `export { _ext as ${input.shortName} };`,
+  ];
+  await writeFile(input.barrelPath, `${lines.join("\n")}\n`, "utf8");
+  return { name: input.name, path: input.barrelPath };
 }
 
 async function stageRuntimeBarrel(input: {

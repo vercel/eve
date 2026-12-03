@@ -1,24 +1,14 @@
 import { randomUUID } from "node:crypto";
 
-import type { JsonObject } from "#shared/json.js";
-import { createAgentSourceManifest } from "#discover/manifest.js";
-import { defineAgent, type AgentDefinition } from "#public/definitions/agent.js";
-import { defineSkill } from "#public/definitions/skill.js";
-import { defineTool, type ToolDefinition } from "#tools/definition.js";
-import type { CompiledAgentManifest, CompiledSkillDefinition } from "#compiler/manifest.js";
+import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
+import type { CompiledModuleMap } from "#compiler/module-map.js";
+import { compileAgentSpec, type SpecExtraModule } from "#compiler/normalize-manifest.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
-import {
-  createProgrammaticCompiledModuleMap,
-  type CompiledModuleMap,
-} from "#compiler/module-map.js";
-import { compileAgentManifest } from "#compiler/normalize-manifest.js";
-import {
-  createAgentSourceRegistry,
-  defineProgrammaticAgentSource,
-  type ProgrammaticAgentModule,
-} from "#compiler/source-graph.js";
-import { frameworkAgentSourceRegistry } from "#framework/sources/registry.js";
+import type { AgentDefinition } from "#public/definitions/agent.js";
+import { defineSkill } from "#public/definitions/skill.js";
+import type { JsonObject } from "#shared/json.js";
+import { defineTool, type ToolDefinition } from "#tools/definition.js";
 
 export interface CompileFromMemoryInput {
   readonly agent?: AgentDefinition;
@@ -28,7 +18,7 @@ export interface CompileFromMemoryInput {
   readonly model: string;
   readonly limits?: import("#shared/agent-definition.js").AgentLimitsDefinition;
   readonly revision?: string;
-  readonly modules?: readonly ProgrammaticAgentModule[];
+  readonly modules?: readonly SpecExtraModule[];
   readonly tools?: readonly CompileFromMemoryToolInput[];
   readonly skills?: readonly CompileFromMemorySkillInput[];
 }
@@ -60,93 +50,54 @@ export async function compileFromMemory(
   input: CompileFromMemoryInput,
 ): Promise<CompileFromMemoryResult> {
   const appRoot = input.appRoot ?? "/virtual/eve-memory-app";
-  const agentRoot = input.agentRoot ?? `${appRoot}/agent`;
-  const sourceId = `memory:${input.name ?? "memory-agent"}`;
-  const config = defineAgent(
-    input.agent ?? {
-      limits: input.limits,
-      model: input.model,
-    },
-  );
-  const modules = [
-    {
-      loadNamespace: async () => ({ default: config }),
-      logicalPath: "agent.ts",
-    },
-    ...(input.modules ?? []),
-    ...(input.tools ?? []).map((tool) => ({
-      loadNamespace: async () => ({ default: createMemoryToolDefinition(tool) }),
-      logicalPath: `tools/${tool.name}.ts`,
-    })),
-    ...(input.skills ?? []).map((skill) => ({
-      loadNamespace: async () => ({
-        default: defineSkill({
-          description: skill.description,
-          content: skill.markdown ?? `# ${skill.name}\n`,
-        }),
-      }),
-      logicalPath: `skills/${skill.name}.ts`,
-    })),
-  ];
-  const registry = createAgentSourceRegistry([
-    {
-      applyTo: "root",
-      source: defineProgrammaticAgentSource({
-        id: sourceId,
-        modules,
-        revision: input.revision ?? `memory-generation:${randomUUID()}`,
-      }),
-    },
-  ]);
-  const discovered = createAgentSourceManifest({
-    agentId: input.name ?? "memory-agent",
-    agentRoot,
-    appRoot,
-  });
   const modelCatalog = createCompiledRuntimeModelCatalogLoader(appRoot);
-  const manifest = withoutSkillFiles(
-    await compileAgentManifest(discovered, { modelCatalog, sourceRegistries: [registry] }),
-  );
-  const moduleMap = await createProgrammaticCompiledModuleMap(manifest, [
-    frameworkAgentSourceRegistry,
-    registry,
-  ]);
-  return { manifest, modelMetadata: await modelCatalog.loadModelMetadata(), moduleMap };
-}
-
-function createMemoryToolDefinition(input: CompileFromMemoryToolInput): ToolDefinition {
-  return defineTool({
-    label: input.label,
-    approval: input.approval,
-    description: input.description ?? `${input.name} test tool.`,
-    execute:
-      input.execute ??
-      (() => {
-        throw new Error(`Memory tool "${input.name}" has no installed executor.`);
+  const tools = Object.fromEntries(
+    (input.tools ?? []).map((tool) => [
+      tool.name,
+      defineTool({
+        ...(tool.approval !== undefined && { approval: tool.approval }),
+        description: tool.description ?? `Memory test tool ${tool.name}.`,
+        execute: tool.execute ?? (async () => ({ ok: true })),
+        inputSchema: tool.inputSchema ?? {
+          additionalProperties: false,
+          properties: {},
+          type: "object",
+        },
+        ...(tool.label !== undefined && { label: tool.label }),
+        ...(tool.outputSchema !== undefined && { outputSchema: tool.outputSchema }),
+        ...(tool.toModelOutput !== undefined && { toModelOutput: tool.toModelOutput }),
       }),
-    inputSchema: input.inputSchema ?? { additionalProperties: true, type: "object" },
-    outputSchema: input.outputSchema,
-    toModelOutput: input.toModelOutput,
-  });
-}
-
-function withoutSkillFiles(manifest: CompiledAgentManifest): CompiledAgentManifest {
-  return {
-    ...stripSkillFiles(manifest),
-    subagents: manifest.subagents.map((subagent) =>
-      subagent.configResolver === undefined
-        ? { ...subagent, agent: stripSkillFiles(subagent.agent) }
-        : {
-            ...subagent,
-            agent: stripSkillFiles(subagent.agent),
-            configResolver: subagent.configResolver,
-          },
+    ]),
+  );
+  const skills = Object.fromEntries(
+    (input.skills ?? []).map((skill) => [
+      skill.name,
+      defineSkill({
+        content: skill.markdown ?? `# ${skill.name}\n`,
+        description: skill.description,
+      }),
+    ]),
+  );
+  const config = input.agent ?? { limits: input.limits, model: input.model };
+  const [{ manifest, moduleMap }, modelMetadata] = await Promise.all([
+    compileAgentSpec(
+      {
+        appRoot,
+        root: {
+          ...config,
+          model: config.model as import("#public/definitions/agent.js").AgentModelDefinition,
+          name: input.name ?? "memory-agent",
+          ...(Object.keys(skills).length > 0 && { skills }),
+          ...(Object.keys(tools).length > 0 && { tools }),
+        },
+      },
+      {
+        extraModules: input.modules,
+        modelCatalog,
+        revision: input.revision ?? `memory-generation:${randomUUID()}`,
+      },
     ),
-  };
-}
-
-function stripSkillFiles<T extends { readonly skills: readonly CompiledSkillDefinition[] }>(
-  node: T,
-): T {
-  return { ...node, skills: node.skills.map(({ files: _files, ...skill }) => skill) };
+    modelCatalog.loadModelMetadata(),
+  ]);
+  return { manifest, modelMetadata, moduleMap };
 }

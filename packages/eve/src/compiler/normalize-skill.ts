@@ -1,9 +1,3 @@
-import { stripLogicalPathExtension } from "#discover/filesystem.js";
-import type { SkillSourceRef } from "#discover/manifest.js";
-import type { SkillPackageSourceRef } from "#shared/source-ref.js";
-import type { NamedSkillDefinition } from "#shared/skill-definition.js";
-import { normalizeSkillDefinition } from "#internal/authored-definition/core.js";
-import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import type { CompiledDefinition, CompiledSkillDefinition } from "#compiler/manifest.js";
 import {
   dynamicDefinition,
@@ -11,6 +5,10 @@ import {
   requireModuleBackedDefinitionLoadOptions,
   type SourceDefinitionCompileOptions,
 } from "#compiler/normalize-helpers.js";
+import { stripLogicalPathExtension } from "#discover/filesystem.js";
+import type { SkillSourceRef } from "#discover/manifest.js";
+import { normalizeSkillDefinition } from "#internal/authored-definition/core.js";
+import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 
 type CompiledSkillEntry =
   | { readonly kind: "skill"; readonly definition: CompiledSkillDefinition }
@@ -34,101 +32,60 @@ export async function compileSkillSource(
   options: SourceDefinitionCompileOptions,
 ): Promise<CompiledSkillEntry> {
   if (source.sourceKind === "skill-package") {
-    return { kind: "skill", definition: compileSkillPackageSource(source, options.owner) };
-  }
-
-  if (source.sourceKind === "markdown") {
-    const definition = normalizeSkillDefinition(
-      source.definition,
-      `Expected the compiled skill definition at "${source.logicalPath}" to match the public eve shape.`,
-    );
     return {
-      kind: "skill",
       definition: {
-        deferred: definition.deferred,
-        description: definition.description,
-        files: definition.files,
-        license: definition.license,
+        assetsPath: source.assetsPath,
+        content: source.content,
+        deferred: source.deferred,
+        description: source.description,
+        license: source.license,
         logicalPath: source.logicalPath,
+        metadata: source.metadata === undefined ? undefined : { ...source.metadata },
+        name: source.name,
         owner: options.owner,
-        content: definition.content,
-        metadata:
-          definition.metadata === undefined
-            ? undefined
-            : {
-                ...definition.metadata,
-              },
-        name: stripLogicalPathExtension(source.logicalPath).replace(/^skills\//, ""),
+        referencesPath: source.referencesPath,
+        rootPath: source.rootPath,
+        scriptsPath: source.scriptsPath,
+        skillFilePath: source.skillFilePath,
+        skillId: source.skillId,
         sourceId: source.sourceId,
-        sourceKind: source.sourceKind,
+        sourceKind: "skill-package",
       },
+      kind: "skill",
     };
   }
 
-  const loadOptions = requireModuleBackedDefinitionLoadOptions(options, source.logicalPath);
-  const exportValue = await loadModuleBackedDefinition({
-    binding: loadOptions.binding,
-    kind: "skill",
-    loadNamespace: loadOptions.loadNamespace,
-    source,
-  });
+  const name = stripLogicalPathExtension(source.logicalPath).replace(/^skills\//, "");
+  let raw: unknown;
+  let message: string;
+  if (source.sourceKind === "markdown") {
+    raw = source.definition;
+    message = `Expected the compiled skill definition at "${source.logicalPath}" to match the public eve shape.`;
+  } else {
+    const loadOptions = requireModuleBackedDefinitionLoadOptions(options, source.logicalPath);
+    raw = await loadModuleBackedDefinition({ ...loadOptions, kind: "skill", source });
+    const dynamic = dynamicDefinition("skill", source, raw, name);
+    if (dynamic !== undefined) return { definition: dynamic, kind: "dynamic" };
+    message = `Expected the skill export "${source.exportName ?? "default"}" from "${source.logicalPath}" to match the public eve shape.`;
+  }
 
-  const slug = stripLogicalPathExtension(source.logicalPath).replace(/^skills\//, "");
-  const dynamic = dynamicDefinition("skill", source, exportValue, slug);
-  if (dynamic !== undefined) return { definition: dynamic, kind: "dynamic" };
-
-  const definition = normalizeSkillDefinition(
-    exportValue,
-    `Expected the skill export "${source.exportName ?? "default"}" from "${source.logicalPath}" to match the public eve shape.`,
-  );
-
-  return {
-    kind: "skill",
-    definition: {
-      deferred: definition.deferred,
-      description: definition.description,
-      files: definition.files,
-      license: definition.license,
-      logicalPath: source.logicalPath,
-      content: definition.content,
-      metadata:
-        definition.metadata === undefined
-          ? undefined
-          : {
-              ...definition.metadata,
-            },
-      name: stripLogicalPathExtension(source.logicalPath).replace(/^skills\//, ""),
-      sourceId: source.sourceId,
-      sourceKind: source.sourceKind,
-    },
-  };
-}
-
-function compileSkillPackageSource(
-  source: NamedSkillDefinition & SkillPackageSourceRef,
-  owner: SourceDefinitionCompileOptions["owner"],
-): CompiledSkillDefinition {
-  return {
-    assetsPath: source.assetsPath,
-    deferred: source.deferred,
-    description: source.description,
-    license: source.license,
+  const def = normalizeSkillDefinition(raw, message);
+  const base = {
+    content: def.content,
+    deferred: def.deferred,
+    description: def.description,
+    files: def.files,
+    license: def.license,
     logicalPath: source.logicalPath,
-    owner,
-    content: source.content,
-    metadata:
-      source.metadata === undefined
-        ? undefined
-        : {
-            ...source.metadata,
-          },
-    name: source.name,
-    referencesPath: source.referencesPath,
-    rootPath: source.rootPath,
-    scriptsPath: source.scriptsPath,
-    skillId: source.skillId,
-    skillFilePath: source.skillFilePath,
+    metadata: def.metadata === undefined ? undefined : { ...def.metadata },
+    name,
     sourceId: source.sourceId,
-    sourceKind: "skill-package",
+  };
+  return {
+    definition:
+      source.sourceKind === "markdown"
+        ? { ...base, owner: options.owner, sourceKind: "markdown" }
+        : { ...base, sourceKind: "module" },
+    kind: "skill",
   };
 }

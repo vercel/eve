@@ -42,7 +42,6 @@ import type {
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import type { JsonValue } from "#shared/json.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
 import type { Answer } from "#shared/input.js";
 import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
@@ -557,7 +556,7 @@ export function resolveRemoteAgentForAction(input: {
 }
 
 export async function resolveRemoteAgentStreamHeaders(input: {
-  readonly bundle?: CompiledRuntimeAgentBundle;
+  readonly bundle?: import("#runtime/graph.js").AgentNodeBundle;
   readonly subagentRegistry?: RuntimeSubagentRegistry;
   readonly name: string;
   readonly resolverId?: string;

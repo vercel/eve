@@ -30,9 +30,18 @@ export function createToolChannelTo(input: {
             "ctx.to() reaches the channels of an agent compiled from files; an agent this process holds has none.",
           );
         }
-        const to = createCrossChannelToFn(
+        const runtime =
           installedInProcessRuntime() ??
-            input.createRuntime({ compiledArtifactsSource: compiled.compiledArtifactsSource }),
+          (compiled.compiledArtifactsSource !== undefined
+            ? input.createRuntime({ compiledArtifactsSource: compiled.compiledArtifactsSource })
+            : undefined);
+        if (runtime === undefined) {
+          throw new Error(
+            "ctx.to() requires an active in-process runtime or compiled artifacts source.",
+          );
+        }
+        const to = createCrossChannelToFn(
+          runtime,
           toCrossChannelTargets(compiled.graph.root.channels),
         );
         return await contextStorage.run(new ContextContainer(), () =>

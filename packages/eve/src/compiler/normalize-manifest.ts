@@ -1,20 +1,36 @@
 import { randomUUID } from "node:crypto";
-import type { ExtensionCompileMount } from "#compiler/load-binding-namespace.js";
-import { NodeModuleEvaluationContext } from "#compiler/module-lifecycle.js";
+import { posix, resolve } from "node:path";
+
+import { loadExtensionContribution } from "#agent-graph/load-extension.js";
+import type {
+  AgentInstructionSpec,
+  AgentNodeSpec,
+  AgentSandboxSpec,
+  AgentSpec,
+  AgentSubagentSpec,
+} from "#agent-graph/spec.js";
 import {
   assertStaticConnectionOwnership,
   assertSubscriptionSourceNamesDistinct,
 } from "#compiler/connection-ownership.js";
 import {
-  createAuthoredModuleGraph,
-  type AuthoredModuleGraph,
-} from "#internal/authored-module-graph.js";
-import { bindingMountId } from "#compiler/extension-mount-bindings.js";
-import { pruneAuthoredModuleCache } from "#internal/authored-module-cache.js";
-
-import type { AgentSourceManifest } from "#discover/manifest.js";
+  applyAgentToolPolicy,
+  applyDefaultToolPolicy,
+  canDisableToolWithoutSelectedSource,
+} from "#compiler/default-tool-policy.js";
 import {
-  type CompiledAgentDefinition,
+  noDevelopmentExtensions,
+  prepareDevelopmentExtensions,
+} from "#compiler/development-extensions.js";
+import { summarizeCompilerDiagnostics, type CompilerDiagnostic } from "#compiler/diagnostics.js";
+import { bindingMountId } from "#compiler/extension-mount-bindings.js";
+import type { ExtensionCompileMount } from "#compiler/load-binding-namespace.js";
+import {
+  createCompiledAgentManifest,
+  createCompiledAgentNodeManifest,
+  createCompiledAgentResources,
+  createCompiledSubagentNodeId,
+  ROOT_COMPILED_AGENT_NODE_ID,
   type CompiledAgentManifest,
   type CompiledAgentNodeManifest,
   type CompiledAgentResources,
@@ -23,36 +39,53 @@ import {
   type CompiledDefinition,
   type CompiledInstructionsDefinition,
   type CompiledRemoteAgentNode,
-  type CompiledSkillDefinition,
+  type CompiledSandboxDefinition,
   type CompiledScheduleCollectionDefinition,
   type CompiledScheduleDefinition,
-  type CompiledSandboxDefinition,
+  type CompiledSkillDefinition,
   type CompiledSubagentNode,
   type CompiledToolDefinition,
-  createCompiledAgentManifest,
-  createCompiledAgentNodeManifest,
-  createCompiledAgentResources,
-  createCompiledSubagentNodeId,
-  ROOT_COMPILED_AGENT_NODE_ID,
 } from "#compiler/manifest.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
-import { markConfigRuntimeEntries } from "#compiler/module-lifecycle.js";
+import {
+  markConfigRuntimeEntries,
+  NodeModuleEvaluationContext,
+} from "#compiler/module-lifecycle.js";
+import {
+  collectRuntimeModuleBindingsForManifest,
+  type CompiledModuleMap,
+} from "#compiler/module-map.js";
 import { compileAgentConfig } from "#compiler/normalize-agent-config.js";
 import { compileChannelDefinition } from "#compiler/normalize-channel.js";
 import { compileConnectionDefinition } from "#compiler/normalize-connection.js";
-import {
-  applyAgentToolPolicy,
-  applyDefaultToolPolicy,
-  canDisableToolWithoutSelectedSource,
-} from "#compiler/default-tool-policy.js";
+import { compileHookEntry, compileMemoryDefinition } from "#compiler/normalize-definitions.js";
 import {
   loadModuleBackedDefinition,
   type ManifestCompileContext,
 } from "#compiler/normalize-helpers.js";
-import { resolveWorkspaceSubagentDefinition } from "#compiler/resolve-workspace-subagent.js";
-import { workspaceSubagentName } from "#public/definitions/workspace-agent.js";
-import { compileHookEntry, compileMemoryDefinition } from "#compiler/normalize-definitions.js";
 import { compileInstructionsEntry } from "#compiler/normalize-instructions.js";
+import {
+  assertNonExtensionSpecialTool,
+  assertRootOnlyConfig,
+  collectSelectedSourceIds,
+  compileChannelRoutes,
+  compileExtensionMounts,
+  createCompiledRemoteAgent,
+  createExtensionCompileMounts,
+  expectSubagentDescription,
+  finalizeNodeSourceState,
+  loadSelectedNodeConfig,
+  mergeExternalDependencies,
+  withDiagnosticsSummary,
+  withExtensionNamespace,
+} from "#compiler/normalize-manifest-helpers.js";
+import type {
+  CompileAgentManifestOptions,
+  ComposedNodeSourceGraph,
+  FinalizedNodeSourceState,
+  NodeCompileInput,
+  PhaseOneNodeSourceState,
+} from "#compiler/normalize-manifest-types.js";
 import { compileSandboxDefinition } from "#compiler/normalize-sandbox.js";
 import { compileScheduleDefinition } from "#compiler/normalize-schedule.js";
 import {
@@ -60,7 +93,6 @@ import {
   assertScheduleCollectionNamesDistinctFromSchedules,
   compileScheduleCollectionDefinitions,
 } from "#compiler/normalize-schedule-collection.js";
-import { isScheduleCollectionDefinition } from "#shared/schedule-collection-definition.js";
 import { assertSkillNameAvailable, compileSkillSource } from "#compiler/normalize-skill.js";
 import {
   assertRemoteAgentDefinitionHasNoLocalPackageEntries,
@@ -68,57 +100,55 @@ import {
 } from "#compiler/normalize-subagent.js";
 import { compileToolEntry } from "#compiler/normalize-tool.js";
 import {
-  finalizeNodeSourceState,
-  type ComposedNodeSourceGraph,
-  type FinalizedNodeSourceState,
-  type PhaseOneNodeSourceState,
-} from "#compiler/node-source-state.js";
-import {
-  assertApplicationOverlayCanApplyToAllNodes,
-  assertNonExtensionSpecialTool,
-  assertRootOnlyConfig,
-  assertUniqueRegistryIds,
-  compileExtensionMounts,
-  compileChannelRoutes,
-  createExtensionCompileMounts,
-  createCompiledRemoteAgent,
-  expectSubagentDescription,
-  mergeExternalDependencies,
-  loadSelectedNodeConfig,
-  collectSelectedSourceIds,
-  withDiagnosticsSummary,
-  withExtensionNamespace,
-} from "#compiler/normalize-manifest-helpers.js";
-import { summarizeCompilerDiagnostics, type CompilerDiagnostic } from "#compiler/diagnostics.js";
-import {
   listApplicationModulePaths,
   projectAgentSources,
   projectSelectedSources,
+  qualifyExtensionContributionLogicalPath,
+  type ProjectedAgentSources,
+  type ProjectedSubagentSource,
 } from "#compiler/project-sources.js";
+import { resolveWorkspaceSubagentDefinition } from "#compiler/resolve-workspace-subagent.js";
 import {
+  canonicalSourceSlot,
   composeAgentModuleCandidates,
   createAgentModuleBinding,
-  createProgrammaticModuleCandidates,
   disableComposedCandidate,
+  extensionMountId,
   isAgentModuleCandidate,
   type AgentModuleCandidate,
   type AgentSourceCandidate,
-  type AgentSourceRegistry,
+  type AgentSourceLayer,
+  type AgentSourceOwner,
+  type ProgrammaticModuleNamespace,
 } from "#compiler/source-graph.js";
-import { frameworkAgentSourceRegistry } from "#framework/sources/registry.js";
 import {
-  noDevelopmentExtensions,
-  prepareDevelopmentExtensions,
-} from "#compiler/development-extensions.js";
-import type {
-  CompileAgentManifestOptions,
-  NodeCompileInput,
-} from "#compiler/normalize-manifest-types.js";
+  createAgentSourceManifest,
+  createLocalSubagentSourceRef,
+  type AgentSourceManifest,
+} from "#discover/manifest.js";
+import { isDynamicSentinel } from "#dynamic/definition.js";
+import { createFrameworkModuleCandidates } from "#framework/sources/registry.js";
+import { pruneAuthoredModuleCache } from "#internal/authored-module-cache.js";
+import {
+  createAuthoredModuleGraph,
+  type AuthoredModuleGraph,
+} from "#internal/authored-module-graph.js";
+import { defineAgent } from "#public/definitions/agent.js";
+import { defineInstructions } from "#public/definitions/instructions.js";
+import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSkill } from "#public/definitions/skill.js";
+import { workspaceSubagentName } from "#public/definitions/workspace-agent.js";
+import { isSandboxEnvironment } from "#shared/sandbox-environment.js";
+import { isScheduleCollectionDefinition } from "#shared/schedule-collection-definition.js";
+import { SKILL_BRAND } from "#shared/skill-definition.js";
+
 export type { CompileAgentManifestOptions } from "#compiler/normalize-manifest-types.js";
 
-interface CompiledLocalNodeResult {
-  readonly descendants: readonly CompiledSubagentNode[];
-  readonly manifest: CompiledAgentNodeManifest;
+export interface SpecExtraModule {
+  readonly exportName?: string;
+  readonly loadNamespace: () => Promise<ProgrammaticModuleNamespace>;
+  readonly logicalPath: string;
+  readonly semanticRevision?: string;
 }
 
 export async function compileAgentManifest(
@@ -135,11 +165,8 @@ export async function compileAgentManifestWithModuleGraph(
   readonly manifest: CompiledAgentManifest;
   readonly moduleGraph: AuthoredModuleGraph;
 }> {
-  const registries = [frameworkAgentSourceRegistry, ...(options.sourceRegistries ?? [])];
-  assertUniqueRegistryIds(registries);
   const context: ManifestCompileContext = {
     modelCatalog: options.modelCatalog ?? createCompiledRuntimeModelCatalogLoader(manifest.appRoot),
-    registries,
   };
   const diagnostics = options.diagnostics ?? [];
   const developmentExtensions = await prepareDevelopmentExtensions({
@@ -152,8 +179,13 @@ export async function compileAgentManifestWithModuleGraph(
     listApplicationModulePaths(developmentExtensions.manifest),
     { appRoot: manifest.appRoot },
   );
-  const compiler = new AgentGraphCompiler(context, registries, diagnostics, moduleGraph);
-  const root = await compiler.compileStaticNode({
+  const compiler = new AgentGraphCompiler(
+    context,
+    diagnostics,
+    moduleGraph,
+    developmentExtensions.liveLoaders,
+  );
+  const rootInput: NodeCompileInput = {
     developmentExtensionCandidates: developmentExtensions.candidates,
     inheritedExternalDependencies: [],
     isRoot: true,
@@ -162,77 +194,530 @@ export async function compileAgentManifestWithModuleGraph(
     nodeId: ROOT_COMPILED_AGENT_NODE_ID,
     nodePath: "",
     owner: { kind: "application" },
-  });
-
+  };
+  const rootPhaseOne = await compiler.prepareNode(rootInput);
+  const root = await compiler.compileLocalNode(
+    rootInput,
+    rootPhaseOne,
+    rootPhaseOne.selectedConfig.definition,
+  );
   const diagnosticsSummary = summarizeCompilerDiagnostics(diagnostics);
-  const subagents = withDiagnosticsSummary(root.descendants, diagnosticsSummary);
   const compiled = createCompiledAgentManifest({
     ...root.manifest,
     diagnosticsSummary,
-    subagents,
+    subagents: withDiagnosticsSummary(root.descendants, diagnosticsSummary),
   });
   void pruneAuthoredModuleCache();
   moduleGraph.warnIfBundledPerModule();
   return { manifest: compiled, moduleGraph };
 }
 
+export async function compileAgentSpec(
+  spec: AgentSpec,
+  options: {
+    readonly diagnostics?: CompilerDiagnostic[];
+    readonly extraModules?: readonly SpecExtraModule[];
+    readonly modelCatalog?: ManifestCompileContext["modelCatalog"];
+    readonly revision?: string;
+  } = {},
+): Promise<{
+  readonly manifest: CompiledAgentManifest;
+  readonly moduleMap: CompiledModuleMap;
+}> {
+  const appRoot = resolve(spec.appRoot ?? process.cwd());
+  const agentRoot = `${appRoot}/agent`;
+  const context: ManifestCompileContext = {
+    modelCatalog: options.modelCatalog ?? createCompiledRuntimeModelCatalogLoader(appRoot),
+  };
+  const diagnostics = options.diagnostics ?? [];
+  const revision = options.revision ?? `spec:${randomUUID()}`;
+  const liveLoaders = new Map<string, () => Promise<ProgrammaticModuleNamespace>>();
+  const projectedByNode = new Map<string, ProjectedAgentSources>();
+
+  const projectSpecNode = async (
+    nodeSpec: AgentNodeSpec,
+    nodeId: string,
+    nodePath: string,
+  ): Promise<AgentSourceManifest> => {
+    const nodeAgentId = nodeSpec.name ?? "agent";
+    const manifest = createAgentSourceManifest({ agentId: nodeAgentId, agentRoot, appRoot });
+    const candidates: AgentSourceCandidate[] = [];
+    const subagents: ProjectedSubagentSource[] = [];
+    const addModule = (input: {
+      readonly exportName?: string;
+      readonly layer: AgentSourceLayer;
+      readonly loadNamespace: () => Promise<ProgrammaticModuleNamespace>;
+      readonly logicalPath: string;
+      readonly mountId?: string;
+      readonly owner: AgentSourceOwner;
+      readonly semanticRevision?: string;
+      readonly sourceId: string;
+    }) => {
+      liveLoaders.set(input.sourceId, input.loadNamespace);
+      candidates.push(
+        Object.freeze({
+          backing: Object.freeze({
+            kind: "programmatic" as const,
+            ...(input.mountId !== undefined && { mountId: input.mountId }),
+            moduleId: input.logicalPath,
+            registryId: `spec:${nodeId}`,
+            revision,
+            ...(input.semanticRevision !== undefined && {
+              semanticRevision: input.semanticRevision,
+            }),
+          }),
+          ...(input.exportName !== undefined && { exportName: input.exportName }),
+          form: "direct" as const,
+          layer: input.layer,
+          logicalPath: input.logicalPath,
+          nodeId,
+          owner: input.owner,
+          sourceId: input.sourceId,
+        }),
+      );
+    };
+    const addValue = (
+      logicalPath: string,
+      value: unknown,
+      layer: AgentSourceLayer,
+      owner: AgentSourceOwner,
+      sourceIdPrefix: string,
+      mountId?: string,
+    ) => {
+      const sourceId = `${sourceIdPrefix}${logicalPath}`;
+      addModule({
+        layer,
+        loadNamespace: async () => ({ default: value }),
+        logicalPath,
+        mountId,
+        owner,
+        sourceId,
+      });
+    };
+    const addSubagent = async (
+      subName: string,
+      subSpec: AgentSubagentSpec,
+      layer: AgentSourceLayer,
+      owner: AgentSourceOwner,
+      namespace: string | undefined,
+      mountId: string | undefined,
+    ) => {
+      const qualifiedName = namespace === undefined ? subName : `${namespace}__${subName}`;
+      if (qualifiedName === "agent") {
+        throw new Error(
+          `Subagent "subagents/${qualifiedName}" uses the reserved name "agent". Rename its path; eve reserves "agent" for the built-in root-copy target.`,
+        );
+      }
+      const logicalPath =
+        subSpec.kind === "local" ? `subagents/${qualifiedName}` : `subagents/${qualifiedName}.ts`;
+      const sourceId =
+        namespace === undefined
+          ? `subagents/${qualifiedName}`
+          : `ext:${namespace}:subagents/${qualifiedName}`;
+      const subNodeId = createCompiledSubagentNodeId(nodeId, sourceId);
+      const subNodePath = posix.join(
+        mountId ?? posix.join(nodePath, "subagents"),
+        ...(mountId === undefined ? [subName] : ["subagents", subName]),
+      );
+      const childManifest =
+        subSpec.kind === "local"
+          ? await projectSpecNode(
+              { ...subSpec.spec, name: subSpec.spec.name ?? qualifiedName },
+              subNodeId,
+              subNodePath,
+            )
+          : createAgentSourceManifest({ agentId: qualifiedName, agentRoot, appRoot });
+      if (subSpec.kind !== "local") {
+        const configSourceId = subSpec.kind === "remote" ? sourceId : `${sourceId}:config`;
+        const configValue = subSpec.kind === "remote" ? subSpec.definition : subSpec.resolver;
+        liveLoaders.set(configSourceId, async () => ({ default: configValue }));
+        projectedByNode.set(subNodeId, {
+          candidates: [
+            Object.freeze({
+              backing: Object.freeze({
+                kind: "programmatic" as const,
+                moduleId: "agent.ts",
+                registryId: `spec:${subNodeId}`,
+                revision,
+              }),
+              form: "direct" as const,
+              layer,
+              logicalPath: "agent.ts",
+              nodeId: subNodeId,
+              owner,
+              sourceId: configSourceId,
+            }),
+          ],
+          resources: [],
+          subagents: [],
+        });
+      }
+      const source = createLocalSubagentSourceRef({
+        entryPath: `${agentRoot}/${logicalPath}`,
+        logicalPath,
+        manifest: childManifest,
+        rootPath: `${agentRoot}/subagents/${qualifiedName}`,
+        sourceId,
+        subagentId: qualifiedName,
+      });
+      const candidate: AgentSourceCandidate = {
+        backing: { kind: "resource", sourcePath: source.entryPath },
+        form: "direct",
+        layer,
+        logicalPath,
+        nodeId,
+        owner,
+        sourceId,
+      };
+      candidates.push(candidate);
+      subagents.push({
+        candidate,
+        ...(mountId !== undefined && { mountId }),
+        nodePath: subNodePath,
+        owner,
+        source,
+      });
+    };
+
+    const addInstructions = (
+      entries: AgentInstructionSpec | readonly AgentInstructionSpec[] | undefined,
+      layer: AgentSourceLayer,
+      owner: AgentSourceOwner,
+      namespace: string | undefined,
+      prefix: string,
+      mountId?: string,
+    ) => {
+      if (entries === undefined) return;
+      const list = Array.isArray(entries) ? entries : [entries];
+      list.forEach((entry, index) => {
+        const rawPath = list.length === 1 ? "instructions.ts" : `instructions/${index}.ts`;
+        const logicalPath =
+          namespace === undefined
+            ? rawPath
+            : qualifyExtensionContributionLogicalPath(rawPath, namespace);
+        const value = typeof entry === "string" ? defineInstructions({ content: entry }) : entry;
+        addValue(logicalPath, value, layer, owner, prefix, mountId);
+      });
+    };
+
+    const addRecord = (
+      folder: string,
+      record: Readonly<Record<string, unknown>> | undefined,
+      layer: AgentSourceLayer,
+      owner: AgentSourceOwner,
+      namespace: string | undefined,
+      prefix: string,
+      mountId?: string,
+      transform?: (value: unknown) => unknown,
+    ) => {
+      if (record === undefined) return;
+      for (const [name, raw] of Object.entries(record)) {
+        const logicalPath =
+          namespace === undefined
+            ? `${folder}/${name}.ts`
+            : qualifyExtensionContributionLogicalPath(`${folder}/${name}.ts`, namespace);
+        addValue(
+          logicalPath,
+          transform === undefined ? raw : transform(raw),
+          layer,
+          owner,
+          prefix,
+          mountId,
+        );
+      }
+    };
+
+    const normalizeSkillValue = (raw: unknown) => {
+      if (
+        isDynamicSentinel(raw) ||
+        (typeof raw === "object" && raw !== null && SKILL_BRAND in raw)
+      ) {
+        return raw;
+      }
+      const entry = raw as {
+        readonly content?: unknown;
+        readonly description?: unknown;
+        readonly metadata?: Readonly<Record<string, string>>;
+      };
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof entry.description === "string" &&
+        typeof entry.content === "string"
+      ) {
+        return defineSkill({
+          content: entry.content,
+          description: entry.description,
+          ...(entry.metadata !== undefined && { metadata: entry.metadata }),
+        });
+      }
+      return raw;
+    };
+
+    const addContribution = async (
+      contrib: Pick<
+        AgentNodeSpec,
+        | "channels"
+        | "connections"
+        | "hooks"
+        | "instructions"
+        | "schedules"
+        | "skills"
+        | "subagents"
+        | "tools"
+      >,
+      layer: AgentSourceLayer,
+      owner: AgentSourceOwner,
+      namespace: string | undefined,
+      prefix: string,
+      mountId?: string,
+    ) => {
+      addInstructions(contrib.instructions, layer, owner, namespace, prefix, mountId);
+      for (const folder of [
+        "tools",
+        "skills",
+        "hooks",
+        "connections",
+        "channels",
+        "schedules",
+      ] as const) {
+        addRecord(
+          folder,
+          contrib[folder],
+          layer,
+          owner,
+          namespace,
+          prefix,
+          mountId,
+          folder === "skills" ? normalizeSkillValue : undefined,
+        );
+      }
+      if (contrib.subagents !== undefined) {
+        for (const [subName, subSpec] of Object.entries(contrib.subagents)) {
+          await addSubagent(subName, subSpec, layer, owner, namespace, mountId);
+        }
+      }
+    };
+
+    const experimental =
+      nodeSpec.experimental !== undefined || nodeSpec.workflow !== undefined
+        ? {
+            ...nodeSpec.experimental,
+            ...(nodeSpec.workflow !== undefined && { workflow: nodeSpec.workflow }),
+          }
+        : undefined;
+    const configDef = defineAgent({
+      ...(nodeSpec.approval !== undefined && { approval: nodeSpec.approval }),
+      ...(nodeSpec.compaction !== undefined && { compaction: nodeSpec.compaction }),
+      ...(nodeSpec.defaultTools !== undefined && { defaultTools: nodeSpec.defaultTools }),
+      ...(nodeSpec.description !== undefined && { description: nodeSpec.description }),
+      ...(experimental !== undefined && { experimental }),
+      ...(nodeSpec.limits !== undefined && { limits: nodeSpec.limits }),
+      model: nodeSpec.model,
+      ...(nodeSpec.modelContextWindowTokens !== undefined && {
+        modelContextWindowTokens: nodeSpec.modelContextWindowTokens,
+      }),
+      ...(nodeSpec.reasoning !== undefined && { reasoning: nodeSpec.reasoning }),
+      ...(nodeSpec.tool !== undefined && { tool: nodeSpec.tool }),
+    } as Parameters<typeof defineAgent>[0]);
+    const appOwner: AgentSourceOwner = { kind: "application" };
+    const appPrefix = `spec:${nodeId}:`;
+    const rootHasExtraAgentConfig =
+      nodeId === ROOT_COMPILED_AGENT_NODE_ID &&
+      (options.extraModules?.some((mod) => canonicalSourceSlot(mod.logicalPath) === "agent") ??
+        false);
+    if (!rootHasExtraAgentConfig) {
+      addValue("agent.ts", configDef, "application", appOwner, appPrefix);
+    }
+
+    if (nodeSpec.sandbox !== undefined) {
+      addModule({
+        layer: "application",
+        loadNamespace: async () => toSandboxNamespace(nodeSpec.sandbox!),
+        logicalPath: "sandbox.ts",
+        owner: appOwner,
+        sourceId: `${appPrefix}sandbox.ts`,
+      });
+    }
+    await addContribution(nodeSpec, "application", appOwner, undefined, appPrefix);
+    if (nodeSpec.memory !== undefined) {
+      addValue("memory.ts", nodeSpec.memory, "application", appOwner, appPrefix);
+    }
+
+    if (nodeSpec.extensions !== undefined) {
+      for (const [namespace, entry] of Object.entries(nodeSpec.extensions)) {
+        const contribution = await loadExtensionContribution(namespace, entry, appRoot);
+        const mountId = extensionMountId(nodePath, namespace);
+        await addContribution(
+          contribution,
+          "extension-package",
+          {
+            kind: "extension",
+            mountId,
+            namespace,
+            packageName: `extension:${namespace}`,
+          },
+          namespace,
+          `spec:${nodeId}:ext:${namespace}:`,
+          mountId,
+        );
+      }
+    }
+
+    if (nodeId === ROOT_COMPILED_AGENT_NODE_ID && options.extraModules !== undefined) {
+      for (const mod of options.extraModules) {
+        addModule({
+          exportName: mod.exportName,
+          layer: "application",
+          loadNamespace: mod.loadNamespace,
+          logicalPath: mod.logicalPath,
+          owner: appOwner,
+          semanticRevision: mod.semanticRevision,
+          sourceId: `${appPrefix}extra:${mod.logicalPath}`,
+        });
+      }
+    }
+
+    projectedByNode.set(nodeId, { candidates, resources: [], subagents });
+    return manifest;
+  };
+
+  const rootManifest = await projectSpecNode(spec.root, ROOT_COMPILED_AGENT_NODE_ID, "");
+  const compiler = new AgentGraphCompiler(
+    context,
+    diagnostics,
+    undefined,
+    liveLoaders,
+    projectedByNode,
+  );
+  const rootInput: NodeCompileInput = {
+    inheritedExternalDependencies: [],
+    isRoot: true,
+    layer: "application",
+    manifest: rootManifest,
+    nodeId: ROOT_COMPILED_AGENT_NODE_ID,
+    nodePath: "",
+    owner: { kind: "application" },
+  };
+  const rootPhaseOne = await compiler.prepareNode(rootInput);
+  const root = await compiler.compileLocalNode(
+    rootInput,
+    rootPhaseOne,
+    rootPhaseOne.selectedConfig.definition,
+  );
+  const diagnosticsSummary = summarizeCompilerDiagnostics(diagnostics);
+  const compiled = createCompiledAgentManifest({
+    ...root.manifest,
+    diagnosticsSummary,
+    subagents: withDiagnosticsSummary(root.descendants, diagnosticsSummary),
+  });
+  const moduleMap = await compiler.collectRuntimeModuleMap(compiled);
+  return { manifest: compiled, moduleMap };
+}
+
+function toSandboxNamespace(sandbox: AgentSandboxSpec): ProgrammaticModuleNamespace {
+  if (isSandboxEnvironment(sandbox)) {
+    return {
+      default: defineSandbox(() => sandbox.open()),
+      environment: sandbox,
+    };
+  }
+  if (typeof sandbox === "object" && sandbox !== null && "default" in sandbox) {
+    return {
+      default: sandbox.default,
+      ...(sandbox.environment !== undefined && { environment: sandbox.environment }),
+    };
+  }
+  return { default: sandbox };
+}
+
 class AgentGraphCompiler {
   private readonly context: ManifestCompileContext;
-  private readonly registries: readonly AgentSourceRegistry[];
   private readonly diagnostics: CompilerDiagnostic[];
+  private readonly moduleGraph: AuthoredModuleGraph | undefined;
+  private readonly liveLoaders: ReadonlyMap<string, () => Promise<ProgrammaticModuleNamespace>>;
+  private readonly projectedByNode: ReadonlyMap<string, ProjectedAgentSources> | undefined;
+  private readonly evaluationsByNode = new Map<string, NodeModuleEvaluationContext>();
   private readonly mounts = new Map<string, ExtensionCompileMount>();
   private readonly evaluationId = randomUUID();
-  private readonly moduleGraph: AuthoredModuleGraph;
 
   constructor(
     context: ManifestCompileContext,
-    registries: readonly AgentSourceRegistry[],
     diagnostics: CompilerDiagnostic[],
-    moduleGraph: AuthoredModuleGraph,
+    moduleGraph: AuthoredModuleGraph | undefined,
+    liveLoaders: ReadonlyMap<string, () => Promise<ProgrammaticModuleNamespace>>,
+    projectedByNode?: ReadonlyMap<string, ProjectedAgentSources>,
   ) {
     this.context = context;
-    this.registries = registries;
     this.diagnostics = diagnostics;
     this.moduleGraph = moduleGraph;
+    this.liveLoaders = liveLoaders;
+    this.projectedByNode = projectedByNode;
   }
 
-  async compileStaticNode(input: NodeCompileInput): Promise<CompiledLocalNodeResult> {
-    const phaseOne = await this.createPhaseOneNodeSourceState(
-      input,
-      input.inheritedExternalDependencies,
-    );
+  async collectRuntimeModuleMap(manifest: CompiledAgentManifest): Promise<CompiledModuleMap> {
+    const nodes: CompiledModuleMap["nodes"] = {};
+    const scopes = [
+      {
+        modules: collectRuntimeModuleBindingsForManifest(manifest),
+        nodeId: ROOT_COMPILED_AGENT_NODE_ID,
+      },
+      ...[...manifest.subagents]
+        .sort((a, b) => a.nodeId.localeCompare(b.nodeId))
+        .map((sub) => ({
+          modules: collectRuntimeModuleBindingsForManifest(sub.agent),
+          nodeId: sub.nodeId,
+        })),
+    ];
+    for (const scope of scopes) {
+      const evaluation = this.evaluationsByNode.get(scope.nodeId);
+      const modules: Record<string, ProgrammaticModuleNamespace> = {};
+      for (const { sourceId } of scope.modules) {
+        if (evaluation === undefined) {
+          throw new Error(`Missing evaluation context for node "${scope.nodeId}".`);
+        }
+        modules[sourceId] = await evaluation.loadNamespace(sourceId);
+      }
+      nodes[scope.nodeId] = { modules };
+    }
+    return { nodes };
+  }
+
+  async compileLocalNode(
+    input: NodeCompileInput,
+    phaseOne: PhaseOneNodeSourceState,
+    configDefinition: unknown,
+  ): Promise<{
+    readonly descendants: readonly CompiledSubagentNode[];
+    readonly manifest: CompiledAgentNodeManifest;
+  }> {
     let config = await compileAgentConfig(input.manifest, this.context, {
       binding: phaseOne.selectedConfig.binding,
-      definition: phaseOne.selectedConfig.definition,
+      definition: configDefinition,
       source: phaseOne.selectedConfig.source,
     });
     assertRootOnlyConfig(config, input.isRoot, input.manifest.agentId);
     applyAgentToolPolicy(phaseOne, config);
     applyDefaultToolPolicy(phaseOne, config);
-
     const externalDependencies = mergeExternalDependencies(
       input.inheritedExternalDependencies,
       config.build?.externalDependencies,
-      input.manifest.resolvedExtensions.flatMap((mount) => mount.externalDependencies),
+      input.manifest.resolvedExtensions.flatMap((m) => m.externalDependencies),
     );
     if (externalDependencies.length > 0) {
-      config = {
-        ...config,
-        build: { ...config.build, externalDependencies },
-      };
+      config = { ...config, build: { ...config.build, externalDependencies } };
     }
     const state = finalizeNodeSourceState(phaseOne, externalDependencies);
     markConfigRuntimeEntries(config, state.evaluation);
     const resources = await this.compileResources(input, state);
     const children = await this.compileChildren(input, state, externalDependencies);
-    const manifest = createCompiledAgentNodeManifest({
-      ...resources,
-      config,
-      remoteAgents: children.remoteAgents,
-    });
     return {
       descendants: children.nodes,
-      manifest,
+      manifest: createCompiledAgentNodeManifest({
+        ...resources,
+        config,
+        remoteAgents: children.remoteAgents,
+      }),
     };
   }
 
@@ -246,43 +731,37 @@ class AgentGraphCompiler {
   }> {
     const nodes: CompiledSubagentNode[] = [];
     const remoteAgents: CompiledRemoteAgentNode[] = [];
-    const selectedSourceIds = collectSelectedSourceIds(state.composed);
-    const subagents = state.projected.subagents.filter((source) =>
-      selectedSourceIds.has(source.candidate.sourceId),
-    );
-    for (const projected of subagents) {
-      const source = projected.source;
+    const selectedIds = collectSelectedSourceIds(state.composed);
+    for (const projected of state.projected.subagents.filter((s) =>
+      selectedIds.has(s.candidate.sourceId),
+    )) {
+      const { source } = projected;
       const nodeId = createCompiledSubagentNodeId(input.nodeId, source.sourceId);
       const childInput: NodeCompileInput = {
         extensionScope: projected.extensionScope ?? input.extensionScope,
-        mountId: projected.mountId,
         inheritedExternalDependencies,
         isRoot: false,
         layer: projected.candidate.layer,
         manifest: source.manifest,
+        mountId: projected.mountId,
         nodeId,
         nodePath: projected.nodePath,
         owner: projected.owner,
         parentNodeId: input.nodeId,
       };
-      const phaseOne = await this.createPhaseOneNodeSourceState(
-        childInput,
-        inheritedExternalDependencies,
-      );
+      const phaseOne = await this.prepareNode(childInput);
       const normalized = normalizeSubagentConfig(
         phaseOne.selectedConfig.definition,
         `Expected the subagent config export "${phaseOne.selectedConfig.source.exportName ?? "default"}" from "${source.entryPath}" to match the public eve shape.`,
       );
-
       if (normalized.kind === "remote") {
-        const workspaceName = workspaceSubagentName(phaseOne.selectedConfig.definition);
+        const wsName = workspaceSubagentName(phaseOne.selectedConfig.definition);
         const remoteDefinition =
-          workspaceName === undefined
+          wsName === undefined
             ? normalized
             : await resolveWorkspaceSubagentDefinition({
                 definition: normalized,
-                name: workspaceName,
-                registries: this.registries,
+                name: wsName,
                 source,
               });
         assertRemoteAgentDefinitionHasNoLocalPackageEntries(source);
@@ -292,6 +771,14 @@ class AgentGraphCompiler {
         const binding = phaseOne.evaluation.finalizeBindings()[sourceId];
         if (binding === undefined) {
           throw new Error(`Remote subagent "${nodeId}" has no finalized config binding.`);
+        }
+        const parentEvaluation = this.evaluationsByNode.get(input.nodeId);
+        if (parentEvaluation !== undefined) {
+          const parentBindings = {
+            ...state.bindings,
+            [source.sourceId]: phaseOne.selectedConfig.binding,
+          };
+          parentEvaluation.setBindings(parentBindings);
         }
         remoteAgents.push(
           createCompiledRemoteAgent({
@@ -307,33 +794,6 @@ class AgentGraphCompiler {
         continue;
       }
 
-      let config: CompiledAgentDefinition | undefined;
-      if (normalized.kind === "local") {
-        config = await compileAgentConfig(source.manifest, this.context, {
-          binding: phaseOne.selectedConfig.binding,
-          definition: normalized.definition,
-          source: phaseOne.selectedConfig.source,
-        });
-        assertRootOnlyConfig(config, false, source.manifest.agentId);
-        applyAgentToolPolicy(phaseOne, config);
-        applyDefaultToolPolicy(phaseOne, config);
-      }
-      const externalDependencies = mergeExternalDependencies(
-        inheritedExternalDependencies,
-        config?.build?.externalDependencies,
-        source.manifest.resolvedExtensions.flatMap((mount) => mount.externalDependencies),
-      );
-      if (config !== undefined && externalDependencies.length > 0) {
-        config = { ...config, build: { ...config.build, externalDependencies } };
-      }
-      const finalState = finalizeNodeSourceState(phaseOne, externalDependencies);
-      if (config === undefined) {
-        finalState.evaluation.requireRuntimeEntry(phaseOne.selectedConfig.source.sourceId);
-      } else {
-        markConfigRuntimeEntries(config, finalState.evaluation);
-      }
-      const resources = await this.compileResources(childInput, finalState);
-      const children = await this.compileChildren(childInput, finalState, externalDependencies);
       const base = {
         backing: projected.candidate.backing,
         entryPath: source.entryPath,
@@ -346,9 +806,28 @@ class AgentGraphCompiler {
         sourceId: source.sourceId,
         sourceKind: "module" as const,
       };
-      let node: CompiledSubagentNode;
-      if (config === undefined) {
-        node = {
+      if (normalized.kind === "local") {
+        const local = await this.compileLocalNode(childInput, phaseOne, normalized.definition);
+        nodes.push(
+          {
+            ...base,
+            agent: local.manifest,
+            description: expectSubagentDescription(local.manifest.config, source),
+          },
+          ...local.descendants,
+        );
+        continue;
+      }
+      const externalDependencies = mergeExternalDependencies(
+        inheritedExternalDependencies,
+        source.manifest.resolvedExtensions.flatMap((m) => m.externalDependencies),
+      );
+      const finalState = finalizeNodeSourceState(phaseOne, externalDependencies);
+      finalState.evaluation.requireRuntimeEntry(phaseOne.selectedConfig.source.sourceId);
+      const resources = await this.compileResources(childInput, finalState);
+      const children = await this.compileChildren(childInput, finalState, externalDependencies);
+      nodes.push(
+        {
           ...base,
           agent: createCompiledAgentResources({
             ...resources,
@@ -360,65 +839,30 @@ class AgentGraphCompiler {
             sourceId: phaseOne.selectedConfig.source.sourceId,
             sourceKind: "module",
           },
-        };
-      } else {
-        node = {
-          ...base,
-          agent: createCompiledAgentNodeManifest({
-            ...resources,
-            config,
-            remoteAgents: children.remoteAgents,
-          }),
-          description: expectSubagentDescription(config, source),
-        };
-      }
-      nodes.push(node, ...children.nodes);
+        },
+        ...children.nodes,
+      );
     }
-
     return { nodes, remoteAgents };
   }
 
-  private composeNodeSources(
-    input: NodeCompileInput,
-    externalDependencies: readonly string[],
-  ): ComposedNodeSourceGraph {
-    const projected = projectAgentSources({
-      externalDependencies,
-      extensionScope: input.extensionScope,
-      mountId: input.mountId,
-      layer: input.layer,
-      manifest: input.manifest,
-      nodeId: input.nodeId,
-      nodePath: input.nodePath,
-      owner: input.owner,
-    });
-    const frameworkCandidates: AgentModuleCandidate[] = [];
-    const applicationCandidates: AgentModuleCandidate[] = [];
-    for (const registry of this.registries) {
-      const framework = registry === frameworkAgentSourceRegistry;
-      for (const registration of registry.registrations) {
-        if (registration.applyTo === "root" && !input.isRoot) continue;
-        if (!framework && registration.applyTo === "all-local-nodes") {
-          assertApplicationOverlayCanApplyToAllNodes(
-            registration.source.modules.map((m) => m.logicalPath),
-          );
-        }
-        const candidates = createProgrammaticModuleCandidates({
-          layer: framework ? "framework-default" : "application",
-          nodeId: input.nodeId,
-          owner: framework
-            ? { feature: registration.source.id, kind: "framework" }
-            : { kind: "application" },
-          registration,
-        });
-        (framework ? frameworkCandidates : applicationCandidates).push(...candidates);
-      }
-    }
+  private composeNodeSources(input: NodeCompileInput): ComposedNodeSourceGraph {
+    const projected =
+      this.projectedByNode?.get(input.nodeId) ??
+      projectAgentSources({
+        extensionScope: input.extensionScope,
+        externalDependencies: input.inheritedExternalDependencies,
+        layer: input.layer,
+        manifest: input.manifest,
+        mountId: input.mountId,
+        nodeId: input.nodeId,
+        nodePath: input.nodePath,
+        owner: input.owner,
+      });
     const orderedCandidates: AgentSourceCandidate[] = [
-      ...frameworkCandidates,
+      ...createFrameworkModuleCandidates({ isRoot: input.isRoot, nodeId: input.nodeId }),
       ...(input.developmentExtensionCandidates ?? []),
       ...projected.candidates,
-      ...applicationCandidates,
     ];
     const composed = composeAgentModuleCandidates(orderedCandidates);
     const sources = projectSelectedSources({
@@ -429,33 +873,29 @@ class AgentGraphCompiler {
       composed,
       orderedCandidates,
       projected,
-      sourcesBySourceId: new Map(sources.map((entry) => [entry.candidate.sourceId, entry])),
-      subagentsBySourceId: new Map(
-        projected.subagents.map((entry) => [entry.candidate.sourceId, entry]),
-      ),
+      sourcesBySourceId: new Map(sources.map((e) => [e.candidate.sourceId, e])),
+      subagentsBySourceId: new Map(projected.subagents.map((e) => [e.candidate.sourceId, e])),
     };
   }
 
-  private async createPhaseOneNodeSourceState(
-    input: NodeCompileInput,
-    externalDependencies: readonly string[],
-  ): Promise<PhaseOneNodeSourceState> {
-    const graph = this.composeNodeSources(input, externalDependencies);
+  async prepareNode(input: NodeCompileInput): Promise<PhaseOneNodeSourceState> {
+    const graph = this.composeNodeSources(input);
     const { mounts, sourceIds } = createExtensionCompileMounts(input.manifest, input.nodePath);
     for (const [mountId, mount] of mounts) this.mounts.set(mountId, mount);
     const evaluation = new NodeModuleEvaluationContext(
-      this.registries,
       (binding) => sourceIds.get(bindingMountId(binding) ?? ""),
       this.mounts,
       this.evaluationId,
       input.manifest.appRoot,
       this.moduleGraph,
+      this.liveLoaders,
     );
+    this.evaluationsByNode.set(input.nodeId, evaluation);
     evaluation.setBindings(
       Object.fromEntries(
         [...graph.composed.selected.values()]
           .filter(isAgentModuleCandidate)
-          .map((candidate) => [candidate.sourceId, createAgentModuleBinding(candidate)]),
+          .map((c) => [c.sourceId, createAgentModuleBinding(c)]),
       ),
     );
     return {
@@ -480,23 +920,19 @@ class AgentGraphCompiler {
     const subscribingChannelNames = new Set<string>();
     let sandbox: CompiledSandboxDefinition | undefined;
     const selectedSourceIds = collectSelectedSourceIds(state.composed);
-    const loadNamespace = state.evaluation.loadNamespace;
+    const { loadNamespace } = state.evaluation;
+    const isSchedule = (c: AgentSourceCandidate) =>
+      state.sourcesBySourceId.get(c.sourceId)?.kind === "schedule";
 
-    const isSchedule = (candidate: AgentSourceCandidate) =>
-      state.sourcesBySourceId.get(candidate.sourceId)?.kind === "schedule";
     for (const candidate of [
       ...state.orderedCandidates.filter(isSchedule),
-      ...state.orderedCandidates.filter((candidate) => !isSchedule(candidate)),
+      ...state.orderedCandidates.filter((c) => !isSchedule(c)),
     ]) {
       if (!selectedSourceIds.has(candidate.sourceId)) continue;
       const entry = state.sourcesBySourceId.get(candidate.sourceId);
       if (entry === undefined) continue;
       const binding = state.bindings[candidate.sourceId];
-      const options = {
-        binding,
-        loadNamespace,
-        owner: candidate.owner,
-      };
+      const options = { binding, loadNamespace, owner: candidate.owner };
       switch (entry.kind) {
         case "config":
         case "extension":
@@ -552,40 +988,37 @@ class AgentGraphCompiler {
           }
           break;
         }
-        case "memory": {
+        case "memory":
           definitions.push(
             await compileMemoryDefinition(entry.source, { binding: binding!, loadNamespace }),
           );
           state.evaluation.requireRuntimeEntry(candidate.sourceId);
           break;
-        }
         case "sandbox":
           sandbox = await compileSandboxDefinition(input.manifest.agentRoot, entry.source, {
             binding: binding!,
             loadNamespace,
           });
-          if (!sandbox.inheritsParent) {
-            state.evaluation.requireRuntimeEntry(candidate.sourceId);
-          }
+          if (!sandbox.inheritsParent) state.evaluation.requireRuntimeEntry(candidate.sourceId);
           break;
         case "schedule": {
           const value =
             entry.source.sourceKind === "module"
               ? await loadModuleBackedDefinition({
                   binding: binding!,
-                  loadNamespace,
                   kind: "schedule",
+                  loadNamespace,
                   source: entry.source,
                 })
               : entry.source.definition;
           if (isScheduleCollectionDefinition(value)) {
-            for (const collection of compileScheduleCollectionDefinitions(
+            for (const col of compileScheduleCollectionDefinitions(
               entry.source,
               value,
               input.manifest.agentId,
             )) {
-              assertScheduleCollectionNameAvailable(scheduleCollections, collection);
-              scheduleCollections.push(collection);
+              assertScheduleCollectionNameAvailable(scheduleCollections, col);
+              scheduleCollections.push(col);
             }
             state.evaluation.requireRuntimeEntry(candidate.sourceId);
             break;
@@ -632,9 +1065,8 @@ class AgentGraphCompiler {
             selectedSourceIds.delete(candidate.sourceId);
           } else if (result.kind === "tool") {
             tools.push(result.definition);
-            if (result.definition.hasExecute) {
+            if (result.definition.hasExecute)
               state.evaluation.requireRuntimeEntry(candidate.sourceId);
-            }
           } else if (result.kind === "dynamic") {
             definitions.push(withExtensionNamespace(result.definition, candidate.owner));
             state.evaluation.requireRuntimeEntry(candidate.sourceId);
@@ -652,44 +1084,41 @@ class AgentGraphCompiler {
     }
     assertScheduleCollectionNamesDistinctFromSchedules(scheduleCollections, schedules);
     assertStaticConnectionOwnership({
-      connectionNames: connections.map((connection) => connection.connectionName),
+      connectionNames: connections.map((c) => c.connectionName),
       subagentNames: state.projected.subagents
-        .filter((subagent) => selectedSourceIds.has(subagent.candidate.sourceId))
-        .map((subagent) => subagent.source.subagentId),
-      toolNames: tools.map((tool) => tool.name),
+        .filter((s) => selectedSourceIds.has(s.candidate.sourceId))
+        .map((s) => s.source.subagentId),
+      toolNames: tools.map((t) => t.name),
     });
     assertSubscriptionSourceNamesDistinct({
       channelNames: subscribingChannelNames,
       connectionNames: connections
-        .filter((connection) => connection.experimental_events === true)
-        .map((connection) => connection.connectionName),
+        .filter((c) => c.experimental_events === true)
+        .map((c) => c.connectionName),
     });
 
     const channelRoutes = compileChannelRoutes(state, channels, this.diagnostics, input.nodeId);
     const extensionMounts = compileExtensionMounts(input.manifest, state.composed, input.nodePath);
-    for (const mount of extensionMounts) {
-      state.evaluation.requireRuntimeEntry(mount.mountSourceId);
-    }
-    const bindings = state.evaluation.finalizeBindings();
+    for (const mount of extensionMounts) state.evaluation.requireRuntimeEntry(mount.mountSourceId);
     return createCompiledAgentResources({
       agentRoot: input.manifest.agentRoot,
       appRoot: input.manifest.appRoot,
-      bindings,
+      bindings: state.evaluation.finalizeBindings(),
       channelRoutes,
       connections,
-      diagnosticsSummary: summarizeCompilerDiagnostics(this.diagnostics),
       definitions,
+      diagnosticsSummary: summarizeCompilerDiagnostics(this.diagnostics),
       extensionMounts,
       instructions,
       sandbox,
-      sandboxWorkspaces: input.manifest.sandboxWorkspaces.map((workspace) => ({
-        logicalPath: workspace.logicalPath,
-        rootEntries: [...workspace.rootEntries],
-        sourceId: workspace.sourceId,
-        sourcePath: workspace.sourcePath,
+      sandboxWorkspaces: input.manifest.sandboxWorkspaces.map((w) => ({
+        logicalPath: w.logicalPath,
+        rootEntries: [...w.rootEntries],
+        sourceId: w.sourceId,
+        sourcePath: w.sourcePath,
       })),
-      schedules,
       scheduleCollections,
+      schedules,
       skills,
       sourceComposition: state.composed.composition,
       tools,

@@ -85,8 +85,9 @@ export interface HostRouteTable {
 }
 
 interface HostRouteTableInput {
-  readonly manifest: Pick<CompiledAgentManifest, "channelRoutes" | "config"> &
-    Partial<Pick<CompiledAgentManifest, "connections" | "scheduleCollections">>;
+  readonly manifest: Pick<CompiledAgentManifest, "channelRoutes"> & {
+    readonly config: Pick<CompiledAgentManifest["config"], "name" | "experimental">;
+  } & Partial<Pick<CompiledAgentManifest, "connections" | "scheduleCollections">>;
   readonly mode: "development" | "production";
   readonly scheduleRegistrations: readonly ScheduleRegistration[];
   readonly vercel: boolean;

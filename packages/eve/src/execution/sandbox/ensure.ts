@@ -48,10 +48,14 @@ import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
 import { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-error.js";
 import { ToolSessionSandboxUnsupportedError } from "#shared/sandbox-tool-session-error.js";
 
+import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
+
 interface EnsureSandboxAccessInput {
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly appRoot?: string;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly nodeId: string;
   readonly ownsSandbox?: boolean;
+  readonly preparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
   readonly registry: RuntimeSandboxRegistry;
   readonly sessionId: string;
   readonly state: SandboxState | null;
@@ -122,7 +126,11 @@ export async function ensureSandboxAccess(
   let requiring: Promise<OpenedSandbox> | undefined;
   const tracking = input.shutdownTracking ?? "session";
   const appRoot =
-    getRuntimeCompiledArtifactsSandboxAppRoot(input.compiledArtifactsSource) ?? process.cwd();
+    input.appRoot ??
+    (input.compiledArtifactsSource !== undefined
+      ? getRuntimeCompiledArtifactsSandboxAppRoot(input.compiledArtifactsSource)
+      : undefined) ??
+    process.cwd();
   const idle = input.ownsSandbox === false ? undefined : idleStop(input.registry, input.sessionId);
   const idleTimeoutMs = idle?.idleTimeoutMs;
   let running = input.state?.running !== undefined;
@@ -189,6 +197,7 @@ export async function ensureSandboxAccess(
     const artifact = await loadSandboxPreparedArtifact({
       compiledArtifactsSource: input.compiledArtifactsSource,
       nodeId: ownerNodeId,
+      preparedArtifacts: input.preparedArtifacts,
       providerName: provider.providerName,
     });
     if (artifact === undefined) {
@@ -285,7 +294,7 @@ export async function ensureSandboxAccess(
     if (context.kind === "tool-session" && provider.implementation.toolSessions !== true) {
       throw new ToolSessionSandboxUnsupportedError(provider.providerName);
     }
-    if (isEveDevEnvironment() && input.compiledArtifactsSource.kind === "disk") {
+    if (isEveDevEnvironment() && input.compiledArtifactsSource?.kind === "disk") {
       await ensureDevelopmentSandboxesPrepared({
         compiledArtifactsSource: input.compiledArtifactsSource,
         nodeId: ownerNodeId,
@@ -422,6 +431,7 @@ export async function ensureSandboxAccess(
       loadSandboxPreparedArtifact({
         compiledArtifactsSource: input.compiledArtifactsSource,
         nodeId: ownerNodeId,
+        preparedArtifacts: input.preparedArtifacts,
         providerName: provider.providerName,
       }),
     );

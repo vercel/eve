@@ -40,7 +40,10 @@ import type {
   InternalAgentDefinition,
   AgentToolExposure,
 } from "#shared/agent-definition.js";
-import type { RuntimeDynamicModelReference } from "#runtime/agent/bootstrap.js";
+import type {
+  RuntimeDynamicModelReference,
+  RuntimeModelReference,
+} from "#runtime/agent/bootstrap.js";
 import type { InternalToolDefinitionWithExecuteFn } from "#tools/definition.js";
 import type { CompiledToolBehavior } from "#tools/behavior.js";
 import type { SandboxEnvironmentIdentity, SandboxSelector } from "#shared/sandbox-environment.js";
@@ -121,6 +124,10 @@ export type ResolvedToolDefinition = Readonly<
   >
 > &
   ResolvedModuleSourceRef & {
+    readonly agentToolModels?: ReadonlyMap<
+      string,
+      import("#models/options.js").NormalizedModelOption
+    >;
     readonly behavior?: CompiledToolBehavior;
     readonly owner: AgentSourceOwner;
     readonly inputSchema: ToolSchema | null;
@@ -132,6 +139,7 @@ export type ResolvedToolDefinition = Readonly<
       output: unknown,
       ctx: ToolModelOutputContext,
     ) => ToolModelOutput | Promise<ToolModelOutput>;
+    readonly workflowDefinition?: object;
     readonly workflowProgram?: WorkflowProgramOptions;
   };
 
@@ -214,7 +222,7 @@ export type ResolvedAgentDefinition = Readonly<
     (
       | {
           dynamicModel?: never;
-          model: InternalAgentDefinition["model"];
+          model: RuntimeModelReference;
         }
       | {
           dynamicModel: RuntimeDynamicModelReference;
@@ -282,6 +290,7 @@ export interface ResolvedAgent {
   readonly metadata: ResolvedAgentMetadata;
   readonly instructions: readonly ResolvedInstructionsDefinition[];
   readonly sandbox: ResolvedSandboxDefinition;
+  readonly schedules?: readonly ResolvedScheduleDefinition[];
   readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
   readonly skills: readonly ResolvedSkillDefinition[];
   readonly tools: readonly ResolvedToolDefinition[];

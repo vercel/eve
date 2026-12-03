@@ -1,141 +1,149 @@
-import { type CompactionStrategy, compactionStrategy } from "#shared/compaction-strategy.js";
+import type { ApprovalPolicy } from "#approval/definition.js";
 import type {
   CompiledAgentNodeManifest,
   CompiledAgentResources,
-  CompiledInstructionsDefinition,
+  CompiledRuntimeModelReference,
 } from "#compiler/manifest.js";
-import type { AgentSourceOwner } from "#compiler/source-graph.js";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
+import type { AgentSourceOwner } from "#compiler/source-graph.js";
+import { stripLogicalPathExtension } from "#discover/filesystem.js";
+import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
+import { isRuntimeLanguageModel } from "#internal/runtime-model.js";
+import { isDefinedModel } from "#models/definition.js";
+import { registerLiveRuntimeModel } from "#runtime/agent/resolve-model.js";
 import { resolveChannelDefinition } from "#runtime/resolve-channel.js";
-
 import { resolveConnectionDefinition } from "#runtime/resolve-connection.js";
 import { resolveDefinition, resolveScheduleCollection } from "#runtime/resolve-definition.js";
-import { stripLogicalPathExtension } from "#discover/filesystem.js";
-import { createResolvedModuleSourceRef } from "#runtime/resolve-helpers.js";
+import {
+  createResolvedModuleSourceRef,
+  loadResolvedModuleExport,
+} from "#runtime/resolve-helpers.js";
 import { resolveSandboxDefinition } from "#runtime/resolve-sandbox.js";
 import { resolveToolDefinition } from "#runtime/resolve-tool.js";
-import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
-import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
-import type {
-  ResolvedAgent,
-  ResolvedChannelDefinition,
-  ResolvedSkillDefinition,
-  ResolvedInstructionsDefinition,
-} from "#runtime/types.js";
-import type { AgentToolExposure, SessionUsageLimit } from "#shared/agent-definition.js";
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { ResolvedAgent, ResolvedAgentDefinition } from "#runtime/types.js";
+import {
+  isDynamicModelDefinition,
+  type PublicAgentDynamicModelDefinition,
+  type SessionUsageLimit,
+} from "#shared/agent-definition.js";
+import { type CompactionStrategy, compactionStrategy } from "#shared/compaction-strategy.js";
 
-interface ResolveAgentInput {
+export async function resolveAgent(input: {
+  inlineLiveModels?: boolean;
   manifest: CompiledAgentNodeManifest | CompiledAgentResources;
   moduleMap: CompiledModuleMap;
   nodeId?: string;
-}
-
-export async function resolveAgent(input: ResolveAgentInput): Promise<ResolvedAgent> {
-  const resolvedSkills = input.manifest.skills.map((skill) => ({
-    ...skill,
-    owner: requireCompiledSourceOwner(input.manifest, skill),
-    metadata:
-      skill.metadata === undefined
-        ? undefined
-        : {
-            ...skill.metadata,
-          },
-  })) satisfies ResolvedSkillDefinition[];
-  const resolvedChannels: ResolvedChannelDefinition[] = await Promise.all(
-    input.manifest.channelRoutes.effective.map((channelEntry) =>
-      resolveChannelDefinition(channelEntry, input.moduleMap, input.nodeId),
-    ),
-  );
-  const resolvedTools = await Promise.all(
-    input.manifest.tools.map((toolDefinition) =>
-      resolveToolDefinition(
-        toolDefinition,
-        input.moduleMap,
-        input.nodeId,
-        requireBindingOwner(input.manifest, toolDefinition.sourceId),
+}): Promise<ResolvedAgent> {
+  const { manifest, moduleMap, nodeId } = input;
+  const scope = { moduleMap, nodeId, toolFiles: toolFileNames(manifest) };
+  const [channels, tools, definitions, connections, sandbox] = await Promise.all([
+    Promise.all(
+      manifest.channelRoutes.effective.map((entry) =>
+        resolveChannelDefinition(entry, moduleMap, nodeId),
       ),
     ),
-  );
-  const scope = {
-    moduleMap: input.moduleMap,
-    nodeId: input.nodeId,
-    toolFiles: toolFileNames(input.manifest),
-  };
-  const definitions = await Promise.all([
-    ...input.manifest.definitions.map((definition) => resolveDefinition(definition, scope)),
-    ...input.manifest.scheduleCollections.map((collection) =>
-      resolveScheduleCollection(collection, scope),
+    Promise.all(
+      manifest.tools.map((tool) =>
+        resolveToolDefinition(
+          tool,
+          moduleMap,
+          nodeId,
+          requireBindingOwner(manifest, tool.sourceId),
+        ),
+      ),
     ),
+    Promise.all([
+      ...manifest.definitions.map((definition) => resolveDefinition(definition, scope)),
+      ...manifest.scheduleCollections.map((collection) =>
+        resolveScheduleCollection(collection, scope),
+      ),
+    ]),
+    Promise.all(
+      manifest.connections.map((conn) => resolveConnectionDefinition(conn, moduleMap, nodeId)),
+    ),
+    resolveSandboxDefinition(manifest.sandbox, moduleMap, nodeId),
   ]);
-  const resolvedConnections = await Promise.all(
-    input.manifest.connections.map((connectionDefinition) =>
-      resolveConnectionDefinition(connectionDefinition, input.moduleMap, input.nodeId),
-    ),
-  );
-  const authoredSandbox = await resolveSandboxDefinition(
-    input.manifest.sandbox,
-    input.moduleMap,
-    input.nodeId,
-  );
-  const instructions = input.manifest.instructions.map((definition) =>
-    createResolvedInstructionsDefinition(input.manifest, definition),
-  );
-  const workspaceResourceRoot = input.manifest.workspaceResourceRoot;
-  const resolvedAgent: ResolvedAgent = {
-    channels: resolvedChannels,
-    connections: resolvedConnections,
+  const skills = manifest.skills.map((skill) => ({
+    ...skill,
+    metadata: skill.metadata === undefined ? undefined : { ...skill.metadata },
+    owner: requireCompiledSourceOwner(manifest, skill),
+  }));
+  const instructions = manifest.instructions.map((entry) => ({
+    content: entry.content,
+    logicalPath: entry.logicalPath,
+    name: entry.name,
+    owner: requireCompiledSourceOwner(manifest, entry),
+    role: entry.role,
+    sourceId: entry.sourceId,
+    sourceKind: entry.sourceKind,
+  }));
+  const resolved: ResolvedAgent = {
+    channels,
+    connections,
     definitions,
     instructions,
     metadata: {
-      agentRoot: input.manifest.agentRoot,
-      appRoot: input.manifest.appRoot,
-      diagnosticsSummary: input.manifest.diagnosticsSummary,
+      agentRoot: manifest.agentRoot,
+      appRoot: manifest.appRoot,
+      diagnosticsSummary: { ...manifest.diagnosticsSummary },
     },
-    sandbox: authoredSandbox,
-    workspaceResourceRoot,
-    skills: resolvedSkills,
-    tools: resolvedTools,
-    workspaceSpec: { rootEntries: [...workspaceResourceRoot.rootEntries] },
+    sandbox,
+    ...(manifest.schedules.length > 0 && { schedules: manifest.schedules }),
+    skills,
+    tools,
+    workspaceResourceRoot: manifest.workspaceResourceRoot,
+    workspaceSpec: {
+      ...(manifest.workspaceResourceRoot.contentHash !== undefined && {
+        contentHash: manifest.workspaceResourceRoot.contentHash,
+      }),
+      rootEntries: manifest.workspaceResourceRoot.rootEntries,
+    },
   };
-
-  return "config" in input.manifest
-    ? {
-        ...resolvedAgent,
-        config: createResolvedAgentConfig(
-          input.manifest,
-          await loadAgentConfigFunctions(input.manifest, input.moduleMap, input.nodeId),
-        ),
-      }
-    : resolvedAgent;
+  if (!("config" in manifest)) return resolved;
+  const fns = await resolveAgentConfigFunctions(
+    manifest,
+    moduleMap,
+    nodeId,
+    input.inlineLiveModels === true,
+  );
+  return { ...resolved, config: createResolvedAgentConfig(manifest, fns) };
 }
 
 interface AgentConfigFunctions {
   readonly approval?: ApprovalPolicy;
   readonly compact?: CompactionStrategy;
+  readonly compactionLiveModelId?: string;
+  readonly dynamicModelDefinition?: PublicAgentDynamicModelDefinition;
+  readonly liveModelId?: string;
   readonly sessionUsage?: SessionUsageLimit | false;
 }
 
-async function loadAgentConfigFunctions(
+async function resolveAgentConfigFunctions(
   manifest: CompiledAgentNodeManifest,
   moduleMap: CompiledModuleMap,
   nodeId: string | undefined,
+  inlineLiveModels: boolean,
 ): Promise<AgentConfigFunctions> {
   const sessionUsage = manifest.config.limits?.sessionUsage;
   const approval = manifest.config.approval === true;
+  const compact = manifest.config.experimental?.compaction === true;
+  const needsLiveModel =
+    inlineLiveModels &&
+    (manifest.config.model?.source !== undefined ||
+      manifest.config.compaction?.model?.source !== undefined ||
+      manifest.config.dynamicModel !== undefined);
   const source = manifest.config.source;
   if (approval && source === undefined) {
     throw new Error(
       'The compiled agent marks an "approval" policy but has no agent config module.',
     );
   }
-  const compact = manifest.config.experimental?.compaction === true;
   if (compact && source === undefined) {
     throw new Error(
       'The compiled agent marks an "experimental.compaction" strategy but has no agent config module.',
     );
   }
-  if ((sessionUsage !== true && !approval && !compact) || source === undefined) {
+  if ((sessionUsage !== true && !approval && !compact && !needsLiveModel) || source === undefined) {
     return sessionUsage === false ? { sessionUsage: false } : {};
   }
   const definition = await loadResolvedModuleExport({
@@ -159,10 +167,25 @@ async function loadAgentConfigFunctions(
       `The compiled agent marks an "experimental.compaction" strategy, but "${source.logicalPath}" no longer exports one. Rebuild the agent.`,
     );
   }
+  const toLiveId = (value: unknown): string | undefined =>
+    isDefinedModel(value) || isRuntimeLanguageModel(value)
+      ? registerLiveRuntimeModel(value)
+      : undefined;
   return {
     ...(approval && { approval: authored.approval }),
-    ...(compaction !== undefined &&
-      compact && { compact: compactionStrategy(compaction, "experimental.compaction") }),
+    ...(compact &&
+      compaction !== undefined && {
+        compact: compactionStrategy(compaction, "experimental.compaction"),
+      }),
+    ...(inlineLiveModels &&
+      manifest.config.model?.source !== undefined && { liveModelId: toLiveId(authored.model) }),
+    ...(inlineLiveModels &&
+      manifest.config.compaction?.model?.source !== undefined && {
+        compactionLiveModelId: toLiveId(authored.compaction?.model),
+      }),
+    ...(inlineLiveModels &&
+      manifest.config.dynamicModel !== undefined &&
+      isDynamicModelDefinition(authored.model) && { dynamicModelDefinition: authored.model }),
     sessionUsage: sessionUsage === false ? false : authored.limits?.sessionUsage,
   };
 }
@@ -170,168 +193,97 @@ async function loadAgentConfigFunctions(
 function requireBindingOwner(
   manifest: CompiledAgentNodeManifest | CompiledAgentResources,
   sourceId: string,
-) {
+): AgentSourceOwner {
   const binding = manifest.bindings[sourceId];
   if (binding === undefined) throw new Error(`Compiled source "${sourceId}" has no binding.`);
   return binding.owner;
 }
 
-function createResolvedInstructionsDefinition(
-  manifest: CompiledAgentNodeManifest | CompiledAgentResources,
-  instructions: CompiledInstructionsDefinition,
-): ResolvedInstructionsDefinition {
-  return {
-    content: instructions.content,
-    name: instructions.name,
-    owner: requireCompiledSourceOwner(manifest, instructions),
-    logicalPath: instructions.logicalPath,
-    role: instructions.role,
-    sourceId: instructions.sourceId,
-    sourceKind: instructions.sourceKind,
-  };
-}
-
 function requireCompiledSourceOwner(
   manifest: CompiledAgentNodeManifest | CompiledAgentResources,
-  source: {
-    readonly owner?: AgentSourceOwner;
-    readonly sourceId: string;
-  },
+  source: { readonly owner?: AgentSourceOwner; readonly sourceId: string },
 ): AgentSourceOwner {
   const owner = manifest.bindings[source.sourceId]?.owner ?? source.owner;
-  if (owner === undefined) {
-    throw new Error(`Compiled source "${source.sourceId}" has no owner.`);
-  }
+  if (owner === undefined) throw new Error(`Compiled source "${source.sourceId}" has no owner.`);
   return owner;
+}
+
+function resolveModelRef(model: CompiledRuntimeModelReference, liveModelId?: string) {
+  return {
+    contextWindowTokens: model.contextWindowTokens,
+    id: model.id,
+    ...(liveModelId !== undefined && { liveModelId }),
+    maxOutputTokens: model.maxOutputTokens,
+    promptCache: model.promptCache,
+    providerOptions: model.providerOptions,
+    ...(model.source !== undefined && {
+      source: {
+        exportName: model.source.exportName,
+        logicalPath: model.source.logicalPath,
+        sourceId: model.source.sourceId,
+        sourceKind: "module" as const,
+      },
+      ...(model.sourceField !== undefined && { sourceField: model.sourceField }),
+    }),
+  };
 }
 
 function createResolvedAgentConfig(
   manifest: CompiledAgentNodeManifest,
-  { approval, compact, sessionUsage }: AgentConfigFunctions,
-): NonNullable<ResolvedAgent["config"]> {
-  const config: {
-    approval?: ApprovalPolicy;
-    compaction?: NonNullable<ResolvedAgent["config"]>["compaction"];
-    defaultTools?: boolean;
-    description?: string;
-    experimental?: NonNullable<ResolvedAgent["config"]>["experimental"];
-    name: string;
-    reasoning?: NonNullable<ResolvedAgent["config"]>["reasoning"];
-    source?: NonNullable<ResolvedAgent["config"]>["source"];
-    tool?: AgentToolExposure;
-    limits?: NonNullable<ResolvedAgent["config"]>["limits"];
-  } = {
-    name: manifest.config.name,
-  };
-
-  if (manifest.config.defaultTools !== undefined) {
-    config.defaultTools = manifest.config.defaultTools;
-  }
-  if (approval !== undefined) {
-    config.approval = approval;
-  }
-  if (manifest.config.description !== undefined) {
-    config.description = manifest.config.description;
-  }
-
-  if (manifest.config.compaction !== undefined) {
-    const compaction: {
-      model?: NonNullable<NonNullable<ResolvedAgent["config"]>["compaction"]>["model"];
-      thresholdPercent?: number;
-    } = {};
-
-    if (manifest.config.compaction.model !== undefined) {
-      compaction.model =
-        manifest.config.compaction.model.source === undefined
-          ? {
-              contextWindowTokens: manifest.config.compaction.model.contextWindowTokens,
-              id: manifest.config.compaction.model.id,
-              providerOptions: manifest.config.compaction.model.providerOptions,
-            }
-          : {
-              contextWindowTokens: manifest.config.compaction.model.contextWindowTokens,
-              id: manifest.config.compaction.model.id,
-              providerOptions: manifest.config.compaction.model.providerOptions,
-              source: {
-                exportName: manifest.config.compaction.model.source.exportName,
-                sourceKind: "module" as const,
-                logicalPath: manifest.config.compaction.model.source.logicalPath,
-                sourceId: manifest.config.compaction.model.source.sourceId,
+  {
+    approval,
+    compact,
+    compactionLiveModelId,
+    dynamicModelDefinition,
+    liveModelId,
+    sessionUsage,
+  }: AgentConfigFunctions,
+): ResolvedAgentDefinition {
+  const c = manifest.config;
+  const base = {
+    name: c.name,
+    ...(c.defaultTools !== undefined && { defaultTools: c.defaultTools }),
+    ...(approval !== undefined && { approval }),
+    ...(c.description !== undefined && { description: c.description }),
+    ...(c.compaction !== undefined && {
+      compaction: {
+        ...(c.compaction.model !== undefined && {
+          model: resolveModelRef(c.compaction.model, compactionLiveModelId),
+        }),
+        ...(c.compaction.thresholdPercent !== undefined && {
+          thresholdPercent: c.compaction.thresholdPercent,
+        }),
+      },
+    }),
+    ...(c.experimental !== undefined && {
+      experimental: {
+        ...(compact !== undefined && { compaction: compact }),
+        workflow:
+          c.experimental.workflow === undefined
+            ? undefined
+            : {
+                modelCallsPerStep: c.experimental.workflow.modelCallsPerStep,
+                retention: c.experimental.workflow.retention,
+                world: c.experimental.workflow.world,
               },
-              sourceField: manifest.config.compaction.model.sourceField,
-            };
-    }
-
-    if (manifest.config.compaction.thresholdPercent !== undefined) {
-      compaction.thresholdPercent = manifest.config.compaction.thresholdPercent;
-    }
-
-    config.compaction = compaction;
-  }
-
-  if (manifest.config.experimental !== undefined) {
-    config.experimental = {
-      ...(compact !== undefined && { compaction: compact }),
-      workflow:
-        manifest.config.experimental.workflow === undefined
-          ? undefined
-          : {
-              modelCallsPerStep: manifest.config.experimental.workflow.modelCallsPerStep,
-              retention: manifest.config.experimental.workflow.retention,
-              world: manifest.config.experimental.workflow.world,
-            },
-    };
-  }
-
-  if (manifest.config.reasoning !== undefined) {
-    config.reasoning = manifest.config.reasoning;
-  }
-
-  if (manifest.config.source !== undefined) {
-    config.source = createResolvedModuleSourceRef(manifest.config.source);
-  }
-
-  if (manifest.config.tool !== undefined) {
-    config.tool = manifest.config.tool;
-  }
-
-  if (manifest.config.limits !== undefined) {
-    config.limits = { sessionTimeoutMs: manifest.config.limits.sessionTimeoutMs, sessionUsage };
-  }
-
-  if (manifest.config.dynamicModel !== undefined) {
-    return {
-      ...config,
-      dynamicModel: createResolvedModuleSourceRef(manifest.config.dynamicModel),
-    };
-  }
-
-  const model = manifest.config.model;
-  return {
-    ...config,
-    model:
-      model.source === undefined
-        ? {
-            id: model.id,
-            contextWindowTokens: model.contextWindowTokens,
-            promptCache: model.promptCache,
-            maxOutputTokens: model.maxOutputTokens,
-            providerOptions: model.providerOptions,
-          }
-        : {
-            contextWindowTokens: model.contextWindowTokens,
-            maxOutputTokens: model.maxOutputTokens,
-            id: model.id,
-            promptCache: model.promptCache,
-            providerOptions: model.providerOptions,
-            source: {
-              exportName: model.source.exportName,
-              sourceKind: "module" as const,
-              logicalPath: model.source.logicalPath,
-              sourceId: model.source.sourceId,
-            },
-          },
+      },
+    }),
+    ...(c.reasoning !== undefined && { reasoning: c.reasoning }),
+    ...(c.source !== undefined && { source: createResolvedModuleSourceRef(c.source) }),
+    ...(c.tool !== undefined && { tool: c.tool }),
+    ...(c.limits !== undefined && {
+      limits: { sessionTimeoutMs: c.limits.sessionTimeoutMs, sessionUsage },
+    }),
   };
+  return c.dynamicModel !== undefined
+    ? {
+        ...base,
+        dynamicModel: {
+          ...createResolvedModuleSourceRef(c.dynamicModel),
+          ...(dynamicModelDefinition !== undefined && { definition: dynamicModelDefinition }),
+        },
+      }
+    : { ...base, model: resolveModelRef(c.model, liveModelId) };
 }
 
 function toolFileNames(

@@ -35,9 +35,10 @@ import { formatValidationError } from "#runtime/validation.js";
 import { renameWithTransientBusyRetry } from "#shared/rename-with-retry.js";
 
 export async function loadCompiledModuleMapFromAuthoredSource(input: {
-  readonly compiledArtifactsSource:
+  readonly compiledArtifactsSource?:
     | RuntimeDiskCompiledArtifactsSource
     | RuntimeMemoryCompiledArtifactsSource;
+  readonly runtimeAppRoot?: string;
   readonly authoredAppRoot?: string;
   readonly manifest?: CompiledAgentManifest;
   readonly moduleGraph?: AuthoredModuleGraph | "shared";
@@ -45,11 +46,13 @@ export async function loadCompiledModuleMapFromAuthoredSource(input: {
   const manifest =
     input.manifest ??
     (await loadCompiledManifest({
-      compiledArtifactsSource: input.compiledArtifactsSource,
+      compiledArtifactsSource: input.compiledArtifactsSource!,
     }));
+  const runtimeAppRoot =
+    input.runtimeAppRoot ?? input.compiledArtifactsSource?.appRoot ?? manifest.appRoot;
   return await hydrateCompiledModuleMapFromManifest(
     manifest,
-    input.compiledArtifactsSource.appRoot,
+    runtimeAppRoot,
     input.authoredAppRoot,
     input.moduleGraph,
   );

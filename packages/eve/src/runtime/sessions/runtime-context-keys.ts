@@ -12,7 +12,7 @@ import {
   type DurableCompiledArtifactsSource,
   resolveDurableCompiledArtifactsSource,
 } from "#runtime/durable-compiled-artifacts-source.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { resolveAgentGraph, type AgentNodeBundle } from "#runtime/graph.js";
 import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import {
   type BundleReference,
@@ -26,7 +26,7 @@ interface SerializedAdapter {
   readonly state: Record<string, unknown>;
 }
 
-export type CompiledBundle = CompiledRuntimeAgentBundle;
+export type CompiledBundle = AgentNodeBundle;
 
 interface SerializedBundleReference {
   readonly nodeId?: string;
@@ -76,6 +76,16 @@ export async function resolveSessionAgent(reference: SessionAgentReference): Pro
         compiledArtifactsSource: resolveDurableCompiledArtifactsSource(reference.source),
         nodeId: reference.nodeId,
       });
+    case "graph": {
+      const graph = resolveAgentGraph(reference.graphId);
+      if (graph === undefined) {
+        throw new Error(
+          `In-memory agent graph "${reference.graphId}" is no longer registered in this process.`,
+        );
+      }
+      const { fromAgentGraph } = await import("#definitions/compiled-agent.js");
+      return fromAgentGraph(graph, { nodeId: reference.nodeId });
+    }
     case "runtime":
       return resolveHeldSessionAgent(reference.id);
   }
@@ -90,6 +100,7 @@ export function writeAgentReference(reference: SessionAgentReference): readonly 
       };
       return [BUNDLE_CONTEXT_KEY_NAME, stored];
     }
+    case "graph":
     case "runtime":
       return [SESSION_AGENT_CONTEXT_KEY_NAME, reference];
   }

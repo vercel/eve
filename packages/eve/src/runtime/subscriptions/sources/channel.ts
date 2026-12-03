@@ -76,7 +76,15 @@ export const channelSource: SubscriptionSourceRuntime = {
       );
     const attach = createAttachSessionFn(
       installedInProcessRuntime() ??
-        createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
+        createWorkflowRuntime(
+          bundle.compiledArtifactsSource !== undefined
+            ? { compiledArtifactsSource: bundle.compiledArtifactsSource }
+            : {
+                agent: await (
+                  await import("#runtime/sessions/compiled-session-agent.js")
+                ).compiledSessionAgent(bundle),
+              },
+        ),
       {
         turnPolicy: "queue",
         channelKind: SUBSCRIPTION_CHANNEL_KIND,

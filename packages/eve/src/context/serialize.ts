@@ -90,6 +90,7 @@ async function adoptLegacyStateLayout(
   data: Record<string, unknown>,
   bundle: CompiledBundle,
 ): Promise<Record<string, unknown>> {
+  if (bundle.compiledArtifactsSource === undefined) return data;
   const manifest = await loadCompiledManifest({
     compiledArtifactsSource: bundle.compiledArtifactsSource,
   });

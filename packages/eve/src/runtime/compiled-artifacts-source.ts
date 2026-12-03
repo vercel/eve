@@ -2,6 +2,7 @@ import type { CompileMetadata } from "#compiler/artifact-contract.js";
 import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import type { CompiledModuleMap } from "#compiler/module-map.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
+import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 
 export type RuntimeCompiledArtifactsSource =
   | RuntimeBundledCompiledArtifactsSource
@@ -13,10 +14,11 @@ export interface RuntimeMemoryCompiledArtifactsSource {
   readonly id: string;
   readonly kind: "memory";
   readonly manifest: CompiledAgentManifest;
-  readonly metadata: CompileMetadata;
+  readonly metadata: CompileMetadata | null;
   readonly modelMetadata: ModelMetadata;
   readonly moduleMap?: CompiledModuleMap;
   readonly sandboxAppRoot?: string;
+  sandboxPreparedArtifacts?: SandboxPreparedArtifactsManifest;
   readonly sandboxScope?: string;
 }
 
@@ -75,7 +77,7 @@ export function createMemoryRuntimeCompiledArtifactsSource(input: {
   readonly appRoot: string;
   readonly id: string;
   readonly manifest: CompiledAgentManifest;
-  readonly metadata: CompileMetadata;
+  readonly metadata: CompileMetadata | null;
   readonly modelMetadata: ModelMetadata;
   readonly moduleMap?: CompiledModuleMap;
   readonly sandboxAppRoot?: string;

@@ -233,14 +233,12 @@ export async function startInProcessHttpServer(
 
     const resolveAppRoot = (): string => {
       const compiled = getAgent().compiled;
-      return (
-        options.appRoot ??
-        (compiled?.compiledArtifactsSource.kind === "disk" ||
-        compiled?.compiledArtifactsSource.kind === "memory"
-          ? (compiled.compiledArtifactsSource.sandboxAppRoot ??
-            compiled.compiledArtifactsSource.appRoot)
-          : process.cwd())
-      );
+      if (options.appRoot !== undefined) return options.appRoot;
+      if (compiled?.agentGraph !== undefined) return compiled.agentGraph.appRoot;
+      const source = compiled?.compiledArtifactsSource;
+      return source?.kind === "disk" || source?.kind === "memory"
+        ? (source.sandboxAppRoot ?? source.appRoot)
+        : process.cwd();
     };
 
     const resolveArtifactsConfig = (): DevelopmentNitroArtifactsConfig => ({
@@ -259,12 +257,24 @@ export async function startInProcessHttpServer(
       if (compiled === undefined) {
         throw new Error("In-process HTTP server requires a compiled agent bundle.");
       }
+      const source = compiled.compiledArtifactsSource;
       const manifest =
-        compiled.compiledArtifactsSource.kind === "memory"
-          ? compiled.compiledArtifactsSource.manifest
-          : await loadCompiledManifest({
-              compiledArtifactsSource: compiled.compiledArtifactsSource,
-            });
+        source === undefined
+          ? {
+              channelRoutes: compiled.agentGraph?.channelRoutes ?? {
+                effective: [],
+                preflight: [],
+                shadowed: [],
+              },
+              config: { name: currentAgent.name ?? currentAgent.id },
+              connections: [],
+              scheduleCollections: [],
+            }
+          : source.kind === "memory"
+            ? source.manifest
+            : await loadCompiledManifest({
+                compiledArtifactsSource: source,
+              });
       const artifactsConfig = resolveArtifactsConfig();
       const routeTable = createHostRouteTable({
         manifest,

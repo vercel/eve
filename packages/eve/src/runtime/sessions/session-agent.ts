@@ -8,10 +8,10 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { DurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID, type AgentNodeBundle } from "#runtime/graph.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import type {
   AgentReasoningDefinition,
   AgentWorkflowRetentionDefinition,
@@ -40,16 +40,26 @@ export interface BundleReference {
   readonly nodeId?: string;
 }
 
+export interface GraphReference {
+  readonly kind: "graph";
+  readonly graphId: string;
+  readonly nodeId?: string;
+}
+
 export interface HeldReference {
   readonly kind: "runtime";
   readonly id: string;
 }
 
-export type SessionAgentReference = BundleReference | HeldReference;
+export type SessionAgentReference = BundleReference | GraphReference | HeldReference;
 
 export interface AgentSandbox {
   readonly registry: RuntimeSandboxRegistry;
-  readonly template: { readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource };
+  readonly template: {
+    readonly appRoot?: string;
+    readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
+    readonly preparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
+  };
 }
 
 export interface SessionAgent {
@@ -65,7 +75,7 @@ export interface SessionAgent {
   roster(dynamicSelections: DynamicSubagentSelections): AgentRoster;
   sandbox(): Promise<AgentSandbox | undefined>;
   connections(): readonly ResolvedConnectionDefinition[] | undefined;
-  readonly compiled?: CompiledRuntimeAgentBundle;
+  readonly compiled?: AgentNodeBundle;
 }
 
 export function runtimeNodeId(agent: Pick<SessionAgent, "nodeId">): string {

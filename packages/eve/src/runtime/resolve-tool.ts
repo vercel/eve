@@ -1,22 +1,78 @@
 import type { CompiledToolDefinition } from "#compiler/manifest.js";
+import type { CompiledModuleMap } from "#compiler/module-map.js";
+import type { AgentSourceOwner } from "#compiler/source-graph.js";
+import { normalizeApproval } from "#internal/authored-definition/approval.js";
+import { registerDefinitionSource } from "#internal/authored-definition/source-identity.js";
+import { expectFunction, expectObjectRecord } from "#internal/authored-module.js";
+import { loadResolvedModuleExport, ResolveAgentError } from "#runtime/resolve-helpers.js";
+import type { ResolvedToolDefinition } from "#runtime/types.js";
+import { toErrorMessage } from "#shared/errors.js";
 import {
-  isFrameworkTool,
   frameworkTool,
+  isFrameworkTool,
   isInteractionOnly,
   isPromotesToTask,
   markInteractionOnly,
   markPromotesToTask,
 } from "#tools/provided/framework-tool.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
-import { expectFunction, expectObjectRecord } from "#internal/authored-module.js";
-import { normalizeApproval } from "#internal/authored-definition/approval.js";
-import { registerDefinitionSource } from "#internal/authored-definition/source-identity.js";
 import { isToolSchema, toInputSchema, toOutputSchema } from "#tools/schema.js";
-import { toErrorMessage } from "#shared/errors.js";
-import { loadResolvedModuleExport, ResolveAgentError } from "#runtime/resolve-helpers.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
-import type { AgentSourceOwner } from "#compiler/source-graph.js";
 import { createWorkflowProgramExecuteInput } from "#tools/workflow-program-input.js";
+
+type LabelCallbacks = Exclude<NonNullable<ResolvedToolDefinition["label"]>, false>;
+
+export function hydrateResolvedTool(
+  definition: CompiledToolDefinition,
+  record: Record<string, unknown>,
+  owner: AgentSourceOwner,
+  extras?: Pick<ResolvedToolDefinition, "agentToolModels" | "workflowDefinition">,
+): ResolvedToolDefinition {
+  registerDefinitionSource(
+    record,
+    { kind: "tool", logicalPath: definition.logicalPath, name: definition.name },
+    `tool:${record.description}`,
+  );
+  const execute =
+    definition.behavior?.handling?.kind === "workflow-tool" ||
+    definition.behavior?.handling?.kind === "dispatch"
+      ? undefined
+      : (expectFunction(
+          record.execute,
+          `Expected the tool export "${definition.exportName ?? "default"}" from "${definition.logicalPath}" to provide an execute function.`,
+        ) as NonNullable<ResolvedToolDefinition["execute"]>);
+  const workflowProgram = definition.workflowProgram;
+  const resolved: ResolvedToolDefinition = {
+    ...(extras?.agentToolModels !== undefined && { agentToolModels: extras.agentToolModels }),
+    availableInSubagents: definition.availableInSubagents,
+    behavior: definition.behavior,
+    deferred: definition.deferred,
+    description: definition.description,
+    execute,
+    executeInput:
+      workflowProgram === undefined
+        ? undefined
+        : (input: unknown) => createWorkflowProgramExecuteInput(workflowProgram, input),
+    exportName: definition.exportName,
+    inputSchema: isToolSchema(record.inputSchema)
+      ? record.inputSchema
+      : toInputSchema(definition.inputSchema),
+    logicalPath: definition.logicalPath,
+    name: definition.name,
+    outputSchema: isToolSchema(record.outputSchema)
+      ? record.outputSchema
+      : toOutputSchema(definition.outputSchema),
+    owner,
+    sourceId: definition.sourceId,
+    sourceKind: "module",
+    ...(extras?.workflowDefinition !== undefined && {
+      workflowDefinition: extras.workflowDefinition,
+    }),
+    ...(workflowProgram !== undefined && { workflowProgram }),
+    ...extractToolOptionalHooks(record, definition.logicalPath),
+  };
+  const marked = isFrameworkTool(record) ? frameworkTool(resolved) : resolved;
+  const withInteraction = isInteractionOnly(record.execute) ? markInteractionOnly(marked) : marked;
+  return isPromotesToTask(record.execute) ? markPromotesToTask(withInteraction) : withInteraction;
+}
 
 export async function resolveToolDefinition(
   definition: CompiledToolDefinition,
@@ -43,149 +99,85 @@ export async function resolveToolDefinition(
       : resolved;
   }
   try {
-    const resolvedExportValue = await loadResolvedModuleExport({
+    const value = await loadResolvedModuleExport({
       definition,
       kindLabel: "tool",
       moduleMap,
       nodeId,
     });
-    const resolvedRecord = expectObjectRecord(
-      resolvedExportValue,
-      describe(definition, "to return an object"),
+    const record = expectObjectRecord(
+      value,
+      `Expected the tool export "${definition.exportName ?? "default"}" from "${definition.logicalPath}" to return an object.`,
     );
-
-    registerDefinitionSource(
-      resolvedRecord,
-      { kind: "tool", logicalPath: definition.logicalPath, name: definition.name },
-      `tool:${resolvedRecord.description}`,
-    );
-
-    const execute =
-      definition.behavior?.handling?.kind === "workflow-tool"
-        ? undefined
-        : (expectFunction(
-            resolvedRecord.execute,
-            describe(definition, "to provide an execute function"),
-          ) as NonNullable<ResolvedToolDefinition["execute"]>);
-    const inputSchema = isToolSchema(resolvedRecord.inputSchema)
-      ? resolvedRecord.inputSchema
-      : toInputSchema(definition.inputSchema);
-    const outputSchema = isToolSchema(resolvedRecord.outputSchema)
-      ? resolvedRecord.outputSchema
-      : toOutputSchema(definition.outputSchema);
-    const workflowProgram = definition.workflowProgram;
-    const executeInput =
-      workflowProgram === undefined
-        ? undefined
-        : (input: unknown) => createWorkflowProgramExecuteInput(workflowProgram, input);
-
-    const resolved: ResolvedToolDefinition = {
-      availableInSubagents: definition.availableInSubagents,
-      behavior: definition.behavior,
-      deferred: definition.deferred,
-      description: definition.description,
-      execute,
-      executeInput,
-      exportName: definition.exportName,
-      inputSchema,
-      logicalPath: definition.logicalPath,
-      name: definition.name,
+    return hydrateResolvedTool(
+      definition,
+      record,
       owner,
-      outputSchema,
-      sourceId: definition.sourceId,
-      sourceKind: "module",
-      ...(workflowProgram !== undefined && { workflowProgram }),
-      ...extractOptionalHooks(resolvedRecord, definition),
-    };
-    const marked = isFrameworkTool(resolvedRecord) ? frameworkTool(resolved) : resolved;
-    const withInteraction = isInteractionOnly(resolvedRecord.execute)
-      ? markInteractionOnly(marked)
-      : marked;
-    return isPromotesToTask(resolvedRecord.execute)
-      ? markPromotesToTask(withInteraction)
-      : withInteraction;
+      definition.behavior?.handling?.kind === "workflow-tool"
+        ? { workflowDefinition: record }
+        : undefined,
+    );
   } catch (error) {
-    if (error instanceof ResolveAgentError) {
-      throw error;
-    }
+    if (error instanceof ResolveAgentError) throw error;
     throw new ResolveAgentError(
       `Failed to attach the tool execute function from "${definition.logicalPath}": ${toErrorMessage(error)}`,
-      {
-        logicalPath: definition.logicalPath,
-        sourceId: definition.sourceId,
-      },
+      { logicalPath: definition.logicalPath, sourceId: definition.sourceId },
     );
   }
 }
 
-type LabelCallbacks = Exclude<NonNullable<ResolvedToolDefinition["label"]>, false>;
-
-type OptionalResolvedFields = {
-  -readonly [K in "label" | "approval" | "endsTurn" | "toModelOutput"]?: ResolvedToolDefinition[K];
-};
-
-function extractOptionalHooks(
-  record: Record<string, unknown>,
-  definition: CompiledToolDefinition,
-): OptionalResolvedFields {
-  const optional: OptionalResolvedFields = {};
-
+export function extractToolOptionalHooks(record: Record<string, unknown>, label: string) {
+  let labelValue: ResolvedToolDefinition["label"];
   if (record.label === false) {
-    optional.label = false;
+    labelValue = false;
   } else if (record.label !== undefined) {
-    const label = expectObjectRecord(
+    const lr = expectObjectRecord(
       record.label,
-      describe(definition, "to provide a valid label definition"),
+      `Expected tool "${label}" to provide a valid label definition.`,
     );
-    optional.label = {
+    labelValue = {
       complete:
-        label.complete === undefined
+        lr.complete === undefined
           ? undefined
           : (expectFunction(
-              label.complete,
-              describe(definition, "to provide an label complete function"),
+              lr.complete,
+              `Expected tool "${label}" to provide a valid label.complete function.`,
             ) as LabelCallbacks["complete"]),
       delta:
-        label.delta === undefined
+        lr.delta === undefined
           ? undefined
           : (expectFunction(
-              label.delta,
-              describe(definition, "to provide an label delta function"),
+              lr.delta,
+              `Expected tool "${label}" to provide a valid label.delta function.`,
             ) as LabelCallbacks["delta"]),
       start: expectFunction(
-        label.start,
-        describe(definition, "to provide a label start callback function"),
+        lr.start,
+        `Expected tool "${label}" to provide a valid label.start callback function.`,
       ) as LabelCallbacks["start"],
     };
   }
-
-  if (record.approval !== undefined) {
-    optional.approval = normalizeApproval(
-      record.approval,
-      describe(definition, "to provide a valid approval definition"),
-    );
-  }
-
-  if (record.endsTurn !== undefined) {
-    optional.endsTurn =
-      typeof record.endsTurn === "boolean"
-        ? record.endsTurn
-        : (expectFunction(
-            record.endsTurn,
-            describe(definition, "to provide endsTurn as a boolean or a function"),
-          ) as ResolvedToolDefinition["endsTurn"]);
-  }
-
-  if (record.toModelOutput !== undefined) {
-    optional.toModelOutput = expectFunction(
-      record.toModelOutput,
-      describe(definition, "to provide a toModelOutput function"),
-    ) as ResolvedToolDefinition["toModelOutput"];
-  }
-
-  return optional;
-}
-
-function describe(definition: CompiledToolDefinition, predicate: string): string {
-  return `Expected the tool export "${definition.exportName ?? "default"}" from "${definition.logicalPath}" ${predicate}.`;
+  return {
+    ...(labelValue !== undefined && { label: labelValue }),
+    ...(record.approval !== undefined && {
+      approval: normalizeApproval(
+        record.approval,
+        `Expected tool "${label}" to provide a valid approval definition.`,
+      ),
+    }),
+    ...(record.endsTurn !== undefined && {
+      endsTurn:
+        typeof record.endsTurn === "boolean"
+          ? record.endsTurn
+          : (expectFunction(
+              record.endsTurn,
+              `Expected tool "${label}" to provide endsTurn as a boolean or a function.`,
+            ) as ResolvedToolDefinition["endsTurn"]),
+    }),
+    ...(record.toModelOutput !== undefined && {
+      toModelOutput: expectFunction(
+        record.toModelOutput,
+        `Expected tool "${label}" to provide a toModelOutput function.`,
+      ) as ResolvedToolDefinition["toModelOutput"],
+    }),
+  };
 }
