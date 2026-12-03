@@ -62,7 +62,7 @@ const commonJsExternalProxyLoadHook = {
       );
       const rawId = `${VIRTUAL_CJS_EXTERNAL_RAW_PREFIX}${target}${VIRTUAL_CJS_EXTERNAL_SUFFIX}`;
       return {
-        code: `import d from ${JSON.stringify(target)}; export default d; export * from ${JSON.stringify(rawId)};`,
+        code: `import d from ${JSON.stringify(target)}; export default d; export * from ${JSON.stringify(rawId)}; export * from ${JSON.stringify(target)};`,
         moduleType: "js" as const,
       };
     }

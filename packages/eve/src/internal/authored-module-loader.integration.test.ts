@@ -2041,6 +2041,12 @@ export const result = true;
           'export { default } from "umd-lodash";',
           "",
         ].join("\n"),
+        "agent/lib/reexport_analyzable.ts": 'export * from "analyzable-cjs";\n',
+        "node_modules/analyzable-cjs/package.json": JSON.stringify({
+          main: "index.cjs",
+          name: "analyzable-cjs",
+        }),
+        "node_modules/analyzable-cjs/index.cjs": "exports.answer = 42;\n",
         "node_modules/umd-lodash/package.json": JSON.stringify({
           main: "lodash.js",
           name: "umd-lodash",
@@ -2063,8 +2069,9 @@ export const result = true;
     const formsPath = join(app.appRoot, "agent", "tools", "forms.ts");
     const barrelOnlyPath = join(app.appRoot, "agent", "tools", "barrel_only.ts");
     const reexportOnlyPath = join(app.appRoot, "agent", "lib", "reexport_only.ts");
+    const reexportAnalyzablePath = join(app.appRoot, "agent", "lib", "reexport_analyzable.ts");
     const graph = createAuthoredModuleGraph(
-      [probePath, formsPath, barrelOnlyPath, reexportOnlyPath],
+      [probePath, formsPath, barrelOnlyPath, reexportOnlyPath, reexportAnalyzablePath],
       { appRoot: app.appRoot },
     );
     const [
@@ -2073,6 +2080,8 @@ export const result = true;
       barrelOnlyNamespace,
       graphBarrelOnlyNamespace,
       reexportOnlyNamespace,
+      reexportAnalyzableNamespace,
+      graphReexportAnalyzableNamespace,
       bundledProbeCode,
     ] = await Promise.all([
       loadAuthoredModuleNamespace(probePath),
@@ -2080,6 +2089,8 @@ export const result = true;
       loadAuthoredModuleNamespace(barrelOnlyPath),
       loadAuthoredModuleNamespace(barrelOnlyPath, { graph }),
       loadAuthoredModuleNamespace(reexportOnlyPath),
+      loadAuthoredModuleNamespace(reexportAnalyzablePath),
+      loadAuthoredModuleNamespace(reexportAnalyzablePath, { graph }),
       bundleAuthoredModuleCode(probePath),
     ]);
 
@@ -2101,6 +2112,8 @@ export const result = true;
     expect((formsNamespace.reexportedIsNil as (value: unknown) => boolean)(undefined)).toBe(true);
     expect((reexportOnlyNamespace.isNil as (value: unknown) => boolean)(undefined)).toBe(true);
     expect((reexportOnlyNamespace.default as (value: string) => string)("ok")).toBe("lib:ok");
+    expect(reexportAnalyzableNamespace.answer).toBe(42);
+    expect(graphReexportAnalyzableNamespace.answer).toBe(42);
     expect(bundledProbeCode).not.toContain("umd-cjs-sentinel");
   });
 
