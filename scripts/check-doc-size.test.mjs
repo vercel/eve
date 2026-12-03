@@ -19,17 +19,16 @@ function withFixture(files, fn) {
   }
 }
 
-test("passes when files are within ceiling or at/below grandfathered exception", () => {
+test("passes when all files are within ceiling", () => {
   withFixture(
     {
       "docs/small.md": "a".repeat(100),
-      "docs/legacy.mdx": "b".repeat(500),
+      "docs/_parts/part.mdx": "b".repeat(200),
     },
     (dir) => {
       const { failures, checkedCount } = checkDocSizes({
         docsDir: join(dir, "docs"),
         maxBytes: 200,
-        exceptions: { "legacy.mdx": 500 },
       });
       assert.equal(checkedCount, 2);
       assert.deepEqual(failures, []);
@@ -46,7 +45,6 @@ test("rejects files exceeding maxBytes", () => {
       const { failures } = checkDocSizes({
         docsDir: join(dir, "docs"),
         maxBytes: 200,
-        exceptions: {},
       });
       assert.equal(failures.length, 1);
       assert.equal(failures[0].file, "monolith.mdx");
@@ -57,8 +55,8 @@ test("rejects files exceeding maxBytes", () => {
 
 test("normalizes CRLF line endings so Windows checkouts measure the same byte size", () => {
   const lines = Array.from({ length: 20 }, () => "123456789");
-  const lf = `${lines.join("\n")}\n`; // 200 B
-  const crlf = `${lines.join("\r\n")}\r\n`; // 220 B raw on disk
+  const lf = `${lines.join("\n")}\n`;
+  const crlf = `${lines.join("\r\n")}\r\n`;
   withFixture(
     {
       "docs/windows.md": crlf,
@@ -67,27 +65,8 @@ test("normalizes CRLF line endings so Windows checkouts measure the same byte si
       const { failures } = checkDocSizes({
         docsDir: join(dir, "docs"),
         maxBytes: Buffer.byteLength(lf, "utf8"),
-        exceptions: {},
       });
       assert.deepEqual(failures, []);
-    },
-  );
-});
-
-test("rejects grandfathered files that grow past their exception", () => {
-  withFixture(
-    {
-      "docs/legacy.mdx": "b".repeat(501),
-    },
-    (dir) => {
-      const { failures } = checkDocSizes({
-        docsDir: join(dir, "docs"),
-        maxBytes: 200,
-        exceptions: { "legacy.mdx": 500 },
-      });
-      assert.equal(failures.length, 1);
-      assert.equal(failures[0].file, "legacy.mdx");
-      assert.match(failures[0].issue, /grandfathered doc grew/);
     },
   );
 });

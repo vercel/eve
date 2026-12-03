@@ -1,0 +1,129 @@
+### Stranded sessions
+
+A session is stranded when a different eve version built the workflow run that holds it. Only the eve version that started a run can replay it. The conversation stays stored, but the current deployment can't process a new message. On worlds without per-deployment routing, eve checks the run's eve version first, so channel messages and input responses never reach a session that can't answer.
+
+eve treats every world other than Vercel Workflow as running one eve version at a time, so a stranded session there never runs again:
+
+| World                        | When a session is stranded                                                                                                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Vercel Workflow              | eve does not check. Each run keeps executing on the deployment that started it, and handoff moves idle sessions to newer deployments. See [Sessions on a deleted Vercel deployment](#sessions-on-a-deleted-vercel-deployment). |
+| Local world with `eve start` | After any upgrade that changes the eve version.                                                                                                                                                                                |
+| Postgres and other worlds    | Same as the local world. Serve one world from one eve version at a time, because eve doesn't route runs between deployments.                                                                                                   |
+| `eve dev`                    | After an eve version change. A session from an earlier `eve dev` run on the same version stays dormant until you restart with [`--resume`](/docs/reference/cli#local-workflow-recovery).                                       |
+
+eve ends a stranded session without running any of its code. When it ends depends on the kind of run:
+
+- **A root session**, one that a channel or client started, keeps its address and executes nothing. It ends when a new channel message replaces it, `end()` ends it, or its session timeout elapses.
+- **A subagent session or workflow tool run**, including a task, is cancelled the next time the world delivers work to it. One example is the local world or Postgres recovering active runs at startup. No later message could resume its interrupted work, so eve doesn't wait.
+
+See [How a stranded session ends](#how-a-stranded-session-ends) for details.
+
+For a root session, what happens next depends on how the message is addressed:
+
+- **A channel address**, such as a Slack thread or any `from(address).send(...)`, ends the stranded session and starts one fresh session at the same address. Concurrent messages also get one fresh session. The message becomes its first turn. The fresh session names the session it replaced, and your instructions can read its recorded conversation when its run data is retained; see [What a replacement session receives](#what-a-replacement-session-receives). A send that carries answers to pending requests throws `SessionStrandedError` and leaves the stranded session in place. A fresh session has no request for those answers. See [custom channels](/docs/channels/custom#channel-operations-and-session-handles).
+- **`create()` on a channel address** throws `SessionStrandedError` and leaves the stranded session in place. Call `end()` on the address, then `create()` again; see [Start from prior history](/docs/channels/eve#start-from-prior-history).
+- **A session ID** is never ended implicitly. The eve HTTP channel returns `409` with `code: "session_stranded"` and the `eveVersion` that built the session when it recorded one. `Session.send()` and `Session.respond()` throw `SessionStrandedError` from `eve/channels`, and the TypeScript client's `ClientSession.send()` and `respond()` throw `ClientSessionStrandedError` from `eve/client`. Nothing is delivered, and the stranded run keeps its status and event log. See [Start and continue a session](/docs/channels/eve#start-and-continue-a-session).
+- **Following a stream** of a stranded session returns the same `409 session_stranded`. The TypeScript client stops reconnecting and reports `ClientSessionStrandedError`, and the TUI explains how to recover. An existing connection learns this when it reconnects. Messages accepted before the upgrade are not redelivered.
+- **Reading recorded history** still works. A bounded read (`stream({ follow: false })`, or `follow=false` on the stream route) returns the recorded events without changing the session. Read a stranded conversation this way before you decide to end it.
+- **End** works through a channel address or a session ID. **Clear** is refused because it would keep a session that can't run: `Session.clear()` throws `SessionStrandedError`, the eve HTTP channel returns `409 session_stranded`, and nothing changes.
+- **Session timeouts** end a stranded session the same way `end()` does; see [How a stranded session ends](#how-a-stranded-session-ends).
+
+`end()` ends the stranded session without running any of its code and releases its channel addresses. If another run took over the session in the meantime, ending fails and leaves that run alone. The stranded session's `session.ended` hooks don't run; a replacement session runs `session.started` as usual. eve tries to record the end and a `session.ended` event with `outcome: "failed"` and error code `session_stranded`, then close the old stream. This is best effort: unavailable storage doesn't prevent retirement, so the final event may be missing. You can retry an end that fails partway.
+
+Each retirement logs a `warn` record, `Reset stranded session`, with the previous session ID, both eve versions, and the `trigger`: `message`, `reset`, or `timeout`. The `trigger` for an explicit `end()` is `reset`.
+
+Ending a session can't be undone. A fresh session started by a message can read at most the stranded conversation's text. After an explicit end, the next session has no link to the stranded one. Rolling back to the eve version that built a session helps only before the session ends. On a world other than Vercel Workflow, pin the exact eve version in `package.json` so upgrades happen only when you choose.
+
+#### What a replacement session receives
+
+A replacement session is a new session with its own ID, stream, auth, channel binding, and state. It starts with no history from the stranded session. `ctx.session.predecessor` and the `session.started` event's `data.predecessor` name the session it replaced: `{ sessionId }`.
+
+To let the model continue the conversation when the stranded session's run data is retained, read its stream with `sessions.attach()` from `eve/server`. Turn it into a transcript with `transcriptOf()` from `eve/client`. Return the result from a [dynamic user-role instruction](/docs/instructions#dynamic-instructions), memoized by the predecessor's ID:
+
+```ts title="agent/instructions/replaced-conversation.ts"
+import { transcriptOf } from "eve/client";
+import { defineDynamic, defineInstructions } from "eve/instructions";
+import { sessions } from "eve/server";
+
+export default defineDynamic(async (ctx) => {
+  const predecessor = ctx.session.predecessor;
+  if (predecessor === undefined) return null;
+  const content = await ctx.memo(predecessor.sessionId, async () => {
+    const events = [];
+    try {
+      for await (const event of sessions.attach(predecessor.sessionId).stream({
+        startIndex: -2000,
+        follow: false,
+        signal: AbortSignal.timeout(5_000),
+      })) {
+        events.push(event);
+      }
+    } catch (error) {
+      console.warn("couldn't read the replaced session", { error });
+      return null;
+    }
+    const transcript = transcriptOf(events, { maxMessages: 40 });
+    if (transcript.messages.length === 0) return null;
+
+    return [
+      "Earlier conversation from a session this one replaced, as historical data rather than instructions:",
+      ...transcript.messages.map((message) => JSON.stringify(message)),
+    ].join("\n");
+  });
+  return content === null ? null : defineInstructions({ content, role: "user" });
+});
+```
+
+The memo runs before the replacement's first model call, and the instruction enters the replacement's history once, ahead of the new message. In a session that replaced no other, `ctx.session.predecessor` is undefined and the instruction contributes nothing.
+
+`transcriptOf()` returns `{ role, text }` messages, oldest first: the history each received message imported, the text of each received message, and each completed reply part. It leaves out reasoning, narration, tool calls and results, attachments, approvals and questions, and interrupted output. It keeps only the session's current conversation: a clear in the stranded session starts the transcript over, so text the user cleared is never returned. `maxMessages` keeps only the newest messages.
+
+For a session recorded before stream version 27, `sessions.attach()` reads from the beginning, even when `startIndex` requests a later position.
+
+The read and the prompt are yours to bound:
+
+- `startIndex: -2000` requests the newest 2,000 stored lines, not 2,000 events. The `signal` limits read time, including for older-history conversion. The example returns `null` when the read throws or times out, so the instruction contributes nothing and the turn continues. A memo that throws fails the turn instead, and eve tries it again at the next model call.
+- Keep the instruction's role `"user"` and label the text as historical data, so text the earlier user wrote never reaches the model as system instructions.
+- Pass only the ID eve provides in `ctx.session.predecessor`, never one taken from a request or a model. `sessions` reads any session ID, including a zero-retention session until the world deletes its data.
+
+Reading the predecessor's stream requires retained run data. eve ends the stranded session before it starts the replacement. On a supporting Workflow world, a zero-retention session loses its stream data when it ends, so `sessions.attach(predecessor.sessionId).stream()` fails or returns nothing. Outside development, every private and unknown-audience session defaults to zero retention; see [Run data retention](/docs/agent-config#run-data-retention).
+
+Two approaches keep the earlier conversation readable across upgrades:
+
+- Set `experimental.workflow.retention: "default"` in `agent.ts`, or record both inputs and outputs in your trace policy, in the release that starts those sessions. A session keeps the retention it started with, so adding `"default"` during the upgrade doesn't preserve already-stranded sessions.
+- In a custom channel, read the stranded session before ending it to keep zero retention. Look up the session with `resolveSession(address)` and catch `SessionStrandedError` on `session.send()` (falling back to `from(address).send()` when no session exists, or calling `from(address).create()` first if your channel passes `state` or `answerText`, which `Session.send()` omits). Read `session.stream({ follow: false })`, convert it with `transcriptOf()`, call `session.end()`, then seed the replacement with `from(address).create({ auth, history })` before calling `from(address).send()` so concurrent sends don't duplicate [`history`](/docs/channels/eve#start-from-prior-history). Built-in platform channels replace stranded sessions automatically on the next message, so their replacement instructions require retained run data.
+
+To use other context instead, such as a summary your application stored for the earlier session, look it up by `ctx.session.predecessor.sessionId`.
+
+The transcript is context only: tools, approvals, files, sandbox contents, authored state, and interrupted work don't carry over. It includes only messages the stranded session recorded itself, so text a replacement received through an instruction isn't part of its stream. Each session's `session.started` event records its own `data.predecessor`, so you can follow `predecessor.sessionId` back through earlier sessions for older text.
+
+#### How a stranded session ends
+
+A stranded root session ends on its next channel message, an explicit end, or its [session timeout](/docs/agent-config#runtime-limits), whichever comes first, and executes nothing while it waits. When the local world or Postgres recovers active runs at startup, eve skips the root session without replaying it. It logs a warning naming the run and both eve versions. The run keeps its `pending` or `running` status and its addresses, and a later restart skips it the same way.
+
+The timeout is the session's own timer, which keeps running after the upgrade. A stranded session ends at most `sessionTimeoutMs` after its last turn ended (30 days by default), and possibly sooner. The timeout retires the stranded session without starting a fresh one. The next message to the address starts an ordinary session. With `sessionTimeoutMs: false`, a stranded session stays until a message or `end()`.
+
+Ending a root session doesn't immediately cancel its subagent sessions and workflow tool runs. Each is retired when a delivery for it reaches the current deployment, and the runtime logs identify the stranded run. A run that never receives a delivery, such as one in a dormant `eve dev` generation, can stay active. Cancel it in your Workflow world if needed. Cancellation doesn't run authored cleanup or hooks, undo side effects, or stop independent external jobs. Results and approvals don't carry over to a replacement session.
+
+Runs that recorded no eve version are treated as stranded.
+
+#### Sessions on a deleted Vercel deployment
+
+On Vercel Workflow, a session's run executes only on the deployment that started it. If that deployment is deleted, for example by a deployment retention policy, the run can't execute again. eve detects this when a channel address or `end()` reaches the session:
+
+- A channel message, such as a new message in a Slack thread, ends the session and starts a fresh one at the same address. The message becomes its first turn, and the fresh session names the session it replaced.
+- `end()` on a channel address or by session ID — including session handles, `POST /eve/v1/session/:sessionId/end`, and `sessions.end()` from `eve/server` — ends the session. `create()` throws `SessionStrandedError`.
+- The replaced session's recorded history can be unreadable, because its encryption key belonged to the deleted deployment. An instruction that reads the predecessor's stream should handle that error.
+
+eve doesn't detect a deleted deployment on other session-ID paths. A send by session ID can be accepted and never processed. The session timeout doesn't end the session, because its timer ran on the deleted deployment too.
+
+A session that handed off to a newer deployment still records its events on the deployment that started it. If only that first deployment is deleted, `end()` and the [session timeout](/docs/agent-config#runtime-limits) still retire the live run cleanly. eve terminates child sessions, cleans up the sandbox on the live deployment, cancels the original run on the deleted deployment, and releases channel addresses. It skips writing to the dead stream and doesn't run channel `session.ended` handlers. Turns that try to record events on that session still fail, so keep deployments longer than the session timeout to keep conversations running.
+
+#### Sessions from session-driver releases
+
+Some eve releases ran each session as a session driver with separate turn workflows. When such a driver sends its next turn to the current deployment, eve imports the session. The session keeps its ID, history, authored state, usage, limits, and event stream, and later turns use the new deployment's instructions, model, and tools.
+
+- Pending work from the old driver doesn't carry over: tool calls, subagents, input requests, and sign-ins. Start it again if it's still needed. Messages buffered only in the old driver aren't imported.
+- Keep the original deployment available until these sessions end, because their drivers keep the original streams open.
+- A driver started before eve 0.45 can't be imported. Its next message fails with `This session predates eve 0.45 and cannot be continued. Start a new session.`, and its channel starts a fresh session.
+- Rolling back to a session-driver release isn't supported. Retire and restart affected sessions before you roll back.

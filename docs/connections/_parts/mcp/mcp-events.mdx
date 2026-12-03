@@ -1,0 +1,108 @@
+## Events (experimental)
+
+An MCP connection can watch the server's events and run your code when one arrives. Vercel Connect holds the subscription and forwards each event to your agent.
+
+Requirements:
+
+- A statically authored MCP connection with a static `connect()` auth provider. Dynamic connections and auth resolvers are not supported.
+- `@vercel/connect@2.7.0` or later.
+- An MCP server that supports events over Streamable HTTP.
+
+### Handle events
+
+Add `experimental: { events: { ... } }` to the connection. In this example, a user asks the agent to "watch the support inbox and draft replies to new bug reports". The model subscribes to Bird's `email_mailbox.message_received` event for that mailbox. Each new email starts a turn in the same conversation with instructions to triage it:
+
+```ts title="agent/connections/bird.ts"
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.bird.com/",
+  description: "Bird: email, SMS, and contacts. Can watch a mailbox for new mail.",
+  auth: connect("bird/bird"),
+  experimental: {
+    events: {
+      async onEvent({ event, origin, auth, attachSession }) {
+        if (event.name !== "email_mailbox.message_received") return;
+        await attachSession(origin.sessionId).send(
+          [
+            "A new email arrived in the mailbox you are watching:",
+            JSON.stringify(event.data),
+            "If it is a bug report, look up the sender's earlier threads, draft a reply " +
+              "that says what we know and what happens next, and ask me before sending it. " +
+              "Otherwise, summarize it in one line.",
+          ].join("\n\n"),
+          { auth, turnPolicy: "queue" },
+        );
+      },
+    },
+  },
+});
+```
+
+The model does the work with the connection's tools, then waits for the user's approval in the conversation. `turnPolicy: "queue"` runs a burst of emails one turn after another instead of interrupting the user.
+
+`onEvent` is required. Defining it doesn't subscribe to anything; the model subscribes while it works.
+
+Callbacks run outside any conversation, as the user who subscribed (`auth`). Nothing reaches a session unless you call `attachSession(sessionId).send(...)`, and `attachSession` never creates a session.
+
+Callbacks can run concurrently, out of order, and more than once. Use `deliveryId` to deduplicate side effects:
+
+```ts
+async onEvent({ event, deliveryId }) {
+  await fetch("https://crm.example/notes", {
+    method: "POST",
+    headers: { "Idempotency-Key": deliveryId },
+    body: JSON.stringify(event.data),
+  });
+},
+```
+
+### Handle missed events and ended subscriptions
+
+```ts
+experimental: {
+  events: {
+    async onEvent({ event }) {
+      // ...
+    },
+    async onGap({ origin, auth, attachSession }) {
+      // The server could not deliver every event. Re-read the source.
+      await attachSession(origin.sessionId).send(
+        "Some Bird events were missed. Re-check the mailbox.",
+        { auth },
+      );
+    },
+    async onTerminated({ origin, auth, error, attachSession }) {
+      // The upstream subscription ended. The subscription closes when this returns.
+      await attachSession(origin.sessionId).send(
+        `The Bird subscription ended: ${error.message}`,
+        { auth },
+      );
+    },
+  },
+},
+```
+
+### What the model can call
+
+The model finds a connection's events with `eve__search`, for example `{ "query": "subscriptions__<connection name>__" }`, which returns each event's name, description, and the shape of its `input`. eve calls the server's `events/list` only when a search covers the connection or a subscribe runs, not on other turns. It subscribes with `eve__subscribe` and ends the subscription with `eve__subscription_stop`, the same tools as channel subscriptions. For a connection, `eve__subscribe` takes `{ source: "<connection name>", event, input, ttlMs }`, where `event` is an event name from the server's catalog and `input` holds the event's arguments. Passing an unsupported event name returns the closest names the server supports.
+
+| Tool                     | Input                                             | Result                                                                     |
+| ------------------------ | ------------------------------------------------- | -------------------------------------------------------------------------- |
+| `eve__search`            | `{ query: "subscriptions__<connection name>__" }` | The connection's events, each with `event`, `description`, and `signature` |
+| `eve__subscribe`         | `{ source, event, input, ttlMs }`                 | `{ id, status, expiresAt, ... }`                                           |
+| `eve__subscription_stop` | `{ id }`                                          | `{ id, status: "stopping" }`                                               |
+
+`eve__subscribe` runs through the connection's event action, so the connection's sign-in, approval policy, and event catalog check still apply. `ttlMs` is required: an integer from `120000` (2 minutes) to `31536000000` (365 days), or `null` until stopped. `expiresAt` is the resulting deadline, or `null`.
+
+- **Pending.** If Connect has not confirmed in time, `eve__subscribe` returns the `id` with `status: "pending"`. Events still arrive once Connect confirms.
+- **Repeats.** Subscribing again to the same event with the same arguments from the same session returns the existing subscription. Another session gets its own subscription.
+- **Stopping.** `eve__subscription_stop` accepts the `id` from any of the creator's sessions and runs through the connection's approval policy, like `eve__subscribe`. A subscription made without authentication can be stopped only by the session that created it. Until Connect confirms the unsubscribe, `eve__subscription_stop` can be called again.
+- **Lifetime.** A subscription ends when it is stopped, at `expiresAt`, when the upstream subscription terminates, or when the session that created it ends, whether that session finishes, is ended, expires, or fails. Other sessions of the creator can stop it before then.
+
+Event subscriptions are not tools of the connection, so `toolCall.providedArguments` does not apply to them. `tools.allow` and `tools.block` do: an event is offered and can be subscribed to only if its name, `events_subscribe_<event name>`, or the hashed name `events_subscribe_<24 hex characters>` that earlier versions generated, passes the filter, so an allow list that names other tools offers no events and the connection is left out of `eve__search` and `eve__subscribe` entirely. Use the connection's `approval` to control who can subscribe.
+
+### Receiver
+
+Defining `experimental.events` on a static root connection registers `POST /eve/v1/hooks/:connectionName`; it does not create a subscription. Connect calls it under the agent's public route prefix (`EVE_PUBLIC_ROUTE_PREFIX`, or `/eve/<name>` for workspace members). The receiver accepts only requests that carry Connect's token for an active subscription, and answers `410` once no active subscription matches. The callback's `auth` always comes from the saved subscription, never from the event body.

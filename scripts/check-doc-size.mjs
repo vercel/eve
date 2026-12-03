@@ -15,40 +15,6 @@ import { fileURLToPath } from "node:url";
 
 export const MAX_DOC_BYTES = 20_000;
 
-// Temporary exceptions for pre-existing oversized docs (removed in #7085).
-// Entries may not grow; new docs must stay <= MAX_DOC_BYTES.
-export const GRANDFATHERED_MAX_BYTES = {
-  "agent-config.md": 40_354,
-  "channels/board.mdx": 24_591,
-  "channels/custom.mdx": 50_636,
-  "channels/discord/reference.mdx": 30_864,
-  "channels/eve.mdx": 37_405,
-  "channels/mcp.mdx": 30_948,
-  "channels/slack/index.mdx": 22_208,
-  "channels/slack/reference.mdx": 99_897,
-  "code-extension.mdx": 20_465,
-  "concepts/built-in-tools.md": 32_475,
-  "concepts/execution-model-and-durability.mdx": 33_040,
-  "concepts/sessions-runs-and-streaming.md": 48_229,
-  "connections/index.mdx": 29_286,
-  "connections/mcp.mdx": 24_491,
-  "dynamic-schedules.mdx": 33_619,
-  "extensions/index.md": 23_350,
-  "guides/auth-and-route-protection.md": 34_325,
-  "guides/client/streaming.mdx": 20_127,
-  "guides/dynamic-capabilities/index.md": 23_668,
-  "guides/frontend/use-eve-agent/index.mdx": 32_531,
-  "guides/hooks.md": 21_227,
-  "guides/remote-agents.md": 20_561,
-  "human-in-the-loop.md": 28_725,
-  "memory/index.mdx": 20_563,
-  "reference/cli/index.md": 42_224,
-  "reference/typescript-api.md": 41_959,
-  "sandbox/custom-providers.mdx": 20_467,
-  "tools/index.mdx": 30_858,
-  "tools/workflows.mdx": 59_665,
-};
-
 const DEFAULT_DOCS_DIR = resolve(fileURLToPath(new URL("../docs", import.meta.url)));
 
 function walkMarkdown(dir) {
@@ -73,11 +39,7 @@ function formatKB(bytes) {
 }
 
 export function checkDocSizes(options = {}) {
-  const {
-    docsDir = DEFAULT_DOCS_DIR,
-    maxBytes = MAX_DOC_BYTES,
-    exceptions = GRANDFATHERED_MAX_BYTES,
-  } = options;
+  const { docsDir = DEFAULT_DOCS_DIR, maxBytes = MAX_DOC_BYTES } = options;
 
   const files = walkMarkdown(docsDir);
   const failures = [];
@@ -85,14 +47,10 @@ export function checkDocSizes(options = {}) {
   for (const absPath of files) {
     const rel = relative(docsDir, absPath).split("\\").join("/");
     const size = normalizedByteLength(absPath);
-    const limit = exceptions[rel] ?? maxBytes;
-    if (size > limit) {
+    if (size > maxBytes) {
       failures.push({
         file: rel,
-        issue:
-          exceptions[rel] !== undefined
-            ? `grandfathered doc grew from ${formatKB(limit)} to ${formatKB(size)} (ceiling is ${formatKB(maxBytes)}); split new content into a focused file`
-            : `${formatKB(size)} exceeds the ${formatKB(maxBytes)} per-doc ceiling; split into smaller focused files`,
+        issue: `${formatKB(size)} exceeds the ${formatKB(maxBytes)} per-doc ceiling; split into smaller focused files or _parts/ partials`,
       });
     }
   }
