@@ -51,9 +51,7 @@ import { setChannelContext } from "#execution/channel-context.js";
 import { isBetweenTurns, storedProjection, turnPosition } from "#harness/session-machine/view.js";
 import {
   currentProjection,
-  enterSessionProjection,
   enterSessionProjectionAt,
-  nextLinePosition,
   recordAppliedSession,
   saveSessionProjection,
 } from "#harness/session-machine/current.js";
@@ -244,20 +242,18 @@ async function runSessionStepBody(
 
   let durableSession = readDurableSession(input.sessionState);
   const ctx = await deserializeContext(input.serializedContext);
-  enterSessionProjection(ctx, durableSession.state);
+  const checkpointProjection = storedProjection(durableSession.state);
   const orphaned = await readOrphanedLines({
     sessionId: durableSession.sessionId,
-    position: nextLinePosition(ctx),
+    position: checkpointProjection.view.position,
     sessionWritable: input.sessionWritable,
     rerun: input.recover !== undefined || input.rerun,
   });
   const interrupted =
     orphaned.length > 0 || input.recover !== undefined
-      ? readInterruptedAttempt(nextLinePosition(ctx), orphaned)
+      ? readInterruptedAttempt(checkpointProjection.view.position, orphaned)
       : undefined;
-  if (orphaned.length > 0) {
-    enterSessionProjectionAt(ctx, foldOrphanedLines(currentProjection(ctx), orphaned));
-  }
+  enterSessionProjectionAt(ctx, foldOrphanedLines(checkpointProjection, orphaned));
   const adapter = ctx.require(ChannelKey);
   const agent = sessionAgent(ctx);
   const bundle = requireCompiledBundle(ctx);
@@ -275,7 +271,7 @@ async function runSessionStepBody(
       const baseUrl = ctx.get(CallbackBaseUrlKey);
       if (baseUrl !== undefined && host.deliver !== undefined) {
         const own = ownCallbacks(durableSession.sessionId, baseUrl);
-        const tables = storedProjection(durableSession.state).view;
+        const tables = checkpointProjection.view;
         await settleSignIns(
           signInDelivery(host.deliver),
           matches.flatMap(({ challenge, result }) => {
@@ -293,7 +289,7 @@ async function runSessionStepBody(
         );
       }
       ctx.set(PendingAuthorizationResultKey, authResults);
-      const view = sessionView(storedProjection(durableSession.state), durableSession.state);
+      const view = sessionView(checkpointProjection, durableSession.state);
       const transition = matchSignIns(view, { attemptIds: matchedAttemptIds });
       if (transition.events.length !== 0) throw new Error("matchSignIns must not emit events.");
       durableSession = saveTransition(durableSession, transition);
@@ -317,13 +313,13 @@ async function runSessionStepBody(
   const previousAuth = ctx.get(AuthKey);
   const previousSteeredBy = ctx.get(SteeredByKey);
   const hadInitiator = ctx.has(InitiatorAuthKey);
-  const initialEmissionState = turnPosition(currentProjection(ctx));
-  const startedBetweenTurns = isBetweenTurns(currentProjection(ctx));
+  const initialEmissionState = turnPosition(checkpointProjection);
+  const startedBetweenTurns = isBetweenTurns(checkpointProjection);
   const hasMessagePayload =
     delivery?.payloads.some((payload) => payload.message !== undefined) === true;
   const hasOpenApproval =
     !startedBetweenTurns &&
-    openRequests(currentProjection(ctx).view).some((row) => row.request.kind === "approval");
+    openRequests(checkpointProjection.view).some((row) => row.request.kind === "approval");
   const deferCallerSteeredClear =
     hasOpenApproval &&
     hasMessagePayload &&
@@ -625,7 +621,14 @@ async function runSessionStepBody(
       await contextStorage.run(ctx, () => publish(received));
     };
 
-    if (delivery !== undefined && resolved === undefined && startedBetweenTurns) {
+    if (
+      delivery !== undefined &&
+      resolved === undefined &&
+      startedBetweenTurns &&
+      isBetweenTurns(currentProjection(ctx)) &&
+      interrupted?.settledTurn === undefined &&
+      interrupted?.sessionEnded === undefined
+    ) {
       await publishAdmission(buildRuntimeIdentity(agent)).catch(ignoreTurnCancellation);
       await instrumentation?.flush();
       const aliased = saveSessionProjection(
