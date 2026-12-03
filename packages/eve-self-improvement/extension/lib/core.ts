@@ -12,4 +12,5 @@ export type {
   RuntimeProof,
   SelfImprovementOptions,
   Verdict,
+  Window,
 } from "./types.js";
