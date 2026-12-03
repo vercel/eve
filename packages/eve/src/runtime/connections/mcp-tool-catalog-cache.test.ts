@@ -613,8 +613,6 @@ describe("McpToolCatalogCache", () => {
     expect(afterInvalidation.map((tool) => tool.name)).toEqual(["notion-search"]);
     expect(listAuthHeaders).toEqual(["Bearer requester-token"]);
 
-    // Even when an approved call misses the cache and loads tools live,
-    // approver metadata must never be stored on the client or shared cache.
     callErrorCode = undefined;
     listAuthHeaders.length = 0;
     await runIn(ctx, () => cache.invalidate(connection));

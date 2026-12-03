@@ -43,6 +43,7 @@ import type {
 const MAX_TOOL_LIST_PAGES = 100;
 
 interface McpToolCatalog {
+  client?: MCPClient;
   readonly fromCache: boolean;
   readonly metadata: readonly ConnectionToolMetadata[];
   tools?: ToolSet;
@@ -263,8 +264,9 @@ export class McpConnectionClient implements ConnectionClient {
       });
 
       result = await this.#retryExpiredSession(async () => {
-        const execute = await this.#sdkTool(toolName, catalog);
+        const preloaded = catalog;
         catalog = undefined;
+        const execute = await this.#sdkTool(toolName, preloaded);
         return await withMcpToolCallSpan({
           arguments: args,
           connectionName: this.#connection.connectionName,
@@ -320,10 +322,14 @@ export class McpConnectionClient implements ConnectionClient {
 
   async #sdkTool(toolName: string, preloaded?: McpToolCatalog) {
     let catalog = preloaded ?? (await this.#ensureToolCatalog(toolName));
-    while (catalog.tools === undefined) {
+    if (catalog.tools !== undefined && catalog.client !== this.#client) {
+      catalog = await this.#ensureToolCatalog(toolName);
+    }
+    while (catalog.tools === undefined || catalog.client !== this.#client) {
       const client = await this.connect();
       if (this.#catalog === catalog) {
-        catalog.tools ??= client.toolsFromDefinitions({
+        catalog.client = client;
+        catalog.tools = client.toolsFromDefinitions({
           tools: catalog.metadata as ListToolsResult["tools"],
         }) as ToolSet;
       } else {
@@ -447,7 +453,7 @@ export class McpConnectionClient implements ConnectionClient {
       await this.#catalogCache?.write(this.#connection, metadata);
     }
 
-    return { fromCache: false, metadata, tools };
+    return { client, fromCache: false, metadata, tools };
   }
 
   async #listAllTools(client: MCPClient): Promise<ListToolsResult["tools"]> {
