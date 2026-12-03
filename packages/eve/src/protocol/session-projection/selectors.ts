@@ -51,7 +51,10 @@ export function reply(view: SessionView, turnId: string): readonly PartRow[] {
   const ids = view.turns[turnId]?.reply ?? [];
   return ids.flatMap((partId) => {
     const part = view.parts[partId];
-    return part === undefined ? [] : [part];
+    return part === undefined ||
+      (part.runId !== undefined && view.runs[part.runId]?.outcome === "abandoned")
+      ? []
+      : [part];
   });
 }
 

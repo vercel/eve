@@ -185,8 +185,8 @@ export function parkedCallsAnswered(
         content.every(
           (part) =>
             part.type !== "tool-call" ||
-            (part.providerExecuted !== true &&
-              (answered.has(part.toolCallId) || settledIds.has(part.toolCallId))),
+            answered.has(part.toolCallId) ||
+            (part.providerExecuted !== true && settledIds.has(part.toolCallId)),
         ),
     );
   });

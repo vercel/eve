@@ -84,6 +84,7 @@ export async function stageDevelopmentRuntimeArtifactsSnapshot(
     await copyDevelopmentSourceSnapshot(sourceSnapshotPlan);
     await mountFrameworkPackage(sourceSnapshotPlan.runtimeAppRoot);
     await mountExtensionExternalDependencies({
+      appRoot: compileResult.project.appRoot,
       manifest: compileResult.manifest,
       runtimeAppRoot: sourceSnapshotPlan.runtimeAppRoot,
     });
@@ -146,6 +147,7 @@ async function mountFrameworkPackage(runtimeAppRoot: string): Promise<void> {
 }
 
 async function mountExtensionExternalDependencies(input: {
+  readonly appRoot: string;
   readonly manifest?: CompiledAgentManifest;
   readonly runtimeAppRoot: string;
 }): Promise<void> {
@@ -161,7 +163,7 @@ async function mountExtensionExternalDependencies(input: {
     .filter((mount) => (mount.externalDependencies ?? []).length > 0);
 
   for (const [dependency, entryPath] of Object.entries(
-    resolveExtensionExternalDependencyPaths(mounts),
+    resolveExtensionExternalDependencyPaths(mounts, { appRoot: input.appRoot }),
   )) {
     const packageRoot = findPackageRoot(entryPath, dependency);
     const mountPath = join(input.runtimeAppRoot, "node_modules", ...dependency.split("/"));

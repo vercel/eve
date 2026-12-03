@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { ImportKind, Plugin, PluginContext } from "rolldown";
@@ -131,9 +131,14 @@ export function createGenerationPackageBoundaryPlugin(input: {
 export function createRuntimeLoaderPackageBoundaryPlugin(input: {
   readonly externalDependencies: readonly string[];
   readonly packageRoot: string;
+  readonly ownedPackageRoots?: readonly string[];
   readonly extensionSpecifiers?: ReadonlySet<string>;
 }): Plugin {
   const canonicalPackageRoot = toCanonicalPath(input.packageRoot);
+  const canonicalOwnedPackageRoots = [
+    ...new Set([canonicalPackageRoot, ...(input.ownedPackageRoots ?? []).map(toCanonicalPath)]),
+  ];
+  const packageTypeByDirectory = new Map<string, boolean>();
 
   return {
     name: "eve-runtime-loader-package-boundary",
@@ -182,18 +187,17 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
         };
       }
 
-      const importerPath =
-        importer === undefined || importer.startsWith("\0") ? undefined : resolve(importer);
+      if (importer === undefined || importer.startsWith("\0")) {
+        return undefined;
+      }
 
-      if (
-        importerPath !== undefined &&
-        isPathInsideOrEqual(toCanonicalPath(importerPath), canonicalPackageRoot)
-      ) {
-        const resolved = await this.resolve(source, importer, {
-          kind: options.kind,
-          skipSelf: true,
-        });
+      const importerPath = resolve(importer);
+      const resolved = await this.resolve(source, importer, {
+        kind: options.kind,
+        skipSelf: true,
+      });
 
+      if (isPathInsideOrEqual(toCanonicalPath(importerPath), canonicalPackageRoot)) {
         if (resolved === null || typeof resolved.id !== "string") {
           throw new Error(
             `Cannot resolve package "${source}" imported from "${importerPath}". ` +
@@ -202,12 +206,31 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
           );
         }
 
-        if (isNodeModulesPath(resolved.id)) {
-          return {
-            external: true,
-            id: source,
-          };
-        }
+        return isNodeModulesPath(resolved.id) ? { external: true, id: source } : undefined;
+      }
+
+      if (
+        resolved === null ||
+        resolved.external ||
+        typeof resolved.id !== "string" ||
+        resolved.id.startsWith("\0")
+      ) {
+        return undefined;
+      }
+
+      const canonicalResolvedId = toExistingCanonicalPath(resolved.id);
+      if (
+        isNodeModulesPath(canonicalResolvedId) &&
+        !isFrameworkPackagePath(canonicalResolvedId) &&
+        !canonicalOwnedPackageRoots.some((root) =>
+          isOwnedByPackageRoot(canonicalResolvedId, root),
+        ) &&
+        isInstalledEsmModule(canonicalResolvedId, packageTypeByDirectory)
+      ) {
+        return {
+          external: true,
+          id: toExternalModuleId(normalizeEsmImportSpecifier(canonicalResolvedId), options.kind),
+        };
       }
 
       return undefined;
@@ -333,20 +356,21 @@ export function packageImportName(source: string): string {
   return source.startsWith("@") ? source.split("/", 2).join("/") : source.split("/", 1)[0]!;
 }
 
-function nearestPackageName(filePath: string): string | undefined {
-  const packageRoot = nearestPackageRoot(filePath);
-  if (packageRoot === undefined) return undefined;
-
+function readPackageJson(packageRoot: string): { name?: unknown; type?: unknown } | undefined {
   try {
-    const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
+    return JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
       name?: unknown;
+      type?: unknown;
     };
-    return typeof manifest.name === "string" && manifest.name.length > 0
-      ? manifest.name
-      : undefined;
   } catch {
     return undefined;
   }
+}
+
+function nearestPackageName(filePath: string): string | undefined {
+  const packageRoot = nearestPackageRoot(filePath);
+  const name = packageRoot === undefined ? undefined : readPackageJson(packageRoot)?.name;
+  return typeof name === "string" && name.length > 0 ? name : undefined;
 }
 
 function isHostBundleImportKind(kind: ImportKind): boolean {
@@ -373,14 +397,16 @@ function canHostBundleInstalledPackage(
   );
 }
 
-function nearestPackageRoot(filePath: string): string | undefined {
+function nearestPackageRoot(filePath: string, stopAtNodeModules = false): string | undefined {
+  if (!isAbsolute(filePath)) return undefined;
   let directory = dirname(toCanonicalPath(filePath));
-  while (true) {
+  while (!stopAtNodeModules || basename(directory) !== "node_modules") {
     if (existsSync(join(directory, "package.json"))) return directory;
     const parent = dirname(directory);
     if (parent === directory) return undefined;
     directory = parent;
   }
+  return undefined;
 }
 
 function resolvePackageImport(
@@ -407,6 +433,29 @@ let canonicalFrameworkPackageRoot: string | undefined;
 function isFrameworkPackagePath(path: string): boolean {
   canonicalFrameworkPackageRoot ??= toCanonicalPath(resolvePackageRoot());
   return nearestPackageRoot(path) === canonicalFrameworkPackageRoot;
+}
+
+function isOwnedByPackageRoot(canonicalPath: string, canonicalPackageRoot: string): boolean {
+  return (
+    isAbsolute(canonicalPath) &&
+    isPathInsideOrEqual(canonicalPath, canonicalPackageRoot) &&
+    !isNodeModulesPath(`/${relative(canonicalPackageRoot, canonicalPath)}`)
+  );
+}
+
+function isInstalledEsmModule(
+  filePath: string,
+  packageTypeByDirectory: Map<string, boolean>,
+): boolean {
+  if (filePath.endsWith(".mjs")) return true;
+  if (!filePath.endsWith(".js")) return false;
+  const packageScope = nearestPackageRoot(filePath, true);
+  if (packageScope === undefined) return false;
+  const cached = packageTypeByDirectory.get(packageScope);
+  if (cached !== undefined) return cached;
+  const isModule = readPackageJson(packageScope)?.type === "module";
+  packageTypeByDirectory.set(packageScope, isModule);
+  return isModule;
 }
 
 function toExternalModuleId(id: string, kind: string): string {
@@ -512,9 +561,13 @@ export function findAuthoredPackageRoot(directory: string): string | undefined {
   }
 }
 
+function toExistingCanonicalPath(filePath: string): string {
+  return isAbsolute(filePath) ? toCanonicalPath(filePath) : filePath;
+}
+
 function toCanonicalPath(path: string): string {
   try {
-    return realpathSync(path);
+    return realpathSync.native(path);
   } catch {
     return resolve(path);
   }

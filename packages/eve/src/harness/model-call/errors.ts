@@ -285,14 +285,9 @@ export function rejectsCredential(error: unknown): boolean {
   return readModelCallErrorSignals(error).statusCode === 401;
 }
 
-export function refusesCredential(error: unknown): boolean {
+export function refusesOnlyTheCaller(error: unknown, perUserModel: boolean): boolean {
   const status = readModelCallErrorSignals(error).statusCode;
-  return (
-    status !== undefined &&
-    status >= 400 &&
-    status < 500 &&
-    classifyModelCallError(error) === "terminal"
-  );
+  return perUserModel && status !== undefined && status >= 400 && status < 500;
 }
 
 export function classifyModelCallError(error: unknown): "retry" | "recoverable" | "terminal" {
@@ -304,10 +299,6 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
     return "recoverable";
   }
 
-  if (hasRetryableFlag(error)) {
-    return "retry";
-  }
-
   const summary = summarizeKnownError(error);
   if (summary?.tags.includes("recoverable") === true) {
     return "recoverable";
@@ -316,6 +307,10 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
     return "terminal";
   }
   if (summary?.tags.includes("transient") === true) {
+    return "retry";
+  }
+
+  if (hasRetryableFlag(error)) {
     return "retry";
   }
 
@@ -597,4 +592,8 @@ function truncateSnippet(value: string, maxLength: number): string {
     return value;
   }
   return `${value.slice(0, maxLength)}...<truncated>`;
+}
+
+export function isContextOverflowError(error: unknown): boolean {
+  return summarizeKnownError(error)?.id === "model-context-overflow";
 }

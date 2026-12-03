@@ -9,12 +9,15 @@ import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifa
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { connectionEventDestination } from "#runtime/subscriptions/path.js";
-import { installedDurableHost } from "#execution/hosts.js";
+import { installedDurableHost, installedSubscriptionOwners } from "#execution/hosts.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonValue } from "#shared/json.js";
 
 export async function handleConnectionEventRequest(
-  input: { artifactsConfig: NitroArtifactsConfig; connectionName: string },
+  input: {
+    artifactsConfig: NitroArtifactsConfig;
+    connectionName: string;
+  },
   request: Request,
 ): Promise<Response> {
   return traceConnectionEventRequest(request, async (span) => {
@@ -22,9 +25,15 @@ export async function handleConnectionEventRequest(
     let stage = "load";
     let identifiers: Record<string, string> = {};
     try {
-      const bundle = await getCompiledRuntimeAgentBundle({
-        compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.artifactsConfig),
-      });
+      const inProcessBundle =
+        input.artifactsConfig.kind === "development"
+          ? input.artifactsConfig.inProcess?.getAgent().compiled
+          : undefined;
+      const bundle =
+        inProcessBundle ??
+        (await getCompiledRuntimeAgentBundle({
+          compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.artifactsConfig),
+        }));
       const events = bundle.resolvedAgent.connections.find(
         (connection) => connection.connectionName === input.connectionName,
       )?.experimental_events;
@@ -54,7 +63,7 @@ export async function handleConnectionEventRequest(
       for (const [key, value] of Object.entries(identifiers)) span?.setAttribute(key, value);
       stage = "handler";
       const requestTraceContext = connectionEventTraceContext(span?.spanContext());
-      const owners = installedDurableHost()?.subscriptions;
+      const owners = installedSubscriptionOwners?.() ?? installedDurableHost()?.subscriptions;
       if (owners === undefined) throw new Error("This host keeps no subscriptions.");
       const delivered = await owners.deliver(
         origin.bindingId,

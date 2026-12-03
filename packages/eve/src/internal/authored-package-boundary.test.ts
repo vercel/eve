@@ -238,4 +238,56 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
       id: expectedId,
     });
   });
+
+  it.each([
+    [
+      "C:\\workspace\\db\\node_modules\\fake-orm\\index.mjs",
+      "import-statement" as const,
+      "file:///C:/workspace/db/node_modules/fake-orm/index.mjs",
+    ],
+    [
+      "C:\\workspace\\db\\node_modules\\fake-orm\\index.mjs",
+      "require-call" as const,
+      process.platform === "win32"
+        ? "C:\\workspace\\db\\node_modules\\fake-orm\\index.mjs"
+        : "/C:/workspace/db/node_modules/fake-orm/index.mjs",
+    ],
+  ])(
+    "externalizes installed ES module %s (%s) when imported outside the package root",
+    async (resolvedId, kind, expectedId) => {
+      const plugin = createRuntimeLoaderPackageBoundaryPlugin({
+        externalDependencies: [],
+        packageRoot: "/workspace/ext",
+      });
+      const resolve: PluginContext["resolve"] = async () => ({ id: resolvedId }) as ResolvedId;
+
+      await expect(
+        resolveThrough(plugin, resolve, "fake-orm", "/workspace/db/src/index.ts", kind),
+      ).resolves.toEqual({
+        external: true,
+        id: expectedId,
+      });
+    },
+  );
+
+  it("leaves workspace, virtual, non-JS, and unresolved packages bundled when imported outside the package root", async () => {
+    const plugin = createRuntimeLoaderPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: "/workspace/ext",
+    });
+    const resolved: Record<string, string> = {
+      "@acme/shared": "/workspace/shared/src/index.mjs",
+      "virtual:probe": "\0virtual:/workspace/db/node_modules/probe/index.mjs",
+      "cjs-pkg": "/workspace/db/node_modules/cjs-pkg/index.cjs",
+      "ts-pkg": "/workspace/db/node_modules/ts-pkg/index.ts",
+    };
+    const resolve: PluginContext["resolve"] = async (source) =>
+      resolved[source] === undefined ? null : ({ id: resolved[source] } as ResolvedId);
+
+    for (const specifier of [...Object.keys(resolved), "missing-package"]) {
+      await expect(
+        resolveThrough(plugin, resolve, specifier, "/workspace/db/src/index.ts"),
+      ).resolves.toBeUndefined();
+    }
+  });
 });

@@ -1,4 +1,4 @@
-import type { DeliverHookPayload } from "#channel/types.js";
+import type { DeliverHookPayload, Runtime } from "#channel/types.js";
 import {
   logicalSessionToken,
   sessionInboxHookToken,
@@ -41,14 +41,57 @@ export interface DurableHost {
   readonly subscriptions: SubscriptionOwners;
 }
 
+export interface InProcessRunRecord {
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly createdAt: Date;
+  readonly expiredAt?: Date;
+  readonly runId: string;
+  readonly status: "completed" | "running";
+}
+
 interface Hosts {
   readonly routes: Set<HostedRoute>;
+  readonly remoteBindings: Map<string, unknown>;
+  readonly runs: Map<string, () => InProcessRunRecord>;
   readonly streams: Map<string, SessionLineStore>;
   durable?: DurableHost;
+  inProcessRuntime?: Runtime;
+  subscriptions?: SubscriptionOwners;
 }
 
 function hosts(): Hosts {
-  return eveGlobal("eve.hosts", () => ({ routes: new Set(), streams: new Map() }));
+  return eveGlobal("eve.hosts", () => ({
+    remoteBindings: new Map(),
+    routes: new Set(),
+    runs: new Map(),
+    streams: new Map(),
+  }));
+}
+
+export function registerInProcessRemoteBinding(
+  parentSessionId: string,
+  childSessionId: string,
+  binding: unknown,
+): void {
+  hosts().remoteBindings.set(`${parentSessionId}\0${childSessionId}`, binding);
+}
+
+export function readInProcessRemoteBinding<T = unknown>(
+  parentSessionId: string,
+  childSessionId: string,
+): T | undefined {
+  return hosts().remoteBindings.get(`${parentSessionId}\0${childSessionId}`) as T | undefined;
+}
+
+export function registerInProcessRun(runId: string, read: () => InProcessRunRecord): () => void {
+  hosts().runs.set(runId, read);
+  return () => {
+    if (hosts().runs.get(runId) === read) hosts().runs.delete(runId);
+  };
+}
+
+export function readInProcessRun(runId: string): InProcessRunRecord | undefined {
+  return hosts().runs.get(runId)?.();
 }
 
 export function registerHost(route: HostedRoute): () => void {
@@ -75,6 +118,41 @@ function durableHostFor(id: string): DurableHost {
 
 export function installedDurableHost(): DurableHost | undefined {
   return hosts().durable;
+}
+
+const IN_PROCESS_SUBSCRIPTIONS_SYMBOL = Symbol.for("eve.in-process-subscriptions");
+
+export function registerInProcessSubscriptions(owners: SubscriptionOwners): () => void {
+  const registry = hosts();
+  const previous = registry.subscriptions;
+  registry.subscriptions = owners;
+  (globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_SUBSCRIPTIONS_SYMBOL] = owners;
+  return () => {
+    if (registry.subscriptions === owners) {
+      registry.subscriptions = previous;
+      (globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_SUBSCRIPTIONS_SYMBOL] = previous;
+    }
+  };
+}
+
+export function installedSubscriptionOwners(): SubscriptionOwners | undefined {
+  const registry = hosts();
+  return registry.subscriptions ?? registry.durable?.subscriptions;
+}
+
+export function registerInProcessRuntime(runtime: Runtime): () => void {
+  const registry = hosts();
+  const previous = registry.inProcessRuntime;
+  registry.inProcessRuntime = runtime;
+  return () => {
+    if (registry.inProcessRuntime === runtime) {
+      registry.inProcessRuntime = previous;
+    }
+  };
+}
+
+export function installedInProcessRuntime(): Runtime | undefined {
+  return hosts().inProcessRuntime;
 }
 
 export function sessionSignInCallbacks(sessionId: string): SignInCallbacks | undefined {
