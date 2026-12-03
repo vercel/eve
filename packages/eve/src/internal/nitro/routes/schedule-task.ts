@@ -65,10 +65,6 @@ export async function dispatchScheduleTaskFromArtifacts(
 
   const result = await dispatcher.trigger(dispatchInput);
 
-  if (result.waitUntilTasks.length > 0) {
-    await Promise.allSettled(result.waitUntilTasks);
-  }
-
   return {
     scheduleId: schedule.name,
     sessionIds: result.sessions.map((session) => session.sessionId),
