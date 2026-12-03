@@ -102,6 +102,7 @@ describe("mergeProviderSafetyIdentifier", () => {
 describe("resolveCallProviderOptions", () => {
   const openai: ModelProfile = {
     anthropicCache: undefined,
+    appendCompactionCheckpoint: true,
     filesOutsideToolResults: false,
     gateway: false,
     googleSearchDropsTools: false,

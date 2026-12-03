@@ -55,6 +55,38 @@ function anthropicWithFetch(bodies: Record<string, unknown>[]) {
   }).messages("claude-sonnet-4-5");
 }
 
+function anthropicStreaming(bodies: Record<string, unknown>[], text: string) {
+  const event = (type: string, data: Record<string, unknown>) =>
+    `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+  return createAnthropic({
+    apiKey: "test",
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      const body = [
+        event("message_start", {
+          message: {
+            content: [],
+            id: "msg_1",
+            model: "claude",
+            role: "assistant",
+            type: "message",
+            usage: { input_tokens: 10, output_tokens: 1 },
+          },
+        }),
+        event("content_block_start", { content_block: { text: "", type: "text" }, index: 0 }),
+        event("content_block_delta", { delta: { text, type: "text_delta" }, index: 0 }),
+        event("content_block_stop", { index: 0 }),
+        event("message_delta", {
+          delta: { stop_reason: "end_turn", stop_sequence: null },
+          usage: { output_tokens: 2 },
+        }),
+        event("message_stop", {}),
+      ].join("");
+      return new Response(body, { headers: { "content-type": "text/event-stream" }, status: 200 });
+    },
+  }).messages("claude-sonnet-4-5");
+}
+
 function googleWithFetch(bodies: { contents: { parts: unknown[]; role: string }[] }[]) {
   return createGoogleGenerativeAI({
     apiKey: "test",
@@ -502,5 +534,121 @@ describe("choosing the compaction on an OpenAI Responses model", () => {
 
     expect(triggered(bodies)).toBe(true);
     expect(summarized(session)).toBe(true);
+  });
+});
+
+describe("where a text summary goes", () => {
+  const SUMMARY = "Summary of the conversation so far.";
+  const summaryAt = (session: HarnessSession) =>
+    session.history.findIndex(
+      (message) => message.role === "assistant" && message.content === SUMMARY,
+    );
+  const isMarker = (message: HarnessSession["history"][number]) =>
+    "kind" in message && message.kind === "context.compaction";
+  const padded = (): HarnessSession => {
+    const session = fresh();
+    const rest = session.history.slice(1).filter((message) => !isMarker(message));
+    return {
+      ...session,
+      history: [
+        { content: `Contract text. ${"clause ".repeat(2_000)}`, kind: "user", role: "user" },
+        ...rest,
+      ],
+    };
+  };
+  const answering = (refuse = false) => {
+    let summarized = false;
+    return (body: ResponsesBody) => {
+      if (isCompactionTrigger(body)) {
+        return refuse
+          ? new Response(
+              JSON.stringify({ error: { message: "refused", type: "invalid_request_error" } }),
+              { headers: { "content-type": "application/json" }, status: 400 },
+            )
+          : compactionReply();
+      }
+      const text = summarized ? "Noted." : SUMMARY;
+      summarized = true;
+      return textReply(text);
+    };
+  };
+
+  it("puts it after the kept messages on an OpenAI Responses model", async () => {
+    const bodies: ResponsesBody[] = [];
+    const session = await run(() =>
+      turn(
+        kernelFor(textCompaction(), openaiWithFetch(bodies, answering()), [], eager),
+        padded(),
+        ASK,
+      ),
+    );
+
+    const at = summaryAt(session);
+    expect(at).toBeGreaterThan(1);
+    expect(isMarker(session.history[at - 1]!)).toBe(true);
+    expect(session.history.slice(0, at - 1).some(isMarker)).toBe(false);
+  });
+
+  it("puts it after the kept messages when defaultCompaction() falls back after OpenAI refuses", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bodies: ResponsesBody[] = [];
+    const session = await run(() =>
+      turn(
+        kernelFor(defaultCompaction(), openaiWithFetch(bodies, answering(true)), [], eager),
+        padded(),
+        ASK,
+      ),
+    );
+
+    const at = summaryAt(session);
+    expect(bodies.some(isCompactionTrigger)).toBe(true);
+    expect(at).toBeGreaterThan(1);
+    expect(isMarker(session.history[at - 1]!)).toBe(true);
+  });
+
+  it("puts it after the kept messages when the text fallback follows an earlier OpenAI record", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bodies: ResponsesBody[] = [];
+    const first = await run(() =>
+      turn(kernelFor(undefined, openaiWithFetch(bodies), [], eager), padded(), ASK),
+    );
+    expect(JSON.stringify(first.history)).toContain("openai.compaction");
+
+    const grown = reload(first);
+    const second = await run(() =>
+      turn(
+        kernelFor(undefined, openaiWithFetch(bodies, answering(true)), [], eager),
+        {
+          ...grown,
+          history: [
+            ...grown.history,
+            { content: `More. ${"clause ".repeat(2_400)}`, kind: "user", role: "user" },
+          ],
+        },
+        "And the second claim?",
+      ),
+    );
+
+    const at = summaryAt(second);
+    expect(at).toBeGreaterThan(1);
+    expect(isMarker(second.history[at - 1]!)).toBe(true);
+    expect(JSON.stringify(second.history)).toContain("openai.compaction");
+    expect(
+      second.history.findIndex((message) => JSON.stringify(message).includes("openai.compaction")),
+    ).toBeLessThan(at - 1);
+  });
+
+  it("keeps it first on a model that is not OpenAI Responses", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const session = await run(() =>
+      turn(
+        kernelFor(textCompaction(), anthropicStreaming(bodies, SUMMARY), [], eager),
+        padded(),
+        ASK,
+      ),
+    );
+
+    const marker = session.history.findLastIndex(isMarker);
+    expect(marker).toBe(0);
   });
 });
