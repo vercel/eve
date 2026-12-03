@@ -1,4 +1,4 @@
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import { createRequire } from "node:module";
 
 import {
@@ -106,7 +106,7 @@ class PrivateSpanFilteringProcessor implements SpanProcessor {
     )
       mutableSpan.setAttribute("gen_ai.conversation.id", conversationId);
     const traceSessionId = traceSessionIdFromContext(parentContext);
-    const sessionAttribute = processPlatformNow().telemetry.sessionAttribute;
+    const sessionAttribute = ambientPlatform().telemetry.sessionAttribute;
     if (
       sessionAttribute !== undefined &&
       traceSessionId !== undefined &&

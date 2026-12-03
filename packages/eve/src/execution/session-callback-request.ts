@@ -12,7 +12,7 @@ import { createLogger } from "#internal/logging.js";
 import { isObject } from "#shared/guards.js";
 
 const log = createLogger("execution.session-callback");
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 
 const SESSION_CALLBACK_TIMEOUT_MS = 30_000;
 const MAX_CALLBACK_RESPONSE_BYTES = 64 * 1024;
@@ -120,7 +120,7 @@ function callbackLogFields(input: { readonly body: unknown; readonly url: string
 async function resolveSessionCallbackHeaders(urlValue: string): Promise<Record<string, string>> {
   return {
     "content-type": "application/json",
-    ...processPlatformNow().network.self?.(urlValue, (url) =>
+    ...ambientPlatform().network.self?.(urlValue, (url) =>
       configuredCallbackOrigins().some((matches) => matches(url)),
     ),
   };

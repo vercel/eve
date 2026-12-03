@@ -1,4 +1,4 @@
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import {
   isFrameworkTool,
   isInteractionOnly,
@@ -108,7 +108,7 @@ export function buildRuntimeIdentity(agent: RuntimeAgentIdentity): RuntimeIdenti
     eveVersion: packageInfo.version,
   };
 
-  const revision = processPlatformNow().deployment.revision?.();
+  const revision = ambientPlatform().deployment.revision?.();
   const gitSha = revision?.gitSha;
   const gitBranch = revision?.gitBranch;
   const deployedAt = revision?.deployedAt;

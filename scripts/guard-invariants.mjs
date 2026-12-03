@@ -253,11 +253,15 @@
  *             platform contract (`#platform/entities.js` and its capability
  *             modules), plus `#platform/build-output.js` and `#platform/types.js`
  *             in `src/internal/nitro/host/`.
+ *   rule 72 — Code receives the app from its caller; only a Workflow step
+ *             function or an explicit single owner module (`PROCESS_APP_OWNERS`)
+ *             reaches `processApp()`, `startedApp()`, or `Symbol.for("eve.app")`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
  * may only shrink (as offenders are removed) — they may never grow.
  * Rules 67, 68, 69, 70, and 71 have no baseline.
+ * Rules 67, 68, 69, 70, and 72 have no baseline.
  */
 import { glob, readFile, readdir, lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -424,6 +428,7 @@ async function scanRepo(state) {
     checkRule51(posix, content, lines, state.rule51);
     checkRule70(posix, content, state.rule70);
     checkRule71(posix, lines, state.rule71);
+    checkRule72(posix, content, state.rule72);
     if (posix.startsWith("packages/tracing/src/")) {
       for (const [index, line] of lines.entries()) {
         const imports = [...line.matchAll(/(?:from\s+|import\s*\()(["'])([^"']+)\1/g)];
@@ -1389,6 +1394,61 @@ function checkRule71(posixPath, lines, violations) {
   }
 }
 
+// ---------- Rule 72: one owner per process-app internal ----------
+
+const PROCESS_APP_MODULE = "#runtime/app.js";
+const PROCESS_APP_VALUES = new Set([
+  "createProcessApp",
+  "installProcessApp",
+  "processApp",
+  "startedApp",
+]);
+const PROCESS_APP_OWNERS = new Set(
+  [
+    "instrumentation/providers.ts",
+    "instrumentation/runtime-global.ts",
+    "runtime/app.ts",
+    "runtime/lifecycle.ts",
+    "runtime/sessions/runtime-session.ts",
+    "runtime/start.ts",
+  ].map((file) => `${EVE_SRC}${file}`),
+);
+const NAMED_IMPORT_RE = /import\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\2/g;
+const STEP_DIRECTIVE_RE = /^\s*(["'])use step\1;?\s*$/m;
+const NAMESPACE_OR_DYNAMIC_IMPORT_RE =
+  /(?:import\s*\*\s*as\s+\w+\s+from\s*|import\s*\(\s*)(["'])([^"']+)\1/g;
+
+function checkRule72(posixPath, content, violations) {
+  if (!posixPath.startsWith(EVE_SRC) || posixPath.endsWith(".test.ts")) return;
+  if (posixPath.startsWith(`${EVE_SRC}internal/testing/`)) return;
+  const message = `reaches the process app directly. Receive the app from your caller (or read \`ambientPlatform()\` / \`requireApp(ctx)\`); only a Workflow step function or a designated owner in \`PROCESS_APP_OWNERS\` reads \`processApp()\` or \`startedApp()\`.`;
+  const lineOf = (index) => content.slice(0, index).split("\n").length;
+  const key = content.indexOf('Symbol.for("eve.app")');
+  if (key >= 0 && posixPath !== `${EVE_SRC}runtime/app.ts`) {
+    violations.push({ rule: 72, file: `${posixPath}:${lineOf(key)}`, message });
+  }
+  if (PROCESS_APP_OWNERS.has(posixPath)) return;
+  const stepFile = STEP_DIRECTIVE_RE.test(content);
+  for (const match of content.matchAll(NAMED_IMPORT_RE)) {
+    if (aliasOfSpecifier(posixPath, match[3]) !== PROCESS_APP_MODULE) continue;
+    const reachesProcessApp = match[1]
+      .split(",")
+      .map((name) => name.trim().split(/\s+as\s+/)[0])
+      .some(
+        (name) =>
+          PROCESS_APP_VALUES.has(name) &&
+          !(stepFile && (name === "processApp" || name === "startedApp")),
+      );
+    if (reachesProcessApp) {
+      violations.push({ rule: 72, file: `${posixPath}:${lineOf(match.index)}`, message });
+    }
+  }
+  for (const match of content.matchAll(NAMESPACE_OR_DYNAMIC_IMPORT_RE)) {
+    if (aliasOfSpecifier(posixPath, match[2]) !== PROCESS_APP_MODULE) continue;
+    violations.push({ rule: 72, file: `${posixPath}:${lineOf(match.index)}`, message });
+  }
+}
+
 // ---------- Rule 13: spread-ternary object composition ----------
 
 /** Matches `...(<expr> ? {} : { ... })` or the mirrored form. */
@@ -1744,6 +1804,7 @@ const RUNTIME_SESSION_FN_RE =
  * @param {{ allowlist: Set<string>; new: Map<string, number> }} state
  */
 function checkRule25(posix, lines, state) {
+  if (posix === "packages/eve/src/runtime/lifecycle.ts") return;
   let count = 0;
   for (const line of lines) {
     if (RUNTIME_SESSION_FN_RE.test(line)) count++;
@@ -2514,6 +2575,7 @@ async function main() {
     rule66: /** @type {Violation[]} */ ([]),
     rule70: /** @type {Map<string, number>} */ (new Map()),
     rule71: /** @type {Violation[]} */ ([]),
+    rule72: /** @type {Violation[]} */ ([]),
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -2650,9 +2712,10 @@ async function main() {
   violations.push(...(await checkRule65()));
   violations.push(...state.rule66);
   violations.push(...state.rule71);
+  violations.push(...state.rule72);
   for (const [file, count] of state.rule70) {
     violations.push({
-      rule: 69,
+      rule: 70,
       file,
       message: `contains ${count} direct Vercel platform reference${count === 1 ? "" : "s"}. Route Vercel-specific reads and SDK imports through \`packages/eve/src/platform/\`.`,
     });

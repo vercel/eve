@@ -1,4 +1,4 @@
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import type {
   Attributes,
   MappingContext,
@@ -25,8 +25,7 @@ export function eveOutputMapping(options?: {
       }
       if (attributes["agent.run.id"] !== undefined) {
         const context = options?.resolve(span) ?? {
-          platform:
-            processPlatformNow().telemetry.sessionAttribute === undefined ? "other" : "vercel",
+          platform: ambientPlatform().telemetry.sessionAttribute === undefined ? "other" : "vercel",
           traceSessionId:
             typeof attributes["agent.run.id"] === "string"
               ? currentTraceSessionId(attributes["agent.run.id"])

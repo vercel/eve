@@ -4,6 +4,10 @@ import {
 } from "#instrumentation/lifecycle.js";
 import { requestAuthorization } from "#harness/authorization.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  resetTestInstrumentation,
+  setTestInstrumentationRuntime,
+} from "#internal/testing/reset-test-realm.js";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
 import { withAgentApprovalOnEntries } from "#approval/agent.js";
@@ -228,42 +232,47 @@ describe("invokeTool", () => {
           },
         },
       ]);
-      vi.stubGlobal(Symbol.for("eve.instrumentation-runtime"), {
+      const restoreRuntime = setTestInstrumentationRuntime({
         hooks,
         forceFlush,
         otelSettings: undefined,
-      });
-      const runtime = runtimeWith([
-        tool("echo", (value) => value),
-        tool("approve", () => "not executed", { approval: () => "user-approval" }),
-        tool("denied", () => "not executed", {
-          approval: () => ({ type: "denied", reason: "Release blocked." }),
-        }),
-        tool("sign-in", () =>
-          requestAuthorization([
-            {
-              name: "reports",
-              hookUrl: "https://agent.example/callback",
-              challenge: { url: "https://reports.example/sign-in" },
-            },
-          ]),
-        ),
-      ]);
-      await invokeTool(runtime, name, input, { auth: alice });
-      expect(events).toHaveLength(2);
-      expect(events[1]).toMatchObject({
-        type: "call.settled",
-        outcome,
-        reason,
-        idempotencyKey: events[0]!.idempotencyKey,
-      });
-      if (name === "denied") expect(events[1]).toHaveProperty("cause", { policy: "approval" });
-      expect(events[0]).toMatchObject({
-        type: "call.requested",
-        capability: { kind: "tool", name },
-      });
-      expect((events[0] as InstrumentationEvent<"call.requested">).scope.turnId).toBeUndefined();
-      expect(forceFlush).toHaveBeenCalledOnce();
+      } as never);
+      try {
+        const runtime = runtimeWith([
+          tool("echo", (value) => value),
+          tool("approve", () => "not executed", { approval: () => "user-approval" }),
+          tool("denied", () => "not executed", {
+            approval: () => ({ type: "denied", reason: "Release blocked." }),
+          }),
+          tool("sign-in", () =>
+            requestAuthorization([
+              {
+                name: "reports",
+                hookUrl: "https://agent.example/callback",
+                challenge: { url: "https://reports.example/sign-in" },
+              },
+            ]),
+          ),
+        ]);
+        await invokeTool(runtime, name, input, { auth: alice });
+        expect(events).toHaveLength(2);
+        expect(events[1]).toMatchObject({
+          type: "call.settled",
+          outcome,
+          reason,
+          idempotencyKey: events[0]!.idempotencyKey,
+        });
+        if (name === "denied") expect(events[1]).toHaveProperty("cause", { policy: "approval" });
+        expect(events[0]).toMatchObject({
+          type: "call.requested",
+          capability: { kind: "tool", name },
+        });
+        expect((events[0] as InstrumentationEvent<"call.requested">).scope.turnId).toBeUndefined();
+        expect(forceFlush).toHaveBeenCalledOnce();
+      } finally {
+        restoreRuntime();
+        resetTestInstrumentation();
+      }
     },
   );
 

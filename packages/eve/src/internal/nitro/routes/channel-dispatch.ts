@@ -24,7 +24,7 @@ import { traceChannelRequest } from "#internal/nitro/routes/channel-request-inst
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 import { createRouteInvokeTool } from "#internal/nitro/routes/route-invoke-tool.js";
 import { developmentIdentity } from "#platform/entities.js";
-import { processPlatformNow } from "#platform/process.js";
+import { ambientPlatform } from "#context/app.js";
 import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
 import { getWorld } from "#internal/workflow/runtime.js";
 
@@ -172,7 +172,7 @@ export async function withDevelopmentVercelOidcContext<T>(
     return await callback();
   }
 
-  const devIdentity = developmentIdentity(processPlatformNow().identity);
+  const devIdentity = developmentIdentity(ambientPlatform().identity);
   return await withLocalDevRequestScope(request, async () =>
     devIdentity === undefined
       ? await callback()
@@ -260,7 +260,7 @@ async function buildRouteArgs(input: {
 export async function resolveAcceptedDeploymentId(
   config: NitroArtifactsConfig,
 ): Promise<string | undefined> {
-  const hosted = processPlatformNow().deployment.deploymentId();
+  const hosted = ambientPlatform().deployment.deploymentId();
   if (hosted !== undefined && hosted.length > 0) return validateDeploymentId(hosted);
 
   if (
