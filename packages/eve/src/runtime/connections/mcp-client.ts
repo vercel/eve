@@ -442,9 +442,8 @@ function isMcpResponseParseError(error: unknown): boolean {
 
 function formatSanitizedMcpEndpoint(rawUrl: string): string | undefined {
   const parsed = URL.parse(rawUrl);
-  if (parsed === null) return undefined;
-  const path = parsed.pathname === "/" ? "" : parsed.pathname;
-  return `${parsed.origin}${path}`;
+  if (parsed === null || parsed.origin === "null") return undefined;
+  return parsed.origin;
 }
 
 export function isMcpAuthRequiredError(error: unknown): boolean {
