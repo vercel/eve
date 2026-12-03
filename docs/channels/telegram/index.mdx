@@ -64,7 +64,7 @@ eve rejects any request whose `X-Telegram-Bot-Api-Secret-Token` header doesn't m
 
 ## Default channel behavior
 
-By default, the agent answers every message in a private chat. In a group, a message wakes the agent when it's a command directed at the bot (`/ask` or `/ask@my_bot`), mentions `@my_bot`, or replies to one of the agent's messages. Mentions need `botUsername`. Each forum topic is its own session. Group privacy mode is a BotFather setting, not a channel option.
+By default, the agent answers every message in a private chat. In a group, a message wakes the agent when it's a command directed at the bot (`/ask` or `/ask@my_bot`), mentions `@my_bot`, or replies to one of the agent's messages. Mentions need `botUsername`. Each chat or topic has its own session. Group privacy mode is a BotFather setting, not a channel option.
 
 - To customize which commands, mentions, or replies wake the agent, override `onMessage`. See [Dispatch](/docs/channels/telegram/reference#dispatch).
 - To change how replies are sent, see [Delivery](/docs/channels/telegram/reference#delivery).
@@ -118,4 +118,4 @@ export default telegramChannel({
 
 ## Reference
 
-The [Telegram reference](/docs/channels/telegram/reference) covers options, credentials, dispatch rules, model context, delivery, human-in-the-loop, proactive session anchoring, and attachments.
+The [Telegram reference](/docs/channels/telegram/reference) covers options, credentials, dispatch rules, model context, delivery, human-in-the-loop, proactive sessions, and attachments.

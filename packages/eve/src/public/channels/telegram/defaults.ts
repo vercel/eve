@@ -44,12 +44,7 @@ function telegramSignIns(channel: TelegramEventChannel): SignInSurface {
     postChallenge: (signIn) => posting(renderTelegramAuthorizationPrompt(signIn)),
     post: posting,
     postStatus: (signIn) =>
-      posting(
-        renderTelegramAuthorizationStatus({
-          displayName: signIn.displayName,
-          requesterUserId: channel.state.triggeringUserId,
-        }),
-      ),
+      posting(renderTelegramAuthorizationStatus(signIn, channel.state.triggeringUserId)),
     async edit(messageId, text) {
       try {
         await telegram.editMessageText({ messageId, replyMarkup: { inline_keyboard: [] }, text });

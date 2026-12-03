@@ -1,4 +1,3 @@
-import { telegramContinuationToken } from "#public/channels/telegram/api.js";
 import { telegramChannel } from "#public/channels/telegram/index.js";
 import {
   type ChannelDriver,
@@ -200,10 +199,6 @@ export function telegramDriver(surface: Exclude<Surface, "public"> = "shared"): 
       };
     },
     personShownAs: [PERSON.first_name],
-    nextAddress: () =>
-      group && lastBotMessage !== undefined
-        ? telegramContinuationToken({ chatId: CHAT.id, conversationId: lastBotMessage })
-        : undefined,
     press: (option, person: Person) => {
       const { data, messageId } = option.handle as PressHandle;
       return update({

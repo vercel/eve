@@ -6,7 +6,6 @@ import type { TelegramInstrumentationMetadata } from "#public/channels/telegram/
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { defaultDeliverResult, type ChannelAdapterContext } from "#channel/adapter.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
-import type { ChannelContext } from "#shared/channel-context.js";
 import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
@@ -23,7 +22,6 @@ import {
   sendTelegramChatAction,
   sendTelegramMessage,
   splitTelegramMessageText,
-  telegramContinuationToken,
   type TelegramApiOptions,
   type TelegramApiResponse,
   type TelegramMessageBody,
@@ -99,7 +97,7 @@ export interface TelegramChannelState extends TelegramHitlState {
   chatId: string | null;
   /** Telegram chat type, when known from an inbound update. */
   chatType: TelegramChatType | null;
-  /** Group/supergroup conversation anchor message id. */
+  /** Explicit conversation id for a proactive session, if supplied. */
   conversationId: string | null;
   /** Forum topic id, when known. */
   messageThreadId: number | null;
@@ -120,7 +118,7 @@ export interface TelegramChannelState extends TelegramHitlState {
 
 /** Telegram channel credentials. `webhookVerifier` is a custom inbound webhook verifier for forwarded webhooks. */
 
-/** Target for `receive(telegram, { target })` proactive sessions. `chatId` is required. `conversationId` resumes an existing thread; `initialMessage` posts a seed message and starts a new thread from it. The two are mutually exclusive: supplying both throws. */
+/** Proactive target by chat and optional topic. `conversationId` selects a separate proactive session; `initialMessage` posts before sending to the chat or topic session. The two are mutually exclusive. */
 export interface TelegramReceiveTarget {
   readonly chatId: number | string;
   readonly conversationId?: number | string;
@@ -257,8 +255,8 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
       policy: uploadPolicy,
     }),
 
-    context(state, session) {
-      return rebuildTelegramContext(state, session, config);
+    context(state) {
+      return { state, telegram: buildTelegramHandle({ config, state }) };
     },
 
     routes: [
@@ -351,47 +349,17 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
   return channel;
 }
 
-function rebuildTelegramContext(
-  state: TelegramChannelState,
-  session: ChannelContext,
-  config: TelegramChannelConfig,
-): TelegramChannelContext {
-  return {
-    state,
-    telegram: buildTelegramHandle({ config, session, state }),
-  };
-}
-
 function buildTelegramHandle(input: {
   readonly config: TelegramChannelConfig;
-  readonly session?: ChannelContext;
   readonly state: TelegramChannelState;
 }): TelegramHandle {
   const api = input.config.api;
   const state = input.state;
   const credentials = input.config.credentials;
 
-  function anchor(posted: TelegramMessageResult): void {
-    const chatType = state.chatType ?? posted.chatType ?? null;
-    if (state.chatType === null && posted.chatType !== undefined) {
-      state.chatType = posted.chatType;
-    }
-    if (!posted.id || !shouldAnchorTelegramConversation(chatType)) return;
-    state.conversationId = posted.id;
-    if (state.chatId) {
-      input.session?.continuation?.alias(
-        telegramContinuationToken({
-          chatId: state.chatId,
-          conversationId: posted.id,
-          messageThreadId: state.messageThreadId ?? undefined,
-        }),
-      );
-    }
-  }
-
   async function sendOne(body: TelegramMessageBody): Promise<TelegramMessageResult> {
     const posted = await sendMessage(body);
-    anchor(posted);
+    state.chatType ??= posted.chatType ?? null;
     return posted;
   }
 
@@ -499,10 +467,6 @@ function buildTelegramHandle(input: {
       }
     },
   };
-}
-
-function shouldAnchorTelegramConversation(chatType: TelegramChatType | null): boolean {
-  return chatType === "group" || chatType === "supergroup";
 }
 
 async function postTelegramMessage(
@@ -613,8 +577,7 @@ async function dispatchCallbackQuery(input: {
       continuationToken: telegramContinuationTokenFromState(state),
       query: input.query,
       resolveSession: input.resolveSession,
-      state,
-      telegram,
+      telegram: telegram.telegram,
     });
     return;
   }
@@ -628,7 +591,7 @@ async function dispatchCallbackQuery(input: {
             () =>
               input
                 .from(telegramContinuationTokenFromState(state))
-                .respond([telegramCallbackAnswer(data)], {
+                .respond([telegramCallbackAnswer(data, message.messageId)], {
                   auth: defaultTelegramAuth({ ...message, from: input.query.from }),
                   state: { triggeringUserName: telegramUserName(input.query.from) },
                 }),

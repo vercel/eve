@@ -131,9 +131,9 @@ export function telegramResolvedPromptText(promptText: string, label: string): s
   return `${promptText}\n\n${truncate(label, TELEGRAM_RESOLVED_LABEL_MAX_LENGTH)}`;
 }
 
-export function telegramCallbackAnswer(callbackData: string): ValidatedAnswer {
+export function telegramCallbackAnswer(callbackData: string, messageId: string): ValidatedAnswer {
   return parseAnswer({
-    interactionId: `${TELEGRAM_CALLBACK_RESPONSE_PREFIX}${callbackData}`,
+    interactionId: `${TELEGRAM_CALLBACK_RESPONSE_PREFIX}${messageId}:${callbackData}`,
     optionId: "selected",
   });
 }
@@ -176,9 +176,17 @@ export function resolveTelegramAnswers(
 
   for (const response of responses) {
     if (response.interactionId.startsWith(TELEGRAM_CALLBACK_RESPONSE_PREFIX)) {
-      const callbackData = response.interactionId.slice(TELEGRAM_CALLBACK_RESPONSE_PREFIX.length);
-      const mapped = state.hitlCallbacks?.[callbackData];
-      if (mapped !== undefined) resolved.push(mapped);
+      const callback = response.interactionId.slice(TELEGRAM_CALLBACK_RESPONSE_PREFIX.length);
+      const separator = callback.indexOf(":");
+      if (separator < 0) continue;
+      const messageId = callback.slice(0, separator);
+      const mapped = state.hitlCallbacks?.[callback.slice(separator + 1)];
+      if (
+        mapped !== undefined &&
+        state.hitlPrompts?.[mapped.interactionId]?.messageId === messageId
+      ) {
+        resolved.push(mapped);
+      }
       continue;
     }
 

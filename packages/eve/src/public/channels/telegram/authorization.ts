@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type { SignIn } from "#channel/sign-in.js";
 
 export const TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX = "eve_auth:";
@@ -21,19 +23,25 @@ export function renderTelegramAuthorizationPrompt(
   };
 }
 
-export function renderTelegramAuthorizationStatus(input: {
-  readonly displayName: string;
-  readonly requesterUserId?: string | null;
-}): { readonly reply_markup?: Readonly<Record<string, unknown>>; readonly text: string } {
-  const callbackData =
-    input.requesterUserId === undefined || input.requesterUserId === null
-      ? undefined
-      : `${TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX}${input.requesterUserId}`;
+export function renderTelegramAuthorizationStatus(
+  signIn: SignIn,
+  requesterUserId: string | null | undefined,
+): { readonly reply_markup?: Readonly<Record<string, unknown>>; readonly text: string } {
+  const callbackData = requesterUserId
+    ? `${TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX}${requesterUserId}:${telegramAuthorizationAttempt(signIn)}`
+    : undefined;
   return {
     reply_markup:
       callbackData === undefined
         ? undefined
         : { inline_keyboard: [[{ callback_data: callbackData, text: "Authorize" }]] },
-    text: `Authorization required for ${input.displayName}. The requester must sign in to resume.`,
+    text: `Authorization required for ${signIn.displayName}. The requester must sign in to resume.`,
   };
+}
+
+export function telegramAuthorizationAttempt(signIn: SignIn): string {
+  return createHash("sha256")
+    .update(JSON.stringify([signIn.name, signIn.interactionId, signIn.principalId]))
+    .digest("base64url")
+    .slice(0, 32);
 }
