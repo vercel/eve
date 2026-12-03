@@ -974,3 +974,71 @@ test("compatible stored runs for a pinned peer harness pool into a rolling multi
     /\| `opencode` \| 2\/2 \(100%\) \| `opencode@2222222 \(2 runs\)` \| 2\/4 \(50%\) \| \+50% \| — \|/u,
   );
 });
+
+test("a peer-only run with repository and ref compares against stored baselines and publishes on schedule", async (t) => {
+  const baselineResult = result("claude-code", 0, otherRevision);
+  baselineResult.provenance.source = {
+    repository: "example/agents",
+    revision: otherRevision,
+    path: ".",
+  };
+  baselineResult.provenance.subjectEve = {
+    spec: `https://pkg.eve.dev/${otherRevision}/eve.tgz`,
+  };
+  const liveResult = result("claude-code", 1, revision);
+  delete liveResult.provenance.source;
+  liveResult.provenance.subjectEve = {
+    spec: `https://pkg.eve.dev/${revision}/eve.tgz`,
+  };
+  const workspace = await mkdtemp(join(tmpdir(), "eve-peer-store-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const { store, client } = fakeStore([
+    [entry("claude-code", { source: { revision: otherRevision, path: "." } }), baselineResult],
+  ]);
+  const backend = {
+    async start() {},
+    async status() {
+      return { state: "completed", done: 2, total: 2 };
+    },
+    async result() {
+      return liveResult;
+    },
+    async cancel() {
+      return true;
+    },
+  };
+  const report = await run(
+    validateConfig({
+      ...input,
+      harness: "claude-code",
+      agentPaths: "",
+      publish: "auto",
+    }),
+    {
+      workspace,
+      modelVersion: fixtureModelVersion,
+      backend,
+      store,
+      env: { ...githubEnv, GITHUB_EVENT_NAME: "schedule", GITHUB_REF: "refs/heads/main" },
+    },
+  );
+  assert.equal(report.status, "comparable");
+  assert.equal(report.assessments["claude-code"].status, "comparable");
+  assert.deepEqual(report.assessments["claude-code"].deltas, [
+    { task: "fix-git", base: 0, candidate: 1, delta: 1 },
+  ]);
+  assert.deepEqual(report.manifest.source, {
+    repository: "example/agents",
+    revision,
+    path: ".",
+  });
+  assert.deepEqual(report.results["claude-code"].provenance.source, {
+    repository: "example/agents",
+    revision,
+    path: ".",
+  });
+  assert.equal(client.writes.length, 2);
+  assert.equal(report.store.published["claude-code"].pathname, client.writes[0]);
+  const storedEntry = JSON.parse(client.objects.get(client.writes[1]));
+  assert.deepEqual(storedEntry.source, { revision, path: "." });
+});

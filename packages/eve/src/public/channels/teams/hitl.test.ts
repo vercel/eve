@@ -63,6 +63,30 @@ describe("Teams HITL helpers", () => {
     });
   });
 
+  it("maps option styles onto Adaptive Card action styles", () => {
+    const body = renderInteractionMessage({
+      ...request(),
+      request: {
+        ...request().request,
+        options: [
+          ...(request().request.options ?? []),
+          { id: "later", label: "Later", style: "default" },
+          { id: "skip", label: "Skip" },
+        ],
+      },
+    });
+    const card = body.attachments?.[0]?.content as {
+      actions?: Array<{ style?: string; title?: string }>;
+    };
+
+    expect(card.actions?.map(({ style, title }) => ({ style, title }))).toEqual([
+      { style: "positive", title: "Approve" },
+      { style: "destructive", title: "Cancel" },
+      { style: undefined, title: "Later" },
+      { style: undefined, title: "Skip" },
+    ]);
+  });
+
   it("carries the prompt each button submits as the card shows it", () => {
     const prompt = "x".repeat(20_000);
     const body = renderInteractionMessage({

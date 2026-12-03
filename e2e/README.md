@@ -92,7 +92,9 @@ pnpm test:e2e
 
 Vercel e2e uses the same fixture evals against immutable preview deployment
 URLs. All fixture deployments link to the same Vercel project id; isolation
-comes from the deployment URL returned by `vercel deploy --prebuilt`.
+comes from the deployment URL returned by `vercel deploy --prebuilt`. If the
+deploy log prints an **Inspect** URL, use it to open the initial preview
+deployment in Vercel.
 
 One-time project setup:
 

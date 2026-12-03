@@ -30,6 +30,11 @@ my-agent/
     │   └── get_weather.ts
     ├── skills/             # Optional: procedures loaded on demand
     │   └── plan_a_trip.md
+    ├── connections/        # Optional: MCP and OpenAPI integrations
+    │   └── linear.ts
+    ├── subagents/          # Optional: declared child agents
+    │   └── researcher/
+    │       └── agent.ts
     ├── channels/           # Optional: message channels (HTTP, Slack, Discord)
     │   └── slack.ts
     └── schedules/          # Optional: recurring cron jobs

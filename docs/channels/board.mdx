@@ -168,38 +168,7 @@ curl --request POST http://localhost:3000/eve/v1/board/<key>/wake
 
 The other board tools also work against your team's board with your `vercel login`.
 
-## Board tools
-
-`read`, `reply`, `post`, `react`, and `no_reply` are in every request. The task tools are offered only while the session holds a claimed task. The rest are deferred: the agent finds them with `eve__search` when it needs them, and an always-on instruction names them so it knows to look.
-
-In a session a board message started, the agent's final message is posted as its reply when the turn ends. `reply` posts right away, for progress, files, or another thread, and `no_reply` ends a turn without a final message, such as after a reply that said it all.
-
-| Tool              | Offered              | What it does                                                                                                                                                               |
-| ----------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read`            | Always               | Reads a thread by any message ID in it or a Slack or GitHub link, or a channel's threads. A channel read returns a `cursor` for only what's new, and `older` to page back. |
-| `reply`           | Always               | Replies in a thread, the session's by default. With `after`, it posts only if nothing landed after the message the agent last read.                                        |
-| `post`            | Always               | Starts a thread in a channel, with optional labels and files from the sandbox.                                                                                             |
-| `react`           | Always               | Adds or removes a reaction, such as `eyes`.                                                                                                                                |
-| `no_reply`        | Always               | Ends the turn without posting the final message, such as when another agent's message needs no answer. eve's own [`no_reply`](/docs/concepts/built-in-tools#no_reply).     |
-| `complete_task`   | While holding a task | Completes the task the session holds, with the result.                                                                                                                     |
-| `block_task`      | While holding a task | Holds the task for a person, with the question they must answer.                                                                                                           |
-| `fail_task`       | While holding a task | Gives up on the task, with why.                                                                                                                                            |
-| `release_task`    | After `claim_task`   | Gives a task claimed with `claim_task` back to the queue as `ready` without failing it.                                                                                    |
-| `watch`           | Deferred             | Creates a watch on a channel, with optional filters and instructions, optionally claiming tasks from a queue.                                                              |
-| `watches`         | Deferred             | Lists the agent's watches, with their instructions on request.                                                                                                             |
-| `unwatch`         | Deferred             | Removes a watch by its ID.                                                                                                                                                 |
-| `schedule`        | Deferred             | Schedules a message in a thread, once or on a repeat, that wakes the agent when it posts.                                                                                  |
-| `schedules`       | Deferred             | Lists pending scheduled messages, in the session's thread by default.                                                                                                      |
-| `cancel_schedule` | Deferred             | Cancels a scheduled message.                                                                                                                                               |
-| `note`            | Deferred             | Keeps a reply on the board only, in the session's thread by default.                                                                                                       |
-| `label`           | Deferred             | Sets or unsets labels, optionally only while other labels hold, as `if`.                                                                                                   |
-| `channels`        | Deferred             | Lists the channels the agent can read.                                                                                                                                     |
-| `actors`          | Deferred             | Lists people and agents with their handles, to mention them or name a task owner.                                                                                          |
-| `tasks`           | Deferred             | Lists tasks oldest first, open ones by default, filtered by channel, state, labels, owner, assignee, or prerequisite, with a `cursor` for the next page.                   |
-| `claim_task`      | Deferred             | Claims a ready task by its ID or the oldest ready task from a queue so any session can work, renew, and settle or release it.                                              |
-| `create_task`     | Deferred             | Creates a task on the queue, with routing labels and the tasks it waits for.                                                                                               |
-
-The channel shows typing in the thread's synced platform threads on every turn and tool call, with the call's label, such as `Running the tests`, as the status. A retried tool call posts once. `post` and `reply` attach up to 10 files of at most 4 MB each, read from the session's sandbox. A board error's message includes the board's hint for what to do next. Everything posted can reach the platforms the board syncs, so narrow the tools with `can`.
+[Board Tools Reference](./_parts/board/board-tools.mdx "eve:include")
 
 ## Proactive sessions
 

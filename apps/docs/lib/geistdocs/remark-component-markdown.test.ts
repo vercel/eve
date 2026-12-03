@@ -7,7 +7,8 @@ import { remarkComponentMarkdown } from "./remark-component-markdown";
 async function configuredProcessor() {
   const options =
     typeof config.mdxOptions === "function" ? await config.mdxOptions() : config.mdxOptions;
-  const plugins = options?.remarkPlugins;
+  const rawPlugins = options?.remarkPlugins;
+  const plugins = typeof rawPlugins === "function" ? rawPlugins([]) : rawPlugins;
   if (!Array.isArray(plugins)) throw new Error("Expected configured remark plugins");
   return createProcessor({ remarkPlugins: plugins });
 }

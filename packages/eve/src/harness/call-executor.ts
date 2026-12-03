@@ -673,8 +673,8 @@ export function approvalRequest(
       display: "confirmation",
       kind: "approval",
       options: [
-        { id: "approve", label: "Approve" },
-        { id: "deny", label: "Deny" },
+        { id: "approve", label: "Approve", style: "primary" },
+        { id: "deny", label: "Deny", style: "danger" },
       ],
       prompt: prompt ?? `Approve ${label}?`,
     },

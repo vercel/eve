@@ -58,6 +58,10 @@ async function flushObservations(extra?: Observation, signal?: AbortSignal): Pro
   }
 }
 
+function isNonProductionDeployment(): boolean {
+  return Boolean(process.env.VERCEL_ENV && process.env.VERCEL_ENV !== "production");
+}
+
 export default defineHook({
   events: {
     "turn.started"(event) {
@@ -75,8 +79,10 @@ export default defineHook({
     },
     async "call.settled"(event, ctx) {
       if (ctx.session.parent || isScheduleAuth(ctx.session.auth.current)) return;
+      if (isNonProductionDeployment()) return;
       const observed = call(ctx.view, event.data.callId);
-      if (!observed || observed.kind !== "tool" || !observed.turnId) return;
+      if (!observed || (observed.kind !== "tool" && observed.kind !== "agent") || !observed.turnId)
+        return;
       let sample: Observation | undefined;
       try {
         const started = observed.startedAt ? Date.parse(observed.startedAt) : undefined;
@@ -133,10 +139,12 @@ export default defineHook({
     },
     async "turn.paused"(_event, ctx) {
       if (ctx.session.parent || isScheduleAuth(ctx.session.auth.current)) return;
+      if (isNonProductionDeployment()) return;
       await flushObservations(undefined, flushSignal());
     },
     async "turn.settled"(event, ctx) {
       if (ctx.session.parent || isScheduleAuth(ctx.session.auth.current)) return;
+      if (isNonProductionDeployment()) return;
       const observed = turn(ctx.view, event.data.turnId);
       let sample: Observation | undefined;
       try {

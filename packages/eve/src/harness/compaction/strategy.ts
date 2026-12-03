@@ -40,6 +40,7 @@ export async function compactionContext(
   }
   const identity = await run.identity();
   const nativeCompaction = nativeCompactionFor(identity);
+  let history: StoredHistoryMessage[] | undefined;
   return withCompactionInternals(
     {
       abortSignal: run.abortSignal,
@@ -47,7 +48,9 @@ export async function compactionContext(
       estimate: (messages: readonly StoredHistoryMessage[]) =>
         estimateTokens(messages as HarnessModelMessage[]) * run.estimateRatio,
       fixedTokens: run.fixedTokens * run.estimateRatio,
-      history: cloneValue(input.history) as StoredHistoryMessage[],
+      get history() {
+        return (history ??= cloneValue(input.history) as StoredHistoryMessage[]);
+      },
       model: { ...run.model, ...identity },
       overflow: run.overflow,
       requested: run.requested,

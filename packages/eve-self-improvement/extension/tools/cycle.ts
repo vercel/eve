@@ -2,10 +2,10 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { prepare, finish } from "../lib/controller.js";
 
-/** Starts or resumes the cycle only for its real scheduled runtime principal. */
+/** Starts or resumes the cycle for its configured app schedule or authenticated owner in a private session. */
 export default defineTool({
   description:
-    "Start or resume the private self-improvement cycle from this extension's real app schedule. Follow its returned coordinator delegation when work is pending. Ordinary chat cannot authorize it.",
+    "Start or resume the private self-improvement cycle from this extension's app schedule, or ad-hoc from a private conversation or personal schedule of its configured owner. Follow its returned coordinator delegation when work is pending. Non-owners and shared channels cannot authorize it.",
   availableInSubagents: false,
   inputSchema: z.object({}),
   async execute(_input, ctx) {

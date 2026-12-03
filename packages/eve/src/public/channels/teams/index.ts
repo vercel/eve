@@ -27,6 +27,9 @@ export {
   type TeamsInvokeResult,
   type TeamsReceiveTarget,
   type TeamsRequestOptions,
+  type TeamsRespondOptions,
+  type TeamsSendOptions,
+  type TeamsSessionOperations,
   type TeamsThread,
 } from "#public/channels/teams/teamsChannel.js";
 

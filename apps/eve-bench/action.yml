@@ -23,13 +23,13 @@ inputs:
     description: "eve version for the eve harness: installed (default, uses workspace node_modules/eve), an exact published version (for example 1.5.0), or prebuilt (local execution)"
     default: ""
   agent-repository:
-    description: GitHub owner/repository containing the agent source (required when harness includes eve)
+    description: GitHub owner/repository for the result store and agent source (required when harness includes eve)
     default: ""
   agent-paths:
     description: Agent package directory relative to the repository root (single path or 1-element JSON array)
     default: ""
   agent-ref:
-    description: Immutable agent source commit (required when harness includes eve)
+    description: Immutable repository commit for the result store and agent source (required when harness includes eve)
     default: ""
   blob-token:
     description: Optional Vercel Blob read-write token for the durable result store; when omitted, results are measured without stored baselines or references

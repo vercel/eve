@@ -51,6 +51,13 @@ export type VercelSandboxCreateOptions = SandboxNetworkOptions & {
   readonly failoverRegions?: string[];
   readonly snapshotExpiration?: number;
   readonly keepLastSnapshots?: { count: number; expiration?: number; deleteEvicted?: boolean };
+  /**
+   * Vercel-managed credentials that the Sandbox proxy adds to outbound
+   * requests. `npm: true` lets the sandbox install the team's private npm
+   * packages. The network policy must allow the npm registries, at creation
+   * and in every `setNetworkPolicy()` call.
+   */
+  readonly credentials?: { readonly npm?: true };
 } & (
     | {
         image?: string;

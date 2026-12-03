@@ -79,6 +79,28 @@ describe("compactionContext", () => {
     ).rejects.toThrow("either requested or an overflow retry, never both");
   });
 
+  it("clones history lazily on first read and reuses the copy", async () => {
+    let reads = 0;
+    const original = [
+      {
+        get content() {
+          reads += 1;
+          return "hello";
+        },
+        kind: "user",
+        role: "user",
+      },
+    ] as HarnessModelMessage[];
+
+    const ctx = await compactionContext(run(), { history: original, tokens: 1 });
+    expect(reads).toBe(0);
+
+    const first = ctx.history;
+    expect(reads).toBe(1);
+    expect(ctx.history).toBe(first);
+    expect(reads).toBe(1);
+  });
+
   it("hands the strategy a copy, so editing it in place leaves the history untouched", async () => {
     const original: HarnessModelMessage[] = [
       { content: [{ text: "hello", type: "text" }], kind: "user", role: "user" },

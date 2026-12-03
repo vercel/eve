@@ -1,4 +1,4 @@
-import { mkdir, readdir, stat } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
 import type { PackageManagerKind } from "../../package-manager.js";
@@ -7,7 +7,7 @@ import type { AgentReasoningDefinition } from "../../../shared/agent-definition.
 import { parseChatGptModelSelection } from "../../../shared/chatgpt-model.js";
 import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "../update/module-files.js";
 import { pathExists, writeTextFile } from "../files.js";
-import { blockingCreateInPlaceEntries } from "../create-in-place.js";
+import { assertCanCreateInPlace } from "../create-in-place.js";
 import { resolveConnectPackageVersion, resolveVersionToken } from "../version-tokens.js";
 import {
   applyPackageManagerWorkspaceConfiguration,
@@ -270,7 +270,7 @@ For a content-only change to the root agent's identity, purpose, tone, or respon
 ls node_modules/eve/docs
 \`\`\`
 
-Start with \`docs/README.md\`: it maps each task to the page that covers it. Read that page before authoring tools, connections, channels, skills, subagents, schedules, or deployment. In a workspace or local package install, resolve the installed \`eve\` package location first. If the package docs are missing, use https://eve.dev/docs.
+Start with \`docs/README.md\`: it maps each task to the page that covers it. Read the relevant page before authoring tools, connections, channels, skills, subagents, schedules, or deployment; check \`docs/API-INDEX.md\` when you need an exact \`eve/*\` subpath or exported symbol instead of inspecting \`node_modules/eve/dist/\`. In a workspace or local package install, resolve the installed \`eve\` package location first. If the package docs are missing, use https://eve.dev/docs.
 
 Use a bounded authoring loop:
 
@@ -329,25 +329,6 @@ function templateFiles(input: {
     ...SHARED_TEMPLATE_FILES,
     "package.json": packageJsonTemplate(input.includeRootOnlyPackageJsonFields),
   };
-}
-
-async function assertCanCreateInPlace(
-  targetRoot: string,
-  overwriteExisting: boolean,
-): Promise<void> {
-  if (!(await pathExists(targetRoot))) {
-    return;
-  }
-
-  const entries = await readdir(targetRoot);
-  const blocking = blockingCreateInPlaceEntries(entries);
-  if (blocking.length > 0 && !overwriteExisting) {
-    const visible = blocking.slice(0, 5).join(", ");
-    const suffix = blocking.length > 5 ? `, and ${blocking.length - 5} more` : "";
-    throw new Error(
-      `Cannot create project in current directory because it is not empty. Found: ${visible}${suffix}. Use an empty directory.`,
-    );
-  }
 }
 
 export interface ScaffoldBaseProjectOptions {
