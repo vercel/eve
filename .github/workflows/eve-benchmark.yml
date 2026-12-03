@@ -18,7 +18,9 @@ on:
       - "packages/eve/package.json"
   # Each cron selects its run in SCHEDULES in
   # .github/scripts/resolve-benchmark-request.mjs: weekly deepswe-lean baselines
-  # on every model family, and daily authoring with Claude Code on Haiku.
+  # on every model family, and daily authoring with Claude Code on Haiku. The
+  # daily run starts hours after the weekly one so they rarely share Vercel
+  # Sandbox's vCPU allocation limit.
   schedule:
     - cron: "0 6 * * 1"
     - cron: "41 12 * * *"
