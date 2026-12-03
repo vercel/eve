@@ -197,11 +197,11 @@ type Note = 'request from "./not-an-import"';`,
     expect(answer).toBe(42);
   });
 
-  it("keeps the vendored workflow inline entry replaceable by the app build", async () => {
+  it("vendors the Node workflow runtime with a replaceable inline entry", async () => {
     const root = await createTemporaryDirectory("eve-vendor-workflow-inline-");
     const coreRoot = join(root, "node_modules", "@workflow", "core");
     const compiledRoot = join(root, "compiled");
-    await mkdir(join(coreRoot, "dist"), { recursive: true });
+    await mkdir(join(coreRoot, "dist", "runtime"), { recursive: true });
     await writeFile(join(root, "package.json"), JSON.stringify({ type: "module" }));
     await writeFile(
       join(coreRoot, "package.json"),
@@ -218,7 +218,11 @@ type Note = 'request from "./not-an-import"';`,
     );
     await writeFile(
       join(coreRoot, "dist", "runtime.js"),
-      'export const load = () => import("@workflow/core/inline-entry");',
+      'import { registerBundledQuickJSEngine } from "./runtime/quickjs-engine.js"; registerBundledQuickJSEngine(); export const load = () => import("@workflow/core/inline-entry");',
+    );
+    await writeFile(
+      join(coreRoot, "dist", "runtime", "quickjs-engine.js"),
+      'export const registerBundledQuickJSEngine = () => import("./quickjs-runtime.js");',
     );
     await writeFile(join(coreRoot, "dist", "inline-entry.js"), "export {};");
     const [{ runVendor }, { default: coreVendor }] = await Promise.all([

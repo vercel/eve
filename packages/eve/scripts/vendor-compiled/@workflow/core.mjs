@@ -138,26 +138,20 @@ function stubCoreWorldFactories() {
   };
 }
 
-const CORE_QUICKJS_ENTRYPOINT_STUB_ID = "\0eve-core-quickjs-entrypoint-stub";
+const CORE_QUICKJS_ENGINE_STUB_ID = "\0eve-core-quickjs-engine-stub";
 
-function stubCoreQuickJSEntrypoint() {
+function stubCoreQuickJSEngine() {
   return {
-    name: "eve:stub-core-quickjs-entrypoint",
+    name: "eve:stub-core-quickjs-engine",
     resolveId(source, importer) {
-      if (!/^\.\/(?:runtime\/)?quickjs-entrypoint\.js$/u.test(source)) return null;
+      if (!/^\.\/(?:runtime\/)?quickjs-engine\.js$/u.test(source)) return null;
       if (typeof importer !== "string") return null;
       if (!importer.replaceAll("\\", "/").includes("/@workflow/core/")) return null;
-      return CORE_QUICKJS_ENTRYPOINT_STUB_ID;
+      return CORE_QUICKJS_ENGINE_STUB_ID;
     },
     load(id) {
-      if (id !== CORE_QUICKJS_ENTRYPOINT_STUB_ID) return null;
-      return [
-        "export async function runWorkflowWithQuickJS() {",
-        '  throw new Error("Unsupported in eve: QuickJS workflow VM. ' +
-          'eve uses the Node.js workflow VM.");',
-        "}",
-        "",
-      ].join("\n");
+      if (id !== CORE_QUICKJS_ENGINE_STUB_ID) return null;
+      return "export function registerBundledQuickJSEngine() {}\n";
     },
   };
 }
@@ -166,7 +160,7 @@ export default {
   packageName: "@workflow/core",
   compiledPath: "@workflow/core",
   external: ["@workflow/core/inline-entry"],
-  plugins: [stubCoreWorldFactories(), stubCoreQuickJSEntrypoint()],
+  plugins: [stubCoreWorldFactories(), stubCoreQuickJSEngine()],
   entries: [
     { entry: "dist/serialization.js", outputPath: "serialization" },
     { entry: "dist/version.js", outputPath: "version" },
