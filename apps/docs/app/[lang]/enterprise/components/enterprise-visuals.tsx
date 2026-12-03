@@ -36,7 +36,7 @@ export function EnterpriseHeroArchitecture(): JSX.Element {
       <div className="@container flex flex-col gap-3.5 bg-background-200 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-300 bg-background-100 px-3.5 py-2.5">
           <span className="flex items-center gap-2 font-medium text-gray-1000 text-label-13">
-            <IconMessage aria-hidden size={14} />
+            <IconMessage aria-hidden className="shrink-0" size={14} />
             Verified caller
           </span>
           <span className="font-mono text-gray-800 text-label-13">OIDC · Slack · Teams · Web</span>
@@ -86,7 +86,7 @@ export function EnterpriseHeroArchitecture(): JSX.Element {
 
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-300 bg-background-100 px-3.5 py-2.5">
           <span className="flex items-center gap-2 font-medium text-gray-1000 text-label-13">
-            <IconWorkflow aria-hidden size={14} />
+            <IconWorkflow aria-hidden className="shrink-0" size={14} />
             Telemetry and checks
           </span>
           <span className="font-mono text-gray-800 text-label-13">
