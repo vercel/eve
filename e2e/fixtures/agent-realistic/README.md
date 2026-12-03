@@ -1,6 +1,6 @@
 # agent-realistic
 
-A support agent shaped like eve's internal agents, for the eval benchmark's framework-overhead
+A realistic support agent, for the eval benchmark's framework-overhead
 metrics (`e2e/benchmark.json`: mock legs on the local, Postgres, and Vercel worlds). The other
 benchmark fixtures exercise one mechanism each; this one puts a turn's usual parts together:
 

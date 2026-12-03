@@ -1,9 +1,9 @@
 /**
- * What the agent and its evals share. The fixture is a support agent shaped like eve's internal
- * agents: dynamic instructions that look things up, inline tools that call slow services, a remote
- * MCP connection that needs a token, a subagent, and a sandbox. Every external call is a fixed
- * delay (`LATENCY_MS`), and the mock model streams with provider-like timing (`MODEL_DELAY`), so
- * what the benchmark measures beyond them is eve's own overhead on that shape of turn.
+ * What the agent and its evals share. The fixture is a realistic support agent: dynamic
+ * instructions that look things up, inline tools that call slow services, a remote MCP connection
+ * that needs a token, a subagent, and a sandbox. Every external call is a fixed delay (`LATENCY_MS`),
+ * and the mock model streams with provider-like timing (`MODEL_DELAY`), so what the benchmark
+ * measures beyond them is eve's own overhead on that shape of turn.
  */
 
 /** Simulated service latency, per call, in milliseconds. */
