@@ -1,10 +1,9 @@
 // @linux-only: in-process remote-agent principal forwarding over HTTP is OS-independent
 import { describe, expect, it } from "vitest";
 
-import { buildAgentGraph } from "#agent-graph/build.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { startRemoteAgentSession } from "#execution/agent-sessions/remote.js";
 import { eveChannel } from "#public/channels/eve.js";
@@ -38,47 +37,41 @@ const APP_PRINCIPAL: SessionAuthContext = {
 
 describe("remote agent auth forwarding", () => {
   it("asserts the forwarded principal across the hop and rejects untrusted forwarders and assertions", async () => {
-    const agent = fromAgentGraph(
-      await buildAgentGraph({
-        root: {
-          channels: {
-            eve: eveChannel({
-              auth(request) {
-                const principalId = PRINCIPALS[request.headers.get("authorization") ?? ""];
-                if (principalId === undefined) return null;
-                return {
-                  attributes: {},
-                  authenticator: "scenario-bearer",
-                  principalId,
-                  principalType: "service",
-                };
-              },
-              onMessage(ctx) {
-                const caller = ctx.eve.caller;
-                if (
-                  caller?.principalId !== "slack:U123" ||
-                  caller.principalType !== "user" ||
-                  caller.attributes["eve:forwarded-by"] !== "router-app"
-                ) {
-                  throw new Error(
-                    "Expected the stamped forwarded principal as the effective caller.",
-                  );
-                }
-                return { auth: caller };
-              },
-              trustedForwarders: (caller, assertion) =>
-                caller.principalId === "router-app" &&
-                assertion.principal?.current.authenticator === "slack-webhook" &&
-                assertion.principal.initiator.authenticator === "slack-webhook",
-            }),
+    const agent = await createAgent({
+      channels: {
+        eve: eveChannel({
+          auth(request) {
+            const principalId = PRINCIPALS[request.headers.get("authorization") ?? ""];
+            if (principalId === undefined) return null;
+            return {
+              attributes: {},
+              authenticator: "scenario-bearer",
+              principalId,
+              principalType: "service",
+            };
           },
-          instructions: "Reply tersely.\n",
-          model: mockModel("ok"),
-          name: "forwarded-principal-receiver",
-          sandbox: JustBashSandbox.environment(),
-        },
-      }),
-    );
+          onMessage(ctx) {
+            const caller = ctx.eve.caller;
+            if (
+              caller?.principalId !== "slack:U123" ||
+              caller.principalType !== "user" ||
+              caller.attributes["eve:forwarded-by"] !== "router-app"
+            ) {
+              throw new Error("Expected the stamped forwarded principal as the effective caller.");
+            }
+            return { auth: caller };
+          },
+          trustedForwarders: (caller, assertion) =>
+            caller.principalId === "router-app" &&
+            assertion.principal?.current.authenticator === "slack-webhook" &&
+            assertion.principal.initiator.authenticator === "slack-webhook",
+        }),
+      },
+      instructions: "Reply tersely.\n",
+      model: mockModel("ok"),
+      name: "forwarded-principal-receiver",
+      sandbox: JustBashSandbox.environment(),
+    });
     const receiver = await startInProcessHttpServer({ agent });
 
     try {

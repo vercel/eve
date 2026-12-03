@@ -123,7 +123,10 @@ export function createInProcessHost(
     const identified = identifyCommand(command);
     const delivery = await inboxes.deliver(token, identified);
     if (delivery?.kind !== "delivered") return inactiveCommandResult(identified);
-    if (identified.kind === "reset") await addressesReleased(inboxes, delivery.owner);
+    if (identified.kind === "reset") {
+      await addressesReleased(inboxes, delivery.owner);
+      await running.get(delivery.owner);
+    }
     return activeCommandResult(identified, delivery.owner);
   };
   const dispatchSession: Runtime["dispatchSession"] = async ({ command, sessionId }) =>
