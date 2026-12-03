@@ -143,7 +143,12 @@ export async function executeToolCall(
       approvalMemory: input.approvalMemory,
       recheck: approval === "recheck",
     });
-    if (decision.awaitsPerson === true)
+    const approved =
+      approval === "recheck" && input.view !== undefined
+        ? approvedClearance(input.view().projection.view, callId)
+        : undefined;
+    if (decision.awaitsPerson === true && approved === undefined) {
+      if (approval === "recheck") await input.beforeResult?.({ failure: undefined, invoked });
       return {
         awaitsApproval: true,
         ...(decision.callerOnly === true && { callerOnly: true as const }),
@@ -151,6 +156,7 @@ export async function executeToolCall(
         settled,
         toolResults,
       };
+    }
     if (decision.denied) {
       await input.beforeResult?.({
         failure: decision.reason ?? TOOL_EXECUTION_DENIED_MESSAGE,
@@ -162,10 +168,7 @@ export async function executeToolCall(
       );
       return { settled: [...settled, ...denial.settled], toolResults };
     }
-    const clearance =
-      (approval === "recheck" && input.view !== undefined
-        ? approvedClearance(input.view().projection.view, callId)
-        : undefined) ?? decision.clearance;
+    const clearance = approved ?? decision.clearance;
     if (clearance === undefined) throw new Error(`Call "${callId}" has no clearance to run.`);
     let output: unknown;
     let failed = false;
@@ -539,11 +542,7 @@ export async function executeInlineCalls(input: {
               : await decideDeferredCall(action, definition, input);
             const approval =
               executed.awaitsApproval === true
-                ? {
-                    ...approvalRequest(call, definition),
-                    ...(executed.callerOnly === true && { callerOnly: true as const }),
-                    remember: executed.remember,
-                  }
+                ? approvalAsk(call, definition, executed)
                 : undefined;
             return { call, executed, approval };
           } catch (error) {
@@ -679,6 +678,18 @@ export function approvalRequest(
       ],
       prompt: prompt ?? `Approve ${label}?`,
     },
+  };
+}
+
+export function approvalAsk(
+  call: Pick<TypedToolCall<ToolSet>, "input" | "toolCallId" | "toolName">,
+  definition: HarnessToolDefinition | undefined,
+  decision: Pick<CallOutcome, "callerOnly" | "remember">,
+): ApprovalAsk {
+  return {
+    ...approvalRequest(call, definition),
+    ...(decision.callerOnly === true && { callerOnly: true as const }),
+    remember: decision.remember,
   };
 }
 

@@ -96,6 +96,7 @@ export function blobObjects(
 }
 
 const DAY = 86400000;
+const MAX_PURGE_OBJECTS = 2000;
 interface Entry {
   value: unknown;
   expiresAt: number;
@@ -113,6 +114,36 @@ interface Sample {
   value: Observation;
   expiresAt: number;
   index: string;
+}
+function parseIndexPath(path: string): { at: number; expiry: number; hash: string } | null {
+  const filename = path.split("/").at(-1);
+  if (!filename) return null;
+  const parts = filename.split("_");
+  if (parts.length !== 3) return null;
+  const [atText, expiryText, hash] = parts;
+  const at = Number(atText);
+  const expiry = Number(expiryText);
+  if (!atText || !expiryText || !Number.isFinite(at) || !Number.isFinite(expiry) || !hash)
+    return null;
+  return { at, expiry, hash };
+}
+function parseSample(text: string): Sample | null {
+  try {
+    const parsed = JSON.parse(text) as Partial<Sample> | null;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      typeof parsed.expiresAt !== "number" ||
+      !Number.isFinite(parsed.expiresAt) ||
+      typeof parsed.index !== "string" ||
+      !parsed.value ||
+      typeof parsed.value !== "object"
+    )
+      return null;
+    return parsed as Sample;
+  } catch {
+    return null;
+  }
 }
 const initial = (): Control => ({
   version: 1,
@@ -295,14 +326,9 @@ export class BlobStore implements Storage {
       await this.objects.write(sample.index, "{}", null, this.ttl(sample.expiresAt) + 1);
   }
   async observe(value: Observation): Promise<void> {
-    const path = this.samplePath(value.id),
-      previous = await this.objects.read(path);
-    if (previous) {
-      await this.index(JSON.parse(previous.text));
-      return;
-    }
     const sample: Sample = { value, expiresAt: value.at + this.retentionDays * DAY, index: "" };
     if (sample.expiresAt <= this.now()) return;
+    const path = this.samplePath(value.id);
     sample.index = this.indexPath(value, sample.expiresAt);
 
     if (await this.objects.write(path, JSON.stringify(sample), null, this.ttl(sample.expiresAt))) {
@@ -322,6 +348,14 @@ export class BlobStore implements Storage {
       if (page.cursor && page.cursor === cursor) throw new Error("Blob listing did not advance");
       cursor = page.cursor;
     } while (cursor);
+  }
+  private async readWithRetry(path: string): Promise<BlobObject | null> {
+    try {
+      return await this.objects.read(path);
+    } catch {
+      await delay(50);
+      return await this.objects.read(path);
+    }
   }
   async observations(
     from: number,
@@ -345,27 +379,34 @@ export class BlobStore implements Storage {
     for (const prefix of prefixes)
       for await (const page of this.pages(prefix)) {
         const markers = page.filter((object) => {
-          const [at, expiry] = object.path.split("/").at(-1)!.split("_").map(Number);
-          return at >= from && at < to && expiry > this.now();
+          const parsed = parseIndexPath(object.path);
+          return (
+            parsed !== null && parsed.at >= from && parsed.at < to && parsed.expiry > this.now()
+          );
         });
         for (let i = 0; i < markers.length; i += 16) {
-          const samples = await Promise.all(
+          const settled = await Promise.allSettled(
             markers.slice(i, i + 16).map(async (marker) => {
-              const hash = marker.path.split("_").at(-1)!;
-              const object = await this.objects.read(`${this.prefix}observations/${hash}`);
+              const parsed = parseIndexPath(marker.path)!;
+              const object = await this.readWithRetry(`${this.prefix}observations/${parsed.hash}`);
               if (!object) {
                 complete = false;
                 return null;
               }
-              const sample = JSON.parse(object.text) as Sample;
-              if (sample.index !== marker.path) {
+              const sample = parseSample(object.text);
+              if (!sample || sample.index !== marker.path) {
                 complete = false;
                 return null;
               }
               return sample;
             }),
           );
-          for (const sample of samples)
+          for (const outcome of settled) {
+            if (outcome.status !== "fulfilled") {
+              complete = false;
+              continue;
+            }
+            const sample = outcome.value;
             if (
               sample &&
               sample.expiresAt > this.now() &&
@@ -376,13 +417,14 @@ export class BlobStore implements Storage {
               seen.add(sample.value.id);
               values.push(sample.value);
             }
+          }
           if (values.length > 10000)
             return { values: values.sort((a, b) => a.at - b.at).slice(0, 10000), complete: false };
         }
       }
     return { values: values.sort((a, b) => a.at - b.at), complete };
   }
-  async purge(): Promise<number> {
+  async purge(options: { recordsOnly?: boolean } = {}): Promise<number> {
     const now = this.now();
     let removed = await this.change((state) => {
       let count = 0;
@@ -393,37 +435,86 @@ export class BlobStore implements Storage {
         }
       return { value: count, write: count > 0 };
     });
+    if (options.recordsOnly) return removed;
 
-    for await (const page of this.pages(`${this.prefix}observations/`))
-      for (let i = 0; i < page.length; i += 16) {
-        await Promise.all(
-          page.slice(i, i + 16).map(async (item) => {
-            const object = await this.objects.read(item.path);
-            if (
-              object &&
-              (JSON.parse(object.text) as Sample).expiresAt <= now &&
-              (await this.objects.remove(item.path, object.etag))
-            )
-              removed++;
-          }),
-        );
-      }
+    const expiredMarkers: { path: string; etag: string }[] = [];
+    const expiredHashes = new Set<string>();
+    const liveMarkersByHash = new Map<string, { path: string; etag: string }[]>();
+
     for await (const page of this.pages(`${this.prefix}index/`))
-      for (let i = 0; i < page.length; i += 16) {
-        await Promise.all(
-          page.slice(i, i + 16).map(async (item) => {
-            const [at, expiry, hash] = item.path.split("/").at(-1)!.split("_");
-            if (!Number.isFinite(Number(at)) || !Number.isFinite(Number(expiry)) || !hash) return;
-            if (Number(expiry) <= now) {
-              await this.objects.remove(item.path, item.etag);
-              return;
-            }
-            const body = await this.objects.read(`${this.prefix}observations/${hash}`);
-            if (!body || (JSON.parse(body.text) as Sample).index !== item.path)
-              await this.objects.remove(item.path, item.etag);
-          }),
-        );
+      for (const item of page) {
+        const parsed = parseIndexPath(item.path);
+        if (!parsed) continue;
+        if (parsed.expiry <= now) {
+          expiredMarkers.push(item);
+          expiredHashes.add(parsed.hash);
+        } else {
+          const markers = liveMarkersByHash.get(parsed.hash);
+          if (markers) markers.push(item);
+          else liveMarkersByHash.set(parsed.hash, [item]);
+        }
       }
+
+    const observationByHash = new Map<string, { path: string; etag: string }>();
+    for await (const page of this.pages(`${this.prefix}observations/`))
+      for (const item of page) {
+        const hash = item.path.split("/").at(-1);
+        if (hash) observationByHash.set(hash, item);
+      }
+
+    let ops = 0;
+    const takeBudget = <T>(items: T[]) => {
+      const remaining = MAX_PURGE_OBJECTS - ops;
+      if (remaining <= 0) return [];
+      const slice = items.slice(0, remaining);
+      ops += slice.length;
+      return slice;
+    };
+    const runBatches = async <T>(items: T[], worker: (item: T) => Promise<void>) => {
+      for (let i = 0; i < items.length; i += 16)
+        await Promise.allSettled(items.slice(i, i + 16).map(worker));
+    };
+
+    await runBatches(takeBudget(expiredMarkers), async (item) => {
+      await this.objects.remove(item.path, item.etag);
+    });
+
+    const expiredBodies: { path: string; etag: string }[] = [];
+    for (const hash of expiredHashes) {
+      if (liveMarkersByHash.has(hash)) continue;
+      const body = observationByHash.get(hash);
+      if (body) expiredBodies.push(body);
+    }
+    await runBatches(takeBudget(expiredBodies), async (item) => {
+      if (await this.objects.remove(item.path, item.etag)) removed++;
+    });
+
+    const markersToCheck: { hash: string; markers: { path: string; etag: string }[] }[] = [];
+    for (const [hash, markers] of liveMarkersByHash)
+      if (!observationByHash.has(hash) || markers.length > 1)
+        markersToCheck.push({ hash, markers });
+
+    await runBatches(takeBudget(markersToCheck), async ({ hash, markers }) => {
+      const body = await this.objects.read(`${this.prefix}observations/${hash}`);
+      const sample = body ? parseSample(body.text) : null;
+      const canonical = sample && sample.expiresAt > now ? sample.index : null;
+      for (const marker of markers)
+        if (marker.path !== canonical)
+          await this.objects.remove(marker.path, marker.etag).catch(() => false);
+    });
+
+    const unindexedBodies: { path: string; etag: string }[] = [];
+    for (const [hash, item] of observationByHash)
+      if (!liveMarkersByHash.has(hash) && !expiredHashes.has(hash)) unindexedBodies.push(item);
+
+    await runBatches(takeBudget(unindexedBodies), async (item) => {
+      const object = await this.objects.read(item.path);
+      if (!object) return;
+      const sample = parseSample(object.text);
+      if (sample && sample.expiresAt <= now && (await this.objects.remove(item.path, object.etag)))
+        removed++;
+    });
+
     return removed;
   }
 }

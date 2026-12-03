@@ -735,7 +735,7 @@ describe("renderSelectQuestion", () => {
 
     expect(plain).toContain("…");
     expect(plain).toContain("⨯ API key is not valid");
-    expect(plain).toContain("⎿ ");
+    expect(plain).toContain("└ ");
     expect(plain.length).toBeLessThanOrEqual(width);
     expect(row).toContain(colorTheme.colors.red(`${colorTheme.glyph.error} API key is not valid`));
   });

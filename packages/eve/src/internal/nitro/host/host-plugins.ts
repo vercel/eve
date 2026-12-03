@@ -1,15 +1,19 @@
-import { posix, relative, win32 } from "node:path";
+import { dirname, posix, relative, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   resolvePackageCompiledFilePath,
   resolvePackageRoot,
+  resolvePackageSourceDirectoryPath,
+  resolvePackageSourceFilePath,
   resolveWorkflowModulePath,
   WORKFLOW_MODULE_SPECIFIERS,
 } from "#internal/application/package.js";
 import { createAuthoredPlugins } from "#internal/bundler/authored-plugins.js";
 import {
+  canonicalizePath,
   createExtensionMountPlugin,
+  isExtensionModule,
   parseExtensionMountId,
   resolveExtensionMountForId,
   tagExtensionMountId,
@@ -20,7 +24,11 @@ import type { CompiledExtensionMount } from "#compiler/manifest.js";
 import { escapeRegex, exactRegex, pathsRegex } from "#internal/bundler/filters.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
-import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
+import {
+  createHostedGraphPlugin,
+  isInsidePackageOwnFiles,
+  resolveCanonicalAbsolutePath,
+} from "#internal/nitro/host/hosted-graph-plugin.js";
 import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
 import type { WorkflowArtifacts } from "#internal/workflow-bundle/builder.js";
 import type { NitroBuildPlugin } from "nitro/types";
@@ -28,7 +36,7 @@ import { applyWorkflowTransform } from "#internal/workflow-bundle/workflow-build
 
 export interface HostPluginsInput {
   readonly appRoot: string;
-  readonly loadVendoredDependenciesNatively?: boolean;
+  readonly loadPackageModulesNatively?: boolean;
   readonly authoredPackageRoot: string;
   readonly externals: ExternalsPolicy;
   readonly extensionMounts: readonly CompiledExtensionMount[];
@@ -43,8 +51,8 @@ export interface HostPluginsInput {
 export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
   const { stepTargets, stepsPath, workflowsPath } = input.workflowArtifacts;
   const plugins: (NitroBuildPlugin | null)[] = [
-    input.loadVendoredDependenciesNatively === true
-      ? createDevelopmentCompiledExternalsPlugin()
+    input.loadPackageModulesNatively === true
+      ? createDevelopmentPackageExternalsPlugin(stepTargets, input.extensionMounts)
       : null,
     stepTargets.length === 0
       ? null
@@ -80,25 +88,142 @@ export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
     .map((plugin) => ({ ...plugin, enforce: "pre" as const }));
 }
 
-function createDevelopmentCompiledExternalsPlugin(): NitroBuildPlugin {
-  const packageRoot = resolvePackageRoot();
+function createDevelopmentPackageExternalsPlugin(
+  stepTargets: readonly string[],
+  extensionMounts: readonly CompiledExtensionMount[],
+): NitroBuildPlugin {
+  const packageRoot = canonicalizePath(resolvePackageRoot());
+  const sourceRoot = canonicalizePath(resolvePackageSourceDirectoryPath("src"));
+  const compiledRoot = canonicalizePath(resolvePackageCompiledFilePath("src/compiled/"));
+  const windows = process.platform === "win32";
+  const toKey = (path: string) => (windows ? path.toLowerCase() : path);
+  const bundledPackageKeys = new Set([
+    ...stepTargets.map((target) => {
+      const filePath = parseExtensionMountId(target).filePath;
+      return toKey(
+        canonicalizePath(filePath.startsWith("file://") ? fileURLToPath(filePath) : filePath),
+      );
+    }),
+    ...extensionMounts.flatMap((mount) =>
+      mount.programmaticImport === undefined
+        ? []
+        : [toKey(canonicalizePath(mount.programmaticImport.entryPath))],
+    ),
+  ]);
+  const extensionMountRoots = extensionMounts.map((mount) =>
+    toKey(canonicalizePath(mount.sourceRoot)),
+  );
+
+  const mustLoadNatively = (canonicalPath: string): boolean =>
+    /\.[cm]?[jt]s$/u.test(canonicalPath) &&
+    isInsidePackageOwnFiles(canonicalPath, packageRoot) &&
+    (isPathInsideOrEqual(canonicalPath, sourceRoot) ||
+      isPathInsideOrEqual(canonicalPath, compiledRoot)) &&
+    !bundledPackageKeys.has(toKey(canonicalPath)) &&
+    !extensionMountRoots.some((mountRoot) => isExtensionModule(toKey(canonicalPath), mountRoot));
+
+  const resolveExternalTarget = (
+    targetPath: string,
+    kind: string | undefined,
+  ): { external: true; id: string } | null => {
+    const canonicalTarget = canonicalizePath(targetPath);
+    if (!mustLoadNatively(canonicalTarget)) return null;
+    const isCommonJsRequire = kind === "require-call" || kind === "require-resolve";
+    return {
+      external: true,
+      id: isCommonJsRequire ? canonicalTarget : pathToFileURL(canonicalTarget).href,
+    };
+  };
+
+  const resolvePackageImporter = (importer: string | undefined): string | undefined => {
+    const canonicalImporter =
+      importer === undefined ? undefined : resolveCanonicalAbsolutePath(importer);
+    return canonicalImporter !== undefined &&
+      isInsidePackageOwnFiles(canonicalImporter, packageRoot)
+      ? canonicalImporter
+      : undefined;
+  };
+
   return {
-    name: "eve:development-compiled-externals",
-    resolveId: {
-      filter: { id: /^#compiled\// },
-      handler(source, importer) {
-        const path = importer?.replace(/\?.*$/su, "");
-        if (
-          path === undefined ||
-          !isPathInsideOrEqual(path, packageRoot) ||
-          relative(packageRoot, path).split(/[\\/]/u).includes("node_modules")
-        ) {
-          return null;
+    name: "eve:development-package-externals",
+    generateBundle(
+      this: {
+        readonly getModuleInfo?: (id: string) => {
+          readonly dynamicImporters?: readonly string[];
+          readonly importers?: readonly string[];
+        } | null;
+      },
+      _outputOptions: unknown,
+      bundle: Record<string, { readonly moduleIds?: readonly string[]; readonly type: string }>,
+    ) {
+      const leaked: string[] = [];
+      for (const output of Object.values(bundle)) {
+        if (output.type !== "chunk" || output.moduleIds === undefined) continue;
+        for (const moduleId of output.moduleIds) {
+          if (moduleId.includes("?") && parseExtensionMountId(moduleId).mountId === undefined) {
+            continue;
+          }
+          const canonicalPath = resolveCanonicalAbsolutePath(moduleId);
+          if (canonicalPath === undefined || !mustLoadNatively(canonicalPath)) continue;
+          const info = this.getModuleInfo?.(moduleId);
+          const importers = [
+            ...new Set(
+              [...(info?.importers ?? []), ...(info?.dynamicImporters ?? [])].map((importer) =>
+                formatPackageRelativePath(importer, packageRoot),
+              ),
+            ),
+          ];
+          const displayPath = formatPackageRelativePath(canonicalPath, packageRoot);
+          leaked.push(
+            importers.length > 0
+              ? `${displayPath} (imported by ${importers.join(", ")})`
+              : displayPath,
+          );
         }
-        return {
-          external: true,
-          id: pathToFileURL(resolvePackageCompiledFilePath(`src/${source.slice(1)}`)).href,
-        };
+      }
+      if (leaked.length > 0) {
+        const unique = [...new Set(leaked)].sort();
+        throw new Error(
+          `Development host bundled ${unique.length} eve package module(s) that must load natively from eve's install:\n` +
+            unique.map((entry) => `  - ${entry}`).join("\n"),
+        );
+      }
+    },
+    resolveId: {
+      filter: { id: [/^(?:#|\.{1,2}[\\/]|file:\/\/|[\\/]|[A-Za-z]:[\\/])/] },
+      handler(source, importer, options) {
+        if (importer === undefined || source.includes("?")) return null;
+        const kind = typeof options?.kind === "string" ? options.kind : undefined;
+        if (source.startsWith("#")) {
+          if (resolvePackageImporter(importer) === undefined) return null;
+          if (source.startsWith("#compiled/")) {
+            return resolveExternalTarget(
+              resolvePackageCompiledFilePath(`src/${source.slice(1)}`),
+              kind,
+            );
+          }
+          if (
+            source.length <= 4 ||
+            source[1] === "/" ||
+            !source.endsWith(".js") ||
+            source.startsWith("#eve/")
+          ) {
+            return null;
+          }
+          return resolveExternalTarget(
+            resolvePackageSourceFilePath(`src/${source.slice(1, -3)}.ts`),
+            kind,
+          );
+        }
+        if (source.includes("#")) return null;
+        if (/^\.{1,2}[\\/]/u.test(source)) {
+          const importerPath = resolvePackageImporter(importer);
+          return importerPath === undefined
+            ? null
+            : resolveExternalTarget(resolve(dirname(importerPath), source), kind);
+        }
+        const targetPath = source.startsWith("file://") ? fileURLToPath(source) : source;
+        return resolveExternalTarget(targetPath, kind);
       },
     },
   };
@@ -108,13 +233,16 @@ function normalizePath(path: string): string {
   return path.replaceAll("\\", "/");
 }
 
-function stripPathQueryAndHash(path: string): string {
-  const queryIndex = path.indexOf("?");
-  const hashIndex = path.indexOf("#");
-  const cutoff =
-    queryIndex === -1 ? hashIndex : hashIndex === -1 ? queryIndex : Math.min(queryIndex, hashIndex);
+function formatPackageRelativePath(id: string, packageRoot: string): string {
+  const canonical = resolveCanonicalAbsolutePath(id);
+  if (canonical === undefined) return id;
+  return isPathInsideOrEqual(canonical, packageRoot)
+    ? normalizePath(relative(packageRoot, canonical))
+    : normalizePath(canonical);
+}
 
-  return cutoff === -1 ? path : path.slice(0, cutoff);
+function stripPathQueryAndHash(path: string): string {
+  return path.split(/[?#]/u, 1)[0] ?? path;
 }
 
 export interface ModulePathMatcher {

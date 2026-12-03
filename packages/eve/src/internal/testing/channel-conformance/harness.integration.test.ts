@@ -1,3 +1,4 @@
+// @linux-only: conformance harness (conformance already Linux-only)
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 

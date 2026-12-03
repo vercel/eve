@@ -1,6 +1,8 @@
 import { LogoIconVercelSvg } from "@vercel/geistdocs/assets/logos/logo-icon-vercel-svg";
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
+import { JsonLd } from "@/components/geistdocs/json-ld";
+import { eventsStructuredData } from "@/lib/geistdocs/structured-data";
 import { NightsGalaxy } from "../nights/nights-galaxy";
 
 const title = "eve eves";
@@ -42,16 +44,19 @@ const events = [
   {
     city: "San Francisco",
     date: "Thursday, August 27, 5:30 PM PDT",
+    startDate: "2026-08-27T17:30:00-07:00",
     href: "https://luma.com/eveSF",
   },
   {
     city: "New York",
     date: "Thursday, September 10, 5:30 PM EDT",
+    startDate: "2026-09-10T17:30:00-04:00",
     href: "https://luma.com/eveNY",
   },
   {
     city: "London",
     date: "Tuesday, September 15, 5:30 PM BST",
+    startDate: "2026-09-15T17:30:00+01:00",
     href: "https://luma.com/eveLDN",
   },
 ] as const;
@@ -70,6 +75,16 @@ const NightsPage = () => (
     data-shader-state="loading"
     className="relative h-lvh overflow-hidden bg-black text-white"
   >
+    <JsonLd
+      data={eventsStructuredData(
+        events.map((event) => ({
+          locationName: event.city,
+          name: `eve eves – ${event.city}`,
+          startDate: event.startDate,
+          url: event.href,
+        })),
+      )}
+    />
     <div className="pointer-events-none fixed inset-0" aria-hidden="true">
       <div className="mx-auto grid h-full w-full max-w-6xl grid-cols-1 grid-rows-[40svh_1fr] min-[740px]:grid-cols-2 min-[740px]:grid-rows-1">
         <div className="relative flex h-full items-center justify-center p-4">

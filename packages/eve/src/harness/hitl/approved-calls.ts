@@ -4,6 +4,7 @@ import type { ModelMessage, TelemetryOptions } from "ai";
 import type { SessionAuthContext } from "#channel/types.js";
 
 import {
+  approvalAsk,
   type CallOutcome,
   executeToolCall,
   type CallResult,
@@ -21,7 +22,7 @@ import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { settleCall } from "#harness/session-machine/calls.js";
 import { commitOf } from "#harness/session-machine/commit.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
-import type { ApprovedCall } from "#harness/session-machine/state.js";
+import type { ApprovalAsk, ApprovedCall } from "#harness/session-machine/state.js";
 import { callSignInsSettled } from "#harness/session-machine/transitions.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import { toErrorMessage } from "#shared/errors.js";
@@ -106,6 +107,7 @@ export async function runApprovedCalls(input: {
   readonly view: () => Pick<SessionView, "projection">;
   readonly signIns?: SignInReports;
 }): Promise<{
+  readonly approvals: readonly ApprovalAsk[];
   readonly promotedTasks: readonly PromotedTaskCall[];
   readonly settled: readonly CallResult[];
   readonly signIns: readonly ToolSignIn[];
@@ -113,7 +115,7 @@ export async function runApprovedCalls(input: {
   const reportSignIns = (input.signIns ?? signInReports(input)).report;
   const executed = await withTaskPromotionAllowed(input.allowTaskPromotion === true, () =>
     Promise.allSettled(
-      input.approvals.map(async (approval): Promise<CallOutcome> => {
+      input.approvals.map(async (approval): Promise<CallOutcome & { ask?: ApprovalAsk }> => {
         const { call } = approval;
         const { callId, toolName } = call;
         const definition = input.tools.get(toolName);
@@ -126,7 +128,7 @@ export async function runApprovedCalls(input: {
         }
         if (isRunnableTool(definition)) {
           const responder = input.responderOf?.(approval);
-          return await executeToolCall(
+          const outcome = await executeToolCall(
             call,
             {
               ...input,
@@ -137,6 +139,13 @@ export async function runApprovedCalls(input: {
             },
             "recheck",
           );
+          if (outcome.awaitsApproval !== true) return outcome;
+          const ask = approvalAsk(
+            { input: call.input, toolCallId: callId, toolName },
+            definition,
+            outcome,
+          );
+          return { ...outcome, ask };
         }
         const searchable = input.tools.get(SEARCH_TOOL_NAME) !== undefined;
         const message = unavailableToolMessage(toolName, searchable);
@@ -159,6 +168,7 @@ export async function runApprovedCalls(input: {
   const aborted = input.abortSignal?.aborted === true;
   if (aborted) await cancelPromotedTasks(promotedTasks);
   return {
+    approvals: completed.flatMap((call) => (call.ask === undefined ? [] : [call.ask])),
     promotedTasks: aborted ? [] : promotedTasks,
     settled: completed.flatMap((call) => call.settled),
     signIns: completed.flatMap((call) => (call.signIn === undefined ? [] : [call.signIn])),

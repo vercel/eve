@@ -1,11 +1,7 @@
 import type { InstrumentationScope } from "#instrumentation/lifecycle.js";
 
-const key = Symbol.for("eve.instrumentation.trace-steps");
-const global = globalThis as typeof globalThis & { [key]?: WeakMap<InstrumentationScope, number> };
-const traceSteps = (global[key] ??= new WeakMap<InstrumentationScope, number>());
-const turnKey = Symbol.for("eve.instrumentation.turn-scopes");
-const turnGlobal = globalThis as typeof globalThis & { [turnKey]?: WeakSet<InstrumentationScope> };
-const turnScopes = (turnGlobal[turnKey] ??= new WeakSet<InstrumentationScope>());
+const traceSteps = new WeakMap<InstrumentationScope, number>();
+const turnScopes = new WeakSet<InstrumentationScope>();
 
 export function instrumentationScope(
   input: Omit<InstrumentationScope, "rootSessionId"> & { readonly rootSessionId?: string },

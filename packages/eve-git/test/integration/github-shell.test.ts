@@ -323,7 +323,14 @@ test("allows any gh or git subcommand and leaves the decision to authorize", () 
 });
 
 test("rejects invalid repositories before sandbox access or token minting", async () => {
-  for (const repository of ["not/a/repository", "-bad", "vercel/"]) {
+  for (const repository of [
+    "not/a/repository",
+    "-bad",
+    "vercel/",
+    "vercel/.",
+    "vercel/..",
+    "vercel/...git",
+  ]) {
     const input = { ...READ, repository };
     const decision = githubShellApproval(input);
     assert.equal(typeof decision, "object", repository);
@@ -423,7 +430,10 @@ test("mints a repository-scoped token only during execution and redacts output",
     [push.env?.GIT_CONFIG_KEY_5, push.env?.GIT_CONFIG_VALUE_5],
     ["protocol.https.allow", "always"],
   );
-  assert.match(JSON.stringify(policies[0]), /secret-token/u);
+  assert.match(
+    JSON.stringify(policies[0]),
+    new RegExp(Buffer.from("x-access-token:secret-token").toString("base64"), "u"),
+  );
   assert.equal(policies[1], "allow-all");
   assert.equal(output.stdout, "pushed [redacted]");
 });
@@ -442,6 +452,141 @@ test("leases the token to uploads.github.com the same way as api.github.com", as
   const lease = policies[0] as { allow: Record<string, unknown> };
   assert.match(JSON.stringify(lease.allow["api.github.com"]), /Bearer secret-token/u);
   assert.deepEqual(lease.allow["uploads.github.com"], lease.allow["api.github.com"]);
+});
+
+test("leases each command only the GitHub hosts and repository it needs", async () => {
+  const lease = async (input: GitHubShellInput, principalType: "app" | "user" = "app") => {
+    const policies: NetworkPolicy[] = [];
+    await executeGitHubShell(
+      input,
+      { ...CONFIG, principalType },
+      {
+        sessionId: "session-scope",
+        getToken: async () => ({ token: "secret-token" }),
+        requireAuth() {
+          assert.fail("unexpected authorization request");
+        },
+        async getConnectToken() {
+          return "secret-token";
+        },
+        async getSandbox() {
+          return fakeSandbox(
+            [],
+            ({ command }) => ({
+              exitCode: 0,
+              stdout: command.startsWith("realpath") ? "/workspace\0" : "/workspace",
+              stderr: "",
+            }),
+            policies,
+          );
+        },
+      },
+    );
+    const { "*": _, ...hosts } = (policies[0] as { allow: Record<string, GitHubLeaseRule[]> })
+      .allow;
+    return hosts;
+  };
+
+  const git = await lease(WRITE);
+  assert.deepEqual(Object.keys(git), ["github.com"]);
+  const ownerOnly = await lease({ ...WRITE, repository: "vercel" });
+  const signedCommit = await lease({
+    ...WRITE,
+    command: "gh-signed-commit --repo vercel/internal-agents --branch b -m m",
+    workingDirectory: "/workspace",
+  });
+  assert.deepEqual(Object.keys(signedCommit).sort(), ["api.github.com", "github.com"]);
+
+  for (const rules of [git, ownerOnly, signedCommit]) {
+    const path = new RegExp(rules["github.com"]![0]!.match!.path!.regex, "u");
+    for (const allowed of [
+      "/vercel/internal-agents.git/info/refs",
+      "/Vercel/Internal-Agents/git-upload-pack",
+      "/vercel/internal-agents.git/git-receive-pack",
+      "/vercel/internal-agents.git/info/lfs/objects/batch",
+      "/vercel/internal-agents.git/info/lfs/locks",
+      "/vercel/internal-agents.git/info/lfs/locks/verify",
+      "/vercel/internal-agents.git/info/lfs/locks/123/unlock",
+    ]) {
+      assert.match(allowed, path, allowed);
+    }
+    for (const denied of [
+      "/evil/vercel/internal-agents.git/info/refs",
+      "/vercel/internal-agents",
+      "/vercel/internal-agents.git/issues",
+      "/vercel/internal-agents.git/info/refs/extra",
+      "/vercel/internal-agents/../other.git/info/refs",
+      "/vercel/internal-agents/%2e%2e/other.git/info/refs",
+      "/vercel/internal-agents.git/info/lfs/locks/../unlock",
+      "/vercel/internal-agents.git/info/lfs/locks/%2e%2e/unlock",
+    ]) {
+      assert.doesNotMatch(denied, path, denied);
+    }
+    if (rules === ownerOnly) {
+      assert.match("/vercel/.github.git/info/refs", path);
+      for (const denied of [
+        "/vercel/../other/repo.git/info/refs",
+        "/vercel/%2e%2e/info/refs",
+        "/vercel/../info/refs",
+        "/vercel/./info/refs",
+      ]) {
+        assert.doesNotMatch(denied, path, denied);
+      }
+    } else {
+      for (const denied of [
+        "/vercel/other.git/info/refs",
+        "/vercel/internal-agents-fork.git/info/refs",
+        "/vercel/internal-agentsXgit/info/refs",
+      ]) {
+        assert.doesNotMatch(denied, path, denied);
+      }
+    }
+  }
+
+  const { repository: _repository, ...unscoped } = WRITE;
+  const userGit = await lease(unscoped, "user");
+  assert.deepEqual(Object.keys(userGit), ["github.com"]);
+  assert.equal(userGit["github.com"]![0]!.match!.path, undefined);
+
+  const gh = await lease(CLONE);
+  assert.deepEqual(Object.keys(gh).sort(), ["api.github.com", "github.com", "uploads.github.com"]);
+  assert.equal(gh["github.com"]![0]!.match!.path, undefined);
+});
+
+test("explains a git credential outside the declared repository instead of re-authorizing", async () => {
+  const requireAuthCalls: unknown[] = [];
+  let stderr = "";
+  const run = (input: GitHubShellInput) =>
+    executeGitHubShell(
+      input,
+      { ...CONFIG, principalType: "user" as const },
+      {
+        sessionId: "session-scope-user",
+        getToken: async () => ({ token: "user-token" }),
+        requireAuth(...args) {
+          requireAuthCalls.push(args);
+          throw new Error("authorization required");
+        },
+        async getSandbox() {
+          return fakeSandbox([], () => ({ exitCode: 128, stdout: "", stderr }));
+        },
+      },
+    );
+
+  stderr = "fatal: Authentication failed for 'https://github.com/acme/other.git/'";
+  const output = await run(WRITE);
+  assert.equal(requireAuthCalls.length, 0);
+  assert.match(output.stderr, /covers only https:\/\/github\.com\/vercel\/internal-agents\./u);
+
+  for (const error of [
+    "fatal: Authentication failed for 'https://github.com/Vercel/internal-agents.git/'",
+    "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+    "remote: see https://github.com/acme/other for details\nfatal: could not read Username for 'https://github.com': terminal prompts disabled",
+  ]) {
+    stderr = error;
+    await assert.rejects(run(WRITE), /authorization required/u);
+  }
+  assert.equal(requireAuthCalls.length, 3);
 });
 
 test("rewrites SSH GitHub remotes to HTTPS so they carry the credential", async () => {

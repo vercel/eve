@@ -1,6 +1,6 @@
 # eve benchmark app
 
-Stock `eve` application benchmarked by [eve-bench](https://github.com/vercel-labs/eve-bench#readme) on the SWE-lean and DeepSWE-lean datasets. It uses stock `HostSandbox` (`eve/sandbox/host`), production HTTP Basic authentication (`verifyHttpBasic`), dynamic task MCP connections (`EVE_BENCH_MCP_SERVERS`), lifecycle observability capture (`EVE_BENCH_O11Y_PATH`), and disabled web tools without additional extensions.
+Stock `eve` application benchmarked by [eve-bench](../eve-bench/README.md) on the SWE-lean and DeepSWE-lean datasets. It uses stock `HostSandbox` (`eve/sandbox/host`), production HTTP Basic authentication (`verifyHttpBasic`), dynamic task MCP connections (`EVE_BENCH_MCP_SERVERS`), lifecycle observability capture (`EVE_BENCH_O11Y_PATH`), and disabled web tools without additional extensions.
 
 ## In CI
 
@@ -10,6 +10,7 @@ The `eve` workflow (`.github/workflows/eve-benchmark.yml`) benchmarks `eve`, `op
 | ----------- | ------------------------------------------------------------------------------------------------------------- |
 | `anthropic` | `EVE_BENCH_MODEL` (or `EVE_CODE_BENCH_MODEL`) repository variable, default `anthropic/claude-sonnet-5.5`      |
 | `openai`    | `EVE_BENCH_OPENAI_MODEL` (or `EVE_CODE_BENCH_OPENAI_MODEL`) repository variable, default `openai/gpt-6.2-sol` |
+| `google`    | `EVE_BENCH_GOOGLE_MODEL` repository variable, default `google/gemini-4-neon`                                  |
 
 Every trial runs in its own Vercel Sandbox, up to 16 at a time per harness. Each harness is compared with its own latest result from `main` on the same dataset and model, never with another model's results.
 
@@ -18,8 +19,8 @@ Every trial runs in its own Vercel Sandbox, up to 16 at a time per harness. Each
 | PR that changes `apps/bench-agent/**`                                            | SWE-lean     | `anthropic`            | No                  |
 | `/benchmark` comment on a PR                                                     | chosen       | `anthropic`, or chosen | No                  |
 | Push to `main` that changes `apps/bench-agent/**` or `packages/eve/package.json` | SWE-lean     | `anthropic`            | Yes                 |
-| Weekly, Monday 06:00 UTC, on `main`                                              | DeepSWE-lean | both, one after other  | Yes                 |
-| Manual dispatch                                                                  | chosen       | both, or chosen        | Only on `main`      |
+| Weekly, Monday 06:00 UTC, on `main`                                              | DeepSWE-lean | all, one after another | Yes                 |
+| Manual dispatch                                                                  | chosen       | all, or chosen         | Only on `main`      |
 
 Comment `/benchmark [<dataset>] [model=<family>] [<harness>[,<harness>...]]` to run a benchmark on a PR (for example `/benchmark`, `/benchmark codex,eve`, or `/benchmark deepswe-lean model=openai`). You need write access to the repository.
 
@@ -31,10 +32,10 @@ Comment `/benchmark [<dataset>] [model=<family>] [<harness>[,<harness>...]]` to 
 
 ## Locally
 
-With [eve-bench](https://github.com/vercel-labs/eve-bench#readme) linked (`npm link` in its checkout), commit and push this checkout, then run:
+Commit and push this checkout, then run from the repository root:
 
 ```sh
-eve-bench -a eve --agent-dir apps/bench-agent --model openai/gpt-6.2-sol --reasoning low \
+pnpm --filter @eve-internal/eve-bench bench -a eve --agent-dir apps/bench-agent --model openai/gpt-6.2-sol --reasoning low \
   --scope <vercel-team> --execution vercel-sandbox
 ```
 
@@ -43,8 +44,8 @@ Pass several harnesses to compare them in one run, for example `-a eve,opencode,
 ## Investigating a failed trial
 
 ```sh
-eve-bench trials logs https://github.com/vercel/eve/actions/runs/<id>
-eve-bench trials logs https://github.com/vercel/eve/actions/runs/<id> --harness eve --task <task>
+pnpm --filter @eve-internal/eve-bench bench trials logs https://github.com/vercel/eve/actions/runs/<id>
+pnpm --filter @eve-internal/eve-bench bench trials logs https://github.com/vercel/eve/actions/runs/<id> --harness eve --task <task>
 ```
 
-Each model family uploads its own artifact named `<dataset>-<harnesses>-<family>` (for example `deepswe-lean-eve+opencode+pi-openai`). On runs covering both families, pass `--artifact <name>` so `eve-bench trials logs` reads only that family's trials.
+Each model family uploads its own artifact named `<dataset>-<harnesses>-<family>` (for example `deepswe-lean-eve+opencode+pi-openai`). On runs covering multiple families, pass `--artifact <name>` so `eve-bench trials logs` reads only that family's trials.

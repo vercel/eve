@@ -12,11 +12,17 @@ import {
   resolveBenchmarkRequest,
 } from "./resolve-benchmark-request.mjs";
 
-const models = { anthropic: "anthropic/claude-sonnet-5.5", openai: "openai/gpt-6.2-sol" };
+const models = {
+  anthropic: "anthropic/claude-sonnet-5.5",
+  openai: "openai/gpt-6.2-sol",
+  google: "google/gemini-4-neon",
+};
 const anthropic = { family: "anthropic", model: models.anthropic };
 const openai = { family: "openai", model: models.openai };
-const sweLean = { dataset: "swe-lean", reasoning: "low", attempts: "5" };
-const deepsweLean = { dataset: "deepswe-lean", reasoning: "high", attempts: "3" };
+const google = { family: "google", model: models.google };
+const sweLean = { dataset: "swe-lean", reasoning: "low", attempts: "3", eve: "" };
+const deepsweLean = { dataset: "deepswe-lean", reasoning: "high", attempts: "3", eve: "" };
+const authoring = { dataset: "authoring", reasoning: "high", attempts: "3" };
 const defaults = {
   harness: "eve,opencode,pi,fx",
   slug: "eve+opencode+pi+fx",
@@ -171,6 +177,12 @@ test("a comment can run one other model family, anywhere in the command", async 
     sha,
     pr: "42",
   });
+  assert.deepEqual(await resolve(fixture({ body: "/benchmark model=google" })), {
+    ...defaults,
+    models: [google],
+    sha,
+    pr: "42",
+  });
   for (const body of [
     "/benchmark deepswe-lean model=openai pi",
     "/benchmark pi, model=openai, deepswe-lean",
@@ -191,9 +203,11 @@ test("a comment runs exactly one model family, since both would share one PR com
     "/benchmark model=gemini",
     "/benchmark model=",
     "/benchmark openai",
+    "/benchmark google",
   ]) {
     await assert.rejects(resolve(fixture({ body })), {
-      message: "A comment runs one model family: name one of model=anthropic, model=openai.",
+      message:
+        "A comment runs one model family: name one of model=anthropic, model=openai, model=google.",
     });
   }
 });
@@ -295,7 +309,7 @@ test("manual dispatch defaults to the default harnesses and validates an explici
   const input = fixture({ eventName: "workflow_dispatch" });
   assert.deepEqual(await resolve(input), {
     ...defaults,
-    models: [anthropic, openai],
+    models: [anthropic, openai, google],
     sha: input.context.sha,
     pr: "",
   });
@@ -313,12 +327,37 @@ test("manual dispatch can publish a deepswe-lean result and rejects unknown data
   assert.deepEqual(await resolve(input), {
     ...defaults,
     ...deepsweLean,
-    models: [anthropic, openai],
+    models: [anthropic, openai, google],
     sha: input.context.sha,
     pr: "",
   });
   input.context.payload.inputs.dataset = "terminal-bench";
-  await assert.rejects(resolve(input), /Supported benchmark datasets: swe-lean, deepswe-lean/u);
+  await assert.rejects(
+    resolve(input),
+    /Supported benchmark datasets: swe-lean, deepswe-lean, authoring/u,
+  );
+});
+
+test("authoring runs use installed eve with agentSource and pin the commit tarball for peer-only runs", async () => {
+  const withEve = fixture({ body: "/benchmark authoring" });
+  assert.deepEqual(await resolve(withEve), {
+    ...defaults,
+    ...authoring,
+    eve: "",
+    sha,
+    pr: "42",
+  });
+  const peerOnly = fixture({ body: "/benchmark authoring claude-code" });
+  assert.deepEqual(await resolve(peerOnly), {
+    harness: "claude-code",
+    slug: "claude-code",
+    agentSource: false,
+    ...authoring,
+    eve: `https://pkg.eve.dev/${sha}/eve.tgz`,
+    models: [anthropic],
+    sha,
+    pr: "42",
+  });
 });
 
 test("only a run with eve passes the agent source, which eve-bench rejects otherwise", async () => {
@@ -332,8 +371,9 @@ test("only a run with eve passes the agent source, which eve-bench rejects other
 test("manual dispatch can select one model family or all of them", async () => {
   const input = fixture({ eventName: "workflow_dispatch" });
   for (const [model, expected] of [
-    ["all", [anthropic, openai]],
+    ["all", [anthropic, openai, google]],
     ["openai", [openai]],
+    ["google", [google]],
   ]) {
     input.context.payload.inputs = { model };
     assert.deepEqual((await resolve(input)).models, expected);
@@ -353,7 +393,7 @@ test("the weekly schedule publishes deepswe-lean for the default harnesses on ev
   assert.deepEqual(await resolve(input), {
     ...defaults,
     ...deepsweLean,
-    models: [anthropic, openai],
+    models: [anthropic, openai, google],
     sha: input.context.sha,
     pr: "",
   });
@@ -362,7 +402,7 @@ test("the weekly schedule publishes deepswe-lean for the default harnesses on ev
 
 test("a family without a configured model fails instead of running the wrong model", async () => {
   const input = fixture({ eventName: "schedule" });
-  input.models = { anthropic: models.anthropic, openai: "" };
+  input.models = { anthropic: models.anthropic, openai: "", google: models.google };
   await assert.rejects(resolve(input), /No model is set for openai/u);
 });
 
@@ -391,13 +431,14 @@ test("workflow names and concurrency preserve independent authorized harness run
   );
 });
 
-test("the consumer tracks eve-bench main and owns its model selection", async () => {
+test("the consumer runs the in-repo eve-bench action and owns its model selection", async () => {
   const workflow = await readFile(
     new URL("../workflows/eve-benchmark.yml", import.meta.url),
     "utf8",
   );
-  assert.match(workflow, /repository: vercel-labs\/eve-bench\n\s+ref: main\n/u);
-  assert.match(workflow, /uses: \.\/\.eve-bench-action/u);
+  assert.doesNotMatch(workflow, /vercel-labs\/eve-bench/u);
+  assert.doesNotMatch(workflow, /EVE_BENCH_SSH_KEY/u);
+  assert.match(workflow, /uses: \.\/apps\/eve-bench/u);
   assert.match(workflow, /reasoning: \$\{\{ needs\.request\.outputs\.reasoning \}\}\n/u);
   assert.doesNotMatch(workflow, /runner-revision:/u);
   assert.match(workflow, /blob-token: \$\{\{ secrets\.EVE_BENCH_BLOB_READ_WRITE_TOKEN \}\}/u);
@@ -412,5 +453,5 @@ test("the consumer tracks eve-bench main and owns its model selection", async ()
     /agent-paths: \$\{\{ needs\.request\.outputs\.agent-source == 'true' && '\["apps\/bench-agent"\]' \|\| '' \}\}\n/u,
   );
   assert.doesNotMatch(workflow, /^\s+task:/mu);
-  assert.equal((workflow.match(/uses: \.\/\.eve-bench-action/gu) ?? []).length, 1);
+  assert.equal((workflow.match(/uses: \.\/apps\/eve-bench/gu) ?? []).length, 1);
 });

@@ -17,6 +17,7 @@ import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-author
 import { newProgram, savePrograms, type ProgramRun } from "#harness/session-machine/programs.js";
 import { completeSignIn, runnableCalls, settle } from "#harness/session-machine/transitions.js";
 import {
+  type ApprovalAsk,
   type ApprovedCall,
   type SessionView,
   type SuspendedStep,
@@ -33,11 +34,13 @@ import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import { applyEndingSignIns, stepCallsBack } from "./sign-in-callbacks.js";
 import {
   admitAnswers,
+  askRecheckedApprovals,
   dispatch,
   approvalMemory,
   openLimit,
   queueInput,
   requireSignIn,
+  responsePolicyRequestIds,
   type RunnableCall,
   settleApprovals,
   settleLimit,
@@ -46,7 +49,7 @@ import {
 } from "./approvals.js";
 import { runApprovedCalls, signInReports } from "./approved-calls.js";
 import { getAuthorizationResults, SignInCompletedKey } from "#harness/authorization.js";
-import { publishDenial, type CallResult } from "#harness/call-executor.js";
+import { approvalAsk, publishDenial, type CallResult } from "#harness/call-executor.js";
 import { checkResponders, weighResponders } from "./responders.js";
 import {
   compactInput,
@@ -208,7 +211,10 @@ async function runApproved(
     turnId: string;
   }[] = [];
   const claimed = new Set<string>();
+  const asks: ApprovalAsk[] = [];
+  const responseAuth: string[] = [];
   for (const [parked, approvals] of byStep) {
+    const asked = asks.length;
     const tools =
       parked.program === undefined ? await toolsOf(step) : withOwnOutputs(await toolsOf(step));
     const workflows = new Map<string, { approval: ApprovedCall; clearance: Clearance }>();
@@ -229,6 +235,12 @@ async function runApproved(
         callId: approval.call.callId,
         input: approval.call.input,
       });
+      const approvedBy = approvedClearance(step.view().projection.view, approval.call.callId);
+      if (recheck.awaitsPerson === true && approvedBy === undefined) {
+        const { callId, input, toolName } = approval.call;
+        asks.push(approvalAsk({ input, toolCallId: callId, toolName }, tool, recheck));
+        continue;
+      }
       if (recheck.denied) {
         denied.push(
           ...(
@@ -239,8 +251,7 @@ async function runApproved(
           ).settled,
         );
       } else {
-        const clearance =
-          approvedClearance(step.view().projection.view, approval.call.callId) ?? recheck.clearance;
+        const clearance = approvedBy ?? recheck.clearance;
         if (clearance === undefined)
           throw new Error(`Approved call "${approval.call.callId}" has no clearance to dispatch.`);
         if (isProgramTool(tool)) {
@@ -258,6 +269,7 @@ async function runApproved(
         workflows.set(approval.call.callId, { approval, clearance });
       }
     }
+    responseAuth.push(...responsePolicyRequestIds(tools, asks.slice(asked)));
     local.push({
       allowTaskPromotion: parked.program === undefined,
       approvals: approvals
@@ -300,6 +312,14 @@ async function runApproved(
   if (denied.length > 0) await step.apply(settle(step.view(), { results: denied }));
   if (tasks.length > 0) await step.apply(dispatch(step.view(), { tasks }));
   if (programs.length > 0) await step.apply(savePrograms(step.view(), programs));
+  if (asks.length > 0) {
+    await step.apply(
+      askRecheckedApprovals(step.view(), {
+        requests: asks,
+        responseAuthRequiredRequestIds: responseAuth,
+      }),
+    );
+  }
 
   const calls = local.flatMap(({ approvals }) => approvals);
   step.frameworkToolNames = new Set(
@@ -315,7 +335,7 @@ async function runApproved(
   const groups = await Promise.allSettled(
     local.map(async ({ allowTaskPromotion, approvals, tools, turnId }) => {
       if (approvals.length === 0) {
-        return { promotedTasks: [], settled: [], signIns: [], turnId };
+        return { approvals: [], promotedTasks: [], settled: [], signIns: [], tools, turnId };
       }
       const view = step.view().projection.view;
       const call = view.calls[approvals[0]!.call.callId];
@@ -344,7 +364,7 @@ async function runApproved(
         tools,
         view: () => step.view(),
       });
-      return { ...result, turnId };
+      return { ...result, tools, turnId };
     }),
   );
   step.ctx.delete(SignInCompletedKey);
@@ -379,6 +399,17 @@ async function runApproved(
     }
   }
   await step.apply(settle(step.view(), { results: fulfilled.flatMap((run) => run.settled) }));
+  const localAsks = fulfilled.flatMap((run) => run.approvals);
+  if (localAsks.length > 0) {
+    await step.apply(
+      askRecheckedApprovals(step.view(), {
+        requests: localAsks,
+        responseAuthRequiredRequestIds: fulfilled.flatMap((run) =>
+          responsePolicyRequestIds(run.tools, run.approvals),
+        ),
+      }),
+    );
+  }
   throwIfTurnAborted(step.config.abortSignal);
   const signIn = resolveInlineAuthorizationInterrupt({
     signIns: fulfilled.flatMap((run) => run.signIns),

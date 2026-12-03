@@ -18,11 +18,6 @@ coverage/
 .eve-bench-runner/
 benchmark-results/
 .vitest/
-apps/benchmarks/experiments/
-apps/benchmarks/results/
-apps/benchmarks/evals/*/PROMPT.md
-apps/benchmarks/evals/*/package.json
-apps/benchmarks/evals/*/.eve-authoring-bootstrap.json
 packages/eve/.workflow-vitest/
 packages/eve/.generated/
 packages/eve/src/extensions/code/extension/

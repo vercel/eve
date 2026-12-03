@@ -2104,4 +2104,75 @@ describe("runInitCommand", () => {
       }
     },
   );
+
+  it("scaffolds a sibling project from a directory whose package.json already lists eve without agent files", async () => {
+    const parentDirectory = await mkdtemp(join(tmpdir(), "eve-init-empty-eve-host-"));
+    const hostRoot = await createHostProject(parentDirectory, {
+      name: "scratch-host",
+      dependencies: { eve: "^0.6.0" },
+    });
+    const output = logger();
+    const deps = dependencies();
+
+    await runInitCommand(output, hostRoot, "my-agent", { nonInteractive: true }, deps);
+
+    await expect(pathExists(join(hostRoot, "my-agent", "agent/instructions.md"))).resolves.toBe(
+      true,
+    );
+    await expect(pathExists(join(hostRoot, "my-agent", "AGENTS.md"))).resolves.toBe(true);
+  });
+
+  it("adds agent files to an existing package that already lists eve without agent files", async () => {
+    const parentDirectory = await mkdtemp(join(tmpdir(), "eve-init-add-eve-host-"));
+    const hostRoot = await createHostProject(parentDirectory, {
+      name: "scratch-host",
+      dependencies: { eve: "^0.6.0" },
+    });
+    const output = logger();
+    const deps = dependencies();
+
+    await runInitCommand(output, hostRoot, ".", { nonInteractive: true }, deps);
+
+    await expect(pathExists(join(hostRoot, "agent/instructions.md"))).resolves.toBe(true);
+    await expect(pathExists(join(hostRoot, "agent/agent.ts"))).resolves.toBe(true);
+  });
+
+  it("uses detectDefaultPackageManager when no workspace lockfile or invoking user agent is set", async () => {
+    const parentDirectory = await mkdtemp(join(tmpdir(), "eve-init-default-pm-"));
+    const output = logger();
+    const deps = {
+      ...dependencies(),
+      detectDefaultPackageManager: vi.fn(() => "npm" as const),
+    };
+
+    await runInitCommand(output, parentDirectory, "my-agent", { nonInteractive: true }, deps);
+
+    expect(deps.detectDefaultPackageManager).toHaveBeenCalledOnce();
+    expect(deps.runPackageManagerInstall).toHaveBeenCalledWith(
+      "npm",
+      join(parentDirectory, "my-agent"),
+      expect.anything(),
+    );
+  });
+
+  it("uses detectDefaultPackageManager for an existing project when no lockfile or invoking user agent is set", async () => {
+    const parentDirectory = await mkdtemp(join(tmpdir(), "eve-init-existing-default-pm-"));
+    const hostRoot = join(parentDirectory, "scratch-host");
+    await mkdir(hostRoot, { recursive: true });
+    await writeFile(
+      join(hostRoot, "package.json"),
+      `${JSON.stringify({ name: "scratch-host", dependencies: { eve: "^0.6.0" } }, null, 2)}\n`,
+      "utf8",
+    );
+    const output = logger();
+    const deps = {
+      ...dependencies(),
+      detectDefaultPackageManager: vi.fn(() => "npm" as const),
+    };
+
+    await runInitCommand(output, hostRoot, ".", { nonInteractive: true }, deps);
+
+    expect(deps.detectDefaultPackageManager).toHaveBeenCalledOnce();
+    expect(deps.runPackageManagerInstall).toHaveBeenCalledWith("npm", hostRoot, expect.anything());
+  });
 });
