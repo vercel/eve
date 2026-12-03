@@ -218,8 +218,8 @@ describe("renderInteractionBlocks", () => {
       prompt: "Approve tool call: mongodb-mutate",
       interactionId: "approval_1",
       options: [
-        { id: "approve", label: "Approve" },
-        { id: "deny", label: "Deny" },
+        { id: "approve", label: "Approve", style: "primary" },
+        { id: "deny", label: "Deny", style: "danger" },
       ],
     });
 
@@ -258,14 +258,15 @@ describe("renderInteractionBlocks", () => {
             elements: [
               {
                 type: "button",
-                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:1`,
+                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:0`,
                 style: "primary",
                 text: { type: "plain_text", text: "Approve", emoji: false },
                 value: "approve",
               },
               {
                 type: "button",
-                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:0`,
+                action_id: `${ANSWER_ACTION_PREFIX}tool-approval:approval_1:button:1`,
+                style: "danger",
                 text: { type: "plain_text", text: "Deny", emoji: false },
                 value: "deny",
               },
