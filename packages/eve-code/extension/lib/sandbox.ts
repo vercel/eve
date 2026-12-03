@@ -57,6 +57,7 @@ function toolingInstallCommand(
     'if [ "$(id -u)" = 0 ]; then SUDO=; else SUDO="sudo -n"; fi',
     'INSTALL="$SUDO install"',
     `if ! { ${ghVersionCheck}; }; then`,
+    `  for t in curl tar sha256sum \${SUDO:+sudo}; do command -v "$t" >/dev/null 2>&1 || { echo "eve-code needs $t to install gh ${GH_VERSION}" >&2; exit 1; }; done`,
     '  case "$(uname -m)" in',
     `    x86_64|amd64) GH_ARCH=amd64; GH_SHA256=${quote(GH_SHA256_AMD64)} ;;`,
     `    aarch64|arm64) GH_ARCH=arm64; GH_SHA256=${quote(GH_SHA256_ARM64)} ;;`,

@@ -40,29 +40,34 @@ test("tooling installer shell parses without executing an installation", async (
 });
 
 test("tooling installer downloads pinned gh tarball when missing or below 2.82.1 and skips when current", async () => {
-  const [upgraded, fresh, exactMin, threeDigitMinor, prerelease, badChecksum] = await Promise.all([
-    runInstallerScenario({
-      initialGhVersion: "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)",
-      shell: "sh",
-    }),
-    runInstallerScenario({
-      initialGhVersion: null,
-      shell: "bash",
-    }),
-    runInstallerScenario({
-      initialGhVersion: "gh version 2.82.1 (2025-10-22)",
-    }),
-    runInstallerScenario({
-      initialGhVersion: "gh version 2.100.0 (2026-10-01)",
-    }),
-    runInstallerScenario({
-      initialGhVersion: "gh version 2.82.1-rc.1 (2025-10-21)",
-    }),
-    runInstallerScenario({
-      initialGhVersion: null,
-      verifyRealSha256: true,
-    }),
-  ]);
+  const [upgraded, fresh, exactMin, threeDigitMinor, boundaryOutdated, prerelease, badChecksum] =
+    await Promise.all([
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)",
+        shell: "sh",
+        uid: 1000,
+      }),
+      runInstallerScenario({
+        initialGhVersion: null,
+        shell: "bash",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.82.1 (2025-10-22)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.100.0 (2026-10-01)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.82.0 (2025-10-20)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: "gh version 2.82.1-rc.1 (2025-10-21)",
+      }),
+      runInstallerScenario({
+        initialGhVersion: null,
+        verifyRealSha256: true,
+      }),
+    ]);
 
   assert.equal(upgraded.error, null);
   assert.equal(upgraded.downloaded, true);
@@ -80,11 +85,16 @@ test("tooling installer downloads pinned gh tarball when missing or below 2.82.1
   assert.equal(threeDigitMinor.downloaded, false);
   assert.equal(threeDigitMinor.installedGhVersion, "gh version 2.100.0 (2026-10-01)");
 
+  assert.equal(boundaryOutdated.error, null);
+  assert.equal(boundaryOutdated.downloaded, true);
+  assert.equal(boundaryOutdated.installedGhVersion, "gh version 2.106.0 (2026-04-01)");
+
   assert.equal(prerelease.error, null);
   assert.equal(prerelease.downloaded, true);
   assert.equal(prerelease.installedGhVersion, "gh version 2.106.0 (2026-04-01)");
 
-  assert.match(badChecksum.error?.message ?? "", /tooling installation failed/u);
+  assert.equal(badChecksum.downloaded, true);
+  assert.match(badChecksum.error?.message ?? "", /computed checksum did NOT match/u);
   assert.equal(badChecksum.installedGhVersion, "");
 });
 
@@ -259,6 +269,7 @@ function assertSignedCommitSourceOrder() {
 async function runInstallerScenario(options: {
   readonly initialGhVersion: string | null;
   readonly shell?: "bash" | "sh";
+  readonly uid?: number;
   readonly verifyRealSha256?: boolean;
 }): Promise<{
   readonly downloaded: boolean;
@@ -272,6 +283,7 @@ async function runInstallerScenario(options: {
   const usrLocalBin = join(root, "usr", "local", "bin");
   const tarballPath = join(root, "fixture-gh.tar.gz");
   const curlMarker = join(root, "curled");
+  const uid = options.uid ?? 0;
   try {
     const pkgDir = join(root, "pkg", "gh_2.106.0_linux_amd64", "bin");
     await Promise.all([
@@ -294,7 +306,13 @@ async function runInstallerScenario(options: {
       "gh_2.106.0_linux_amd64",
     ]);
 
-    await writeExecutable(join(fakeBin, "id"), "#!/bin/sh\necho 0\n");
+    await writeExecutable(join(fakeBin, "id"), `#!/bin/sh\necho ${uid}\n`);
+    if (uid !== 0) {
+      await writeExecutable(
+        join(fakeBin, "sudo"),
+        '#!/bin/sh\nif [ "$1" = "-n" ]; then shift; fi\nexec "$@"\n',
+      );
+    }
     await writeExecutable(join(fakeBin, "uname"), "#!/bin/sh\necho x86_64\n");
     await writeExecutable(
       join(fakeBin, "install"),
