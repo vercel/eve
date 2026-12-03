@@ -736,10 +736,10 @@ supports fan-out followed by fan-in. Await every `ctx.agent`, `ctx.ask`, `ctx.sl
 `ctx.progress` call before returning; leaving a call pending, such as the loser of `Promise.race` or
 `Promise.any`, fails the workflow.
 
-A failed child turn, an invalid `ctx.agent` call, or a call over `maxSubagents` throws a catchable
-`WorkflowProgramAgentError`. Invalid `ctx.ask`, `ctx.sleep`, or `ctx.progress` calls throw a
-catchable `WorkflowProgramError`. Uncaught errors report the line number, note when earlier calls
-already completed, and attach up to 4,000 characters of console output.
+A failed or cancelled child turn, an invalid `ctx.agent` call, or a call over `maxSubagents` throws
+a catchable `WorkflowProgramAgentError`. Invalid `ctx.ask`, `ctx.sleep`, or `ctx.progress` calls
+throw a catchable `WorkflowProgramError`. Uncaught errors report the line number, note when earlier
+calls already completed, and attach up to 4,000 characters of console output.
 
 Return values and call inputs pass through `JSON.stringify`, so a `Date` becomes a string and
 functions or `undefined` properties drop. Returning `undefined` yields `null`. Results over

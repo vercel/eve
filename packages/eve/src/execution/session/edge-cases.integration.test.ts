@@ -2211,6 +2211,61 @@ describe("work delegated to a child session", () => {
     ]);
   });
 
+  it("reports a child cancelled on its own as a failed task instead of an empty completed result", async () => {
+    let parentRead = "";
+    const model = scriptedModel((_prompt, raw) => {
+      const prompt = JSON.stringify(raw);
+      const called = (tool: string) => prompt.includes(`"toolName":"${tool}"`);
+      const first = raw.find((message) => message.role === "user");
+      if (JSON.stringify(first?.content).includes("CHILD:"))
+        return called("deploy")
+          ? "Child deployed."
+          : [{ toolName: "deploy", toolCallId: "call_child_deploy" }];
+      if (!called("agent"))
+        return [
+          { input: { message: "CHILD: deploy a." }, toolName: "agent", toolCallId: "call_a" },
+        ];
+      const taskResult = raw
+        .filter((message) => message.role === "user")
+        .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+        .find(
+          (part): part is { readonly text: string; readonly type: "text" } =>
+            part.type === "text" && part.text.includes("<task_result "),
+        )?.text;
+      if (taskResult === undefined) {
+        const waits = prompt.split('"toolName":"eve__task_wait"').length - 1;
+        return [{ input: {}, toolName: "eve__task_wait", toolCallId: `call_wait_${waits}` }];
+      }
+      parentRead = taskResult;
+      return "Reported.";
+    });
+    const { events, ran } = await withSession(
+      "edge-child-cancelled-alone",
+      { message: "Delegate the deploy.", model, tools: [{ approval: true, name: "deploy" }] },
+      async (session) => {
+        await session.until("relayed approval", (event) => event.type === "interaction.opened");
+        const [child] = childSessions(session.events());
+        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(child!)), {
+          auth: ALICE,
+          deliveryId: "cancel_child",
+          kind: "cancel",
+        });
+        await session.until("parent settles", (event) => event.type === "turn.settled");
+      },
+    );
+
+    expect(ran).toEqual([]);
+    expect(parentRead).toContain('status="failed"');
+    expect(parentRead).toContain("cancelled before it finished");
+    expect(
+      ofType(events, "call.settled").find((event) => event.data.callId === "call_a")?.data,
+    ).toMatchObject({ outcome: "failed" });
+    expect(ofType(events, "task.ended").map((event) => event.data.outcome)).toEqual(["failed"]);
+    expect(ofType(events, "interaction.settled").map((event) => event.data.outcome)).toEqual([
+      "interrupted",
+    ]);
+  });
+
   it("keeps another principal's typed answer out of the turn that relays a child's prompt", async () => {
     const seen: (readonly [string, string, unknown])[] = [];
     const { events, ran } = await withSession(
