@@ -33,7 +33,7 @@ These `eveChannel()` routes skip the `auth` walk:
 | `POST`                                  | `/eve/v1/callback/:token`                              | Path token          | Remote subagent reply or input-request callback |
 | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` | `/.well-known/workflow/v1/webhook/:token`              | Path token          | Workflow tool webhook from `createWebhook()`    |
 
-The path-token routes validate `:token` against a pending callback or webhook and return `404` when none matches. `GET` and `POST /eve/v1/connections/:name/callback/:token` always return `410` without reading or changing session state. Replacing `agent/channels/eve.ts` with `defineChannel(...)` or `disableRoute()` replaces or removes the health, callback, and workflow webhook routes along with the session routes. See [HTTP channel routes](../channels/eve#routes) for the complete route list.
+The path-token routes validate `:token` against an active callback or webhook target and return `404` when none matches; on connection sign-in callbacks, the session ignores requests whose `:name` and `:attemptId` don't match an open sign-in attempt even while the session is active. `GET` and `POST /eve/v1/connections/:name/callback/:token` always return `410` without reading or changing session state. Replacing `agent/channels/eve.ts` with `defineChannel(...)` or `disableRoute()` replaces or removes the health, info, callback, and workflow webhook routes along with the session routes (which also disables connection sign-in callbacks, remote subagent callbacks, and workflow tool webhooks). See [HTTP channel routes](../channels/eve#routes) for the complete route list.
 
 ```ts title="agent/channels/eve.ts"
 import { eveChannel } from "eve/channels/eve";

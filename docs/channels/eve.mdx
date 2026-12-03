@@ -22,25 +22,25 @@ export default eveChannel({
 
 The default eve channel serves these routes:
 
-| Methods                                 | Path                                                                        | Guard                             | Purpose                                                                                  |
-| --------------------------------------- | --------------------------------------------------------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------- |
-| `GET`, `HEAD`                           | `/eve/v1/health`                                                            | Public                            | Check whether the application is reachable                                               |
-| `GET`                                   | `/eve/v1/info`                                                              | Channel `auth` + operator         | Inspect the agent                                                                        |
-| `POST`                                  | `/eve/v1/session`                                                           | Channel `auth`                    | Create a session, optionally sending its first message                                   |
-| `POST`                                  | `/eve/v1/session/:sessionId`                                                | Channel `auth`                    | Send a follow-up, answer an input request, or prepare an idle session with an empty body |
-| `POST`                                  | `/eve/v1/session/:sessionId/cancel`                                         | Channel `auth`                    | Cancel the in-flight turn                                                                |
-| `POST`                                  | `/eve/v1/session/:sessionId/compact`                                        | Channel `auth`                    | Compact the session's context                                                            |
-| `POST`                                  | `/eve/v1/session/:sessionId/clear`                                          | Channel `auth`                    | Clear the session's model history                                                        |
-| `POST`                                  | `/eve/v1/session/:sessionId/end`                                            | Channel `auth`                    | Retire the session                                                                       |
-| `POST`                                  | `/eve/v1/session/:sessionId/reset`                                          | Channel `auth`                    | Alias for `POST /eve/v1/session/:sessionId/end`                                          |
-| `GET`                                   | `/eve/v1/session/:sessionId/stubs`                                          | Channel `auth` + `allowToolStubs` | Read matched tool stub rules and failures                                                |
-| `GET`                                   | `/eve/v1/session/:sessionId/stream`                                         | Channel `auth`                    | Stream session events as NDJSON                                                          |
-| `GET`                                   | `/eve/v1/session/:sessionId/descendants/stream`                             | Channel `auth`                    | Stream a descendant subagent session as NDJSON                                           |
-| `GET`                                   | `/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream` | Channel `auth`                    | Proxy a direct remote subagent's NDJSON stream                                           |
-| `GET`, `POST`                           | `/eve/v1/connections/:name/callback/:attemptId/:token`                      | Path token                        | Receive a connection sign-in callback                                                    |
-| `GET`, `POST`                           | `/eve/v1/connections/:name/callback/:token`                                 | None (always `410`)               | Reject expired connection sign-in callback URLs                                          |
-| `POST`                                  | `/eve/v1/callback/:token`                                                   | Path token                        | Receive a remote subagent reply or input-request callback                                |
-| `GET`, `POST`, `PUT`, `PATCH`, `DELETE` | `/.well-known/workflow/v1/webhook/:token`                                   | Path token                        | Resume a workflow tool webhook from `createWebhook()`                                    |
+| Methods                                 | Path                                                                        | Guard                                         | Purpose                                                                                  |
+| --------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `GET`, `HEAD`                           | `/eve/v1/health`                                                            | Public                                        | Check whether the application is reachable                                               |
+| `GET`                                   | `/eve/v1/info`                                                              | Channel `auth` + operator or `allowAgentInfo` | Inspect the agent                                                                        |
+| `POST`                                  | `/eve/v1/session`                                                           | Channel `auth`                                | Create a session, optionally sending its first message                                   |
+| `POST`                                  | `/eve/v1/session/:sessionId`                                                | Channel `auth`                                | Send a follow-up, answer an input request, or prepare an idle session with an empty body |
+| `POST`                                  | `/eve/v1/session/:sessionId/cancel`                                         | Channel `auth`                                | Cancel the in-flight turn                                                                |
+| `POST`                                  | `/eve/v1/session/:sessionId/compact`                                        | Channel `auth`                                | Compact the session's context                                                            |
+| `POST`                                  | `/eve/v1/session/:sessionId/clear`                                          | Channel `auth`                                | Clear the session's model history                                                        |
+| `POST`                                  | `/eve/v1/session/:sessionId/end`                                            | Channel `auth`                                | Retire the session                                                                       |
+| `POST`                                  | `/eve/v1/session/:sessionId/reset`                                          | Channel `auth`                                | Alias for `POST /eve/v1/session/:sessionId/end`                                          |
+| `GET`                                   | `/eve/v1/session/:sessionId/stubs`                                          | Channel `auth` + `allowToolStubs`             | Read matched tool stub rules and failures                                                |
+| `GET`                                   | `/eve/v1/session/:sessionId/stream`                                         | Channel `auth`                                | Stream session events as NDJSON                                                          |
+| `GET`                                   | `/eve/v1/session/:sessionId/descendants/stream`                             | Channel `auth`                                | Stream a descendant subagent session as NDJSON                                           |
+| `GET`                                   | `/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream` | Channel `auth`                                | Proxy a direct remote subagent's NDJSON stream                                           |
+| `GET`, `POST`                           | `/eve/v1/connections/:name/callback/:attemptId/:token`                      | Path token                                    | Receive a connection sign-in callback                                                    |
+| `GET`, `POST`                           | `/eve/v1/connections/:name/callback/:token`                                 | None (always `410`)                           | Reject expired connection sign-in callback URLs                                          |
+| `POST`                                  | `/eve/v1/callback/:token`                                                   | Path token                                    | Receive a remote subagent reply or input-request callback                                |
+| `GET`, `POST`, `PUT`, `PATCH`, `DELETE` | `/.well-known/workflow/v1/webhook/:token`                                   | Path token                                    | Resume a workflow tool webhook from `createWebhook()`                                    |
 
 Create a session, then put its returned ID in every follow-up, control, and stream path.
 
@@ -57,7 +57,7 @@ A non-empty body is a message or answer, validated in full. eve rejects empty or
 
 `GET` and `HEAD /eve/v1/health` are public; `GET` returns `{ ok: true, status: "ready", workflowId: string }`. `GET /eve/v1/info` returns agent-info version 5. It checks the channel's auth policy, then serves only operator callers: `service` and `runtime` callers, and, when the channel's auth includes `localDev()`, callers it admits on a development server. Other callers, such as `user` or `anonymous` ones, get `403` with code `info_forbidden`, because the payload includes authored instructions, skill and schedule Markdown, and server paths. The TypeScript client throws `HealthResponseError` or `AgentInfoResponseError` on a malformed payload, and `ClientError` on a non-success response from either route.
 
-The connection callback, session callback, and workflow webhook routes skip channel `auth`. Each route validates `:token` against a pending callback or webhook and returns `404` when none matches. `GET` and `POST /eve/v1/connections/:name/callback/:token` also skip `auth` and always return `410` without reading or changing session state.
+The connection callback, session callback, and workflow webhook routes skip channel `auth`. Each route validates `:token` against an active callback or webhook target and returns `404` when none matches; on connection sign-in callbacks, the session ignores requests whose `:name` and `:attemptId` don't match an open sign-in attempt even while the session is active. `GET` and `POST /eve/v1/connections/:name/callback/:token` also skip `auth` and always return `410` without reading or changing session state.
 
 ### Request validation
 
@@ -460,7 +460,7 @@ Frontend `messages` show imported entries before their message, with `metadata.i
 
 ## Replace or disable the defaults
 
-An authored `agent/channels/eve.ts` replaces the whole default eve channel. An `eveChannel(...)` replacement keeps the standard routes with your options. A `defineChannel(...)` replacement serves only the routes you declare, without the health, info, callback, or workflow webhook routes.
+An authored `agent/channels/eve.ts` replaces the whole default eve channel. An `eveChannel(...)` replacement keeps the standard routes with your options. A `defineChannel(...)` replacement serves only the routes you declare, without the health, info, callback, or workflow webhook routes. Removing those callback and workflow webhook routes disables connection sign-in callbacks, remote subagent callbacks, and `createWebhook()` webhooks across the agent.
 
 Export `disableRoute()` to remove every default eve channel route:
 
