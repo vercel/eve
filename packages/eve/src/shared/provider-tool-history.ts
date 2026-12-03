@@ -1,14 +1,9 @@
 import type { ModelMessage, ToolModelMessage } from "ai";
 
-type ProviderToolHistoryProfile = {
-  readonly gateway: boolean;
-  readonly provider: string;
-};
-
 export function normalizeProviderToolHistory(input: {
   readonly messages: readonly ModelMessage[];
   readonly providerExecutedOutcomeIds: ReadonlySet<string>;
-  readonly profile?: ProviderToolHistoryProfile;
+  readonly profile?: { readonly gateway: boolean; readonly provider: string };
 }): { readonly messages: ModelMessage[]; readonly outcomeEndsResponse: boolean } {
   const toolCallIdsToNormalize = findProviderToolCallsToNormalize(input);
   if (input.providerExecutedOutcomeIds.size === 0) {
@@ -111,9 +106,9 @@ export function awaitedProviderToolCallIds(messages: readonly ModelMessage[]): R
   if (index === messages.length || assistantStart === index) {
     return new Set();
   }
-  const assistantParts = messages.slice(assistantStart, index).flatMap(assistantContent);
+  const assistantParts = messages.slice(assistantStart, index).flatMap(contentParts);
   const answered = new Set<string>();
-  for (const part of [...assistantParts, ...messages.slice(index).flatMap(toolContent)]) {
+  for (const part of messages.slice(assistantStart).flatMap(contentParts)) {
     if (part.type === "tool-result") answered.add(part.toolCallId);
   }
   return new Set(
@@ -125,20 +120,16 @@ export function awaitedProviderToolCallIds(messages: readonly ModelMessage[]): R
   );
 }
 
-function assistantContent(
+function contentParts(
   message: ModelMessage,
-): Exclude<Extract<ModelMessage, { role: "assistant" }>["content"], string> {
-  return message.role === "assistant" && Array.isArray(message.content) ? message.content : [];
-}
-
-function toolContent(message: ModelMessage): ToolModelMessage["content"] {
-  return message.role === "tool" ? message.content : [];
+): readonly Extract<ModelMessage["content"], readonly unknown[]>[number][] {
+  return Array.isArray(message.content) ? message.content : [];
 }
 
 function findProviderToolCallsToNormalize(input: {
   readonly messages: readonly ModelMessage[];
   readonly providerExecutedOutcomeIds: ReadonlySet<string>;
-  readonly profile?: ProviderToolHistoryProfile;
+  readonly profile?: { readonly provider: string };
 }): ReadonlySet<string> {
   const result = new Set<string>();
   const normalizeMixed = input.profile?.provider !== "anthropic";

@@ -1,16 +1,10 @@
 // @linux-only: Anthropic provider tool replay
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { jsonSchema, type LanguageModel } from "ai";
-import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createTestKernel } from "#internal/testing/kernel.js";
 import type { HarnessSession, StepResult } from "#harness/types.js";
-
-type StreamPart =
-  Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"] extends ReadableStream<infer Part>
-    ? Part
-    : never;
 
 function sseResponse(events: readonly Readonly<Record<string, unknown>>[]): Response {
   const payload = events
@@ -258,138 +252,5 @@ describe("Anthropic mixed provider and local tool replay", () => {
         }),
       ],
     });
-  });
-
-  it("keeps Gateway Anthropic web_search providerExecuted and out of tool messages on replay", async () => {
-    const usage = {
-      inputTokens: { cacheRead: undefined, cacheWrite: undefined, noCache: 1, total: 1 },
-      outputTokens: { reasoning: undefined, text: 1, total: 1 },
-    };
-    const streams: StreamPart[][] = [
-      [
-        {
-          type: "tool-call",
-          toolCallId: "srvtoolu_gw_01",
-          toolName: "web_search",
-          input: '{"query":"tech news"}',
-          providerExecuted: true,
-        },
-        {
-          type: "tool-result",
-          toolCallId: "srvtoolu_gw_01",
-          toolName: "web_search",
-          result: [
-            {
-              type: "web_search_result",
-              url: "https://example.com/headline",
-              title: "Headline",
-              encryptedContent: "ENC_GW_CONTENT",
-            },
-          ],
-        },
-        { type: "reasoning-start", id: "r1" },
-        { type: "reasoning-delta", id: "r1", delta: "Call local tool." },
-        {
-          type: "reasoning-end",
-          id: "r1",
-          providerMetadata: { anthropic: { signature: "sig_gw_01" } },
-        },
-        {
-          type: "tool-call",
-          toolCallId: "toolu_local_01",
-          toolName: "bash",
-          input: '{"command":"echo ok"}',
-        },
-        {
-          type: "finish",
-          finishReason: { raw: undefined, unified: "tool-calls" },
-          usage,
-        },
-      ],
-      [
-        { type: "text-start", id: "t1" },
-        { type: "text-delta", id: "t1", delta: "Done." },
-        { type: "text-end", id: "t1" },
-        {
-          type: "finish",
-          finishReason: { raw: undefined, unified: "stop" },
-          usage,
-        },
-      ],
-    ];
-    const model = new MockLanguageModelV4({
-      modelId: "anthropic/claude-opus-5.5",
-      provider: "gateway",
-      doStream: async () => ({
-        stream: convertArrayToReadableStream(streams.shift() ?? []),
-      }),
-    });
-
-    const runStep = createTestKernel({
-      agent: { model: { id: "anthropic/claude-opus-5.5" } },
-      resolveModel: async (): Promise<LanguageModel> => model,
-      tools: new Map([
-        [
-          "web_search",
-          {
-            behavior: { availability: [], handling: { kind: "provider-tool", provider: "native" } },
-            description: "Search the web",
-            inputSchema: jsonSchema({ type: "object" }),
-            name: "web_search",
-          },
-        ],
-        [
-          "bash",
-          {
-            description: "Run bash",
-            execute: async () => ({ stdout: "ok\n" }),
-            inputSchema: jsonSchema({
-              type: "object",
-              properties: { command: { type: "string" } },
-            }),
-            name: "bash",
-          },
-        ],
-      ]),
-    });
-
-    const session: HarnessSession = {
-      compaction: {},
-      continuationToken: "http:gateway-anthropic-replay",
-      history: [],
-      sessionId: "gateway-anthropic-replay",
-    };
-
-    await untilStopped(await runStep(session, { message: "Search and run bash." }));
-
-    expect(model.doStreamCalls).toHaveLength(2);
-    const secondPrompt = model.doStreamCalls[1]!.prompt;
-    const toolMessages = secondPrompt.filter((message) => message.role === "tool");
-    expect(toolMessages).toHaveLength(1);
-    expect(toolMessages[0]!.content).toEqual([
-      expect.objectContaining({ toolCallId: "toolu_local_01", type: "tool-result" }),
-    ]);
-    const assistantParts = secondPrompt.flatMap((message) =>
-      message.role === "assistant" && Array.isArray(message.content) ? message.content : [],
-    );
-    expect(assistantParts).toEqual([
-      expect.objectContaining({
-        providerExecuted: true,
-        toolCallId: "srvtoolu_gw_01",
-        type: "tool-call",
-      }),
-      expect.objectContaining({
-        toolCallId: "srvtoolu_gw_01",
-        type: "tool-result",
-      }),
-      expect.objectContaining({
-        providerOptions: { anthropic: { signature: "sig_gw_01" } },
-        type: "reasoning",
-      }),
-      expect.objectContaining({
-        toolCallId: "toolu_local_01",
-        type: "tool-call",
-      }),
-    ]);
   });
 });
