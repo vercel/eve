@@ -1,13 +1,15 @@
 import { existsSync } from "node:fs";
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, cp, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 import { decodeBytesToUtf8, defineCommand, InMemoryFs, MountableFs, ReadWriteFs } from "just-bash";
 import { describe, expect, it } from "vitest";
 
 import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
 import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
+import { SandboxSessionGoneError } from "#public/sandbox/provider.js";
 import { JustBashSandbox, type JustBashEnvironmentOptions } from "#sandbox/providers/just-bash.js";
+import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import { executeBashOnSandbox } from "#execution/sandbox/bash.js";
 import { executeGlobOnSandbox } from "#execution/sandbox/glob-tool.js";
 import { executeGrepSearch } from "#execution/sandbox/grep-search.js";
@@ -834,4 +836,122 @@ describe("just-bash provider", () => {
     await expect(resumed.sandbox.readTextFile({ path: "notes.txt" })).resolves.toBe("kept");
     await expect(resumed.sandbox.readTextFile({ path: "skills/weather.md" })).resolves.toBeNull();
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "falls back to a private writable session root when storagePath is read-only",
+    async () => {
+      const appRoot = await createTemporaryCacheDirectory("readonly-storage");
+      const observedStoragePaths: string[] = [];
+      const provider = createJustBashProvider({
+        experimental: {
+          filesystem({ defaultFilesystem, storagePath }) {
+            observedStoragePaths.push(storagePath);
+            return defaultFilesystem;
+          },
+        },
+      });
+      const prepared = await provider.prepare({
+        appRoot,
+        workspace: [{ content: "from read-only template", relativePath: "seed.txt" }],
+      });
+
+      const readOnlyDirs = [join(appRoot, "just-bash"), appRoot];
+      const fallbackRoots = new Set<string>();
+      const fallbackRootOf = (state: unknown): string =>
+        dirname(dirname(dirname((state as { readonly rootPath: string }).rootPath)));
+      try {
+        for (const directory of readOnlyDirs) {
+          await chmod(directory, 0o555);
+        }
+
+        const started = await provider.start({
+          appRoot,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        const startedRootPath = (started.state as { readonly rootPath: string }).rootPath;
+        const firstFallbackRoot = fallbackRootOf(started.state);
+        fallbackRoots.add(firstFallbackRoot);
+        expect(isPathInsideOrEqual(startedRootPath, appRoot)).toBe(false);
+        expect((await lstat(firstFallbackRoot)).mode & 0o777).toBe(0o700);
+        await expect(started.sandbox.readTextFile({ path: "seed.txt" })).resolves.toBe(
+          "from read-only template",
+        );
+        await started.sandbox.writeTextFile({ content: "session write", path: "notes.txt" });
+        await started.connection.stop();
+
+        const resumed = await provider.openSession({
+          appRoot,
+          existing: started.state,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        await expect(resumed.sandbox.readTextFile({ path: "notes.txt" })).resolves.toBe(
+          "session write",
+        );
+        expect(observedStoragePaths).toEqual([firstFallbackRoot, firstFallbackRoot]);
+        await resumed.connection.stop();
+
+        await provider.endSession({
+          appRoot,
+          sandboxName: "session-readonly-storage",
+          state: null,
+        });
+
+        const fresh = await provider.start({
+          appRoot,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        expect(fallbackRootOf(fresh.state)).toBe(firstFallbackRoot);
+        await expect(fresh.sandbox.readTextFile({ path: "notes.txt" })).resolves.toBeNull();
+        await expect(fresh.sandbox.readTextFile({ path: "seed.txt" })).resolves.toBe(
+          "from read-only template",
+        );
+        await fresh.connection.stop();
+
+        await chmod(firstFallbackRoot, 0o755);
+        const freshRootPath = (fresh.state as { readonly rootPath: string }).rootPath;
+        await expect(
+          provider.openSession({
+            appRoot,
+            existing: fresh.state,
+            prepared,
+            sandboxName: "session-readonly-storage",
+          }),
+        ).rejects.toBeInstanceOf(SandboxSessionGoneError);
+        await provider.endSession({
+          appRoot,
+          sandboxName: "session-readonly-storage",
+          state: fresh.state,
+        });
+        expect(existsSync(freshRootPath)).toBe(true);
+
+        const replacement = await provider.start({
+          appRoot,
+          prepared,
+          sandboxName: "session-readonly-storage",
+        });
+        const replacementRootPath = (replacement.state as { readonly rootPath: string }).rootPath;
+        const secondFallbackRoot = fallbackRootOf(replacement.state);
+        fallbackRoots.add(secondFallbackRoot);
+        expect(secondFallbackRoot).not.toBe(firstFallbackRoot);
+        expect((await lstat(secondFallbackRoot)).mode & 0o777).toBe(0o700);
+        await replacement.connection.stop();
+        await provider.endSession({
+          appRoot,
+          sandboxName: "session-readonly-storage",
+          state: replacement.state,
+        });
+        expect(existsSync(replacementRootPath)).toBe(false);
+      } finally {
+        for (const directory of fallbackRoots) {
+          await rm(directory, { force: true, recursive: true }).catch(() => {});
+        }
+        for (const directory of [...readOnlyDirs].reverse()) {
+          await chmod(directory, 0o755).catch(() => {});
+        }
+      }
+    },
+  );
 });
