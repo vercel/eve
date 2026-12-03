@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { memoryActors } from "#execution/actors/memory.js";
+import { createMemorySessionStorage } from "#execution/actors/session-storage.js";
+import { storeActors } from "#execution/actors/store-actors.js";
 import {
   activateSubagentActor,
   cancelSubagentActor,
@@ -10,7 +11,7 @@ import {
 
 describe("internal persistent subagent actor", () => {
   it("starts a child session, reuses childSessionId for follow-ups/steers, and cancels cleanly", async () => {
-    const actors = memoryActors();
+    const actors = storeActors(createMemorySessionStorage());
     const events: string[] = [];
     const driver: SubagentSessionDriver = {
       async startChildSession(input) {

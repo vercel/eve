@@ -32,10 +32,6 @@ export type InlineOrPromoteResult<TOutput> =
       readonly journal: PortableToolJournal;
     };
 
-export interface PromoteGuardHost {
-  readonly recordSideEffect: (operation: string) => void;
-}
-
 const stepScope = createScopeStorage<boolean>("eve.portable-step-scope");
 
 export async function runToolInlineOrPromote<TInput, TOutput>(options: {
