@@ -42,6 +42,7 @@ agent/
 - **Skills.** `code__investigate`, `code__review`, and `git__pr` load on demand.
 - **Delegation.** The built-in `agent` tool hands independent read-only slices of a task to a copy of the agent, which shares its sandbox. The instructions keep every edit and publication in the root session.
 - **Credentials.** Each `gh` command gets a token scoped to the repository it declares, or to the owner's installation when it declares only an owner, minted by [Vercel Connect](https://vercel.com/docs/connect). The sandbox only sees a placeholder. `lib/github.ts` swaps it in at the sandbox firewall for that command and removes it afterward. The GitHub channel's checkout attaches a broader token to `github.com`, so `hooks/reset-github-egress.ts` removes it before the model runs.
+- **Trust boundary.** `github.authorize` in `agent/extensions/git.ts` limits targets to `GITHUB_ORG` and scopes GitHub-comment turns to the triggering repository. Other admitted callers — including Slack mentions, Slack code channels, and the default HTTP channel — act through the shared GitHub App installation across `GITHUB_ORG` without a per-caller GitHub permission check. Restrict who can invoke those channels or tighten `github.authorize` if you need per-user or per-repository boundaries.
 - **GitHub.** The triggering repository is checked out at `/workspace` before each GitHub turn, and pull request turns include the diff. Only comments from owners, members, and collaborators start a turn, so strangers on a public repository cannot drive the agent.
 
 ## Local development
