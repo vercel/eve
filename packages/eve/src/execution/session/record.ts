@@ -167,7 +167,7 @@ export async function readSessionRecord(input: {
       if (bytes === undefined) {
         throw new Error(`Missing history chunk "${ref.id}" for session "${input.sessionId}".`);
       }
-      return decodeWireBytes<HarnessModelMessage[]>(bytes);
+      return decodeChunk(bytes, ref.digest);
     }),
   );
 
@@ -213,7 +213,51 @@ async function writeChunk(
   const bytes = encodeWireBytes(messages);
   const digest = sha256Hex(bytes);
   await chunks.put(historyChunkKey(sessionId, id), bytes);
+  markChunkMembers(messages, digest);
   return { id, count: messages.length, digest };
+}
+
+const decodedChunks = new WeakMap<Uint8Array, readonly HarnessModelMessage[]>();
+const chunkMembership = new WeakMap<object, string>();
+
+function decodeChunk(bytes: Uint8Array, digest: string): readonly HarnessModelMessage[] {
+  const cached = decodedChunks.get(bytes);
+  if (cached !== undefined) return cached;
+  const messages = deepFreeze(decodeWireBytes<HarnessModelMessage[]>(bytes));
+  markChunkMembers(messages, digest);
+  decodedChunks.set(bytes, messages);
+  return messages;
+}
+
+function markChunkMembers(messages: readonly HarnessModelMessage[], digest: string): void {
+  messages.forEach((message, index) => {
+    if (typeof message === "object" && message !== null && Object.isFrozen(message)) {
+      chunkMembership.set(message, `${digest}:${index}`);
+    }
+  });
+}
+
+function isKnownChunk(slice: readonly HarnessModelMessage[], digest: string): boolean {
+  return slice.every(
+    (message, index) =>
+      typeof message === "object" &&
+      message !== null &&
+      chunkMembership.get(message) === `${digest}:${index}`,
+  );
+}
+
+function deepFreeze<T>(value: T): T {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !ArrayBuffer.isView(value) &&
+    !(value instanceof ArrayBuffer) &&
+    !Object.isFrozen(value)
+  ) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
 }
 
 function prefixMatches(
@@ -224,7 +268,9 @@ function prefixMatches(
   for (const ref of chunks) {
     const slice = history.slice(offset, offset + ref.count);
     if (slice.length !== ref.count) return false;
-    if (sha256Hex(encodeWireBytes(slice)) !== ref.digest) return false;
+    if (!isKnownChunk(slice, ref.digest) && sha256Hex(encodeWireBytes(slice)) !== ref.digest) {
+      return false;
+    }
     offset += ref.count;
   }
   return true;
