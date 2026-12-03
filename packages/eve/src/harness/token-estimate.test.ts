@@ -60,6 +60,21 @@ describe("estimateTokens", () => {
     expect(estimateTokens([message])).toBeGreaterThan(before + 9_000);
   });
 
+  it("measures a frozen message holding a URL or bytes again when they change", () => {
+    const url = new URL("https://example.com/a.png");
+    const bytes = new Uint8Array(8);
+    const message = Object.freeze({
+      role: "user",
+      content: Object.freeze([
+        Object.freeze({ type: "file", mediaType: "text/plain", data: url, bytes }),
+      ]),
+    });
+    estimateTokens([message]);
+    url.pathname = "/" + "b".repeat(4000);
+    bytes[0] = 100;
+    expect(estimateTokens([message])).toBe(serializedTokens([message]));
+  });
+
   it("counts an item whose toJSON returns undefined as null", () => {
     const value = [{ toJSON: () => undefined }, Object.freeze({ toJSON: () => undefined })];
     expect(estimateTokens(value)).toBe(serializedTokens(value));

@@ -8,7 +8,7 @@ import {
   inlinesSandboxRefAsBytes,
   isSandboxRefUrl,
 } from "#internal/attachments/sandbox-refs.js";
-import { isDeeplyFrozen } from "#shared/value-delta.js";
+import { isDeeplyFrozenData } from "#shared/value-delta.js";
 
 const HEADER_BASE64_CHARS = 96 * 1024;
 const REMOTE_URL = /^https?:\/\//i;
@@ -75,7 +75,7 @@ function measureItem(item: unknown): Measurement {
   const cached = itemMeasurements.get(item);
   if (cached !== undefined) return cached;
   const measured = measureArrayItem(item);
-  if (isDeeplyFrozen(item)) itemMeasurements.set(item, measured);
+  if (isDeeplyFrozenData(item)) itemMeasurements.set(item, measured);
   return measured;
 }
 

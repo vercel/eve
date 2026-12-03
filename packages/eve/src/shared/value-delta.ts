@@ -33,35 +33,48 @@ export function snapshotMutableParts<T>(value: T): T {
 }
 
 const deeplyFrozen = new WeakSet<object>();
+const deeplyFrozenData = new WeakSet<object>();
 
 const CACHED_FROZEN_DEPTH = 1;
 const CACHED_FROZEN_NODES = 32;
 const NOT_FROZEN = -1;
 
 export function isDeeplyFrozen(value: unknown): boolean {
-  return frozenNodeCount(value, 0) !== NOT_FROZEN;
+  return frozenNodeCount(value, 0, deeplyFrozen, true) !== NOT_FROZEN;
 }
 
-function frozenNodeCount(value: unknown, depth: number): number {
-  if (!Array.isArray(value) && !isPlainObject(value)) return 0;
-  if (deeplyFrozen.has(value)) return 1;
+export function isDeeplyFrozenData(value: unknown): boolean {
+  return frozenNodeCount(value, 0, deeplyFrozenData, false) !== NOT_FROZEN;
+}
+
+function frozenNodeCount(
+  value: unknown,
+  depth: number,
+  cache: WeakSet<object>,
+  opaqueObjectsFrozen: boolean,
+): number {
+  if (!Array.isArray(value) && !isPlainObject(value)) {
+    return opaqueObjectsFrozen || value === null || typeof value !== "object" ? 0 : NOT_FROZEN;
+  }
+  if (cache.has(value)) return 1;
   if (!Object.isFrozen(value)) return NOT_FROZEN;
   let nodes = 1;
   if (Array.isArray(value)) {
     for (const entry of value) {
-      const counted = frozenNodeCount(entry, depth + 1);
+      const counted = frozenNodeCount(entry, depth + 1, cache, opaqueObjectsFrozen);
       if (counted === NOT_FROZEN) return NOT_FROZEN;
       nodes += counted;
     }
   } else {
     for (const key in value) {
       if (!Object.hasOwn(value, key)) continue;
-      const counted = frozenNodeCount((value as PlainObject)[key], depth + 1);
+      const entry = (value as PlainObject)[key];
+      const counted = frozenNodeCount(entry, depth + 1, cache, opaqueObjectsFrozen);
       if (counted === NOT_FROZEN) return NOT_FROZEN;
       nodes += counted;
     }
   }
-  if (depth <= CACHED_FROZEN_DEPTH || nodes >= CACHED_FROZEN_NODES) deeplyFrozen.add(value);
+  if (depth <= CACHED_FROZEN_DEPTH || nodes >= CACHED_FROZEN_NODES) cache.add(value);
   return nodes;
 }
 
