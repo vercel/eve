@@ -7,7 +7,7 @@ function serializedTokens(value: unknown): number {
 }
 
 const text = (role: string, value: string) =>
-  Object.freeze({ role, content: [Object.freeze({ type: "text", text: value })] });
+  Object.freeze({ role, content: Object.freeze([Object.freeze({ type: "text", text: value })]) });
 
 describe("estimateTokens", () => {
   const history = [
@@ -35,6 +35,10 @@ describe("estimateTokens", () => {
     };
     expect(estimateTokens(envelope)).toBe(serializedTokens(envelope));
     expect(estimateTokens({ messages: [] })).toBe(serializedTokens({ messages: [] }));
+    const dictionary: Record<string, unknown> = Object.create(null);
+    dictionary["__proto__"] = [1, 2, 3];
+    dictionary.messages = history;
+    expect(estimateTokens(dictionary)).toBe(serializedTokens(dictionary));
   });
 
   it("returns the same estimate when frozen messages are measured again", () => {
@@ -75,10 +79,18 @@ describe("estimateTokens", () => {
     expect(estimateTokens([message])).toBe(serializedTokens([message]));
   });
 
-  it("counts an item whose toJSON returns undefined as null", () => {
-    const value = [{ toJSON: () => undefined }, Object.freeze({ toJSON: () => undefined })];
+  it("respects toJSON on items, arrays, and records without caching dynamic output", () => {
+    let payload: string | undefined;
+    const item = Object.freeze({ toJSON: () => payload });
+    const array = Object.freeze(Object.assign([1, 2], { toJSON: () => payload }));
+    const value = [{ toJSON: () => undefined }, item, array];
     expect(estimateTokens(value)).toBe(serializedTokens(value));
+    expect(estimateTokens(array)).toBe(serializedTokens(array));
+    expect(estimateTokens({ messages: array })).toBe(serializedTokens({ messages: array }));
+    payload = "x".repeat(4000);
     expect(estimateTokens(value)).toBe(serializedTokens(value));
+    expect(estimateTokens(array)).toBe(serializedTokens(array));
+    expect(estimateTokens({ messages: array })).toBe(serializedTokens({ messages: array }));
   });
 
   it("drops encrypted provider content and counts file parts as media", () => {

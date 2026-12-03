@@ -54,10 +54,15 @@ function frozenNodeCount(
   opaqueObjectsFrozen: boolean,
 ): number {
   if (!Array.isArray(value) && !isPlainObject(value)) {
-    return opaqueObjectsFrozen || value === null || typeof value !== "object" ? 0 : NOT_FROZEN;
+    return opaqueObjectsFrozen ||
+      value === null ||
+      (typeof value !== "object" && typeof value !== "function")
+      ? 0
+      : NOT_FROZEN;
   }
   if (cache.has(value)) return 1;
   if (!Object.isFrozen(value)) return NOT_FROZEN;
+  if (!opaqueObjectsFrozen && "toJSON" in value) return NOT_FROZEN;
   let nodes = 1;
   if (Array.isArray(value)) {
     for (const entry of value) {
