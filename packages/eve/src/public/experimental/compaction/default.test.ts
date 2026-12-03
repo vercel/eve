@@ -1,20 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createFrameworkUserMessage } from "#harness/messages.js";
 import { estimateTokens } from "#harness/token-estimate.js";
 import {
   type CompactionCallRequest,
   type CompactionContext,
-  isRecompacting,
+  type NativeCompaction,
   withCompactionInternals,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
-import {
-  COMPACTION_PROMPT_ENVELOPE,
-  COMPACTION_PROMPT_OVERHEAD_TOKENS,
-} from "./checkpoint-prompt.js";
-import { checkpointHead } from "./default-engine.js";
 import { defaultCompaction } from "./default.js";
 
 const user = (text: string): StoredHistoryMessage => ({
@@ -26,28 +20,25 @@ const answer = (text: string): StoredHistoryMessage => ({
   content: [{ text, type: "text" }],
   role: "assistant",
 });
-const toolTurn = (id: string): StoredHistoryMessage[] => [
-  {
-    content: [{ input: {}, toolCallId: id, toolName: "lookup", type: "tool-call" }],
-    role: "assistant",
-  },
-  {
-    content: [
-      {
-        output: { type: "text", value: `result ${id}` },
-        toolCallId: id,
-        toolName: "lookup",
-        type: "tool-result",
-      },
-    ],
-    role: "tool",
-  },
-];
+const nativeResult = answer("NATIVE");
 const filler = "Alice reviewed the quarterly numbers. ".repeat(400);
+const history = [user("First."), answer(filler), user("Second."), answer(filler), user("Now.")];
 
-type Kind = "automatic" | "manual" | "overflow";
+function native(compact: NativeCompaction["compact"] = async () => [nativeResult]) {
+  const stub = {
+    compact: vi.fn(compact),
+    keepRecord: vi.fn<NativeCompaction["keepRecord"]>((summarize) => async (ctx) => [
+      answer("KEPT"),
+      ...((await summarize(ctx)) ?? []),
+    ]),
+  };
+  return stub;
+}
 
-function context(kind: Kind, recompacting = false, tokens = 100_000) {
+function context(
+  nativeCompaction: NativeCompaction | undefined,
+  overrides: Partial<CompactionContext> = {},
+) {
   const requests: CompactionCallRequest[] = [];
   const call = vi.fn(async (request: CompactionCallRequest) => {
     requests.push(request);
@@ -59,155 +50,107 @@ function context(kind: Kind, recompacting = false, tokens = 100_000) {
       call,
       estimate: estimateTokens,
       fixedTokens: 0,
-      history: [],
-      model: { contextWindowTokens: 100_000, modelId: "gpt-5", provider: "openai.responses" },
-      overflow: kind === "overflow",
-      requested: kind === "manual",
+      history,
+      model: { contextWindowTokens: 100_000, modelId: "model", provider: "provider" },
+      overflow: false,
+      requested: true,
       session: { id: "session" },
-      tokens,
+      tokens: 100_000,
+      ...overrides,
     },
-    { recompacting },
+    { recompacting: false, ...(nativeCompaction !== undefined && { nativeCompaction }) },
   );
-  return { call, ctx, requests };
+  return { ctx, requests };
 }
 
-const withHistory = (ctx: CompactionContext, history: readonly StoredHistoryMessage[]) =>
-  withCompactionInternals({ ...ctx, history }, { recompacting: isRecompacting(ctx) });
-
-const compact = async (history: readonly StoredHistoryMessage[], ctx: CompactionContext) => [
-  ...(await defaultCompaction()(withHistory(ctx, history)))!,
-];
-
 describe("defaultCompaction()", () => {
-  it("summarizes through ctx.call() and keeps the checkpoint head first", async () => {
-    const { ctx, requests } = context("automatic");
+  it("returns what the model's own compaction keeps, at the configured threshold", async () => {
+    const stub = native();
+    const { ctx, requests } = context(stub);
 
-    const kept = await compact(
-      [user("First."), answer(filler), user("Second."), answer(filler), user("Now.")],
-      ctx,
-    );
+    expect(await defaultCompaction({ threshold: 0.8 })(ctx)).toEqual([nativeResult]);
+    expect(stub.compact).toHaveBeenCalledWith(ctx, 0.8);
+    expect(requests).toEqual([]);
+  });
+
+  it("defaults the threshold to 0.9", async () => {
+    const stub = native();
+
+    await defaultCompaction()(context(stub).ctx);
+
+    expect(stub.compact.mock.calls[0]?.[1]).toBe(0.9);
+  });
+
+  it("does nothing when the model's compaction finds the history not due", async () => {
+    const stub = native(async () => undefined);
+    const { ctx, requests } = context(stub, { overflow: false, requested: false });
+
+    expect(await defaultCompaction()(ctx)).toBeUndefined();
+    expect(requests).toEqual([]);
+    expect(stub.keepRecord).not.toHaveBeenCalled();
+  });
+
+  it("summarizes as text on a model with no compaction of its own", async () => {
+    const { ctx, requests } = context(undefined);
+
+    const kept = await defaultCompaction()(ctx);
 
     expect(requests).toHaveLength(1);
-    expect(kept.slice(0, 2)).toEqual(checkpointHead("SUMMARY"));
-    expect(kept.at(-1)).toEqual(user("Now."));
+    expect(requests[0]?.tools).toBeUndefined();
+    expect(kept).toBeDefined();
   });
 
-  it("adds the author's instructions to eve's checkpoint prompt", async () => {
-    const { ctx, requests } = context("automatic");
-    const strategy = defaultCompaction({ instructions: "Keep every ticket ID." });
+  it.each([
+    ["a model", { model: "openai/gpt-5-mini" }],
+    ["instructions", { instructions: "Keep every ticket ID." }],
+  ])("summarizes as text when %s is set", async (_name, options) => {
+    const stub = native();
+    const { ctx, requests } = context(stub);
 
-    await strategy(withHistory(ctx, [user("First."), answer(filler), user("Now.")]));
+    await defaultCompaction(options)(ctx);
 
-    expect(requests[0]!.system).toContain("Keep every ticket ID.");
-  });
-
-  describe("when a rewrite did not hold for one response", () => {
-    const recent = [user("Read it."), ...toolTurn("a"), answer("Done."), user("Now.")];
-    const earlier = [user("Old notes."), answer(filler), ...recent];
-    const hasTool = (history: readonly StoredHistoryMessage[]) =>
-      history.some((message) => message.role === "tool");
-
-    it("escalates from the verbatim tail to the text tail to the summary alone", async () => {
-      const first = await compact(earlier, context("automatic").ctx);
-      const second = await compact(first, context("automatic", true).ctx);
-      const third = await compact(second, context("automatic", true).ctx);
-
-      expect(hasTool(first)).toBe(true);
-      expect(hasTool(second)).toBe(false);
-      expect(second.length).toBeGreaterThan(3);
-      expect(third).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
-    });
-
-    it("starts at the verbatim tail when the previous rewrite held", async () => {
-      const withHead = [...(checkpointHead("EARLIER") as StoredHistoryMessage[]), ...recent];
-
-      expect(hasTool(await compact(withHead, context("automatic").ctx))).toBe(true);
-    });
-
-    it("summarizes down to the latest message after an overflow", async () => {
-      const withHead = [...(checkpointHead("EARLIER") as StoredHistoryMessage[]), ...recent];
-
-      expect(hasTool(await compact(withHead, context("overflow").ctx))).toBe(false);
-    });
-
-    it("starts at the verbatim tail when the history has no checkpoint to escalate from", async () => {
-      expect(hasTool(await compact(recent, context("automatic", true).ctx))).toBe(true);
-    });
-
-    it("goes to the summary alone when the previous tail held no tool turn", async () => {
-      const kept = await compact(
-        [
-          ...(checkpointHead("EARLIER") as StoredHistoryMessage[]),
-          user("Question."),
-          answer("Reply."),
-          user("Now."),
-        ],
-        context("automatic", true).ctx,
-      );
-
-      expect(kept).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
-    });
-
-    it("ignores it for a manual compaction", async () => {
-      const withHead = [...(checkpointHead("EARLIER") as StoredHistoryMessage[]), ...recent];
-
-      expect(await compact(withHead, context("manual", true).ctx)).toEqual(
-        await compact(withHead, context("manual", false).ctx),
-      );
-    });
-  });
-
-  it("keeps the history without a model call while the request is within 0.9 of the window", async () => {
-    const { call, ctx } = context("automatic", false, 90_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS);
-
-    expect(await defaultCompaction()(withHistory(ctx, [user("Now.")]))).toBeUndefined();
-    expect(call).not.toHaveBeenCalled();
-  });
-
-  it("compacts one token past the threshold, which counts the summary prompt's overhead", async () => {
-    const { ctx, requests } = context(
-      "automatic",
-      false,
-      90_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS + 1,
-    );
-
-    expect(
-      await defaultCompaction()(withHistory(ctx, [user("First."), answer(filler), user("Now.")])),
-    ).toBeDefined();
+    expect(stub.compact).not.toHaveBeenCalled();
     expect(requests).toHaveLength(1);
   });
 
-  it("compacts at the author's threshold", async () => {
-    const tokens = 70_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS;
-    const strategy = defaultCompaction({ threshold: 0.7 });
-    const history = [user("First."), answer(filler), user("Now.")];
+  it("falls back to text, through the model's record keeper, when its compaction fails", async () => {
+    const stub = native(async () => {
+      throw new Error("gateway refused");
+    });
+    const { ctx, requests } = context(stub);
 
-    expect(
-      await strategy(withHistory(context("automatic", false, tokens).ctx, history)),
-    ).toBeUndefined();
-    expect(
-      await strategy(withHistory(context("automatic", false, tokens + 1).ctx, history)),
-    ).toBeDefined();
+    const kept = await defaultCompaction()(ctx);
+
+    expect(stub.keepRecord).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(1);
+    expect(kept?.[0]).toEqual(answer("KEPT"));
+    expect(JSON.stringify(kept)).toContain("SUMMARY");
   });
 
-  it.each(["manual", "overflow"] as const)(
-    "compacts a %s request whatever the size",
-    async (kind) => {
-      const { requests, ctx } = context(kind, false, 10);
+  it.each([
+    ["requested", { overflow: false, requested: true }],
+    ["an overflow retry", { overflow: true, requested: false }],
+  ])("summarizes as text when the model's compaction does nothing on %s", async (_name, flags) => {
+    const stub = native(async () => undefined);
+    const { ctx, requests } = context(stub, flags);
 
-      expect(
-        await defaultCompaction()(withHistory(ctx, [user("First."), answer(filler), user("Now.")])),
-      ).toBeDefined();
-      expect(requests).toHaveLength(1);
-    },
-  );
+    const kept = await defaultCompaction()(ctx);
 
-  it("budgets the summary request's fixed prompt when it clears tool results", () => {
-    expect(COMPACTION_PROMPT_OVERHEAD_TOKENS).toBe(
-      estimateTokens([
-        { content: COMPACTION_PROMPT_ENVELOPE.system, role: "system" },
-        createFrameworkUserMessage("context.compaction", COMPACTION_PROMPT_ENVELOPE.prompt),
-      ]),
-    );
+    expect(stub.keepRecord).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(kept)).toContain("SUMMARY");
+  });
+
+  it("rethrows an abort instead of falling back to text", async () => {
+    const controller = new AbortController();
+    const stub = native(async () => {
+      controller.abort();
+      throw new Error("aborted");
+    });
+    const { ctx, requests } = context(stub, { abortSignal: controller.signal });
+
+    await expect(defaultCompaction()(ctx)).rejects.toThrow("aborted");
+    expect(stub.keepRecord).not.toHaveBeenCalled();
+    expect(requests).toEqual([]);
   });
 });

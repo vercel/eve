@@ -38,7 +38,13 @@ import {
   rejectsCredential,
   isContextOverflowError,
 } from "#harness/model-call/errors.js";
-import { type ModelProfile, resolveModelProfile } from "#harness/model-profile.js";
+import {
+  modelIdentity,
+  type ModelProfile,
+  prepareNativeCompactionRequest,
+  resolveModelProfile,
+  unreadableCompactionWarning,
+} from "#harness/model-profile.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import { estimateRequestEnvelope } from "#harness/request-envelope.js";
 import { summarizeKnownError } from "#harness/semantic-errors/index.js";
@@ -138,6 +144,7 @@ export class ModelCaller {
   private turnMessages: readonly HarnessModelMessage[];
   catalog: StepCatalog;
   request: RequestMessages;
+  private providerOptions: ReturnType<typeof stepReference>["providerOptions"];
   modelMessages: ModelMessage[] = [];
   requestEnvelopeTokens = 0;
   private system: string | readonly string[] = "";
@@ -159,6 +166,12 @@ export class ModelCaller {
     this.input = input;
 
     this.profile = resolveModelProfile(input.model, stepReference(step).promptCache);
+    const unreadable = unreadableCompactionWarning(
+      this.profile,
+      prompt.messages,
+      modelIdentity(input.model),
+    );
+    if (unreadable !== undefined) log.warn(unreadable, { sessionId: step.session.sessionId });
     this.attributionHeaders = buildGatewayAttributionHeaders(
       this.profile,
       step.config.runtimeIdentity,
@@ -328,11 +341,16 @@ export class ModelCaller {
           visibleSkillNotice(message, catalog.skills),
         ),
     });
+    const prepared = prepareNativeCompactionRequest(this.profile, {
+      messages: messages.view,
+      providerOptions: stepReference(step).providerOptions,
+    });
     this.request = {
       history: messages.record,
       historyState: messages.historyState,
-      nonSystemMessages: messages.view,
+      nonSystemMessages: prepared.messages,
     };
+    this.providerOptions = prepared.providerOptions;
   }
 
   private framing(options: ModelCallOptions, messages: readonly ModelMessage[]) {
@@ -360,7 +378,10 @@ export class ModelCaller {
     });
     await this.buildRequest();
     this.requestEnvelopeTokens = await estimateRequestEnvelope({
-      history: this.projectedMessages,
+      history: prepareNativeCompactionRequest(this.profile, {
+        messages: this.projectedMessages,
+        providerOptions: undefined,
+      }).messages,
       ...this.framing(options, this.request.nonSystemMessages),
       tools,
     });
@@ -414,6 +435,8 @@ export class ModelCaller {
     const { step } = this;
     const { generation, model } = this.input;
     const tools = await this.compact(options, await this.prepare(options));
+    const reference = stepReference(step);
+    const requestReference = { ...reference, providerOptions: this.providerOptions };
     const attemptIndex = this.attemptIndex++;
     await this.input.startRun(attemptIndex);
     this.started = attemptIndex;
@@ -450,7 +473,7 @@ export class ModelCaller {
 
     const hooks = buildStepHooks({
       auth: step.ctx.get(AuthKey) ?? null,
-      model: stepReference(step),
+      model: requestReference,
       profile: this.profile,
       session: step.session,
     });
