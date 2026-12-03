@@ -6,7 +6,7 @@ import type { SlackChannel } from "#public/channels/slack/slackChannel.js";
 const slack = {} as SlackChannel;
 
 function toolContext(metadata: Record<string, unknown> | undefined) {
-  const send = vi.fn(async () => ({ sessionId: "session_code" }));
+  const send = vi.fn(async () => ({ channelId: "C_CODE", sessionId: "session_code" }));
   const to = vi.fn(() => ({ send }));
   return {
     ctx: {
@@ -61,7 +61,7 @@ describe("openCodeChannel", () => {
 
     await expect(
       openCodeChannel(ctx, slack, "Start by reproducing it.", { name: "Fix the login test" }),
-    ).resolves.toEqual({ sessionId: "session_code", status: "opened" });
+    ).resolves.toEqual({ channelId: "C_CODE", sessionId: "session_code", status: "opened" });
     expect(to).toHaveBeenCalledWith(slack, {
       channelId: "C_ORIGIN",
       codeChannel: {
