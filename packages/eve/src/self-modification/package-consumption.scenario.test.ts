@@ -195,6 +195,9 @@ const compiled = await compileAgentManifest(discovered.manifest);
 assert.deepEqual(compiled.subagents.map((entry) => entry.name), ["self-modification-remote__modify"]);
 const slugs = compiled.subagents[0].agent.definitions.filter((entry) => entry.kind === "tool").map((tool) => tool.slug);
 assert.ok(slugs.includes("publish") && slugs.includes("registry_add"));
+for (const slug of ["bash", "edit_file", "glob", "grep", "read_file", "write_file"]) {
+  assert.ok(slugs.includes(slug), "the remote subagent must gate " + slug + " with steered()");
+}
 `,
     );
     await run("node", ["verify-remote-extension.mjs"], appRoot);
