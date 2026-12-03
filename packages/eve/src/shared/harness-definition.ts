@@ -52,6 +52,53 @@ export interface HarnessContext extends SessionFrame {
   };
 }
 
+/** One settled tool call from the current turn, visible to `next`. */
+export interface HarnessNextCall {
+  readonly callId: string;
+  readonly tool: string;
+  readonly input: unknown;
+  readonly output?: unknown;
+  readonly error?: string;
+  readonly status: "completed" | "failed" | "denied" | "cancelled";
+  /** Tag passed when a harness layer issued this call via `{ call: [{ tool, input, tag }] }`. */
+  readonly tag?: string;
+}
+
+/** Summary of the most recent model step in the current turn, if one has run. */
+export interface HarnessLastStep {
+  readonly text: string;
+  readonly finishReason: string;
+  readonly toolCalls: readonly { readonly tool: string; readonly input: unknown }[];
+}
+
+/** What `next` decides the turn should do next. */
+export type HarnessAction =
+  | { readonly model: true | { readonly message?: string | ModelMessage } }
+  | {
+      readonly call: readonly {
+        readonly tool: string;
+        readonly input?: unknown;
+        readonly tag?: string;
+      }[];
+    }
+  | { readonly settle: string | { readonly text?: string } }
+  | { readonly fail: string | { readonly message: string } }
+  | { readonly wait: "tasks" };
+
+/** Context passed to `next`. */
+export interface HarnessNextContext extends HarnessContext {
+  /** Why `next` is being asked right now. */
+  readonly reason: "input" | "model" | "call" | "tasks";
+  /** Settled tool calls from the current turn (both model-initiated and harness-initiated). */
+  readonly calls: readonly HarnessNextCall[];
+  /** Most recent model step in this turn, if any. */
+  readonly lastStep: HarnessLastStep | undefined;
+  /** Number of times this layer has redirected a settling turn back to `{ model }` or `{ call }` in this turn. */
+  readonly continuations: number;
+  /** IDs of background tasks still running in this session. */
+  readonly workingTasks: readonly string[];
+}
+
 /** Handlers for session events, keyed by event type, run after the event is written. */
 export type HarnessOn = {
   readonly [K in HookEventType]?: (
@@ -103,6 +150,11 @@ export interface HarnessDefinition {
    * `session.compact()`. Call `below()` to delegate to lower layers or eve's built-in compaction.
    */
   readonly compact?: CompactionStrategy;
+  /**
+   * Controls what the turn does next: call the model, invoke tools directly (through eve's
+   * catalog and approval checks), settle with a reply, fail, or wait for background tasks.
+   */
+  readonly next?: (ctx: HarnessNextContext, below: Below<HarnessAction>) => Maybe<HarnessAction>;
   /** Post-commit event handlers. Every layer's handlers run; they do not wrap each other. */
   readonly on?: HarnessOn;
 }
@@ -121,6 +173,7 @@ const STAGES = new Set([
   "context",
   "request",
   "compact",
+  "next",
   "on",
 ]);
 
@@ -154,7 +207,7 @@ function check(definition: HarnessDefinition): HarnessDefinition {
   for (const key of Object.keys(definition)) {
     if (!STAGES.has(key)) {
       throw new Error(
-        `A harness layer has no "${key}" stage. Stages: model, tools, instructions, context, request, compact, on.`,
+        `A harness layer has no "${key}" stage. Stages: model, tools, instructions, context, request, compact, next, on.`,
       );
     }
   }

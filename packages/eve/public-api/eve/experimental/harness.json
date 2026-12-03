@@ -1,8 +1,12 @@
 [
   "Below",
   "Harness",
+  "HarnessAction",
   "HarnessContext",
   "HarnessDefinition",
+  "HarnessLastStep",
+  "HarnessNextCall",
+  "HarnessNextContext",
   "HarnessOn",
   "HarnessRequest",
   "HarnessTool",

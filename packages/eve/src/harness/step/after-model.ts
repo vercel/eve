@@ -5,7 +5,7 @@ import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
 import type { StepResult } from "#harness/types.js";
 import { FINAL_OUTPUT_BESIDE_PENDING_CALLS } from "#harness/final-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { createFrameworkUserMessage, resolveAssistantStepText } from "#harness/messages.js";
+import { resolveAssistantStepText } from "#harness/messages.js";
 import type { HarnessStepResult } from "#harness/step-hooks.js";
 import {
   appendMissingToolResultMessages,
@@ -33,6 +33,7 @@ import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workf
 import { isWorkflowTool, workingTaskIds } from "#execution/tasks/model-step.js";
 import { isProgramTool } from "#harness/program-calls.js";
 import { newProgram, savePrograms } from "#harness/session-machine/programs.js";
+import { runNextStage } from "#harness/next.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
@@ -204,25 +205,31 @@ export async function handleStepResult(step: Step, input: ModelResponse): Promis
     ((responseTail.at(-1)?.role === "tool" && !endsTurn) ||
       normalizedProviderHistory.outcomeEndsResponse ||
       hasQueuedTurnInput(step.view()));
-  if (continueLoop) return { next: step.runStep, session: step.session };
-  if (workingTasks.length > 0) {
-    return { held: { kind: "tasks", taskIds: workingTasks }, next: null, session: step.session };
-  }
-  if (
+  const needsLengthContinuation =
     !delivered &&
     !endsTurn &&
     result.finishReason === "length" &&
-    countTrailingLengthContinuations(step.session.history) < MAX_LENGTH_CONTINUATIONS
-  ) {
-    step.session = changeHistory(step.session, {
-      extend: [
-        ...step.session.history,
-        createFrameworkUserMessage("execution.retry", LENGTH_CONTINUATION_PROMPT),
-      ],
-    });
-    return { next: step.runStep, session: step.session };
-  }
-  return settleTurn(step, { result, stepOutput: endsTurn ? null : stepOutput });
+    countTrailingLengthContinuations(step.session.history) < MAX_LENGTH_CONTINUATIONS;
+  return await runNextStage(step, {
+    defaultAction: () => {
+      if (continueLoop) return { model: true };
+      if (workingTasks.length > 0) return { wait: "tasks" };
+      if (needsLengthContinuation) return { model: { message: LENGTH_CONTINUATION_PROMPT } };
+      return { settle: { ...(stepOutput !== null && !endsTurn && { text: stepOutput }) } };
+    },
+    lastStep: () => ({
+      finishReason: result.finishReason,
+      text: result.text ?? "",
+      toolCalls: ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[]).map((call) => ({
+        input: call.input,
+        tool: call.toolName,
+      })),
+    }),
+    modelResult: result,
+    modelTextEmitted: !endsTurn && stepOutput !== null && stepOutput.length > 0,
+    reason: "model",
+    settle: (settled) => settleTurn(step, settled),
+  });
 }
 
 const MAX_LENGTH_CONTINUATIONS = 3;
