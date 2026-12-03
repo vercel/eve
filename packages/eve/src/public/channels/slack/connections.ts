@@ -51,6 +51,7 @@ interface AuthEphemeralPrompt {
 export function buildAuthEphemeralBlocks(
   input: AuthEphemeralPrompt & {
     readonly cancel?: SignInCancelTarget;
+    readonly removeOnConnect?: boolean;
   },
 ): unknown[] {
   const origin = hasText(input.requestedInChannelId)
@@ -77,7 +78,11 @@ export function buildAuthEphemeralBlocks(
       url: input.url,
       style: "primary",
     };
-    if (!hasText(input.userCode) && !hasText(input.instructions)) {
+    if (
+      input.removeOnConnect === true &&
+      !hasText(input.userCode) &&
+      !hasText(input.instructions)
+    ) {
       connect.action_id = SIGN_IN_CONNECT_ACTION_ID;
     }
     buttons.push(connect);

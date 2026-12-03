@@ -88,6 +88,7 @@ describe("buildAuthEphemeralBlocks", () => {
     expect(
       buildAuthEphemeralBlocks({
         displayName: "Linear",
+        removeOnConnect: true,
         url: "https://connect.example.com/authorize/sca_abc",
       }),
     ).toEqual([
@@ -182,6 +183,16 @@ describe("buildAuthEphemeralBlocks", () => {
     const blocks = buildAuthEphemeralBlocks({
       displayName: "Notion",
       instructions: "Pick the workspace named Acme.",
+      removeOnConnect: true,
+      url: "https://connect.example.com/authorize/sca_abc",
+    });
+    const actions = blocks[1] as { elements: Array<Record<string, unknown>> };
+    expect(actions.elements[0]).not.toHaveProperty("action_id");
+  });
+
+  it("keeps the Connect button static when removeOnConnect is not enabled", () => {
+    const blocks = buildAuthEphemeralBlocks({
+      displayName: "Linear",
       url: "https://connect.example.com/authorize/sca_abc",
     });
     const actions = blocks[1] as { elements: Array<Record<string, unknown>> };
