@@ -403,6 +403,7 @@ async function publishTemplatePointer(
     }
   }
   const {
+    credentials: _credentials,
     image: _image,
     runtime: _runtime,
     source: _source,

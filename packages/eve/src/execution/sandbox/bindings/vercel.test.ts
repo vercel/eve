@@ -1721,6 +1721,53 @@ describe("createVercelSandbox", () => {
 
       expect(fake.pointer()?.tags).toEqual({ team: "x" });
     });
+
+    it("requests managed credentials for the template and sessions, not the template pointer", async () => {
+      const fake = createFakeVercelProvider();
+      const provider = createTestVercelSandbox({
+        createOptions: { credentials: { npm: true } },
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      });
+
+      const prepared = await provider.prepare({ appRoot: "/tmp/test-app-root" });
+      await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        prepared,
+        sandboxName: "session-key",
+      });
+
+      const creates = fake.sandboxModule.Sandbox.create.mock.calls.map(([options]) => options);
+      expect(
+        creates.map((options) => ({
+          pointer: TEMPLATE_POINTER_NAME.test(options.name),
+          credentials: "credentials" in options ? options.credentials : undefined,
+        })),
+      ).toEqual([
+        { pointer: false, credentials: { npm: true } },
+        { pointer: true, credentials: undefined },
+        { pointer: false, credentials: { npm: true } },
+      ]);
+    });
+
+    it("lets open() withhold the environment's managed credentials from sessions", async () => {
+      const fake = createFakeVercelProvider();
+      const provider = createTestVercelSandbox({
+        createOptions: { credentials: { npm: true } },
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      });
+
+      const prepared = await provider.prepare({ appRoot: "/tmp/test-app-root" });
+      await provider.start({
+        appRoot: "/tmp/test-app-root",
+        prepared,
+        sandboxName: "session-key",
+        options: { credentials: {} },
+      });
+
+      const creates = fake.sandboxModule.Sandbox.create.mock.calls.map(([options]) => options);
+      expect(creates.at(0)).toMatchObject({ credentials: { npm: true } });
+      expect(creates.at(-1)).toMatchObject({ credentials: {} });
+    });
   });
 
   it("forwards author source to template create as the base layer", async () => {
