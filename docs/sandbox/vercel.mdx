@@ -145,6 +145,12 @@ await sandbox.setNetworkPolicy("deny-all");
 return sandbox;
 ```
 
+By default (`{ persist: true }`), `setNetworkPolicy()` updates both the running VM and the sandbox's stored default, so the policy survives when the sandbox stops on idle timeout and resumes between turns. For short-lived credential leases that your broker clears after each command, pass `{ persist: false }` to update only the running VM without changing the stored default:
+
+```ts
+await sandbox.setNetworkPolicy(leasePolicy, { persist: false });
+```
+
 ## Private npm packages
 
 Set `credentials: { npm: true }` on the environment to let `prepare` and every session install your team's private npm packages:
