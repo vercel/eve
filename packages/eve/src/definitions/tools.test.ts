@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { z } from "#compiled/zod/index.js";
 
 import {
   beforeModelCall,
@@ -310,12 +311,82 @@ describe("dynamic tools", () => {
       execute: async () => null,
       inputSchema: {},
     });
-    const { ctx } = definitionSession({
+    const unserializable = defineTool({
+      description: "Tool with unserializable input schema.",
+      execute: async () => null,
+      inputSchema: z.object({ when: z.date() }),
+    });
+    const invalidWorkflowSession = definitionSession({
       tools: [{ evaluate: () => ({ ok: valid, bad: invalidWorkflow }), slug: "mixed" }],
     });
 
-    expect(await evaluationError(ctx)).toContain("isn't a compiled workflow");
+    expect(await evaluationError(invalidWorkflowSession.ctx)).toContain(
+      "isn't a compiled workflow",
+    );
     expect(toolResultFrom(completedCall("ok", null), valid)).toBeUndefined();
+
+    const unserializableSession = definitionSession({
+      tools: [{ evaluate: () => ({ ok: valid, bad: unserializable }), slug: "mixed_schema" }],
+    });
+
+    expect(await evaluationError(unserializableSession.ctx)).toContain("Date");
+    expect(toolResultFrom(completedCall("ok", null), valid)).toBeUndefined();
+    expect(toolResultFrom(completedCall("bad", null), unserializable)).toBeUndefined();
+  });
+
+  it("stops matching a dynamic tool name once two distinct objects claim it, and warns once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const pro = defineTool({
+      description: "Run pro lookup.",
+      execute: async () => ({ pro: true }),
+      inputSchema: {},
+    });
+    const basic = defineTool({
+      description: "Run basic lookup.",
+      execute: async () => ({ basic: "x" }),
+      inputSchema: {},
+    });
+    let plan: "pro" | "basic" = "pro";
+    const evaluate = () =>
+      plan === "pro" ? { keep_pro: pro, lookup_tier: pro } : { lookup_tier: basic };
+    const sessionA = definitionSession({ tools: [{ evaluate, slug: "lookup" }] });
+    await beforeModelCall(sessionA.ctx);
+
+    expect(toolResultFrom(completedCall("lookup_tier", { pro: true }), pro)?.toolName).toBe(
+      "lookup_tier",
+    );
+    expect(toolResultFrom(completedCall("lookup_tier", { pro: true }), basic)).toBeUndefined();
+
+    plan = "basic";
+    const sessionB = definitionSession({ tools: [{ evaluate, slug: "lookup" }] });
+    await beforeModelCall(sessionB.ctx);
+
+    expect(warn).not.toHaveBeenCalled();
+    expect(toolResultFrom(completedCall("keep_pro", { pro: true }), pro)?.toolName).toBe(
+      "keep_pro",
+    );
+    expect(warn).not.toHaveBeenCalled();
+
+    expect(toolResultFrom(completedCall("lookup_tier", { basic: "x" }), pro)).toBeUndefined();
+    expect(toolResultFrom(completedCall("lookup_tier", { basic: "x" }), basic)).toBeUndefined();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'eve could not assign a unique toolResultFrom identity for dynamic tool "lookup_tier".',
+      ),
+    );
+    warn.mockRestore();
+  });
+
+  it("does not register a dynamic tool that shadows a static tool name", async () => {
+    const shadowed = tool("Dynamic tool shadowing static tool.");
+    const { ctx } = definitionSession({
+      toolNames: ["static_owned"],
+      tools: [{ evaluate: () => ({ static_owned: shadowed }), slug: "shadow" }],
+    });
+    await beforeModelCall(ctx);
+
+    expect(toolResultFrom(completedCall("static_owned", null), shadowed)).toBeUndefined();
   });
 });
 
