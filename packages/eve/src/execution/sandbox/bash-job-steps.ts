@@ -17,6 +17,7 @@ import {
 } from "#execution/sandbox/bash.js";
 import { bashJobTaskWorkflowReference } from "#execution/sandbox/bash-job-reference.js";
 import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
+import { evictCachedRefs } from "#internal/attachments/sandbox-ref-cache.js";
 import type {
   WorkflowStepContext,
   WorkflowStepSandbox,
@@ -127,6 +128,7 @@ async function withAgentSandbox<T>(
     if (active === null) throw new Error("The session's sandbox could not be opened.");
     return await work(active);
   } finally {
+    evictCachedRefs(target.sandboxSessionId);
     await access.release();
   }
 }

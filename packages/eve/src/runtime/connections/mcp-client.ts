@@ -1,5 +1,5 @@
 import { ConnectionEventActions } from "#runtime/subscriptions/actions.js";
-import type { MCPClient } from "#compiled/@ai-sdk/mcp/index.js";
+import type { ListToolsResult, MCPClient } from "#compiled/@ai-sdk/mcp/index.js";
 import type { ToolSet } from "ai";
 
 import {
@@ -35,6 +35,8 @@ import type {
   HeadersDefinition,
   HeaderValue,
 } from "#shared/connection-types.js";
+
+const MAX_TOOL_LIST_PAGES = 100;
 
 interface McpToolCache {
   readonly metadata: readonly ConnectionToolMetadata[];
@@ -294,14 +296,10 @@ export class McpConnectionClient implements ConnectionClient {
 
   async #fetchToolsInner(): Promise<McpToolCache> {
     const client = await this.connect();
-    const listResult = await withMcpToolsListSpan({
-      connectionName: this.#connection.connectionName,
-      execute: () => client.listTools(),
-      protocolVersion: client.initializeResult?.protocolVersion,
-    });
+    const listedTools = await this.#listAllTools(client);
 
     const providedArgumentNames = Object.keys(this.#connection.toolCall?.providedArguments ?? {});
-    const projectedTools = listResult.tools.map((tool) => ({
+    const projectedTools = listedTools.map((tool) => ({
       ...tool,
       inputSchema: omitProvidedArgumentsFromSchema(tool.inputSchema, providedArgumentNames),
     }));
@@ -320,6 +318,38 @@ export class McpConnectionClient implements ConnectionClient {
     }));
 
     return { metadata, tools };
+  }
+
+  async #listAllTools(client: MCPClient): Promise<ListToolsResult["tools"]> {
+    const listedTools = new Map<string, ListToolsResult["tools"][number]>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+
+    for (let page = 0; page < MAX_TOOL_LIST_PAGES; page += 1) {
+      const currentCursor = cursor;
+      const listResult = await withMcpToolsListSpan({
+        connectionName: this.#connection.connectionName,
+        execute: () =>
+          currentCursor === undefined
+            ? client.listTools()
+            : client.listTools({ params: { cursor: currentCursor } }),
+        protocolVersion: client.initializeResult?.protocolVersion,
+      });
+      for (const tool of listResult.tools) listedTools.set(tool.name, tool);
+
+      cursor = listResult.nextCursor;
+      if (!cursor) return [...listedTools.values()];
+      if (seenCursors.has(cursor)) {
+        throw new Error(
+          `MCP connection "${this.#connection.connectionName}" returned a repeated tools/list pagination cursor.`,
+        );
+      }
+      seenCursors.add(cursor);
+    }
+
+    throw new Error(
+      `MCP connection "${this.#connection.connectionName}" exceeded the ${MAX_TOOL_LIST_PAGES}-page tools/list pagination limit.`,
+    );
   }
 
   async close(): Promise<void> {

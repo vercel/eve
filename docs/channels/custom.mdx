@@ -187,7 +187,7 @@ await source.end({ reason: "Start over" });
 const currentSession = await resolveSession(threadId);
 ```
 
-When another eve version built the session at an address, the session is [stranded](../guides/deployment/self-hosted-operations#recover-a-stranded-session). `send()` ends it and starts one fresh session, even for concurrent sends. The message becomes the fresh session's first turn, which can read recent text from the earlier conversation. A `respond()` call, or a `deliver()` with input responses, throws `SessionStrandedError` because a fresh session has no request to answer. The stranded session stays in place.
+When another eve version built the session at an address, the session is [stranded](../guides/deployment/self-hosted-operations#recover-a-stranded-session). `send()` ends it and starts one fresh session, even for concurrent sends. The message becomes the fresh session's first turn. That session can read the earlier conversation when the stranded session's [run data is retained](../concepts/execution-model-and-durability#what-a-replacement-session-receives). Under zero retention, read `stream({ follow: false })` through `resolveSession()`, convert it with `transcriptOf()`, call `end()`, and seed the replacement with the messages as [`history`](./eve#start-from-prior-history) before calling `send()`. A `respond()` call, or a `deliver()` with input responses, throws `SessionStrandedError` because a fresh session has no request to answer. The stranded session stays in place.
 
 `Session` from `eve/sessions` is fixed to one session ID and never creates, follows, or finds a replacement. `Delivery`, `DeliveryResult`, `SessionReader`, stream and read options, and `SessionNotActiveError` also come from `eve/sessions`, not `eve/channels`.
 

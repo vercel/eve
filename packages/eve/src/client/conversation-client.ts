@@ -11,7 +11,7 @@ import {
   SessionEventStream,
   type SessionEventStreamOptions,
 } from "#client/session-event-stream.js";
-import type { ClientSession } from "#client/session.js";
+import type { SessionStoreTransport } from "#client/session-store-transport.js";
 
 export class ConversationClient {
   #conversation = new Conversation();
@@ -117,9 +117,17 @@ export class ConversationClient {
     return true;
   }
 
-  follow(session: ClientSession, policy: FollowAgents): void {
+  follow(session: SessionStoreTransport, policy: FollowAgents): void {
+    const subagents = session.subagents;
+    if (subagents === undefined) return;
     this.#follower ??= new AgentStreamFollower({
-      session,
+      session: {
+        agent: subagents.agent.bind(subagents),
+        id: session.id,
+        stream: () => {
+          throw new Error("Root session stream is driven by SessionEventStream.");
+        },
+      },
       policy,
       conversation: this.#conversation,
       onChange: this.#onChange,
@@ -127,7 +135,7 @@ export class ConversationClient {
     this.#follower.start();
   }
 
-  stream(session: ClientSession, options: SessionEventStreamOptions): SessionEventStream {
+  stream(session: SessionStoreTransport, options: SessionEventStreamOptions): SessionEventStream {
     if (this.#stream !== undefined && !this.#stream.ended) {
       this.#stream.setOptions(options);
       return this.#stream;

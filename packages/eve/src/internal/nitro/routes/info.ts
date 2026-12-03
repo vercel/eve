@@ -18,7 +18,7 @@ import { getDefaultCodexTokenBroker } from "#public/models/openai/chatgpt/token-
 import type { ModelRouting } from "#shared/agent-definition.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
 
-async function createAgentInfoPayload(input: NitroArtifactsConfig) {
+export async function createAgentInfoPayload(input: NitroArtifactsConfig) {
   const data = await loadAgentInfoManifestData({
     compiledArtifactsSource: resolveAgentInfoCompiledArtifactsSource(input),
   });

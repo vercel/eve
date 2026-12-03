@@ -1,4 +1,5 @@
 import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";
+import { deliverToHostedHook } from "#execution/hosts.js";
 import { resumeRunnableHook } from "#execution/session-inbox/owner.js";
 import { z } from "#compiled/zod/index.js";
 import type { RouteContext } from "#public/definitions/channel.js";
@@ -110,10 +111,10 @@ export async function handleSessionCallbackRequest(
   if (result instanceof Response) return result;
 
   try {
-    await resumeRunnableHook(
-      token,
-      forwarded ?? { kind: "runtime-action-result", results: [result] },
-    );
+    const payload = forwarded ?? { kind: "runtime-action-result", results: [result] };
+    if (!(await deliverToHostedHook(token, payload))) {
+      await resumeRunnableHook(token, payload);
+    }
   } catch {
     return callbackNotPending();
   }

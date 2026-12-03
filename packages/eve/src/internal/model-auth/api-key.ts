@@ -1,5 +1,6 @@
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { MODEL_CONNECTION_ENV } from "#shared/model-helper.js";
+import { markMissingModelCredential } from "./development-broker-protocol.js";
 import { readModelSecret, modelKeySecretName } from "./store.js";
 
 const KEY_ENV = {
@@ -20,8 +21,12 @@ export async function resolveModelApiKey(provider: keyof typeof KEY_ENV): Promis
     if (stored) return stored;
   }
   if (source === "secret")
-    throw new Error("The selected saved API key is unavailable. Run /login to reconnect.");
-  throw new Error(
-    `Set ${KEY_ENV[provider]}${isEveDevEnvironment() ? " or connect with /login" : " in the server environment"}.`,
+    throw markMissingModelCredential(
+      new Error("The selected saved API key is unavailable. Run /login to reconnect."),
+    );
+  throw markMissingModelCredential(
+    new Error(
+      `Set ${KEY_ENV[provider]}${isEveDevEnvironment() ? " or connect with /login" : " in the server environment"}.`,
+    ),
   );
 }

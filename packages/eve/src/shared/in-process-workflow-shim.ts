@@ -1,0 +1,39 @@
+export interface InProcessWorkflowShim {
+  readonly hasHost: () => boolean;
+  readonly runBody: <T>(ctx: never, fn: () => Promise<T>) => Promise<T>;
+  readonly createHook: (options?: { readonly token?: string }) => unknown;
+  readonly createWebhook: (options?: {
+    readonly respondWith?: Response | "manual";
+    readonly token?: string;
+  }) => unknown;
+  readonly sleep: (duration: number | string | Date) => Promise<void>;
+  readonly getWorkflowMetadata: () => {
+    readonly url: string;
+    readonly workflowName: string;
+    readonly workflowRunId: string;
+    readonly workflowStartedAt: Date;
+  };
+  readonly resumeHook: (token: string, payload: unknown) => Promise<boolean>;
+  readonly resumeWebhook: (token: string, request: Request) => Promise<Response | undefined>;
+  readonly start: (
+    workflow: (...args: unknown[]) => Promise<unknown>,
+    args?: unknown[],
+  ) => Promise<unknown>;
+}
+
+const WORKFLOW_SHIM_SYMBOL = Symbol.for("eve.in-process-workflow-shim");
+
+export function getInProcessWorkflowShim(): InProcessWorkflowShim | undefined {
+  return (globalThis as Record<PropertyKey, unknown>)[WORKFLOW_SHIM_SYMBOL] as
+    | InProcessWorkflowShim
+    | undefined;
+}
+
+export function activeInProcessWorkflowShim(): InProcessWorkflowShim | undefined {
+  const shim = getInProcessWorkflowShim();
+  return shim?.hasHost() ? shim : undefined;
+}
+
+export function setInProcessWorkflowShim(shim: InProcessWorkflowShim): void {
+  (globalThis as Record<PropertyKey, unknown>)[WORKFLOW_SHIM_SYMBOL] = shim;
+}

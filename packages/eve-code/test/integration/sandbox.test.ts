@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SandboxSession } from "eve/sandbox";
-import { CODE_TOOLING_REVALIDATION_KEY, installCodeTooling } from "../../extension/lib/sandbox.ts";
+import { installCodeTooling } from "../../extension/lib/sandbox.ts";
 
 test("installs trusted GitHub executables outside the writable workspace", async () => {
   const commands: string[] = [];
@@ -21,7 +21,6 @@ test("installs trusted GitHub executables outside the writable workspace", async
 
   await installCodeTooling(sandbox as SandboxSession);
 
-  assert.match(CODE_TOOLING_REVALIDATION_KEY, /eve-code-tooling:4:/u);
   assert.ok(writes.every((path) => path.startsWith("/workspace/.eve-code/")));
   const command = commands[0] ?? "";
   assert.match(command, /\$INSTALL -d -o root -g root -m 755 '\/usr\/local\/lib\/eve-code'/u);

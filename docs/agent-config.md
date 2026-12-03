@@ -548,7 +548,7 @@ The Workflow World enforces deletion. A World older than spec version 4 rejects
 Confirm support with your World provider. See
 [Workflow data retention](https://workflow-sdk.dev/docs/observability/retention).
 
-> ⚠️ **At `0`, completed session transcripts become unreadable.** Deletion races reads of finished runs. Depending on the World, reading deleted session history returns either an empty stream or `410` with `code: "session_expired"`. Persist anything you need to keep from inside a tool, or set `retention: "default"` to preserve completed-session reads independently of tracing.
+> ⚠️ **At `0`, ended session transcripts become unreadable.** Deletion races reads of finished runs, including a [stranded session](./concepts/execution-model-and-durability#what-a-replacement-session-receives) that eve ends before starting its replacement. Depending on the World, reading deleted session history returns an empty stream or fails with `410` (`code: "session_expired"` over HTTP). Persist anything you need to keep from inside a tool, or set `retention: "default"` before those sessions start to keep transcripts readable independently of tracing.
 
 ## Other defineAgent fields
 

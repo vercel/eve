@@ -41,11 +41,11 @@ Creates a new agent app or adds an agent to an existing app. It always installs 
 | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `eve init my-agent`                                                                                        | Creates an agent project in `my-agent/`                                                                                |
 | `eve init` or `eve init .` in an empty directory                                                           | Creates an agent project in the current directory                                                                      |
-| `eve init` or `eve init .` in a directory with files other than environment metadata and no `package.json` | Refuses to overwrite the directory. Pass a new directory name, such as `eve init my-agent`                             |
+| `eve init` or `eve init .` in a directory with files other than environment metadata and no `package.json` | Refuses to overwrite the directory. Pass a new or empty target, such as `eve init my-agent`                            |
 | `eve init` or `eve init .` in an existing project                                                          | Adds `agent/` plus missing `eve`, `ai`, and `zod` dependencies. Requires `package.json` and no existing `agent/` files |
 | `eve init path/to/app`                                                                                     | Adds an agent to the existing package at `path/to/app`                                                                 |
 
-In non-interactive environments, a new project needs a directory name such as `eve init my-agent`. A nested path such as `eve init apps/my-agent` creates missing parent directories.
+In non-interactive environments, an empty current directory (or one with only environment metadata) needs no target argument. A directory with other files and no `package.json` requires a new or empty target, such as `eve init my-agent`. A nested path such as `eve init apps/my-agent` creates missing parent directories.
 
 In an interactive terminal, eve opens the TUI after scaffolding. Pass `-n` or `--non-interactive` to return instead; dependency installation and Git setup still run. Non-interactive and coding-agent invocations always return without starting a session.
 

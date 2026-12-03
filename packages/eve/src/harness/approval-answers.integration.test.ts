@@ -1,5 +1,5 @@
 // @linux-only: approval answer weighing
-import { jsonSchema } from "ai";
+import { jsonSchema, simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
@@ -7,12 +7,15 @@ import type { ApprovalResponsePolicy } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { queuedInput } from "#harness/session-machine/view.js";
+import { attachClientContext } from "#internal/client-context.js";
 import { createTestKernel, type TestKernelConfig } from "#internal/testing/kernel.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import {
   createApprovalContext,
   textStreamResult,
   toolCallsStreamResult,
+  usage,
 } from "#internal/testing/approval-resume.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import { createProjectionRecorder } from "#internal/testing/session-projection-recorder.js";
@@ -30,21 +33,26 @@ function gated(name: string, response?: ApprovalResponsePolicy): HarnessToolDefi
   };
 }
 
-function setup(tools: readonly HarnessToolDefinition[]) {
+function setup(
+  tools: readonly HarnessToolDefinition[],
+  doStream?: NonNullable<ConstructorParameters<typeof MockLanguageModelV4>[0]>["doStream"],
+) {
   const events: SessionEvent[] = [];
   const model = new MockLanguageModelV4({
-    doStream: vi
-      .fn()
-      .mockImplementationOnce(async () =>
-        toolCallsStreamResult(
-          tools.map((tool) => ({
-            input: "{}",
-            toolCallId: `call-${tool.name}`,
-            toolName: tool.name,
-          })),
-        ),
-      )
-      .mockImplementation(async () => textStreamResult("Finished.")),
+    doStream:
+      doStream ??
+      vi
+        .fn()
+        .mockImplementationOnce(async () =>
+          toolCallsStreamResult(
+            tools.map((tool) => ({
+              input: "{}",
+              toolCallId: `call-${tool.name}`,
+              toolName: tool.name,
+            })),
+          ),
+        )
+        .mockImplementation(async () => textStreamResult("Finished.")),
     modelId: "approval-model",
     provider: "eve-integration-mock",
   });
@@ -80,7 +88,43 @@ function setup(tools: readonly HarnessToolDefinition[]) {
     if (opened?.type !== "interaction.opened") throw new Error(`No approval for ${toolName}.`);
     return opened.data.interactionId;
   };
-  return { approvalOf, events, model, sandbox, session, step };
+  const answer = (
+    toolName: string,
+    optionId: string,
+    options: {
+      readonly clientContext?: readonly string[];
+      readonly id?: string;
+      readonly principalId?: string;
+      readonly withDelivery?: boolean;
+    } = {},
+  ): HarnessStepInput => {
+    const id = options.id ?? `${toolName}-${optionId}`;
+    const input: HarnessStepInput = {
+      answers: [
+        {
+          deliveryId: `d-${id}`,
+          interactionId: approvalOf(toolName),
+          optionId,
+          ...(options.principalId !== undefined && {
+            responder: {
+              attributes: {},
+              authenticator: "test",
+              principalId: options.principalId,
+              principalType: "user" as const,
+            },
+          }),
+          responseId: `r-${id}`,
+        },
+      ],
+      ...(options.withDelivery === true && {
+        deliveries: [{ deliveryId: `d-${id}`, parts: [] }],
+      }),
+    };
+    return options.clientContext === undefined
+      ? input
+      : attachClientContext(input, options.clientContext);
+  };
+  return { answer, approvalOf, events, model, sandbox, session, step };
 }
 
 describe("approval answers (real AI SDK)", () => {
@@ -323,5 +367,262 @@ describe("approval answers (real AI SDK)", () => {
         toolCallId: "call-deploy",
       },
     ]);
+  });
+
+  it("applies clientContext on an approval cancel to the turn's later prompts without extra steps or leaking", async () => {
+    const deleteRow = gated("delete_row");
+    const audit: HarnessToolDefinition = {
+      description: "audit",
+      execute: vi.fn(async () => "audited"),
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "audit",
+    };
+    const fixture = setup(
+      [deleteRow, audit],
+      vi
+        .fn()
+        .mockImplementationOnce(async () =>
+          toolCallsStreamResult([
+            { input: "{}", toolCallId: "call-delete_row", toolName: "delete_row" },
+          ]),
+        )
+        .mockImplementationOnce(async () =>
+          toolCallsStreamResult([{ input: "{}", toolCallId: "call-audit", toolName: "audit" }]),
+        )
+        .mockImplementationOnce(async () => textStreamResult("Row 3 was not deleted."))
+        .mockImplementationOnce(async () => textStreamResult("Next turn reply."))
+        .mockImplementation(async () => textStreamResult("EXTRA STEP")),
+    );
+
+    const parked = await fixture.step(
+      fixture.session,
+      attachClientContext({ message: "Delete row 3." }, ["Page: /rows"]),
+    );
+    const afterCancel = await fixture.step(
+      parked.session,
+      fixture.answer("delete_row", "deny", { clientContext: ["Page: /rows/3"], id: "cancel" }),
+    );
+    expect(fixture.model.doStreamCalls).toHaveLength(2);
+    expect(typeof afterCancel.next).toBe("function");
+    const settled = await fixture.step(afterCancel.session);
+    expect(settled.next).toBeNull();
+    expect(settled.settledTurn).toEqual({ output: "Row 3 was not deleted." });
+    expect(fixture.model.doStreamCalls).toHaveLength(3);
+
+    const postCancelPrompt = JSON.stringify(fixture.model.doStreamCalls[1]?.prompt);
+    const postAuditPrompt = JSON.stringify(fixture.model.doStreamCalls[2]?.prompt);
+    expect(postCancelPrompt).toContain("Page: /rows/3");
+    expect(postCancelPrompt).not.toContain('Page: /rows"');
+    expect(postAuditPrompt).toContain("Page: /rows/3");
+    expect(JSON.stringify(settled.session.history)).not.toContain("Page: /rows/3");
+
+    const nextTurn = await fixture.step(settled.session, { message: "Next turn." });
+    expect(nextTurn.next).toBeNull();
+    expect(JSON.stringify(fixture.model.doStreamCalls[3]?.prompt)).not.toContain("Page: /rows/3");
+  });
+
+  it("does not run an extra model step after a final answer with a deferred provider tool and clientContext", async () => {
+    const deleteRow = gated("delete_row");
+    const searchCall = {
+      input: "{}",
+      providerExecuted: true,
+      toolCallId: "srvtoolu_search",
+      toolName: "web_search",
+    };
+    const fixture = setup(
+      [deleteRow],
+      vi
+        .fn()
+        .mockImplementationOnce(async () =>
+          toolCallsStreamResult([
+            searchCall,
+            { input: "{}", toolCallId: "call-delete_row", toolName: "delete_row" },
+          ]),
+        )
+        .mockImplementationOnce(async () => ({
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              {
+                result: { results: [] },
+                toolCallId: searchCall.toolCallId,
+                toolName: searchCall.toolName,
+                type: "tool-result",
+              },
+              { id: "answer", type: "text-start" },
+              { delta: "Cancelled.", id: "answer", type: "text-delta" },
+              { id: "answer", type: "text-end" },
+              { finishReason: { raw: undefined, unified: "stop" }, type: "finish", usage },
+            ],
+          }),
+        }))
+        .mockImplementationOnce(async () => textStreamResult("Next turn reply."))
+        .mockImplementation(async () => textStreamResult("EXTRA STEP")),
+    );
+
+    const parked = await fixture.step(fixture.session, { message: "Search and delete row 3." });
+    let result = await fixture.step(
+      parked.session,
+      fixture.answer("delete_row", "deny", { clientContext: ["Page: /rows/3"], id: "cancel" }),
+    );
+    while (typeof result.next === "function") result = await fixture.step(result.session);
+
+    expect(fixture.model.doStreamCalls).toHaveLength(2);
+    expect(fixture.model.doStreamCalls[1]?.prompt.at(-1)?.role).toBe("tool");
+    expect(JSON.stringify(fixture.model.doStreamCalls[1]?.prompt)).toContain("Page: /rows/3");
+    expect(result.settledTurn).toEqual({ output: "Cancelled." });
+
+    const nextTurn = await fixture.step(result.session, { message: "Next turn." });
+    expect(nextTurn.next).toBeNull();
+    expect(JSON.stringify(fixture.model.doStreamCalls[2]?.prompt)).not.toContain("Page: /rows/3");
+  });
+
+  it("does not run an extra model step when clientContext rides on an endsTurn sibling approval answer", async () => {
+    const noReply: HarnessToolDefinition = {
+      description: "no_reply",
+      endsTurn: true,
+      execute: vi.fn(async () => "ok"),
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "no_reply",
+    };
+    const deleteRow = gated("delete_row");
+    const fixture = setup(
+      [noReply, deleteRow],
+      vi
+        .fn()
+        .mockImplementationOnce(async () =>
+          toolCallsStreamResult([
+            { input: "{}", toolCallId: "call-no_reply", toolName: "no_reply" },
+            { input: "{}", toolCallId: "call-delete_row", toolName: "delete_row" },
+          ]),
+        )
+        .mockImplementationOnce(async () => textStreamResult("Next turn reply."))
+        .mockImplementation(async () => textStreamResult("EXTRA STEP")),
+    );
+
+    const parked = await fixture.step(fixture.session, { message: "Delete row 3." });
+    let result = await fixture.step(
+      parked.session,
+      fixture.answer("delete_row", "deny", { clientContext: ["Page: /rows/3"], id: "cancel" }),
+    );
+    while (typeof result.next === "function") result = await fixture.step(result.session);
+
+    expect(fixture.model.doStreamCalls).toHaveLength(1);
+    expect(result.settledTurn).toEqual({ output: "" });
+
+    const nextTurn = await fixture.step(result.session, { message: "Next turn." });
+    expect(nextTurn.next).toBeNull();
+    expect(JSON.stringify(fixture.model.doStreamCalls[1]?.prompt)).not.toContain("Page: /rows/3");
+  });
+
+  it("stays parked on refused or partial approval answers, drops refused clientContext, and preserves accepted context", async () => {
+    const deploy = gated("deploy", ({ response }) =>
+      response.principal?.principalId === "alice"
+        ? { status: "allowed" }
+        : { reason: "Only Alice may deploy.", status: "rejected" },
+    );
+    const notify = gated("notify");
+    const fixture = setup([deploy, notify]);
+    const parked = await fixture.step(fixture.session, { message: "Deploy and notify." });
+
+    const refusedSync = await fixture.step(
+      parked.session,
+      fixture.answer("notify", "bogus", {
+        clientContext: ["Page: /stale"],
+        id: "bogus-1",
+        withDelivery: true,
+      }),
+    );
+    expect(refusedSync.next).toBeNull();
+    expect(refusedSync.held).toEqual({ kind: "request" });
+    expect(queuedInput(refusedSync.session.state)).toBeUndefined();
+
+    const replayedRefused = await fixture.step(
+      refusedSync.session,
+      fixture.answer("notify", "bogus", {
+        clientContext: ["Page: /replayed-stale"],
+        id: "bogus-1",
+        withDelivery: true,
+      }),
+    );
+    expect(replayedRefused.next).toBeNull();
+    expect(replayedRefused.held).toEqual({ kind: "request" });
+    expect(queuedInput(replayedRefused.session.state)).toBeUndefined();
+
+    const partial = await fixture.step(
+      replayedRefused.session,
+      fixture.answer("notify", "approve", { clientContext: ["Page: /notify"], id: "notify" }),
+    );
+    expect(partial.next).toBeNull();
+    expect(partial.held).toEqual({ kind: "request" });
+
+    const refusedAfterPartial = await fixture.step(
+      partial.session,
+      fixture.answer("deploy", "bogus", { clientContext: ["Page: /stale-2"], id: "bogus-2" }),
+    );
+    expect(refusedAfterPartial.next).toBeNull();
+    expect(refusedAfterPartial.held).toEqual({ kind: "request" });
+
+    let refusedPolicy = await fixture.step(
+      refusedAfterPartial.session,
+      fixture.answer("deploy", "approve", {
+        clientContext: ["Page: /rejected"],
+        id: "bob",
+        principalId: "bob",
+      }),
+    );
+    while (typeof refusedPolicy.next === "function") {
+      refusedPolicy = await fixture.step(refusedPolicy.session);
+    }
+    expect(refusedPolicy.next).toBeNull();
+    expect(refusedPolicy.held).toEqual({ kind: "request" });
+
+    let settled = await fixture.step(
+      refusedPolicy.session,
+      fixture.answer("deploy", "approve", {
+        clientContext: ["Page: /deploy"],
+        id: "alice",
+        principalId: "alice",
+      }),
+    );
+    while (typeof settled.next === "function") settled = await fixture.step(settled.session);
+    expect(settled.next).toBeNull();
+    expect(fixture.model.doStreamCalls).toHaveLength(2);
+    const resumedPrompt = JSON.stringify(fixture.model.doStreamCalls[1]?.prompt);
+    expect(resumedPrompt).toContain("Page: /notify");
+    expect(resumedPrompt).toContain("Page: /deploy");
+    expect(resumedPrompt).not.toContain("Page: /stale");
+    expect(resumedPrompt).not.toContain("Page: /replayed-stale");
+    expect(resumedPrompt).not.toContain("Page: /rejected");
+  });
+
+  it("parks cleanly when approving a workflow tool with clientContext and passes it once results return", async () => {
+    const deploy = {
+      ...gated("deploy"),
+      execute: undefined,
+      workflowId: "workflow//./agent/tools/deploy//execute",
+    };
+    const fixture = setup([deploy]);
+    const parked = await fixture.step(fixture.session, { message: "Deploy release." });
+
+    const running = await fixture.step(
+      parked.session,
+      fixture.answer("deploy", "approve", { clientContext: ["Page: /deploy"], id: "approve" }),
+    );
+    expect(running.next).toBeNull();
+
+    const settled = await fixture.step(running.session, {
+      runtimeActionResults: [
+        {
+          callId: "call-deploy",
+          kind: "tool-result",
+          output: "deployed",
+          toolName: "deploy",
+        },
+      ],
+    });
+    expect(settled.next).toBeNull();
+    expect(fixture.model.doStreamCalls).toHaveLength(2);
+    expect(JSON.stringify(fixture.model.doStreamCalls[1]?.prompt)).toContain("Page: /deploy");
   });
 });

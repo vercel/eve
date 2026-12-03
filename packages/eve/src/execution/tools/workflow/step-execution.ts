@@ -1,3 +1,4 @@
+import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 import { getStepMetadata } from "#compiled/@workflow/core/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import {
@@ -45,7 +46,7 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
     invocation: WorkflowStepInvocation,
   ): Promise<unknown> {
     const { args, context: input } = invocation;
-    getStepMetadata();
+    if (activeInProcessWorkflowShim() === undefined) getStepMetadata();
     const context = new ContextContainer();
     const { steeredBy } = input.session.auth;
     context.set(AuthKey, input.session.auth.current);

@@ -15,6 +15,7 @@ import { type CompileMetadata } from "#compiler/artifact-contract.js";
 import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import { summarizeCompilerDiagnostics, type CompilerDiagnostic } from "#compiler/diagnostics.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
+import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 
 interface CompileAgentInput {
@@ -27,6 +28,7 @@ export interface CompileAgentResult {
   diagnostics: CompilerDiagnostic[];
   manifest: CompiledAgentManifest;
   metadata: CompileMetadata;
+  modelMetadata?: ModelMetadata;
   paths: CompilerArtifactPaths;
   project: ResolvedDiscoveryProject;
 }
@@ -71,6 +73,7 @@ export async function compileAgentInWorkspace(input: {
   readonly artifactLocations: CompilerArtifactLocations;
   readonly developmentExtensions?: DevelopmentExtensionSelection;
   readonly startPath: string;
+  readonly writeToDisk?: boolean;
 }): Promise<{
   readonly compileResult: CompileAgentResult;
   readonly moduleGraph: AuthoredModuleGraph;
@@ -82,6 +85,7 @@ export async function compileAgentInWorkspace(input: {
   const { compileResult, moduleGraph } = await writeAgentCompilation(
     discovered,
     input.artifactLocations,
+    input.writeToDisk,
   );
 
   return {
@@ -115,6 +119,7 @@ async function discoverAgentForCompilation(
 async function writeAgentCompilation(
   discovered: DiscoveredAgentCompilation,
   artifactLocations: CompilerArtifactLocations,
+  writeToDisk?: boolean,
 ): Promise<{
   readonly compileResult: CompileAgentResult;
   readonly moduleGraph: AuthoredModuleGraph;
@@ -125,6 +130,7 @@ async function writeAgentCompilation(
     diagnostics: discovered.diagnostics,
     developmentExtensions: discovered.developmentExtensions,
     manifest: discovered.manifest,
+    writeToDisk,
   });
 
   return {
@@ -132,6 +138,7 @@ async function writeAgentCompilation(
       diagnostics: writtenArtifacts.diagnosticsArtifact.diagnostics,
       manifest: writtenArtifacts.compiledManifest,
       metadata: writtenArtifacts.metadata,
+      modelMetadata: writtenArtifacts.modelMetadata,
       paths: writtenArtifacts.paths,
       project: discovered.project,
     },

@@ -57,7 +57,7 @@ export async function loadSandboxPreparedArtifact(input: {
   return entry?.artifact;
 }
 
-async function loadSandboxPreparedArtifactsManifest(
+export async function loadSandboxPreparedArtifactsManifest(
   source: RuntimeCompiledArtifactsSource,
 ): Promise<SandboxPreparedArtifactsManifest | null> {
   if (source.kind === "bundled") {
