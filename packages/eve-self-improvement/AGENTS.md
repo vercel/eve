@@ -13,7 +13,8 @@ Private Blob is the default store. The optional Postgres adapter preserves
 existing ledgers; never switch an existing backend on errors. Keep credentials,
 transcripts, operator records, and production fixtures out of source and reports.
 
-Only the real scheduled runtime identity can start a cycle. Candidate sandboxes
+Only the real scheduled runtime identity or the authenticated configured owner
+in a private direct session or personal schedule can start a cycle. Candidate sandboxes
 have no publishing or production authority. Preserve fenced recovery, independent
 verification, required checks, signed commits, and the trusted release boundary.
 Installing or building this package starts no job; the host mounts and deploys it.

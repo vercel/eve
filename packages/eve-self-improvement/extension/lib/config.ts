@@ -66,6 +66,18 @@ export const configSchema = z
       .string()
       .regex(/^\S+( \S+){4}$/)
       .default("0 10 * * *"),
+    timezone: z
+      .string()
+      .min(1)
+      .refine((value) => {
+        try {
+          new Intl.DateTimeFormat("en-US", { timeZone: value });
+          return true;
+        } catch {
+          return false;
+        }
+      }, "Expected a valid IANA timezone")
+      .optional(),
     credentials: z
       .object({
         github:
@@ -201,6 +213,25 @@ export function owned(
   auth: { authenticator?: string; principalId?: string } | null,
 ): boolean {
   return auth?.authenticator === c.owner.authenticator && auth.principalId === c.owner.principalId;
+}
+export function isOwnerPrivateSession(
+  c: Config,
+  ctx: {
+    session: {
+      auth: {
+        current: { authenticator?: string; principalId?: string } | null;
+        initiator?: { authenticator?: string; principalId?: string } | null;
+      };
+      schedule?: { definition?: string } | null;
+    };
+    conversation?: { space?: { type?: string; visibility?: string } };
+  },
+): boolean {
+  if (!owned(c, ctx.session.auth.current)) return false;
+  if (ctx.session.auth.initiator && !owned(c, ctx.session.auth.initiator)) return false;
+  const space = ctx.conversation?.space;
+  if (space?.type === "direct" && space.visibility === "private") return true;
+  return Boolean(ctx.session.schedule) && space?.type !== "shared";
 }
 export function checkPath(c: Config, path: string): void {
   if (

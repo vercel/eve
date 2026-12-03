@@ -159,6 +159,7 @@ export interface Experiment {
   createdAt: number;
   updatedAt: number;
   rootSession: string;
+  runId?: string;
   coordinatorSession?: string;
   writerSession?: string;
   status:
@@ -236,8 +237,10 @@ export interface SelfImprovementOptions {
   owner: { authenticator: string; principalId: string };
   models: { analyst: RoleModel; maintainer: RoleModel };
 
-  /** Standard five-field UTC cron; a fixed expression shifts local time across DST. */
+  /** Standard five-field cron expression for the built-in schedule; defaults to "0 10 * * *". */
   cron?: string;
+  /** Optional IANA timezone for the built-in schedule; defaults to UTC. */
+  timezone?: string;
   credentials?: { github?: () => Promise<string>; vercel?: () => Promise<string> };
 
   /** Private Blob by default; select Postgres explicitly with database or databaseUrl. */

@@ -36,7 +36,14 @@ mock.module("../../extension/lib/store.js", {
 const step = (await import("../../extension/subagents/coordinator/tools/step.js")).default;
 const authorize = (await import("../../extension/subagents/coordinator/hooks/authorize.js"))
   .default;
-function context(entries: { outcome?: string; output?: unknown; turn?: string; name?: string }[]) {
+function context(
+  entries: { outcome?: string; output?: unknown; turn?: string; name?: string }[],
+  auth: { authenticator: string; principalId: string; principalType: string } = {
+    authenticator: "app",
+    principalId: "eve:app",
+    principalType: "runtime",
+  },
+) {
   const facts: { type: string; data: unknown }[] = [{ type: "session.started", data: {} }];
   for (const [i, entry] of entries.entries()) {
     const turnId = entry.turn ?? "current";
@@ -72,7 +79,7 @@ function context(entries: { outcome?: string; output?: unknown; turn?: string; n
     session: {
       id: "coordinator",
       turn: { id: "current" },
-      auth: { current: { authenticator: "app", principalId: "eve:app", principalType: "runtime" } },
+      auth: { current: auth },
       parent: { sessionId: "root-fixture", rootSessionId: "root-fixture" },
     },
   };
@@ -134,4 +141,25 @@ test("coordinator preserves the pending stage while the analyst is still running
   const result = await step.execute!({ action: "review" }, context([{}]));
   assert.equal((result as { action: string }).action, "pending");
   assert.equal(active.experiment!.reviewedDigest, undefined);
+});
+
+test("coordinator authorizes delegated sessions started by the configured owner and rejects strangers", async () => {
+  reset();
+  const ownerCtx = context([{}], {
+    authenticator: "basic",
+    principalId: "owner",
+    principalType: "user",
+  });
+  const ownerResult = await step.execute!({ action: "review" }, ownerCtx);
+  assert.equal((ownerResult as { action: string }).action, "pending");
+
+  const strangerCtx = context([{}], {
+    authenticator: "basic",
+    principalId: "stranger",
+    principalType: "user",
+  });
+  await assert.rejects(
+    async () => step.execute!({ action: "next" }, strangerCtx),
+    /No active authorized self-improvement delegation/,
+  );
 });

@@ -40,6 +40,7 @@ export default selfImprovement({
     maintainer: "openai/gpt-6.1-sol",
   },
   cron: "0 10 * * *",
+  timezone: "UTC",
 });
 ```
 
@@ -49,8 +50,11 @@ export { privateTelemetry as default } from "@eve/self-improvement/telemetry";
 
 Merge the telemetry policy with existing host instrumentation when present.
 The extension reads Agent Runs metadata and stores pseudonymized outcomes;
-it does not fetch conversation transcripts or raw tool arguments. The cron
-expression uses UTC, so a fixed expression shifts local time across DST.
+it does not fetch conversation transcripts or raw tool arguments. Set `cron`
+to any five-field expression (daily, hourly, etc.) and optional IANA `timezone`
+(defaults to UTC). The authenticated configured owner can also invoke
+`self-improvement__cycle` ad-hoc in a private direct conversation or from a
+personal schedule on any cadence.
 
 ## Connect services
 

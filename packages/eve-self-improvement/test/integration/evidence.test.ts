@@ -227,7 +227,7 @@ test("missing/repeated continuations, fake source confidence and provider errors
   assert.equal(sourceCursor({ otel: 10001, workflow: 0 }), undefined);
   assert.equal(sourceCursor({ otel: 0, workflow: 0, otelCursor: "unbound" }), undefined);
 });
-test("only the exact real app schedule authorizes a root cycle", () => {
+test("the configured app schedule and authenticated owner private sessions authorize a root cycle", () => {
   const ctx: any = {
     toolName: "self-improvement__cycle",
     session: {
@@ -236,7 +236,7 @@ test("only the exact real app schedule authorizes a root cycle", () => {
       schedule: { definition: "self-improvement__daily" },
     },
   };
-  assert.equal(authorizeCycle(ctx), "self-improvement__");
+  assert.deepEqual(authorizeCycle(ctx), { prefix: "self-improvement__", trigger: "schedule" });
   assert.throws(() =>
     authorizeCycle({
       ...ctx,

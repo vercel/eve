@@ -151,7 +151,7 @@ export async function checkReadiness(
   checks.push({
     name: "schedule configuration",
     status: "passed",
-    reason: `${c.cron} UTC. This is scheduled monitoring. Personal schedules are not modified.`,
+    reason: `${c.cron} ${c.timezone ?? "UTC"}. This is scheduled monitoring. Personal schedules are not modified.`,
   });
   return checks;
 }

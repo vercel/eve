@@ -130,7 +130,8 @@ mock.module("../../extension/lib/verify.js", {
     },
   },
 });
-const { prepare, advance, acceptReview } = await import("../../extension/lib/controller.js");
+const { prepare, advance, acceptReview, isSubDailyCron } =
+  await import("../../extension/lib/controller.js");
 const ctx = {
   toolName: "self-improvement__cycle",
   callId: "call",
@@ -738,4 +739,120 @@ test("candidate diffs over 80KB with newlines, escapes and multibyte text stay v
   assert.ok(Buffer.byteLength(JSON.stringify(oversizedDiff)) > 200_000);
   inspectionOutputs = [{ name: "actual candidate diff", text: oversizedDiff }];
   await assert.rejects(advance(active.lease), /Review evidence exceeds bounded model context/);
+});
+
+test("authenticated owner can start ad-hoc and personal-schedule cycles without colliding with daily reports, while non-owners and shared channels are denied", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const owner = {
+    authenticator: "basic",
+    principalId: "owner",
+    principalType: "user" as const,
+    attributes: {},
+  };
+  const stranger = {
+    authenticator: "basic",
+    principalId: "stranger",
+    principalType: "user" as const,
+    attributes: {},
+  };
+
+  records.set(`analysis:${new Date().toISOString().slice(0, 10)}`, {
+    id: "daily:fixture",
+    date: new Date().toISOString().slice(0, 10),
+    status: "no-findings",
+    checks: [],
+    findings: [],
+  });
+
+  const deniedContexts = [
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c1",
+      session: { id: "s1", auth: { current: stranger, initiator: stranger } },
+      conversation: { space: { type: "direct", visibility: "private" } },
+    },
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c2",
+      session: { id: "s2", auth: { current: owner, initiator: owner } },
+      conversation: { space: { type: "shared", visibility: "public" } },
+    },
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c3",
+      session: { id: "s3", auth: { current: owner, initiator: stranger } },
+      conversation: { space: { type: "direct", visibility: "private" } },
+    },
+    {
+      toolName: "self-improvement__cycle",
+      callId: "c4",
+      session: { id: "s4", auth: { current: owner, initiator: owner } },
+      conversation: { space: undefined },
+    },
+  ];
+  for (const denied of deniedContexts) {
+    await assert.rejects(
+      prepare(denied as never),
+      /configured app schedule or an authenticated private session/,
+    );
+  }
+
+  const dmResult = await prepare({
+    toolName: "self-improvement__cycle",
+    callId: "c5",
+    session: { id: "owner-adhoc-1", auth: { current: owner, initiator: owner } },
+    conversation: { space: { type: "direct", visibility: "private" } },
+  } as never);
+  assert.equal(dmResult.action, "done");
+  assert.match(dmResult.report!.id, /^run:[^:]+:owner-adhoc-1$/);
+  assert.equal(records.get("occurrence:last"), undefined);
+
+  const personalScheduleResult = await prepare({
+    toolName: "self-improvement__cycle",
+    callId: "c6",
+    session: {
+      id: "owner-sched-1",
+      auth: { current: owner, initiator: owner },
+      schedule: { definition: "personal-workflows" },
+    },
+    conversation: {},
+  } as never);
+  assert.equal(personalScheduleResult.action, "done");
+  assert.match(personalScheduleResult.report!.id, /^run:[^:]+:owner-sched-1$/);
+  assert.equal(records.get("occurrence:last"), undefined);
+});
+
+test("sub-daily cron schedules run fresh analysis per session while daily schedules keep daily keys", async (t) => {
+  assert.equal(isSubDailyCron("0 10 * * *"), false);
+  assert.equal(isSubDailyCron("30 2 * * 1-5"), false);
+  assert.equal(isSubDailyCron("0 * * * *"), true);
+  assert.equal(isSubDailyCron("0 */4 * * *"), true);
+  assert.equal(isSubDailyCron("*/15 * * * *"), true);
+  assert.equal(isSubDailyCron("0 9,21 * * *"), true);
+
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const originalCron = c.cron;
+  c.cron = "0 * * * *";
+  try {
+    records.set(`analysis:${new Date().toISOString().slice(0, 10)}`, {
+      id: "daily:stale",
+      date: new Date().toISOString().slice(0, 10),
+      status: "no-findings",
+      checks: [],
+      findings: [],
+    });
+    const hourly = await prepare({
+      ...ctx,
+      session: { ...ctx.session, id: "hourly-run-1" },
+    } as never);
+    assert.equal(hourly.action, "done");
+    assert.match(hourly.report!.id, /^run:[^:]+:hourly-run-1$/);
+    assert.equal(hourly.report!.status, "insufficient-evidence");
+  } finally {
+    c.cron = originalCron;
+  }
 });

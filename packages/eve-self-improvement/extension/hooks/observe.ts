@@ -76,7 +76,8 @@ export default defineHook({
     async "call.settled"(event, ctx) {
       if (ctx.session.parent || isScheduleAuth(ctx.session.auth.current)) return;
       const observed = call(ctx.view, event.data.callId);
-      if (!observed || observed.kind !== "tool" || !observed.turnId) return;
+      if (!observed || (observed.kind !== "tool" && observed.kind !== "agent") || !observed.turnId)
+        return;
       let sample: Observation | undefined;
       try {
         const started = observed.startedAt ? Date.parse(observed.startedAt) : undefined;
