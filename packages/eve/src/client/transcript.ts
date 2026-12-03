@@ -58,14 +58,19 @@ export function transcriptOf(
       `transcriptOf: "maxMessages" must be a positive integer; received ${String(maxMessages)}.`,
     );
   }
-  let entries: { readonly message: TranscriptMessage; readonly turnId: string | undefined }[] = [];
+  let entries: {
+    readonly message: TranscriptMessage;
+    readonly runId?: string;
+    readonly turnId: string | undefined;
+  }[] = [];
+  const abandonedRuns = new Set<string>();
   const follows = new Map<string, string | null>();
   let latestTurnId: string | undefined;
   let selection: string | null | undefined;
   let resetDeliveryId: string | undefined;
   let consumed: { readonly line: number | undefined; at: number } | undefined;
-  const append = (message: TranscriptMessage, turnId: string | undefined) => {
-    if (message.text.trim().length > 0) entries.push({ message, turnId });
+  const append = (message: TranscriptMessage, turnId: string | undefined, runId?: string) => {
+    if (message.text.trim().length > 0) entries.push({ message, runId, turnId });
   };
   for (const event of events) {
     const line = event.meta?.position?.line;
@@ -102,7 +107,14 @@ export function transcriptOf(
           event.data.interrupted !== true &&
           typeof event.data.value === "string"
         )
-          append({ role: "assistant", text: event.data.value }, event.scope?.turnId);
+          append(
+            { role: "assistant", text: event.data.value },
+            event.scope?.turnId,
+            event.data.runId ?? event.scope?.runId,
+          );
+        break;
+      case "model.settled":
+        if (event.data.outcome === "abandoned") abandonedRuns.add(event.data.runId);
         break;
       case "context.settled":
         if (event.data.outcome !== "completed" || event.data.selects === undefined) break;
@@ -123,8 +135,11 @@ export function transcriptOf(
     follows,
     selection === undefined ? latestTurnId : selection,
   );
-  const messages = entries.flatMap(({ message, turnId }) =>
-    turnId === undefined || !follows.has(turnId) || conversation.has(turnId) ? [message] : [],
+  const messages = entries.flatMap(({ message, runId, turnId }) =>
+    (runId === undefined || !abandonedRuns.has(runId)) &&
+    (turnId === undefined || !follows.has(turnId) || conversation.has(turnId))
+      ? [message]
+      : [],
   );
   return { messages: maxMessages === undefined ? messages : messages.slice(-maxMessages) };
 }

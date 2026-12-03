@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyModelCallError,
   ContentFilteredModelResponseError,
+  describeModelCallError,
   EmptyModelResponseError,
   extractModelCallErrorDetails,
   extractUnsupportedProviderToolTypes,
@@ -304,6 +305,24 @@ describe("classifyModelCallError", () => {
     expect(classifyModelCallError(err)).toBe("recoverable");
   });
 
+  it("keeps a policy refusal terminal and reports AI Gateway's message", () => {
+    const upstreamMessage =
+      "Your team (acme-test) has restricted access to this provider. Providers considered: mistral";
+    const err = gatewayModelCallError({
+      gatewayType: "internal_server_error",
+      statusCode: 403,
+      upstreamMessage,
+      upstreamType: "no_providers_available",
+    });
+
+    expect(summarizeKnownError(err)?.id).toBe("gateway-policy-refused");
+    expect(classifyModelCallError(err)).toBe("terminal");
+    expect(modelCallErrorInfo(err)).toEqual({
+      code: "MODEL_CALL_FAILED",
+      message: upstreamMessage,
+    });
+  });
+
   it("returns terminal for explicit Gateway invalid-request errors", () => {
     const err = gatewayModelCallError({
       gatewayName: "GatewayInvalidRequestError",
@@ -316,22 +335,107 @@ describe("classifyModelCallError", () => {
     expect(classifyModelCallError(err)).toBe("terminal");
   });
 
-  it.each([
-    { title: "an error frame before any output", body: { type: "error", error: cyberPolicyBody } },
-    { title: "an HTTP 400", body: { error: cyberPolicyBody } },
-  ])("returns recoverable when OpenAI refuses a prompt as $title", ({ body }) => {
-    const err = new APICallError({
-      message: cyberPolicyBody.message,
-      url: "https://api.openai.com/v1/responses",
-      requestBodyValues: {},
-      statusCode: 400,
-      responseBody: JSON.stringify(body),
-      data: body,
-      isRetryable: false,
-    });
+  const invalidPromptMessage =
+    "Invalid prompt: your prompt was flagged as potentially violating our usage policy.";
+  const azureUrl = "https://example.openai.azure.com/openai/deployments/gpt/chat/completions";
+  const azureContentFilterBody = {
+    error: {
+      code: "content_filter",
+      innererror: { code: "ResponsibleAIPolicyViolation" },
+      message: "The response was filtered",
+      param: "prompt",
+      status: 400,
+      type: null,
+    },
+  };
 
-    expect(classifyModelCallError(err)).toBe("recoverable");
-  });
+  it.each([
+    {
+      title: "OpenAI cyber_policy error frame before any output",
+      message: cyberPolicyBody.message,
+      body: { type: "error", error: cyberPolicyBody },
+    },
+    {
+      title: "OpenAI cyber_policy HTTP 400",
+      message: cyberPolicyBody.message,
+      body: { error: cyberPolicyBody },
+    },
+    {
+      title: "OpenAI invalid_prompt HTTP 400",
+      message: invalidPromptMessage,
+      body: {
+        error: {
+          code: "invalid_prompt",
+          message: invalidPromptMessage,
+          type: "invalid_request_error",
+        },
+      },
+    },
+    {
+      title: "OpenAI invalid_prompt response.failed frame before any output",
+      message: invalidPromptMessage,
+      body: {
+        type: "response.failed",
+        response: {
+          error: {
+            code: "invalid_prompt",
+            message: invalidPromptMessage,
+          },
+        },
+      },
+    },
+    {
+      title: "OpenAI bio_policy response.failed frame marked retryable by @ai-sdk/openai",
+      message: "This content was flagged for possible biological risk.",
+      statusCode: 500,
+      isRetryable: true,
+      body: {
+        type: "response.failed",
+        response: {
+          error: {
+            code: "bio_policy",
+            message: "This content was flagged for possible biological risk.",
+          },
+        },
+      },
+    },
+    {
+      title: "Azure OpenAI content_filter HTTP 400",
+      url: azureUrl,
+      message: azureContentFilterBody.error.message,
+      body: azureContentFilterBody,
+    },
+    {
+      title: "Azure OpenAI content_filter stream frame marked retryable by @ai-sdk/openai",
+      url: azureUrl,
+      message: azureContentFilterBody.error.message,
+      statusCode: 500,
+      isRetryable: true,
+      body: azureContentFilterBody,
+    },
+  ])(
+    "returns recoverable without retrying when the provider refuses a prompt with $title",
+    ({
+      url = "https://api.openai.com/v1/responses",
+      message,
+      body,
+      statusCode = 400,
+      isRetryable = false,
+    }) => {
+      const err = new APICallError({
+        message,
+        url,
+        requestBodyValues: {},
+        statusCode,
+        responseBody: JSON.stringify(body),
+        data: body,
+        isRetryable,
+      });
+
+      expect(classifyModelCallError(err)).toBe("recoverable");
+      expect(summarizeKnownError(err)?.tags).toContain("refused");
+    },
+  );
 
   it.each([
     {
@@ -406,6 +510,133 @@ describe("classifyModelCallError", () => {
     expect(classifyModelCallError(new Error("mystery"))).toBe("recoverable");
     expect(classifyModelCallError("weird string throw")).toBe("recoverable");
     expect(classifyModelCallError(null)).toBe("recoverable");
+  });
+
+  it("retries a transient BYOK failure masked by AI Gateway's system-credential 400 retry", () => {
+    for (const statusCode of [408, 409, 429, 503]) {
+      const err = gatewayRoutedError({
+        providerAttempts: [
+          {
+            credentialType: "byok",
+            error: `Provider returned ${statusCode}`,
+            provider: "azure",
+            statusCode,
+          },
+          {
+            credentialType: "system",
+            error: "invalid_encrypted_content",
+            provider: "azure",
+            statusCode: 400,
+          },
+        ],
+      });
+
+      expect(classifyModelCallError(err)).toBe("retry");
+    }
+  });
+
+  it("retries a masked BYOK attempt with no HTTP status, including when routing is only in responseBody", () => {
+    const err = gatewayRoutedError({
+      omitData: true,
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "getaddrinfo ENOTFOUND my-azure.openai.azure.com",
+          provider: "azure",
+        },
+        {
+          credentialType: "system",
+          error: "invalid_encrypted_content",
+          provider: "azure",
+          statusCode: 400,
+        },
+      ],
+    });
+
+    expect(classifyModelCallError(err)).toBe("retry");
+    expect(modelCallErrorInfo(err)).toEqual({
+      code: "MODEL_CALL_FAILED",
+      message: "getaddrinfo ENOTFOUND my-azure.openai.azure.com",
+    });
+  });
+
+  it("keeps a masked non-transient BYOK 4xx terminal and names it by the BYOK error", () => {
+    const err = gatewayRoutedError({
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "Unsupported image media type",
+          provider: "azure",
+          statusCode: 400,
+        },
+        {
+          credentialType: "system",
+          error: "invalid_encrypted_content",
+          provider: "azure",
+          statusCode: 400,
+        },
+      ],
+    });
+
+    expect(classifyModelCallError(err)).toBe("terminal");
+    expect(modelCallErrorInfo(err)).toEqual({
+      code: "MODEL_CALL_FAILED",
+      message: "Unsupported image media type",
+    });
+  });
+
+  it("does not treat a fallback to another provider or model as a masked BYOK failure", () => {
+    const otherProvider = gatewayRoutedError({
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "Azure upstream unavailable",
+          provider: "azure",
+          statusCode: 503,
+        },
+        {
+          credentialType: "system",
+          error: "invalid_encrypted_content",
+          provider: "openai",
+          statusCode: 400,
+        },
+      ],
+    });
+    const otherModel = gatewayRoutedError({
+      modelAttempts: [
+        {
+          canonicalSlug: "openai/gpt-5",
+          providerAttempts: [
+            {
+              credentialType: "byok",
+              error: "Azure upstream unavailable",
+              provider: "azure",
+              statusCode: 503,
+            },
+            {
+              credentialType: "system",
+              error: "invalid_encrypted_content",
+              provider: "azure",
+              statusCode: 400,
+            },
+          ],
+        },
+        {
+          canonicalSlug: "anthropic/claude-opus-4.7",
+          providerAttempts: [
+            {
+              credentialType: "system",
+              error: "Bad Request",
+              provider: "anthropic",
+              statusCode: 400,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(classifyModelCallError(otherProvider)).toBe("terminal");
+    expect(classifyModelCallError(otherModel)).toBe("terminal");
   });
 });
 
@@ -517,7 +748,185 @@ describe("extractUpstreamRejectionMessage", () => {
 
     expect(summary).toBeNull();
   });
+
+  it("names a masked BYOK failure by the BYOK attempt even when the Gateway retry looks like a rate limit", () => {
+    const err = gatewayRoutedError({
+      gatewayName: "GatewayRateLimitError",
+      gatewayType: "rate_limit_exceeded",
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "Unable to download content from the provided URL before the timeout",
+          provider: "azure",
+          statusCode: 400,
+        },
+        {
+          credentialType: "system",
+          error: "Rate limit exceeded",
+          provider: "azure",
+          statusCode: 429,
+        },
+      ],
+      statusCode: 429,
+      upstreamMessage: "Rate limit exceeded",
+      upstreamType: "rate_limit_exceeded",
+    });
+
+    expect(extractUpstreamRejectionMessage(err)).toEqual({
+      name: "AI Gateway model request rejected",
+      message: "Unable to download content from the provided URL before the timeout",
+    });
+    expect(modelCallErrorInfo(err)).toEqual({
+      code: "MODEL_CALL_FAILED",
+      message: "Unable to download content from the provided URL before the timeout",
+    });
+  });
+
+  it("preserves refused-turn cleanup on non-transient masked BYOK policy refusals and keeps catalog framing when BYOK error is blank", () => {
+    const refusedByok = gatewayRoutedError({
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "Blocked by Azure cybersecurity policy",
+          provider: "azure",
+          statusCode: 400,
+        },
+        {
+          credentialType: "system",
+          error: cyberPolicyBody.message,
+          provider: "azure",
+          statusCode: 400,
+        },
+      ],
+      upstreamCode: cyberPolicyBody.code,
+      upstreamMessage: cyberPolicyBody.message,
+      upstreamType: cyberPolicyBody.type,
+    });
+    const transientByok = gatewayRoutedError({
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "Upstream unavailable",
+          provider: "azure",
+          statusCode: 503,
+        },
+        {
+          credentialType: "system",
+          error: cyberPolicyBody.message,
+          provider: "azure",
+          statusCode: 400,
+        },
+      ],
+      upstreamCode: cyberPolicyBody.code,
+      upstreamMessage: cyberPolicyBody.message,
+      upstreamType: cyberPolicyBody.type,
+    });
+    const blankByokError = gatewayRoutedError({
+      gatewayName: "GatewayRateLimitError",
+      gatewayType: "rate_limit_exceeded",
+      providerAttempts: [
+        { credentialType: "byok", error: "   ", provider: "azure", statusCode: 400 },
+        {
+          credentialType: "system",
+          error: "Rate limit exceeded",
+          provider: "azure",
+          statusCode: 429,
+        },
+      ],
+      statusCode: 429,
+      upstreamMessage: "Rate limit exceeded",
+      upstreamType: "rate_limit_exceeded",
+    });
+
+    expect(describeModelCallError(refusedByok)).toMatchObject({
+      message: "Blocked by Azure cybersecurity policy",
+      refused: true,
+      summary: null,
+    });
+    expect(describeModelCallError(transientByok)).toMatchObject({
+      message: "Upstream unavailable",
+      refused: false,
+      summary: null,
+    });
+    expect(describeModelCallError(blankByokError)).toMatchObject({
+      message: "AI Gateway rate-limited the request.",
+      summary: { id: "gateway-rate-limited" },
+    });
+  });
 });
+
+interface RoutedProviderAttemptInput {
+  readonly credentialType: "byok" | "system";
+  readonly error?: string;
+  readonly provider: string;
+  readonly statusCode?: number;
+  readonly success?: boolean;
+}
+
+function gatewayRoutedError(input: {
+  readonly gatewayName?: string;
+  readonly gatewayType?: string;
+  readonly modelAttempts?: readonly {
+    readonly canonicalSlug?: string;
+    readonly providerAttempts: readonly RoutedProviderAttemptInput[];
+  }[];
+  readonly omitData?: boolean;
+  readonly providerAttempts?: readonly RoutedProviderAttemptInput[];
+  readonly statusCode?: number;
+  readonly upstreamCode?: string;
+  readonly upstreamMessage?: string;
+  readonly upstreamType?: string;
+}): Error {
+  const statusCode = input.statusCode ?? 400;
+  const upstreamMessage =
+    input.upstreamMessage ??
+    "The encrypted content for item rs_1 could not be verified (invalid_encrypted_content).";
+  const upstreamType = input.upstreamType ?? "invalid_request_error";
+  const modelAttempts = input.modelAttempts ?? [{ providerAttempts: input.providerAttempts ?? [] }];
+  const responseBodyValue = {
+    error: {
+      ...(input.upstreamCode !== undefined && { code: input.upstreamCode }),
+      message: upstreamMessage,
+      type: upstreamType,
+    },
+    generationId: "gen_byok",
+    providerMetadata: {
+      gateway: {
+        routing: {
+          modelAttemptCount: modelAttempts.length,
+          modelAttempts: modelAttempts.map((attempt) => ({
+            canonicalSlug: attempt.canonicalSlug ?? "openai/gpt-5",
+            providerAttemptCount: attempt.providerAttempts.length,
+            providerAttempts: attempt.providerAttempts.map((entry) => ({
+              ...entry,
+              success: entry.success ?? false,
+            })),
+            success: false,
+          })),
+        },
+      },
+    },
+  };
+  const upstream = Object.assign(new Error(upstreamMessage), {
+    data: input.omitData === true ? undefined : responseBodyValue,
+    isRetryable: false,
+    name: "AI_APICallError",
+    responseBody: JSON.stringify(responseBodyValue),
+    statusCode,
+  });
+  return Object.assign(
+    new Error(`${input.gatewayName ?? "GatewayInvalidRequestError"}: ${upstreamMessage}`, {
+      cause: upstream,
+    }),
+    {
+      generationId: "gen_byok",
+      isRetryable: false,
+      name: input.gatewayName ?? "GatewayInvalidRequestError",
+      statusCode,
+      type: input.gatewayType ?? upstreamType,
+    },
+  );
+}
 
 function gatewayProviderToolFailure(input: {
   readonly unsupportedTypes: readonly string[];

@@ -10,6 +10,7 @@ const readSessionEventHistoryMock = vi.fn();
 const getWorldMock = vi.fn();
 
 vi.mock("#execution/workflow-runtime.js", () => ({
+  assertFollowableSession: vi.fn(),
   dispatchWorkflowSessionCommand: (...args: unknown[]) =>
     dispatchWorkflowSessionCommandMock(...args),
 }));

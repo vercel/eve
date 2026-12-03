@@ -18,5 +18,5 @@ export interface Storage {
   ): Promise<Experiment>;
   release(lease: Lease): Promise<void>;
   active(): Promise<Active | null>;
-  purge(): Promise<number>;
+  purge(options?: { recordsOnly?: boolean }): Promise<number>;
 }

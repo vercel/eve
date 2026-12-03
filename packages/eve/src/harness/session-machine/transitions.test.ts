@@ -968,6 +968,52 @@ describe("routing answers", () => {
     expect(accepted(session, events)).toEqual([]);
   });
 
+  it("withdraws open interactions once and skips already decided or missing ones", () => {
+    const session = waitingTurn();
+    const decided = routeAnswer(viewOf(session), {
+      decided: [
+        { answer: { interactionId: "approval-1", optionId: "approve" }, outcome: "accepted" },
+      ],
+      deliveries: [{ deliveryId: "d-answer" }],
+      forwarded: [{ deliveryId: "d-answer", interactionId: "approval-1", responseId: "r-1" }],
+      withdrawn: ["approval-1", "approval-1", "missing"],
+    }).events;
+    expect(decided.filter((event) => event.type === "interaction.settled")).toEqual([
+      {
+        data: {
+          cause: { responseId: "r-1" },
+          interactionId: "approval-1",
+          outcome: "accepted",
+          response: { optionId: "approve" },
+        },
+        type: "interaction.settled",
+      },
+    ]);
+    expect(accepted(session, decided)).toEqual([]);
+
+    const withdrawn = committed(viewOf(session), (view) =>
+      routeAnswer(view, {
+        decided: [],
+        deliveries: [{ deliveryId: "d-answer" }],
+        forwarded: [{ deliveryId: "d-answer", interactionId: "approval-1", responseId: "r-1" }],
+        withdrawn: ["approval-1", "approval-1", "missing"],
+      }),
+    );
+    expect(withdrawn.filter((event) => event.type === "response.settled")).toMatchObject([
+      {
+        data: { outcome: "withdrawn", reason: "asker-ended", responseId: "r-1" },
+        type: "response.settled",
+      },
+    ]);
+    expect(withdrawn.filter((event) => event.type === "interaction.settled")).toMatchObject([
+      {
+        data: { interactionId: "approval-1", outcome: "withdrawn", reason: "asker-ended" },
+        type: "interaction.settled",
+      },
+    ]);
+    expect(accepted(session, withdrawn)).toEqual([]);
+  });
+
   it("admits a forwarded answer once the asker admits it, while its batch waits", () => {
     const parent = runningCall();
     const mirrored = withPublished(

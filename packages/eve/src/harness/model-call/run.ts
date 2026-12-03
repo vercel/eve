@@ -3,10 +3,12 @@ import { cancelPromotedTasks } from "#tools/task-handoff.js";
 import { handleStepResult } from "#harness/step/after-model.js";
 
 import { HistoryStateKey } from "#context/keys.js";
+import { DefinitionFailedError } from "#definitions/kernel.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { stepCatalog } from "#definitions/step.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
+import type { ModelProfile } from "#harness/model-profile.js";
 import { enforceBudget, humanInputContext } from "#harness/hitl/index.js";
 import { failModelCredential, pauseForModelSignIn } from "./credential-failure.js";
 import { isScopedAuthorizationRequiredError } from "#runtime/connections/scoped-authorization.js";
@@ -20,6 +22,7 @@ import { nextRunId } from "#protocol/session-projection.js";
 import {
   failBoundaryEvent,
   failModelSelection,
+  failTurn,
   prepareModelCall,
   type Step,
 } from "#harness/step/context.js";
@@ -38,16 +41,17 @@ import type { StepResult } from "#harness/types.js";
 import { stepReference } from "#harness/step/context.js";
 import { ModelCaller } from "./call.js";
 import { type CredentialedModel, credentialedModel } from "./credential.js";
-import { credentialErrorIn, ModelCredentialFailure, refusesCredential } from "./errors.js";
-import { type EndsTurnTools, endsTurnTools, frameworkToolNames } from "./tools.js";
+import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
+import { type EndsTurnTools, endsTurnTools } from "./tools.js";
 import { reportModelCallFailure } from "./failure.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
-import { recordModelUsage } from "./usage.js";
+import { modelUsageRecorder } from "./usage.js";
 
 export interface ModelResponse {
   readonly catalog: StepCatalog;
   readonly durableModelPromptMessageCount?: number;
   readonly endsTurnTools: EndsTurnTools;
+  readonly profile: ModelProfile;
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly requestEnvelopeTokens?: number;
   readonly result: HarnessStepResult;
@@ -74,9 +78,9 @@ export async function runModelStep(
   if (requested !== undefined) return requested;
   const projectedMessages = projectPrompt(prompt);
   const catalog = await stepCatalog(step);
-  step.frameworkToolNames = frameworkToolNames(catalog);
   const { approvalMemory } = humanInputContext(step);
-  let earlyUsageRecord: Promise<void> | undefined;
+  const recordUsage = modelUsageRecorder(step, resolved.model);
+  let earlyUsageRecord: Promise<boolean> | undefined;
   const caller = new ModelCaller(step, prompt, {
     approvalMemory,
     catalog,
@@ -88,27 +92,30 @@ export async function runModelStep(
       if (next !== undefined) throw new Error("eve couldn't request the replacement model run.");
     },
     onBeforeInlineCalls: (pendingUsage) => {
-      earlyUsageRecord = recordModelUsage(step, {
-        model: resolved.model,
+      earlyUsageRecord = recordUsage({
         pendingUsage,
-        tools: catalog.advertised.size,
-      });
-      void earlyUsageRecord.catch(() => {});
+        tools: caller.catalog.advertised.size,
+      }).then(
+        () => true,
+        () => false,
+      );
     },
     startRun: async (attempt) => await startRun(step, attempt),
     projectedMessages,
     turnMessages: input.turn.messages,
   });
 
-  let result: HarnessStepResult;
+  let result: HarnessStepResult | undefined;
   try {
     result = await caller.call();
   } catch (error) {
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(step.config.abortSignal);
+    if (error instanceof DefinitionFailedError)
+      return await failTurn(step, error, "REACTION_FAILED");
     const credentialError = credentialErrorIn(error);
     if (credentialError !== undefined) {
-      if (generation.interrupted) return caller.steered();
+      if (generation.interrupted) return await caller.steered();
       if (credentialError instanceof ModelCredentialFailure)
         return await failModelCredential(
           step,
@@ -121,27 +128,36 @@ export async function runModelStep(
         step.session = changeHistory(step.session, { extend: messages });
       });
     }
-    const compactionFailed = await caller.failIfCompactionFailed();
+    const perUserModel = resolved.scoped !== undefined;
+    const compactionFailed = await caller.failIfCompactionFailed(perUserModel);
     if (compactionFailed !== undefined) return compactionFailed;
-    if (generation.interrupted) return caller.steered();
-    if (resolved.scoped !== undefined && refusesCredential(error))
-      return await failModelCredential(step, "MODEL_AUTHORIZATION_FAILED", error, resolved.scoped);
-    return reportModelCallFailure(step, error, caller.takeUnkeptUsage());
+    if (generation.interrupted) return await caller.steered();
+    return await reportModelCallFailure(step, error, {
+      perUserModel,
+      usage: caller.takeUnkeptUsage(),
+    });
   } finally {
-    await earlyUsageRecord?.catch(() => {});
+    const earlyRecorded = await earlyUsageRecord;
+    if (result === undefined && !earlyRecorded) {
+      await recordUsage({
+        ifChanged: true,
+        tools: caller.catalog.advertised.size,
+      }).catch(() => {});
+    }
   }
 
   let stepResult: StepResult;
   try {
-    await recordModelUsage(step, { model: resolved.model, tools: catalog.advertised.size });
+    await recordUsage({ tools: caller.catalog.advertised.size });
     generation.check();
     stepResult = await handleStepResult(step, {
-      catalog,
+      catalog: caller.catalog,
       durableModelPromptMessageCount:
         prompt.clientContext === undefined || prompt.clientContext.messages.length === 0
           ? caller.request.history.length
           : undefined,
-      endsTurnTools: endsTurnTools(catalog, step.endsTurn),
+      endsTurnTools: endsTurnTools(caller.catalog, step.endsTurn),
+      profile: caller.profile,
       promptMessages: caller.request.history,
       requestEnvelopeTokens: caller.requestEnvelopeTokens,
       result,

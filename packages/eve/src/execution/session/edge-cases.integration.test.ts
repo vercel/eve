@@ -8,7 +8,7 @@ import {
 } from "#internal/testing/test-session-hosts.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
-import { simulateReadableStream, type LanguageModel } from "ai";
+import { APICallError, simulateReadableStream, type LanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -1631,54 +1631,100 @@ describe("models that fail", () => {
     expect(ofType(events, "session.ended")).toEqual([]);
   });
 
-  it("fails the turn when OpenAI refuses the prompt for cybersecurity risk, and the session takes the next message", async () => {
-    const message = "This content was flagged for possible cybersecurity risk.";
-    const refusal = {
-      code: "cyber_policy",
-      data: { error: { code: "cyber_policy", message, type: "invalid_request" }, type: "error" },
-      isRetryable: false,
-      message,
-      statusCode: 400,
-      type: "invalid_request",
-    };
-    let nextPrompt = "";
-    const { events } = await withSession(
-      "edge-model-cyber-policy",
-      {
-        message: "What is a sandbox?",
-        model: scriptedModel(({ said }, raw) => {
-          if (said("sandbox")) return "An isolated VM.";
-          if (said("pricing")) {
-            nextPrompt = JSON.stringify(raw);
-            return "Usage-based.";
-          }
-          return {
-            stream: simulateReadableStream({
-              chunks: [
-                { type: "stream-start", warnings: [] },
-                { error: refusal, type: "error" },
-              ],
-            }) as StreamResult["stream"],
-          };
-        }),
-        tools: [],
+  it.each([
+    {
+      id: "cyber-policy",
+      title: "a streamed cyber_policy error",
+      refusedPrompt: "How do I scan my own server for open ports?",
+      refusedNeedle: "scan my own server",
+      refuse: () => {
+        const message = "This content was flagged for possible cybersecurity risk.";
+        const refusal = {
+          code: "cyber_policy",
+          data: {
+            error: { code: "cyber_policy", message, type: "invalid_request" },
+            type: "error",
+          },
+          isRetryable: false,
+          message,
+          statusCode: 400,
+          type: "invalid_request",
+        };
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              { error: refusal, type: "error" },
+            ],
+          }) as StreamResult["stream"],
+        };
       },
-      async (session) => {
-        await session.next("answered");
-        await session.send("How do I scan my own server for open ports?");
-        await session.next("refused");
-        await session.send("How does pricing work?");
-        await session.next("recovered");
+    },
+    {
+      id: "invalid-prompt",
+      title: "an HTTP 400 invalid_prompt APICallError",
+      refusedPrompt: "A prompt that triggers the provider policy filter.",
+      refusedNeedle: "triggers the provider policy filter",
+      refuse: () => {
+        const message =
+          "Invalid prompt: your prompt was flagged as potentially violating our usage policy.";
+        const body = {
+          error: {
+            code: "invalid_prompt",
+            message,
+            type: "invalid_request_error",
+          },
+        };
+        throw new APICallError({
+          data: body,
+          isRetryable: false,
+          message,
+          requestBodyValues: {},
+          responseBody: JSON.stringify(body),
+          statusCode: 400,
+          url: "https://api.openai.com/v1/responses",
+        });
       },
-    );
+    },
+  ])(
+    "fails the turn when the provider refuses a prompt with $title, and the session takes the next message",
+    async ({ id, refusedPrompt, refusedNeedle, refuse }) => {
+      let nextPrompt = "";
+      const { events } = await withSession(
+        `edge-model-${id}`,
+        {
+          message: "What is a sandbox?",
+          model: scriptedModel(({ said }, raw) => {
+            if (said("sandbox")) return "An isolated VM.";
+            if (said("pricing")) {
+              nextPrompt = JSON.stringify(raw);
+              return "Usage-based.";
+            }
+            return refuse();
+          }),
+          tools: [],
+        },
+        async (session) => {
+          await session.next("answered");
+          await session.send(refusedPrompt);
+          await session.next("refused");
+          await session.send("How does pricing work?");
+          await session.next("recovered");
+        },
+      );
 
-    expect(turnOutcomes(events)).toEqual(["turn_0:completed", "turn_1:failed", "turn_2:completed"]);
-    expect(ofType(events, "session.ended")).toEqual([]);
-    expect(nextPrompt).toContain("What is a sandbox?");
-    expect(nextPrompt).toContain("An isolated VM.");
-    expect(nextPrompt).toContain("How does pricing work?");
-    expect(nextPrompt).not.toContain("scan my own server");
-  });
+      expect(turnOutcomes(events)).toEqual([
+        "turn_0:completed",
+        "turn_1:failed",
+        "turn_2:completed",
+      ]);
+      expect(ofType(events, "session.ended")).toEqual([]);
+      expect(nextPrompt).toContain("What is a sandbox?");
+      expect(nextPrompt).toContain("An isolated VM.");
+      expect(nextPrompt).toContain("How does pricing work?");
+      expect(nextPrompt).not.toContain(refusedNeedle);
+    },
+  );
 
   it("ends the session when the provider rejects the key, naming the turn it failed in", async () => {
     const { events } = await withSession(
@@ -2208,6 +2254,61 @@ describe("work delegated to a child session", () => {
       ["alice", "b", "applied"],
       ["bob", "a", "refused"],
       ["bob", "b", "refused"],
+    ]);
+  });
+
+  it("reports a child cancelled on its own as a failed task instead of an empty completed result", async () => {
+    let parentRead = "";
+    const model = scriptedModel((_prompt, raw) => {
+      const prompt = JSON.stringify(raw);
+      const called = (tool: string) => prompt.includes(`"toolName":"${tool}"`);
+      const first = raw.find((message) => message.role === "user");
+      if (JSON.stringify(first?.content).includes("CHILD:"))
+        return called("deploy")
+          ? "Child deployed."
+          : [{ toolName: "deploy", toolCallId: "call_child_deploy" }];
+      if (!called("agent"))
+        return [
+          { input: { message: "CHILD: deploy a." }, toolName: "agent", toolCallId: "call_a" },
+        ];
+      const taskResult = raw
+        .filter((message) => message.role === "user")
+        .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+        .find(
+          (part): part is { readonly text: string; readonly type: "text" } =>
+            part.type === "text" && part.text.includes("<task_result "),
+        )?.text;
+      if (taskResult === undefined) {
+        const waits = prompt.split('"toolName":"eve__task_wait"').length - 1;
+        return [{ input: {}, toolName: "eve__task_wait", toolCallId: `call_wait_${waits}` }];
+      }
+      parentRead = taskResult;
+      return "Reported.";
+    });
+    const { events, ran } = await withSession(
+      "edge-child-cancelled-alone",
+      { message: "Delegate the deploy.", model, tools: [{ approval: true, name: "deploy" }] },
+      async (session) => {
+        await session.until("relayed approval", (event) => event.type === "interaction.opened");
+        const [child] = childSessions(session.events());
+        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(child!)), {
+          auth: ALICE,
+          deliveryId: "cancel_child",
+          kind: "cancel",
+        });
+        await session.until("parent settles", (event) => event.type === "turn.settled");
+      },
+    );
+
+    expect(ran).toEqual([]);
+    expect(parentRead).toContain('status="failed"');
+    expect(parentRead).toContain("cancelled before it finished");
+    expect(
+      ofType(events, "call.settled").find((event) => event.data.callId === "call_a")?.data,
+    ).toMatchObject({ outcome: "failed" });
+    expect(ofType(events, "task.ended").map((event) => event.data.outcome)).toEqual(["failed"]);
+    expect(ofType(events, "interaction.settled").map((event) => event.data.outcome)).toEqual([
+      "interrupted",
     ]);
   });
 

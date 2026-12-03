@@ -390,7 +390,7 @@ async function settleStrandedCommand<TCommand extends SessionCommand>(
   }
 }
 
-async function assertFollowableSession(sessionId: string): Promise<void> {
+export async function assertFollowableSession(sessionId: string): Promise<void> {
   try {
     await Promise.all([
       assertRunnableSessionInbox(sessionInboxHookToken(sessionCommandHookToken(sessionId))),

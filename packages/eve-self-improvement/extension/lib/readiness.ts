@@ -3,7 +3,7 @@ import { bindings } from "./controller.js";
 import { credential, hmacSecret, type Config } from "./config.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { openIndependent, checkout } from "./hosted.js";
-import { GitHub, Vercel } from "./providers.js";
+import { errorSummary, GitHub, Vercel } from "./providers.js";
 import { store, storageBackend } from "./store.js";
 import { verifyRelease } from "./verify.js";
 import type { Check, Experiment } from "./types.js";
@@ -16,7 +16,11 @@ export async function checkReadiness(
   const probe = async (name: string, run: () => Promise<string>) => {
     try {
       checks.push({ name, status: "passed", reason: await run() });
-    } catch {
+    } catch (error) {
+      console.error("[self-improvement] readiness check failed:", {
+        check: name,
+        error: errorSummary(error),
+      });
       checks.push({
         name,
         status: "failed",
@@ -39,7 +43,7 @@ export async function checkReadiness(
       key = `doctor:${randomUUID()}`;
     await db.put(key, { probe: true }, -1);
     const before = await db.hasRecord(key);
-    await db.purge();
+    await db.purge({ recordsOnly: true });
     const after = await db.hasRecord(key);
     if (!before || after) throw new Error("Retention deletion not observed");
     return `${storageBackend(c)}: authenticated write/read and physical expiry deletion verified in this instance's namespace`;

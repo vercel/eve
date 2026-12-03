@@ -315,6 +315,27 @@ it("fails the task with the reason the agent's turn failed and how to retry", as
   });
 });
 
+it.each([
+  ["agentToolServeWorkflow", "reviewer", () => startReview()],
+  ["agentModelsServeWorkflow", "agent", () => startModelReview("haiku")],
+])(
+  "fails %s instead of replying empty when the agent's turn is cancelled on its own",
+  async (_workflow, toolName, start) => {
+    const started = await start();
+    await settle();
+    agent.turns[0]?.(turnEnded({ kind: "cancelled" }));
+    await settle();
+
+    expect(replies()).toEqual([]);
+    await expect(started.outcome).resolves.toMatchObject({
+      error: {
+        message: `The agent's turn was cancelled before it finished, so it has no result.\nThis task has ended; to retry, call ${toolName} without taskId.`,
+      },
+      status: "failed",
+    });
+  },
+);
+
 it("carries the task's running usage on each reply", async () => {
   const started = await startReview();
   agent.turns[0]?.(

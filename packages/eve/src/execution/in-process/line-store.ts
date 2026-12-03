@@ -3,11 +3,13 @@ import type { SessionLineStore } from "#execution/session-line-store.js";
 interface MemoryStream {
   readonly chunks: Uint8Array[];
   closed: boolean;
+  expired: boolean;
   readonly waiters: Set<() => void>;
 }
 
 export interface MemoryLineStore extends SessionLineStore {
   open(sessionId: string): WritableStream<Uint8Array>;
+  expire(sessionId: string): void;
   sessions(): readonly string[];
 }
 
@@ -16,6 +18,11 @@ export function createMemoryLineStore(): MemoryLineStore {
   const streamOf = (sessionId: string): MemoryStream => {
     const stream = streams.get(sessionId);
     if (stream === undefined) throw new Error(`Session "${sessionId}" has no stream here.`);
+    if (stream.expired) {
+      throw Object.assign(new Error(`Session "${sessionId}" has expired.`), {
+        name: "StreamExpiredError",
+      });
+    }
     return stream;
   };
   const wake = (stream: MemoryStream): void => {
@@ -25,6 +32,14 @@ export function createMemoryLineStore(): MemoryLineStore {
 
   return {
     sessions: () => [...streams.keys()],
+    expire(sessionId) {
+      const stream = streams.get(sessionId);
+      if (stream === undefined) return;
+      stream.chunks.length = 0;
+      stream.closed = true;
+      stream.expired = true;
+      wake(stream);
+    },
     async assertReadable(sessionId) {
       streamOf(sessionId);
     },
@@ -33,7 +48,12 @@ export function createMemoryLineStore(): MemoryLineStore {
     },
     open(sessionId) {
       if (streams.has(sessionId)) throw new Error(`Session "${sessionId}" already has a stream.`);
-      const stream: MemoryStream = { chunks: [], closed: false, waiters: new Set() };
+      const stream: MemoryStream = {
+        chunks: [],
+        closed: false,
+        expired: false,
+        waiters: new Set(),
+      };
       streams.set(sessionId, stream);
       return new WritableStream<Uint8Array>({
         write(chunk) {

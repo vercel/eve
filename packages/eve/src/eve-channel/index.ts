@@ -1,5 +1,6 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
 import { readStubFailure, readMatchedStubRules } from "#execution/tool-stubs/steps.js";
+import { readInProcessRun } from "#execution/hosts.js";
 import { getRun } from "#internal/workflow/runtime.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { descendantStreamResponse } from "#eve-channel/descendant-stream.js";
@@ -658,7 +659,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const sessionId = requireSessionId(params);
         if (sessionId instanceof Response) return sessionId;
         try {
-          if (!(await getRun(sessionId).exists)) {
+          if (readInProcessRun(sessionId) === undefined && !(await getRun(sessionId).exists)) {
             return Response.json({ error: "Session not found.", ok: false }, { status: 404 });
           }
           return Response.json(

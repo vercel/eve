@@ -160,7 +160,7 @@ export default git({
 });
 ```
 
-See [Control access with `authorize`](/docs/code-extension#control-access-with-authorize).
+Implement `brokerGitHubLease` in `agent/lib/github.ts` to merge lease rules onto your base network policy; see [Install credential leases with `broker`](/docs/code-extension#install-credential-leases-with-broker). See [Control access with `authorize`](/docs/code-extension#control-access-with-authorize) for access rules.
 
 ## Remove the code extension's `worker` option
 

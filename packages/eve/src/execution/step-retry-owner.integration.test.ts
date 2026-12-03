@@ -14,6 +14,7 @@ import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { viewOfEvents } from "#protocol/session-projection/fold.js";
 import { waiting } from "#protocol/session-projection/selectors.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
+import type { ToolContext } from "#tools/definition.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -375,4 +376,216 @@ it("closes an unstarted approved workflow call when a sibling call interrupts th
   expect(prompts[1]).toContain(
     "This call was approved, but the step was interrupted before it started.",
   );
+});
+
+const REPRO_BOB = {
+  attributes: {},
+  authenticator: "repro",
+  issuer: "repro",
+  principalId: "bob",
+  principalType: "user" as const,
+};
+
+const REPRO_ALICE = {
+  attributes: {},
+  authenticator: "repro",
+  issuer: "repro",
+  principalId: "alice",
+  principalType: "user" as const,
+};
+
+function authRecorder() {
+  const seen: {
+    readonly authenticator: string | undefined;
+    readonly caller: string | null;
+    readonly steeredBy: readonly string[] | undefined;
+  }[] = [];
+  const record = (ctx: ToolContext) => {
+    seen.push({
+      authenticator: ctx.session.auth.current?.authenticator,
+      caller: ctx.session.auth.current?.principalId ?? null,
+      steeredBy: ctx.session.auth.steeredBy?.map((person) => person.principalId),
+    });
+  };
+  return {
+    checkTool: {
+      execute: (ctx: ToolContext) => {
+        record(ctx);
+        return { ok: true };
+      },
+      name: "check",
+    },
+    record,
+    seen,
+  };
+}
+
+it("recovers a new caller's interrupted turn-starting step and accepts that caller's steering follow-up", async () => {
+  const toolStarted = Promise.withResolvers<void>();
+  const releaseTool = Promise.withResolvers<void>();
+  const auth = authRecorder();
+
+  await withInterruptedSession(
+    "retry-new-caller-steering",
+    {
+      initialAuth: REPRO_BOB,
+      loseTurnStep: (completion) => completion === 2,
+      respond: (prompt, call) => {
+        if (prompt.includes("follow-up from Bob")) {
+          return prompt.includes("bob-check")
+            ? textStreamResult("Done for Bob.")
+            : toolCallStreamResult({ input: "{}", toolCallId: "bob-check", toolName: "check" });
+        }
+        if (prompt.includes("follow-up from Alice")) {
+          return prompt.includes("alice-steered-check")
+            ? textStreamResult("Handled Alice's follow-up.")
+            : toolCallStreamResult({
+                input: "{}",
+                toolCallId: "alice-steered-check",
+                toolName: "check",
+              });
+        }
+        if (prompt.includes("run slow tool for Alice")) {
+          return toolCallStreamResult({
+            input: "{}",
+            toolCallId: `slow-${call}`,
+            toolName: "slow_wait",
+          });
+        }
+        return textStreamResult("Hello Bob.");
+      },
+      tools: [
+        {
+          execute: async (ctx) => {
+            auth.record(ctx);
+            toolStarted.resolve();
+            await releaseTool.promise;
+            return { waited: true };
+          },
+          name: "slow_wait",
+        },
+        auth.checkTool,
+      ],
+    },
+    async (session) => {
+      const first = await session.next("Bob's turn");
+      expect(ofType(first, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+
+      await session.send("run slow tool for Alice", { auth: REPRO_ALICE });
+      await toolStarted.promise;
+      try {
+        await session.send("follow-up from Alice", { auth: REPRO_ALICE });
+      } finally {
+        releaseTool.resolve();
+      }
+
+      const second = await session.next("Alice's steered turn");
+      expect(ofType(second, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+
+      await session.send("follow-up from Bob", { auth: REPRO_BOB });
+      const third = await session.next("Bob's follow-up turn");
+      expect(ofType(third, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+      expect(transcript(session.events())).toEqual([
+        { outcome: "completed", reply: ["Hello Bob."] },
+        { outcome: "completed", reply: ["Handled Alice's follow-up."] },
+        { outcome: "completed", reply: ["Done for Bob."] },
+      ]);
+      expect(session.interrupted()).toBe(1);
+    },
+  );
+
+  expect(auth.seen).toEqual([
+    { authenticator: "repro", caller: "alice", steeredBy: undefined },
+    { authenticator: "repro", caller: "alice", steeredBy: undefined },
+    { authenticator: "repro", caller: "bob", steeredBy: undefined },
+  ]);
+});
+
+it("uses the new caller's auth when a retain-policy turn-starting step reruns", async () => {
+  const auth = authRecorder();
+
+  await withInterruptedSession(
+    "retry-retain-new-caller",
+    {
+      initialAuth: REPRO_BOB,
+      loseTurnStep: (completion) => completion === 2,
+      respond: (prompt, call) => {
+        if (prompt.includes("Alice starts turn")) {
+          if (prompt.includes('"toolName":"check"')) {
+            return textStreamResult("Done for Alice.");
+          }
+          return prompt.includes("result was lost")
+            ? toolCallStreamResult({ input: "{}", toolCallId: "alice-check", toolName: "check" })
+            : toolCallStreamResult({ input: "{}", toolCallId: `work-${call}`, toolName: "work" });
+        }
+        return textStreamResult("Hello Bob.");
+      },
+      tools: [{ name: "work" }, auth.checkTool],
+    },
+    async (session) => {
+      const first = await session.next("Bob's turn");
+      expect(ofType(first, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+
+      await session.send("Alice starts turn", { auth: REPRO_ALICE, principalPolicy: "retain" });
+      const second = await session.next("Alice's turn");
+      expect(ofType(second, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+      expect(session.interrupted()).toBe(1);
+    },
+  );
+
+  expect(auth.seen).toEqual([{ authenticator: "repro", caller: "alice", steeredBy: undefined }]);
+});
+
+it("keeps the running turn's caller when a mid-turn retain-policy steering step settles before losing completion", async () => {
+  const toolStarted = Promise.withResolvers<void>();
+  const releaseTool = Promise.withResolvers<void>();
+  const auth = authRecorder();
+
+  await withInterruptedSession(
+    "retry-retain-midturn-settled",
+    {
+      initialAuth: REPRO_ALICE,
+      loseTurnStep: (completion) => completion === 2,
+      respond: (prompt) => {
+        if (prompt.includes("Verify caller")) {
+          return prompt.includes('"toolName":"check"')
+            ? textStreamResult("Verified.")
+            : toolCallStreamResult({ input: "{}", toolCallId: "verify-check", toolName: "check" });
+        }
+        if (prompt.includes("Bob chimes in")) {
+          return textStreamResult("Acknowledged Bob while keeping Alice.");
+        }
+        return toolCallStreamResult({ input: "{}", toolCallId: "hold-1", toolName: "hold" });
+      },
+      tools: [
+        {
+          execute: async () => {
+            toolStarted.resolve();
+            await releaseTool.promise;
+            return { held: true };
+          },
+          name: "hold",
+        },
+        auth.checkTool,
+      ],
+    },
+    async (session) => {
+      await toolStarted.promise;
+      try {
+        await session.send("Bob chimes in", { auth: REPRO_BOB, principalPolicy: "retain" });
+      } finally {
+        releaseTool.resolve();
+      }
+
+      const first = await session.next("Alice's steered turn");
+      expect(ofType(first, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+      await vi.waitFor(() => expect(session.interrupted()).toBe(1));
+
+      await session.send("Verify caller", { auth: undefined });
+      const second = await session.next("follow-up turn");
+      expect(ofType(second, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
+    },
+  );
+
+  expect(auth.seen).toEqual([{ authenticator: "repro", caller: "alice", steeredBy: undefined }]);
 });

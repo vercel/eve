@@ -111,7 +111,7 @@ export async function appendTaskContext(input: {
   readonly messages: readonly HarnessModelMessage[];
   readonly outputContext: ToolModelOutputContextFactory;
   readonly session: HarnessSession;
-  readonly tools: HarnessToolLookup;
+  readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
 }): Promise<{
   readonly messages: readonly HarnessModelMessage[];
   readonly session: HarnessSession;
@@ -132,16 +132,15 @@ export async function appendTaskContext(input: {
 async function deliverTaskResults(input: {
   readonly outputContext: ToolModelOutputContextFactory;
   readonly session: HarnessSession;
-  readonly tools: HarnessToolLookup;
+  readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
 }): Promise<{ readonly message?: string; readonly session: HarnessSession }> {
   const { table, taken } = takeTaskResults(readTaskTable(input.session.state));
   if (taken.length === 0) return { session: input.session };
+  const tools = typeof input.tools === "function" ? await input.tools() : input.tools;
   const blocks: TaskResultBlock[] = [];
   for (const record of taken) {
     for (const result of record.results) {
-      blocks.push(
-        await toResultBlock(record, result, input.tools.get(record.name), input.outputContext),
-      );
+      blocks.push(await toResultBlock(record, result, tools.get(record.name), input.outputContext));
     }
   }
   return { message: renderTaskResults(blocks), session: writeTaskTable(input.session, table) };
