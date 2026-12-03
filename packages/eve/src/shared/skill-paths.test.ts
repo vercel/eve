@@ -58,10 +58,13 @@ describe("skill path helpers", () => {
     expect(sandbox.commandLog).toEqual([]);
   });
 
-  it("falls back to skills/ under the workspace root when HOME is unusable", async () => {
+  it.each([
+    { home: "", notesPath: "$HOME/notes/todo.md" },
+    { home: "/", notesPath: "/notes/todo.md" },
+  ])("falls back to workspace skills/ with HOME='$home'", async ({ home, notesPath }) => {
     const { session } = mockSandbox({
       commands: {
-        [HOME_PROBE_COMMAND]: { exitCode: 0, stderr: "", stdout: "\n" },
+        [HOME_PROBE_COMMAND]: { exitCode: 0, stderr: "", stdout: `${home}\n` },
       },
     });
     const sandbox = { ...session, resolvePath: (path: string) => posix.resolve("/srv/app", path) };
@@ -73,6 +76,9 @@ describe("skill path helpers", () => {
         sandbox,
       }),
     ).resolves.toBe("/srv/app/skills/research/references/catalog.md");
+    await expect(resolveSandboxModelPath({ path: "$HOME/notes/todo.md", sandbox })).resolves.toBe(
+      notesPath,
+    );
   });
 
   it("resolves model-facing seed paths before writing to the sandbox", async () => {
