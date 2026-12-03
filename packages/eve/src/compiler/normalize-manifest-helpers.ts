@@ -7,9 +7,11 @@ import { mountRefNamespace } from "#discover/extensions.js";
 import type { AgentSourceManifest, LocalSubagentSourceRef } from "#discover/manifest.js";
 import type {
   CompiledAgentDefinition,
+  CompiledChannelDefinition,
   CompiledExtensionMount,
   CompiledRemoteAgentNode,
   CompiledSubagentNode,
+  CompiledUnroutedChannelDefinition,
 } from "#compiler/manifest.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { ExtensionCompileMount } from "#compiler/load-binding-namespace.js";
@@ -191,7 +193,8 @@ export function createCompiledRemoteAgent(input: {
 
 export function compileChannelRoutes(
   state: FinalizedNodeSourceState,
-  channels: readonly import("#compiler/manifest.js").CompiledChannelDefinition[],
+  channels: readonly CompiledChannelDefinition[],
+  unrouted: readonly CompiledUnroutedChannelDefinition[],
   diagnostics: CompilerDiagnostic[],
   nodeId: string,
 ) {
@@ -206,8 +209,9 @@ export function compileChannelRoutes(
         describeAgentSourceCandidate(candidate),
       ]),
     ),
+    unrouted,
   });
-  for (const channel of channelRoutes.effective) {
+  for (const channel of [...channelRoutes.effective, ...channelRoutes.unrouted]) {
     state.evaluation.requireRuntimeEntry(channel.sourceId);
   }
   return channelRoutes;

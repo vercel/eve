@@ -235,6 +235,9 @@ export const compiledChannelRoutePlanSchema: z.ZodType<CompiledChannelRoutePlan>
     effective: z.array(compiledChannelDefinitionSchema).readonly(),
     preflight: z.array(compiledChannelPreflightDefinitionSchema).readonly(),
     shadowed: z.array(compiledShadowedChannelRouteSchema).readonly(),
+    unrouted: z
+      .array(compiledChannelDefinitionSchema.omit({ cors: true, method: true, urlPath: true }))
+      .readonly(),
   })
   .strict();
 

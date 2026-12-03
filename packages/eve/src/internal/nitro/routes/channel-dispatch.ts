@@ -317,6 +317,7 @@ function channelsByRouteKey(
   if (index === undefined) {
     const byRouteKey = new Map<string, ResolvedChannelDefinition>();
     for (const channel of channels) {
+      if (channel.method === undefined || channel.urlPath === undefined) continue;
       const routeKey = `${channel.method.toUpperCase()} ${channel.urlPath}`;
       if (!byRouteKey.has(routeKey)) byRouteKey.set(routeKey, channel);
     }

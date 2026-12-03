@@ -58,7 +58,7 @@ export async function handleDevSessionCreateRequest(
   const eveRoute =
     bundle.channels.find(
       (channel) =>
-        channel.method.toUpperCase() === "POST" && channel.urlPath === EVE_SESSION_ROUTE_PATH,
+        channel.method?.toUpperCase() === "POST" && channel.urlPath === EVE_SESSION_ROUTE_PATH,
     ) ?? bundle.channels.find((channel) => channel.name === "eve");
   const eveAuth = getEveChannelAuth(eveRoute?.definition);
 

@@ -3,6 +3,7 @@ import type {
   CompiledChannelPreflightDefinition,
   CompiledChannelRoutePlan,
   CompiledShadowedChannelRoute,
+  CompiledUnroutedChannelDefinition,
 } from "#compiler/manifest.js";
 import type { AgentModuleBinding, AgentSourceDescriptor } from "#compiler/source-graph.js";
 import {
@@ -22,6 +23,7 @@ export function createCompiledChannelRoutePlan(input: {
   readonly diagnostics?: CompilerDiagnostic[];
   readonly nodeId: string;
   readonly sources: Readonly<Record<string, AgentSourceDescriptor>>;
+  readonly unrouted: readonly CompiledUnroutedChannelDefinition[];
 }): CompiledChannelRoutePlan {
   const effective: CompiledChannelDefinition[] = [];
   const shadowed: CompiledShadowedChannelRoute[] = [];
@@ -85,6 +87,7 @@ export function createCompiledChannelRoutePlan(input: {
     effective: Object.freeze(effective),
     preflight: Object.freeze(preflight),
     shadowed: Object.freeze(shadowed),
+    unrouted: Object.freeze([...input.unrouted]),
   };
 }
 

@@ -91,6 +91,7 @@ function manifest(world?: string): Parameters<typeof createHostRouteTable>[0]["m
       ],
       preflight: [{ cors: {}, method: "OPTIONS", sourceIds: ["app:probe"], urlPath: "/stream" }],
       shadowed: [],
+      unrouted: [],
     },
     config: {
       name: "probe-agent",
