@@ -32,6 +32,7 @@ The [shared connection options](../connections#options) apply, with `tools` as t
 | -------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `protocolVersionDiscovery` | `true`  | Set `false` for a server that needs the `initialize` handshake. See [protocol discovery](#configure-protocol-discovery). |
 | `forwardPrincipal`         | `false` | Send the turn's user to another eve agent. See [Forward the caller](#forward-the-caller-to-an-eve-agent).                |
+| `listingTimeoutMs`         | `10000` | How long to wait for the server to list its tools or events, up to `120000`. Raise it for a server that starts slowly.   |
 | `experimental.events`      | None    | Run your code when the server sends an event. See [Events](#events-experimental).                                        |
 
 ## Use Vercel Connect for OAuth
@@ -359,6 +360,7 @@ eve serves `POST /eve/v1/hooks/:connectionName`, under any configured agent or p
 | The model does not find the remote tool    | Improve the connection `description`, then check `tools.allow` / `tools.block`.                                                            |
 | OAuth works locally but fails after deploy | Attach the Connect connector to the deployed Vercel project and verify the UID in `connect("...")`.                                        |
 | The server rejects requests                | Confirm the MCP URL, transport support, auth scheme, required headers, and application-provided arguments.                                 |
+| `did not list its tools within 10s`        | The server answered `tools/list` too slowly, often while it cold-starts. Raise `listingTimeoutMs`.                                         |
 
 ## What to read next
 

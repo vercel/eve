@@ -52,6 +52,14 @@ export interface McpClientConnectionDefinition {
    */
   readonly forwardPrincipal?: boolean;
   /**
+   * How long eve waits, in milliseconds, for the server to list its tools or
+   * events before it reports the connection as unavailable for that search.
+   * Raise it for a server that starts slowly, such as one that cold-starts on
+   * the first request. Must be a positive integer of at most `120000`.
+   * @default 10000
+   */
+  readonly listingTimeoutMs?: number;
+  /**
    * Human-readable summary of the connection and its tools.
    *
    * The model sees it in the catalog listing eve announces, so it can

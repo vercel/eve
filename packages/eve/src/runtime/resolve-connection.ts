@@ -4,6 +4,7 @@ import { expectObjectRecord } from "#internal/authored-module.js";
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
 import type { ConnectionToolCallDefinition } from "#public/definitions/connections/tool-call.js";
 import {
+  normalizeListingTimeoutMs,
   normalizeMcpClientConnectionDefinition,
   normalizeOpenApiConnectionDefinition,
 } from "#internal/authored-definition/connection.js";
@@ -65,6 +66,7 @@ export async function resolveConnectionDefinition(
       protocol: ResolvedConnectionDefinition["protocol"];
       protocolVersionDiscovery?: boolean;
       forwardPrincipal?: boolean;
+      listingTimeoutMs?: number;
       sourceId: string;
       sourceKind: "module";
       spec?: ResolvedConnectionDefinition["spec"];
@@ -120,6 +122,13 @@ export async function resolveConnectionDefinition(
         throw new Error('"forwardPrincipal" must be a boolean.');
       }
       result.forwardPrincipal = resolvedRecord.forwardPrincipal;
+    }
+
+    if (definition.protocol === "mcp" && resolvedRecord.listingTimeoutMs !== undefined) {
+      result.listingTimeoutMs = normalizeListingTimeoutMs(
+        resolvedRecord.listingTimeoutMs,
+        `Connection "${definition.connectionName}":`,
+      );
     }
 
     if (definition.experimental_events === true) {
@@ -257,6 +266,7 @@ export function resolveDynamicConnectionValue(
     toolCall: normalized.toolCall,
     protocolVersionDiscovery: normalized.protocolVersionDiscovery,
     forwardPrincipal: normalized.forwardPrincipal,
+    listingTimeoutMs: normalized.listingTimeoutMs,
     tools: normalized.tools,
     url: normalized.url,
   });
