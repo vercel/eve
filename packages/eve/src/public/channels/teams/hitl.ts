@@ -162,7 +162,8 @@ export function deriveTeamsAnswers(activity: TeamsActivity): readonly ValidatedA
   const optionId =
     typeof payload.optionId === "string"
       ? payload.optionId
-      : typeof value[TEAMS_HITL_CHOICE_INPUT_ID] === "string"
+      : typeof value[TEAMS_HITL_CHOICE_INPUT_ID] === "string" &&
+          value[TEAMS_HITL_CHOICE_INPUT_ID].length > 0
         ? value[TEAMS_HITL_CHOICE_INPUT_ID]
         : undefined;
   const text =
@@ -197,13 +198,28 @@ export function teamsInvokeResponse(
   };
 }
 
+/**
+ * Whether the card offers its options as an `Input.ChoiceSet`: always for `display: "select"`,
+ * and for any other display with more options than Teams shows as card actions, so none drop.
+ */
+function rendersChoiceSet(request: Interaction): boolean {
+  const options = request.request.options;
+  return (
+    options !== undefined &&
+    options.length > 0 &&
+    (request.request.display === "select" || options.length > TEAMS_ADAPTIVE_CARD_ACTION_LIMIT)
+  );
+}
+
 function renderInputs(request: Interaction): readonly Record<string, unknown>[] {
-  if (
-    request.request.display === "select" &&
-    request.request.options &&
-    request.request.options.length > 0
-  ) {
-    const { initialOptionId, options } = request.request;
+  const freeform = {
+    id: TEAMS_HITL_FREEFORM_INPUT_ID,
+    isMultiline: true,
+    placeholder: "Type your answer",
+    type: "Input.Text",
+  };
+  if (rendersChoiceSet(request)) {
+    const { initialOptionId, options = [] } = request.request;
     const choiceSet: Record<string, unknown> = {
       choices: options.map((option) => ({
         title: truncate(option.label, TEAMS_ADAPTIVE_CARD_CHOICE_TITLE_MAX_LENGTH),
@@ -215,7 +231,10 @@ function renderInputs(request: Interaction): readonly Record<string, unknown>[] 
       type: "Input.ChoiceSet",
     };
     if (options.some((option) => option.id === initialOptionId)) choiceSet.value = initialOptionId;
-    return [choiceSet];
+    // A select keeps its single choice set; an overflowed button card keeps its free-text answer.
+    return request.request.display !== "select" && request.request.allowFreeform === true
+      ? [choiceSet, freeform]
+      : [choiceSet];
   }
 
   if (
@@ -223,14 +242,7 @@ function renderInputs(request: Interaction): readonly Record<string, unknown>[] 
     !request.request.options ||
     request.request.options.length === 0
   ) {
-    return [
-      {
-        id: TEAMS_HITL_FREEFORM_INPUT_ID,
-        isMultiline: true,
-        placeholder: "Type your answer",
-        type: "Input.Text",
-      },
-    ];
+    return [freeform];
   }
 
   return [];
@@ -254,8 +266,8 @@ function renderActions(
     return value;
   };
   const options = request.request.options;
-  if (options && options.length > 0 && request.request.display !== "select") {
-    return options.slice(0, TEAMS_ADAPTIVE_CARD_ACTION_LIMIT).map((option) => ({
+  if (options && options.length > 0 && !rendersChoiceSet(request)) {
+    return options.map((option) => ({
       data: {
         [TEAMS_HITL_DATA_KEY]: payload(option.id),
       },
