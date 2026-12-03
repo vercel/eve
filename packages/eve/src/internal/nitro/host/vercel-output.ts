@@ -17,11 +17,9 @@ import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { HostRouteTable } from "#internal/nitro/host/host-routes.js";
 import { VERCEL_SCHEDULES_FUNCTION_ROUTE } from "#internal/nitro/host/vercel-build-output-config.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { loadSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-artifacts.js";
 import { isErrnoCode, isObject } from "#shared/guards.js";
-import {
-  sandboxPreparedArtifactsManifestSchema,
-  type SandboxPreparedArtifactEntry,
-} from "#shared/sandbox-prepared-artifacts.js";
 
 const JUST_BASH_PROVIDER_NAME = "just-bash";
 const SAFE_TEMPLATE_KEY_RE = /^[a-zA-Z0-9_-]+$/u;
@@ -71,14 +69,29 @@ export async function normalizeVercelServiceOutput(
 
 export async function stageVercelSandboxTemplates(input: {
   readonly appRoot: string;
+  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly outputDir: string;
-  readonly sandboxPreparedArtifactsPath: string;
 }): Promise<void> {
-  const templateKeys = await readPreparedJustBashTemplateKeys(input.sandboxPreparedArtifactsPath);
-  if (templateKeys.length === 0) return;
+  const manifest = await loadSandboxPreparedArtifactsManifest(input.compiledArtifactsSource);
+  const templateKeys = new Set<string>();
+  for (const entry of manifest?.entries ?? []) {
+    if (entry.providerName !== JUST_BASH_PROVIDER_NAME) continue;
+    const templateKey =
+      isObject(entry.artifact) && typeof entry.artifact.templateKey === "string"
+        ? entry.artifact.templateKey
+        : undefined;
+    if (templateKey === undefined || !SAFE_TEMPLATE_KEY_RE.test(templateKey)) {
+      throw new Error(
+        `Invalid prepared just-bash sandbox template key for agent node "${entry.nodeId}".`,
+      );
+    }
+    templateKeys.add(templateKey);
+  }
+  if (templateKeys.size === 0) return;
 
-  const functionsDir = join(input.outputDir, "functions");
-  const functions = (await listFunctions(functionsDir)).filter((entry) => entry.isDirectory);
+  const functions = (await listFunctions(join(input.outputDir, "functions"))).filter(
+    (entry) => entry.isDirectory,
+  );
   if (functions.length === 0) return;
 
   const sourceCacheDir = resolveSandboxCacheDirectory(input.appRoot);
@@ -99,45 +112,6 @@ export async function stageVercelSandboxTemplates(input: {
       await cp(source, destination, { recursive: true, verbatimSymlinks: true });
     }
   }
-}
-
-async function readPreparedJustBashTemplateKeys(
-  sandboxPreparedArtifactsPath: string,
-): Promise<readonly string[]> {
-  let raw: string;
-  try {
-    raw = await readFile(sandboxPreparedArtifactsPath, "utf8");
-  } catch (error) {
-    if (isErrnoCode(error, "ENOENT")) return [];
-    throw error;
-  }
-  const manifest = sandboxPreparedArtifactsManifestSchema.parse(JSON.parse(raw));
-  const keys = new Set<string>();
-  for (const entry of manifest.entries) {
-    const key = extractJustBashTemplateKey(entry);
-    if (key !== undefined && SAFE_TEMPLATE_KEY_RE.test(key)) {
-      keys.add(key);
-    }
-  }
-  return [...keys];
-}
-
-function extractJustBashTemplateKey(entry: SandboxPreparedArtifactEntry): string | undefined {
-  if (entry.providerName === JUST_BASH_PROVIDER_NAME) {
-    return isObject(entry.artifact) && typeof entry.artifact.templateKey === "string"
-      ? entry.artifact.templateKey
-      : undefined;
-  }
-  if (
-    entry.providerName === "default" &&
-    isObject(entry.artifact) &&
-    entry.artifact.provider === JUST_BASH_PROVIDER_NAME &&
-    isObject(entry.artifact.artifact) &&
-    typeof entry.artifact.artifact.templateKey === "string"
-  ) {
-    return entry.artifact.artifact.templateKey;
-  }
-  return undefined;
 }
 
 interface VercelRoute {

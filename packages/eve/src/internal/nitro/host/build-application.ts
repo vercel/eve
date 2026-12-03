@@ -53,7 +53,6 @@ import { resolveDiscoveryProject } from "#discover/project.js";
 import { resolveEveServicePrefixByRoot } from "#internal/vercel/vercel-service-config-operations.js";
 import { parseVercelServicesConfig } from "#internal/vercel/vercel-services-config.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
 import { isObject } from "#shared/guards.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
@@ -326,19 +325,19 @@ async function buildApplicationInWorkspace(
   const nitro = await measureBuildPhase(profiler, "nitro.create", () => createHostNitro(spec));
 
   try {
-    if (!options.skipSandboxPrewarm) {
+    const compiledArtifactsSource = options.skipSandboxPrewarm
+      ? undefined
+      : createDiskRuntimeCompiledArtifactsSource(workspace.compiler.rootDir, {
+          moduleMapLoaderPath: resolvePackageSourceFilePath(
+            "src/internal/authored-module-map-loader.ts",
+          ),
+          sandboxAppRoot: preparedHost.appRoot,
+          sandboxScope,
+        });
+    if (compiledArtifactsSource !== undefined) {
       const prewarmInput = {
         appRoot: preparedHost.appRoot,
-        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(
-          workspace.compiler.rootDir,
-          {
-            moduleMapLoaderPath: resolvePackageSourceFilePath(
-              "src/internal/authored-module-map-loader.ts",
-            ),
-            sandboxAppRoot: preparedHost.appRoot,
-            sandboxScope,
-          },
-        ),
+        compiledArtifactsSource,
         log(message: string) {
           console.log(message);
         },
@@ -359,14 +358,12 @@ async function buildApplicationInWorkspace(
         normalizeVercelServiceOutput(workspace.publication.output.stagedDir, spec.routes),
       );
     }
-    if (isVercelBuild && !options.skipSandboxPrewarm) {
+    if (isVercelBuild && compiledArtifactsSource !== undefined) {
       await measureBuildPhase(profiler, "vercel.sandbox-templates.stage", () =>
         stageVercelSandboxTemplates({
           appRoot: preparedHost.appRoot,
+          compiledArtifactsSource,
           outputDir: workspace.publication.output.stagedDir,
-          sandboxPreparedArtifactsPath: resolveRuntimeCompilerArtifactPaths(
-            workspace.compiler.rootDir,
-          ).sandboxPreparedArtifactsPath,
         }),
       );
     }

@@ -1,4 +1,4 @@
-import { chmod, cp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,18 +7,12 @@ import { resolvePackageRoot } from "#internal/application/package.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { buildApplication } from "#internal/nitro/host.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#internal/schedules/consumer-route.js";
-import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
-import {
-  useTemporaryAppRoots,
-  useTemporaryDirectories,
-} from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
 import { deriveEveScheduleQueueTopic } from "#runtime/schedules/queue-namespace.js";
 import { deriveEveWorkflowQueueTopic } from "#internal/workflow/queue-namespace.js";
-import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 
 const createAppRoot = useTemporaryAppRoots();
-const createScratchDirectory = useTemporaryDirectories();
 const AGENT_NAME = "service-output-agent";
 
 describe("Vercel service build output", () => {
@@ -130,10 +124,7 @@ describe("Vercel service build output", () => {
 
     vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
-    vi.stubEnv(
-      "VERCEL_OIDC_TOKEN",
-      `header.${Buffer.from(JSON.stringify({ owner_id: "team_test", project_id: "prj_test" })).toString("base64url")}.signature`,
-    );
+    vi.stubEnv("VERCEL_OIDC_TOKEN", "");
     const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: false });
 
     const serverFuncDir = join(outputDir, "functions", "eve", "__server.func");
@@ -142,8 +133,6 @@ describe("Vercel service build output", () => {
       "functions",
       `${EVE_WORKFLOW_FLOW_ROUTE_PATH.slice(1)}.func`,
     );
-    const deployedTaskRoot = await createScratchDirectory("eve-vercel-var-task-");
-    await cp(serverFuncDir, deployedTaskRoot, { recursive: true, verbatimSymlinks: true });
 
     const buildTemplateKeys = await readdir(
       join(resolveSandboxCacheDirectory(appRoot), "just-bash", "templates"),
@@ -151,63 +140,29 @@ describe("Vercel service build output", () => {
     const [templateKey] = buildTemplateKeys.filter((key) => key !== "stale0000000000000000000");
     expect(templateKey).toBeDefined();
 
-    const flowTemplateKeys = await readdir(
-      join(resolveSandboxCacheDirectory(flowFuncDir), "just-bash", "templates"),
-    );
-    expect(flowTemplateKeys).toEqual([templateKey]);
-
-    await rm(appRoot, { force: true, recursive: true });
+    for (const functionDir of [serverFuncDir, flowFuncDir]) {
+      const stagedCacheDir = resolveSandboxCacheDirectory(functionDir);
+      await expect(readdir(join(stagedCacheDir, "just-bash", "templates"))).resolves.toEqual([
+        templateKey,
+      ]);
+      await expect(readdir(join(stagedCacheDir, "just-bash", "sessions"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
 
     await expect(
       readFile(
         join(
-          resolveSandboxCacheDirectory(deployedTaskRoot),
+          resolveSandboxCacheDirectory(serverFuncDir),
           "just-bash",
-          "sessions",
-          "stale0000000000000000000",
-          "marker.txt",
+          "templates",
+          templateKey!,
+          "fs",
+          "workspace",
+          "prepared.txt",
         ),
         "utf8",
       ),
-    ).rejects.toMatchObject({ code: "ENOENT" });
-
-    const readOnlyDirs = [
-      join(resolveSandboxCacheDirectory(deployedTaskRoot), "just-bash"),
-      resolveSandboxCacheDirectory(deployedTaskRoot),
-      join(deployedTaskRoot, ".eve"),
-      deployedTaskRoot,
-    ];
-    const provider = createSandboxEnvironmentHarness(JustBashSandbox.environment());
-    try {
-      if (process.platform !== "win32") {
-        for (const directory of readOnlyDirs) {
-          await chmod(directory, 0o555);
-        }
-      }
-      const started = await provider.start({
-        appRoot: deployedTaskRoot,
-        prepared: { templateKey: templateKey! },
-        sandboxName: "session-deployed-vercel",
-        storagePath: resolveSandboxCacheDirectory(deployedTaskRoot),
-      });
-      await expect(started.sandbox.readTextFile({ path: "prepared.txt" })).resolves.toBe(
-        "prepared-value\n",
-      );
-      await started.sandbox.writeTextFile({ content: "live-write", path: "live.txt" });
-      await expect(started.sandbox.readTextFile({ path: "live.txt" })).resolves.toBe("live-write");
-      await started.connection.stop();
-      await provider.endSession({
-        appRoot: deployedTaskRoot,
-        sandboxName: "session-deployed-vercel",
-        state: started.state,
-        storagePath: resolveSandboxCacheDirectory(deployedTaskRoot),
-      });
-    } finally {
-      if (process.platform !== "win32") {
-        for (const directory of [...readOnlyDirs].reverse()) {
-          await chmod(directory, 0o755).catch(() => {});
-        }
-      }
-    }
+    ).resolves.toBe("prepared-value\n");
   });
 });

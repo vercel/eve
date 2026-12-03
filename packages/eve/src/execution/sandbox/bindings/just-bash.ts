@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { type Dirent } from "node:fs";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import {
   copyDirectoryAtomically,
@@ -33,14 +33,17 @@ import {
 } from "#public/sandbox/provider.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { isErrnoCode, isObject } from "#shared/guards.js";
-import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import {
   invalidPreparedSandboxArtifactError,
   invalidSandboxSessionStateError,
 } from "#shared/sandbox-recorded-data-error.js";
 
+const FALLBACK_STORAGE_PREFIX = "eve-sandbox-cache-";
 const JUST_BASH_CACHE_DIRECTORY_NAME = "just-bash";
 export const JUST_BASH_PROVIDER_NAME = "just-bash";
+
+const fallbackStoragePaths = new Map<string, string>();
+const pendingFallbackStoragePaths = new Map<string, Promise<string>>();
 
 type JustBashPreparedArtifact = { readonly templateKey: string };
 type JustBashSessionState = { readonly rootPath: string; readonly version: 2 };
@@ -63,7 +66,20 @@ export function createJustBashSandboxProvider(
   return {
     async onSessionEnd(context, state) {
       if (state != null) {
-        await rm(state.rootPath, { force: true, recursive: true });
+        const primaryRootPath = resolvePrimarySessionRoot(context.storagePath, state.rootPath);
+        if (primaryRootPath !== undefined) {
+          await rm(primaryRootPath, { force: true, recursive: true });
+          return;
+        }
+        const fallback = resolveFallbackSessionRoot(state.rootPath);
+        if (
+          fallback !== undefined &&
+          (await isSafeFallbackSessionRoot(fallback.storagePath, fallback.rootPath, {
+            allowMissingLeaf: true,
+          }))
+        ) {
+          await rm(fallback.rootPath, { force: true, recursive: true });
+        }
         return;
       }
       const key = sessionKey(context);
@@ -75,10 +91,16 @@ export function createJustBashSandboxProvider(
       } catch (error) {
         if (!isReadOnlyStorageError(error)) throw error;
       }
-      await rm(resolveSessionRootPath(resolveFallbackStoragePath(context.storagePath), key), {
-        force: true,
-        recursive: true,
-      });
+      const fallbackStoragePath = fallbackStoragePaths.get(context.storagePath);
+      if (
+        fallbackStoragePath !== undefined &&
+        (await isSafeFallbackStorageRoot(fallbackStoragePath))
+      ) {
+        const fallbackRootPath = resolveSessionRootPath(fallbackStoragePath, key);
+        if (await isOwnedDirectory(fallbackRootPath, { allowMissing: true })) {
+          await rm(fallbackRootPath, { force: true, recursive: true });
+        }
+      }
     },
     async prepare(context) {
       const templateKey = context.templateKey({ version: 2 }).slice(0, 24);
@@ -120,14 +142,23 @@ export function createJustBashSandboxProvider(
     },
     async resume(context, _artifact, stateValue) {
       const { rootPath } = requireJustBashSessionState(stateValue);
-      if (!(await pathExists(rootPath))) {
+      const primaryRootPath = resolvePrimarySessionRoot(context.storagePath, rootPath);
+      if (primaryRootPath !== undefined) {
+        if (!(await pathExists(primaryRootPath))) {
+          throw new SandboxSessionGoneError(
+            `just-bash session root "${primaryRootPath}" no longer exists.`,
+          );
+        }
+        return await connect(context, primaryRootPath, context.storagePath);
+      }
+      const fallback = resolveFallbackSessionRoot(rootPath);
+      if (
+        fallback === undefined ||
+        !(await isSafeFallbackSessionRoot(fallback.storagePath, fallback.rootPath))
+      ) {
         throw new SandboxSessionGoneError(`just-bash session root "${rootPath}" no longer exists.`);
       }
-      const fallbackStoragePath = resolveFallbackStoragePath(context.storagePath);
-      const storagePath = isPathInsideOrEqual(rootPath, fallbackStoragePath)
-        ? fallbackStoragePath
-        : context.storagePath;
-      return await connect(context, rootPath, storagePath);
+      return await connect(context, fallback.rootPath, fallback.storagePath);
     },
     async start(context, _openOptions, artifactValue) {
       const artifact = requirePreparedJustBashArtifact(artifactValue);
@@ -148,13 +179,128 @@ function sessionKey(context: SandboxSessionContext): string {
   return createSandboxProviderIdentity({ sessionId: context.session.id, version: 2 }).slice(0, 24);
 }
 
-function resolveFallbackStoragePath(storagePath: string): string {
-  const scope = createSandboxProviderIdentity({ storagePath, version: 1 }).slice(0, 16);
-  return join(tmpdir(), "eve-sandbox-cache", scope);
-}
-
 function isReadOnlyStorageError(error: unknown): boolean {
   return isErrnoCode(error, "EROFS") || isErrnoCode(error, "EACCES") || isErrnoCode(error, "EPERM");
+}
+
+async function isOwnedDirectory(
+  path: string,
+  options: { readonly allowMissing?: boolean; readonly requirePrivate?: boolean } = {},
+): Promise<boolean> {
+  let info;
+  try {
+    info = await lstat(path);
+  } catch (error) {
+    return options.allowMissing === true && isErrnoCode(error, "ENOENT");
+  }
+  if (!info.isDirectory()) return false;
+  if (typeof process.getuid === "function") {
+    if (info.uid !== process.getuid()) return false;
+    if (options.requirePrivate === true && (info.mode & 0o077) !== 0) return false;
+  }
+  return true;
+}
+
+async function ensurePrivateSubdirectory(path: string): Promise<boolean> {
+  try {
+    await mkdir(path, { mode: 0o700 });
+    return true;
+  } catch (error) {
+    if (isErrnoCode(error, "EEXIST")) {
+      return await isOwnedDirectory(path, { requirePrivate: true });
+    }
+    if (isErrnoCode(error, "ENOENT")) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function ensureFallbackSessionsDirectory(fallbackRoot: string): Promise<boolean> {
+  if (!(await isOwnedDirectory(fallbackRoot, { requirePrivate: true }))) return false;
+  const providerDir = join(fallbackRoot, JUST_BASH_CACHE_DIRECTORY_NAME);
+  if (!(await ensurePrivateSubdirectory(providerDir))) return false;
+  return await ensurePrivateSubdirectory(join(providerDir, "sessions"));
+}
+
+async function isSafeFallbackStorageRoot(fallbackRoot: string): Promise<boolean> {
+  if (!(await isOwnedDirectory(fallbackRoot, { requirePrivate: true }))) return false;
+  const providerDir = join(fallbackRoot, JUST_BASH_CACHE_DIRECTORY_NAME);
+  if (!(await isOwnedDirectory(providerDir, { allowMissing: true, requirePrivate: true }))) {
+    return false;
+  }
+  return await isOwnedDirectory(join(providerDir, "sessions"), {
+    allowMissing: true,
+    requirePrivate: true,
+  });
+}
+
+async function isSafeFallbackSessionRoot(
+  fallbackRoot: string,
+  sessionRootPath: string,
+  options: { readonly allowMissingLeaf?: boolean } = {},
+): Promise<boolean> {
+  if (!(await isSafeFallbackStorageRoot(fallbackRoot))) return false;
+  return await isOwnedDirectory(sessionRootPath, { allowMissing: options.allowMissingLeaf });
+}
+
+function resolvePrimarySessionRoot(storagePath: string, rootPath: string): string | undefined {
+  const resolvedRoot = resolve(rootPath);
+  if (resolvedRoot !== rootPath) return undefined;
+  const sessionsDir = resolve(storagePath, JUST_BASH_CACHE_DIRECTORY_NAME, "sessions");
+  return resolvedRoot !== sessionsDir && dirname(resolvedRoot) === sessionsDir
+    ? resolvedRoot
+    : undefined;
+}
+
+function resolveFallbackSessionRoot(
+  rootPath: string,
+): { readonly rootPath: string; readonly storagePath: string } | undefined {
+  const resolvedRoot = resolve(rootPath);
+  if (resolvedRoot !== rootPath) return undefined;
+  const sessionsDir = dirname(resolvedRoot);
+  const providerDir = dirname(sessionsDir);
+  const fallbackRoot = dirname(providerDir);
+  const fallbackName = basename(fallbackRoot);
+  if (
+    resolvedRoot === sessionsDir ||
+    basename(sessionsDir) !== "sessions" ||
+    basename(providerDir) !== JUST_BASH_CACHE_DIRECTORY_NAME ||
+    !fallbackName.startsWith(FALLBACK_STORAGE_PREFIX) ||
+    fallbackName.length <= FALLBACK_STORAGE_PREFIX.length ||
+    dirname(fallbackRoot) !== resolve(tmpdir())
+  ) {
+    return undefined;
+  }
+  return { rootPath: resolvedRoot, storagePath: fallbackRoot };
+}
+
+async function resolveWritableFallbackStoragePath(storagePath: string): Promise<string> {
+  const cached = fallbackStoragePaths.get(storagePath);
+  if (cached !== undefined) {
+    if (await ensureFallbackSessionsDirectory(cached)) {
+      return cached;
+    }
+    if (fallbackStoragePaths.get(storagePath) === cached) {
+      fallbackStoragePaths.delete(storagePath);
+    }
+  }
+  const pending = pendingFallbackStoragePaths.get(storagePath);
+  if (pending !== undefined) return await pending;
+  const creation = (async () => {
+    const directory = await mkdtemp(join(resolve(tmpdir()), FALLBACK_STORAGE_PREFIX));
+    if (process.platform !== "win32") {
+      await chmod(directory, 0o700);
+    }
+    await mkdir(join(directory, JUST_BASH_CACHE_DIRECTORY_NAME), { mode: 0o700 });
+    await mkdir(join(directory, JUST_BASH_CACHE_DIRECTORY_NAME, "sessions"), { mode: 0o700 });
+    fallbackStoragePaths.set(storagePath, directory);
+    return directory;
+  })().finally(() => {
+    pendingFallbackStoragePaths.delete(storagePath);
+  });
+  pendingFallbackStoragePaths.set(storagePath, creation);
+  return await creation;
 }
 
 async function prepareSessionRoot(
@@ -168,8 +314,11 @@ async function prepareSessionRoot(
     return { rootPath: primaryRootPath, storagePath: context.storagePath };
   } catch (error) {
     if (!isReadOnlyStorageError(error)) throw error;
-    const fallbackStoragePath = resolveFallbackStoragePath(context.storagePath);
+    const fallbackStoragePath = await resolveWritableFallbackStoragePath(context.storagePath);
     const fallbackRootPath = resolveSessionRootPath(fallbackStoragePath, key);
+    if (!(await isOwnedDirectory(fallbackRootPath, { allowMissing: true }))) {
+      throw new Error(`Refusing to use untrusted fallback session root "${fallbackRootPath}".`);
+    }
     await ensureSessionRoot(templateRootPath, fallbackRootPath);
     return { rootPath: fallbackRootPath, storagePath: fallbackStoragePath };
   }
