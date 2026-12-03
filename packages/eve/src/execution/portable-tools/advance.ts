@@ -1,3 +1,4 @@
+import { createScopeStorage } from "#context/scope-storage.js";
 import {
   PORTABLE_TOOL_JOURNAL_VERSION,
   type AdvanceToolRunResult,
@@ -27,6 +28,16 @@ class ContinueAsNewSignal extends Error {
     super("Tool run requested continueAsNew");
     this.name = "ContinueAsNewSignal";
     this.nextInput = nextInput;
+  }
+}
+
+const activeStepScope = createScopeStorage<boolean>("eve.portable-tool-active-step");
+
+function assertNotInsideStep(operation: string): void {
+  if (activeStepScope.getStore() === true) {
+    throw new Error(
+      `Cannot call ctx.${operation}() inside ctx.step(). Call durable suspending primitives at the top level of execute(), outside ctx.step().`,
+    );
   }
 }
 
@@ -122,6 +133,9 @@ export async function advanceToolRun<TInput, TOutput>(
       fn: () => Promise<T> | T,
       stepOptions?: PortableStepOptions,
     ): Promise<T> {
+      if (activeStepScope.getStore() === true) {
+        return await fn();
+      }
       const key = nextKey("step", name);
       const existing = steps[key];
       if (existing?.status === "completed") {
@@ -147,10 +161,13 @@ export async function advanceToolRun<TInput, TOutput>(
       const backoffMs = stepOptions?.backoffMs ?? 1_000;
       const run = (async () => {
         try {
-          const value = await fn();
+          const value = await activeStepScope.run(true, () => fn());
           steps[key] = { key, status: "completed", value, attempts: attempt };
           return value;
         } catch (caught) {
+          if (caught instanceof SuspendToolRunSignal || caught instanceof ContinueAsNewSignal) {
+            throw caught;
+          }
           const error = caught instanceof Error ? caught : new Error(String(caught));
           if (attempt <= maxRetries) {
             const wakeAt = now() + backoffMs * attempt;
@@ -181,6 +198,7 @@ export async function advanceToolRun<TInput, TOutput>(
       return await run;
     },
     async sleep(ms: number): Promise<void> {
+      assertNotInsideStep("sleep");
       const key = nextKey("sleep", String(ms));
       if (baseJournal.completedSleeps[key] === true) return;
       const wakeAt = sleepDeadlines[key] ?? now() + Math.max(0, ms);
@@ -192,6 +210,7 @@ export async function advanceToolRun<TInput, TOutput>(
       });
     },
     async hook<T = unknown>(token: string): Promise<T> {
+      assertNotInsideStep("hook");
       const key = nextKey("hook", token);
       if (Object.hasOwn(baseJournal.resolvedHooks, key)) {
         return baseJournal.resolvedHooks[key]!.value as T;
@@ -203,6 +222,7 @@ export async function advanceToolRun<TInput, TOutput>(
       });
     },
     async ask<T = unknown>(request: unknown): Promise<T> {
+      assertNotInsideStep("ask");
       const key = nextKey("ask", "prompt");
       if (Object.hasOwn(baseJournal.resolvedAsks, key)) {
         return baseJournal.resolvedAsks[key]!.value as T;
@@ -214,6 +234,7 @@ export async function advanceToolRun<TInput, TOutput>(
       });
     },
     async agent<T = unknown>(request: unknown): Promise<T> {
+      assertNotInsideStep("agent");
       const key = nextKey("agent", "call");
       if (Object.hasOwn(baseJournal.resolvedAgents, key)) {
         return baseJournal.resolvedAgents[key]!.value as T;
@@ -225,6 +246,7 @@ export async function advanceToolRun<TInput, TOutput>(
       });
     },
     continueAsNew(nextInput: unknown): never {
+      assertNotInsideStep("continueAsNew");
       throw new ContinueAsNewSignal(nextInput);
     },
   };
