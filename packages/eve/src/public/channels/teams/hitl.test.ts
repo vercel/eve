@@ -5,6 +5,7 @@ import {
   isTeamsToolApprovalResponseActivity,
   readTeamsInputReplyToActivityId,
   renderInteractionMessage,
+  TEAMS_HITL_CHOICE_INPUT_ID,
   TEAMS_HITL_DATA_KEY,
   TEAMS_HITL_FREEFORM_INPUT_ID,
   TEAMS_HITL_PROMPT_KEY,
@@ -105,6 +106,33 @@ describe("Teams HITL helpers", () => {
     expect(card.body).toContainEqual(
       expect.objectContaining({ type: "Input.ChoiceSet", value: "platform" }),
     );
+  });
+
+  // #7196: a card with more button options than Teams shows must not drop the extras.
+  it.fails("offers every option when there are more than Teams can show as buttons", () => {
+    const options = Array.from({ length: 8 }, (_, index) => ({
+      id: `option-${index}`,
+      label: `Option ${index}`,
+    }));
+    const body = renderInteractionMessage({
+      ...request(),
+      request: { display: "confirmation", kind: "question", options, prompt: "Pick one" },
+    });
+    const card = body.attachments?.[0]?.content as {
+      actions?: Array<Record<string, unknown>>;
+      body?: Array<Record<string, unknown>>;
+    };
+
+    expect(card.body).toContainEqual(
+      expect.objectContaining({
+        choices: options.map((option) => ({ title: option.label, value: option.id })),
+        id: TEAMS_HITL_CHOICE_INPUT_ID,
+        type: "Input.ChoiceSet",
+      }),
+    );
+    expect(card.actions).toEqual([
+      expect.objectContaining({ title: "Submit", type: "Action.Submit" }),
+    ]);
   });
 
   it("decodes message and invoke submission values", () => {
