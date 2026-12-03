@@ -33,13 +33,14 @@ export async function resolveSandboxModelPath(input: {
   if (prefix === undefined) return input.path;
 
   const home = await resolveSandboxHome(input.sandbox);
-  if (home !== null) return replacePrefix(input.path, prefix, home);
-
-  if (input.path === MODEL_SKILL_ROOT || input.path.startsWith(`${MODEL_SKILL_ROOT}/`)) {
+  if (
+    (home === null || home === "/") &&
+    (input.path === MODEL_SKILL_ROOT || input.path.startsWith(`${MODEL_SKILL_ROOT}/`))
+  ) {
     return input.sandbox.resolvePath(`skills${input.path.slice(MODEL_SKILL_ROOT.length)}`);
   }
 
-  return input.path;
+  return home === null ? input.path : replacePrefix(input.path, prefix, home);
 }
 
 export async function resolveSandboxSkillWritePath(input: {
