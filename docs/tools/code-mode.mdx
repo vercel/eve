@@ -44,13 +44,13 @@ export default workflow({
 
 When the model calls `workflow({ js })`, eve runs `js` as the body of an `async` function. Supply statements and a `return` value directly without a surrounding function declaration.
 
-| Global                                                | Behavior                                                                                                                  |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `tools.<name>(input)`                                 | Calls a direct tool, deferred tool, connection tool, workflow tool, or subagent by its flat catalog name.                 |
-| `tools["name"](input)`                                | Calls a tool whose catalog name is not a JavaScript identifier, such as `"public-catalog__list_items"`.                   |
-| `search({ query, limit? })`                           | Finds deferred tools, MCP tools, OpenAPI tools, and deferred skills. Returns `{ results, remaining, searched }`.          |
-| `ctx.agent(name, { message, outputSchema?, model? })` | Alias for `tools[name](input)`. Pass `outputSchema` for structured JSON and `model` when the target tool declares models. |
-| `console.log` / `info` / `warn` / `error` / `debug`   | Captures up to 64 KiB of log lines and attaches them as `logs` on the program result.                                     |
+| Global                                                | Behavior                                                                                                                       |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `tools.<name>(input)`                                 | Calls a direct tool, deferred tool, connection tool, workflow tool, or subagent by its flat catalog name.                      |
+| `tools["name"](input)`                                | Calls a tool whose catalog name is not a JavaScript identifier, such as `"public-catalog__list_items"`.                        |
+| `search({ query, limit? })`                           | Finds deferred tools, MCP tools, OpenAPI tools, and deferred skills. Returns `{ results, remaining, searched, unavailable? }`. |
+| `ctx.agent(name, { message, outputSchema?, model? })` | Alias for `tools[name](input)`. Pass `outputSchema` for structured JSON and `model` when the target tool declares models.      |
+| `console.log` / `info` / `warn` / `error` / `debug`   | Captures up to 64 KiB of log lines and attaches them as `logs` on the program result.                                          |
 
 ```js
 // Find a deferred MCP tool on demand and read its catalog name
@@ -116,7 +116,7 @@ Return values and call inputs serialize through `JSON.stringify`, and returning 
 - On uncaught failure, the model receives `{ error, logs?, calls, notCompleted? }` as a tool error with the line number. When earlier calls already finished, the error appends `Calls that completed before this are not undone.`.
 - `calls` counts outcomes across the run (`completed`, `failed`, `rejected`, `interrupted`, `abandoned`), and `notCompleted` lists up to 20 unfinished calls with `{ tool, outcome, input }`.
 - `search()` counts toward the 1,024-call limit, but does not increment `calls` unless `eve__search` has an approval policy.
-- Results over 10,000 estimated tokens truncate to their first 75% and last 25% UTF-8 bytes when returned to the model.
+- Results over 10,000 estimated tokens (about 40,000 UTF-8 bytes) keep the first 30,000 and last 10,000 bytes, with a note that the middle was left out.
 
 ### Isolation and disallowed calls
 
@@ -124,7 +124,7 @@ Programs have no `fetch`, filesystem access, timers (`setTimeout`), module impor
 
 - Await every call before returning. Leaving a call pending, such as the loser of `Promise.race` or `Promise.any`, fails the program.
 - Programs cannot call reserved `eve__*` tools (use `search()` instead of `eve__search`) or another `workflow()` tool.
-- Programs cannot call tools with `endsTurn` configured (boolean or predicate), provider-executed tools such as `webSearch()`, or non-agent `serve` workflow tools.
+- Programs cannot call tools with `endsTurn: true` or a predicate, provider-executed tools such as `webSearch()`, or non-agent `serve` workflow tools.
 - Programs cannot load skills (use `eve__skill` directly) or call subagents hidden with `tool: false` or `disableTool()`.
 - Each `ctx.agent` call starts a fresh child session and rejects `taskId`.
 - Calling `bash` inside a program runs in the foreground without promoting to a background task; commands still running after the foreground wait return `status: "running"`.
@@ -149,8 +149,8 @@ Code mode runs inside eve's turn engine rather than a one-shot script request. S
 
 Every tool or connection called from JavaScript runs through its own [approval policy](/docs/human-in-the-loop) and OAuth flow:
 
-- Independent gated calls inside `Promise.all` pause together in one batched approval prompt. Any un-gated workflow tools or subagents in the same `Promise.all` batch wait until the approvals resolve, then run.
-- Under an agent-wide `approval` policy on `defineAgent`, eve skips prompting on the outer `workflow` wrapper and checks approval on each inner call instead. An explicit denial on `workflow`, or a per-tool `approval` added via `defineWorkflowTool({ ...workflow({ mode: "execute", tools: true }), approval })`, still runs on the wrapper.
+- Independent gated calls inside `Promise.all` pause together in one batched approval prompt. When the same `Promise.all` batch also includes un-gated workflow tools or subagents (with no OAuth sign-in challenge), those sibling tasks run first and the batched approval prompt opens once they finish.
+- Under an agent-wide `approval` policy on `defineAgent`, eve skips prompting on the outer `workflow` wrapper (unless the policy explicitly denies it) and enforces approval on each inner call instead.
 - An agent-wide `approval` policy still applies to `eve__search` when the program calls `search()`. Allow `toolName === "eve__search"` in your policy if discovery should run without prompting.
 - Denying an inner call rejects its promise with a catchable `ToolError` (`Tool execution was denied.`). The script can catch it and finish the approved work.
 - If a connection requires OAuth midway through a script, eve saves VM state, prompts the user to sign in, and resumes at the exact `await` line afterward.

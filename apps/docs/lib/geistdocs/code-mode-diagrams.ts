@@ -140,8 +140,9 @@ export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] =
         {
           id: "cm-3",
           shortLabel: "Zero-compute park",
-          label: "Paused · Approval gate and queued subagent wait in one batch",
-          detail: "eve saves VM state and releases compute until the approval and subagent finish.",
+          label: "Paused · Subagent review finishes, then deploy approval opens",
+          detail:
+            "eve runs the un-gated subagent first, opens the approval gate, and holds zero compute until resolved.",
           kind: "park",
           passesSoFar: 1,
           activeLines: [6, 7, 8, 9, 10, 11, 12],
@@ -481,17 +482,17 @@ export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...Lifecyc
     states: {
       parked: {
         id: "parked",
-        phaseTitle: "Parked on batched approvals with queued subagent",
+        phaseTitle: "Subagent finished; parked on batched approvals",
         runtimeBadge: "Parked · 0 compute held",
         runtimeTone: "parked",
         explanation:
-          "Line 1 finished inline. Inside Promise.all, eve batched both approval-gated tools into one human prompt, queued the subagent to run once approvals resolve, and saved the VM state.",
-        activeLines: [2, 3, 5, 6],
+          "Line 1 finished inline, and the un-gated release-note subagent ran first. Once it finished, eve opened both approval-gated tools in one batched prompt and saved the VM state.",
+        activeLines: [2, 3, 5],
         lineBadges: {
           1: { label: "completed", tone: "completed" },
           3: { label: "awaiting approval", tone: "parked" },
           5: { label: "awaiting approval", tone: "parked" },
-          6: { label: "queued", tone: "parked" },
+          6: { label: "completed", tone: "completed" },
         },
         continuationNote:
           "Saved continuation survives restarts and redeploys (up to 8 MiB and 365 days).",
@@ -531,8 +532,8 @@ export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...Lifecyc
             id: "call-1/4",
             label: "release-note",
             kind: "agent",
-            status: "pending",
-            note: "waits for approval",
+            status: "completed",
+            note: "ran before prompt",
             line: 6,
           },
         ],
@@ -547,7 +548,7 @@ export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...Lifecyc
         runtimeBadge: "Completed · 1 turn",
         runtimeTone: "success",
         explanation:
-          "Both approved tools and the queued child session finished. eve restored the VM at line 7 with all three values—line 1 never re-ran—and returned one JSON payload to the model.",
+          "Both approved tools finished. eve restored the VM at line 7 with all three values—neither line 1 nor the subagent re-ran—and returned one JSON payload to the model.",
         activeLines: [8],
         lineBadges: {
           1: { label: "completed", tone: "completed" },
@@ -597,7 +598,7 @@ export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...Lifecyc
         runtimeBadge: "Completed · 1 rejected",
         runtimeTone: "warning",
         explanation:
-          "Denying gated_deploy rejected its promise with a catchable ToolError. The script handled it in .catch(), ran the approved key rotation and queued subagent, and recorded the rejection in calls and notCompleted.",
+          "Denying gated_deploy rejected its promise with a catchable ToolError. The script handled it in .catch(), kept the approved key rotation and subagent note, and recorded the rejection in calls and notCompleted.",
         activeLines: [4, 8],
         lineBadges: {
           1: { label: "completed", tone: "completed" },
@@ -1026,7 +1027,7 @@ export const codeModeHarnessComparison: readonly HarnessComparisonRow[] = [
       "Deferred tools, MCP servers, and OpenAPI connections stay out of the prompt until search({ query }) returns matching flat catalog names and TypeScript input/output signatures.",
   },
   {
-    id: "durable-pauses",
+    id: "zero-compute-pauses",
     category: "pauses",
     feature: "Zero-compute pauses",
     standardLoop: "Often holds open requests or workers",

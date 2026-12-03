@@ -79,23 +79,27 @@ export function CodeModeLifecycleExplorer(): JSX.Element {
   const scenario: LifecycleScenario =
     codeModeLifecycleScenarios[scenarioIndex] ?? codeModeLifecycleScenarios[0];
   const [stateId, setStateId] = useState(scenario.initialStateId);
-  const [linkedLine, setLinkedLine] = useState<number | null>(null);
+  const [hoveredLine, setHoveredLine] = useState<number | null>(null);
+  const [pinnedLine, setPinnedLine] = useState<number | null>(null);
   const statusRegionRef = useRef<HTMLDivElement>(null);
 
   const current: LifecycleStateNode =
     scenario.states[stateId] ?? scenario.states[scenario.initialStateId]!;
   const activeLines = new Set(current.activeLines);
+  const linkedLine = hoveredLine ?? pinnedLine;
 
   const selectScenario = (index: number) => {
     const next = codeModeLifecycleScenarios[index] ?? codeModeLifecycleScenarios[0];
     setScenarioIndex(index);
     setStateId(next.initialStateId);
-    setLinkedLine(null);
+    setHoveredLine(null);
+    setPinnedLine(null);
   };
 
   const transitionTo = (nextStateId: string) => {
     setStateId(nextStateId);
-    setLinkedLine(null);
+    setHoveredLine(null);
+    setPinnedLine(null);
     window.requestAnimationFrame(() => {
       statusRegionRef.current?.focus();
     });
@@ -202,7 +206,7 @@ export function CodeModeLifecycleExplorer(): JSX.Element {
           codeLines={scenario.codeLines}
           lineBadges={current.lineBadges}
           linkedLine={linkedLine}
-          onHoverLine={setLinkedLine}
+          onHoverLine={setHoveredLine}
           subtitle='workflow({ mode: "execute", tools: true })'
           title="program.js"
         />
@@ -215,7 +219,7 @@ export function CodeModeLifecycleExplorer(): JSX.Element {
             Nested trace · Agent Runs &amp; eve traces
           </span>
           <span className="font-mono text-[11px] leading-4 text-gray-900">
-            Nested under the workflow call · hover a span to highlight its line
+            Nested under the workflow call · hover or select a span to highlight its line
           </span>
         </div>
 
@@ -223,6 +227,7 @@ export function CodeModeLifecycleExplorer(): JSX.Element {
           {current.traceSpans.map((span, index) => {
             const isRoot = index === 0;
             const statusStyle = SPAN_STATUS_STYLES[span.status];
+            const isPinned = span.line !== undefined && pinnedLine === span.line;
             const isLinked = span.line !== undefined && linkedLine === span.line;
             return (
               <li
@@ -235,8 +240,8 @@ export function CodeModeLifecycleExplorer(): JSX.Element {
                       : "ml-4 border-gray-alpha-400 bg-background-100 text-gray-1000 hover:border-gray-alpha-600 md:ml-6",
                 )}
                 key={span.id}
-                onMouseEnter={span.line ? () => setLinkedLine(span.line!) : undefined}
-                onMouseLeave={span.line ? () => setLinkedLine(null) : undefined}
+                onMouseEnter={span.line ? () => setHoveredLine(span.line!) : undefined}
+                onMouseLeave={span.line ? () => setHoveredLine(null) : undefined}
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <span className="shrink-0 text-gray-900">{spanKindIcon(span.kind)}</span>
@@ -244,10 +249,16 @@ export function CodeModeLifecycleExplorer(): JSX.Element {
                   <span className="hidden text-[11px] text-gray-900 md:inline">({span.id})</span>
                   {span.line ? (
                     <button
-                      aria-label={`Highlight line ${span.line} for ${span.label}`}
-                      className="cursor-pointer rounded bg-background-200 px-1.5 py-0.5 text-[10px] leading-4 text-gray-900 hover:text-gray-1000 focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-2 tabular-nums"
+                      aria-label={`Pin line ${span.line} for ${span.label}`}
+                      aria-pressed={isPinned}
+                      className={cn(
+                        "cursor-pointer rounded px-1.5 py-0.5 text-[10px] leading-4 transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 focus-visible:outline-offset-2 tabular-nums",
+                        isPinned
+                          ? "bg-blue-700 font-medium text-white"
+                          : "bg-background-200 text-gray-900 hover:text-gray-1000",
+                      )}
                       onClick={() =>
-                        setLinkedLine((prev) => (prev === span.line ? null : span.line!))
+                        setPinnedLine((prev) => (prev === span.line ? null : span.line!))
                       }
                       type="button"
                     >
