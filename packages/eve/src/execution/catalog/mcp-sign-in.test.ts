@@ -37,7 +37,12 @@ interface SeenRequest {
   readonly method: string;
 }
 
-async function setup(mode: ServerMode, approval?: ApprovalPolicy, agentApproval?: ApprovalPolicy) {
+async function setup(
+  mode: ServerMode,
+  approval?: ApprovalPolicy,
+  agentApproval?: ApprovalPolicy,
+  setupOptions: { readonly beforeComplete?: () => Promise<void> } = {},
+) {
   const seen: SeenRequest[] = [];
   vi.stubGlobal("fetch", async (input: string | globalThis.URL | Request, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -94,6 +99,11 @@ async function setup(mode: ServerMode, approval?: ApprovalPolicy, agentApproval?
   const startAuthorization = vi.fn(async ({ callbackUrl }: { callbackUrl: string }) => ({
     challenge: { url: `https://idp.example.com/authorize?redirect=${callbackUrl}` },
   }));
+  const completeAuthorization = vi.fn(async () => {
+    await setupOptions.beforeComplete?.();
+    token = TOKEN;
+    return { token };
+  });
   const connection = {
     ...(approval !== undefined && { approval }),
     authorization: defineInteractiveAuthorization({
@@ -102,10 +112,7 @@ async function setup(mode: ServerMode, approval?: ApprovalPolicy, agentApproval?
         return { token };
       },
       startAuthorization,
-      completeAuthorization: async () => {
-        token = TOKEN;
-        return { token };
-      },
+      completeAuthorization,
     }),
     connectionName: "kennel",
     description: "Pet boarding.",
@@ -163,6 +170,8 @@ async function setup(mode: ServerMode, approval?: ApprovalPolicy, agentApproval?
   };
 
   return {
+    client: () => registry.getClient("kennel"),
+    completeAuthorization,
     seen,
     startAuthorization,
     switchInstance: (id: string) => {
@@ -275,6 +284,56 @@ describe("MCP connections sign in only when the server asks", () => {
     expect(resumed[0]).toEqual({ authorization: `Bearer ${TOKEN}`, method: "initialize" });
     expect(resumed.every((request) => request.authorization === `Bearer ${TOKEN}`)).toBe(true);
     expect(kennel.startAuthorization).toHaveBeenCalledOnce();
+  });
+
+  it("shares one async sign-in across parallel MCP calls and closes the shared client once before either resumes", async () => {
+    let releaseExchange!: () => void;
+    const exchangeGate = new Promise<void>((resolve) => {
+      releaseExchange = resolve;
+    });
+    const kennel = await setup("public-list-401", undefined, undefined, {
+      beforeComplete: () => exchangeGate,
+    });
+    expect(isAuthorizationSignal(await kennel.execute("kennel__pet_invoice"))).toBe(true);
+    expect(await kennel.execute("kennel__find_pet")).toBe("find_pet ok");
+
+    const client = kennel.client();
+    const originalClose = client.close.bind(client);
+    const order: string[] = [];
+    const closeSpy = vi.spyOn(client, "close").mockImplementation(async () => {
+      order.push("close:start");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await originalClose();
+      order.push("close:end");
+    });
+
+    kennel.finishSignIn();
+    const before = kennel.seen.length;
+    const first = (async () => {
+      const result = await kennel.execute("kennel__pet_invoice");
+      order.push("first:done");
+      return result;
+    })();
+    const second = (async () => {
+      const result = await kennel.execute("kennel__pet_invoice");
+      order.push("second:done");
+      return result;
+    })();
+
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(kennel.seen.slice(before)).toEqual([]);
+    releaseExchange();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+
+    expect(firstResult).toBe("pet_invoice ok");
+    expect(secondResult).toBe("pet_invoice ok");
+    expect(kennel.completeAuthorization).toHaveBeenCalledOnce();
+    expect(kennel.startAuthorization).toHaveBeenCalledOnce();
+    expect(closeSpy).toHaveBeenCalledOnce();
+    expect(order.slice(0, 2)).toEqual(["close:start", "close:end"]);
+    const resumed = kennel.seen.slice(before);
+    expect(resumed[0]).toEqual({ authorization: `Bearer ${TOKEN}`, method: "initialize" });
+    expect(resumed.every((request) => request.authorization === `Bearer ${TOKEN}`)).toBe(true);
   });
 
   it("finds a server that rejects anonymous listing as its sign-in result, which signs in", async () => {
