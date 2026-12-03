@@ -190,14 +190,26 @@ describe("component Markdown export", () => {
       "<CodeModeLifecycleExplorer />",
       "",
       "<CodeModeHarnessMatrix />",
+      "",
+      "```mdx",
+      "<CodeModeLoopCompare />",
+      "```",
     ].join("\n");
-    const markdown = toMarkdown(processor.parse(source), {
+    const tree = processor.parse(source);
+    const markdown = toMarkdown(tree, {
       extensions: (processor.data() as { toMarkdownExtensions?: Options[] }).toMarkdownExtensions,
     });
 
-    expect(markdown).toContain("#### Release readiness");
-    expect(markdown).toContain("#### Batched Promise.all");
-    expect(markdown).toContain("| Capability | Standard loop | Stateless runner | eve Code Mode |");
-    expect(markdown).not.toMatch(/<CodeMode/);
+    expect(markdown).toContain("**Release readiness**");
+    expect(markdown).toContain("**Batched Promise.all**");
+    expect(markdown).toContain("```js");
+    expect(markdown).toContain("| Feature | Standard loop | Stateless runner | eve code mode |");
+    expect(markdown).toContain("```mdx\n<CodeModeLoopCompare />\n```");
+    expect(markdown.match(/<CodeMode/g)).toHaveLength(1);
+    expect(
+      tree.children.filter(
+        (node) => node.type === "mdxJsxFlowElement" && node.name?.startsWith("CodeMode"),
+      ),
+    ).toHaveLength(3);
   });
 });

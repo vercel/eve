@@ -4,6 +4,7 @@ export interface LoopTimelineStep {
   readonly label: string;
   readonly detail: string;
   readonly kind: "model" | "tool" | "runtime" | "park" | "result";
+  readonly passesSoFar: number;
   readonly contextDeltaKb?: number;
   readonly memoryNote?: string;
   readonly activeLines?: readonly number[];
@@ -14,13 +15,14 @@ export interface LoopScenario {
   readonly label: string;
   readonly prompt: string;
   readonly summary: string;
+  readonly deltaBadge: string;
   readonly codeLines: readonly string[];
   readonly standard: {
     readonly roundTrips: number;
     readonly upfrontSchemas: string;
     readonly contextPayloadKb: number;
     readonly approvalsOrWaits: string;
-    readonly steps: readonly LoopTimelineStep[];
+    readonly steps: readonly [LoopTimelineStep, ...LoopTimelineStep[]];
   };
   readonly codeMode: {
     readonly roundTrips: number;
@@ -28,20 +30,20 @@ export interface LoopScenario {
     readonly contextPayloadKb: number;
     readonly approvalsOrWaits: string;
     readonly keptInMemoryKb: number;
-    readonly steps: readonly LoopTimelineStep[];
+    readonly steps: readonly [LoopTimelineStep, ...LoopTimelineStep[]];
   };
 }
 
-export const codeModeLoopScenarios: readonly LoopScenario[] = [
+export const codeModeLoopScenarios: readonly [LoopScenario, ...LoopScenario[]] = [
   {
     id: "release-readiness",
     label: "Release readiness",
     prompt:
       "Check 12 production services, review any with error rate above 1%, and request deploy approval for the API.",
     summary:
-      "Collapses 14 tool calls, filtering, a subagent review, and an approval gate into one durable program.",
+      "Collapses 14 tool calls, in-memory filtering, a subagent review, and an approval gate into one program.",
+    deltaBadge: "99% less context · 2.5× fewer passes",
     codeLines: [
-      'await search({ query: "service metrics" });',
       "const services = await tools.ops__list_services({});",
       "const checks = await Promise.all(",
       "  services.map((s) => tools.ops__get_metrics({ id: s.id }))",
@@ -65,47 +67,53 @@ export const codeModeLoopScenarios: readonly LoopScenario[] = [
         {
           id: "std-1",
           shortLabel: "List services",
-          label: "Round 1 · Model reads all schemas and calls ops__list_services",
+          label: "Pass 1 · Model reads all schemas and calls ops__list_services",
           detail: "All 12 service records (48 KB raw JSON) enter model context.",
           kind: "model",
+          passesSoFar: 1,
           contextDeltaKb: 48,
         },
         {
           id: "std-2",
-          shortLabel: "12 metrics calls",
-          label: "Round 2 · Model requests 12 ops__get_metrics calls",
+          shortLabel: "12 metrics",
+          label: "Pass 2 · Model requests 12 ops__get_metrics calls",
           detail: "12 raw telemetry payloads (132 KB) stream back into model context.",
           kind: "tool",
+          passesSoFar: 2,
           contextDeltaKb: 132,
         },
         {
           id: "std-3",
           shortLabel: "Filter & review",
-          label: "Round 3 · Model filters in tokens and invokes release-reviewer",
-          detail: "Model re-reads 180 KB of raw JSON to pick 3 services, then waits on subagent.",
+          label: "Pass 3 · Model filters in tokens and invokes release-reviewer",
+          detail:
+            "Model re-reads 180 KB of raw JSON to pick 3 services, then waits on the subagent.",
           kind: "model",
+          passesSoFar: 3,
           contextDeltaKb: 6,
         },
         {
           id: "std-4",
           shortLabel: "Deploy gate",
-          label: "Round 4 · Model calls gated_deploy and pauses for approval",
-          detail: "Approval waits until the subagent step already forced another model round-trip.",
+          label: "Pass 4 · Model calls gated_deploy and pauses for approval",
+          detail: "Approval waits behind the previous subagent turn.",
           kind: "park",
+          passesSoFar: 4,
           contextDeltaKb: 2,
         },
         {
           id: "std-5",
           shortLabel: "Final reply",
-          label: "Round 5 · Model writes final response",
-          detail: "5 inference passes; 188 KB of intermediate payloads billed as input tokens.",
+          label: "Pass 5 · Model writes final response",
+          detail: "5 model passes; 188 KB of intermediate payloads billed as input tokens.",
           kind: "result",
+          passesSoFar: 5,
         },
       ],
     },
     codeMode: {
       roundTrips: 2,
-      upfrontSchemas: "1 tool + search()",
+      upfrontSchemas: "workflow + catalog search",
       contextPayloadKb: 1.4,
       approvalsOrWaits: "1 batched zero-compute pause",
       keptInMemoryKb: 186.6,
@@ -113,38 +121,41 @@ export const codeModeLoopScenarios: readonly LoopScenario[] = [
         {
           id: "cm-1",
           shortLabel: "Emit JS",
-          label: "Round 1 · Model emits one JavaScript program",
-          detail: "The model writes control flow, parallel fan-out, and filtering once.",
+          label: "Pass 1 · Model writes one JavaScript program",
+          detail: "Control flow, parallel fan-out, and filtering are expressed once in JavaScript.",
           kind: "model",
-          activeLines: [1, 2],
+          passesSoFar: 1,
+          activeLines: [1],
         },
         {
           id: "cm-2",
-          shortLabel: "12x parallel",
-          label: "QuickJS · Discover tool and fetch 12 metrics in parallel",
+          shortLabel: "12× parallel",
+          label: "QuickJS · Fetch 12 service metrics and filter in memory",
           detail: "Promise.all runs up to 32 inline calls concurrently inside the program step.",
           kind: "runtime",
+          passesSoFar: 1,
           memoryNote: "186.6 KB stays in QuickJS memory",
-          activeLines: [3, 4, 5, 6],
+          activeLines: [2, 3, 4, 5],
         },
         {
           id: "cm-3",
-          shortLabel: "Durable park",
-          label: "Durable park · Subagent review + deploy approval in one batch",
-          detail:
-            "Signed continuation checkpoints the VM with zero compute held until both finish.",
+          shortLabel: "Zero-compute park",
+          label: "Paused · Approval gate and queued subagent wait in one batch",
+          detail: "eve saves VM state and releases compute until the approval and subagent finish.",
           kind: "park",
-          activeLines: [7, 8, 9, 10, 11, 12, 13],
+          passesSoFar: 1,
+          activeLines: [6, 7, 8, 9, 10, 11, 12],
         },
         {
           id: "cm-4",
           shortLabel: "Return & reply",
-          label: "Round 2 · Return 1.4 KB summary and answer",
+          label: "Pass 2 · Return 1.4 KB JSON summary and answer",
           detail:
-            "Only the 1.4 KB return object enters model context; 186.6 KB of raw metrics never touch the prompt.",
+            "Only the 1.4 KB return value enters model context; raw metrics stay out of the prompt.",
           kind: "result",
+          passesSoFar: 2,
           contextDeltaKb: 1.4,
-          activeLines: [14],
+          activeLines: [13],
         },
       ],
     },
@@ -153,12 +164,14 @@ export const codeModeLoopScenarios: readonly LoopScenario[] = [
     id: "mcp-catalog-audit",
     label: "Large MCP catalog",
     prompt:
-      "Search connected Linear and Stripe MCP servers, join 50 open bug issues with customer MRR, and return the top 5.",
+      "Search connected Linear and Stripe MCP servers, join 50 open bugs with customer MRR, and return the top 5.",
     summary:
-      "Discovers only the two needed tools from a 120-tool MCP catalog and joins 50 records in JavaScript memory.",
+      "Finds only the needed tools from a 120-tool MCP catalog via search() and joins 50 records in memory.",
+    deltaBadge: "99.6% less context · 2× fewer passes",
     codeLines: [
-      'await search({ query: "linear issues stripe customer mrr" });',
-      'const issues = await tools.linear__list_issues({ label: "bug", limit: 50 });',
+      'const found = await search({ query: "linear__ issues" });',
+      "const listIssues = found.results[0].tool;",
+      'const issues = await tools[listIssues]({ label: "bug", limit: 50 });',
       "const enriched = await Promise.all(",
       "  issues.map(async (issue) => {",
       "    const acct = await tools.stripe__get_customer({ id: issue.customerId });",
@@ -169,40 +182,43 @@ export const codeModeLoopScenarios: readonly LoopScenario[] = [
     ],
     standard: {
       roundTrips: 4,
-      upfrontSchemas: "120 MCP schemas",
-      contextPayloadKb: 240,
-      approvalsOrWaits: "50 individual tool results in context",
+      upfrontSchemas: "120 MCP schemas upfront",
+      contextPayloadKb: 232,
+      approvalsOrWaits: "50 raw tool results in context",
       steps: [
         {
           id: "mcp-std-1",
-          shortLabel: "Search catalog",
-          label: "Round 1 · Model searches catalog for Linear and Stripe tools",
-          detail: "Extra turn just to discover schemas before issuing the first real query.",
-          kind: "model",
-          contextDeltaKb: 8,
-        },
-        {
-          id: "mcp-std-2",
-          shortLabel: "50 issues",
-          label: "Round 2 · Model calls linear__list_issues",
+          shortLabel: "Load schemas",
+          label: "Pass 1 · Model reads 120 MCP tool schemas and calls list_issues",
           detail: "50 full issue objects with descriptions and metadata (92 KB) enter context.",
-          kind: "tool",
+          kind: "model",
+          passesSoFar: 1,
           contextDeltaKb: 92,
         },
         {
-          id: "mcp-std-3",
+          id: "mcp-std-2",
           shortLabel: "50 billing calls",
-          label: "Round 3 · Model issues 50 stripe__get_customer calls",
-          detail: "50 billing payloads (140 KB) fill the context window before sorting.",
+          label: "Pass 2 · Model issues 50 stripe__get_customer calls",
+          detail: "50 billing payloads (140 KB) enter context before any sorting happens.",
           kind: "tool",
+          passesSoFar: 2,
           contextDeltaKb: 140,
         },
         {
+          id: "mcp-std-3",
+          shortLabel: "Sort in tokens",
+          label: "Pass 3 · Model sorts 50 customers in output tokens",
+          detail: "Re-reads 232 KB of raw JSON to rank accounts instead of running Array.sort.",
+          kind: "model",
+          passesSoFar: 3,
+        },
+        {
           id: "mcp-std-4",
-          shortLabel: "Sort & reply",
-          label: "Round 4 · Model sorts in tokens and writes final answer",
-          detail: "240 KB of raw JSON crosses the model boundary for a 5-row answer.",
+          shortLabel: "Final reply",
+          label: "Pass 4 · Model writes top 5 summary",
+          detail: "4 passes and 232 KB of raw JSON across the model boundary for a 5-row answer.",
           kind: "result",
+          passesSoFar: 4,
         },
       ],
     },
@@ -210,42 +226,47 @@ export const codeModeLoopScenarios: readonly LoopScenario[] = [
       roundTrips: 2,
       upfrontSchemas: "0 MCP upfront · search()",
       contextPayloadKb: 0.9,
-      approvalsOrWaits: "OAuth sign-in pauses mid-script if needed",
-      keptInMemoryKb: 239.1,
+      approvalsOrWaits: "Mid-script OAuth sign-in if needed",
+      keptInMemoryKb: 231.1,
       steps: [
         {
           id: "mcp-cm-1",
-          shortLabel: "Emit JS",
-          label: "Round 1 · Model writes one search + join + sort script",
-          detail: "No MCP schemas clutter the prompt until search() pulls exact signatures.",
+          shortLabel: "Discover in JS",
+          label: "Pass 1 · Model writes one search, join, and sort script",
+          detail: "search() returns matching tool names and TypeScript signatures inside QuickJS.",
           kind: "model",
-          activeLines: [1],
+          passesSoFar: 1,
+          activeLines: [1, 2],
         },
         {
           id: "mcp-cm-2",
           shortLabel: "Join 50 records",
           label: "QuickJS · Fetch 50 issues and enrich with Stripe MRR",
-          detail: "Raw JSON outputs (skipping toModelOutput) validate against outputSchema.",
+          detail:
+            "Raw JSON outputs bypass toModelOutput and validate against declared outputSchema.",
           kind: "runtime",
-          memoryNote: "239.1 KB filtered in QuickJS memory",
-          activeLines: [2, 3, 4, 5, 6, 7, 8],
+          passesSoFar: 1,
+          memoryNote: "231.1 KB joined in QuickJS memory",
+          activeLines: [3, 4, 5, 6, 7, 8, 9],
         },
         {
           id: "mcp-cm-3",
-          shortLabel: "Return top 5",
-          label: "Return top 5 · 0.9 KB sorted summary enters context",
+          shortLabel: "Sort top 5",
+          label: "Return top 5 · 0.9 KB sorted slice enters context",
           detail: "Exact numeric sorting runs in JavaScript rather than token prediction.",
-          kind: "result",
+          kind: "runtime",
+          passesSoFar: 1,
           contextDeltaKb: 0.9,
-          activeLines: [9],
+          activeLines: [10],
         },
         {
           id: "mcp-cm-4",
           shortLabel: "Final reply",
-          label: "Round 2 · Model presents the top 5 bugs",
-          detail: "2 inference passes total with structured, deterministic ranking.",
-          kind: "model",
-          activeLines: [9],
+          label: "Pass 2 · Model presents the top 5 bugs",
+          detail: "2 model passes total with deterministic numeric ranking.",
+          kind: "result",
+          passesSoFar: 2,
+          activeLines: [10],
         },
       ],
     },
@@ -254,9 +275,10 @@ export const codeModeLoopScenarios: readonly LoopScenario[] = [
     id: "batch-triage",
     label: "Batch subagent fan-out",
     prompt:
-      "Classify 18 incoming support tickets by urgency using a fast subagent model and summarize only P0 escalations.",
+      "Classify 18 open support tickets using a fast subagent model and summarize only P0 escalations.",
     summary:
       "Fans out 18 structured child-agent calls in Promise.all and returns only the escalated items.",
+    deltaBadge: "99.5% less context · 2× fewer passes",
     codeLines: [
       "const tickets = await tools.helpdesk__list_open({ limit: 18 });",
       "const classified = await Promise.all(",
@@ -274,38 +296,42 @@ export const codeModeLoopScenarios: readonly LoopScenario[] = [
       roundTrips: 4,
       upfrontSchemas: "Helpdesk + agent tools",
       contextPayloadKb: 112,
-      approvalsOrWaits: "18 task receipts and wake-up turns",
+      approvalsOrWaits: "18 task receipts and wake-ups",
       steps: [
         {
           id: "tri-std-1",
           shortLabel: "Fetch 18 tickets",
-          label: "Round 1 · Model fetches 18 full ticket threads",
+          label: "Pass 1 · Model fetches 18 full ticket threads",
           detail: "All 18 ticket bodies (76 KB) enter the root conversation.",
           kind: "tool",
+          passesSoFar: 1,
           contextDeltaKb: 76,
         },
         {
           id: "tri-std-2",
           shortLabel: "Start 18 tasks",
-          label: "Round 2 · Model emits 18 agent tool calls",
+          label: "Pass 2 · Model emits 18 agent tool calls",
           detail: "Each call returns a background task receipt into the root context.",
           kind: "model",
+          passesSoFar: 2,
           contextDeltaKb: 10,
         },
         {
           id: "tri-std-3",
           shortLabel: "18 replies",
-          label: "Round 3 · 18 task.result messages wake the root model",
+          label: "Pass 3 · 18 task.result messages wake the root model",
           detail: "Every child reply (including non-P0 tickets) enters the root context.",
           kind: "park",
+          passesSoFar: 3,
           contextDeltaKb: 26,
         },
         {
           id: "tri-std-4",
           shortLabel: "Filter & reply",
-          label: "Round 4 · Root model filters and summarizes P0 tickets",
+          label: "Pass 4 · Root model filters and summarizes P0 tickets",
           detail: "112 KB passed through the root model for 2 escalations.",
           kind: "result",
+          passesSoFar: 4,
         },
       ],
     },
@@ -313,47 +339,64 @@ export const codeModeLoopScenarios: readonly LoopScenario[] = [
       roundTrips: 2,
       upfrontSchemas: "workflow + agent({ models })",
       contextPayloadKb: 0.6,
-      approvalsOrWaits: "1 durable wait for all 18 children",
+      approvalsOrWaits: "1 wait for all 18 children",
       keptInMemoryKb: 111.4,
       steps: [
         {
           id: "tri-cm-1",
           shortLabel: "Emit JS",
-          label: "Round 1 · Model submits fan-out/fan-in program",
-          detail: "Routes classification to a cheaper model key while keeping root context clean.",
+          label: "Pass 1 · Model submits fan-out/fan-in program",
+          detail: "Routes classification to a fast model key while keeping root context clean.",
           kind: "model",
+          passesSoFar: 1,
           activeLines: [1],
         },
         {
           id: "tri-cm-2",
-          shortLabel: "18x subagents",
-          label: "Durable park · 18 child sessions run in parallel",
-          detail: "Program parks at zero compute until all 18 structured replies finish.",
+          shortLabel: "18× subagents",
+          label: "Paused · 18 child sessions run in parallel",
+          detail: "Program releases compute until all 18 structured replies finish.",
           kind: "park",
-          memoryNote: "111.4 KB of tickets and replies kept out of root context",
+          passesSoFar: 1,
+          memoryNote: "111.4 KB kept out of root context",
           activeLines: [2, 3, 4, 5, 6, 7, 8, 9, 10],
         },
         {
           id: "tri-cm-3",
-          shortLabel: "Return P0s",
+          shortLabel: "Filter P0s",
           label: "Resume & filter · Only 2 P0 escalations return",
-          detail: "Each child output is validated against outputSchema before filtering.",
-          kind: "result",
+          detail: "Each child reply matches outputSchema before filtering in JavaScript.",
+          kind: "runtime",
+          passesSoFar: 1,
           contextDeltaKb: 0.6,
           activeLines: [11],
         },
         {
           id: "tri-cm-4",
           shortLabel: "Final reply",
-          label: "Round 2 · Root model writes escalation brief",
-          detail: "2 inference passes total; no task receipt clutter in conversation history.",
-          kind: "model",
+          label: "Pass 2 · Root model writes escalation brief",
+          detail: "2 model passes total; no task receipt clutter in conversation history.",
+          kind: "result",
+          passesSoFar: 2,
           activeLines: [11],
         },
       ],
     },
   },
 ];
+
+export type LineBadgeTone =
+  | "completed"
+  | "parked"
+  | "replayed"
+  | "abandoned"
+  | "rejected"
+  | "steered";
+
+export interface LineBadge {
+  readonly label: string;
+  readonly tone: LineBadgeTone;
+}
 
 export type TraceSpanStatus =
   | "pending"
@@ -368,52 +411,62 @@ export type TraceSpanStatus =
 export interface LifecycleTraceSpan {
   readonly id: string;
   readonly label: string;
-  readonly kind: "workflow" | "search" | "tool" | "connection" | "agent";
+  readonly kind: "workflow" | "tool" | "connection" | "agent";
   readonly status: TraceSpanStatus;
   readonly note?: string;
+  readonly line?: number;
 }
 
-export interface LifecycleStateNode {
-  readonly id: string;
+export interface LifecycleStateNode<StateId extends string = string> {
+  readonly id: StateId;
   readonly phaseTitle: string;
   readonly runtimeBadge: string;
   readonly runtimeTone: "neutral" | "parked" | "success" | "warning" | "error";
   readonly explanation: string;
   readonly activeLines: readonly number[];
-  readonly lineBadges?: Readonly<
-    Record<
-      number,
-      {
-        label: string;
-        tone: "completed" | "parked" | "replayed" | "abandoned" | "rejected" | "steered";
-      }
-    >
-  >;
+  readonly lineBadges?: Readonly<Record<number, LineBadge>>;
   readonly continuationNote?: string;
   readonly traceSpans: readonly LifecycleTraceSpan[];
   readonly outputJson?: string;
   readonly actions?: readonly {
     readonly label: string;
-    readonly nextStateId: string;
+    readonly nextStateId: StateId;
     readonly primary?: boolean;
   }[];
 }
 
-export interface LifecycleScenario {
+export interface LifecycleScenario<StateId extends string = string> {
   readonly id: string;
   readonly label: string;
   readonly shortGoal: string;
   readonly codeLines: readonly string[];
-  readonly initialStateId: string;
-  readonly states: Readonly<Record<string, LifecycleStateNode>>;
+  readonly initialStateId: StateId;
+  readonly states: Readonly<Record<StateId, LifecycleStateNode<StateId>>>;
 }
 
-export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
-  {
+function defineLifecycleScenario<StateId extends string>(
+  scenario: LifecycleScenario<StateId>,
+): LifecycleScenario {
+  const states: Record<string, LifecycleStateNode> = {};
+  for (const key of Object.keys(scenario.states) as StateId[]) {
+    states[key] = scenario.states[key];
+  }
+  return {
+    id: scenario.id,
+    label: scenario.label,
+    shortGoal: scenario.shortGoal,
+    codeLines: scenario.codeLines,
+    initialStateId: scenario.initialStateId,
+    states,
+  };
+}
+
+export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...LifecycleScenario[]] = [
+  defineLifecycleScenario<"parked" | "approved-both" | "denied-one">({
     id: "batched-approval",
     label: "Batched Promise.all",
     shortGoal:
-      "Two approval-gated tools and a subagent pause in one batch, hold zero compute, and resume on the exact await line—even if one call is denied inside .catch().",
+      "Two approval-gated tools and a subagent pause in one batch, release compute, and resume on the exact await line—even if one call is denied inside .catch().",
     codeLines: [
       'const items = await tools["public-catalog__list_items"]({});',
       "const [deploy, rotation, note] = await Promise.all([",
@@ -428,20 +481,20 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
     states: {
       parked: {
         id: "parked",
-        phaseTitle: "Parked on batched approvals and subagent",
+        phaseTitle: "Parked on batched approvals with queued subagent",
         runtimeBadge: "Parked · 0 compute held",
         runtimeTone: "parked",
         explanation:
-          "Line 1 finished inline. Inside Promise.all, eve batched both approval-gated tools into one human prompt while dispatching the subagent, then froze the QuickJS VM into a signed continuation.",
+          "Line 1 finished inline. Inside Promise.all, eve batched both approval-gated tools into one human prompt, queued the subagent to run once approvals resolve, and saved the VM state.",
         activeLines: [2, 3, 5, 6],
         lineBadges: {
           1: { label: "completed", tone: "completed" },
           3: { label: "awaiting approval", tone: "parked" },
           5: { label: "awaiting approval", tone: "parked" },
-          6: { label: "child running", tone: "parked" },
+          6: { label: "queued", tone: "parked" },
         },
         continuationNote:
-          "Signed continuation saved in durable turn state (survives restarts and redeploys; up to 8 MiB).",
+          "Saved continuation survives restarts and redeploys (up to 8 MiB and 365 days).",
         traceSpans: [
           {
             id: "call-1",
@@ -456,6 +509,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "connection",
             status: "completed",
             note: "inline",
+            line: 1,
           },
           {
             id: "call-1/2",
@@ -463,6 +517,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "tool",
             status: "parked",
             note: "approval prompt",
+            line: 3,
           },
           {
             id: "call-1/3",
@@ -470,13 +525,15 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "tool",
             status: "parked",
             note: "approval prompt",
+            line: 5,
           },
           {
             id: "call-1/4",
             label: "release-note",
             kind: "agent",
-            status: "running",
-            note: "child session",
+            status: "pending",
+            note: "waits for approval",
+            line: 6,
           },
         ],
         actions: [
@@ -490,7 +547,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
         runtimeBadge: "Completed · 1 turn",
         runtimeTone: "success",
         explanation:
-          "Both approved tools and the child session finished. eve restored the QuickJS VM at line 7 with all three resolved values—line 1 never re-ran—and returned one JSON payload to the model.",
+          "Both approved tools and the queued child session finished. eve restored the VM at line 7 with all three values—line 1 never re-ran—and returned one JSON payload to the model.",
         activeLines: [8],
         lineBadges: {
           1: { label: "completed", tone: "completed" },
@@ -512,10 +569,17 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             label: "public-catalog__list_items",
             kind: "connection",
             status: "completed",
+            line: 1,
           },
-          { id: "call-1/2", label: "gated_deploy", kind: "tool", status: "completed" },
-          { id: "call-1/3", label: "rotate_webhook_secret", kind: "tool", status: "completed" },
-          { id: "call-1/4", label: "release-note", kind: "agent", status: "completed" },
+          { id: "call-1/2", label: "gated_deploy", kind: "tool", status: "completed", line: 3 },
+          {
+            id: "call-1/3",
+            label: "rotate_webhook_secret",
+            kind: "tool",
+            status: "completed",
+            line: 5,
+          },
+          { id: "call-1/4", label: "release-note", kind: "agent", status: "completed", line: 6 },
         ],
         outputJson: `{
   "result": {
@@ -526,7 +590,6 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
   },
   "calls": { "completed": 4 }
 }`,
-        actions: [{ label: "Reset scenario", nextStateId: "parked" }],
       },
       "denied-one": {
         id: "denied-one",
@@ -534,7 +597,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
         runtimeBadge: "Completed · 1 rejected",
         runtimeTone: "warning",
         explanation:
-          "Denying gated_deploy rejected its promise with a catchable ToolError. The program handled it inside .catch(), kept the approved key rotation and subagent note, and reported the rejected count in calls.",
+          "Denying gated_deploy rejected its promise with a catchable ToolError. The script handled it in .catch(), ran the approved key rotation and queued subagent, and recorded the rejection in calls and notCompleted.",
         activeLines: [4, 8],
         lineBadges: {
           1: { label: "completed", tone: "completed" },
@@ -556,6 +619,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             label: "public-catalog__list_items",
             kind: "connection",
             status: "completed",
+            line: 1,
           },
           {
             id: "call-1/2",
@@ -563,32 +627,38 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "tool",
             status: "rejected",
             note: "caught in JS",
+            line: 3,
           },
-          { id: "call-1/3", label: "rotate_webhook_secret", kind: "tool", status: "completed" },
-          { id: "call-1/4", label: "release-note", kind: "agent", status: "completed" },
+          {
+            id: "call-1/3",
+            label: "rotate_webhook_secret",
+            kind: "tool",
+            status: "completed",
+            line: 5,
+          },
+          { id: "call-1/4", label: "release-note", kind: "agent", status: "completed", line: 6 },
         ],
         outputJson: `{
   "result": {
     "count": 14,
-    "deploy": { "skipped": true, "reason": "Tool execution denied." },
+    "deploy": { "skipped": true, "reason": "Tool execution was denied." },
     "rotation": { "rotated": true },
     "note": "14 catalog items verified."
   },
   "calls": { "completed": 3, "rejected": 1 },
-  "notCompleted": [{ "tool": "gated_deploy", "outcome": "rejected" }]
+  "notCompleted": [
+    { "tool": "gated_deploy", "outcome": "rejected", "input": "{\\"service\\":\\"api\\"}" }
+  ]
 }`,
-        actions: [
-          { label: "Try approving both", nextStateId: "approved-both", primary: true },
-          { label: "Reset scenario", nextStateId: "parked" },
-        ],
+        actions: [{ label: "Try approving both", nextStateId: "approved-both", primary: true }],
       },
     },
-  },
-  {
+  }),
+  defineLifecycleScenario<"signin-parked" | "signin-resumed">({
     id: "oauth-signin",
     label: "Mid-program OAuth",
     shortGoal:
-      "When a connected MCP or OpenAPI tool requires user OAuth midway through a script, eve pauses the VM for sign-in and resumes without losing prior work.",
+      "When a connected MCP or OpenAPI tool requires user sign-in midway through a script, eve pauses the VM for OAuth and resumes without losing prior variables.",
     codeLines: [
       'const repo = await tools.get_repo_config({ name: "storefront" });',
       "const issues = await tools.linear__list_issues({ team: repo.team });",
@@ -603,14 +673,14 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
         runtimeBadge: "Parked · sign-in required",
         runtimeTone: "parked",
         explanation:
-          "Line 1 resolved locally. On line 2, the Linear connection returned an authorization challenge. eve froze the QuickJS state, kept repo in memory inside the continuation, and asked the user to sign in.",
+          "Line 1 finished locally. On line 2, the Linear connection requested authorization. eve saved repo inside the continuation and prompted the user to sign in.",
         activeLines: [2],
         lineBadges: {
           1: { label: "completed", tone: "completed" },
           2: { label: "awaiting OAuth", tone: "parked" },
         },
         continuationNote:
-          "Credentials stay in the app runtime—the QuickJS program never sees OAuth tokens.",
+          "Credentials stay in the app runtime—the JavaScript program never sees OAuth tokens.",
         traceSpans: [
           {
             id: "call-1",
@@ -619,13 +689,14 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             status: "parked",
             note: "sign-in pause",
           },
-          { id: "call-1/1", label: "get_repo_config", kind: "tool", status: "completed" },
+          { id: "call-1/1", label: "get_repo_config", kind: "tool", status: "completed", line: 1 },
           {
             id: "call-1/2",
             label: "linear__list_issues",
             kind: "connection",
             status: "parked",
             note: "OAuth needed",
+            line: 2,
           },
         ],
         actions: [
@@ -638,7 +709,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
         runtimeBadge: "Completed · 2 calls",
         runtimeTone: "success",
         explanation:
-          "After the user finished OAuth, eve executed linear__list_issues with the fresh token, resumed the VM at line 3, filtered issues in JS, and returned only the urgent titles.",
+          "After OAuth finished, eve ran linear__list_issues with the new token, restored the VM at line 3, filtered issues in JavaScript, and returned only the urgent titles.",
         activeLines: [3, 4],
         lineBadges: {
           1: { label: "completed", tone: "completed" },
@@ -647,13 +718,14 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
         },
         traceSpans: [
           { id: "call-1", label: "workflow", kind: "workflow", status: "completed" },
-          { id: "call-1/1", label: "get_repo_config", kind: "tool", status: "completed" },
+          { id: "call-1/1", label: "get_repo_config", kind: "tool", status: "completed", line: 1 },
           {
             id: "call-1/2",
             label: "linear__list_issues",
             kind: "connection",
             status: "completed",
             note: "authenticated",
+            line: 2,
           },
         ],
         outputJson: `{
@@ -663,15 +735,14 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
   },
   "calls": { "completed": 2 }
 }`,
-        actions: [{ label: "Reset scenario", nextStateId: "signin-parked" }],
       },
     },
-  },
-  {
+  }),
+  defineLifecycleScenario<"running-before-crash" | "crashed" | "replayed">({
     id: "crash-replay",
     label: "Crash & replay",
     shortGoal:
-      "If the worker crashes mid-program, eve replays completed calls from recorded output, marks in-flight calls abandoned instead of blindly re-running them, and finishes without regenerating the script.",
+      "If the worker crashes mid-program, eve replays completed calls from recorded output, rejects in-flight calls so side effects aren't duplicated, and finishes without calling the model again.",
     codeLines: [
       'const invoice = await tools.billing__get_invoice({ id: "inv_94" });',
       "let receipt;",
@@ -691,7 +762,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
         runtimeBadge: "Running in QuickJS",
         runtimeTone: "neutral",
         explanation:
-          "Line 1 (call-1/1) already recorded its completed output. Line 4 (call-1/2) has started executing an external reminder email when the worker process dies.",
+          "Line 1 (call-1/1) already recorded its output. Line 4 (call-1/2) has started sending a reminder email when the worker process crashes.",
         activeLines: [4],
         lineBadges: {
           1: { label: "completed", tone: "completed" },
@@ -705,6 +776,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "connection",
             status: "completed",
             note: "recorded",
+            line: 1,
           },
           {
             id: "call-1/2",
@@ -712,8 +784,9 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "connection",
             status: "running",
             note: "in flight",
+            line: 4,
           },
-          { id: "call-1/3", label: "audit__record", kind: "tool", status: "pending" },
+          { id: "call-1/3", label: "audit__record", kind: "tool", status: "pending", line: 8 },
         ],
         actions: [{ label: "Simulate process crash", nextStateId: "crashed", primary: true }],
       },
@@ -723,14 +796,14 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
         runtimeBadge: "Interrupted · recovering",
         runtimeTone: "error",
         explanation:
-          "The model step already saved the program source before execution started, so recovery does not call the model again. eve scans the recorded call events from the interrupted attempt.",
+          "The model step already saved the program source before execution started, so recovery does not re-run the model. eve reads the recorded call events from the interrupted attempt.",
         activeLines: [4],
         lineBadges: {
           1: { label: "recorded output", tone: "replayed" },
           4: { label: "started, unfinished", tone: "abandoned" },
         },
         continuationNote:
-          "Deterministic IDs (call-1/1, call-1/2, call-1/3) let eve distinguish completed, started, and unstarted calls.",
+          "Deterministic call IDs (call-1/1, call-1/2, call-1/3) distinguish completed, started, and unstarted calls.",
         traceSpans: [
           {
             id: "call-1",
@@ -745,6 +818,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "connection",
             status: "replayed",
             note: "saved output",
+            line: 1,
           },
           {
             id: "call-1/2",
@@ -752,6 +826,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "connection",
             status: "abandoned",
             note: "unknown effect",
+            line: 4,
           },
           {
             id: "call-1/3",
@@ -759,17 +834,18 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "tool",
             status: "pending",
             note: "never started",
+            line: 8,
           },
         ],
         actions: [{ label: "Recover & replay step", nextStateId: "replayed", primary: true }],
       },
       replayed: {
         id: "replayed",
-        phaseTitle: "Recovered safely without duplicating side effects",
+        phaseTitle: "Recovered without duplicating side effects",
         runtimeBadge: "Completed · replayed",
         runtimeTone: "success",
         explanation:
-          "On retry, call-1/1 replayed its recorded invoice without hitting Billing again. call-1/2 rejected as abandoned so the reminder was not sent twice; the catch block recorded the ambiguity, and unstarted call-1/3 ran normally.",
+          "On retry, call-1/1 replayed its recorded invoice without calling Billing again. call-1/2 threw a ToolError because its outcome was unknown; catch recorded it, and unstarted call-1/3 ran once.",
         activeLines: [6, 8, 9],
         lineBadges: {
           1: { label: "replayed", tone: "replayed" },
@@ -791,6 +867,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "connection",
             status: "replayed",
             note: "not re-run",
+            line: 1,
           },
           {
             id: "call-1/2",
@@ -798,6 +875,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "connection",
             status: "abandoned",
             note: "caught in JS",
+            line: 4,
           },
           {
             id: "call-1/3",
@@ -805,6 +883,7 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             kind: "tool",
             status: "completed",
             note: "ran once",
+            line: 8,
           },
         ],
         outputJson: `{
@@ -816,46 +895,56 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
     },
     "auditId": "aud_51"
   },
-  "calls": { "completed": 2, "abandoned": 1 }
+  "calls": { "completed": 2, "abandoned": 1 },
+  "notCompleted": [
+    { "tool": "billing__send_reminder", "outcome": "abandoned", "input": "{\\"id\\":\\"inv_94\\"}" }
+  ]
 }`,
-        actions: [{ label: "Reset scenario", nextStateId: "running-before-crash" }],
       },
     },
-  },
-  {
+  }),
+  defineLifecycleScenario<"waiting-approval" | "steered">({
     id: "steering",
     label: "User steering",
     shortGoal:
-      "When a user sends a new message while a code-mode program is running or parked, eve stops the program cleanly and hands control back to the model.",
+      "When a user sends a new message while a program is running or parked on approval, eve withdraws the wait, stops the program cleanly, and hands control back to the model.",
     codeLines: [
-      'const regions = ["us-east", "eu-west", "ap-south"];',
-      "const reports = await Promise.all(",
-      '  regions.map((r) => ctx.agent("region-auditor", { message: `Audit ${r}` }))',
-      ");",
-      "return { reports };",
+      'const diff = await tools.get_release_diff({ service: "api" });',
+      "const deploy = await tools.gated_deploy({",
+      '  service: "api",',
+      "  commits: diff.commits.length,",
+      "});",
+      "return { deploy };",
     ],
-    initialStateId: "waiting-agents",
+    initialStateId: "waiting-approval",
     states: {
-      "waiting-agents": {
-        id: "waiting-agents",
-        phaseTitle: "Parked waiting on 3 regional subagents",
-        runtimeBadge: "Parked · 3 child sessions",
+      "waiting-approval": {
+        id: "waiting-approval",
+        phaseTitle: "Parked waiting for deploy approval",
+        runtimeBadge: "Parked · awaiting approval",
         runtimeTone: "parked",
         explanation:
-          "One regional subagent has already finished while two are still working. Before they finish, the user realizes they only need eu-west.",
-        activeLines: [2, 3, 4],
+          "Line 1 already fetched the release diff. Line 2 is parked waiting for approval on gated_deploy when the user decides to hold the release instead.",
+        activeLines: [2, 3, 4, 5],
         lineBadges: {
-          3: { label: "1 done, 2 running", tone: "parked" },
+          1: { label: "completed", tone: "completed" },
+          2: { label: "awaiting approval", tone: "parked" },
         },
         traceSpans: [
           { id: "call-1", label: "workflow", kind: "workflow", status: "parked" },
-          { id: "call-1/1", label: "region-auditor (us-east)", kind: "agent", status: "completed" },
-          { id: "call-1/2", label: "region-auditor (eu-west)", kind: "agent", status: "running" },
-          { id: "call-1/3", label: "region-auditor (ap-south)", kind: "agent", status: "running" },
+          { id: "call-1/1", label: "get_release_diff", kind: "tool", status: "completed", line: 1 },
+          {
+            id: "call-1/2",
+            label: "gated_deploy",
+            kind: "tool",
+            status: "parked",
+            note: "approval prompt",
+            line: 2,
+          },
         ],
         actions: [
           {
-            label: 'Send message: "Stop — only audit eu-west"',
+            label: 'Send message: "Hold off until tomorrow"',
             nextStateId: "steered",
             primary: true,
           },
@@ -867,10 +956,11 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
         runtimeBadge: "Steered · handed to model",
         runtimeTone: "warning",
         explanation:
-          "eve detects the steering signal, withdraws pending waits, ends the program with a clear error message plus completed counts, and lets the model immediately respond to the updated request.",
-        activeLines: [2, 3],
+          "eve withdraws the pending approval, ends the program with completed and rejected counts, and delivers the new message directly to the model.",
+        activeLines: [2],
         lineBadges: {
-          3: { label: "steered", tone: "steered" },
+          1: { label: "completed", tone: "completed" },
+          2: { label: "steered", tone: "steered" },
         },
         traceSpans: [
           {
@@ -880,40 +970,36 @@ export const codeModeLifecycleScenarios: readonly LifecycleScenario[] = [
             status: "interrupted",
             note: "stopped early",
           },
-          { id: "call-1/1", label: "region-auditor (us-east)", kind: "agent", status: "completed" },
+          { id: "call-1/1", label: "get_release_diff", kind: "tool", status: "completed", line: 1 },
           {
             id: "call-1/2",
-            label: "region-auditor (eu-west)",
-            kind: "agent",
-            status: "interrupted",
-            note: "cancelled",
-          },
-          {
-            id: "call-1/3",
-            label: "region-auditor (ap-south)",
-            kind: "agent",
-            status: "interrupted",
-            note: "cancelled",
+            label: "gated_deploy",
+            kind: "tool",
+            status: "rejected",
+            note: "withdrawn",
+            line: 2,
           },
         ],
         outputJson: `{
   "error": "Stopped early because a new message arrived. Calls that completed before this are not undone.",
-  "calls": { "completed": 1, "interrupted": 2 }
+  "calls": { "completed": 1, "rejected": 1 },
+  "notCompleted": [
+    { "tool": "gated_deploy", "outcome": "rejected", "input": "{\\"service\\":\\"api\\",\\"commits\\":6}" }
+  ]
 }`,
-        actions: [{ label: "Reset scenario", nextStateId: "waiting-agents" }],
       },
     },
-  },
+  }),
 ];
 
-export type MatrixCategory = "all" | "durability" | "composition" | "safety";
+export type MatrixCategory = "all" | "pauses" | "composition" | "safety";
 
 export interface HarnessComparisonRow {
   readonly id: string;
   readonly category: Exclude<MatrixCategory, "all">;
-  readonly capability: string;
+  readonly feature: string;
   readonly standardLoop: string;
-  readonly ephemeralCodeMode: string;
+  readonly statelessRunner: string;
   readonly eveCodeMode: string;
   readonly eveDetail: string;
 }
@@ -922,59 +1008,59 @@ export const codeModeHarnessComparison: readonly HarnessComparisonRow[] = [
   {
     id: "round-trips",
     category: "composition",
-    capability: "Multi-step loops & filtering",
+    feature: "Multi-step loops & filtering",
     standardLoop: "1 round-trip per hop; raw payloads enter context",
-    ephemeralCodeMode: "1 script; intermediate data stays in VM",
-    eveCodeMode: "1 durable script; up to 1,024 calls",
+    statelessRunner: "1 script; intermediate data stays in VM",
+    eveCodeMode: "1 script; up to 1,024 calls",
     eveDetail:
-      "Inside QuickJS memory, JavaScript loops, maps, filters, and joins raw JSON payloads up to 4 MiB per call while returning only a compact summary (truncated over 10,000 estimated tokens).",
+      "Inside the isolated JavaScript runtime, scripts loop, map, filter, and join raw JSON payloads up to 4 MiB per call while returning only a compact summary (truncated over 10,000 estimated tokens).",
   },
   {
     id: "discovery",
     category: "composition",
-    capability: "Large MCP & OpenAPI catalogs",
+    feature: "Large MCP & OpenAPI catalogs",
     standardLoop: "Upfront schemas or extra search turns",
-    ephemeralCodeMode: "Progressive search inside script",
+    statelessRunner: "Progressive search inside script",
     eveCodeMode: "On-demand search() with TS signatures",
     eveDetail:
-      "Deferred tools, MCP servers, and OpenAPI connections stay out of the prompt until search({ query }) resolves their flat catalog names and TypeScript input/output signatures.",
+      "Deferred tools, MCP servers, and OpenAPI connections stay out of the prompt until search({ query }) returns matching flat catalog names and TypeScript input/output signatures.",
   },
   {
     id: "durable-pauses",
-    category: "durability",
-    capability: "Zero-compute pauses",
+    category: "pauses",
+    feature: "Zero-compute pauses",
     standardLoop: "Often holds open requests or workers",
-    ephemeralCodeMode: "Stateless isolates time out across waits",
-    eveCodeMode: "Signed continuation parks up to 365 days",
+    statelessRunner: "Stateless isolates time out across waits",
+    eveCodeMode: "Saved state parks up to 365 days",
     eveDetail:
-      "When a program awaits an approval, OAuth sign-in, workflow tool, or child subagent, eve saves a signed VM continuation (up to 8 MiB) in durable turn state and releases compute until the wait finishes.",
+      "When a program awaits an approval, OAuth sign-in, workflow tool, or child subagent, eve saves VM state (up to 8 MiB) in turn state and releases compute until the wait finishes.",
   },
   {
     id: "parallel-approvals",
-    category: "durability",
-    capability: "Parallel Promise.all approvals",
+    category: "pauses",
+    feature: "Parallel Promise.all approvals",
     standardLoop: "Separate turns for tools, waits, and agents",
-    ephemeralCodeMode: "Often limited to sequential calls on pause",
+    statelessRunner: "Often limited to sequential calls on pause",
     eveCodeMode: "Batched approvals & sign-ins in Promise.all",
     eveDetail:
-      "Concurrent gated calls inside Promise.all surface as one batched approval prompt. Approved calls execute and denied calls reject with a catchable ToolError inside JavaScript.",
+      "Concurrent gated calls inside Promise.all surface as one batched approval prompt. Approved calls run and denied calls reject with a catchable ToolError inside JavaScript.",
   },
   {
     id: "crash-recovery",
-    category: "durability",
-    capability: "Mid-program crash recovery",
+    category: "pauses",
+    feature: "Mid-program crash recovery",
     standardLoop: "Re-runs the model or loses loop progress",
-    ephemeralCodeMode: "Whole script fails; risks duplicate writes",
-    eveCodeMode: "Replays completed calls; marks in-flight abandoned",
+    statelessRunner: "Whole script fails; risks duplicate writes",
+    eveCodeMode: "Replays completed calls; rejects in-flight calls",
     eveDetail:
-      "Every nested call gets a deterministic ID (<callId>/<index>). On retry after a crash, completed calls return recorded outputs without re-executing, and started-but-unsettled calls throw an abandoned error.",
+      "Every nested call gets a deterministic ID (<callId>/<index>). After a crash, completed calls return recorded outputs without running again, and calls that started without finishing throw a catchable ToolError counted as abandoned.",
   },
   {
     id: "subagents",
     category: "composition",
-    capability: "Subagent fan-out",
+    feature: "Subagent fan-out",
     standardLoop: "Each child emits a receipt and wakes root",
-    ephemeralCodeMode: "Tools and HTTP connectors only",
+    statelessRunner: "Tools and HTTP connectors only",
     eveCodeMode: "ctx.agent() fan-out with outputSchema",
     eveDetail:
       "Call up to maxSubagents (default 100, cap 128) child agents via ctx.agent(name, { message, outputSchema?, model? }) inside Promise.all alongside ordinary and MCP tools.",
@@ -982,32 +1068,32 @@ export const codeModeHarnessComparison: readonly HarnessComparisonRow[] = [
   {
     id: "schemas",
     category: "safety",
-    capability: "Raw JSON & outputSchema",
-    standardLoop: "Model reads formatted toModelOutput text",
-    ephemeralCodeMode: "Untyped stdout or manual checks",
+    feature: "Raw JSON & outputSchema",
+    standardLoop: "Model reads formatted toModelOutput output",
+    statelessRunner: "Untyped stdout or manual checks",
     eveCodeMode: "Raw JSON validated against outputSchema",
     eveDetail:
-      "Code mode bypasses toModelOutput so JavaScript reads structured JSON directly. Declared outputSchema definitions on direct, MCP, and 2xx OpenAPI tools are enforced at runtime, throwing InvalidToolOutput on mismatch.",
+      "Code mode bypasses toModelOutput so JavaScript reads structured JSON directly. Declared outputSchema definitions on direct, MCP (structured JSON), and non-empty 2xx OpenAPI tools are enforced at runtime, throwing InvalidToolOutput on mismatch.",
   },
   {
     id: "isolation-portability",
     category: "safety",
-    capability: "Isolation & portability",
+    feature: "Isolation & portability",
     standardLoop: "Runs tools directly in app runtime",
-    ephemeralCodeMode: "Often tied to one cloud isolate or local CLI",
+    statelessRunner: "Often tied to one cloud isolate or local CLI",
     eveCodeMode: "Bundled QuickJS-WASM; Vercel or Postgres",
     eveDetail:
-      "Programs execute inside a vendored QuickJS-WASM runtime with no fetch, filesystem, timers, imports, or secret access—zero extra infrastructure to configure, and identical behavior on Vercel and self-hosted deployments.",
+      "Programs run in a bundled QuickJS-WASM engine with no fetch, filesystem, timers, imports, or secret access—nothing extra to provision, and identical behavior on Vercel and self-hosted deployments.",
   },
   {
     id: "observability",
     category: "safety",
-    capability: "Nested traces & steering",
+    feature: "Nested traces & steering",
     standardLoop: "Flat tool spans per step",
-    ephemeralCodeMode: "Opaque script blob; hard to interrupt",
+    statelessRunner: "Opaque script blob; hard to interrupt",
     eveCodeMode: "Nested Agent Runs / eve traces + steering",
     eveDetail:
-      "Every inner call emits standard call.requested and call.settled events parented to the outer workflow call, nesting cleanly in Agent Runs and eve traces while keeping channel typing indicators quiet.",
+      "Nested calls emit standard call.requested and call.settled events parented to the outer workflow call, nesting in Agent Runs and eve traces while keeping channel typing indicators quiet.",
   },
 ];
 
@@ -1015,12 +1101,12 @@ export function renderCodeModeLoopCompareMarkdown(): string {
   return codeModeLoopScenarios
     .map((scenario) =>
       [
-        `#### ${scenario.label}`,
+        `**${scenario.label}** (${scenario.deltaBadge})`,
         "",
         `Prompt: "${scenario.prompt}"`,
         "",
-        `- **Standard tool loop**: ${scenario.standard.roundTrips} model round-trips, ~${scenario.standard.contextPayloadKb} KB entering model context (${scenario.standard.upfrontSchemas}; ${scenario.standard.approvalsOrWaits}).`,
-        `- **eve Code Mode**: ${scenario.codeMode.roundTrips} model round-trips, ~${scenario.codeMode.contextPayloadKb} KB entering model context (${scenario.codeMode.keptInMemoryKb} KB filtered in QuickJS memory; ${scenario.codeMode.upfrontSchemas}; ${scenario.codeMode.approvalsOrWaits}).`,
+        `- **Standard tool loop**: ${scenario.standard.roundTrips} model passes, ~${scenario.standard.contextPayloadKb} KB entering model context (${scenario.standard.upfrontSchemas}; ${scenario.standard.approvalsOrWaits}).`,
+        `- **eve code mode**: ${scenario.codeMode.roundTrips} model passes, ~${scenario.codeMode.contextPayloadKb} KB entering model context (${scenario.codeMode.keptInMemoryKb} KB kept in VM memory; ${scenario.codeMode.upfrontSchemas}; ${scenario.codeMode.approvalsOrWaits}).`,
         "",
         "```js",
         ...scenario.codeLines,
@@ -1036,17 +1122,27 @@ export function renderCodeModeLifecycleExplorerMarkdown(): string {
       const states = Object.values(scenario.states).map(
         (state) => `- **${state.phaseTitle}** (${state.runtimeBadge}): ${state.explanation}`,
       );
-      return [`#### ${scenario.label}`, "", scenario.shortGoal, "", ...states].join("\n");
+      return [
+        `**${scenario.label}**`,
+        "",
+        scenario.shortGoal,
+        "",
+        "```js",
+        ...scenario.codeLines,
+        "```",
+        "",
+        ...states,
+      ].join("\n");
     })
     .join("\n\n");
 }
 
 export function renderCodeModeHarnessMatrixMarkdown(): string {
   const header =
-    "| Capability | Standard loop | Stateless runner | eve Code Mode |\n| --- | --- | --- | --- |";
+    "| Feature | Standard loop | Stateless runner | eve code mode |\n| --- | --- | --- | --- |";
   const rows = codeModeHarnessComparison.map(
     (row) =>
-      `| ${row.capability} | ${row.standardLoop} | ${row.ephemeralCodeMode} | ${row.eveCodeMode} |`,
+      `| ${row.feature} | ${row.standardLoop} | ${row.statelessRunner} | ${row.eveCodeMode} |`,
   );
   return [header, ...rows].join("\n");
 }
