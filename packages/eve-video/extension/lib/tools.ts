@@ -2,7 +2,7 @@ import type { ApprovalConfiguration, ApprovalPromptContext } from "eve/tools/app
 import { z } from "zod";
 
 import { MAX_REFERENCE_COUNT } from "./media.ts";
-import { describeDefaultModel } from "./model.ts";
+import { describeRequestedModel } from "./model.ts";
 import type * as t from "./types.ts";
 
 const str = () => z.string().trim().min(1);
@@ -15,20 +15,30 @@ export const generateVideoInputSchema = z.object({
   video: str()
     .optional()
     .describe(
-      "Existing video to edit/extend (https:// URL, storageKey from this session, or sandbox path).",
+      "Existing video to edit/extend (https:// URL, take ID such as take-01, storageKey from this session, or sandbox path).",
     ),
   extend: z
     .boolean()
     .optional()
     .describe("Continue from the video's last frame instead of editing in place. Requires video."),
-  start: str().optional().describe("Opening frame image (https:// URL or sandbox path)."),
-  end: str().optional().describe("Closing frame image (https:// URL or sandbox path)."),
+  start: str()
+    .optional()
+    .describe(
+      "Opening frame image (https:// URL, keyframe ID such as kf-01, storageKey, or sandbox path).",
+    ),
+  end: str()
+    .optional()
+    .describe(
+      "Closing frame image (https:// URL, keyframe ID such as kf-01, storageKey, or sandbox path).",
+    ),
   references: z
     .array(str())
     .min(1)
     .max(MAX_REFERENCE_COUNT)
     .optional()
-    .describe("Reference images, videos, or audio clips."),
+    .describe(
+      "Reference images, videos, or audio clips (https:// URLs, manifest IDs, storageKeys, or sandbox paths).",
+    ),
   duration: z.number().positive().optional().describe("Target duration in seconds."),
   aspectRatio: str().optional().describe('Aspect ratio such as "16:9", "9:16", "1:1", or "auto".'),
   resolution: str()
@@ -39,6 +49,18 @@ export const generateVideoInputSchema = z.object({
   fps: z.number().positive().optional().describe("Target frame rate in frames per second."),
   seed: z.number().int().optional().describe("Deterministic integer seed when supported."),
   path: str().optional().describe("Sandbox file path where the generated video should be written."),
+  model: str()
+    .optional()
+    .describe(
+      'Video model ID (e.g. "bytedance/seedance-2.5") or configured preset alias. Omit to use the default model.',
+    ),
+  name: str()
+    .optional()
+    .describe("Human-readable label used to name and slugify the generated video file."),
+  publish: z
+    .boolean()
+    .optional()
+    .describe("Whether to deliver the video immediately to channels (set false for drafts)."),
 });
 
 export function createGenerateApproval(
@@ -64,12 +86,16 @@ export function createGenerateApproval(
 
 export const formatGenerateProgressLabel = (
   p: Readonly<t.GenerateVideoToolProgress | t.GenerateVideoToolOutput>,
-): string =>
-  p.status === "completed"
-    ? countLabel(p.videos.length)
-    : p.elapsedSeconds > 0
-      ? `Generating video (${p.elapsedSeconds}s)`
-      : "Generating video";
+): string => {
+  if (p.status === "completed") return countLabel(p.videos.length);
+  const pct =
+    p.progress !== undefined && Number.isFinite(p.progress)
+      ? `${Math.round(Math.min(1, Math.max(0, p.progress)) * 100)}%`
+      : undefined;
+  const elapsed = p.elapsedSeconds > 0 ? `${p.elapsedSeconds}s` : undefined;
+  const parts = [pct, elapsed].filter(Boolean);
+  return parts.length ? `Generating video (${parts.join(", ")})` : "Generating video";
+};
 
 export const formatGenerateCompleteLabel = (
   o: Readonly<t.GenerateVideoToolProgress | t.GenerateVideoToolOutput>,
@@ -88,7 +114,9 @@ function formatApprovalPrompt(
   const dur = isEdit ? undefined : (input.duration ?? def?.duration);
   const ratio = isEdit ? undefined : (input.aspectRatio ?? def?.aspectRatio);
   const audio = input.audio ?? def?.audio;
+  const name = input.name?.trim();
   const details = [
+    name ? `name: ${name}` : "",
     input.video !== undefined ? `video: ${input.video.trim()}` : "",
     dur !== undefined ? `${dur}s` : "",
     ratio ?? "",
@@ -99,5 +127,5 @@ function formatApprovalPrompt(
   ].filter(Boolean);
   const trimmed = input.prompt.trim();
   const promptText = trimmed.length <= 300 ? trimmed : `${trimmed.slice(0, 297)}...`;
-  return `${action} with ${describeDefaultModel(config)}${details.length ? ` (${details.join(", ")})` : ""}: "${promptText}"`;
+  return `${action} with ${describeRequestedModel(config, input.model)}${details.length ? ` (${details.join(", ")})` : ""}: "${promptText}"`;
 }

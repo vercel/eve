@@ -2,7 +2,7 @@ import assert, { deepEqual as deq, equal as eq } from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { afterEach, describe, test } from "node:test";
 
-import { emptySessionView, foldEvents, type JsonValue } from "eve/events";
+import type { JsonValue } from "eve/events";
 import { always, type ApprovalConfiguration } from "eve/tools/approval";
 import { FatalError, type WorkflowWebhookRequest } from "eve/workflow";
 
@@ -12,6 +12,7 @@ import {
   isTransientProviderError,
   sessionVideoPrefix,
 } from "../../extension/lib/engine.ts";
+import { loadSessionManifest, recordSessionAssets } from "../../extension/lib/manifest.ts";
 import { downloadVideoBytes } from "../../extension/lib/media.ts";
 import { slackVideoRenderer } from "../../extension/lib/slack.ts";
 import { inMemory } from "../../extension/lib/storage/in-memory.ts";
@@ -36,8 +37,12 @@ const GROK = "spacexai/grok-imagine-video";
 const WH_URL = "https://agent.example.com/.well-known/workflow/v1/webhook/tok";
 const signHdr = (sec: string, body: string, ts: number) =>
   `t=${ts},v1=${createHmac("sha256", sec).update(`${ts}.${body}`, "utf8").digest("hex")}`;
-const putFile = (s: VideoStorage, key: string, data = H.MP4_BYTES, mediaType = "video/mp4") =>
-  s.put({ key, data, mediaType, filename: key.split("/").pop()!, signal: SIG });
+const putFile = (
+  s: VideoStorage,
+  key: string,
+  data: Uint8Array = H.MP4_BYTES,
+  mediaType = "video/mp4",
+) => s.put({ key, data, mediaType, filename: key.split("/").pop()!, signal: SIG });
 const sub = (inp: Types.GenerateVideoToolInput, ctx?: Parameters<typeof mkCtx>[0], wh?: string) =>
   S.submitVideoStep(inp, mkCtx(ctx), wh);
 const ref = (url: string, mediaType: string) => ({ type: "url", url, mediaType });
@@ -88,9 +93,10 @@ const outOf = (jobId = "j1", warnings?: readonly string[]): Types.GenerateVideoT
   jobId,
   ...(warnings && { warnings }),
 });
-const pendingRes = (warnings: string[] = []): S.CheckAndPersistStepResult => ({
+const pendingRes = (warnings: string[] = [], progress?: number): S.CheckAndPersistStepResult => ({
   status: "pending",
   warnings,
+  ...(progress !== undefined && { progress }),
 });
 const doneRes = (id = "j1", w?: string[]): S.CheckAndPersistStepResult => ({
   status: "completed",
@@ -102,16 +108,19 @@ function createHarness(
     metadataUrl: string;
     staged: readonly string[];
     useWebhook: boolean;
+    webhookDisabled: boolean | (() => boolean | Promise<boolean>);
     intervalMs: number;
     timeoutMs: number;
     submitResult: S.SubmitVideoStepResult;
     submitError: Error;
     autoSleep: boolean;
     check: (i: number) => Promise<S.CheckAndPersistStepResult>;
+    onCancel: (h: Types.VideoJobHandle) => Promise<void>;
   }> = {},
 ) {
   const events: string[] = [];
   const cleaned: (readonly string[])[] = [];
+  const cancelled: Types.VideoJobHandle[] = [];
   const sleeps: (string | number | Date)[] = [];
   const queue: Token[] = [];
   const sleepRes: ((() => void) | undefined)[] = [];
@@ -189,6 +198,14 @@ function createHarness(
       eq(this, undefined);
       cleaned.push(keys);
     },
+    ...(o.onCancel && {
+      async cancel(this: unknown, h: Types.VideoJobHandle) {
+        eq(this, undefined);
+        cancelled.push(h);
+        await o.onCancel!(h);
+      },
+    }),
+    ...(o.webhookDisabled !== undefined && { webhookDisabled: o.webhookDisabled }),
     createWebhook: () => (whCalls++, events.push("createWebhook"), webhook),
     getWorkflowMetadata: () => ({ url: o.metadataUrl ?? "https://agent.example.com" }),
     sleep(d) {
@@ -203,6 +220,7 @@ function createHarness(
     deps,
     events,
     cleaned,
+    cancelled,
     sleeps,
     disposed: () => disposed,
     whCalls: () => whCalls,
@@ -238,6 +256,7 @@ describe("pre-flight gating before paid submission", () => {
     const sb = mkSb({
       "in/frame.png": H.PNG_BYTES,
       "in/logo.svg": new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+      "in/raw-svg.bin": new TextEncoder().encode('<svg viewBox="0 0 10 10"/>'),
       "in/empty.png": new Uint8Array(0),
       "in/big.png": new Uint8Array(64).fill(0x89),
       "in/text.bin": new TextEncoder().encode("not media"),
@@ -256,6 +275,7 @@ describe("pre-flight gating before paid submission", () => {
       [{ video: SRC, start: "https://a.test/f.png" }, {}, /cannot be combined/],
       [{ references: ["https://eve.dev/logo.svg"] }, {}, /SVG images are not supported/],
       [{ start: "in/logo.svg" }, {}, /SVG images are not supported/, sb],
+      [{ start: "in/raw-svg.bin" }, {}, /SVG images are not supported/, sb],
       [{ start: "in/empty.png" }, {}, /Media file is empty/, sb],
       [{ start: "in/big.png" }, { limits: { maxInputBytes: 16 } }, /exceeds maximum/, sb],
       [{ start: "in/text.bin" }, {}, /unrecognized media/, sb],
@@ -333,6 +353,78 @@ describe("pre-flight gating before paid submission", () => {
     );
     assert.ok(chunksPulled <= 3);
     eq(fStream.startCalls.length, 0);
+  });
+
+  test("resolves per-call model aliases and arbitrary IDs, blocks Grok 1.5 and Veo video edits, and rejects HEIC/AVIF inputs pre-flight", async () => {
+    const storage = inMemory({ baseUrl: "https://cdn.test/m" });
+    const defModel = mkAsync({ modelId: "p/default" });
+    const heroModel = mkAsync({ modelId: "p/hero" });
+    const altModel = mkAsync({ modelId: "p/alt" });
+    const arbitraryModel = mkAsync({ modelId: "other/model" });
+    extension({
+      model: defModel.model,
+      models: { hero: heroModel.model, alt: altModel.model },
+      storage,
+    });
+
+    await sub({ prompt: "Alias", model: "hero" });
+    await sub({ prompt: "Explicit", model: "p/alt" });
+    deq(
+      [defModel.startCalls.length, heroModel.startCalls.length, altModel.startCalls.length],
+      [0, 1, 1],
+    );
+
+    const providerKey = "AI_SDK_DEFAULT_PROVIDER";
+    const prevProvider = Reflect.get(globalThis, providerKey);
+    const requestedIds: string[] = [];
+    try {
+      Reflect.set(globalThis, providerKey, {
+        videoModel: (id: string) => {
+          requestedIds.push(id);
+          return arbitraryModel.model;
+        },
+      });
+      await sub({ prompt: "Arbitrary", model: "other/model" });
+    } finally {
+      if (prevProvider === undefined) Reflect.deleteProperty(globalThis, providerKey);
+      else Reflect.set(globalThis, providerKey, prevProvider);
+    }
+    deq(requestedIds, ["other/model"]);
+    eq(arbitraryModel.startCalls.length, 1);
+
+    const clipSb = mkSb({ "clips/in.mp4": H.MP4_BYTES });
+    for (const modelId of ["spacexai/grok-imagine-video-1.5", "google/veo-3.1-generate-001"]) {
+      const staged = inMemory({ baseUrl: "https://cdn.test/no-edit" });
+      const f = mkAsync({ modelId, provider: "gateway" });
+      extension({ model: f.model, storage: staged });
+      for (const extend of [undefined, true] as const) {
+        await failStep(
+          () => sub({ prompt: "Edit", video: "clips/in.mp4", extend }, { sandbox: clipSb }),
+          /does not support video editing or extension via "video"/,
+        );
+      }
+      deq([f.startCalls.length, staged.keys()], [0, []]);
+    }
+
+    const imgSb = mkSb({
+      "in/photo.heic": H.HEIC_BYTES,
+      "in/photo.avif": H.AVIF_BYTES,
+      "in/magic-only.bin": H.AVIF_BYTES,
+    });
+    const fImg = mkAsync();
+    extension({ model: fImg.model, storage });
+    for (const inp of [
+      { start: "in/photo.heic" },
+      { start: "in/photo.avif" },
+      { references: ["in/magic-only.bin"] },
+      { references: ["https://cdn.test/shot.heic"] },
+    ]) {
+      await failStep(
+        () => sub({ prompt: "BadImg", ...inp }, { sandbox: imgSb }),
+        /HEIC\/AVIF images are not supported.*convert to PNG or JPEG first/,
+      );
+    }
+    eq(fImg.startCalls.length, 0);
   });
 });
 
@@ -507,6 +599,125 @@ describe("video iteration routing across Grok, Seedance, and FLUX 3", () => {
     eq(directRes.handle.stagedInputKeys, undefined);
     eq((directGoogle.startCalls[0].image as { type: string }).type, "file");
   });
+
+  test("resolves manifest IDs, signs private storageKeys without download, allows oversized owned clips, and uses portrait start orientation", async () => {
+    const storage = inMemory({ baseUrl: "https://cdn.test/m" });
+    const portraitPng = H.createPngWithDimensions(720, 1280);
+    await putFile(storage, `${OWN}/keyframes/hero.png`, portraitPng, "image/png");
+    await putFile(storage, `${OWN}/take-one.mp4`, H.MP4_BYTES, "video/mp4");
+    await recordSessionAssets({ sessionId: "session-1", storage }, [
+      {
+        kind: "keyframe",
+        mediaType: "image/png",
+        storageKey: `${OWN}/keyframes/hero.png`,
+        url: `https://cdn.test/m/${OWN}/keyframes/hero.png`,
+        width: 720,
+        height: 1280,
+        bytes: portraitPng.byteLength,
+      },
+      {
+        kind: "video",
+        mediaType: "video/mp4",
+        storageKey: `${OWN}/take-one.mp4`,
+        url: `https://cdn.test/m/${OWN}/take-one.mp4`,
+        bytes: H.MP4_BYTES.byteLength,
+      },
+    ]);
+
+    const seed = mkAsync({ modelId: "bytedance/seedance-2.5", provider: "gateway" });
+    extension({ model: seed.model, storage });
+    await sub({
+      prompt: "Portrait from kf",
+      start: "kf-01",
+      aspectRatio: "auto",
+      resolution: "720p",
+    });
+    deq(seed.startCalls[0].image, {
+      type: "url",
+      url: `https://cdn.test/m/${OWN}/keyframes/hero.png`,
+    });
+    eq(seed.startCalls[0].resolution, "720x1280");
+
+    const sbPortrait = mkSb({ "frames/vert.png": portraitPng });
+    await sub(
+      {
+        prompt: "Portrait from sb",
+        start: "frames/vert.png",
+        aspectRatio: "auto",
+        resolution: "720p",
+      },
+      { sandbox: sbPortrait },
+    );
+    eq(seed.startCalls[1].resolution, "720x1280");
+
+    const editFromTake = await sub({ prompt: "Edit take", video: "take-01" });
+    if (editFromTake.kind !== "async") assert.fail();
+    deq(seed.startCalls[2].inputReferences, [
+      ref(`https://cdn.test/m/${OWN}/take-one.mp4`, "video/mp4"),
+    ]);
+    const doneEdit = await S.checkAndPersistStep(
+      { prompt: "Edit take", video: "take-01" },
+      mkCtx(),
+      editFromTake.handle,
+    );
+    if (doneEdit.status !== "completed") assert.fail();
+    eq(doneEdit.output.videos[0].id, "take-02");
+    const manifest = await loadSessionManifest({ sessionId: "session-1", storage });
+    eq(manifest?.assets.find((a) => a.id === "take-02")?.sourceId, "take-01");
+
+    const privBacking = inMemory({ visibility: "private" });
+    await putFile(privBacking, `${OWN}/priv-clip.mp4`, H.MP4_BYTES, "video/mp4");
+    let getCalls = 0;
+    const signOnlyStorage: VideoStorage = {
+      put: (i) => privBacking.put(i),
+      get: async (i) => (getCalls++, privBacking.get(i)),
+      delete: (i) => privBacking.delete(i),
+      getSignedUrl: async ({ key }) => `https://signed.example.com/${key}?sig=direct`,
+    };
+
+    const privGrok = mkAsync({ modelId: GROK, provider: "gateway" });
+    extension({ model: privGrok.model, storage: signOnlyStorage });
+    const gRes = await sub({ prompt: "GrokSign", video: `${OWN}/priv-clip.mp4` });
+    if (gRes.kind !== "async") assert.fail();
+    eq(getCalls, 0);
+    eq(gRes.handle.stagedInputKeys, undefined);
+    deq(privGrok.startCalls[0].providerOptions, {
+      xai: { videoUrl: `https://signed.example.com/${OWN}/priv-clip.mp4?sig=direct` },
+    });
+
+    const privSeed = mkAsync({ modelId: "bytedance/seedance-2.5", provider: "gateway" });
+    extension({ model: privSeed.model, storage: signOnlyStorage });
+    const sRes = await sub({ prompt: "SeedSign", video: `${OWN}/priv-clip.mp4` });
+    if (sRes.kind !== "async") assert.fail();
+    eq(getCalls, 0);
+    eq(sRes.handle.stagedInputKeys, undefined);
+    deq(privSeed.startCalls[0].inputReferences, [
+      ref(`https://signed.example.com/${OWN}/priv-clip.mp4?sig=direct`, "video/mp4"),
+    ]);
+
+    const bigClip = new Uint8Array(128);
+    bigClip.set(H.MP4_BYTES);
+    const ownedStorage = inMemory({ visibility: "private" });
+    await putFile(ownedStorage, `${OWN}/big-owned.mp4`, bigClip, "video/mp4");
+    const smallLimitModel = mkAsync({ modelId: "bfl/flux-3-video", provider: "gateway" });
+    extension({
+      model: smallLimitModel.model,
+      storage: ownedStorage,
+      limits: { maxInputBytes: 32, maxOutputBytes: 1024 },
+    });
+    const ownedOk = await sub({ prompt: "EditBigOwned", video: `${OWN}/big-owned.mp4` });
+    eq(ownedOk.kind, "async");
+    eq(smallLimitModel.startCalls.length, 1);
+    await failStep(
+      () =>
+        sub(
+          { prompt: "EditBigSb", video: "clips/big.mp4" },
+          { sandbox: mkSb({ "clips/big.mp4": bigClip }) },
+        ),
+      /exceeds maximum allowed input size of 32/,
+    );
+    eq(smallLimitModel.startCalls.length, 1);
+  });
 });
 
 describe("persistence, staging cleanup, labels, and approval", () => {
@@ -515,6 +726,14 @@ describe("persistence, staging cleanup, labels, and approval", () => {
     assert.notEqual(createIdempotencyKey("s1", "c1"), createIdempotencyKey("s1", "c2"));
     const prog = { status: "generating" as const, model: "m", elapsedSeconds: 12, attempt: 2 };
     eq(T.formatGenerateProgressLabel(prog), "Generating video (12s)");
+    eq(
+      T.formatGenerateProgressLabel({ ...prog, progress: 0.45, elapsedSeconds: 10 }),
+      "Generating video (45%, 10s)",
+    );
+    eq(
+      T.formatGenerateProgressLabel({ ...prog, progress: 1.5, elapsedSeconds: 0 }),
+      "Generating video (100%)",
+    );
     const twoVids = [
       { mediaType: "video/mp4", bytes: 1 },
       { mediaType: "video/mp4", bytes: 1 },
@@ -597,6 +816,129 @@ describe("persistence, staging cleanup, labels, and approval", () => {
     deq(failStage.keys(), []);
   });
 
+  test("slugifies name/path, probes container metadata, sanitizes providerMetadata, records manifest, and classifies moderation blocks", async () => {
+    const storage = inMemory({ baseUrl: "https://media.test/meta" });
+    const richMp4 = H.createRichMp4({
+      width: 1280,
+      height: 720,
+      durationSeconds: 6.5,
+      hasAudio: true,
+    });
+    const metaModel = mkSync({
+      modelId: "bytedance/seedance-2.5",
+      videos: [{ type: "binary", data: richMp4, mediaType: "video/mp4" }],
+      providerMetadata: {
+        gateway: {
+          cost: 0.42,
+          usage: { seconds: 6.5, apiKey: "sk-hidden" },
+          seed: 77,
+          lastFrameUrl: "https://cdn.test/frames/last.png",
+          webhookSigningSecret: "whsec_hidden",
+          authorization: "Bearer hidden",
+          nested: {
+            token: "tok_hidden",
+            traceId: "tr-1",
+            inlineData: "data:image/png;base64,AA==",
+          },
+        },
+      },
+    });
+    extension({ model: metaModel.model, storage });
+    const namedRes = await sub({
+      prompt: "Ocean waves",
+      name: "Scene 1: Hero Shot",
+      publish: false,
+    });
+    if (namedRes.kind !== "completed") assert.fail();
+    const out = namedRes.output;
+    const item = out.videos[0];
+    eq(out.title, "Scene 1: Hero Shot");
+    eq(out.publish, false);
+    eq(out.cost, 0.42);
+    deq(out.usage, { seconds: 6.5 });
+    deq(out.providerMetadata, {
+      gateway: {
+        cost: 0.42,
+        usage: { seconds: 6.5 },
+        seed: 77,
+        lastFrameUrl: "https://cdn.test/frames/last.png",
+        nested: { traceId: "tr-1" },
+      },
+    });
+    assert.match(item.storageKey!, /\/scene-1-hero-shot-vid_[a-f0-9]+\.mp4$/);
+    deq(
+      [
+        item.id,
+        item.name,
+        item.width,
+        item.height,
+        item.durationSeconds,
+        item.hasAudio,
+        item.seed,
+        item.lastFrameUrl,
+      ],
+      [
+        "take-01",
+        "scene-1-hero-shot",
+        1280,
+        720,
+        6.5,
+        true,
+        77,
+        "https://cdn.test/frames/last.png",
+      ],
+    );
+
+    const manifest = await loadSessionManifest({ sessionId: "session-1", storage });
+    eq(manifest?.assets.length, 1);
+    eq(manifest?.assets[0].id, "take-01");
+    eq(manifest?.assets[0].name, "scene-1-hero-shot");
+    eq(manifest?.assets[0].title, "Scene 1: Hero Shot");
+    eq(manifest?.assets[0].durationSeconds, 6.5);
+
+    const pathSb = mkSb();
+    const pathRes = await sub(
+      { prompt: "Closing", path: "out/Closing Shot.mp4" },
+      { sandbox: pathSb },
+    );
+    if (pathRes.kind !== "completed") assert.fail();
+    eq(pathRes.output.videos[0].name, "closing-shot");
+    eq(pathRes.output.title, "closing-shot");
+    assert.match(pathRes.output.videos[0].storageKey!, /\/closing-shot-vid_[a-f0-9]+\.mp4$/);
+
+    const modAsync = mkAsync({
+      modelId: "test/mod",
+      statuses: [
+        { status: "error", error: "Blocked by safety filter" },
+        {
+          status: "error",
+          error: "Request failed",
+          providerMetadata: { xai: { respectModeration: false } },
+        },
+        {
+          status: "completed",
+          videos: [],
+          providerMetadata: { google: { raiMediaFilteredCount: 1 } },
+        },
+        {
+          status: "completed",
+          videos: [],
+          providerMetadata: { gateway: { moderationBlocked: true } },
+        },
+      ],
+      repeatLastStatus: false,
+    });
+    extension({ model: modAsync.model, storage });
+    const jh: Types.VideoJobHandle = { modelId: "test/mod", operation: { id: "op" }, warnings: [] };
+    for (let i = 0; i < 4; i += 1) {
+      await failStep(
+        () => S.checkAndPersistStep({ prompt: "x" }, mkCtx(), jh),
+        /blocked by content moderation/i,
+        true,
+      );
+    }
+  });
+
   test("createGenerateApproval handles unset, always(), Generate/Edit/Extend prompts, and custom ApprovalConfiguration", async () => {
     const input: Types.GenerateVideoToolInput = {
       prompt: "Lighthouse",
@@ -632,6 +974,11 @@ describe("persistence, staging cleanup, labels, and approval", () => {
     assert.match(
       promptFor({ prompt: "More", video: SRC, extend: true, duration: 5 }),
       /^Extend video with .* \(video: https:\/\/cdn\.example\.com\/clip\.mp4, 5s\): "More"$/,
+    );
+    cfg = { ...cfg, models: { hero: "bytedance/seedance-2.5" } };
+    eq(
+      promptFor({ prompt: "Hero cut", model: "hero", name: "Opening Shot" }),
+      'Generate video with bytedance/seedance-2.5 (name: Opening Shot): "Hero cut"',
     );
 
     const custom: ApprovalConfiguration<Types.GenerateVideoToolInput> = {
@@ -749,9 +1096,42 @@ describe("workflow steps and runVideoWorkflowTask state machine", () => {
     }
 
     extension({ model: whModel.model, storage, webhook: "never" });
+    eq(await S.isWebhookDisabledStep(), true);
     const noWh = await sub({ prompt: "NoWH" }, undefined, WH_URL);
     eq(noWh.kind === "async" && noWh.useWebhook, false);
     eq(whModel.startCalls[2].webhookUrl, undefined);
+
+    const progCancelModel = mkAsync({
+      modelId: "test/prog-cancel",
+      hasCancel: true,
+      statuses: [
+        { status: "pending", providerMetadata: { gateway: { progress: 45 } } },
+        { status: "pending", providerMetadata: { provider: { percentComplete: "80%" } } },
+      ],
+      repeatLastStatus: false,
+    });
+    extension({ model: progCancelModel.model, storage, webhook: "auto" });
+    eq(await S.isWebhookDisabledStep(), false);
+    const pcHandle: Types.VideoJobHandle = {
+      modelId: "test/prog-cancel",
+      operation: { id: "op_cancel" },
+      warnings: [],
+    };
+    const p1 = await S.checkAndPersistStep({ prompt: "p" }, mkCtx(), pcHandle);
+    const p2 = await S.checkAndPersistStep({ prompt: "p" }, mkCtx(), pcHandle);
+    eq(p1.status === "pending" ? p1.progress : undefined, 0.45);
+    eq(p2.status === "pending" ? p2.progress : undefined, 0.8);
+    await S.cancelJobStep(pcHandle);
+    eq(progCancelModel.cancelCalls.length, 1);
+    deq(progCancelModel.cancelCalls[0].operation, { id: "op_cancel" });
+
+    const failingCancel = mkAsync({
+      modelId: "test/cancel-err",
+      onCancel: () => Promise.reject(new Error("already finished")),
+    });
+    extension({ model: failingCancel.model, storage });
+    await S.cancelJobStep({ modelId: "test/cancel-err", operation: { id: "op_x" }, warnings: [] });
+    eq(failingCancel.cancelCalls.length, 1);
 
     await putFile(storage, "inputs/s1.png", H.PNG_BYTES, "image/png");
     await putFile(storage, "videos/keep.mp4");
@@ -832,12 +1212,35 @@ describe("workflow steps and runVideoWorkflowTask state machine", () => {
     deq(edge.cleaned, [["inputs/t.png"]]);
 
     const ac = new AbortController();
-    const abH = createHarness({ staged: ["inputs/ab.png"], check: async () => pendingRes() });
+    const abH = createHarness({
+      staged: ["inputs/ab.png"],
+      check: async () => pendingRes(),
+      onCancel: () => Promise.reject(new Error("cancel failed best-effort")),
+    });
     const abP = runTask(abH.deps, mkCtx({ signal: ac.signal }));
     await abH.waitSleep(1);
     ac.abort(new Error("user cancelled"));
     await assert.rejects(() => abP, /user cancelled/);
-    deq([abH.disposed(), abH.cleaned], [1, [["inputs/ab.png"]]]);
+    deq([abH.disposed(), abH.cleaned, abH.cancelled.length], [1, [["inputs/ab.png"]], 1]);
+    eq(abH.cancelled[0].jobId, "j1");
+
+    const disabledWh = createHarness({
+      metadataUrl: "https://agent.example.com",
+      webhookDisabled: true,
+      useWebhook: false,
+      autoSleep: true,
+      check: async (i) => (i === 0 ? pendingRes([], 0.45) : doneRes()),
+    });
+    const disabledRes = await runTask(disabledWh.deps);
+    eq(disabledWh.whCalls(), 0);
+    deq(
+      disabledRes.progress.map((p) => [p.elapsedSeconds, p.progress]),
+      [
+        [0, undefined],
+        [5, 0.45],
+      ],
+    );
+    eq(T.formatGenerateProgressLabel(disabledRes.progress[1]), "Generating video (45%, 5s)");
 
     const subErr = createHarness({ submitError: new FatalError("submit failed") });
     await failStep(() => runTask(subErr.deps), /submit failed/);
@@ -856,56 +1259,29 @@ describe("workflow steps and runVideoWorkflowTask state machine", () => {
 });
 
 describe("slackVideoRenderer", () => {
+  const buildView = H.buildSettledCallView;
+  const mkSlackCtx = (
+    view: ReturnType<typeof H.buildSettledCallView>["view"],
+    state: Record<string, unknown>,
+    onUpload: (
+      files: readonly { data: unknown; filename: string }[],
+      opts?: { readonly initialComment?: string },
+    ) => Promise<void>,
+  ) => H.createFakeSlackCtx(view, state, { uploadFiles: onUpload });
+
+  const replyFact = {
+    sessionId: "s1",
+    timestamp: "2026-11-26T00:00:01.000Z",
+    type: "content.completed" as const,
+    position: { seq: 3 },
+    data: { kind: "text" as const, phase: "reply" as const, partId: "p1", value: "Here it is" },
+  };
+
   test("uploads completed videos after reply, deduplicates replays, handles immediate/custom mount, and guards limits/errors", async () => {
     assert.throws(() => slackVideoRenderer({ maxBytes: 0 }), RangeError);
     const storage = inMemory();
     await putFile(storage, "videos/2026-11-26/clip.mp4", H.MP4_BYTES, "video/mp4");
     await putFile(storage, "videos/2026-11-26/big.mp4", new Uint8Array(64).fill(1), "video/mp4");
-
-    const buildView = (
-      callId: string,
-      name: string,
-      outcome: "completed" | "failed",
-      output?: JsonValue,
-    ) => {
-      const base = {
-        sessionId: "s1",
-        timestamp: "2026-11-26T00:00:00.000Z",
-        meta: { position: { line: 0, index: 0 }, at: "2026-11-26T00:00:00.000Z" },
-      };
-      const req = {
-        ...base,
-        type: "call.requested" as const,
-        position: { seq: 1 },
-        data: { callId, capability: { kind: "tool" as const, name }, owner: { turnId: "t1" } },
-      };
-      const settled = {
-        ...base,
-        meta: { position: { line: 0, index: 1 }, at: "2026-11-26T00:00:00.000Z" },
-        type: "call.settled" as const,
-        position: { seq: 2 },
-        data: {
-          callId,
-          outcome,
-          ...(output !== undefined && { output }),
-        },
-      };
-      return { view: foldEvents(emptySessionView(), [req, settled]), settled };
-    };
-
-    const mkSlackCtx = (
-      view: ReturnType<typeof emptySessionView>,
-      state: Record<string, unknown>,
-      onUpload: (files: readonly { data: unknown; filename: string }[]) => Promise<void>,
-    ) => {
-      const ctx: object = {
-        view,
-        channel: { state, slack: { uploadFiles: onUpload } },
-      };
-      return ctx as Parameters<
-        NonNullable<NonNullable<ReturnType<typeof slackVideoRenderer>["events"]>["call.settled"]>
-      >[1];
-    };
 
     const order: string[] = [];
     const uploaded: { filename: string; bytes: number }[] = [];
@@ -932,13 +1308,6 @@ describe("slackVideoRenderer", () => {
 
     await ev["call.settled"]!(s1, ctx1, async () => void order.push("settled:next"));
     eq(uploaded.length, 0);
-    const replyFact = {
-      sessionId: "s1",
-      timestamp: "2026-11-26T00:00:01.000Z",
-      type: "content.completed" as const,
-      position: { seq: 3 },
-      data: { kind: "text" as const, phase: "reply" as const, partId: "p1", value: "Here it is" },
-    };
     await ev["content.completed"]!(replyFact, ctx1, async () => void order.push("reply:next"));
     deq(order, ["settled:next", "reply:next", "upload"]);
     deq(uploaded, [{ filename: "clip.mp4", bytes: H.MP4_BYTES.byteLength }]);
@@ -986,8 +1355,9 @@ describe("slackVideoRenderer", () => {
     });
     await imm.events!["call.settled"]!(s3, ctx3, async () => undefined);
     deq(immUploads, ["clip.mp4"]);
-    eq(errs.length, 1);
-    assert.match(errs[0], /c3:videos\/2026-11-26\/clip\.mp4:Error: missing_scope/);
+    eq(errs.length, 2);
+    assert.match(errs[0], /c3:videos\/2026-11-26\/big\.mp4:Error:.*exceeds maxBytes \(32\)/);
+    assert.match(errs[1], /c3:videos\/2026-11-26\/clip\.mp4:Error: missing_scope/);
 
     const { view: vSkip, settled: sSkip } = buildView("c4", "video__generate", "failed");
     const skipUploads: string[] = [];
@@ -1007,33 +1377,27 @@ describe("slackVideoRenderer", () => {
       return new Response("OK", { status: 200 });
     };
     try {
-      const preCtx: object = {
-        view: v1,
-        channel: {
-          state: {},
-          slack: {
-            channelId: "C123",
-            threadTs: "1700.1",
-            codeChannel: false,
-            request: async (op: string, body: unknown) => {
-              reqCalls.push([op, body]);
-              preOrder.push(`req:${op}`);
-              if (op === "files.getUploadURLExternal") {
-                return {
+      const typedPreCtx = H.createFakeSlackCtx(
+        v1,
+        {},
+        {
+          channelId: "C123",
+          threadTs: "1700.1",
+          codeChannel: false,
+          request: async (op: string, body: unknown) => {
+            reqCalls.push([op, body]);
+            preOrder.push(`req:${op}`);
+            return op === "files.getUploadURLExternal"
+              ? {
                   ok: true,
                   upload_url: "https://files.slack.com/upload/v1/abc",
                   file_id: "F_PRE_1",
-                };
-              }
-              return { ok: true };
-            },
-            uploadFiles: async () => assert.fail("should not fall back to uploadFiles"),
+                }
+              : { ok: true };
           },
+          uploadFiles: async () => assert.fail("should not fall back to uploadFiles"),
         },
-      };
-      const typedPreCtx = preCtx as Parameters<
-        NonNullable<NonNullable<ReturnType<typeof slackVideoRenderer>["events"]>["call.settled"]>
-      >[1];
+      );
       const preEv = slackVideoRenderer({ storage }).events!;
       await preEv["call.settled"]!(s1, typedPreCtx, async () => void preOrder.push("settled:next"));
       deq(preOrder, [
@@ -1063,47 +1427,39 @@ describe("slackVideoRenderer", () => {
       ]);
 
       const fallbackUploads: string[] = [];
-      const badUrlCtx: object = {
-        view: v1,
-        channel: {
-          state: {},
-          slack: {
-            channelId: "C123",
-            threadTs: "1700.1",
-            codeChannel: false,
-            request: async () => ({
-              ok: true,
-              upload_url: "https://evil.example.com/upload",
-              file_id: "F_BAD",
-            }),
-            uploadFiles: async (files: readonly { filename: string }[]) =>
-              void fallbackUploads.push(files[0].filename),
-          },
+      const typedBadCtx = H.createFakeSlackCtx(
+        v1,
+        {},
+        {
+          channelId: "C123",
+          threadTs: "1700.1",
+          codeChannel: false,
+          request: async () => ({
+            ok: true,
+            upload_url: "https://evil.example.com/upload",
+            file_id: "F_BAD",
+          }),
+          uploadFiles: async (files: readonly { filename: string }[]) =>
+            void fallbackUploads.push(files[0].filename),
         },
-      };
-      const typedBadCtx = badUrlCtx as Parameters<
-        NonNullable<NonNullable<ReturnType<typeof slackVideoRenderer>["events"]>["call.settled"]>
-      >[1];
+      );
       await preEv["call.settled"]!(s1, typedBadCtx, async () => undefined);
       await preEv["content.completed"]!(replyFact, typedBadCtx, async () => undefined);
       deq(fallbackUploads, ["clip.mp4"]);
 
       const codeUploads: string[] = [];
-      const codeCtx: object = {
-        view: v1,
-        channel: {
-          state: {},
-          slack: {
-            channelId: "C123",
-            threadTs: "",
-            codeChannel: true,
-            request: async () => assert.fail("code channels must not pre-upload"),
-            uploadFiles: async (files: readonly { filename: string }[]) =>
-              void codeUploads.push(files[0].filename),
-          },
+      const typedCodeCtx = H.createFakeSlackCtx(
+        v1,
+        {},
+        {
+          channelId: "C123",
+          threadTs: "",
+          codeChannel: true,
+          request: async () => assert.fail("code channels must not pre-upload"),
+          uploadFiles: async (files: readonly { filename: string }[]) =>
+            void codeUploads.push(files[0].filename),
         },
-      };
-      const typedCodeCtx = codeCtx as typeof typedPreCtx;
+      );
       await preEv["call.settled"]!(s1, typedCodeCtx, async () => undefined);
       await preEv["content.completed"]!(replyFact, typedCodeCtx, async () => undefined);
       deq(codeUploads, ["clip.mp4"]);
@@ -1129,5 +1485,198 @@ describe("slackVideoRenderer", () => {
     await evA["content.completed"]!(replyFact, sharedCtx, async () => undefined);
     await evB["content.completed"]!(replyFact, sharedCtx, async () => undefined);
     deq(sharedUploads, ["clip.mp4", "other.mp4"]);
+  });
+
+  test("auto-shares extension storage, observes generate/publish/keyframe, respects publish:false and includeKeyframes, formats filenames/captions, and reports storage errors", async () => {
+    const storage = inMemory();
+    await putFile(storage, "videos/s1/v1.mp4", H.MP4_BYTES, "video/mp4");
+    await putFile(storage, "videos/s1/v2.mp4", H.MP4_BYTES, "video/mp4");
+    await putFile(storage, "videos/s1/kf1.png", H.PNG_BYTES, "image/png");
+    await putFile(storage, "videos/s1/oversized.mp4", new Uint8Array(64).fill(2), "video/mp4");
+    extension({ storage });
+
+    const uploads: { filename: string; initialComment?: string }[] = [];
+    const onUpload = async (
+      files: readonly { data: unknown; filename: string }[],
+      opts?: { readonly initialComment?: string },
+    ) => {
+      for (const f of files) {
+        uploads.push({
+          filename: f.filename,
+          ...(opts?.initialComment && { initialComment: opts.initialComment }),
+        });
+      }
+    };
+
+    const autoEv = slackVideoRenderer({ timing: "immediate" }).events!;
+    const calls: readonly [string, string, JsonValue][] = [
+      [
+        "c-draft",
+        "video__generate",
+        {
+          status: "completed",
+          publish: false,
+          videos: [{ storageKey: "videos/s1/v1.mp4", mediaType: "video/mp4" }],
+        },
+      ],
+      [
+        "c-gen",
+        "video__generate",
+        {
+          status: "completed",
+          videos: [
+            { storageKey: "videos/s1/v1.mp4", mediaType: "video/mp4", name: "Scene 1 Intro" },
+          ],
+        },
+      ],
+      [
+        "c-kf",
+        "video__keyframe",
+        {
+          status: "completed",
+          publish: true,
+          keyframes: [
+            { storageKey: "videos/s1/kf1.png", mediaType: "image/png", name: "Hero Board" },
+          ],
+        },
+      ],
+      [
+        "c-pub-single",
+        "video__publish",
+        {
+          status: "published",
+          publish: true,
+          title: "Final Cut",
+          caption: "Ready for review",
+          videos: [{ storageKey: "videos/s1/v1.mp4", mediaType: "video/mp4" }],
+        },
+      ],
+      [
+        "c-pub-multi",
+        "video__publish",
+        {
+          status: "published",
+          publish: true,
+          caption: "Two angles",
+          videos: [
+            { storageKey: "videos/s1/v1.mp4", mediaType: "video/mp4", name: "Angle A" },
+            { storageKey: "videos/s1/v2.mp4", mediaType: "video/mp4", name: "Angle B" },
+          ],
+        },
+      ],
+    ];
+    for (const [id, tool, output] of calls) {
+      const { view, settled } = buildView(id, tool, "completed", output);
+      await autoEv["call.settled"]!(settled, mkSlackCtx(view, {}, onUpload), async () => undefined);
+    }
+    deq(uploads, [
+      { filename: "scene-1-intro.mp4" },
+      { filename: "hero-board.png" },
+      { filename: "final-cut.mp4", initialComment: "Ready for review" },
+      { filename: "angle-a.mp4", initialComment: "Two angles" },
+      { filename: "angle-b.mp4" },
+    ]);
+
+    const noKfUploads: string[] = [];
+    const noKfEv = slackVideoRenderer({ timing: "immediate", includeKeyframes: false }).events!;
+    for (const [id, tool, output] of [calls[2], calls[3]] as const) {
+      const { view, settled } = buildView(id, tool, "completed", output);
+      await noKfEv["call.settled"]!(
+        settled,
+        mkSlackCtx(view, {}, async (files) => void noKfUploads.push(files[0].filename)),
+        async () => undefined,
+      );
+    }
+    deq(noKfUploads, ["final-cut.mp4"]);
+
+    const preReqCalls: [string, unknown][] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response("OK", { status: 200 });
+    try {
+      const { view: vPub, settled: sPub } = buildView(
+        "c-pre-cap",
+        "video__publish",
+        "completed",
+        calls[3][2],
+      );
+      const preCtx = H.createFakeSlackCtx(
+        vPub,
+        {},
+        {
+          channelId: "C99",
+          threadTs: "1700.9",
+          codeChannel: false,
+          request: async (op: string, body: unknown) => {
+            preReqCalls.push([op, body]);
+            return op === "files.getUploadURLExternal"
+              ? {
+                  ok: true,
+                  upload_url: "https://files.slack.com/upload/v1/cap",
+                  file_id: "F_CAP_1",
+                }
+              : { ok: true };
+          },
+          uploadFiles: async () => assert.fail("unexpected fallback"),
+        },
+      );
+      const preEv = slackVideoRenderer().events!;
+      await preEv["call.settled"]!(sPub, preCtx, async () => undefined);
+      await preEv["content.completed"]!(replyFact, preCtx, async () => undefined);
+      deq(preReqCalls[1], [
+        "files.completeUploadExternal",
+        {
+          channel_id: "C99",
+          files: [{ id: "F_CAP_1", title: "final-cut.mp4" }],
+          thread_ts: "1700.9",
+          initial_comment: "Ready for review",
+        },
+      ]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const storageErrs: string[] = [];
+    const errEv = slackVideoRenderer({
+      timing: "immediate",
+      maxBytes: 32,
+      onError: (e, c) => void storageErrs.push(`${c.callId}:${c.storageKey}:${String(e)}`),
+    }).events!;
+    const { view: vErrs, settled: sErrs } = buildView("c-errs", "video__generate", "completed", {
+      videos: [
+        { storageKey: "videos/s1/missing.mp4", mediaType: "video/mp4" },
+        { storageKey: "videos/s1/oversized.mp4", mediaType: "video/mp4" },
+      ],
+    });
+    await errEv["call.settled"]!(
+      sErrs,
+      mkSlackCtx(vErrs, {}, async () => assert.fail("should not upload errored items")),
+      async () => undefined,
+    );
+    eq(storageErrs.length, 2);
+    assert.match(storageErrs[0], /c-errs:videos\/s1\/missing\.mp4:Error:.*not found in storage/);
+    assert.match(
+      storageErrs[1],
+      /c-errs:videos\/s1\/oversized\.mp4:Error:.*exceeds maxBytes \(32\)/,
+    );
+
+    extension({ storage: false });
+    const noStorageErrs: string[] = [];
+    const noStorageEv = slackVideoRenderer({
+      timing: "immediate",
+      onError: (e, c) => void noStorageErrs.push(`${c.callId}:${c.storageKey}:${String(e)}`),
+    }).events!;
+    const { view: vNoSt, settled: sNoSt } = buildView("c-nost", "video__generate", "completed", {
+      videos: [{ storageKey: "videos/s1/v1.mp4", mediaType: "video/mp4" }],
+    });
+    await noStorageEv["call.settled"]!(
+      sNoSt,
+      mkSlackCtx(vNoSt, {}, async () => assert.fail("should not upload without storage")),
+      async () => undefined,
+    );
+    eq(noStorageErrs.length, 1);
+    assert.match(
+      noStorageErrs[0],
+      /c-nost:videos\/s1\/v1\.mp4:Error: Configured video storage does not implement get\(\)\./,
+    );
   });
 });

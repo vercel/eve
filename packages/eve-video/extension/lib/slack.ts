@@ -5,25 +5,32 @@ import {
 } from "eve/channels/slack";
 import { call } from "eve/events";
 
-import { assertSafePublicUrl, extensionForMediaType } from "./media.ts";
+import extension from "../extension.ts";
+import { assertSafePublicUrl, extensionForMediaType, sanitizeMediaName } from "./media.ts";
+import { asRecord, readStr } from "./shared.ts";
 import { resolveConfiguredStorage } from "./storage/default.ts";
 import type { VideoStorage } from "./storage/types.ts";
 
 const DEFAULT_MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_TRACKED_CALLS = 200;
 const STATE_KEY = "__eveVideoSlack";
+const MEDIA_EXT_RE = /\.(mp4|mov|webm|png|jpe?g|webp|gif)$/i;
 
-interface PendingVideo {
+interface PendingMedia {
   readonly storageKey: string;
+  readonly kind: "video" | "image";
   readonly mediaType?: string;
   readonly bytes?: number;
+  readonly name?: string;
+  readonly title?: string;
   readonly fileId?: string;
   readonly filename?: string;
 }
 
 interface PendingCall {
   readonly callId: string;
-  readonly videos: readonly PendingVideo[];
+  readonly items: readonly PendingMedia[];
+  readonly caption?: string;
 }
 
 interface SlackVideoState {
@@ -33,56 +40,86 @@ interface SlackVideoState {
 
 /** Options for {@link slackVideoRenderer}. */
 export interface SlackVideoRendererOptions {
-  /** Storage adapter used to read generated videos. Defaults to automatic storage selection. */
+  /** Storage adapter used to read generated videos and keyframes. Defaults to the extension's configured storage or automatic storage selection. */
   readonly storage?: VideoStorage;
-  /** Extension mount name used to derive `<mount>__generate`. Defaults to `"video"`. */
+  /** Extension mount name used to derive `<mount>__generate`, `<mount>__publish`, and `<mount>__keyframe`. Defaults to `"video"`. */
   readonly mount?: string;
-  /** Exact tool name to observe. Overrides `mount` when set. */
+  /** Exact tool name to observe. Overrides `mount` and `includeKeyframes` when set. */
   readonly toolName?: string;
-  /** When to upload completed videos: `"after-reply"` (default) or `"immediate"`. */
+  /** Whether to also upload `<mount>__keyframe` images inline to the Slack thread. Defaults to `true`. */
+  readonly includeKeyframes?: boolean;
+  /** When to upload completed media: `"after-reply"` (default) or `"immediate"`. */
   readonly timing?: "after-reply" | "immediate";
-  /** Maximum video size in bytes to upload to Slack. Defaults to 100 MiB. */
+  /** Maximum media size in bytes to upload to Slack. Defaults to 100 MiB. */
   readonly maxBytes?: number;
-  /** Optional callback invoked when reading or uploading a generated video fails. */
+  /** Optional callback invoked when reading or uploading a generated video or keyframe fails. */
   readonly onError?: (
     error: unknown,
     context: { readonly callId: string; readonly storageKey: string },
   ) => void;
 }
 
-/** Creates a Slack renderer that uploads completed `@eve/video` clips inline to the Slack thread. */
+/** Creates a Slack renderer that uploads completed `@eve/video` clips, published cuts, and keyframes inline to the Slack thread. */
 export function slackVideoRenderer(options: SlackVideoRendererOptions = {}): SlackRenderer {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_UPLOAD_BYTES;
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
     throw new RangeError("maxBytes must be a positive number.");
   }
-  const targetTool = options.toolName?.trim() || `${options.mount?.trim() || "video"}__generate`;
+  const explicitTool = options.toolName?.trim();
+  const mount = options.mount?.trim() || "video";
+  const includeKeyframes = options.includeKeyframes !== false;
+  const observedTools = explicitTool
+    ? new Set([explicitTool])
+    : new Set([
+        `${mount}__generate`,
+        `${mount}__publish`,
+        ...(includeKeyframes ? [`${mount}__keyframe`] : []),
+      ]);
+  const stateKey = `${STATE_KEY}:${explicitTool || (includeKeyframes ? `${mount}__generate` : `${mount}__generate:videos`)}`;
   const timing = options.timing ?? "after-reply";
+  const inFlight = new Set<string>();
+  const resolveStorage = () =>
+    options.storage ?? resolveConfiguredStorage(extension.config.storage);
+
+  const readBounded = async (storage: VideoStorage, item: PendingMedia) => {
+    if (typeof item.bytes === "number" && item.bytes > maxBytes) {
+      throw new Error(
+        `Video "${item.storageKey}" (${item.bytes} bytes) exceeds maxBytes (${maxBytes}).`,
+      );
+    }
+    const stored = await storage.get!({
+      key: item.storageKey,
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!stored?.data.byteLength) {
+      throw new Error(`Video "${item.storageKey}" was not found in storage or was empty.`);
+    }
+    if (stored.data.byteLength > maxBytes) {
+      throw new Error(
+        `Video "${item.storageKey}" (${stored.data.byteLength} bytes) exceeds maxBytes (${maxBytes}).`,
+      );
+    }
+    return { data: stored.data, filename: mediaFilename(item, stored.mediaType) };
+  };
 
   const prestage = async (
     channel: SlackEventContext,
-    videos: readonly PendingVideo[],
-  ): Promise<PendingVideo[]> => {
-    const storage = options.storage ?? resolveConfiguredStorage(undefined);
+    items: readonly PendingMedia[],
+  ): Promise<PendingMedia[]> => {
+    const storage = resolveStorage();
     if (
       !storage?.get ||
       channel.slack.codeChannel ||
       typeof channel.slack.request !== "function" ||
       !channel.slack.channelId
     ) {
-      return [...videos];
+      return [...items];
     }
-    const staged: PendingVideo[] = [];
-    for (const item of videos) {
-      if (typeof item.bytes === "number" && item.bytes > maxBytes) continue;
+    const staged: PendingMedia[] = [];
+    for (const item of items) {
       try {
-        const stored = await storage.get({
-          key: item.storageKey,
-          signal: AbortSignal.timeout(30_000),
-        });
-        if (!stored || !stored.data.byteLength || stored.data.byteLength > maxBytes) continue;
-        const filename = videoFilename(item.storageKey, stored.mediaType || item.mediaType);
-        const fileId = await preuploadToSlack(channel, stored.data, filename);
+        const { data, filename } = await readBounded(storage, item);
+        const fileId = await preuploadToSlack(channel, data, filename);
         staged.push(fileId ? { ...item, fileId, filename } : item);
       } catch {
         staged.push(item);
@@ -91,50 +128,48 @@ export function slackVideoRenderer(options: SlackVideoRendererOptions = {}): Sla
     return staged;
   };
 
-  const stateKey = `${STATE_KEY}:${targetTool}`;
-
   const flush = async (channel: SlackEventContext): Promise<void> => {
     const state = videoState(channel, stateKey);
     if (!state.pending.length) return;
     const batch = state.pending.splice(0, state.pending.length);
-    const storage = options.storage ?? resolveConfiguredStorage(undefined);
+    const storage = resolveStorage();
     for (const entry of batch) {
       if (state.uploaded.includes(entry.callId)) continue;
       state.uploaded.push(entry.callId);
       if (state.uploaded.length > MAX_TRACKED_CALLS) {
         state.uploaded.splice(0, state.uploaded.length - MAX_TRACKED_CALLS);
       }
-      const ready = entry.videos.filter(
-        (v): v is PendingVideo & { readonly fileId: string; readonly filename: string } =>
+      let captionSent = false;
+      const ready = entry.items.filter(
+        (v): v is PendingMedia & { readonly fileId: string; readonly filename: string } =>
           typeof v.fileId === "string" && typeof v.filename === "string",
       );
-      let remaining: readonly PendingVideo[] = entry.videos;
+      let remaining: readonly PendingMedia[] = entry.items;
       if (
         ready.length > 0 &&
         typeof channel.slack.request === "function" &&
-        channel.slack.channelId
+        channel.slack.channelId &&
+        (await completeSlackUpload(channel, ready, entry.caption))
       ) {
-        const completed = await completeSlackUpload(channel, ready);
-        if (completed) {
-          remaining = entry.videos.filter((v) => !v.fileId);
-        }
+        captionSent = true;
+        remaining = entry.items.filter((v) => !v.fileId);
       }
-      if (!remaining.length || !storage?.get) continue;
+      if (!remaining.length) continue;
       for (const item of remaining) {
-        if (typeof item.bytes === "number" && item.bytes > maxBytes) continue;
         try {
-          const stored = await storage.get({
-            key: item.storageKey,
-            signal: AbortSignal.timeout(30_000),
-          });
-          if (!stored || !stored.data.byteLength || stored.data.byteLength > maxBytes) continue;
-          const filename = videoFilename(item.storageKey, stored.mediaType || item.mediaType);
-          const data = Buffer.from(
-            stored.data.buffer,
-            stored.data.byteOffset,
-            stored.data.byteLength,
-          );
-          await channel.slack.uploadFiles([{ data, filename }]);
+          if (!storage?.get) throw new Error("Configured video storage does not implement get().");
+          const { data, filename } = await readBounded(storage, item);
+          const file = {
+            data: Buffer.from(data.buffer, data.byteOffset, data.byteLength),
+            filename,
+          };
+          const initialComment = !captionSent ? entry.caption : undefined;
+          if (initialComment) {
+            await channel.slack.uploadFiles([file], { initialComment });
+            captionSent = true;
+          } else {
+            await channel.slack.uploadFiles([file]);
+          }
         } catch (error) {
           options.onError?.(error, { callId: entry.callId, storageKey: item.storageKey });
         }
@@ -149,32 +184,41 @@ export function slackVideoRenderer(options: SlackVideoRendererOptions = {}): Sla
         const observed = call(ctx.view, fact.data.callId);
         if (
           observed?.kind !== "tool" ||
-          observed.name !== targetTool ||
-          observed.outcome !== "completed"
+          !observedTools.has(observed.name) ||
+          observed.outcome !== "completed" ||
+          asRecord(observed.output)?.publish === false
         ) {
           return;
         }
-        const videos = extractVideos(observed.output);
-        if (!videos.length) return;
+        const extracted = extractMedia(observed.output);
+        if (!extracted.items.length) return;
         const state = videoState(ctx.channel, stateKey);
         if (
+          inFlight.has(fact.data.callId) ||
           state.uploaded.includes(fact.data.callId) ||
           state.pending.some((p) => p.callId === fact.data.callId)
         ) {
           return;
         }
-        if (timing === "immediate") {
-          state.pending.push({ callId: fact.data.callId, videos });
-          await flush(ctx.channel);
-          return;
+        inFlight.add(fact.data.callId);
+        try {
+          const items =
+            timing === "immediate" ? extracted.items : await prestage(ctx.channel, extracted.items);
+          if (items.length) {
+            state.pending.push({
+              callId: fact.data.callId,
+              items,
+              ...(extracted.caption && { caption: extracted.caption }),
+            });
+          }
+          if (timing === "immediate") await flush(ctx.channel);
+        } finally {
+          inFlight.delete(fact.data.callId);
         }
-        const staged = await prestage(ctx.channel, videos);
-        if (staged.length) state.pending.push({ callId: fact.data.callId, videos: staged });
       },
       async "content.completed"(fact, ctx, next) {
         await next();
-        if (fact.data.kind !== "text" || fact.data.phase !== "reply") return;
-        await flush(ctx.channel);
+        if (fact.data.kind === "text" && fact.data.phase === "reply") await flush(ctx.channel);
       },
       async "turn.settled"(_fact, ctx, next) {
         await next();
@@ -198,14 +242,17 @@ async function preuploadToSlack(
     length: data.byteLength,
   });
   if (init.ok !== true) return undefined;
-  const uploadUrl = Reflect.get(init, "upload_url");
-  const fileId = Reflect.get(init, "file_id");
-  if (typeof uploadUrl !== "string" || typeof fileId !== "string" || !fileId.trim()) {
-    return undefined;
-  }
+  const [uploadUrl, fileId] = [
+    readStr(Reflect.get(init, "upload_url")),
+    readStr(Reflect.get(init, "file_id")),
+  ];
+  if (!uploadUrl || !fileId) return undefined;
   const safe = await assertSafePublicUrl(uploadUrl, { resolveDns: false });
   if (safe.hostname !== "slack.com" && !safe.hostname.endsWith(".slack.com")) return undefined;
-  const body = Uint8Array.from(data);
+  const body =
+    data.buffer instanceof ArrayBuffer
+      ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+      : Uint8Array.from(data);
   const res = await fetch(safe.href, {
     method: "POST",
     body,
@@ -213,24 +260,32 @@ async function preuploadToSlack(
     redirect: "error",
     signal: AbortSignal.timeout(60_000),
   });
-  return res.ok ? fileId.trim() : undefined;
+  await res.body?.cancel().catch(() => undefined);
+  return res.ok ? fileId : undefined;
 }
 
 async function completeSlackUpload(
   channel: SlackEventContext,
   ready: readonly { readonly fileId: string; readonly filename: string }[],
+  caption: string | undefined,
 ): Promise<boolean> {
   try {
     const res = await channel.slack.request("files.completeUploadExternal", {
       channel_id: channel.slack.channelId,
       files: ready.map((item) => ({ id: item.fileId, title: item.filename })),
       ...(channel.slack.threadTs && { thread_ts: channel.slack.threadTs }),
+      ...(caption && { initial_comment: caption }),
     });
     return res.ok === true;
   } catch {
     return false;
   }
 }
+
+const isSlackVideoState = (v: unknown): v is SlackVideoState => {
+  const r = asRecord(v);
+  return Boolean(r && Array.isArray(r.uploaded) && Array.isArray(r.pending));
+};
 
 function videoState(channel: SlackEventContext, key: string): SlackVideoState {
   const existing = Reflect.get(channel.state, key);
@@ -240,36 +295,52 @@ function videoState(channel: SlackEventContext, key: string): SlackVideoState {
   return fresh;
 }
 
-function isSlackVideoState(value: unknown): value is SlackVideoState {
-  if (typeof value !== "object" || value === null) return false;
-  return (
-    Array.isArray(Reflect.get(value, "uploaded")) && Array.isArray(Reflect.get(value, "pending"))
-  );
-}
-
-function extractVideos(output: unknown): PendingVideo[] {
-  if (typeof output !== "object" || output === null) return [];
-  const raw = Reflect.get(output, "videos");
-  if (!Array.isArray(raw)) return [];
-  const videos: PendingVideo[] = [];
-  for (const item of raw) {
-    if (typeof item !== "object" || item === null) continue;
-    const storageKey = Reflect.get(item, "storageKey");
-    if (typeof storageKey !== "string" || !storageKey.trim()) continue;
-    const mediaType = Reflect.get(item, "mediaType");
-    const bytes = Reflect.get(item, "bytes");
-    videos.push({
-      storageKey: storageKey.trim(),
-      ...(typeof mediaType === "string" && { mediaType }),
-      ...(typeof bytes === "number" && { bytes }),
-    });
+function extractMedia(output: unknown): {
+  readonly items: PendingMedia[];
+  readonly caption?: string;
+} {
+  const root = asRecord(output);
+  if (!root) return { items: [] };
+  const [title, caption] = [readStr(root.title), readStr(root.caption)];
+  const collected: PendingMedia[] = [];
+  for (const [raw, kind] of [
+    [root.videos, "video"],
+    [root.keyframes, "image"],
+  ] as const) {
+    if (!Array.isArray(raw)) continue;
+    for (const item of raw) {
+      const r = asRecord(item);
+      const storageKey = readStr(r?.storageKey);
+      if (!r || !storageKey) continue;
+      const name = readStr(r.name);
+      collected.push({
+        storageKey,
+        kind,
+        ...(typeof r.mediaType === "string" && { mediaType: r.mediaType }),
+        ...(typeof r.bytes === "number" && { bytes: r.bytes }),
+        ...(name && { name }),
+      });
+    }
   }
-  return videos;
+  return {
+    items: collected.length === 1 && title ? [{ ...collected[0], title }] : collected,
+    ...(caption && { caption }),
+  };
 }
 
-function videoFilename(storageKey: string, mediaType: string | undefined): string {
-  const ext = mediaType ? extensionForMediaType(mediaType) : ".mp4";
-  const last = storageKey.split("/").pop()?.trim() ?? "";
-  if (!last) return `video${ext}`;
-  return /\.(mp4|mov|webm)$/i.test(last) ? last : `${last}${ext}`;
+function mediaFilename(item: PendingMedia, storedMediaType: string | undefined): string {
+  const extFromType = [storedMediaType, item.mediaType]
+    .map((mt) => (mt ? extensionForMediaType(mt) : ".bin"))
+    .find((e) => e !== ".bin");
+  const keyExt = MEDIA_EXT_RE.exec(item.storageKey)?.[0]?.toLowerCase();
+  const ext =
+    extFromType ??
+    (keyExt ? (keyExt === ".jpeg" ? ".jpg" : keyExt) : item.kind === "image" ? ".png" : ".mp4");
+  const slug =
+    (item.name ? sanitizeMediaName(item.name) : undefined) ??
+    (item.title ? sanitizeMediaName(item.title) : undefined);
+  if (slug) return `${slug}${ext}`;
+  const last = item.storageKey.split("/").pop()?.trim() ?? "";
+  if (!last) return `${item.kind === "image" ? "keyframe" : "video"}${ext}`;
+  return MEDIA_EXT_RE.test(last) ? last : `${last}${ext}`;
 }

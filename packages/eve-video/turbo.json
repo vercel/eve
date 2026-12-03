@@ -4,6 +4,9 @@
     "build": {
       "tags": ["ci"]
     },
+    "test": {
+      "dependsOn": ["build"]
+    },
     "test:unit": {
       "dependsOn": ["eve#build"]
     },

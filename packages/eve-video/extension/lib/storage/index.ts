@@ -11,6 +11,9 @@ export type {
   VideoStorageDeleteInput,
   VideoStorageGetInput,
   VideoStorageGetSignedUrlInput,
+  VideoStorageListEntry,
+  VideoStorageListInput,
+  VideoStorageListResult,
   VideoStoragePutInput,
   VideoStorageVisibility,
 } from "./types.ts";

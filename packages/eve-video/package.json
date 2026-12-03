@@ -47,6 +47,10 @@
       "types": "./dist/extension/lib/slack.d.ts",
       "default": "./dist/extension/lib/slack.mjs"
     },
+    "./types": {
+      "types": "./dist/extension/lib/types.d.ts",
+      "default": "./dist/extension/lib/types.mjs"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {

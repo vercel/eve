@@ -26,6 +26,8 @@ export interface VideoWorkflowTaskDeps<TRequest = unknown> {
   ) => Promise<CheckAndPersistStepResult>;
   readonly verifyAndRespondWebhook: (request: TRequest, secret: string) => Promise<boolean>;
   readonly cleanup: (stagedInputKeys: readonly string[]) => Promise<void>;
+  readonly cancel?: (handle: t.VideoJobHandle) => Promise<void>;
+  readonly webhookDisabled?: boolean | (() => boolean | Promise<boolean>);
   readonly createWebhook: (
     options: WorkflowWebhookOptions & { respondWith: "manual" },
   ) => VideoWebhookHandle<TRequest>;
@@ -43,13 +45,20 @@ export async function* runVideoWorkflowTask<TRequest = unknown>(
     checkAndPersist,
     verifyAndRespondWebhook,
     cleanup,
+    cancel,
+    webhookDisabled,
     createWebhook,
     getWorkflowMetadata,
     sleep,
   } = deps;
-  const abortError = () =>
-    ctx.abortSignal.reason ??
-    Object.assign(new Error("Video generation was aborted."), { name: "AbortError" });
+  let wasAborted = false;
+  const abortError = () => {
+    wasAborted = true;
+    return (
+      ctx.abortSignal.reason ??
+      Object.assign(new Error("Video generation was aborted."), { name: "AbortError" })
+    );
+  };
   if (ctx.abortSignal.aborted) throw abortError();
 
   let webhook: VideoWebhookHandle<TRequest> | undefined;
@@ -67,25 +76,36 @@ export async function* runVideoWorkflowTask<TRequest = unknown>(
   const onAbort = () => resolveAbort("aborted");
   ctx.abortSignal.addEventListener("abort", onAbort, { once: true });
   let stagedKeys: readonly string[] = [];
+  let activeHandle: t.VideoJobHandle | undefined;
+  let completed = false;
 
   try {
     let webhookUrl: string | undefined;
     if (/^https:\/\//i.test(getWorkflowMetadata().url.trim())) {
-      webhook = createWebhook({ respondWith: "manual" });
-      await webhook.getConflict();
-      webhookUrl = webhook.url;
+      const disabled =
+        typeof webhookDisabled === "function" ? await webhookDisabled() : Boolean(webhookDisabled);
+      if (!disabled) {
+        webhook = createWebhook({ respondWith: "manual" });
+        await webhook.getConflict();
+        webhookUrl = webhook.url;
+      }
     }
 
     const submitted = await submit(input, ctx, webhookUrl);
-    if (submitted.kind === "completed") return submitted.output;
+    if (submitted.kind === "completed") {
+      completed = true;
+      return submitted.output;
+    }
 
     const { handle, intervalMs, timeoutMs } = submitted;
+    activeHandle = handle;
     stagedKeys = handle.stagedInputKeys ?? [];
     const secret = submitted.useWebhook && webhook ? handle.webhookSigningSecret : undefined;
     if (!secret) dispose();
 
     let [elapsedMs, attempt, invalid, pendingTimerMs] = [0, 0, 0, 0];
     let emitProgress = true;
+    let progress: number | undefined;
     let pendingReq: Promise<IteratorResult<TRequest>> | undefined;
     let pendingTimer: Promise<"timer"> | undefined;
     const warnings: string[] = [];
@@ -106,6 +126,7 @@ export async function* runVideoWorkflowTask<TRequest = unknown>(
           ...(handle.jobId !== undefined && { jobId: handle.jobId }),
           elapsedSeconds: Math.floor(elapsedMs / 1000),
           attempt: ++attempt,
+          ...(progress !== undefined && { progress }),
         };
       }
 
@@ -160,6 +181,7 @@ export async function* runVideoWorkflowTask<TRequest = unknown>(
 
       const settled = await checkAndPersist(input, ctx, handle);
       if (settled.status === "completed") {
+        completed = true;
         return warnings.length
           ? {
               ...settled.output,
@@ -167,6 +189,7 @@ export async function* runVideoWorkflowTask<TRequest = unknown>(
             }
           : settled.output;
       }
+      if (settled.progress !== undefined) progress = settled.progress;
       warnings.push(...settled.warnings);
       if (fromWebhook) stopWebhook();
       else if (!iter && waitMs === 0) elapsedMs += 1;
@@ -178,6 +201,10 @@ export async function* runVideoWorkflowTask<TRequest = unknown>(
   } finally {
     ctx.abortSignal.removeEventListener("abort", onAbort);
     dispose();
+    if (!completed && activeHandle && (wasAborted || ctx.abortSignal.aborted) && cancel)
+      try {
+        await cancel(activeHandle);
+      } catch {}
     if (stagedKeys.length)
       try {
         await cleanup(stagedKeys);

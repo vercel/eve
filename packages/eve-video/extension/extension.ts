@@ -2,21 +2,32 @@ import { defineExtension } from "eve/extension";
 import type { Approval } from "eve/tools/approval";
 import { z } from "zod";
 
-import { isVideoModelLike } from "./lib/model.ts";
+import { isImageModelLike, isVideoModelLike } from "./lib/model.ts";
 import type { VideoStorage } from "./lib/storage/types.ts";
-import type { GenerateVideoToolInput, VideoModelLike } from "./lib/types.ts";
+import type { GenerateVideoToolInput, ImageModelLike, VideoModelLike } from "./lib/types.ts";
 
 const str = () => z.string().min(1).optional();
 const modelInputSchema = z.union([
   z.string().min(1),
   z.custom<VideoModelLike>(isVideoModelLike, "expected a v4 or v3 video model"),
 ]);
+const imageModelInputSchema = z.union([
+  z.literal(false),
+  z.string().min(1),
+  z.custom<ImageModelLike>(isImageModelLike, "expected a v4 or v3 image model"),
+]);
 
-/** Adds video generation to an eve agent: a `generate` workflow tool backed by AI SDK and AI Gateway video models, provider-agnostic storage, and model-facing guidance. */
+/** Adds durable video generation, keyframe creation, inspection, publishing, and session history tools to an eve agent. */
 export default defineExtension({
   config: z.object({
-    /** Video model ID or v4/v3 model instance (defaults to `"spacexai/grok-imagine-video"`). */
+    /** Default video model ID or v4/v3 model instance (defaults to `"spacexai/grok-imagine-video"`). */
     model: modelInputSchema.optional(),
+    /** Optional preset aliases or additional video models/instances highlighted in guidance and resolvable by name per call. */
+    models: z
+      .union([z.array(modelInputSchema).min(1), z.record(z.string().min(1), modelInputSchema)])
+      .optional(),
+    /** Image model ID or v4/v3 model instance for `keyframe` generation (defaults to `"spacexai/grok-imagine-image-2.0"`), or `false` to disable. */
+    imageModel: imageModelInputSchema.optional(),
     /** Storage adapter for generated videos, or `false` to disable external storage. */
     storage: z
       .union([

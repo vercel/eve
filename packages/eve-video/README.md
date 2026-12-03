@@ -1,6 +1,6 @@
 # @eve/video
 
-`@eve/video` adds video generation, editing, and extension to an eve agent as a durable background workflow task (`defineWorkflowTool({ task })`) backed by AI SDK and Vercel AI Gateway video models, with webhook-first delivery, durable `sleep()` polling fallback, provider-agnostic storage, sandbox input and output support, and model-facing guidance.
+`@eve/video` adds end-to-end video production to an eve agent: background video generation (`generate` as a `defineWorkflowTool({ task })`), still keyframe creation (`keyframe`), video metadata probing and frame extraction (`inspect`), cut publishing (`publish`), compaction-proof session asset recall (`list`), and the `video-production` skill, backed by AI SDK and Vercel AI Gateway models, provider-agnostic storage, and inline Slack thread delivery.
 
 ## Install
 
@@ -16,20 +16,46 @@ Mount the extension under `agent/extensions/`:
 // agent/extensions/video.ts
 import video from "@eve/video";
 
-export default video({});
+export default video({
+  // Optional: define named presets or custom model instances in addition to arbitrary model IDs.
+  models: {
+    draft: "spacexai/grok-imagine-video-1.5-lite",
+    hero: "bytedance/seedance-2.5",
+    edit: "spacexai/grok-imagine-video",
+    upscale: "topaz/proteus",
+  },
+});
 ```
 
-Mounting as `video.ts` adds `video__generate` as a background workflow task and appends model instructions. Default string model IDs route through Vercel AI Gateway (`AI_GATEWAY_API_KEY` or Vercel OIDC), and you can also pass an AI SDK v4 or v3 `VideoModel` instance directly.
+Mounting at `agent/extensions/video.ts` adds `video__generate`, `video__keyframe`, `video__inspect`, `video__publish`, `video__list`, the `video__video-production` skill, and model instructions. String model IDs route through Vercel AI Gateway (`AI_GATEWAY_API_KEY` or Vercel OIDC), and you can pass AI SDK v4 or v3 `VideoModel` / `ImageModel` instances directly.
+
+## Inline Slack playback
+
+Add `slackVideoRenderer()` to your Slack channel and raise `uploadPolicy.maxBytes` (default 25 MB) when users share phone videos or reference clips in threads:
+
+```ts
+// agent/channels/slack.ts
+import { slackChannel } from "eve/channels/slack";
+import { slackVideoRenderer } from "@eve/video/slack";
+
+export default slackChannel({
+  uploadPolicy: { maxBytes: 100 * 1024 * 1024 },
+  renderers: [slackVideoRenderer()],
+});
+```
+
+`slackVideoRenderer()` shares the `storage` configured on `video(...)` automatically, observes `generate`, `publish`, and `keyframe` (toggle via `includeKeyframes`), skips `publish: false` drafts, and uses readable filenames and optional captions.
 
 ## Entry points
 
 - `@eve/video`: default export (`video`) extension factory.
-- `@eve/video/tools`: `generate` workflow tool definition (reads `extension.config` lazily and falls back to defaults without a mount).
-- `@eve/video/storage`: `localDisk()`, `inMemory()`, and `VideoStorage` types.
+- `@eve/video/tools`: `generate`, `keyframe`, `inspect`, `publish`, and `list` tool definitions (read `extension.config` lazily and fall back to defaults without a mount).
+- `@eve/video/types`: public TypeScript types for tool inputs, progress updates, outputs, session manifest assets, and model interfaces.
+- `@eve/video/storage`: `localDisk()`, `inMemory()`, and `VideoStorage` contract types.
 - `@eve/video/vercel`: `vercelBlob()` storage adapter and `VercelBlobVideoStorageOptions`.
-- `@eve/video/slack`: `slackVideoRenderer()` for uploading completed videos inline in Slack threads.
+- `@eve/video/slack`: `slackVideoRenderer()` and `SlackVideoRendererOptions` for uploading completed videos, cuts, and keyframes inline in Slack threads.
 
-See [Video Generation](https://eve.dev/docs/extensions/video) ([`docs/extensions/video.md`](../../docs/extensions/video.md)) for configuration, webhooks, video editing and extension, storage auto-selection, approval policies, and limits.
+See [Video Generation](https://eve.dev/docs/extensions/video) ([`docs/extensions/video.md`](../../docs/extensions/video.md)) for configuration, multi-model routing, webhooks, editing and extension, storage auto-selection, Slack sessions, approval policies, and limits.
 
 ## Validate
 

@@ -55,6 +55,16 @@ export async function checkAndPersistStep(
   }
 }
 
+export async function isWebhookDisabledStep(): Promise<boolean> {
+  "use step";
+  return extension.config.webhook === "never";
+}
+
+export async function cancelJobStep(handle: VideoJobHandle): Promise<void> {
+  "use step";
+  await engine.cancelToolVideoJob(extension.config, handle);
+}
+
 export async function cleanupStagedInputsStep(stagedInputKeys: readonly string[]): Promise<void> {
   "use step";
   if (stagedInputKeys.length)

@@ -5,8 +5,10 @@ import extension from "../extension.ts";
 import * as tools from "../lib/tools.ts";
 import { runVideoWorkflowTask } from "../lib/workflow-runner.ts";
 import {
+  cancelJobStep,
   checkAndPersistStep,
   cleanupStagedInputsStep,
+  isWebhookDisabledStep,
   submitVideoStep,
   verifyAndRespondWebhookStep,
 } from "../lib/workflow-steps.ts";
@@ -24,6 +26,8 @@ export default defineWorkflowTool({
         checkAndPersist: checkAndPersistStep,
         verifyAndRespondWebhook: verifyAndRespondWebhookStep,
         cleanup: cleanupStagedInputsStep,
+        cancel: cancelJobStep,
+        webhookDisabled: isWebhookDisabledStep,
         createWebhook,
         getWorkflowMetadata,
         sleep,

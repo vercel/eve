@@ -4,6 +4,8 @@ import type { IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
 
+import type { ImageDimensions } from "./probe.ts";
+
 export const DEFAULT_MAX_INPUT_BYTES = 100 * 1024 * 1024;
 export const DEFAULT_MAX_OUTPUT_BYTES = 512 * 1024 * 1024;
 export const ASYNC_INLINE_INPUT_LIMIT_BYTES = 180 * 1024;
@@ -11,17 +13,24 @@ export const MAX_REFERENCE_COUNT = 16;
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const MPEG_SYNC = new Set([0xfb, 0xf3, 0xf2, 0xe3, 0xfa]);
-const STILL_ISOBMFF = new Set("avif avis heic heix hevc hevx mif1 msf1".split(" "));
+const AVIF_BRANDS = new Set(["avif", "avis"]);
+const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs"]);
+const GENERIC_HEIF_BRANDS = new Set(["mif1", "msf1"]);
+const MEDIA_NAME_EXT_RE =
+  /\.(?:mp4|webm|mov|mkv|avi|m4v|png|jpe?g|webp|gif|svg|avif|heic|heif|mp3|wav|ogg|flac|m4a|aac)$/i;
 const EXT_TYPES: Record<string, string> = Object.fromEntries(
-  ".mp4=video/mp4 .webm=video/webm .mov=video/quicktime .png=image/png .jpg=image/jpeg .jpeg=image/jpeg .webp=image/webp .gif=image/gif .svg=image/svg+xml .mp3=audio/mpeg .wav=audio/wav .ogg=audio/ogg .flac=audio/flac .m4a=audio/mp4"
+  ".mp4=video/mp4 .webm=video/webm .mov=video/quicktime .png=image/png .jpg=image/jpeg .jpeg=image/jpeg .webp=image/webp .gif=image/gif .svg=image/svg+xml .avif=image/avif .heic=image/heic .heif=image/heif .mp3=audio/mpeg .wav=audio/wav .ogg=audio/ogg .flac=audio/flac .m4a=audio/mp4 .aac=audio/aac"
     .split(" ")
     .map((p) => p.split("=")),
 );
-const RES_PRESETS: Record<string, readonly `${number}x${number}`[]> = {
-  "480p": ["854x480", "480x854", "480x480"],
-  "720p": ["1280x720", "720x1280", "720x720"],
-  "1080p": ["1920x1080", "1080x1920", "1080x1080"],
-  "4k": ["3840x2160", "2160x3840", "2160x2160"],
+const RES_PRESETS: Record<
+  string,
+  { readonly shortSide: number; readonly dims: readonly `${number}x${number}`[] }
+> = {
+  "480p": { shortSide: 480, dims: ["854x480", "480x854", "480x480"] },
+  "720p": { shortSide: 720, dims: ["1280x720", "720x1280", "720x720"] },
+  "1080p": { shortSide: 1080, dims: ["1920x1080", "1080x1920", "1080x1080"] },
+  "4k": { shortSide: 2160, dims: ["3840x2160", "2160x3840", "2160x2160"] },
 };
 const PRIVATE_IPS = (() => {
   const list = new BlockList();
@@ -56,13 +65,40 @@ export function detectMediaType(b: Uint8Array): string | undefined {
   if (h.startsWith("ID3") || (b.byteLength >= 2 && b[0] === 0xff && MPEG_SYNC.has(b[1])))
     return "audio/mpeg";
   if (h.startsWith("\x1a\x45\xdf\xa3")) return "video/webm";
-  if (h.length >= 12 && h.slice(4, 8) === "ftyp" && !STILL_ISOBMFF.has(h.slice(8))) {
-    const br = h.slice(8);
-    return br === "qt  "
-      ? "video/quicktime"
-      : br === "M4A " || br === "M4B "
-        ? "audio/mp4"
-        : "video/mp4";
+  if (h.length >= 12 && h.slice(4, 8) === "ftyp") {
+    const major = h.slice(8);
+    if (AVIF_BRANDS.has(major)) return "image/avif";
+    if (HEIC_BRANDS.has(major)) return "image/heic";
+    const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const rawSize = view.getUint32(0, false);
+    const ftypEnd =
+      rawSize === 0
+        ? Math.min(b.byteLength, 512)
+        : rawSize >= 16
+          ? Math.min(b.byteLength, rawSize, 512)
+          : 12;
+    let compatAvif = false;
+    let compatHeicStrict = false;
+    for (let off = 16; off + 4 <= ftypEnd; off += 4) {
+      const brand = Buffer.from(b.buffer, b.byteOffset + off, 4).toString("latin1");
+      if (AVIF_BRANDS.has(brand)) compatAvif = true;
+      else if (brand === "heic" || brand === "heix") compatHeicStrict = true;
+    }
+    if (GENERIC_HEIF_BRANDS.has(major)) return compatAvif ? "image/avif" : "image/heic";
+    if (major === "qt  ") return "video/quicktime";
+    if (major === "M4A " || major === "M4B ") return "audio/mp4";
+    if (compatAvif) return "image/avif";
+    if (compatHeicStrict) return "image/heic";
+    return "video/mp4";
+  }
+  if (b.byteLength >= 4) {
+    const head = Buffer.from(b.buffer, b.byteOffset, Math.min(b.byteLength, 512))
+      .toString("utf8")
+      .trimStart()
+      .toLowerCase();
+    if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"))) {
+      return "image/svg+xml";
+    }
   }
   return undefined;
 }
@@ -102,18 +138,57 @@ export function normalizeAspectRatio(value: string): `${number}:${number}` | "ad
   throw new Error(`Invalid aspectRatio "${value}".`);
 }
 
+const roundEven = (n: number): number => Math.max(2, Math.round(n / 2) * 2);
+
 export function normalizeResolution(
   value: string,
   ratio?: `${number}:${number}` | "adaptive",
+  orientation?: "landscape" | "portrait" | "square",
 ): `${number}x${number}` {
   const t = value.trim().toLowerCase();
   const m = /^([1-9]\d*)x([1-9]\d*)$/.exec(t);
   if (m) return `${Number(m[1])}x${Number(m[2])}`;
-  const p = RES_PRESETS[t === "2160p" ? "4k" : t];
-  if (!p) throw new Error(`Invalid resolution "${value}".`);
-  if (!ratio || ratio === "adaptive") return p[0];
+  const preset = RES_PRESETS[t === "2160p" ? "4k" : t];
+  if (!preset) throw new Error(`Invalid resolution "${value}".`);
+  if (!ratio || ratio === "adaptive") {
+    return orientation === "portrait"
+      ? preset.dims[1]
+      : orientation === "square"
+        ? preset.dims[2]
+        : preset.dims[0];
+  }
   const [w, h] = ratio.split(":").map(Number);
-  return w < h ? p[1] : w === h ? p[2] : p[0];
+  if (w === h) return preset.dims[2];
+  if (w * 9 === h * 16) return preset.dims[0];
+  if (w * 16 === h * 9) return preset.dims[1];
+  if (w > h) return `${roundEven((preset.shortSide * w) / h)}x${preset.shortSide}`;
+  return `${preset.shortSide}x${roundEven((preset.shortSide * h) / w)}`;
+}
+
+export function sanitizeMediaName(raw: string): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const withoutExt = trimmed.replace(MEDIA_NAME_EXT_RE, "");
+  const slug = withoutExt
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+    .replace(/-+$/, "");
+  return slug || undefined;
+}
+
+export function orientationFromDimensions(
+  dims: ImageDimensions | undefined,
+): "landscape" | "portrait" | "square" | undefined {
+  if (!dims || !Number.isFinite(dims.width) || !Number.isFinite(dims.height)) return undefined;
+  if (dims.width <= 0 || dims.height <= 0) return undefined;
+  if (dims.width > dims.height) return "landscape";
+  if (dims.width < dims.height) return "portrait";
+  return "square";
 }
 
 export function videoPath(filePath: string, index: number): string {
@@ -166,8 +241,8 @@ export async function downloadVideoBytes(
   if (!Number.isFinite(options.maxBytes) || options.maxBytes <= 0)
     throw new Error(`Invalid maxBytes: ${options.maxBytes}.`);
   let currentUrl = url;
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(300_000)]);
   for (let redirects = 0; ; redirects += 1) {
-    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(300_000)]);
     const safeUrl = await assertSafePublicUrl(currentUrl, {
       resolveDns: Boolean(options.fetch),
       lookup: options.lookup,
@@ -307,5 +382,5 @@ const stripIp = (a: string) => a.trim().replace(/^\[|(?:%[^]]*)?\]$|%.*$/g, "");
 const isPrivateIp = (a: string) => {
   const n = stripIp(a);
   const f = isIP(n);
-  return f !== 0 && PRIVATE_IPS.check(n, f === 4 ? "ipv4" : "ipv6");
+  return f === 0 || PRIVATE_IPS.check(n, f === 4 ? "ipv4" : "ipv6");
 };

@@ -66,6 +66,31 @@ describe("localDisk filesystem storage adapter", () => {
       deq(audio?.data, MP3_BYTES);
 
       eq(await getItem(s, "nested/missing.mp4"), null);
+      await putItem(s, "list/a.mp4");
+      await putItem(s, "list/sub/b.mp4");
+      await putItem(s, "list/sub/c.mp4");
+      const listP1 = await s.list!({ prefix: "list/", limit: 2, signal: SIG });
+      deq(
+        listP1.entries.map((e) => e.key),
+        ["list/a.mp4", "list/sub/b.mp4"],
+      );
+      eq(listP1.entries[0].url, "https://files.test/videos/list/a.mp4");
+      eq(listP1.entries[0].bytes, MP4_BYTES.byteLength);
+      assert.ok(listP1.entries[0].uploadedAt);
+      eq(listP1.hasMore, true);
+      const listP2 = await s.list!({
+        prefix: "list/",
+        limit: 2,
+        cursor: listP1.cursor,
+        signal: SIG,
+      });
+      deq(
+        listP2.entries.map((e) => e.key),
+        ["list/sub/c.mp4"],
+      );
+      eq(listP2.hasMore, false);
+      eq((await s.list!({ prefix: "nonexistent/", signal: SIG })).entries.length, 0);
+      await rej(() => s.list!({ prefix: "../escape/", signal: SIG }), TypeError);
       await s.delete!({ key: "nested/2026-11-26/clip.mp4", signal: SIG });
       eq(await getItem(s, "nested/2026-11-26/clip.mp4"), null);
 
@@ -195,6 +220,27 @@ describe("vercelBlob storage adapter over local HTTP server", () => {
             validUntil,
           });
         }
+        if (method === "GET" && parsed.pathname === "/") {
+          const pref = parsed.searchParams.get("prefix") ?? "";
+          const lim = Number(parsed.searchParams.get("limit") ?? "1000");
+          const cur = parsed.searchParams.get("cursor") ?? "";
+          const matched = [...blobs.entries()]
+            .filter(([k]) => !pref || k.startsWith(pref))
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+          const after = cur ? matched.filter(([k]) => k > cur) : matched;
+          const page = after.slice(0, lim);
+          const hasMore = after.length > lim;
+          const nextCursor = hasMore ? page[page.length - 1]?.[0] : undefined;
+          return json(res, 200, {
+            blobs: page.map(([pathname, item]) => ({
+              ...meta(pathname, item.ct, '"e"'),
+              size: item.data.byteLength,
+              uploadedAt: new Date(Date.UTC(2026, 11, 1)).toISOString(),
+            })),
+            ...(nextCursor !== undefined && { cursor: nextCursor }),
+            hasMore,
+          });
+        }
         if (method === "GET") {
           if (nextGetStatus !== undefined) {
             const st = nextGetStatus;
@@ -297,6 +343,31 @@ describe("vercelBlob storage adapter over local HTTP server", () => {
       await rej(
         () => priv.getSignedUrl!({ key: ps.key, expiresInSeconds: 0, signal: SIG }),
         RangeError,
+      );
+      await putItem(pub, "sess/a.mp4");
+      await putItem(pub, "sess/b.mp4");
+      const vList1 = await pub.list!({ prefix: "sess/", limit: 1, signal: SIG });
+      deq(
+        vList1.entries.map((e) => e.key),
+        ["sess/a.mp4"],
+      );
+      eq(vList1.entries[0].url, `${baseBlob}/videos/sess/a.mp4`);
+      eq(vList1.hasMore, true);
+      const vList2 = await pub.list!({
+        prefix: "sess/",
+        limit: 1,
+        cursor: vList1.cursor,
+        signal: SIG,
+      });
+      deq(
+        vList2.entries.map((e) => e.key),
+        ["sess/b.mp4"],
+      );
+      eq(vList2.hasMore, false);
+      const pList = await priv.list!({ prefix: "secret/", signal: SIG });
+      deq(
+        pList.entries.map((e) => [e.key, e.url]),
+        [["secret/clip.webm", undefined]],
       );
     }));
 

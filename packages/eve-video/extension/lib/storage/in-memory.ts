@@ -1,9 +1,12 @@
-import { normalizeStorageKey } from "./key.ts";
+import { normalizeStorageKey, normalizeStoragePrefix } from "./key.ts";
 import type {
   StoredVideoContent,
   VideoStorage,
   VideoStorageDeleteInput,
   VideoStorageGetInput,
+  VideoStorageListEntry,
+  VideoStorageListInput,
+  VideoStorageListResult,
   VideoStorageVisibility,
 } from "./types.ts";
 
@@ -21,6 +24,8 @@ export interface InMemoryVideoStorage extends VideoStorage {
   readonly get: (input: VideoStorageGetInput) => Promise<StoredVideoContent | null>;
   /** Removes a stored video by key. */
   readonly delete: (input: VideoStorageDeleteInput) => Promise<void>;
+  /** Lists stored objects matching an optional prefix with cursor pagination. */
+  readonly list: (input: VideoStorageListInput) => Promise<VideoStorageListResult>;
   /** Returns all currently stored video keys in insertion order. */
   readonly keys: () => readonly string[];
   /** Removes all stored videos from memory. */
@@ -33,13 +38,16 @@ export function inMemory(options: InMemoryVideoStorageOptions = {}): InMemoryVid
   if (options.baseUrl !== undefined && !baseUrl)
     throw new TypeError("In-memory video storage baseUrl cannot be empty.");
   const visibility = options.visibility ?? (baseUrl ? "public" : undefined);
-  const entries = new Map<string, { readonly data: Uint8Array; readonly mediaType: string }>();
+  const entries = new Map<
+    string,
+    { readonly data: Uint8Array; readonly mediaType: string; readonly uploadedAt: string }
+  >();
   return {
     async put({ key: rawKey, data, mediaType, signal }) {
       signal.throwIfAborted();
       const key = normalizeStorageKey(rawKey);
       const copy = Uint8Array.from(data);
-      entries.set(key, { data: copy, mediaType });
+      entries.set(key, { data: copy, mediaType, uploadedAt: new Date().toISOString() });
       return {
         key,
         mediaType,
@@ -64,6 +72,31 @@ export function inMemory(options: InMemoryVideoStorageOptions = {}): InMemoryVid
     async delete({ key, signal }) {
       signal.throwIfAborted();
       entries.delete(normalizeStorageKey(key));
+    },
+    async list({ prefix, limit, cursor, signal }) {
+      signal.throwIfAborted();
+      const maxEntries = limit ?? 1000;
+      if (!Number.isInteger(maxEntries) || maxEntries <= 0)
+        throw new RangeError("limit must be a positive integer.");
+      const normPrefix = prefix !== undefined ? normalizeStoragePrefix(prefix) : "";
+      const matched = [...entries.entries()]
+        .filter(([key]) => !normPrefix || key.startsWith(normPrefix))
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      const afterCursor = cursor ? matched.filter(([key]) => key > cursor) : matched;
+      const page = afterCursor.slice(0, maxEntries);
+      const hasMore = afterCursor.length > maxEntries;
+      const nextCursor = hasMore ? page[page.length - 1]?.[0] : undefined;
+      const listed: VideoStorageListEntry[] = page.map(([key, item]) => ({
+        key,
+        ...(baseUrl && { url: `${baseUrl}/${key}` }),
+        bytes: item.data.byteLength,
+        uploadedAt: item.uploadedAt,
+      }));
+      return {
+        entries: listed,
+        ...(nextCursor !== undefined && { cursor: nextCursor }),
+        hasMore,
+      };
     },
     keys: () => [...entries.keys()],
     clear: () => entries.clear(),

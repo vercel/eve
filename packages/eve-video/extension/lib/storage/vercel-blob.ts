@@ -1,7 +1,7 @@
-import { del, get, issueSignedToken, presignUrl, put } from "@vercel/blob";
+import { del, get, issueSignedToken, list, presignUrl, put } from "@vercel/blob";
 
-import { normalizeStorageKey } from "./key.ts";
-import type { VideoStorage, VideoStorageVisibility } from "./types.ts";
+import { normalizeStorageKey, normalizeStoragePrefix } from "./key.ts";
+import type { VideoStorage, VideoStorageListEntry, VideoStorageVisibility } from "./types.ts";
 
 /** Configuration options for {@link vercelBlob}. */
 export interface VercelBlobVideoStorageOptions {
@@ -129,6 +129,36 @@ export function vercelBlob(options: VercelBlobVideoStorageOptions = {}): VideoSt
         abortSignal: signal,
         ...creds(options),
       });
+    },
+    async list({ prefix: itemPrefix, limit, cursor, signal }) {
+      signal.throwIfAborted();
+      if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) {
+        throw new RangeError("limit must be a positive integer.");
+      }
+      const normPrefix = itemPrefix !== undefined ? normalizeStoragePrefix(itemPrefix) : "";
+      const fullPrefix = normPrefix ? `${prefix}/${normPrefix}` : `${prefix}/`;
+      const res = await list({
+        prefix: fullPrefix,
+        ...(limit !== undefined && { limit }),
+        ...(cursor !== undefined && { cursor }),
+        abortSignal: signal,
+        ...creds(options),
+      });
+      const prefixWithSlash = `${prefix}/`;
+      const entries: VideoStorageListEntry[] = res.blobs.map((blob) => ({
+        key: blob.pathname.startsWith(prefixWithSlash)
+          ? blob.pathname.slice(prefixWithSlash.length)
+          : blob.pathname,
+        ...(access === "public" && { url: blob.url }),
+        bytes: blob.size,
+        uploadedAt:
+          blob.uploadedAt instanceof Date ? blob.uploadedAt.toISOString() : String(blob.uploadedAt),
+      }));
+      return {
+        entries,
+        ...(res.cursor !== undefined && { cursor: res.cursor }),
+        hasMore: res.hasMore,
+      };
     },
   };
 }

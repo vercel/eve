@@ -1,12 +1,13 @@
 import { createGateway, gateway } from "ai";
 
-import type { VideoExtensionConfig, VideoModelLike } from "./types.ts";
+import type { ImageModelLike, VideoExtensionConfig, VideoModelLike } from "./types.ts";
 
 export const DEFAULT_VIDEO_MODEL = "spacexai/grok-imagine-video";
+export const DEFAULT_IMAGE_MODEL = "spacexai/grok-imagine-image-2.0";
 
 const MODEL_GUIDANCE: readonly [RegExp, string][] = [
   [
-    /(?:^|\/)grok-imagine-video-1\.5(?:$|-)/i,
+    /(?:^|\/)grok-imagine-video-1\.5(?:-lite)?(?:$|-)/i,
     "Resolutions: 480p, 720p, or 1080p. Text-to-video and `start` image-to-video only (no native video edit or extend).",
   ],
   [
@@ -22,6 +23,10 @@ const MODEL_GUIDANCE: readonly [RegExp, string][] = [
     "Resolutions: 480p, 720p, or 1080p. Duration: 4–30s (omitted on in-place edits). Supports `start`/`end` frames, image/video/audio `references`, in-place `video` edits, and `extend: true`.",
   ],
   [
+    /(?:^|\/)seedance-2\.0(?:$|-)/i,
+    "Resolutions: 480p, 720p, or 1080p. Supports `start`/`end` frames and image/video/audio `references`.",
+  ],
+  [
     /(?:^|\/)veo-3\.1.*lite/i,
     "Resolutions: 720p or 1080p. Aspect ratios: 16:9 or 9:16 only. Durations: 4, 6, or 8s only. Text-to-video only (no native video edit or extend).",
   ],
@@ -30,119 +35,305 @@ const MODEL_GUIDANCE: readonly [RegExp, string][] = [
     "Resolutions: 720p, 1080p, or 4k. Aspect ratios: 16:9 or 9:16 only. Durations: 4, 6, or 8s only. Supports `start`/`end` frames and up to 3 JPG/PNG image `references` (do not combine `references` with `start`/`end`); no native in-place video edit.",
   ],
   [
+    /(?:^|\/)kling-v(?:3\.0|2\.6|2\.5).*motion-control/i,
+    "Motion-control video generation: pass a motion reference video in `references` (or `video`) along with a `start` frame or subject reference.",
+  ],
+  [
+    /(?:^|\/)kling-v(?:3\.0|2\.6|2\.5).*i2v/i,
+    "Image-to-video model: pass a `start` frame image (and optional `end` frame where supported).",
+  ],
+  [
+    /(?:^|\/)kling-v(?:3\.0|2\.6|2\.5).*t2v/i,
+    "Text-to-video model; use an `i2v` or `motion-control` variant for `start` frames or motion reference videos.",
+  ],
+  [
+    /(?:^|\/)kling-v(?:3\.0|2\.6|2\.5)/i,
+    "Kling video model (`motion-control` variants accept motion reference videos, `i2v` takes a `start` frame, `t2v` is text-to-video).",
+  ],
+  [
+    /(?:^|\/)minimax-h3(?:$|-)/i,
+    "Text-to-video and `start`/`end` frame image-to-video generation with synchronized audio.",
+  ],
+  [
     /(?:^|\/)flux-3-video/i,
     "Duration: 5–20s. Supports `start`/`end` frames and `extend: true`; do not combine `video` with `start`, `end`, or `references`.",
   ],
   [
-    /(?:^|\/)wan-v3\.0/i,
+    /(?:^|\/)wan-v(?:3\.0|2\.\d+)/i,
     "Resolutions: 720p or 1080p. Supports `start`/`end` frames and image/video/audio `references`.",
   ],
+  [
+    /^topaz\//i,
+    "Video upscaling and enhancement model: pass the source clip in `video` to upscale or enhance it.",
+  ],
+  [/^heygen\//i, "Avatar and presenter video generation model."],
 ];
 
-export function formatConfiguredModelGuidance(config: VideoExtensionConfig): string {
-  const modelId = describeDefaultModel(config);
-  const lines = ["## Active video model", "", `Active model: \`${modelId}\`.`];
-  const note = MODEL_GUIDANCE.find(([re]) => re.test(modelId))?.[1];
-  if (note) lines.push(`- ${note}`);
-  const defs: string[] = [];
-  if (config.defaults?.duration !== undefined) defs.push(`duration=${config.defaults.duration}s`);
-  if (config.defaults?.aspectRatio) defs.push(`aspectRatio=${config.defaults.aspectRatio}`);
-  if (config.defaults?.resolution) defs.push(`resolution=${config.defaults.resolution}`);
-  if (config.defaults?.audio !== undefined) defs.push(`audio=${config.defaults.audio}`);
-  if (defs.length) lines.push(`- Configured defaults: ${defs.join(", ")}.`);
-  const caps: string[] = [];
-  if (config.limits?.maxDurationSeconds !== undefined)
-    caps.push(`max duration ${config.limits.maxDurationSeconds}s`);
-  if (config.limits?.maxVideosPerCall !== undefined)
-    caps.push(`max ${config.limits.maxVideosPerCall} video(s) per call`);
-  if (caps.length) lines.push(`- Configured limits: ${caps.join(", ")}.`);
-  return lines.join("\n");
+interface ConfiguredModelEntry {
+  readonly alias?: string;
+  readonly modelId: string;
+  readonly input: string | VideoModelLike;
 }
 
-const idOf = (x: string | VideoModelLike) => {
-  if (typeof x === "string") {
-    if (!x.trim()) throw new Error("Video model ID must be a non-empty string.");
-    return x.trim();
-  }
-  if (!isVideoModelLike(x))
-    throw new Error("Configured video model must be a model ID or v4/v3 VideoModel.");
-  return x.modelId;
-};
+const guidanceForModel = (modelId: string): string | undefined =>
+  MODEL_GUIDANCE.find(([re]) => re.test(modelId))?.[1];
 
-export function isVideoModelLike(v: unknown): v is VideoModelLike {
+const hasBaseModelFields = (v: unknown): v is object => {
   if (typeof v !== "object" || v === null) return false;
   const [spec, prov, id] = [
     Reflect.get(v, "specificationVersion"),
     Reflect.get(v, "provider"),
     Reflect.get(v, "modelId"),
   ];
-  if (
-    (spec !== "v4" && spec !== "v3") ||
-    typeof prov !== "string" ||
-    !prov.trim() ||
-    typeof id !== "string" ||
-    !id.trim()
-  )
-    return false;
   return (
-    typeof Reflect.get(v, "doGenerate") === "function" ||
-    (typeof Reflect.get(v, "doStart") === "function" &&
-      typeof Reflect.get(v, "doStatus") === "function")
+    (spec === "v4" || spec === "v3") &&
+    typeof prov === "string" &&
+    Boolean(prov.trim()) &&
+    typeof id === "string" &&
+    Boolean(id.trim())
+  );
+};
+
+export function isVideoModelLike(v: unknown): v is VideoModelLike {
+  return (
+    hasBaseModelFields(v) &&
+    (typeof Reflect.get(v, "doGenerate") === "function" ||
+      (typeof Reflect.get(v, "doStart") === "function" &&
+        typeof Reflect.get(v, "doStatus") === "function"))
   );
 }
 
+export function isImageModelLike(v: unknown): v is ImageModelLike {
+  return hasBaseModelFields(v) && typeof Reflect.get(v, "doGenerate") === "function";
+}
+
+const idOf = (x: string | VideoModelLike): string => {
+  if (typeof x === "string") {
+    if (!x.trim()) throw new Error("Video model ID must be a non-empty string.");
+    return x.trim();
+  }
+  if (!isVideoModelLike(x)) {
+    throw new Error("Configured video model must be a model ID or v4/v3 VideoModel.");
+  }
+  return x.modelId;
+};
+
+const safeIdOf = (x: string | VideoModelLike): string | undefined =>
+  typeof x === "string" ? x.trim() || undefined : isVideoModelLike(x) ? x.modelId : undefined;
+
+function extraModelEntries(
+  models: VideoExtensionConfig["models"],
+  strict: boolean,
+): ConfiguredModelEntry[] {
+  if (!models) return [];
+  const entries: ConfiguredModelEntry[] = [];
+  if (Array.isArray(models)) {
+    for (const item of models) {
+      const modelId = strict ? idOf(item) : safeIdOf(item);
+      if (modelId) entries.push({ modelId, input: item });
+    }
+    return entries;
+  }
+  for (const [rawAlias, item] of Object.entries(models)) {
+    const alias = rawAlias.trim();
+    const modelId = alias ? (strict ? idOf(item) : safeIdOf(item)) : undefined;
+    if (alias && modelId) entries.push({ alias, modelId, input: item });
+  }
+  return entries;
+}
+
 export function describeDefaultModel(config: VideoExtensionConfig): string {
-  const input = config.model ?? DEFAULT_VIDEO_MODEL;
-  return typeof input === "string"
-    ? input.trim() || DEFAULT_VIDEO_MODEL
-    : isVideoModelLike(input)
-      ? input.modelId
-      : DEFAULT_VIDEO_MODEL;
+  return safeIdOf(config.model ?? DEFAULT_VIDEO_MODEL) ?? DEFAULT_VIDEO_MODEL;
+}
+
+export function describeRequestedModel(
+  config: VideoExtensionConfig,
+  requestedModel?: string,
+): string {
+  const trimmed = requestedModel?.trim();
+  if (!trimmed) return describeDefaultModel(config);
+  const entries = extraModelEntries(config.models, false);
+  const byAlias = entries.find((e) => e.alias === trimmed);
+  if (byAlias) return byAlias.modelId;
+  const defId = describeDefaultModel(config);
+  if (defId === trimmed) return defId;
+  return entries.find((e) => e.modelId === trimmed)?.modelId ?? trimmed;
+}
+
+export function describeImageModel(config: VideoExtensionConfig): string | undefined {
+  if (config.imageModel === false) return undefined;
+  const input = config.imageModel ?? DEFAULT_IMAGE_MODEL;
+  if (typeof input === "string") return input.trim() || DEFAULT_IMAGE_MODEL;
+  return isImageModelLike(input)
+    ? input.modelId.trim() || DEFAULT_IMAGE_MODEL
+    : DEFAULT_IMAGE_MODEL;
+}
+
+export function formatConfiguredModelGuidance(config: VideoExtensionConfig): string {
+  const modelId = describeDefaultModel(config);
+  const lines = ["## Active video model", "", `Active model: \`${modelId}\`.`];
+  const note = guidanceForModel(modelId);
+  if (note) lines.push(`- ${note}`);
+
+  const extras = extraModelEntries(config.models, false);
+  if (extras.length > 0) {
+    const listed: string[] = [];
+    const seen = new Set<string>([modelId]);
+    for (const entry of extras) {
+      if (!entry.alias) {
+        if (seen.has(entry.modelId)) continue;
+        seen.add(entry.modelId);
+      }
+      const entryNote = guidanceForModel(entry.modelId);
+      const label = entry.alias
+        ? `\`${entry.alias}\` (\`${entry.modelId}\`)`
+        : `\`${entry.modelId}\``;
+      listed.push(entryNote ? `  - ${label}: ${entryNote}` : `  - ${label}`);
+    }
+    if (listed.length) lines.push("- Available models / presets (select with `model`):", ...listed);
+  }
+
+  const imageModel = describeImageModel(config);
+  lines.push(
+    imageModel
+      ? `- Active \`keyframe\` image model: \`${imageModel}\`.`
+      : "- Keyframe image generation (`keyframe` tool) is disabled (`imageModel: false`).",
+  );
+
+  const defs = [
+    config.defaults?.duration !== undefined && `duration=${config.defaults.duration}s`,
+    config.defaults?.aspectRatio && `aspectRatio=${config.defaults.aspectRatio}`,
+    config.defaults?.resolution && `resolution=${config.defaults.resolution}`,
+    config.defaults?.audio !== undefined && `audio=${config.defaults.audio}`,
+    config.defaults?.fps !== undefined && `fps=${config.defaults.fps}`,
+  ].filter(Boolean) as string[];
+  if (defs.length) lines.push(`- Configured defaults: ${defs.join(", ")}.`);
+
+  const caps = [
+    config.limits?.maxDurationSeconds !== undefined &&
+      `max duration ${config.limits.maxDurationSeconds}s`,
+    config.limits?.maxVideosPerCall !== undefined &&
+      `max ${config.limits.maxVideosPerCall} video(s) per call`,
+  ].filter(Boolean) as string[];
+  if (caps.length) lines.push(`- Configured limits: ${caps.join(", ")}.`);
+
+  return lines.join("\n");
 }
 
 export function resolveConfiguredModel(config: VideoExtensionConfig) {
-  return resolveModelInput(config.model ?? DEFAULT_VIDEO_MODEL, config.gateway);
+  return resolveGatewayModel(
+    "video",
+    config.model ?? DEFAULT_VIDEO_MODEL,
+    config.gateway,
+    isVideoModelLike,
+  );
+}
+
+export function resolveVideoModelForCall(config: VideoExtensionConfig, requestedModel?: string) {
+  if (requestedModel === undefined) return resolveConfiguredModel(config);
+  const trimmed = requestedModel.trim();
+  if (!trimmed) throw new Error("Video model must be a non-empty string.");
+
+  const defaultInput = config.model ?? DEFAULT_VIDEO_MODEL;
+  const defaultId = idOf(defaultInput);
+  const extras = extraModelEntries(config.models, true);
+  const matched =
+    extras.find((e) => e.alias === trimmed)?.input ??
+    (defaultId === trimmed ? defaultInput : extras.find((e) => e.modelId === trimmed)?.input) ??
+    trimmed;
+  return resolveGatewayModel("video", matched, config.gateway, isVideoModelLike);
 }
 
 export function resolveJobModel(config: VideoExtensionConfig, modelId: string) {
   const trimmed = modelId.trim();
   if (!trimmed) throw new Error("Video model must be a non-empty string.");
   const configured = config.model;
-  if (configured !== undefined && idOf(configured) === trimmed)
-    return resolveModelInput(configured, config.gateway);
-  return resolveModelInput(trimmed, config.gateway);
+  if (configured !== undefined && idOf(configured) === trimmed) {
+    return resolveGatewayModel("video", configured, config.gateway, isVideoModelLike);
+  }
+  const extras = extraModelEntries(config.models, true);
+  const matched =
+    extras.find((e) => e.modelId === trimmed && typeof e.input !== "string")?.input ??
+    extras.find((e) => e.modelId === trimmed)?.input ??
+    trimmed;
+  return resolveGatewayModel("video", matched, config.gateway, isVideoModelLike);
 }
 
-function resolveModelInput(
-  input: string | VideoModelLike,
-  gwOpts?: VideoExtensionConfig["gateway"],
-): { readonly modelId: string; readonly model: VideoModelLike } {
-  const id = idOf(input);
-  if (typeof input !== "string") return { modelId: id, model: input };
+export function resolveConfiguredImageModel(
+  config: VideoExtensionConfig,
+  requestedModel?: string,
+): { readonly modelId: string; readonly model: ImageModelLike } {
+  if (config.imageModel === false) {
+    throw new Error("Keyframe image generation is disabled by configuration (imageModel: false).");
+  }
+  if (requestedModel !== undefined) {
+    const trimmed = requestedModel.trim();
+    if (!trimmed) throw new Error("Image model ID must be a non-empty string.");
+    const cfg = config.imageModel;
+    if (
+      cfg !== undefined &&
+      typeof cfg !== "string" &&
+      isImageModelLike(cfg) &&
+      cfg.modelId === trimmed
+    ) {
+      return { modelId: cfg.modelId, model: cfg };
+    }
+    return resolveGatewayModel("image", trimmed, config.gateway, isImageModelLike);
+  }
+  return resolveGatewayModel(
+    "image",
+    config.imageModel ?? DEFAULT_IMAGE_MODEL,
+    config.gateway,
+    isImageModelLike,
+  );
+}
+
+function resolveGatewayModel<T extends { readonly modelId: string }>(
+  kind: "video" | "image",
+  input: string | T,
+  gwOpts: VideoExtensionConfig["gateway"],
+  guard: (v: unknown) => v is T,
+): { readonly modelId: string; readonly model: T } {
+  const cap = kind === "video" ? "Video" : "Image";
+  const method = kind === "video" ? "videoModel" : "imageModel";
+  if (typeof input !== "string") {
+    if (!guard(input)) {
+      throw new Error(`Configured ${kind} model must be a model ID or v4/v3 ${cap}Model.`);
+    }
+    return { modelId: input.modelId, model: input };
+  }
+  const id = input.trim();
+  if (!id) throw new Error(`${cap} model ID must be a non-empty string.`);
+
+  const check = (
+    resolved: unknown,
+    source?: string,
+  ): { readonly modelId: string; readonly model: T } => {
+    if (!guard(resolved)) {
+      throw new Error(
+        source
+          ? `${source} returned an invalid ${kind} model.`
+          : `Resolved ${kind} model "${id}" is not a valid v4/v3 ${kind} model.`,
+      );
+    }
+    return { modelId: resolved.modelId, model: resolved };
+  };
+
   if (gwOpts) {
     const gw = {
       ...(gwOpts.apiKey !== undefined && { apiKey: gwOpts.apiKey }),
       ...(gwOpts.baseURL !== undefined && { baseURL: gwOpts.baseURL }),
       ...(gwOpts.headers !== undefined && { headers: { ...gwOpts.headers } }),
     };
-    if (Object.keys(gw).length) {
-      const m = createGateway(gw).videoModel(id);
-      return { modelId: m.modelId, model: m };
-    }
+    if (Object.keys(gw).length) return check(createGateway(gw)[method](id));
   }
   const provider = Reflect.get(globalThis, "AI_SDK_DEFAULT_PROVIDER");
   const fn =
     (typeof provider === "object" || typeof provider === "function") && provider !== null
-      ? Reflect.get(provider, "videoModel")
+      ? Reflect.get(provider, method)
       : undefined;
   if (typeof fn === "function") {
-    const resolved: unknown = Reflect.apply(fn, provider, [id]);
-    if (!isVideoModelLike(resolved))
-      throw new Error(
-        `AI_SDK_DEFAULT_PROVIDER.videoModel("${id}") returned an invalid video model.`,
-      );
-    return { modelId: resolved.modelId, model: resolved };
+    return check(Reflect.apply(fn, provider, [id]), `AI_SDK_DEFAULT_PROVIDER.${method}("${id}")`);
   }
-  const m = gateway.videoModel(id);
-  return { modelId: m.modelId, model: m };
+  return check(gateway[method](id));
 }

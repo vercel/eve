@@ -37,6 +37,14 @@ export interface StoredVideo {
   readonly visibility?: VideoStorageVisibility;
   /** ISO 8601 timestamp indicating when the stored video expires, when set. */
   readonly expiresAt?: string;
+  /** Optional human-readable slug or label for the stored video. */
+  readonly name?: string;
+  /** Video frame width in pixels, when known. */
+  readonly width?: number;
+  /** Video frame height in pixels, when known. */
+  readonly height?: number;
+  /** Video duration in seconds, when known. */
+  readonly durationSeconds?: number;
 }
 
 /** Input passed to {@link VideoStorage.get} when reading a stored video. */
@@ -77,6 +85,40 @@ export interface VideoStorageGetSignedUrlInput {
   readonly signal: AbortSignal;
 }
 
+/** Input passed to {@link VideoStorage.list} when enumerating stored objects. */
+export interface VideoStorageListInput {
+  /** Optional relative key prefix used to filter listed objects. */
+  readonly prefix?: string;
+  /** Maximum number of entries to return in a single page. */
+  readonly limit?: number;
+  /** Opaque pagination cursor returned by a previous {@link VideoStorage.list} call. */
+  readonly cursor?: string;
+  /** Signal used to cancel the storage listing. */
+  readonly signal: AbortSignal;
+}
+
+/** Summary metadata for a single stored object returned by {@link VideoStorage.list}. */
+export interface VideoStorageListEntry {
+  /** Canonical logical key identifying the stored object. */
+  readonly key: string;
+  /** Public or accessible URL for the stored object, when available. */
+  readonly url?: string;
+  /** Size of the stored object in bytes, when known. */
+  readonly bytes?: number;
+  /** ISO 8601 timestamp indicating when the object was uploaded or last modified, when known. */
+  readonly uploadedAt?: string;
+}
+
+/** Paginated listing result returned by {@link VideoStorage.list}. */
+export interface VideoStorageListResult {
+  /** Listed storage entries for the current page. */
+  readonly entries: readonly VideoStorageListEntry[];
+  /** Opaque cursor to pass to the next {@link VideoStorage.list} call when `hasMore` is `true`. */
+  readonly cursor?: string;
+  /** Whether additional entries remain after this page. */
+  readonly hasMore: boolean;
+}
+
 /** Provider-agnostic storage contract for persisting generated videos. */
 export interface VideoStorage {
   /** Stores video bytes and returns metadata describing where the artifact lives. */
@@ -87,4 +129,6 @@ export interface VideoStorage {
   readonly getSignedUrl?: (input: VideoStorageGetSignedUrlInput) => Promise<string | null>;
   /** Deletes a stored video by key if it exists. */
   readonly delete?: (input: VideoStorageDeleteInput) => Promise<void>;
+  /** Lists stored objects matching an optional prefix with cursor pagination. */
+  readonly list?: (input: VideoStorageListInput) => Promise<VideoStorageListResult>;
 }

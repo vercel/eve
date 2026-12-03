@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 
 import {
   experimental_generateVideo as generateVideo,
@@ -8,25 +8,32 @@ import {
 import type { SandboxSession } from "eve/sandbox";
 import type { WorkflowStepToolContext } from "eve/tools";
 
+import {
+  recordSessionAssetsBestEffort,
+  sessionVideoPrefix,
+  type SessionMediaAssetInput,
+} from "./manifest.ts";
 import * as media from "./media.ts";
-import { resolveConfiguredModel, resolveJobModel } from "./model.ts";
+import { resolveJobModel, resolveVideoModelForCall } from "./model.ts";
+import { type ImageDimensions, probeImageDimensions, probeVideoMetadata } from "./probe.ts";
+import * as sh from "./shared.ts";
 import { resolveConfiguredStorage } from "./storage/default.ts";
-import { normalizeStorageKey } from "./storage/key.ts";
 import type { VideoStorage } from "./storage/types.ts";
 import type * as t from "./types.ts";
 
+export { sessionVideoPrefix } from "./manifest.ts";
+export { cleanupStoredKeys } from "./shared.ts";
+
 const NO_DEST =
   'No video output destination is configured. Configure video storage or pass "path".';
-const WARN_PREFIX: Record<string, string> = {
-  unsupported: "Unsupported",
-  compatibility: "Compatibility",
-  deprecated: "Deprecated",
-};
 const TRANSIENT_CODES = new Set(
   "ECONNRESET ECONNREFUSED ECONNABORTED ETIMEDOUT EPIPE EAI_AGAIN ENOTFOUND EHOSTUNREACH ENETUNREACH UND_ERR_CONNECT_TIMEOUT UND_ERR_HEADERS_TIMEOUT UND_ERR_BODY_TIMEOUT UND_ERR_SOCKET UND_ERR_CLOSED UND_ERR_ABORTED ERR_SOCKET_CLOSED ERR_STREAM_PREMATURE_CLOSE".split(
     " ",
   ),
 );
+const MODERATION_RE =
+  /(?:moderat(?:ed|ion)|content[\s_-]*policy|safety|policy[\s_-]*violation|sensitive[\s_-]*content|SensitiveContentDetected|CONTENT_BLOCKED|PROHIBITED_CONTENT|unsafe[\s_-]*content|nsfw|blocked[\s_-]*by[\s_-]*(?:safety|filter|policy))/i;
+const MANIFEST_ID_RE = /^(?:take|kf|cut)-\d+$/i;
 
 type AiStartOpts = Parameters<typeof startVideo>[0];
 type VideoAsset = Extract<
@@ -39,6 +46,7 @@ interface ResolvedMedia {
   url?: string;
   data?: Uint8Array;
   mediaType?: string;
+  dimensions?: ImageDimensions;
 }
 
 export type SubmitVideoStepResult =
@@ -52,14 +60,15 @@ export type SubmitVideoStepResult =
     };
 
 export type CheckAndPersistStepResult =
-  | { readonly status: "pending"; readonly warnings: readonly string[] }
+  | {
+      readonly status: "pending";
+      readonly warnings: readonly string[];
+      readonly progress?: number;
+    }
   | { readonly status: "completed"; readonly output: t.GenerateVideoToolOutput };
 
 export const createIdempotencyKey = (sessionId: string, callId: string): string =>
   createHash("sha256").update(`${sessionId}:${callId}`).digest("hex");
-
-export const sessionVideoPrefix = (sessionId: string): string =>
-  `videos/${createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}`;
 
 export async function submitToolVideoJob(
   config: t.VideoExtensionConfig,
@@ -70,11 +79,14 @@ export async function submitToolVideoJob(
   const signal = ctx.abortSignal;
   signal.throwIfAborted();
 
-  const { modelId, model } = resolveConfiguredModel(config);
+  const { modelId, model } = resolveVideoModelForCall(config, input.model);
   const isAsync = typeof model.doStart === "function" && typeof model.doStatus === "function";
-  const grok =
-    /^(?:spacexai|xai)\/grok-imagine-video/i.test(modelId) ||
-    /^(?:spacexai|xai)(?:\.|$)/i.test(model.provider);
+  const isGrok15 = /(?:^|\/)grok-imagine-video-1\.5(?:$|-)/i.test(modelId);
+  const isVeo = /(?:^|\/)veo-/i.test(modelId);
+  const grokEditCapable =
+    !isGrok15 &&
+    (/^(?:(?:spacexai|xai)\/)?grok-imagine-video$/i.test(modelId) ||
+      (/^(?:spacexai|xai)(?:\.|$)/i.test(model.provider) && !/1\.5/i.test(modelId)));
   const seedance =
     /^bytedance\/seedance/i.test(modelId) || /^bytedance(?:\.|$)/i.test(model.provider);
   const isEdit = input.video !== undefined && !input.extend;
@@ -83,62 +95,78 @@ export async function submitToolVideoJob(
 
   const prompt = input.prompt.trim();
   if (!prompt) throw new Error("Video prompt must be a non-empty string.");
-  if (input.extend && input.video === undefined)
+  if (input.extend && input.video === undefined) {
     throw new Error('"extend" requires "video" to be provided.');
-  if (input.video !== undefined && (input.start !== undefined || input.end !== undefined))
+  }
+  if (input.video !== undefined && (input.start !== undefined || input.end !== undefined)) {
     throw new Error('"video" cannot be combined with "start" or "end" frame images.');
-  for (const k of ["video", "start", "end", "path"] as const)
-    if (input[k] !== undefined && !input[k].trim())
+  }
+  for (const k of ["video", "start", "end", "path", "name"] as const) {
+    if (input[k] !== undefined && !input[k].trim()) {
       throw new Error(`Input "${k}" must be a non-empty string.`);
-  if (input.references && input.references.length > media.MAX_REFERENCE_COUNT)
+    }
+  }
+  if (input.video !== undefined && (isGrok15 || isVeo)) {
+    throw new Error(
+      `Model "${modelId}" does not support video editing or extension via "video". Choose a video-editing model (such as spacexai/grok-imagine-video or bytedance/seedance-2.5) or generate a new take from prompt or frames.`,
+    );
+  }
+  if (input.references && input.references.length > media.MAX_REFERENCE_COUNT) {
     throw new Error(`At most ${media.MAX_REFERENCE_COUNT} reference items are allowed.`);
-  if (input.references?.some((r) => !r.trim()))
+  }
+  if (input.references?.some((r) => !r.trim())) {
     throw new Error('Entries in "references" must be non-empty.');
+  }
 
-  const n = pos(input.n ?? 1, 'video count "n"', true);
-  const maxV = pos(lim?.maxVideosPerCall ?? 4, "limits.maxVideosPerCall", true);
-  if (n > maxV)
+  const n = sh.pos(input.n ?? 1, 'video count "n"', true);
+  const maxV = sh.pos(lim?.maxVideosPerCall ?? 4, "limits.maxVideosPerCall", true);
+  if (n > maxV) {
     throw new Error(
       `Requested ${n} videos; exceeds the configured maximum of ${maxV} videos per call.`,
     );
+  }
   if (isAsync) {
     const m =
       typeof model.maxVideosPerCall === "function"
         ? await model.maxVideosPerCall({ modelId: model.modelId })
         : model.maxVideosPerCall;
-    if (typeof m === "number" && Number.isInteger(m) && m > 0 && n > m)
+    if (typeof m === "number" && Number.isInteger(m) && m > 0 && n > m) {
       throw new Error(`Model "${modelId}" allows at most ${m} video(s) per async call.`);
+    }
   }
 
   const maxDur =
     lim?.maxDurationSeconds !== undefined
-      ? pos(lim.maxDurationSeconds, "maxDurationSeconds")
+      ? sh.pos(lim.maxDurationSeconds, "maxDurationSeconds")
       : undefined;
   const duration = isEdit ? undefined : (input.duration ?? def?.duration);
-  if ((duration ?? input.duration) !== undefined)
-    pos((duration ?? input.duration)!, "video duration");
-  if (duration !== undefined && maxDur !== undefined && duration > maxDur)
+  if ((duration ?? input.duration) !== undefined) {
+    sh.pos((duration ?? input.duration)!, "video duration");
+  }
+  if (duration !== undefined && maxDur !== undefined && duration > maxDur) {
     throw new Error(`Duration ${duration}s exceeds the configured maximum of ${maxDur}s.`);
+  }
 
   const ratioIn =
     isEdit || (seedance && isExtend) ? undefined : (input.aspectRatio ?? def?.aspectRatio);
   const aspectRatio = ratioIn !== undefined ? media.normalizeAspectRatio(ratioIn) : undefined;
-  const resIn = grok && isEdit ? undefined : (input.resolution ?? def?.resolution);
-  const resolution =
-    resIn !== undefined ? media.normalizeResolution(resIn, aspectRatio) : undefined;
+  const resIn = grokEditCapable && isEdit ? undefined : (input.resolution ?? def?.resolution);
+  let resolution = resIn !== undefined ? media.normalizeResolution(resIn, aspectRatio) : undefined;
   const fps = input.fps ?? def?.fps;
-  if (fps !== undefined) pos(fps, "video fps");
-  if (input.seed !== undefined && !Number.isInteger(input.seed))
+  if (fps !== undefined) sh.pos(fps, "video fps");
+  if (input.seed !== undefined && !Number.isInteger(input.seed)) {
     throw new Error(`Invalid seed: ${input.seed}.`);
+  }
 
   const outputPath = input.path?.trim();
-  const maxIn = pos(lim?.maxInputBytes ?? media.DEFAULT_MAX_INPUT_BYTES, "maxInputBytes");
-  const maxOut = pos(lim?.maxOutputBytes ?? media.DEFAULT_MAX_OUTPUT_BYTES, "maxOutputBytes");
+  const maxIn = sh.pos(lim?.maxInputBytes ?? media.DEFAULT_MAX_INPUT_BYTES, "maxInputBytes");
+  const maxOut = sh.pos(lim?.maxOutputBytes ?? media.DEFAULT_MAX_OUTPUT_BYTES, "maxOutputBytes");
   const intervalMs = config.poll?.intervalMs ?? 5_000;
   const timeoutMs = config.poll?.timeoutMs ?? 600_000;
-  if (isAsync && (!Number.isFinite(intervalMs) || intervalMs < 0))
+  if (isAsync && (!Number.isFinite(intervalMs) || intervalMs < 0)) {
     throw new Error(`Invalid poll.intervalMs: ${intervalMs}.`);
-  if (isAsync) pos(timeoutMs, "poll.timeoutMs");
+  }
+  if (isAsync) sh.pos(timeoutMs, "poll.timeoutMs");
 
   const storage = resolveConfiguredStorage(config.storage);
   if (!storage && !outputPath) throw new Error(NO_DEST);
@@ -148,29 +176,20 @@ export async function submitToolVideoJob(
   );
   const sb =
     outputPath || hasLocal
-      ? await resolveSandbox(
+      ? await sh.resolveSandbox(
           ctx,
           outputPath ? 'Writing to "path"' : "Reading local inputs",
-          !outputPath && Boolean(storage?.get),
+          !outputPath && Boolean(storage?.get || storage?.getSignedUrl),
         )
       : undefined;
 
   const stagedKeys: string[] = [];
   let stagePrefix: string | undefined;
-  const signKey = async (key: string): Promise<string | null> => {
-    if (!storage?.getSignedUrl) return null;
-    const raw = await storage
-      .getSignedUrl({ key, expiresInSeconds: 900, signal })
-      .catch(() => null);
-    if (!raw) return null;
-    const safe = await media.assertSafePublicUrl(raw, { resolveDns: false }).catch(() => undefined);
-    return safe?.href ?? null;
-  };
   const stage = async (entry: ResolvedMedia): Promise<string | null> => {
     if (!storage || !entry.data || !entry.mediaType) return null;
     const filename = `${entry.slot}${media.extensionForMediaType(entry.mediaType)}`;
     const stored = await storage.put({
-      key: `${(stagePrefix ??= `inputs/${day()}/${uid()}`)}/${filename}`,
+      key: `${(stagePrefix ??= `inputs/${sh.day()}/${sh.uid("vid")}`)}/${filename}`,
       data: entry.data,
       mediaType: entry.mediaType,
       filename,
@@ -178,12 +197,14 @@ export async function submitToolVideoJob(
       signal,
     });
     const rawUrl =
-      stored.url && stored.visibility !== "private" ? stored.url : await signKey(stored.key);
+      stored.url && stored.visibility !== "private"
+        ? stored.url
+        : await sh.signSessionKey(storage, stored.key, signal);
     const safe = rawUrl
       ? await media.assertSafePublicUrl(rawUrl, { resolveDns: false }).catch(() => undefined)
       : undefined;
     if (!safe) {
-      await cleanupStoredKeys(storage, [stored.key]);
+      await sh.cleanupStoredKeys(storage, [stored.key]);
       return null;
     }
     stagedKeys.push(stored.key);
@@ -191,6 +212,7 @@ export async function submitToolVideoJob(
   };
 
   const isGateway = model.provider === "gateway" || typeof model.handleWebhookOption === "function";
+  const maxStoredIn = Math.max(maxIn, maxOut);
   let totalInputBytes = 0;
   let inlineBytes = 0;
   let canStageInline = isAsync && isGateway && Boolean(storage);
@@ -202,93 +224,60 @@ export async function submitToolVideoJob(
     frameType?: "first_frame" | "last_frame",
     defaultUrlType?: string,
   ): Promise<ResolvedMedia> => {
-    const trimmed = raw.trim();
-    const checkKind = (mt: string, target: string) => {
-      if (media.normalizeMediaType(mt) === "image/svg+xml")
-        throw new Error(
-          `SVG images are not supported by video models for ${target}; convert SVG to PNG, JPEG, WebP, or GIF first.`,
-        );
-      const k = media.mediaKind(mt);
-      if (k === "other" || !allowed.includes(k))
-        throw new Error(`Unsupported media type "${mt}" for ${target}.`);
-    };
-    if (media.isUrlLike(trimmed)) {
-      const safe = await media.assertSafePublicUrl(trimmed, { resolveDns: false });
-      const inf = media.mediaTypeFromUrl(safe.href);
-      if (inf) checkKind(inf, `"${slot}" URL "${trimmed}"`);
-      const mediaType = inf ?? defaultUrlType;
+    const resolved = await sh.resolveSessionAssetInput(raw, {
+      sessionId: ctx.session.id,
+      storage,
+      sandbox: sb?.sandbox,
+      sandboxError: sb?.error,
+      signal,
+      allowed,
+      mode: "video",
+      urlMode: "forward",
+      preferUrl: (isGateway && isAsync) || (slot === "video" && grokEditCapable),
+      slot,
+      defaultUrlType,
+      maxSandboxBytes: maxIn,
+      maxStorageBytes: maxStoredIn,
+      usedBytes: totalInputBytes,
+    });
+    if (resolved.kind === "url") {
       return {
         slot,
-        url: safe.href,
+        url: resolved.url,
         ...(frameType && { frameType }),
-        ...(mediaType && { mediaType }),
+        ...(resolved.mediaType && { mediaType: resolved.mediaType }),
+        ...(resolved.dimensions && { dimensions: resolved.dimensions }),
       };
     }
-    const remaining = maxIn - totalInputBytes;
-    if (remaining <= 0)
-      throw new Error(`Total input media size exceeds maximum allowed size of ${maxIn} bytes.`);
-    let data: Uint8Array | null = null;
-    if (sb?.sandbox) {
-      const stream = await sb.sandbox.readFile({ path: trimmed, signal });
-      if (stream) {
-        try {
-          data = await media.readBoundedStream(stream, remaining, { signal });
-        } catch (err) {
-          if (err instanceof media.StreamLimitExceededError)
-            throw new Error(
-              `Media "${trimmed}" exceeds maximum allowed input size of ${maxIn} bytes.`,
-            );
-          throw err;
-        }
-      }
-    }
-    let declared: string | undefined;
-    let fromStorageKey: string | undefined;
-    if (data === null && storage?.get) {
-      const key = tryKey(trimmed);
-      const owned = key?.startsWith(`${sessionVideoPrefix(ctx.session.id)}/`) ? key : undefined;
-      const stored = owned ? await storage.get({ key: owned, signal }) : null;
-      if (stored) {
-        ({ data, mediaType: declared } = stored);
-        fromStorageKey = stored.key;
-      }
-    }
-    if (data === null) {
-      if (sb?.sandbox)
-        throw new Error(
-          `File not found in sandbox${storage?.get ? " or storage" : ""}: ${trimmed}`,
-        );
-      if (slot === "video" && storage?.get)
-        throw new Error(`Video "${trimmed}" not found in storage and no sandbox is configured.`);
-      throw sb?.error ?? new Error("Reading local input files requires an agent sandbox.");
-    }
-    if (!data.byteLength) throw new Error(`Media file is empty: ${trimmed}`);
-    if (data.byteLength > remaining)
-      throw new Error(
-        `Media "${trimmed}" (${totalInputBytes + data.byteLength} total bytes) exceeds maximum allowed size of ${maxIn} bytes.`,
-      );
-    const mediaType = media.detectMediaType(data) ?? usableType(declared);
-    if (!mediaType) {
-      if (media.mediaTypeForPath(trimmed) === "image/svg+xml")
-        checkKind("image/svg+xml", `"${trimmed}"`);
-      throw new Error(`Unsupported or unrecognized media file format: ${trimmed}`);
-    }
-    checkKind(mediaType, `"${trimmed}"`);
-    totalInputBytes += data.byteLength;
-    const entry: ResolvedMedia = { slot, data, mediaType, ...(frameType && { frameType }) };
-    if (slot === "video" && grok) {
-      const url = (fromStorageKey ? await signKey(fromStorageKey) : null) ?? (await stage(entry));
-      if (!url)
+    const dimensions =
+      slot === "start" ? (probeImageDimensions(resolved.data) ?? resolved.dimensions) : undefined;
+    totalInputBytes += resolved.data.byteLength;
+    const entry: ResolvedMedia = {
+      slot,
+      data: resolved.data,
+      mediaType: resolved.mediaType,
+      ...(frameType && { frameType }),
+      ...(dimensions && { dimensions }),
+    };
+    const promoteToUrl = async () =>
+      (resolved.fromStorageKey
+        ? await sh.signSessionKey(storage, resolved.fromStorageKey, signal)
+        : null) ?? (await stage(entry));
+
+    if (slot === "video" && grokEditCapable) {
+      const url = await promoteToUrl();
+      if (!url) {
         throw new Error(
           `Model "${modelId}" requires public HTTPS storage, signed storage URLs, or an https:// URL.`,
         );
+      }
       entry.url = url;
       entry.data = undefined;
       return entry;
     }
-    const weight = data.byteLength * (frameType === "first_frame" ? 2 : 1);
+    const weight = resolved.data.byteLength * (frameType === "first_frame" ? 2 : 1);
     if (canStageInline && inlineBytes + weight > media.ASYNC_INLINE_INPUT_LIMIT_BYTES) {
-      const url = (fromStorageKey ? await signKey(fromStorageKey) : null) ?? (await stage(entry));
+      const url = await promoteToUrl();
       if (url) {
         entry.url = url;
         entry.data = undefined;
@@ -305,14 +294,27 @@ export async function submitToolVideoJob(
       ? await load(input.video, "video", ["video"], undefined, "video/mp4")
       : undefined;
     const frames: ResolvedMedia[] = [];
-    if (input.start) frames.push(await load(input.start, "start", ["image"], "first_frame"));
+    const startEntry = input.start
+      ? await load(input.start, "start", ["image"], "first_frame")
+      : undefined;
+    if (startEntry) {
+      frames.push(startEntry);
+      if (
+        resIn !== undefined &&
+        (aspectRatio === undefined || aspectRatio === "adaptive") &&
+        startEntry.dimensions
+      ) {
+        const orientation = media.orientationFromDimensions(startEntry.dimensions);
+        if (orientation) resolution = media.normalizeResolution(resIn, aspectRatio, orientation);
+      }
+    }
     if (input.end) frames.push(await load(input.end, "end", ["image"], "last_frame"));
-    const references: ResolvedMedia[] = videoEntry && !grok ? [videoEntry] : [];
-    for (let i = 0; i < (input.references?.length ?? 0); i += 1)
+    const references: ResolvedMedia[] = videoEntry && !grokEditCapable ? [videoEntry] : [];
+    for (let i = 0; i < (input.references?.length ?? 0); i += 1) {
       references.push(await load(input.references![i], `ref-${i}`, ["image", "video", "audio"]));
+    }
 
-    const grokUrl = videoEntry && grok ? videoEntry.url : undefined;
-
+    const grokUrl = videoEntry && grokEditCapable ? videoEntry.url : undefined;
     const xai = grokUrl
       ? {
           ...config.providerOptions?.xai,
@@ -359,17 +361,25 @@ export async function submitToolVideoJob(
         data: v.uint8Array,
         mediaType: v.mediaType,
       }));
-      for (let i = 0; i < res.uploadedVideos; i += 1)
+      for (let i = 0; i < res.uploadedVideos; i += 1) {
         assets.push({ type: "uploaded", mediaType: "video/mp4" });
+      }
+      if (!assets.length && hasModerationBlock(res.providerMetadata)) {
+        throw new Error(
+          "Video generation was blocked by content moderation and returned no videos. Revise the prompt or input media and try again.",
+        );
+      }
       const output = await finalizeVideos(assets, ctx, {
         modelId,
         storage,
         sandbox: sb?.sandbox,
+        input,
         path: outputPath,
         maxOut,
-        warnings: formatWarnings(res.warnings),
+        warnings: sh.formatWarnings(res.warnings),
+        providerMetadata: res.providerMetadata,
       });
-      await cleanupStoredKeys(storage, stagedKeys);
+      await sh.cleanupStoredKeys(storage, stagedKeys);
       return { kind: "completed", output };
     }
 
@@ -379,8 +389,11 @@ export async function submitToolVideoJob(
       webhookUrlCandidate;
     const webhookUrl = canHook ? await resolvePublicWebhookUrl(webhookUrlCandidate) : undefined;
     const res = await startVideo({ ...callOptions, ...(webhookUrl && { webhookUrl }) });
-    const job = asRecord(asRecord(asRecord(res.providerMetadata)?.gateway)?.asyncJob);
-    const [jobId, webhookSigningSecret] = [readStr(job?.jobId), readStr(job?.webhookSigningSecret)];
+    const job = sh.asRecord(sh.asRecord(sh.asRecord(res.providerMetadata)?.gateway)?.asyncJob);
+    const [jobId, webhookSigningSecret] = [
+      sh.readStr(job?.jobId),
+      sh.readStr(job?.webhookSigningSecret),
+    ];
     return {
       kind: "async",
       handle: {
@@ -389,14 +402,14 @@ export async function submitToolVideoJob(
         ...(jobId && { jobId }),
         ...(webhookSigningSecret && { webhookSigningSecret }),
         ...(stagedKeys.length > 0 && { stagedInputKeys: stagedKeys }),
-        warnings: formatWarnings(res.warnings),
+        warnings: sh.formatWarnings(res.warnings),
       },
       useWebhook: Boolean(webhookUrl && webhookSigningSecret),
       intervalMs,
       timeoutMs,
     };
   } catch (error) {
-    await cleanupStoredKeys(storage, stagedKeys);
+    await sh.cleanupStoredKeys(storage, stagedKeys);
     throw error;
   }
 }
@@ -409,23 +422,44 @@ export async function checkAndPersistToolVideoJob(
 ): Promise<CheckAndPersistStepResult> {
   ctx.abortSignal.throwIfAborted();
   const { modelId, model } = resolveJobModel(config, handle.modelId);
-  if (typeof model.doStatus !== "function")
+  if (typeof model.doStatus !== "function") {
     throw new Error(`Model "${modelId}" does not support status checks.`);
+  }
   const res = await getVideoStatus(toAiModel(model), {
     operation: handle.operation as Parameters<typeof getVideoStatus>[1]["operation"],
     abortSignal: ctx.abortSignal,
     maxRetries: 0,
   });
-  if (res.status === "pending")
-    return { status: "pending", warnings: formatWarnings(res.warnings) };
-  if (res.status === "error") throw new Error(res.error || "Video generation failed.");
+  if (res.status === "pending") {
+    const progress = extractProgress(res.providerMetadata);
+    return {
+      status: "pending",
+      warnings: sh.formatWarnings(res.warnings),
+      ...(progress !== undefined && { progress }),
+    };
+  }
+  if (res.status === "error") {
+    const rawError = res.error?.trim() || "Video generation failed.";
+    if (MODERATION_RE.test(rawError) || hasModerationBlock(res.providerMetadata)) {
+      throw new Error(
+        `Video generation was blocked by content moderation (${rawError}). Revise the prompt or input media and try again.`,
+      );
+    }
+    throw new Error(rawError);
+  }
+  if (!res.videos.length && hasModerationBlock(res.providerMetadata)) {
+    throw new Error(
+      "Video generation was blocked by content moderation and returned no videos. Revise the prompt or input media and try again.",
+    );
+  }
 
   const outputPath = input.path?.trim();
-  if (input.path !== undefined && !outputPath)
+  if (input.path !== undefined && !outputPath) {
     throw new Error('Input "path" must be a non-empty string.');
+  }
   const storage = resolveConfiguredStorage(config.storage);
   const sandbox = outputPath
-    ? (await resolveSandbox(ctx, 'Writing to "path"', false)).sandbox
+    ? (await sh.resolveSandbox(ctx, 'Writing to "path"', false)).sandbox
     : undefined;
   return {
     status: "completed",
@@ -433,27 +467,45 @@ export async function checkAndPersistToolVideoJob(
       modelId: handle.modelId,
       storage,
       sandbox,
+      input,
       path: outputPath,
       jobId: handle.jobId,
       maxOut: config.limits?.maxOutputBytes ?? media.DEFAULT_MAX_OUTPUT_BYTES,
-      warnings: [...new Set([...handle.warnings, ...formatWarnings(res.warnings)])],
+      warnings: [...new Set([...handle.warnings, ...sh.formatWarnings(res.warnings)])],
+      providerMetadata: res.providerMetadata,
     }),
   };
 }
 
+export async function cancelToolVideoJob(
+  config: t.VideoExtensionConfig,
+  handle: t.VideoJobHandle,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    const { model } = resolveJobModel(config, handle.modelId);
+    if (typeof model.doCancel !== "function") return;
+    await model.doCancel({
+      operation: handle.operation,
+      abortSignal: signal ?? AbortSignal.timeout(15_000),
+    });
+  } catch {}
+}
+
 export function isTransientProviderError(error: unknown): boolean {
-  if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))
+  if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
     return error.name === "TimeoutError";
+  }
   let retryable: boolean | undefined;
   let code: string | undefined;
   const seen = new Set<unknown>();
   for (
     let cur: unknown = error;
     cur !== undefined && !seen.has(cur);
-    cur = asRecord(cur)?.cause ?? asRecord(cur)?.lastError
+    cur = sh.asRecord(cur)?.cause ?? sh.asRecord(cur)?.lastError
   ) {
     seen.add(cur);
-    const r = asRecord(cur);
+    const r = sh.asRecord(cur);
     if (!r) break;
     const st =
       typeof r.statusCode === "number"
@@ -472,36 +524,38 @@ export function isTransientProviderError(error: unknown): boolean {
   );
 }
 
-export async function cleanupStoredKeys(
-  storage: VideoStorage | undefined,
-  keys: readonly string[],
-): Promise<void> {
-  const del = storage?.delete;
-  if (del && keys.length)
-    await Promise.allSettled(keys.map((key) => del({ key, signal: AbortSignal.timeout(15_000) })));
-}
-
 async function finalizeVideos(
   assets: readonly VideoAsset[],
   ctx: WorkflowStepToolContext,
   o: {
     modelId: string;
     storage?: VideoStorage;
-    sandbox?: Pick<SandboxSession, "writeBinaryFile">;
+    sandbox?: Pick<SandboxSession, "readBinaryFile" | "writeBinaryFile">;
+    input: t.GenerateVideoToolInput;
     path?: string;
     jobId?: string;
     maxOut: number;
     warnings: readonly string[];
+    providerMetadata?: unknown;
   },
 ): Promise<t.GenerateVideoToolOutput> {
   const signal = ctx.abortSignal;
-  const { storage, sandbox, path: sandboxPath, maxOut } = o;
+  const { storage, sandbox, path: sandboxPath, maxOut, input } = o;
   signal.throwIfAborted();
   if (!assets.length) throw new Error("The video model returned no videos.");
   if (sandboxPath && !sandbox) throw new Error('Cannot write video to "path" without a sandbox.');
   if (!storage && !sandboxPath) throw new Error(NO_DEST);
 
-  const [baseId, dir] = [uid(), `${sessionVideoPrefix(ctx.session.id)}/${day()}`];
+  const rawName = input.name?.trim() || undefined;
+  const baseName = sh.pathBasename(sandboxPath);
+  const slug =
+    (rawName ? media.sanitizeMediaName(rawName) : undefined) ??
+    (baseName ? media.sanitizeMediaName(baseName) : undefined);
+  const title = rawName ?? slug;
+  const safeMeta = sh.sanitizeProviderMetadata(o.providerMetadata);
+  const { cost, usage, itemMeta } = await extractProviderSummary(o.providerMetadata, assets.length);
+
+  const [baseId, dir] = [sh.uid("vid"), `${sessionVideoPrefix(ctx.session.id)}/${sh.day()}`];
   const storedKeys: string[] = [];
   const videos: t.GeneratedVideoItem[] = [];
 
@@ -509,34 +563,49 @@ async function finalizeVideos(
     for (let i = 0; i < assets.length; i += 1) {
       signal.throwIfAborted();
       const video = assets[i];
+      const metaForItem = itemMeta[i];
       if (video.type === "uploaded") {
-        videos.push({ mediaType: usableType(video.mediaType) ?? "video/mp4", bytes: 0 });
+        videos.push({
+          ...(slug && { name: slug }),
+          mediaType: sh.usableType(video.mediaType) ?? "video/mp4",
+          bytes: 0,
+          ...(metaForItem?.seed !== undefined && { seed: metaForItem.seed }),
+          ...(metaForItem?.lastFrameUrl && { lastFrameUrl: metaForItem.lastFrameUrl }),
+        });
         continue;
       }
       let bytes: Uint8Array;
       let dlType: string | undefined;
-      if (video.type === "url")
+      if (video.type === "url") {
         ({ data: bytes, mediaType: dlType } = await media.downloadVideoBytes(video.url, {
           maxBytes: maxOut,
           signal,
         }));
-      else if (video.type === "base64") {
+      } else if (video.type === "base64") {
         const c = video.data.replace(/\s+/g, "");
         const est =
           Math.floor((c.length * 3) / 4) - (c.endsWith("==") ? 2 : c.endsWith("=") ? 1 : 0);
         if (est > maxOut) throw new Error(`Video (${est} bytes) exceeds ${maxOut} bytes.`);
         const buf = Buffer.from(c, "base64");
         bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-      } else bytes = video.data;
+      } else {
+        bytes = video.data;
+      }
       if (!bytes.byteLength) throw new Error("The video model returned an empty video payload.");
-      if (bytes.byteLength > maxOut)
+      if (bytes.byteLength > maxOut) {
         throw new Error(`Video (${bytes.byteLength} bytes) exceeds ${maxOut} bytes.`);
+      }
       const mediaType =
-        usableType(video.mediaType) ??
-        usableType(dlType) ??
         media.detectMediaType(bytes) ??
+        sh.usableType(video.mediaType) ??
+        sh.usableType(dlType) ??
         "video/mp4";
-      const filename = `${baseId}${i ? `-${i}` : ""}${media.extensionForMediaType(mediaType)}`;
+      if (media.mediaKind(mediaType) !== "video") {
+        throw new Error(`The video model returned non-video payload "${mediaType}".`);
+      }
+      const probed = probeVideoMetadata(bytes);
+      const suffix = `${baseId}${i ? `-${i}` : ""}${media.extensionForMediaType(mediaType)}`;
+      const filename = slug ? `${slug}-${suffix}` : suffix;
       const stored = storage
         ? await storage.put({
             key: `${dir}/${filename}`,
@@ -547,80 +616,196 @@ async function finalizeVideos(
               model: o.modelId,
               sessionId: ctx.session.id,
               ...(o.jobId && { jobId: o.jobId }),
+              ...(slug && { name: slug }),
             },
             signal,
           })
         : undefined;
       if (stored) storedKeys.push(stored.key);
       const writtenPath = sandbox && sandboxPath ? media.videoPath(sandboxPath, i) : undefined;
-      if (writtenPath)
+      if (writtenPath) {
         await sandbox!.writeBinaryFile({ path: writtenPath, content: bytes, signal });
-      if (stored) {
-        const { key: storageKey, path: storagePath, ...rest } = stored;
-        videos.push({
-          ...rest,
-          storageKey,
-          ...(storagePath && { storagePath }),
-          mediaType: usableType(stored.mediaType) ?? mediaType,
-          bytes: stored.bytes,
+      }
+      videos.push(
+        sh.toArtifactItem(stored, mediaType, bytes.byteLength, {
+          ...(slug && { name: slug }),
           ...(writtenPath && { path: writtenPath }),
-        });
-      } else
-        videos.push({
-          mediaType,
-          bytes: bytes.byteLength,
-          ...(writtenPath && { path: writtenPath }),
-        });
+          ...(probed.width !== undefined && { width: probed.width }),
+          ...(probed.height !== undefined && { height: probed.height }),
+          ...(probed.durationSeconds !== undefined && { durationSeconds: probed.durationSeconds }),
+          ...(probed.hasAudio !== undefined && { hasAudio: probed.hasAudio }),
+          ...(metaForItem?.seed !== undefined && { seed: metaForItem.seed }),
+          ...(metaForItem?.lastFrameUrl && { lastFrameUrl: metaForItem.lastFrameUrl }),
+        }),
+      );
     }
   } catch (error) {
-    await cleanupStoredKeys(storage, storedKeys);
+    await sh.cleanupStoredKeys(storage, storedKeys);
     throw error;
   }
+
+  const trimmedPrompt = input.prompt.trim();
+  const sourceId = input.video
+    ? MANIFEST_ID_RE.exec(input.video.trim())?.[0].toLowerCase()
+    : undefined;
+  const manifestInputs: SessionMediaAssetInput[] = videos.map(
+    ({ storagePath: _sp, lastFrameUrl: _lf, ...v }) => ({
+      ...v,
+      kind: "video",
+      ...(title && { title }),
+      ...(trimmedPrompt && { prompt: trimmedPrompt }),
+      model: o.modelId,
+      ...(o.jobId && { jobId: o.jobId }),
+      ...(sourceId && { sourceId }),
+    }),
+  );
+
+  let recorded: readonly t.SessionMediaAsset[] = [];
+  try {
+    recorded = await recordSessionAssetsBestEffort(
+      { sessionId: ctx.session.id, storage, sandbox, signal },
+      manifestInputs,
+    );
+  } catch {
+    if (signal.aborted) throw signal.reason;
+  }
+
   return {
     status: "completed",
     model: o.modelId,
     ...(o.jobId && { jobId: o.jobId }),
-    videos,
+    videos: videos.map((v, i) => (recorded[i]?.id ? { id: recorded[i].id, ...v } : v)),
     ...(o.warnings.length > 0 && { warnings: o.warnings }),
+    ...(input.publish !== undefined && { publish: input.publish }),
+    ...(title && { title }),
+    ...(cost !== undefined && { cost }),
+    ...(usage && { usage }),
+    ...(safeMeta && { providerMetadata: safeMeta }),
   };
 }
 
-async function resolveSandbox(ctx: WorkflowStepToolContext, label: string, allowFallback: boolean) {
-  try {
-    return { sandbox: await ctx.getSandbox() };
-  } catch (error) {
-    if (ctx.abortSignal.aborted) throw error;
-    const wrapped = new Error(`${label} requires an agent sandbox.`, { cause: error });
-    if (allowFallback) return { error: wrapped };
-    throw wrapped;
-  }
-}
-
-const uid = () => `vid_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
-const day = () => new Date().toISOString().slice(0, 10);
-const tryKey = (raw: string) => {
-  try {
-    return normalizeStorageKey(raw);
-  } catch {
-    return undefined;
-  }
-};
-const pos = (v: number, label: string, int = false) => {
-  if (!Number.isFinite(v) || v <= 0 || (int && !Number.isInteger(v)))
-    throw new Error(`Invalid ${label}: ${v}.`);
-  return v;
-};
 const toAiModel = (model: t.VideoModelLike): AiStartOpts["model"] => {
   const c: object = model;
   return c as AiStartOpts["model"];
 };
-const readStr = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
-const asRecord = (v: unknown) =>
-  typeof v === "object" && v !== null ? (v as Readonly<Record<string, unknown>>) : undefined;
-const usableType = (v: string | undefined) => {
-  const n = v ? media.normalizeMediaType(v) : "";
-  return n && n !== "application/octet-stream" ? n : undefined;
+
+const readNonNegNum = (v: unknown): number | undefined => {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.trim()) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
 };
+
+const readInt = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isInteger(v) ? v : undefined;
+
+function hasModerationBlock(meta: unknown, depth = 0): boolean {
+  if (depth > 4 || typeof meta !== "object" || meta === null) return false;
+  if (Array.isArray(meta)) return meta.some((item) => hasModerationBlock(item, depth + 1));
+  const rec = sh.asRecord(meta);
+  if (!rec) return false;
+  if (
+    rec.respectModeration === false ||
+    rec.respect_moderation === false ||
+    rec.moderationBlocked === true ||
+    (typeof rec.status === "string" && /^moderated$/i.test(rec.status)) ||
+    (typeof rec.raiMediaFilteredCount === "number" && rec.raiMediaFilteredCount > 0)
+  ) {
+    return true;
+  }
+  return Object.values(rec).some((val) => hasModerationBlock(val, depth + 1));
+}
+
+function extractProgress(meta: unknown, depth = 0): number | undefined {
+  if (depth > 4 || typeof meta !== "object" || meta === null) return undefined;
+  const rec = sh.asRecord(meta);
+  if (!rec) return undefined;
+  for (const key of ["progress", "progressPercent", "percent", "percentComplete"] as const) {
+    if (!(key in rec)) continue;
+    const raw = rec[key];
+    let pct = key !== "progress";
+    let num: number | undefined;
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      num = raw;
+    } else if (typeof raw === "string" && raw.trim()) {
+      const tr = raw.trim();
+      if (tr.endsWith("%")) pct = true;
+      const p = Number((tr.endsWith("%") ? tr.slice(0, -1) : tr).trim());
+      if (Number.isFinite(p)) num = p;
+    }
+    if (num !== undefined && num >= 0) {
+      if (pct) {
+        if (num <= 100) return Math.min(1, num / 100);
+      } else if (num <= 1) {
+        return num;
+      } else if (num <= 100) {
+        return num / 100;
+      }
+    }
+  }
+  for (const val of Object.values(rec)) {
+    const found = extractProgress(val, depth + 1);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+async function extractProviderSummary(
+  meta: unknown,
+  count: number,
+): Promise<{
+  readonly cost?: number;
+  readonly usage?: Readonly<Record<string, unknown>>;
+  readonly itemMeta: readonly { readonly seed?: number; readonly lastFrameUrl?: string }[];
+}> {
+  const root = sh.asRecord(meta);
+  if (!root) return { itemMeta: [] };
+
+  const entries: Readonly<Record<string, unknown>>[] = [];
+  const gw = sh.asRecord(root.gateway);
+  if (gw) entries.push(gw);
+  for (const [k, v] of Object.entries(root)) {
+    if (k !== "gateway") {
+      const r = sh.asRecord(v);
+      if (r) entries.push(r);
+    }
+  }
+
+  let cost: number | undefined;
+  let usage: Readonly<Record<string, unknown>> | undefined;
+  for (const entry of entries) {
+    cost ??=
+      readNonNegNum(entry.cost) ??
+      readNonNegNum(entry.totalCost) ??
+      readNonNegNum(entry.marketCost);
+    usage ??= sh.sanitizeProviderMetadata(entry.usage);
+  }
+
+  const itemMeta: { seed?: number; lastFrameUrl?: string }[] = Array.from(
+    { length: count },
+    () => ({}),
+  );
+  for (let i = 0; i < count; i += 1) {
+    let seed: number | undefined;
+    let rawLastFrame: string | undefined;
+    for (const entry of entries) {
+      const vidRec = Array.isArray(entry.videos) ? sh.asRecord(entry.videos[i]) : undefined;
+      seed ??= readInt(vidRec?.seed) ?? readInt(entry.seed);
+      rawLastFrame ??=
+        sh.readStr(vidRec?.lastFrameUrl) ??
+        sh.readStr(vidRec?.last_frame_url) ??
+        (count === 1 || i === 0
+          ? (sh.readStr(entry.lastFrameUrl) ?? sh.readStr(entry.last_frame_url))
+          : undefined);
+    }
+    if (seed !== undefined) itemMeta[i].seed = seed;
+    if (rawLastFrame) {
+      const safe = await media
+        .assertSafePublicUrl(rawLastFrame, { resolveDns: false })
+        .catch(() => undefined);
+      if (safe) itemMeta[i].lastFrameUrl = safe.href;
+    }
+  }
+  return { cost, usage, itemMeta };
+}
 
 async function resolvePublicWebhookUrl(candidate: string): Promise<string | undefined> {
   try {
@@ -630,28 +815,12 @@ async function resolvePublicWebhookUrl(candidate: string): Promise<string | unde
         ? process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim()
         : undefined;
     if (!prodHost) return parsed.href;
-    const prodBase = prodHost.includes("://") ? prodHost : `https://${prodHost}`;
-    const prodUrl = new URL(`${parsed.pathname}${parsed.search}`, prodBase);
+    const prodUrl = new URL(
+      `${parsed.pathname}${parsed.search}`,
+      prodHost.includes("://") ? prodHost : `https://${prodHost}`,
+    );
     return (await media.assertSafePublicUrl(prodUrl.href, { resolveDns: false })).href;
   } catch {
     return undefined;
   }
-}
-
-function formatWarnings(warnings: readonly unknown[] | undefined): string[] {
-  const out = new Set<string>();
-  for (const w of warnings ?? []) {
-    const r = asRecord(w);
-    const d = readStr(r?.details) ?? readStr(r?.message);
-    const p = typeof r?.type === "string" ? WARN_PREFIX[r.type] : undefined;
-    const name = readStr(r?.feature) ?? readStr(r?.setting);
-    const text =
-      typeof w === "string"
-        ? w.trim()
-        : p
-          ? `${p}${name ? ` ${name}` : ""}${d ? `: ${d}` : ""}`
-          : (d ?? (r ? JSON.stringify(w) : String(w)));
-    if (text) out.add(text);
-  }
-  return [...out];
 }

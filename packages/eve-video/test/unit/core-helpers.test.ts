@@ -16,10 +16,12 @@ import { verifyGatewayWebhookSignature } from "../../extension/lib/webhook.ts";
 import * as H from "../helpers.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
-const ftyp = (br: string) => {
-  const b = new Uint8Array(16);
-  b[3] = 0x10;
+const ftyp = (br: string, compat: readonly string[] = []) => {
+  const size = 16 + compat.length * 4;
+  const b = new Uint8Array(size);
+  new DataView(b.buffer).setUint32(0, size, false);
   b.set(enc(`ftyp${br}`), 4);
+  for (let i = 0; i < compat.length; i += 1) b.set(enc(compat[i]), 16 + i * 4);
   return b;
 };
 const sign = (sec: string, ts: number, body: string | Uint8Array) => {
@@ -60,18 +62,23 @@ describe("media helpers and SSRF protection", () => {
       [enc("fLaC\x00\x00\x00\x22"), "audio/flac"],
       [ftyp("M4A "), "audio/mp4"],
       [ftyp("M4B "), "audio/mp4"],
+      [ftyp("avif"), "image/avif"],
+      [ftyp("avis"), "image/avif"],
+      [ftyp("mif1", ["miaf", "avif"]), "image/avif"],
+      [ftyp("heic"), "image/heic"],
+      [ftyp("heix"), "image/heic"],
+      [ftyp("mif1", ["heic"]), "image/heic"],
+      [ftyp("mif1"), "image/heic"],
     ];
     for (const [b, exp] of okMagic) eq(M.detectMediaType(b), exp);
-    for (const b of [
-      ftyp("avif"),
-      ftyp("heic"),
-      new Uint8Array([]),
-      enc("hi"),
-      H.PNG_BYTES.slice(0, 4),
-    ])
+    for (const b of [new Uint8Array([]), enc("hi"), H.PNG_BYTES.slice(0, 4)])
       eq(M.detectMediaType(b), undefined);
     eq(M.mediaTypeForPath("a\\b\\clip.MP4"), "video/mp4");
     eq(M.mediaTypeForPath("dir/.hidden"), undefined);
+    eq(M.mediaTypeForPath("photo.avif"), "image/avif");
+    eq(M.mediaTypeForPath("photo.heic"), "image/heic");
+    eq(M.mediaTypeForPath("photo.heif"), "image/heif");
+    eq(M.mediaTypeForPath("track.aac"), "audio/aac");
     eq(M.mediaTypeFromUrl("https://a.test/clip.MP4?s=1"), "video/mp4");
     eq(M.mediaTypeFromUrl("https://a.test/no-ext"), undefined);
     eq(M.extensionForMediaType('VIDEO/WEBM; codecs="vp9"'), ".webm");
@@ -87,14 +94,27 @@ describe("media helpers and SSRF protection", () => {
     for (const bad of ["", "0:9", "16:0", "-16:9", "16/9", "wide"])
       thr(() => M.normalizeAspectRatio(bad), /Invalid aspectRatio/);
     const resRows =
-      "480p|9:16|480x854 720p||1280x720 720p|adaptive|1280x720 720p|1:1|720x720 1080p|16:9|1920x1080 4K|9:16|2160x3840 2160p|1:1|2160x2160 1280X720|9:16|1280x720";
+      "480p|9:16||480x854 480p|16:9||854x480 720p|||1280x720 720p||portrait|720x1280 720p||square|720x720 720p|adaptive|landscape|1280x720 720p|adaptive|portrait|720x1280 720p|adaptive|square|720x720 720p|1:1||720x720 720p|4:3||960x720 720p|3:4||720x960 720p|21:9||1680x720 720p|3:2||1080x720 1080p|16:9||1920x1080 1080p|4:3||1440x1080 4K|9:16||2160x3840 2160p|1:1||2160x2160 1280X720|9:16|portrait|1280x720";
     for (const row of resRows.split(" ")) {
-      const [v, r, exp] = row.split("|");
+      const [v, r, o, exp] = row.split("|");
       const ratio = (r || undefined) as `${number}:${number}` | "adaptive" | undefined;
-      eq(M.normalizeResolution(v, ratio), exp);
+      const orient = (o || undefined) as "landscape" | "portrait" | "square" | undefined;
+      eq(M.normalizeResolution(v, ratio, orient), exp, row);
     }
     for (const bad of ["", "0x720", "720", "hd"])
       thr(() => M.normalizeResolution(bad), /Invalid resolution/);
+    eq(M.sanitizeMediaName("Scene 1: Intro Shot.mp4"), "scene-1-intro-shot");
+    eq(M.sanitizeMediaName("  Café Opening #2.MOV "), "cafe-opening-2");
+    eq(M.sanitizeMediaName("../evil\x00/clip.webm"), "evil-clip");
+    eq(M.sanitizeMediaName("a".repeat(80)), "a".repeat(64));
+    eq(M.sanitizeMediaName(`${"a".repeat(63)}-bb`), "a".repeat(63));
+    for (const empty of ["", "   ", "...", "---", "\x00\x1f", ".mp4"])
+      eq(M.sanitizeMediaName(empty), undefined);
+    eq(M.orientationFromDimensions({ width: 1280, height: 720 }), "landscape");
+    eq(M.orientationFromDimensions({ width: 720, height: 1280 }), "portrait");
+    eq(M.orientationFromDimensions({ width: 720, height: 720 }), "square");
+    eq(M.orientationFromDimensions(undefined), undefined);
+    eq(M.orientationFromDimensions({ width: 0, height: 720 }), undefined);
     eq(M.videoPath("clip.mp4", 0), "clip.mp4");
     eq(M.videoPath("v/n.v1/clip.mp4", 2), "v/n.v1/clip-2.mp4");
     eq(M.videoPath("v/dir.name/clip", 1), "v/dir.name/clip-1");
@@ -261,6 +281,87 @@ describe("model resolution, webhook verification, and in-memory storage", () => 
     }
   });
 
+  test("resolveVideoModelForCall, resolveJobModel with models, describeRequestedModel, and multi-model guidance", () => {
+    const draft = H.createAsyncVideoModel({ modelId: "p/draft" }).model;
+    const hero = H.createSyncVideoModel({ modelId: "p/hero" }).model;
+    const polish = H.createAsyncVideoModel({ modelId: "p/polish" }).model;
+
+    const arrayCfg = { model: draft, models: [hero, "bytedance/seedance-2.5"] };
+    eq(Mod.resolveVideoModelForCall(arrayCfg).model, draft);
+    eq(Mod.resolveVideoModelForCall(arrayCfg, "p/draft").model, draft);
+    eq(Mod.resolveVideoModelForCall(arrayCfg, "p/hero").model, hero);
+    eq(
+      Mod.resolveVideoModelForCall(arrayCfg, "bytedance/seedance-2.5").modelId,
+      "bytedance/seedance-2.5",
+    );
+    thr(() => Mod.resolveVideoModelForCall(arrayCfg, "   "), /non-empty string/);
+    eq(
+      Mod.resolveVideoModelForCall(arrayCfg, "google/veo-3.1-generate-001").modelId,
+      "google/veo-3.1-generate-001",
+    );
+
+    const presetCfg = {
+      model: draft,
+      models: {
+        draft,
+        hero,
+        upscale: "topaz/proteus",
+      },
+    };
+    eq(Mod.resolveVideoModelForCall(presetCfg, "draft").model, draft);
+    eq(Mod.resolveVideoModelForCall(presetCfg, "hero").model, hero);
+    eq(Mod.resolveVideoModelForCall(presetCfg, "p/hero").model, hero);
+    eq(Mod.resolveVideoModelForCall(presetCfg, "upscale").modelId, "topaz/proteus");
+    eq(Mod.resolveVideoModelForCall(presetCfg, "topaz/proteus").modelId, "topaz/proteus");
+    eq(Mod.resolveVideoModelForCall(presetCfg, "minimax/minimax-h3").modelId, "minimax/minimax-h3");
+
+    eq(Mod.resolveJobModel(arrayCfg, "p/hero").model, hero);
+    eq(Mod.resolveJobModel({ models: { hero, polish } }, "p/polish").model, polish);
+    eq(Mod.resolveJobModel({ models: ["p/hero", hero] }, "p/hero").model, hero);
+
+    eq(Mod.describeRequestedModel(presetCfg), "p/draft");
+    eq(Mod.describeRequestedModel(presetCfg, "  "), "p/draft");
+    eq(Mod.describeRequestedModel(presetCfg, "hero"), "p/hero");
+    eq(Mod.describeRequestedModel(presetCfg, "upscale"), "topaz/proteus");
+    eq(Mod.describeRequestedModel(presetCfg, "p/hero"), "p/hero");
+    eq(Mod.describeRequestedModel(presetCfg, "other/model"), "other/model");
+
+    const presetGuidance = Mod.formatConfiguredModelGuidance({
+      model: "spacexai/grok-imagine-video-1.5-lite",
+      models: {
+        hero: "bytedance/seedance-2.5",
+        edit: "spacexai/grok-imagine-video",
+        upscale: "topaz/proteus",
+      },
+      imageModel: "google/imagen-4",
+    });
+    assert.match(presetGuidance, /Active model: `spacexai\/grok-imagine-video-1\.5-lite`\./);
+    assert.match(presetGuidance, /Text-to-video and `start` image-to-video only/);
+    assert.match(presetGuidance, /Available models \/ presets \(select with `model`\):/);
+    assert.match(presetGuidance, /`hero` \(`bytedance\/seedance-2\.5`\):.*480p, 720p, or 1080p/);
+    assert.match(presetGuidance, /`edit` \(`spacexai\/grok-imagine-video`\):/);
+    assert.match(presetGuidance, /`upscale` \(`topaz\/proteus`\):.*upscaling/);
+    assert.match(presetGuidance, /Active `keyframe` image model: `google\/imagen-4`\./);
+
+    const dedupArrayGuidance = Mod.formatConfiguredModelGuidance({
+      model: "spacexai/grok-imagine-video",
+      models: ["spacexai/grok-imagine-video", "google/veo-3.1-lite"],
+      imageModel: false,
+    });
+    assert.doesNotMatch(dedupArrayGuidance, /  - `spacexai\/grok-imagine-video`/);
+    assert.match(dedupArrayGuidance, /  - `google\/veo-3\.1-lite`:.*Text-to-video only/);
+    assert.match(
+      dedupArrayGuidance,
+      /Keyframe image generation \(`keyframe` tool\) is disabled \(`imageModel: false`\)\./,
+    );
+
+    const customImage = H.createImageModel({ modelId: "acme/studio-img" }).model;
+    assert.match(
+      Mod.formatConfiguredModelGuidance({ imageModel: customImage }),
+      /Active `keyframe` image model: `acme\/studio-img`\./,
+    );
+  });
+
   test("verifyGatewayWebhookSignature covers valid/rotated signatures, replay window, tampering, and malformed headers", () => {
     const [sec, now, body] = ["whsec_k", 1_700_000_000, '{"event":"video.completed"}'];
     const [sig, old] = [sign(sec, now, body), sign("whsec_old", now, body)];
@@ -301,6 +402,33 @@ describe("model resolution, webhook verification, and in-memory storage", () => 
     deq((await s.get({ key: "videos/a.mp4", signal: sig }))?.data, H.MP4_BYTES);
     await s.delete({ key: "videos/a.mp4", signal: sig });
     eq(await s.get({ key: "videos/a.mp4", signal: sig }), null);
+    await put(s, "videos/s1/c.mp4");
+    await put(s, "videos/s1/a.mp4");
+    await put(s, "videos/s1/b.mp4");
+    await put(s, "videos/s2/z.mp4");
+    const page1 = await s.list({ prefix: "videos/s1/", limit: 2, signal: sig });
+    deq(
+      page1.entries.map((e) => e.key),
+      ["videos/s1/a.mp4", "videos/s1/b.mp4"],
+    );
+    eq(page1.entries[0].url, "https://a.test/m/videos/s1/a.mp4");
+    eq(page1.entries[0].bytes, H.MP4_BYTES.byteLength);
+    eq(page1.hasMore, true);
+    assert.ok(page1.cursor);
+    const page2 = await s.list({
+      prefix: "videos/s1/",
+      limit: 2,
+      cursor: page1.cursor,
+      signal: sig,
+    });
+    deq(
+      page2.entries.map((e) => e.key),
+      ["videos/s1/c.mp4"],
+    );
+    eq(page2.hasMore, false);
+    eq(page2.cursor, undefined);
+    await rej(() => s.list({ prefix: "../escape/", signal: sig }), TypeError);
+    await rej(() => s.list({ limit: 0, signal: sig }), RangeError);
     const priv = inMemory({ baseUrl: "https://a.test/p", visibility: "private" });
     eq((await put(priv, "b.mp4", H.MP4_BYTES)).visibility, "private");
     thr(() => inMemory({ baseUrl: "   " }), TypeError);
@@ -309,6 +437,7 @@ describe("model resolution, webhook verification, and in-memory storage", () => 
     await rej(() => put(s, "c.mp4", H.MP4_BYTES, ac.signal), /cancelled/);
     await rej(() => s.get({ key: "c.mp4", signal: ac.signal }), /cancelled/);
     await rej(() => s.delete({ key: "c.mp4", signal: ac.signal }), /cancelled/);
+    await rej(() => s.list({ signal: ac.signal }), /cancelled/);
     await H.withCleanStorageEnv(() => {
       eq(resolveConfiguredStorage(undefined), undefined);
       H.clearStorageEnv({ EVE_VIDEO_BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_s_k", EVE_DEV: "1" });
