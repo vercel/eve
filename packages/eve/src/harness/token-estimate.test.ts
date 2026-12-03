@@ -79,11 +79,29 @@ describe("estimateTokens", () => {
     expect(estimateTokens([message])).toBe(serializedTokens([message]));
   });
 
-  it("respects toJSON on items, arrays, and records without caching dynamic output", () => {
+  it("respects toJSON, functions, and getters without caching dynamic output", () => {
     let payload: string | undefined;
     const item = Object.freeze({ toJSON: () => payload });
     const array = Object.freeze(Object.assign([1, 2], { toJSON: () => payload }));
-    const value = [{ toJSON: () => undefined }, item, array];
+    const nestedCallable = Object.freeze({
+      fn: Object.assign(() => {}, { toJSON: () => payload }),
+    });
+    const getterObject = Object.freeze({
+      get text() {
+        return payload;
+      },
+    });
+    const getterArray = Object.freeze(
+      Object.defineProperty([], 0, { enumerable: true, get: () => payload }),
+    );
+    const value = [
+      { toJSON: () => undefined },
+      item,
+      array,
+      nestedCallable,
+      getterObject,
+      getterArray,
+    ];
     expect(estimateTokens(value)).toBe(serializedTokens(value));
     expect(estimateTokens(array)).toBe(serializedTokens(array));
     expect(estimateTokens({ messages: array })).toBe(serializedTokens({ messages: array }));
