@@ -544,7 +544,7 @@ export function findAuthoredPackageRoot(directory: string): string | undefined {
 
   while (true) {
     if (existsSync(join(currentDirectory, "package.json"))) {
-      return realpathSync.native(currentDirectory);
+      return realpathSync(currentDirectory);
     }
 
     const parentDirectory = dirname(currentDirectory);
