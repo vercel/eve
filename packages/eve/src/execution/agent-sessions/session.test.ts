@@ -234,6 +234,54 @@ describe.each([
     expect(mocks.createRemoteReplyToken).toHaveBeenCalledTimes(remote ? 3 : 0);
   });
 
+  it("sends a steering message on the running turn's call, and a new turn on its own", async () => {
+    const { sessions, serve } = serveRun();
+    const reviewer = sessions.open("reviewer");
+    const seed = await reviewer.send("Alice opens the review.");
+    serve("call-2", "alice");
+    const correction = reviewer.send("Alice corrects the plan.");
+    await landNewestFirst();
+    await correction;
+    endChildTurn("first turn");
+    await seed.result();
+    serve("call-3", "bob");
+    const resumed = reviewer.send("Bob asks for a second look.");
+    await landNewestFirst();
+    await resumed;
+
+    const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+    expect(
+      vi
+        .mocked(sendAgentSessionMessageStep)
+        .mock.calls.map(([input]) => [input.message, input.callId]),
+    ).toEqual([
+      ["Alice corrects the plan.", "call-1"],
+      ["Bob asks for a second look.", "call-3"],
+    ]);
+  });
+
+  it("keeps a different principal's queued message on its own call while a turn is pending", async () => {
+    const { sessions, serve } = serveRun();
+    const reviewer = sessions.open("reviewer");
+    await reviewer.send("Alice opens the review.");
+    serve("call-2", "bob");
+    const bobs = reviewer.send("Bob requests a separate turn.");
+    serve("call-3", "bob");
+    const bobsFollowUp = reviewer.send("Bob adds a note to his queued turn.");
+    await landNewestFirst();
+    await Promise.all([bobs, bobsFollowUp]);
+
+    const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+    expect(
+      vi
+        .mocked(sendAgentSessionMessageStep)
+        .mock.calls.map(([input]) => [input.message, input.callId]),
+    ).toEqual([
+      ["Bob requests a separate turn.", "call-2"],
+      ["Bob adds a note to his queued turn.", "call-2"],
+    ]);
+  });
+
   it("delivers and records each message for the call and auth it was sent with", async () => {
     const { sessions, sent, serve } = serveRun();
     const reviewer = sessions.open("reviewer");

@@ -61,7 +61,9 @@ export function createAgentSessions(
 interface AwaitedReply {
   readonly ended: Promise<AgentTurnEnd>;
   readonly hook: RunHook<AgentTurnReply>;
+  readonly principalId: string | null;
   readonly settle: (end: AgentTurnEnd) => void;
+  turnCallId: string;
 }
 
 class RunAgentSession implements AgentSession {
@@ -108,9 +110,12 @@ class RunAgentSession implements AgentSession {
     const hook = this.#remote
       ? await this.#openRemoteReplyHook()
       : this.#run.host.createHook<AgentTurnReply>();
-    const reply = this.#awaitReply(hook, outputSchema !== undefined);
+    const reply = this.#awaitReply(hook, outputSchema !== undefined, {
+      callId: sender.from.callId,
+      principalId: auth.current?.principalId ?? null,
+    });
     const sending: AgentSessionMessage = { auth, message, outputSchema, replyTo: hook.token };
-    const delivery = this.#delivered.then(() => this.#deliver(sending, sender));
+    const delivery = this.#delivered.then(() => this.#deliver(sending, sender, reply));
     this.#delivered = delivery.catch(() => undefined);
     try {
       await delivery;
@@ -132,12 +137,22 @@ class RunAgentSession implements AgentSession {
     return opening;
   }
 
-  #awaitReply(hook: RunHook<AgentTurnReply>, expectsData: boolean): AwaitedReply {
+  #awaitReply(
+    hook: RunHook<AgentTurnReply>,
+    expectsData: boolean,
+    owner: { readonly callId: string; readonly principalId: string | null },
+  ): AwaitedReply {
     let settle: (end: AgentTurnEnd) => void = () => {};
     const ended = new Promise<AgentTurnEnd>((resolve) => {
       settle = resolve;
     });
-    const reply: AwaitedReply = { ended, hook, settle };
+    const reply: AwaitedReply = {
+      ended,
+      hook,
+      principalId: owner.principalId,
+      settle,
+      turnCallId: owner.callId,
+    };
     this.#awaited.push(reply);
     void this.#readTurn(hook, expectsData).then((end) => this.#settleThrough(reply, end));
     return reply;
@@ -204,8 +219,18 @@ class RunAgentSession implements AgentSession {
     }
   }
 
-  async #deliver(message: AgentSessionMessage, sender: AgentSessionSender): Promise<void> {
+  async #deliver(
+    message: AgentSessionMessage,
+    sender: AgentSessionSender,
+    reply: AwaitedReply,
+  ): Promise<void> {
     const { from } = sender;
+    const index = this.#awaited.indexOf(reply);
+    const prior = index > 0 ? this.#awaited[index - 1] : undefined;
+    reply.turnCallId =
+      prior !== undefined && prior.principalId === reply.principalId
+        ? prior.turnCallId
+        : from.callId;
     let receipt: AgentSessionReceipt;
     if (this.#opened === undefined) {
       const opening = this.#open(message, sender);
@@ -214,7 +239,11 @@ class RunAgentSession implements AgentSession {
       ({ receipt } = await opening);
     } else {
       const opened = await this.#opened;
-      receipt = await this.#run.host.agentSessions.send({ ...message, ...opened });
+      receipt = await this.#run.host.agentSessions.send({
+        ...message,
+        ...opened,
+        callId: reply.turnCallId,
+      });
       if (receipt.sessionId !== opened.address.sessionId) {
         const redirected = {
           ...opened,
