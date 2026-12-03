@@ -144,6 +144,7 @@ export const configSchema = z
           >().optional(),
       })
       .default({}),
+    signals: callback<NonNullable<SelfImprovementOptions["signals"]>>().optional(),
     report: callback<NonNullable<SelfImprovementOptions["report"]>>().optional(),
   })
   .superRefine((c, ctx) => {

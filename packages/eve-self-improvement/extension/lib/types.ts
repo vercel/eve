@@ -10,6 +10,7 @@ export interface Check {
   reason: string;
   url?: string;
 }
+/** Fixed evidence time range in Unix epoch seconds (`[from, to)`). */
 export interface Window {
   from: number;
   to: number;
@@ -215,7 +216,10 @@ export interface Report {
   status: string;
   checks: Check[];
   findings: Finding[];
-  experiment?: Pick<Experiment, "id" | "status" | "reason" | "candidate" | "release">;
+  experiment?: Pick<
+    Experiment,
+    "id" | "status" | "reason" | "hypothesis" | "candidate" | "release"
+  >;
   usage?: { runs: number; pricedRuns: number; reportedCostUsd: number | null };
 }
 
@@ -282,6 +286,9 @@ export interface SelfImprovementOptions {
     delivery?: (input: { id: string; deployment: Deployment }) => Promise<Receipt>;
     publisher?: (input: { sha: string; deployment: Deployment }) => Promise<Check>;
   };
+
+  /** Optional host-provided findings (for example thumbs-down feedback or online evals) merged into ranking. */
+  signals?: (window: Window) => Promise<Finding[]>;
 
   /** Reports through the host bot/connector with a stable idempotency ID and confirmed receipt. */
   report?: (report: Report) => Promise<Receipt>;

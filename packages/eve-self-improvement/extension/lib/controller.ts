@@ -18,7 +18,7 @@ import {
 } from "./review.js";
 import { receiptValid, verifyChange, verifyRelease } from "./verify.js";
 import { store } from "./store.js";
-import type { Active, Check, Experiment, Lease, Report } from "./types.js";
+import type { Active, Check, Evidence, Experiment, Finding, Lease, Report } from "./types.js";
 import { createRevert } from "./revert.js";
 import { reconcilePublication } from "./publish.js";
 import { monitorRelease } from "./monitor.js";
@@ -40,6 +40,16 @@ const reviewDecision = z.object({
   action: z.enum(["fix", "accept", "wait"]),
   reason: z.string().min(1).max(4000),
 });
+const hostFinding = z.object({
+  id: z.string().min(1).max(128),
+  target: z.string().min(1).max(128),
+  metric: z.enum(["correction", "failure", "latency", "redundancy"]),
+  count: z.number().int().positive(),
+  samples: z.number().int().nonnegative(),
+  principals: z.number().int().nonnegative(),
+  summary: z.string().min(1).max(1000),
+});
+const hostSignals = z.array(hostFinding).max(20);
 const terminal = new Set(["shipped", "merged", "superseded", "rejected", "rolled-back"]);
 const date = () => new Date().toISOString().slice(0, 10);
 function parseJson(text: string): unknown {
@@ -113,6 +123,7 @@ function reportFor(
           id: experiment.id,
           status: experiment.status,
           reason: experiment.reason,
+          hypothesis: experiment.hypothesis,
           candidate: experiment.candidate,
           release: experiment.release,
         }
@@ -238,8 +249,46 @@ export async function prepare(
           : "Turn telemetry query was truncated",
       );
     }
+    let baseline: Evidence | undefined;
+    if (evidence.complete && evidence.observationsComplete) {
+      try {
+        const prior = await db.observations((end - 2 * 86400) * 1000, (end - 86400) * 1000);
+        if (prior.complete && prior.values.length > 0) {
+          baseline = {
+            window: { from: end - 2 * 86400, to: end - 86400 },
+            complete: true,
+            reasons: [],
+            runs: [],
+            observations: prior.values,
+            observationsComplete: true,
+          };
+        }
+      } catch {
+        baseline = undefined;
+      }
+    }
+    let extraFindings: Finding[] = [];
+    let signalsCheck: Check | undefined;
+    if (c.signals) {
+      try {
+        extraFindings = hostSignals.parse(await c.signals(evidence.window));
+        signalsCheck = {
+          name: "host signals",
+          status: "passed",
+          reason: `${extraFindings.length} validated host signal finding(s) merged`,
+        };
+      } catch (error) {
+        console.error("[self-improvement] host signals failed:", { error: errorSummary(error) });
+        signalsCheck = {
+          name: "host signals",
+          status: "unavailable",
+          reason:
+            "Host signal provider failed or returned invalid findings; inspect private setup logs",
+        };
+      }
+    }
     stage = "rank-and-save";
-    const findings = rankFindings(evidence);
+    const findings = rankFindings(evidence, baseline, extraFindings);
     const base = await new GitHub(c).main();
     let selected;
     for (const finding of findings)
@@ -259,26 +308,22 @@ export async function prepare(
         !evidence.complete || (!evidence.observationsComplete && !findings.length)
           ? "insufficient-evidence"
           : "no-findings";
-      const report = reportFor(
-        null,
-        status,
-        [
-          {
-            name: "Agent Runs metadata",
-            status: evidence.complete ? "passed" : "unavailable",
-            reason:
-              evidence.reasons.join("; ") ||
-              "Complete fixed-window metadata query; no transcripts fetched",
-          },
-          {
-            name: "UX/turn evidence",
-            status: evidence.observationsComplete ? "passed" : "unavailable",
-            reason: `${observations.values.length} minimized observations; absence of feedback is not proof of task success`,
-          },
-        ],
-        findings,
-        runId,
-      );
+      const reportChecks: Check[] = [
+        {
+          name: "Agent Runs metadata",
+          status: evidence.complete ? "passed" : "unavailable",
+          reason:
+            evidence.reasons.join("; ") ||
+            "Complete fixed-window metadata query; no transcripts fetched",
+        },
+        {
+          name: "UX/turn evidence",
+          status: evidence.observationsComplete ? "passed" : "unavailable",
+          reason: `${observations.values.length} minimized observations; absence of feedback is not proof of task success`,
+        },
+      ];
+      if (signalsCheck) reportChecks.push(signalsCheck);
+      const report = reportFor(null, status, reportChecks, findings, runId);
       report.usage = summarizeUsage(evidence);
       await db.put(analysisId, report);
       await db.release(active.lease);

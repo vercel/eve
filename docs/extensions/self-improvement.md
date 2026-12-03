@@ -52,9 +52,11 @@ Merge the telemetry policy with existing host instrumentation when present.
 The extension reads Agent Runs metadata and stores pseudonymized outcomes;
 it does not fetch conversation transcripts or raw tool arguments. Set `cron`
 to any five-field expression (daily, hourly, etc.) and optional IANA `timezone`
-(defaults to UTC). The authenticated configured owner can also invoke
-`self-improvement__cycle` ad-hoc in a private direct conversation or from a
-personal schedule on any cadence.
+(defaults to UTC). Pass optional `signals(window)` to merge host findings
+(such as thumbs-down feedback or online eval drops) into ranking. The
+authenticated configured owner can also invoke `self-improvement__cycle`
+ad-hoc in a private direct conversation or from a personal schedule on any
+cadence.
 
 ## Connect services
 

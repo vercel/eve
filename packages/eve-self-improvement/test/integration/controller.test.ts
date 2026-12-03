@@ -856,3 +856,48 @@ test("sub-daily cron schedules run fresh analysis per session while daily schedu
     c.cron = originalCron;
   }
 });
+
+test("host signals callback merges validated findings and degrades cleanly when it fails", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const originalSignals = c.signals;
+  try {
+    c.signals = async () => [
+      {
+        id: "thumbs-down-routing",
+        target: "router",
+        metric: "correction",
+        count: 6,
+        samples: 12,
+        principals: 4,
+        summary: "6 thumbs-down routing ratings from host feedback table",
+      },
+    ];
+    const result = await prepare({
+      ...ctx,
+      session: { ...ctx.session, id: "signals-run-1" },
+    } as never);
+    assert.equal(result.action, "analyze");
+    assert.equal(active.experiment!.finding.id, "thumbs-down-routing");
+    assert.equal(active.experiment!.finding.target, "router");
+
+    reset(experiment());
+    active.experiment = null;
+    c.signals = async () => {
+      throw new Error("DB unreachable");
+    };
+    const degraded = await prepare({
+      ...ctx,
+      session: { ...ctx.session, id: "signals-run-2" },
+    } as never);
+    assert.equal(degraded.action, "done");
+    assert.ok(
+      degraded.report!.checks.some(
+        (check) => check.name === "host signals" && check.status === "unavailable",
+      ),
+    );
+  } finally {
+    c.signals = originalSignals;
+  }
+});

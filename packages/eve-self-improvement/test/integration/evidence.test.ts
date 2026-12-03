@@ -334,3 +334,43 @@ test("partial observation windows still rank concrete failures and corrections w
     ["failure"],
   );
 });
+
+test("explicit failure feedback counts alongside corrections in rankFindings", () => {
+  const samples = [
+    observation(1, { session: "s1", turn: "t1", principal: "p1", target: "search" }),
+    observation(2, { session: "s2", turn: "t2", principal: "p2", target: "search" }),
+    observation(3, { session: "s3", turn: "t3", principal: "p1", target: "search" }),
+    observation(4, {
+      session: "s1",
+      turn: "t1",
+      principal: "p1",
+      kind: "feedback",
+      target: "search",
+      feedback: "failure",
+      confidence: 0.9,
+    }),
+    observation(5, {
+      session: "s2",
+      turn: "t2",
+      principal: "p2",
+      kind: "feedback",
+      target: "search",
+      feedback: "failure",
+      confidence: 0.9,
+    }),
+    observation(6, {
+      session: "s3",
+      turn: "t3",
+      principal: "p1",
+      kind: "feedback",
+      target: "search",
+      feedback: "correction",
+      confidence: 0.9,
+    }),
+  ];
+  const ranked = rankFindings(evidence(samples));
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].metric, "correction");
+  assert.equal(ranked[0].count, 3);
+  assert.equal(ranked[0].principals, 2);
+});

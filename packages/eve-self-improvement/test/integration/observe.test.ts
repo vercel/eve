@@ -496,8 +496,22 @@ test("call.settled records delegated subagent targets for observations and expli
       occurrence: { idempotencyKey: "agent-fail" },
     } as never,
   );
+  assert.equal(scope.currentTargets.length, 1);
   assert.deepEqual(scope.currentTargets, ["analyst"]);
   assert.equal(samples.length, 1);
   assert.equal(samples[0].target, "analyst");
   assert.equal(samples[0].outcome, "failed");
+});
+
+test("observation hooks skip recording on non-production Vercel deployments", async () => {
+  samples.length = 0;
+  const previousEnv = process.env.VERCEL_ENV;
+  process.env.VERCEL_ENV = "preview";
+  try {
+    await record("preview-session", null);
+    assert.equal(samples.length, 0);
+  } finally {
+    if (previousEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = previousEnv;
+  }
 });
