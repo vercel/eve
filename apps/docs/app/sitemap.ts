@@ -1,7 +1,8 @@
 import { getPublicPath } from "@vercel/geistdocs/config";
 import type { MetadataRoute } from "next";
 import { cacheLife } from "next/cache";
-import { canonicalRoutes, integrationPath } from "@/lib/geistdocs/canonical";
+import { buildPages } from "@/lib/build/data";
+import { buildPath, canonicalRoutes, integrationPath } from "@/lib/geistdocs/canonical";
 import { config } from "@/lib/geistdocs/config";
 import { defaultLanguage } from "@/lib/geistdocs/languages";
 import {
@@ -45,6 +46,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     sources: [
       { pathname: canonicalRoutes.home },
       { pathname: canonicalRoutes.benchmarks },
+      ...buildPages.map(({ slug }) => ({ pathname: buildPath(slug) })),
       { pathname: canonicalRoutes.challenge },
       { pathname: canonicalRoutes.changelog },
       { pathname: canonicalRoutes.eves },

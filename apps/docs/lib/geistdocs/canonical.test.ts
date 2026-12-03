@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildPath,
   canonicalAlternates,
   canonicalPathname,
   canonicalRoutes,
@@ -17,6 +18,7 @@ describe("canonical routes", () => {
       integrations: "/integrations",
     });
     expect(integrationPath("slack")).toBe("/integrations/slack");
+    expect(buildPath("support-agent-telegram")).toBe("/build/support-agent-telegram");
   });
 
   it("removes query and fragment variants from canonical paths", () => {

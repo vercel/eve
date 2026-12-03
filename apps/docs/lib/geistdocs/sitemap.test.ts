@@ -13,6 +13,8 @@ const sources = [
   { pathname: "/eves" },
   { pathname: "/integrations" },
   { pathname: "/integrations/slack" },
+  { pathname: "/build/support-agent-telegram" },
+  { pathname: "/build/support-agent-telegram/extra" },
   { pathname: "/templates" },
   { pathname: "/templates/eve-chat-template" },
   { pathname: "/docs/channels" },
@@ -35,6 +37,7 @@ describe("createCanonicalSitemap", () => {
     expect(sitemap.map(({ url }) => url)).toEqual([
       "https://eve.dev/",
       "https://eve.dev/benchmarks",
+      "https://eve.dev/build/support-agent-telegram",
       "https://eve.dev/challenge",
       "https://eve.dev/changelog",
       "https://eve.dev/docs/getting-started",

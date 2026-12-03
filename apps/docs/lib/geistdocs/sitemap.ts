@@ -25,6 +25,7 @@ const isIndexableHtmlPath = (pathname: string): boolean =>
   pathname === "/changelog" ||
   pathname === "/eves" ||
   pathname === "/integrations" ||
+  /^\/build\/[^/]+$/.test(pathname) ||
   /^\/docs\/.+/.test(pathname) ||
   /^\/integrations\/[^/]+$/.test(pathname);
 

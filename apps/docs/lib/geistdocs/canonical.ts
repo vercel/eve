@@ -11,6 +11,8 @@ export const canonicalRoutes = {
 
 export const integrationPath = (slug: string): string => `${canonicalRoutes.integrations}/${slug}`;
 
+export const buildPath = (slug: string): string => `/build/${slug}`;
+
 export const canonicalPathname = (value: string): string => {
   const pathname = value.split(/[?#]/, 1)[0] || canonicalRoutes.home;
   if (!pathname.startsWith("/") || pathname.startsWith("//")) {

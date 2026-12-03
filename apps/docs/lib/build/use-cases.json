@@ -1,0 +1,97 @@
+{
+  "useCases": [
+    {
+      "slug": "support-agent",
+      "name": "Support agent",
+      "title": "Build a support agent for {channel} with eve",
+      "description": "Answer customer questions over {channel} with a durable eve agent that knows your policies, keeps the context of every conversation, and hands off to your team when it should.",
+      "intro": "A support agent answers the questions your team answers every day: order status, refunds, account changes, and how-to questions. With eve, the agent is a directory in your repository. Its instructions, policies, and tools are files you review and deploy like the rest of your stack, and {channel} is one more file you plug in.",
+      "capabilities": [
+        {
+          "title": "Every conversation is durable",
+          "body": "Customers reply minutes or days later. Each conversation keeps its own session, parks while it waits, and resumes with full context, even across deploys.",
+          "href": "/docs/concepts/execution-model-and-durability"
+        },
+        {
+          "title": "Policies load only when needed",
+          "body": "Refund rules, shipping times, and troubleshooting guides live in skills the model loads on demand, so every reply follows your current policy without bloating each turn.",
+          "href": "/docs/skills"
+        },
+        {
+          "title": "A clean handoff to your team",
+          "body": "A typed tool opens a ticket in your helpdesk with a summary of the conversation, so a person picks up where the agent stopped.",
+          "href": "/docs/tools"
+        },
+        {
+          "title": "Catch regressions before customers do",
+          "body": "Evals send real messages to your agent and grade what it did, so a prompt or model change never quietly breaks a policy.",
+          "href": "/docs/evals"
+        }
+      ],
+      "steps": [
+        {
+          "title": "Create the project",
+          "markdown": "Scaffold an agent and open the terminal UI:\n\n```bash\nnpx eve@latest init support-agent\ncd support-agent\n```\n\n`eve init` writes `agent/`, `package.json`, and `AGENTS.md`, and connects to a model with credentials you already have."
+        },
+        {
+          "title": "Write the support playbook",
+          "markdown": "Replace `agent/instructions.md` with your agent's identity and standing rules. These apply on every turn:\n\n```md\nYou are the support agent for Acme. You help customers with orders,\nrefunds, and account questions.\n\n- Answer from Acme's policies. Load the matching skill before you\n  quote a policy, price, or deadline.\n- Never promise a refund, credit, or exception the policy doesn't allow.\n- If you can't resolve the request, or the customer asks for a person,\n  call `escalate_to_human` and tell the customer a teammate will follow up.\n{channelInstructions}\n```"
+        },
+        {
+          "title": "Add your policies as skills",
+          "markdown": "Each policy is a markdown file under `agent/skills/`, such as `agent/skills/refund-policy.md`. The model sees only the name and description until a question needs the full text:\n\n```md\n---\ndescription: Use when a customer asks about a refund, return, or cancellation.\n---\n\nOrders can be refunded within 30 days of delivery.\n\n1. Ask for the order number if the customer hasn't shared it.\n2. Refunds go back to the original payment method in 5–10 business days.\n3. Orders older than 30 days need a teammate: escalate them.\n```\n\nAdd one skill per policy, such as shipping, billing, or account security."
+        },
+        {
+          "title": "Let it hand off to a human",
+          "markdown": "A tool is a typed function the model can call. This one opens a ticket in your helpdesk, using the call ID as an idempotency key so a retried call doesn't open a second ticket:\n\n```ts\n// agent/tools/escalate_to_human.ts\nimport { defineTool } from \"eve/tools\";\nimport { z } from \"zod\";\n\nexport default defineTool({\n  description:\n    \"Hand the conversation to a human support teammate. Use when the customer asks for a person or you can't resolve the request from policy.\",\n  inputSchema: z.object({\n    summary: z.string().describe(\"What the customer needs and what you already tried.\"),\n    priority: z.enum([\"low\", \"normal\", \"urgent\"]),\n  }),\n  async execute({ summary, priority }, ctx) {\n    const response = await fetch(process.env.HELPDESK_WEBHOOK_URL!, {\n      method: \"POST\",\n      headers: { \"content-type\": \"application/json\", \"idempotency-key\": ctx.callId },\n      body: JSON.stringify({ sessionId: ctx.session.id, summary, priority }),\n    });\n    if (!response.ok) {\n      throw new Error(`The helpdesk returned ${response.status}. Tell the customer a teammate will follow up.`);\n    }\n    return { escalated: true };\n  },\n});\n```\n\nPoint `HELPDESK_WEBHOOK_URL` at your helpdesk's ticket API, or swap the `fetch` for its SDK."
+        },
+        {
+          "title": "Add the {channel} channel",
+          "fromIntegration": ["install", "quickStart"]
+        },
+        {
+          "title": "Configure {channel}",
+          "fromIntegration": ["configure"]
+        },
+        {
+          "title": "Test and deploy",
+          "markdown": "Chat with the agent locally with `npx eve dev`. Then pin the behavior you care about with an eval, so a prompt or model change can't quietly break it:\n\n```ts\n// evals/refund-policy.eval.ts\nimport { defineEval } from \"eve/evals\";\n\nexport default defineEval({\n  description: \"Refund questions follow the refund policy.\",\n  async test(t) {\n    await t.send(\"Can I get a refund for an order I received last week?\");\n    t.succeeded();\n    t.calledSkill(\"refund-policy\");\n  },\n});\n```\n\nRun it with `npx eve eval`, then run `/deploy` in the terminal UI to ship the agent to Vercel, or see [Deployment](/docs/guides/deployment) to host it yourself."
+        }
+      ],
+      "channels": [
+        {
+          "slug": "imessage",
+          "label": "iMessage and SMS",
+          "integration": "linq",
+          "why": "Customers already live in Messages. A Linq line gives your agent a real phone number for iMessage and SMS, so support starts with a text instead of a ticket form. The agent marks messages as read, can react with tapbacks, and receives the photos customers send as files.",
+          "instructions": "- Replies arrive as text messages. Keep each one to a few short sentences,\n  and don't use markdown, headings, or tables.\n- Send links as plain URLs.",
+          "alternatives": ["photon", "chat-sdk-sendblue", "twilio"]
+        },
+        {
+          "slug": "email",
+          "label": "email",
+          "integration": "chat-sdk-resend",
+          "why": "Email is still the front door for most support teams. With Resend, inbound mail reaches your agent through a webhook, and replies go out in the same thread from your verified domain, with attachments included.",
+          "instructions": "- Replies are emails. Open with a one-line answer, then the details,\n  in plain paragraphs and short lists.\n- Sign off as the Acme support team. Never invent a person's name.",
+          "alternatives": ["chat-sdk-gmail"]
+        },
+        {
+          "slug": "web-chat",
+          "label": "web chat",
+          "integration": "eve",
+          "why": "A chat window in your site or app reaches customers while they're signed in and looking at the problem. The built-in eve channel streams replies to a React, Vue, Svelte, or Solid UI on your own origin, behind your app's own authentication.",
+          "instructions": "- Replies render as markdown in a chat window. Use short paragraphs,\n  lists, and links to help-center pages.",
+          "alternatives": []
+        },
+        {
+          "slug": "telegram",
+          "label": "Telegram",
+          "integration": "telegram",
+          "why": "For communities and products with a global audience, a Telegram bot is a support desk customers reach from any device. The agent answers every private chat, and in groups it replies only when someone mentions the bot, uses a command, or replies to it.",
+          "instructions": "- Replies are Telegram messages. Keep them short and conversational,\n  with simple formatting only.\n- In group chats, answer only the question you were asked.",
+          "alternatives": ["chat-sdk-whatsapp", "discord"]
+        }
+      ]
+    }
+  ]
+}
