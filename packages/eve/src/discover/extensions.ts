@@ -12,10 +12,12 @@ import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "#discover/filesystem.
 import type { ExtensionSourceRef } from "#discover/manifest.js";
 import { type ProjectSource, readPackageJsonName } from "#discover/project-source.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { tryResolveExtensionExternalDependency } from "#internal/nitro/host/extension-external-dependencies.js";
 import {
   parseBuiltInExtensionPackageRoots,
   parseExtensionPackageRoots,
 } from "#shared/extension-package-contract.js";
+import { isObject } from "#shared/guards.js";
 
 const DISCOVER_EXTENSION_MOUNT_UNRESOLVED = "discover/extension-mount-unresolved";
 
@@ -61,6 +63,7 @@ interface ExtensionMountPackageLocation {
   readonly authoredSourceRoot?: string;
   readonly distRoot: string;
   readonly builtIn: boolean;
+  readonly optionalDependencies: ReadonlySet<string>;
 }
 
 export function mountNamespace(logicalPath: string): string {
@@ -158,6 +161,14 @@ export async function locateExtensionMount(input: {
     };
   }
 
+  const externalDependencies = await resolveActiveExtensionExternalDependencies(
+    input.source,
+    location.distRoot,
+    input.appRoot,
+    compatibility.build?.externalDependencies ?? [],
+    location.optionalDependencies,
+  );
+
   return {
     location: {
       namespace: location.namespace,
@@ -165,7 +176,7 @@ export async function locateExtensionMount(input: {
       packageName: location.packageName,
       packageRoot: location.packageRoot,
       sourceRoot: location.distRoot,
-      externalDependencies: compatibility.build?.externalDependencies ?? [],
+      externalDependencies,
     },
     diagnostics: [],
   };
@@ -234,7 +245,14 @@ export async function locateExtensionMountPackage(input: {
 
   const { packageRoot, subpath } = resolvedPackage;
   const manifestPath = join(packageRoot, "package.json");
-  let pkg: { name?: unknown; eve?: { extension?: unknown; builtInExtensions?: unknown } };
+  let pkg: {
+    name?: unknown;
+    dependencies?: unknown;
+    optionalDependencies?: unknown;
+    peerDependencies?: unknown;
+    peerDependenciesMeta?: unknown;
+    eve?: { extension?: unknown; builtInExtensions?: unknown };
+  };
   try {
     pkg = JSON.parse(await input.source.readTextFile(manifestPath)) as typeof pkg;
   } catch {
@@ -294,6 +312,7 @@ export async function locateExtensionMountPackage(input: {
         : { authoredSourceRoot: resolve(packageRoot, extension.source) }),
       builtIn: builtInExtension !== null,
       distRoot: resolve(packageRoot, extension.dist),
+      optionalDependencies: collectOptionalPackageDependencies(pkg),
     },
     diagnostics: [],
   };
@@ -321,11 +340,49 @@ async function resolvePackageRoot(input: {
   if ((await readPackageJsonName(input.source, input.appRoot)) === packageName) {
     return { packageRoot: resolve(input.appRoot), subpath, packageName };
   }
-  let current = resolve(input.appRoot);
+  const packageRoot = await findInstalledPackageInAncestors(
+    input.source,
+    input.appRoot,
+    packageName,
+  );
+  return packageRoot === null ? null : { packageRoot, subpath, packageName };
+}
+
+async function resolveActiveExtensionExternalDependencies(
+  source: ProjectSource,
+  distRoot: string,
+  appRoot: string,
+  externalDependencies: readonly string[],
+  optionalDependencies: ReadonlySet<string>,
+): Promise<readonly string[]> {
+  const active: string[] = [];
+  for (const dependency of externalDependencies) {
+    if (!optionalDependencies.has(dependency)) {
+      active.push(dependency);
+      continue;
+    }
+    const installed =
+      source.kind === "disk"
+        ? tryResolveExtensionExternalDependency(dependency, [distRoot, appRoot]) !== undefined
+        : (await findInstalledPackageInAncestors(source, distRoot, dependency)) !== null ||
+          (await findInstalledPackageInAncestors(source, appRoot, dependency)) !== null;
+    if (installed) {
+      active.push(dependency);
+    }
+  }
+  return active;
+}
+
+async function findInstalledPackageInAncestors(
+  source: ProjectSource,
+  startDir: string,
+  packageName: string,
+): Promise<string | null> {
+  let current = resolve(startDir);
   while (true) {
     const candidate = join(current, "node_modules", packageName);
-    if (await hasPackageJson(input.source, candidate)) {
-      return { packageRoot: candidate, subpath, packageName };
+    if (await hasPackageJson(source, candidate)) {
+      return candidate;
     }
     const parent = dirname(current);
     if (parent === current) {
@@ -333,6 +390,33 @@ async function resolvePackageRoot(input: {
     }
     current = parent;
   }
+}
+
+function collectOptionalPackageDependencies(pkg: {
+  readonly dependencies?: unknown;
+  readonly optionalDependencies?: unknown;
+  readonly peerDependencies?: unknown;
+  readonly peerDependenciesMeta?: unknown;
+}): ReadonlySet<string> {
+  const optional = new Set(
+    isObject(pkg.optionalDependencies) ? Object.keys(pkg.optionalDependencies) : [],
+  );
+  const dependencies = isObject(pkg.dependencies) ? pkg.dependencies : undefined;
+  const peerMeta = isObject(pkg.peerDependenciesMeta) ? pkg.peerDependenciesMeta : undefined;
+  if (isObject(pkg.peerDependencies)) {
+    for (const name of Object.keys(pkg.peerDependencies)) {
+      const entry =
+        peerMeta !== undefined && Object.hasOwn(peerMeta, name) ? peerMeta[name] : undefined;
+      if (isObject(entry) && entry.optional === true) {
+        if (dependencies === undefined || !Object.hasOwn(dependencies, name)) {
+          optional.add(name);
+        }
+      } else {
+        optional.delete(name);
+      }
+    }
+  }
+  return optional;
 }
 
 function packageSpecifierSubpath(specifier: string, packageName: string): string {

@@ -19,6 +19,7 @@ import {
   type VercelSandboxSessionState,
 } from "#execution/sandbox/bindings/vercel.js";
 import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
+import { RetryableError } from "#public/workflow/index.js";
 import { defineSandboxProvider } from "#public/sandbox/provider.js";
 import type { VercelSandboxSession } from "#public/sandbox/vercel.js";
 import type { VercelSandboxRuntimeOptions } from "#public/sandbox/vercel-sandbox.js";
@@ -2609,6 +2610,136 @@ describe("createVercelSandbox", () => {
 
     await expect(prewarm).rejects.toThrow(/Failed to initialize Vercel sandbox base runtime/);
     await expect(prewarm).rejects.not.toThrow(/Vercel OIDC can authenticate/);
+  });
+
+  describe("429 Retry-After rate limits", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function rateLimitError(retryAfter?: string, status = 429) {
+      const headers = new Headers();
+      if (retryAfter !== undefined) headers.set("Retry-After", retryAfter);
+      return Object.assign(new Error(`Status code ${status} is not ok`), {
+        response: new Response(null, { headers, status }),
+      });
+    }
+
+    function providerWith(Sandbox: Record<string, unknown>) {
+      return createTestVercelSandbox({
+        loadSandboxModule: async () => ({ Sandbox }) as never,
+      });
+    }
+
+    it("throws RetryableError with delta-seconds retryAfter and cause during snapshot preparation and session creation", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-11-20T17:00:00.000Z"));
+      const expectedRetryAt = new Date("2026-11-20T17:00:45.000Z");
+
+      const cases: readonly {
+        readonly cause: Error;
+        readonly expectedMessage: RegExp;
+        readonly run: (provider: ReturnType<typeof createTestVercelSandbox>) => Promise<unknown>;
+      }[] = [
+        {
+          cause: rateLimitError("45"),
+          expectedMessage: /^Failed to prepare Vercel sandbox snapshot:/,
+          run: (provider) => provider.prepare({ appRoot: "/tmp/test-app-root" }),
+        },
+        {
+          cause: Object.assign(new Error("Rate limited"), {
+            headers: { "Retry-After": "45" },
+            status: 429,
+          }),
+          expectedMessage: /^Failed to open Vercel sandbox session "session-key":/,
+          run: (provider) =>
+            provider.openSession({
+              appRoot: "/tmp/test-app-root",
+              prepared: { snapshotId: "prepared-snapshot" },
+              sandboxName: "session-key",
+            }),
+        },
+      ];
+
+      for (const { cause, expectedMessage, run } of cases) {
+        const provider = providerWith({
+          create: vi.fn().mockRejectedValueOnce(cause),
+          get: vi.fn().mockResolvedValue(null),
+        });
+        const error = await run(provider).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(RetryableError);
+        expect((error as RetryableError).retryAfter).toEqual(expectedRetryAt);
+        expect((error as RetryableError).cause).toBe(cause);
+        expect((error as RetryableError).message).toMatch(expectedMessage);
+      }
+    });
+
+    it("walks nested cause chains and parses HTTP-date Retry-After headers across template lookup, resume, idle, and end", async () => {
+      const retryDate = "Wed, 25 Nov 2026 07:28:00 GMT";
+      const expectedRetryAt = new Date(retryDate);
+      const getCause = rateLimitError(retryDate);
+      const provider = providerWith({
+        create: vi.fn(),
+        get: vi.fn().mockRejectedValue(getCause),
+      });
+      const recordedState = { sandboxName: "eve-sbx-vercel-recorded", version: 3 } as const;
+
+      for (const run of [
+        () => provider.prepare({ appRoot: "/tmp/test-app-root" }),
+        () =>
+          provider.openSession({
+            appRoot: "/tmp/test-app-root",
+            existing: recordedState,
+            prepared: { snapshotId: "prepared-snapshot" },
+            sandboxName: "session-key",
+          }),
+        () =>
+          provider.endSession({
+            appRoot: "/tmp/test-app-root",
+            sandboxName: "session-key",
+            state: recordedState,
+          }),
+        () =>
+          provider.idleSession({
+            appRoot: "/tmp/test-app-root",
+            sandboxName: "session-key",
+            state: recordedState,
+          }),
+      ]) {
+        const error = await run().catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(RetryableError);
+        expect((error as RetryableError).retryAfter).toEqual(expectedRetryAt);
+        expect(((error as RetryableError).cause as Error).cause).toBe(getCause);
+      }
+    });
+
+    it("keeps throwing an ordinary Error when 429 lacks a valid Retry-After or status is not 429", async () => {
+      for (const failure of [
+        rateLimitError(undefined),
+        rateLimitError(""),
+        rateLimitError("soon"),
+        rateLimitError("wait 10"),
+        rateLimitError("-5"),
+        rateLimitError("1.5"),
+        rateLimitError("9007199254740991"),
+        rateLimitError("30", 503),
+      ]) {
+        const provider = providerWith({
+          create: vi.fn().mockRejectedValueOnce(failure),
+          get: vi.fn().mockResolvedValue(null),
+        });
+        const error = await provider
+          .openSession({
+            appRoot: "/tmp/test-app-root",
+            prepared: { snapshotId: "prepared-snapshot" },
+            sandboxName: "session-key",
+          })
+          .catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(RetryableError);
+        expect((error as Error).cause).toBe(failure);
+      }
+    });
   });
 });
 
