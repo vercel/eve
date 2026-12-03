@@ -3,6 +3,7 @@ import {
   type CompactionContext,
   DEFAULT_COMPACTION_THRESHOLD,
   nativeCompactionOf,
+  withStrategyName,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
@@ -25,14 +26,16 @@ export type DefaultCompactionOptions = TextCompactionOptions;
  * },
  * ```
  */
-export function defaultCompaction(
-  options: DefaultCompactionOptions = {},
-): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
+export function defaultCompaction(options: DefaultCompactionOptions = {}): ((
+  ctx: CompactionContext,
+) => Promise<readonly StoredHistoryMessage[] | undefined>) & {
+  readonly strategyName: string;
+} {
   const text = textCompaction(options);
   const fraction = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
   const summarizesAsText = options.model !== undefined || options.instructions !== undefined;
 
-  return async (ctx) => {
+  return withStrategyName(async (ctx: CompactionContext) => {
     const native = nativeCompactionOf(ctx);
     if (summarizesAsText || native === undefined) return await text(ctx);
     let kept: readonly StoredHistoryMessage[] | undefined;
@@ -50,5 +53,5 @@ export function defaultCompaction(
       return await native.keepRecord(text)(ctx);
     }
     return kept;
-  };
+  }, "default");
 }

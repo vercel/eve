@@ -9,6 +9,7 @@ import {
   estimateRatioOf,
   summaryRatioOf,
   isRecompacting,
+  withStrategyName,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
@@ -22,6 +23,7 @@ import {
 } from "./budget.js";
 import { COMPACTION_PROMPT_OVERHEAD_TOKENS } from "./checkpoint-prompt.js";
 import {
+  type CheckpointPlacement,
   type CompactionStage,
   compactMessages,
   extractPreviousCheckpoint,
@@ -43,6 +45,11 @@ export interface TextCompactionOptions {
   readonly instructions?: string;
   /** The fraction of the context window at which it compacts. Defaults to 0.9. */
   readonly threshold?: number;
+  /**
+   * Where the summary goes. `"top"`, the default, puts it before the messages eve keeps. `"bottom"`
+   * puts it after them, next to the turn the model answers.
+   */
+  readonly placement?: CheckpointPlacement;
 }
 
 /**
@@ -58,11 +65,17 @@ export interface TextCompactionOptions {
  * },
  * ```
  */
-export function textCompaction(
-  options: TextCompactionOptions = {},
-): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
+export function textCompaction(options: TextCompactionOptions = {}): ((
+  ctx: CompactionContext,
+) => Promise<readonly StoredHistoryMessage[] | undefined>) & {
+  readonly strategyName: string;
+} {
   const fraction = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
   assertThreshold(fraction);
+  const placement = options.placement ?? "top";
+  if (placement !== "top" && placement !== "bottom") {
+    throw new Error(`"placement" must be "top" or "bottom", not ${JSON.stringify(placement)}.`);
+  }
 
   const compactWithin = async (
     ctx: CompactionContext,
@@ -82,6 +95,7 @@ export function textCompaction(
       history as ModelMessage[],
       {
         estimate: (messages) => own(messages as StoredHistoryMessage[]),
+        placement,
         lastStage:
           isRecompacting(ctx) && !ctx.requested ? stageOfPreviousResult(history) : undefined,
         recentWindowSize: RECENT_WINDOW_SIZE,
@@ -116,7 +130,7 @@ export function textCompaction(
     return messages as StoredHistoryMessage[];
   };
 
-  return async (ctx) => {
+  return withStrategyName(async (ctx: CompactionContext) => {
     const window = ctx.model.contextWindowTokens;
     const own = budgetAt(window, fraction);
     const scope = { sessionId: ctx.session.id };
@@ -147,7 +161,7 @@ export function textCompaction(
         `The agent's system prompt, tools, memory and context leave no room for the conversation in this model's ~${window}-token context window. Shorten the instructions, remove tools or trim memory.`,
       );
     }
-  };
+  }, `text:${placement}`);
 }
 
 function stageOfPreviousResult(

@@ -11,6 +11,7 @@ import { evaluateValues } from "#definitions/step.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import { withPromptMeasurement } from "#harness/compaction/engine.js";
 import * as compaction from "#public/experimental/compaction/default-engine.js";
+import { textCompaction } from "#public/experimental/compaction/text.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -811,6 +812,26 @@ describe("compaction summary call", () => {
     expect(result.session.history).toHaveLength(3);
   });
 
+  it("reports the strategy's own name on context.started", async () => {
+    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const events: SessionEvent[] = [];
+
+    const result = await compactWith(
+      model,
+      async (facts) => void events.push(...facts),
+      textCompaction({ placement: "bottom" }),
+    );
+
+    expect(events.find((event) => event.type === "context.started")?.data.strategy).toBe(
+      "text:bottom",
+    );
+    expect(result.session.history.at(-2)).toMatchObject({
+      kind: "context.compaction",
+      role: "user",
+    });
+    expect(result.session.history.at(-1)).toMatchObject({ role: "assistant" });
+  });
+
   it("streams a manual summary and counts its usage outside any turn", async () => {
     const doGenerate = vi.fn(async () => {
       throw new Error("Stream must be set to true");
@@ -910,6 +931,7 @@ describe("compaction summary call", () => {
 
     const change = events.find((event) => event.type === "context.started");
     expect(change?.data.trigger?.inputTokens).toBeGreaterThanOrEqual(185_000);
+    expect(change?.data.strategy).toBe("default");
     expect(compactedBeforeCall).toBe(true);
     expect(turnCalls).toHaveBeenCalledOnce();
     expect(estimateTokens(result.session.history)).toBeLessThan(estimateTokens(history));

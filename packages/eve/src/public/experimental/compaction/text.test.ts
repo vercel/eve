@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createFrameworkUserMessage } from "#harness/messages.js";
+import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
 import { estimateTokens } from "#harness/token-estimate.js";
 import {
   type CompactionCallRequest,
@@ -14,7 +15,7 @@ import {
   COMPACTION_PROMPT_ENVELOPE,
   COMPACTION_PROMPT_OVERHEAD_TOKENS,
 } from "./checkpoint-prompt.js";
-import { checkpointHead } from "./default-engine.js";
+import { checkpointHead, extractPreviousCheckpoint } from "./default-engine.js";
 import { textCompaction } from "./text.js";
 
 const user = (text: string): StoredHistoryMessage => ({
@@ -209,5 +210,52 @@ describe("textCompaction()", () => {
         createFrameworkUserMessage("context.compaction", COMPACTION_PROMPT_ENVELOPE.prompt),
       ]),
     );
+  });
+});
+
+describe("textCompaction({ placement })", () => {
+  const history = [user("First."), answer(filler), user("Second."), answer(filler), user("Now.")];
+
+  it("puts the summary after the kept messages when placement is bottom", async () => {
+    const { ctx } = context("automatic");
+
+    const kept = [...(await textCompaction({ placement: "bottom" })(withHistory(ctx, history)))!];
+
+    expect(kept.slice(-3, -1)).toEqual(checkpointHead("SUMMARY"));
+    expect(kept.at(-1)).toMatchObject({ kind: "execution.continuation", role: "user" });
+    expect(kept.at(-4)).toEqual(user("Now."));
+    expect(extractPreviousCheckpoint(kept as never).previousCheckpoint).toBe("SUMMARY");
+  });
+
+  it("builds on the previous summary when it sits at the bottom", async () => {
+    const first = context("automatic");
+    const strategy = textCompaction({ placement: "bottom" });
+    const kept = [...(await strategy(withHistory(first.ctx, history)))!];
+
+    const later = [
+      ...kept.slice(0, -1),
+      answer(filler),
+      user("Later."),
+      answer(filler),
+      user("Now."),
+    ];
+    expect(extractPreviousCheckpoint(later as never).previousCheckpoint).toBe("SUMMARY");
+
+    const second = context("automatic", true);
+    const next = [...(await strategy(withHistory(second.ctx, later)))!];
+
+    expect(next.filter((message) => message.content === COMPACTION_CHECKPOINT_MARKER)).toHaveLength(
+      1,
+    );
+    expect(next.slice(-3, -1)).toEqual(checkpointHead("SUMMARY"));
+  });
+
+  it("names the strategy by its placement", () => {
+    expect(textCompaction().strategyName).toBe("text:top");
+    expect(textCompaction({ placement: "bottom" }).strategyName).toBe("text:bottom");
+  });
+
+  it("rejects a placement other than top or bottom", () => {
+    expect(() => textCompaction({ placement: "middle" as never })).toThrow("placement");
   });
 });
