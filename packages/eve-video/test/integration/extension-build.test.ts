@@ -36,6 +36,7 @@ const distTools = await imp<{
   inspect: ToolDefinition<T.InspectVideoToolInput, T.InspectVideoToolOutput>;
   publish: ToolDefinition<T.PublishVideoToolInput, T.PublishVideoToolOutput>;
   list: ToolDefinition<T.ListVideosToolInput, T.ListVideosToolOutput>;
+  models: ToolDefinition<T.ListModelsToolInput, T.ListModelsToolOutput>;
 }>("../../dist/tools/index.mjs");
 const distTypes = await imp<Record<string, unknown>>("../../dist/extension/lib/types.mjs");
 const distStorage = await imp<typeof storageType>("../../dist/extension/lib/storage/index.mjs");
@@ -47,7 +48,7 @@ afterEach(() => {
 });
 
 describe("@eve/video built package and consumer eve build", () => {
-  test("ships manifest, instructions, skill, NOTICE, 6 dist entries, 5 tools, and validates mount config", async () => {
+  test("ships manifest, instructions, skill, NOTICE, 6 dist entries, 6 tools, and validates mount config", async () => {
     const manifest = JSON.parse(await rf("dist/extension/_manifest.json")) as Record<
       string,
       unknown
@@ -71,7 +72,10 @@ describe("@eve/video built package and consumer eve build", () => {
 
     assert.equal(typeof distTypes, "object");
     const instructions = await rf("dist/extension/instructions.md");
-    assert.match(instructions, /video `generate` tool.*`keyframe`.*`inspect`.*`publish`.*`list`/);
+    assert.match(
+      instructions,
+      /video `generate` tool.*`keyframe`.*`inspect`.*`publish`.*`list`.*`models`/,
+    );
     assert.match(
       await rf("dist/extension/instructions/model.mjs"),
       /formatConfiguredModelGuidance/,
@@ -92,6 +96,17 @@ describe("@eve/video built package and consumer eve build", () => {
         imageModel: mockImage,
       },
       { imageModel: false },
+      { modelFilter: { zdr: true } },
+      {
+        modelFilter: {
+          zdr: "some",
+          noTraining: "all",
+          providers: ["google", "spacexai"],
+          excludeProviders: ["bytedance"],
+          filter: (m) => m.type === "video",
+        },
+      },
+      { modelFilter: (m) => m.zdr === "all" },
     ];
     for (const cfg of validConfigs) {
       const mounted = distIndex.video(cfg);
@@ -103,6 +118,7 @@ describe("@eve/video built package and consumer eve build", () => {
     assert.equal(typeof distTools.inspect.execute, "function");
     assert.equal(typeof distTools.publish.execute, "function");
     assert.equal(typeof distTools.list.execute, "function");
+    assert.equal(typeof distTools.models.execute, "function");
     assert.equal(typeof distStorage.localDisk, "function");
     assert.equal(typeof distVercel.vercelBlob, "function");
     assert.equal(typeof distSlack.slackVideoRenderer, "function");
@@ -122,6 +138,11 @@ describe("@eve/video built package and consumer eve build", () => {
       [{ imageModel: "" }, /imageModel:/],
       [{ imageModel: true }, /imageModel:/],
       [{ imageModel: { specificationVersion: "v4", provider: "p", modelId: "m" } }, /imageModel:/],
+      [{ modelFilter: "google" }, /modelFilter(?:\.[^:]*?)?:/],
+      [{ modelFilter: { zdr: "yes" } }, /modelFilter(?:\.[^:]*?)?:/],
+      [{ modelFilter: { zrd: true } }, /modelFilter(?:\.[^:]*?)?:/],
+      [{ modelFilter: { providers: [""] } }, /modelFilter(?:\.[^:]*?)?:/],
+      [{ modelFilter: { filter: "not-a-fn" } }, /modelFilter(?:\.[^:]*?)?:/],
       [{ poll: { intervalMs: 0 } }, /poll\.intervalMs:/],
       [{ poll: { timeoutMs: 50 } }, /poll\.timeoutMs:/],
       [{ webhook: "always" }, /webhook:/],
@@ -169,29 +190,44 @@ describe("@eve/video built package and consumer eve build", () => {
         [
           'import video from "@eve/video";',
           "import type {",
+          "  CatalogModelInfo,",
           "  GenerateKeyframeToolInput,",
           "  GenerateVideoToolInput,",
           "  InspectVideoToolInput,",
+          "  ListModelsToolInput,",
+          "  ListModelsToolOutput,",
           "  ListVideosToolInput,",
+          "  ModelComplianceLevel,",
           "  PublishVideoToolInput,",
           "  SessionMediaAsset,",
           "  VideoExtensionConfig,",
+          "  VideoModelFilter,",
+          "  VideoModelFilterInput,",
+          "  VideoOperation,",
           '} from "@eve/video/types";',
           'import { vercelBlob } from "@eve/video/vercel";',
           "",
           "const config: VideoExtensionConfig = {",
           "  storage: vercelBlob(),",
           '  gateway: { apiKey: "test-key" },',
+          "  modelFilter: { zdr: true },",
           '  models: { draft: "spacexai/grok-imagine-video-1.5-lite", hero: "bytedance/seedance-2.5" },',
           '  imageModel: "spacexai/grok-imagine-image-2.0",',
           "};",
           "export type ConsumerCheck = [",
+          "  CatalogModelInfo,",
           "  GenerateVideoToolInput,",
           "  GenerateKeyframeToolInput,",
           "  InspectVideoToolInput,",
+          "  ListModelsToolInput,",
+          "  ListModelsToolOutput,",
           "  PublishVideoToolInput,",
           "  ListVideosToolInput,",
+          "  ModelComplianceLevel,",
           "  SessionMediaAsset,",
+          "  VideoModelFilter,",
+          "  VideoModelFilterInput,",
+          "  VideoOperation,",
           "];",
           "export default video(config);",
           "",

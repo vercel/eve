@@ -407,6 +407,123 @@ export interface ListVideosToolOutput {
   readonly total: number;
 }
 
+/** Data-retention or model-training compliance level reported by Vercel AI Gateway. */
+export type ModelComplianceLevel = "all" | "some" | "none";
+
+/** Video generation, editing, or extension capability reported by a video model. */
+export type VideoOperation =
+  | "text-to-video"
+  | "image-to-video"
+  | "reference-to-video"
+  | "first-last-frame"
+  | "extend-video"
+  | "video-editing"
+  | "motion-control"
+  | (string & {});
+
+/** Metadata, compliance posture, capabilities, and pricing for a cataloged video or image model. */
+export interface CatalogModelInfo {
+  /** Model identifier such as `"spacexai/grok-imagine-video"` or `"google/veo-3.1-generate-001"`. */
+  readonly id: string;
+  /** Human-readable display name for the model. */
+  readonly name: string;
+  /** Short summary of the model's purpose or capabilities, when available. */
+  readonly description?: string;
+  /** Modality category for this catalog entry. */
+  readonly type: "video" | "image";
+  /** Upstream provider or owner identifier such as `"spacexai"`, `"bytedance"`, or `"google"`. */
+  readonly provider: string;
+  /** Configured preset aliases in `models` that resolve to this model ID, when present. */
+  readonly aliases?: readonly string[];
+  /** Whether this model is the configured default for its modality (`model` or `imageModel`). */
+  readonly isDefault?: boolean;
+  /** Zero Data Retention (ZDR) compliance posture reported by AI Gateway. */
+  readonly zdr?: ModelComplianceLevel;
+  /** No-training compliance posture reported by AI Gateway. */
+  readonly noTraining?: ModelComplianceLevel;
+  /** Supported video generation, editing, or extension operations, when known. */
+  readonly operations?: readonly VideoOperation[];
+  /** Supported output resolutions such as `"480p"`, `"720p"`, `"1080p"`, or `"4k"`, when known. */
+  readonly resolutions?: readonly string[];
+  /** Supported output aspect ratios such as `"16:9"`, `"9:16"`, or `"1:1"`, when known. */
+  readonly aspectRatios?: readonly string[];
+  /** Supported clip durations in seconds, when known. */
+  readonly durationsSeconds?: readonly number[];
+  /** Whether the model supports synchronized audio generation alongside video, when known. */
+  readonly generateAudio?: boolean;
+  /** Supported output frame rates in frames per second, when known. */
+  readonly fps?: readonly number[];
+  /** Compact video or image pricing metadata reported by AI Gateway, when available. */
+  readonly pricing?: Readonly<Record<string, unknown>>;
+  /** Built-in usage guidance and parameter caveats for this model, when available. */
+  readonly guidance?: string;
+}
+
+/** Policy filter restricting which video and image models are listed and permitted for generation. */
+export interface VideoModelFilter {
+  /** Zero Data Retention requirement (`true` or `"all"` requires `zdr === "all"`, `"some"` allows `"all"` or `"some"`, `false` disables ZDR filtering). */
+  readonly zdr?: boolean | "all" | "some";
+  /** No-training requirement (`true` or `"all"` requires `noTraining === "all"`, `"some"` allows `"all"` or `"some"`, `false` disables no-training filtering). */
+  readonly noTraining?: boolean | "all" | "some";
+  /** Case-insensitive allowlist of provider names matched against `provider` or the model ID prefix. */
+  readonly providers?: readonly string[];
+  /** Case-insensitive blocklist of provider names matched against `provider` or the model ID prefix. */
+  readonly excludeProviders?: readonly string[];
+  /** Optional custom predicate evaluated after declarative policy checks. */
+  readonly filter?: (model: CatalogModelInfo) => boolean;
+}
+
+/** Declarative policy filter object or custom predicate function restricting permitted models. */
+export type VideoModelFilterInput = VideoModelFilter | ((model: CatalogModelInfo) => boolean);
+
+/** Input parameters accepted by the `models` catalog discovery tool. */
+export interface ListModelsToolInput {
+  /** Filter models by modality (`"video"`, `"image"`, or `"all"`). Defaults to `"video"`. */
+  readonly type?: "video" | "image" | "all";
+  /** Filter video models supporting a specific operation such as `"video-editing"` or `"extend-video"`. */
+  readonly operation?: VideoOperation;
+  /** Filter video models supporting a specific resolution such as `"1080p"` or `"4k"`. */
+  readonly resolution?: string;
+  /** Filter video models by synchronized audio generation support. */
+  readonly audio?: boolean;
+  /** Filter models by provider name or model ID prefix (case-insensitive). */
+  readonly provider?: string;
+  /** Free-text search matched case-insensitively across model ID, name, description, provider, aliases, and guidance. */
+  readonly query?: string;
+}
+
+/** Output returned by the `models` catalog discovery tool. */
+export interface ListModelsToolOutput {
+  /** Configured default video model identifier. */
+  readonly defaultVideoModel: string;
+  /** Configured default keyframe image model identifier, when keyframe generation is enabled. */
+  readonly defaultImageModel?: string;
+  /** Configured preset aliases that remain permitted under any active `modelFilter`. */
+  readonly presets?: readonly {
+    /** Preset alias name configured in `models`. */
+    readonly alias: string;
+    /** Resolved model identifier for the preset alias. */
+    readonly modelId: string;
+  }[];
+  /** Summary of the active `modelFilter` policy applied to catalog results, when configured. */
+  readonly filteredBy?: {
+    /** Active Zero Data Retention filter requirement, when set. */
+    readonly zdr?: boolean | "all" | "some";
+    /** Active no-training filter requirement, when set. */
+    readonly noTraining?: boolean | "all" | "some";
+    /** Active provider allowlist, when set. */
+    readonly providers?: readonly string[];
+    /** Active provider blocklist, when set. */
+    readonly excludeProviders?: readonly string[];
+    /** Whether a custom predicate function is active. */
+    readonly customFilter?: boolean;
+  };
+  /** Permitted catalog models matching the requested filters, with defaults and presets ordered first. */
+  readonly models: readonly CatalogModelInfo[];
+  /** Total number of returned models. */
+  readonly total: number;
+}
+
 /** Resolved configuration object type for the `@eve/video` extension. */
 export type VideoExtensionConfig = typeof extension.config;
 

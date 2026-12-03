@@ -25,14 +25,14 @@ Video models drift on exact logos, UI layouts, product packaging, and on-screen 
 
 ## 3. Use a multi-model draft-to-hero pipeline
 
-When multiple video models or named presets are configured in `models`, match model cost and capability to the production stage:
+Match model cost and capability to the production stage—even when `models` presets are not pre-configured. Call `models` with capability filters (for example `models({ operation: "video-editing" })`, `models({ operation: "extend-video" })`, `models({ resolution: "1080p", audio: true })`, or `models({ type: "image" })`) to inspect live capabilities, pricing, and any active `modelFilter` policy (such as ZDR), then pass the exact `provider/model` ID (or configured preset alias) via `model`:
 
-| Stage            | Goal                                         | Typical models / presets                                               | Practice                                                                                |
-| ---------------- | -------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Draft / explore  | Test framing, pacing, and camera motion      | `grok-imagine-video-1.5-lite`, `seedance-2.5-flash` (`480p`/`720p`)    | Set `publish: false` during exploration so Slack stays uncluttered.                     |
-| Hero render      | Final visual fidelity, lighting, and audio   | `seedance-2.5`, `veo-3.1-generate-001`, `kling-v3.0`, `minimax-h3-max` | Reuse the proven prompt, locked `start`/`end` keyframes, and `references`.              |
-| Edit / extend    | Targeted fixes or smooth scene continuations | `grok-imagine-video`, `seedance-2.5`                                   | Pass `video: "take-02"`; omit `extend` to edit in place, or `extend: true` to continue. |
-| Upscale / polish | Sharpen and upscale a locked hero take       | `topaz/proteus`, `topaz/starlight-precise-2.6`                         | Run once the edit and timing are final.                                                 |
+| Stage            | Goal                                         | Typical `provider/model` IDs                                                                            | Practice                                                                                                    |
+| ---------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Draft / explore  | Test framing, pacing, and camera motion      | `spacexai/grok-imagine-video-1.5-lite`, `bytedance/seedance-2.5-flash` (`480p`/`720p`)                  | Set `publish: false` during exploration so Slack stays uncluttered.                                         |
+| Hero render      | Final visual fidelity, lighting, and audio   | `bytedance/seedance-2.5`, `google/veo-3.1-generate-001`, `klingai/kling-v3.0-i2v`, `minimax/minimax-h3` | Reuse the proven prompt, locked `start`/`end` keyframes, and `references`.                                  |
+| Edit / extend    | Targeted fixes or smooth scene continuations | `spacexai/grok-imagine-video`, `bytedance/seedance-2.5`, `google/veo-3.1-generate-001` (`extend: true`) | Pass `video: "take-02"`; omit `extend` to edit in place (Grok/Seedance), or set `extend: true` to continue. |
+| Upscale / polish | Sharpen and upscale a locked hero take       | `topaz/proteus`, `topaz/starlight-precise-2.6`                                                          | Run once the edit and timing are final.                                                                     |
 
 ## 4. Critique every important take with `inspect`
 

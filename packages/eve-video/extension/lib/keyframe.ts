@@ -4,6 +4,7 @@ import { generateImage } from "ai";
 import type { SandboxSession } from "eve/sandbox";
 import type { ToolModelOutput, ToolModelOutputContext } from "eve/tools";
 
+import { assertModelAllowedByFilter } from "./catalog.ts";
 import { recordSessionAssetsBestEffort, sessionVideoPrefix } from "./manifest.ts";
 import * as media from "./media.ts";
 import { DEFAULT_IMAGE_MODEL, resolveConfiguredImageModel } from "./model.ts";
@@ -40,9 +41,14 @@ export async function generateKeyframe(
   const signal = ctx.abortSignal;
   signal.throwIfAborted();
 
-  const { modelId, model } = resolveConfiguredImageModel(config, input.model);
+  const { modelId, model, isCustomInstance } = resolveConfiguredImageModel(config, input.model);
   const prompt = input.prompt.trim();
   if (!prompt) throw new Error("Keyframe prompt must be a non-empty string.");
+  await assertModelAllowedByFilter(
+    config,
+    { kind: "image", modelId, isCustomInstance },
+    { signal },
+  );
   for (const k of ["path", "name"] as const) {
     if (input[k] !== undefined && !input[k].trim()) {
       throw new Error(`Input "${k}" must be a non-empty string.`);

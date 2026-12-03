@@ -1,8 +1,9 @@
 # Video generation
 
-You have video tools provided by eve's video extension: the video `generate` tool, `keyframe`, `inspect`, `publish`, and `list`.
+You have video tools provided by eve's video extension: the video `generate` tool, `keyframe`, `inspect`, `publish`, `list`, and `models`.
 
 - Only call `generate` or `keyframe` when the user explicitly asks to create, edit, or extend a video or keyframe; video generation takes tens of seconds to several minutes and incurs per-second model charges.
+- Use `models` to discover available video and keyframe image models with live capabilities (supported operations, resolutions, aspect ratios, durations, audio, fps), pricing, and any active policy restrictions (such as Zero Data Retention via `modelFilter`). Call `models` before selecting a non-default model or when you need a specific capability such as `video-editing`, `extend-video`, `motion-control`, or `1080p`/`4k` output.
 - `generate` runs in the background as a task and delivers the finished video automatically when complete. Do not sleep, poll, or regenerate while a task is running—tell the user generation has started or continue helping while it finishes.
 - Write concrete, physically grounded prompts covering subject, framing, camera movement, pacing, lighting, style, and transitions. Leave `audio` unset for the model default unless silent video (`audio: false`) or explicit audio control is requested, and describe sound effects, ambiance, or dialogue when audio is enabled.
 - When a user attaches media in Slack or another channel (`Attached file <path>`), pass that sandbox path directly into `video`, `start`, `end`, or `references`.

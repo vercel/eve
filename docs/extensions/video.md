@@ -3,7 +3,7 @@ title: "Video Generation"
 description: "Generate, keyframe, inspect, edit, extend, and publish videos in eve agents with durable background workflow tasks, multi-model routing, provider-agnostic storage, and inline Slack delivery."
 ---
 
-`@eve/video` adds end-to-end video production to an eve agent. Mounting it registers five tools (`generate`, `keyframe`, `inspect`, `publish`, and `list`), the `video-production` skill, and model instructions. `<mount>__generate` runs as a background [workflow task](/docs/tools/workflows#run-calls-as-tasks-task) (`defineWorkflowTool({ task })`) backed by AI SDK or Vercel AI Gateway video models: each call returns a task receipt immediately, pauses without holding serverless compute, survives restarts and redeploys, and delivers the finished video in a `<task_result>` message. Output saves through a provider-agnostic storage interface with a compaction-proof session manifest, and `slackVideoRenderer()` uploads completed videos, cuts, and keyframes inline to Slack threads.
+`@eve/video` adds end-to-end video production to an eve agent. Mounting it registers six tools (`generate`, `keyframe`, `inspect`, `publish`, `list`, and `models`), the `video-production` skill, and model instructions. `<mount>__generate` runs as a background [workflow task](/docs/tools/workflows#run-calls-as-tasks-task) (`defineWorkflowTool({ task })`) backed by AI SDK or Vercel AI Gateway video models: each call returns a task receipt immediately, pauses without holding serverless compute, survives restarts and redeploys, and delivers the finished video in a `<task_result>` message. Output saves through a provider-agnostic storage interface with a compaction-proof session manifest, and `slackVideoRenderer()` uploads completed videos, cuts, and keyframes inline to Slack threads.
 
 ## Install and mount
 
@@ -33,6 +33,7 @@ Mounting at `agent/extensions/video.ts` adds these contributions under the `vide
 | `video__inspect`          | Tool                     | Probe container metadata and extract frames, contact sheets, or final frames via sandbox `ffmpeg`. |
 | `video__publish`          | Tool                     | Persist and deliver sandbox-edited cuts or promoted `publish: false` drafts to Slack.              |
 | `video__list`             | Tool                     | Recall session takes (`take-01`), keyframes (`kf-01`), and published cuts (`cut-01`) across turns. |
+| `video__models`           | Tool                     | Discover video and keyframe image models with live capabilities, pricing, and `modelFilter` state. |
 | `video__video-production` | Skill                    | Multi-shot playbook covering keyframes, draft-to-hero models, critique loops, and `ffmpeg` edits.  |
 
 String model IDs route through Vercel AI Gateway and require `AI_GATEWAY_API_KEY` or Vercel OIDC credentials. To call a provider directly without AI Gateway, pass an AI SDK v4 or v3 `VideoModel` to `model` (or `models`) and an AI SDK v4 or v3 `ImageModel` to `imageModel`.
@@ -41,14 +42,14 @@ String model IDs route through Vercel AI Gateway and require `AI_GATEWAY_API_KEY
 
 `@eve/video` exposes six subpaths:
 
-| Subpath              | Exports                                                                                                     |
-| -------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `@eve/video`         | Default export (`video`) extension factory.                                                                 |
-| `@eve/video/tools`   | `generate`, `keyframe`, `inspect`, `publish`, and `list` tool definitions (read `extension.config` lazily). |
-| `@eve/video/types`   | Public TypeScript interfaces for tool inputs, progress updates, outputs, manifest assets, and models.       |
-| `@eve/video/storage` | `localDisk()`, `inMemory()`, and `VideoStorage` contract types.                                             |
-| `@eve/video/vercel`  | `vercelBlob()` storage adapter and `VercelBlobVideoStorageOptions`.                                         |
-| `@eve/video/slack`   | `slackVideoRenderer()` and `SlackVideoRendererOptions` for inline Slack thread uploads.                     |
+| Subpath              | Exports                                                                                                               |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `@eve/video`         | Default export (`video`) extension factory.                                                                           |
+| `@eve/video/tools`   | `generate`, `keyframe`, `inspect`, `publish`, `list`, and `models` tool definitions (read `extension.config` lazily). |
+| `@eve/video/types`   | Public TypeScript interfaces for tool inputs, progress updates, outputs, catalog models, `modelFilter`, and models.   |
+| `@eve/video/storage` | `localDisk()`, `inMemory()`, and `VideoStorage` contract types.                                                       |
+| `@eve/video/vercel`  | `vercelBlob()` storage adapter and `VercelBlobVideoStorageOptions`.                                                   |
+| `@eve/video/slack`   | `slackVideoRenderer()` and `SlackVideoRendererOptions` for inline Slack thread uploads.                               |
 
 ## Background execution and webhooks
 
@@ -96,9 +97,36 @@ export default video({
 - **Model list (`(string | VideoModelLike)[]`):** pass `models: ["bytedance/seedance-2.5-flash", "bytedance/seedance-2.5", "google/veo-3.1-generate-001"]` to surface those models (and their guidance) in the prompt or register custom `VideoModel` instances without aliases.
 - **Separate mounts:** mount `@eve/video` at separate paths (for example `agent/extensions/video.ts` and `agent/extensions/video-hq.ts`) when you want distinct defaults, limits, or approval policies per model.
 
+### Discover models and filter by policy
+
+`<mount>__models` queries the live Vercel AI Gateway `/v1/models` catalog (cached in memory for 5 minutes), merges any configured custom `VideoModel` / `ImageModel` instances and `models` aliases, and filters by modality (`type`), capability (`operation`, `resolution`, `audio`), `provider`, or free-text `query`.
+
+To restrict which video and keyframe image models your agent can list or invoke—for example, enforcing Zero Data Retention (ZDR) on Vercel—configure `modelFilter`:
+
+```ts title="agent/extensions/video.ts"
+import video from "@eve/video";
+
+export default video({
+  modelFilter: {
+    zdr: true,
+    noTraining: "all",
+    providers: ["google", "spacexai"],
+    excludeProviders: ["bytedance"],
+    filter: (model) => model.type === "image" || model.generateAudio !== false,
+  },
+});
+```
+
+You can also pass a bare predicate function `modelFilter: (model) => model.zdr === "all"` or a minimal ZDR-only policy `modelFilter: { zdr: true }`:
+
+- **Compliance levels (`zdr`, `noTraining`):** `true` or `"all"` requires `"all"` compliance, `"some"` allows `"all"` or `"some"`, and `false` disables that check.
+- **Provider allowlist / blocklist (`providers`, `excludeProviders`):** case-insensitive match against `model.provider` (`owned_by`) or the model ID prefix.
+- **Custom predicate (`filter` or function shorthand):** receives each `CatalogModelInfo` entry (including live capabilities, compliance posture, pricing, `aliases`, and `isDefault`).
+- **Fail-closed pre-flight enforcement:** when `modelFilter` is active, both `<mount>__generate` and `<mount>__keyframe` verify the resolved model against the filtered catalog before staging media or calling the provider, rejecting excluded or unlisted Gateway model IDs with zero provider billing. `<mount>__models` also filters reported `presets` to compliant models.
+
 ## Multi-shot workflow and session tools
 
-The five tools share a session-scoped manifest (persisted to backing storage and mirrored to the sandbox) that assigns short IDs—`take-01` for generated videos, `kf-01` for keyframes, and `cut-01` for published cuts—so the agent can reference earlier assets across long sessions and context compaction.
+The studio tools share a session-scoped manifest (persisted to backing storage and mirrored to the sandbox) that assigns short IDs—`take-01` for generated videos, `kf-01` for keyframes, and `cut-01` for published cuts—so the agent can reference earlier assets across long sessions and context compaction.
 
 ### Lock visuals with keyframes
 
@@ -116,8 +144,8 @@ To edit or extend an earlier clip, call `<mount>__generate` with `video` set to 
 
 - **`spacexai/grok-imagine-video` (default, and direct xAI models):** forwards `video` via `providerOptions.xai.videoUrl` and sets `mode: "extend-video"` when `extend: true`. On edits, `resolution` is also omitted because Grok rejects it. Local bytes and `storageKey` inputs stage automatically or sign via `storage.getSignedUrl` (including on private Vercel Blob stores).
 - **`bytedance/seedance-2.5` and `bytedance/seedance-2.5-flash`:** prepends `video` as the first entry of `inputReferences` (before additional `references`) and omits `aspectRatio` (including from `defaults`) on extensions as well as edits.
-- **`bfl/flux-3-video`, `topaz/*`, and other models:** prepends `video` as the first entry of `inputReferences` with explicit `mediaType`, staging large local inputs to public HTTPS storage on AI Gateway async models.
-- **Generation-only models (such as Google Veo):** iterate by generating a new take with a refined `prompt`, optionally reusing `seed`, `start`, `end`, or image `references`.
+- **`bfl/flux-3-video`, `google/veo-3.1-generate-001` / `google/veo-3.1-fast-generate-001` (`extend: true`), `topaz/*`, and other models:** prepends `video` as the first entry of `inputReferences` with explicit `mediaType`, staging large local inputs to public HTTPS storage on AI Gateway async models. Non-lite Veo models allow `extend: true` but block in-place edits without `extend: true`.
+- **Generation-only models (such as `spacexai/grok-imagine-video-1.5*` and `google/veo-3.1-lite`):** iterate by generating a new take with a refined `prompt`, optionally reusing `seed`, `start`, `end`, or image `references`.
 
 ### Inspect takes and chain frames
 
@@ -278,19 +306,20 @@ export default slackChannel({
 
 ### Extension options (`@eve/video`)
 
-| Option            | Type                                                                          | Default                                                                    | Description                                                                                                                                                              |
-| ----------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `model`           | `string \| VideoModelLike`                                                    | `"spacexai/grok-imagine-video"`                                            | Default Gateway model ID or AI SDK v4/v3 `VideoModel` instance.                                                                                                          |
-| `models`          | `VideoModelsConfig`                                                           | None                                                                       | Optional preset alias map (`Record<string, string \| VideoModelLike>`) or list of video models highlighted in guidance and resolvable by alias/ID per call.              |
-| `imageModel`      | `string \| ImageModelLike \| false`                                           | `"spacexai/grok-imagine-image-2.0"`                                        | Image model ID or AI SDK v4/v3 `ImageModel` for `<mount>__keyframe`, or `false` to disable keyframe generation.                                                          |
-| `storage`         | `VideoStorage \| false`                                                       | Auto-selected                                                              | External storage adapter, or `false` to disable automatic storage selection.                                                                                             |
-| `gateway`         | `{ apiKey?: string; baseURL?: string; headers?: Record<string, string> }`     | Default AI Gateway credentials                                             | Custom Vercel AI Gateway connection options for string model IDs.                                                                                                        |
-| `defaults`        | `{ aspectRatio?, resolution?, duration?, audio?, fps? }`                      | None                                                                       | Default generation parameters applied when a tool call omits them.                                                                                                       |
-| `poll`            | `{ intervalMs?: number; timeoutMs?: number }`                                 | `intervalMs: 5000`, `timeoutMs: 600000`                                    | `sleep()` polling interval (`100`–`60000` ms) and timeout (`100`–`7200000` ms) for asynchronous jobs.                                                                    |
-| `webhook`         | `"auto" \| "never"`                                                           | `"auto"`                                                                   | Uses `createWebhook({ respondWith: "manual" })` when the model supports native terminal webhooks and the host has a public `https://` URL. Set `"never"` to always poll. |
-| `limits`          | `{ maxDurationSeconds?, maxVideosPerCall?, maxInputBytes?, maxOutputBytes? }` | `maxVideosPerCall: 4`, `maxInputBytes: 100 MiB`, `maxOutputBytes: 512 MiB` | Validation caps checked before submitting jobs or downloading output. `maxDurationSeconds` has no default cap.                                                           |
-| `approval`        | `Approval<GenerateVideoToolInput>`                                            | None                                                                       | Approval policy or configuration gating `generate` tool execution.                                                                                                       |
-| `providerOptions` | `Record<string, Record<string, unknown>>`                                     | None                                                                       | Provider-specific options forwarded to the underlying video model call.                                                                                                  |
+| Option            | Type                                                                          | Default                                                                    | Description                                                                                                                                                                  |
+| ----------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`           | `string \| VideoModelLike`                                                    | `"spacexai/grok-imagine-video"`                                            | Default Gateway model ID or AI SDK v4/v3 `VideoModel` instance.                                                                                                              |
+| `models`          | `VideoModelsConfig`                                                           | None                                                                       | Optional preset alias map (`Record<string, string \| VideoModelLike>`) or list of video models highlighted in guidance and resolvable by alias/ID per call.                  |
+| `imageModel`      | `string \| ImageModelLike \| false`                                           | `"spacexai/grok-imagine-image-2.0"`                                        | Image model ID or AI SDK v4/v3 `ImageModel` for `<mount>__keyframe`, or `false` to disable keyframe generation.                                                              |
+| `modelFilter`     | `VideoModelFilterInput`                                                       | None                                                                       | Policy object (`{ zdr?, noTraining?, providers?, excludeProviders?, filter? }`) or predicate restricting models listed by `models` and permitted by `generate` / `keyframe`. |
+| `storage`         | `VideoStorage \| false`                                                       | Auto-selected                                                              | External storage adapter, or `false` to disable automatic storage selection.                                                                                                 |
+| `gateway`         | `{ apiKey?: string; baseURL?: string; headers?: Record<string, string> }`     | Default AI Gateway credentials                                             | Custom Vercel AI Gateway connection options for string model IDs.                                                                                                            |
+| `defaults`        | `{ aspectRatio?, resolution?, duration?, audio?, fps? }`                      | None                                                                       | Default generation parameters applied when a tool call omits them.                                                                                                           |
+| `poll`            | `{ intervalMs?: number; timeoutMs?: number }`                                 | `intervalMs: 5000`, `timeoutMs: 600000`                                    | `sleep()` polling interval (`100`–`60000` ms) and timeout (`100`–`7200000` ms) for asynchronous jobs.                                                                        |
+| `webhook`         | `"auto" \| "never"`                                                           | `"auto"`                                                                   | Uses `createWebhook({ respondWith: "manual" })` when the model supports native terminal webhooks and the host has a public `https://` URL. Set `"never"` to always poll.     |
+| `limits`          | `{ maxDurationSeconds?, maxVideosPerCall?, maxInputBytes?, maxOutputBytes? }` | `maxVideosPerCall: 4`, `maxInputBytes: 100 MiB`, `maxOutputBytes: 512 MiB` | Validation caps checked before submitting jobs or downloading output. `maxDurationSeconds` has no default cap.                                                               |
+| `approval`        | `Approval<GenerateVideoToolInput>`                                            | None                                                                       | Approval policy or configuration gating `generate` tool execution.                                                                                                           |
+| `providerOptions` | `Record<string, Record<string, unknown>>`                                     | None                                                                       | Provider-specific options forwarded to the underlying video model call.                                                                                                      |
 
 ### Slack renderer options (`@eve/video/slack`)
 
@@ -366,6 +395,12 @@ export default slackChannel({
 | `publish`  | `caption`     | `string`                                        | No       | Optional caption sent above the uploaded video in Slack (`initial_comment`).                                                     |
 | `list`     | `kind`        | `"video" \| "keyframe" \| "published" \| "all"` | No       | Filter session assets by category. Defaults to `"all"`.                                                                          |
 | `list`     | `limit`       | `number`                                        | No       | Maximum number of recent assets to return (`1`–`200`). Defaults to `50`.                                                         |
+| `models`   | `type`        | `"video" \| "image" \| "all"`                   | No       | Filter catalog models by modality. Defaults to `"video"`; `"image"` models are omitted when `imageModel: false`.                 |
+| `models`   | `operation`   | `VideoOperation`                                | No       | Filter video models supporting a specific operation (such as `"video-editing"`, `"extend-video"`, or `"motion-control"`).        |
+| `models`   | `resolution`  | `string`                                        | No       | Filter video models supporting a specific resolution (such as `"480p"`, `"720p"`, `"1080p"`, or `"4k"`).                         |
+| `models`   | `audio`       | `boolean`                                       | No       | Filter video models by synchronized audio generation support.                                                                    |
+| `models`   | `provider`    | `string`                                        | No       | Filter models by provider or owner name (case-insensitive).                                                                      |
+| `models`   | `query`       | `string`                                        | No       | Free-text search matched across model ID, name, description, provider, aliases, operations, and guidance.                        |
 
 ### Tool outputs
 
@@ -374,6 +409,7 @@ export default slackChannel({
 - **`<mount>__inspect` (`InspectVideoToolOutput`):** returns container metadata (`width`, `height`, `durationSeconds`, `hasAudio`, `videoCodec`, `audioCodec`), optional extracted `frames`, and a tiled `contactSheet`.
 - **`<mount>__publish` (`PublishVideoToolOutput`):** returns `{ status: "published", publish: true, id?, sourceId?, title?, caption?, videos }`.
 - **`<mount>__list` (`ListVideosToolOutput`):** returns `{ assets, total }` with chronologically ordered `SessionMediaAsset` entries.
+- **`<mount>__models` (`ListModelsToolOutput`):** returns `{ defaultVideoModel, defaultImageModel?, presets?, filteredBy?, models, total }` with `CatalogModelInfo` entries ordered with defaults and presets first.
 
 `bytes` is `0` when the provider delivers directly to caller-managed storage (`uploaded`). For `vercelBlob()`, `storageKey` is the unprefixed logical `key` (matching `localDisk()` and `inMemory()`), while the blob pathname in Vercel Blob is `${prefix}/${key}`.
 

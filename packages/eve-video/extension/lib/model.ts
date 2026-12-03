@@ -1,6 +1,12 @@
 import { createGateway, gateway } from "ai";
 
-import type { ImageModelLike, VideoExtensionConfig, VideoModelLike } from "./types.ts";
+import type {
+  ImageModelLike,
+  ListModelsToolOutput,
+  VideoExtensionConfig,
+  VideoModelFilterInput,
+  VideoModelLike,
+} from "./types.ts";
 
 export const DEFAULT_VIDEO_MODEL = "spacexai/grok-imagine-video";
 export const DEFAULT_IMAGE_MODEL = "spacexai/grok-imagine-image-2.0";
@@ -32,7 +38,7 @@ const MODEL_GUIDANCE: readonly [RegExp, string][] = [
   ],
   [
     /(?:^|\/)veo-/i,
-    "Resolutions: 720p, 1080p, or 4k. Aspect ratios: 16:9 or 9:16 only. Durations: 4, 6, or 8s only. Supports `start`/`end` frames and up to 3 JPG/PNG image `references` (do not combine `references` with `start`/`end`); no native in-place video edit.",
+    "Resolutions: 720p, 1080p, or 4k. Aspect ratios: 16:9 or 9:16 only. Durations: 4, 6, or 8s only. Supports `start`/`end` frames, up to 3 JPG/PNG image `references` (do not combine `references` with `start`/`end`), and `extend: true` on `veo-3.1-generate-001` / `veo-3.1-fast-generate-001` (no in-place video edit).",
   ],
   [
     /(?:^|\/)kling-v(?:3\.0|2\.6|2\.5).*motion-control/i,
@@ -69,13 +75,13 @@ const MODEL_GUIDANCE: readonly [RegExp, string][] = [
   [/^heygen\//i, "Avatar and presenter video generation model."],
 ];
 
-interface ConfiguredModelEntry {
+export interface ConfiguredModelEntry {
   readonly alias?: string;
   readonly modelId: string;
   readonly input: string | VideoModelLike;
 }
 
-const guidanceForModel = (modelId: string): string | undefined =>
+export const guidanceForModel = (modelId: string): string | undefined =>
   MODEL_GUIDANCE.find(([re]) => re.test(modelId))?.[1];
 
 const hasBaseModelFields = (v: unknown): v is object => {
@@ -142,6 +148,53 @@ function extraModelEntries(
   return entries;
 }
 
+export function getConfiguredModelEntries(
+  models: VideoExtensionConfig["models"],
+): readonly ConfiguredModelEntry[] {
+  return extraModelEntries(models, false);
+}
+
+const normalizeComplianceFilter = (
+  value: boolean | "all" | "some" | undefined,
+): "all" | "some" | undefined =>
+  value === true || value === "all" ? "all" : value === "some" ? "some" : undefined;
+
+export function summarizeModelFilter(
+  filter: VideoModelFilterInput | undefined,
+): ListModelsToolOutput["filteredBy"] {
+  if (filter === undefined) return undefined;
+  if (typeof filter === "function") return { customFilter: true };
+  const zdr = normalizeComplianceFilter(filter.zdr);
+  const noTraining = normalizeComplianceFilter(filter.noTraining);
+  const providers =
+    filter.providers !== undefined
+      ? filter.providers.map((p) => p.trim()).filter(Boolean)
+      : undefined;
+  const excludeProviders =
+    filter.excludeProviders && filter.excludeProviders.length > 0
+      ? filter.excludeProviders.map((p) => p.trim()).filter(Boolean)
+      : undefined;
+  const customFilter = typeof filter.filter === "function" ? true : undefined;
+  const summary: {
+    zdr?: "all" | "some";
+    noTraining?: "all" | "some";
+    providers?: readonly string[];
+    excludeProviders?: readonly string[];
+    customFilter?: boolean;
+  } = {
+    ...(zdr !== undefined && { zdr }),
+    ...(noTraining !== undefined && { noTraining }),
+    ...(providers !== undefined && { providers }),
+    ...(excludeProviders && excludeProviders.length > 0 && { excludeProviders }),
+    ...(customFilter && { customFilter }),
+  };
+  return Object.keys(summary).length > 0 ? summary : undefined;
+}
+
+export function hasActiveModelFilter(filter: VideoModelFilterInput | undefined): boolean {
+  return summarizeModelFilter(filter) !== undefined;
+}
+
 export function describeDefaultModel(config: VideoExtensionConfig): string {
   return safeIdOf(config.model ?? DEFAULT_VIDEO_MODEL) ?? DEFAULT_VIDEO_MODEL;
 }
@@ -199,6 +252,25 @@ export function formatConfiguredModelGuidance(config: VideoExtensionConfig): str
       ? `- Active \`keyframe\` image model: \`${imageModel}\`.`
       : "- Keyframe image generation (`keyframe` tool) is disabled (`imageModel: false`).",
   );
+
+  const filterSummary = summarizeModelFilter(config.modelFilter);
+  if (filterSummary) {
+    const parts = [
+      filterSummary.zdr !== undefined && `zdr=${filterSummary.zdr}`,
+      filterSummary.noTraining !== undefined && `noTraining=${filterSummary.noTraining}`,
+      filterSummary.providers !== undefined && `providers=${filterSummary.providers.join(",")}`,
+      filterSummary.excludeProviders !== undefined &&
+        `excludeProviders=${filterSummary.excludeProviders.join(",")}`,
+      filterSummary.customFilter && "customFilter=true",
+    ].filter(Boolean) as string[];
+    lines.push(
+      `- Active modelFilter: ${parts.join(", ")} (call \`models\` to list permitted video and image models).`,
+    );
+  } else {
+    lines.push(
+      "- Call `models` to discover additional video and keyframe image models, live capabilities, and pricing.",
+    );
+  }
 
   const defs = [
     config.defaults?.duration !== undefined && `duration=${config.defaults.duration}s`,
@@ -262,7 +334,11 @@ export function resolveJobModel(config: VideoExtensionConfig, modelId: string) {
 export function resolveConfiguredImageModel(
   config: VideoExtensionConfig,
   requestedModel?: string,
-): { readonly modelId: string; readonly model: ImageModelLike } {
+): {
+  readonly modelId: string;
+  readonly model: ImageModelLike;
+  readonly isCustomInstance: boolean;
+} {
   if (config.imageModel === false) {
     throw new Error("Keyframe image generation is disabled by configuration (imageModel: false).");
   }
@@ -276,7 +352,7 @@ export function resolveConfiguredImageModel(
       isImageModelLike(cfg) &&
       cfg.modelId === trimmed
     ) {
-      return { modelId: cfg.modelId, model: cfg };
+      return { modelId: cfg.modelId, model: cfg, isCustomInstance: true };
     }
     return resolveGatewayModel("image", trimmed, config.gateway, isImageModelLike);
   }
@@ -293,14 +369,14 @@ function resolveGatewayModel<T extends { readonly modelId: string }>(
   input: string | T,
   gwOpts: VideoExtensionConfig["gateway"],
   guard: (v: unknown) => v is T,
-): { readonly modelId: string; readonly model: T } {
+): { readonly modelId: string; readonly model: T; readonly isCustomInstance: boolean } {
   const cap = kind === "video" ? "Video" : "Image";
   const method = kind === "video" ? "videoModel" : "imageModel";
   if (typeof input !== "string") {
     if (!guard(input)) {
       throw new Error(`Configured ${kind} model must be a model ID or v4/v3 ${cap}Model.`);
     }
-    return { modelId: input.modelId, model: input };
+    return { modelId: input.modelId, model: input, isCustomInstance: true };
   }
   const id = input.trim();
   if (!id) throw new Error(`${cap} model ID must be a non-empty string.`);
@@ -308,7 +384,7 @@ function resolveGatewayModel<T extends { readonly modelId: string }>(
   const check = (
     resolved: unknown,
     source?: string,
-  ): { readonly modelId: string; readonly model: T } => {
+  ): { readonly modelId: string; readonly model: T; readonly isCustomInstance: boolean } => {
     if (!guard(resolved)) {
       throw new Error(
         source
@@ -316,7 +392,7 @@ function resolveGatewayModel<T extends { readonly modelId: string }>(
           : `Resolved ${kind} model "${id}" is not a valid v4/v3 ${kind} model.`,
       );
     }
-    return { modelId: resolved.modelId, model: resolved };
+    return { modelId: resolved.modelId, model: resolved, isCustomInstance: false };
   };
 
   if (gwOpts) {

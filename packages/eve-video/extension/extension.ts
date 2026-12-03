@@ -4,7 +4,12 @@ import { z } from "zod";
 
 import { isImageModelLike, isVideoModelLike } from "./lib/model.ts";
 import type { VideoStorage } from "./lib/storage/types.ts";
-import type { GenerateVideoToolInput, ImageModelLike, VideoModelLike } from "./lib/types.ts";
+import type {
+  CatalogModelInfo,
+  GenerateVideoToolInput,
+  ImageModelLike,
+  VideoModelLike,
+} from "./lib/types.ts";
 
 const str = () => z.string().min(1).optional();
 const modelInputSchema = z.union([
@@ -16,8 +21,13 @@ const imageModelInputSchema = z.union([
   z.string().min(1),
   z.custom<ImageModelLike>(isImageModelLike, "expected a v4 or v3 image model"),
 ]);
+const complianceFilterSchema = z.union([z.boolean(), z.enum(["all", "some"])]);
+const modelFilterPredicateSchema = z.custom<(model: CatalogModelInfo) => boolean>(
+  (v) => typeof v === "function",
+  "expected a model filter predicate function",
+);
 
-/** Adds durable video generation, keyframe creation, inspection, publishing, and session history tools to an eve agent. */
+/** Adds durable video generation, keyframe creation, inspection, publishing, model discovery, and session history tools to an eve agent. */
 export default defineExtension({
   config: z.object({
     /** Default video model ID or v4/v3 model instance (defaults to `"spacexai/grok-imagine-video"`). */
@@ -28,6 +38,26 @@ export default defineExtension({
       .optional(),
     /** Image model ID or v4/v3 model instance for `keyframe` generation (defaults to `"spacexai/grok-imagine-image-2.0"`), or `false` to disable. */
     imageModel: imageModelInputSchema.optional(),
+    /** Optional policy filter restricting which video and image models are listed by `models` and permitted by `generate` and `keyframe`. */
+    modelFilter: z
+      .union([
+        modelFilterPredicateSchema,
+        z
+          .object({
+            /** Zero Data Retention requirement (`true` or `"all"` requires `zdr === "all"`, `"some"` allows `"all"` or `"some"`, `false` disables ZDR filtering). */
+            zdr: complianceFilterSchema.optional(),
+            /** No-training requirement (`true` or `"all"` requires `noTraining === "all"`, `"some"` allows `"all"` or `"some"`, `false` disables no-training filtering). */
+            noTraining: complianceFilterSchema.optional(),
+            /** Case-insensitive allowlist of provider names matched against `provider` or the model ID prefix. */
+            providers: z.array(z.string().trim().min(1)).optional(),
+            /** Case-insensitive blocklist of provider names matched against `provider` or the model ID prefix. */
+            excludeProviders: z.array(z.string().trim().min(1)).optional(),
+            /** Optional custom predicate evaluated after declarative policy checks. */
+            filter: modelFilterPredicateSchema.optional(),
+          })
+          .strict(),
+      ])
+      .optional(),
     /** Storage adapter for generated videos, or `false` to disable external storage. */
     storage: z
       .union([

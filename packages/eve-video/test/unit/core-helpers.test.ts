@@ -358,7 +358,26 @@ describe("model resolution, webhook verification, and in-memory storage", () => 
     const customImage = H.createImageModel({ modelId: "acme/studio-img" }).model;
     assert.match(
       Mod.formatConfiguredModelGuidance({ imageModel: customImage }),
-      /Active `keyframe` image model: `acme\/studio-img`\./,
+      /Active `keyframe` image model: `acme\/studio-img`\.[\s\S]*Call `models` to discover additional video and keyframe image models/,
+    );
+
+    assert.match(
+      Mod.formatConfiguredModelGuidance({ modelFilter: { zdr: true } }),
+      /Active modelFilter: zdr=all \(call `models` to list permitted video and image models\)\./,
+    );
+    assert.match(
+      Mod.formatConfiguredModelGuidance({
+        modelFilter: { providers: ["google"], excludeProviders: ["bytedance"] },
+      }),
+      /Active modelFilter: providers=google, excludeProviders=bytedance/,
+    );
+    assert.match(
+      Mod.formatConfiguredModelGuidance({ modelFilter: (m) => m.zdr === "all" }),
+      /Active modelFilter: customFilter=true/,
+    );
+    assert.match(
+      Mod.formatConfiguredModelGuidance({ model: "google/veo-3.1-generate-001" }),
+      /extend: true.*veo-3\.1-generate-001/,
     );
   });
 

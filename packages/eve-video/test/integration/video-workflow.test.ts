@@ -7,6 +7,7 @@ import { always, type ApprovalConfiguration } from "eve/tools/approval";
 import { FatalError, type WorkflowWebhookRequest } from "eve/workflow";
 
 import extension from "../../extension/extension.ts";
+import { clearModelCatalogCache } from "../../extension/lib/catalog.ts";
 import {
   createIdempotencyKey,
   isTransientProviderError,
@@ -248,6 +249,7 @@ async function runTask(deps: R.VideoWorkflowTaskDeps<Token>, ctx = H.createFakeS
 
 afterEach(() => {
   extension({});
+  clearModelCatalogCache();
 });
 
 describe("pre-flight gating before paid submission", () => {
@@ -395,7 +397,7 @@ describe("pre-flight gating before paid submission", () => {
     eq(arbitraryModel.startCalls.length, 1);
 
     const clipSb = mkSb({ "clips/in.mp4": H.MP4_BYTES });
-    for (const modelId of ["spacexai/grok-imagine-video-1.5", "google/veo-3.1-generate-001"]) {
+    for (const modelId of ["spacexai/grok-imagine-video-1.5", "google/veo-3.1-lite"]) {
       const staged = inMemory({ baseUrl: "https://cdn.test/no-edit" });
       const f = mkAsync({ modelId, provider: "gateway" });
       extension({ model: f.model, storage: staged });
@@ -406,6 +408,75 @@ describe("pre-flight gating before paid submission", () => {
         );
       }
       deq([f.startCalls.length, staged.keys()], [0, []]);
+    }
+
+    const veoStaged = inMemory({ baseUrl: "https://cdn.test/veo-extend" });
+    const veo = mkAsync({ modelId: "google/veo-3.1-generate-001", provider: "gateway" });
+    extension({ model: veo.model, storage: veoStaged });
+    await failStep(
+      () => sub({ prompt: "Edit", video: "clips/in.mp4" }, { sandbox: clipSb }),
+      /does not support in-place video editing via "video"/,
+    );
+    deq([veo.startCalls.length, veoStaged.keys()], [0, []]);
+    const veoExt = await sub(
+      { prompt: "Continue shot", video: "clips/in.mp4", extend: true, duration: 6 },
+      { sandbox: clipSb },
+    );
+    eq(veoExt.kind, "async");
+    eq(veo.startCalls.length, 1);
+    eq(veo.startCalls[0].duration, 6);
+    const veoRefs = veo.startCalls[0].inputReferences as readonly {
+      type: string;
+      mediaType?: string;
+    }[];
+    eq(veoRefs.length, 1);
+    eq(veoRefs[0].mediaType, "video/mp4");
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "google/veo-3.1-generate-001",
+              name: "Veo 3.1",
+              type: "video",
+              owned_by: "google",
+              zdr: "all",
+            },
+            {
+              id: "bytedance/seedance-2.5",
+              name: "Seedance 2.5",
+              type: "video",
+              owned_by: "bytedance",
+              zdr: "none",
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    try {
+      const policyStorage = inMemory({ baseUrl: "https://cdn.test/zdr" });
+      const blockedModel = mkAsync({ modelId: "bytedance/seedance-2.5", provider: "gateway" });
+      const allowedModel = mkAsync({ modelId: "google/veo-3.1-generate-001", provider: "gateway" });
+      extension({
+        model: blockedModel.model,
+        models: { hero: allowedModel.model },
+        storage: policyStorage,
+        modelFilter: { zdr: true },
+      });
+      await failStep(
+        () => sub({ prompt: "Blocked by ZDR", video: "clips/in.mp4" }, { sandbox: clipSb }),
+        /Model "bytedance\/seedance-2\.5" is excluded by modelFilter \(zdr: "none"\)/,
+      );
+      deq([blockedModel.startCalls.length, policyStorage.keys()], [0, []]);
+
+      const allowedRes = await sub({ prompt: "Allowed ZDR", model: "hero" });
+      eq(allowedRes.kind, "async");
+      eq(allowedModel.startCalls.length, 1);
+    } finally {
+      globalThis.fetch = origFetch;
+      clearModelCatalogCache();
     }
 
     const imgSb = mkSb({

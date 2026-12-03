@@ -5,6 +5,7 @@ import type { JsonValue } from "eve/events";
 import type { ToolDefinition, WorkflowStepToolContext } from "eve/tools";
 
 import extension from "../../extension/extension.ts";
+import { clearModelCatalogCache } from "../../extension/lib/catalog.ts";
 import { shellQuote } from "../../extension/lib/inspect.ts";
 import { MAX_MODEL_OUTPUT_IMAGE_BYTES } from "../../extension/lib/keyframe.ts";
 import {
@@ -19,6 +20,7 @@ import { submitVideoStep } from "../../extension/lib/workflow-steps.ts";
 import inspectTool from "../../extension/tools/inspect.ts";
 import keyframeTool from "../../extension/tools/keyframe.ts";
 import listTool from "../../extension/tools/list.ts";
+import modelsTool from "../../extension/tools/models.ts";
 import publishTool from "../../extension/tools/publish.ts";
 import * as H from "../helpers.ts";
 
@@ -111,6 +113,7 @@ function createMockFfmpegSandbox(
 
 afterEach(() => {
   extension({});
+  clearModelCatalogCache();
 });
 
 describe("video__keyframe tool", () => {
@@ -872,5 +875,112 @@ describe("video__publish, video__list, and multi-turn Slack iteration lifecycle"
       /not found/,
     );
     eq(imgModel.generateCalls.length, 0);
+  });
+
+  test("video__models lists filtered live catalog and video__keyframe enforces modelFilter pre-flight", async () => {
+    const storage = inMemory({ baseUrl: "https://media.test/zdr-kf" });
+    const blockedImg = H.createImageModel({
+      modelId: "bytedance/seedream-4",
+      provider: "gateway",
+      images: [H.createPngWithDimensions(640, 360)],
+    });
+    const allowedImg = H.createImageModel({
+      modelId: "spacexai/grok-imagine-image-2.0",
+      provider: "gateway",
+      images: [H.createPngWithDimensions(640, 360)],
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "spacexai/grok-imagine-video",
+              name: "Grok Imagine Video",
+              type: "video",
+              owned_by: "xai",
+              zdr: "all",
+              video_capabilities: {
+                supported_operations: ["text-to-video", "video-editing", "extend-video"],
+                supported_resolutions: ["480p", "720p"],
+                generate_audio: true,
+              },
+            },
+            {
+              id: "bytedance/seedance-2.5",
+              name: "Seedance 2.5",
+              type: "video",
+              owned_by: "bytedance",
+              zdr: "none",
+              video_capabilities: {
+                supported_operations: ["text-to-video", "video-editing"],
+                supported_resolutions: ["1080p"],
+                generate_audio: true,
+              },
+            },
+            {
+              id: "spacexai/grok-imagine-image-2.0",
+              name: "Grok Imagine Image 2.0",
+              type: "image",
+              owned_by: "xai",
+              zdr: "all",
+              pricing: { input: "0", image: "0.02" },
+            },
+            {
+              id: "bytedance/seedream-4",
+              name: "Seedream 4",
+              type: "image",
+              owned_by: "bytedance",
+              zdr: "none",
+              pricing: { input: "0", image: "0.04" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+
+    try {
+      const ctx = H.createFakeStepContext({ toolName: "video__models" });
+      extension({
+        imageModel: blockedImg.model,
+        models: { hero: "bytedance/seedance-2.5", edit: "spacexai/grok-imagine-video" },
+        storage,
+        modelFilter: { zdr: true },
+      });
+
+      const listOut = await runTool(modelsTool, { type: "all" }, ctx);
+      eq(listOut.total, 2);
+      deq(listOut.filteredBy, { zdr: "all" });
+      deq(listOut.presets, [{ alias: "edit", modelId: "spacexai/grok-imagine-video" }]);
+      deq(
+        listOut.models.map((m) => m.id),
+        ["spacexai/grok-imagine-video", "spacexai/grok-imagine-image-2.0"],
+      );
+      assert.ok(modelsTool.label && typeof modelsTool.label === "object");
+      eq(modelsTool.label.start?.({}), "Listing video models");
+      eq(modelsTool.label.complete?.({}, listOut), "Found 2 models");
+      const toolOut = await modelsTool.toModelOutput!(listOut, ctx as never);
+      eq(toolOut.type, "json");
+
+      await assert.rejects(
+        () => runTool(keyframeTool, { prompt: "Blocked keyframe" }, ctx),
+        /Model "bytedance\/seedream-4" is excluded by modelFilter \(zdr: "none"\)/,
+      );
+      eq(blockedImg.generateCalls.length, 0);
+
+      extension({
+        imageModel: allowedImg.model,
+        storage,
+        modelFilter: { zdr: true },
+      });
+      const kfOut = await runTool(keyframeTool, { prompt: "Allowed ZDR keyframe" }, ctx);
+      eq(kfOut.status, "completed");
+      eq(kfOut.model, "spacexai/grok-imagine-image-2.0");
+      eq(allowedImg.generateCalls.length, 1);
+    } finally {
+      globalThis.fetch = origFetch;
+      clearModelCatalogCache();
+    }
   });
 });
