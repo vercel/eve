@@ -5,7 +5,6 @@ import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import type { SpecExtraModule as ProgrammaticAgentModule } from "#compiler/normalize-manifest.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import {
   finalizeInstrumentationProviders,
@@ -65,32 +64,6 @@ function scriptedModel(name: Choice, served: Choice[]) {
 async function runTwoTurns(): Promise<readonly Choice[]> {
   const served: Choice[] = [];
   const models = { first: scriptedModel("first", served), second: scriptedModel("second", served) };
-  const modules: ProgrammaticAgentModule[] = [
-    {
-      loadNamespace: async () => ({
-        default: defineHook({
-          events: {
-            "turn.started": async (_event, ctx) => {
-              await new Promise((resolve) => setTimeout(resolve, 50));
-              const asksForSecond = JSON.stringify(ctx.turn?.input).includes("second");
-              choice.update(() => (asksForSecond ? "second" : "first"));
-            },
-          },
-        }),
-      }),
-      logicalPath: "hooks/choose.ts",
-    },
-    {
-      loadNamespace: async () => ({
-        default: defineTool({
-          description: "Look something up.",
-          execute: async () => ({ found: true }),
-          inputSchema: {},
-        }),
-      }),
-      logicalPath: "tools/lookup.ts",
-    },
-  ];
   const runtime = await createTestRuntime({
     agent: {
       definition: defineAgent({
@@ -101,7 +74,24 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
       }),
       name: "hook-state",
     },
-    modules,
+    hooks: {
+      choose: defineHook({
+        events: {
+          "turn.started": async (_event, ctx) => {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            const asksForSecond = JSON.stringify(ctx.turn?.input).includes("second");
+            choice.update(() => (asksForSecond ? "second" : "first"));
+          },
+        },
+      }),
+    },
+    tools: {
+      lookup: defineTool({
+        description: "Look something up.",
+        execute: async () => ({ found: true }),
+        inputSchema: {},
+      }),
+    },
   });
   const continuationToken = "http:hook-state";
 

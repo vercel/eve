@@ -104,12 +104,9 @@ describe("schedule creation and invocation", () => {
       run: dispatched,
     });
     const app = await createTestRuntime({
-      modules: [
-        {
-          logicalPath: "schedules/requests.ts",
-          loadNamespace: async () => ({ default: subscription }),
-        },
-      ],
+      schedules: {
+        requests: subscription,
+      },
     });
     await app.runAsSession(undefined, async () => {
       await bindCaller();
@@ -295,12 +292,9 @@ describe("schedule creation and invocation", () => {
       },
     });
     const app = await createTestRuntime({
-      modules: [
-        {
-          logicalPath: "schedules/workflows.ts",
-          loadNamespace: async () => ({ default: workflows }),
-        },
-      ],
+      schedules: {
+        workflows: workflows,
+      },
     });
     await app.runAsSession(undefined, async () => {
       await bindCaller();
@@ -531,12 +525,9 @@ describe("schedule creation and invocation", () => {
       },
     });
     const app = await createTestRuntime({
-      modules: [
-        {
-          logicalPath: "schedules/prepared.ts",
-          loadNamespace: async () => ({ default: subscription }),
-        },
-      ],
+      schedules: {
+        prepared: subscription,
+      },
     });
     await app.runAsSession(undefined, async () => {
       await bindCaller();
@@ -682,16 +673,12 @@ describe("schedule creation and invocation", () => {
         }),
         name: "scheduled-slack-follow",
       },
-      modules: [
-        {
-          logicalPath: "channels/slack.ts",
-          loadNamespace: async () => ({ default: slack }),
-        },
-        {
-          logicalPath: "schedules/workflows.ts",
-          loadNamespace: async () => ({ default: workflows }),
-        },
-      ],
+      channels: {
+        slack: slack,
+      },
+      schedules: {
+        workflows: workflows,
+      },
     });
 
     await app.run(async () => {

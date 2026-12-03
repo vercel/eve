@@ -124,10 +124,12 @@ describe("turnStepOn usage attributes", () => {
         }),
         name: "usage-coalesce-multi-call",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-        { loadNamespace: async () => ({ default: lookup }), logicalPath: "tools/lookup.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
+      tools: {
+        lookup: lookup,
+      },
     });
 
     await app.run(async () => {
@@ -212,9 +214,9 @@ describe("turnStepOn usage attributes", () => {
         }),
         name: "usage-overlap-single-call",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
     });
 
     await app.run(async () => {
@@ -320,10 +322,12 @@ describe("turnStepOn usage attributes", () => {
         }),
         name: "usage-flush-on-cancel",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-        { loadNamespace: async () => ({ default: lookup }), logicalPath: "tools/lookup.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
+      tools: {
+        lookup: lookup,
+      },
     });
 
     await app.run(async () => {
@@ -409,10 +413,12 @@ describe("turnStepOn usage attributes", () => {
         }),
         name: "usage-overlap-inline-tools",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-        { loadNamespace: async () => ({ default: slowTool }), logicalPath: "tools/slow_tool.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
+      tools: {
+        slow_tool: slowTool,
+      },
     });
 
     await app.run(async () => {
@@ -477,10 +483,12 @@ describe("turnStepOn usage attributes", () => {
         }),
         name: "usage-overlap-parallel-and-retry",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-        { loadNamespace: async () => ({ default: tool }), logicalPath: "tools/parallel_tool.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
+      tools: {
+        parallel_tool: tool,
+      },
     });
 
     await app.run(async () => {

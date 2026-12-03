@@ -197,19 +197,14 @@ beforeEach(async () => {
   };
   const { manifest, moduleMap } = await compileFromMemory({
     model: "openai/gpt-5.4",
-    modules: [
-      {
-        logicalPath: "connections/issues.ts",
-        loadNamespace: async () => ({
-          default: defineMcpClientConnection({
-            url: connection.url,
-            description: connection.description,
-            auth: connection.authorization,
-            experimental: { events: { onEvent: callback, onGap: gap, onTerminated: terminated } },
-          }),
-        }),
-      },
-    ],
+    connections: {
+      issues: defineMcpClientConnection({
+        url: connection.url,
+        description: connection.description,
+        auth: connection.authorization,
+        experimental: { events: { onEvent: callback, onGap: gap, onTerminated: terminated } },
+      }),
+    },
   });
   const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
   const root = graph.root;

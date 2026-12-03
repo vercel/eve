@@ -22,9 +22,9 @@ describe("pending session history", () => {
     const continuationToken = "drop-history-session";
     const runtime = await createTestRuntime({
       agent: { name: "pending-history" },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/drop.ts" },
-      ],
+      channels: {
+        drop: channel,
+      },
     });
 
     await runtime.run(async () => {

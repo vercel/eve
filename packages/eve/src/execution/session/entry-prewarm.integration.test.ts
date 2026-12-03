@@ -64,28 +64,23 @@ async function waitForPrewarmStep(runId: string): Promise<void> {
 }
 
 function sandboxHook() {
-  return {
-    logicalPath: "hooks/sandbox.ts",
-    loadNamespace: async () => ({
-      default: defineHook({
-        events: {
-          async "turn.started"(_event, ctx) {
-            await ctx.getSandbox();
-          },
-        },
-      }),
-    }),
-  };
+  return defineHook({
+    events: {
+      async "turn.started"(_event, ctx) {
+        await ctx.getSandbox();
+      },
+    },
+  });
 }
 
 describe("session prewarmers", () => {
   it.each([
-    { usage: "uses", modules: [sandboxHook()], expected: ["resume"] },
-    { usage: "never uses", modules: [], expected: [] },
-  ])("prewarms the sandbox before a turn that $usage it", async ({ modules, expected }) => {
+    { usage: "uses", hooks: { sandbox: sandboxHook() }, expected: ["resume"] },
+    { usage: "never uses", hooks: undefined, expected: [] },
+  ])("prewarms the sandbox before a turn that $usage it", async ({ hooks, expected }) => {
     const runtime = await createTestRuntime({
       agent: { name: "prewarm-sandbox" },
-      modules,
+      ...(hooks !== undefined && { hooks }),
     });
     await runtime.run(async () => {
       const run = await startSessionOwner(workflowEntry, [

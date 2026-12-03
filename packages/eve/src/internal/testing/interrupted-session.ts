@@ -113,49 +113,41 @@ export async function withInterruptedSession(
       }),
       name,
     },
-    modules: [
-      {
-        loadNamespace: async () => ({
-          default: defineHook({
-            events: {
-              [options.interruptAfter?.type ?? "session.started"]() {
-                seen += 1;
-                if (
-                  options.interruptAfter !== undefined &&
-                  seen === (options.interruptAfter.nth ?? 1)
-                )
-                  armed = true;
-              },
-            },
-          }),
-        }),
-        logicalPath: "hooks/interrupt.ts",
-      },
-      ...options.tools.map((tool) => ({
-        loadNamespace: async () => ({
-          default: tool.program
-            ? workflow({ mode: "execute", tools: true })
-            : tool.workflow
-              ? defineWorkflowTool({
-                  approval: tool.approval === true ? { request: always() } : undefined,
-                  description: `Run ${tool.name} for Alice.`,
-                  execute: deployServiceWorkflow,
-                  inputSchema: { properties: { service: { type: "string" } }, type: "object" },
-                })
-              : defineTool({
-                  approval: tool.approval === true ? { request: always() } : undefined,
-                  description: `Run ${tool.name} for Alice.`,
-                  execute: async (_input, ctx) => {
-                    ran.push(tool.name);
-                    if (tool.execute !== undefined) return await tool.execute(ctx);
-                    return { done: tool.name };
-                  },
-                  inputSchema: z.object({}).passthrough(),
-                }),
-        }),
-        logicalPath: `tools/${tool.name}.ts`,
-      })),
-    ],
+    hooks: {
+      interrupt: defineHook({
+        events: {
+          [options.interruptAfter?.type ?? "session.started"]() {
+            seen += 1;
+            if (options.interruptAfter !== undefined && seen === (options.interruptAfter.nth ?? 1))
+              armed = true;
+          },
+        },
+      }),
+    },
+    tools: Object.fromEntries(
+      options.tools.map((tool) => [
+        tool.name,
+        tool.program
+          ? workflow({ mode: "execute", tools: true })
+          : tool.workflow
+            ? defineWorkflowTool({
+                approval: tool.approval === true ? { request: always() } : undefined,
+                description: `Run ${tool.name} for Alice.`,
+                execute: deployServiceWorkflow,
+                inputSchema: { properties: { service: { type: "string" } }, type: "object" },
+              })
+            : defineTool({
+                approval: tool.approval === true ? { request: always() } : undefined,
+                description: `Run ${tool.name} for Alice.`,
+                execute: async (_input, ctx) => {
+                  ran.push(tool.name);
+                  if (tool.execute !== undefined) return await tool.execute(ctx);
+                  return { done: tool.name };
+                },
+                inputSchema: z.object({}).passthrough(),
+              }),
+      ]),
+    ),
   });
   const continuationToken = `http:${name}`;
   const events: SessionStreamEvent[] = [];

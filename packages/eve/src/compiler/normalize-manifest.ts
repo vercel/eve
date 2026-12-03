@@ -147,6 +147,7 @@ import {
   type AuthoredModuleGraph,
 } from "#internal/authored-module-graph.js";
 import { readExtensionSourceRoot, readMountedExtensionConfig } from "#shared/extension-source.js";
+import { INSTRUCTIONS_BRAND } from "#shared/instructions-definition.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineInstructions } from "#public/definitions/instructions.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";
@@ -214,6 +215,20 @@ export async function compileAgentManifestWithModuleGraph(
 }
 
 const MOUNTED_EXTENSION_SYMBOL = Symbol.for("eve.mounted-extension");
+
+function isSingleInstructionsDefinition(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (Reflect.get(value, INSTRUCTIONS_BRAND) === true) return true;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length === 0 || typeof record.content !== "string") return false;
+  return keys.every(
+    (key) =>
+      key === "content" ||
+      (key === "role" &&
+        (record.role === undefined || record.role === "system" || record.role === "user")),
+  );
+}
 
 function isMountedExtensionMarker(value: unknown): boolean {
   return (
@@ -364,19 +379,32 @@ export async function compileAgentSpec(
       const qualify = (p: string) =>
         namespace === undefined ? p : qualifyExtensionContributionLogicalPath(p, namespace);
       if (contrib.instructions !== undefined) {
-        const list = Array.isArray(contrib.instructions)
-          ? contrib.instructions
-          : [contrib.instructions];
-        list.forEach((entry: AgentInstructionSpec, i: number) =>
+        const raw = contrib.instructions;
+        const entries: ReadonlyArray<readonly [string, AgentInstructionSpec]> =
+          typeof raw === "object" &&
+          raw !== null &&
+          !Array.isArray(raw) &&
+          !isDynamicSentinel(raw) &&
+          !isSingleInstructionsDefinition(raw)
+            ? Object.entries(raw as Readonly<Record<string, AgentInstructionSpec>>).map(
+                ([name, entry]) => [`instructions/${name}.ts`, entry] as const,
+              )
+            : (Array.isArray(raw) ? raw : [raw]).map(
+                (entry: AgentInstructionSpec, i: number, a) => [
+                  a.length === 1 ? "instructions.ts" : `instructions/${i}.ts`,
+                  entry,
+                ],
+              );
+        for (const [path, entry] of entries) {
           addValue(
-            qualify(list.length === 1 ? "instructions.ts" : `instructions/${i}.ts`),
+            qualify(path),
             typeof entry === "string" ? defineInstructions({ content: entry }) : entry,
             layer,
             owner,
             prefix,
             mountId,
-          ),
-        );
+          );
+        }
       }
       for (const folder of SPEC_CONTRIBUTION_FOLDERS) {
         for (const [name, raw] of Object.entries(contrib[folder] ?? {})) {
