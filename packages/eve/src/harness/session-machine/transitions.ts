@@ -64,7 +64,7 @@ import {
   type CallsBack,
 } from "#harness/hitl/sign-ins.js";
 import { forwardedFrom, type Relay, type WorkflowAskRoute } from "#harness/hitl/relays.js";
-import { omitClientContext, readClientContext } from "#internal/client-context.js";
+import { omitClientContext } from "#internal/client-context.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";
 import type { ApprovedCall, ProgramCallResult, SuspendedStep, TurnState } from "./state.js";
 import { isProgramCall, programsOf, resumePrograms, withoutPrograms } from "./programs.js";
@@ -161,21 +161,19 @@ export function clearQueuedClientContext(view: SessionView): Transition {
 }
 
 function withoutQueuedClientContext(turn: TurnState): TurnState {
-  if (turn.queued === undefined || readClientContext(turn.queued) === undefined) return turn;
+  if (turn.queued === undefined) return turn;
   const rest = omitClientContext(turn.queued);
-  if (
-    rest.message === undefined &&
-    rest.outputSchema === undefined &&
-    (rest.answers?.length ?? 0) === 0 &&
-    (rest.context?.length ?? 0) === 0 &&
-    (rest.history?.length ?? 0) === 0 &&
-    (rest.deliveries?.length ?? 0) === 0 &&
-    (rest.runtimeActionResults?.length ?? 0) === 0
-  ) {
-    const { queued: _queued, ...withoutQueued } = turn;
-    return withoutQueued;
-  }
-  return { ...turn, queued: rest };
+  if (rest === turn.queued) return turn;
+  const { queued: _queued, ...withoutQueued } = turn;
+  return rest.message !== undefined ||
+    rest.outputSchema !== undefined ||
+    (rest.answers?.length ?? 0) > 0 ||
+    (rest.context?.length ?? 0) > 0 ||
+    (rest.history?.length ?? 0) > 0 ||
+    (rest.deliveries?.length ?? 0) > 0 ||
+    (rest.runtimeActionResults?.length ?? 0) > 0
+    ? { ...withoutQueued, queued: rest }
+    : withoutQueued;
 }
 
 export function complete(view: SessionView): Transition {

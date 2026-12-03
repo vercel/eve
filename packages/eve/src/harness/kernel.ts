@@ -261,20 +261,17 @@ function hasStepInput(input: HarnessStepInput | undefined): boolean {
 }
 
 async function takeQueuedClientContext(step: Step, turn: TurnInput): Promise<TurnInput> {
+  const view = step.view();
+  const queued = readClientContext(view.turn.queued);
   if (
-    awaitsProviderToolResult(step.session.history) &&
-    (hasQueuedTurnInput(step.view()) || turn.storedClientContext === undefined)
+    queued === undefined ||
+    (awaitsProviderToolResult(step.session.history) && hasQueuedTurnInput(view))
   ) {
     return turn;
   }
-  const queuedClientContext = readClientContext(step.view().turn.queued);
-  if (queuedClientContext === undefined) return turn;
-  await step.apply(clearQueuedClientContext(step.view()));
+  await step.apply(clearQueuedClientContext(view));
   return {
     ...turn,
-    clientContext:
-      turn.clientContext === undefined
-        ? queuedClientContext
-        : [...queuedClientContext, ...turn.clientContext],
+    clientContext: turn.clientContext === undefined ? queued : [...queued, ...turn.clientContext],
   };
 }

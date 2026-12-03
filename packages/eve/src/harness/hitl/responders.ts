@@ -48,6 +48,7 @@ export interface PendingResponder {
   readonly responder: SessionAuthContext;
   readonly expiresAt: number;
   readonly challenges?: readonly AuthorizationChallenge[];
+  readonly clientContext?: readonly string[];
 }
 
 export interface ResponderCheck {
@@ -109,6 +110,7 @@ export function checkResponders(
 
 export interface WeighedResponders extends Transition {
   readonly challenges: readonly AuthorizationChallenge[];
+  readonly clientContext?: readonly string[];
   readonly unavailable: readonly string[];
 }
 
@@ -123,6 +125,8 @@ export async function weighResponders(
   const recorded = view.responders;
   const events: SessionEvent[] = [];
   const challenges: AuthorizationChallenge[] = [];
+  const clientContext: string[] = [];
+  const seenDeliveries = new Set<string>();
   const unavailable: string[] = [];
   const upsert: Record<string, PendingResponder> = {};
   const revised = revisedAnswers(view, input.now);
@@ -157,6 +161,10 @@ export async function weighResponders(
     switch (weighed.kind) {
       case "allowed":
         events.push(responseAdmitted(responseId));
+        if (pending.clientContext !== undefined && !seenDeliveries.has(row.deliveryId)) {
+          seenDeliveries.add(row.deliveryId);
+          clientContext.push(...pending.clientContext);
+        }
         break;
       case "refused":
         events.push(responseSettled(responseId, "refused", weighed.reason));
@@ -185,8 +193,18 @@ export async function weighResponders(
       }
     }
   }
+  if (seenDeliveries.size > 0) {
+    for (const [responseId, pending] of Object.entries(upsert)) {
+      const deliveryId = tables.responses[responseId]?.deliveryId;
+      if (deliveryId !== undefined && seenDeliveries.has(deliveryId)) {
+        const { clientContext: _clientContext, ...withoutContext } = pending;
+        upsert[responseId] = withoutContext;
+      }
+    }
+  }
   return transition({
     challenges,
+    ...(clientContext.length > 0 && { clientContext }),
     events,
     responders: upsert,
     turn: view.turn,

@@ -14,6 +14,7 @@ import {
   CANCELLED_CALL_RESULT,
   cancel,
   clear,
+  clearQueuedClientContext,
   completeSignIn,
   controlled,
   discardAttempt,
@@ -46,6 +47,7 @@ import { createStreamChecker } from "#protocol/session-events/checker.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { attachClientContext, readClientContext } from "#internal/client-context.js";
 import type { HarnessSession } from "#harness/types.js";
 import { withOpenTurn, withPublished, withQueuedInput } from "#internal/testing/session-machine.js";
 
@@ -1398,6 +1400,28 @@ describe("a remote agent's relayed sign-in", () => {
       ).toEqual([answers[0]]);
     },
   );
+});
+
+describe("queued clientContext cleanup", () => {
+  it("clears turn.queued when only clientContext is queued and preserves other queued fields on fail and clear", () => {
+    const open = withOpenTurn(BASE, { sequence: 0, stepIndex: 0, turnId });
+    const onlyContext = withQueuedInput(open, attachClientContext({}, ["Page: /rows"]));
+    const withMessage = withQueuedInput(
+      open,
+      attachClientContext({ message: "Follow up" }, ["Page: /rows"]),
+    );
+
+    expect(clearQueuedClientContext(viewOf(onlyContext)).turn.queued).toBeUndefined();
+    const clearedWithMessage = clearQueuedClientContext(viewOf(withMessage)).turn.queued;
+    expect(clearedWithMessage?.message).toBe("Follow up");
+    expect(readClientContext(clearedWithMessage)).toBeUndefined();
+
+    expect(fail(viewOf(onlyContext), { code: "ERR", message: "boom" }).turn.queued).toBeUndefined();
+    const failedWithMessage = fail(viewOf(withMessage), { code: "ERR", message: "boom" }).turn
+      .queued;
+    expect(failedWithMessage?.message).toBe("Follow up");
+    expect(readClientContext(failedWithMessage)).toBeUndefined();
+  });
 });
 
 function committed(

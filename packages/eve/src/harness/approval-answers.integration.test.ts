@@ -7,6 +7,7 @@ import type { ApprovalResponsePolicy } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { queuedInput } from "#harness/session-machine/view.js";
 import { attachClientContext } from "#internal/client-context.js";
 import { createTestKernel, type TestKernelConfig } from "#internal/testing/kernel.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
@@ -87,7 +88,43 @@ function setup(
     if (opened?.type !== "interaction.opened") throw new Error(`No approval for ${toolName}.`);
     return opened.data.interactionId;
   };
-  return { approvalOf, events, model, sandbox, session, step };
+  const answer = (
+    toolName: string,
+    optionId: string,
+    options: {
+      readonly clientContext?: readonly string[];
+      readonly id?: string;
+      readonly principalId?: string;
+      readonly withDelivery?: boolean;
+    } = {},
+  ): HarnessStepInput => {
+    const id = options.id ?? `${toolName}-${optionId}`;
+    const input: HarnessStepInput = {
+      answers: [
+        {
+          deliveryId: `d-${id}`,
+          interactionId: approvalOf(toolName),
+          optionId,
+          ...(options.principalId !== undefined && {
+            responder: {
+              attributes: {},
+              authenticator: "test",
+              principalId: options.principalId,
+              principalType: "user" as const,
+            },
+          }),
+          responseId: `r-${id}`,
+        },
+      ],
+      ...(options.withDelivery === true && {
+        deliveries: [{ deliveryId: `d-${id}`, parts: [] }],
+      }),
+    };
+    return options.clientContext === undefined
+      ? input
+      : attachClientContext(input, options.clientContext);
+  };
+  return { answer, approvalOf, events, model, sandbox, session, step };
 }
 
 describe("approval answers (real AI SDK)", () => {
@@ -363,19 +400,7 @@ describe("approval answers (real AI SDK)", () => {
     );
     const afterCancel = await fixture.step(
       parked.session,
-      attachClientContext(
-        {
-          answers: [
-            {
-              deliveryId: "d-cancel",
-              interactionId: fixture.approvalOf("delete_row"),
-              optionId: "deny",
-              responseId: "r-cancel",
-            },
-          ],
-        },
-        ["Page: /rows/3"],
-      ),
+      fixture.answer("delete_row", "deny", { clientContext: ["Page: /rows/3"], id: "cancel" }),
     );
     expect(fixture.model.doStreamCalls).toHaveLength(2);
     expect(typeof afterCancel.next).toBe("function");
@@ -438,24 +463,13 @@ describe("approval answers (real AI SDK)", () => {
     const parked = await fixture.step(fixture.session, { message: "Search and delete row 3." });
     let result = await fixture.step(
       parked.session,
-      attachClientContext(
-        {
-          answers: [
-            {
-              deliveryId: "d-cancel",
-              interactionId: fixture.approvalOf("delete_row"),
-              optionId: "deny",
-              responseId: "r-cancel",
-            },
-          ],
-        },
-        ["Page: /rows/3"],
-      ),
+      fixture.answer("delete_row", "deny", { clientContext: ["Page: /rows/3"], id: "cancel" }),
     );
     while (typeof result.next === "function") result = await fixture.step(result.session);
 
     expect(fixture.model.doStreamCalls).toHaveLength(2);
     expect(fixture.model.doStreamCalls[1]?.prompt.at(-1)?.role).toBe("tool");
+    expect(JSON.stringify(fixture.model.doStreamCalls[1]?.prompt)).toContain("Page: /rows/3");
     expect(result.settledTurn).toEqual({ output: "Cancelled." });
 
     const nextTurn = await fixture.step(result.session, { message: "Next turn." });
@@ -489,19 +503,7 @@ describe("approval answers (real AI SDK)", () => {
     const parked = await fixture.step(fixture.session, { message: "Delete row 3." });
     let result = await fixture.step(
       parked.session,
-      attachClientContext(
-        {
-          answers: [
-            {
-              deliveryId: "d-cancel",
-              interactionId: fixture.approvalOf("delete_row"),
-              optionId: "deny",
-              responseId: "r-cancel",
-            },
-          ],
-        },
-        ["Page: /rows/3"],
-      ),
+      fixture.answer("delete_row", "deny", { clientContext: ["Page: /rows/3"], id: "cancel" }),
     );
     while (typeof result.next === "function") result = await fixture.step(result.session);
 
@@ -513,67 +515,85 @@ describe("approval answers (real AI SDK)", () => {
     expect(JSON.stringify(fixture.model.doStreamCalls[1]?.prompt)).not.toContain("Page: /rows/3");
   });
 
-  it("stays parked when a partial or refused approval answer carries clientContext and preserves it until resumed", async () => {
-    const refusedFixture = setup([gated("deploy")]);
-    const refusedParked = await refusedFixture.step(refusedFixture.session, {
-      message: "Deploy release.",
-    });
-    const refused = await refusedFixture.step(
-      refusedParked.session,
-      attachClientContext(
-        {
-          answers: [
-            {
-              deliveryId: "d-bogus",
-              interactionId: refusedFixture.approvalOf("deploy"),
-              optionId: "bogus",
-              responseId: "r-bogus",
-            },
-          ],
-        },
-        ["Page: /stale"],
-      ),
+  it("stays parked on refused or partial approval answers, drops refused clientContext, and preserves accepted context", async () => {
+    const deploy = gated("deploy", ({ response }) =>
+      response.principal?.principalId === "alice"
+        ? { status: "allowed" }
+        : { reason: "Only Alice may deploy.", status: "rejected" },
     );
-    expect(refused.next).toBeNull();
-    expect(refused.held).toEqual({ kind: "request" });
-
-    const deploy = gated("deploy");
     const notify = gated("notify");
     const fixture = setup([deploy, notify]);
     const parked = await fixture.step(fixture.session, { message: "Deploy and notify." });
 
-    const partial = await fixture.step(
+    const refusedSync = await fixture.step(
       parked.session,
-      attachClientContext(
-        {
-          answers: [
-            {
-              deliveryId: "d-deploy",
-              interactionId: fixture.approvalOf("deploy"),
-              optionId: "approve",
-              responseId: "r-deploy",
-            },
-          ],
-        },
-        ["Page: /deploy"],
-      ),
+      fixture.answer("notify", "bogus", {
+        clientContext: ["Page: /stale"],
+        id: "bogus-1",
+        withDelivery: true,
+      }),
+    );
+    expect(refusedSync.next).toBeNull();
+    expect(refusedSync.held).toEqual({ kind: "request" });
+    expect(queuedInput(refusedSync.session.state)).toBeUndefined();
+
+    const replayedRefused = await fixture.step(
+      refusedSync.session,
+      fixture.answer("notify", "bogus", {
+        clientContext: ["Page: /replayed-stale"],
+        id: "bogus-1",
+        withDelivery: true,
+      }),
+    );
+    expect(replayedRefused.next).toBeNull();
+    expect(replayedRefused.held).toEqual({ kind: "request" });
+    expect(queuedInput(replayedRefused.session.state)).toBeUndefined();
+
+    const partial = await fixture.step(
+      replayedRefused.session,
+      fixture.answer("notify", "approve", { clientContext: ["Page: /notify"], id: "notify" }),
     );
     expect(partial.next).toBeNull();
     expect(partial.held).toEqual({ kind: "request" });
 
-    const settled = await fixture.step(partial.session, {
-      answers: [
-        {
-          deliveryId: "d-notify",
-          interactionId: fixture.approvalOf("notify"),
-          optionId: "approve",
-          responseId: "r-notify",
-        },
-      ],
-    });
+    const refusedAfterPartial = await fixture.step(
+      partial.session,
+      fixture.answer("deploy", "bogus", { clientContext: ["Page: /stale-2"], id: "bogus-2" }),
+    );
+    expect(refusedAfterPartial.next).toBeNull();
+    expect(refusedAfterPartial.held).toEqual({ kind: "request" });
+
+    let refusedPolicy = await fixture.step(
+      refusedAfterPartial.session,
+      fixture.answer("deploy", "approve", {
+        clientContext: ["Page: /rejected"],
+        id: "bob",
+        principalId: "bob",
+      }),
+    );
+    while (typeof refusedPolicy.next === "function") {
+      refusedPolicy = await fixture.step(refusedPolicy.session);
+    }
+    expect(refusedPolicy.next).toBeNull();
+    expect(refusedPolicy.held).toEqual({ kind: "request" });
+
+    let settled = await fixture.step(
+      refusedPolicy.session,
+      fixture.answer("deploy", "approve", {
+        clientContext: ["Page: /deploy"],
+        id: "alice",
+        principalId: "alice",
+      }),
+    );
+    while (typeof settled.next === "function") settled = await fixture.step(settled.session);
     expect(settled.next).toBeNull();
     expect(fixture.model.doStreamCalls).toHaveLength(2);
-    expect(JSON.stringify(fixture.model.doStreamCalls[1]?.prompt)).toContain("Page: /deploy");
+    const resumedPrompt = JSON.stringify(fixture.model.doStreamCalls[1]?.prompt);
+    expect(resumedPrompt).toContain("Page: /notify");
+    expect(resumedPrompt).toContain("Page: /deploy");
+    expect(resumedPrompt).not.toContain("Page: /stale");
+    expect(resumedPrompt).not.toContain("Page: /replayed-stale");
+    expect(resumedPrompt).not.toContain("Page: /rejected");
   });
 
   it("parks cleanly when approving a workflow tool with clientContext and passes it once results return", async () => {
@@ -587,19 +607,7 @@ describe("approval answers (real AI SDK)", () => {
 
     const running = await fixture.step(
       parked.session,
-      attachClientContext(
-        {
-          answers: [
-            {
-              deliveryId: "d-approve",
-              interactionId: fixture.approvalOf("deploy"),
-              optionId: "approve",
-              responseId: "r-approve",
-            },
-          ],
-        },
-        ["Page: /deploy"],
-      ),
+      fixture.answer("deploy", "approve", { clientContext: ["Page: /deploy"], id: "approve" }),
     );
     expect(running.next).toBeNull();
 
