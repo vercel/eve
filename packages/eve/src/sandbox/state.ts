@@ -115,7 +115,9 @@ export type SandboxPreparation = (open: () => Promise<SandboxSession>) => Promis
 
 export interface SandboxAccess {
   readonly environment?: SandboxEnvironmentIdentity;
+  readonly sessionId?: string;
   captureState(): Promise<SandboxState>;
+  currentGeneration?(): string | null;
   delete?(options?: SandboxDeleteOptions): Promise<void>;
   get(): Promise<SandboxSession | null>;
   open(): Promise<SandboxSession | null>;
