@@ -195,20 +195,27 @@ export async function readSandboxBounded(
 
   const nonce = `__EVE_READ_${randomUUID().replaceAll("-", "")}__`;
   const nonceBytes = Buffer.from(nonce, "ascii");
-  const command = `p=${shellQuote(path)}; if [ ! -e "$p" ]; then exit 43; fi; if [ ! -f "$p" ]; then exit 44; fi; printf '%s' ${shellQuote(nonce)}; head -c ${limit + 1} -- "$p"`;
+  const maxB64Chars = Math.ceil(limit / 3) * 4;
+  const maxEncodedBytes = maxB64Chars + Math.ceil(maxB64Chars / 60) + 64;
+  const command = `p=${shellQuote(path)}; if [ ! -e "$p" ]; then exit 43; fi; if [ ! -f "$p" ]; then exit 44; fi; command -v head >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1 || exit 127; printf '%s' ${shellQuote(nonce)}; head -c ${limit + 1} -- "$p" | base64`;
   const proc = await sandbox.spawn({ command, signal });
 
   let foundNonce = false;
   let pending: Buffer = Buffer.alloc(0);
   const payloadChunks: Uint8Array[] = [];
-  let payloadBytes = 0;
+  let payloadStreamBytes = 0;
+  let payloadB64Chars = 0;
   let payloadOverflow = false;
   const stderrChunks: Uint8Array[] = [];
   let stderrBytes = 0;
 
   const appendPayload = (slice: Uint8Array, fail: (err: Error) => void) => {
-    payloadBytes += slice.byteLength;
-    if (payloadBytes > limit) {
+    payloadStreamBytes += slice.byteLength;
+    for (let i = 0; i < slice.byteLength; i += 1) {
+      const c = slice[i];
+      if (c !== 0x0a && c !== 0x0d && c !== 0x20 && c !== 0x09) payloadB64Chars += 1;
+    }
+    if (payloadStreamBytes > maxEncodedBytes || payloadB64Chars > maxB64Chars) {
       payloadOverflow = true;
       fail(new media.StreamLimitExceededError(limit));
       return;
@@ -272,6 +279,14 @@ export async function readSandboxBounded(
   if (!foundNonce) {
     throw new Error(`Failed to read sandbox file "${path}": missing stream marker.`);
   }
-  const out = Buffer.concat(payloadChunks, payloadBytes);
+  const b64 = Buffer.concat(payloadChunks, payloadStreamBytes)
+    .toString("ascii")
+    .replace(/\s+/g, "");
+  const out = Buffer.from(b64, "base64");
+  if (out.byteLength > limit) {
+    throw limitErrorMessage
+      ? new Error(limitErrorMessage)
+      : new media.StreamLimitExceededError(limit);
+  }
   return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }

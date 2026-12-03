@@ -618,6 +618,10 @@ describe("bounded sandbox streaming I/O via spawn", () => {
 
   test("readSandboxBounded strips login preamble with split nonce, maps exit 43/44, and kills process on overflow", async () => {
     const sig = new AbortController().signal;
+    const allBytes = Uint8Array.from({ length: 256 }, (_, i) => i);
+    const wrappedB64 = Buffer.from(allBytes)
+      .toString("base64")
+      .replace(/(.{76})/g, "$1\n");
     const normalSb = H.createFakeSandbox(undefined, {
       onSpawn(command) {
         const m = /'(__EVE_READ_[a-f0-9]+__)'/.exec(command);
@@ -627,7 +631,7 @@ describe("bounded sandbox streaming I/O via spawn", () => {
         return {
           stdout: mkStream([
             enc(`Welcome to bash!\n${nonce.slice(0, half)}`),
-            H.concatBytes(enc(nonce.slice(half)), H.PNG_BYTES),
+            enc(`${nonce.slice(half)}${wrappedB64}`),
           ]),
           stderr: mkStream([]),
           wait: async () => ({ exitCode: 0 }),
@@ -635,7 +639,7 @@ describe("bounded sandbox streaming I/O via spawn", () => {
         };
       },
     });
-    deq(await readSandboxBounded(normalSb, "frame.png", 1024, sig), H.PNG_BYTES);
+    deq(await readSandboxBounded(normalSb, "frame.png", 1024, sig), allBytes);
 
     const missingSb = H.createFakeSandbox(undefined, {
       onSpawn() {
@@ -676,7 +680,7 @@ describe("bounded sandbox streaming I/O via spawn", () => {
                 return;
               }
               pulled += 1;
-              c.enqueue(new Uint8Array(1024));
+              c.enqueue(enc("A".repeat(1024)));
             },
           }),
           stderr: mkStream([]),
