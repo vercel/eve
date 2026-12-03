@@ -57,7 +57,7 @@ Outside Vercel and without a linked project, such as in CI or on a self-hosted s
 
 ## Live sandbox options
 
-`open()` accepts Vercel compute resources, timeout, environment variables, network policy, and Drive mounts. They apply only when eve creates the sandbox. Reopening the sandbox or resuming it keeps the original environment variables, mounts, and network policy. This also applies to sandboxes created without a snapshot: the configured network policy is active during base setup, even if initialization fails. Pass `env` to `run()` or `spawn()` to override a variable for one command, or call `setNetworkPolicy()` to change the live policy.
+`open()` accepts Vercel compute resources, timeout, environment variables, network policy, managed credentials, and Drive mounts. They apply only when eve creates the sandbox. Reopening the sandbox or resuming it keeps the original environment variables, mounts, and network policy. This also applies to sandboxes created without a snapshot: the configured network policy is active during base setup, even if initialization fails. Pass `env` to `run()` or `spawn()` to override a variable for one command, or call `setNetworkPolicy()` to change the live policy.
 
 Set `image`, `source`, `tags`, project credentials, and `fetch` on the environment, because `open()` doesn't accept them. eve sets the sandbox's name and persistence itself.
 
@@ -144,6 +144,25 @@ const sandbox = await environment.open();
 await sandbox.setNetworkPolicy("deny-all");
 return sandbox;
 ```
+
+## Private npm packages
+
+Set `credentials: { npm: true }` on the environment to let `prepare` and every session install your team's private npm packages:
+
+```ts
+export const environment = VercelSandbox.environment({
+  credentials: { npm: true },
+  prepare: async (sandbox) => {
+    await sandbox.run({ command: "npm ci" });
+  },
+});
+```
+
+Pass it to `open()` instead to give only session sandboxes the credential.
+
+Vercel Sandbox reads `NPM_RC` or `NPM_TOKEN` from the project's environment variables, then from the team's shared variables, and adds the credential to npm registry reads at the network boundary, so the token never enters the sandbox. Sandbox creation fails when neither variable exists in the environment the agent runs in, so set one for development too. The sandbox keeps the credential when it resumes. Code in the sandbox can download every package that token can read.
+
+The network policy must allow the registries, both at creation and in every later `setNetworkPolicy()` call. Vercel Sandbox rejects a policy that blocks them, such as `"deny-all"`.
 
 ## Live sandbox name
 
