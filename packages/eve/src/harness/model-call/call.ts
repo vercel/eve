@@ -365,7 +365,7 @@ export class ModelCaller {
         instructions: this.system,
         profile: this.profile,
       }),
-      messages: asSystem ? [...messages] : withTrailingUserNote(messages, note),
+      messages: asSystem ? [...messages] : withTrailingUserNote(messages, note, this.profile),
     };
   }
 

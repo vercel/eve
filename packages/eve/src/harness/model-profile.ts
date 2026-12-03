@@ -33,6 +33,7 @@ export interface ModelProfile {
   readonly filesOutsideToolResults: boolean;
   readonly googleSearchDropsTools: boolean;
   readonly nativeCompaction: NativeCompactionProfile | undefined;
+  readonly rejectsAssistantFinalPrompt: boolean;
 }
 
 export function modelIdentity(model: LanguageModel): {
@@ -61,6 +62,7 @@ export function resolveModelProfile(
       googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
       nativeCompaction: nativeCompactionFor({ modelId, provider }),
       provider: vendor,
+      rejectsAssistantFinalPrompt: vendor === "anthropic",
     };
   }
   const anthropic =
@@ -74,6 +76,7 @@ export function resolveModelProfile(
     googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
     nativeCompaction: nativeCompactionFor({ modelId, provider }),
     provider: topLevelProvider,
+    rejectsAssistantFinalPrompt: anthropic,
   };
 }
 

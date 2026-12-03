@@ -1,7 +1,11 @@
 import type { ModelMessage, SystemModelMessage } from "ai";
 
 import type { HistoryState } from "#context/keys.js";
-import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
+import {
+  CONTINUATION_MESSAGE,
+  createFrameworkUserMessage,
+  type HarnessModelMessage,
+} from "#harness/messages.js";
 import type { ModelProfile } from "#harness/model-profile.js";
 import { applySystemCacheBreakpoint } from "#harness/prompt-cache.js";
 
@@ -50,6 +54,16 @@ function systemMessage(parts: readonly string[]): SystemModelMessage | undefined
 export function withTrailingUserNote(
   messages: readonly ModelMessage[],
   note?: string,
+  profile?: Pick<ModelProfile, "rejectsAssistantFinalPrompt">,
 ): ModelMessage[] {
-  return note ? [...messages, createFrameworkUserMessage("execution.retry", note)] : [...messages];
+  if (note) {
+    return [...messages, createFrameworkUserMessage("execution.retry", note)];
+  }
+  if (profile?.rejectsAssistantFinalPrompt && messages.at(-1)?.role === "assistant") {
+    return [
+      ...messages,
+      createFrameworkUserMessage("execution.continuation", CONTINUATION_MESSAGE),
+    ];
+  }
+  return [...messages];
 }
