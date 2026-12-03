@@ -13,9 +13,10 @@ import {
 } from "#public/sandbox/provider.js";
 import type { VercelSandboxCreateOptions } from "#public/sandbox/vercel-sandbox.js";
 import { withAdoptedSandboxSessionStates, withRecordedSandboxProvider } from "#sandbox/state.js";
+import { hostedSandboxEnvironment } from "#platform/hosted-sandbox.js";
+import { processPlatformNow } from "#platform/process.js";
 import { DockerSandbox } from "#sandbox/providers/docker.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { isObject } from "#shared/guards.js";
 import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
 import type {
@@ -200,7 +201,9 @@ export const DefaultSandbox: SandboxProvider<
 });
 
 function selectProvider(): SelectedProvider | null {
-  if (process.env.VERCEL?.trim()) return "vercel";
+  const hosted = processPlatformNow().compute;
+  if (hosted !== undefined && hosted.selectByDefault !== false)
+    return hosted.name as SelectedProvider;
   if (isLinuxDockerDaemonAvailableSync()) return "docker";
   return isEveDevEnvironment() ? "just-bash" : null;
 }
@@ -214,8 +217,13 @@ function createEnvironment(
       return DockerSandbox.environment(options.docker ?? {});
     case "just-bash":
       return JustBashSandbox.environment(options.justBash ?? {});
-    case "vercel":
-      return VercelSandbox.environment(options.vercel ?? {});
+    default: {
+      const compute = processPlatformNow().compute;
+      if (compute?.defaultEnvironment !== undefined) {
+        return compute.defaultEnvironment as ReturnType<typeof hostedSandboxEnvironment>;
+      }
+      return hostedSandboxEnvironment(compute, options.vercel ?? {});
+    }
   }
 }
 

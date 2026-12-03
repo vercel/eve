@@ -1,3 +1,4 @@
+import { processPlatformNow } from "#platform/process.js";
 import { createRequire } from "node:module";
 
 import {
@@ -105,12 +106,13 @@ class PrivateSpanFilteringProcessor implements SpanProcessor {
     )
       mutableSpan.setAttribute("gen_ai.conversation.id", conversationId);
     const traceSessionId = traceSessionIdFromContext(parentContext);
+    const sessionAttribute = processPlatformNow().telemetry.sessionAttribute;
     if (
-      process.env.VERCEL_ENV !== undefined &&
+      sessionAttribute !== undefined &&
       traceSessionId !== undefined &&
-      mutableSpan.attributes?.["vercel.session_id"] === undefined
+      mutableSpan.attributes?.[sessionAttribute] === undefined
     )
-      mutableSpan.setAttribute("vercel.session_id", traceSessionId);
+      mutableSpan.setAttribute(sessionAttribute, traceSessionId);
     const identity = spanIdentity(span);
     if (identity !== undefined) addBounded(this.startedSpans, identity);
     for (const processor of this.processors) processor.onStart(span, parentContext);

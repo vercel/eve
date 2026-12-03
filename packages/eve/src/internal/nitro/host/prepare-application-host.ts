@@ -156,8 +156,11 @@ function createPreparedApplicationHost(input: {
   };
 }
 
+import { usesPlatformOutput } from "#platform/entities.js";
+import { builtInPlatformBuild } from "#platform/selection.js";
+
 function resolveProductionWorkflowWorldTarget(): BuiltInWorkflowWorldTarget {
-  if (process.env.VERCEL) {
+  if (usesPlatformOutput(builtInPlatformBuild())) {
     return "vercel";
   }
 

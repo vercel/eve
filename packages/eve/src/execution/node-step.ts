@@ -1,3 +1,4 @@
+import { processPlatformNow } from "#platform/process.js";
 import {
   isFrameworkTool,
   isInteractionOnly,
@@ -107,9 +108,10 @@ export function buildRuntimeIdentity(agent: RuntimeAgentIdentity): RuntimeIdenti
     eveVersion: packageInfo.version,
   };
 
-  const gitSha = process.env.VERCEL_GIT_COMMIT_SHA?.trim();
-  const gitBranch = process.env.VERCEL_GIT_COMMIT_REF?.trim();
-  const deployedAt = process.env.VERCEL_DEPLOYMENT_CREATED_AT?.trim();
+  const revision = processPlatformNow().deployment.revision?.();
+  const gitSha = revision?.gitSha;
+  const gitBranch = revision?.gitBranch;
+  const deployedAt = revision?.deployedAt;
 
   if (gitSha || gitBranch || deployedAt) {
     return {

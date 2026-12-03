@@ -33,7 +33,7 @@ import type {
 import {
   createEveScheduleQueueTrigger,
   hasVercelScheduleCollections,
-} from "#internal/schedules/consumer-route.js";
+} from "#platform/vercel/schedules/routing.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
@@ -437,7 +437,7 @@ export function createInProcessDevelopmentServer(
         if (queueBaseUrl && queueToken) {
           const [{ PollingQueueClient }, { createScheduleCollectionConsumer }] = await Promise.all([
             import("#compiled/@vercel/queue/index.js"),
-            import("#internal/nitro/routes/schedule-collection-consumer.js"),
+            import("#platform/vercel/schedules/consumer.js"),
           ]);
           const endpoint = new URL(queueBaseUrl);
           const queue = new PollingQueueClient({

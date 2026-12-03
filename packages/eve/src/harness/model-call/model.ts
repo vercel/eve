@@ -1,3 +1,4 @@
+import { processPlatformNow } from "#platform/process.js";
 import { gateway, type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from "ai";
 
 import type { KernelConfig } from "#harness/types.js";
@@ -15,7 +16,7 @@ export function buildGatewayAttributionHeaders(
   if (!profile.gateway) return undefined;
 
   const title = runtimeIdentity?.agentName ?? runtimeIdentity?.agentId;
-  const deploymentHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+  const deploymentHost = processPlatformNow().deployment.host();
   const referer = deploymentHost ? `https://${deploymentHost}` : undefined;
 
   const headers: Record<string, string> = Object.fromEntries(appendPackageUserAgent(new Headers()));

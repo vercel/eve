@@ -1,5 +1,6 @@
+import { hostedSandboxEnvironment } from "#platform/hosted-sandbox.js";
+import { processPlatformNow } from "#platform/process.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";
-import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { bindSandboxEnvironment, type SandboxSelector } from "#shared/sandbox-environment.js";
 import { shellQuote } from "#shared/shell-quote.js";
 
@@ -18,17 +19,18 @@ const VERCEL_SANDBOX_REQUIRED_MESSAGE =
 
 export function defineDeployedSelfModificationSandbox(
   config: DeployedSelfModificationConfig,
-  isDeployedOnVercel: () => boolean = () => Boolean(process.env.VERCEL),
+  hasCredentialTransforms: () => boolean = () =>
+    processPlatformNow().compute?.credentialTransforms === true,
 ): SandboxSelector {
   if (!isDeployedRuntime()) {
     return createDisabledSelfModificationSandbox();
   }
 
   const deployed = resolveDeployedSelfModificationConfig(config);
-  const environment = VercelSandbox.environment();
+  const environment = hostedSandboxEnvironment(processPlatformNow().compute);
   return bindSandboxEnvironment(
     defineSandbox(async ({ session }) => {
-      if (!isDeployedOnVercel()) throw new Error(VERCEL_SANDBOX_REQUIRED_MESSAGE);
+      if (!hasCredentialTransforms()) throw new Error(VERCEL_SANDBOX_REQUIRED_MESSAGE);
       const sandbox = await environment.open({
         networkPolicy: SELF_MODIFICATION_BASELINE_NETWORK_POLICY,
       });

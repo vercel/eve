@@ -1,3 +1,5 @@
+import { usesPlatformOutput } from "#platform/entities.js";
+import { builtInPlatformBuild } from "#platform/selection.js";
 import { resolve } from "node:path";
 
 import type { NextConfig } from "next";
@@ -214,7 +216,7 @@ function resolveProductionDestination(input: {
   readonly destinationPrefix: string;
   readonly localServerOrigin?: string;
 } {
-  if (process.env.VERCEL) {
+  if (usesPlatformOutput(builtInPlatformBuild())) {
     return {
       destinationPrefix: input.servicePrefix,
     };
@@ -464,7 +466,7 @@ export function withEve<TConfig extends object>(
       writeOutput: phase === NEXT_PHASE_PRODUCTION_BUILD,
     });
 
-    if (process.env.VERCEL) {
+    if (usesPlatformOutput(builtInPlatformBuild())) {
       return nextConfig;
     }
 
