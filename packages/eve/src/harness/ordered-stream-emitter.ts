@@ -8,6 +8,7 @@ type AppendStreamEvent = ProgressOf<"content.delta"> | ProgressOf<"call.input">;
 
 const MAX_PENDING_EVENTS = 64;
 const MAX_PENDING_DELTA_CHARACTERS = 64 * 1024;
+const APPEND_WRITE_INTERVAL_MS = 100;
 
 interface PendingEmission {
   deltaCharacters: number;
@@ -42,7 +43,39 @@ export function createOrderedStreamEmitter(
   let failure: unknown;
   let failed = false;
   let pumping = false;
+  const lastAppendWriteAt = new Map<string, number>();
+  let wakePump: (() => void) | undefined;
   const failureController = new AbortController();
+
+  const wake = (): void => {
+    wakePump?.();
+  };
+
+  const waitForAppendWindow = async (ms: number): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await new Promise<void>((resolve) => {
+      wakePump = resolve;
+      timer = setTimeout(resolve, ms);
+    });
+    clearTimeout(timer);
+    wakePump = undefined;
+  };
+
+  const appendWriteDelay = (): number => {
+    const head = pending[0];
+    if (
+      pending.length !== 1 ||
+      head === undefined ||
+      head.publication !== undefined ||
+      closeRequested ||
+      !hasCapacity()
+    ) {
+      return 0;
+    }
+    const key = appendKey(head.event);
+    const lastWriteAt = key === undefined ? undefined : lastAppendWriteAt.get(key);
+    return lastWriteAt === undefined ? 0 : lastWriteAt + APPEND_WRITE_INTERVAL_MS - Date.now();
+  };
 
   const throwIfFailed = (): void => {
     if (failed) throw failure;
@@ -67,11 +100,18 @@ export function createOrderedStreamEmitter(
     pumping = true;
 
     while (pending.length > 0) {
+      const delay = appendWriteDelay();
+      if (delay > 0) {
+        await waitForAppendWindow(delay);
+        continue;
+      }
       const next = pending.shift();
       if (next === undefined) break;
       pendingDeltaCharacters -= next.deltaCharacters;
       pendingSourceEvents -= next.sourceEvents;
       settleCapacityWaiters();
+      const nextStreamKey = next.publication === undefined ? appendKey(next.event) : undefined;
+      if (nextStreamKey !== undefined) lastAppendWriteAt.set(nextStreamKey, Date.now());
 
       try {
         await emitFn(next.publication ?? (materializeEvent(next) as Progress), next.messages);
@@ -116,6 +156,7 @@ export function createOrderedStreamEmitter(
   return {
     async closeAndDrain() {
       closeRequested = true;
+      wake();
       void pump();
       await waitForIdle();
     },
@@ -136,6 +177,7 @@ export function createOrderedStreamEmitter(
           sourceEvents: events.length,
         });
         pendingSourceEvents += events.length;
+        wake();
         void pump();
         if (pendingSourceEvents >= maxPendingEvents) await waitForCapacity();
         throwIfFailed();
@@ -164,6 +206,7 @@ export function createOrderedStreamEmitter(
       pendingDeltaCharacters += delta?.length ?? 0;
       pendingSourceEvents += 1;
 
+      wake();
       void pump();
 
       if (
