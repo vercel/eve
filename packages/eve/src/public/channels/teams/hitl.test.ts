@@ -109,7 +109,7 @@ describe("Teams HITL helpers", () => {
   });
 
   // #7196: a card with more button options than Teams shows must not drop the extras.
-  it.fails("offers every option when there are more than Teams can show as buttons", () => {
+  it("offers every option when there are more than Teams can show as buttons", () => {
     const options = Array.from({ length: 8 }, (_, index) => ({
       id: `option-${index}`,
       label: `Option ${index}`,
