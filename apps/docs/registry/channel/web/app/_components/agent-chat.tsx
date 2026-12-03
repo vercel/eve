@@ -94,7 +94,9 @@ export function AgentChat({
     isBusy || isResuming ? undefined : failure(agent.view, turns(agent.view).at(-1)?.turnId);
   const turnFailure =
     failed?.code === "MODEL_CALL_FAILED"
-      ? "The model is temporarily unavailable. Please try again."
+      ? failed.hint !== undefined
+        ? `${failed.message} ${failed.hint}`
+        : "The model is temporarily unavailable. Please try again."
       : failed?.message;
   const errorMessage = cancellationError ?? agent.error?.message ?? turnFailure;
   const hasConversationContent = sessionless || !isEmpty || errorMessage !== undefined;
