@@ -275,16 +275,15 @@ function heldToolInput(toolName: string, release: Promise<void>): StreamResult {
   };
 }
 
-function failingToolInput(toolName: string, failAfter?: Promise<void>): StreamResult {
+function failingToolInput(toolName: string): StreamResult {
   const id = "call_failed_input";
   return {
-    stream: new ReadableStream({
-      async start(controller) {
-        controller.enqueue({ type: "stream-start", warnings: [] });
-        controller.enqueue({ id, toolName, type: "tool-input-start" });
-        controller.enqueue({ delta: '{"contents":"#!/bin/sh', id, type: "tool-input-delta" });
-        if (failAfter !== undefined) await failAfter;
-        controller.enqueue({
+    stream: simulateReadableStream({
+      chunks: [
+        { type: "stream-start", warnings: [] },
+        { id, toolName, type: "tool-input-start" },
+        { delta: '{"contents":"#!/bin/sh', id, type: "tool-input-delta" },
+        {
           error: {
             code: "gateway_stream_terminated",
             message: "Upstream stream ended before terminal chunk",
@@ -292,9 +291,8 @@ function failingToolInput(toolName: string, failAfter?: Promise<void>): StreamRe
             upstream_finish_received: false,
           },
           type: "error",
-        });
-        controller.close();
-      },
+        },
+      ],
     }) as StreamResult["stream"],
   };
 }
@@ -1183,52 +1181,15 @@ describe("calls in flight", () => {
           (event) => event.type === "content.delta" && event.data.kind === "reasoning",
         );
         await session.send("Skip the write.");
-        const timer = setTimeout(release.open, 500);
         try {
           await session.until("done", (event) => event.type === "turn.settled");
         } finally {
-          clearTimeout(timer);
           release.open();
         }
       },
     );
 
     expect(attempts).toBe(2);
-    expect(ran).toEqual([]);
-    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
-    expect(
-      ofType(events, "content.completed")
-        .filter((event) => event.data.kind === "text")
-        .map((event) => event.data.value),
-    ).toEqual(["Skipped the write."]);
-  });
-
-  it("stops a retry immediately when steering arrived while the failed attempt streamed tool input", async () => {
-    const failFirst = gate();
-    let unsteeredAttempts = 0;
-    const { events, ran } = await withSession(
-      "edge-steer-during-failed-tool-input",
-      {
-        message: "Write a long script.",
-        model: scriptedModel(({ said }, raw) => {
-          if (said("Skip the write")) return "Skipped the write.";
-          if (raw.some((message) => message.role === "tool")) return "Saved the script.";
-          unsteeredAttempts += 1;
-          return unsteeredAttempts === 1
-            ? failingToolInput("write_file", failFirst.wait)
-            : [{ toolName: "write_file" }];
-        }),
-        tools: [{ name: "write_file" }],
-      },
-      async (session) => {
-        await session.until("writing", (event) => event.type === "call.input");
-        await session.send("Skip the write.");
-        failFirst.open();
-        await session.until("done", (event) => event.type === "turn.settled");
-      },
-    );
-
-    expect(unsteeredAttempts).toBe(1);
     expect(ran).toEqual([]);
     expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
     expect(

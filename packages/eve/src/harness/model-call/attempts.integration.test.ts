@@ -45,10 +45,14 @@ const overloaded = (): StreamResult =>
     { error: { message: "Overloaded", type: "overloaded_error" }, type: "error" },
   ]);
 
-async function runTurn(
+async function runStep(
   doStream: MockLanguageModelV3["doStream"],
-  execute = async () => "The weekly summary.",
-): Promise<SessionEvent[]> {
+  options: {
+    readonly execute?: () => Promise<string>;
+    readonly onEvent?: (event: SessionEvent) => void;
+    readonly steeringSignal?: AbortSignal;
+  } = {},
+) {
   vi.spyOn(Math, "random").mockReturnValue(0);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const events: SessionEvent[] = [];
@@ -58,27 +62,39 @@ async function runTurn(
     history: [],
     sessionId: "attempts",
   };
-  await createTestKernel({
+  const result = await createTestKernel({
     agent: { model: { id: "m" } },
     handleEvent: eachEvent(async (event) => {
       events.push(event);
+      options.onEvent?.(event);
     }),
     resolveModel: async () => new MockLanguageModelV3({ doStream }),
+    steeringSignal: options.steeringSignal,
     tools: new Map([
       [
         "lookup",
         {
           description: "Looks up a report.",
-          execute,
+          execute: options.execute ?? (async () => "The weekly summary."),
           inputSchema: jsonSchema({ type: "object" }),
           name: "lookup",
         },
       ],
     ]),
   })(session, { message: "Alice asks for the weekly summary." });
-  return events.filter(
-    (event) => event.type.startsWith("model.") || event.type === "usage.recorded",
-  );
+  return {
+    facts: events.filter(
+      (event) => event.type.startsWith("model.") || event.type === "usage.recorded",
+    ),
+    result,
+  };
+}
+
+async function runTurn(
+  doStream: MockLanguageModelV3["doStream"],
+  execute?: () => Promise<string>,
+): Promise<SessionEvent[]> {
+  return (await runStep(doStream, { execute })).facts;
 }
 
 const spent = { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 10, outputTokens: 2 };
@@ -247,6 +263,34 @@ describe("model attempts", () => {
     expect(facts.slice(-2).map(({ data, type }) => ({ type, ...data }))).toMatchObject([
       { outcome: "failed", runId: "run_0", type: "model.settled" },
       { owner: { runId: "run_0" }, type: "usage.recorded", usage: billed },
+    ]);
+  });
+
+  it("stops before requesting a replacement run when steering arrived during a failed tool-input attempt", async () => {
+    const steering = new AbortController();
+    const doStream = vi
+      .fn<MockLanguageModelV3["doStream"]>()
+      .mockResolvedValueOnce(
+        terminated([
+          { id: "call_0", toolName: "lookup", type: "tool-input-start" },
+          { delta: '{"query":', id: "call_0", type: "tool-input-delta" },
+        ]),
+      )
+      .mockImplementation(async () => streamOf(reply("Should not run.")));
+
+    const { facts, result } = await runStep(doStream, {
+      onEvent: (event) => {
+        if (event.type === "call.input") steering.abort();
+      },
+      steeringSignal: steering.signal,
+    });
+
+    expect(result.steered).toBe(true);
+    expect(doStream).toHaveBeenCalledTimes(1);
+    expect(facts.map(({ data, type }) => ({ type, ...data }))).toMatchObject([
+      { runId: "run_0", type: "model.requested" },
+      { attempt: 0, runId: "run_0", type: "model.started" },
+      { outcome: "abandoned", runId: "run_0", type: "model.settled" },
     ]);
   });
 });
