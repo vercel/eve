@@ -1,5 +1,6 @@
 import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
 import type { MessageContent } from "#shared/message-content.js";
+import { isObject } from "#shared/guards.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import { z } from "#compiled/zod/index.js";
 import { CancelTurnResponseSchema } from "#protocol/cancel-turn.js";
@@ -295,6 +296,17 @@ function buildForwardedTraceAssertion(input: {
   };
 }
 
+export class RemoteAgentSessionGoneError extends Error {
+  override readonly name = "RemoteAgentSessionGoneError";
+}
+
+async function isRemoteSessionGoneResponse(response: Response): Promise<boolean> {
+  if (response.status === 404 || response.status === 410) return true;
+  if (response.status !== 409) return false;
+  const body: unknown = await response.json().catch(() => undefined);
+  return isObject(body) && (body.code === "session_not_active" || body.code === "session_stranded");
+}
+
 export async function respondToRemoteAgentSession(input: {
   readonly remote: RemoteAgentBinding & { readonly sessionId: string };
   readonly headers: Record<string, string>;
@@ -327,10 +339,11 @@ export async function respondToRemoteAgentSession(input: {
       redirect: "error",
     },
   );
-  if (!response.ok)
-    throw new Error(
-      `Remote agent "${input.remote.name}" input answer failed with HTTP ${response.status}.`,
-    );
+  if (!response.ok) {
+    const message = `Remote agent "${input.remote.name}" input answer failed with HTTP ${response.status}.`;
+    if (await isRemoteSessionGoneResponse(response)) throw new RemoteAgentSessionGoneError(message);
+    throw new Error(message);
+  }
   if (input.remote.earlierProtocol !== undefined) return undefined;
   const receipt = AnswerReceiptResponseSchema.safeParse(await response.json().catch(() => null));
   return receipt.success && receipt.data.sessionId === input.remote.sessionId

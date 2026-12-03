@@ -587,6 +587,7 @@ export function routeAnswer(
       readonly outcome: "accepted" | "declined";
     }[];
     readonly relays?: Readonly<Record<string, Relay>>;
+    readonly withdrawn?: readonly string[];
   },
 ): Transition {
   const tables = view.projection.view;
@@ -614,9 +615,11 @@ export function routeAnswer(
     submitted.set(binding.responseId, binding);
     events.push(responseSubmitted(binding));
   }
+  const settled = new Set<string>();
   for (const { answer, outcome } of input.decided) {
     const row = tables.interactions[answer.interactionId];
-    if (row?.status !== "open") continue;
+    if (row?.status !== "open" || settled.has(row.interactionId)) continue;
+    settled.add(row.interactionId);
     const answers = [
       ...Object.values(tables.responses)
         .filter((entry) => entry.interactionId === row.interactionId && entry.status !== "settled")
@@ -633,6 +636,12 @@ export function routeAnswer(
         response: answer,
       }),
     );
+  }
+  for (const interactionId of input.withdrawn ?? []) {
+    if (tables.interactions[interactionId]?.status !== "open" || settled.has(interactionId))
+      continue;
+    settled.add(interactionId);
+    events.push(withdrawInteraction(interactionId, "asker-ended"));
   }
   for (const delivery of input.deliveries) {
     if (
