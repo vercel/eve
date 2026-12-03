@@ -279,6 +279,8 @@ import {
   checkRule71TemplateVersionParity,
   checkRule72ExtensionBoundaries,
   checkRule73DocsAppInvariants,
+  validateChangesetPackagePrivacy,
+  validateResearchStatus,
 } from "./agent-rules-guards.mjs";
 import { parseSummary } from "./changeset-format.mjs";
 import { checkComments } from "./comment-policy.mjs";
@@ -1802,9 +1804,10 @@ const CHANGESET_DIR = ".changeset";
 
 /**
  * @param {Set<string>} workspacePackageNames
+ * @param {Set<string>} privateWorkspacePackages
  * @returns {Promise<Violation[]>}
  */
-async function checkRule29ChangesetPackageNames(workspacePackageNames) {
+async function checkRule29ChangesetPackageNames(workspacePackageNames, privateWorkspacePackages) {
   const changesetPath = join(REPO_ROOT, CHANGESET_DIR);
   /** @type {Violation[]} */
   const violations = [];
@@ -1868,6 +1871,15 @@ async function checkRule29ChangesetPackageNames(workspacePackageNames) {
     }
 
     for (const [packageName] of releases) {
+      const privacyError = validateChangesetPackagePrivacy(packageName, privateWorkspacePackages);
+      if (privacyError) {
+        violations.push({
+          rule: 29,
+          file: relPath,
+          message: privacyError,
+        });
+        continue;
+      }
       if (workspacePackageNames.has(packageName)) continue;
 
       violations.push({
@@ -2115,6 +2127,17 @@ async function checkRule32ResearchFrontmatter() {
       });
     }
 
+    if (typeof data.status === "string") {
+      const statusError = validateResearchStatus(data.status);
+      if (statusError) {
+        violations.push({
+          rule: 32,
+          file: posix,
+          message: statusError,
+        });
+      }
+    }
+
     if (
       typeof data.last_updated !== "string" ||
       !RESEARCH_LAST_UPDATED_RE.test(data.last_updated)
@@ -2253,18 +2276,21 @@ async function checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames
 }
 
 /**
- * @returns {Promise<Set<string>>}
+ * @returns {Promise<{ all: Set<string>; privatePackages: Set<string> }>}
  */
-async function readWorkspacePackageNames() {
+async function readWorkspacePackageMetadata() {
   const packageDirs = await readPnpmWorkspacePackageDirs();
-  const packageNames = new Set();
+  const all = new Set();
+  const privatePackages = new Set();
 
   for (const dir of packageDirs) {
     const packageJson = await readJsonIfExists(join(REPO_ROOT, dir, "package.json"));
-    if (packageJson?.name) packageNames.add(packageJson.name);
+    if (!packageJson?.name) continue;
+    all.add(packageJson.name);
+    if (packageJson.private === true) privatePackages.add(packageJson.name);
   }
 
-  return packageNames;
+  return { all, privatePackages };
 }
 
 /**
@@ -2515,8 +2541,11 @@ async function main() {
   violations.push(...state.rule28);
 
   // Rule 29
-  const workspacePackageNames = await readWorkspacePackageNames();
-  violations.push(...(await checkRule29ChangesetPackageNames(workspacePackageNames)));
+  const { all: workspacePackageNames, privatePackages: privateWorkspacePackages } =
+    await readWorkspacePackageMetadata();
+  violations.push(
+    ...(await checkRule29ChangesetPackageNames(workspacePackageNames, privateWorkspacePackages)),
+  );
 
   // Rule 30
   violations.push(...(await checkRule30VendoredCompiledPackageJson()));

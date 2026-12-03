@@ -105,6 +105,44 @@ function extractImports(content) {
 }
 
 /**
+ * Rule 29 helper: rejects private workspace packages in `.changeset/*.md`.
+ * Bundled private extensions (`@eve/code`, `@eve/computer-use`,
+ * `@eve/custom-skills`, `@eve/git`) compile into `packages/eve`, so their
+ * changesets must target `"eve"`.
+ *
+ * @param {string} packageName
+ * @param {Set<string>} privateWorkspacePackages
+ * @returns {string | null}
+ */
+export function validateChangesetPackagePrivacy(packageName, privateWorkspacePackages) {
+  if (!privateWorkspacePackages.has(packageName)) return null;
+  const bundledPrivateNames = new Set([
+    "@eve/code",
+    "@eve/computer-use",
+    "@eve/custom-skills",
+    "@eve/git",
+  ]);
+  const hint = bundledPrivateNames.has(packageName)
+    ? ` ${packageName} is a private extension source compiled into packages/eve; target "eve" instead.`
+    : ` Private workspace packages are not published to npm.`;
+  return `changeset references private workspace package "${packageName}".${hint}`;
+}
+
+/**
+ * Rule 32 helper: rejects `status: implemented` research plans so shipped
+ * proposals are deleted rather than rotting in `research/`.
+ *
+ * @param {string} status
+ * @returns {string | null}
+ */
+export function validateResearchStatus(status) {
+  if (status.trim().toLowerCase() === "implemented") {
+    return "research document has `status: implemented`; delete shipped research plans once implemented instead of keeping stale prose in `research/`.";
+  }
+  return null;
+}
+
+/**
  * Rule 70 — `packages/eve` keeps minimal runtime dependencies (`nitro`,
  * `rolldown`, `undici`) and never depends on private bundled extension source
  * packages, which must stay `"private": true`.

@@ -14,6 +14,7 @@
     "build:weather-analysis": "turbo run build:analysis --filter=weather-agent",
     "prepare:e2e": "turbo run e2e:dependencies",
     "changeset": "changeset",
+    "check": "pnpm lint && pnpm typecheck && pnpm guard:invariants",
     "check:deps": "syncpack lint",
     "check:sandbox-image-tag": "node ./scripts/sandbox-image-tag.mjs --check",
     "check:template-files": "node ./scripts/sync-template-files.mjs --check",

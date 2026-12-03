@@ -9,6 +9,8 @@ import {
   checkRule71TemplateVersionParity,
   checkRule72ExtensionBoundaries,
   checkRule73DocsAppInvariants,
+  validateChangesetPackagePrivacy,
+  validateResearchStatus,
 } from "./agent-rules-guards.mjs";
 
 async function withRepo(files, fn) {
@@ -140,4 +142,20 @@ test("rule 73 enforces apps/docs Geistdocs config and forbids dynamic segment ex
       );
     },
   );
+});
+
+test("rule 29 rejects private workspace packages in changesets and points bundled extensions to eve", () => {
+  const priv = new Set(["@eve/custom-skills", "@eve/internal-tool"]);
+  assert.equal(validateChangesetPackagePrivacy("eve", priv), null);
+  const bundledErr = validateChangesetPackagePrivacy("@eve/custom-skills", priv);
+  assert.ok(bundledErr && bundledErr.includes('target "eve"'));
+  const otherErr = validateChangesetPackagePrivacy("@eve/internal-tool", priv);
+  assert.ok(otherErr && otherErr.includes("not published to npm"));
+});
+
+test("rule 32 rejects status: implemented research plans", () => {
+  assert.equal(validateResearchStatus("proposed"), null);
+  assert.equal(validateResearchStatus("in-progress"), null);
+  const err = validateResearchStatus("implemented");
+  assert.ok(err && err.includes("delete shipped research plans"));
 });

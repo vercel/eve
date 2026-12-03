@@ -122,7 +122,7 @@ AGENT_DESKTOP_BIN=/path/to/agent-desktop pnpm --filter @eve/agent-desktop test:c
 AGENT_DESKTOP_LIVE=1 pnpm --filter @eve/agent-desktop test:live
 ```
 
-Tests live in `test/integration/` and `test/scenario/`; see [AGENTS.md](https://github.com/vercel/eve/tree/main/packages/eve-agent-desktop/AGENTS.md). The last two commands are opt-in locally. On pull requests that touch this package, CI checks each tool's argv against the targeted CLI version and drives gnome-calculator on Ubuntu. The live check needs Ubuntu 24.04 or later and root or passwordless sudo; it installs desktop packages.
+Tests live in `test/integration/` and `test/scenario/`. The last two commands are opt-in locally. On pull requests that touch this package, CI checks each tool's argv against the targeted CLI version and drives gnome-calculator on Ubuntu. The live check needs Ubuntu 24.04 or later and root or passwordless sudo; it installs desktop packages.
 
 ## License
 
