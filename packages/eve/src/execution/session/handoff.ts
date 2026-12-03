@@ -66,11 +66,11 @@ export function sessionAnchorToken(sessionId: string): string {
   return `${sessionId}:anchor`;
 }
 
-export function handoffLeaseToken(attemptKey: string): string {
-  return `eve:handoff:lease:${attemptKey}`;
+export async function claimHandoffLease(attemptKey: string): Promise<void> {
+  await claimHookOwnership(
+    createHook<never>({ minRetention: "7d", token: `eve:handoff:lease:${attemptKey}` }),
+  );
 }
-
-export const HANDOFF_LEASE_RETENTION = "7d";
 
 type SessionTransferOutcome =
   | { readonly kind: "transferred" }
@@ -314,12 +314,8 @@ export class SessionHandoff {
   }
 
   private async fenceAttempt(attemptKey: string, gaveUpRunId?: string): Promise<AttemptFence> {
-    const lease = createHook<never>({
-      minRetention: HANDOFF_LEASE_RETENTION,
-      token: handoffLeaseToken(attemptKey),
-    });
     try {
-      await claimHookOwnership(lease);
+      await claimHandoffLease(attemptKey);
     } catch (error) {
       if (!isHookConflictError(error) || typeof error.conflictingRunId !== "string") throw error;
       const runId = error.conflictingRunId;
