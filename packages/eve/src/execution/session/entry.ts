@@ -168,7 +168,7 @@ async function bootHandoffOwner(
   }
   try {
     const lease = createHook<never>({
-      experimental_minRetention: HANDOFF_LEASE_RETENTION,
+      minRetention: HANDOFF_LEASE_RETENTION,
       token: handoffLeaseToken(attemptKey),
     });
     await claimHookOwnership(lease);

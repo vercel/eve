@@ -315,7 +315,7 @@ export class SessionHandoff {
 
   private async fenceAttempt(attemptKey: string, gaveUpRunId?: string): Promise<AttemptFence> {
     const lease = createHook<never>({
-      experimental_minRetention: HANDOFF_LEASE_RETENTION,
+      minRetention: HANDOFF_LEASE_RETENTION,
       token: handoffLeaseToken(attemptKey),
     });
     try {

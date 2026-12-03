@@ -515,7 +515,7 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
     const pinned = pinRunId(await getWorld(), startOptions);
     const run = await start(workflow, args, {
       ...startOptions,
-      experimental_hook: claim(pinned.runId),
+      hook: claim(pinned.runId),
       world: pinned.world,
     });
     if (run.runId !== pinned.runId) {
