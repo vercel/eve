@@ -156,7 +156,7 @@ This example assumes `code()` does not use firewall-delivered `vercel` credentia
 
 ### Control access with `authorize`
 
-`github.authorize` is the agent's only access control. A command runs only when it returns `true`; otherwise the token never reaches the sandbox. It runs before every `gh` call and receives the parsed `argv`, the caller's `auth`, `repository`, and the minted `token`. What the token can reach depends on `principalType`:
+`github.authorize` is the agent's only access control. A command runs only when it returns `true`; otherwise the token never reaches the sandbox. Before every `gh` call, eve gets the token from Vercel Connect, then calls `authorize` with the parsed `argv`, the caller's `auth`, `repository`, and `token`. What the token can reach depends on `principalType`:
 
 | `principalType` | Token                                                                                                                                                          | `authorize` also receives      |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
@@ -208,7 +208,7 @@ export default git({
 });
 ```
 
-For a custom GitHub command tool, `eve/extensions/git/sandbox` exports `executeGitHubShell(input, config, dependencies)` and `githubShellApproval(input)`. `executeGitHubShell` parses the command, calls `authorize`, and installs the credential rules. `dependencies` supply the session ID and sandbox access. Use `githubShellApproval` as the tool's approval policy so invalid commands are still rejected. When the command's own input is refused before it runs, such as shell syntax, a `workingDirectory` outside the workspace, a `gh-signed-commit` directory that is not a repository root, or a missing `--body-file`, `executeGitHubShell` throws `GitHubCommandInputError`; detect it with `isGitHubCommandInputError(error)` to tell the agent's mistakes apart from configuration, Connect, and sandbox failures.
+For a custom GitHub command tool, `eve/extensions/git/sandbox` exports `executeGitHubShell(input, config, dependencies)` and `githubShellApproval(input)`. `executeGitHubShell` parses the command, gets the token, calls `authorize`, and installs the credential rules. `dependencies` supply the session ID and sandbox access. Use `githubShellApproval` as the tool's approval policy so invalid commands are still rejected. When the command's own input is refused before it runs, such as shell syntax, a `workingDirectory` outside the workspace, a `gh-signed-commit` directory that is not a repository root, or a missing `--body-file`, `executeGitHubShell` throws `GitHubCommandInputError`; detect it with `isGitHubCommandInputError(error)` to tell the agent's mistakes apart from configuration, Connect, and sandbox failures.
 
 ## Prepare the sandbox
 
@@ -234,11 +234,12 @@ eve rebuilds a prepared environment only when the sandbox file or environment op
 
 ## Troubleshooting
 
-| What you see                                                                                                        | What to do                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `eve-code firewall credential delivery requires a sandbox provider with mutable network policy (setNetworkPolicy).` | Set `vercel.delivery: "command"`, or pass a top-level `broker` callback.                                                              |
-| `The current caller is not authorized to access <repository>.`                                                      | Your `github.authorize` callback returned `false` for that caller and repository. Check the callback's rule.                          |
-| `Invalid extension config: eve-code no longer ships a worker subagent; ...`                                         | Remove the `worker` option from `code()`. To delegate work, use the [built-in `agent` tool](/docs/subagents#the-built-in-agent-tool). |
+| What you see                                                                                                                                                                     | What to do                                                                                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eve-code firewall credential delivery requires a sandbox provider with mutable network policy (setNetworkPolicy).`                                                              | Set `vercel.delivery: "command"`, or pass a top-level `broker` callback.                                                                                                                                                                                         |
+| `The current caller is not authorized to run this command on <repository>.` (or `for <owner>.`, or without a target)                                                             | Check your `github.authorize` rule, because the callback returned `false` for that command, caller, or target.                                                                                                                                                   |
+| `ConnectError` or a subclass (`ConnectorInstallationRequiredError`, `NoValidTokenError`) on a `gh` call with `principalType: "app"` (such as `GitHub installation token failed`) | Inspect the error and check `github.connector`, `github.permissions`, and the GitHub App installation's access to the declared owner or repository. Vercel Connect failed to mint the token before `github.authorize` ran, so changing `authorize` won't fix it. |
+| `Invalid extension config: eve-code no longer ships a worker subagent; ...`                                                                                                      | Remove the `worker` option from `code()`. To delegate work, use the [built-in `agent` tool](/docs/subagents#the-built-in-agent-tool).                                                                                                                            |
 
 ## What to read next
 
