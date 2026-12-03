@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyModelCallError,
   ContentFilteredModelResponseError,
+  describeModelCallError,
   EmptyModelResponseError,
   extractModelCallErrorDetails,
   extractUnsupportedProviderToolTypes,
@@ -510,6 +511,133 @@ describe("classifyModelCallError", () => {
     expect(classifyModelCallError("weird string throw")).toBe("recoverable");
     expect(classifyModelCallError(null)).toBe("recoverable");
   });
+
+  it("retries a transient BYOK failure masked by AI Gateway's system-credential 400 retry", () => {
+    for (const statusCode of [408, 409, 429, 503]) {
+      const err = gatewayRoutedError({
+        providerAttempts: [
+          {
+            credentialType: "byok",
+            error: `Provider returned ${statusCode}`,
+            provider: "azure",
+            statusCode,
+          },
+          {
+            credentialType: "system",
+            error: "invalid_encrypted_content",
+            provider: "azure",
+            statusCode: 400,
+          },
+        ],
+      });
+
+      expect(classifyModelCallError(err)).toBe("retry");
+    }
+  });
+
+  it("retries a masked BYOK attempt with no HTTP status, including when routing is only in responseBody", () => {
+    const err = gatewayRoutedError({
+      omitData: true,
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "getaddrinfo ENOTFOUND my-azure.openai.azure.com",
+          provider: "azure",
+        },
+        {
+          credentialType: "system",
+          error: "invalid_encrypted_content",
+          provider: "azure",
+          statusCode: 400,
+        },
+      ],
+    });
+
+    expect(classifyModelCallError(err)).toBe("retry");
+    expect(modelCallErrorInfo(err)).toEqual({
+      code: "MODEL_CALL_FAILED",
+      message: "getaddrinfo ENOTFOUND my-azure.openai.azure.com",
+    });
+  });
+
+  it("keeps a masked non-transient BYOK 4xx terminal and names it by the BYOK error", () => {
+    const err = gatewayRoutedError({
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "Unsupported image media type",
+          provider: "azure",
+          statusCode: 400,
+        },
+        {
+          credentialType: "system",
+          error: "invalid_encrypted_content",
+          provider: "azure",
+          statusCode: 400,
+        },
+      ],
+    });
+
+    expect(classifyModelCallError(err)).toBe("terminal");
+    expect(modelCallErrorInfo(err)).toEqual({
+      code: "MODEL_CALL_FAILED",
+      message: "Unsupported image media type",
+    });
+  });
+
+  it("does not treat a fallback to another provider or model as a masked BYOK failure", () => {
+    const otherProvider = gatewayRoutedError({
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "Azure upstream unavailable",
+          provider: "azure",
+          statusCode: 503,
+        },
+        {
+          credentialType: "system",
+          error: "invalid_encrypted_content",
+          provider: "openai",
+          statusCode: 400,
+        },
+      ],
+    });
+    const otherModel = gatewayRoutedError({
+      modelAttempts: [
+        {
+          canonicalSlug: "openai/gpt-5",
+          providerAttempts: [
+            {
+              credentialType: "byok",
+              error: "Azure upstream unavailable",
+              provider: "azure",
+              statusCode: 503,
+            },
+            {
+              credentialType: "system",
+              error: "invalid_encrypted_content",
+              provider: "azure",
+              statusCode: 400,
+            },
+          ],
+        },
+        {
+          canonicalSlug: "anthropic/claude-opus-4.7",
+          providerAttempts: [
+            {
+              credentialType: "system",
+              error: "Bad Request",
+              provider: "anthropic",
+              statusCode: 400,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(classifyModelCallError(otherProvider)).toBe("terminal");
+    expect(classifyModelCallError(otherModel)).toBe("terminal");
+  });
 });
 
 describe("extractUpstreamRejectionMessage", () => {
@@ -620,7 +748,185 @@ describe("extractUpstreamRejectionMessage", () => {
 
     expect(summary).toBeNull();
   });
+
+  it("names a masked BYOK failure by the BYOK attempt even when the Gateway retry looks like a rate limit", () => {
+    const err = gatewayRoutedError({
+      gatewayName: "GatewayRateLimitError",
+      gatewayType: "rate_limit_exceeded",
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "Unable to download content from the provided URL before the timeout",
+          provider: "azure",
+          statusCode: 400,
+        },
+        {
+          credentialType: "system",
+          error: "Rate limit exceeded",
+          provider: "azure",
+          statusCode: 429,
+        },
+      ],
+      statusCode: 429,
+      upstreamMessage: "Rate limit exceeded",
+      upstreamType: "rate_limit_exceeded",
+    });
+
+    expect(extractUpstreamRejectionMessage(err)).toEqual({
+      name: "AI Gateway model request rejected",
+      message: "Unable to download content from the provided URL before the timeout",
+    });
+    expect(modelCallErrorInfo(err)).toEqual({
+      code: "MODEL_CALL_FAILED",
+      message: "Unable to download content from the provided URL before the timeout",
+    });
+  });
+
+  it("preserves refused-turn cleanup on non-transient masked BYOK policy refusals and keeps catalog framing when BYOK error is blank", () => {
+    const refusedByok = gatewayRoutedError({
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "Blocked by Azure cybersecurity policy",
+          provider: "azure",
+          statusCode: 400,
+        },
+        {
+          credentialType: "system",
+          error: cyberPolicyBody.message,
+          provider: "azure",
+          statusCode: 400,
+        },
+      ],
+      upstreamCode: cyberPolicyBody.code,
+      upstreamMessage: cyberPolicyBody.message,
+      upstreamType: cyberPolicyBody.type,
+    });
+    const transientByok = gatewayRoutedError({
+      providerAttempts: [
+        {
+          credentialType: "byok",
+          error: "Upstream unavailable",
+          provider: "azure",
+          statusCode: 503,
+        },
+        {
+          credentialType: "system",
+          error: cyberPolicyBody.message,
+          provider: "azure",
+          statusCode: 400,
+        },
+      ],
+      upstreamCode: cyberPolicyBody.code,
+      upstreamMessage: cyberPolicyBody.message,
+      upstreamType: cyberPolicyBody.type,
+    });
+    const blankByokError = gatewayRoutedError({
+      gatewayName: "GatewayRateLimitError",
+      gatewayType: "rate_limit_exceeded",
+      providerAttempts: [
+        { credentialType: "byok", error: "   ", provider: "azure", statusCode: 400 },
+        {
+          credentialType: "system",
+          error: "Rate limit exceeded",
+          provider: "azure",
+          statusCode: 429,
+        },
+      ],
+      statusCode: 429,
+      upstreamMessage: "Rate limit exceeded",
+      upstreamType: "rate_limit_exceeded",
+    });
+
+    expect(describeModelCallError(refusedByok)).toMatchObject({
+      message: "Blocked by Azure cybersecurity policy",
+      refused: true,
+      summary: null,
+    });
+    expect(describeModelCallError(transientByok)).toMatchObject({
+      message: "Upstream unavailable",
+      refused: false,
+      summary: null,
+    });
+    expect(describeModelCallError(blankByokError)).toMatchObject({
+      message: "AI Gateway rate-limited the request.",
+      summary: { id: "gateway-rate-limited" },
+    });
+  });
 });
+
+interface RoutedProviderAttemptInput {
+  readonly credentialType: "byok" | "system";
+  readonly error?: string;
+  readonly provider: string;
+  readonly statusCode?: number;
+  readonly success?: boolean;
+}
+
+function gatewayRoutedError(input: {
+  readonly gatewayName?: string;
+  readonly gatewayType?: string;
+  readonly modelAttempts?: readonly {
+    readonly canonicalSlug?: string;
+    readonly providerAttempts: readonly RoutedProviderAttemptInput[];
+  }[];
+  readonly omitData?: boolean;
+  readonly providerAttempts?: readonly RoutedProviderAttemptInput[];
+  readonly statusCode?: number;
+  readonly upstreamCode?: string;
+  readonly upstreamMessage?: string;
+  readonly upstreamType?: string;
+}): Error {
+  const statusCode = input.statusCode ?? 400;
+  const upstreamMessage =
+    input.upstreamMessage ??
+    "The encrypted content for item rs_1 could not be verified (invalid_encrypted_content).";
+  const upstreamType = input.upstreamType ?? "invalid_request_error";
+  const modelAttempts = input.modelAttempts ?? [{ providerAttempts: input.providerAttempts ?? [] }];
+  const responseBodyValue = {
+    error: {
+      ...(input.upstreamCode !== undefined && { code: input.upstreamCode }),
+      message: upstreamMessage,
+      type: upstreamType,
+    },
+    generationId: "gen_byok",
+    providerMetadata: {
+      gateway: {
+        routing: {
+          modelAttemptCount: modelAttempts.length,
+          modelAttempts: modelAttempts.map((attempt) => ({
+            canonicalSlug: attempt.canonicalSlug ?? "openai/gpt-5",
+            providerAttemptCount: attempt.providerAttempts.length,
+            providerAttempts: attempt.providerAttempts.map((entry) => ({
+              ...entry,
+              success: entry.success ?? false,
+            })),
+            success: false,
+          })),
+        },
+      },
+    },
+  };
+  const upstream = Object.assign(new Error(upstreamMessage), {
+    data: input.omitData === true ? undefined : responseBodyValue,
+    isRetryable: false,
+    name: "AI_APICallError",
+    responseBody: JSON.stringify(responseBodyValue),
+    statusCode,
+  });
+  return Object.assign(
+    new Error(`${input.gatewayName ?? "GatewayInvalidRequestError"}: ${upstreamMessage}`, {
+      cause: upstream,
+    }),
+    {
+      generationId: "gen_byok",
+      isRetryable: false,
+      name: input.gatewayName ?? "GatewayInvalidRequestError",
+      statusCode,
+      type: input.gatewayType ?? upstreamType,
+    },
+  );
+}
 
 function gatewayProviderToolFailure(input: {
   readonly unsupportedTypes: readonly string[];
