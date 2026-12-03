@@ -35,6 +35,7 @@ import {
   resolvePersistedSandboxSessionState,
   resolveRecordedSandboxProvider,
   type SandboxAccess,
+  type SandboxOpenCheck,
   type SandboxSessionEndReason,
   type SandboxSessionState,
   type SandboxState,
@@ -142,6 +143,7 @@ export async function ensureSandboxAccess(
       async get() {
         return null;
       },
+      onOpen() {},
       async open() {
         return null;
       },
@@ -374,21 +376,53 @@ export async function ensureSandboxAccess(
   }
 
   let preparations: Promise<void> = Promise.resolve();
+  const openChecks = new Map<string, SandboxOpenCheck>();
+  const verifiedChecks = new WeakMap<
+    RuntimeSandboxSession,
+    Map<string, { readonly check: SandboxOpenCheck; readonly done: Promise<void> }>
+  >();
 
-  function enqueue(job: () => Promise<unknown>): void {
+  function enqueue(job: () => Promise<unknown>, onFailure?: () => void): Promise<void> {
     const report = (error: unknown) => {
+      onFailure?.();
       log.warn("background sandbox preparation failed; it runs again when it is needed", {
         error,
         sessionId: input.sessionId,
       });
     };
-    preparations = preparations.then(async () => {
+    const next = preparations.then(async () => {
       try {
         await job();
       } catch {
         await job().catch(report);
       }
     });
+    preparations = next;
+    return next;
+  }
+
+  async function runOpenChecks(sandbox: RuntimeSandboxSession): Promise<void> {
+    if (openChecks.size === 0) return;
+    let byKey = verifiedChecks.get(sandbox);
+    if (byKey === undefined) {
+      byKey = new Map();
+      verifiedChecks.set(sandbox, byKey);
+    }
+    for (const [key, check] of openChecks) {
+      const existing = byKey.get(key);
+      if (existing !== undefined && existing.check === check) {
+        await existing.done;
+        continue;
+      }
+      const done = enqueue(
+        () => check(sandbox),
+        () => {
+          if (byKey.get(key)?.check === check) byKey.delete(key);
+        },
+      );
+      byKey.set(key, { check, done });
+      await done;
+    }
   }
 
   function track(current: OpenedSandbox) {
@@ -487,11 +521,17 @@ export async function ensureSandboxAccess(
     },
     async get() {
       await preparations;
-      return await openSession();
+      const sandbox = await openSession();
+      await runOpenChecks(sandbox);
+      return sandbox;
+    },
+    onOpen(key, check) {
+      if (check === undefined) openChecks.delete(key);
+      else openChecks.set(key, check);
     },
     open: openSession,
     prepare(work) {
-      enqueue(work === undefined ? requireOpened : () => work(openSession));
+      void enqueue(work === undefined ? requireOpened : () => work(openSession));
     },
     async settle() {
       await preparations;
