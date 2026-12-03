@@ -20,5 +20,10 @@ export default defineConfig({
   },
   test: {
     include: ["lib/**/*.test.ts"],
+    server: {
+      deps: {
+        inline: ["@vercel/geistdocs"],
+      },
+    },
   },
 });
