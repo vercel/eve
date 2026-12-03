@@ -48,6 +48,7 @@ import {
   isVercelSandboxNameConflictError,
   isVercelSnapshotNotFoundError,
   isVercelSnapshotUnavailableError,
+  toVercelRateLimitRetryableError,
 } from "#execution/sandbox/bindings/vercel-errors.js";
 import {
   deleteNamedVercelSandbox,
@@ -126,24 +127,29 @@ export function createVercelSandbox(
 
   return {
     async onSessionEnd(context, state, { signal }) {
-      await deleteNamedVercelSandbox({
-        createOptions,
-        sandboxModule: await loadSandboxModule(),
-        sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
-        signal,
-      });
+      try {
+        await deleteNamedVercelSandbox({
+          createOptions,
+          sandboxModule: await loadSandboxModule(),
+          sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
+          signal,
+        });
+      } catch (error) {
+        throw toVercelRateLimitRetryableError(error) ?? error;
+      }
     },
     async onSessionIdle(context, state, { signal }) {
-      const sandbox = await getNamedVercelSandbox({
-        createOptions: signal === undefined ? createOptions : { ...createOptions, signal },
-        sandboxModule: await loadSandboxModule(),
-        sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
-      });
-      if (sandbox === null) return;
       try {
+        const sandbox = await getNamedVercelSandbox({
+          createOptions: signal === undefined ? createOptions : { ...createOptions, signal },
+          sandboxModule: await loadSandboxModule(),
+          sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
+        });
+        if (sandbox === null) return;
         await stopVercelSandbox(sandbox, signal);
       } catch (error) {
-        if (!isVercelSandboxMissingError(error)) throw error;
+        if (isVercelSandboxMissingError(error)) return;
+        throw toVercelRateLimitRetryableError(error) ?? error;
       }
     },
     async prepare(context) {
@@ -165,45 +171,46 @@ export function createVercelSandbox(
         });
         return { snapshotId };
       } catch (error) {
-        throw new Error(`Failed to prepare Vercel sandbox snapshot: ${errorMessage(error)}`, {
-          cause: error,
-        });
+        const message = `Failed to prepare Vercel sandbox snapshot: ${errorMessage(error)}`;
+        throw (
+          toVercelRateLimitRetryableError(error, message) ?? new Error(message, { cause: error })
+        );
       }
     },
     async resume(_context, artifact, stateValue) {
       const prepared = requirePreparedVercelTemplate(artifact);
       const state = requireVercelSessionState(stateValue);
-      const sandboxModule = await loadSandboxModule();
-      const sandbox = await getNamedVercelSandbox({
-        createOptions,
-        sandboxModule,
-        sandboxName: state.sandboxName,
-      });
-      if (sandbox === null) {
-        throw new SandboxSessionGoneError(
-          `Vercel sandbox session "${state.sandboxName}" no longer exists.`,
-        );
-      }
-      const canSkipBaseSetup =
-        sandbox.status === "running" &&
-        usesEveBase &&
-        prepared.snapshotId !== undefined &&
-        sandbox.sourceSnapshotId === prepared.snapshotId &&
-        mountsDoNotShadowBaseRuntime(sandbox.mounts) &&
-        mountsDoNotShadowBaseRuntime(createOptions.mounts);
-      if (!canSkipBaseSetup) {
-        try {
-          await ensureVercelSandboxBaseRuntime(sandbox);
-        } catch (error) {
-          if (isVercelSnapshotNotFoundError(error)) {
-            throw new SandboxSessionGoneError(
-              `Vercel sandbox session "${state.sandboxName}" can no longer resume: its snapshot expired or was deleted.`,
-            );
-          }
-          throw error;
+      try {
+        const sandboxModule = await loadSandboxModule();
+        const sandbox = await getNamedVercelSandbox({
+          createOptions,
+          sandboxModule,
+          sandboxName: state.sandboxName,
+        });
+        if (sandbox === null) {
+          throw new SandboxSessionGoneError(
+            `Vercel sandbox session "${state.sandboxName}" no longer exists.`,
+          );
         }
+        const canSkipBaseSetup =
+          sandbox.status === "running" &&
+          usesEveBase &&
+          prepared.snapshotId !== undefined &&
+          sandbox.sourceSnapshotId === prepared.snapshotId &&
+          mountsDoNotShadowBaseRuntime(sandbox.mounts) &&
+          mountsDoNotShadowBaseRuntime(createOptions.mounts);
+        if (!canSkipBaseSetup) {
+          await ensureVercelSandboxBaseRuntime(sandbox);
+        }
+        return createVercelConnection(sandbox);
+      } catch (error) {
+        if (isVercelSnapshotNotFoundError(error)) {
+          throw new SandboxSessionGoneError(
+            `Vercel sandbox session "${state.sandboxName}" can no longer resume: its snapshot expired or was deleted.`,
+          );
+        }
+        throw toVercelRateLimitRetryableError(error) ?? error;
       }
-      return createVercelConnection(sandbox);
     },
     async start(context, options, artifact) {
       const sandboxName = vercelSessionName(context.session.id);
@@ -266,10 +273,8 @@ export function createVercelSandbox(
           templateKey: artifact.snapshotId,
         });
       }
-      throw new Error(
-        `Failed to open Vercel sandbox session "${context.session.id}": ${errorMessage(error)}`,
-        { cause: error },
-      );
+      const message = `Failed to open Vercel sandbox session "${context.session.id}": ${errorMessage(error)}`;
+      throw toVercelRateLimitRetryableError(error, message) ?? new Error(message, { cause: error });
     }
   }
 }

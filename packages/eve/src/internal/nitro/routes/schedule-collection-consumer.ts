@@ -50,9 +50,14 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       const queue = expectScheduleQueueMessage(message);
       const application = queue.payload.eve.application;
       const collection = queue.payload.eve.collection;
-      const source = resolveNitroCompiledArtifactsSource(config);
+      const inProcess = config.kind === "development" ? config.inProcess : undefined;
+      const overrideBundle = inProcess?.getAgent().compiled;
+      const source =
+        overrideBundle?.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config);
       const [bundle, manifest] = await Promise.all([
-        getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source }),
+        overrideBundle !== undefined
+          ? Promise.resolve(overrideBundle)
+          : getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source }),
         loadCompiledManifest({ compiledArtifactsSource: source }),
       ]);
       if (manifest.config.name !== application)
@@ -92,9 +97,11 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
         }
         await dispatchScheduledOccurrence({
           bundle,
-          runtime: createWorkflowRuntime({
-            compiledArtifactsSource: bundle.compiledArtifactsSource,
-          }),
+          runtime:
+            inProcess?.runtime ??
+            createWorkflowRuntime({
+              compiledArtifactsSource: bundle.compiledArtifactsSource,
+            }),
           collection,
           definition,
           occurrence,

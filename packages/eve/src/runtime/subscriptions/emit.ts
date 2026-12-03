@@ -1,4 +1,5 @@
 import { installedDurableHost } from "#execution/hosts.js";
+import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import {
   checkEventInput,
@@ -24,7 +25,11 @@ export function createEmitChannelEventFn(
         `Channel "${channelName}" does not declare the event "${event}", so nobody could subscribe to it.${closestEventsHint(event, events)}`,
       );
     const scope = await checkEventInput(definition, input);
-    const owners = installedDurableHost()?.subscriptions;
+    const owners =
+      installedDurableHost()?.subscriptions ??
+      ((globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-subscriptions")] as
+        | SubscriptionOwners
+        | undefined);
     if (owners === undefined)
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
     return owners.emit(

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -984,6 +984,193 @@ export const result = true;
     }
   });
 
+  it("keeps installed ES modules external across mounted extension bundles when reached through workspace source", async () => {
+    const app = await createApp({
+      files: {
+        "agent/agent.ts":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+        "agent/instructions.md": "Use the mounted tools.\n",
+        "agent/extensions/one.ts": 'export { default } from "@acme/ext";\n',
+        "agent/extensions/two.ts": 'export { default } from "@acme/ext";\n',
+      },
+      name: "workspace-extension-esm-dep",
+    });
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "eve-workspace-extension-esm-dep-"));
+
+    try {
+      const logPath = join(workspaceRoot, "evaluations.log");
+      const fakeOrmRoot = join(
+        workspaceRoot,
+        "node_modules",
+        ".pnpm",
+        "fake-orm@1.0.0",
+        "node_modules",
+        "fake-orm",
+      );
+      const dbRoot = join(workspaceRoot, "packages", "db");
+      const extRoot = join(workspaceRoot, "packages", "ext");
+
+      await mkdir(fakeOrmRoot, { recursive: true });
+      await mkdir(join(dbRoot, "src"), { recursive: true });
+      await mkdir(join(dbRoot, "node_modules"), { recursive: true });
+      await mkdir(join(extRoot, "extension", "tools"), { recursive: true });
+      await mkdir(join(extRoot, "node_modules", "@acme"), { recursive: true });
+      await mkdir(join(app.appRoot, "node_modules", "@acme"), { recursive: true });
+
+      await writeFile(
+        join(fakeOrmRoot, "package.json"),
+        JSON.stringify({ main: "./index.js", name: "fake-orm", type: "module" }),
+      );
+      await writeFile(
+        join(fakeOrmRoot, "index.js"),
+        [
+          'import { appendFileSync } from "node:fs";',
+          `appendFileSync(${JSON.stringify(logPath)}, \`\${import.meta.url}\\n\`);`,
+          "export function table(name) { return { name }; }",
+          "",
+        ].join("\n"),
+      );
+
+      await writeFile(
+        join(dbRoot, "package.json"),
+        JSON.stringify({
+          exports: { ".": "./src/index.ts" },
+          name: "@acme/db",
+          type: "module",
+        }),
+      );
+      await writeFile(
+        join(dbRoot, "src", "index.ts"),
+        ['import { table } from "fake-orm";', 'export const users = table("users");', ""].join(
+          "\n",
+        ),
+      );
+      await symlink(fakeOrmRoot, join(dbRoot, "node_modules", "fake-orm"), "junction");
+
+      await writeFile(
+        join(extRoot, "package.json"),
+        JSON.stringify({
+          eve: { extension: { dist: "extension", source: "source" } },
+          exports: { ".": "./extension/extension.mjs" },
+          name: "@acme/ext",
+          type: "module",
+        }),
+      );
+      await writeFile(
+        join(extRoot, "extension", "_manifest.json"),
+        JSON.stringify({
+          builtWithEve: "0.0.0",
+          contractMajor: 0,
+          formatVersion: 3,
+          kind: "eve-extension",
+        }),
+      );
+      await writeFile(
+        join(extRoot, "extension", "extension.mjs"),
+        [
+          'import { defineExtension } from "eve/extension";',
+          "export default defineExtension({});",
+          "",
+        ].join("\n"),
+      );
+      for (const toolName of ["first", "second"]) {
+        await writeFile(
+          join(extRoot, "extension", "tools", `${toolName}.mjs`),
+          [
+            'import { users } from "@acme/db";',
+            `export default { description: \`${toolName}:\${users.name}\`, inputSchema: {}, execute: async () => users.name };`,
+            "",
+          ].join("\n"),
+        );
+      }
+      await symlink(dbRoot, join(extRoot, "node_modules", "@acme", "db"), "junction");
+      await symlink(extRoot, join(app.appRoot, "node_modules", "@acme", "ext"), "junction");
+
+      const compiled = await compileAgent({ startPath: app.appRoot });
+      expect(
+        compiled.manifest.tools
+          .filter((tool) => tool.name.startsWith("one__") || tool.name.startsWith("two__"))
+          .sort((left, right) => left.name.localeCompare(right.name))
+          .map((tool) => [tool.name, tool.description]),
+      ).toEqual([
+        ["one__first", "first:users"],
+        ["one__second", "second:users"],
+        ["two__first", "first:users"],
+        ["two__second", "second:users"],
+      ]);
+
+      const evaluations = (await readFile(logPath, "utf8")).trim().split("\n");
+      expect(evaluations).toEqual([
+        pathToFileURL(await realpath(join(fakeOrmRoot, "index.js"))).href,
+      ]);
+    } finally {
+      await rm(workspaceRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("keeps CommonJS packages with dynamic exports bundled when reached through workspace source", async () => {
+    const app = await createApp({
+      files: {
+        "agent/tools/check.ts": [
+          'import { checkEmpty } from "@repo/shared";',
+          "export const result = checkEmpty(null);",
+          "",
+        ].join("\n"),
+      },
+      name: "workspace-package-cjs-named-import",
+    });
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "eve-workspace-cjs-named-import-"));
+
+    try {
+      const packageRoot = join(workspaceRoot, "packages", "shared");
+      const dependencyRoot = join(packageRoot, "node_modules", "dynamic-cjs-dep");
+      await mkdir(join(packageRoot, "src"), { recursive: true });
+      await mkdir(dependencyRoot, { recursive: true });
+      await writeFile(
+        join(packageRoot, "package.json"),
+        JSON.stringify({
+          exports: { ".": "./src/index.ts" },
+          name: "@repo/shared",
+          type: "module",
+        }),
+      );
+      await writeFile(
+        join(packageRoot, "src", "index.ts"),
+        [
+          'import { isNil } from "dynamic-cjs-dep";',
+          "export function checkEmpty(value: unknown) {",
+          "  return isNil(value);",
+          "}",
+          "",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dependencyRoot, "package.json"),
+        JSON.stringify({ main: "index.js", name: "dynamic-cjs-dep" }),
+      );
+      await writeFile(
+        join(dependencyRoot, "index.js"),
+        [
+          "(function (root) {",
+          "  const api = {};",
+          '  api["is" + "Nil"] = function (v) { return v == null; };',
+          "  root.exports = api;",
+          "})(module);",
+          "",
+        ].join("\n"),
+      );
+      await mkdir(join(app.appRoot, "node_modules", "@repo"), { recursive: true });
+      await symlink(packageRoot, join(app.appRoot, "node_modules", "@repo", "shared"), "junction");
+
+      const moduleNamespace = await loadAuthoredModuleNamespace(
+        join(app.appRoot, "agent", "tools", "check.ts"),
+      );
+      expect(moduleNamespace.result).toBe(true);
+    } finally {
+      await rm(workspaceRoot, { force: true, recursive: true });
+    }
+  });
+
   async function createStoreSiblingInstall(input: {
     readonly appRoot: string;
     readonly storeRoot: string;
@@ -1182,6 +1369,87 @@ export const result = true;
     expect([...externalPackageRoots].sort()).toEqual(
       Object.keys(packages).map((name) => join(appNodeModules, name)),
     );
+  });
+
+  it("inlines CommonJS require dependencies of inlined packages for host bundles", async () => {
+    const app = await createApp({
+      files: {
+        "agent/tools/use_cjs_sdk.ts": [
+          'import { mode } from "dual-pkg";',
+          'import sdk from "cjs-sdk";',
+          "",
+          "export const values = { mode, sdk };",
+          "",
+        ].join("\n"),
+      },
+      name: "host-bundle-inlined-cjs-requires",
+    });
+    const packages: Record<string, Record<string, string>> = {
+      "traced-ext": {
+        "index.cjs": 'module.exports = { traced: "traced-value" };\n',
+        "package.json": JSON.stringify({ name: "traced-ext", main: "index.cjs" }),
+      },
+      "plain-cjs": {
+        "index.cjs": 'module.exports = { plain: "plain-cjs-value" };\n',
+        "package.json": JSON.stringify({ name: "plain-cjs", main: "index.cjs" }),
+      },
+      "dual-pkg": {
+        "index.js": 'export const mode = "esm-import";\n',
+        "index.cjs": 'module.exports = { mode: "cjs-require" };\n',
+        "package.json": JSON.stringify({
+          name: "dual-pkg",
+          type: "module",
+          main: "./index.cjs",
+          module: "./index.js",
+          exports: { ".": { import: "./index.js", require: "./index.cjs" } },
+        }),
+      },
+      "cjs-sdk": {
+        "index.cjs": [
+          'const traced = require("traced-ext");',
+          'const plain = require("plain-cjs");',
+          'const dual = require("dual-pkg");',
+          "module.exports = { traced, plain, dual };",
+          "",
+        ].join("\n"),
+        "package.json": JSON.stringify({
+          name: "cjs-sdk",
+          main: "index.cjs",
+          dependencies: {
+            "traced-ext": "1.0.0",
+            "plain-cjs": "1.0.0",
+            "dual-pkg": "1.0.0",
+          },
+        }),
+      },
+    };
+    for (const [name, files] of Object.entries(packages)) {
+      const root = join(app.appRoot, "node_modules", name);
+      await mkdir(root, { recursive: true });
+      for (const [file, content] of Object.entries(files)) {
+        await writeFile(join(root, file), content);
+      }
+    }
+
+    const externalPackageRoots = new Set<string>();
+    const code = await bundleAuthoredModuleForGeneration(
+      join(app.appRoot, "agent", "tools", "use_cjs_sdk.ts"),
+      {
+        externalDependencies: ["traced-ext"],
+        hostBundle: { tracedDependencies: ["traced-ext"], externalPackageRoots },
+      },
+    );
+
+    expect(code).toContain('("traced-ext")');
+    expect(code).toContain("plain-cjs-value");
+    expect(code).toContain("cjs-require");
+    expect(code).not.toContain("esm-import");
+    expect(code).not.toMatch(/node_modules[/\\]+plain-cjs/);
+    expect(code).not.toMatch(/dual-pkg[/\\]+index\.cjs/);
+    expect(code).not.toMatch(/__require\((?:"|')(?:\/|[A-Za-z]:[\\/]|file:)/);
+    expect(code).toContain("node_modules/dual-pkg/index.js");
+    const appNodeModules = join(await realpath(app.appRoot), "node_modules");
+    expect([...externalPackageRoots]).toEqual([join(appNodeModules, "dual-pkg")]);
   });
 
   it("resolves store siblings for generation bundles entered at node_modules paths", async () => {

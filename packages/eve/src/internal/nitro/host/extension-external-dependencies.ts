@@ -1,6 +1,9 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+
+import { canonicalizePath } from "#internal/bundler/extension-mount-plugin.js";
+import { readNonEmptyString } from "#shared/guards.js";
 
 interface ExtensionExternalDependencyMount {
   readonly externalDependencies: readonly string[];
@@ -9,54 +12,79 @@ interface ExtensionExternalDependencyMount {
 
 export function resolveExtensionExternalDependencyPaths(
   mounts: readonly ExtensionExternalDependencyMount[],
+  options?: { readonly appRoot?: string },
 ): Record<string, string> {
   const resolvedPaths: Record<string, string> = {};
-  for (const [dependency, anchors] of collectDependencyAnchors(mounts)) {
-    for (const anchor of anchors) {
-      try {
-        resolvedPaths[dependency] = resolveDependencyEntry(dependency, anchor);
-        break;
-      } catch {}
-    }
-    if (resolvedPaths[dependency] === undefined) {
+  for (const [dependency, sourceRoots] of collectDependencySourceRoots(mounts)) {
+    const searchRoots =
+      options?.appRoot === undefined ? sourceRoots : [...sourceRoots, options.appRoot];
+    const resolved = tryResolveExtensionExternalDependency(dependency, searchRoots);
+    if (resolved === undefined) {
       throw new Error(
         `Cannot resolve extension external dependency "${dependency}" from its mounted extension package.`,
       );
     }
+    resolvedPaths[dependency] = resolved;
   }
   return resolvedPaths;
 }
 
-function resolveDependencyEntry(dependency: string, anchor: string): string {
+export function tryResolveExtensionExternalDependency(
+  dependency: string,
+  searchRoots: readonly string[],
+): string | undefined {
+  for (const root of searchRoots) {
+    const resolved = resolveDependencyEntry(
+      dependency,
+      join(canonicalizePath(root), "package.json"),
+    );
+    if (resolved !== undefined) {
+      return resolved;
+    }
+  }
+  return undefined;
+}
+
+function resolveDependencyEntry(dependency: string, anchor: string): string | undefined {
   const require = createRequire(anchor);
   try {
-    return require.resolve(dependency);
-  } catch (error) {
-    const packageJsonPath = require.resolve
-      .paths(dependency)
-      ?.map((searchPath) => join(searchPath, dependency, "package.json"))
-      .find(existsSync);
-    if (packageJsonPath === undefined) {
-      throw error;
+    const resolved = require.resolve(dependency);
+    if (isAbsolute(resolved) && existsSync(resolved)) {
+      return resolved;
     }
+  } catch {}
 
+  const packageJsonPath = require.resolve
+    .paths(`${dependency}/package.json`)
+    ?.map((searchPath) => join(searchPath, dependency, "package.json"))
+    .find(existsSync);
+  if (packageJsonPath === undefined) {
+    return undefined;
+  }
+
+  try {
     const pkg = JSON.parse(readFileSync(packageJsonPath, "utf8")) as {
       exports?: unknown;
       main?: unknown;
       module?: unknown;
     };
+    const packageRoot = dirname(packageJsonPath);
     const entry =
-      resolveImportExport(pkg.exports) ?? stringValue(pkg.module) ?? stringValue(pkg.main);
-    if (entry === undefined) {
-      throw error;
-    }
-    return resolve(dirname(packageJsonPath), entry);
+      resolveImportExport(pkg.exports) ??
+      readNonEmptyString(pkg.module) ??
+      readNonEmptyString(pkg.main);
+    const resolvedEntry = entry === undefined ? undefined : resolve(packageRoot, entry);
+    return resolvedEntry === undefined || resolvedEntry === packageRoot
+      ? packageJsonPath
+      : resolvedEntry;
+  } catch {
+    return undefined;
   }
 }
 
 function resolveImportExport(exports: unknown): string | undefined {
   if (typeof exports === "string") {
-    return exports;
+    return exports.length > 0 ? exports : undefined;
   }
   if (Array.isArray(exports)) {
     return exports.map(resolveImportExport).find((entry) => entry !== undefined);
@@ -78,20 +106,16 @@ function resolveImportExport(exports: unknown): string | undefined {
   return undefined;
 }
 
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function collectDependencyAnchors(
+function collectDependencySourceRoots(
   mounts: readonly ExtensionExternalDependencyMount[],
 ): Map<string, string[]> {
-  const dependencyAnchors = new Map<string, string[]>();
+  const dependencySourceRoots = new Map<string, string[]>();
   for (const mount of mounts) {
     for (const dependency of mount.externalDependencies) {
-      const anchors = dependencyAnchors.get(dependency) ?? [];
-      anchors.push(join(realpathSync(mount.sourceRoot), "_manifest.json"));
-      dependencyAnchors.set(dependency, anchors);
+      const sourceRoots = dependencySourceRoots.get(dependency) ?? [];
+      sourceRoots.push(mount.sourceRoot);
+      dependencySourceRoots.set(dependency, sourceRoots);
     }
   }
-  return dependencyAnchors;
+  return dependencySourceRoots;
 }

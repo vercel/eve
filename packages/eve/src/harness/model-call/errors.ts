@@ -299,10 +299,6 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
     return "recoverable";
   }
 
-  if (hasRetryableFlag(error)) {
-    return "retry";
-  }
-
   const summary = summarizeKnownError(error);
   if (summary?.tags.includes("recoverable") === true) {
     return "recoverable";
@@ -311,6 +307,10 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
     return "terminal";
   }
   if (summary?.tags.includes("transient") === true) {
+    return "retry";
+  }
+
+  if (hasRetryableFlag(error)) {
     return "retry";
   }
 
