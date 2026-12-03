@@ -1,5 +1,6 @@
 import {
   createGitHubAppJwt,
+  hasGitHubInstallationAuth,
   resolveGitHubInstallationToken,
   type GitHubAuthApiOptions,
   type GitHubChannelCredentials,
@@ -302,7 +303,7 @@ export async function getGitHubRepository(
     credentials: input.credentials,
     installationId: input.installationId,
     method: "GET",
-    options: { auth: input.auth ?? input.installationId !== undefined },
+    options: { auth: input.auth ?? hasGitHubInstallationAuth(input) },
     path: `/repos/${encodePath(input.owner)}/${encodePath(input.repo)}`,
   });
   const body = isObject(response.body) ? response.body : {};
