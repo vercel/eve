@@ -4,6 +4,14 @@ import { requireSessionId } from "#execution/session-inbox/resume.js";
 
 export const SESSION_HOOK_HANDOVER_TIMEOUT_MS = 30_000;
 
+export class SessionHooksReleaseTimeoutError extends Error {
+  override readonly name = "SessionHooksReleaseTimeoutError";
+
+  constructor(sessionId: string) {
+    super(`Timed out waiting for session "${sessionId}" to release its inboxes.`);
+  }
+}
+
 export async function waitForSessionHooksRelease(
   logicalTokens: Iterable<string>,
   session: { readonly ownerRunId: string; readonly sessionId: string },
@@ -23,11 +31,7 @@ async function waitForHookRelease(
   while (true) {
     if (!(await servesSession(token, session))) return;
 
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `Timed out waiting for session "${session.sessionId}" to release inbox "${token}".`,
-      );
-    }
+    if (Date.now() >= deadline) throw new SessionHooksReleaseTimeoutError(session.sessionId);
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
   }
 }
