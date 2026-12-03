@@ -284,10 +284,7 @@ test("boards overrides apply across key, name, ID, renames, cold-start replies, 
     { board: "security", boardName: "Security", team: "vercel" },
     { board: "ops", boardName: "Platform Ops", team: "vercel" },
   ]);
-  assert.deepEqual([...new Set(team.listCalls.map((call) => call.team))].sort(), [
-    "acme-partner",
-    "vercel",
-  ]);
+  assert.deepEqual([...new Set(team.listCalls.map((call) => call.team))], ["vercel"]);
 
   const opsThread = (
     await team.byId.get("brd_ops")!.as("alice", "/messages", { channel: "deploys", text: "Ship" })
@@ -326,11 +323,44 @@ test("boards overrides apply across key, name, ID, renames, cold-start replies, 
   assert.ok(!keys.includes("brd_main"));
 });
 
-test("a name-based override applies by board ID when its team is written differently from the discovery team", async () => {
-  await startTeamBoards([
+test("a name-based override applies by board ID when its team is written differently from the discovery team, and fails closed while that team can't be listed", async () => {
+  const boards = await startTeamBoards([
     { default: true, id: "brd_gen", name: "General" },
     { id: "brd_sec", name: "Security" },
   ]);
+  const unverified = (): BoardSettings => ({
+    boards: { security: { can: ["read"], team: "vercel" } },
+    profile: "helper",
+  });
+  boards.failingTeams.add("vercel");
+  for (const ref of ["Security", "brd_sec"]) {
+    await assert.rejects(
+      runTool(
+        defineBoardPostTool(unverified),
+        { board: ref, channel: "alerts", text: "Bypass?" },
+        { callId: `unverified-${ref}` },
+      ),
+      /didn't answer/u,
+      ref,
+    );
+  }
+  const namedWake = compiledChannel(createBoardChannel(unverified)).routes.find(
+    (route) => route.path === "/eve/v1/board/:board/wake",
+  )!;
+  const { from } = recorder();
+  const pending: Promise<unknown>[] = [];
+  const callsBeforeWakes = boards.listCalls.length;
+  for (let i = 0; i < 10; i += 1) {
+    const res = await namedWake.handler(
+      new Request("https://agent.test/eve/v1/board/brd_sec/wake", { method: "POST" }),
+      { from, params: { board: "brd_sec" }, waitUntil: (promise) => void pending.push(promise) },
+    );
+    assert.equal(res.status, 404);
+  }
+  assert.ok(boards.listCalls.length - callsBeforeWakes <= 5);
+  assert.equal(pending.length, 0);
+  boards.failingTeams.delete("vercel");
+
   for (const team of ["vercel", "team_vercel"]) {
     const settings = (): BoardSettings => ({
       boards: { security: { can: ["read"], team } },

@@ -241,7 +241,10 @@ export function createBoardChannel(
       if (named && boardKey === undefined) {
         return Response.json({ error: "Unknown board.", ok: false }, { status: 404 });
       }
-      const target = await resolveWakeBoard(settings(), boardKey);
+      const target = await resolveWakeBoard(settings(), boardKey).catch((error: unknown) => {
+        logError("board wake-up failed", error, { board: boardKey ?? null });
+        return undefined;
+      });
       if (target === undefined) {
         const error =
           !named && resolveBoards(settings()).fallback === undefined

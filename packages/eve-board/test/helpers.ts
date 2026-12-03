@@ -205,6 +205,7 @@ export async function startTeamBoards(seeds: readonly TeamBoardSeed[]) {
   const defaultByTeamId = new Map<string, string>();
   const listCalls: Array<{ readonly team?: string }> = [];
   const boardCalls: Array<Record<string, unknown>> = [];
+  const failingTeams = new Set<string>();
 
   async function addBoard(seed: TeamBoardSeed): Promise<RunningTeamBoard> {
     const instance = await createMemoryBoard([runToken, EVE_TOKEN]);
@@ -312,6 +313,12 @@ export async function startTeamBoards(seeds: readonly TeamBoardSeed[]) {
     async listBoards(rawOptions) {
       const targetTeamId = teamIdOf(rawOptions?.team ?? DEFAULT_TEAM_SLUG);
       listCalls.push({ ...(rawOptions?.team !== undefined && { team: rawOptions.team }) });
+      if (failingTeams.has(rawOptions?.team ?? "")) {
+        throw Object.assign(new Error("Vercel's API didn't answer"), {
+          code: "unreachable",
+          status: 502,
+        });
+      }
       const listed = [...byId.values()]
         .filter((b) => b.teamId === targetTeamId)
         .map((b) => ({ id: b.id, name: b.name, teamId: b.teamId, visibility: b.visibility }));
@@ -326,6 +333,7 @@ export async function startTeamBoards(seeds: readonly TeamBoardSeed[]) {
     addBoard,
     boardCalls,
     byId,
+    failingTeams,
     listCalls,
     renameBoard,
     token: runToken,

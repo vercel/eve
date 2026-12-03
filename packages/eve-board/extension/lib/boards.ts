@@ -158,13 +158,20 @@ async function entryListedBoard(
   entry: ResolvedBoardConfig,
   fallback: ResolvedBoardFallback,
   directory?: ListedBoardsResult,
+  throttle = false,
 ): Promise<ListedBoard | undefined> {
   if (entry.url !== undefined) return undefined;
-  const own =
-    directory !== undefined && (entry.team ?? null) === (fallback.team ?? null)
-      ? directory
-      : (await getDirectory(entry.team).catch(() => undefined))?.listed;
-  return own === undefined ? undefined : findListedBoard(own, entry.id ?? entry.name ?? "");
+  let own = directory;
+  if (own === undefined || (entry.team ?? null) !== (fallback.team ?? null)) {
+    ({ listed: own } = await getDirectory(entry.team, { throttle }));
+    if (own === undefined) {
+      throw Object.assign(
+        new Error(`Couldn't verify the settings for board "${entry.key}". Try again shortly.`),
+        { code: "board_unverified" },
+      );
+    }
+  }
+  return findListedBoard(own, entry.id ?? entry.name ?? "");
 }
 
 async function matchStaticOverride(
@@ -172,13 +179,19 @@ async function matchStaticOverride(
   fallback: ResolvedBoardFallback,
   listed: ListedBoard,
   directory: ListedBoardsResult,
+  throttle = false,
 ): Promise<ResolvedBoardConfig | undefined> {
   const entries = [...set.byKey.values()];
   const byId = entries.find((entry) => entry.id === listed.id);
   if (byId !== undefined) return byId;
+  const listedName = normalizedNameKey(listed.name);
+  const isDefault = listed.id === directory.defaultBoardId;
   for (const entry of entries) {
-    if (entry.id !== undefined) continue;
-    if ((await entryListedBoard(entry, fallback, directory))?.id === listed.id) return entry;
+    if (entry.id !== undefined || entry.name === undefined) continue;
+    const name = normalizedNameKey(entry.name);
+    if (name !== listedName && !(isDefault && name === "general")) continue;
+    const own = await entryListedBoard(entry, fallback, directory, throttle);
+    if (own?.id === listed.id) return entry;
   }
   return undefined;
 }
@@ -205,8 +218,9 @@ async function dynamicBoardConfig(
   fallback: ResolvedBoardFallback,
   listed: ListedBoard,
   directory: ListedBoardsResult,
+  throttle = false,
 ): Promise<ResolvedBoardConfig> {
-  const override = await matchStaticOverride(set, fallback, listed, directory);
+  const override = await matchStaticOverride(set, fallback, listed, directory, throttle);
   if (override !== undefined) {
     return { ...override, id: listed.id, name: listed.name };
   }
@@ -233,7 +247,7 @@ async function resolveFromDirectory(
     found = listed === undefined ? undefined : pick(listed);
   }
   if (found === undefined || listed === undefined) return undefined;
-  return await dynamicBoardConfig(set, fallback, found, listed);
+  return await dynamicBoardConfig(set, fallback, found, listed, throttle);
 }
 
 async function enrichMetadata(
@@ -242,7 +256,7 @@ async function enrichMetadata(
   needsMetadata: boolean | undefined,
 ): Promise<ResolvedBoardConfig> {
   if (needsMetadata !== true) return board;
-  const match = await entryListedBoard(board, fallback);
+  const match = await entryListedBoard(board, fallback).catch(() => undefined);
   return match === undefined ? board : { ...board, id: match.id, name: match.name };
 }
 
