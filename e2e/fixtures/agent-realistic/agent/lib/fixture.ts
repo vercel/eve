@@ -33,8 +33,7 @@ export const MODEL_DELAY = {
 /** The connection the agent uses to reach its own MCP channel, standing in for a remote service. */
 export const TICKETS_CONNECTION = "tickets";
 
-/** Bearer token the loopback connection presents to the MCP channel. Fixture-only. */
-export const SERVICE_TOKEN = "agent-realistic-fixture-service-token";
+/** Stable instance identity for the loopback tickets connection. */
 export const SERVICE_ID = "support-router";
 export const MCP_PATH = "/eve/v1/mcp";
 
