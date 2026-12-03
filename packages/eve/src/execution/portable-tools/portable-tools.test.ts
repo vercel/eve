@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { memoryActors } from "#execution/actors/memory.js";
+import { createMemorySessionStorage } from "#execution/actors/session-storage.js";
+import { storeActors } from "#execution/actors/store-actors.js";
 import {
   activatePortableToolActor,
   cancelPortableToolActor,
@@ -14,7 +15,7 @@ import type { PortableToolHandler } from "#execution/portable-tools/types.js";
 
 describe("portable tool runner", () => {
   it("memoizes ctx.step across suspend/wake, handles Promise.all, sleep, hook, ask, and agent on Actors", async () => {
-    const actors = memoryActors();
+    const actors = storeActors(createMemorySessionStorage());
     let chargeCalls = 0;
     let parallelCalls = 0;
 
@@ -88,7 +89,7 @@ describe("portable tool runner", () => {
   });
 
   it("retries flaky ctx.step with backoff alarm and supports continueAsNew + cancellation", async () => {
-    const actors = memoryActors();
+    const actors = storeActors(createMemorySessionStorage());
     let attempts = 0;
 
     const handler: PortableToolHandler<{ step: number }, number> = async (input, ctx) => {

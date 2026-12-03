@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { memoryActors } from "#execution/actors/memory.js";
+import { createMemorySessionStorage } from "#execution/actors/session-storage.js";
+import { storeActors } from "#execution/actors/store-actors.js";
 import {
   dispatchPortableToolRun,
   resumePortableToolRun,
@@ -10,7 +11,7 @@ import type { PortableToolHandler } from "#execution/portable-tools/types.js";
 
 describe("portable tool session dispatch", () => {
   it("delivers tool-run.ask and tool-run.settled notifications back to the parent session inbox", async () => {
-    const actors = memoryActors();
+    const actors = storeActors(createMemorySessionStorage());
     const handler: PortableToolHandler<{ item: string }, string> = async (input, ctx) => {
       const answer = await ctx.ask<string>({ prompt: `Approve ${input.item}?` });
       return `${input.item}:${answer}`;

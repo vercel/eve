@@ -107,25 +107,12 @@ async function notifyParentSession<TInput, TOutput>(
     return;
   }
 
-  if (state.status === "suspended" && state.wait?.kind === "ask") {
+  if (
+    state.status === "suspended" &&
+    (state.wait?.kind === "ask" || state.wait?.kind === "agent")
+  ) {
     const notification: ParentToolRunNotification = {
-      kind: "tool-run.ask",
-      runId: options.runId,
-      callId: options.callId,
-      toolName: options.toolName,
-      waitKey: state.wait.key,
-      request: state.wait.request,
-    };
-    await options.actors.deliver(parentActorId, {
-      kind: notification.kind,
-      payload: notification,
-    });
-    return;
-  }
-
-  if (state.status === "suspended" && state.wait?.kind === "agent") {
-    const notification: ParentToolRunNotification = {
-      kind: "tool-run.agent",
+      kind: state.wait.kind === "ask" ? "tool-run.ask" : "tool-run.agent",
       runId: options.runId,
       callId: options.callId,
       toolName: options.toolName,
