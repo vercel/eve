@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { askRecheckedApprovals, requireSignIn, settleLimit } from "#harness/hitl/approvals.js";
+import {
+  askApprovals,
+  askRecheckedApprovals,
+  requireSignIn,
+  settleLimit,
+} from "#harness/hitl/approvals.js";
 import { checkResponders } from "#harness/hitl/responders.js";
 import { cascade } from "#harness/session-machine/cascade.js";
 import { dropClosedRecords, saveTransition, sessionView } from "#harness/session-machine/commit.js";
@@ -24,6 +29,7 @@ import {
   routeAnswer,
   runnableCalls,
   settle,
+  stopInterruptedSteps,
 } from "#harness/session-machine/transitions.js";
 import { sessionEndedFacts } from "#harness/facts.js";
 import { authHookToken } from "#harness/authorization.js";
@@ -40,7 +46,7 @@ import { remoteAnswers } from "#execution/proxied-deliver-step.js";
 import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
 import { protocolTwoAnswersSettledOnForward } from "#subagents/protocol-two-callback.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import type { SuspendedStep } from "#harness/session-machine/state.js";
+import type { ApprovalAsk, SuspendedStep } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
@@ -1476,3 +1482,299 @@ function committed(
 ): SessionEvent[] {
   return cascade(view.projection.view, decide(view).events);
 }
+
+describe("stopInterruptedSteps", () => {
+  const deployCall = { callId: "deploy-1", input: { service: "billing" }, toolName: "deploy" };
+  const notifyCall = { callId: "notify-1", input: {}, toolName: "notify" };
+
+  function parkedApprovals(requests: readonly ApprovalAsk[]) {
+    const event = { sequence: 0, stepIndex: 0, turnId };
+    let session = withPublished(
+      withOpenTurn(BASE, event),
+      requests.map(({ call }) => ({
+        data: {
+          callId: call.callId,
+          capability: { kind: "tool" as const, name: call.toolName },
+          owner: { runId },
+        },
+        type: "call.requested" as const,
+      })),
+    );
+    const asked = askApprovals(viewOf(session), {
+      event,
+      messages: [
+        {
+          content: requests.map(({ call }) => ({
+            input: call.input,
+            toolCallId: call.callId,
+            toolName: call.toolName,
+            type: "tool-call" as const,
+          })),
+          role: "assistant",
+        },
+      ],
+      requests,
+      tasks: [],
+    });
+    return withPublished(saveTransition(session, asked), asked.events);
+  }
+
+  it("preserves an accepted unstarted approval alongside a declined sibling with responder and remembered decisions", () => {
+    const responder = {
+      attributes: {},
+      authenticator: "test-idp",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    let session = parkedApprovals([
+      {
+        call: deployCall,
+        interactionId: "ask-deploy",
+        remember: { key: '["deploy","billing"]' },
+        request: { kind: "approval", prompt: "Deploy billing?" },
+      },
+      {
+        call: notifyCall,
+        interactionId: "ask-notify",
+        remember: { key: '["notify","all"]' },
+        request: { kind: "approval", prompt: "Notify?" },
+      },
+    ]);
+    session = withPublished(session, [
+      {
+        data: {
+          cause: { responseId: "resp-deploy" },
+          interactionId: "ask-deploy",
+          outcome: "accepted",
+          response: { interactionId: "ask-deploy", optionId: "approve" },
+        },
+        type: "interaction.settled",
+      },
+      {
+        data: {
+          cause: { responseId: "resp-notify" },
+          interactionId: "ask-notify",
+          outcome: "declined",
+          response: { interactionId: "ask-notify", optionId: "deny", text: "Not yet" },
+        },
+        type: "interaction.settled",
+      },
+      {
+        data: { callId: "notify-1", outcome: "rejected" },
+        type: "call.settled",
+      },
+    ]);
+
+    const result = stopInterruptedSteps(
+      { ...viewOf(session), responders: { "resp-deploy": { expiresAt: 10_000, responder } } },
+      {
+        calls: new Map([["notify-1", { name: "notify", outcome: "rejected", started: false }]]),
+        settledInteractions: new Set(["ask-deploy", "ask-notify"]),
+      },
+    );
+
+    expect(result.stopped).toEqual([]);
+    expect(result.turn.suspended).toHaveLength(1);
+    const [kept] = result.turn.suspended;
+    expect(kept?.requests).toEqual([]);
+    expect(kept?.approved).toEqual([{ call: deployCall, interactionId: "ask-deploy", responder }]);
+    expect(kept?.messages).toContainEqual({
+      content: [
+        {
+          output: {
+            reason: 'Tool execution was denied. The person who denied it wrote: "Not yet"',
+            type: "execution-denied",
+          },
+          toolCallId: "notify-1",
+          toolName: "notify",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    });
+    expect(result.turn.remembered).toEqual({
+      '["deploy","billing"]': { interactionId: "ask-deploy", outcome: "accepted" },
+      '["notify","all"]': { interactionId: "ask-notify", outcome: "declined" },
+    });
+  });
+
+  it("preserves the unavailable-tool error for a withdrawn sibling alongside a kept approval", () => {
+    const unavailable = 'The tool "notify" is no longer available, so the call didn\'t run.';
+    const session = withPublished(
+      parkedApprovals([
+        {
+          call: deployCall,
+          interactionId: "ask-deploy",
+          request: { kind: "approval", prompt: "Deploy billing?" },
+        },
+        {
+          call: notifyCall,
+          interactionId: "ask-notify",
+          request: { kind: "approval", prompt: "Notify?" },
+        },
+      ]),
+      [
+        {
+          data: {
+            interactionId: "ask-deploy",
+            outcome: "accepted",
+            response: { interactionId: "ask-deploy", optionId: "approve" },
+          },
+          type: "interaction.settled",
+        },
+        {
+          data: { interactionId: "ask-notify", outcome: "withdrawn", reason: unavailable },
+          type: "interaction.settled",
+        },
+        {
+          data: {
+            callId: "notify-1",
+            error: { code: "TOOL_UNAVAILABLE", message: unavailable },
+            outcome: "failed",
+          },
+          type: "call.settled",
+        },
+      ],
+    );
+
+    const result = stopInterruptedSteps(viewOf(session), {
+      calls: new Map([
+        ["notify-1", { error: unavailable, name: "notify", outcome: "failed", started: false }],
+      ]),
+      settledInteractions: new Set(["ask-deploy", "ask-notify"]),
+    });
+
+    expect(result.stopped).toEqual([]);
+    expect(result.turn.suspended[0]?.messages).toContainEqual({
+      content: [
+        {
+          output: { type: "error-text", value: unavailable },
+          toolCallId: "notify-1",
+          toolName: "notify",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    });
+  });
+
+  it("keeps remembered approval decisions when a started sibling stops the step", () => {
+    const session = withPublished(
+      parkedApprovals([
+        {
+          call: deployCall,
+          interactionId: "ask-deploy",
+          remember: { key: '["deploy","once"]' },
+          request: { kind: "approval", prompt: "Deploy billing?" },
+        },
+        {
+          call: notifyCall,
+          interactionId: "ask-notify",
+          remember: { key: '["notify","once"]' },
+          request: { kind: "approval", prompt: "Notify?" },
+        },
+      ]),
+      [
+        {
+          data: {
+            interactionId: "ask-deploy",
+            outcome: "accepted",
+            response: { interactionId: "ask-deploy", optionId: "approve" },
+          },
+          type: "interaction.settled",
+        },
+        {
+          data: {
+            interactionId: "ask-notify",
+            outcome: "accepted",
+            response: { interactionId: "ask-notify", optionId: "approve" },
+          },
+          type: "interaction.settled",
+        },
+      ],
+    );
+
+    const result = stopInterruptedSteps(viewOf(session), {
+      calls: new Map([["notify-1", { name: "notify", started: true }]]),
+      settledInteractions: new Set(["ask-deploy", "ask-notify"]),
+    });
+
+    expect(result.stopped).toHaveLength(1);
+    expect(result.turn.remembered).toEqual({
+      '["deploy","once"]': { interactionId: "ask-deploy", outcome: "accepted" },
+      '["notify","once"]': { interactionId: "ask-notify", outcome: "accepted" },
+    });
+  });
+
+  it("stops the step when an accepted approval was already rejected on recheck", () => {
+    const session = withPublished(
+      parkedApprovals([
+        {
+          call: deployCall,
+          interactionId: "ask-deploy",
+          request: { kind: "approval", prompt: "Deploy billing?" },
+        },
+      ]),
+      [
+        {
+          data: { interactionId: "ask-deploy", outcome: "accepted" },
+          type: "interaction.settled",
+        },
+        {
+          data: { callId: "deploy-1", outcome: "rejected" },
+          type: "call.settled",
+        },
+      ],
+    );
+
+    const result = stopInterruptedSteps(viewOf(session), {
+      calls: new Map([["deploy-1", { name: "deploy", outcome: "rejected", started: false }]]),
+      settledInteractions: new Set(["ask-deploy"]),
+    });
+
+    expect(result.stopped).toHaveLength(1);
+    expect(result.turn.suspended).toEqual([]);
+    expect(JSON.stringify(result.history)).toContain("This call was rejected.");
+  });
+
+  it("stops the step when a preserved approved call settles without starting on a later crash", () => {
+    let session = withPublished(
+      parkedApprovals([
+        {
+          call: deployCall,
+          interactionId: "ask-deploy",
+          request: { kind: "approval", prompt: "Deploy billing?" },
+        },
+      ]),
+      [
+        {
+          data: {
+            interactionId: "ask-deploy",
+            outcome: "accepted",
+            response: { interactionId: "ask-deploy", optionId: "approve" },
+          },
+          type: "interaction.settled",
+        },
+      ],
+    );
+    const first = stopInterruptedSteps(viewOf(session), {
+      calls: new Map(),
+      settledInteractions: new Set(["ask-deploy"]),
+    });
+    expect(first.turn.suspended[0]?.approved).toEqual([
+      { call: deployCall, interactionId: "ask-deploy" },
+    ]);
+    session = withPublished(saveTransition(session, first), [
+      { data: { callId: "deploy-1", outcome: "rejected" }, type: "call.settled" },
+    ]);
+
+    const second = stopInterruptedSteps(viewOf(session), {
+      calls: new Map([["deploy-1", { name: "deploy", outcome: "rejected", started: false }]]),
+      settledInteractions: new Set(),
+    });
+
+    expect(second.stopped).toHaveLength(1);
+    expect(second.turn.suspended).toEqual([]);
+    expect(JSON.stringify(second.history)).toContain("This call was rejected.");
+  });
+});

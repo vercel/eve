@@ -2,9 +2,9 @@ import { transition } from "#harness/session-machine/commit.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { ModelMessage } from "ai";
 import {
+  type ApprovalDecisionRecord,
   type ApprovalMemory,
-  type RememberedApproval,
-  rememberDecision,
+  rememberDecisions,
 } from "#approval/evaluation.js";
 
 import { pendingApprovals } from "./approval-prompt.js";
@@ -266,11 +266,7 @@ export function settleApprovals(
   const approved: RunnableCall[] = [];
   let answered = false;
   const events: SessionEvent[] = [];
-  const decisions: {
-    readonly at: number;
-    readonly request: ApprovalAsk;
-    readonly outcome: RememberedApproval["outcome"];
-  }[] = [];
+  const decisions: ApprovalDecisionRecord[] = [];
   const decide = (request: ApprovalAsk, outcome: InteractionOutcome, reason?: string) => {
     const answer = outcome === "withdrawn" ? undefined : standing.get(request.interactionId);
     if (answer !== undefined) responses.settle(answer.responseId, "applied");
@@ -340,14 +336,7 @@ export function settleApprovals(
     }
     return { ...step, messages };
   });
-  const declinedLast = (decision: (typeof decisions)[number]) =>
-    decision.outcome === "declined" ? 1 : 0;
-  const remembered = decisions
-    .sort((a, b) => a.at - b.at || declinedLast(a) - declinedLast(b))
-    .reduce(
-      (memory, decision) => rememberDecision(memory, decision.request, decision.outcome),
-      view.turn.remembered,
-    );
+  const remembered = rememberDecisions(view.turn.remembered, decisions);
   return transition({
     answered,
     approved,

@@ -40,6 +40,10 @@ const ALICE = {
 
 export interface InterruptedSession {
   readonly next: (label: string) => Promise<SessionStreamEvent[]>;
+  readonly until: (
+    label: string,
+    matches: (event: SessionStreamEvent) => boolean,
+  ) => Promise<SessionStreamEvent[]>;
   readonly answer: (interactionId: string, optionId: string) => Promise<void>;
   readonly send: (
     message: string,
@@ -133,6 +137,7 @@ export async function withInterruptedSession(
             ? workflow({ mode: "execute", tools: true })
             : tool.workflow
               ? defineWorkflowTool({
+                  approval: tool.approval === true ? { request: always() } : undefined,
                   description: `Run ${tool.name} for Alice.`,
                   execute: deployServiceWorkflow,
                   inputSchema: { properties: { service: { type: "string" } }, type: "object" },
@@ -175,6 +180,25 @@ export async function withInterruptedSession(
     const commandInbox = sessionInboxHookToken(sessionCommandHookToken(run.runId));
     const stream = captureTurnEvents(run);
     try {
+      const read = async (label: string, pending: Promise<SessionStreamEvent[]>) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const batch = await Promise.race([
+          pending,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `Timed out waiting for ${label} after: ${events.map((event) => event.type).join(", ")}`,
+                  ),
+                ),
+              60_000,
+            );
+          }),
+        ]).finally(() => clearTimeout(timer));
+        events.push(...batch);
+        return batch;
+      };
       await body({
         async answer(interactionId, optionId) {
           await resumeRoutedHook(commandInbox, {
@@ -194,25 +218,8 @@ export async function withInterruptedSession(
         events: () => events,
         failedWrites: () => failed.writes,
         interrupted: () => interrupted,
-        async next(label) {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const read = await Promise.race([
-            stream.nextTurn(),
-            new Promise<never>((_resolve, reject) => {
-              timer = setTimeout(
-                () =>
-                  reject(
-                    new Error(
-                      `Timed out waiting for ${label} after: ${events.map((event) => event.type).join(", ")}`,
-                    ),
-                  ),
-                60_000,
-              );
-            }),
-          ]).finally(() => clearTimeout(timer));
-          events.push(...read);
-          return read;
-        },
+        next: (label) => read(label, stream.nextTurn()),
+        until: (label, matches) => read(label, stream.nextUntil(matches)),
         async send(message, sendOptions) {
           const auth = sendOptions && "auth" in sendOptions ? sendOptions.auth : ALICE;
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {

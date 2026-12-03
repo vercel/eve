@@ -1,8 +1,14 @@
 import type { ModelMessage } from "ai";
 
+import { type ApprovalDecisionRecord, rememberDecisions } from "#approval/evaluation.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
+import {
+  resolveApprovalOutcome,
+  TOOL_EXECUTION_DENIED_MESSAGE,
+} from "#harness/approval-outcome.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import { callSettledFrom, callStarted } from "#harness/call-facts.js";
+import { approvedClearance } from "#harness/clearance.js";
 import {
   contextStarted,
   controlAdmitted,
@@ -66,7 +72,13 @@ import {
 import { forwardedFrom, type Relay, type WorkflowAskRoute } from "#harness/hitl/relays.js";
 import { omitClientContext } from "#internal/client-context.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";
-import type { ApprovedCall, ProgramCallResult, SuspendedStep, TurnState } from "./state.js";
+import type {
+  ApprovalAsk,
+  ApprovedCall,
+  ProgramCallResult,
+  SuspendedStep,
+  TurnState,
+} from "./state.js";
 import { isProgramCall, programsOf, resumePrograms, withoutPrograms } from "./programs.js";
 import { activeTurnId, answeredCallIds, turnPosition, type SessionView } from "./view.js";
 import {
@@ -883,21 +895,113 @@ export function stopInterruptedSteps(
     readonly calls: ReadonlyMap<string, InterruptedCall>;
     readonly settledInteractions: ReadonlySet<string>;
   },
-): Transition {
+): Transition & {
+  readonly stopped: readonly SuspendedStep[];
+} {
+  const tables = view.projection.view;
   const programs = programsOf(view.turn);
   const runs = (callId: string) => programs.some((program) => program.callId === callId);
-  const stopped = view.turn.suspended.filter(
-    (step) =>
-      step.requests.some((request) => input.settledInteractions.has(request.interactionId)) ||
-      [...stepCallIds(step)].some(
-        (callId) => !runs(callId) && input.calls.get(callId)?.started === true,
+  const stopped: SuspendedStep[] = [];
+  const kept: SuspendedStep[] = [];
+  const decisions: ApprovalDecisionRecord[] = [];
+
+  for (const step of view.turn.suspended) {
+    const settled = step.requests.filter((request) =>
+      input.settledInteractions.has(request.interactionId),
+    );
+    for (const request of settled) {
+      const interaction = tables.interactions[request.interactionId];
+      if (interaction?.outcome !== "accepted" && interaction?.outcome !== "declined") continue;
+      const cause = interaction.cause;
+      const responseId =
+        cause !== undefined && "responseId" in cause ? cause.responseId : undefined;
+      const at = responseId === undefined ? 0 : (tables.responses[responseId]?.introducedAt ?? 0);
+      decisions.push({ at, outcome: interaction.outcome, request });
+    }
+    const startedCall = [...stepCallIds(step)].some(
+      (callId) => !runs(callId) && input.calls.get(callId)?.started === true,
+    );
+    if (startedCall) {
+      stopped.push(step);
+      continue;
+    }
+    const answered = answeredCallIds(step.messages);
+    const settledApproved = (step.approved ?? []).filter(({ call: { callId } }) => {
+      const attempt = input.calls.get(callId);
+      return attempt?.outcome !== undefined || tables.calls[callId]?.status === "settled";
+    });
+    if (settled.length === 0 && settledApproved.length === 0) {
+      kept.push(step);
+      continue;
+    }
+    const approved: ApprovedCall[] = [];
+    const resolved: { readonly call: ApprovalAsk["call"]; readonly interactionId?: string }[] = [
+      ...settledApproved,
+    ];
+    for (const request of settled) {
+      const interaction = tables.interactions[request.interactionId];
+      const { callId } = request.call;
+      const attempt = input.calls.get(callId);
+      if (
+        !answered.has(callId) &&
+        interaction?.status === "settled" &&
+        interaction.outcome === "accepted" &&
+        tables.calls[callId]?.status === "requested" &&
+        attempt?.started !== true &&
+        attempt?.outcome === undefined
+      ) {
+        const cause = interaction.cause;
+        const responder =
+          cause !== undefined && "responseId" in cause
+            ? view.responders[cause.responseId]?.responder
+            : undefined;
+        approved.push({
+          call: request.call,
+          interactionId: request.interactionId,
+          ...(responder !== undefined && { responder }),
+        });
+      } else {
+        resolved.push(request);
+      }
+    }
+    const replaced = new Set([
+      ...settledApproved.map(({ call }) => call.callId),
+      ...approved.map(({ call }) => call.callId),
+    ]);
+    const base = withoutApproved(step, replaced);
+    const nextApproved = [...(base.approved ?? []), ...approved];
+    if (nextApproved.length === 0) {
+      stopped.push(step);
+      continue;
+    }
+    let messages = [...step.messages];
+    for (const entry of resolved) {
+      if (!answered.has(entry.call.callId)) {
+        messages = withResult(
+          messages,
+          settledRequestResult(tables, input.calls.get(entry.call.callId), entry),
+        );
+      }
+    }
+    kept.push({
+      ...base,
+      approved: nextApproved,
+      messages,
+      requests: step.requests.filter(
+        (request) => !input.settledInteractions.has(request.interactionId),
       ),
-  );
+    });
+  }
+
+  const remembered = rememberDecisions(view.turn.remembered, decisions);
+  const approvalOptions = (callId: string) => ({
+    approved: approvedClearance(tables, callId) !== undefined,
+  });
   const { history, turn } = commitSteps(
-    view.turn,
+    { ...view.turn, remembered, suspended: kept },
     stopped,
-    (callId) => interruptedCallResult(input.calls.get(callId)),
-    (callId) => interruptedProgramCall(input.calls.get(callId)),
+    (callId) => interruptedCallResult(input.calls.get(callId), approvalOptions(callId)),
+    (callId) => interruptedProgramCall(input.calls.get(callId), approvalOptions(callId)),
   );
   const recovered = programsOf(turn).map((program) => {
     const calls = [...input.calls].filter(([callId]) => isProgramCall(program.callId, callId));
@@ -918,11 +1022,40 @@ export function stopInterruptedSteps(
   return transition({
     events: [],
     history,
+    stopped,
     turn: recovered.length === 0 ? turn : { ...turn, programs: recovered },
   });
 }
 
-export function interruptedProgramCall(call: InterruptedCall | undefined): ProgramCallResult {
+function settledRequestResult(
+  tables: PublicView,
+  attempt: InterruptedCall | undefined,
+  request: { readonly call: ApprovalAsk["call"]; readonly interactionId?: string },
+): ToolResultPart {
+  const { callId, toolName } = request.call;
+  const interaction =
+    request.interactionId === undefined ? undefined : tables.interactions[request.interactionId];
+  const output: ToolResultPart["output"] =
+    interaction?.outcome === "declined" ||
+    interaction?.outcome === "invalid" ||
+    (interaction?.outcome === "withdrawn" && attempt?.outcome !== "failed")
+      ? { reason: resolveApprovalOutcome(interaction.response).reason, type: "execution-denied" }
+      : attempt?.outcome === "rejected"
+        ? {
+            reason: attempt.error ?? TOOL_EXECUTION_DENIED_MESSAGE,
+            type: "execution-denied",
+          }
+        : {
+            type: "error-text",
+            value: attempt?.error ?? interruptedCallResult(attempt),
+          };
+  return { output, toolCallId: callId, toolName, type: "tool-result" };
+}
+
+export function interruptedProgramCall(
+  call: InterruptedCall | undefined,
+  options?: { readonly approved?: boolean },
+): ProgramCallResult {
   switch (call?.outcome) {
     case "completed":
       return call.output === undefined
@@ -941,7 +1074,11 @@ export function interruptedProgramCall(call: InterruptedCall | undefined): Progr
         status: "failed",
       };
     default:
-      return { error: interruptedCallResult(call), outcome: "abandoned", status: "failed" };
+      return {
+        error: interruptedCallResult(call, options),
+        outcome: "abandoned",
+        status: "failed",
+      };
   }
 }
 

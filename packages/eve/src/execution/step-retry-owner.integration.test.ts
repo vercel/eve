@@ -4,9 +4,15 @@ import {
   finalizeInstrumentationProviders,
   registerInstrumentationProvider,
 } from "#instrumentation/providers.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
+import {
+  textStreamResult,
+  toolCallStreamResult,
+  toolCallsStreamResult,
+} from "#internal/testing/approval-resume.js";
 import { withInterruptedSession } from "#internal/testing/interrupted-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { viewOfEvents } from "#protocol/session-projection/fold.js";
+import { waiting } from "#protocol/session-projection/selectors.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import type { ToolContext } from "#tools/definition.js";
 
@@ -275,6 +281,101 @@ it("cancels a turn stopped while its step kept failing, and the session goes on"
     },
   );
   expect(prompts.at(-1)).toContain("Help Alice with her account.");
+});
+
+it("runs an approved workflow call after a crash between approval settlement and checkpoint", async () => {
+  const { prompts } = await withInterruptedSession(
+    "restart-approved-workflow",
+    {
+      interruptAfter: { type: "interaction.settled" },
+      respond: (prompt, call) =>
+        prompt.includes("plan:billing")
+          ? textStreamResult("Billing is deployed.")
+          : call === 1
+            ? toolCallStreamResult({
+                input: JSON.stringify({ service: "billing" }),
+                toolCallId: "deploy-1",
+                toolName: "deploy",
+              })
+            : textStreamResult("Unexpected prompt."),
+      tools: [{ approval: true, name: "deploy", workflow: true }],
+    },
+    async (session) => {
+      await session.next("deploy approval");
+      const [first] = ofType(session.events(), "interaction.opened");
+      await session.answer(first!.data.interactionId, "approve");
+      const settled = await session.next("reply after approved workflow deploy");
+      expect(ofType(session.events(), "interaction.opened")).toHaveLength(1);
+      expect(transcript(settled)).toEqual([
+        { outcome: "completed", reply: ["Billing is deployed."] },
+      ]);
+      const { view } = viewOfEvents(session.events());
+      expect(view.calls["deploy-1"]?.status).toBe("settled");
+      expect(view.calls["deploy-1"]?.outcome).toBe("completed");
+      await vi.waitFor(() => expect(session.interrupted()).toBe(1));
+    },
+  );
+  expect(prompts).toHaveLength(2);
+});
+
+it("closes an unstarted approved workflow call when a sibling call interrupts the step, so the next approval pauses", async () => {
+  const { prompts, ran } = await withInterruptedSession(
+    "restart-mixed-approved-workflow",
+    {
+      interruptAfter: { type: "call.settled" },
+      respond: (prompt, call) =>
+        prompt.includes("plan:billing")
+          ? textStreamResult("Billing is deployed.")
+          : call === 1
+            ? toolCallsStreamResult([
+                { input: "{}", toolCallId: "notify-1", toolName: "notify" },
+                {
+                  input: JSON.stringify({ service: "billing" }),
+                  toolCallId: "deploy-1",
+                  toolName: "deploy",
+                },
+              ])
+            : call === 2
+              ? toolCallStreamResult({
+                  input: JSON.stringify({ service: "billing" }),
+                  toolCallId: "deploy-2",
+                  toolName: "deploy",
+                })
+              : textStreamResult("Unexpected prompt."),
+      tools: [
+        { approval: true, name: "notify" },
+        { approval: true, name: "deploy", workflow: true },
+      ],
+    },
+    async (session) => {
+      await session.next("initial approvals");
+      const initial = ofType(session.events(), "interaction.opened");
+      expect(initial).toHaveLength(2);
+      for (const opened of initial) {
+        await session.answer(opened.data.interactionId, "approve");
+      }
+      const initialIds = new Set(initial.map((event) => event.data.interactionId));
+      await session.until(
+        "second deploy approval",
+        (event) => event.type === "interaction.opened" && !initialIds.has(event.data.interactionId),
+      );
+      const { view } = viewOfEvents(session.events());
+      expect(view.calls["deploy-1"]?.status).toBe("settled");
+      expect(waiting(view, "turn_0")?.on).toBe("interaction");
+      const paused = await session.next("pause for the second approval");
+      expect(ofType(paused, "turn.paused")).toHaveLength(1);
+      const second = ofType(session.events(), "interaction.opened").at(-1)!;
+      await session.answer(second.data.interactionId, "approve");
+      const settled = await session.next("reply");
+      expect(transcript(settled)).toEqual([
+        { outcome: "completed", reply: ["Billing is deployed."] },
+      ]);
+    },
+  );
+  expect(ran).toEqual(["notify"]);
+  expect(prompts[1]).toContain(
+    "This call was approved, but the step was interrupted before it started.",
+  );
 });
 
 const REPRO_BOB = {
