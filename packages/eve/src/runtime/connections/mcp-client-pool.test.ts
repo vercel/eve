@@ -157,4 +157,47 @@ describe("McpClientPool", () => {
     expect(second).not.toBe(first);
     await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
   });
+
+  it("retires an unhealthy leased client on acquire and closes it once its leases return", async () => {
+    const pool = new McpClientPool();
+    const linear = connection("linear");
+    const first = pool.acquire("s1", linear);
+    expect(pool.acquire("s1", linear)).toBe(first);
+    const closeFirst = spyClose(first);
+    vi.spyOn(first, "reusable", "get").mockReturnValue(false);
+
+    const second = pool.acquire("s1", linear);
+    const closeSecond = spyClose(second);
+
+    expect(second).not.toBe(first);
+    expect(pool.acquire("s1", linear)).toBe(second);
+    expect(closeFirst).not.toHaveBeenCalled();
+
+    await pool.release(first);
+    expect(closeFirst).not.toHaveBeenCalled();
+
+    await pool.release(first);
+    expect(closeFirst).toHaveBeenCalledOnce();
+    expect(closeSecond).not.toHaveBeenCalled();
+    expect(pool.size).toBe(1);
+
+    await pool.release(second);
+    await pool.release(second);
+    expect(pool.acquire("s1", linear)).toBe(second);
+  });
+
+  it("evicts an unhealthy idle client on acquire and returns a fresh client", async () => {
+    const pool = new McpClientPool();
+    const linear = connection("linear");
+    const first = pool.acquire("s1", linear);
+    const closeFirst = spyClose(first);
+
+    await pool.release(first);
+    vi.spyOn(first, "reusable", "get").mockReturnValue(false);
+
+    const second = pool.acquire("s1", linear);
+
+    expect(second).not.toBe(first);
+    await vi.waitFor(() => expect(closeFirst).toHaveBeenCalledOnce());
+  });
 });

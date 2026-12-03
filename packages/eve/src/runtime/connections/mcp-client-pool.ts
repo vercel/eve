@@ -36,13 +36,15 @@ export class McpClientPool {
   ): McpConnectionClient {
     const key = `${this.#connectionId(connection)}:${scope}`;
     let entry = this.#entries.get(key);
-    if (
-      entry !== undefined &&
-      entry.state.status === "idle" &&
-      entry.state.expiresAt <= this.#now()
-    ) {
-      void this.#evict(entry);
-      entry = undefined;
+    if (entry !== undefined) {
+      const reusable = entry.client.reusable;
+      if (entry.state.status === "idle" && (entry.state.expiresAt <= this.#now() || !reusable)) {
+        void this.#evict(entry);
+        entry = undefined;
+      } else if (!reusable) {
+        this.#retireLeased(entry);
+        entry = undefined;
+      }
     }
     if (entry === undefined) {
       entry = {
@@ -103,6 +105,13 @@ export class McpClientPool {
     await Promise.all(idle.map((entry) => this.#evict(entry)));
   }
 
+  #retireLeased(entry: PoolEntry): void {
+    if (this.#entries.get(entry.key) === entry) this.#entries.delete(entry.key);
+    if (entry.state.status === "leased") {
+      entry.state = transitionPoolEntry(entry.state, { type: "retire" });
+    }
+  }
+
   async #evict(entry: PoolEntry): Promise<void> {
     if (entry.state.status !== "idle" || this.#entries.get(entry.key) !== entry) return;
     const { releaseContext } = entry.state;
@@ -145,6 +154,7 @@ type PoolEntryTransition =
         readonly releaseContext: ReleaseContext;
       };
     }
+  | { readonly type: "retire" }
   | { readonly type: "evict" };
 
 function transitionPoolEntry(state: PoolEntryState, event: PoolEntryTransition): PoolEntryState {
@@ -179,6 +189,15 @@ function transitionPoolEntry(state: PoolEntryState, event: PoolEntryTransition):
         case "idle":
         case "closed":
           throw new Error(`Cannot release MCP pool entry in "${state.status}" state.`);
+      }
+    case "retire":
+      switch (state.status) {
+        case "leased":
+          return { status: "retiring", leases: state.leases };
+        case "idle":
+        case "retiring":
+        case "closed":
+          throw new Error(`Cannot retire MCP pool entry in "${state.status}" state.`);
       }
     case "evict":
       switch (state.status) {
