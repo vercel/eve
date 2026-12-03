@@ -113,7 +113,9 @@ Each `gh` call runs one `gh`, `git`, or `gh-signed-commit` command with a placeh
 
 `GitHubLeaseBroker` receives the common `SandboxSession`, which does not declare `setNetworkPolicy()`. Check for `setNetworkPolicy` at runtime, then cast to `VercelSandboxSession` from `eve/sandbox/vercel`. Credential leases require `VercelSandbox` or a custom provider that enforces `SandboxNetworkRule` transforms, because `DockerSandbox` supports only `"allow-all"` and `"deny-all"`.
 
-Each `setNetworkPolicy()` call replaces the sandbox's entire live policy. Declare your base policy in one module and pass it to `environment.open({ networkPolicy: baseNetworkPolicy })` in `agent/sandbox.ts`. Append lease rules to each host's rule array instead of spreading `{ ...baseAllow, ...rules }`, which drops earlier rules on the same host.
+Each `setNetworkPolicy()` call replaces the sandbox's entire live policy. Declare your base policy in one module and pass it to `environment.open({ networkPolicy: baseNetworkPolicy })` in `agent/sandbox.ts`. Prepend lease rules ahead of each host's base rule array instead of spreading `{ ...baseAllow, ...rules }`, which drops earlier rules on the same host.
+
+The Vercel Sandbox firewall evaluates a host's rules in order and applies only the first matching rule. A base rule without `match` shadows rules after it, and leased requests do not also run later base transforms. Keep bare allow entries (`[]`) or non-overlapping `match` rules on GitHub hosts (`api.github.com`, `github.com`, `uploads.github.com`) in your base policy.
 
 ```ts title="agent/lib/github.ts"
 import type { GitHubLeaseBroker } from "eve/extensions/git";
@@ -123,7 +125,7 @@ import type { VercelSandboxSession } from "eve/sandbox/vercel";
 const baseAllow: Readonly<Record<string, readonly SandboxNetworkRule[]>> = {
   // Replace these entries with "*": [] if your sandbox allows open egress.
   "registry.npmjs.org": [],
-  "api.github.com": [{ transform: [{ headers: { "x-github-api-version": "2022-11-28" } }] }],
+  "api.github.com": [],
 };
 
 // Pass this policy to environment.open({ networkPolicy: baseNetworkPolicy }) in agent/sandbox.ts.
@@ -140,18 +142,17 @@ export const brokerGitHubLease: GitHubLeaseBroker = async (sandbox, rules) => {
     await vercelSandbox.setNetworkPolicy(baseNetworkPolicy);
     return;
   }
-  const allow: Record<string, SandboxNetworkRule[]> = {};
-  for (const [host, existing] of Object.entries(baseAllow)) {
-    allow[host] = [...existing];
-  }
+  const allow: Record<string, readonly SandboxNetworkRule[]> = { ...baseAllow };
   for (const [host, leaseRules] of Object.entries(rules)) {
-    allow[host] = [...(allow[host] ?? []), ...(leaseRules as readonly SandboxNetworkRule[])];
+    allow[host] = [...(leaseRules as readonly SandboxNetworkRule[]), ...(baseAllow[host] ?? [])];
   }
   await vercelSandbox.setNetworkPolicy({ ...baseNetworkPolicy, allow });
 };
 ```
 
 When `rules` is `null`, `brokerGitHubLease` restores `baseNetworkPolicy`, removing temporary lease rules and any hosts added only for that command. See [Vercel Sandbox network policy](/docs/sandbox/vercel#network-policy) for the policy format.
+
+This example assumes `code()` does not use firewall-delivered `vercel` credentials. Without a top-level `broker`, `code({ vercel })` calls `setNetworkPolicy()` at each turn start with an open `"*"` allowlist and Vercel auth rules (`api.vercel.com`, `vercel.com`). That replaces `baseNetworkPolicy`, and `brokerGitHubLease` drops those Vercel rules on the first `gh` call. To use both extensions with Vercel authentication, set `vercel.delivery: "command"` or pass a top-level `broker` to `code()` so both callbacks compose one live policy.
 
 ### Control access with `authorize`
 
