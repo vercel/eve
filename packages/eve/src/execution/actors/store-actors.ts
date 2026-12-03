@@ -78,10 +78,6 @@ function parseSeqFromKey(key: string, prefix: string): number {
   return Number.parseInt(key.slice(prefix.length), 10);
 }
 
-function encodeValue(value: unknown): Uint8Array {
-  return encodeWireBytes(value);
-}
-
 function decodeValue<T>(bytes: Uint8Array | undefined): T | undefined {
   if (bytes === undefined) return undefined;
   return decodeWireBytes<T>(bytes);
@@ -101,7 +97,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
       const raw = await storage.get(key);
       const current = decodeValue<T>(raw);
       const next = transform(current);
-      const encoded = encodeValue(next);
+      const encoded = encodeWireBytes(next);
       if (storage.compareAndSet === undefined) {
         await storage.put(key, encoded);
         return next;
@@ -126,15 +122,35 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
     return raw;
   }
 
+  async function readContiguousBytes(
+    prefix: string,
+    afterSeq: number,
+  ): Promise<readonly Uint8Array[]> {
+    const keys = await storage.list(prefix);
+    const contiguous: string[] = [];
+    let expectedSeq = afterSeq + 1;
+    for (const key of keys) {
+      const seq = parseSeqFromKey(key, prefix);
+      if (seq <= afterSeq) continue;
+      if (seq !== expectedSeq) break;
+      contiguous.push(key);
+      expectedSeq += 1;
+    }
+    if (contiguous.length === 0) return [];
+    const loaded = await Promise.all(contiguous.map((key) => storage.get(key)));
+    const entries: Uint8Array[] = [];
+    for (const raw of loaded) {
+      if (raw === undefined) break;
+      entries.push(raw);
+    }
+    return entries;
+  }
+
   async function readInboxAfter(
     actorId: string,
     afterSeq: number,
   ): Promise<readonly ActorEnvelope[]> {
-    const prefix = inboxPrefix(actorId);
-    const keys = await storage.list(prefix);
-    const matching = keys.filter((key) => parseSeqFromKey(key, prefix) > afterSeq);
-    if (matching.length === 0) return [];
-    const loaded = await Promise.all(matching.map((key) => storage.get(key)));
+    const loaded = await readContiguousBytes(inboxPrefix(actorId), afterSeq);
     const items: ActorEnvelope[] = [];
     let expectedSeq = afterSeq + 1;
     for (const raw of loaded) {
@@ -150,25 +166,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
     actorId: string,
     afterIndex: number,
   ): Promise<readonly Uint8Array[]> {
-    const prefix = streamPrefix(actorId);
-    const keys = await storage.list(prefix);
-    const matching = keys.filter((key) => parseSeqFromKey(key, prefix) > afterIndex);
-    if (matching.length === 0) return [];
-    const contiguous: string[] = [];
-    let expectedIndex = afterIndex + 1;
-    for (const key of matching) {
-      if (parseSeqFromKey(key, prefix) !== expectedIndex) break;
-      contiguous.push(key);
-      expectedIndex += 1;
-    }
-    if (contiguous.length === 0) return [];
-    const loaded = await Promise.all(contiguous.map((key) => storage.get(key)));
-    const lines: Uint8Array[] = [];
-    for (const raw of loaded) {
-      if (raw === undefined) break;
-      lines.push(raw);
-    }
-    return lines;
+    return await readContiguousBytes(streamPrefix(actorId), afterIndex);
   }
 
   function armKeyChange(
@@ -222,8 +220,8 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
         payload: envelope.payload,
         deliveredAt: envelope.deliveredAt ?? now(),
       };
-      await storage.put(inboxItemKey(actorId, item.seq), encodeValue(item));
-      await storage.put(inboxNotifyKey(actorId), encodeValue(item.seq));
+      await storage.put(inboxItemKey(actorId, item.seq), encodeWireBytes(item));
+      await storage.put(inboxNotifyKey(actorId), encodeWireBytes(item.seq));
       return { seq: item.seq };
     },
 
@@ -244,7 +242,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
 
       const commitHead = async (next: StoredActorHead<TState>): Promise<void> => {
         const raw = await assertGeneration(actorId, myGeneration);
-        const encoded = encodeValue(next);
+        const encoded = encodeWireBytes(next);
         if (storage.compareAndSet === undefined) {
           await storage.put(headKey(actorId), encoded);
           currentHead = next;
@@ -304,7 +302,7 @@ export function storeActors(storage: SessionStorage, options: StoreActorsOptions
               storage.put(streamItemKey(actorId, startSeq + offset + 1), line),
             ),
           );
-          await storage.put(streamNotifyKey(actorId), encodeValue(counter.nextSeq));
+          await storage.put(streamNotifyKey(actorId), encodeWireBytes(counter.nextSeq));
           await assertGeneration(actorId, myGeneration);
         },
         async checkpoint(input: ActorCheckpointInput<TState>) {
