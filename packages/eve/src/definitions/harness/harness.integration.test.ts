@@ -516,4 +516,154 @@ describe("defineHarness stages end-to-end", () => {
     expect(searchStepPrompt).toContain("eve__search");
     expect(searchStepPrompt).not.toContain("Hidden deferred tool metadata.");
   });
+
+  it("supports slash commands in next with zero model calls and tagged tool invocation", async () => {
+    const calls: LanguageModelV4CallOptions[] = [];
+    let statusChecks = 0;
+    const model = captureModel(calls, () => textStreamResult("model should not run"));
+
+    const runtime = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          experimental: {
+            harness: defineHarness({
+              next: async (ctx, below) => {
+                if (ctx.reason === "input" && ctx.input.trim() === "/ping") {
+                  return { settle: "pong" };
+                }
+                if (ctx.reason === "input" && ctx.input.trim() === "/status") {
+                  return {
+                    call: [{ input: { scope: "prod" }, tag: "status", tool: "get_status" }],
+                  };
+                }
+                if (ctx.reason === "call") {
+                  const statusCall = ctx.calls.find((call) => call.tag === "status");
+                  if (statusCall !== undefined) {
+                    return {
+                      settle: `Status: ${JSON.stringify(statusCall.output)}`,
+                    };
+                  }
+                }
+                return await below();
+              },
+              tools: {
+                get_status: defineTool({
+                  description: "Check service status.",
+                  execute: async (input: { readonly scope: string }) => {
+                    statusChecks += 1;
+                    return { ok: true, scope: input.scope };
+                  },
+                  inputSchema: {
+                    additionalProperties: false,
+                    properties: { scope: { type: "string" } },
+                    required: ["scope"],
+                    type: "object",
+                  },
+                }),
+              },
+            }),
+          },
+          model: defineDynamicModel(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "harness-next-slash",
+      },
+    });
+
+    await runtime.run(async () => {
+      expect(await runSingleTurn("/ping", "http:harness-next-ping")).toBe("pong");
+      expect(await runSingleTurn("/status", "http:harness-next-status")).toBe(
+        'Status: {"ok":true,"scope":"prod"}',
+      );
+    });
+
+    expect(calls).toHaveLength(0);
+    expect(statusChecks).toBe(1);
+  });
+
+  it("runs a critic loop with layer-scoped continuations and enforces approvals on harness calls", async () => {
+    const calls: LanguageModelV4CallOptions[] = [];
+    let testRuns = 0;
+    let deniedRuns = 0;
+    const innerContinuations: number[] = [];
+    const model = captureModel(calls, (_options, index) =>
+      textStreamResult(index === 0 ? "draft fix" : "final fix"),
+    );
+
+    const runtime = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          experimental: {
+            harness: defineHarness([
+              {
+                next: async (ctx, below) => {
+                  if (ctx.reason === "call") {
+                    const deniedCall = ctx.calls.find((call) => call.tag === "denied-check");
+                    const verifyCalls = ctx.calls.filter((call) => call.tag === "verify");
+                    const latest = verifyCalls.at(-1);
+                    if (deniedCall !== undefined && latest === undefined) {
+                      expect(deniedCall.status).toBe("denied");
+                      return { call: [{ input: {}, tag: "verify", tool: "run_tests" }] };
+                    }
+                    if (latest !== undefined) {
+                      const passed = (latest.output as { readonly passed?: boolean } | undefined)
+                        ?.passed;
+                      if (passed === true) return { settle: "verified: final fix" };
+                      return { model: { message: "Tests failed; fix the bug." } };
+                    }
+                  }
+                  const action = await below();
+                  if (!("settle" in action) || ctx.continuations >= 2) return action;
+                  if (ctx.calls.length === 0) {
+                    return { call: [{ input: {}, tag: "denied-check", tool: "blocked_action" }] };
+                  }
+                  return { call: [{ input: {}, tag: "verify", tool: "run_tests" }] };
+                },
+                tools: {
+                  blocked_action: defineTool({
+                    approval: () => "denied",
+                    description: "Always denied.",
+                    execute: async () => {
+                      deniedRuns += 1;
+                      return "should not run";
+                    },
+                    inputSchema: {},
+                  }),
+                  run_tests: defineTool({
+                    description: "Run test suite.",
+                    execute: async () => {
+                      testRuns += 1;
+                      return { passed: testRuns >= 2 };
+                    },
+                    inputSchema: {},
+                  }),
+                },
+              },
+              {
+                next: async (ctx, below) => {
+                  innerContinuations.push(ctx.continuations);
+                  return await below();
+                },
+              },
+            ]),
+          },
+          model: defineDynamicModel(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "harness-next-critic",
+      },
+    });
+
+    await runtime.run(async () => {
+      const reply = await runSingleTurn("fix the bug", "http:harness-next-critic");
+      expect(reply).toContain("final fix");
+      expect(reply).toContain("verified: final fix");
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(testRuns).toBe(2);
+    expect(deniedRuns).toBe(0);
+    expect(innerContinuations.every((count) => count === 0)).toBe(true);
+    expect(JSON.stringify(calls[1]?.prompt)).toContain("Tests failed; fix the bug.");
+  });
 });

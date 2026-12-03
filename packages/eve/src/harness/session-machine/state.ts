@@ -91,11 +91,19 @@ export interface ProgramRun {
   readonly recovered?: Readonly<Record<string, RecoveredProgramCall>>;
 }
 
+export interface HarnessNextState {
+  readonly continuations: Readonly<Record<string, number>>;
+  readonly tags: Readonly<Record<string, string>>;
+  readonly steps: number;
+  readonly lastReason?: "call";
+}
+
 export interface TurnState {
   readonly queued?: HarnessStepInput;
   readonly suspended: readonly SuspendedStep[];
   readonly remembered: Readonly<Record<string, RememberedApproval>>;
   readonly programs?: readonly ProgramRun[];
+  readonly next?: HarnessNextState;
 }
 
 export const EMPTY_TURN_STATE: TurnState = { remembered: {}, suspended: [] };
@@ -113,6 +121,7 @@ export function writeTurnState<T extends { readonly state?: SessionStateMap }>(
     turn.suspended.length === 0 &&
     turn.queued === undefined &&
     (turn.programs?.length ?? 0) === 0 &&
+    turn.next === undefined &&
     Object.keys(turn.remembered).length === 0
   ) {
     delete state[TURN_STATE_KEY];
