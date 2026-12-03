@@ -156,7 +156,15 @@ export function join(
 }
 
 export function complete(view: SessionView): Transition {
-  return unchanged(view, turnSettled(view.projection, { outcome: "completed" }));
+  const { next: _next, ...turn } = view.turn;
+  return transition({ events: turnSettled(view.projection, { outcome: "completed" }), turn });
+}
+
+export function setNextState(
+  view: SessionView,
+  next: NonNullable<SessionView["turn"]["next"]>,
+): Transition {
+  return transition({ events: [], turn: { ...view.turn, next } });
 }
 
 export function clearedByAttempt(view: SessionView): Transition {
@@ -200,7 +208,8 @@ export function fail(
           outcome: "failed",
         })),
   ];
-  return transition({ ...commitSteps(view.turn, stopped, () => CANCELLED_CALL_RESULT), events });
+  const { next: _next, ...turn } = view.turn;
+  return transition({ ...commitSteps(turn, stopped, () => CANCELLED_CALL_RESULT), events });
 }
 
 export interface SettledCall {
@@ -826,7 +835,7 @@ export function cancel(view: SessionView, input: { readonly cause?: Cause } = {}
     ),
     ...unreadSettled(view),
   );
-  const { queued: _queued, ...turn } = view.turn;
+  const { next: _next, queued: _queued, ...turn } = view.turn;
   return transition({
     ...commitSteps(turn, stopped, () => CANCELLED_CALL_RESULT),
     events,

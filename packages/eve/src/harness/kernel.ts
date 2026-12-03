@@ -4,6 +4,7 @@ import { GenerationSteering } from "#harness/generation-steering.js";
 import { compactHistory } from "#harness/compaction/step.js";
 import { readTaskTable, takeTaskResults, writeTaskTable } from "#execution/tasks/table.js";
 import { runModelStep } from "#harness/model-call/run.js";
+import { runNextStage } from "#harness/next.js";
 import { withUsageSink } from "#harness/usage-sink.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 import {
@@ -152,20 +153,19 @@ export function createKernel(config: KernelConfig): StepFn {
       return { next: step.runStep, session: step.session };
     }
     const endsTurn = runtime.endsTurn || committedEndingStep(step.view(), ending);
-    if (endsTurn && turn.messages.length === 0 && !hasQueuedTurnInput(step.view())) {
-      const workingTasks = workingTaskIds(step.session);
-      if (workingTasks.length > 0) {
-        return {
-          held: { kind: "tasks", taskIds: workingTasks },
-          next: null,
-          session: step.session,
-        };
-      }
-      return settleTurn(step, { stepOutput: null });
-    }
-    return runModelStep(step, {
-      generation,
-      turn,
+    const workingTasks = workingTaskIds(step.session);
+    const nextState = step.view().turn.next;
+    return await runNextStage(step, {
+      abortSignal: generation.signal,
+      defaultAction: () => {
+        if (endsTurn && turn.messages.length === 0 && !hasQueuedTurnInput(step.view())) {
+          return workingTasks.length > 0 ? { wait: "tasks" } : { settle: {} };
+        }
+        return { model: true };
+      },
+      reason: nextState?.lastReason === "call" ? "call" : runtime.waited ? "tasks" : "input",
+      runModel: () => runModelStep(step, { generation, turn }),
+      settle: (settled) => settleTurn(step, settled),
     });
   }
 
