@@ -2,6 +2,7 @@ import { contextStorage, loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { type JsonValue, parseJsonValue } from "#shared/json.js";
 import { SERIALIZED_INSTRUMENTATION_STATE_KEYS } from "#shared/serialized-observability-state.js";
+import { isDeeplyFrozenData } from "#shared/value-delta.js";
 
 export { preserveSerializedInstrumentationState } from "#shared/serialized-observability-state.js";
 
@@ -193,6 +194,7 @@ function deserializeState(data: unknown): InstrumentationStateMap {
 }
 
 function cloneAndFreezeJson(value: JsonValue): JsonValue {
+  if (isDeeplyFrozenData(value)) return value;
   if (Array.isArray(value)) {
     return Object.freeze(value.map((entry) => cloneAndFreezeJson(entry)));
   }

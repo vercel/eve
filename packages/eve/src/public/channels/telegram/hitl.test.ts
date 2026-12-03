@@ -77,6 +77,17 @@ describe("resolveTelegramAnswers", () => {
     expect(state.pendingFreeformReplies).toEqual({});
   });
 
+  it("replaces frozen pendingFreeformReplies without mutating it in place", () => {
+    const frozen = Object.freeze({ "99": "call_1" });
+    const state: TelegramHitlState = { pendingFreeformReplies: frozen };
+
+    expect(
+      resolveTelegramAnswers(state, [telegramReplyAnswer({ messageId: "99", text: "approved" })]),
+    ).toEqual([{ interactionId: "call_1", text: "approved" }]);
+    expect(state.pendingFreeformReplies).toEqual({});
+    expect(frozen).toEqual({ "99": "call_1" });
+  });
+
   it("skips stale synthetic responses and preserves normal responses", () => {
     const staleCallback = {
       optionId: "selected",

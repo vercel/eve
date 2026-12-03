@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { defineState } from "#public/definitions/state.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { deserializeContext, serializeContext } from "#context/serialize.js";
 
 function runInContext<T>(fn: () => T): T {
   return contextStorage.run(new ContextContainer(), fn);
@@ -55,5 +56,32 @@ describe("defineState", () => {
       expect(a.get()).toEqual({ value: "aa" });
       expect(b.get()).toEqual({ value: "b" });
     });
+  });
+
+  it("lazily thaws frozen durable state on access while leaving untouched slots shared", async () => {
+    const touched = defineState("test.frozen.touched", () => ({ items: [] as string[] }));
+    defineState("test.frozen.untouched", () => ({ items: [] as string[] }));
+    const frozenTouched = Object.freeze({ items: Object.freeze(["a"]) });
+    const frozenUntouched = Object.freeze({ items: Object.freeze(["keep"]) });
+    const restored = await deserializeContext(
+      Object.freeze({
+        "test.frozen.touched": frozenTouched,
+        "test.frozen.untouched": frozenUntouched,
+      }),
+    );
+
+    contextStorage.run(restored, () => {
+      const value = touched.get();
+      value.items.push("b");
+      touched.update((current) => {
+        current.items.push("c");
+        return current;
+      });
+    });
+
+    const serialized = serializeContext(restored);
+    expect(serialized["test.frozen.touched"]).toEqual({ items: ["a", "b", "c"] });
+    expect(frozenTouched).toEqual({ items: ["a"] });
+    expect(serialized["test.frozen.untouched"]).toBe(frozenUntouched);
   });
 });
