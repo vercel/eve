@@ -80,6 +80,7 @@ export async function resolveEveDestinationPrefix(input: {
       appRoot: input.appRoot,
       host: EVE_NEXT_HOST,
       logLabel: input.logLabel,
+      proxyProvenance: true,
       timeoutMs: input.devServerTimeoutMs,
       workspaceAgentName: input.workspaceAgentName,
     }).catch((error) => {
