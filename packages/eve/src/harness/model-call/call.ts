@@ -16,6 +16,7 @@ import {
   DisabledProviderToolsKey,
   HistoryStateKey,
   ModelMaxOutputTokensKey,
+  SandboxKey,
 } from "#context/keys.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { visibleSkillNotice } from "#execution/skills/instructions.js";
@@ -114,6 +115,14 @@ const log = createLogger("harness.tool-loop");
 
 const MODEL_OUTPUT_TIMEOUT_MS = 10 * 60_000;
 const REASONING_TAIL_CHARS = 1_500;
+const SANDBOX_FRAMEWORK_TOOLS = new Set([
+  "bash",
+  "edit_file",
+  "glob",
+  "grep",
+  "read_file",
+  "write_file",
+]);
 
 export interface ModelCallOptions {
   readonly compactedAfterOverflow?: boolean;
@@ -577,6 +586,35 @@ export class ModelCaller {
     const { generation } = this.input;
     const excludedActionToolNames = new Set([REPLY_TOOL_NAME]);
     const streamResult = await agent.stream({ abortSignal: generation.signal, messages });
+    const prewarmed = new Set<string>();
+    const prewarmTool = (toolName: string): void => {
+      if (generation.signal.aborted) return;
+      let definition: ReturnType<typeof catalog.get>;
+      try {
+        definition = catalog.get(toolName);
+      } catch (error) {
+        log.debug("tool prewarm lookup failed", { error, toolName });
+        return;
+      }
+      if (definition === undefined) return;
+      const run =
+        definition.prewarm ??
+        (definition.frameworkTool === true && SANDBOX_FRAMEWORK_TOOLS.has(definition.name)
+          ? async ({ abortSignal }: { readonly abortSignal: AbortSignal }) => {
+              if (!abortSignal.aborted) await step.ctx.get(SandboxKey)?.open();
+            }
+          : undefined);
+      if (run === undefined) return;
+      const key =
+        definition.prewarm !== undefined ? (definition.prewarmKey ?? definition.name) : "sandbox";
+      if (prewarmed.has(key)) return;
+      prewarmed.add(key);
+      void Promise.resolve()
+        .then(() => run({ abortSignal: generation.signal }))
+        .catch((error: unknown) => {
+          log.debug("tool prewarm failed", { error, toolName });
+        });
+    };
     const publish: typeof step.publish = async (publication, published) => {
       this.acceptedOutput = true;
       await step.publish(publication, published);
@@ -587,6 +625,7 @@ export class ModelCaller {
       toEntryStream(
         interruptStreamOnFailure(streamResult.fullStream, generation.signal),
         catalog.resolve,
+        prewarmTool,
       ),
       {
         excludedActionToolNames,

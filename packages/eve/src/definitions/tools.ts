@@ -2,7 +2,11 @@ import { assertNotConnectionOwned } from "#connections/ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#discover/grammar.js";
-import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
+import {
+  createToolExecuteWithAuth,
+  createToolPrewarmWithAuth,
+  readToolPrewarm,
+} from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { randomUUID } from "node:crypto";
 
@@ -272,12 +276,16 @@ function liveTool(
       workflowId,
     });
   }
+  const prewarm = readToolPrewarm(entry);
   return {
     ...common,
     ...(isPromotesToTask(entry.execute) && { promotesToTask: true }),
     execute: createToolExecuteWithAuth({
       execute: (input, context) => entry.execute(input as never, context),
       scope: name,
+    }),
+    ...(prewarm !== undefined && {
+      prewarm: createToolPrewarmWithAuth({ prewarm, scope: name }),
     }),
   };
 }
