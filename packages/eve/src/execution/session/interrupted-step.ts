@@ -21,7 +21,7 @@ import {
 } from "#harness/messages.js";
 import { compactInput, isEmptyInput, withoutSettledInput } from "#harness/hitl/index.js";
 import { supersede } from "#harness/session-machine/cascade.js";
-import { isProgramCall, programsOf } from "#harness/session-machine/programs.js";
+import { isProgramCall, programsOf } from "#execution/code-mode/programs.js";
 import { stepCallIds } from "#harness/session-machine/suspended-steps.js";
 import { answeredCallIds } from "#harness/session-machine/view.js";
 import { rowOf, type Ref } from "#protocol/session-projection/tree.js";

@@ -30,7 +30,7 @@ import {
   isUserModelMessage,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
-import { type Step, stepReference } from "#harness/step/context.js";
+import { type Step, stepReference } from "#execution/step/context.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
 import { compactionConfig } from "#execution/compaction/config.js";
 import { activeTurnId } from "#harness/session-machine/view.js";

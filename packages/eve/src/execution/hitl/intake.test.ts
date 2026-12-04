@@ -10,22 +10,19 @@ import {
   SignInCompletedKey,
 } from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { applyHumanDecisions } from "#harness/hitl/intake.js";
+import { applyHumanDecisions } from "#execution/hitl/intake.js";
 import { eventsOf } from "#harness/publication.js";
 import type { ApprovedCall, SuspendedStep } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import type { Step } from "#harness/step/context.js";
+import type { Step } from "#execution/step/context.js";
 import type { HarnessSession, KernelConfig } from "#harness/types.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
-const catalog = vi.hoisted(() => ({ tools: new Map<string, HarnessToolDefinition>() }));
-vi.mock("#definitions/step.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#definitions/step.js")>()),
-  stepCatalog: async () => catalog.tools,
-}));
+const catalog = { tools: new Map<string, HarnessToolDefinition>() };
+const loadTools = async () => catalog.tools;
 
 function tool(name: string, execute: () => Promise<unknown>): HarnessToolDefinition {
   return {
@@ -142,13 +139,17 @@ it("settles each asking step's sign-in while its call still holds", async () => 
   ]);
 
   const applied = contextStorage.run(step.ctx, () =>
-    applyHumanDecisions(step, {
-      approved: [
-        { approval: call("call-a", "attempt-a"), step: parked(0) },
-        { approval: call("call-b", "attempt-b"), step: parked(1) },
-      ],
-      settledApprovals: false,
-    }),
+    applyHumanDecisions(
+      step,
+      {
+        approved: [
+          { approval: call("call-a", "attempt-a"), step: parked(0) },
+          { approval: call("call-b", "attempt-b"), step: parked(1) },
+        ],
+        settledApprovals: false,
+      },
+      loadTools,
+    ),
   );
   await vi.waitFor(() => expect(Object.keys(seenWhileHeld)).toHaveLength(2));
   release();
@@ -193,13 +194,17 @@ it("keeps the reporter for a step still running after another step's calls fail"
   ]);
 
   const applied = contextStorage.run(step.ctx, () =>
-    applyHumanDecisions(step, {
-      approved: [
-        { approval: call("call-a"), step: parked(0) },
-        { approval: call("call-b", "attempt-b"), step: parked(1) },
-      ],
-      settledApprovals: false,
-    }),
+    applyHumanDecisions(
+      step,
+      {
+        approved: [
+          { approval: call("call-a"), step: parked(0) },
+          { approval: call("call-b", "attempt-b"), step: parked(1) },
+        ],
+        settledApprovals: false,
+      },
+      loadTools,
+    ),
   );
   const outcome = applied.then(
     () => undefined,

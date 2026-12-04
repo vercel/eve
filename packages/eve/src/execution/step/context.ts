@@ -24,9 +24,14 @@ import {
 } from "#harness/session-machine/commit.js";
 import { recordAppliedSession, type StepProjection } from "#harness/session-machine/current.js";
 import { fail, receive } from "#harness/session-machine/transitions.js";
-import { withClientContext, type Prompt } from "#harness/step/prompt.js";
+import { withClientContext, type Prompt } from "#execution/step/prompt.js";
+import { decidePark, resumesOnPerson } from "#kernel/park.js";
+import { activeTurnIdOf } from "#protocol/session-projection.js";
+import { runnableProgram } from "#execution/code-mode/programs.js";
 import {
   activeTurnId,
+  ownOpenRequestIds,
+  runtimeWait,
   type SessionView,
   turnPosition,
   type TurnPosition,
@@ -37,11 +42,11 @@ import type {
   HarnessSession,
   StepFn,
   HarnessStepInput,
+  StepInstrumentation,
   StepResult,
   KernelConfig,
   Commit,
 } from "#harness/types.js";
-import type { InstrumentationStepScope } from "#instrumentation/runtime.js";
 import { createErrorId, createLogger } from "#internal/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 
@@ -56,13 +61,47 @@ export interface Step {
   readonly runStep: StepFn;
   readonly publish: Publish;
   readonly emit: HarnessEmitFn | undefined;
-  readonly instrumentation: InstrumentationStepScope<HarnessSession> | undefined;
+  readonly instrumentation: StepInstrumentation | undefined;
   readonly hasDelegatedCaller: boolean;
   readonly finalReplyOnly: boolean;
   readonly endsTurn: boolean;
   view(): SessionView;
   position(): TurnPosition;
   apply(change: Transition | Commit, messages?: readonly ModelMessage[]): Promise<void>;
+}
+
+export function hasQueuedTurnInput(view: SessionView): boolean {
+  const queued = view.turn.queued;
+  return (
+    queued !== undefined &&
+    (queued.message !== undefined ||
+      (queued.context?.length ?? 0) > 0 ||
+      queued.outputSchema !== undefined ||
+      (queued.runtimeActionResults?.length ?? 0) > 0)
+  );
+}
+
+export function blocked(view: SessionView, state: Step["session"]["state"]): boolean {
+  return (
+    resumesOnPerson(ownOpenRequestIds(view), view.signIns.length > 0) ||
+    runtimeWait(state) !== undefined
+  );
+}
+
+export function park(step: Step): StepResult {
+  const view = step.view();
+  const outcome = decidePark({
+    hasQueuedTurnInput: hasQueuedTurnInput(view),
+    hasRunnableContinuation:
+      runnableProgram(view.turn, activeTurnIdOf(view.projection)) !== undefined,
+    hasSignIns: view.signIns.length > 0,
+    ownOpenRequestIds: ownOpenRequestIds(view),
+    tables: view.projection.view,
+  });
+  if (outcome === "continue") return { next: step.runStep, session: step.session };
+  if (outcome === "hold_request")
+    return { held: { kind: "request" }, next: null, session: step.session };
+  return { next: null, session: step.session };
 }
 
 export function stepReference(step: Pick<Step, "model">): RuntimeModelReference {
@@ -74,7 +113,7 @@ export function createStep(input: {
   readonly config: KernelConfig;
   readonly ctx: AlsContext;
   readonly emit: HarnessEmitFn | undefined;
-  readonly instrumentation: InstrumentationStepScope<HarnessSession> | undefined;
+  readonly instrumentation: StepInstrumentation | undefined;
   readonly live: StepProjection;
   readonly publish: Publish;
   readonly runStep: StepFn;

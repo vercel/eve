@@ -4,7 +4,7 @@ import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
 import { turnUsage } from "#harness/session-usage.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
-import type { Step } from "#harness/step/context.js";
+import type { Step } from "#execution/step/context.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { addTokenUsage, sameTokenUsage } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";

@@ -7,7 +7,7 @@ import {
 import type { Runtime, SessionCapabilities } from "#channel/types.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ExecutionInstrumentation } from "#instrumentation/runtime.js";
-import { createKernel } from "#harness/kernel.js";
+import { createKernel } from "#execution/kernel-host.js";
 import type { HandleEventFn, HarnessToolMap, StepFn } from "#harness/types.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#internal/logging.js";
@@ -49,6 +49,7 @@ interface CreateExecutionNodeStepInput {
   readonly clearOnly?: boolean;
   readonly compactOnly?: boolean;
   readonly controlDelivery?: KernelConfig["controlDelivery"];
+  readonly deferCallerSteeredClear?: boolean;
   readonly createRuntime: CreateRuntime;
   readonly handleEvent?: HandleEventFn;
   readonly signInCompletions?: KernelConfig["signInCompletions"];
@@ -73,6 +74,7 @@ export function createExecutionNodeStep(input: CreateExecutionNodeStepInput): St
     clearOnly: input.clearOnly,
     compactOnly: input.compactOnly,
     controlDelivery: input.controlDelivery,
+    deferCallerSteeredClear: input.deferCallerSteeredClear,
     handleEvent: input.handleEvent,
     instrumentation: sessionInstrumentation,
     signInCompletions: input.signInCompletions,

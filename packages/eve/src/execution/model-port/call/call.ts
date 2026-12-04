@@ -51,13 +51,13 @@ import { summarizeKnownError } from "#execution/model-port/semantic-errors/index
 import { retryRun } from "#harness/session-machine/runs.js";
 import { discardAttempt } from "#harness/session-machine/transitions.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
-import type { Step } from "#harness/step/context.js";
+import type { Step } from "#execution/step/context.js";
 import {
   compactPrompt,
   projectPrompt,
   type Prompt,
   withClientContext,
-} from "#harness/step/prompt.js";
+} from "#execution/step/prompt.js";
 import {
   buildStepHooks,
   emitStepActions,
@@ -69,7 +69,7 @@ import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import type { StepResult } from "#harness/types.js";
-import { stepReference } from "#harness/step/context.js";
+import { stepReference } from "#execution/step/context.js";
 import { agentSettings } from "#execution/effective-agent-config.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";

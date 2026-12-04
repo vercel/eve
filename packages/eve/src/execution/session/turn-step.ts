@@ -33,7 +33,6 @@ import {
   ToolStubsKey,
   TurnDeliveryIdsKey,
   SteeredByKey,
-  DeferCallerSteeredClearKey,
 } from "#context/keys.js";
 import { ChannelKey, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { sessionAgent } from "#definitions/agent.js";
@@ -740,6 +739,7 @@ async function runSessionStepBody(
       stepInput: HarnessStepInput | undefined,
       signInCompletions: readonly AuthorizationChallenge[] | undefined,
       lastCall: boolean,
+      deferCallerSteeredClear: boolean,
     ): Promise<StepResult> => {
       const step = createExecutionNodeStep({
         steeringSignal: input.steeringSignal,
@@ -749,6 +749,7 @@ async function runSessionStepBody(
         compactOnly: input.input?.control === "compact",
         controlDelivery: input.input?.controlDelivery,
         createRuntime: host.createRuntime,
+        deferCallerSteeredClear,
         handleEvent,
         signInCompletions,
         typedAnswers: !hasDelegatedSessionContext(input.serializedContext),
@@ -787,9 +788,6 @@ async function runSessionStepBody(
                 startSessionPrewarmers(ctx, "turn");
               }
               ctx.setVirtualContext(HandleEventKey, handleEvent);
-              if (firstCall && shouldDeferCallerClear) {
-                ctx.setVirtualContext(DeferCallerSteeredClearKey, true);
-              }
               if (host.deliver !== undefined)
                 ctx.setVirtualContext(ResumeSignInKey, signInDelivery(host.deliver));
               const stubs = ctx.get(ToolStubsKey);
@@ -817,6 +815,7 @@ async function runSessionStepBody(
                 stepInput,
                 completions,
                 lastCall,
+                firstCall && shouldDeferCallerClear,
               );
               if (
                 !canContinueModelCallBatch({

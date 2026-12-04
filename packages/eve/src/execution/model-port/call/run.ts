@@ -1,6 +1,5 @@
 import { suspendedSteps } from "#harness/session-machine/view.js";
 import { cancelPromotedTasks } from "#tools/task-handoff.js";
-import { handleStepResult } from "#harness/step/after-model.js";
 
 import { HistoryStateKey } from "#context/keys.js";
 import { DefinitionFailedError } from "#definitions/kernel.js";
@@ -9,7 +8,7 @@ import { stepCatalog } from "#definitions/step.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
-import { enforceBudget, humanInputContext } from "#harness/hitl/index.js";
+import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
 import { failModelCredential, pauseForModelSignIn } from "./credential-failure.js";
 import { isScopedAuthorizationRequiredError } from "#runtime/connections/scoped-authorization.js";
 import { changeHistory } from "#harness/session-machine/history.js";
@@ -25,20 +24,20 @@ import {
   failTurn,
   prepareModelCall,
   type Step,
-} from "#harness/step/context.js";
-import type { TurnInput } from "#harness/step/intake.js";
+} from "#execution/step/context.js";
+import type { TurnInput } from "#execution/step/intake.js";
 import {
   commitTurnInput,
   previewPrompt,
   projectPrompt,
   type Prompt,
   withClientContext,
-} from "#harness/step/prompt.js";
+} from "#execution/step/prompt.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import type { StepResult } from "#harness/types.js";
-import { stepReference } from "#harness/step/context.js";
+import { stepReference } from "#execution/step/context.js";
 import { ModelCaller } from "./call.js";
 import { type CredentialedModel, credentialedModel } from "./credential.js";
 import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
@@ -62,6 +61,7 @@ export async function runModelStep(
   input: {
     readonly turn: TurnInput;
     readonly generation: GenerationSteering;
+    readonly onResponse: (response: ModelResponse) => Promise<StepResult>;
   },
 ): Promise<StepResult> {
   const { generation } = input;
@@ -150,7 +150,7 @@ export async function runModelStep(
   try {
     await recordUsage({ tools: caller.catalog.advertised.size });
     generation.check();
-    stepResult = await handleStepResult(step, {
+    stepResult = await input.onResponse({
       catalog: caller.catalog,
       durableModelPromptMessageCount:
         prompt.clientContext === undefined || prompt.clientContext.messages.length === 0

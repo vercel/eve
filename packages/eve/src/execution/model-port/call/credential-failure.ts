@@ -1,8 +1,8 @@
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
-import { stopForSignIn } from "#harness/hitl/index.js";
+import { stopForSignIn } from "#execution/hitl/intake.js";
 import { SIGN_IN_DECLINED } from "#harness/hitl/sign-ins.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import { failTurn, type Step } from "#harness/step/context.js";
+import { failTurn, type Step } from "#execution/step/context.js";
 import type { StepResult } from "#harness/types.js";
 import { displayProperName } from "#protocol/session-projection/display-name.js";
 import {

@@ -20,11 +20,9 @@ import { isRunnableTool } from "#harness/tools.js";
 import type { HandleEventFn, HarnessToolLookup } from "#harness/types.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { settleCall } from "#harness/session-machine/calls.js";
-import { commitOf } from "#harness/session-machine/commit.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
-import type { ApprovalAsk, ApprovedCall } from "#harness/session-machine/state.js";
-import { callSignInsSettled } from "#harness/session-machine/transitions.js";
-import type { SessionView } from "#harness/session-machine/view.js";
+import { callSignInsSettledCommit } from "#harness/session-machine/transitions.js";
+import type { ApprovalAsk, ApprovedCall, SessionView } from "#harness/session-machine/view.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { AuthorizationChallenge, SignInCompleted } from "#harness/authorization.js";
 import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
@@ -52,7 +50,7 @@ export function signInReports(input: {
     failure: Error | string | undefined,
   ): Promise<void> => {
     const refused = isConnectionAuthorizationFailedError(failure) ? failure : undefined;
-    const events = callSignInsSettled(
+    const commit = callSignInsSettledCommit(
       input.view(),
       { ...call, signIns: [challenge] },
       failure === undefined
@@ -63,7 +61,7 @@ export function signInReports(input: {
             ...(refused !== undefined && { retryable: refused.retryable }),
           },
     );
-    if (events.length > 0) await input.publish(commitOf(events));
+    if (commit !== undefined) await input.publish(commit);
   };
   const reportOne = (
     call: ApprovedCall,

@@ -1,5 +1,5 @@
 import { authHookToken, CallbackBaseUrlKey } from "#harness/authorization.js";
-import type { Step } from "#harness/step/context.js";
+import type { Step } from "#execution/step/context.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import { vercelConnectCallbackUrl } from "#runtime/connections/scoped-authorization.js";
