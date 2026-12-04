@@ -3831,6 +3831,58 @@ The MCP server can edit and publish content; use [tool filters and approval gate
       },
     ],
   },
+  search1api: {
+    logo: "search1api",
+    docsHref: "https://s1.dev/mcp-server",
+    keywords: [
+      "mcp",
+      "web search",
+      "news",
+      "crawl",
+      "sitemap",
+      "trending",
+      "research",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "search1api/search1api", service: "search1api", name: "search1api" },
+    },
+    quickStart: `Create \`agent/connections/search1api.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/search1api.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+import { always } from "eve/tools/approval";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.search1api.com/mcp",
+  description:
+    "Search1API: search the live web and news, crawl pages, map sites, and track trending topics.",
+  auth: connect("search1api"),
+
+  // For a single-account Search1API key, replace the auth line above with:
+  // headers: () => ({ Authorization: \`Bearer \${process.env.SEARCH1API_KEY!}\` }),
+
+  approval: always(),
+});
+\`\`\`
+
+eve requires user approval for every tool call by default because search and crawl calls consume Search1API credits.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create search1api --name search1api --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Search1API account and charges calls to their credits. For a single-account setup without Vercel Connect, replace \`auth: connect("search1api")\` with the commented \`headers\` function using a \`SEARCH1API_KEY\` bearer token from [app.s1.dev](https://app.s1.dev).
+
+See the [Search1API MCP docs](https://s1.dev/mcp-server) and [Connections docs](/docs/connections).`,
+  },
   sentry: {
     logo: "sentry",
     docsHref: "/docs/connections/mcp",

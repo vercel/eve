@@ -551,6 +551,24 @@ describe("Jira connection setup", () => {
   });
 });
 
+describe("Search1API connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and gates credit-spending calls", () => {
+    const integration = getIntegration("search1api")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/search1api.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/search1api");
+    expect(markdown).toContain(
+      "vercel connect create search1api --name search1api --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+    expect(markdown).toContain("approval: always()");
+  });
+});
+
 describe("Inkbox connection setup", () => {
   it("pins the MCP Connect method, matches the installed file, and gates outbound and unknown tools", () => {
     const integration = getIntegration("inkbox")!;
