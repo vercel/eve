@@ -30,10 +30,10 @@ export async function runInteractiveDevelopmentUi(input: {
   readonly server: {
     readonly appRoot?: string;
     readonly createSession?: () => Promise<import("#shared/session.js").SessionHandle>;
-    readonly initialAgentInfo?: import("#client/agent-info-types.js").AgentInfoResult;
     readonly readAgentInfo?: () => Promise<
       import("#client/agent-info-types.js").AgentInfoResult | undefined
     >;
+    readonly ready?: Promise<void>;
     readonly serverUrl: string;
   };
   readonly startup?: DevelopmentTuiStartup;
@@ -67,11 +67,11 @@ export async function runInteractiveDevelopmentUi(input: {
     lifecycle: input.lifecycle,
     ...(input.server.createSession !== undefined && {
       createSession: input.server.createSession,
-      ...(input.server.initialAgentInfo !== undefined && {
-        initialAgentInfo: input.server.initialAgentInfo,
-      }),
       ...(input.server.readAgentInfo !== undefined && {
         readAgentInfo: input.server.readAgentInfo,
+      }),
+      ...(input.server.ready !== undefined && {
+        serverReady: input.server.ready,
       }),
     }),
     ...display,

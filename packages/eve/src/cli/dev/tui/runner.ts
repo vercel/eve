@@ -53,7 +53,7 @@ import {
 
 import { probeAgentInfo } from "#services/dev-client/agent-info-probe.js";
 import { parseLogDisplayMode } from "./log-display-mode.js";
-import { coalesceQueuedMessages } from "./message-queue.js";
+import { coalesceQueuedMessages, MessageQueue } from "./message-queue.js";
 import {
   formatPromptCommandHelp,
   parsePromptCommand,
@@ -170,9 +170,13 @@ export type AgentTUIAgentHeader = {
 
 export type AgentTUIRenderer = {
   renderAgentHeader?(header: AgentTUIAgentHeader): void;
-  setStartupPhase?(phase: "starting" | "connecting" | "updating" | undefined): void;
+  setStartupPhase?(phase: "starting" | "compiling" | "connecting" | "updating" | undefined): void;
+  setQueuedMessages?(messages: readonly string[]): void;
   renderNotice?(text: string): void;
-  restoreDraft?(text: string): void;
+  restoreDraft?(
+    text: string,
+    options?: { readonly merge?: boolean; readonly notice?: boolean },
+  ): void;
   renderSessionBoundary?(): void;
   renderSetupWarning?(text: string): void;
   clearSetupWarning?(): void;
@@ -244,8 +248,8 @@ export type EveTUIRunnerOptions = TuiDisplayOptions & {
   client?: Client;
   session?: SessionHandle;
   createSession?: () => Promise<SessionHandle>;
-  initialAgentInfo?: AgentInfoResult;
   readAgentInfo?: () => Promise<AgentInfoResult | undefined>;
+  serverReady?: Promise<void>;
   renderer?: AgentTUIRenderer;
   screen?: TerminalOutput;
   userInput?: TerminalInput;
@@ -292,8 +296,13 @@ function hasOpenTurn(snapshot: SessionStore["snapshot"]): boolean {
 
 export class EveTUIRunner {
   readonly #client?: Client;
-  readonly #initialAgentInfo?: AgentInfoResult;
   readonly #readAgentInfoOverride?: () => Promise<AgentInfoResult | undefined>;
+  readonly #serverReady?: Promise<void>;
+  #serverReadyTask?: Promise<void>;
+  #serverBootState: "ready" | "pending" | "failed" = "ready";
+  #serverBootError?: unknown;
+  readonly #pendingStartupMessages = new MessageQueue();
+  #pendingInitialOnboarding = false;
   readonly #store: SessionStore;
   readonly #renderer: AgentTUIRenderer;
   readonly #diagnostics?: DevDiagnostics;
@@ -303,7 +312,6 @@ export class EveTUIRunner {
   readonly #appRoot?: string;
   readonly #initialInput?: string;
   readonly #startup?: TuiStartup;
-  #startupPrompt?: string;
   readonly #onboard: boolean;
   readonly #startupOnboarding: StartupOnboardingResult | undefined;
   #reportedFirstResponse = false;
@@ -345,8 +353,11 @@ export class EveTUIRunner {
 
   constructor(options: EveTUIRunnerOptions) {
     this.#client = options.client;
-    if (options.initialAgentInfo !== undefined) this.#initialAgentInfo = options.initialAgentInfo;
     if (options.readAgentInfo !== undefined) this.#readAgentInfoOverride = options.readAgentInfo;
+    if (options.serverReady !== undefined) {
+      this.#serverReady = options.serverReady;
+      this.#serverBootState = "pending";
+    }
     if (options.lifecycle !== undefined) this.#lifecycle = options.lifecycle;
     if (options.diagnostics !== undefined) this.#diagnostics = options.diagnostics;
     this.#renderer = createRenderer(options);
@@ -419,8 +430,12 @@ export class EveTUIRunner {
   async #loadInitialAgentInfo(): Promise<void> {
     const serverUrl = this.#serverUrl;
     if (this.#client === undefined || serverUrl === undefined) {
+      const info =
+        this.#readAgentInfoOverride === undefined
+          ? undefined
+          : await this.#readAgentInfo().catch(() => undefined);
       this.#reportBeforeFirstPaint();
-      const headerInfo = this.#replaceAgentInfo(this.#initialAgentInfo);
+      const headerInfo = this.#replaceAgentInfo(info);
       if (!this.#onboard) await this.#renderSetupIssues(headerInfo);
       return;
     }
@@ -449,10 +464,26 @@ export class EveTUIRunner {
     if (!this.#onboard) await this.#renderSetupIssues(headerInfo);
   }
 
-  #finishStartup(): string | undefined {
-    const startup = this.#startup?.finish();
-    this.#startupPrompt = coalesceQueuedMessages(startup?.queued ?? []);
-    return startup?.draft ?? this.#initialInput;
+  #completeStartup(input: {
+    readonly initialDraft?: string;
+    readonly outcome?: PromptCommandOutcome;
+    readonly queued?: string;
+    readonly showSuccessMessage: boolean;
+  }): { readonly initialDraft?: string; readonly prompt?: string } {
+    const failedOrCancelled = input.outcome?.cancelled === true || input.outcome?.failed === true;
+    this.#startupActive = false;
+    this.#replaceAgentInfo(this.#agentInfo);
+    this.#paintSetupAttention();
+    this.#renderer.setStartupPhase?.(undefined);
+    if ((input.showSuccessMessage || failedOrCancelled) && input.outcome?.message !== undefined) {
+      this.#finishCommand({ kind: "result", message: input.outcome.message });
+    }
+    return failedOrCancelled
+      ? {
+          initialDraft:
+            [input.queued, input.initialDraft].filter(Boolean).join("\n\n") || undefined,
+        }
+      : { initialDraft: input.initialDraft, prompt: input.queued };
   }
 
   #replaceAgentInfo(info: AgentInfoResult | undefined): AgentInfoResult | undefined {
@@ -504,67 +535,107 @@ export class EveTUIRunner {
   async #run() {
     const title = this.#name;
     let prompt: string | undefined;
-    this.#renderer.setStartupPhase?.("starting");
-    await this.#loadInitialAgentInfo();
-    this.#vercelStatus?.refreshIdentity();
-    this.#mcpConnectionStatus?.refresh();
+    let initialDraft: string | undefined;
 
-    const initialAgentOnboarding =
-      (this.#onboard ||
-        (this.#agentInfo?.agent.model.endpoint?.kind === "gateway" &&
-          !this.#agentInfo.agent.model.endpoint.connected)) &&
-      this.#appRoot !== undefined &&
-      this.#promptCommandHandler !== undefined &&
-      this.#renderer.setupFlow !== undefined;
-    let startupOutcome: PromptCommandOutcome | undefined;
-    if (this.#remoteConnection !== undefined && this.#renderer.setupFlow !== undefined) {
-      const access = await prepareRemoteTuiAccess({
-        connection: this.#remoteConnection,
-        renderer: this.#renderer.setupFlow,
-        signal: this.#lifecycle?.signal,
-        runAuthFlow: this.#remoteAuthFlow,
-      });
-      if (access?.kind === "authenticated") {
-        const connection = this.#remoteConnection.current().connection;
-        if (connection.state === "ready") this.#replaceAgentInfo(connection.info);
-      } else if (access?.kind === "failed" || access?.kind === "unavailable") {
-        startupOutcome = {
-          failed: true,
-          message: access.kind === "failed" ? access.message : access.failure.message,
-        };
-      } else if (access?.kind === "cancelled") {
-        startupOutcome = { cancelled: true };
-        if (access.completedMutations.length > 0) {
-          startupOutcome.message = `Completed before cancellation: ${describeRemoteAuthCompletedMutations(access.completedMutations).join(", ")}.`;
+    if (this.#serverReady !== undefined) {
+      this.#renderer.setStartupPhase?.("compiling");
+      this.#reportBeforeFirstPaint();
+      this.#vercelStatus?.refreshIdentity();
+      this.#mcpConnectionStatus?.refresh();
+      const startup = this.#startup?.finish();
+      initialDraft = startup?.draft ?? this.#initialInput;
+      prompt = coalesceQueuedMessages(startup?.queued ?? []);
+      if (this.#startup === undefined) {
+        this.#renderer.renderAgentHeader?.({
+          name: this.#name,
+          serverUrl: this.#serverUrl ?? "",
+          localDevelopment: this.#appRoot !== undefined,
+        });
+      }
+      this.#serverReadyTask = this.#awaitServerReady(this.#serverReady);
+    } else {
+      this.#renderer.setStartupPhase?.("starting");
+      await this.#loadInitialAgentInfo();
+      this.#vercelStatus?.refreshIdentity();
+      this.#mcpConnectionStatus?.refresh();
+
+      const initialAgentOnboarding = this.#needsInitialAgentOnboarding(this.#agentInfo);
+      let startupOutcome: PromptCommandOutcome | undefined;
+      if (this.#remoteConnection !== undefined && this.#renderer.setupFlow !== undefined) {
+        const access = await prepareRemoteTuiAccess({
+          connection: this.#remoteConnection,
+          renderer: this.#renderer.setupFlow,
+          signal: this.#lifecycle?.signal,
+          runAuthFlow: this.#remoteAuthFlow,
+        });
+        if (access?.kind === "authenticated") {
+          const connection = this.#remoteConnection.current().connection;
+          if (connection.state === "ready") this.#replaceAgentInfo(connection.info);
+        } else if (access?.kind === "failed" || access?.kind === "unavailable") {
+          startupOutcome = {
+            failed: true,
+            message: access.kind === "failed" ? access.message : access.failure.message,
+          };
+        } else if (access?.kind === "cancelled") {
+          startupOutcome = { cancelled: true };
+          if (access.completedMutations.length > 0) {
+            startupOutcome.message = `Completed before cancellation: ${describeRemoteAuthCompletedMutations(access.completedMutations).join(", ")}.`;
+          }
         }
       }
-    }
-    const remote = this.#remoteConnection?.current().connection;
-    if (startupOutcome === undefined && remote?.state === "ready" && remote.warning !== undefined) {
-      startupOutcome = { message: remote.warning };
-    }
-    if (initialAgentOnboarding) {
-      this.#renderer.setStartupPhase?.("connecting");
-      startupOutcome = await this.#runInitialAgentOnboarding(title);
-    }
-    if (this.#startupOnboarding?.reported === true) await this.#renderSetupIssues(this.#agentInfo);
+      const remote = this.#remoteConnection?.current().connection;
+      if (
+        startupOutcome === undefined &&
+        remote?.state === "ready" &&
+        remote.warning !== undefined
+      ) {
+        startupOutcome = { message: remote.warning };
+      }
+      if (initialAgentOnboarding) {
+        this.#renderer.setStartupPhase?.("connecting");
+        startupOutcome = await this.#runInitialAgentOnboarding(title);
+      }
+      if (this.#startupOnboarding?.reported === true)
+        await this.#renderSetupIssues(this.#agentInfo);
 
-    let initialDraft = this.#finishStartup();
-    if (startupOutcome?.cancelled || startupOutcome?.failed) {
-      initialDraft = [this.#startupPrompt, initialDraft].filter(Boolean).join("\n\n") || undefined;
-    } else {
-      prompt = this.#startupPrompt;
-    }
-    this.#startupActive = false;
-    this.#replaceAgentInfo(this.#agentInfo);
-    this.#paintSetupAttention();
-    this.#renderer.setStartupPhase?.(undefined);
-    if (!initialAgentOnboarding || startupOutcome?.cancelled || startupOutcome?.failed) {
-      if (startupOutcome?.message !== undefined)
-        this.#finishCommand({ kind: "result", message: startupOutcome.message });
+      const startup = this.#startup?.finish();
+      const completed = this.#completeStartup({
+        initialDraft: startup?.draft ?? this.#initialInput,
+        outcome: startupOutcome,
+        queued: coalesceQueuedMessages(startup?.queued ?? []),
+        showSuccessMessage: !initialAgentOnboarding,
+      });
+      initialDraft = completed.initialDraft;
+      prompt = completed.prompt;
     }
 
     while (this.#lifecycle?.signal.aborted !== true && this.#renderer.exitRequested?.() !== true) {
+      if (this.#pendingInitialOnboarding) {
+        this.#pendingInitialOnboarding = false;
+        this.#serverBootState = "ready";
+        this.#renderer.setStartupPhase?.("connecting");
+        const deferredPrompt = prompt;
+        prompt = undefined;
+        const startupOutcome = await this.#runInitialAgentOnboarding(title);
+        if (this.#startupOnboarding?.reported === true)
+          await this.#renderSetupIssues(this.#agentInfo);
+        const completed = this.#completeStartup({
+          initialDraft,
+          outcome: startupOutcome,
+          queued: this.#takePendingStartupPrompt(),
+          showSuccessMessage: false,
+        });
+        initialDraft = completed.initialDraft;
+        if (!startupOutcome?.cancelled && !startupOutcome?.failed) {
+          if (deferredPrompt !== undefined) {
+            if (completed.prompt !== undefined) this.#submitMessage(completed.prompt);
+            prompt = deferredPrompt;
+          } else {
+            prompt = completed.prompt;
+          }
+        }
+        continue;
+      }
       if (this.#sessionFailed()) {
         this.#replaceSession();
         continue;
@@ -605,13 +676,104 @@ export class EveTUIRunner {
       prompt = undefined;
       const command = parsePromptCommand(text);
       if (command === null) {
+        if (this.#serverBootState === "pending") {
+          if (!this.#enqueuePendingStartupMessage(text)) initialDraft = text;
+          continue;
+        }
+        if (this.#serverBootState === "failed") {
+          this.#renderer.renderError?.(
+            "Startup failed",
+            this.#formatTransportError(this.#serverBootError),
+          );
+          initialDraft = text;
+          continue;
+        }
         this.#submitMessage(text);
         continue;
+      }
+      if (
+        command.type === "extension" &&
+        this.#serverBootState === "pending" &&
+        this.#serverReadyTask !== undefined
+      ) {
+        await this.#serverReadyTask;
+        if (this.#isStopped()) return;
+        if (this.#pendingInitialOnboarding) {
+          prompt = text;
+          continue;
+        }
       }
       const outcome = await this.#runCommand(command, title);
       if (outcome === "exit") return;
       if (outcome !== undefined) initialDraft = outcome.draft;
     }
+  }
+
+  #needsInitialAgentOnboarding(info: AgentInfoResult | undefined): boolean {
+    return (
+      (this.#onboard ||
+        (info?.agent.model.endpoint?.kind === "gateway" && !info.agent.model.endpoint.connected)) &&
+      this.#appRoot !== undefined &&
+      this.#promptCommandHandler !== undefined &&
+      this.#renderer.setupFlow !== undefined
+    );
+  }
+
+  #enqueuePendingStartupMessage(message: string): boolean {
+    if (!this.#pendingStartupMessages.enqueue(message)) return false;
+    this.#renderer.setQueuedMessages?.(this.#pendingStartupMessages.view().messages);
+    return true;
+  }
+
+  #takePendingStartupPrompt(): string | undefined {
+    const queued = coalesceQueuedMessages(this.#pendingStartupMessages.take());
+    this.#renderer.setQueuedMessages?.([]);
+    return queued;
+  }
+
+  #isStopped(): boolean {
+    return this.#disposed || this.#lifecycle?.signal.aborted === true;
+  }
+
+  async #awaitServerReady(serverReady: Promise<void>): Promise<void> {
+    try {
+      await serverReady;
+    } catch (error) {
+      if (this.#isStopped()) return;
+      this.#serverBootState = "failed";
+      this.#serverBootError = error;
+      this.#startupActive = false;
+      if (this.#startup !== undefined) this.#replaceAgentInfo(undefined);
+      this.#renderer.setStartupPhase?.(undefined);
+      this.#renderer.renderError?.("Startup failed", this.#formatTransportError(error));
+      const queued = this.#takePendingStartupPrompt();
+      if (queued !== undefined)
+        this.#renderer.restoreDraft?.(queued, { merge: true, notice: false });
+      return;
+    }
+    if (this.#isStopped()) return;
+    const info = await this.#readAgentInfo().catch(() => undefined);
+    if (this.#isStopped()) return;
+    const normalizedInfo = this.#replaceAgentInfo(info);
+    if (
+      this.#needsInitialAgentOnboarding(normalizedInfo) &&
+      this.#startupOnboarding?.reported !== true
+    ) {
+      this.#pendingInitialOnboarding = true;
+      this.#inputController?.abort();
+      return;
+    }
+    this.#startupActive = false;
+    const headerInfo = this.#replaceAgentInfo(info);
+    this.#renderer.setStartupPhase?.(undefined);
+    if (!this.#onboard || this.#startupOnboarding?.reported === true) {
+      await this.#renderSetupIssues(headerInfo);
+    }
+    if (this.#isStopped()) return;
+    this.#paintSetupAttention();
+    this.#serverBootState = "ready";
+    const queued = this.#takePendingStartupPrompt();
+    if (queued !== undefined) this.#submitMessage(queued);
   }
 
   async #runCommand(
@@ -1116,6 +1278,17 @@ export class EveTUIRunner {
       readonly suppressCancelledTranscript?: true;
     },
   ): Promise<PromptCommandOutcome | undefined> {
+    if (this.#isStopped()) return undefined;
+    if (this.#serverBootState === "failed") {
+      const outcome: PromptCommandOutcome = {
+        failed: true,
+        message: this.#formatTransportError(this.#serverBootError),
+      };
+      if (input.trigger !== "startup") {
+        this.#finishCommand({ kind: "result", message: outcome.message });
+      }
+      return outcome;
+    }
     const pendingOutcome = await this.#handleExtensionCommand(command, { ...input, title });
     const outcome =
       pendingOutcome === undefined ? undefined : await this.#settleCommandOutcome(pendingOutcome);
