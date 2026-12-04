@@ -9,6 +9,7 @@ import {
   SiContentful,
   SiDatadog,
   SiEgnyte,
+  SiFlydotio,
   SiGooglechat,
   SiResend,
   SiHuggingface,
@@ -1242,6 +1243,8 @@ const exaLogo = (props: LogoProps) => (
   </svg>
 );
 
+const flyLogo = (props: LogoProps) => <SiFlydotio {...props} />;
+
 export const logos = {
   eve: eveLogo,
   web: webLogo,
@@ -1287,6 +1290,7 @@ export const logos = {
   embat: embatLogo,
   exa: exaLogo,
   firecrawl: firecrawlLogo,
+  fly: flyLogo,
   "hugging-face": huggingFaceLogo,
   inkbox: inkboxLogo,
   "local-falcon": localFalconLogo,
