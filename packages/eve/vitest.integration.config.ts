@@ -91,16 +91,19 @@ export default defineConfig({
       },
     },
     testTimeout: 30_000,
-    projects: PROJECT_SPECS.map(([name, include, isolated, useWorkflow]) => ({
-      extends: true as const,
-      plugins: useWorkflow ? [workflow()] : [],
-      test: {
-        name,
-        include,
-        exclude: EXCLUDE,
-        isolate: isolated,
-        setupFiles: isolated ? ISOLATED_SETUP_FILES : SHARED_SETUP_FILES,
-      },
-    })),
+    projects: PROJECT_SPECS.map(([name, include, isolated, useWorkflow]) => {
+      const baseSetup = isolated ? ISOLATED_SETUP_FILES : SHARED_SETUP_FILES;
+      return {
+        extends: true as const,
+        plugins: useWorkflow ? [workflow()] : [],
+        test: {
+          name,
+          include,
+          exclude: EXCLUDE,
+          isolate: isolated,
+          setupFiles: useWorkflow ? baseSetup : [...baseSetup, "./test/setup/no-workflow-world.ts"],
+        },
+      };
+    }),
   },
 });
