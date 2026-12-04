@@ -115,12 +115,20 @@ function candidateCheckoutRoots(): string[] {
 
 async function packEveCheckout(repoRoot: string, cacheDir: string): Promise<string> {
   const evePackage = join(repoRoot, "packages", "eve");
-  const dist = join(evePackage, "dist");
   const hash = createHash("sha256");
-  hash.update("package.json\0").update(await readFile(join(evePackage, "package.json")));
-  for (const file of await listFiles(dist)) {
-    hash.update("\0").update(file).update("\0");
-    await hashFile(hash, join(dist, file));
+  for (const file of ["package.json", "README.md"]) {
+    const filePath = join(evePackage, file);
+    if (await isFile(filePath)) {
+      hash.update(`${file}\0`).update(await readFile(filePath));
+    }
+  }
+  for (const dirName of ["bin", "dist", "docs"]) {
+    const dirPath = join(evePackage, dirName);
+    if (!(await isDirectory(dirPath))) continue;
+    for (const file of await listFiles(dirPath)) {
+      hash.update("\0").update(dirName).update("/").update(file).update("\0");
+      await hashFile(hash, join(dirPath, file));
+    }
   }
   const key = hash.digest("hex").slice(0, 16);
   const destinationDir = join(cacheDir, "subject-eve", key);
