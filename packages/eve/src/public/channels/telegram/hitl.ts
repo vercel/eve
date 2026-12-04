@@ -18,6 +18,8 @@ const TELEGRAM_INPUT_PLACEHOLDER_MAX_LENGTH = 64;
 const TELEGRAM_PROMPT_MAX_LENGTH = 4000;
 const TELEGRAM_INLINE_ROW_SIZE = 2;
 const TELEGRAM_RESOLVED_LABEL_MAX_LENGTH = 90;
+const TELEGRAM_TRUNCATED_APPROVAL_NOTICE =
+  "This approval prompt was too long to show in full. Approve is unavailable.";
 
 /**
  * Durable state the Telegram channel keeps for posted input requests. Telegram
@@ -59,19 +61,28 @@ export function renderTelegramInteraction(
 ): TelegramInteractionMessage {
   const options = request.request.options;
   if (options && options.length > 0) {
-    const buttons = options.map((option) => ({
+    const truncatedApproval = isTruncatedApproval(request);
+    const visibleOptions = truncatedApproval
+      ? options.filter((option) => option.id !== "approve")
+      : options;
+    const buttons = visibleOptions.map((option) => ({
       callback_data: registerTelegramCallback(state, {
         optionId: option.id,
         interactionId: request.interactionId,
       }),
       text: truncate(option.label, TELEGRAM_BUTTON_LABEL_MAX_LENGTH),
     }));
-    return {
-      replyMarkup: {
-        inline_keyboard: chunk(buttons, TELEGRAM_INLINE_ROW_SIZE),
-      },
-      text: truncate(request.request.prompt, TELEGRAM_PROMPT_MAX_LENGTH),
-    };
+    const text = truncatedApproval
+      ? renderTruncatedApprovalPrompt(request.request.prompt)
+      : truncate(request.request.prompt, TELEGRAM_PROMPT_MAX_LENGTH);
+    return buttons.length > 0
+      ? {
+          replyMarkup: {
+            inline_keyboard: chunk(buttons, TELEGRAM_INLINE_ROW_SIZE),
+          },
+          text,
+        }
+      : { text };
   }
 
   return {
@@ -196,6 +207,18 @@ export function resolveTelegramAnswers(
   }
 
   return [...parseAnswers(resolved)];
+}
+
+function isTruncatedApproval(request: Interaction): boolean {
+  return (
+    request.request.kind === "approval" &&
+    request.request.prompt.length > TELEGRAM_PROMPT_MAX_LENGTH
+  );
+}
+
+function renderTruncatedApprovalPrompt(prompt: string): string {
+  const bodyMaxLength = TELEGRAM_PROMPT_MAX_LENGTH - TELEGRAM_TRUNCATED_APPROVAL_NOTICE.length - 2;
+  return `${truncate(prompt, bodyMaxLength)}\n\n${TELEGRAM_TRUNCATED_APPROVAL_NOTICE}`;
 }
 
 function registerTelegramCallback(state: TelegramHitlState, response: Answer): string {
