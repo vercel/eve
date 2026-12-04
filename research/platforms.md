@@ -1,7 +1,7 @@
 ---
 issue: https://github.com/vercel/eve/pull/6690
 status: proposed
-last_updated: "2026-12-03"
+last_updated: "2026-12-04"
 ---
 
 # Platforms, non-replay sessions, and portable durable tools
@@ -88,12 +88,14 @@ export interface SessionStorage {
   compareAndSet?(key: string, expected: Uint8Array | undefined, next: Uint8Array): Promise<boolean>;
   /** Optional batch read. */
   getMany?(keys: readonly string[]): Promise<readonly (Uint8Array | undefined)[]>;
+  /** Optional prefix listing, used only to find sessions whose lease or timeout is due. */
+  list?(prefix: string): Promise<readonly string[]>;
   /** Optional change notification (Redis pub/sub, Postgres LISTEN). Without it, readers poll. */
   subscribe?(key: string, onChange: () => void): () => void;
 }
 ```
 
-- **No `list` in the contract.** Inbox and stream entries are addressed by sequence number (`…/inbox/<seq>`, `…/stream/<index>`), and the session head records the highest sequence. Readers fetch keys they know exist, so the contract works on stores without range scans and costs no scans per turn.
+- **No `list` per turn.** Inbox and stream entries are addressed by sequence number (`…/inbox/<seq>`, `…/stream/<index>`) and claimed by create-if-absent writes, so a crash leaves no gap. Readers fetch keys they know exist. `list` is optional and only feeds the recovery scan.
 - **Single-writer stores** (a SQLite file, IndexedDB, a durable object) may omit `compareAndSet` by opting in with `store(kv, { singleWriter: true })`, so a multi-replica store never silently loses fencing.
 - **A published conformance kit** checks fencing, atomic checkpoint plus inbox consumption, stream ordering, and alarms against any implementation.
 
@@ -133,7 +135,7 @@ flowchart TB
 
 - **`workflow()` sits beside the engine, not under it.** Both paths already end in `runPreparedSession` with a host-supplied `SessionHost`. `workflow()` keeps its replay model, hook inbox, and deployment handoff. Only how it is selected and how its build artifacts are declared change.
 - **`ActorStore` is internal.** It is the small contract every adapter implements: read the head, commit the head together with new history chunks and stream lines in one fenced write, append to and read the inbox, and read or follow the stream. The KV adapter maps it to `get` / `put` / `compareAndSet`. The World adapter maps it to `hook_received` events, an in-band event fenced by `expectedSeqInBand`, and World streams, so each turn costs one fenced write. Platform authors implement `SessionStorage`, never `ActorStore`.
-- **Encryption at rest is a wrapper,** so KV self-hosters get it too. Keys come from a key provider. On Worlds, the key is resolved from the run, not from the current deployment, so sessions survive deploys.
+- **Encryption at rest.** The World adapter encrypts with the run's own key, not the current deployment's, so sessions survive deploys. A key-provider wrapper that gives KV stores the same protection is a follow-up.
 
 The engine enforces four guarantees, verified by one conformance suite across adapters:
 
@@ -146,10 +148,11 @@ The engine enforces four guarantees, verified by one conformance suite across ad
 
 Every non-replay strategy needs the same answer to "who runs the next turn, and what if that process dies":
 
-- **Long-lived servers** run wakes in-process, using `subscribe` or polling, and fire alarms from an in-process timer.
-- **Serverless hosts** provide a wake hook, `store(kv, { wake: (id, { at }) => … })`, backed by a queue or cron. `eve` provides the wake route. The World adapter uses the World's queue.
-- **Inline turns.** A turn may run in the request that delivered its message, with a time budget. When the budget runs out, the turn checkpoints and hands off to the wake route, which can run longer.
-- **Leases.** The owner of an open turn renews a lease while it runs. Recovery takes over an open turn only after its lease expires, so a crash mid-turn resumes instead of stranding the session, and a live long turn is never interrupted. One re-armed recovery alarm per active session, rather than one per turn, keeps the invocation cost flat.
+- **Parking.** A wake runs a session until it is idle, records it, and ends the activation. A message delivered while it parks wakes it again.
+- **Leases.** Claiming a session sets its lease in the same fenced write, and the owner renews it while it runs. A wake skips a session whose lease is live, so no replica takes over a running turn. Once the lease expires, any process may resume the open turn.
+- **Alarms.** Session timeouts and leases are kept with the session. Long-lived servers fire them from in-process timers. When the store implements `list`, each server also scans for due alarms at start and every few seconds, so a crashed turn resumes and timeouts fire after a restart.
+- **Requests.** On Vercel, a turn started by a request keeps the function alive with `waitUntil` until the turn parks.
+- **Proposed, not built:** a public callback that a platform's queue or cron calls to wake a session, a queue route for `vercelWorld()` crash recovery, and an inline time budget that hands long turns to that route.
 
 ## `SessionRecord`: schema-versioned state with chunked history
 
@@ -208,16 +211,24 @@ export default defineDurableTool({
 
 ## Rollout
 
-One user-facing milestone, so no platform primitive ships without full parity:
+One user-facing milestone, so no platform primitive ships without full parity. The stack lands it in this order:
 
 1. Isolate Vercel behind the internal platform contract, an explicit `App`, and a Node-free core.
-2. Land `SessionRecord`, the actor engine with KV and memory adapters, and the conformance suite.
-3. Land wake and recovery (leases, alarms, inline time budget).
-4. Land the portable tool runner and `defineDurableTool`.
-5. Land the World adapter and encryption wrapper (`vercelWorld()`, `localWorld()`).
-6. Expose the `sessions` field and the strategies through `eve/experimental/platform`, with docs, and drop per-file workflow transforms from in-process `eve dev` and `eve eval`.
+2. Land `SessionRecord`, the actor engine with its KV adapter, and the conformance suite.
+3. Land the portable tool runner, `defineDurableTool`, and the `eve/experimental/platform` entry.
+4. Land the actor session runtime with the `sessions` field, parking, leases, and alarms.
+5. Land the World adapter with per-run encryption (`localWorld()`, `vercelWorld()`).
+6. Run workflow tool runs, promoted tasks, and subagents on actor hosts through the in-process runner, with results delivered to the durable inbox.
+7. Bundle `agent/platform.ts` in production builds and select it before instrumentation and the server start.
+8. Batch stream writes and share World log reads, then document the session hosts.
 
-Gates: the KV adapter on Postgres within about 10% of the World adapter on queries and p50 latency per turn, and the World adapter no slower than `workflow()` on Vercel.
+Gates, measured on one Postgres server over 100 turns: `store()` 43 ms p50, the World adapter 63 ms, and `workflow()` 116 ms, all passing every eval gate. The Vercel comparison is not yet rerun on this stack.
+
+Remaining before the default can change:
+
+- Durable runs: move workflow runs and subagent calls onto portable tool actors, so a run survives its process stopping.
+- The wake callback, the `vercelWorld()` queue route, and the inline time budget from [Wake and recovery](#wake-and-recovery).
+- Remote agents on actor hosts, and `agent/platform.ts` in `eve dev` and `eve eval`.
 
 ### Follow-ups, out of this plan
 
@@ -228,7 +239,7 @@ Gates: the KV adapter on Postgres within about 10% of the World adapter on queri
 
 ### Open questions
 
-- Should a generic `world(instance)` strategy exist for other Worlds, such as Postgres, or does `store(kv)` cover them?
+- Should a generic `world(instance)` strategy exist for other Worlds, such as Postgres, or does `store(kv)` cover them? `store()` on Postgres already outperforms the World adapter on Postgres.
 - Should multi-process access to one `localWorld()` data directory be supported, or documented as single-process?
 
 ## Appendix: where Vercel code on `main` moves
