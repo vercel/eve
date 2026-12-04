@@ -125,6 +125,9 @@ export function createConnectionSession<Extensions extends object>(
   const session: SandboxSession = {
     resolvePath: resolveSandboxPath,
     async run(options: SandboxRunOptions) {
+      if (options.privileged === true && fastPaths?.privilegedRuns !== true) {
+        throw new Error("This sandbox provider does not support privileged commands.");
+      }
       evict();
       try {
         if (fastPaths?.runLogin !== undefined) {
@@ -133,6 +136,7 @@ export function createConnectionSession<Extensions extends object>(
             env: options.env ?? {},
             signal: options.signal,
             workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
+            ...(options.privileged === true && { privileged: true }),
           });
         }
         return await runSpawnedCommand(rawSpawn, options);

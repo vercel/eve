@@ -44,6 +44,33 @@ function memoryConnection(initial: Record<string, string> = {}) {
 }
 
 describe("createConnectionSession", () => {
+  it("runs privileged commands only through providers that declare support", async () => {
+    const plain = memoryConnection().connection;
+    await expect(
+      createConnectionSession(plain).run({ command: "id", privileged: true }),
+    ).rejects.toThrow("does not support privileged commands");
+    expect(plain.spawn).not.toHaveBeenCalled();
+
+    const { connection } = memoryConnection();
+    const runLogin = vi.fn(async () => ({ exitCode: 0, stderr: "", stdout: "" }));
+    withConnectionFastPaths(connection, { privilegedRuns: true, runLogin });
+    const session = createConnectionSession(connection);
+    await session.run({ command: "id", privileged: true });
+    await session.run({ command: "id" });
+    expect(runLogin.mock.calls).toEqual([
+      [
+        {
+          command: "id",
+          env: {},
+          privileged: true,
+          signal: undefined,
+          workingDirectory: "/workspace",
+        },
+      ],
+      [{ command: "id", env: {}, signal: undefined, workingDirectory: "/workspace" }],
+    ]);
+  });
+
   it("resolves every path and working directory from /workspace", async () => {
     const { connection, files } = memoryConnection();
     const session = createConnectionSession(connection);

@@ -8,6 +8,11 @@ export interface SandboxRunOptions {
   /** Per-command environment overrides; avoids embedding credentials in command strings. */
   env?: Record<string, string>;
   signal?: AbortSignal;
+  /**
+   * Runs the command as root through the provider rather than as the sandbox user, for eve's own
+   * isolation wrappers. Rejects on providers that cannot run privileged commands.
+   */
+  privileged?: boolean;
 }
 
 /** Result of a completed sandbox command. */

@@ -11,6 +11,7 @@ export interface ConnectionCommandOptions {
   readonly command: string;
   readonly env: Readonly<Record<string, string>>;
   readonly workingDirectory: string;
+  readonly privileged?: boolean;
 }
 
 export type ConnectionCommandRunner = (
@@ -25,6 +26,7 @@ export interface ConnectionFastPaths {
   readonly jobsRoot?: string;
   readonly runFast?: ConnectionCommandRunner;
   readonly runLogin?: ConnectionCommandRunner;
+  readonly privilegedRuns?: boolean;
   readonly skillsRoot?: string;
   readonly spawnBounded?: ConnectionBoundedSpawner;
 }

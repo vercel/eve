@@ -55,6 +55,13 @@ interface GitHubConfigBase {
     rules: Readonly<Record<string, readonly GitHubLeaseRule[]>> | null,
   ) => Promise<void>;
   readonly connector: string;
+  /**
+   * Runs each brokered command as this dedicated sandbox user instead of the agent's user, so other
+   * sandbox processes cannot read the command's credential placeholder from `/proc`. Requires a
+   * provider that runs privileged commands, an image where the user exists, and an agent user
+   * without root access.
+   */
+  readonly isolation?: { readonly user: string };
 }
 
 /** Mints GitHub App installation tokens scoped to the declared repository or owner. */
@@ -149,6 +156,14 @@ interface GitHubShellDependencies {
 }
 
 const MAX_OUTPUT_BYTES = 100_000;
+const HARDENED_GIT_CONFIG: readonly [string, string][] = [
+  ["core.fsmonitor", "false"],
+  ["core.askPass", ""],
+  ["credential.helper", ""],
+  ["http.proxy", ""],
+  ["http.sslVerify", "true"],
+];
+const ISOLATION_USER = /^[a-z_][a-z0-9_-]{0,31}$/u;
 const leaseQueues = new Map<string, Promise<void>>();
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
@@ -288,12 +303,10 @@ export async function executeGitHubShell(
     commandArgv.some((arg) => arg === bodyFile || arg.endsWith(`=${bodyFile}`));
 
   const executable = executablePath(commandArgv[0]!);
-  const command = `cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
-    .slice(1)
-    .map(shellQuote)
-    .join(" ")}`;
+  const invocation = `${shellQuote(executable)} ${commandArgv.slice(1).map(shellQuote).join(" ")}`;
+  const isolation = config.isolation;
   const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
-  const placeholder = `eve-github-${invocationId}`;
+  const placeholder = `eve-github-${crypto.randomUUID()}`;
   const githubConfig = `/tmp/eve-code-gh-${invocationId}`;
   const placeholderAuthorization = `Basic ${Buffer.from(`x-access-token:${placeholder}`).toString("base64")}`;
   const rules = leaseRules(commandArgv[0]!, owner, name, {
@@ -303,6 +316,15 @@ export async function executeGitHubShell(
     token,
   });
   const cleanupPaths = wroteBodyFile ? [githubConfig, bodyFile] : [githubConfig];
+  const command = isolation
+    ? isolatedCommand({
+        cleanup: cleanupPaths,
+        invocation,
+        user: isolation.user,
+        workingDirectory,
+        workspace: posix.resolve("/", sandbox.resolvePath("")),
+      })
+    : `cd ${shellQuote(workingDirectory)} && exec ${invocation}`;
   let cleanupPathsRemoved = false;
   let ranCommand = false;
   let result: Awaited<ReturnType<SandboxSession["run"]>>;
@@ -310,7 +332,7 @@ export async function executeGitHubShell(
     result = await withGitHubCredentialLease(
       sandbox,
       dependencies,
-      placeholder,
+      invocationId,
       rules,
       () => {
         ranCommand = true;
@@ -326,6 +348,8 @@ export async function executeGitHubShell(
           ["core.hooksPath", "/dev/null"],
           ["protocol.allow", "never"],
           ["protocol.https.allow", "always"],
+          ...HARDENED_GIT_CONFIG,
+          ...(isolation ? ([["safe.directory", "*"]] as [string, string][]) : []),
         ];
         env.GIT_CONFIG_COUNT = String(gitConfig.length);
         gitConfig.forEach(([key, value], index) => {
@@ -334,6 +358,14 @@ export async function executeGitHubShell(
         });
         env.GIT_TERMINAL_PROMPT = "0";
         env.PATH = "/usr/local/bin:/usr/bin:/bin";
+        if (isolation) {
+          env.HOME = githubConfig;
+          env.XDG_CONFIG_HOME = githubConfig;
+          env.XDG_CACHE_HOME = githubConfig;
+          env.XDG_DATA_HOME = githubConfig;
+          env.XDG_STATE_HOME = githubConfig;
+          return sandbox.run({ command, env, privileged: true });
+        }
         return sandbox.run({ command, env });
       },
       config.broker,
@@ -393,7 +425,7 @@ type LeaseRules = Readonly<Record<string, readonly GitHubLeaseRule[]>>;
 async function withGitHubCredentialLease<T>(
   sandbox: SandboxSession,
   { sessionId, abortSignal }: Pick<GitHubShellDependencies, "sessionId" | "abortSignal">,
-  placeholder: string,
+  lockOwner: string,
   rules: LeaseRules,
   run: () => PromiseLike<T>,
   broker: GitHubConfig["broker"],
@@ -411,7 +443,7 @@ async function withGitHubCredentialLease<T>(
   try {
     return await withSandboxLeaseLock(
       sandbox,
-      placeholder,
+      lockOwner,
       async () => {
         await broker(sandbox, rules);
         return await run();
@@ -427,6 +459,28 @@ async function withGitHubCredentialLease<T>(
     release();
     if (leaseQueues.get(sessionId) === current) leaseQueues.delete(sessionId);
   }
+}
+
+export function isolatedCommand(options: {
+  readonly cleanup: readonly string[];
+  readonly invocation: string;
+  readonly user: string;
+  readonly workingDirectory: string;
+  readonly workspace: string;
+}): string {
+  if (!ISOLATION_USER.test(options.user)) {
+    throw new Error(`Invalid GitHub isolation user ${JSON.stringify(options.user)}.`);
+  }
+  const user = shellQuote(options.user);
+  const workspace = shellQuote(options.workspace);
+  const inner = `cd ${shellQuote(options.workingDirectory)} && exec ${options.invocation}`;
+  return [
+    `setpriv --reuid=${user} --regid=${user} --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- bash --noprofile --norc -c ${shellQuote(inner)}`,
+    `status=$?`,
+    `chown -hR --from=${user} "$(stat -c %u:%g ${workspace})" ${workspace}`,
+    `rm -rf -- ${options.cleanup.map(shellQuote).join(" ")}`,
+    `exit "$status"`,
+  ].join("\n");
 }
 
 function leaseRules(
