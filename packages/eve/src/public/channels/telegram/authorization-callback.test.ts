@@ -27,7 +27,7 @@ it("reveals only the sign-in on the pressed card to its requester in a shared ch
     url: "https://linear.example/bob",
   };
   pending.signIns = [alice, bob];
-  const status = renderTelegramAuthorizationStatus(alice, "-123");
+  const status = renderTelegramAuthorizationStatus(alice, "-123", undefined);
   const buttons = status.reply_markup?.inline_keyboard as [[{ callback_data: string }]];
   const [[button]] = buttons;
   const postEphemeral = vi.fn();
@@ -58,4 +58,55 @@ it("reveals only the sign-in on the pressed card to its requester in a shared ch
   pending.signIns = [bob];
   await press("42");
   expect(postEphemeral).toHaveBeenCalledTimes(1);
+});
+
+it("names the requester recorded for a custom auth principal", async () => {
+  const signIn: SignIn = {
+    displayName: "Linear",
+    interactionId: "custom-attempt",
+    name: "linear",
+    principalId: "acme:user-7",
+    url: "https://linear.example/custom",
+  };
+  pending.signIns = [signIn];
+  expect(renderTelegramAuthorizationStatus(signIn, "-123", undefined).reply_markup).toBeUndefined();
+  const status = renderTelegramAuthorizationStatus(signIn, "-123", { "acme:user-7": "42" });
+  const buttons = status.reply_markup?.inline_keyboard as [[{ callback_data: string }]];
+  const [[button]] = buttons;
+  const postEphemeral = vi.fn();
+  const answerCallbackQuery = vi.fn();
+  const press = (userId: string) =>
+    dispatchTelegramAuthorizationCallback({
+      continuationToken: "-123::",
+      query: {
+        data: button.callback_data,
+        from: { id: userId, isBot: false },
+        id: "press",
+        message: { chat: { id: "-123", type: "supergroup" }, messageId: "10" },
+        raw: {},
+      },
+      resolveSession: async () => ({}) as Session,
+      telegram: { postEphemeral, answerCallbackQuery },
+    });
+
+  await press("43");
+  expect(postEphemeral).not.toHaveBeenCalled();
+  await press("42");
+  expect(postEphemeral).toHaveBeenCalledWith("42", expect.anything(), {
+    callbackQueryId: "press",
+  });
+});
+
+it("answers a press whose message is no longer available", async () => {
+  const answerCallbackQuery = vi.fn();
+  await dispatchTelegramAuthorizationCallback({
+    continuationToken: "-123::",
+    query: { data: "eve_auth:42:attempt", from: { id: "42", isBot: false }, id: "press", raw: {} },
+    resolveSession: async () => ({}) as Session,
+    telegram: { postEphemeral: vi.fn(), answerCallbackQuery },
+  });
+
+  expect(answerCallbackQuery).toHaveBeenCalledWith(
+    expect.objectContaining({ callbackQueryId: "press" }),
+  );
 });

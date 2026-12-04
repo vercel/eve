@@ -26,11 +26,14 @@ export function renderTelegramAuthorizationPrompt(
 export function renderTelegramAuthorizationStatus(
   signIn: SignIn,
   chatId: string,
+  usersByPrincipal: Readonly<Record<string, string>> | undefined,
 ): { readonly reply_markup?: Readonly<Record<string, unknown>>; readonly text: string } {
-  const requesterUserId = telegramAuthorizationRequester(signIn, chatId);
+  const requesterUserId =
+    (signIn.principalId === undefined ? undefined : usersByPrincipal?.[signIn.principalId]) ??
+    telegramAuthorizationRequester(signIn, chatId);
   const callbackData =
     requesterUserId !== undefined
-      ? `${TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX}${requesterUserId}:${telegramAuthorizationAttempt(signIn)}`
+      ? `${TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX}${requesterUserId}:${telegramAuthorizationAttempt(signIn, requesterUserId)}`
       : undefined;
   return {
     reply_markup:
@@ -48,9 +51,11 @@ export function telegramAuthorizationRequester(signIn: SignIn, chatId: string): 
   return /^\d+$/u.test(userId) ? userId : undefined;
 }
 
-export function telegramAuthorizationAttempt(signIn: SignIn): string {
+export function telegramAuthorizationAttempt(signIn: SignIn, requesterUserId: string): string {
   return createHash("sha256")
-    .update(JSON.stringify([signIn.name, signIn.interactionId, signIn.principalId]))
+    .update(
+      JSON.stringify([signIn.name, signIn.interactionId, signIn.principalId, requesterUserId]),
+    )
     .digest("base64url")
     .slice(0, 32);
 }

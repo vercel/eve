@@ -18,6 +18,7 @@ const TELEGRAM_INPUT_PLACEHOLDER_MAX_LENGTH = 64;
 const TELEGRAM_PROMPT_MAX_LENGTH = 4000;
 const TELEGRAM_INLINE_ROW_SIZE = 2;
 const TELEGRAM_RESOLVED_LABEL_MAX_LENGTH = 90;
+const TELEGRAM_SETTLED_PROMPTS_MAX = 50;
 
 /**
  * Durable state the Telegram channel keeps for posted input requests. Telegram
@@ -115,14 +116,27 @@ export function takeTelegramResolvedPrompt(
   resolution: RequestSettlement,
   by?: string,
 ): { readonly messageId: string; readonly text: string } | undefined {
+  state.pendingFreeformReplies = Object.fromEntries(
+    Object.entries(state.pendingFreeformReplies ?? {}).filter(
+      ([, requestId]) => requestId !== resolution.interactionId,
+    ),
+  );
   const prompt = state.hitlPrompts?.[resolution.interactionId];
   if (prompt === undefined) return undefined;
   const { [resolution.interactionId]: _, ...rest } = state.hitlPrompts ?? {};
   state.hitlPrompts = rest;
-  state.settledHitlMessageIds = {
+  const settled = Object.entries({
     ...state.settledHitlMessageIds,
     [resolution.interactionId]: prompt.messageId,
-  };
+  }).slice(-TELEGRAM_SETTLED_PROMPTS_MAX);
+  state.settledHitlMessageIds = Object.fromEntries(settled);
+  state.hitlCallbacks = Object.fromEntries(
+    Object.entries(state.hitlCallbacks ?? {}).filter(
+      ([, answer]) =>
+        state.hitlPrompts?.[answer.interactionId] !== undefined ||
+        state.settledHitlMessageIds?.[answer.interactionId] !== undefined,
+    ),
+  );
   return {
     messageId: prompt.messageId,
     text: telegramResolvedPromptText(

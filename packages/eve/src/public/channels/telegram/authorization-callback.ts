@@ -21,16 +21,17 @@ export async function dispatchTelegramAuthorizationCallback(input: {
   const [expectedUserId, attempt] =
     input.query.data?.slice(TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX.length).split(":") ?? [];
   const message = input.query.message;
-  if (!message) return;
-  const deny = () =>
-    input.telegram.answerCallbackQuery({
-      callbackQueryId: input.query.id,
-      showAlert: true,
-      text: "Only the requester can authorize this connection.",
-    });
+  const alert = (text: string) =>
+    input.telegram.answerCallbackQuery({ callbackQueryId: input.query.id, showAlert: true, text });
+  const deny = () => alert("Only the requester can authorize this connection.");
+  const inactive = () => alert("This authorization request is no longer active.");
 
   try {
-    if (expectedUserId !== input.query.from.id) {
+    if (!message) {
+      await inactive();
+      return;
+    }
+    if (expectedUserId === undefined || expectedUserId !== input.query.from.id) {
       await deny();
       return;
     }
@@ -41,18 +42,16 @@ export async function dispatchTelegramAuthorizationCallback(input: {
       (await findPendingAuthorization(
         session,
         (signIn) =>
-          signIn.responseId === undefined && telegramAuthorizationAttempt(signIn) === attempt,
+          signIn.responseId === undefined &&
+          telegramAuthorizationAttempt(signIn, expectedUserId) === attempt,
       ));
     if (authorization === undefined) {
-      await input.telegram.answerCallbackQuery({
-        callbackQueryId: input.query.id,
-        showAlert: true,
-        text: "This authorization request is no longer active.",
-      });
+      await inactive();
       return;
     }
 
-    if (telegramAuthorizationRequester(authorization, message.chat.id) !== input.query.from.id) {
+    const requester = telegramAuthorizationRequester(authorization, message.chat.id);
+    if (requester !== undefined && requester !== input.query.from.id) {
       await deny();
       return;
     }
