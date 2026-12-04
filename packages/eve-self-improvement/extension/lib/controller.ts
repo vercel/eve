@@ -124,7 +124,7 @@ function reportFor(
     : runId
       ? `run:${namespace(extension.config)}:${runId}`
       : `daily:${namespace(extension.config)}:${date()}`;
-  return {
+  const report: Report = {
     id,
     date: date(),
     status,
@@ -141,6 +141,8 @@ function reportFor(
         }
       : undefined,
   };
+  if (experiment?.window) report.window = experiment.window;
+  return report;
 }
 function analysisStorageKey(report: Report): string {
   return report.id.startsWith("run:")
@@ -361,17 +363,16 @@ export async function prepare(
       updatedAt: Date.now(),
       rootSession: ctx.session.id,
       status: "analyzing",
-      ...(requester ? { requester } : {}),
+      window: evidence.window,
       base,
       finding: selected,
       attempts: 0,
       checks: [],
     };
+    if (requester) active.experiment.requester = requester;
     if (runId) active.experiment.runId = runId;
     await save(c, active);
-    const analyzing = reportFor(active.experiment, "analyzing", [], undefined, runId);
-    analyzing.window = evidence.window;
-    await db.put(analysisId, analyzing);
+    await db.put(analysisId, reportFor(active.experiment, "analyzing", [], undefined, runId));
 
     return {
       action: "analyze",

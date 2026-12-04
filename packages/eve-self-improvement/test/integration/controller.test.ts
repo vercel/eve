@@ -136,7 +136,7 @@ mock.module("../../extension/lib/verify.js", {
     },
   },
 });
-const { prepare, advance, acceptReview, isSubDailyCron } =
+const { prepare, advance, acceptReview, isSubDailyCron, finish } =
   await import("../../extension/lib/controller.js");
 const ctx = {
   toolName: "self-improvement__cycle",
@@ -925,6 +925,9 @@ test("a requested cycle records its requester so only that person's delegated se
   assert.ok(!JSON.stringify(active.experiment).includes("slack"));
   assert.equal(authorizedPrincipal(c, requester, active.experiment), true);
   assert.equal(authorizedPrincipal(c, other, active.experiment), false);
+  assert.deepEqual(active.experiment!.window, metadata.window);
+  const final = await finish(active.lease);
+  assert.deepEqual(final.window, metadata.window);
   assert.equal(
     authorizedPrincipal(
       c,
